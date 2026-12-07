@@ -150,57 +150,84 @@ def read_marker(store: Store, task_id: str) -> SkillReviewMarkerRow | None:
         return None if row is None else decode_marker(tuple(row))
 
 
+def verify_marker_intact_conn(
+    conn: sqlite3.Connection, marker: SkillReviewMarkerRow
+) -> tuple[bool, JobState | None]:
+    """Return ``(intact, job_state)`` checking job kind/scope/state, window binding/digest & skill revision."""
+    if marker.marker_kind == "history_unknown" or marker.job_id is None:
+        return False, None
+    jrow = conn.execute(
+        "SELECT owner_id, repo_id, checkout_id, kind, state, result_digest FROM p_jobs_state WHERE job_id = ?",
+        (marker.job_id,),
+    ).fetchone()
+    if jrow is None:
+        return False, None
+    state = JobState(str(jrow[4]))
+    if (
+        str(jrow[0]) != marker.owner_id
+        or str(jrow[1]) != marker.repo_id
+        or str(jrow[2]) != marker.checkout_id
+        or str(jrow[3]) != "skill_review"
+    ):
+        return False, state
+    if state is not JobState.SUCCEEDED:
+        return False, state
+    wrow = (
+        conn.execute(
+            "SELECT owner_id, repo_id, checkout_id, session_ref, principal_id, source_window_digest, "
+            "status, result_skill_id, result_revision_epoch, result_revision, result_digest "
+            "FROM skill_review_windows WHERE job_id = ?",
+            (marker.job_id,),
+        ).fetchone()
+        if has_table(conn, "skill_review_windows")
+        else None
+    )
+    if wrow is None:
+        return False, state
+    win_binding = (str(wrow[0]), str(wrow[1]), str(wrow[2]), str(wrow[3]), str(wrow[4]))
+    marker_binding = (
+        marker.owner_id,
+        marker.repo_id,
+        marker.checkout_id,
+        marker.session_ref,
+        marker.principal_id,
+    )
+    if win_binding != marker_binding:
+        return False, state
+    if marker.source_window_digest is not None and str(wrow[5]) != marker.source_window_digest:
+        return False, state
+    if marker.marker_kind == "succeeded_no_candidate":
+        ok_no_cand = str(wrow[6]) == "succeeded_no_candidate" and wrow[10] is None and marker.result_ref is None
+        return ok_no_cand, state
+    if marker.result_ref is None or str(wrow[6]) != marker.marker_kind or jrow[5] is None:
+        return False, state
+    if (
+        str(wrow[7]) != marker.result_ref.skill_id
+        or int(str(wrow[8])) != marker.result_ref.revision_epoch
+        or int(str(wrow[9])) != marker.result_ref.revision
+        or str(wrow[10]) != marker.result_ref.digest
+    ):
+        return False, state
+    if not has_table(conn, "skill_revisions"):
+        return False, state
+    rev_ok = conn.execute(
+        "SELECT 1 FROM skill_revisions WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
+        (
+            marker.result_ref.skill_id,
+            marker.result_ref.revision_epoch,
+            marker.result_ref.revision,
+            marker.result_ref.digest,
+        ),
+    ).fetchone()
+    return (rev_ok is not None), state
+
+
 def verify_marker_intact(store: Store, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]:
     """Return ``(intact, job_state)`` verifying ``marker`` against snapshot jobs, windows & ``skill_revisions``."""
     if marker.marker_kind == "history_unknown" or marker.job_id is None:
         return False, None
     with contextlib.closing(_ro_conn(store)) as conn:
-        jrow = conn.execute(
-            "SELECT owner_id, repo_id, state, result_digest FROM p_jobs_state WHERE job_id = ?", (marker.job_id,)
-        ).fetchone()
-        if jrow is None or str(jrow[0]) != marker.owner_id or str(jrow[1]) != marker.repo_id:
-            return False, None
-        state = JobState(str(jrow[2]))
-        if state is not JobState.SUCCEEDED:
-            return False, state
-        wrow = (
-            conn.execute(
-                "SELECT status, result_skill_id, result_revision_epoch, result_revision, result_digest "
-                "FROM skill_review_windows WHERE job_id = ?",
-                (marker.job_id,),
-            ).fetchone()
-            if has_table(conn, "skill_review_windows")
-            else None
-        )
-        if marker.marker_kind == "succeeded_no_candidate":
-            ok_no_cand = (
-                wrow is not None
-                and str(wrow[0]) == "succeeded_no_candidate"
-                and wrow[4] is None
-                and marker.result_ref is None
-            )
-            return ok_no_cand, state
-        if marker.result_ref is None or wrow is None or str(wrow[0]) != marker.marker_kind or jrow[3] is None:
-            return False, state
-        if (
-            str(wrow[1]) != marker.result_ref.skill_id
-            or int(str(wrow[2])) != marker.result_ref.revision_epoch
-            or int(str(wrow[3])) != marker.result_ref.revision
-            or str(wrow[4]) != marker.result_ref.digest
-        ):
-            return False, state
-        if not has_table(conn, "skill_revisions"):
-            return False, state
-        rev_ok = conn.execute(
-            "SELECT 1 FROM skill_revisions WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
-            (
-                marker.result_ref.skill_id,
-                marker.result_ref.revision_epoch,
-                marker.result_ref.revision,
-                marker.result_ref.digest,
-            ),
-        ).fetchone()
-        return (rev_ok is not None), state
+        return verify_marker_intact_conn(conn, marker)
 
 
 def read_slot(store: Store, task_id: str) -> SkillReviewSlotRow | None:
@@ -427,3 +454,117 @@ def list_pending_auto_review_tasks(
             tuple(params),
         ).fetchall()
         return tuple((str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6])) for r in rows)
+
+
+COERCED_DISCARD_REASONS: frozenset[str] = frozenset(
+    {
+        "binding_mismatch",
+        "session_reopened",
+        "agent_already_submitted_skill",
+        "blocked_by_policy",
+        "flag_disabled",
+    }
+)
+
+
+def tx_check_succeed_preconditions(
+    db: sqlite3.Connection, win: SkillReviewWindowRow, policy: PolicyStore | None
+) -> str | None:
+    """Re-verify §8.10:899 preconditions inside commit tx before writing a ``SUCCEEDED`` marker."""
+    if has_table(db, "tasks"):
+        trow = db.execute(
+            "SELECT owner_id, repo_id, checkout_id, holder_session_ref, holder_principal FROM tasks WHERE task_id = ?",
+            (win.task_id,),
+        ).fetchone()
+        if trow is None or (str(trow[0]), str(trow[1]), str(trow[2])) != (win.owner_id, win.repo_id, win.checkout_id):
+            return "binding_mismatch"
+        if trow[3] is not None:
+            if str(trow[3]) != win.session_ref:
+                return "binding_mismatch"
+        elif not has_table(db, "session_task_events") or (
+            db.execute(
+                "SELECT 1 FROM session_task_events WHERE task_id = ? AND session_ref = ? LIMIT 1",
+                (win.task_id, win.session_ref),
+            ).fetchone()
+            is None
+        ):
+            return "binding_mismatch"
+        if trow[4] is not None and str(trow[4]) != win.principal_id:
+            return "binding_mismatch"
+    if has_table(db, "sessions"):
+        srow = db.execute(
+            "SELECT principal_id, state, repo_id, checkout_id FROM sessions WHERE session_ref = ?",
+            (win.session_ref,),
+        ).fetchone()
+        if srow is None or (str(srow[0]), str(srow[2]), str(srow[3])) != (
+            win.principal_id,
+            win.repo_id,
+            win.checkout_id,
+        ):
+            return "binding_mismatch"
+        if str(srow[1]) not in ("ended", "in_progress_unknown"):
+            return "session_reopened"
+    if has_table(db, "skill_submission_outcomes") and has_table(db, "episodes"):
+        s_rows = db.execute(
+            "SELECT s.payload_json FROM skill_submission_outcomes AS s "
+            "JOIN episodes AS e ON e.episode_id = s.episode_id "
+            "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
+            (win.task_id, win.owner_id),
+        ).fetchall()
+        for (raw_json,) in s_rows:
+            parsed = json.loads(str(raw_json))
+            if isinstance(parsed, dict) and parsed.get("status") == "stored" and parsed.get("skill_ref") is not None:
+                return "agent_already_submitted_skill"
+    if policy is not None:
+        rp = policy.snapshot().repo_policies.get(win.repo_id)
+        if rp is None or rp.owner_id != win.owner_id or not rp.manual_submission_enabled:
+            return "blocked_by_policy"
+        if not rp.post_session_review_enabled:
+            return "flag_disabled"
+    return None
+
+
+def settlement_matches(win_json: str | None, expected: dict[str, object]) -> bool:
+    if not win_json:
+        return False
+    try:
+        stored = json.loads(win_json)
+    except ValueError:
+        return False
+    if not isinstance(stored, dict):
+        return False
+    for k in ("attempt", "spawned", "counted", "cost_usd"):
+        if stored.get(k) != expected.get(k):
+            return False
+    if "req_status" in stored:
+        for k in ("req_status", "req_job_state", "req_reason", "req_result"):
+            if stored.get(k) != expected.get(k):
+                return False
+    return True
+
+
+def matches_terminal_retry(
+    win: SkillReviewWindowRow,
+    *,
+    jstate: JobState,
+    window_status: str,
+    job_state: JobState,
+    terminal_reason: str | None,
+    result_ref: SkillRef | None,
+    settlement_meta: dict[str, object],
+) -> bool:
+    if not settlement_matches(win.settlement_json, settlement_meta):
+        return False
+    if win.status == window_status and win.terminal_reason == terminal_reason and jstate == job_state:
+        if win.result_ref == result_ref:
+            return True
+    if (
+        job_state is JobState.SUCCEEDED
+        and jstate is JobState.CANCELLED
+        and (
+            (win.status == "cancelled" and win.terminal_reason == "marker_superseded")
+            or (win.status == "discarded" and win.terminal_reason in COERCED_DISCARD_REASONS)
+        )
+    ):
+        return True
+    return False

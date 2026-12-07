@@ -170,6 +170,21 @@ def reserve_provider_invocation_and_quota(
 
     today_utc = utc_day_for(now)
     existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)
+    if (
+        existing is not None
+        and existing.pending_rollover_utc_day is not None
+        and existing.pending_rollover_writer_epoch is not None
+        and not any(
+            att == lease.attempt for _pid, att, _st, _ud in review_store.read_provider_invocations_for_job(lease.job_id)
+        )
+    ):
+        policy.rollback_skill_review_rollover(
+            invocation_id=existing.invocation_id,
+            prev_utc_day=existing.pending_rollover_utc_day,
+            prev_writer_epoch=existing.pending_rollover_writer_epoch,
+        )
+        existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)
+
     rolled_from: tuple[str, str, int] | None = None
     if existing is not None and existing.utc_day != today_utc:
         prov_invs = review_store.read_provider_invocations_for_job(lease.job_id)
@@ -192,7 +207,10 @@ def reserve_provider_invocation_and_quota(
     if existing is None:
         created_new_inv = rec.invocation_id
     try:
-        return job_svc.reserve_invocation(lease, UsageReservation(max_amount=req_amount))
+        prov_inv_id = job_svc.reserve_invocation(lease, UsageReservation(max_amount=req_amount))
+        if rolled_from is not None:
+            policy.confirm_skill_review_rollover(invocation_id=rec.invocation_id)
+        return prov_inv_id
     except BaseException:
         has_store_inv = any(
             att == lease.attempt for _pid, att, _st, _ud in review_store.read_provider_invocations_for_job(lease.job_id)
@@ -421,6 +439,26 @@ def finish_review_window_and_settle(
     )
 
 
+def _reconcile_pending_rollovers(
+    *, review_store: SkillReviewStorePort, policy: SkillReviewPolicyPort
+) -> int:
+    reconciled = 0
+    for rec in policy.list_pending_rollover_invocations():
+        prov_invs = review_store.read_provider_invocations_for_job(rec.job_id)
+        backed = any(att == rec.attempt for _pid, att, _st, _ud in prov_invs)
+        if backed:
+            if policy.confirm_skill_review_rollover(invocation_id=rec.invocation_id):
+                reconciled += 1
+        elif rec.pending_rollover_utc_day is not None and rec.pending_rollover_writer_epoch is not None:
+            if policy.rollback_skill_review_rollover(
+                invocation_id=rec.invocation_id,
+                prev_utc_day=rec.pending_rollover_utc_day,
+                prev_writer_epoch=rec.pending_rollover_writer_epoch,
+            ):
+                reconciled += 1
+    return reconciled
+
+
 def reconcile_pending_review_settlements(
     *,
     review_store: SkillReviewStorePort,
@@ -428,8 +466,8 @@ def reconcile_pending_review_settlements(
     job_svc: JobService,
     now: datetime,
 ) -> int:
-    """Finish any provider/policy settlements stranded after terminal window commit & crash."""
-    reconciled = 0
+    """Finish unbacked crash rollovers and stranded settlements after crash or terminal commit."""
+    reconciled = _reconcile_pending_rollovers(review_store=review_store, policy=policy)
     for win in review_store.list_terminal_windows_with_settlement():
         if not win.settlement_json:
             continue
@@ -438,7 +476,13 @@ def reconcile_pending_review_settlements(
         )
         all_prov = review_store.read_provider_invocations_for_job(win.job_id)
         needs_prov = any(
-            (att == t_attempt and (st is InvocationState.RESERVED or t_cost != "unknown"))
+            (
+                att == t_attempt
+                and (
+                    st is InvocationState.RESERVED
+                    or (st is InvocationState.OUTCOME_UNKNOWN and t_cost != "unknown")
+                )
+            )
             or (att < t_attempt and st is InvocationState.RESERVED)
             for _pid, att, st, _ud in all_prov
         )

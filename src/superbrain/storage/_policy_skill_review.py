@@ -14,18 +14,20 @@ from superbrain.ports._skill_review_store import (
     SkillReviewQuotaStatus,
 )
 from superbrain.storage._policy_skill_review_restore import (
-    _INV_COLS,
-    _RESTORE_CONFLICTS_TABLE,
     SkillReviewPolicyRestoreStageHook,
-    _ensure_restore_conflicts_table,
-    _table_set,
     with_default_policy_restore_hooks,
 )
-from superbrain.storage._policy_skills_schema import _ACT_GRANT_COLS
+from superbrain.storage._policy_skill_review_schema import (
+    _INV_COLS,
+    _RESTORE_CONFLICTS_TABLE,
+    DEFAULT_MAX_SKILL_REVIEWS_PER_DAY,
+    _ensure_rollover_cols,
+    _inv_select_cols,
+    _table_set,
+    apply_policy_v11,
+)
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.ledger import utc_timestamp
-
-DEFAULT_MAX_SKILL_REVIEWS_PER_DAY = 20
 
 
 def _require_utc_day(utc_day: str) -> str:
@@ -54,133 +56,9 @@ def _decode_invocation(row: tuple[object, ...]) -> SkillReviewInvocationRecord:
         cost_usd=str(row[11]),
         reserved_at=str(row[12]),
         settled_at=None if row[13] is None else str(row[13]),
+        pending_rollover_utc_day=None if (len(row) <= 14 or row[14] is None) else str(row[14]),
+        pending_rollover_writer_epoch=None if (len(row) <= 15 or row[15] is None) else int(str(row[15])),
     )
-
-
-def apply_policy_v11(db: sqlite3.Connection) -> None:
-    """Policy ``v11``: daily review quota/invocations/locks + widen ``grant_action`` + ``skill_promotion_grants``."""
-    existing = _table_set(db)
-
-    if "skill_activation_grants" in existing:
-        db.execute(
-            "CREATE TABLE skill_activation_grants_v11 ("
-            "grant_id TEXT PRIMARY KEY, "
-            "approval_id TEXT NOT NULL UNIQUE, "
-            "skill_id TEXT NOT NULL, "
-            "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
-            "revision INTEGER NOT NULL CHECK (revision >= 1), "
-            "digest TEXT NOT NULL, "
-            "family_id TEXT NOT NULL, "
-            "variant_key TEXT NOT NULL, "
-            "scope TEXT NOT NULL, "
-            "repo_key TEXT NOT NULL, "
-            "trust_generation INTEGER NOT NULL CHECK (trust_generation >= 1), "
-            "expected_restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (expected_restore_epoch >= 0), "
-            "signer_id TEXT, "
-            "base_ref_json TEXT, "
-            "intent_id TEXT NOT NULL DEFAULT '', "
-            "state TEXT NOT NULL CHECK (state IN ('active', 'ended')), "
-            "end_reason TEXT, "
-            "opened_at TEXT NOT NULL, "
-            "ended_at TEXT, "
-            "grant_action TEXT NOT NULL DEFAULT 'skill_activate' "
-            "CHECK (grant_action IN ('skill_activate', 'reject', 'skill_promote')))"
-        )
-        db.execute(
-            f"INSERT INTO skill_activation_grants_v11 ({_ACT_GRANT_COLS}) "
-            f"SELECT {_ACT_GRANT_COLS} FROM skill_activation_grants"
-        )
-        db.execute("DROP TABLE skill_activation_grants")
-        db.execute("ALTER TABLE skill_activation_grants_v11 RENAME TO skill_activation_grants")
-
-    if "skill_promotion_grants" not in existing:
-        db.execute(
-            "CREATE TABLE skill_promotion_grants ("
-            "grant_id TEXT PRIMARY KEY, "
-            "owner_id TEXT NOT NULL, "
-            "source_repo_id TEXT NOT NULL, "
-            "target_scope TEXT NOT NULL CHECK (target_scope IN ('owner')), "
-            "grant_action TEXT NOT NULL CHECK (grant_action IN ('skill_activate', 'reject', 'skill_promote')), "
-            "manifest_digest TEXT NOT NULL, "
-            "approval_id TEXT NOT NULL UNIQUE, "
-            "signer_id TEXT NOT NULL, "
-            "trust_generation INTEGER NOT NULL CHECK (trust_generation >= 1), "
-            "restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (restore_epoch >= 0), "
-            "status TEXT NOT NULL CHECK (status IN ('open', 'committed', 'aborted', 'invalidated_by_restore')), "
-            "opened_at TEXT NOT NULL, "
-            "ended_at TEXT)"
-        )
-        db.execute(
-            "CREATE INDEX idx_spg_owner_status ON skill_promotion_grants (owner_id, status)"
-        )
-
-    if "skill_promotion_grant_items" not in existing:
-        db.execute(
-            "CREATE TABLE skill_promotion_grant_items ("
-            "grant_id TEXT NOT NULL REFERENCES skill_promotion_grants(grant_id) ON DELETE CASCADE, "
-            "item_order INTEGER NOT NULL CHECK (item_order >= 0), "
-            "skill_id TEXT NOT NULL, "
-            "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
-            "revision INTEGER NOT NULL CHECK (revision >= 1), "
-            "head_digest TEXT NOT NULL, "
-            "closure_digest TEXT NOT NULL, "
-            "expected_owner_head_skill_id TEXT, "
-            "expected_owner_head_epoch INTEGER, "
-            "expected_owner_head_revision INTEGER, "
-            "expected_owner_head_digest TEXT, "
-            "PRIMARY KEY (grant_id, item_order))"
-        )
-
-    if "skill_review_quota_configs" not in existing:
-        db.execute(
-            "CREATE TABLE skill_review_quota_configs ("
-            "owner_id TEXT NOT NULL, "
-            "repo_id TEXT NOT NULL, "
-            "enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)), "
-            "max_reviews_per_day INTEGER NOT NULL "
-            f"CHECK (max_reviews_per_day BETWEEN 0 AND {DEFAULT_MAX_SKILL_REVIEWS_PER_DAY}), "
-            "updated_at TEXT NOT NULL, "
-            "PRIMARY KEY (owner_id, repo_id))"
-        )
-
-    if "skill_review_invocations" not in existing:
-        db.execute(
-            "CREATE TABLE skill_review_invocations ("
-            "invocation_id TEXT PRIMARY KEY, "
-            "job_id TEXT NOT NULL, "
-            "attempt INTEGER NOT NULL CHECK (attempt >= 1), "
-            "task_id TEXT NOT NULL, "
-            "owner_id TEXT NOT NULL, "
-            "repo_id TEXT NOT NULL, "
-            "utc_day TEXT NOT NULL, "
-            "writer_epoch INTEGER NOT NULL CHECK (writer_epoch >= 1), "
-            "state TEXT NOT NULL CHECK (state IN ('reserved', 'settled', 'outcome_unknown')), "
-            "counted INTEGER NOT NULL DEFAULT 1 CHECK (counted IN (0, 1)), "
-            "spawned INTEGER NOT NULL DEFAULT 0 CHECK (spawned IN (0, 1)), "
-            "cost_usd TEXT NOT NULL DEFAULT 'unknown', "
-            "reserved_at TEXT NOT NULL, "
-            "settled_at TEXT, "
-            "UNIQUE (job_id, attempt))"
-        )
-        db.execute(
-            "CREATE INDEX idx_sri_scope_day ON skill_review_invocations (owner_id, repo_id, utc_day, counted)"
-        )
-
-    if "skill_review_accounting_locks" not in existing:
-        db.execute(
-            "CREATE TABLE skill_review_accounting_locks ("
-            "owner_id TEXT NOT NULL, "
-            "repo_id TEXT NOT NULL, "
-            "utc_day TEXT NOT NULL, "
-            "lock_state TEXT NOT NULL CHECK (lock_state IN ('locked', 'unlocked')), "
-            "reason TEXT NOT NULL, "
-            "restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (restore_epoch >= 0), "
-            "locked_at TEXT NOT NULL, "
-            "unlocked_at TEXT, "
-            "unlocked_by TEXT, "
-            "PRIMARY KEY (owner_id, repo_id, utc_day))"
-        )
-    _ensure_restore_conflicts_table(db)
 
 
 def _query_quota_status_conn(
@@ -313,8 +191,10 @@ class PolicySkillReviewMixin:
         day = _require_utc_day(utc_day)
         stamp = utc_timestamp(now)
         with self._immediate() as db:
+            _ensure_rollover_cols(db)
+            cols = _inv_select_cols(db)
             existing = db.execute(
-                f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?",
+                f"SELECT {cols} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?",
                 (job_id, attempt),
             ).fetchone()
             if existing is not None:
@@ -359,11 +239,15 @@ class PolicySkillReviewMixin:
                 if status.remaining <= 0:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota exhausted")
                 db.execute(
-                    "UPDATE skill_review_invocations SET utc_day = ?, writer_epoch = ? WHERE invocation_id = ?",
-                    (day, writer_epoch, rec.invocation_id),
+                    "UPDATE skill_review_invocations "
+                    "SET utc_day = ?, writer_epoch = ?, "
+                    "pending_rollover_utc_day = COALESCE(pending_rollover_utc_day, ?), "
+                    "pending_rollover_writer_epoch = COALESCE(pending_rollover_writer_epoch, ?) "
+                    "WHERE invocation_id = ?",
+                    (day, writer_epoch, rec.utc_day, rec.writer_epoch, rec.invocation_id),
                 )
                 moved = db.execute(
-                    f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE invocation_id = ?",
+                    f"SELECT {cols} FROM skill_review_invocations WHERE invocation_id = ?",
                     (rec.invocation_id,),
                 ).fetchone()
                 assert moved is not None
@@ -432,12 +316,13 @@ class PolicySkillReviewMixin:
             eff_state = "outcome_unknown" if eff_unknown else "settled"
             db.execute(
                 "UPDATE skill_review_invocations "
-                "SET state = ?, counted = ?, spawned = ?, cost_usd = ?, settled_at = COALESCE(settled_at, ?) "
+                "SET state = ?, counted = ?, spawned = ?, cost_usd = ?, settled_at = COALESCE(settled_at, ?), "
+                "pending_rollover_utc_day = NULL, pending_rollover_writer_epoch = NULL "
                 "WHERE invocation_id = ?",
                 (eff_state, 1 if eff_counted else 0, 1 if eff_spawned else 0, eff_cost, stamp, invocation_id),
             )
             updated = db.execute(
-                f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE invocation_id = ?",
+                f"SELECT {_inv_select_cols(db)} FROM skill_review_invocations WHERE invocation_id = ?",
                 (invocation_id,),
             ).fetchone()
             assert updated is not None
@@ -457,12 +342,41 @@ class PolicySkillReviewMixin:
         if not is_strict_int(prev_writer_epoch) or prev_writer_epoch < 1:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid prev_writer_epoch")
         with self._immediate() as db:
+            _ensure_rollover_cols(db)
             cur = db.execute(
-                "UPDATE skill_review_invocations SET utc_day = ?, writer_epoch = ? "
+                "UPDATE skill_review_invocations SET utc_day = COALESCE(pending_rollover_utc_day, ?), "
+                "writer_epoch = COALESCE(pending_rollover_writer_epoch, ?), "
+                "pending_rollover_utc_day = NULL, pending_rollover_writer_epoch = NULL "
                 "WHERE invocation_id = ? AND state = 'reserved' AND spawned = 0 AND cost_usd = 'unknown'",
                 (day, prev_writer_epoch, invocation_id),
             )
             return cur.rowcount == 1
+
+    def confirm_skill_review_rollover(self, *, invocation_id: str) -> bool:
+        """Clear pending rollover origin once ``store.db`` ``ProviderInvocation`` reservation has committed."""
+        self._require_v11_review_tables()
+        require_opaque_id(invocation_id, label="invocation_id")
+        with self._immediate() as db:
+            _ensure_rollover_cols(db)
+            cur = db.execute(
+                "UPDATE skill_review_invocations SET pending_rollover_utc_day = NULL, "
+                "pending_rollover_writer_epoch = NULL WHERE invocation_id = ? AND pending_rollover_utc_day IS NOT NULL",
+                (invocation_id,),
+            )
+            return cur.rowcount == 1
+
+    def list_pending_rollover_invocations(self) -> tuple[SkillReviewInvocationRecord, ...]:
+        """List all ``skill_review_invocations`` rows currently holding an unconfirmed UTC rollover."""
+        self._check()
+        if self._schema_version < 11:
+            return ()
+        cols = _inv_select_cols(self._db)
+        if "pending_rollover_utc_day" not in cols:
+            return ()
+        rows = self._db.execute(
+            f"SELECT {cols} FROM skill_review_invocations WHERE pending_rollover_utc_day IS NOT NULL"
+        ).fetchall()
+        return tuple(_decode_invocation(tuple(r)) for r in rows)
 
     def read_skill_review_invocation_id(self, job_id: str, attempt: int | None = None) -> str | None:
         """Look up latest ``skill_review_invocations.invocation_id`` for ``job_id`` (optionally scoped by attempt)."""
@@ -498,7 +412,7 @@ class PolicySkillReviewMixin:
         if self._schema_version < 11:
             return None
         row = self._db.execute(
-            f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?",
+            f"SELECT {_inv_select_cols(self._db)} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?",
             (job_id, attempt),
         ).fetchone()
         return None if row is None else _decode_invocation(tuple(row))
@@ -512,18 +426,30 @@ class PolicySkillReviewMixin:
         if self._schema_version < 11:
             return ()
         rows = self._db.execute(
-            f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE job_id = ? ORDER BY attempt ASC",
+            f"SELECT {_inv_select_cols(self._db)} FROM skill_review_invocations WHERE job_id = ? ORDER BY attempt ASC",
             (job_id,),
         ).fetchall()
         return tuple(_decode_invocation(tuple(r)) for r in rows)
 
     def recover_stale_skill_review_invocations(self, writer_epoch: int, now: datetime) -> int:
-        """Move pre-crash ``reserved`` review invocations from older epochs to ``outcome_unknown`` (counted=1)."""
+        """Restore unbacked ``attempt=1`` rollovers and convert stale ``reserved`` epochs to ``outcome_unknown``."""
         self._require_v11_review_tables()
         if not is_strict_int(writer_epoch) or writer_epoch < 1:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid writer_epoch")
         stamp = utc_timestamp(now)
         with self._immediate() as db:
+            _ensure_rollover_cols(db)
+            if "accounting_invocations" in _table_set(db):
+                db.execute(
+                    "UPDATE skill_review_invocations "
+                    "SET utc_day = pending_rollover_utc_day, writer_epoch = pending_rollover_writer_epoch, "
+                    "pending_rollover_utc_day = NULL, pending_rollover_writer_epoch = NULL "
+                    "WHERE state = 'reserved' AND attempt = 1 AND writer_epoch < ? "
+                    "AND pending_rollover_utc_day IS NOT NULL "
+                    "AND NOT EXISTS ("
+                    "SELECT 1 FROM accounting_invocations AS a WHERE a.job_id = skill_review_invocations.job_id)",
+                    (writer_epoch,),
+                )
             cur = db.execute(
                 "UPDATE skill_review_invocations "
                 "SET state = 'outcome_unknown', counted = 1, cost_usd = 'unknown', "

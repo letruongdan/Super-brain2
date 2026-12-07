@@ -3890,3 +3890,437 @@ def test_c2r2_f6_direct_service_conflict_enforces_kind_scope_digest_and_reused_t
     finally:
         rt.close()
 
+
+def test_c2r3_f1_crash_between_policy_rollover_and_store_reserve_restores_d1(trusted_tmp: Path) -> None:
+    """Stage-2 R3 #1: crash between policy rollover (D1->D2) & store reserve recovers D1 via reconciliation."""
+    from superbrain.application import _skill_review_lifecycle as slife
+    from superbrain.application.jobs import JobService
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(dt.datetime(2026, 12, 7, 23, 55, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r3-f1"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r3-f1")
+    try:
+        store_id = rt.store.store_id
+        cred, ws, sref1, task1, seg1, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-c2r3-f1-chk", cap=1
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref1,
+            task_id=task1, segment_id=seg1, stream="s-r3f1", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        adm1 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task1, session_ref=sref1, principal=cred.principal,
+        )
+        assert adm1.admitted and adm1.job_id is not None
+
+        # Cross UTC midnight to D2 and simulate process SIGKILL right after policy rollover D1->D2
+        # before store.db job_svc.reserve_invocation runs!
+        clock.advance(dt.timedelta(minutes=15))
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+        lease1 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease1 is not None
+        jsvc.start(lease1)
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=new_id(),
+            job_id=adm1.job_id,
+            attempt=1,
+            task_id=task1,
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            utc_day="2026-12-08",
+            writer_epoch=rt.lease.epoch,
+            now=clock.now(),
+        )
+    finally:
+        rt.close()
+
+    # Reopen on D2 -> daemon reconciliation MUST restore D1 cleanly because store.db has 0 ProviderInvocation!
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        rcpt2 = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+        fp2 = _make_live_fingerprint(rcpt2)
+        svc2 = _build_skill_review_service(rt2, clock, rcpt=rcpt2, fp=fp2)
+        ks2 = StagedKernelStore(rt2.store, rt2.policy, writer_epoch=rt2.lease.epoch)
+        jsvc2 = JobService(ks2, ks2, rt2.policy, clock, writer_epoch=rt2.lease.epoch, accounting=rt2.policy)
+        slife.reconcile_pending_review_settlements(
+            review_store=svc2._review_store, policy=rt2.policy, job_svc=jsvc2, now=clock.now()
+        )
+        rec = rt2.policy.read_skill_review_invocation(adm1.job_id, 1)
+        assert rec is not None and rec.utc_day == "2026-12-07"
+        assert rt2.policy.read_skill_review_quota_status(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, utc_day="2026-12-08"
+        ).used_today == 0
+    finally:
+        rt2.close()
+
+
+def test_c2r3_f2_restore_rejects_equal_ambiguous_null_bindings(trusted_tmp: Path) -> None:
+    """Stage-2 R3 #2: equal unresolved NULL bindings across live and snapshot fail closed to history_unknown."""
+    import shutil
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_b = trusted_tmp / "sp4-c2r3-f2-b"
+    root_a = trusted_tmp / "sp4-c2r3-f2-a"
+
+    rt_init = open_kernel_job_runtime(root_b, os_, role="sp4-c2r3-f2")
+    try:
+        store_id = rt_init.store.store_id
+        chk = trusted_tmp / "sp4-c2r3-f2-chk"
+        chk.mkdir(parents=True, exist_ok=True)
+        cred = seed_principal_and_credential(
+            rt_init.policy, owner_id="dan", harness_id="claude-code", machine_id="mach-1"
+        )
+        ws = register_workspace_direct(
+            rt_init, clock, cred.principal, alias="repo-sp4", checkout_dir=chk,
+            remote="https://github.example/dan/repo-sp4.git",
+        )
+        sessions = SessionStore(rt_init.store, rt_init.policy)
+        s1 = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id="claude-code", raw_session_id="RAW-R3F2-1", now=clock.now(),
+        )
+        s2 = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id="claude-code", raw_session_id="RAW-R3F2-2", now=clock.now(),
+        )
+        t_zero = f"task-r3f2-zero-{new_id()[:6]}"
+        t_two = f"task-r3f2-two-{new_id()[:6]}"
+        ts = "2026-12-07T10:00:00Z"
+        for tid in (t_zero, t_two):
+            rt_init.store._db.execute(
+                "INSERT INTO tasks (task_id, owner_id, repo_id, checkout_id, task_state, task_state_source, "
+                "holder_session_ref, holder_principal, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 'open', 'local', NULL, NULL, ?, ?)",
+                (tid, cred.principal.owner_id, ws.repo_id, ws.checkout_id, ts, ts),
+            )
+        for idx, sref in enumerate((s1.session_ref, s2.session_ref), start=1):
+            sessions.record_session_event(
+                session_ref=sref, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t_two, producer_stream=f"str-{idx}",
+                event=CaptureEventRecord(
+                    event_id=f"evt-amb-{idx}", producer_stream=f"str-{idx}", sequence=1, harness_id="claude-code",
+                    kind="tool_call", recorded_at=ts, payload={"ok": True}, session_ref=sref,
+                ),
+                now=clock.now(),
+            )
+        rt_init.store._db.commit()
+    finally:
+        rt_init.close()
+
+    shutil.copytree(root_b, root_a)
+    rt_b = reopen_kernel_job_runtime(root_b, store_id, os_)
+    try:
+        bkp = create_store_backup(rt_b.store, os_, clock.now())
+    finally:
+        rt_b.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_a, os_) as (root, lease):
+        pol = PolicyStore.open(root, lease, os_, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(root, lease, os_, bkp, pol, clock.now(), migrations=KERNEL_STORE_MIGRATIONS)
+        finally:
+            pol.close()
+
+    rt_after = reopen_kernel_job_runtime(root_a, store_id, os_)
+    try:
+        for tid in (t_zero, t_two):
+            m = rt_after.store._db.execute(
+                "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (tid,)
+            ).fetchone()
+            assert m is not None and m[0] == "history_unknown", f"expected history_unknown for {tid}, got {m}"
+    finally:
+        rt_after.close()
+
+
+def test_c2r3_f3_policy_restore_distinct_invocation_id_records_collision(trusted_tmp: Path) -> None:
+    """Stage-2 R3 #3: distinct invocation_id on matching (job_id, attempt, scope) records collision & locks."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r3-f3"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r3-f3")
+    try:
+        store_id = rt.policy.store_id
+        rt.policy.set_skill_review_quota_config(owner_id="dan", repo_id="repo-1", enabled=True, max_reviews_per_day=10)
+        j1 = new_id()
+        inv_a = new_id()
+        inv_b = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_a, job_id=j1, attempt=1, task_id="t1",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        bkp = create_policy_backup(rt.policy, os_, clock.now())
+
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET invocation_id = ?, state = 'settled', spawned = 1, "
+            "counted = 1, cost_usd = '0.21' WHERE invocation_id = ?",
+            (inv_b, inv_a),
+        )
+        rt.policy._db.commit()
+    finally:
+        rt.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        rec = rt2.policy.read_skill_review_invocation(j1, 1)
+        assert rec is not None and rec.invocation_id == inv_a
+        conf = rt2.policy._db.execute(
+            "SELECT orig_invocation_id, cost_usd FROM skill_review_restore_conflicts WHERE job_id = ?", (j1,)
+        ).fetchone()
+        assert conf is not None and conf[0] == inv_b and conf[1] == "0.21"
+        st = rt2.policy.read_skill_review_quota_status(owner_id="dan", repo_id="repo-1", utc_day="2026-12-07")
+        assert st.locked is True and st.used_today == 2
+    finally:
+        rt2.close()
+
+
+def test_c2r3_f4_repeated_restores_dedup_conflicts_without_double_counting(trusted_tmp: Path) -> None:
+    """Stage-2 R3 #4: chained restores deduplicate conflicts by canonical identity & cross-table overlap."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r3-f4"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r3-f4")
+    try:
+        store_id = rt.policy.store_id
+        for r in ("repo-1", "repo-2"):
+            rt.policy.set_skill_review_quota_config(owner_id="dan", repo_id=r, enabled=True, max_reviews_per_day=10)
+        j_col = new_id()
+        inv_snap = new_id()
+        inv_live = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_snap, job_id=j_col, attempt=1, task_id="t-s",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        rt.policy.settle_skill_review_invocation(
+            invocation_id=inv_snap, spawned=True, counted=True, cost_usd="0.04", now=clock.now(),
+        )
+        bkp = create_policy_backup(rt.policy, os_, clock.now())
+
+        # Live collides on j_col across repo/day/inv_id
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET invocation_id = ?, repo_id = 'repo-2', utc_day = '2026-12-08', "
+            "task_id = 't-l', state = 'settled', spawned = 1, counted = 1, cost_usd = '0.19' WHERE job_id = ?",
+            (inv_live, j_col),
+        )
+        rt.policy._db.commit()
+    finally:
+        rt.close()
+
+    # Restore same backup TWICE (second restore sees live_conflicts containing inv_live),
+    # then restore a post-restore backup carrying inv_live in conflicts onto conflict-bearing live!
+    for _step in range(2):
+        clock.advance(dt.timedelta(seconds=5))
+        with maintenance_lease(root_path, os_) as (root, lease):
+            restore_policy(
+                root, lease, os_, bkp, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+            )
+
+    rt_mid = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        bkp_with_conf = create_policy_backup(rt_mid.policy, os_, clock.now())
+    finally:
+        rt_mid.close()
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp_with_conf, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        assert rt2.policy._db.execute(
+            "SELECT COUNT(*) FROM skill_review_restore_conflicts WHERE orig_invocation_id = ?", (inv_live,)
+        ).fetchone()[0] == 1
+        assert rt2.policy.read_skill_review_quota_status(
+            owner_id="dan", repo_id="repo-2", utc_day="2026-12-08"
+        ).used_today == 1
+
+        # Also create backup holding inv_live as canonical, restore bkp (so live holds inv_live in conflicts),
+        # then restore bkp_canon onto conflict-bearing live -> MUST deduplicate to used_today == 1!
+        root_canon = trusted_tmp / "sp4-c2r3-f4-canon"
+        rt_canon = open_kernel_job_runtime(root_canon, os_, role="sp4-c2r3-f4-c")
+        try:
+            bkp_canon_sid = rt_canon.policy.store_id
+            rt_canon.policy.set_skill_review_quota_config(
+                owner_id="dan", repo_id="repo-2", enabled=True, max_reviews_per_day=10
+            )
+            rt_canon.policy.reserve_skill_review_invocation(
+                invocation_id=inv_live, job_id=j_col, attempt=1, task_id="t-l",
+                owner_id="dan", repo_id="repo-2", utc_day="2026-12-08", writer_epoch=2, now=clock.now(),
+            )
+            rt_canon.policy.settle_skill_review_invocation(
+                invocation_id=inv_live, spawned=True, counted=True, cost_usd="0.19", now=clock.now(),
+            )
+            bkp_canon = create_policy_backup(rt_canon.policy, os_, clock.now())
+        finally:
+            rt_canon.close()
+    finally:
+        rt2.close()
+
+    rt2b = reopen_kernel_job_runtime(root_path, store_id, os_)
+    conf_rows = rt2b.policy._db.execute("SELECT * FROM skill_review_restore_conflicts").fetchall()
+    rt2b.close()
+    rt_c2 = reopen_kernel_job_runtime(root_canon, bkp_canon_sid, os_)
+    try:
+        for cr in conf_rows:
+            rt_c2.policy._db.execute(
+                "INSERT OR IGNORE INTO skill_review_restore_conflicts VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                cr,
+            )
+        rt_c2.policy._db.commit()
+    finally:
+        rt_c2.close()
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_canon, os_) as (root_c, lease_c):
+        restore_policy(
+            root_c,
+            lease_c,
+            os_,
+            bkp_canon,
+            store_id=bkp_canon_sid,
+            now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt3 = reopen_kernel_job_runtime(root_canon, bkp_canon_sid, os_)
+    try:
+        assert rt3.policy.read_skill_review_quota_status(
+            owner_id="dan", repo_id="repo-2", utc_day="2026-12-08"
+        ).used_today == 1
+        assert rt3.policy._db.execute(
+            "SELECT COUNT(*) FROM skill_review_restore_conflicts WHERE orig_invocation_id = ?", (inv_live,)
+        ).fetchone()[0] == 0
+    finally:
+        rt3.close()
+
+
+def test_c2r3_f5_conflict_resolver_checks_marker_kind_scope_and_terminal_job_state(trusted_tmp: Path) -> None:
+    """Stage-2 R3 #5: conflict resolver verifies full marker kind/scope/digest & terminal job state."""
+    from superbrain.application import _skill_review_preflight as spreflight
+    from superbrain.core.kernel import JobOutcome, JobSpec
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r3-f5"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r3-f5")
+    try:
+        cred, ws, s1, t1, seg1, rcpt = _seed_review_workspace(rt, clock, trusted_tmp / "sp4-c2r3-f5-chk1")
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=s1,
+            task_id=t1, segment_id=seg1, stream="s-r3f5-1", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        fp = _make_live_fingerprint(rcpt)
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+
+        # Case A: Marker points to a SUCCEEDED job whose kind != 'skill_review' -> NEVER already_succeeded!
+        from superbrain.application.jobs import JobService
+
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch)
+        other_spec = JobSpec(
+            kind="skill_submit", owner_id=cred.principal.owner_id, payload=b"{}",
+            repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+        )
+        ks.stage_blob(other_spec.payload)
+        j_other = ks.transact(lambda tx: jsvc.enqueue(tx, other_spec))
+        lease_o = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_submit",))
+        assert lease_o is not None
+        jsvc.start(lease_o)
+        jsvc.complete(lease_o, JobOutcome.success())
+        rt.store._db.execute(
+            "INSERT INTO skill_review_windows (job_id, task_id, window_no, owner_id, repo_id, checkout_id, "
+            "session_ref, principal_id, trigger_source, source_window_digest, event_refs_json, "
+            "request_payload_digest, status, created_at, updated_at) "
+            "VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'auto', 'sha256:bad', '[]', 'sha256:req', "
+            "'succeeded_no_candidate', '2026-12-07T10:00:00Z', '2026-12-07T10:00:00Z')",
+            (j_other.job_id, t1, cred.principal.owner_id, ws.repo_id, ws.checkout_id, s1, cred.principal.principal_id),
+        )
+        rt.store._db.execute(
+            "INSERT INTO skill_review_markers (task_id, owner_id, repo_id, checkout_id, session_ref, "
+            "principal_id, marker_kind, job_id, source_window_digest, restore_epoch, recorded_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'succeeded_no_candidate', ?, 'sha256:bad', 0, '2026-12-07T10:00:00Z')",
+            (t1, cred.principal.owner_id, ws.repo_id, ws.checkout_id, s1, cred.principal.principal_id, j_other.job_id),
+        )
+        rt.store._db.commit()
+        binding1 = svc._review_store.resolve_task_session_binding(task_id=t1)
+        assert binding1 is not None
+        res_a = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t1, binding=binding1, win_digest="sha256:bad",
+            )
+        )
+        assert res_a is not None and res_a.status == "result_lost"
+
+        # Case B: slot.last_terminal_job_id points to a job still in active RUNNING state -> NEVER reused_terminal!
+        cred2, ws2, s2, t2, seg2, _ = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-c2r3-f5-chk2", alias="repo-r3f5-2", raw_sid="RAW-R3F5-2"
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+            principal_id=cred2.principal.principal_id, session_ref=s2,
+            task_id=t2, segment_id=seg2, stream="s-r3f5-2", seq=1,
+            payload={"tool": "Edit", "signal": "error_fixed"},
+        )
+        adm2 = svc.trigger_post_session_review(
+            owner_id=cred2.principal.owner_id, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+            task_id=t2, session_ref=s2, principal=cred2.principal,
+        )
+        assert adm2.admitted and adm2.job_id is not None
+        l2 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert l2 is not None and l2.job_id == adm2.job_id
+        jsvc.start(l2)
+        binding2 = svc._review_store.resolve_task_session_binding(task_id=t2)
+        assert binding2 is not None
+        win2 = svc._review_store.read_window_by_job(adm2.job_id)
+        assert win2 is not None
+        # Point last_terminal_job_id at running adm2.job_id: mismatched window status, then matching 'discarded'
+        rt.store._db.execute(
+            "UPDATE skill_review_slots SET active_job_id = NULL, last_window_no = 1, "
+            "last_terminal_outcome = 'discarded', last_terminal_job_id = ? WHERE task_id = ?",
+            (adm2.job_id, t2),
+        )
+        rt.store._db.commit()
+        res_b = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred2.principal.owner_id, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+                task_id=t2, binding=binding2, win_digest=win2.source_window_digest,
+            )
+        )
+        assert res_b is None
+        rt.store._db.execute(
+            "UPDATE skill_review_windows SET status = 'discarded' WHERE job_id = ?", (adm2.job_id,)
+        )
+        rt.store._db.commit()
+        res_b2 = ks.transact(
+            lambda tx: spreflight.resolve_admission_revision_conflict(
+                svc._review_store, tx, trigger_source="manual",
+                owner_id=cred2.principal.owner_id, repo_id=ws2.repo_id, checkout_id=ws2.checkout_id,
+                task_id=t2, binding=binding2, win_digest=win2.source_window_digest,
+            )
+        )
+        assert res_b2 is None
+    finally:
+        rt.close()
+
+

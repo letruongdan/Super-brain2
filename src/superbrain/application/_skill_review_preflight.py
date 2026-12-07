@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
 from superbrain.application import _skill_review_lifecycle as slife
+from superbrain.application._skill_review_conflicts import (
+    SkillReviewAdmissionResult,
+    _eval_active_slot,
+    _match_terminal_slot_outcome,
+    resolve_admission_revision_conflict,
+)
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     JobState,
     ObjectRef,
@@ -20,7 +24,6 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.improvement.admission import (
     MAX_REVIEW_WINDOWS_PER_TASK,
-    SKILL_REVIEW_JOB_KIND,
     has_w2_qualifying_signal,
     map_fallback_reason_to_wire,
     utc_day_for,
@@ -29,41 +32,11 @@ from superbrain.domain.improvement.review_input import (
     compute_review_window_digest,
     verify_review_profile_receipt,
 )
-from superbrain.ports._skill_review_store import (
-    ExposedReviewEvent,
-    SkillReviewSlotRow,
-    SkillReviewStorePort,
-    TaskBindingInfo,
-)
+from superbrain.ports._skill_review_store import ExposedReviewEvent, TaskBindingInfo
 from superbrain.ports.continuity import RecipientProfile, SessionState
-from superbrain.ports.kernel import KernelTx
 
 if TYPE_CHECKING:
     from superbrain.application.skill_review import SkillReviewService
-
-
-@dataclass(frozen=True)
-class SkillReviewAdmissionResult:
-    """Typed outcome of unified automatic or manual ``skill_review`` admission."""
-
-    admitted: bool
-    status: Literal[
-        "admitted",
-        "reused_active",
-        "reused_terminal",
-        "already_succeeded",
-        "result_lost",
-        "blocked_history_unknown",
-        "blocked_discarded",
-        "pending_fallback",
-        "slot_busy",
-    ]
-    reason_code: str
-    job_id: str | None = None
-    job_state: JobState | None = None
-    window_no: int | None = None
-    window_digest: str | None = None
-    fallback: dict[str, JsonValue] | None = None
 
 
 def gate_o9_profile(svc: SkillReviewService, now: datetime) -> str | None:
@@ -117,167 +90,6 @@ def evaluate_blocking_reason(
         return "profile_unverified"
     if not verify_matching_recipient(svc, segment_profiles):
         return "no_valid_recipient"
-    return None
-
-
-def _match_active_slot_outcome(
-    *,
-    slot: SkillReviewSlotRow,
-    active_job_kind: str,
-    active_job_scope: tuple[str, str | None, str | None],
-    active_job_state: JobState,
-    active_job_id: str,
-    active_win_binding: tuple[str, str, str, str, str] | None,
-    active_win_digest: str | None,
-    trigger_source: str,
-    owner_id: str,
-    repo_id: str,
-    checkout_id: str,
-    expected_binding: tuple[str, str, str, str, str],
-    win_digest: str,
-) -> tuple[bool, SkillReviewAdmissionResult | None]:
-    """Return ``(binding_ok, admission_result_or_none)`` enforcing identical active-slot invariants."""
-    binding_ok = (
-        active_job_kind == SKILL_REVIEW_JOB_KIND
-        and active_job_scope == (owner_id, repo_id, checkout_id)
-        and active_win_binding == expected_binding
-        and active_win_digest == slot.active_window_digest
-    )
-    if not binding_ok:
-        return False, None
-    if trigger_source == "manual" or slot.active_window_digest == win_digest:
-        return True, SkillReviewAdmissionResult(
-            admitted=False,
-            status="reused_active",
-            reason_code="active_slot_reused",
-            job_id=active_job_id,
-            job_state=active_job_state,
-            window_no=slot.active_window_no,
-            window_digest=slot.active_window_digest,
-        )
-    return True, SkillReviewAdmissionResult(
-        admitted=False,
-        status="slot_busy",
-        reason_code="active_slot_occupied",
-        job_id=active_job_id,
-        job_state=active_job_state,
-        window_no=slot.active_window_no,
-        window_digest=slot.active_window_digest,
-    )
-
-
-def resolve_admission_revision_conflict(
-    review_store: SkillReviewStorePort,
-    tx: KernelTx,
-    *,
-    trigger_source: Literal["auto", "manual"],
-    owner_id: str,
-    repo_id: str,
-    checkout_id: str,
-    task_id: str,
-    binding: TaskBindingInfo,
-    win_digest: str,
-) -> SkillReviewAdmissionResult | None:
-    """Resolve concurrent ``REVISION_CONFLICT`` identically for direct service and MCP ``_apply`` paths."""
-    expected_binding = (
-        binding.owner_id,
-        binding.repo_id,
-        binding.checkout_id,
-        binding.session_ref,
-        binding.principal_id,
-    )
-    marker = review_store.tx_read_marker(tx, task_id)
-    if marker is not None:
-        if marker.marker_kind == "history_unknown":
-            return SkillReviewAdmissionResult(
-                admitted=False, status="blocked_history_unknown", reason_code="skill_review_history_unknown"
-            )
-        m_job = None if marker.job_id is None else tx.read_job(marker.job_id)
-        m_win = None if marker.job_id is None else review_store.tx_read_window_by_job(tx, marker.job_id)
-        if (
-            m_job is not None
-            and m_job.state is JobState.SUCCEEDED
-            and m_win is not None
-            and m_win.status == marker.marker_kind
-        ):
-            return SkillReviewAdmissionResult(
-                admitted=False,
-                status="already_succeeded",
-                reason_code=marker.marker_kind,
-                job_id=marker.job_id,
-                job_state=JobState.SUCCEEDED,
-                window_no=m_win.window_no,
-                window_digest=marker.source_window_digest,
-            )
-        return SkillReviewAdmissionResult(
-            admitted=False,
-            status="result_lost",
-            reason_code="skill_review_result_lost",
-            job_id=marker.job_id,
-            job_state=None if m_job is None else m_job.state,
-            window_digest=marker.source_window_digest,
-        )
-
-    slot = review_store.tx_read_slot_for_reuse(tx, task_id)
-    if slot is None:
-        return None
-    slot_binding = (slot.owner_id, slot.repo_id, slot.checkout_id, slot.session_ref, slot.principal_id)
-    if slot_binding != expected_binding:
-        return None
-    if slot.active_job_id is not None:
-        active_job = tx.read_job(slot.active_job_id)
-        active_win = review_store.tx_read_window_by_job(tx, slot.active_job_id)
-        if active_job is not None and active_job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
-            win_binding = (
-                None
-                if active_win is None
-                else (
-                    active_win.owner_id,
-                    active_win.repo_id,
-                    active_win.checkout_id,
-                    active_win.session_ref,
-                    active_win.principal_id,
-                )
-            )
-            ok, res = _match_active_slot_outcome(
-                slot=slot,
-                active_job_kind=active_job.kind,
-                active_job_scope=(active_job.owner_id, active_job.repo_id, active_job.checkout_id),
-                active_job_state=active_job.state,
-                active_job_id=active_job.job_id,
-                active_win_binding=win_binding,
-                active_win_digest=None if active_win is None else active_win.source_window_digest,
-                trigger_source=trigger_source,
-                owner_id=owner_id,
-                repo_id=repo_id,
-                checkout_id=checkout_id,
-                expected_binding=expected_binding,
-                win_digest=win_digest,
-            )
-            return res if ok else None
-    if slot.last_terminal_job_id is not None and slot.last_terminal_outcome in ("discarded", "cancelled"):
-        last_win = review_store.tx_read_window_by_job(tx, slot.last_terminal_job_id)
-        if (
-            last_win is not None
-            and last_win.source_window_digest == win_digest
-            and (last_win.owner_id, last_win.repo_id, last_win.checkout_id, last_win.session_ref, last_win.principal_id)
-            == expected_binding
-        ):
-            term_job = tx.read_job(last_win.job_id)
-            if (
-                term_job is not None
-                and term_job.kind == SKILL_REVIEW_JOB_KIND
-                and (term_job.owner_id, term_job.repo_id, term_job.checkout_id) == (owner_id, repo_id, checkout_id)
-            ):
-                return SkillReviewAdmissionResult(
-                    admitted=False,
-                    status="reused_terminal",
-                    reason_code=f"terminal_{slot.last_terminal_outcome}",
-                    job_id=term_job.job_id,
-                    job_state=term_job.state,
-                    window_no=last_win.window_no,
-                    window_digest=win_digest,
-                )
     return None
 
 
@@ -458,25 +270,10 @@ def preflight_review(
         active_job = ks.transact(lambda tx: tx.read_job(slot.active_job_id or ""))
         active_win = svc._review_store.read_window_by_job(slot.active_job_id)
         if active_job is not None and active_job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
-            win_binding = (
-                None
-                if active_win is None
-                else (
-                    active_win.owner_id,
-                    active_win.repo_id,
-                    active_win.checkout_id,
-                    active_win.session_ref,
-                    active_win.principal_id,
-                )
-            )
-            ok, outcome = _match_active_slot_outcome(
+            ok, outcome = _eval_active_slot(
                 slot=slot,
-                active_job_kind=active_job.kind,
-                active_job_scope=(active_job.owner_id, active_job.repo_id, active_job.checkout_id),
-                active_job_state=active_job.state,
-                active_job_id=active_job.job_id,
-                active_win_binding=win_binding,
-                active_win_digest=None if active_win is None else active_win.source_window_digest,
+                active_job=active_job,
+                active_win=active_win,
                 trigger_source=trigger_source,
                 owner_id=owner_id,
                 repo_id=repo_id,
@@ -507,30 +304,20 @@ def preflight_review(
     if slot is not None and slot.last_terminal_outcome is not None:
         if slot.last_terminal_job_id is not None and slot.last_terminal_outcome in ("discarded", "cancelled"):
             last_win = svc._review_store.read_window_by_job(slot.last_terminal_job_id)
-            if (
-                last_win is not None
-                and last_win.source_window_digest == win_digest
-                and (
-                    last_win.owner_id,
-                    last_win.repo_id,
-                    last_win.checkout_id,
-                    last_win.session_ref,
-                    last_win.principal_id,
-                )
-                == expected_binding
-            ):
-                ks, _ = svc._ensure_kernel()
-                term_job = ks.transact(lambda tx: tx.read_job(last_win.job_id))
-                if term_job is not None:
-                    return SkillReviewAdmissionResult(
-                        admitted=False,
-                        status="reused_terminal",
-                        reason_code=f"terminal_{slot.last_terminal_outcome}",
-                        job_id=term_job.job_id,
-                        job_state=term_job.state,
-                        window_no=last_win.window_no,
-                        window_digest=win_digest,
-                    ), None
+            ks, _ = svc._ensure_kernel()
+            term_job = None if last_win is None else ks.transact(lambda tx: tx.read_job(last_win.job_id))
+            matched_term = _match_terminal_slot_outcome(
+                slot=slot,
+                last_win=last_win,
+                term_job=term_job,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                checkout_id=checkout_id,
+                expected_binding=expected_binding,
+                win_digest=win_digest,
+            )
+            if matched_term is not None:
+                return matched_term, None
         if slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK:
             return SkillReviewAdmissionResult(
                 admitted=False, status="blocked_discarded", reason_code="max_windows_reached"
@@ -577,3 +364,15 @@ def preflight_review(
         return fb_res, None
 
     return None, (binding, window_no, exposed, win_digest)
+
+
+__all__ = [
+    "SkillReviewAdmissionResult",
+    "evaluate_blocking_reason",
+    "gate_o9_profile",
+    "preflight_review",
+    "record_and_build_fallback",
+    "resolve_admission_revision_conflict",
+    "verify_matching_recipient",
+]
+

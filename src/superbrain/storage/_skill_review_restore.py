@@ -67,6 +67,11 @@ def _collect_task_bindings(db: sqlite3.Connection) -> dict[str, TaskBindingTuple
     return bindings
 
 
+def _is_resolved_binding(b: TaskBindingTuple | None) -> bool:
+    """Return True iff authoritative ``tasks``/unique event records unambiguously resolve session and principal."""
+    return b is not None and bool(b[5]) and bool(b[6])
+
+
 def _collect_slot_window_task_meta(db: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str]]:
     """Collect fallback display metadata for orphan slot/window rows absent from ``tasks``."""
     meta: dict[str, tuple[str, str, str, str, str]] = {}
@@ -311,7 +316,7 @@ class SkillReviewRestoreStageHook:
                 staged_b = bindings.get(tid)
                 verified_in_live = (
                     not live_lost
-                    and staged_b is not None
+                    and _is_resolved_binding(staged_b)
                     and live_bindings.get(tid) == staged_b
                 )
                 born_epoch = live_epochs.get(tid, staged_epochs.get(tid, 0))

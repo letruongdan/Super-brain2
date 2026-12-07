@@ -513,3 +513,124 @@
 - **Minor A (`_skill_review_schema.py` `settlement_json`):** Added defensive `PRAGMA table_info(skill_review_windows)` -> `ALTER TABLE skill_review_windows ADD COLUMN settlement_json TEXT` migration guard in `apply_store_v14` for any pre-existing unmerged `v14` dev DBs.
 - **Minor B (`_skill_review_tx.py` `_tx_check_succeed_preconditions`):** When `tasks.holder_session_ref IS NULL`, added `session_task_events` link verification requiring `(win.task_id, win.session_ref)` presence (matching `resolve_task_session_binding`) so null-holder tasks without a matching session binding fail closed with `"binding_mismatch"`.
 
+---
+
+## 6. Stage-2 Codex Review R3 `#333` 3-Part Fix Notes (`#1`–`#5` + Minors)
+
+### Stage-2 R3 `#1` [Critical] — Durable Pending-Rollover Recovery Across Crash Between `policy.db` and `store.db`
+
+1. **Invariant:** An attempt's quota day may advance only if the paired provider reservation commits, or if durable recovery can restore the previous `utc_day`.
+2. **Sibling sweep:** Checked `reserve_provider_invocation_and_quota`, `_reconcile_pending_rollovers`, and `reconcile_pending_review_settlements` (`src/superbrain/application/_skill_review_lifecycle.py`), `reserve_skill_review_invocation`, `rollback_skill_review_rollover`, `confirm_skill_review_rollover`, `list_pending_rollover_invocations`, `recover_stale_skill_review_invocations`, and `settle_skill_review_invocation` (`src/superbrain/storage/_policy_skill_review.py`), `_ensure_rollover_cols` (`_policy_skill_review_schema.py`), `SkillReviewPolicyRestoreStageHook.on_stage_policy` (`_policy_skill_review_restore.py`), and `reconcile_skill_review_for_runtime` (`_daemon_handoff_factory.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `fixed here` | `policy.reserve_skill_review_invocation` persists `pending_rollover_utc_day = COALESCE(pending_rollover_utc_day, D1)` and `pending_rollover_writer_epoch` in SQLite before `job_svc.reserve_invocation`; on crash recovery `_reconcile_pending_rollovers` restores `D1` if `p_provider_invocations_state` lacks `(job_id, attempt)` or confirms `D2` (`confirm_skill_review_rollover`) if `store.db` committed. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | `SkillReviewPolicyRestoreStageHook.on_stage_policy` locks both `utc_day` and `pending_rollover_utc_day` whenever a backup captures a mid-rollover `reserved` row and clears transient pending fields upon moving snapshot holds to `outcome_unknown`. |
+| 3. Old binaries, old data, version fences | `fixed here` | Added `pending_rollover_utc_day` & `pending_rollover_writer_epoch` inside `_policy_skill_review_schema.py` (`apply_policy_v11`) plus `_ensure_rollover_cols` `ALTER TABLE` guard for pre-existing unmerged `v11` dev DBs and `_inv_select_cols` fallback on read paths. |
+| 4. Every path to the same invariant | `fixed here` | Covered runtime startup (`reconcile_skill_review_for_runtime -> reconcile_pending_review_settlements`), same-epoch `reserve_provider_invocation_and_quota` retries (auto-healing stale unbacked pending rollovers before reserving), and standalone `recover_stale_skill_review_invocations` (`attempt=1` without `accounting_invocations` restores `D1` before marking stale holds). |
+| 5. Concurrency, shutdown and cutoffs | `holds` | `reserve`, `confirm`, `rollback`, and `recover` execute inside `with self._immediate()` transactions. |
+| 6. Authority, identity and scope | `holds` | Confirm and rollback statements filter by exact `invocation_id` and `state = 'reserved' AND spawned = 0 AND cost_usd = 'unknown'`. |
+| 7. Fail closed at limits and on the unknown | `holds` | Unbacked `D2` rollovers never remain charged against `D2`, while backed rollovers keep `D2` quota and transition cleanly under stale-epoch crash recovery. |
+| 8. What actually left, and to whom | `not applicable` | Reason: recovery synchronizes local `policy.db` and `store.db` reservation state prior to external provider execution. |
+| 9. The world outside the daemon | `holds` | Persisted rollover intent survives full OS process death (`SIGKILL`/restart) across reopened `DataRoot` runtimes. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r3_f1_crash_between_policy_rollover_and_store_reserve_restores_d1`; mutant `MC2R3_1_reconcile_skip_rollover_recovery` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Satisfies §19 #4 pre-send reservation and UTC-day isolation on crash. |
+
+---
+
+### Stage-2 R3 `#2` [Important] — Fail Closed on Equal Unresolved/Ambiguous Null Bindings During Store Restore
+
+1. **Invariant:** Restore may treat a task binding as verified only when authoritative records resolve its session/principal unambiguously.
+2. **Sibling sweep:** Checked `_collect_task_bindings`, `_is_resolved_binding`, and `SkillReviewRestoreStageHook.on_stage_store` (`src/superbrain/storage/_skill_review_restore.py`), and `resolve_task_session_binding` (`_skill_review_store.py`). Checked `resolve_task_session_binding`: already returns `None` whenever `eff_sref` or `sessions.principal_id` cannot be resolved.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Runs inside `restore_store`'s atomic staged transaction before opening queue or runtime. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Added `_is_resolved_binding(b)` requiring both `eff_sref` and `eff_prin` (`b[5]` & `b[6]`) to be non-empty strings before `live_bindings.get(tid) == staged_b` can mark `verified_in_live=True`. |
+| 3. Old binaries, old data, version fences | `holds` | Handles both legacy schemas (`tasks` without `session_task_events`) and multi-session tasks identically. |
+| 4. Every path to the same invariant | `fixed here` | Rejects `0` `session_task_events` (`eff_sref is None`), `>=2` distinct `session_task_events` (`len(erows) == 1` false -> `eff_sref is None`), and missing `sessions.principal_id` (`eff_prin is None`) even when `live_db` and `staged_db` share the same ambiguity. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Executes under exclusive maintenance `WriterLease` during restore. |
+| 6. Authority, identity and scope | `fixed here` | Prevents `None == None` tuple equality from verifying unattributed or multiply-attached tasks as clean. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Unresolved or ambiguous null task bindings unconditionally receive `history_unknown`. |
+| 8. What actually left, and to whom | `not applicable` | Reason: restore hook tags local `skill_review_markers` without sending outbound messages. |
+| 9. The world outside the daemon | `holds` | Operates on physical backup vs live SQLite snapshots via `open_readonly`. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r3_f2_restore_rejects_equal_ambiguous_null_bindings`; mutant `MC2R3_2_restore_allow_unresolved_binding` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§8.10:905` fail-closed restore rule. |
+
+---
+
+### Stage-2 R3 `#3` [Important] — Require Durable `invocation_id` Agreement for Policy Restore In-Place Merge
+
+1. **Invariant:** Restore may merge invocation records in place only when their durable `invocation_id` also agrees.
+2. **Sibling sweep:** Checked `_merge_live_invocation_row` (both same-day merge and `valid_rollover_merge` branches) and `_upsert_conflict_row` (`src/superbrain/storage/_policy_skill_review_restore.py`), plus `_query_quota_status_conn` (`_policy_skill_review.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Runs inside `_policy_restore.py`'s atomic `BEGIN IMMEDIATE` transaction. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Added `str(key_match[0]) == inv_id` to `same_identity_entity`, covering both same-day and unspawned UTC-rollover merges so distinct `invocation_id`s never overwrite each other in place. |
+| 3. Old binaries, old data, version fences | `holds` | Preserves existing `PRIMARY KEY (invocation_id)` and `UNIQUE (job_id, attempt)` schema contracts. |
+| 4. Every path to the same invariant | `fixed here` | Both same-day merges and rollover merges check `same_identity_entity`, routing any `invocation_id` mismatch to `_upsert_conflict_row(..., conflict_reason="invocation_id_mismatch")`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Single-writer maintenance lease during restore. |
+| 6. Authority, identity and scope | `fixed here` | Keeps snapshot `invocation_id` intact in `skill_review_invocations` and preserves distinct live `invocation_id` usage separately in `skill_review_restore_conflicts`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Locks affected `(owner_id, repo_id, utc_day)` scopes via `skill_review_accounting_locks` on any `invocation_id_mismatch`. |
+| 8. What actually left, and to whom | `not applicable` | Reason: local `policy.db` merge logic without outbound egress. |
+| 9. The world outside the daemon | `holds` | Executed across real backup/live SQLite files under `restore_policy`. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r3_f3_policy_restore_distinct_invocation_id_records_collision`; mutant `MC2R3_3_policy_restore_ignore_inv_id_mismatch` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `Stage-2 R2 #3` identity alignment between `store.db` and `policy.db`. |
+
+---
+
+### Stage-2 R3 `#4` [Important] — Canonical Conflict Deduplication Across Repeated & Cross-Table Restores
+
+1. **Invariant:** Carrying forward invocation history across repeated restores must deduplicate conflicts by canonical invocation identity/scope rather than synthetic `conflict_id` so quota is never double-counted.
+2. **Sibling sweep:** Checked `_canonical_conflict_id`, `_upsert_conflict_row`, and `SkillReviewPolicyRestoreStageHook.on_stage_policy` (`src/superbrain/storage/_policy_skill_review_restore.py`), `_ensure_restore_conflicts_table` (`_policy_skill_review_schema.py`), and `_query_quota_status_conn` (`_policy_skill_review.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Upserts and cross-table dedup cleanup execute inside `_policy_restore.py`'s atomic transaction. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Replaced random `new_id()` conflict IDs with deterministic SHA-256 `_canonical_conflict_id` over `(orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day)` with monotonic `ON CONFLICT(conflict_id) DO UPDATE`, plus canonical cross-table dedup against `skill_review_invocations`. |
+| 3. Old binaries, old data, version fences | `fixed here` | Re-hashing carried-forward `live_conflicts` rows through `_upsert_conflict_row` normalizes any prior UUID-keyed conflict rows onto canonical SHA-256 keys during restore. |
+| 4. Every path to the same invariant | `fixed here` | Deduplicates both live-collision conflicts vs snapshot conflicts AND carried-forward conflicts vs canonical `skill_review_invocations` rows (both at `_upsert_conflict_row` entry and via post-merge cleanup). |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Executed under exclusive maintenance `WriterLease`. |
+| 6. Authority, identity and scope | `holds` | Exact `(orig_invocation_id, job_id, attempt, owner_id, repo_id)` scoping prevents unrelated scopes from colliding while eliminating double-counts for the same logical invocation. |
+| 7. Fail closed at limits and on the unknown | `holds` | Scopes remain locked in `skill_review_accounting_locks` while counts stay monotonically accurate (`used_today == 1`, never `2` or `3`). |
+| 8. What actually left, and to whom | `not applicable` | Reason: local `policy.db` carry-forward deduplication without outbound payloads. |
+| 9. The world outside the daemon | `holds` | Verified over repeated `create_policy_backup` + `restore_policy` filesystem round-trips. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r3_f4_repeated_restores_dedup_conflicts_without_double_counting`; mutant `MC2R3_4_policy_restore_random_conflict_id` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches §19 #4 non-inflationary quota carry-forward on policy restore. |
+
+---
+
+### Stage-2 R3 `#5` [Important] — Full Marker Kind/Scope/Binding/Revision & Terminal Job-State Checks in Conflict Resolver
+
+1. **Invariant:** Admission may return a reused job ID only after verifying its job kind, scope, task binding, terminal/succeeded state consistency, and window/marker identity.
+2. **Sibling sweep:** Checked `resolve_admission_revision_conflict`, `_match_terminal_slot_outcome`, `_eval_active_slot`, and `_match_active_slot_outcome` (`src/superbrain/application/_skill_review_conflicts.py`), `preflight_review` (`_skill_review_preflight.py`), `verify_marker_intact` / `verify_marker_intact_conn` (`_skill_review_store.py`), `tx_verify_marker_intact` (`_skill_review_tx.py`), and `SkillReviewService` / `prepare_mcp_request_improvement`.
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Runs inside `KernelTx` (`tx_verify_marker_intact`, `tx_read_window_by_job`, `tx.read_job`) with consistent transactional snapshot state. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Corrupt, wrong-kind, or unlinked post-restore markers fall through cleanly to `result_lost` rather than false `already_succeeded`. |
+| 3. Old binaries, old data, version fences | `holds` | Exposed `tx_verify_marker_intact` on `SkillReviewStorePort` / `SkillReviewStoreAdapter` sharing exact SQL logic with `verify_marker_intact`. |
+| 4. Every path to the same invariant | `fixed here` | Unified `preflight_review` and `resolve_admission_revision_conflict` onto shared `verify_marker_intact_conn` (marker checks) and `_match_terminal_slot_outcome` / `_eval_active_slot` (terminal & active slot checks). |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Terminal reuse requires BOTH `last_win.status == slot.last_terminal_outcome` AND `term_job.state in TERMINAL_JOB_STATES`, rejecting active/inconsistent slot states even mid-race. |
+| 6. Authority, identity and scope | `fixed here` | Enforces marker 5-tuple binding, `job.kind == 'skill_review'`, `job` `(owner_id, repo_id, checkout_id)`, `window` 5-tuple binding, `source_window_digest`, and `skill_revisions` presence before returning `already_succeeded`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Marker binding conflicts and terminal state/window mismatches fail closed (`return None -> REVISION_CONFLICT`), while lost/wrong-kind marker jobs report `result_lost`. |
+| 8. What actually left, and to whom | `holds` | Never leaks non-`skill_review` or cross-scope job IDs as reused review results. |
+| 9. The world outside the daemon | `not applicable` | Reason: validates committed local store metadata inside SQLite transactions. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r3_f5_conflict_resolver_checks_marker_kind_scope_and_terminal_job_state`; mutants `MC2R3_5a_conflict_resolver_skip_marker_intact` and `MC2R3_5b_conflict_resolver_skip_terminal_state` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§8.10:895,901-903` marker & terminal retry invariants. |
+
+---
+
+### Stage-2 R3 Minors (`Fixed Here`)
+
+- **Minor 1 (`_skill_review_store.py` / `_skill_review_tx.py` `settlement_matches`):** Replaced raw JSON string equality (`win.settlement_json == settlement_payload`) with decoded canonical field matching (`settlement_matches`) verifying `attempt`, `spawned`, `counted`, `cost_usd`, and requested transition metadata.
+- **Minor 2 (`_skill_review_lifecycle.py` `reconcile_pending_review_settlements`):** Restricted `needs_prov` unknown-cost replay condition strictly to `st is InvocationState.OUTCOME_UNKNOWN and t_cost != "unknown"` (never re-selecting already-settled `InvocationState.SETTLED` windows).
+- **Minor 3 (`_skill_review_store.py` `tx_check_succeed_preconditions`):** When `tasks.holder_session_ref IS NULL`, fails closed (`"binding_mismatch"`) if `session_task_events` table is absent as well as when `(win.task_id, win.session_ref)` link is missing.
+
+

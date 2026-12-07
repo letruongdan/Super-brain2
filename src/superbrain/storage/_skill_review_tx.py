@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import sqlite3
 from collections.abc import Callable
 from datetime import datetime
 
@@ -32,7 +31,15 @@ from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import db_of
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage._skill_review_restore import MARKER_COLS
-from superbrain.storage._skill_review_store import _decode_slot, _ro_conn, decode_marker, decode_window
+from superbrain.storage._skill_review_store import (
+    _decode_slot,
+    _ro_conn,
+    decode_marker,
+    decode_window,
+    matches_terminal_retry,
+    tx_check_succeed_preconditions,
+    verify_marker_intact_conn,
+)
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -77,6 +84,10 @@ def tx_read_marker(tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None:
         return None
     row = db.execute(f"SELECT {MARKER_COLS} FROM skill_review_markers WHERE task_id = ?", (task_id,)).fetchone()
     return None if row is None else decode_marker(tuple(row))
+
+
+def tx_verify_marker_intact(tx: KernelTx, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]:
+    return verify_marker_intact_conn(db_of(tx), marker)
 
 
 def tx_admit_review_window(
@@ -200,100 +211,6 @@ def tx_admit_review_window(
     return job_ref
 
 
-def _tx_check_succeed_preconditions(
-    db: sqlite3.Connection, win: SkillReviewWindowRow, policy: PolicyStore | None
-) -> str | None:
-    """Re-verify §8.10:899 preconditions inside commit tx before writing a ``SUCCEEDED`` marker."""
-    if has_table(db, "tasks"):
-        trow = db.execute(
-            "SELECT owner_id, repo_id, checkout_id, holder_session_ref, holder_principal FROM tasks WHERE task_id = ?",
-            (win.task_id,),
-        ).fetchone()
-        if trow is None or (str(trow[0]), str(trow[1]), str(trow[2])) != (win.owner_id, win.repo_id, win.checkout_id):
-            return "binding_mismatch"
-        if trow[3] is not None:
-            if str(trow[3]) != win.session_ref:
-                return "binding_mismatch"
-        elif has_table(db, "session_task_events"):
-            ste = db.execute(
-                "SELECT 1 FROM session_task_events WHERE task_id = ? AND session_ref = ? LIMIT 1",
-                (win.task_id, win.session_ref),
-            ).fetchone()
-            if ste is None:
-                return "binding_mismatch"
-        if trow[4] is not None and str(trow[4]) != win.principal_id:
-            return "binding_mismatch"
-    if has_table(db, "sessions"):
-        srow = db.execute(
-            "SELECT principal_id, state, repo_id, checkout_id FROM sessions WHERE session_ref = ?",
-            (win.session_ref,),
-        ).fetchone()
-        if srow is None or (str(srow[0]), str(srow[2]), str(srow[3])) != (
-            win.principal_id,
-            win.repo_id,
-            win.checkout_id,
-        ):
-            return "binding_mismatch"
-        if str(srow[1]) not in ("ended", "in_progress_unknown"):
-            return "session_reopened"
-    if has_table(db, "skill_submission_outcomes") and has_table(db, "episodes"):
-        s_rows = db.execute(
-            "SELECT s.payload_json FROM skill_submission_outcomes AS s "
-            "JOIN episodes AS e ON e.episode_id = s.episode_id "
-            "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
-            (win.task_id, win.owner_id),
-        ).fetchall()
-        for (raw_json,) in s_rows:
-            parsed = json.loads(str(raw_json))
-            if isinstance(parsed, dict) and parsed.get("status") == "stored" and parsed.get("skill_ref") is not None:
-                return "agent_already_submitted_skill"
-    if policy is not None:
-        rp = policy.snapshot().repo_policies.get(win.repo_id)
-        if rp is None or rp.owner_id != win.owner_id or not rp.manual_submission_enabled:
-            return "blocked_by_policy"
-        if not rp.post_session_review_enabled:
-            return "flag_disabled"
-    return None
-
-
-_COERCED_DISCARD_REASONS: frozenset[str] = frozenset(
-    {
-        "binding_mismatch",
-        "session_reopened",
-        "agent_already_submitted_skill",
-        "blocked_by_policy",
-        "flag_disabled",
-    }
-)
-
-
-def _matches_terminal_retry(
-    win: SkillReviewWindowRow,
-    *,
-    jstate: JobState,
-    window_status: str,
-    job_state: JobState,
-    terminal_reason: str | None,
-    result_ref: SkillRef | None,
-    settlement_payload: str,
-) -> bool:
-    if win.settlement_json != settlement_payload:
-        return False
-    if win.status == window_status and win.terminal_reason == terminal_reason and jstate == job_state:
-        if win.result_ref == result_ref:
-            return True
-    if (
-        job_state is JobState.SUCCEEDED
-        and jstate is JobState.CANCELLED
-        and (
-            (win.status == "cancelled" and win.terminal_reason == "marker_superseded")
-            or (win.status == "discarded" and win.terminal_reason in _COERCED_DISCARD_REASONS)
-        )
-    ):
-        return True
-    return False
-
-
 def tx_finish_review_window(
     tx: KernelTx,
     store: Store,
@@ -346,39 +263,37 @@ def tx_finish_review_window(
         if expected_writer_epoch is not None and expected_lease.writer_epoch != expected_writer_epoch:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "lease writer_epoch mismatch")
 
-    settlement_payload = json.dumps(
-        {
-            "attempt": jrow.attempt,
-            "spawned": spawned,
-            "counted": counted,
-            "cost_usd": cost_usd,
-            "req_status": window_status,
-            "req_job_state": job_state.value,
-            "req_reason": terminal_reason,
-            "req_result": None
-            if result_ref is None
-            else {
-                "skill_id": result_ref.skill_id,
-                "revision_epoch": result_ref.revision_epoch,
-                "revision": result_ref.revision,
-                "digest": result_ref.digest,
-            },
+    settlement_meta: dict[str, object] = {
+        "attempt": jrow.attempt,
+        "spawned": spawned,
+        "counted": counted,
+        "cost_usd": cost_usd,
+        "req_status": window_status,
+        "req_job_state": job_state.value,
+        "req_reason": terminal_reason,
+        "req_result": None
+        if result_ref is None
+        else {
+            "skill_id": result_ref.skill_id,
+            "revision_epoch": result_ref.revision_epoch,
+            "revision": result_ref.revision,
+            "digest": result_ref.digest,
         },
-        sort_keys=True,
-    )
+    }
+    settlement_payload = json.dumps(settlement_meta, sort_keys=True)
     if win.status not in ("queued", "leased", "running"):
         if jrow.lease_id is not None and expected_lease is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "active lease required for leased review job")
         if expected_lease is not None and jrow.lease_id is None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "stale or mismatched job lease")
-        if _matches_terminal_retry(
+        if matches_terminal_retry(
             win,
             jstate=jrow.state,
             window_status=window_status,
             job_state=job_state,
             terminal_reason=terminal_reason,
             result_ref=result_ref,
-            settlement_payload=settlement_payload,
+            settlement_meta=settlement_meta,
         ):
             return win
         raise BrainError(ErrorCode.REVISION_CONFLICT, "skill review window already terminal")
@@ -406,7 +321,7 @@ def tx_finish_review_window(
         job_error = None
         result_ref = None
     elif job_state is JobState.SUCCEEDED:
-        precond_fail = _tx_check_succeed_preconditions(db, win, policy)
+        precond_fail = tx_check_succeed_preconditions(db, win, policy)
         if precond_fail is not None:
             window_status = "discarded"
             job_state = JobState.CANCELLED

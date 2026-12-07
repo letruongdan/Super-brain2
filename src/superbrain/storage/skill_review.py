@@ -116,6 +116,9 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
     def tx_read_marker(self, tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None:
         return stx.tx_read_marker(tx, task_id)
 
+    def tx_verify_marker_intact(self, tx: KernelTx, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]:
+        return stx.tx_verify_marker_intact(tx, marker)
+
     def tx_admit_review_window(
         self,
         tx: KernelTx,

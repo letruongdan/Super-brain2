@@ -151,6 +151,8 @@ class SkillReviewInvocationRecord:
     cost_usd: str
     reserved_at: str
     settled_at: str | None
+    pending_rollover_utc_day: str | None = None
+    pending_rollover_writer_epoch: int | None = None
 
 
 class SkillReviewStorePort(Protocol):
@@ -205,6 +207,8 @@ class SkillReviewStorePort(Protocol):
     def tx_read_window_by_job(self, tx: KernelTx, job_id: str) -> SkillReviewWindowRow | None: ...
 
     def tx_read_marker(self, tx: KernelTx, task_id: str) -> SkillReviewMarkerRow | None: ...
+
+    def tx_verify_marker_intact(self, tx: KernelTx, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]: ...
 
     def tx_admit_review_window(
         self,
@@ -308,6 +312,10 @@ class SkillReviewPolicyPort(Protocol):
         prev_utc_day: str,
         prev_writer_epoch: int,
     ) -> bool: ...
+
+    def confirm_skill_review_rollover(self, *, invocation_id: str) -> bool: ...
+
+    def list_pending_rollover_invocations(self) -> tuple[SkillReviewInvocationRecord, ...]: ...
 
     def read_skill_review_invocation_id(self, job_id: str, attempt: int | None = None) -> str | None: ...
 
