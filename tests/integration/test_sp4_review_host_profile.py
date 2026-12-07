@@ -14047,6 +14047,120 @@ def test_s2_r19_m4_m5_m6_out_dir_phys_cleanup_early_absent_pyc_and_active_stack(
         probe_o9_hosts._collect_loaded_code_pin_items(fake_repo)
 
 
+def test_s2_r20_f1_backup_ro_handle_closed_at_most_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#289 #1: Backup ro_h handles close exact count 1 across normal overwrites, mid-batch rollback, and errors."""
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+
+    real_open_ro = sw_mod.win_open_readonly_no_write_in_dir
+    real_close = sw_mod.win_close_handle
+    real_persist = probe_o9_hosts._persist_receipt_json
+
+    def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del out_p, bd
+        return (_build_receipt(), ReviewProfileState.VERIFIED, "verified")
+
+    def _install_spies() -> tuple[list[int], list[int]]:
+        opened: list[int] = []
+        closed: list[int] = []
+
+        def _spy_open_ro(dir_h: int, dest_path: Path, child_name: str) -> Any:
+            h, cid = real_open_ro(dir_h, dest_path, child_name)
+            opened.append(h)
+            return h, cid
+
+        def _spy_close(h: int) -> None:
+            closed.append(h)
+            real_close(h)
+
+        monkeypatch.setattr(probe_o9_hosts, "win_open_readonly_no_write_in_dir", _spy_open_ro)
+        monkeypatch.setattr(probe_o9_hosts, "win_close_handle", _spy_close)
+        monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+        monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+        monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _stub_probe)
+        monkeypatch.setattr(sys, "platform", "win32")
+        return opened, closed
+
+    # 1. Single existing receipt overwrite: ro_h opened once, closed exact count 1
+    d1 = tmp_path / "r20_single"
+    d1.mkdir()
+    (d1 / "fixture-o9-receipt.json").write_text("OLD_1\n", encoding="utf-8")
+    opened_1, closed_1 = _install_spies()
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(d1), "--targets", "fixture"])
+    assert probe_o9_hosts.main() == 0
+    assert len(opened_1) == 1
+    assert [closed_1.count(h) for h in opened_1] == [1]
+    monkeypatch.undo()
+
+    # 2. Two existing receipts overwrite cleanly: both ro_h closed exact count 1
+    d2 = tmp_path / "r20_double"
+    d2.mkdir()
+    (d2 / "fixture-o9-receipt.json").write_text("OLD_2A\n", encoding="utf-8")
+    (d2 / "claude-code-openrouter-o9-receipt.json").write_text("OLD_2B\n", encoding="utf-8")
+    opened_2, closed_2 = _install_spies()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(d2), "--targets", "fixture", "claude-openrouter"],
+    )
+    assert probe_o9_hosts.main() == 0
+    assert len(opened_2) == 2 and len(set(opened_2)) == 2
+    assert [closed_2.count(h) for h in opened_2] == [1, 1]
+    monkeypatch.undo()
+
+    # 3. Mid-batch failure before reaching receipt #2: #1 closed once pre-replace, #2 closed once on ExitStack exit
+    d3 = tmp_path / "r20_mid_fail"
+    d3.mkdir()
+    p3a = d3 / "fixture-o9-receipt.json"
+    p3b = d3 / "claude-code-openrouter-o9-receipt.json"
+    p3a.write_text("OLD_3A\n", encoding="utf-8")
+    p3b.write_text("OLD_3B\n", encoding="utf-8")
+    opened_3, closed_3 = _install_spies()
+    persist_calls = {"n": 0}
+    closed_before_err: list[int] = []
+
+    def _fail_before_second_write(out_p: Path, receipt: ReviewHostReceipt) -> Any:
+        persist_calls["n"] += 1
+        if out_p.name == p3b.name:
+            closed_before_err.extend(closed_3)
+            raise OSError("boom before second write")
+        return real_persist(out_p, receipt)
+
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _fail_before_second_write)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(d3), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(OSError, match="boom before second write"):
+        probe_o9_hosts.main()
+    assert len(opened_3) == 2
+    assert closed_before_err.count(opened_3[0]) == 1 and closed_before_err.count(opened_3[1]) == 0
+    assert [closed_3.count(h) for h in opened_3] == [1, 1]
+    assert p3a.read_text(encoding="utf-8") == "OLD_3A\n"
+    assert p3b.read_text(encoding="utf-8") == "OLD_3B\n"
+    monkeypatch.undo()
+
+    # 4. Early backup read error: opened ro_h STILL closed exact count 1 on ExitStack exit
+    d4 = tmp_path / "r20_early_err"
+    d4.mkdir()
+    (d4 / "fixture-o9-receipt.json").write_text("OLD_4\n", encoding="utf-8")
+    opened_4, closed_4 = _install_spies()
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "win_read_handle_bytes",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("early read boom")),
+    )
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(d4), "--targets", "fixture"])
+    with pytest.raises(OSError, match="early read boom"):
+        probe_o9_hosts.main()
+    assert len(opened_4) == 1
+    assert [closed_4.count(h) for h in opened_4] == [1]
+
+
+
 
 
 

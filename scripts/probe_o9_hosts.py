@@ -602,6 +602,19 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
         raise OSError(str(exc)) from exc
 
 
+def _make_single_close_cb(handle: int) -> Callable[[], None]:
+    """Return an idempotent single-close callback for an opened Win32 handle."""
+    closed = False
+
+    def _close_once() -> None:
+        nonlocal closed
+        if not closed:
+            closed = True
+            win_close_handle(handle)
+
+    return _close_once
+
+
 def _persist_receipt_json(out_path: Path, receipt: ReviewHostReceipt) -> PhysicalObjectId:
     """Atomically write serialized receipt JSON via pinned temporary sibling file and replace."""
     payload = (json.dumps(receipt.to_dict(), indent=2) + "\n").encode("utf-8")
@@ -2788,7 +2801,15 @@ def main() -> int:
                     if not out_pin.verify_path_matches(out_dir):
                         raise RuntimeError(f"unsafe receipt destination out_dir: {out_dir}")
                     prior_backups: list[
-                        tuple[str, Path, PhysicalObjectId | None, bytes | None, str | None, int | None]
+                        tuple[
+                            str,
+                            Path,
+                            PhysicalObjectId | None,
+                            bytes | None,
+                            str | None,
+                            int | None,
+                            Callable[[], None] | None,
+                        ]
                     ] = []
                     for _target, filename, _rcpt, _state, _reason in staged_entries:
                         dest_path = out_pin.resolved_path / filename
@@ -2798,6 +2819,7 @@ def main() -> int:
                         if cur_st == "unsafe":
                             raise RuntimeError(f"unsafe receipt destination: {filename}")
                         ro_h: int | None = None
+                        ro_close_fn: Callable[[], None] | None = None
                         if cur_st == "valid":
                             if cur_phys is None:
                                 raise RuntimeError(f"unsafe receipt destination: {filename}")
@@ -2805,7 +2827,8 @@ def main() -> int:
                                 ro_h, ro_cid = win_open_readonly_no_write_in_dir(
                                     out_pin._win_handle, dest_path, filename
                                 )
-                                backup_ro_handles.callback(win_close_handle, ro_h)
+                                ro_close_fn = _make_single_close_cb(ro_h)
+                                backup_ro_handles.callback(ro_close_fn)
                                 if ro_cid != cur_phys:
                                     raise RuntimeError(f"unsafe receipt destination: {filename}")
                                 prior_bytes = win_read_handle_bytes(ro_h, max_bytes=4 * 1024 * 1024)
@@ -2819,7 +2842,9 @@ def main() -> int:
                         else:
                             prior_bytes = None
                             prior_sha = None
-                        prior_backups.append((filename, dest_path, cur_phys, prior_bytes, prior_sha, ro_h))
+                        prior_backups.append(
+                            (filename, dest_path, cur_phys, prior_bytes, prior_sha, ro_h, ro_close_fn)
+                        )
 
                     persisted_history: list[
                         tuple[str, Path, bytes | None, PhysicalObjectId | None, str | None, str]
@@ -2837,6 +2862,7 @@ def main() -> int:
                             b_bytes,
                             prior_sha,
                             ro_h,
+                            ro_close_fn,
                         ) in zip(staged_entries, prior_backups, strict=True):
                             if not out_pin.verify_path_matches(out_dir) or _has_symlink_ancestor(dest_path, stop_dir):
                                 raise RuntimeError(f"unsafe receipt destination: {filename}")
@@ -2853,14 +2879,8 @@ def main() -> int:
                                         or win_read_handle_bytes(ro_h, max_bytes=4 * 1024 * 1024) != b_bytes
                                     ):
                                         raise RuntimeError(f"receipt destination changed pre-write: {filename}")
-                                    closed_flag = {"done": False}
-
-                                    def _close_ro_once(h: int = ro_h, flag: dict[str, bool] = closed_flag) -> None:
-                                        if not flag["done"]:
-                                            flag["done"] = True
-                                            win_close_handle(h)
-
-                                    ro_closers[dest_path] = _close_ro_once
+                                    assert ro_close_fn is not None
+                                    ro_closers[dest_path] = ro_close_fn
                                 pr_phys, pr_bytes = out_pin.read_regular_child_verified(
                                     filename, dest_path, max_bytes=4 * 1024 * 1024
                                 )
