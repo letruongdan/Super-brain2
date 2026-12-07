@@ -4530,9 +4530,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_skill_review_restore.py": {
-    "mtime": 1796656730.4590654,
-    "seen": 1796656782.6651497,
-    "ast_hash": "ac6483b8133b3efba32c93e54c4fa9f4",
+    "mtime": 1796658986.0891263,
+    "seen": 1796659045.07707,
+    "ast_hash": "e57b575f47bfee7cf10bf35334779f5d",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_skill_review_restore.py": {
@@ -4566,9 +4566,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_review_admission.py": {
-    "mtime": 1796656723.329821,
-    "seen": 1796656782.6654167,
-    "ast_hash": "fd5a0458b4614772950788e256970182",
+    "mtime": 1796658950.0890515,
+    "seen": 1796659045.077357,
+    "ast_hash": "41a1e83087b97b655a2830c2ee0088cf",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-07-sp4-decisions-locked.md": {
@@ -4578,9 +4578,9 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-07-sp4-1-admission.md": {
-    "mtime": 1796656667.9357924,
-    "seen": 1796656782.6656752,
-    "ast_hash": "1432f8556c4364ad69dc0eecd7d7fb71",
+    "mtime": 1796658996.9812179,
+    "seen": 1796659045.077577,
+    "ast_hash": "3a9a8e66293e6db8059976f97273222c",
     "semantic_hash": ""
   },
   "src/superbrain/application/_skill_review_conflicts.py": {

@@ -667,7 +667,7 @@
 
 | Lens | Status | Reason / Verification |
 |---|---|---|
-| 1. Crash between two durable steps | `holds` | Marker, slot, window, and job reads execute within one `KernelTx` transactional snapshot during conflict resolution and preflight. |
+| 1. Crash between two durable steps | `holds` | `resolve_admission_revision_conflict` executes marker, slot, window, and job reads inside one `KernelTx` snapshot, while `preflight_review` runs read-only store/job checks before `tx_admit_review_window` re-verifies atomically in `KernelTx`. |
 | 2. Restore, rollback and migration rewind state | `fixed here` | Cross-task marker/window corruption after restore fails `verify_marker_intact_conn` (`str(wrow[0]) == marker.task_id`) cleanly into `skill_review_result_lost` rather than false `already_succeeded`. |
 | 3. Old binaries, old data, version fences | `holds` | Operates against `skill_review_windows.task_id` in existing `v14` schema with zero schema migration needed. |
 | 4. Every path to the same invariant | `fixed here` | Enforced consistently in `verify_marker_intact_conn` (marker path), `_match_active_slot_outcome` (active-slot path), `_match_terminal_slot_outcome` (terminal-slot path), and `slot.task_id == task_id` / `marker.task_id == task_id` guards in `preflight_review` and `resolve_admission_revision_conflict`. |
@@ -708,6 +708,38 @@
 - **Minor 1 (`_policy_skill_review.py` `settle_skill_review_invocation`):** Added `_ensure_rollover_cols(db)` inside the settlement transaction, matching `reserve_skill_review_invocation`, `rollback_skill_review_rollover`, `confirm_skill_review_rollover`, and `recover_stale_skill_review_invocations`.
 - **Minor 2 (`_policy_skill_review_restore.py` `on_stage_policy`):** Captured and cleared existing `skill_review_restore_conflicts` before live merge and replayed them via `_replay_conflict_rows`, normalizing any legacy `conflict_id` onto canonical SHA-256 `conflict_id` across `live_missing`, `live_corrupt`, and live-merge restore paths.
 - **Minor 3 (`tests/integration/test_sp4_review_admission.py` `test_c2r3_f1`):** Switched the post-reopen `D2` recovery step from direct `reconcile_pending_review_settlements` invocation to daemon composition startup entrypoint `reconcile_skill_review_for_runtime(rt=rt2, clock=clock)`.
+
+---
+
+## 8. Stage-2 Codex Review R5 `#347` 3-Part Fix Notes (`#1` + Minors)
+
+### Stage-2 R5 `#1` [Important] — Conflict Upsert Shares Monotonic Settled Cost Precedence Over `outcome_unknown`
+
+1. **Invariant:** When restore deduplicates equivalent invocation records, the retained `state`, `cost_usd`, `settled_at`, `counted`, `spawned`, and `writer_epoch` must come from the strongest accounting evidence (`settled` concrete cost always overrides `outcome_unknown` concrete cost and stale timestamps in both canonical and conflict-table paths).
+2. **Sibling sweep:** Checked `_merge_conflict_evidence`, `_upsert_conflict_row`, `_replay_conflict_rows`, `_merge_live_invocation_row`, and `SkillReviewPolicyRestoreStageHook.on_stage_policy` in `src/superbrain/storage/_policy_skill_review_restore.py`, plus `SkillReviewPolicyMixin.read_skill_review_quota_status`, `settle_skill_review_invocation`, and `recover_stale_skill_review_invocations` in `src/superbrain/storage/_policy_skill_review.py` (all conflict writes route exclusively through `_upsert_conflict_row -> _merge_conflict_evidence`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Conflict merging and updates execute inside the staged `policy.db` restore transaction before atomic swap; partial writes cannot commit. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | Extracted single `_merge_conflict_evidence` helper shared by both canonical `skill_review_invocations` updates and `skill_review_restore_conflicts` conflict merges, promoting `settled` concrete cost and `settled_at` over `outcome_unknown` in both replay orders (`staged -> live` and `live -> staged`). |
+| 3. Old binaries, old data, version fences | `holds` | Operates on existing `v11` `skill_review_invocations` and `skill_review_restore_conflicts` schemas without new columns or version bumps. |
+| 4. Every path to the same invariant | `fixed here` | Eliminated the divergent SQL `ON CONFLICT DO UPDATE` `CASE` branch so both canonical-table merges and conflict-table merges execute the exact same `_merge_conflict_evidence` function (`_merge_live_invocation_row` handles direct staged-vs-live precedence where concrete live cost takes priority). |
+| 5. Concurrency, shutdown and cutoffs | `fixed here` | Replaying `staged_conflicts` then `live_conflicts` produces identical monotonic `(state, cost_usd, settled_at, counted, spawned)` regardless of snapshot/live order across cutoff restores. |
+| 6. Authority, identity and scope | `holds` | Canonical merges still enforce full 7-tuple equivalence `(invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day)` and conflict rows normalize `conflict_id` via the same 7-tuple hash. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Concrete `settled` cost supersedes `outcome_unknown` fallback estimates, `outcome_unknown` supersedes `reserved` / `'unknown'` cost, `counted` remains `1`, and `settled_at` tracks the authoritative settled record. |
+| 8. What actually left, and to whom | `not applicable` | Reason: local `policy.db` restore conflict deduplication without outbound payloads. |
+| 9. The world outside the daemon | `holds` | Verified via `create_policy_backup` + `restore_policy` filesystem round-trips in `test_c2r4_f1` and `test_c2r5_f1`. |
+| 10. Evidence and oracles | `fixed here` | RED -> GREEN via `test_c2r5_f1_conflict_upsert_merges_settled_cost_over_outcome_unknown_both_orders` (`staged outcome_unknown` + `live settled`, reverse order, and canonical `outcome_unknown` + `live settled`); mutants `MC2R5_1a_conflict_upsert_keep_stale_unknown_cost`, `MC2R5_1b_conflict_upsert_skip_settled_at_promotion`, `MC2R5_1c_canonical_drop_task_id_only`, and `MC2R5_1d_canonical_drop_utc_day_only` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `§19 #4` monotonic `skill_review` invocation accounting across `v11` DR restore. |
+
+---
+
+### Stage-2 R5 Minors (`Fixed Here`)
+
+- **Minor 1 (`tests/integration/test_sp4_review_admission.py` `test_c2r4_f1`):** Seeded a pre-backup conflict row before `create_policy_backup` and separated live mismatched conflicts into a `utc_day`-only mismatch (`task_id='t-snap', utc_day='2026-12-08'`) and a `task_id`-only mismatch (`task_id='t-other', utc_day='2026-12-07'`), catching single-predicate drops (`MC2R5_1c` & `MC2R5_1d` killed).
+- **Minor 2 (`docs/notes/2026-12-07-sp4-1-admission.md` R4 `#2` Lens 1):** Corrected the Lens 1 description to reflect that `resolve_admission_revision_conflict` executes inside a single `KernelTx` snapshot while `preflight_review` runs read-only store/job checks before `tx_admit_review_window` re-verifies atomically in `KernelTx`.
+
 
 
 

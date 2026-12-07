@@ -108,6 +108,68 @@ def _canonical_conflict_id(
     )
 
 
+def _merge_conflict_evidence(
+    existing: tuple[object, ...],
+    *,
+    state: str,
+    counted: int,
+    spawned: int,
+    cost_usd: str,
+    writer_epoch: int,
+    settled_at: object,
+) -> tuple[int, str, int, int, str, object]:
+    """Compute monotonic merged ``(writer_epoch, state, counted, spawned, cost_usd, settled_at)``."""
+    c_state, c_cnt, c_sp, c_cost, c_ep, c_set = (
+        str(existing[0]),
+        int(str(existing[1])),
+        int(str(existing[2])),
+        str(existing[3]),
+        int(str(existing[4])),
+        existing[5],
+    )
+    m_sp = max(c_sp, spawned)
+    if c_state == "settled" and c_cost != "unknown":
+        if state == "settled" and cost_usd != "unknown" and writer_epoch > c_ep:
+            m_state, m_cost = "settled", cost_usd
+            m_set = settled_at if settled_at is not None else c_set
+        else:
+            m_state, m_cost = "settled", c_cost
+            m_set = c_set if c_set is not None else settled_at
+    elif state == "settled" and cost_usd != "unknown":
+        m_state, m_cost = "settled", cost_usd
+        m_set = settled_at if settled_at is not None else c_set
+    elif c_state == "outcome_unknown" or state == "outcome_unknown":
+        m_state = "outcome_unknown"
+        if c_state == "outcome_unknown" and c_cost != "unknown":
+            if state == "outcome_unknown" and cost_usd != "unknown" and writer_epoch > c_ep:
+                m_cost = cost_usd
+                m_set = settled_at if settled_at is not None else c_set
+            else:
+                m_cost = c_cost
+                m_set = c_set if c_set is not None else settled_at
+        elif state == "outcome_unknown" and cost_usd != "unknown":
+            m_cost = cost_usd
+            m_set = settled_at if settled_at is not None else c_set
+        else:
+            m_cost = c_cost if c_cost != "unknown" else cost_usd
+            m_set = c_set if c_set is not None else settled_at
+    elif c_state == "settled" or state == "settled":
+        m_state = "settled"
+        m_cost = c_cost if c_cost != "unknown" else cost_usd
+        m_set = (
+            (c_set if c_set is not None else settled_at)
+            if c_state == "settled"
+            else (settled_at if settled_at is not None else c_set)
+        )
+    else:
+        m_state = c_state
+        m_cost = c_cost if c_cost != "unknown" else cost_usd
+        m_set = c_set if c_set is not None else settled_at
+    m_cnt = 1 if (m_state == "outcome_unknown" or m_sp == 1 or m_cost != "unknown") else max(c_cnt, counted)
+    m_ep = max(c_ep, writer_epoch)
+    return m_ep, m_state, m_cnt, m_sp, m_cost, m_set
+
+
 def _upsert_conflict_row(
     staged_policy_db: sqlite3.Connection,
     *,
@@ -138,35 +200,19 @@ def _upsert_conflict_row(
         (orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day),
     ).fetchone()
     if canon is not None:
-        c_state, c_cnt, c_sp, c_cost, c_ep, c_set = (
-            str(canon[0]),
-            int(str(canon[1])),
-            int(str(canon[2])),
-            str(canon[3]),
-            int(str(canon[4])),
-            canon[5],
+        merged = _merge_conflict_evidence(
+            tuple(canon),
+            state=state,
+            counted=counted,
+            spawned=spawned,
+            cost_usd=cost_usd,
+            writer_epoch=writer_epoch,
+            settled_at=settled_at,
         )
-        m_sp = max(c_sp, spawned)
-        if c_state == "settled" and c_cost != "unknown":
-            m_state, m_cost = "settled", c_cost
-        elif state == "settled" and cost_usd != "unknown":
-            m_state, m_cost = "settled", cost_usd
-        elif c_state == "outcome_unknown" or state == "outcome_unknown":
-            m_state = "outcome_unknown"
-            m_cost = c_cost if c_cost != "unknown" else cost_usd
-        elif c_state == "settled" or state == "settled":
-            m_state = "settled"
-            m_cost = c_cost if c_cost != "unknown" else cost_usd
-        else:
-            m_state = c_state
-            m_cost = c_cost if c_cost != "unknown" else cost_usd
-        m_cnt = 1 if (m_state == "outcome_unknown" or m_sp == 1 or m_cost != "unknown") else max(c_cnt, counted)
-        m_ep = max(c_ep, writer_epoch)
-        m_set = c_set if c_set is not None else settled_at
         staged_policy_db.execute(
             "UPDATE skill_review_invocations SET writer_epoch = ?, state = ?, counted = ?, "
             "spawned = ?, cost_usd = ?, settled_at = ? WHERE invocation_id = ?",
-            (m_ep, m_state, m_cnt, m_sp, m_cost, m_set, orig_invocation_id),
+            (*merged, orig_invocation_id),
         )
         return True
 
@@ -179,25 +225,31 @@ def _upsert_conflict_row(
         repo_id=repo_id,
         utc_day=utc_day,
     )
+    existing_conflict = staged_policy_db.execute(
+        f"SELECT state, counted, spawned, cost_usd, writer_epoch, settled_at "
+        f"FROM {_RESTORE_CONFLICTS_TABLE} WHERE conflict_id = ?",
+        (cid,),
+    ).fetchone()
+    if existing_conflict is not None:
+        merged = _merge_conflict_evidence(
+            tuple(existing_conflict),
+            state=state,
+            counted=counted,
+            spawned=spawned,
+            cost_usd=cost_usd,
+            writer_epoch=writer_epoch,
+            settled_at=settled_at,
+        )
+        staged_policy_db.execute(
+            f"UPDATE {_RESTORE_CONFLICTS_TABLE} SET writer_epoch = ?, state = ?, counted = ?, "
+            "spawned = ?, cost_usd = ?, settled_at = ? WHERE conflict_id = ?",
+            (*merged, cid),
+        )
+        return False
+
     staged_policy_db.execute(
         f"INSERT INTO {_RESTORE_CONFLICTS_TABLE} ({_CONFLICT_COLS}) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(conflict_id) DO UPDATE SET "
-        "writer_epoch = MAX(skill_review_restore_conflicts.writer_epoch, excluded.writer_epoch), "
-        "spawned = MAX(skill_review_restore_conflicts.spawned, excluded.spawned), "
-        "state = CASE WHEN (skill_review_restore_conflicts.state = 'settled' AND "
-        "skill_review_restore_conflicts.cost_usd != 'unknown') THEN 'settled' "
-        "WHEN (excluded.state = 'settled' AND excluded.cost_usd != 'unknown') THEN 'settled' "
-        "WHEN excluded.state = 'outcome_unknown' OR skill_review_restore_conflicts.state = 'outcome_unknown' "
-        "THEN 'outcome_unknown' "
-        "WHEN excluded.state = 'settled' OR skill_review_restore_conflicts.state = 'settled' THEN 'settled' "
-        "ELSE skill_review_restore_conflicts.state END, "
-        "counted = CASE WHEN excluded.state = 'outcome_unknown' OR excluded.spawned = 1 "
-        "OR excluded.cost_usd != 'unknown' "
-        "THEN 1 ELSE MAX(skill_review_restore_conflicts.counted, excluded.counted) END, "
-        "cost_usd = CASE WHEN skill_review_restore_conflicts.cost_usd != 'unknown' "
-        "THEN skill_review_restore_conflicts.cost_usd ELSE excluded.cost_usd END, "
-        "settled_at = COALESCE(skill_review_restore_conflicts.settled_at, excluded.settled_at)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             cid, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day,
             writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason,

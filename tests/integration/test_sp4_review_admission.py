@@ -4342,17 +4342,36 @@ def test_c2r4_f1_restore_conflict_cleanup_checks_task_day_and_merges_stronger_us
             invocation_id=inv2, job_id=j2, attempt=1, task_id="t2",
             owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
         )
+        j3, inv3 = new_id(), new_id()
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-pre-bkp', 'dan', 'repo-1', '2026-12-06', 1, 'settled', 1, 1, '0.11', "
+            "'2026-12-06T08:00:00Z', '2026-12-06T08:01:00Z', 'key_or_id_collision')",
+            (new_id(), inv3, j3),
+        )
+        rt.policy._db.commit()
         bkp = create_policy_backup(rt.policy, os_, clock.now())
 
         # Live has:
-        # 1) Conflict sharing (inv1, j1, 1, dan, repo-1) EXCEPT different (task_id='t-other', utc_day='2026-12-08')
+        # 1a) Conflict matching inv1 EXCEPT ONLY utc_day='2026-12-08' (same task_id='t-snap')
+        # 1b) Conflict matching inv1 EXCEPT ONLY task_id='t-other' (same utc_day='2026-12-07')
         # 2) Conflict matching EXACT 7-tuple of inv2 with STRONGER settled cost '0.27' (snapshot inv2 was reserved)
         rt.policy._db.execute(
             "INSERT INTO skill_review_restore_conflicts "
             "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
             "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
-            "VALUES (?, ?, ?, 1, 't-other', 'dan', 'repo-1', '2026-12-08', 2, 'settled', 1, 1, '0.18', "
+            "VALUES (?, ?, ?, 1, 't-snap', 'dan', 'repo-1', '2026-12-08', 2, 'settled', 1, 1, '0.18', "
             "'2026-12-08T01:00:00Z', '2026-12-08T01:01:00Z', 'key_or_id_collision')",
+            (new_id(), inv1, j1),
+        )
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-other', 'dan', 'repo-1', '2026-12-07', 2, 'settled', 1, 1, '0.14', "
+            "'2026-12-07T02:00:00Z', '2026-12-07T02:01:00Z', 'key_or_id_collision')",
             (new_id(), inv1, j1),
         )
         rt.policy._db.execute(
@@ -4375,10 +4394,17 @@ def test_c2r4_f1_restore_conflict_cleanup_checks_task_day_and_merges_stronger_us
 
     rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
     try:
-        # Different (task_id, utc_day) conflict MUST NOT be deleted!
+        # Pre-backup staged conflict ('2026-12-06'), utc_day-only mismatch ('2026-12-08'),
+        # AND task_id-only mismatch ('2026-12-07' +2+1=3) MUST ALL be preserved!
+        assert rt2.policy.read_skill_review_quota_status(
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-06"
+        ).used_today == 1
         assert rt2.policy.read_skill_review_quota_status(
             owner_id="dan", repo_id="repo-1", utc_day="2026-12-08"
         ).used_today == 1
+        assert rt2.policy.read_skill_review_quota_status(
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07"
+        ).used_today == 3
         # Same 7-tuple conflict MUST merge its stronger cost '0.27' & settled state into canonical inv2!
         rec2 = rt2.policy.read_skill_review_invocation(j2, 1)
         assert rec2 is not None and rec2.state == "settled" and rec2.spawned is True and rec2.cost_usd == "0.27"
@@ -4573,6 +4599,115 @@ def test_c2r4_f3_terminal_slot_rejects_succeeded_job_for_discarded_or_cancelled_
             assert res is None, f"outcome={outcome} accepted JobState.SUCCEEDED!"
     finally:
         rt.close()
+
+
+def test_c2r5_f1_conflict_upsert_merges_settled_cost_over_outcome_unknown_both_orders(
+    trusted_tmp: Path,
+) -> None:
+    """Stage-2 R5 #1: conflict-row upsert promotes settled concrete cost & settled_at over outcome_unknown."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-c2r5-f1"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-c2r5-f1")
+    try:
+        store_id = rt.policy.store_id
+        rt.policy.set_skill_review_quota_config(owner_id="dan", repo_id="repo-1", enabled=True, max_reviews_per_day=10)
+        j_a, inv_a = new_id(), new_id()
+        j_b, inv_b = new_id(), new_id()
+        j_c, inv_c = new_id(), new_id()
+
+        # Pair C canonical row in backup: outcome_unknown with '0.04' at T=01:00
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_c, job_id=j_c, attempt=1, task_id="t-c",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        rt.policy._db.execute(
+            "UPDATE skill_review_invocations SET state = 'outcome_unknown', counted = 1, spawned = 1, "
+            "cost_usd = '0.04', settled_at = '2026-12-07T01:00:00Z' WHERE invocation_id = ?",
+            (inv_c,),
+        )
+        # Backup conflict Pair A: outcome_unknown ('0.05', spawned=0, T=01:00)
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-a', 'dan', 'repo-1', '2026-12-07', 1, 'outcome_unknown', 1, 0, '0.05', "
+            "'2026-12-07T00:50:00Z', '2026-12-07T01:00:00Z', 'key_or_id_collision')",
+            (new_id(), inv_a, j_a),
+        )
+        # Backup conflict Pair B (reverse): settled ('0.31', spawned=1, T=03:00)
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-b', 'dan', 'repo-1', '2026-12-07', 2, 'settled', 1, 1, '0.31', "
+            "'2026-12-07T00:55:00Z', '2026-12-07T03:00:00Z', 'key_or_id_collision')",
+            (new_id(), inv_b, j_b),
+        )
+        rt.policy._db.commit()
+        bkp = create_policy_backup(rt.policy, os_, clock.now())
+
+        # Live conflicts merged over backup:
+        # - Pair A live: settled ('0.27', spawned=1, T=02:00) -> MUST override outcome_unknown '0.05' & T=01:00
+        # - Pair B live: outcome_unknown ('0.09', spawned=0, T=01:30) -> MUST keep backup settled '0.31' & T=03:00
+        # - Pair C live conflict: settled ('0.19', spawned=1, T=04:00) -> MUST update canonical settled_at too
+        rt.policy._db.execute("DELETE FROM skill_review_restore_conflicts")
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-a', 'dan', 'repo-1', '2026-12-07', 2, 'settled', 1, 1, '0.27', "
+            "'2026-12-07T00:50:00Z', '2026-12-07T02:00:00Z', 'key_or_id_collision')",
+            (new_id(), inv_a, j_a),
+        )
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-b', 'dan', 'repo-1', '2026-12-07', 1, 'outcome_unknown', 1, 0, '0.09', "
+            "'2026-12-07T00:55:00Z', '2026-12-07T01:30:00Z', 'key_or_id_collision')",
+            (new_id(), inv_b, j_b),
+        )
+        rt.policy._db.execute(
+            "INSERT INTO skill_review_restore_conflicts "
+            "(conflict_id, orig_invocation_id, job_id, attempt, task_id, owner_id, repo_id, utc_day, "
+            "writer_epoch, state, counted, spawned, cost_usd, reserved_at, settled_at, conflict_reason) "
+            "VALUES (?, ?, ?, 1, 't-c', 'dan', 'repo-1', '2026-12-07', 2, 'settled', 1, 1, '0.19', "
+            "'2026-12-07T00:40:00Z', '2026-12-07T04:00:00Z', 'key_or_id_collision')",
+            (new_id(), inv_c, j_c),
+        )
+        rt.policy._db.commit()
+    finally:
+        rt.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        row_a = rt2.policy._db.execute(
+            "SELECT state, counted, spawned, cost_usd, settled_at FROM skill_review_restore_conflicts "
+            "WHERE orig_invocation_id = ?",
+            (inv_a,),
+        ).fetchone()
+        assert row_a == ("settled", 1, 1, "0.27", "2026-12-07T02:00:00Z"), row_a
+
+        row_b = rt2.policy._db.execute(
+            "SELECT state, counted, spawned, cost_usd, settled_at FROM skill_review_restore_conflicts "
+            "WHERE orig_invocation_id = ?",
+            (inv_b,),
+        ).fetchone()
+        assert row_b == ("settled", 1, 1, "0.31", "2026-12-07T03:00:00Z"), row_b
+
+        rec_c = rt2.policy.read_skill_review_invocation(j_c, 1)
+        assert rec_c is not None and rec_c.state == "settled" and rec_c.cost_usd == "0.19"
+        assert rec_c.settled_at == "2026-12-07T04:00:00Z"
+    finally:
+        rt2.close()
+
 
 
 
