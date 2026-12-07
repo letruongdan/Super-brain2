@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
-import math
 import os
 import secrets
 import stat
@@ -34,6 +32,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     win_physical_id_or_raise,
     win_stat_physical_id,
 )
+from superbrain.adapters.harness._strict_json import strict_json_loads as strict_json_loads
 from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
@@ -282,59 +281,100 @@ class PinnedScratchDir:
         except OSError:
             return False
 
-    def inspect_regular_child(self, name: str, child_path: Path) -> Literal["missing", "valid", "unsafe"]:
-        if (
-            not _validate_single_child_name(name)
-            or not self.verify_path_matches(child_path.parent)
-            or is_reparse_or_symlink(child_path)
-        ):
-            return "unsafe"
+    def _kernel_child_identity(
+        self, name: str, child_path: Path | None
+    ) -> tuple[Literal["missing", "valid", "unsafe"], PhysicalObjectId | None]:
+        if not _validate_single_child_name(name):
+            return "unsafe", None
+        check_path = child_path if child_path is not None else (self.resolved_path / name)
         if USE_WIN32_HANDLES:
             if self._win_handle is None:
-                return "unsafe"
+                return "unsafe", None
             status, child_h = nt_open_relative(
-                self._win_handle,
-                name,
-                desired_access=NT_ATTR_ACCESS,
-                create_disposition=NT_FILE_OPEN,
-                create_options=NT_OPEN_NOFOLLOW_OPTS,
+                self._win_handle, name, desired_access=NT_ATTR_ACCESS,
+                create_disposition=NT_FILE_OPEN, create_options=NT_OPEN_NOFOLLOW_OPTS,
             )
             if status in NT_STATUS_NO_SUCH:
-                return "missing"
+                return "missing", None
             if status != 0 or not child_h:
-                return "unsafe"
+                return "unsafe", None
             try:
-                cid = win_physical_id_or_raise(child_h, child_path)
+                cid = win_physical_id_or_raise(child_h, check_path)
                 if cid.is_link or cid.is_dir or not _has_valid_object_id(cid):
-                    return "unsafe"
-                if (
+                    return "unsafe", None
+                if child_path is not None and (
                     stat_physical_identity(child_path) != cid
                     or child_path.resolve(strict=True) != self.resolved_path / name
                 ):
-                    return "unsafe"
-                return "valid"
+                    return "unsafe", None
+                return "valid", cid
             except (BrainError, OSError):
-                return "unsafe"
+                return "unsafe", None
             finally:
                 win_close_handle(child_h)
         if self._posix_fd is None:
-            return "unsafe"
+            return "unsafe", None
         try:
             st_rel = os.stat(name, dir_fd=self._posix_fd, follow_symlinks=False)
         except FileNotFoundError:
-            return "missing"
+            return "missing", None
         except OSError:
-            return "unsafe"
+            return "unsafe", None
         if stat.S_ISLNK(st_rel.st_mode) or not stat.S_ISREG(st_rel.st_mode) or st_rel.st_ino <= 0:
-            return "unsafe"
+            return "unsafe", None
+        if child_path is not None:
+            try:
+                st_path = child_path.lstat()
+                if (st_path.st_dev, st_path.st_ino) != (st_rel.st_dev, st_rel.st_ino) or (
+                    child_path.resolve(strict=True) != self.resolved_path / name
+                ):
+                    return "unsafe", None
+            except OSError:
+                return "unsafe", None
+        return "valid", PhysicalObjectId(f"dev:{st_rel.st_dev}", f"ino:{st_rel.st_ino}", False, False)
+
+    def inspect_regular_child_identity(
+        self, name: str, child_path: Path
+    ) -> tuple[Literal["missing", "valid", "unsafe"], PhysicalObjectId | None]:
+        """Inspect child regular non-symlink status and return ``(state, physical_id)``."""
+        if not self.verify_path_matches(child_path.parent) or is_reparse_or_symlink(child_path):
+            return "unsafe", None
+        return self._kernel_child_identity(name, child_path)
+
+    def purge_regular_child(self, name: str) -> Literal["missing", "deleted", "unsafe"]:
+        """Verify child via kernel handle (no symlink follow) and unlink with ``expected_physical_id``."""
+        state, cid = self._kernel_child_identity(name, None)
+        if state != "valid" or cid is None:
+            return "missing" if state == "missing" else "unsafe"
+        return "deleted" if self.delete_regular_child(name, expected_physical_id=cid) else "unsafe"
+
+    def inspect_regular_child(self, name: str, child_path: Path) -> Literal["missing", "valid", "unsafe"]:
+        return self.inspect_regular_child_identity(name, child_path)[0]
+
+    def delete_empty_pinned_dir(self, dir_path: Path, *, expected_physical_id: PhysicalObjectId) -> bool:
+        """Delete pinned empty dir via kernel handle (Win32) or verified fd check (POSIX)."""
+        if self.physical_id != expected_physical_id or not self.verify_path_matches(dir_path):
+            return False
+        if USE_WIN32_HANDLES:
+            if self._win_handle is None:
+                return False
+            try:
+                return (
+                    win_physical_id_or_raise(self._win_handle, dir_path) == expected_physical_id
+                    and win_mark_delete_on_close(self._win_handle)
+                )
+            except (BrainError, OSError):
+                return False
+        if self._posix_fd is None:
+            return False
         try:
-            st_path = child_path.lstat()
-            resolved = child_path.resolve(strict=True)
+            fst = os.fstat(self._posix_fd)
+            if (fst.st_dev, fst.st_ino) != (self.initial_stat.st_dev, self.initial_stat.st_ino):
+                return False
+            dir_path.rmdir()
+            return True
         except OSError:
-            return "unsafe"
-        if (st_path.st_dev, st_path.st_ino) != (st_rel.st_dev, st_rel.st_ino) or resolved != self.resolved_path / name:
-            return "unsafe"
-        return "valid"
+            return False
 
     def read_regular_child_verified(
         self,
@@ -454,7 +494,7 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG) from exc
 
 
-def open_pinned_scratch_dir(path: Path) -> PinnedScratchDir:
+def open_pinned_scratch_dir(path: Path, *, allow_owner_delete: bool = False) -> PinnedScratchDir:
     """Validate and open a handle-pinned non-symlink ``PinnedScratchDir`` for ``path``."""
     if not isinstance(path, Path) or not is_valid_non_symlink_dir(path):
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
@@ -474,7 +514,7 @@ def open_pinned_scratch_dir(path: Path) -> PinnedScratchDir:
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
 
     if USE_WIN32_HANDLES:
-        win_handle = win_open_pinned_dir_handle(resolved)
+        win_handle = win_open_pinned_dir_handle(resolved, allow_owner_delete=allow_owner_delete)
         try:
             phys = win_physical_id_or_raise(win_handle, resolved)
             if phys.is_link or not phys.is_dir or not _has_valid_object_id(phys):
@@ -535,48 +575,3 @@ def physical_id_from_open_fd(fd: int, path: Path) -> PhysicalObjectId:
         raise BrainError(ErrorCode.INVALID_INPUT, "open file handle is not regular file")
     return PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
 
-
-def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    obj: dict[str, object] = {}
-    for key, val in pairs:
-        if key in obj:
-            raise ValueError("duplicate JSON object key")
-        obj[key] = val
-    return obj
-
-
-def _reject_nonstandard_json_constant(const: str) -> object:
-    raise ValueError(f"invalid JSON constant: {const}")
-
-
-def strict_json_loads(raw_text: str) -> object:
-    """Parse JSON rejecting >4300-digit ints, deep nesting, duplicate keys, NaN/Inf, and lone surrogates."""
-    try:
-        raw_text.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError("lone surrogate in raw JSON input") from exc
-    try:
-        parsed = json.loads(
-            raw_text,
-            object_pairs_hook=_reject_dup_keys,
-            parse_constant=_reject_nonstandard_json_constant,
-        )
-    except RecursionError as exc:
-        raise ValueError("JSON nesting limit exceeded") from exc
-    stack: list[object] = [parsed]
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, float):
-            if not math.isfinite(cur):
-                raise ValueError("non-finite JSON float")
-        elif isinstance(cur, str):
-            try:
-                cur.encode("utf-8")
-            except UnicodeEncodeError as exc:
-                raise ValueError("lone surrogate in JSON string") from exc
-        elif isinstance(cur, dict):
-            stack.extend(cur.keys())
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
-    return parsed

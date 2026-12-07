@@ -152,10 +152,11 @@ if sys.platform == "win32":
         raw = int(out_handle.value or 0) if status == 0 else 0
         return status, raw
 
-    def win_open_pinned_dir_handle(resolved: Path) -> int:
+    def win_open_pinned_dir_handle(resolved: Path, *, allow_owner_delete: bool = False) -> int:
+        access = _DIR_OPEN_ACCESS | (0x00010000 if allow_owner_delete else 0)
         raw_h = _CREATE_FILE_W(
             str(resolved),
-            _DIR_OPEN_ACCESS,
+            access,
             FILE_SHARE_PIN_DIR,
             None,
             _OPEN_EXISTING,
@@ -256,7 +257,8 @@ else:
     def nt_open_relative(dir_handle: int, name: str, **kw: Any) -> tuple[int, int]:
         raise RuntimeError("win32 only")
 
-    def win_open_pinned_dir_handle(resolved: Path) -> int:
+    def win_open_pinned_dir_handle(resolved: Path, *, allow_owner_delete: bool = False) -> int:
+        del resolved, allow_owner_delete
         raise RuntimeError("win32 only")
 
     def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:

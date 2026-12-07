@@ -18,12 +18,14 @@ from superbrain.adapters.harness._profile_config_checks import (
     check_mcp_config_bytes_and_path,
     check_settings_file_binding,
     cli_flag_values,
-    derive_profile_config_digest,
     extract_codex_account_digest_bytes,
     is_pinned_regular_file,
     lookup_case_insensitive,
     resolve_pinned_file_and_bytes,
     validate_authorized_env_allowlist,
+)
+from superbrain.adapters.harness._profile_digest import (
+    derive_profile_config_digest,
     validate_profile_config_base,
 )
 from superbrain.adapters.harness._scratch_pin import (
@@ -206,6 +208,8 @@ def _pin_cli_config_flag(
     validator: Callable[[Path, bytes], str | None],
     file_digest_map: dict[Path, str],
 ) -> tuple[str, bytes]:
+    if not raw_arg.strip():
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {flag} file")
     resolved, raw = resolve_pinned_file_and_bytes(Path(raw_arg), error_msg=f"invalid {flag} file")
     err = validator(resolved, raw)
     if err is not None:
@@ -309,6 +313,8 @@ def _seal_receipt_validated_binding(
     if len(settings_bytes_list) != len(settings_flags):
         raise BrainError(ErrorCode.INVALID_INPUT, "missing --settings bytes for binding seal")
     for settings_arg, s_bytes in zip(settings_flags, settings_bytes_list, strict=True):
+        if not settings_arg.strip():
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid --settings file")
         s_res, disk_s = resolve_pinned_file_and_bytes(Path(settings_arg), error_msg="invalid --settings file")
         if s_res not in pinned_map or s_bytes != disk_s or digest_bytes(s_bytes) != pinned_map[s_res]:
             raise BrainError(ErrorCode.INVALID_INPUT, "missing or mismatched --settings file in pinned_files")
@@ -320,6 +326,8 @@ def _seal_receipt_validated_binding(
     if not mcp_flags and expected_mcp_config_sha256 is not None:
         raise BrainError(ErrorCode.INVALID_INPUT, "unexpected expected_mcp_config_sha256 without --mcp-config")
     for mcp_arg, m_bytes in zip(mcp_flags, mcp_config_bytes_list, strict=True):
+        if not mcp_arg.strip():
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid --mcp-config file")
         m_res, disk_m = resolve_pinned_file_and_bytes(Path(mcp_arg), error_msg="invalid --mcp-config file")
         if (
             m_res not in pinned_map

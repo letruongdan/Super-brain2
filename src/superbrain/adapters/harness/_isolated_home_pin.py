@@ -33,6 +33,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     win_open_pinned_dir_handle,
     win_physical_id_or_raise,
 )
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
 
@@ -46,6 +47,7 @@ class OwnedIsolatedHomeTree:
     dir_physical_ids: tuple[tuple[Path, PhysicalObjectId], ...]
     env_map: dict[str, str]
     pre_existing: bool
+    source_pinned_file: tuple[Path, str] | None = None
 
 
 def _lookup_ci(env_map: Mapping[str, str] | None, key: str) -> str | None:
@@ -283,20 +285,69 @@ def prepare_runner_isolated_home(
     account_digest: str,
     authorized_env: Mapping[str, str] | None,
 ) -> OwnedIsolatedHomeTree:
-    """Provision unshared per-launch isolated home tree or validate clean pre-staged Codex auth tree."""
+    """Provision unshared per-launch isolated home tree, staging legacy Codex auth.json into a fresh tree."""
     explicit_codex = _lookup_ci(authorized_env, "CODEX_HOME")
     allow_auth = codex_allows_auth_json(harness_id, account_digest, authorized_env) and explicit_codex is None
     legacy_iso = pinned_scratch / "isolated_home"
     legacy_exists = legacy_iso.exists() or is_reparse_or_symlink(legacy_iso)
-    if legacy_exists and not allow_auth:
-        raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
-    use_legacy = bool(legacy_exists and allow_auth)
+    if legacy_exists:
+        if not allow_auth:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        with contextlib.ExitStack() as leg_stack:
+            pin_isolated_home_tree_for_launch(
+                legacy_iso,
+                leg_stack,
+                harness_id="codex",
+                allow_codex_auth_json=True,
+            )
+            legacy_auth_res, legacy_auth_bytes = resolve_pinned_file_and_bytes(
+                legacy_iso / "codex_home" / "auth.json",
+                error_msg="pinned_config_drifted",
+            )
+            if extract_codex_account_digest_bytes(legacy_auth_bytes) != account_digest:
+                raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
+            legacy_auth_sha = digest_bytes(legacy_auth_bytes)
+        fresh = provision_owned_isolated_home_tree(
+            pinned_scratch,
+            harness_id="codex",
+            root_name=None,
+            allow_codex_auth_json=False,
+            require_preexisting=False,
+        )
+        try:
+            fresh_auth = Path(fresh.env_map["CODEX_HOME"]) / "auth.json"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            if hasattr(os, "O_BINARY"):
+                flags |= os.O_BINARY
+            fd = os.open(fresh_auth, flags, 0o600)
+            try:
+                os.write(fd, legacy_auth_bytes)
+            finally:
+                os.close(fd)
+            validate_clean_isolated_home_tree(fresh.root_path, harness_id="codex", allow_codex_auth_json=True)
+            return OwnedIsolatedHomeTree(
+                root_path=fresh.root_path,
+                root_physical_id=fresh.root_physical_id,
+                dir_physical_ids=fresh.dir_physical_ids,
+                env_map=fresh.env_map,
+                pre_existing=False,
+                source_pinned_file=(legacy_auth_res, legacy_auth_sha),
+            )
+        except BaseException as exc:
+            cleanup_owned_isolated_home_tree(
+                fresh.root_path,
+                expected_root_phys=fresh.root_physical_id,
+                expected_dir_phys=dict(fresh.dir_physical_ids),
+            )
+            if isinstance(exc, BrainError):
+                raise
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
     return provision_owned_isolated_home_tree(
         pinned_scratch,
         harness_id=harness_id,
-        root_name="isolated_home" if use_legacy else None,
-        allow_codex_auth_json=use_legacy,
-        require_preexisting=use_legacy,
+        root_name=None,
+        allow_codex_auth_json=False,
+        require_preexisting=False,
     )
 
 

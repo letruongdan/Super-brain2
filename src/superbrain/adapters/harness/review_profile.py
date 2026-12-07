@@ -45,6 +45,7 @@ from superbrain.adapters.harness._profile_binding import (
 )
 from superbrain.adapters.harness._profile_binding import derive_profile_config_digest as derive_profile_config_digest
 from superbrain.adapters.harness._profile_config_checks import (
+    _DISALLOWED_AUTH_HOME_KEYS,
     cli_flag_values,
     extract_expected_claude_model,
     validate_authorized_env_allowlist,
@@ -341,8 +342,17 @@ class GuardedReviewRunner:
             )
             if self._authorized_env:
                 for auth_key, auth_val in self._authorized_env.items():
+                    upper = auth_key.upper()
+                    if upper in _DISALLOWED_AUTH_HOME_KEYS:
+                        return ReviewRunResult(
+                            spawned=False,
+                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "recipient_env_mismatch"),
+                            exit_code=None,
+                            timed_out=False,
+                            output_path=None,
+                            fallback_reason="recipient_env_mismatch",
+                        )
                     if sys.platform == "win32":
-                        upper = auth_key.upper()
                         for existing in [k for k in isolated_env if k.upper() == upper and k != auth_key]:
                             del isolated_env[existing]
                     isolated_env[auth_key] = auth_val
@@ -353,18 +363,8 @@ class GuardedReviewRunner:
 
             candidate_output = pinned_scratch / "review_output.json"
             self._purge_verified_output_path(candidate_output)
-            if not scratch_pin.verify_path_matches(request.scratch_dir) or not scratch_pin.delete_regular_child(
-                "review_output.json"
-            ):
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason="unsafe_output_path",
-                )
-            if not scratch_pin.verify_path_matches(request.scratch_dir):
+            pre_purge = scratch_pin.purge_regular_child("review_output.json")
+            if not scratch_pin.verify_path_matches(request.scratch_dir) or pre_purge == "unsafe":
                 return ReviewRunResult(
                     spawned=False,
                     verdict=verdict,
@@ -393,9 +393,54 @@ class GuardedReviewRunner:
                     fallback_reason=pre_spawn_bind_err,
                 )
 
-            if self._custom_spawn_fn is None:
-                assert self._profile_binding is not None
+            def _early(
+                reason: str, *, spawned: bool = False, timed_out: bool = False
+            ) -> tuple[ReviewRunResult, None, bool, str]:
+                res = ReviewRunResult(
+                    spawned=spawned,
+                    verdict=verdict,
+                    exit_code=None,
+                    timed_out=timed_out,
+                    output_path=None,
+                    fallback_reason=reason,
+                )
+                return res, None, False, ""
+
+            def _invoke_spawn() -> tuple[ReviewRunResult | None, int | None, bool, str]:
+                if self._custom_spawn_fn is None:
+                    run_res = spawn_bounded_process_observed(
+                        current_fingerprint.command_argv,
+                        cwd=request.input_dir,
+                        env=isolated_env,
+                        stdin_text=request.prompt_text,
+                        deadline_s=request.deadline_s,
+                        scratch_pin=scratch_pin,
+                    )
+                    detail = run_res.cleanup_observation.detail_code
+                    if detail in {"job_containment_unavailable", "spawn_failed"}:
+                        return _early(detail)
+                    if not run_res.containment_established or not run_res.cleanup_observation.passed:
+                        reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
+                        return _early(reason, spawned=True, timed_out=run_res.timed_out)
+                    return None, run_res.exit_code, run_res.timed_out, run_res.stdout
+                c_rc, c_to, c_out, _stderr = self._custom_spawn_fn(
+                    current_fingerprint.command_argv,
+                    cwd=request.input_dir,
+                    env=isolated_env,
+                    stdin_text=request.prompt_text,
+                    deadline_s=request.deadline_s,
+                )
+                if c_rc is None and not c_to:
+                    return _early("runner_failed")
+                return None, c_rc, c_to, c_out
+
+            if self._profile_binding is not None:
                 spawn_entered = False
+                extra_pins = (
+                    (owned_iso.source_pinned_file,)
+                    if owned_iso is not None and owned_iso.source_pinned_file is not None
+                    else ()
+                )
                 try:
                     with pin_and_verify_profile_for_spawn(
                         self._profile_binding,
@@ -405,16 +450,10 @@ class GuardedReviewRunner:
                         isolated_home_root=scratch_iso_root,
                         expected_iso_root_phys=(owned_iso.root_physical_id if owned_iso is not None else None),
                         expected_iso_dir_phys=(dict(owned_iso.dir_physical_ids) if owned_iso is not None else None),
+                        extra_pinned_files=extra_pins,
                     ):
                         spawn_entered = True
-                        run_res = spawn_bounded_process_observed(
-                            current_fingerprint.command_argv,
-                            cwd=request.input_dir,
-                            env=isolated_env,
-                            stdin_text=request.prompt_text,
-                            deadline_s=request.deadline_s,
-                            scratch_pin=scratch_pin,
-                        )
+                        early_res, exit_code, timed_out, stdout_text = _invoke_spawn()
                 except BrainError as exc:
                     if not spawn_entered:
                         allowed_reasons = {
@@ -435,46 +474,10 @@ class GuardedReviewRunner:
                             fallback_reason=fail_reason,
                         )
                     raise
-                detail = run_res.cleanup_observation.detail_code
-                if detail in {"job_containment_unavailable", "spawn_failed"}:
-                    return ReviewRunResult(
-                        spawned=False,
-                        verdict=verdict,
-                        exit_code=None,
-                        timed_out=False,
-                        output_path=None,
-                        fallback_reason=detail,
-                    )
-                if not run_res.containment_established or not run_res.cleanup_observation.passed:
-                    reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
-                    return ReviewRunResult(
-                        spawned=True,
-                        verdict=verdict,
-                        exit_code=None,
-                        timed_out=run_res.timed_out,
-                        output_path=None,
-                        fallback_reason=reason,
-                    )
-                exit_code = run_res.exit_code
-                timed_out = run_res.timed_out
-                stdout_text = run_res.stdout
             else:
-                exit_code, timed_out, stdout_text, _stderr = self._custom_spawn_fn(
-                    current_fingerprint.command_argv,
-                    cwd=request.input_dir,
-                    env=isolated_env,
-                    stdin_text=request.prompt_text,
-                    deadline_s=request.deadline_s,
-                )
-                if exit_code is None and not timed_out:
-                    return ReviewRunResult(
-                        spawned=False,
-                        verdict=verdict,
-                        exit_code=None,
-                        timed_out=False,
-                        output_path=None,
-                        fallback_reason="runner_failed",
-                    )
+                early_res, exit_code, timed_out, stdout_text = _invoke_spawn()
+            if early_res is not None:
+                return early_res
 
             output_path: Path | None = None
             fallback_reason: str | None = None
@@ -488,11 +491,13 @@ class GuardedReviewRunner:
                     current_fingerprint.harness_id == "claude-code"
                     and "stream-json" in cli_flag_values(current_fingerprint.command_argv, ("--output-format",))
                 )
-                child_state = scratch_pin.inspect_regular_child("review_output.json", candidate_output)
+                child_state, child_phys = scratch_pin.inspect_regular_child_identity(
+                    "review_output.json", candidate_output
+                )
                 persisted_out = None
                 if is_claude_stream_json and child_state != "missing":
-                    if child_state == "valid":
-                        scratch_pin.delete_regular_child("review_output.json")
+                    if child_state == "valid" and child_phys is not None:
+                        scratch_pin.delete_regular_child("review_output.json", expected_physical_id=child_phys)
                     fallback_reason = "unsafe_output_path" if child_state == "unsafe" else "unexpected_child_output"
                     child_state = "missing"
                 elif (

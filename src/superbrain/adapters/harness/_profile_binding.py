@@ -21,19 +21,15 @@ from superbrain.adapters.harness._isolated_home_pin import (
     verify_codex_home_preflight,
 )
 from superbrain.adapters.harness._profile_config_checks import (
-    canonical_env_digest as _canonical_env_digest,
-)
-from superbrain.adapters.harness._profile_config_checks import (
+    _DISALLOWED_AUTH_HOME_KEYS,
     check_env_mapping_against_recipient,
     check_settings_file_binding,
 )
+from superbrain.adapters.harness._profile_config_checks import canonical_env_digest as _canonical_env_digest
 from superbrain.adapters.harness._profile_config_checks import (
     check_mcp_config_bytes_and_path as _check_mcp_config_bytes_and_path,
 )
 from superbrain.adapters.harness._profile_config_checks import cli_flag_values as _cli_flag_values
-from superbrain.adapters.harness._profile_config_checks import (
-    derive_profile_config_digest as derive_profile_config_digest,
-)
 from superbrain.adapters.harness._profile_config_checks import (
     extract_codex_account_digest_bytes as _extract_codex_account_digest_bytes,
 )
@@ -45,19 +41,16 @@ from superbrain.adapters.harness._profile_config_checks import (
 from superbrain.adapters.harness._profile_config_checks import (
     validate_authorized_env_allowlist as _validate_authorized_env_allowlist,
 )
-from superbrain.adapters.harness._profile_config_checks import (
-    validate_profile_config_base as _validate_profile_config_base,
+from superbrain.adapters.harness._profile_digest import (
+    derive_profile_config_digest as derive_profile_config_digest,
 )
+from superbrain.adapters.harness._profile_digest import validate_profile_config_base as _validate_profile_config_base
 from superbrain.adapters.harness._profile_seal import (
     AuthorizedProfileBinding as AuthorizedProfileBinding,
 )
-from superbrain.adapters.harness._profile_seal import (
-    VerifiedReviewOutput as VerifiedReviewOutput,
-)
+from superbrain.adapters.harness._profile_seal import VerifiedReviewOutput as VerifiedReviewOutput
 from superbrain.adapters.harness._profile_seal import _pin_and_validate_cli_configs, _seal_receipt_validated_binding
-from superbrain.adapters.harness._profile_seal import (
-    _resolve_placeholder_match as _resolve_placeholder_match_fn,
-)
+from superbrain.adapters.harness._profile_seal import _resolve_placeholder_match as _resolve_placeholder_match_fn
 from superbrain.adapters.harness._profile_seal import (
     compute_executable_bound_config_digest as compute_executable_bound_config_digest,
 )
@@ -85,8 +78,10 @@ def _merge_isolated_home_env(
     merged = dict(isolated_home_env or {})
     if authorized_env:
         for key, val in authorized_env.items():
+            upper = key.upper()
+            if upper in _DISALLOWED_AUTH_HOME_KEYS:
+                raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
             if sys.platform == "win32":
-                upper = key.upper()
                 for existing in [k for k in merged if k.upper() == upper and k != key]:
                     del merged[existing]
             merged[key] = val
@@ -191,6 +186,23 @@ def _verify_bound_config_digest(
     ):
         return "profile_binding_mismatch"
     return None
+
+
+def _load_cli_configs(
+    flags: tuple[str, ...],
+    loader: Callable[[Path], tuple[Path, bytes]],
+    validator: Callable[[Path, bytes], str | None],
+) -> tuple[bytes, ...]:
+    out: list[bytes] = []
+    for raw_arg in flags:
+        if not raw_arg.strip():
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        res_p, raw_b = loader(Path(raw_arg))
+        err = validator(res_p, raw_b)
+        if err is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, err)
+        out.append(raw_b)
+    return tuple(out)
 
 
 def _check_mcp_config_file(
@@ -335,47 +347,47 @@ def verify_runtime_executable_and_binding(
         if not _is_pinned_regular_file(argv0_path):
             return "unpinned_executable"
 
+    if authorized_env:
+        try:
+            _validate_authorized_env_allowlist(authorized_env, harness_id=current_fingerprint.harness_id)
+        except BrainError:
+            return "recipient_env_mismatch"
     if (authorized_env or not is_custom_spawn) and profile_binding is None:
         return "unverified_profile_binding"
 
     if profile_binding is not None:
-        if not _verify_binding_seal(profile_binding):
-            return "profile_binding_mismatch"
-        if profile_binding.fingerprint_digest != current_fingerprint.compute_digest():
-            return "profile_binding_mismatch"
-        if profile_binding.profile_config_digest != current_fingerprint.profile_config_digest:
-            return "profile_binding_mismatch"
         if (
-            receipt is None
+            not _verify_binding_seal(profile_binding)
+            or profile_binding.fingerprint_digest != current_fingerprint.compute_digest()
+            or profile_binding.profile_config_digest != current_fingerprint.profile_config_digest
+            or receipt is None
             or not profile_binding.receipt_digest
             or profile_binding.receipt_digest != receipt.receipt_digest
+            or _canonical_env_digest(authorized_env) != profile_binding.authorized_env_digest
         ):
-            return "profile_binding_mismatch"
-        if _canonical_env_digest(authorized_env) != profile_binding.authorized_env_digest:
             return "profile_binding_mismatch"
         try:
             argv0_resolved = Path(current_fingerprint.command_argv[0]).resolve(strict=True)
             bound_resolved = profile_binding.executable_path.resolve(strict=True)
-        except OSError:
-            return "executable_digest_mismatch"
-        if argv0_resolved != bound_resolved or not _is_pinned_regular_file(argv0_resolved):
-            return "executable_digest_mismatch"
-        try:
+            if argv0_resolved != bound_resolved or not _is_pinned_regular_file(argv0_resolved):
+                return "executable_digest_mismatch"
             live_exe_sha = digest_bytes(argv0_resolved.read_bytes())
         except OSError:
             return "executable_digest_mismatch"
         if live_exe_sha != profile_binding.executable_sha256:
             return "executable_digest_mismatch"
         for pf_path, pf_sha in profile_binding.pinned_files:
-            if not _is_pinned_regular_file(pf_path):
-                return "pinned_config_drifted"
             try:
-                if digest_bytes(pf_path.read_bytes()) != pf_sha:
+                if not _is_pinned_regular_file(pf_path) or digest_bytes(pf_path.read_bytes()) != pf_sha:
                     return "pinned_config_drifted"
             except OSError:
                 return "pinned_config_drifted"
 
-    for cli_model in _cli_flag_values(current_fingerprint.command_argv, ("-m", "--model")):
+    try:
+        cli_models = _cli_flag_values(current_fingerprint.command_argv, ("-m", "--model"))
+    except BrainError:
+        return "recipient_env_mismatch"
+    for cli_model in cli_models:
         if (
             not cli_model.strip()
             or digest_bytes(cli_model.strip().encode("utf-8"))
@@ -383,28 +395,24 @@ def verify_runtime_executable_and_binding(
         ):
             return "recipient_env_mismatch"
 
-    settings_flags = _cli_flag_values(current_fingerprint.command_argv, ("--settings",))
-    settings_bytes_list: list[bytes] = []
-    for settings_arg in settings_flags:
-        try:
-            s_res, s_raw = _resolve_pinned_file_and_bytes(Path(settings_arg), error_msg="pinned_config_drifted")
-        except BrainError:
-            return "pinned_config_drifted"
-        settings_err = _check_settings_file_binding(s_res, current_fingerprint, raw_bytes=s_raw)
-        if settings_err is not None:
-            return settings_err
-        settings_bytes_list.append(s_raw)
-
-    mcp_bytes_list: list[bytes] = []
-    for mcp_arg in _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",)):
-        try:
-            m_res, m_raw = _resolve_pinned_file_and_bytes(Path(mcp_arg), error_msg="pinned_config_drifted")
-        except BrainError:
-            return "pinned_config_drifted"
-        mcp_err = _check_mcp_config_file(m_res, profile_binding, raw_bytes=m_raw)
-        if mcp_err is not None:
-            return mcp_err
-        mcp_bytes_list.append(m_raw)
+    try:
+        settings_flags = _cli_flag_values(current_fingerprint.command_argv, ("--settings",))
+        mcp_flags = _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",))
+        if current_fingerprint.harness_id == "claude-code":
+            _cli_flag_values(current_fingerprint.command_argv, ("--output-format",))
+        settings_bytes_list = _load_cli_configs(
+            settings_flags,
+            lambda p: _resolve_pinned_file_and_bytes(p, error_msg="pinned_config_drifted"),
+            lambda p, b: _check_settings_file_binding(p, current_fingerprint, raw_bytes=b),
+        )
+        mcp_bytes_list = _load_cli_configs(
+            mcp_flags,
+            lambda p: _resolve_pinned_file_and_bytes(p, error_msg="pinned_config_drifted"),
+            lambda p, b: _check_mcp_config_file(p, profile_binding, raw_bytes=b),
+        )
+    except BrainError as exc:
+        valid = {"pinned_config_drifted", "recipient_env_mismatch"}
+        return exc.message if exc.message in valid else "pinned_config_drifted"
 
     if authorized_env:
         try:
@@ -456,6 +464,7 @@ def pin_and_verify_profile_for_spawn(
     isolated_home_root: Path | None = None,
     expected_iso_root_phys: PhysicalObjectId | None = None,
     expected_iso_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
+    extra_pinned_files: Sequence[tuple[Path, str]] = (),
 ) -> Iterator[None]:
     """Hold non-writable/non-deletable Win32 read handles on exe, pinned files, and CLI configs across launch."""
     if not _verify_binding_seal(profile_binding):
@@ -483,7 +492,7 @@ def pin_and_verify_profile_for_spawn(
             raise BrainError(ErrorCode.INVALID_INPUT, "executable_digest_mismatch")
 
         locked_bytes: dict[Path, bytes] = {}
-        for pf_path, pf_sha in profile_binding.pinned_files:
+        for pf_path, pf_sha in (*profile_binding.pinned_files, *extra_pinned_files):
             pf_resolved, pf_bytes = _open_pinned_readonly_bytes(
                 pf_path,
                 failure_reason="pinned_config_drifted",
@@ -511,22 +520,21 @@ def pin_and_verify_profile_for_spawn(
             locked_bytes[cfg_res] = cfg_bytes
             return cfg_res, cfg_bytes
 
-        locked_settings_bytes: list[bytes] = []
-        settings_flags = _cli_flag_values(current_fingerprint.command_argv, ("--settings",))
-        for settings_arg in settings_flags:
-            s_res, s_bytes = _get_locked(Path(settings_arg))
-            s_err = _check_settings_file_binding(s_res, current_fingerprint, raw_bytes=s_bytes)
-            if s_err is not None:
-                raise BrainError(ErrorCode.INVALID_INPUT, s_err)
-            locked_settings_bytes.append(s_bytes)
-
-        locked_mcp_bytes: list[bytes] = []
-        for mcp_arg in _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",)):
-            m_res, m_bytes = _get_locked(Path(mcp_arg))
-            m_err = _check_mcp_config_file(m_res, profile_binding, raw_bytes=m_bytes)
-            if m_err is not None:
-                raise BrainError(ErrorCode.INVALID_INPUT, m_err)
-            locked_mcp_bytes.append(m_bytes)
+        try:
+            settings_flags = _cli_flag_values(current_fingerprint.command_argv, ("--settings",))
+            mcp_flags = _cli_flag_values(current_fingerprint.command_argv, ("--mcp-config",))
+        except BrainError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        locked_settings_bytes = _load_cli_configs(
+            settings_flags,
+            _get_locked,
+            lambda p, b: _check_settings_file_binding(p, current_fingerprint, raw_bytes=b),
+        )
+        locked_mcp_bytes = _load_cli_configs(
+            mcp_flags,
+            _get_locked,
+            lambda p, b: _check_mcp_config_file(p, profile_binding, raw_bytes=b),
+        )
 
         if authorized_env:
             try:

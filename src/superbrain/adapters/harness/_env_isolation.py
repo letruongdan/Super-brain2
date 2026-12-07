@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import stat
 import sys
@@ -438,25 +437,23 @@ def resolve_validated_scratch_env_dir(env: Mapping[str, str], *, required: bool)
 
 def _safe_clean_pinned_dir(
     dir_path: Path,
-    expected_phys: PhysicalObjectId | None,
-    expected_dir_phys: Mapping[Path, PhysicalObjectId] | None,
-) -> None:
+    expected_phys: PhysicalObjectId,
+    expected_dir_phys: Mapping[Path, PhysicalObjectId],
+) -> bool:
     if is_reparse_or_symlink(dir_path) or not is_valid_non_symlink_dir(dir_path):
-        return
+        return False
     try:
-        with open_pinned_scratch_dir(dir_path) as pin:
-            if expected_phys is not None and pin.physical_id != expected_phys:
-                return
-            if not pin.verify_path_matches(dir_path):
-                return
+        with open_pinned_scratch_dir(dir_path, allow_owner_delete=True) as pin:
+            if pin.physical_id != expected_phys or not pin.verify_path_matches(dir_path):
+                return False
             resolved_dir = pin.resolved_path
-            child_dirs: list[tuple[Path, PhysicalObjectId | None]] = []
+            child_dirs: list[tuple[Path, PhysicalObjectId]] = []
             unsafe_entry = False
             try:
                 with os.scandir(resolved_dir) as it:
                     entries = list(it)
             except OSError:
-                return
+                return False
             for entry in entries:
                 entry_path = resolved_dir / entry.name
                 try:
@@ -468,38 +465,35 @@ def _safe_clean_pinned_dir(
                         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
                             unsafe_entry = True
                             continue
-                        exp_sub = expected_dir_phys.get(entry_path) if expected_dir_phys is not None else None
+                        exp_sub = expected_dir_phys.get(entry_path)
                         sub_phys = (
                             win_stat_physical_id(entry_path)
                             if USE_WIN32_HANDLES
                             else stat_physical_identity(entry_path)
                         )
-                        if exp_sub is not None and sub_phys != exp_sub:
+                        if exp_sub is None or sub_phys != exp_sub:
                             unsafe_entry = True
                             continue
-                        child_dirs.append((entry_path, exp_sub if exp_sub is not None else sub_phys))
+                        child_dirs.append((entry_path, exp_sub))
                     else:
-                        if not pin.delete_regular_child(entry.name):
+                        child_state, child_phys = pin.inspect_regular_child_identity(entry.name, entry_path)
+                        if child_state != "valid" or child_phys is None:
+                            unsafe_entry = True
+                            continue
+                        if not pin.delete_regular_child(entry.name, expected_physical_id=child_phys):
                             unsafe_entry = True
                 except (OSError, BrainError):
                     unsafe_entry = True
+
+            for sub_path, sub_phys in child_dirs:
+                if not _safe_clean_pinned_dir(sub_path, sub_phys, expected_dir_phys):
+                    unsafe_entry = True
+
+            if unsafe_entry:
+                return False
+            return pin.delete_empty_pinned_dir(dir_path, expected_physical_id=expected_phys)
     except (BrainError, OSError):
-        return
-
-    for sub_path, sub_phys in child_dirs:
-        _safe_clean_pinned_dir(sub_path, sub_phys, expected_dir_phys)
-
-    if unsafe_entry or is_reparse_or_symlink(dir_path) or not is_valid_non_symlink_dir(dir_path):
-        return
-    if expected_phys is not None:
-        try:
-            live_phys = win_stat_physical_id(dir_path) if USE_WIN32_HANDLES else stat_physical_identity(dir_path)
-        except (BrainError, OSError):
-            return
-        if live_phys != expected_phys:
-            return
-    with contextlib.suppress(OSError):
-        dir_path.rmdir()
+        return False
 
 
 def cleanup_owned_isolated_home_tree(
@@ -509,9 +503,13 @@ def cleanup_owned_isolated_home_tree(
     expected_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
 ) -> None:
     """Safely remove run-owned isolated home directory without traversing symlinks/reparses."""
-    if is_reparse_or_symlink(iso_root) or not is_valid_non_symlink_dir(iso_root):
+    if expected_root_phys is None or is_reparse_or_symlink(iso_root) or not is_valid_non_symlink_dir(iso_root):
         return
-    _safe_clean_pinned_dir(iso_root, expected_root_phys, expected_dir_phys)
+    _safe_clean_pinned_dir(
+        iso_root,
+        expected_root_phys,
+        expected_dir_phys if expected_dir_phys is not None else {},
+    )
 
 
 __all__ = [
