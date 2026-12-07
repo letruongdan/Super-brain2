@@ -588,9 +588,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/dispatch.py": {
-    "mtime": 1796633703.1453784,
-    "seen": 1796637096.77897,
-    "ast_hash": "ae868328982b7c818946b6670a6a0ffd",
+    "mtime": 1796638349.34243,
+    "seen": 1796648098.423135,
+    "ast_hash": "acf8ecc6f82a4adac51f5ecdd08165fe",
     "semantic_hash": ""
   },
   "src/superbrain/application/doctor.py": {
@@ -612,9 +612,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/jobs.py": {
-    "mtime": 1796631282.1089714,
-    "seen": 1796637096.7789814,
-    "ast_hash": "ce105912455b999805e95ce7c3df3159",
+    "mtime": 1796638349.2895763,
+    "seen": 1796648098.4231439,
+    "ast_hash": "914e493f59839274e31ff5c8da07c09b",
     "semantic_hash": ""
   },
   "src/superbrain/application/journal_recovery.py": {
@@ -1620,9 +1620,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_restore.py": {
-    "mtime": 1796631282.2220476,
-    "seen": 1796637096.7792351,
-    "ast_hash": "56d981412d8614350963c5151db08a3c",
+    "mtime": 1796638236.6746504,
+    "seen": 1796648098.4235566,
+    "ast_hash": "efa0f5f16b2ed641236af9cbc2d5ff25",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_sessions.py": {
@@ -1806,9 +1806,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/migrate.py": {
-    "mtime": 1796631282.2424643,
-    "seen": 1796637096.7792926,
-    "ast_hash": "a0ced5c94cbd50d98e4a92665251e886",
+    "mtime": 1796638236.771276,
+    "seen": 1796648098.4236434,
+    "ast_hash": "aa81af410f267cd71efddcd011904e09",
     "semantic_hash": ""
   },
   "src/superbrain/storage/outbox.py": {
@@ -4488,27 +4488,27 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_skill_review_lifecycle.py": {
-    "mtime": 1796634255.7964678,
-    "seen": 1796637096.778953,
-    "ast_hash": "13cb7a603e70d0db46c078707d2a81e6",
+    "mtime": 1796638365.1357696,
+    "seen": 1796648098.423107,
+    "ast_hash": "49e6f97ebbc9ad81f73c32bf993cda4d",
     "semantic_hash": ""
   },
   "src/superbrain/application/_skill_review_mcp.py": {
-    "mtime": 1796634002.8385408,
-    "seen": 1796637096.7789545,
-    "ast_hash": "53b221700a18fea29945f0a15de6c6ee",
+    "mtime": 1796638414.1189556,
+    "seen": 1796648098.423111,
+    "ast_hash": "f1d5ea1669508481d34a711d456b9755",
     "semantic_hash": ""
   },
   "src/superbrain/application/_skill_review_preflight.py": {
-    "mtime": 1796634002.824623,
-    "seen": 1796637096.7789557,
-    "ast_hash": "7497cd95f6722809ac8dd552ec459eae",
+    "mtime": 1796638414.0572941,
+    "seen": 1796648098.4231129,
+    "ast_hash": "0b79aa8494ea63dcd18bc79851bbaefa",
     "semantic_hash": ""
   },
   "src/superbrain/application/skill_review.py": {
-    "mtime": 1796634255.8325102,
-    "seen": 1796637096.7789938,
-    "ast_hash": "43064a43ab2a963a4632cd08bfd944f9",
+    "mtime": 1796638349.5286434,
+    "seen": 1796648098.4231803,
+    "ast_hash": "34d218f0388ea72416cfa30438231596",
     "semantic_hash": ""
   },
   "src/superbrain/domain/improvement/admission.py": {
@@ -4518,21 +4518,21 @@
     "semantic_hash": ""
   },
   "src/superbrain/ports/_skill_review_store.py": {
-    "mtime": 1796634018.0749238,
-    "seen": 1796637096.7791588,
-    "ast_hash": "cd58aaae147df97729ee50111608f3d8",
+    "mtime": 1796638236.5632746,
+    "seen": 1796648098.4234405,
+    "ast_hash": "457054e4f05a595134be135034eb54a1",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_skill_review.py": {
-    "mtime": 1796635010.18247,
-    "seen": 1796637096.7792377,
-    "ast_hash": "aa2b33f25873d8139d28a3b32eb78b14",
+    "mtime": 1796638286.4762332,
+    "seen": 1796648098.4235609,
+    "ast_hash": "d6772f861d7f3c672096837dd27de6f8",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_policy_skill_review_restore.py": {
-    "mtime": 1796635010.1934438,
-    "seen": 1796637096.7792394,
-    "ast_hash": "d4f3ee033203653ef2030f0627ced6f9",
+    "mtime": 1796638236.6390104,
+    "seen": 1796648098.423563,
+    "ast_hash": "125adb7ec01f92dee4011c12f44b9e45",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_skill_review_restore.py": {
@@ -4542,39 +4542,45 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_skill_review_schema.py": {
-    "mtime": 1796633889.7551105,
-    "seen": 1796637096.779265,
-    "ast_hash": "7b7f3072b34b9b17ea942bc4a217b4dc",
+    "mtime": 1796638236.706183,
+    "seen": 1796648098.4236026,
+    "ast_hash": "388890fd606fa2aa882b5bc7b282c9f7",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_skill_review_store.py": {
-    "mtime": 1796634051.7893476,
-    "seen": 1796637096.7792664,
-    "ast_hash": "65578c891fc6f9919ba9c040c5b9e761",
+    "mtime": 1796638269.403735,
+    "seen": 1796648098.4236047,
+    "ast_hash": "883dcbc52131fa5de96686c788701fde",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_skill_review_tx.py": {
-    "mtime": 1796633941.1249263,
-    "seen": 1796637096.7792675,
-    "ast_hash": "b7f727730e00eb5cc2e83f6ac27576c5",
+    "mtime": 1796638269.4420125,
+    "seen": 1796648098.4236069,
+    "ast_hash": "4172d37d02285a5930ef9d21bb81a9bd",
     "semantic_hash": ""
   },
   "src/superbrain/storage/skill_review.py": {
-    "mtime": 1796633941.1357853,
-    "seen": 1796637096.779308,
-    "ast_hash": "700b00c630e6d26cd496f58a6305f41f",
+    "mtime": 1796638365.1737275,
+    "seen": 1796648098.4236672,
+    "ast_hash": "ed033e1c5cf5917d5ef21c08a6e0a46d",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_review_admission.py": {
-    "mtime": 1796635080.6064818,
-    "seen": 1796637096.7795622,
-    "ast_hash": "d4eab47746f679d74cdbb9d2000605d0",
+    "mtime": 1796638457.0108235,
+    "seen": 1796648098.4240448,
+    "ast_hash": "00b97cd5c1cceab15984084fc33e093d",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-07-sp4-decisions-locked.md": {
-    "mtime": 1796637035.6984231,
-    "seen": 1796637096.7797794,
-    "ast_hash": "d58461e4161da91ccb81f52aae9fb96f",
+    "mtime": 1796638358.2033806,
+    "seen": 1796648098.4243987,
+    "ast_hash": "d57fd6a24d1a92ff3276a23daa5ca902",
+    "semantic_hash": ""
+  },
+  "docs/notes/2026-12-07-sp4-1-admission.md": {
+    "mtime": 1796647955.0367796,
+    "seen": 1796648098.4243956,
+    "ast_hash": "954eb77183a3551f05649b95f1067bca",
     "semantic_hash": ""
   }
 }

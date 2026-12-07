@@ -307,7 +307,15 @@ class PolicySkillReviewMixin:
                 (job_id, attempt),
             ).fetchone()
             if existing is not None:
-                return _decode_invocation(tuple(existing))
+                rec = _decode_invocation(tuple(existing))
+                if (rec.owner_id, rec.repo_id, rec.task_id, rec.utc_day) != (owner_id, repo_id, task_id, day):
+                    raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "invocation reservation scope mismatch")
+                if writer_epoch < rec.writer_epoch:
+                    raise BrainError(ErrorCode.REVISION_CONFLICT, "stale writer_epoch for invocation reservation")
+                status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=day)
+                if status.locked:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review accounting locked")
+                return rec
             status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=day)
             if status.locked:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review accounting locked")
@@ -353,9 +361,14 @@ class PolicySkillReviewMixin:
             prev = _decode_invocation(tuple(row))
             eff_spawned = prev.spawned or spawned
             eff_unknown = outcome_unknown or (prev.state == "outcome_unknown" and cost_usd == "unknown")
-            eff_counted = True if (eff_spawned or eff_unknown) else (prev.counted and counted)
-            eff_state = "outcome_unknown" if eff_unknown else "settled"
             eff_cost = cost_usd if cost_usd != "unknown" else prev.cost_usd
+            was_committed_count = prev.state != "reserved" and prev.counted
+            eff_counted = (
+                True
+                if (eff_spawned or eff_unknown or was_committed_count or eff_cost != "unknown")
+                else (prev.counted and counted)
+            )
+            eff_state = "outcome_unknown" if eff_unknown else "settled"
             db.execute(
                 "UPDATE skill_review_invocations "
                 "SET state = ?, counted = ?, spawned = ?, cost_usd = ?, settled_at = COALESCE(settled_at, ?) "
@@ -391,6 +404,22 @@ class PolicySkillReviewMixin:
                 (job_id, attempt),
             ).fetchone()
         return None if row is None else str(row[0])
+
+    def read_skill_review_invocation(
+        self, job_id: str, attempt: int
+    ) -> SkillReviewInvocationRecord | None:
+        """Look up full ``skill_review_invocations`` record for ``(job_id, attempt)``."""
+        require_opaque_id(job_id, label="job_id")
+        if not is_strict_int(attempt) or attempt < 1:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid attempt")
+        self._check()
+        if self._schema_version < 11:
+            return None
+        row = self._db.execute(
+            f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?",
+            (job_id, attempt),
+        ).fetchone()
+        return None if row is None else _decode_invocation(tuple(row))
 
     def recover_stale_skill_review_invocations(self, writer_epoch: int, now: datetime) -> int:
         """Move pre-crash ``reserved`` review invocations from older epochs to ``outcome_unknown`` (counted=1)."""

@@ -14,6 +14,7 @@ from superbrain.application._skill_review_preflight import (
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.application.jobs import JobService
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
@@ -215,49 +216,12 @@ class SkillReviewService:
             fingerprint=self._current_fingerprint,
             receipt=self._host_receipt,
         )
-        self._blob_stager.stage_blob(payload_bytes)
+        pre_job_id = new_id()
         try:
-            job_ref = ks.transact(
-                lambda tx: self._review_store.tx_admit_review_window(
-                    tx,
-                    job_id_hint_spec=spec,
-                    enqueue_fn=job_svc.enqueue,
-                    task_id=task_id,
-                    owner_id=owner_id,
-                    repo_id=repo_id,
-                    checkout_id=checkout_id,
-                    session_ref=binding.session_ref,
-                    principal_id=binding.principal_id,
-                    window_no=window_no,
-                    trigger_source=trigger_source,
-                    source_window_digest=win_digest,
-                    event_ids=event_ids,
-                    request_payload_digest=req_digest,
-                    now=now,
-                )
-            )
-        except BrainError as exc:
-            if exc.code is ErrorCode.REVISION_CONFLICT:
-                slot = self._review_store.read_slot(task_id)
-                if slot is not None and slot.active_job_id is not None and (
-                    trigger_source == "manual" or slot.active_window_digest == win_digest
-                ):
-                    return SkillReviewAdmissionResult(
-                        admitted=False,
-                        status="reused_active",
-                        reason_code="active_slot_reused",
-                        job_id=slot.active_job_id,
-                        job_state=JobState.QUEUED,
-                        window_no=slot.active_window_no,
-                        window_digest=slot.active_window_digest,
-                    )
-            raise
-
-        try:
-            slife.reserve_quota_for_window(
+            inv_id = slife.reserve_quota_for_window(
                 self._policy,
-                job_id=job_ref.job_id,
-                attempt=job_ref.attempt,
+                job_id=pre_job_id,
+                attempt=1,
                 task_id=task_id,
                 owner_id=owner_id,
                 repo_id=repo_id,
@@ -265,16 +229,6 @@ class SkillReviewService:
                 now=now,
             )
         except BrainError:
-            ks.transact(
-                lambda tx: self._review_store.tx_finish_review_window(
-                    tx,
-                    job_id=job_ref.job_id,
-                    window_status="discarded",
-                    job_state=JobState.CANCELLED,
-                    terminal_reason="quota_reservation_blocked",
-                    now=now,
-                )
-            )
             q_stat = self._policy.read_skill_review_quota_status(
                 owner_id=owner_id, repo_id=repo_id, utc_day=utc_day_for(now)
             )
@@ -290,6 +244,49 @@ class SkillReviewService:
                 material_refs=tuple(item.source_ref for item in exposed),
                 now=now,
             )
+
+        self._blob_stager.stage_blob(payload_bytes)
+        try:
+            job_ref = ks.transact(
+                lambda tx: self._review_store.tx_admit_review_window(
+                    tx,
+                    job_id_hint_spec=spec,
+                    enqueue_fn=lambda tx_, s_: job_svc.enqueue(tx_, s_, job_id=pre_job_id),
+                    task_id=task_id,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=checkout_id,
+                    session_ref=binding.session_ref,
+                    principal_id=binding.principal_id,
+                    window_no=window_no,
+                    trigger_source=trigger_source,
+                    source_window_digest=win_digest,
+                    event_ids=event_ids,
+                    request_payload_digest=req_digest,
+                    now=now,
+                )
+            )
+        except BrainError as exc:
+            slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
+            if exc.code is ErrorCode.REVISION_CONFLICT:
+                slot = self._review_store.read_slot(task_id)
+                if slot is not None and slot.active_job_id is not None and (
+                    trigger_source == "manual" or slot.active_window_digest == win_digest
+                ):
+                    active_job = ks.transact(lambda tx: tx.read_job(slot.active_job_id or ""))
+                    return SkillReviewAdmissionResult(
+                        admitted=False,
+                        status="reused_active",
+                        reason_code="active_slot_reused",
+                        job_id=slot.active_job_id,
+                        job_state=active_job.state if active_job is not None else JobState.QUEUED,
+                        window_no=slot.active_window_no,
+                        window_digest=slot.active_window_digest,
+                    )
+            raise
+        except BaseException:
+            slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
+            raise
 
         return SkillReviewAdmissionResult(
             admitted=True,
@@ -370,7 +367,9 @@ class SkillReviewService:
             now=self._clock.now(),
         )
 
-    def finish_no_candidate(self, *, job_id: str, cost_usd: str = "unknown") -> None:
+    def finish_no_candidate(
+        self, *, job_id: str, cost_usd: str = "unknown", lease: JobLease | None = None
+    ) -> None:
         self._finish_common(
             job_id=job_id,
             window_status="succeeded_no_candidate",
@@ -378,10 +377,17 @@ class SkillReviewService:
             spawned=True,
             counted=True,
             cost_usd=cost_usd,
+            lease=lease,
         )
 
     def finish_candidate(
-        self, *, job_id: str, kind: Literal["draft", "patch"], ref: SkillRef, cost_usd: str = "unknown"
+        self,
+        *,
+        job_id: str,
+        kind: Literal["draft", "patch"],
+        ref: SkillRef,
+        cost_usd: str = "unknown",
+        lease: JobLease | None = None,
     ) -> None:
         self._finish_common(
             job_id=job_id,
@@ -391,10 +397,17 @@ class SkillReviewService:
             spawned=True,
             counted=True,
             cost_usd=cost_usd,
+            lease=lease,
         )
 
     def finish_discarded(
-        self, *, job_id: str, reason: str, invocation_spawned: bool, cost_usd: str = "unknown"
+        self,
+        *,
+        job_id: str,
+        reason: str,
+        invocation_spawned: bool,
+        cost_usd: str = "unknown",
+        lease: JobLease | None = None,
     ) -> None:
         self._finish_common(
             job_id=job_id,
@@ -404,9 +417,12 @@ class SkillReviewService:
             spawned=invocation_spawned,
             counted=invocation_spawned,
             cost_usd=cost_usd,
+            lease=lease,
         )
 
-    def finish_parse_error(self, *, job_id: str, cost_usd: str = "unknown") -> None:
+    def finish_parse_error(
+        self, *, job_id: str, cost_usd: str = "unknown", lease: JobLease | None = None
+    ) -> None:
         self._finish_common(
             job_id=job_id,
             window_status="discarded",
@@ -415,10 +431,17 @@ class SkillReviewService:
             spawned=True,
             counted=True,
             cost_usd=cost_usd,
+            lease=lease,
         )
 
     def finish_timeout_or_cancelled(
-        self, *, job_id: str, timed_out: bool, reason: str = "deadline_exceeded", cost_usd: str = "unknown"
+        self,
+        *,
+        job_id: str,
+        timed_out: bool,
+        reason: str = "deadline_exceeded",
+        cost_usd: str = "unknown",
+        lease: JobLease | None = None,
     ) -> None:
         self._finish_common(
             job_id=job_id,
@@ -429,6 +452,7 @@ class SkillReviewService:
             spawned=True,
             counted=True,
             cost_usd=cost_usd,
+            lease=lease,
         )
 
     def _finish_common(
@@ -443,12 +467,15 @@ class SkillReviewService:
         spawned: bool,
         counted: bool,
         cost_usd: str,
+        lease: JobLease | None = None,
     ) -> None:
+        _, job_svc = self._ensure_kernel()
         slife.finish_review_window_and_settle(
             review_store=self._review_store,
             policy=self._policy,
             kernel_store=self._kernel_store,
             blob_stager=self._blob_stager,
+            job_svc=job_svc,
             job_id=job_id,
             window_status=window_status,
             job_state=job_state,
@@ -458,6 +485,8 @@ class SkillReviewService:
             spawned=spawned,
             counted=counted,
             cost_usd=cost_usd,
+            expected_writer_epoch=self._writer_epoch,
+            expected_lease=lease,
             now=self._clock.now(),
         )
 

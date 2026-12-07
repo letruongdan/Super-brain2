@@ -1489,3 +1489,697 @@ def test_succeeded_draft_missing_revision_lost_and_provider_invocation_late_usag
         assert prep_lost["ok"] is True and "skill_review_result_lost" in prep_lost["data"]["degraded_codes"]
     finally:
         rt_after.close()
+
+
+def test_f1_quota_refusal_never_commits_job_or_burns_w1_or_corrupts_mcp_replay(trusted_tmp: Path) -> None:
+    """Finding #1: reserve quota pre-commit; quota/lock refusal never commits Job, burns W1, or taints MCP replay."""
+    from superbrain.application.jobs import JobService
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f1-quota"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f1")
+    try:
+        cred, ws, sref_a, task_a, seg_a, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-f1-chk", raw_sid="RAW-F1-A", rcpt=rcpt, cap=1
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref_a,
+            task_id=task_a, segment_id=seg_a, stream="s-f1-a", seq=1, payload={"tool": "Edit"},
+        )
+        # Seed second task B on same repo
+        sessions = SessionStore(rt.store, rt.policy)
+        sess_b = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id, harness_id="claude-code", raw_session_id="RAW-F1-B", now=clock.now(),
+        )
+        task_b = f"task-{new_id()}"
+        sessions.ensure_task_handoff(
+            task_id=task_b, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess_b.session_ref, now=clock.now(),
+        )
+        seg_b = sessions.open_or_switch_segment(
+            session_ref=sess_b.session_ref, checkout_id=ws.checkout_id,
+            profile=rcpt.fingerprint.recipient_profile, now=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess_b.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_b, producer_stream="s-f1-end-b",
+            event=CaptureEventRecord(
+                event_id=f"evt-end-b-{new_id()}", producer_stream="s-f1-end-b", sequence=99,
+                harness_id="claude-code", kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"done": True}, session_ref=sess_b.session_ref,
+                source_metadata={"host_version": rcpt.fingerprint.host_version},
+            ),
+            now=clock.now(),
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sess_b.session_ref,
+            task_id=task_b, segment_id=seg_b.segment_id, stream="s-f1-b", seq=1, payload={"tool": "Edit"},
+        )
+
+        # Simulate concurrent race on task_a MCP: preflight sees remaining=1, then another task consumes last unit
+        bridge = _build_bridge_with_review(rt, clock, rcpt=rcpt, fp=fp)
+        scope = Scope(ws.repo_id, ws.checkout_id)
+        orig_reserve = rt.policy.reserve_skill_review_invocation
+        race_fired = [False]
+
+        def _raced_reserve(**kwargs: Any) -> Any:
+            if not race_fired[0] and kwargs.get("task_id") == task_a:
+                race_fired[0] = True
+                orig_reserve(
+                    invocation_id=new_id(), job_id=new_id(), attempt=1, task_id=task_b,
+                    owner_id=cred.principal.owner_id, repo_id=ws.repo_id,
+                    utc_day=kwargs["utc_day"], writer_epoch=kwargs["writer_epoch"], now=clock.now(),
+                )
+            return orig_reserve(**kwargs)
+
+        rt.policy.reserve_skill_review_invocation = _raced_reserve  # type: ignore[method-assign]
+        try:
+            mcp_fail = _dispatch(
+                bridge, rt, cred, "request_improvement",
+                {
+                    "workspace_id": ws.repo_id, "task_id": task_a,
+                    "job_kind": "skill_review", "idempotency_key": "f1-mcp-race-idem-0001",
+                },
+                scope=scope,
+            )
+            assert race_fired[0] is True
+            assert mcp_fail["ok"] is False
+            assert mcp_fail["error"]["code"] == ErrorCode.CAPABILITY_UNAVAILABLE.value
+        finally:
+            rt.policy.reserve_skill_review_invocation = orig_reserve  # type: ignore[method-assign]
+
+        # Zero Jobs committed, W1 slot untouched, zero idempotency row for f1-mcp-race-idem-0001!
+        assert (
+            rt.store._db.execute("SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (task_a,)).fetchone()[0]
+            == 0
+        )
+        assert (
+            rt.store._db.execute("SELECT COUNT(*) FROM skill_review_slots WHERE task_id = ?", (task_a,)).fetchone()[0]
+            == 0
+        )
+        assert rt.store._db.execute("SELECT COUNT(*) FROM p_jobs_state WHERE kind = 'skill_review'").fetchone()[0] == 0
+
+        # Also verify direct _admit_review quota race burns 0 W1 slots and succeeds next UTC day
+        svc_b = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        orig_res_b = rt.policy.reserve_skill_review_invocation
+        race_b_fired = [False]
+
+        def _raced_b(**kwargs: Any) -> Any:
+            if not race_b_fired[0] and kwargs.get("task_id") == task_b:
+                race_b_fired[0] = True
+                rt.policy.set_skill_review_quota_config(
+                    owner_id=cred.principal.owner_id, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=1
+                )
+            return orig_res_b(**kwargs)
+
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=2
+        )
+        rt.policy.reserve_skill_review_invocation = _raced_b  # type: ignore[method-assign]
+        try:
+            fb_b = svc_b.trigger_post_session_review(
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=task_b, session_ref=sess_b.session_ref, principal=cred.principal,
+            )
+            assert race_b_fired[0] is True
+            assert fb_b.admitted is False and fb_b.status == "pending_fallback"
+            assert fb_b.reason_code == "quota_exhausted"
+            assert (
+                rt.store._db.execute(
+                    "SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (task_b,)
+                ).fetchone()[0]
+                == 0
+            )
+        finally:
+            rt.policy.reserve_skill_review_invocation = orig_res_b  # type: ignore[method-assign]
+
+        # Increase quota and retry task_a with the SAME idempotency_key -> succeeds cleanly with queued W1!
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=5
+        )
+        mcp_ok = _dispatch(
+            bridge, rt, cred, "request_improvement",
+            {
+                "workspace_id": ws.repo_id, "task_id": task_a,
+                "job_kind": "skill_review", "idempotency_key": "f1-mcp-race-idem-0001",
+            },
+            scope=scope,
+        )
+        assert mcp_ok["ok"] is True
+        ok_data = mcp_ok["data"]
+        assert isinstance(ok_data, dict) and ok_data["state"] == "queued"
+        job_a = str(ok_data["job_id"])
+        assert (
+            rt.store._db.execute("SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (task_a,)).fetchone()[0]
+            == 1
+        )
+        # Task B W1 was NEVER burned -> still admits cleanly as W1!
+        ok_b = svc_b.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_b, session_ref=sess_b.session_ref, principal=cred.principal,
+        )
+        assert ok_b.admitted is True and ok_b.window_no == 1 and ok_b.job_id is not None
+        svc_b.finish_discarded(job_id=ok_b.job_id, reason="test_cleanup", invocation_spawned=True)
+
+        # Concurrent active-W1 digest difference in MCP _apply must reuse active W1 & release extra reservation
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref_a,
+            task_id=task_a, segment_id=seg_a, stream="s-f1-a", seq=2, payload={"tool": "Read"},
+        )
+        # Force prepare_mcp_request_improvement's preflight to fall through to _apply against active slot
+        orig_preflight = svc._preflight_review
+
+        def _bypass_active_preflight(**kwargs: Any) -> Any:
+            early, prepped = orig_preflight(**kwargs)
+            if early is not None and early.status == "reused_active":
+                exp = svc._review_store.list_eligible_exposed_events(
+                    task_id=task_a, session_ref=sref_a, now=clock.now()
+                )
+                from superbrain.domain.improvement.review_input import compute_review_window_digest
+
+                wd = compute_review_window_digest(
+                    task_id=task_a, session_ref=sref_a, source_refs=tuple(x.source_ref for x in exp)
+                )
+                b_info = svc._review_store.resolve_task_session_binding(task_id=task_a)
+                assert b_info is not None
+                return None, (b_info, 1, exp, wd)
+            return early, prepped
+
+        svc._preflight_review = _bypass_active_preflight
+        try:
+            from superbrain.application.handoff_service import HandoffKernelDomain
+            from superbrain.storage.handoffs import HandoffStore
+            from superbrain.storage.send_attempts import KernelSendAttemptStore
+
+            br_race = KernelBridge(
+                store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch,
+                domain=HandoffKernelDomain(
+                    handoffs=HandoffStore(rt.store, rt.policy),
+                    policy=rt.policy, clock=clock,
+                    send_attempts=KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch),
+                    skill_review=svc,
+                ),
+            )
+            raced_reuse = _dispatch(
+                br_race, rt, cred, "request_improvement",
+                {
+                    "workspace_id": ws.repo_id, "task_id": task_a,
+                    "job_kind": "skill_review", "idempotency_key": "f1-mcp-active-diff-0001",
+                },
+                scope=scope,
+            )
+            assert raced_reuse["ok"] is True and raced_reuse["data"]["job_id"] == job_a
+        finally:
+            svc._preflight_review = orig_preflight
+        # Unused reservation from raced _apply must NOT remain counted!
+        assert rt.policy.read_skill_review_quota_status(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, utc_day="2026-12-07"
+        ).used_today == 3  # 1 (task_b dummy) + 1 (task_a W1) + 1 (task_b W1)
+
+        # Retry attempt >= 2 when quota exhausted must NOT strand ProviderInvocation in brain.db!
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+        lease1 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease1 is not None and lease1.job_id == job_a
+        jsvc.start(lease1)
+        from superbrain.core.kernel import JobErrorCode, JobOutcome
+
+        jsvc.complete(
+            lease1, JobOutcome(succeeded=False, retryable=True, error_code=JobErrorCode.HANDLER_UNAVAILABLE)
+        )
+        clock.advance(dt.timedelta(minutes=5))
+        lease2 = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease2 is not None and lease2.attempt == 2
+        jsvc.start(lease2)
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=3
+        )
+        with pytest.raises(BrainError) as exc_att2:
+            svc.reserve_provider_invocation(lease2, max_amount="0.2")
+        assert exc_att2.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        assert rt.store._db.execute(
+            "SELECT COUNT(*) FROM p_provider_invocations_state WHERE job_id = ? AND attempt = 2", (job_a,)
+        ).fetchone()[0] == 0
+    finally:
+        rt.close()
+
+
+def test_f2_policy_accounting_monotonic_and_restore_collision_carry_forward(trusted_tmp: Path) -> None:
+    """Finding #2: outcome_unknown paid settle stays counted, reserve validates scope/epoch, restore merges rows."""
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f2-policy"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f2")
+    try:
+        store_id = rt.policy.store_id
+        rt.policy.set_skill_review_quota_config(
+            owner_id="dan", repo_id="repo-1", enabled=True, max_reviews_per_day=10
+        )
+        j1 = new_id()
+        inv1 = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv1, job_id=j1, attempt=1, task_id="task-1",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=2, now=clock.now(),
+        )
+        # Mismatched scope on (job_id, attempt) must fail IDEMPOTENCY_CONFLICT
+        with pytest.raises(BrainError) as exc_scope:
+            rt.policy.reserve_skill_review_invocation(
+                invocation_id=new_id(), job_id=j1, attempt=1, task_id="task-OTHER",
+                owner_id="owner-OTHER", repo_id="repo-OTHER", utc_day="2026-12-08",
+                writer_epoch=2, now=clock.now(),
+            )
+        assert exc_scope.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
+        # Stale writer_epoch on same scope must fail REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_ep:
+            rt.policy.reserve_skill_review_invocation(
+                invocation_id=new_id(), job_id=j1, attempt=1, task_id="task-1",
+                owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+            )
+        assert exc_ep.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Recover inv1 -> outcome_unknown(counted=1, spawned=0), settle with counted=False, cost="0.05" -> counted!
+        assert rt.policy.recover_stale_skill_review_invocations(3, clock.now()) == 1
+        settled = rt.policy.settle_skill_review_invocation(
+            invocation_id=inv1, spawned=False, counted=False, cost_usd="0.05", now=clock.now(),
+        )
+        assert settled.state == "settled" and settled.cost_usd == "0.05" and settled.counted is True
+
+        # Backup colliding reserved (job_c, attempt=1) with different invocation_id vs live reserved + live J2!
+        j_col = new_id()
+        j_extra = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=new_id(), job_id=j_col, attempt=1, task_id="task-col",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=1, now=clock.now(),
+        )
+        bkp_pol = create_policy_backup(rt.policy, os_, clock.now())
+
+        # Replace live policy row for (j_col, 1) with a DIFFERENT invocation_id + add live j_extra settled row
+        rt.policy._db.execute("DELETE FROM skill_review_invocations WHERE job_id = ?", (j_col,))
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=new_id(), job_id=j_col, attempt=1, task_id="task-col",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=2, now=clock.now(),
+        )
+        inv_ex = new_id()
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=inv_ex, job_id=j_extra, attempt=1, task_id="task-ex",
+            owner_id="dan", repo_id="repo-1", utc_day="2026-12-07", writer_epoch=2, now=clock.now(),
+        )
+        rt.policy.settle_skill_review_invocation(
+            invocation_id=inv_ex, spawned=True, counted=True, cost_usd="0.11", now=clock.now(),
+        )
+    finally:
+        rt.close()
+
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp_pol, store_id=store_id, now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        rows = rt2.policy._db.execute(
+            "SELECT job_id, state, counted, cost_usd FROM skill_review_invocations ORDER BY job_id"
+        ).fetchall()
+        by_job = {str(r[0]): (str(r[1]), int(str(r[2])), str(r[3])) for r in rows}
+        assert j1 in by_job and j_col in by_job and j_extra in by_job
+        assert by_job[j_extra] == ("settled", 1, "0.11")
+        assert by_job[j_col][0] == "outcome_unknown" and by_job[j_col][1] == 1
+        lck = rt2.policy._db.execute(
+            "SELECT lock_state, restore_epoch FROM skill_review_accounting_locks "
+            "WHERE owner_id = 'dan' AND repo_id = 'repo-1' AND utc_day = '2026-12-07'"
+        ).fetchone()
+        assert lck is not None and lck[0] == "locked" and int(str(lck[1])) >= 1
+    finally:
+        rt2.close()
+
+    # Second restore must preserve carried-forward counts & lock state
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root2, lease2):
+        restore_policy(
+            root2, lease2, os_, bkp_pol, store_id=store_id, now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt3 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        rows3 = rt3.policy._db.execute(
+            "SELECT job_id, state, counted, cost_usd FROM skill_review_invocations"
+        ).fetchall()
+        by_job3 = {str(r[0]): (str(r[1]), int(str(r[2])), str(r[3])) for r in rows3}
+        assert by_job3[j_extra] == ("settled", 1, "0.11")
+        lck3 = rt3.policy._db.execute(
+            "SELECT lock_state FROM skill_review_accounting_locks "
+            "WHERE owner_id = 'dan' AND repo_id = 'repo-1' AND utc_day = '2026-12-07'"
+        ).fetchone()
+        assert lck3 is not None and lck3[0] == "locked"
+    finally:
+        rt3.close()
+
+
+def test_f3_auto_scan_w2_after_discard_and_no_starvation_past_16_tasks(trusted_tmp: Path) -> None:
+    """Finding #3: daemon auto-scan admits W2 after W1 discarded and never starves past 16 ineligible tasks."""
+    from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f3-scan"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f3")
+    try:
+        cred, ws, sref_w2, task_w2, seg_w2, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-f3-chk", raw_sid="RAW-F3-W2", rcpt=rcpt
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref_w2,
+            task_id=task_w2, segment_id=seg_w2, stream="s-f3-w2", seq=1, payload={"tool": "Edit"},
+        )
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        w1 = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_w2, session_ref=sref_w2, principal=cred.principal,
+        )
+        assert w1.admitted and w1.job_id is not None
+        svc.finish_discarded(job_id=w1.job_id, reason="no_pattern", invocation_spawned=True)
+
+        # Add 20 older ended tasks with NO exposed material (no_review_material) + 1 parked pending task
+        sessions = SessionStore(rt.store, rt.policy)
+        for idx in range(20):
+            clock.advance(dt.timedelta(seconds=1))
+            t_old = f"task-empty-{idx:02d}-{new_id()[:6]}"
+            s_old = sessions.bind_session(
+                principal_id=cred.principal.principal_id, repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id, harness_id="claude-code",
+                raw_session_id=f"RAW-EMPTY-{idx}", now=clock.now(),
+            )
+            sessions.ensure_task_handoff(
+                task_id=t_old, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                session_ref=s_old.session_ref, now=clock.now(),
+            )
+            sessions.open_or_switch_segment(
+                session_ref=s_old.session_ref, checkout_id=ws.checkout_id,
+                profile=rcpt.fingerprint.recipient_profile, now=clock.now(),
+            )
+            sessions.record_session_event(
+                session_ref=s_old.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                task_id=t_old, producer_stream=f"st-empty-{idx}",
+                event=CaptureEventRecord(
+                    event_id=f"evt-empty-{idx}-{new_id()[:6]}", producer_stream=f"st-empty-{idx}",
+                    sequence=1, harness_id="claude-code", kind="session_end",
+                    recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    payload={"end": True}, session_ref=s_old.session_ref,
+                    source_metadata={"host_version": rcpt.fingerprint.host_version},
+                ),
+                now=clock.now(),
+            )
+
+        # Now add an exposed error_fixed event on task_w2 + 1 newly eligible task_new AFTER the 20 empty tasks
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref_w2,
+            task_id=task_w2, segment_id=seg_w2, stream="s-f3-w2", seq=2,
+            payload={"signal": "error_fixed", "error_fixed": True},
+        )
+        admitted_cnt = run_daemon_review_scan(rt=rt, clock=clock, profile_resolver=lambda _r: (rcpt, fp))
+        assert admitted_cnt >= 1
+        w2_rows = rt.store._db.execute(
+            "SELECT window_no, status FROM skill_review_windows WHERE task_id = ? ORDER BY window_no", (task_w2,)
+        ).fetchall()
+        assert [(int(r[0]), str(r[1])) for r in w2_rows] == [(1, "discarded"), (2, "queued")]
+    finally:
+        rt.close()
+
+
+def test_f4_finish_window_lease_epoch_fence_and_in_tx_marker_guard(trusted_tmp: Path) -> None:
+    """Finding #4: finish rejects stale epoch/lease, guards markers inside tx, and settles ProviderInvocation parity."""
+    from superbrain.application.jobs import JobService
+    from superbrain.core.kernel import JobLease
+    from superbrain.storage.idempotency import StagedKernelStore
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f4-fence"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f4")
+    try:
+        cred, ws, sref, task_id, seg_id, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-f4-chk", raw_sid="RAW-F4", rcpt=rcpt
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref,
+            task_id=task_id, segment_id=seg_id, stream="s-f4", seq=1, payload={"tool": "Edit"},
+        )
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        adm = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sref, principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+        job_id = adm.job_id
+
+        ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        jsvc = JobService(ks, ks, rt.policy, clock, writer_epoch=rt.lease.epoch, accounting=rt.policy)
+        lease = jsvc.lease_next_for_kinds(rt.lease.epoch, clock.now(), ("skill_review",))
+        assert lease is not None
+        jsvc.start(lease)
+        svc.reserve_provider_invocation(lease, max_amount="0.5")
+
+        # Stale/mismatched lease MUST fail REVISION_CONFLICT without marking job terminal or writing markers!
+        bad_lease = JobLease(job_id=job_id, attempt=1, writer_epoch=rt.lease.epoch, lease_id=new_id())
+        with pytest.raises(BrainError) as exc_lease:
+            svc.finish_no_candidate(job_id=job_id, lease=bad_lease, cost_usd="0.12")
+        assert exc_lease.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Concurrent marker inserted directly before finish_no_candidate -> must NOT overwrite history_unknown!
+        rt.store._db.execute(
+            "INSERT INTO skill_review_markers "
+            "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, marker_kind, "
+            "restore_epoch, recorded_at) VALUES (?, ?, ?, ?, ?, ?, 'history_unknown', 1, ?)",
+            (
+                task_id, cred.principal.owner_id, ws.repo_id, ws.checkout_id,
+                sref, cred.principal.principal_id, "2026-12-07T10:00:00.000000Z",
+            ),
+        )
+        rt.store._db.commit()
+        # Even if tx_finish_review_window is invoked directly (bypassing outer precheck), marker must NOT be overwritten
+        ks.transact(
+            lambda tx: svc._review_store.tx_finish_review_window(
+                tx, job_id=job_id, window_status="succeeded_no_candidate",
+                job_state=JobState.SUCCEEDED, terminal_reason=None, now=clock.now(),
+                expected_lease=lease,
+            )
+        )
+        m_row = rt.store._db.execute(
+            "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        assert m_row is not None and m_row[0] == "history_unknown"
+        w_row = rt.store._db.execute(
+            "SELECT status, terminal_reason FROM skill_review_windows WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        assert w_row == ("cancelled", "marker_superseded")
+    finally:
+        rt.close()
+
+    # ProviderInvocation settlement parity check on valid finish_no_candidate
+    rt_p = open_kernel_job_runtime(trusted_tmp / "sp4-f4-parity", os_, role="sp4-f4p")
+    try:
+        cred_p, ws_p, sref_p, task_p, seg_p, rcpt_p = _seed_review_workspace(
+            rt_p, clock, trusted_tmp / "sp4-f4p-chk", raw_sid="RAW-F4P", rcpt=rcpt
+        )
+        _record_exposed_event(
+            rt_p, clock, repo_id=ws_p.repo_id, checkout_id=ws_p.checkout_id,
+            principal_id=cred_p.principal.principal_id, session_ref=sref_p,
+            task_id=task_p, segment_id=seg_p, stream="s-f4p", seq=1, payload={"tool": "Edit"},
+        )
+        svc_p = _build_skill_review_service(rt_p, clock, rcpt=rcpt_p, fp=fp)
+        adm_p = svc_p.trigger_post_session_review(
+            owner_id=cred_p.principal.owner_id, repo_id=ws_p.repo_id, checkout_id=ws_p.checkout_id,
+            task_id=task_p, session_ref=sref_p, principal=cred_p.principal,
+        )
+        assert adm_p.admitted and adm_p.job_id is not None
+        ks_p = StagedKernelStore(rt_p.store, rt_p.policy, writer_epoch=rt_p.lease.epoch)
+        jsvc_p = JobService(ks_p, ks_p, rt_p.policy, clock, writer_epoch=rt_p.lease.epoch, accounting=rt_p.policy)
+        lease_p = jsvc_p.lease_next_for_kinds(rt_p.lease.epoch, clock.now(), ("skill_review",))
+        assert lease_p is not None
+        jsvc_p.start(lease_p)
+        svc_p.reserve_provider_invocation(lease_p, max_amount="0.5")
+        svc_p.finish_no_candidate(job_id=adm_p.job_id, lease=lease_p, cost_usd="0.12")
+        j_done = jsvc_p.get_job(adm_p.job_id, cred_p.principal, selected_scope=Scope(ws_p.repo_id, ws_p.checkout_id))
+        assert j_done.accounting_status == "settled"
+    finally:
+        rt_p.close()
+
+
+def test_f5_acl_revoked_and_cross_owner_refused_on_all_entrypoints(trusted_tmp: Path) -> None:
+    """Finding #5: direct service entrypoints & auto-scan enforce principal ownership, revocation & repo grant."""
+    from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
+    from superbrain.core.kernel import Principal
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f5-acl"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f5")
+    try:
+        cred_a, ws_a, sref_a, task_a, seg_a, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-f5-chk-a", alias="repo-a", raw_sid="RAW-F5-A", rcpt=rcpt
+        )
+        _record_exposed_event(
+            rt, clock, repo_id=ws_a.repo_id, checkout_id=ws_a.checkout_id,
+            principal_id=cred_a.principal.principal_id, session_ref=sref_a,
+            task_id=task_a, segment_id=seg_a, stream="s-f5-a", seq=1, payload={"tool": "Edit"},
+        )
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+
+        # Cross-owner Principal rejected before slot/marker work
+        foreign_p = Principal(
+            principal_id=cred_a.principal.principal_id,
+            owner_id="intruder",
+            harness_id="claude-code",
+            machine_id="mach-1",
+        )
+        for call_fn in (svc.admit_manual_review, svc.trigger_post_session_review):
+            with pytest.raises(BrainError) as exc_f:
+                call_fn(
+                    owner_id=cred_a.principal.owner_id, repo_id=ws_a.repo_id,
+                    checkout_id=ws_a.checkout_id, task_id=task_a,
+                    session_ref=sref_a, principal=foreign_p,
+                )
+            assert exc_f.value.code is ErrorCode.NOT_FOUND
+
+        # Revoked credential rejected by both direct service entrypoints AND skipped cleanly by daemon auto-scan
+        from tests.support.kernel_auth import make_bootstrap_auth
+
+        rev_proof = make_bootstrap_auth(
+            store_id=rt.policy.store_id,
+            owner_id=cred_a.principal.owner_id,
+            action="credential_revoke",
+            subject_id=cred_a.credential_id,
+            trust_generation=rt.policy.trust_generation(),
+            expires_at=clock.now() + dt.timedelta(hours=1),
+        )
+        rt.policy.record_authorized_revocation(cred_a.credential_id, rev_proof)
+        for call_fn in (svc.admit_manual_review, svc.trigger_post_session_review):
+            with pytest.raises(BrainError) as exc_r:
+                call_fn(
+                    owner_id=cred_a.principal.owner_id, repo_id=ws_a.repo_id,
+                    checkout_id=ws_a.checkout_id, task_id=task_a,
+                    session_ref=sref_a, principal=cred_a.principal,
+                )
+            assert exc_r.value.code is ErrorCode.NOT_FOUND
+
+        assert run_daemon_review_scan(rt=rt, clock=clock, profile_resolver=lambda _r: (rcpt, fp)) == 0
+        assert (
+            rt.store._db.execute("SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (task_a,)).fetchone()[0]
+            == 0
+        )
+    finally:
+        rt.close()
+
+
+def test_f6_v13_to_v14_migration_preserves_restore_epoch(trusted_tmp: Path) -> None:
+    """Finding #6: upgrading v13 -> v14 seeds skill_review_task_epochs from real restore_epoch.json."""
+    from superbrain.composition.kernel_projections import kernel_store_extensions
+    from superbrain.storage._restore_epoch import write_restore_epoch
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f6-v13"
+    handlers, kinds = kernel_store_extensions()
+    rt_v13 = open_runtime(
+        root_path, os_, handlers=handlers, kinds=kinds,
+        store_migrations=KERNEL_STORE_MIGRATIONS[:-1], policy_migrations=KERNEL_POLICY_MIGRATIONS[:-1],
+    )
+    try:
+        store_id = rt_v13.store.store_id
+        cred, ws, sref, task_v13, _, _ = _seed_review_workspace(
+            rt_v13, clock, trusted_tmp / "sp4-f6-chk", raw_sid="RAW-F6", with_quota=False
+        )
+        _ = cred, ws, sref
+    finally:
+        rt_v13.close()
+
+    # Stamp store/restore_epoch.json = 2 (no meta.restore_epoch SQLite key exists)
+    dr = DataRoot.at(root_path)
+    write_restore_epoch(dr.store_dir, 2, os_)
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        mig_p = migrate_database(
+            root, lease, os_, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now()
+        )
+        mig_s = migrate_database(
+            root, lease, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
+        )
+        assert mig_p.to_version == 11 and mig_s.to_version == 14
+
+    rt_v14 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        ep_row = rt_v14.store._db.execute(
+            "SELECT born_restore_epoch FROM skill_review_task_epochs WHERE task_id = ?", (task_v13,)
+        ).fetchone()
+        assert ep_row is not None and int(str(ep_row[0])) == 2
+    finally:
+        rt_v14.close()
+
+
+def test_f7_multi_segment_exposure_selects_target_profile(trusted_tmp: Path) -> None:
+    """Finding #7: event exposed in multiple segments picks the segment matching target recipient profile."""
+    from superbrain.ports.continuity import RecipientProfile
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-f7-multiseg"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-f7")
+    try:
+        cred, ws, sref, task_id, seg_match, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-f7-chk", raw_sid="RAW-F7", rcpt=rcpt
+        )
+        other_profile = RecipientProfile(
+            harness_id="codex-cli",
+            provider_endpoint_digest=digest_bytes(b"https://other.invalid"),
+            model_config_digest=digest_bytes(b"other-model"),
+            account_digest=digest_bytes(b"other-acct"),
+        )
+        sessions = SessionStore(rt.store, rt.policy)
+        seg_other = sessions.open_or_switch_segment(
+            session_ref=sref, checkout_id=ws.checkout_id, profile=other_profile, now=clock.now(),
+        )
+        # Expose ev1 to BOTH seg_match (segment_index=1) AND seg_other (higher segment_index=2)
+        ev1 = _record_exposed_event(
+            rt, clock, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id, session_ref=sref,
+            task_id=task_id, segment_id=seg_match, stream="s-f7", seq=1, payload={"tool": "Edit"},
+        )
+        sessions.record_capture_exposure(
+            event_id=ev1, item_ref=ev1,
+            item_digest=digest_bytes(json.dumps({"tool": "Edit"}, sort_keys=True).encode("utf-8")),
+            segment_id=seg_other.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
+            completed_model_call_id="mcall-verified-other",
+            recorded_at=clock.now(),
+        )
+        svc = _build_skill_review_service(rt, clock, rcpt=rcpt, fp=fp)
+        res = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sref, principal=cred.principal,
+        )
+        assert res.admitted is True and res.job_id is not None
+    finally:
+        rt.close()

@@ -9,11 +9,11 @@ from superbrain.application import _skill_review_lifecycle as slife
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
     CallContext,
-    JobState,
     ObjectRef,
     Principal,
     Scope,
@@ -123,13 +123,26 @@ def prepare_mcp_request_improvement(
         fingerprint=svc._current_fingerprint,
         receipt=svc._host_receipt,
     )
+    pre_job_id = new_id()
+    inv_id = slife.reserve_quota_for_window(
+        svc._policy,
+        job_id=pre_job_id,
+        attempt=1,
+        task_id=task_id,
+        owner_id=ctx.principal.owner_id,
+        repo_id=workspace_id,
+        writer_epoch=svc._writer_epoch,
+        now=now,
+    )
+    committed_own = False
 
     def _apply(tx: KernelTx) -> StoredResult:
+        nonlocal committed_own
         try:
             job_ref = svc._review_store.tx_admit_review_window(
                 tx,
                 job_id_hint_spec=spec,
-                enqueue_fn=job_svc.enqueue,
+                enqueue_fn=lambda tx_, s_: job_svc.enqueue(tx_, s_, job_id=pre_job_id),
                 task_id=task_id,
                 owner_id=ctx.principal.owner_id,
                 repo_id=workspace_id,
@@ -143,13 +156,15 @@ def prepare_mcp_request_improvement(
                 request_payload_digest=req_digest,
                 now=now,
             )
+            committed_own = True
             result_job_id = job_ref.job_id
         except BrainError as exc:
             if exc.code is not ErrorCode.REVISION_CONFLICT:
                 raise
-            active_jid, active_wdig = svc._review_store.tx_read_slot_job_and_digest(tx, task_id)
-            if active_jid is None or active_wdig != win_digest:
+            active_jid, _ = svc._review_store.tx_read_slot_job_and_digest(tx, task_id)
+            if active_jid is None:
                 raise
+            committed_own = False
             result_job_id = active_jid
         obj_ref = ObjectRef(
             kind="improvement_result",
@@ -159,13 +174,17 @@ def prepare_mcp_request_improvement(
         )
         return StoredResult(result_id=result_job_id, assignment_id=workspace_id, refs=(obj_ref,))
 
-    return PreparedEffect(blobs=(payload_bytes,), apply=_apply)
+    def _finalize(committed_fresh: bool) -> None:
+        if not (committed_fresh and committed_own):
+            slife.release_unused_quota_reservation(svc._policy, invocation_id=inv_id, now=now)
+
+    return PreparedEffect(blobs=(payload_bytes,), apply=_apply, finalize=_finalize)
 
 
 def render_request_improvement(
     svc: SkillReviewService, result_id: str, principal: Principal, *, selected_scope: Scope | None
 ) -> dict[str, JsonValue]:
-    ks, job_svc = svc._ensure_kernel()
+    _, job_svc = svc._ensure_kernel()
     win = svc._review_store.read_window_by_job(result_id)
     effective_scope = selected_scope
     if win is not None:
@@ -179,32 +198,6 @@ def render_request_improvement(
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
         effective_scope = chk_scope
     job = job_svc.get_job(result_id, principal, selected_scope=effective_scope)
-    if win is not None and job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
-        if svc._policy.read_skill_review_invocation_id(result_id, job.attempt) is None:
-            now = svc._clock.now()
-            try:
-                slife.reserve_quota_for_window(
-                    svc._policy,
-                    job_id=result_id,
-                    attempt=job.attempt,
-                    task_id=win.task_id,
-                    owner_id=win.owner_id,
-                    repo_id=win.repo_id,
-                    writer_epoch=svc._writer_epoch,
-                    now=now,
-                )
-            except BrainError as err:
-                ks.transact(
-                    lambda tx: svc._review_store.tx_finish_review_window(
-                        tx,
-                        job_id=result_id,
-                        window_status="discarded",
-                        job_state=JobState.CANCELLED,
-                        terminal_reason="quota_reservation_blocked",
-                        now=now,
-                    )
-                )
-                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable") from err
     return {"job_id": job.job_id, "state": job.state.value}
 
 
@@ -245,8 +238,9 @@ def query_prepare_task_seam(
             SessionState.IN_PROGRESS_UNKNOWN,
         ):
             continue
+        target_prof = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
         exposed = svc._review_store.list_eligible_exposed_events(
-            task_id=cand_tid, session_ref=binding.session_ref, now=now
+            task_id=cand_tid, session_ref=binding.session_ref, now=now, target_profile=target_prof
         )
         if not exposed:
             continue
@@ -297,20 +291,39 @@ def run_automatic_review_scan(
     if review_service is None or review_store.schema_version < 14 or policy.schema_version < 11:
         return 0
     snap = policy.snapshot()
-    rows = review_store.list_pending_auto_review_tasks(limit=16)
     admitted = 0
-    for tid, owner_id, repo_id, chk_id, sref, prin_id in rows:
-        principal = snap.principals.get(prin_id)
-        if principal is None:
-            continue
-        res = review_service.trigger_post_session_review(
-            owner_id=owner_id,
-            repo_id=repo_id,
-            checkout_id=chk_id,
-            task_id=tid,
-            session_ref=sref,
-            principal=principal,
-        )
-        if res.admitted:
-            admitted += 1
+    batch_cap = 16
+    after: tuple[str, str] | None = None
+    while admitted < batch_cap:
+        rows = review_store.list_pending_auto_review_tasks(limit=64, after=after)
+        if not rows:
+            break
+        after = (rows[-1][6], rows[-1][0])
+        for tid, owner_id, repo_id, chk_id, sref, prin_id, _ in rows:
+            if admitted >= batch_cap:
+                break
+            principal = snap.principals.get(prin_id)
+            if (
+                principal is None
+                or principal.owner_id != owner_id
+                or not policy.allows(principal, Scope(repo_id, chk_id), action="request_improvement")
+            ):
+                continue
+            try:
+                res = review_service.trigger_post_session_review(
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=chk_id,
+                    task_id=tid,
+                    session_ref=sref,
+                    principal=principal,
+                )
+            except BrainError as err:
+                if err.code is ErrorCode.NOT_FOUND:
+                    continue
+                raise
+            if res.admitted:
+                admitted += 1
+        if len(rows) < 64:
+            break
     return admitted

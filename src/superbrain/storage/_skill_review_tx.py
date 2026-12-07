@@ -11,6 +11,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     JobErrorCode,
+    JobLease,
     JobRef,
     JobSpec,
     JobState,
@@ -143,6 +144,8 @@ def tx_finish_review_window(
     terminal_reason: str | None = None,
     job_error: JobErrorCode | None = None,
     result_ref: SkillRef | None = None,
+    expected_writer_epoch: int | None = None,
+    expected_lease: JobLease | None = None,
     now: datetime,
 ) -> SkillReviewWindowRow:
     db = db_of(tx)
@@ -163,6 +166,39 @@ def tx_finish_review_window(
     jrow = tx.read_job(job_id)
     if jrow is None or jrow.state not in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "job is not active")
+
+    restore_ep = read_restore_epoch(store.root, schema_version=store.schema_version)
+    if expected_writer_epoch is not None:
+        if expected_writer_epoch < restore_ep:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale writer_epoch for review window")
+        if jrow.writer_epoch is not None and jrow.writer_epoch != expected_writer_epoch:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale writer_epoch for review job")
+    if expected_lease is not None:
+        if expected_lease.job_id != job_id or jrow.state not in (JobState.LEASED, JobState.RUNNING):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale or mismatched job lease")
+        if (
+            jrow.attempt != expected_lease.attempt
+            or jrow.writer_epoch != expected_lease.writer_epoch
+            or jrow.lease_id != expected_lease.lease_id
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "stale or mismatched job lease")
+        if expected_writer_epoch is not None and expected_lease.writer_epoch != expected_writer_epoch:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "lease writer_epoch mismatch")
+
+    existing_m = db.execute(
+        "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (win.task_id,)
+    ).fetchone()
+    if existing_m is not None and str(existing_m[0]) in (
+        "succeeded_draft",
+        "succeeded_patch",
+        "succeeded_no_candidate",
+        "history_unknown",
+    ):
+        window_status = "cancelled"
+        job_state = JobState.CANCELLED
+        terminal_reason = "marker_superseded"
+        job_error = None
+        result_ref = None
 
     res_digest: str | None = None
     if job_state is JobState.SUCCEEDED and result_ref is not None:

@@ -85,11 +85,14 @@ class PreparedEffect:
 
     blobs: tuple[bytes, ...]
     apply: Callable[[KernelTx], StoredResult]
+    finalize: Callable[[bool], None] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.blobs, tuple) or not all(type(b) is bytes for b in self.blobs):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if not callable(self.apply):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if self.finalize is not None and not callable(self.finalize):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
@@ -425,24 +428,29 @@ class KernelDispatcher:
         active_key_id, active_key_bytes = self._policy.request_digest_key()
         request_digest = compute_request_hmac(active_key_bytes, call, ctx.canonical_payload)
         prepared = self._domain.prepare_mutation(call, ctx, now=now)
+        committed_fresh = False
+        try:
+            if reservation is not None and reservation.cancelled:
+                raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
+            staged_blobs = tuple(self._blob_stager.stage_blob(blob) for blob in prepared.blobs)
 
-        if reservation is not None and reservation.cancelled:
-            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
-        staged_blobs = tuple(self._blob_stager.stage_blob(blob) for blob in prepared.blobs)
-
-        self._gate_enter_commit(ctx, reservation)
-        commit_now = self._clock.now()
-        stored, was_raced_replay = self._idempotency.commit_prepared_effect(
-            staged_blobs=staged_blobs,
-            principal_id=live_principal.principal_id,
-            tool=call.tool,
-            key_hash=key_hash,
-            active_key_id=active_key_id,
-            request_digest=request_digest,
-            now=commit_now,
-            verify_raced_row=lambda r: self._verify_retained_row(r, call, live_principal, now=commit_now),
-            apply=prepared.apply,
-        )
+            self._gate_enter_commit(ctx, reservation)
+            commit_now = self._clock.now()
+            stored, was_raced_replay = self._idempotency.commit_prepared_effect(
+                staged_blobs=staged_blobs,
+                principal_id=live_principal.principal_id,
+                tool=call.tool,
+                key_hash=key_hash,
+                active_key_id=active_key_id,
+                request_digest=request_digest,
+                now=commit_now,
+                verify_raced_row=lambda r: self._verify_retained_row(r, call, live_principal, now=commit_now),
+                apply=prepared.apply,
+            )
+            committed_fresh = not was_raced_replay
+        finally:
+            if prepared.finalize is not None:
+                prepared.finalize(committed_fresh)
         if not was_raced_replay:
             crashpoint("kernel.after_commit_before_response")
             if call.tool == "submit_episode" and ("handoff" in call.arguments or "takeover" in call.arguments):

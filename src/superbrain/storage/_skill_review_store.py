@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import datetime
 
-from superbrain.core.kernel import JobState, ObjectRef, SkillRef
+from superbrain.core.kernel import InvocationState, JobState, ObjectRef, SkillRef
 from superbrain.ports._skill_review_store import (
     ExposedReviewEvent,
     SkillReviewMarkerRow,
@@ -245,8 +245,26 @@ def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> b
         return False
 
 
+def read_open_provider_invocation_ids(store: Store, job_id: str) -> tuple[tuple[str, InvocationState], ...]:
+    with contextlib.closing(_ro_conn(store)) as conn:
+        if not has_table(conn, "p_provider_invocations_state"):
+            return ()
+        rows = conn.execute(
+            "SELECT invocation_id, state FROM p_provider_invocations_state "
+            "WHERE job_id = ? AND state IN ('reserved', 'outcome_unknown') ORDER BY attempt ASC, invocation_id ASC",
+            (job_id,),
+        ).fetchall()
+        return tuple((str(r[0]), InvocationState(str(r[1]))) for r in rows)
+
+
 def list_eligible_exposed_events(
-    store: Store, policy: PolicyStore, *, task_id: str, session_ref: str, now: datetime
+    store: Store,
+    policy: PolicyStore,
+    *,
+    task_id: str,
+    session_ref: str,
+    now: datetime,
+    target_profile: RecipientProfile | None = None,
 ) -> tuple[ExposedReviewEvent, ...]:
     """Collect canonically ordered exposed ``CaptureEventRecord``s for ``(task_id, session_ref)``."""
     with contextlib.closing(_ro_conn(store)) as conn:
@@ -265,10 +283,11 @@ def list_eligible_exposed_events(
             (task_id, session_ref),
         ).fetchall()
 
-    best_by_event: dict[str, ExposedReviewEvent] = {}
+    target_key = target_profile.segment_key() if (target_profile is not None and target_profile.is_complete) else None
+    grouped: dict[str, list[tuple[tuple[object, ...], RecipientProfile]]] = {}
     for row in rows:
-        p_stream, seq, ev_id, p_digest = str(row[0]), int(str(row[1])), str(row[2]), str(row[3])
-        if ev_id in best_by_event or str(row[12]) != p_digest:
+        ev_id, p_digest = str(row[2]), str(row[3])
+        if str(row[12]) != p_digest:
             continue
         profile = RecipientProfile(
             harness_id=str(row[6]),
@@ -278,6 +297,17 @@ def list_eligible_exposed_events(
         )
         if not profile.is_complete:
             continue
+        grouped.setdefault(ev_id, []).append((tuple(row), profile))
+
+    selected: list[ExposedReviewEvent] = []
+    for ev_id, candidates in grouped.items():
+        chosen_row, chosen_prof = candidates[0]
+        if target_key is not None:
+            for r_cand, p_cand in candidates:
+                if p_cand.segment_key() == target_key:
+                    chosen_row, chosen_prof = r_cand, p_cand
+                    break
+        p_stream, seq, p_digest = str(chosen_row[0]), int(str(chosen_row[1])), str(chosen_row[3])
         ev = live_event_record(
             store,
             policy,
@@ -291,20 +321,22 @@ def list_eligible_exposed_events(
         if ev is None:
             continue
         seg = SessionSegmentRecord(
-            segment_id=str(row[4]),
+            segment_id=str(chosen_row[4]),
             session_ref=session_ref,
-            segment_index=int(str(row[5])),
-            profile=profile,
-            opened_at=str(row[10]),
+            segment_index=int(str(chosen_row[5])),
+            profile=chosen_prof,
+            opened_at=str(chosen_row[10]),
         )
-        best_by_event[ev_id] = ExposedReviewEvent(
-            event=ev,
-            payload_digest=p_digest,
-            segment=seg,
-            completed_model_call_id=str(row[11]),
-            source_ref=ObjectRef(kind="event", id=ev.event_id, revision=1, digest=p_digest),
+        selected.append(
+            ExposedReviewEvent(
+                event=ev,
+                payload_digest=p_digest,
+                segment=seg,
+                completed_model_call_id=str(chosen_row[11]),
+                source_ref=ObjectRef(kind="event", id=ev.event_id, revision=1, digest=p_digest),
+            )
         )
-    return tuple(sorted(best_by_event.values(), key=lambda x: canonical_event_order_key(x.event)))
+    return tuple(sorted(selected, key=lambda x: canonical_event_order_key(x.event)))
 
 
 def list_checkout_review_candidates(
@@ -333,21 +365,32 @@ def list_checkout_review_candidates(
 
 
 def list_pending_auto_review_tasks(
-    store: Store, *, limit: int = 16
-) -> tuple[tuple[str, str, str, str, str, str], ...]:
+    store: Store, *, limit: int = 16, after: tuple[str, str] | None = None
+) -> tuple[tuple[str, str, str, str, str, str, str], ...]:
     with contextlib.closing(_ro_conn(store)) as conn:
         if not (has_table(conn, "skill_review_markers") and has_table(conn, "skill_review_slots")):
             return ()
+        cursor_clause = "AND (t.updated_at > ? OR (t.updated_at = ? AND t.task_id > ?)) " if after is not None else ""
+        params: list[object] = [after[0], after[0], after[1], limit] if after is not None else [limit]
         rows = conn.execute(
-            "SELECT t.task_id, t.owner_id, t.repo_id, t.checkout_id, s.session_ref, s.principal_id "
+            "SELECT t.task_id, t.owner_id, t.repo_id, t.checkout_id, s.session_ref, s.principal_id, t.updated_at "
             "FROM tasks AS t "
             "JOIN sessions AS s ON s.session_ref = COALESCE(t.holder_session_ref, ("
             "SELECT ste.session_ref FROM session_task_events AS ste WHERE ste.task_id = t.task_id LIMIT 1)) "
             "LEFT JOIN skill_review_markers AS m ON m.task_id = t.task_id "
             "LEFT JOIN skill_review_slots AS sr ON sr.task_id = t.task_id "
             "WHERE s.state IN ('ended', 'in_progress_unknown') AND m.task_id IS NULL "
-            "AND (sr.task_id IS NULL OR (sr.active_job_id IS NULL AND sr.last_terminal_outcome IS NULL)) "
-            "ORDER BY t.updated_at ASC LIMIT ?",
-            (limit,),
+            "AND (sr.task_id IS NULL OR (sr.active_job_id IS NULL AND ("
+            "sr.last_terminal_outcome IS NULL OR ("
+            "sr.last_terminal_outcome = 'discarded' AND sr.last_window_no < 2)))) "
+            "AND EXISTS (SELECT 1 FROM session_task_events AS ste "
+            "JOIN capture_exposure AS ex ON ex.item_ref = ste.event_id AND ex.event_id = ste.event_id "
+            "WHERE ste.task_id = t.task_id AND ste.session_ref = s.session_ref "
+            "AND ex.exposure_evidence = 'sent_to_recipient' AND ex.completed_model_call_id IS NOT NULL "
+            "AND (sr.task_id IS NULL OR sr.last_terminal_outcome IS NULL OR NOT EXISTS ("
+            "SELECT 1 FROM json_each(sr.last_window_event_refs_json) AS jref WHERE jref.value = ste.event_id))) "
+            f"{cursor_clause}"
+            "ORDER BY t.updated_at ASC, t.task_id ASC LIMIT ?",
+            tuple(params),
         ).fetchall()
-        return tuple((str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])) for r in rows)
+        return tuple((str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]), str(r[6])) for r in rows)

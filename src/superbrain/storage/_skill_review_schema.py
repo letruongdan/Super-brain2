@@ -116,13 +116,10 @@ def _apply_sp4_review_tables(db: sqlite3.Connection, existing: set[str]) -> None
             "born_restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (born_restore_epoch >= 0), "
             "created_at TEXT NOT NULL)"
         )
-        if "tasks" in existing and "meta" in existing:
+        if "tasks" in existing:
             db.execute(
                 "INSERT OR IGNORE INTO skill_review_task_epochs (task_id, born_restore_epoch, created_at) "
-                "SELECT task_id, "
-                "COALESCE((SELECT MAX(CAST(value AS INTEGER)) FROM meta WHERE key = 'restore_epoch'), 0), "
-                "COALESCE(created_at, '1970-01-01T00:00:00.000000Z') "
-                "FROM tasks"
+                "SELECT task_id, 0, COALESCE(created_at, '1970-01-01T00:00:00.000000Z') FROM tasks"
             )
 
     if "skill_review_restore_state" not in existing:

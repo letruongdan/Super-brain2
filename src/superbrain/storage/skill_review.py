@@ -5,7 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
-from superbrain.core.kernel import JobErrorCode, JobRef, JobSpec, JobState, ObjectRef, SkillRef
+from superbrain.core.kernel import (
+    InvocationState,
+    JobErrorCode,
+    JobLease,
+    JobRef,
+    JobSpec,
+    JobState,
+    ObjectRef,
+    SkillRef,
+)
 from superbrain.ports._skill_review_store import (
     ExposedReviewEvent,
     SkillReviewMarkerRow,
@@ -14,6 +23,7 @@ from superbrain.ports._skill_review_store import (
     SkillReviewWindowRow,
     TaskBindingInfo,
 )
+from superbrain.ports.continuity import RecipientProfile
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage import _skill_review_store as sstore
 from superbrain.storage import _skill_review_tx as stx
@@ -55,10 +65,20 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
         return sstore.has_agent_submitted_skill(self._store, task_id=task_id, owner_id=owner_id)
 
     def list_eligible_exposed_events(
-        self, *, task_id: str, session_ref: str, now: datetime
+        self,
+        *,
+        task_id: str,
+        session_ref: str,
+        now: datetime,
+        target_profile: RecipientProfile | None = None,
     ) -> tuple[ExposedReviewEvent, ...]:
         return sstore.list_eligible_exposed_events(
-            self._store, self._policy, task_id=task_id, session_ref=session_ref, now=now
+            self._store,
+            self._policy,
+            task_id=task_id,
+            session_ref=session_ref,
+            now=now,
+            target_profile=target_profile,
         )
 
     def list_checkout_review_candidates(
@@ -68,8 +88,13 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
             self._store, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id
         )
 
-    def list_pending_auto_review_tasks(self, *, limit: int = 16) -> tuple[tuple[str, str, str, str, str, str], ...]:
-        return sstore.list_pending_auto_review_tasks(self._store, limit=limit)
+    def list_pending_auto_review_tasks(
+        self, *, limit: int = 16, after: tuple[str, str] | None = None
+    ) -> tuple[tuple[str, str, str, str, str, str, str], ...]:
+        return sstore.list_pending_auto_review_tasks(self._store, limit=limit, after=after)
+
+    def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, InvocationState], ...]:
+        return sstore.read_open_provider_invocation_ids(self._store, job_id)
 
     def tx_read_slot_job_and_digest(self, tx: KernelTx, task_id: str) -> tuple[str | None, str | None]:
         return stx.tx_read_slot_job_and_digest(tx, task_id)
@@ -122,6 +147,8 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
         terminal_reason: str | None = None,
         job_error: JobErrorCode | None = None,
         result_ref: SkillRef | None = None,
+        expected_writer_epoch: int | None = None,
+        expected_lease: JobLease | None = None,
         now: datetime,
     ) -> SkillReviewWindowRow:
         return stx.tx_finish_review_window(
@@ -133,6 +160,8 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
             terminal_reason=terminal_reason,
             job_error=job_error,
             result_ref=result_ref,
+            expected_writer_epoch=expected_writer_epoch,
+            expected_lease=expected_lease,
             now=now,
         )
 

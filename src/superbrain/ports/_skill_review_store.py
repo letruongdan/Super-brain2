@@ -9,7 +9,9 @@ from typing import Protocol
 
 from superbrain.core.kernel import (
     AuthSnapshot,
+    InvocationState,
     JobErrorCode,
+    JobLease,
     JobRef,
     JobSpec,
     JobState,
@@ -19,7 +21,7 @@ from superbrain.core.kernel import (
     SkillRef,
 )
 from superbrain.ports.capture import CaptureEventRecord
-from superbrain.ports.continuity import SessionSegmentRecord, SessionState
+from superbrain.ports.continuity import RecipientProfile, SessionSegmentRecord, SessionState
 from superbrain.ports.kernel import KernelTx
 
 MAX_REVIEW_WINDOWS_PER_TASK = 2
@@ -171,14 +173,23 @@ class SkillReviewStorePort(Protocol):
     def has_agent_submitted_skill(self, *, task_id: str, owner_id: str) -> bool: ...
 
     def list_eligible_exposed_events(
-        self, *, task_id: str, session_ref: str, now: datetime
+        self,
+        *,
+        task_id: str,
+        session_ref: str,
+        now: datetime,
+        target_profile: RecipientProfile | None = None,
     ) -> tuple[ExposedReviewEvent, ...]: ...
 
     def list_checkout_review_candidates(
         self, *, owner_id: str, repo_id: str, checkout_id: str
     ) -> tuple[str, ...]: ...
 
-    def list_pending_auto_review_tasks(self, *, limit: int = 16) -> tuple[tuple[str, str, str, str, str, str], ...]: ...
+    def list_pending_auto_review_tasks(
+        self, *, limit: int = 16, after: tuple[str, str] | None = None
+    ) -> tuple[tuple[str, str, str, str, str, str, str], ...]: ...
+
+    def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, InvocationState], ...]: ...
 
     def tx_read_slot_job_and_digest(self, tx: KernelTx, task_id: str) -> tuple[str | None, str | None]: ...
 
@@ -212,6 +223,8 @@ class SkillReviewStorePort(Protocol):
         terminal_reason: str | None = None,
         job_error: JobErrorCode | None = None,
         result_ref: SkillRef | None = None,
+        expected_writer_epoch: int | None = None,
+        expected_lease: JobLease | None = None,
         now: datetime,
     ) -> SkillReviewWindowRow: ...
 
@@ -273,6 +286,10 @@ class SkillReviewPolicyPort(Protocol):
     ) -> SkillReviewInvocationRecord: ...
 
     def read_skill_review_invocation_id(self, job_id: str, attempt: int | None = None) -> str | None: ...
+
+    def read_skill_review_invocation(
+        self, job_id: str, attempt: int
+    ) -> SkillReviewInvocationRecord | None: ...
 
 
 __all__ = [

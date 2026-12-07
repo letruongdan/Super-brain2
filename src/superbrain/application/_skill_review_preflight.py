@@ -14,6 +14,7 @@ from superbrain.core.kernel import (
     ObjectRef,
     Principal,
     RepoPolicy,
+    Scope,
     require_opaque_id,
     require_sha256_digest,
 )
@@ -175,6 +176,12 @@ def preflight_review(
     if session_ref is not None:
         require_sha256_digest(session_ref)
 
+    if (
+        principal.owner_id != owner_id
+        or not svc._policy.allows(principal, Scope(repo_id, checkout_id), action="request_improvement")
+    ):
+        raise BrainError(ErrorCode.NOT_FOUND, "not found")
+
     binding = svc._review_store.resolve_task_session_binding(task_id=task_id)
     if binding is None:
         if trigger_source == "manual" and svc._review_store.read_slot(task_id) is None:
@@ -255,8 +262,9 @@ def preflight_review(
             admitted=False, status="blocked_discarded", reason_code="binding_mismatch"
         ), None
 
+    target_profile = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
     exposed = svc._review_store.list_eligible_exposed_events(
-        task_id=task_id, session_ref=binding.session_ref, now=now
+        task_id=task_id, session_ref=binding.session_ref, now=now, target_profile=target_profile
     )
     source_refs = tuple(item.source_ref for item in exposed)
     win_digest = compute_review_window_digest(
