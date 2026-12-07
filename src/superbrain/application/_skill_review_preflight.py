@@ -20,6 +20,7 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.improvement.admission import (
     MAX_REVIEW_WINDOWS_PER_TASK,
+    SKILL_REVIEW_JOB_KIND,
     has_w2_qualifying_signal,
     map_fallback_reason_to_wire,
     utc_day_for,
@@ -43,6 +44,7 @@ class SkillReviewAdmissionResult:
     status: Literal[
         "admitted",
         "reused_active",
+        "reused_terminal",
         "already_succeeded",
         "result_lost",
         "blocked_history_unknown",
@@ -253,11 +255,24 @@ def preflight_review(
             admitted=False, status="blocked_discarded", reason_code="agent_already_submitted_skill"
         ), None
 
-    # 2. Check existing slot & active W1 job
+    # 2. Check existing slot & active W1 job (enforce full 5-tuple binding & window parity)
     slot = svc._review_store.read_slot(task_id)
-    if slot is not None and slot.session_ref != binding.session_ref:
+    expected_binding = (
+        binding.owner_id,
+        binding.repo_id,
+        binding.checkout_id,
+        binding.session_ref,
+        binding.principal_id,
+    )
+    if slot is not None and (
+        slot.owner_id,
+        slot.repo_id,
+        slot.checkout_id,
+        slot.session_ref,
+        slot.principal_id,
+    ) != expected_binding:
         if trigger_source == "manual":
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "slot session_ref conflict")
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "slot binding conflict")
         return SkillReviewAdmissionResult(
             admitted=False, status="blocked_discarded", reason_code="binding_mismatch"
         ), None
@@ -274,7 +289,29 @@ def preflight_review(
     if slot is not None and slot.active_job_id is not None:
         ks, _ = svc._ensure_kernel()
         active_job = ks.transact(lambda tx: tx.read_job(slot.active_job_id or ""))
+        active_win = svc._review_store.read_window_by_job(slot.active_job_id)
         if active_job is not None and active_job.state in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
+            binding_ok = (
+                active_job.kind == SKILL_REVIEW_JOB_KIND
+                and (active_job.owner_id, active_job.repo_id, active_job.checkout_id)
+                == (owner_id, repo_id, checkout_id)
+                and active_win is not None
+                and (
+                    active_win.owner_id,
+                    active_win.repo_id,
+                    active_win.checkout_id,
+                    active_win.session_ref,
+                    active_win.principal_id,
+                )
+                == expected_binding
+                and active_win.source_window_digest == slot.active_window_digest
+            )
+            if not binding_ok:
+                if trigger_source == "manual":
+                    raise BrainError(ErrorCode.REVISION_CONFLICT, "active review job binding conflict")
+                return SkillReviewAdmissionResult(
+                    admitted=False, status="blocked_discarded", reason_code="binding_mismatch"
+                ), None
             if trigger_source == "manual" or slot.active_window_digest == win_digest:
                 return SkillReviewAdmissionResult(
                     admitted=False,
@@ -305,9 +342,35 @@ def preflight_review(
             admitted=False, status="blocked_discarded", reason_code="no_review_material"
         ), None
 
-    # 3. Determine window_no (W1 or W2 after W1 discarded + delta error_fixed/user_correction)
+    # 3. Same-window terminal retry (§8.10:901), else W1 or W2 after W1 discarded + delta signal
     window_no = 1
     if slot is not None and slot.last_terminal_outcome is not None:
+        if slot.last_terminal_job_id is not None and slot.last_terminal_outcome in ("discarded", "cancelled"):
+            last_win = svc._review_store.read_window_by_job(slot.last_terminal_job_id)
+            if (
+                last_win is not None
+                and last_win.source_window_digest == win_digest
+                and (
+                    last_win.owner_id,
+                    last_win.repo_id,
+                    last_win.checkout_id,
+                    last_win.session_ref,
+                    last_win.principal_id,
+                )
+                == expected_binding
+            ):
+                ks, _ = svc._ensure_kernel()
+                term_job = ks.transact(lambda tx: tx.read_job(last_win.job_id))
+                if term_job is not None:
+                    return SkillReviewAdmissionResult(
+                        admitted=False,
+                        status="reused_terminal",
+                        reason_code=f"terminal_{slot.last_terminal_outcome}",
+                        job_id=term_job.job_id,
+                        job_state=term_job.state,
+                        window_no=last_win.window_no,
+                        window_digest=win_digest,
+                    ), None
         if slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK:
             return SkillReviewAdmissionResult(
                 admitted=False, status="blocked_discarded", reason_code="max_windows_reached"
@@ -323,6 +386,10 @@ def preflight_review(
                 admitted=False, status="blocked_discarded", reason_code="no_new_signal_for_w2"
             ), None
         window_no = 2
+    elif trigger_source == "auto" and not has_w2_qualifying_signal([item.event for item in exposed]):
+        return SkillReviewAdmissionResult(
+            admitted=False, status="blocked_discarded", reason_code="no_qualifying_signal"
+        ), None
 
     # 4. Pre-send policy, quota, O9 & recipient verification gates
     repo_policy = svc._policy.snapshot().repo_policies.get(repo_id)

@@ -216,7 +216,10 @@ def scan_continuity_if_due(self: _m._AdmittedOwnerSession) -> None:
         from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
 
         run_daemon_review_scan(
-            rt=self._rt, clock=self._clock, profile_resolver=self._hooks.review_profile_resolver
+            rt=self._rt,
+            clock=self._clock,
+            profile_resolver=self._hooks.review_profile_resolver,
+            scan_cursor=self._review_scan_cursor,
         )
     except BrainError as err:
         _m._LOGGER.warning("continuity scan failed (code=%s)", err.code.value)

@@ -308,14 +308,47 @@ class PolicySkillReviewMixin:
             ).fetchone()
             if existing is not None:
                 rec = _decode_invocation(tuple(existing))
-                if (rec.owner_id, rec.repo_id, rec.task_id, rec.utc_day) != (owner_id, repo_id, task_id, day):
+                if (rec.owner_id, rec.repo_id, rec.task_id) != (owner_id, repo_id, task_id):
                     raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "invocation reservation scope mismatch")
                 if writer_epoch < rec.writer_epoch:
                     raise BrainError(ErrorCode.REVISION_CONFLICT, "stale writer_epoch for invocation reservation")
+                if rec.state != "reserved" or not rec.counted:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review reservation no longer live")
                 status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=day)
                 if status.locked:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review accounting locked")
-                return rec
+                if not status.enabled:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota disabled")
+                if rec.utc_day == day:
+                    if status.used_today > status.max_reviews_per_day:
+                        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota exhausted")
+                    if writer_epoch > rec.writer_epoch:
+                        db.execute(
+                            "UPDATE skill_review_invocations SET writer_epoch = ? WHERE invocation_id = ?",
+                            (writer_epoch, rec.invocation_id),
+                        )
+                        refreshed = db.execute(
+                            f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE invocation_id = ?",
+                            (rec.invocation_id,),
+                        ).fetchone()
+                        assert refreshed is not None
+                        return _decode_invocation(tuple(refreshed))
+                    return rec
+                old_status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=rec.utc_day)
+                if old_status.locked or rec.spawned or rec.cost_usd != "unknown":
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota rollover unavailable")
+                if status.remaining <= 0:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review quota exhausted")
+                db.execute(
+                    "UPDATE skill_review_invocations SET utc_day = ?, writer_epoch = ? WHERE invocation_id = ?",
+                    (day, writer_epoch, rec.invocation_id),
+                )
+                moved = db.execute(
+                    f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE invocation_id = ?",
+                    (rec.invocation_id,),
+                ).fetchone()
+                assert moved is not None
+                return _decode_invocation(tuple(moved))
             status = _query_quota_status_conn(db, owner_id=owner_id, repo_id=repo_id, utc_day=day)
             if status.locked:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill review accounting locked")
@@ -420,6 +453,20 @@ class PolicySkillReviewMixin:
             (job_id, attempt),
         ).fetchone()
         return None if row is None else _decode_invocation(tuple(row))
+
+    def list_skill_review_invocation_attempts(
+        self, job_id: str
+    ) -> tuple[SkillReviewInvocationRecord, ...]:
+        """List all ``skill_review_invocations`` rows for ``job_id`` ordered by ``attempt``."""
+        require_opaque_id(job_id, label="job_id")
+        self._check()
+        if self._schema_version < 11:
+            return ()
+        rows = self._db.execute(
+            f"SELECT {_INV_COLS} FROM skill_review_invocations WHERE job_id = ? ORDER BY attempt ASC",
+            (job_id,),
+        ).fetchall()
+        return tuple(_decode_invocation(tuple(r)) for r in rows)
 
     def recover_stale_skill_review_invocations(self, writer_epoch: int, now: datetime) -> int:
         """Move pre-crash ``reserved`` review invocations from older epochs to ``outcome_unknown`` (counted=1)."""

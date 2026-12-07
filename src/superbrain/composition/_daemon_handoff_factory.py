@@ -130,13 +130,29 @@ def reconcile_skill_activations_for_runtime(*, rt: Runtime, clock: Clock) -> int
 
 
 def reconcile_skill_review_for_runtime(*, rt: Runtime, clock: Clock) -> int:
-    """Recover older-epoch SP4 review invocations and reconcile stranded active windows."""
+    """Finish stranded terminal settlements, recover stale reservations, and sync dead windows."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return 0
+    from superbrain.application._skill_review_lifecycle import reconcile_pending_review_settlements
     from superbrain.storage._skill_review_tx import reconcile_dead_review_windows
 
+    ks = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+    job_svc = JobService(
+        ks,
+        ks,
+        rt.policy,
+        clock,
+        writer_epoch=rt.lease.epoch,
+        accounting=rt.policy if rt.policy.schema_version >= 4 else None,
+    )
+    settled = reconcile_pending_review_settlements(
+        review_store=SkillReviewStoreAdapter(rt.store, rt.policy),
+        policy=rt.policy,
+        job_svc=job_svc,
+        now=clock.now(),
+    )
     recovered = rt.policy.recover_stale_skill_review_invocations(rt.lease.epoch, clock.now())
-    return int(recovered) + reconcile_dead_review_windows(rt.store, now=clock.now())
+    return int(settled) + int(recovered) + reconcile_dead_review_windows(rt.store, now=clock.now())
 
 
 def run_daemon_review_scan(
@@ -144,6 +160,8 @@ def run_daemon_review_scan(
     rt: Runtime,
     clock: Clock,
     profile_resolver: ProfileResolver | None = None,
+    max_scan: int = 256,
+    scan_cursor: list[tuple[str, str] | None] | None = None,
 ) -> int:
     """Run one automatic SP4-1 post-session review admission pass inside the daemon continuity scan."""
     svc = build_default_skill_review_service(
@@ -162,6 +180,8 @@ def run_daemon_review_scan(
         clock=clock,
         writer_epoch=rt.lease.epoch,
         review_service=svc,
+        max_scan=max_scan,
+        scan_cursor=scan_cursor,
     )
 
 

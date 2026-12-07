@@ -79,6 +79,7 @@ def _apply_sp4_review_tables(db: sqlite3.Connection, existing: set[str]) -> None
             "created_at TEXT NOT NULL, "
             "updated_at TEXT NOT NULL, "
             "restore_epoch INTEGER NOT NULL DEFAULT 0 CHECK (restore_epoch >= 0), "
+            "settlement_json TEXT, "
             "UNIQUE (task_id, window_no))"
         )
         db.execute(

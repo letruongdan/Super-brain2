@@ -14,6 +14,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
     CallContext,
+    JobState,
     ObjectRef,
     Principal,
     Scope,
@@ -22,6 +23,7 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.improvement.admission import (
     MAX_REVIEW_WINDOWS_PER_TASK,
+    SKILL_REVIEW_JOB_KIND,
     has_w2_qualifying_signal,
 )
 from superbrain.domain.improvement.review_input import compute_review_window_digest
@@ -93,7 +95,7 @@ def prepare_mcp_request_improvement(
         now=now,
     )
     if early is not None:
-        if early.status in ("reused_active", "already_succeeded") and early.job_id is not None:
+        if early.status in ("reused_active", "already_succeeded", "reused_terminal") and early.job_id is not None:
             job_id = early.job_id
             obj_ref = ObjectRef(
                 kind="improvement_result", id=job_id, revision=1, digest=digest_bytes(job_id.encode("utf-8"))
@@ -103,8 +105,13 @@ def prepare_mcp_request_improvement(
                 apply=lambda _tx: StoredResult(result_id=job_id, assignment_id=workspace_id, refs=(obj_ref,)),
             )
         if early.status == "result_lost":
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            raise BrainError(
+                ErrorCode.REVISION_CONFLICT,
+                f"skill_review_result_lost: job_id={early.job_id or 'unknown'}",
+            )
+        if early.status == "blocked_history_unknown":
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill_review_history_unknown")
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, early.reason_code or "capability unavailable")
 
     assert prepped is not None
     binding, window_no, exposed, win_digest = prepped
@@ -161,11 +168,46 @@ def prepare_mcp_request_improvement(
         except BrainError as exc:
             if exc.code is not ErrorCode.REVISION_CONFLICT:
                 raise
-            active_jid, _ = svc._review_store.tx_read_slot_job_and_digest(tx, task_id)
-            if active_jid is None:
+            r_slot = svc._review_store.tx_read_slot_for_reuse(tx, task_id)
+            if r_slot is None or r_slot.active_job_id is None:
+                raise
+            expected_binding = (
+                ctx.principal.owner_id,
+                workspace_id,
+                target_checkout_id,
+                binding.session_ref,
+                binding.principal_id,
+            )
+            if (
+                r_slot.owner_id,
+                r_slot.repo_id,
+                r_slot.checkout_id,
+                r_slot.session_ref,
+                r_slot.principal_id,
+            ) != expected_binding:
+                raise
+            active_job = tx.read_job(r_slot.active_job_id)
+            active_win = svc._review_store.read_window_by_job(r_slot.active_job_id)
+            if (
+                active_job is None
+                or active_job.state not in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING)
+                or active_job.kind != SKILL_REVIEW_JOB_KIND
+                or (active_job.owner_id, active_job.repo_id, active_job.checkout_id)
+                != (ctx.principal.owner_id, workspace_id, target_checkout_id)
+                or active_win is None
+                or (
+                    active_win.owner_id,
+                    active_win.repo_id,
+                    active_win.checkout_id,
+                    active_win.session_ref,
+                    active_win.principal_id,
+                )
+                != expected_binding
+                or active_win.source_window_digest != r_slot.active_window_digest
+            ):
                 raise
             committed_own = False
-            result_job_id = active_jid
+            result_job_id = r_slot.active_job_id
         obj_ref = ObjectRef(
             kind="improvement_result",
             id=result_job_id,
@@ -251,6 +293,8 @@ def query_prepare_task_seam(
             delta_events = [item.event for item in exposed if item.event.event_id not in prev_ids]
             if not delta_events or not has_w2_qualifying_signal(delta_events):
                 continue
+        elif not has_w2_qualifying_signal([item.event for item in exposed]):
+            continue
         block_reason = svc._evaluate_blocking_reason(
             owner_id=owner_id,
             repo_id=repo_id,
@@ -285,6 +329,8 @@ def run_automatic_review_scan(
     clock: Clock,
     writer_epoch: int,
     review_service: SkillReviewService | None,
+    max_scan: int = 256,
+    scan_cursor: list[tuple[str, str] | None] | None = None,
 ) -> int:
     """Scan newly ended / IN_PROGRESS_UNKNOWN sessions on the daemon tick and invoke shared auto admission."""
     _ = clock, writer_epoch
@@ -292,16 +338,21 @@ def run_automatic_review_scan(
         return 0
     snap = policy.snapshot()
     admitted = 0
+    scanned = 0
     batch_cap = 16
-    after: tuple[str, str] | None = None
-    while admitted < batch_cap:
-        rows = review_store.list_pending_auto_review_tasks(limit=64, after=after)
+    after: tuple[str, str] | None = scan_cursor[0] if scan_cursor is not None else None
+    while admitted < batch_cap and scanned < max_scan:
+        page_limit = min(64, max_scan - scanned)
+        rows = review_store.list_pending_auto_review_tasks(limit=page_limit, after=after)
         if not rows:
+            after = None
             break
         after = (rows[-1][6], rows[-1][0])
-        for tid, owner_id, repo_id, chk_id, sref, prin_id, _ in rows:
-            if admitted >= batch_cap:
+        for tid, owner_id, repo_id, chk_id, sref, prin_id, updated_at in rows:
+            if admitted >= batch_cap or scanned >= max_scan:
                 break
+            scanned += 1
+            after = (updated_at, tid)
             principal = snap.principals.get(prin_id)
             if (
                 principal is None
@@ -324,6 +375,9 @@ def run_automatic_review_scan(
                 raise
             if res.admitted:
                 admitted += 1
-        if len(rows) < 64:
+        if len(rows) < page_limit:
+            after = None
             break
+    if scan_cursor is not None:
+        scan_cursor[0] = after
     return admitted

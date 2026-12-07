@@ -59,13 +59,16 @@
 
 ### 3.3 Unified Admission & Wire Surface
 - **Single Entry Admission:** `SkillReviewService` (`src/superbrain/application/skill_review.py`, split with cohesive internal helpers `_skill_review_preflight.py`, `_skill_review_lifecycle.py`, `_skill_review_mcp.py`, hexagonal ports `ports/_skill_review_store.py`, and storage adapter `SkillReviewStoreAdapter` in `storage/skill_review.py`) serves both:
-  1. Automatic post-session triggers (daemon continuity/session-close hook)
+  1. Automatic post-session triggers (daemon continuity/session-close hook; requires `error_fixed` / `user_correction` material on W1 per §8.10:868)
   2. Manual `request_improvement(job_kind="skill_review")` via `HandoffKernelDomain` / `KernelBridge`
+- **Daemon O9 Default Wiring (`SP4-1` vs `SP4-3`):** In Phase 1 (`_daemon_handoff_factory.py` & `daemon_entry.py`), `build_default_skill_review_service(..., profile_resolver=None)` defaults `host_receipt=None` and `current_fingerprint=None`, failing closed (`profile_unverified`, 0 spawns, emitting `skill_review_pending`) unless an explicit/test `profile_resolver` supplies a verified native receipt & live fingerprint. Production O9 host-receipt discovery & live fingerprint resolution (`profile_resolver` default) lands in **SP4-3** alongside `GuardedReviewRunner` execution.
 - **MCP Wire Contract (`schemas/mcp-tools-v2.json` unchanged):**
   - `request_improvement(job_kind="improvement")` -> `CAPABILITY_UNAVAILABLE` (SP6).
   - `request_improvement(job_kind="skill_review")`:
-    - Admitted / Active W1 reuse / Intact `succeeded` reuse -> `RequestImprovementResult(job_id=..., state=...)`.
+    - Admitted / Active W1 reuse (same binding, even if source window grew per §8.10:895) / Intact `succeeded` reuse / Exact same-window terminal retry (§8.10:901) -> `RequestImprovementResult(job_id=..., state=...)`.
     - Client idempotency replay -> SP1 §6.3 cached result (or `IDEMPOTENCY_CONFLICT` on payload drift).
     - Slot/binding/window conflict on different payload -> `REVISION_CONFLICT`.
-    - Unconfigured quota (`0`), disabled flag, `quota_exhausted`, `accounting_locked`, `profile_unverified`, `history_unknown` -> `CAPABILITY_UNAVAILABLE`.
+    - `result_lost` (marker present with missing `succeeded` Job or missing `draft`/`patch` result) -> internal `BrainError(ErrorCode.REVISION_CONFLICT, "skill_review_result_lost: job_id=<id>")` carrying `skill_review_result_lost` + `job_id` diagnostically while `make_error_envelope` keeps wire `ErrorEnvelope.error.message = "revision conflict"` under frozen `schemas/mcp-tools-v2.json` (and `SkillReviewService` / `prepare_task` emit `"skill_review_result_lost"` + `job_id`).
+    - `blocked_history_unknown` -> internal `BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill_review_history_unknown")` (`ErrorEnvelope.error.message = "capability unavailable"`, while `SkillReviewService` / `prepare_task` emit `"skill_review_history_unknown"`).
+    - Unconfigured quota (`0`), disabled flag, `quota_exhausted`, `accounting_locked`, `profile_unverified`, `no_review_material` -> `CAPABILITY_UNAVAILABLE` (carrying diagnostic `reason_code` internally).
   - `prepare_task`: emits `"skill_review_pending"` (with `SkillReviewSeam` encoding `session_ref` cleanly into `OpaqueId`), `"skill_review_result_lost"`, and `"skill_review_history_unknown"` in `degraded_codes` when applicable for the active task/checkout.

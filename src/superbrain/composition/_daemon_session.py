@@ -305,6 +305,7 @@ class _AdmittedOwnerSession(OwnerSession):
         self._overrun = False
         self._drained_requests = 0
         self._worker_join_failed = False
+        self._review_scan_cursor: list[tuple[str, str] | None] = [None]
         self._job_service.set_claim_commit_guard(self._admit_claim_commit)
         cw_hook = hooks.before_continuity_worker_commit
         self._continuity_worker = ContinuityWorkerCoordinator(

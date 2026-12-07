@@ -84,6 +84,7 @@ def decode_window(r: tuple[object, ...]) -> SkillReviewWindowRow:
             revision=int(str(r[16])),
             digest=str(r[17]),
         )
+    settlement_raw = None if (len(r) <= 18 or r[18] is None) else str(r[18])
     return SkillReviewWindowRow(
         job_id=str(r[0]),
         task_id=str(r[1]),
@@ -100,6 +101,7 @@ def decode_window(r: tuple[object, ...]) -> SkillReviewWindowRow:
         status=str(r[12]),
         terminal_reason=None if r[13] is None else str(r[13]),
         result_ref=res_ref,
+        settlement_json=settlement_raw,
     )
 
 
@@ -222,8 +224,8 @@ def read_window_by_job(store: Store, job_id: str) -> SkillReviewWindowRow | None
         row = conn.execute(
             "SELECT job_id, task_id, window_no, owner_id, repo_id, checkout_id, session_ref, principal_id, "
             "trigger_source, source_window_digest, event_refs_json, request_payload_digest, status, "
-            "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest "
-            "FROM skill_review_windows WHERE job_id = ?",
+            "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest, "
+            "settlement_json FROM skill_review_windows WHERE job_id = ?",
             (job_id,),
         ).fetchone()
         return None if row is None else decode_window(tuple(row))
@@ -235,7 +237,8 @@ def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> b
             return False
         rows = conn.execute(
             "SELECT s.payload_json FROM skill_submission_outcomes AS s "
-            "JOIN episodes AS e ON e.episode_id = s.episode_id WHERE e.task_id = ? AND s.owner_id = ?",
+            "JOIN episodes AS e ON e.episode_id = s.episode_id "
+            "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
             (task_id, owner_id),
         ).fetchall()
         for (raw_json,) in rows:
@@ -245,16 +248,33 @@ def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> b
         return False
 
 
-def read_open_provider_invocation_ids(store: Store, job_id: str) -> tuple[tuple[str, InvocationState], ...]:
+def read_open_provider_invocation_ids(
+    store: Store, job_id: str
+) -> tuple[tuple[str, int, InvocationState], ...]:
     with contextlib.closing(_ro_conn(store)) as conn:
         if not has_table(conn, "p_provider_invocations_state"):
             return ()
         rows = conn.execute(
-            "SELECT invocation_id, state FROM p_provider_invocations_state "
+            "SELECT invocation_id, attempt, state FROM p_provider_invocations_state "
             "WHERE job_id = ? AND state IN ('reserved', 'outcome_unknown') ORDER BY attempt ASC, invocation_id ASC",
             (job_id,),
         ).fetchall()
-        return tuple((str(r[0]), InvocationState(str(r[1]))) for r in rows)
+        return tuple((str(r[0]), int(str(r[1])), InvocationState(str(r[2]))) for r in rows)
+
+
+def list_terminal_windows_with_settlement(store: Store) -> tuple[SkillReviewWindowRow, ...]:
+    with contextlib.closing(_ro_conn(store)) as conn:
+        if not has_table(conn, "skill_review_windows"):
+            return ()
+        rows = conn.execute(
+            "SELECT job_id, task_id, window_no, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+            "trigger_source, source_window_digest, event_refs_json, request_payload_digest, status, "
+            "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest, "
+            "settlement_json FROM skill_review_windows "
+            "WHERE settlement_json IS NOT NULL AND status NOT IN ('queued', 'leased', 'running') "
+            "ORDER BY updated_at ASC"
+        ).fetchall()
+        return tuple(decode_window(tuple(r)) for r in rows)
 
 
 def list_eligible_exposed_events(

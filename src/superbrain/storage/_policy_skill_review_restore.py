@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from superbrain.core.errors import BrainError
+from superbrain.core.ids import new_id
 from superbrain.storage._policy_restore import PolicyRestoreStageHook
 from superbrain.storage._policy_sessions import SessionPolicyRestoreStageHook
 from superbrain.storage._policy_skills import SkillPolicyRestoreStageHook
@@ -84,13 +85,16 @@ def _merge_live_invocation_row(
     *,
     staged_by_id: dict[str, tuple[object, ...]],
     staged_by_key: dict[tuple[str, int], tuple[object, ...]],
+    matched_staged_ids: set[str],
     scopes_to_lock: set[tuple[str, str, str]],
     stamp: str,
 ) -> None:
     inv_id = str(lrow[0])
     job_id = str(lrow[1])
     attempt = int(str(lrow[2]))
+    task_id = str(lrow[3])
     owner_id, repo_id, utc_day = str(lrow[4]), str(lrow[5]), str(lrow[6])
+    live_scope = (owner_id, repo_id, task_id, utc_day)
     live_was_reserved = str(lrow[8]) == "reserved"
     eff_state = "outcome_unknown" if live_was_reserved else str(lrow[8])
     eff_spawned = int(str(lrow[10]))
@@ -98,37 +102,68 @@ def _merge_live_invocation_row(
     eff_cost = str(lrow[11])
     eff_settled = lrow[13] if lrow[13] is not None else (stamp if eff_state == "outcome_unknown" else None)
     merged: tuple[object, ...] = (
-        inv_id, job_id, attempt, str(lrow[3]), owner_id, repo_id, utc_day,
+        inv_id, job_id, attempt, task_id, owner_id, repo_id, utc_day,
         int(str(lrow[7])), eff_state, eff_counted, eff_spawned, eff_cost, str(lrow[12]), eff_settled,
     )
-    existing = staged_by_key.get((job_id, attempt)) or staged_by_id.get(inv_id)
-    if existing is None:
-        staged_policy_db.execute(
-            f"INSERT INTO skill_review_invocations ({_INV_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            merged,
+    key_match = staged_by_key.get((job_id, attempt))
+    if key_match is not None and (
+        str(key_match[4]), str(key_match[5]), str(key_match[3]), str(key_match[6])
+    ) == live_scope:
+        ex_id = str(key_match[0])
+        matched_staged_ids.add(ex_id)
+        ex_state = str(key_match[8])
+        ex_settled = key_match[13]
+        next_state = ex_state if (ex_state == "settled" and live_was_reserved) else (
+            "outcome_unknown" if (eff_state == "outcome_unknown" or ex_state == "outcome_unknown") else eff_state
         )
-        staged_by_id[inv_id] = merged
-        staged_by_key[(job_id, attempt)] = merged
-        scopes_to_lock.add((owner_id, repo_id, utc_day))
+        next_spawned = max(int(str(key_match[10])), eff_spawned)
+        next_counted = (
+            1
+            if next_state == "outcome_unknown"
+            else max(int(str(key_match[9])), eff_counted, next_spawned)
+        )
+        # Concrete live cost takes precedence over stale snapshot cost
+        next_cost = eff_cost if eff_cost != "unknown" else str(key_match[11])
+        next_epoch = max(int(str(key_match[7])), int(str(lrow[7])))
+        next_settled = ex_settled if ex_settled is not None else eff_settled
+        if live_was_reserved or key_match != merged or ex_id != inv_id or next_cost != str(key_match[11]):
+            scopes_to_lock.add((owner_id, repo_id, utc_day))
+        updated_row: tuple[object, ...] = (
+            ex_id, job_id, attempt, task_id, owner_id, repo_id, utc_day,
+            next_epoch, next_state, next_counted, next_spawned, next_cost, str(key_match[12]), next_settled,
+        )
+        staged_by_id[ex_id] = updated_row
+        staged_by_key[(job_id, attempt)] = updated_row
+        staged_policy_db.execute(
+            "UPDATE skill_review_invocations SET writer_epoch = ?, state = ?, counted = ?, "
+            "spawned = ?, cost_usd = ?, settled_at = ? WHERE invocation_id = ?",
+            (next_epoch, next_state, next_counted, next_spawned, next_cost, next_settled, ex_id),
+        )
         return
-    ex_id = str(existing[0])
-    ex_state = str(existing[8])
-    ex_settled = existing[13]
-    next_state = ex_state if (ex_state == "settled" and live_was_reserved) else (
-        "outcome_unknown" if (eff_state == "outcome_unknown" or ex_state == "outcome_unknown") else eff_state
+
+    # Live-only or cross-scope/(job_id, attempt)/invocation_id collision: preserve BOTH rows in original scopes!
+    scopes_to_lock.add((owner_id, repo_id, utc_day))
+    if key_match is not None:
+        scopes_to_lock.add((str(key_match[4]), str(key_match[5]), str(key_match[6])))
+    id_match = staged_by_id.get(inv_id)
+    if id_match is not None:
+        scopes_to_lock.add((str(id_match[4]), str(id_match[5]), str(id_match[6])))
+    target_inv_id = inv_id
+    while target_inv_id in staged_by_id:
+        target_inv_id = new_id()
+    target_attempt = attempt
+    while (job_id, target_attempt) in staged_by_key:
+        target_attempt += 1
+    carry_row: tuple[object, ...] = (
+        target_inv_id, job_id, target_attempt, task_id, owner_id, repo_id, utc_day,
+        int(str(lrow[7])), eff_state, eff_counted, eff_spawned, eff_cost, str(lrow[12]), eff_settled,
     )
-    next_spawned = max(int(str(existing[10])), eff_spawned)
-    next_counted = 1 if next_state == "outcome_unknown" else max(int(str(existing[9])), eff_counted, next_spawned)
-    next_cost = eff_cost if str(existing[11]) == "unknown" else str(existing[11])
-    next_epoch = max(int(str(existing[7])), int(str(lrow[7])))
-    next_settled = ex_settled if ex_settled is not None else eff_settled
-    if live_was_reserved or existing != merged or ex_id != inv_id:
-        scopes_to_lock.add((owner_id, repo_id, utc_day))
     staged_policy_db.execute(
-        "UPDATE skill_review_invocations SET writer_epoch = ?, state = ?, counted = ?, "
-        "spawned = ?, cost_usd = ?, settled_at = ? WHERE invocation_id = ?",
-        (next_epoch, next_state, next_counted, next_spawned, next_cost, next_settled, ex_id),
+        f"INSERT INTO skill_review_invocations ({_INV_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        carry_row,
     )
+    staged_by_id[target_inv_id] = carry_row
+    staged_by_key[(job_id, target_attempt)] = carry_row
 
 
 class SkillReviewPolicyRestoreStageHook:
@@ -212,6 +247,7 @@ class SkillReviewPolicyRestoreStageHook:
         ]
         staged_by_id: dict[str, tuple[object, ...]] = {str(r[0]): r for r in staged_all}
         staged_by_key: dict[tuple[str, int], tuple[object, ...]] = {(str(r[1]), int(str(r[2]))): r for r in staged_all}
+        matched_staged_ids: set[str] = set()
         scopes_to_lock: set[tuple[str, str, str]] = set(staged_reserved_scopes)
         for lrow in live_rows:
             _merge_live_invocation_row(
@@ -219,9 +255,14 @@ class SkillReviewPolicyRestoreStageHook:
                 lrow,
                 staged_by_id=staged_by_id,
                 staged_by_key=staged_by_key,
+                matched_staged_ids=matched_staged_ids,
                 scopes_to_lock=scopes_to_lock,
                 stamp=stamp,
             )
+        # Lock scopes for any snapshot-only rows absent from live_db (history divergence)
+        for srow in staged_all:
+            if str(srow[0]) not in matched_staged_ids:
+                scopes_to_lock.add((str(srow[4]), str(srow[5]), str(srow[6])))
         for lck in live_locks:
             scopes_to_lock.add((str(lck[0]), str(lck[1]), str(lck[2])))
         for o_id, r_id, day in sorted(scopes_to_lock):

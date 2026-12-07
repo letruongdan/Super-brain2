@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from superbrain.application.jobs import JobService
 from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
@@ -154,33 +156,23 @@ def reserve_provider_invocation_and_quota(
 ) -> str:
     req_amount = require_decimal(max_amount)
     win = review_store.read_window_by_job(lease.job_id)
+    if win is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
+    existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)
     created_new_inv: str | None = None
-    if win is not None:
-        existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)
-        use_day = (
-            existing.utc_day
-            if (
-                existing is not None
-                and (existing.owner_id, existing.repo_id, existing.task_id)
-                == (win.owner_id, win.repo_id, win.task_id)
-                and lease.writer_epoch >= existing.writer_epoch
-            )
-            else utc_day_for(now)
-        )
-        candidate_id = new_id()
-        rec = policy.reserve_skill_review_invocation(
-            invocation_id=candidate_id,
-            job_id=lease.job_id,
-            attempt=lease.attempt,
-            task_id=win.task_id,
-            owner_id=win.owner_id,
-            repo_id=win.repo_id,
-            utc_day=use_day,
-            writer_epoch=lease.writer_epoch,
-            now=now,
-        )
-        if existing is None:
-            created_new_inv = rec.invocation_id
+    rec = policy.reserve_skill_review_invocation(
+        invocation_id=new_id(),
+        job_id=lease.job_id,
+        attempt=lease.attempt,
+        task_id=win.task_id,
+        owner_id=win.owner_id,
+        repo_id=win.repo_id,
+        utc_day=utc_day_for(now),
+        writer_epoch=lease.writer_epoch,
+        now=now,
+    )
+    if existing is None:
+        created_new_inv = rec.invocation_id
     try:
         return job_svc.reserve_invocation(lease, UsageReservation(max_amount=req_amount))
     except BaseException:
@@ -200,12 +192,17 @@ def record_late_invocation_usage(
     now: datetime,
 ) -> None:
     amount = require_decimal(cost_usd)
+    inv_rec = kernel_store.transact(lambda tx: tx.read_invocation(provider_invocation_id))
+    if inv_rec is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "provider invocation not found")
+    expected_review_id = policy.read_skill_review_invocation_id(inv_rec.job_id, inv_rec.attempt)
+    if review_invocation_id is not None:
+        if expected_review_id is None or review_invocation_id != expected_review_id:
+            raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "review_invocation_id mismatch")
+        target_id: str | None = review_invocation_id
+    else:
+        target_id = expected_review_id
     job_svc.settle_usage(provider_invocation_id, UsageRecord(amount=amount, complete=True))
-    target_id = review_invocation_id
-    if target_id is None:
-        inv_rec = kernel_store.transact(lambda tx: tx.read_invocation(provider_invocation_id))
-        if inv_rec is not None:
-            target_id = policy.read_skill_review_invocation_id(inv_rec.job_id, inv_rec.attempt)
     if target_id is not None:
         policy.settle_skill_review_invocation(
             invocation_id=target_id,
@@ -216,22 +213,65 @@ def record_late_invocation_usage(
         )
 
 
-def _settle_open_provider_invocations(
+def _settle_provider_and_policy_attempt(
     *,
     review_store: SkillReviewStorePort,
-    job_svc: JobService,
+    policy: SkillReviewPolicyPort,
+    job_svc: JobService | None,
     job_id: str,
+    target_attempt: int,
     spawned: bool,
+    counted: bool,
     cost_usd: str,
+    now: datetime,
 ) -> None:
-    open_invs = review_store.read_open_provider_invocation_ids(job_id)
-    for prov_inv_id, inv_state in open_invs:
-        if cost_usd != "unknown":
-            job_svc.settle_usage(prov_inv_id, UsageRecord(amount=require_decimal(cost_usd), complete=True))
-        elif not spawned:
-            job_svc.settle_usage(prov_inv_id, UsageRecord(amount="0", complete=True))
-        elif inv_state is InvocationState.RESERVED:
-            job_svc.settle_usage(prov_inv_id, UsageRecord(amount="0", complete=False))
+    if job_svc is not None:
+        open_invs = review_store.read_open_provider_invocation_ids(job_id)
+        for prov_inv_id, inv_attempt, inv_state in open_invs:
+            if inv_attempt == target_attempt:
+                if cost_usd != "unknown":
+                    job_svc.settle_usage(
+                        prov_inv_id, UsageRecord(amount=require_decimal(cost_usd), complete=True)
+                    )
+                elif not spawned:
+                    job_svc.settle_usage(prov_inv_id, UsageRecord(amount="0", complete=True))
+                elif inv_state is InvocationState.RESERVED:
+                    job_svc.settle_usage(prov_inv_id, UsageRecord(amount=None, complete=False))
+            elif inv_attempt < target_attempt and inv_state is InvocationState.RESERVED:
+                job_svc.settle_usage(prov_inv_id, UsageRecord(amount=None, complete=False))
+
+    for prec in policy.list_skill_review_invocation_attempts(job_id):
+        if prec.attempt < target_attempt and prec.state == "reserved":
+            policy.settle_skill_review_invocation(
+                invocation_id=prec.invocation_id,
+                spawned=prec.spawned,
+                counted=True,
+                cost_usd="unknown",
+                outcome_unknown=True,
+                now=now,
+            )
+        elif prec.attempt == target_attempt:
+            policy.settle_skill_review_invocation(
+                invocation_id=prec.invocation_id,
+                spawned=spawned,
+                counted=counted,
+                cost_usd=cost_usd,
+                now=now,
+            )
+
+
+def _decode_settlement(
+    settlement_json: str | None, *, fallback_attempt: int, spawned: bool, counted: bool, cost_usd: str
+) -> tuple[int, bool, bool, str]:
+    if not settlement_json:
+        return fallback_attempt, spawned, counted, cost_usd
+    raw = json.loads(settlement_json)
+    return (
+        int(raw["attempt"]),
+        bool(raw["spawned"]),
+        bool(raw["counted"]),
+        str(raw["cost_usd"]),
+    )
 
 
 def finish_review_window_and_settle(
@@ -276,7 +316,7 @@ def finish_review_window_and_settle(
             ),
         )
         blob_stager.stage_blob(result_descriptor(job_id, refs))
-    kernel_store.transact(
+    finished_win = kernel_store.transact(
         lambda tx: review_store.tx_finish_review_window(
             tx,
             job_id=job_id,
@@ -287,19 +327,74 @@ def finish_review_window_and_settle(
             result_ref=stage_ref,
             expected_writer_epoch=expected_writer_epoch,
             expected_lease=expected_lease,
-            now=now,
-        )
-    )
-    if job_svc is not None:
-        _settle_open_provider_invocations(
-            review_store=review_store, job_svc=job_svc, job_id=job_id, spawned=spawned, cost_usd=cost_usd
-        )
-    inv_id = policy.read_skill_review_invocation_id(job_id)
-    if inv_id is not None:
-        policy.settle_skill_review_invocation(
-            invocation_id=inv_id,
             spawned=spawned,
             counted=counted,
             cost_usd=cost_usd,
             now=now,
         )
+    )
+    fallback_att = expected_lease.attempt if expected_lease is not None else 1
+    t_attempt, t_spawned, t_counted, t_cost = _decode_settlement(
+        finished_win.settlement_json,
+        fallback_attempt=fallback_att,
+        spawned=spawned,
+        counted=counted,
+        cost_usd=cost_usd,
+    )
+    _settle_provider_and_policy_attempt(
+        review_store=review_store,
+        policy=policy,
+        job_svc=job_svc,
+        job_id=job_id,
+        target_attempt=t_attempt,
+        spawned=t_spawned,
+        counted=t_counted,
+        cost_usd=t_cost,
+        now=now,
+    )
+
+
+def reconcile_pending_review_settlements(
+    *,
+    review_store: SkillReviewStorePort,
+    policy: SkillReviewPolicyPort,
+    job_svc: JobService,
+    now: datetime,
+) -> int:
+    """Finish any provider/policy settlements stranded after terminal window commit & crash."""
+    reconciled = 0
+    for win in review_store.list_terminal_windows_with_settlement():
+        if not win.settlement_json:
+            continue
+        t_attempt, t_spawned, t_counted, t_cost = _decode_settlement(
+            win.settlement_json, fallback_attempt=1, spawned=False, counted=False, cost_usd="unknown"
+        )
+        open_prov = review_store.read_open_provider_invocation_ids(win.job_id)
+        needs_prov = any(
+            (att == t_attempt and (st is InvocationState.RESERVED or t_cost != "unknown"))
+            or (att < t_attempt and st is InvocationState.RESERVED)
+            for _pid, att, st in open_prov
+        )
+        pol_rec = policy.read_skill_review_invocation(win.job_id, t_attempt)
+        needs_pol = pol_rec is not None and (
+            pol_rec.state == "reserved"
+            or any(
+                r.attempt < t_attempt and r.state == "reserved"
+                for r in policy.list_skill_review_invocation_attempts(win.job_id)
+            )
+        )
+        if not (needs_prov or needs_pol):
+            continue
+        _settle_provider_and_policy_attempt(
+            review_store=review_store,
+            policy=policy,
+            job_svc=job_svc,
+            job_id=win.job_id,
+            target_attempt=t_attempt,
+            spawned=t_spawned,
+            counted=t_counted,
+            cost_usd=t_cost,
+            now=now,
+        )
+        reconciled += 1
+    return reconciled

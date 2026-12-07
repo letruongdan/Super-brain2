@@ -245,8 +245,8 @@ class SkillReviewService:
                 now=now,
             )
 
-        self._blob_stager.stage_blob(payload_bytes)
         try:
+            self._blob_stager.stage_blob(payload_bytes)
             job_ref = ks.transact(
                 lambda tx: self._review_store.tx_admit_review_window(
                     tx,
@@ -270,19 +270,44 @@ class SkillReviewService:
             slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
             if exc.code is ErrorCode.REVISION_CONFLICT:
                 slot = self._review_store.read_slot(task_id)
-                if slot is not None and slot.active_job_id is not None and (
-                    trigger_source == "manual" or slot.active_window_digest == win_digest
+                expected_binding = (
+                    binding.owner_id,
+                    binding.repo_id,
+                    binding.checkout_id,
+                    binding.session_ref,
+                    binding.principal_id,
+                )
+                if (
+                    slot is not None
+                    and slot.active_job_id is not None
+                    and (slot.owner_id, slot.repo_id, slot.checkout_id, slot.session_ref, slot.principal_id)
+                    == expected_binding
                 ):
                     active_job = ks.transact(lambda tx: tx.read_job(slot.active_job_id or ""))
-                    return SkillReviewAdmissionResult(
-                        admitted=False,
-                        status="reused_active",
-                        reason_code="active_slot_reused",
-                        job_id=slot.active_job_id,
-                        job_state=active_job.state if active_job is not None else JobState.QUEUED,
-                        window_no=slot.active_window_no,
-                        window_digest=slot.active_window_digest,
-                    )
+                    if active_job is not None and active_job.state in (
+                        JobState.QUEUED,
+                        JobState.LEASED,
+                        JobState.RUNNING,
+                    ):
+                        if trigger_source == "manual" or slot.active_window_digest == win_digest:
+                            return SkillReviewAdmissionResult(
+                                admitted=False,
+                                status="reused_active",
+                                reason_code="active_slot_reused",
+                                job_id=slot.active_job_id,
+                                job_state=active_job.state,
+                                window_no=slot.active_window_no,
+                                window_digest=slot.active_window_digest,
+                            )
+                        return SkillReviewAdmissionResult(
+                            admitted=False,
+                            status="slot_busy",
+                            reason_code="active_slot_occupied",
+                            job_id=slot.active_job_id,
+                            job_state=active_job.state,
+                            window_no=slot.active_window_no,
+                            window_digest=slot.active_window_digest,
+                        )
             raise
         except BaseException:
             slife.release_unused_quota_reservation(self._policy, invocation_id=inv_id, now=now)
@@ -517,8 +542,16 @@ def run_automatic_review_scan(
     clock: Clock,
     writer_epoch: int,
     review_service: SkillReviewService | None,
+    max_scan: int = 256,
+    scan_cursor: list[tuple[str, str] | None] | None = None,
 ) -> int:
     """Scan newly ended / IN_PROGRESS_UNKNOWN sessions on the daemon tick and invoke shared auto admission."""
     return smcp.run_automatic_review_scan(
-        review_store=review_store, policy=policy, clock=clock, writer_epoch=writer_epoch, review_service=review_service
+        review_store=review_store,
+        policy=policy,
+        clock=clock,
+        writer_epoch=writer_epoch,
+        review_service=review_service,
+        max_scan=max_scan,
+        scan_cursor=scan_cursor,
     )

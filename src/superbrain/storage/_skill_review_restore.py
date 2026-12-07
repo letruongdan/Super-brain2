@@ -31,18 +31,70 @@ _EPOCHS_TABLE = "skill_review_task_epochs"
 _WINDOWS_TABLE = "skill_review_windows"
 _SLOTS_TABLE = "skill_review_slots"
 _PENDING_TABLE = "skill_review_pending"
+_SUCCEEDED_MARKER_KINDS: frozenset[str] = frozenset(
+    {"succeeded_draft", "succeeded_patch", "succeeded_no_candidate"}
+)
+
+
+def _collect_task_bindings(db: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str]]:
+    """Collect ``task_id -> (owner_id, repo_id, checkout_id, session_ref, principal_id)`` from ``db``."""
+    bindings: dict[str, tuple[str, str, str, str, str]] = {}
+    has_ste = has_table(db, "session_task_events")
+    has_sess = has_table(db, "sessions")
+    if has_table(db, "tasks"):
+        for r in db.execute(
+            "SELECT task_id, owner_id, repo_id, checkout_id, holder_session_ref, holder_principal FROM tasks"
+        ).fetchall():
+            tid = str(r[0])
+            sref = None if r[4] is None else str(r[4])
+            if sref is None and has_ste:
+                erow = db.execute(
+                    "SELECT session_ref FROM session_task_events WHERE task_id = ? LIMIT 1", (tid,)
+                ).fetchone()
+                if erow is not None:
+                    sref = str(erow[0])
+            prin = None if r[5] is None else str(r[5])
+            if prin is None and sref is not None and has_sess:
+                srow = db.execute("SELECT principal_id FROM sessions WHERE session_ref = ?", (sref,)).fetchone()
+                if srow is not None:
+                    prin = str(srow[0])
+            bindings[tid] = (
+                str(r[1]),
+                str(r[2]),
+                str(r[3]),
+                "" if sref is None else sref,
+                "" if prin is None else prin,
+            )
+    if has_table(db, _SLOTS_TABLE):
+        for r in db.execute(
+            f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id FROM {_SLOTS_TABLE}"
+        ).fetchall():
+            bindings[str(r[0])] = (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]))
+    if has_table(db, _WINDOWS_TABLE):
+        for r in db.execute(
+            f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id "
+            f"FROM {_WINDOWS_TABLE} ORDER BY window_no DESC"
+        ).fetchall():
+            bindings.setdefault(str(r[0]), (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])))
+    return bindings
 
 
 def _read_live_review_state(
     live_db_path: Path | None,
-) -> tuple[bool, dict[str, tuple[object, ...]], dict[str, int], int]:
-    """Return ``(live_lost, markers_by_task, task_born_epochs, max_live_loss_epoch)`` from live ``brain.db``."""
+) -> tuple[
+    bool,
+    dict[str, tuple[object, ...]],
+    dict[str, int],
+    int,
+    dict[str, tuple[str, str, str, str, str]],
+]:
+    """Return ``(live_lost, markers_by_task, task_born_epochs, max_live_loss_epoch, live_bindings)``."""
     if live_db_path is None or not os.path.lexists(live_db_path):
-        return True, {}, {}, 0
+        return True, {}, {}, 0, {}
     try:
         live_db = open_readonly(live_db_path)
     except (BrainError, sqlite3.DatabaseError):
-        return True, {}, {}, 0
+        return True, {}, {}, 0, {}
     try:
         markers: dict[str, tuple[object, ...]] = {}
         epochs: dict[str, int] = {}
@@ -60,39 +112,12 @@ def _read_live_review_state(
         elif has_table(live_db, "tasks"):
             for r in live_db.execute("SELECT task_id FROM tasks").fetchall():
                 epochs[str(r[0])] = 0
-        return False, markers, epochs, max_loss
+        live_bindings = _collect_task_bindings(live_db)
+        return False, markers, epochs, max_loss, live_bindings
     except sqlite3.DatabaseError:
-        return True, {}, {}, 0
+        return True, {}, {}, 0, {}
     finally:
         live_db.close()
-
-
-def _staged_task_bindings(staged_db: sqlite3.Connection) -> dict[str, tuple[str, str, str, str, str]]:
-    """Collect known ``task_id -> (owner_id, repo_id, checkout_id, session_ref, principal_id)`` in staged DB."""
-    bindings: dict[str, tuple[str, str, str, str, str]] = {}
-    if has_table(staged_db, "tasks"):
-        for r in staged_db.execute(
-            "SELECT task_id, owner_id, repo_id, checkout_id, holder_session_ref, holder_principal FROM tasks"
-        ).fetchall():
-            bindings[str(r[0])] = (
-                str(r[1]),
-                str(r[2]),
-                str(r[3]),
-                "" if r[4] is None else str(r[4]),
-                "" if r[5] is None else str(r[5]),
-            )
-    if has_table(staged_db, _SLOTS_TABLE):
-        for r in staged_db.execute(
-            f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id FROM {_SLOTS_TABLE}"
-        ).fetchall():
-            bindings[str(r[0])] = (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5]))
-    if has_table(staged_db, _WINDOWS_TABLE):
-        for r in staged_db.execute(
-            f"SELECT task_id, owner_id, repo_id, checkout_id, session_ref, principal_id "
-            f"FROM {_WINDOWS_TABLE} ORDER BY window_no DESC"
-        ).fetchall():
-            bindings.setdefault(str(r[0]), (str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])))
-    return bindings
 
 
 def _merge_marker_row(
@@ -216,7 +241,9 @@ class SkillReviewRestoreStageHook:
             return
         stamp = utc_timestamp(now)
         try:
-            live_lost, live_markers, live_epochs, live_max_loss = _read_live_review_state(live_db_path)
+            live_lost, live_markers, live_epochs, live_max_loss, live_bindings = _read_live_review_state(
+                live_db_path
+            )
 
             staged_loss_row = staged_db.execute(
                 f"SELECT max_live_loss_epoch FROM {_STATE_TABLE} WHERE id = 1"
@@ -245,23 +272,26 @@ class SkillReviewRestoreStageHook:
                 else {}
             )
 
-            # Carry forward all live markers (never drop succeeded_* or history_unknown across intermediate snapshots)
+            # Merge live & staged markers strictly enforcing succeeded_* > history_unknown (§8.10:903)
             merged_markers: dict[str, tuple[object, ...]] = dict(staged_markers)
             for tid, lrow in live_markers.items():
                 lkind = str(lrow[6])
                 srow = merged_markers.get(tid)
                 if srow is None:
                     merged_markers[tid] = lrow
-                elif lkind == "history_unknown" or str(srow[6]) != "history_unknown":
-                    # Live succeeded_* overrides older state; live history_unknown never weakens
+                elif lkind in _SUCCEEDED_MARKER_KINDS:
+                    merged_markers[tid] = lrow
+                elif str(srow[6]) in _SUCCEEDED_MARKER_KINDS:
+                    continue
+                elif str(srow[1]) == "unknown" and str(lrow[1]) != "unknown":
                     merged_markers[tid] = lrow
 
             for tid, row in merged_markers.items():
                 if staged_markers.get(tid) != row:
                     _merge_marker_row(staged_db, row)
 
-            # Mark unknown history for snapshot tasks lacking a succeeded_* marker when live store was lost
-            bindings = _staged_task_bindings(staged_db)
+            # Mark history_unknown whenever unmarked snapshot task (tid, binding) is unverified in live DB (§8.10:905)
+            bindings = _collect_task_bindings(staged_db)
             all_staged_tasks = sorted(set(bindings) | set(staged_epochs))
             for tid in all_staged_tasks:
                 cur_m = merged_markers.get(tid)
@@ -272,8 +302,14 @@ class SkillReviewRestoreStageHook:
                     "history_unknown",
                 ):
                     continue
+                staged_b = bindings.get(tid)
+                verified_in_live = (
+                    not live_lost
+                    and staged_b is not None
+                    and live_bindings.get(tid) == staged_b
+                )
                 born_epoch = live_epochs.get(tid, staged_epochs.get(tid, 0))
-                need_unknown = live_lost or (new_max_loss > 0 and born_epoch < new_max_loss)
+                need_unknown = (not verified_in_live) or (new_max_loss > 0 and born_epoch < new_max_loss)
                 if need_unknown:
                     owner_id, repo_id, checkout_id, session_ref, principal_id = bindings.get(
                         tid, ("unknown", "unknown", "unknown", "", "")

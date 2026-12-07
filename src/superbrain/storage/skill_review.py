@@ -93,11 +93,17 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
     ) -> tuple[tuple[str, str, str, str, str, str, str], ...]:
         return sstore.list_pending_auto_review_tasks(self._store, limit=limit, after=after)
 
-    def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, InvocationState], ...]:
+    def read_open_provider_invocation_ids(self, job_id: str) -> tuple[tuple[str, int, InvocationState], ...]:
         return sstore.read_open_provider_invocation_ids(self._store, job_id)
+
+    def list_terminal_windows_with_settlement(self) -> tuple[SkillReviewWindowRow, ...]:
+        return sstore.list_terminal_windows_with_settlement(self._store)
 
     def tx_read_slot_job_and_digest(self, tx: KernelTx, task_id: str) -> tuple[str | None, str | None]:
         return stx.tx_read_slot_job_and_digest(tx, task_id)
+
+    def tx_read_slot_for_reuse(self, tx: KernelTx, task_id: str) -> SkillReviewSlotRow | None:
+        return stx.tx_read_slot_for_reuse(tx, task_id)
 
     def tx_admit_review_window(
         self,
@@ -149,6 +155,9 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
         result_ref: SkillRef | None = None,
         expected_writer_epoch: int | None = None,
         expected_lease: JobLease | None = None,
+        spawned: bool = False,
+        counted: bool = False,
+        cost_usd: str = "unknown",
         now: datetime,
     ) -> SkillReviewWindowRow:
         return stx.tx_finish_review_window(
@@ -162,6 +171,10 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
             result_ref=result_ref,
             expected_writer_epoch=expected_writer_epoch,
             expected_lease=expected_lease,
+            policy=self._policy,
+            spawned=spawned,
+            counted=counted,
+            cost_usd=cost_usd,
             now=now,
         )
 
