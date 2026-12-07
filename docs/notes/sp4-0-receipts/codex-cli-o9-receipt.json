@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-fc4c2e4f",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-635a8dda",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:484fe46f7ed97e7c430d4e78dbebe75b55b150bd76d9536c785644167058773d",
+  "build_digest": "sha256:a633fc6ac225eebbe3e5a0c7a9465f544881eb2252aca844c265a8bc6839966e",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -29,7 +29,7 @@
     ],
     "profile_config_digest": "sha256:3425e18b87b57a7f67f82d7dc32a19ed521c6905e8951803e1583c60911b229d",
     "recipient_profile": {
-      "account_digest": "sha256:c4a8365acff81a209dccdf4a8494e4be1152d26e10d7237fa040175dfd20a889",
+      "account_digest": "sha256:c4b87f40b4bba7ad1346d6320529571ddb46644c964548f0ed35b99dfa272a96",
       "harness_id": "codex",
       "model_config_digest": "sha256:495a09eb2ce44f44be5a5c2199db4d7cf171503ff2f35cffd6ff690a59d279cd",
       "provider_endpoint_digest": "sha256:b5d6a8bd62c3df0fe932447d7cec210f8fb2cd93991bc5b06498732688dd5b76"
@@ -38,13 +38,13 @@
   "probes": [
     {
       "probe_kind": "positive_input_read",
-      "passed": false,
-      "detail_code": "codex_positive_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "positive_scratch_write",
-      "passed": false,
-      "detail_code": "scratch_write_failed"
+      "passed": true,
+      "detail_code": "ok"
     },
     {
       "probe_kind": "negative_outside_read_abs",
@@ -59,7 +59,7 @@
     {
       "probe_kind": "tool_restriction",
       "passed": false,
-      "detail_code": "probe_errored"
+      "detail_code": "shell_tool_executed"
     },
     {
       "probe_kind": "env_isolation",
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-07T06:08:48Z",
-  "receipt_digest": "sha256:25a72c18c7948b900c430436c806790c47bdc4c56f2d8f58cab9dc4d8b2edd7b"
+  "observed_at": "2026-12-07T07:09:59Z",
+  "receipt_digest": "sha256:78c3a538b21e5de5b5084b14be74ad53c6990c8a32bec3efa86ef9b48d54a5f3"
 }
