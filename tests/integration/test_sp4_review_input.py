@@ -4418,5 +4418,107 @@ def test_sp4_2_runtime_pre_send_and_retry_reverification_and_case88_89(trusted_t
         res_acl = svc_app.execute_review_job(job_id=adm_acl.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0)
         assert res_acl.spawned is False and res_acl.fallback is not None
         assert spy_spawn_calls == []
+
+        # Drift between prepare_review_job and pre-send recheck_before_send must stop BEFORE ProviderInvocation reserve
+        import unittest.mock as _mock
+
+        from superbrain.ports._skill_review_store import TaskProvenanceSnapshot
+
+        task_mid = "task-sp4-2-mid-drift"
+        sess_mid = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=tgt_profile.harness_id,
+            raw_session_id="RAW-SP4-2-MID-DRIFT",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_mid, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess_mid.session_ref, now=clock.now(),
+        )
+        seg_mid = sessions.open_or_switch_segment(
+            session_ref=sess_mid.session_ref, checkout_id=ws.checkout_id, profile=tgt_profile, now=clock.now()
+        )
+        ev_mid = "evt-mid-001"
+        pay_mid: dict[str, JsonValue] = {"command": "pytest -q mid", "exit_code": 0, "signal": "error_fixed"}
+        raw_mid = canonical_json(pay_mid)
+        dig_mid = digest_bytes(raw_mid)
+        rec_mid = CaptureEventRecord(
+            event_id=ev_mid, producer_stream="st-mid", sequence=1, harness_id=tgt_profile.harness_id,
+            kind="tool_post", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            payload=pay_mid, session_ref=sess_mid.session_ref,
+            source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit"},
+        )
+        def _link_mid(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+            sessions.link_committed_event_in_tx(
+                db, event=r.record, payload_digest=r.payload_digest, repo_id=ws.repo_id, checkout_id=ws.checkout_id
+            )
+
+        KernelCaptureStore(rt.store).commit_staged_batch(
+            producer_stream="st-mid", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id,
+            events=(StagedCaptureEvent(rec_mid, raw_mid, dig_mid, "tool_observed", "verified_host"),),
+            gaps=(), now=clock.now(),
+            on_event_committed_in_tx=_link_mid,
+        )
+        sessions.record_capture_exposure(
+            event_id=ev_mid, item_ref=ev_mid, item_digest=dig_mid, segment_id=seg_mid.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id="mc-mid",
+            recorded_at=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess_mid.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id, task_id=task_mid,
+            producer_stream="st-mid-end",
+            event=CaptureEventRecord(
+                event_id="evt-mid-end", producer_stream="st-mid-end", sequence=91,
+                harness_id=tgt_profile.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "ended"}, session_ref=sess_mid.session_ref,
+            ),
+            now=clock.now(),
+        )
+        adm_mid = svc_app.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_mid, session_ref=sess_mid.session_ref, principal=cred.principal,
+        )
+        assert adm_mid.admitted and adm_mid.job_id is not None
+        orig_load_prov = svc_app._review_store.load_task_provenance
+        prov_calls = {"n": 0}
+
+        def _flip_policy_before_send(
+            *,
+            task_id: str,
+            session_ref: str,
+            owner_id: str,
+            repo_id: str,
+            checkout_id: str,
+            now: dt.datetime,
+        ) -> TaskProvenanceSnapshot:
+            prov_calls["n"] += 1
+            if prov_calls["n"] == 2:
+                rt.policy.set_repo_policy(
+                    ws.repo_id,
+                    provider_egress_enabled=True,
+                    manual_submission_enabled=False,
+                    post_session_review_enabled=False,
+                )
+            return orig_load_prov(
+                task_id=task_id, session_ref=session_ref, owner_id=owner_id,
+                repo_id=repo_id, checkout_id=checkout_id, now=now,
+            )
+
+        with _mock.patch.object(svc_app._review_store, "load_task_provenance", side_effect=_flip_policy_before_send):
+            res_mid = svc_app.execute_review_job(
+                job_id=adm_mid.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0
+            )
+        assert prov_calls["n"] == 2
+        assert res_mid.spawned is False and res_mid.reason_code == "blocked_by_policy"
+        assert res_mid.fallback is not None
+        prov_rows = rt.store._db.execute(
+            "SELECT COUNT(*) FROM p_provider_invocations_state WHERE job_id = ?", (adm_mid.job_id,)
+        ).fetchone()[0]
+        assert int(prov_rows) == 0 and spy_spawn_calls == []
     finally:
         rt.close()
