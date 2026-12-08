@@ -2235,7 +2235,7 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
                 )
             assert exc_ext.value.code is ErrorCode.REVISION_CONFLICT
 
-        # F3c: Shortening expires_at is allowed AND MUST survive restoring older backup bkp!
+        # F3c: Shortening expires_at & creating an active post-backup approval: both bindings survive restore!
         rt.policy.set_skill_review_recipient_approval(
             approval_id="appr-s2-1",
             owner_id=cred.principal.owner_id,
@@ -2244,6 +2244,16 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
             approved=True,
             revoked=False,
             expires_at=exp_10m,
+            now=clock.now(),
+        )
+        rt.policy.set_skill_review_recipient_approval(
+            approval_id="appr-post-bkp",
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_a,
+            approved=True,
+            revoked=False,
+            expires_at=exp_1h,
             now=clock.now(),
         )
     finally:
@@ -2267,16 +2277,68 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
             target_profile=target_a,
         )
         assert restored is not None
-        assert restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        assert restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%SZ") or (
+            restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        )
+        # Post-backup active approval appr-post-bkp MUST NOT authorize target_a AND MUST NOT allow retargeting!
+        assert (
+            rt2.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                target_profile=target_b,
+            )
+            is None
+        )
+        with pytest.raises(BrainError) as exc_post_rt:
+            rt2.policy.set_skill_review_recipient_approval(
+                approval_id="appr-post-bkp",
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                target_profile=target_b,
+                approved=True,
+                revoked=False,
+                expires_at=exp_2h,
+                now=clock.now(),
+            )
+        assert exc_post_rt.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Chained restore B0 -> B1 keeps appr-post-bkp locked fail-closed
+        bkp_chain = create_policy_backup(rt2.policy, os_, clock.now())
+    finally:
+        rt2.close()
+    with maintenance_lease(root_dir, os_) as (root, lease):
+        restore_policy(
+            root,
+            lease,
+            os_,
+            bkp_chain,
+            store_id=store_id,
+            now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt2_chain = reopen_kernel_job_runtime(root_dir, store_id, os_)
+    try:
+        with pytest.raises(BrainError) as exc_chain_rt:
+            rt2_chain.policy.set_skill_review_recipient_approval(
+                approval_id="appr-post-bkp",
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                target_profile=target_b,
+                approved=True,
+                revoked=False,
+                expires_at=exp_2h,
+                now=clock.now(),
+            )
+        assert exc_chain_rt.value.code is ErrorCode.REVISION_CONFLICT
 
         # F3d: Retarget conflict between live DB and backup during restore MUST fail closed (revoked=1)
-        with rt2.policy._immediate() as db:
+        with rt2_chain.policy._immediate() as db:
             db.execute(
                 "UPDATE skill_review_recipient_approvals SET account_digest = ? WHERE approval_id = ?",
                 (target_b.account_digest, "appr-s2-1"),
             )
     finally:
-        rt2.close()
+        rt2_chain.close()
     with maintenance_lease(root_dir, os_) as (root, lease):
         restore_policy(
             root,
@@ -2480,5 +2542,109 @@ def test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2(
         )
         assert seam2 is not None
         assert len(seam2["material_refs"]) == 2
+
+        # Stage-2 R2 F3: ACL-denied event in cand.exposed_events MUST NOT suppress readable pending_row refs!
+        from superbrain.core.kernel import ObjectRef
+
+        task_pend = f"task-s2-f3-pend-{new_id()[:6]}"
+        sessions.ensure_task_handoff(
+            task_id=task_pend, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref, now=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=1))
+        raw_p = canonical_json({"command": "echo pend", "exit_code": 0})
+        dig_p = digest_bytes(raw_p)
+        rec_p = CaptureEventRecord(
+            event_id="evt-pend-unreadable", producer_stream="st-s2-f4-p", sequence=1,
+            harness_id=fp.harness_id, kind="tool_post",
+            recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            payload={"command": "echo pend", "exit_code": 0}, session_ref=sess.session_ref,
+            source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit"},
+        )
+        def _link_pend(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+            sessions.link_committed_event_in_tx(
+                db, event=r.record, payload_digest=r.payload_digest,
+                repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            )
+
+        cap.commit_staged_batch(
+            producer_stream="st-s2-f4-p", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id,
+            events=(StagedCaptureEvent(rec_p, raw_p, dig_p, "tool_observed", "verified_host"),),
+            gaps=(), now=clock.now(),
+            on_event_committed_in_tx=_link_pend,
+        )
+        sessions.record_capture_exposure(
+            event_id="evt-pend-unreadable", item_ref="evt-pend-unreadable", item_digest=dig_p,
+            segment_id=seg.segment_id, exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
+            completed_model_call_id="mc-pend", recorded_at=clock.now(),
+        )
+        sessions.record_session_event(
+            session_ref=sess.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_pend, producer_stream="st-f4-pend-end",
+            event=CaptureEventRecord(
+                event_id="evt-f4-pend-end", producer_stream="st-f4-pend-end", sequence=91,
+                harness_id=fp.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done"}, session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+        pend_ref = ObjectRef(kind="event", id="evt-f4-plain", revision=1, digest=digest_bytes(
+            canonical_json({"command": "echo ok", "exit_code": 0})
+        ))
+        with rt.store._db:
+            rt.store._db.execute(
+                "UPDATE skill_review_slots SET last_terminal_outcome = 'succeeded_draft' WHERE task_id = ?",
+                (task_w1,),
+            )
+            rt.store._db.execute(
+                "INSERT INTO skill_review_pending "
+                "(task_id, owner_id, repo_id, checkout_id, session_ref, source_window_digest, "
+                "reason, material_refs_json, blocked_by_policy, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'flag_disabled', ?, 0, ?)",
+                (
+                    task_pend,
+                    cred.principal.owner_id,
+                    ws.repo_id,
+                    ws.checkout_id,
+                    sess.session_ref,
+                    digest_bytes(b"win-pend-f3"),
+                    canonical_json([pend_ref.to_dict()]).decode("utf-8"),
+                    clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                ),
+            )
+
+        def _deny_pend_acl(
+            principal: Any,
+            *,
+            owner_id: str,
+            repo_id: str,
+            checkout_id: str | None,
+            source_ref: Any,
+        ) -> bool:
+            if getattr(source_ref, "id", None) == "evt-pend-unreadable":
+                return False
+            return bool(
+                orig_acl(
+                    principal,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=checkout_id,
+                    source_ref=source_ref,
+                )
+            )
+
+        with _mock.patch.object(svc._review_store, "has_source_read_acl", side_effect=_deny_pend_acl):
+            _codes_p, seam_p = svc.query_prepare_task_seam(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                task_id=task_pend,
+                principal=cred.principal,
+                now=clock.now(),
+            )
+        assert seam_p is not None and seam_p["task_id"] == task_pend
+        assert seam_p["material_refs"] == [pend_ref.to_dict()]
     finally:
         rt.close()

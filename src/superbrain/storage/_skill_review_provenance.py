@@ -69,8 +69,11 @@ def _infer_summary_kind(ev_kind: str, payload: dict[str, JsonValue], meta: dict[
         return "error"
     if payload.get("exit_code") is not None or payload.get("command") is not None:
         return "command_exit"
-    if ev_kind in ("tool_post", "file_changed"):
-        return "file_changed" if ("path" in payload or "file" in payload) else "command_exit"
+    if ev_kind in ("tool_post", "file_changed", "file_edit", "file_write"):
+        is_edit = ev_kind in ("file_changed", "file_edit", "file_write") or any(
+            k in payload for k in ("file_path", "path", "file")
+        )
+        return "file_changed" if is_edit else "command_exit"
     return ev_kind or "other"
 
 
@@ -178,16 +181,21 @@ def _sanitized_observed_item_content(
         return None
     payload = b_row.content
     norm = kind.strip().lower()
+    b_kind = b_row.summary_kind.strip().lower()
     if norm in ("user_message", "user_correction"):
+        if b_kind not in ("user", "user_message", "user_correction"):
+            return None
         raw_text = payload.get("text")
         if not isinstance(raw_text, str):
             raw_text = payload.get("prompt")
         if isinstance(raw_text, str) and raw_text.strip():
-            is_corr = norm == "user_correction" or b_row.summary_kind == "user_correction"
+            is_corr = norm == "user_correction" or b_kind == "user_correction"
             out_kind = "user_correction" if is_corr else "user"
             return out_kind, {"item_kind": out_kind, "text": raw_text.strip()}
         return None
     if norm in ("command_exit", "test_run"):
+        if b_kind not in ("command_exit", "test_run"):
+            return None
         cmd = payload.get("command")
         if not isinstance(cmd, str):
             tool_in = payload.get("tool_input")
@@ -202,6 +210,8 @@ def _sanitized_observed_item_content(
             }
         return None
     if norm in ("error", "error_signature"):
+        if b_kind not in ("error", "error_signature"):
+            return None
         sig = payload.get("error_signature")
         if not isinstance(sig, str):
             sig = payload.get("signature")
@@ -209,6 +219,8 @@ def _sanitized_observed_item_content(
             return "error", {"item_kind": "error", "error_signature": sig.strip()}
         return None
     if norm == "file_changed":
+        if b_kind != "file_changed":
+            return None
         paths: list[str] = []
         for k in ("file_path", "path"):
             val = payload.get(k)

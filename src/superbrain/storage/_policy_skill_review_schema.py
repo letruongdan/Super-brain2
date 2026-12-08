@@ -347,14 +347,22 @@ def carry_forward_recipient_approvals(
             (appr_id,),
         ).fetchone()
         if staged is None:
-            if live_rev == 1 or live_app == 0:
-                staged_db.execute(
-                    "INSERT INTO skill_review_recipient_approvals ("
-                    "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
-                    "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    tuple(row),
-                )
+            # Preserve the (approval_id -> owner/repo/target_profile, expires_at) binding fail-closed
+            # with approved=0 so post-backup approvals neither authorize nor become retargetable.
+            staged_db.execute(
+                "INSERT INTO skill_review_recipient_approvals ("
+                "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+                "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    appr_id,
+                    *live_key,
+                    0,
+                    live_rev,
+                    live_exp,
+                    max(live_upd, stamp),
+                ),
+            )
             continue
         staged_key = tuple(str(staged[i]) for i in range(6))
         staged_upd = str(staged[9])

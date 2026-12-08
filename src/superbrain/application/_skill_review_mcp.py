@@ -299,7 +299,6 @@ def query_prepare_task_seam(
             ()
             if (
                 readable_exposed
-                or cand.exposed_events
                 or cand.pending_row is None
                 or cand.pending_row.session_ref != cand.session_ref
             )
@@ -318,7 +317,7 @@ def query_prepare_task_seam(
         )
         if not readable_exposed and not readable_pending_refs:
             continue
-        if cand.exposed_events:
+        if readable_exposed:
             if cand.slot is not None and cand.slot.last_terminal_outcome is not None:
                 if (
                     cand.slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK

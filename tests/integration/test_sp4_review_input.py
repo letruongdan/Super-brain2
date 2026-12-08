@@ -4665,6 +4665,22 @@ def test_sp4_2_stage2_json_depth_and_duplicate_keys_fail_closed(trusted_tmp: Pat
         sc_d.mkdir()
         out = svc.execute_review_job(job_id=adm.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0)
         assert out.spawned is True and out.window_status == "discarded" and out.reason_code == "parse_error"
+        qstat = rt.policy.read_skill_review_quota_status(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, utc_day=clock.now().strftime("%Y-%m-%d")
+        )
+        assert qstat.used_today == 1 and qstat.remaining == 19
+        adm_retry = svc.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm_retry.admitted is False and adm_retry.job_id == adm.job_id
+        with pytest.raises(BrainError) as exc_term:
+            svc.execute_review_job(job_id=adm.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0)
+        assert exc_term.value.code is ErrorCode.REVISION_CONFLICT
+        qstat2 = rt.policy.read_skill_review_quota_status(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, utc_day=clock.now().strftime("%Y-%m-%d")
+        )
+        assert qstat2.used_today == 1
     finally:
         rt.close()
 
@@ -4799,22 +4815,30 @@ def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> N
             payload={"tool_name": "edit", "file_path": "src/pub/pin.py"},
             meta={"channel_kind": "model_io", "summary_kind": "file_changed"}, exposed=True,
         )
+        e_cmd_text, d_cmd_text = _commit(
+            ev_id="evt-s2-cmd-text", seq=5, kind="tool_post",
+            payload={"command": "echo hi", "exit_code": 0, "text": "FORGED_COMMAND_TEXT_INJECTION"},
+            meta={"channel_kind": "model_io", "summary_kind": "command_exit"}, exposed=True,
+        )
         _commit(
-            ev_id="evt-s2-loc", seq=5, kind="user_prompt",
+            ev_id="evt-s2-loc", seq=6, kind="user_prompt",
             payload={"text": "SECRET_LOCAL_ONLY_CORRECTION"},
             meta={"channel_kind": "local_capture", "summary_kind": "user_correction"}, exposed=False,
         )
 
         # Seed observed summary whose task-wide lists include forged / local-only entries + bogus item kind
         obs_payload = canonical_json({
-            "item_count": 5,
+            "item_count": 6,
             "source_events": [["st-s2", 1, e_cmd, d_cmd]],
             "items": [
                 ["command_exit", e_cmd, d_cmd],
                 ["user_message", e_usr, d_usr],
                 ["error", e_err, d_err],
                 ["file_changed", e_file, d_file],
-                ["user_message", e_cmd, d_cmd],  # mismatch kind: e_cmd has no user text!
+                ["user_message", e_cmd_text, d_cmd_text],  # mismatch kind: command_exit with text field!
+                ["command_exit", e_usr, d_usr],  # mismatch kind: user_prompt
+                ["error", e_cmd, d_cmd],  # mismatch kind: command_exit
+                ["file_changed", e_usr, d_usr],  # mismatch kind: user_prompt
                 ["command_exit", e_cmd, digest_bytes(b"wrong-digest")],  # mismatch digest!
             ],
             "test_runs": [{"command": "SECRET_FORGED_TEST_RUN", "exit_code": 1, "recorded_at": "2026-12-07T12:00:01Z"}],
@@ -4863,6 +4887,7 @@ def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> N
             b"SECRET_LOCAL_ONLY_CORRECTION",
             b"SECRET_FORGED_SIG",
             b"SECRET_FORGED_FILE.py",
+            b"FORGED_COMMAND_TEXT_INJECTION",
         ):
             assert forbidden not in obs_contents
         assert b"pytest -q tests/pub.py" in obs_contents
@@ -4919,7 +4944,8 @@ def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare
     from tests.support.clock import FakeClock
     from tests.support.inc2_fixture import open_kernel_job_runtime
 
-    clock = FakeClock(dt.datetime(2026, 12, 7, 12, 0, tzinfo=dt.UTC))
+    now_utc = dt.datetime.now(dt.UTC)
+    clock = FakeClock(now_utc)
     os_ = os_adapters(clock=clock)
     rt = open_kernel_job_runtime(trusted_tmp / "sp4-2-s2-res", os_, role="sp4-2-s2-res")
     try:
@@ -4941,7 +4967,6 @@ def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare
         allow_path = rt.root.root / "review_accepted_build_digests.json"
         allow_path.write_text(canonical_json([BUILD_DIGEST]).decode("utf-8"), encoding="utf-8")
 
-        now_utc = dt.datetime.now(dt.UTC)
         now_iso = (now_utc - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
         # 1. Failed O9 probe, unregistered channel, expired receipt, untrusted build_digest -> None with 0 probes!
         for bad_rcpt in (
@@ -4964,12 +4989,17 @@ def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare
         assert default_review_profile_resolver(rt) is None
         assert probe_calls == []
 
-        # 2. Matching build allowlist: prepare_task lazy domain factory executes 0 host probes!
+        # 2. Matching build allowlist: prepare_task lazy domain factory resolves receipt state with 0 host probes!
+        from superbrain.application.handoff_service import HandoffKernelDomain
+
         allow_path.write_text(canonical_json([BUILD_DIGEST]).decode("utf-8"), encoding="utf-8")
         dom_factory = make_default_handoff_domain_factory(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
         assert dom_factory is not None
         dom = dom_factory()
-        assert dom is not None
+        assert isinstance(dom, HandoffKernelDomain)
+        assert dom._skill_review is not None
+        assert dom._skill_review._host_receipt == good_rcpt
+        assert dom._skill_review._current_fingerprint == fp
         assert probe_calls == []
 
         # 3. Direct default_review_profile_resolver (used by scan/worker) DOES verify + probe live host once
