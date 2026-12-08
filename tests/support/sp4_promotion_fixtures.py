@@ -1,1406 +1,135 @@
-"""SP4-4 Skill Promotion Test Pack & Fixture (explicitly scoped ``fixture``).
+"""SP4-4 real runtime test backend & domain re-exports (`SP4_PROMOTION_SCOPE = 'runtime'`).
 
-Scope notice:
-    Everything in this module carries ``SP4_PROMOTION_SCOPE = "fixture"``.
-    SP3 skill storage tables and SP4-4 production ``application/skill_promotion.py``
-    do not exist yet on baseline ``33f017f``. The protocols, canonical batch
-    manifest builder, dataset factory, fake atomic promotion/variant store, and
-    reusable before/after state assertion helpers here are designed so the same
-    oracle can run against SP3+SP4 real transaction APIs once SP3 lands.
+All pure promotion/content domain helpers come directly from ``superbrain.domain.skills``; all store,
+policy, delivery, usage, merge, default-switch & dormant operations drive real ``SkillStore`` (v14),
+``PolicyStore`` (v11), ``SkillService``, and ``SkillPromotionService`` over isolated SQLite runtimes.
 """
 
 from __future__ import annotations
 
-import base64
-import difflib
-import hashlib
-import re
-import secrets
-import struct
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+import atexit
+import json
+import shutil
+import sqlite3
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
-from typing import Literal, Protocol
+from pathlib import Path
+from typing import Literal, Protocol, TypeVar
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from superbrain.application._skill_promotion_eval import has_restricted_skill_lineage
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.application.skill_promotion import SkillPromotionService
+from superbrain.application.skills import SkillService
 from superbrain.core._kernel_approval import (
     APPROVAL_TTL,
     CLI_HARNESS_ID,
-    RISK_POLICY_VERSION,
     ApprovalAction,
     ApprovalChannel,
     ApprovalMessage,
     IssuedNonce,
-    RecoveryScope,
     RiskLevel,
-    RiskResource,
     SignerEnrollment,
     SignerRecord,
-    canonical_utc,
-    classify_proposal_risk,
-    effective_risk,
-    parse_ssh_public_key,
-    required_channels,
 )
-from superbrain.core._kernel_send_attempts import canonicalize_resource_digests
-from superbrain.core._kernel_workspace import FilterPolicy
-from superbrain.core.canonical import canonical_digest, digest_bytes
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
-    LineageRef,
-    LineageSet,
-    ObjectRef,
+    FilterPolicy,
     Principal,
     RepoPolicy,
-    ResourceDigest,
-    require_non_negative_int,
+    SkillRef,
+    SkillScope,
+    SkillSource,
+    SkillStatus,
     require_opaque_id,
-    require_positive_int,
-    require_sha256_digest,
 )
-
-SP4_PROMOTION_SCOPE: Literal["fixture"] = "fixture"
-
-DEFAULT_MIN_READ_ACKS = 5
-DEFAULT_MIN_DISTINCT_REPOS = 2
-DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO = 3
-DEFAULT_DORMANT_IDLE_DAYS = 90
-PROMOTION_MANIFEST_SCHEMA_VERSION = 1
-
-_ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+")
-_UNC_PATH_RE = re.compile(r"\\\\[A-Za-z0-9_.-]+[\\/][^\s\"'`]+")
-_POSIX_SEG_CHARS = r"[\w\u0300-\u036f\u1dc0-\u1dff.%~+-]+"
-_POSIX_LEFT_CHARS = frozenset("([\"'=,:`")
-_ABS_POSIX_MULTI_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<>])"
+from superbrain.domain.skills._md_commonmark import _iter_inline_blocks
+from superbrain.domain.skills._md_path_scan import has_abs_posix_path as _has_abs_posix_path
+from superbrain.domain.skills._project_content import check_project_content as _domain_check_project_content
+from superbrain.domain.skills.promotion import (
+    DEFAULT_DORMANT_IDLE_DAYS,
+    DEFAULT_MIN_DISTINCT_REPOS,
+    DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO,
+    DEFAULT_MIN_READ_ACKS,
+    MANIFEST_FIELD_TAGS,
+    PROMOTION_MANIFEST_SCHEMA_VERSION,
+    CanonicalPromotionItem,
+    CanonicalPromotionManifest,
+    DefaultSwitchEvaluation,
+    DefaultSwitchProposal,
+    DefaultThresholdConfig,
+    DormantThresholdConfig,
+    ManifestFieldSpec,
+    VariantMergeProposal,
+    build_default_switch_approval_message,
+    build_promotion_approval_message,
+    build_variant_merge_approval_message,
+    compute_skill_closure_digests,
+    compute_skill_version_digest,
+    skill_ref_digest,
 )
-_ABS_POSIX_ROOT_RE = re.compile(
-    rf"(?:^|(?<=[\s(\[\"'=,:`]))/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:<>])"
+from superbrain.ports.skills import SkillDefaultProposalRecord
+from superbrain.storage._restore_epoch import read_restore_epoch, write_restore_epoch
+from superbrain.storage._skill_models import DORMANT_COLS
+from superbrain.storage._skill_ops import insert_revision_and_update_head
+from superbrain.storage._skill_restore import has_table
+from superbrain.storage._skill_usage_store import record_skill_usage_event_in_db
+from superbrain.storage.handoffs import HandoffStore
+from superbrain.storage.kinds import RetentionClass
+from superbrain.storage.skills import SkillStore
+from tests.support._sp4_runtime_proxies import (
+    BatchPromotionResult,
+    EdSshVerifier,
+    EvidenceRecord,
+    LineageSet,
+    LiveDeliveriesProxy,
+    LiveEvidencesProxy,
+    LiveMergeProposalsProxy,
+    LiveNonceSet,
+    LiveQuarantineSet,
+    LiveReceiptsProxy,
+    LiveRepoPoliciesProxy,
+    LiveRestrictions,
+    LiveRevokedDigestsProxy,
+    LiveRevokedRefsProxy,
+    LiveSignersProxy,
+    LiveSkillsProxy,
+    PreparedSkillCandidate,
+    ReadSkillResult,
+    ServedReceiptRecord,
+    SkillPinRecord,
+    SkillResource,
+    SkillStateRow,
+    SkillUsageEvent,
+    SkillVersionRecord,
+    build_manifest_from_records,
+    enroll_ed25519_signer,
+    iso_utc,
+    parse_utc,
+    sign_approval_message,
+    verify_ed25519_signature,
+    verify_enrolled_signer_signature,
 )
-
-
-def _compile_inline_spec(
-    token: str, adj_char: str, pre_chars: str, post_chars: str
-) -> tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
-    escaped_tok = re.escape(token)
-    escaped_adj = re.escape(adj_char)
-    return (
-        adj_char,
-        re.compile(rf"(?<!{escaped_adj}){escaped_tok}(?!{escaped_adj})"),
-        re.compile(rf"[{pre_chars}]"),
-        re.compile(rf"[{post_chars}]"),
-    )
-
-
-_PAIRED_INLINE_SPECS: tuple[tuple[str, re.Pattern[str], re.Pattern[str], re.Pattern[str]], ...] = (
-    _compile_inline_spec("***", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
-    _compile_inline_spec("**", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
-    _compile_inline_spec("*", "*", r"\s(\[\"'=,:<>~", r"\s)\]}}\"'.,;!?:<>~"),
-    _compile_inline_spec("___", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
-    _compile_inline_spec("__", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
-    _compile_inline_spec("_", "_", r"\s(\[\"'=,:<>~*", r"\s)\]}}\"'.,;!?:<>~*"),
-    _compile_inline_spec("~~", "~", r"\s(\[\"'=,:<>_*", r"\s)\]}}\"'.,;!?:<>_*"),
-)
-_ATX_BODY_RE = re.compile(r"#{1,6}(?:[ \t]|$)")
-_ORD_MARKER_RE = re.compile(r"[0-9]{1,9}[.)]")
-_FENCE_BODY_RE = re.compile(r"(`{3,}|~{3,})(.*)$")
-_HTML_BLOCK_TYPE1_OPEN_RE = re.compile(
-    r"<(?:script|pre|style|textarea)(?:[ \t]|>|(?=$))", re.IGNORECASE | re.ASCII
-)
-_HTML_BLOCK_TYPE1_CLOSE_RE = re.compile(r"</(?:script|pre|style|textarea)>", re.IGNORECASE | re.ASCII)
-_HTML_BLOCK_TYPE2_CLOSE_RE = re.compile(r"-->")
-_HTML_BLOCK_TYPE3_CLOSE_RE = re.compile(r"\?>")
-_HTML_BLOCK_TYPE4_OPEN_RE = re.compile(r"<![A-Z]")
-_HTML_BLOCK_TYPE4_CLOSE_RE = re.compile(r">")
-_HTML_BLOCK_TYPE5_CLOSE_RE = re.compile(r"]]>")
-_HTML_BLOCK_TYPE6_OPEN_RE = re.compile(
-    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
-    r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
-    r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
-    r"optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|"
-    r"track|ul)(?:[ \t]|/?>|$)",
-    re.IGNORECASE | re.ASCII,
-)
-_HTML_VOID_TAGS = frozenset({
-    "area",
-    "base",
-    "br",
-    "col",
-    "embed",
-    "hr",
-    "img",
-    "input",
-    "link",
-    "meta",
-    "param",
-    "source",
-    "track",
-    "wbr",
-})
-_HTML_BLOCK_OR_VOID_TAGS = frozenset({
-    "address",
-    "article",
-    "aside",
-    "basefont",
-    "blockquote",
-    "body",
-    "caption",
-    "center",
-    "colgroup",
-    "dd",
-    "details",
-    "dialog",
-    "dir",
-    "div",
-    "dl",
-    "dt",
-    "fieldset",
-    "figcaption",
-    "figure",
-    "footer",
-    "form",
-    "frame",
-    "frameset",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "head",
-    "header",
-    "hgroup",
-    "html",
-    "iframe",
-    "legend",
-    "li",
-    "main",
-    "menu",
-    "menuitem",
-    "nav",
-    "noframes",
-    "ol",
-    "optgroup",
-    "option",
-    "p",
-    "pre",
-    "script",
-    "search",
-    "section",
-    "style",
-    "summary",
-    "table",
-    "tbody",
-    "td",
-    "textarea",
-    "tfoot",
-    "th",
-    "thead",
-    "title",
-    "tr",
-    "ul",
-}) | _HTML_VOID_TAGS
-_HTML_INLINE_CLOSE_TAGS = frozenset({
-    "a",
-    "abbr",
-    "b",
-    "bdi",
-    "bdo",
-    "big",
-    "button",
-    "cite",
-    "code",
-    "del",
-    "dfn",
-    "em",
-    "font",
-    "i",
-    "ins",
-    "kbd",
-    "label",
-    "mark",
-    "q",
-    "rp",
-    "rt",
-    "ruby",
-    "s",
-    "samp",
-    "select",
-    "small",
-    "span",
-    "strike",
-    "strong",
-    "sub",
-    "sup",
-    "template",
-    "tt",
-    "u",
-})
-_HTML_SAFE_UNMATCHED_CLOSE_TAGS = _HTML_BLOCK_OR_VOID_TAGS | _HTML_INLINE_CLOSE_TAGS
-_ASCII_HTML_WS = frozenset(" \t\n\f\r")
-_COMMONMARK_LINE_SPLIT_RE = re.compile(r"\r\n|\n|\r")
-_HTML_TAG_START_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[ \t\n\f\r/>])", re.ASCII)
-_HTML_CLOSE_TAG_END_RE = re.compile(r"[ \t\n\f\r]*>", re.ASCII)
-_HTML_TAG_DELIM_RE = re.compile(r"""[<>"']""")
-_ABS_POSIX_AT_START_MULTI_RE = re.compile(
-    rf"/(?!/)(?:{_POSIX_SEG_CHARS}/)+{_POSIX_SEG_CHARS}/?(?=$|[\s)\]}}\"'.,;!?`:<])"
-)
-_ABS_POSIX_AT_START_ROOT_RE = re.compile(
-    rf"/(?!/)(?:{_POSIX_SEG_CHARS})(?:/?)(?=$|[\s)\]}}\"'.,;!?`:<])"
-)
-_MAX_WRAPPER_PASSES = 6
-
-
-def _measure_ws(text: str, idx: int, col: int, virt_sp: int) -> tuple[int, int, int]:
-    """Scan consecutive horizontal whitespace using global 4-column tab stops."""
-    w = virt_sp
-    c = col + virt_sp
-    i = idx
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == " ":
-            w += 1
-            c += 1
-            i += 1
-        elif ch == "\t":
-            step = 4 - (c % 4)
-            w += step
-            c += step
-            i += 1
-        else:
-            break
-    return i, w, c
-
-
-def _consume_cols(text: str, idx: int, col: int, virt_sp: int, target_cols: int) -> tuple[int, int, int]:
-    """Consume exact visual columns of leading whitespace, preserving partial-tab virtual spaces."""
-    rem = target_cols
-    if virt_sp >= rem:
-        return idx, col + rem, virt_sp - rem
-    rem -= virt_sp
-    col += virt_sp
-    virt_sp = 0
-    n = len(text)
-    while rem > 0 and idx < n:
-        ch = text[idx]
-        if ch == " ":
-            rem -= 1
-            col += 1
-            idx += 1
-        elif ch == "\t":
-            step = 4 - (col % 4)
-            idx += 1
-            if step > rem:
-                return idx, col + rem, step - rem
-            rem -= step
-            col += step
-        else:
-            break
-    return idx, col, 0
-
-
-def _slice_from_cursor(text: str, idx: int, virt_sp: int) -> str:
-    """Materialize the unconsumed tail of ``text``, prepending split-tab virtual spaces."""
-    return (" " * virt_sp) + text[idx:] if virt_sp else text[idx:]
-
-
-def _tail_min_start_for_hr(line: str, ch: str) -> int:
-    """Return earliest index ``k`` such that ``line[k:]`` contains only ``ch``, spaces, and tabs."""
-    idx = len(line) - 1
-    while idx >= 0 and line[idx] in (ch, " ", "\t"):
-        idx -= 1
-    return idx + 1
-
-
-def _has_at_least_n_char(line: str, start: int, ch: str, target: int) -> bool:
-    """Return ``True`` once ``target`` occurrences of ``ch`` appear in ``line[start:]``."""
-    count = 0
-    for c_idx in range(start, len(line)):
-        if line[c_idx] == ch:
-            count += 1
-            if count >= target:
-                return True
-    return False
-
-
-def _is_setext_or_hr(
-    line: str,
-    *,
-    start: int = 0,
-    col: int = 0,
-    virt_sp: int = 0,
-    allow_setext: bool = True,
-) -> bool:
-    """Detect Setext underlines and thematic breaks in strict O(N) using visual tab-stop indentation."""
-    nonws_idx, ws_cols, _ = _measure_ws(line, start, col, virt_sp)
-    n = len(line)
-    if ws_cols > 3 or nonws_idx >= n:
-        return False
-    ch = line[nonws_idx]
-    if ch not in ("=", "*", "-", "_"):
-        return False
-    count_ch = 0
-    seen_ws = False
-    pure_run = True
-    i = nonws_idx
-    while i < n:
-        c = line[i]
-        if c == ch:
-            if seen_ws:
-                pure_run = False
-            count_ch += 1
-        elif c in (" ", "\t"):
-            seen_ws = True
-        else:
-            return False
-        i += 1
-    if allow_setext and pure_run and ch in ("=", "-"):
-        return True
-    if ch in ("*", "-", "_"):
-        return count_ch >= 3
-    return False
-
-
-def _try_match_container(
-    line: str,
-    idx: int,
-    col: int,
-    virt_sp: int,
-    *,
-    in_paragraph: bool,
-    hr_min_start: dict[str, int] | None = None,
-) -> tuple[str, int, int, int, int] | None:
-    """Try matching one blockquote (`>`) or list-item marker at cursor ``(idx, col, virt_sp)``."""
-    nonws_idx, ws_cols, nonws_col = _measure_ws(line, idx, col, virt_sp)
-    n = len(line)
-    if nonws_idx >= n or ws_cols > 3:
-        return None
-    ch = line[nonws_idx]
-    if ch == ">":
-        n_idx, n_col, n_virt = nonws_idx + 1, nonws_col + 1, 0
-        _, sp_after, _ = _measure_ws(line, n_idx, n_col, 0)
-        if sp_after >= 1:
-            n_idx, n_col, n_virt = _consume_cols(line, n_idx, n_col, 0, 1)
-        return ("quote", 0, n_idx, n_col, n_virt)
-    m_end = -1
-    is_ord_non_one = False
-    if ch in ("-", "*", "+"):
-        if ch in ("-", "*"):
-            if hr_min_start is not None:
-                min_s = hr_min_start.get(ch)
-                if min_s is None:
-                    min_s = _tail_min_start_for_hr(line, ch)
-                    hr_min_start[ch] = min_s
-                is_hr = nonws_idx >= min_s and _has_at_least_n_char(line, nonws_idx, ch, 3)
-            else:
-                is_hr = _is_setext_or_hr(line, start=idx, col=col, virt_sp=virt_sp, allow_setext=False)
-            if is_hr:
-                return None
-        m_end = nonws_idx + 1
-    elif "0" <= ch <= "9" and (om := _ORD_MARKER_RE.match(line, nonws_idx)) is not None:
-        m_end = om.end()
-        is_ord_non_one = int(line[nonws_idx : m_end - 1]) != 1
-    if m_end == -1:
-        return None
-    if m_end < n and line[m_end] not in (" ", "\t"):
-        return None
-    m_width = m_end - nonws_idx
-    m_col = nonws_col + m_width
-    after_idx, after_ws, _ = _measure_ws(line, m_end, m_col, 0)
-    if in_paragraph and (is_ord_non_one or after_idx == n):
-        return None
-    spaces_after = 1 if (after_idx == n or after_ws >= 5) else after_ws
-    n_idx, n_col, n_virt = _consume_cols(line, m_end, m_col, 0, spaces_after) if after_ws >= 1 else (m_end, m_col, 0)
-    return ("list", ws_cols + m_width + spaces_after, n_idx, n_col, n_virt)
-
-
-def _match_html_block_open(line: str, start: int) -> tuple[re.Pattern[str] | None] | None:
-    """Match a CommonMark §4.6 Type 1–6 HTML block opening line and return ``(close_re,)``."""
-    if _HTML_BLOCK_TYPE1_OPEN_RE.match(line, start) is not None:
-        return (_HTML_BLOCK_TYPE1_CLOSE_RE,)
-    if line.startswith("<!--", start):
-        return (_HTML_BLOCK_TYPE2_CLOSE_RE,)
-    if line.startswith("<?", start):
-        return (_HTML_BLOCK_TYPE3_CLOSE_RE,)
-    if _HTML_BLOCK_TYPE4_OPEN_RE.match(line, start) is not None:
-        return (_HTML_BLOCK_TYPE4_CLOSE_RE,)
-    if line.startswith("<![CDATA[", start):
-        return (_HTML_BLOCK_TYPE5_CLOSE_RE,)
-    if _HTML_BLOCK_TYPE6_OPEN_RE.match(line, start) is not None:
-        return (None,)
-    return None
-
-
-def _split_commonmark_lines(text: str) -> list[str]:
-    """Split Markdown text strictly on CommonMark §2.1 ASCII line endings (\\r\\n, \\n, \\r)."""
-    if not text:
-        return []
-    lines = _COMMONMARK_LINE_SPLIT_RE.split(text)
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def _iter_inline_blocks(text: str) -> list[str]:
-    """Split Markdown text into blocks using a visual-column CommonMark container stack."""
-    blocks: list[str] = []
-    current: list[str] = []
-    containers: list[tuple[str, int, bool]] = []
-    quote_indices: list[int] = []
-    open_fence: tuple[str, int, int] | None = None
-    open_html: tuple[re.Pattern[str] | None, int] | None = None
-    in_indented_code = False
-
-    def _flush() -> None:
-        if current:
-            blocks.append("\n".join(current))
-            current.clear()
-
-    def _trim_containers(depth: int) -> None:
-        del containers[depth:]
-        while quote_indices and quote_indices[-1] >= depth:
-            quote_indices.pop()
-
-    for raw_line in _split_commonmark_lines(text):
-        n = len(raw_line)
-        idx, col, virt_sp = 0, 0, 0
-        active_depth = (
-            open_fence[2]
-            if open_fence is not None
-            else (open_html[1] if open_html is not None else len(containers))
-        )
-        limit = min(active_depth, len(containers))
-        matched = 0
-        ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, virt_sp)
-        qi = 0
-        n_quotes = len(quote_indices)
-        while matched < limit:
-            if ws_end >= n:
-                next_q = quote_indices[qi] if qi < n_quotes else limit
-                target = min(next_q, limit)
-                if target == len(containers) and target > matched and not containers[target - 1][2]:
-                    target -= 1
-                matched = target
-                idx, col, virt_sp = ws_end, ws_end_col, 0
-                ws_cols = 0
-                break
-            c_kind = containers[matched][0]
-            if c_kind == "list":
-                run_consumed = 0
-                while matched < limit and containers[matched][0] == "list":
-                    need = containers[matched][1]
-                    if ws_cols - run_consumed < need:
-                        break
-                    run_consumed += need
-                    matched += 1
-                if run_consumed:
-                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, run_consumed)
-                    ws_cols -= run_consumed
-                if matched == limit or containers[matched][0] == "list":
-                    break
-            if ws_cols <= 3 and raw_line[ws_end] == ">":
-                idx, col, virt_sp = ws_end + 1, ws_end_col + 1, 0
-                ws_end, ws_cols, ws_end_col = _measure_ws(raw_line, idx, col, 0)
-                if ws_cols >= 1:
-                    idx, col, virt_sp = _consume_cols(raw_line, idx, col, 0, 1)
-                    ws_cols -= 1
-                matched += 1
-                qi += 1
-            else:
-                break
-
-        all_matched = matched == len(containers)
-
-        if open_fence is not None:
-            f_char, f_len, f_depth = open_fence
-            if matched < f_depth:
-                _trim_containers(matched)
-                _flush()
-                open_fence = None
-                in_indented_code = False
-                all_matched = True
-            else:
-                if ws_end >= n:
-                    _flush()
-                    continue
-                core = raw_line[ws_end:].rstrip(" \t")
-                if ws_cols <= 3 and len(core) >= f_len and all(c == f_char for c in core):
-                    _flush()
-                    open_fence = None
-                    continue
-                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
-                continue
-
-        if open_html is not None:
-            close_re, block_depth = open_html
-            if matched < block_depth:
-                _trim_containers(matched)
-                _flush()
-                open_html = None
-                in_indented_code = False
-                all_matched = True
-            else:
-                if ws_end >= n:
-                    if close_re is None:
-                        _flush()
-                        open_html = None
-                        continue
-                    current.append(_slice_from_cursor(raw_line, idx, virt_sp))
-                    continue
-                line_tail = _slice_from_cursor(raw_line, idx, virt_sp)
-                current.append(line_tail)
-                if close_re is not None and close_re.search(line_tail) is not None:
-                    _flush()
-                    open_html = None
-                continue
-
-        if ws_end >= n:
-            _trim_containers(matched)
-            _flush()
-            in_indented_code = False
-            continue
-
-        for mi in range(matched - 1, -1, -1):
-            mk, mneed, has_content = containers[mi]
-            if has_content:
-                break
-            containers[mi] = (mk, mneed, True)
-
-        if in_indented_code:
-            if all_matched and ws_cols >= 4:
-                idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
-                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
-                continue
-            _flush()
-            in_indented_code = False
-
-        in_paragraph = bool(current)
-        new_containers: list[tuple[str, int]] = []
-        hr_min_start: dict[str, int] = {}
-        while (
-            cont := _try_match_container(
-                raw_line,
-                idx,
-                col,
-                virt_sp,
-                in_paragraph=all_matched and in_paragraph and not new_containers,
-                hr_min_start=hr_min_start,
-            )
-        ) is not None:
-            c_kind, c_need, idx, col, virt_sp = cont
-            new_containers.append((c_kind, c_need))
-
-        if new_containers:
-            if not all_matched:
-                _trim_containers(matched)
-            _flush()
-            nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-            trailing_blank = nonws_idx >= n
-            for ni, (nk, nneed) in enumerate(new_containers):
-                is_last = ni == len(new_containers) - 1
-                if nk == "quote":
-                    quote_indices.append(len(containers))
-                containers.append((nk, nneed, not (is_last and nk == "list" and trailing_blank)))
-            all_matched = True
-            if trailing_blank:
-                continue
-
-        nonws_idx, ws_cols, _ = _measure_ws(raw_line, idx, col, virt_sp)
-        if ws_cols <= 3 and (fence_m := _FENCE_BODY_RE.match(raw_line, nonws_idx)) is not None:
-            marker, info = fence_m.group(1), fence_m.group(2)
-            if not (marker[0] == "`" and "`" in info):
-                if not all_matched:
-                    _trim_containers(matched)
-                _flush()
-                if info.strip(" \t"):
-                    blocks.append(info)
-                open_fence = (marker[0], len(marker), len(containers))
-                continue
-
-        if ws_cols <= 3 and nonws_idx < n and raw_line[nonws_idx] == "<":
-            html_rule = _match_html_block_open(raw_line, nonws_idx)
-            if html_rule is not None:
-                if not all_matched:
-                    _trim_containers(matched)
-                _flush()
-                close_re = html_rule[0]
-                current.append(_slice_from_cursor(raw_line, idx, virt_sp))
-                if close_re is None or close_re.search(raw_line, nonws_idx) is None:
-                    open_html = (close_re, len(containers))
-                else:
-                    _flush()
-                continue
-
-        if ws_cols <= 3 and _ATX_BODY_RE.match(raw_line, nonws_idx) is not None:
-            if not all_matched:
-                _trim_containers(matched)
-            _flush()
-            blocks.append(raw_line[nonws_idx:])
-            continue
-
-        if _is_setext_or_hr(
-            raw_line,
-            start=idx,
-            col=col,
-            virt_sp=virt_sp,
-            allow_setext=all_matched and in_paragraph and not new_containers,
-        ):
-            if not all_matched:
-                _trim_containers(matched)
-            _flush()
-            continue
-
-        if not all_matched and not current:
-            _trim_containers(matched)
-
-        if not current and ws_cols >= 4:
-            idx, col, virt_sp = _consume_cols(raw_line, idx, col, virt_sp, 4)
-            in_indented_code = True
-
-        current.append(_slice_from_cursor(raw_line, idx, virt_sp))
-    _flush()
-    return blocks
-
-
-def _has_candidate_abs_slash(text: str) -> bool:
-    """Fast O(N) C-accelerated prefilter checking if any '/' has a candidate left boundary."""
-    pos = text.find("/")
-    if pos == -1:
-        return False
-    n = len(text)
-    while pos != -1:
-        if (
-            (pos == 0 or (prev := text[pos - 1]) in _POSIX_LEFT_CHARS or prev.isspace())
-            and pos + 1 < n
-            and text[pos + 1] != "/"
-        ):
-            return True
-        pos = text.find("/", pos + 1)
-    return False
-
-
-def _has_raw_abs_posix(text: str) -> bool:
-    if not _has_candidate_abs_slash(text):
-        return False
-    return bool(_ABS_POSIX_MULTI_RE.search(text) or _ABS_POSIX_ROOT_RE.search(text))
-
-
-def _mask_balanced_inline_pairs(
-    cur: str,
-    keep: list[bool],
-    adj_char: str,
-    run_re: re.Pattern[str],
-    pre_re: re.Pattern[str],
-    post_re: re.Pattern[str],
-) -> bool:
-    """Drop balanced inline wrapper delimiters via ``keep`` in O(N) without phantom spaces or slices."""
-    if adj_char not in cur:
-        return False
-    changed = False
-    stack: list[tuple[int, int]] = []
-    text_len = len(cur)
-    for match in run_re.finditer(cur):
-        start, end = match.start(), match.end()
-        prev_ch = cur[start - 1] if start > 0 else ""
-        next_ch = cur[end] if end < text_len else ""
-        can_open = (
-            (start == 0 or bool(pre_re.fullmatch(prev_ch)))
-            and end < text_len
-            and not next_ch.isspace()
-            and next_ch != adj_char
-        )
-        can_close = (
-            start > 0
-            and not prev_ch.isspace()
-            and prev_ch != adj_char
-            and (end == text_len or bool(post_re.fullmatch(next_ch)))
-        )
-        if can_open and not can_close:
-            stack.append((start, end))
-        elif can_close and stack:
-            o_start, o_end = stack.pop()
-            for idx in range(o_start, o_end):
-                keep[idx] = False
-            for idx in range(start, end):
-                keep[idx] = False
-            changed = True
-        elif can_open:
-            stack.append((start, end))
-    return changed
-
-
-def _find_html_tag_end(
-    text: str, start: int, last_gt: int, unclosed_quotes: set[str]
-) -> int | None:
-    """Scan an HTML tag header linearly in O(N), skipping `>`/`<` inside quoted attribute values."""
-    quote: str | None = None
-    pos = start
-    limit = min(len(text), last_gt + 1)
-    while pos < limit:
-        if quote is not None:
-            close_q = text.find(quote, pos, limit)
-            if close_q == -1:
-                unclosed_quotes.add(quote)
-                return None
-            quote = None
-            pos = close_q + 1
-            continue
-        m = _HTML_TAG_DELIM_RE.search(text, pos, limit)
-        if m is None:
-            return None
-        ch = m.group(0)
-        if ch == ">":
-            return m.start()
-        if ch == "<":
-            return None
-        if ch not in unclosed_quotes:
-            quote = ch
-        pos = m.end()
-    return None
-
-
-def _extract_html_attr_values(attrs: str) -> list[str]:
-    """Extract quoted and unquoted HTML attribute values (plus bare tokens) linearly in O(N)."""
-    values: list[str] = []
-    idx = 0
-    length = len(attrs)
-    while idx < length:
-        while idx < length and attrs[idx] in _ASCII_HTML_WS:
-            idx += 1
-        if idx >= length:
-            break
-        tok_start = idx
-        while idx < length and attrs[idx] not in _ASCII_HTML_WS and attrs[idx] not in ("=", '"', "'"):
-            idx += 1
-        token = attrs[tok_start:idx]
-        while idx < length and attrs[idx] in _ASCII_HTML_WS:
-            idx += 1
-        if idx < length and attrs[idx] == "=":
-            idx += 1
-            while idx < length and attrs[idx] in _ASCII_HTML_WS:
-                idx += 1
-            if idx < length and attrs[idx] in ('"', "'"):
-                q = attrs[idx]
-                idx += 1
-                close_q = attrs.find(q, idx)
-                if close_q == -1:
-                    values.append(attrs[idx:])
-                    break
-                values.append(attrs[idx:close_q])
-                idx = close_q + 1
-            else:
-                val_start = idx
-                while idx < length and attrs[idx] not in _ASCII_HTML_WS:
-                    idx += 1
-                if val_start < idx:
-                    values.append(attrs[val_start:idx])
-        elif idx < length and attrs[idx] in ('"', "'"):
-            if token:
-                values.append(token)
-            q = attrs[idx]
-            idx += 1
-            close_q = attrs.find(q, idx)
-            if close_q == -1:
-                values.append(attrs[idx:])
-                break
-            values.append(attrs[idx:close_q])
-            idx = close_q + 1
-        elif token:
-            values.append(token)
-    return values
-
-
-def _html_attrs_have_abs_posix(attrs: str, *, _depth: int) -> bool:
-    if _has_raw_abs_posix(attrs):
-        return True
-    return any(_has_abs_posix_path(val, _depth=_depth) for val in _extract_html_attr_values(attrs))
-
-
-def _peel_markdown_and_boundaries(cur: str) -> tuple[str, bool, set[int], set[int]]:
-    """Peel balanced inline Markdown wrappers while recording adjacent `<`/`>` wrapper boundaries."""
-    keep = [True] * len(cur)
-    md_changed = False
-    for adj_char, run_re, pre_re, post_re in _PAIRED_INLINE_SPECS:
-        if _mask_balanced_inline_pairs(cur, keep, adj_char, run_re, pre_re, post_re):
-            md_changed = True
-    if not md_changed:
-        sep_before: set[int] = set()
-        pos = 0
-        while (lt := cur.find("<", pos)) != -1:
-            if lt == 0 or not (cur[lt - 1].isalnum() or cur[lt - 1] in "._-"):
-                sep_before.add(lt)
-            pos = lt + 1
-        return cur, False, sep_before, set()
-    out: list[str] = []
-    sep_before = set()
-    sep_after: set[int] = set()
-    text_len = len(cur)
-    for idx, ch in enumerate(cur):
-        if not keep[idx]:
-            continue
-        out_idx = len(out)
-        if ch == "<":
-            if idx == 0 or not keep[idx - 1] or not (cur[idx - 1].isalnum() or cur[idx - 1] in "._-"):
-                sep_before.add(out_idx)
-        elif ch == ">":
-            if idx + 1 < text_len and not keep[idx + 1]:
-                sep_after.add(out_idx + 1)
-        out.append(ch)
-    return "".join(out), True, sep_before, sep_after
-
-
-def _starts_with_abs_posix(text: str, pos: int) -> bool:
-    return bool(_ABS_POSIX_AT_START_MULTI_RE.match(text, pos) or _ABS_POSIX_AT_START_ROOT_RE.match(text, pos))
-
-
-def _strip_tags_and_scan_attrs(
-    block: str, sep_before: set[int], sep_after: set[int], *, _depth: int = 0
-) -> tuple[str, bool, bool]:
-    """Scan comments, quoted-attr HTML tags, and angle wrappers linearly without O(N^2) slicing."""
-    if _depth > _MAX_WRAPPER_PASSES:
-        return "", True, True
-    open_counts: dict[str, int] = {}
-    open_depth = 0
-    chunks: list[str] = []
-    cursor = 0
-    html_changed = False
-    prev_open_end = -1
-    prev_open_sep = False
-    prev_close_end = -1
-    text_len = len(block)
-    last_gt = block.rfind(">")
-    last_comment_end = block.rfind("-->")
-    unclosed_quotes: set[str] = set()
-    while last_gt != -1:
-        lt = block.find("<", cursor)
-        if lt == -1 or lt > last_gt:
-            break
-        chunks.append(block[cursor:lt])
-        if block.startswith("<!--", lt):
-            end_c = (
-                block.find("-->", lt + 4, last_comment_end + 3)
-                if last_comment_end != -1 and lt + 4 <= last_comment_end
-                else -1
-            )
-            if end_c != -1:
-                if _has_abs_posix_path(block[lt + 4 : end_c], _depth=_depth + 1) or _starts_with_abs_posix(
-                    block, end_c + 3
-                ):
-                    return "", True, True
-                prev_open_end = -1
-                prev_close_end = end_c + 3
-                chunks.append(" ")
-                cursor = end_c + 3
-                html_changed = True
-                continue
-        hdr = _HTML_TAG_START_RE.match(block, lt)
-        if hdr is not None:
-            raw_name = hdr.group(2)
-            tag = raw_name.lower()
-            if hdr.group(1):
-                close_end = _HTML_CLOSE_TAG_END_RE.match(block, hdr.end())
-                if close_end is not None:
-                    gt = close_end.end() - 1
-                    prev_open_end = -1
-                    prev_close_end = gt + 1
-                    if open_counts.get(tag, 0) > 0:
-                        open_counts[tag] -= 1
-                        open_depth = max(0, open_depth - 1)
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or (gt + 1) in sep_after:
-                            if _starts_with_abs_posix(block, gt + 1):
-                                return "", True, True
-                            chunks.append(" ")
-                    else:
-                        if _starts_with_abs_posix(block, gt + 1):
-                            return "", True, True
-                        chunks.append(" " if tag in _HTML_SAFE_UNMATCHED_CLOSE_TAGS else f" /{raw_name} ")
-                    cursor = gt + 1
-                    html_changed = True
-                    continue
-            else:
-                gt_open = _find_html_tag_end(block, hdr.end(), last_gt, unclosed_quotes)
-                if gt_open is not None:
-                    raw_rest = block[hdr.end() : gt_open]
-                    if raw_rest == "" or raw_rest == "/" or raw_rest[0] in _ASCII_HTML_WS:
-                        self_close = raw_rest.endswith("/") and (
-                            len(raw_rest) == 1
-                            or raw_rest[-2] in _ASCII_HTML_WS
-                            or raw_rest[-2] in ('"', "'")
-                        )
-                        attrs = raw_rest[:-1] if self_close else raw_rest
-                        if attrs and _html_attrs_have_abs_posix(attrs, _depth=_depth + 1):
-                            return "", True, True
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or self_close:
-                            effective_sep_before = True
-                        elif lt == prev_open_end:
-                            effective_sep_before = prev_open_sep
-                        elif lt == prev_close_end:
-                            effective_sep_before = True
-                        else:
-                            effective_sep_before = lt in sep_before
-                        if (effective_sep_before or (gt_open + 1) in sep_after) and _starts_with_abs_posix(
-                            block, gt_open + 1
-                        ):
-                            return "", True, True
-                        if not self_close and tag not in _HTML_VOID_TAGS:
-                            open_depth += 1
-                            if open_depth > _MAX_WRAPPER_PASSES:
-                                return "", True, True
-                            open_counts[tag] = open_counts.get(tag, 0) + 1
-                            if tag in _HTML_BLOCK_OR_VOID_TAGS:
-                                prev_open_end = -1
-                                prev_close_end = gt_open + 1
-                            else:
-                                prev_open_end = gt_open + 1
-                                prev_open_sep = effective_sep_before
-                                prev_close_end = -1
-                        else:
-                            prev_open_end = -1
-                            prev_close_end = gt_open + 1
-                        if tag in _HTML_BLOCK_OR_VOID_TAGS or effective_sep_before or (gt_open + 1) in sep_after:
-                            chunks.append(" ")
-                        cursor = gt_open + 1
-                        html_changed = True
-                        continue
-        if lt + 1 < text_len and not block[lt + 1].isspace():
-            search_end = min(text_len, last_gt + 1)
-            next_lt = block.find("<", lt + 1, search_end)
-            gt_end = next_lt if next_lt != -1 else search_end
-            gt = block.find(">", lt + 1, gt_end)
-            if gt != -1 and gt > lt + 1:
-                inner = block[lt + 1 : gt]
-                chunks.append(f" {inner} ")
-                cursor = gt + 1
-                html_changed = True
-                continue
-        chunks.append("<")
-        cursor = lt + 1
-    chunks.append(block[cursor:])
-    return "".join(chunks), False, html_changed
-
-
-class SkillScope(StrEnum):
-    PROJECT = "project"
-    OWNER = "owner"
-    PUBLIC = "public"
-
-
-class SkillStatus(StrEnum):
-    ACTIVE = "active"
-    PENDING_APPROVAL = "pending_approval"
-    DORMANT = "dormant"
-    REJECTED = "rejected"
-
-
-@dataclass(frozen=True)
-class ManifestFieldSpec:
-    """Documents whether a promotion manifest field is spec-locked or pending §19 sign-off."""
-
-    field_name: str
-    classification: Literal["spec_locked", "pending_§19"]
-    basis: str
-
-
-MANIFEST_FIELD_TAGS: Mapping[str, ManifestFieldSpec] = {
-    "schema_version": ManifestFieldSpec(
-        "schema_version", "pending_§19", "SP4-0 §3 #5 proposed canonical manifest schema_version=1"
-    ),
-    "store_id": ManifestFieldSpec("store_id", "spec_locked", "§11.3 ApprovalMessage.store_id"),
-    "owner_id": ManifestFieldSpec("owner_id", "spec_locked", "§8.7 & §11.3 ApprovalMessage.owner_id"),
-    "source_repo_id": ManifestFieldSpec(
-        "source_repo_id", "pending_§19", "SP4-0 §3 #5 proposed single source_repo_id binding per batch"
-    ),
-    "target_scope": ManifestFieldSpec("target_scope", "spec_locked", "§8.7 promotion target_scope='owner'"),
-    "items": ManifestFieldSpec(
-        "items", "spec_locked", "§8.7 batch subject of full SkillRefs (canonical sort order is pending_§19)"
-    ),
-    "item.skill_ref": ManifestFieldSpec(
-        "item.skill_ref", "spec_locked", "§8.7 & §8.8 full (skill_id, revision_epoch, revision, digest)"
-    ),
-    "item.group_id": ManifestFieldSpec("item.group_id", "spec_locked", "§8.8 head key (group, variant, scope, repo)"),
-    "item.variant_id": ManifestFieldSpec(
-        "item.variant_id", "spec_locked", "§8.8 head key (group, variant, scope, repo)"
-    ),
-    "item.closure_resource_digests": ManifestFieldSpec(
-        "item.closure_resource_digests", "spec_locked", "§11.3 digest of full accompanying resource closure"
-    ),
-    "item.expected_owner_head_ref": ManifestFieldSpec(
-        "item.expected_owner_head_ref",
-        "pending_§19",
-        "SP4-0 §3 #5 proposed optimistic concurrency precondition on owner head",
-    ),
-    "envelope.action": ManifestFieldSpec(
-        "envelope.action",
-        "spec_locked",
-        "§11.3 ApprovalAction.SKILL_PROMOTE (shared by batch/default/merge until dedicated sub-actions lock in §19)",
-    ),
-    "envelope.risk_level": ManifestFieldSpec(
-        "envelope.risk_level", "spec_locked", "§11.3 server-classified risk (low for plain-text c6)"
-    ),
-    "envelope.risk_policy_version": ManifestFieldSpec(
-        "envelope.risk_policy_version", "spec_locked", "§11.3 ApprovalMessage.risk_policy_version"
-    ),
-    "envelope.subject_revision": ManifestFieldSpec(
-        "envelope.subject_revision", "spec_locked", "§11.3 ApprovalMessage.subject_revision"
-    ),
-    "envelope.trust_generation": ManifestFieldSpec(
-        "envelope.trust_generation", "spec_locked", "§11.3 ApprovalMessage.trust_generation"
-    ),
-    "envelope.nonce": ManifestFieldSpec("envelope.nonce", "spec_locked", "§11.3 server-issued single-use nonce"),
-    "envelope.expires_at": ManifestFieldSpec("envelope.expires_at", "spec_locked", "§11.3 approval expiry"),
-}
-
-
-@dataclass(frozen=True)
-class SkillRef:
-    """Full immutable 4-tuple skill revision reference (§8.8)."""
-
-    skill_id: str
-    revision_epoch: int
-    revision: int
-    digest: str
-
-    def __post_init__(self) -> None:
-        require_opaque_id(self.skill_id, label="skill_id")
-        require_non_negative_int(self.revision_epoch)
-        require_positive_int(self.revision)
-        require_sha256_digest(self.digest)
-
-    def as_tuple(self) -> tuple[str, int, int, str]:
-        return (self.skill_id, self.revision_epoch, self.revision, self.digest)
-
-    def sort_key(self) -> tuple[str, int, int, str]:
-        return self.as_tuple()
-
-    def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "skill_id": self.skill_id,
-            "revision_epoch": self.revision_epoch,
-            "revision": self.revision,
-            "digest": self.digest,
-        }
-
-
-@dataclass(frozen=True)
-class SkillResource:
-    """One named resource file inside a skill closure."""
-
-    name: str
-    content: bytes
-    executable: bool = False
-    command_reference: bool = False
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name or "/" in self.name or "\\" in self.name:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource name")
-        if not isinstance(self.content, bytes):
-            raise BrainError(ErrorCode.INVALID_INPUT, "resource content must be bytes")
-
-    @property
-    def digest(self) -> str:
-        return digest_bytes(self.content)
-
-    def to_resource_digest(self) -> ResourceDigest:
-        return ResourceDigest(name=self.name, digest=self.digest)
-
-
-def compute_skill_closure_digests(resources: Sequence[SkillResource]) -> tuple[ResourceDigest, ...]:
-    ordered, _ = canonicalize_resource_digests([r.to_resource_digest() for r in resources])
-    return ordered
-
-
-def compute_skill_version_digest(skill_id: str, resources: Sequence[SkillResource]) -> str:
-    closure = compute_skill_closure_digests(resources)
-    return canonical_digest(
-        "skill_version",
-        {
-            "skill_id": require_opaque_id(skill_id, label="skill_id"),
-            "resources": [item.to_dict() for item in closure],
-        },
-    )
-
-
-def skill_ref_digest(ref: SkillRef) -> str:
-    return canonical_digest("skill_ref", ref.to_dict())
-
-
-@dataclass(frozen=True)
-class EvidenceRecord:
-    """Private repo-scoped evidence item that must never cross repo ACLs on skill promotion."""
-
-    evidence_id: str
-    owner_id: str
-    repo_id: str
-    kind: str
-    content: bytes
-    digest: str
-
-    def to_lineage_ref(self) -> LineageRef:
-        return LineageRef(
-            owner_id=self.owner_id,
-            repo_id=self.repo_id,
-            source=ObjectRef(kind=self.kind, id=self.evidence_id, revision=1, digest=self.digest),
-        )
-
-
-@dataclass(frozen=True)
-class SkillVersionRecord:
-    ref: SkillRef
-    owner_id: str
-    source_repo_id: str
-    group_id: str
-    variant_id: str
-    scope: SkillScope
-    status: SkillStatus
-    resources: tuple[SkillResource, ...]
-    lineage: LineageSet
-    evidence_ids: tuple[str, ...] = ()
-    parent_refs: tuple[SkillRef, ...] = ()
-    reuse_read_ack_count: int = 0
-    source_label: str = "agent_reported"
-
-    @property
-    def promoted(self) -> bool:
-        return self.scope in (SkillScope.OWNER, SkillScope.PUBLIC)
-
-    def closure_digests(self) -> tuple[ResourceDigest, ...]:
-        return compute_skill_closure_digests(self.resources)
-
-
-@dataclass(frozen=True)
-class SkillPinRecord:
-    owner_id: str
-    repo_id: str
-    group_id: str
-    pinned_ref: SkillRef
-
-
-@dataclass(frozen=True)
-class CanonicalPromotionItem:
-    skill_ref: SkillRef
-    group_id: str
-    variant_id: str
-    closure_resource_digests: tuple[ResourceDigest, ...]
-    expected_owner_head_ref: SkillRef | None = None
-
-    def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "skill_ref": self.skill_ref.to_dict(),
-            "group_id": self.group_id,
-            "variant_id": self.variant_id,
-            "closure_resource_digests": [item.to_dict() for item in self.closure_resource_digests],
-            "expected_owner_head_ref": (
-                None if self.expected_owner_head_ref is None else self.expected_owner_head_ref.to_dict()
-            ),
-        }
-
-
-@dataclass(frozen=True)
-class CanonicalPromotionManifest:
-    schema_version: int
-    store_id: str
-    owner_id: str
-    source_repo_id: str
-    target_scope: SkillScope
-    items: tuple[CanonicalPromotionItem, ...]
-
-    def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "schema_version": self.schema_version,
-            "store_id": self.store_id,
-            "owner_id": self.owner_id,
-            "source_repo_id": self.source_repo_id,
-            "target_scope": self.target_scope.value,
-            "items": [item.to_dict() for item in self.items],
-        }
-
-    def manifest_digest(self) -> str:
-        return canonical_digest("skill_promote_batch", self.to_dict())
-
-
-def build_batch_promotion_manifest(
-    *,
-    store_id: str,
-    owner_id: str,
-    source_repo_id: str,
-    records: Sequence[SkillVersionRecord],
-    expected_owner_heads: Mapping[tuple[str, str], SkillRef | None] | None = None,
-    schema_version: int = PROMOTION_MANIFEST_SCHEMA_VERSION,
-    target_scope: SkillScope = SkillScope.OWNER,
-) -> CanonicalPromotionManifest:
-    heads = expected_owner_heads or {}
-    items = tuple(
-        sorted(
-            (
-                CanonicalPromotionItem(
-                    skill_ref=rec.ref,
-                    group_id=rec.group_id,
-                    variant_id=rec.variant_id,
-                    closure_resource_digests=rec.closure_digests(),
-                    expected_owner_head_ref=heads.get((rec.group_id, rec.variant_id)),
-                )
-                for rec in records
-            ),
-            key=lambda item: item.skill_ref.sort_key(),
-        )
-    )
-    return CanonicalPromotionManifest(
-        schema_version=schema_version,
-        store_id=store_id,
-        owner_id=owner_id,
-        source_repo_id=source_repo_id,
-        target_scope=target_scope,
-        items=items,
-    )
-
-
-def build_promotion_approval_message(
-    manifest: CanonicalPromotionManifest,
-    *,
-    trust_generation: int,
-    nonce: str,
-    expires_at: datetime,
-    action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
-    risk_resources: Sequence[RiskResource] = (RiskResource("c6"),),
-    risk_policy_version: int = RISK_POLICY_VERSION,
-    subject_revision: int = 1,
-) -> ApprovalMessage:
-    digest = manifest.manifest_digest()
-    flattened: list[ResourceDigest] = [ResourceDigest("manifest", digest)]
-    for idx, item in enumerate(manifest.items):
-        flattened.append(ResourceDigest(f"item:{idx}:skill_ref", skill_ref_digest(item.skill_ref)))
-        for res in item.closure_resource_digests:
-            flattened.append(ResourceDigest(f"item:{idx}:res:{res.name}", res.digest))
-    risk = classify_proposal_risk(risk_resources)
-    return ApprovalMessage(
-        store_id=manifest.store_id,
-        owner_id=manifest.owner_id,
-        trust_generation=trust_generation,
-        action=action,
-        subject_id=digest,
-        subject_revision=subject_revision,
-        resource_digests=tuple(sorted(flattened, key=lambda d: d.name)),
-        target_files=(),
-        risk_level=risk,
-        risk_policy_version=risk_policy_version,
-        recovery_scope=RecoveryScope.NONE,
-        nonce=nonce,
-        expires_at=expires_at,
-    )
-
-
-def enroll_ed25519_signer(owner_id: str, *, label: str = "sp4-4@fixture") -> tuple[SignerEnrollment, Ed25519PrivateKey]:
-    priv = Ed25519PrivateKey.generate()
-    raw = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-    blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", len(raw)) + raw
-    pub_line = "ssh-ed25519 " + base64.b64encode(blob).decode("ascii") + f" {label}"
-    return SignerEnrollment(owner_id=owner_id, channel=ApprovalChannel.SSH_KEY, public_key=pub_line), priv
-
-
-def sign_approval_message(message: ApprovalMessage, private_key: Ed25519PrivateKey) -> bytes:
-    return private_key.sign(message.canonical_bytes())
-
-
-def _expected_signer_key_digest(signer: SignerRecord) -> str | None:
-    if signer.channel is ApprovalChannel.PASSKEY_UV:
-        return None
-    try:
-        key_type, blob = parse_ssh_public_key(signer.public_key)
-    except BrainError:
-        return None
-    is_sk = key_type.startswith("sk-")
-    if is_sk != (signer.channel in (ApprovalChannel.SSH_SK, ApprovalChannel.SSH_SK_VERIFIED)):
-        return None
-    cred = signer.credential_id or ""
-    return "sha256:" + hashlib.sha256(f"{key_type} {blob}\n{cred}".encode()).hexdigest()
-
-
-def verify_enrolled_signer_signature(
-    signer: SignerRecord, message: ApprovalMessage, signature: bytes
-) -> bool:
-    """Verify Ed25519 approval signature strictly against SignerRecord.public_key and key_digest."""
-    expected_digest = _expected_signer_key_digest(signer)
-    if expected_digest is None or signer.key_digest != expected_digest:
-        return False
-    try:
-        key_type, blob = parse_ssh_public_key(signer.public_key)
-        if key_type != "ssh-ed25519":
-            return False
-        wire = base64.b64decode(blob, validate=True)
-        if len(wire) < 8:
-            return False
-        (type_len,) = struct.unpack(">I", wire[:4])
-        pos = 4 + type_len
-        if pos + 4 > len(wire) or wire[4:pos] != b"ssh-ed25519":
-            return False
-        (raw_len,) = struct.unpack(">I", wire[pos : pos + 4])
-        pos += 4
-        if raw_len != 32 or pos + raw_len != len(wire):
-            return False
-        pub_key = Ed25519PublicKey.from_public_bytes(wire[pos : pos + raw_len])
-        pub_key.verify(signature, message.canonical_bytes())
-        return True
-    except (BrainError, ValueError, struct.error, InvalidSignature):
-        return False
-
-
-def verify_ed25519_signature(private_key: Ed25519PrivateKey, message: ApprovalMessage, signature: bytes) -> bool:
-    try:
-        private_key.public_key().verify(signature, message.canonical_bytes())
-        return True
-    except InvalidSignature:
-        return False
-
-
-def _block_has_abs_posix_path(block: str, *, _depth: int = 0) -> bool:
-    if _depth > _MAX_WRAPPER_PASSES:
-        return True
-    if _has_raw_abs_posix(block):
-        return True
-    cur = block
-    for pass_idx in range(_MAX_WRAPPER_PASSES + 1):
-        md_cur, md_changed, sep_before, sep_after = _peel_markdown_and_boundaries(cur)
-        if md_changed and _has_raw_abs_posix(md_cur):
-            return True
-        next_cur, blocked, html_changed = _strip_tags_and_scan_attrs(
-            md_cur, sep_before, sep_after, _depth=_depth
-        )
-        if blocked:
-            return True
-        if _has_raw_abs_posix(next_cur):
-            return True
-        if not md_changed and not html_changed:
-            return False
-        if pass_idx >= _MAX_WRAPPER_PASSES:
-            return True
-        cur = next_cur
-    return True
-
-
-def _has_abs_posix_path(text: str, *, _depth: int = 0) -> bool:
-    if _depth > _MAX_WRAPPER_PASSES:
-        return True
-    return any(_block_has_abs_posix_path(block, _depth=_depth) for block in _iter_inline_blocks(text))
-
-
-def _scan_text_for_paths_and_idents(
-    label: str, text: str, forbidden_identifiers: frozenset[str]
-) -> list[str]:
-    hits: list[str] = []
-    if _ABS_WIN_PATH_RE.search(text) or _UNC_PATH_RE.search(text) or _has_abs_posix_path(text):
-        hits.append(f"{label}:absolute_path")
-    lowered = text.casefold()
-    for ident in sorted(forbidden_identifiers):
-        if ident and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(ident.casefold())}(?![A-Za-z0-9_-])", lowered):
-            hits.append(f"{label}:forbidden_identifier:{ident}")
-    return hits
+from tests.support.clock import FakeClock
+from tests.support.inc2_fixture import open_kernel_job_runtime
+from tests.support.inc2_transport import make_trusted_test_dir
+
+SP4_PROMOTION_SCOPE: Literal["runtime"] = "runtime"
+_OPEN_STORES: list[RuntimePromotionStore] = []
+_CREATED_DIRS: list[Path] = []
+
+
+@atexit.register
+def _cleanup_runtime_stores() -> None:
+    for st in list(_OPEN_STORES):
+        st.close()
+    for path in list(_CREATED_DIRS):
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def check_project_content(
@@ -1408,348 +137,17 @@ def check_project_content(
     *,
     forbidden_identifiers: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
-    """Pattern-based project-content and PrivacyFilter check across resource names and bodies (§8.7, §14.2)."""
-    hits: list[str] = []
-    privacy = PrivacyFilter()
-    payload_map: dict[str, JsonValue] = {}
-    name_map: dict[str, JsonValue] = {}
-    for res in resources:
-        hits.extend(_scan_text_for_paths_and_idents(res.name, res.name, forbidden_identifiers))
-        name_map[res.name] = res.name
-        try:
-            text = res.content.decode("utf-8", errors="strict")
-        except UnicodeDecodeError:
-            hits.append(f"{res.name}:invalid_utf8")
-            continue
-        payload_map[res.name] = text
-        hits.extend(_scan_text_for_paths_and_idents(res.name, text, forbidden_identifiers))
-    try:
-        safe = privacy.apply({"resources": payload_map, "resource_names": name_map}, FilterPolicy())
-    except BrainError:
-        hits.append("privacy_filter_rejected")
-    else:
-        if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
-            hits.append("privacy_filter_redacted")
-    return tuple(hits)
+    """Run SP4-4 section 8.7 AST/path/privacy gate backed by real domain logic + ``PrivacyFilter``."""
+    priv = PrivacyFilter()
+
+    def _pcheck(payload: dict[str, JsonValue], _extra: dict[str, JsonValue]) -> tuple[int, int]:
+        safe = priv.apply(payload, FilterPolicy())
+        return safe.redacted_count, safe.stripped_keys_count
+
+    return _domain_check_project_content(resources, forbidden_identifiers=forbidden_identifiers, privacy_check=_pcheck)
 
 
-def _lineage_json(lineage: LineageSet) -> list[JsonValue]:
-    entries: list[dict[str, JsonValue]] = [
-        {
-            "owner_id": ref.owner_id,
-            "repo_id": ref.repo_id,
-            "source": ref.source.to_dict(),
-        }
-        for ref in lineage
-    ]
-    ordered = sorted(
-        entries,
-        key=lambda e: (str(e["owner_id"]), str(e["repo_id"]), str(e["source"])),
-    )
-    return list(ordered)
-
-
-@dataclass(frozen=True)
-class VariantMergeProposal:
-    proposal_id: str
-    owner_id: str
-    group_id: str
-    source_variant_a: SkillRef
-    source_variant_b: SkillRef
-    new_skill_id: str
-    new_variant_id: str
-    merged_resources: tuple[SkillResource, ...]
-    merged_ref_digest: str
-    closure_resource_digests: tuple[ResourceDigest, ...]
-    diff_vs_a: str
-    diff_vs_b: str
-    merged_lineage: LineageSet
-    status: Literal["pending_review", "approved", "rejected"] = "pending_review"
-
-    def proposal_digest(self) -> str:
-        return canonical_digest(
-            "skill_variant_merge",
-            {
-                "proposal_id": self.proposal_id,
-                "owner_id": self.owner_id,
-                "group_id": self.group_id,
-                "source_variant_a": self.source_variant_a.to_dict(),
-                "source_variant_b": self.source_variant_b.to_dict(),
-                "new_skill_id": self.new_skill_id,
-                "new_variant_id": self.new_variant_id,
-                "merged_ref_digest": self.merged_ref_digest,
-                "closure_resource_digests": [d.to_dict() for d in self.closure_resource_digests],
-                "merged_lineage": _lineage_json(self.merged_lineage),
-            },
-        )
-
-
-def build_variant_merge_approval_message(
-    store_id: str,
-    proposal: VariantMergeProposal,
-    *,
-    trust_generation: int,
-    nonce: str,
-    expires_at: datetime,
-    action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
-    risk_resources: Sequence[RiskResource] = (RiskResource("c6"),),
-    risk_policy_version: int = RISK_POLICY_VERSION,
-    subject_revision: int = 1,
-) -> ApprovalMessage:
-    digest = proposal.proposal_digest()
-    res_digests: list[ResourceDigest] = [
-        ResourceDigest("merge_proposal", digest),
-        ResourceDigest("source_a_ref", skill_ref_digest(proposal.source_variant_a)),
-        ResourceDigest("source_b_ref", skill_ref_digest(proposal.source_variant_b)),
-        ResourceDigest("merged_skill", proposal.merged_ref_digest),
-    ]
-    for res in proposal.closure_resource_digests:
-        res_digests.append(ResourceDigest(f"merged:res:{res.name}", res.digest))
-    return ApprovalMessage(
-        store_id=store_id,
-        owner_id=proposal.owner_id,
-        trust_generation=trust_generation,
-        action=action,
-        subject_id=digest,
-        subject_revision=subject_revision,
-        resource_digests=tuple(sorted(res_digests, key=lambda d: d.name)),
-        target_files=(),
-        risk_level=classify_proposal_risk(risk_resources),
-        risk_policy_version=risk_policy_version,
-        recovery_scope=RecoveryScope.NONE,
-        nonce=nonce,
-        expires_at=expires_at,
-    )
-
-
-@dataclass(frozen=True)
-class SkillUsageEvent:
-    event_id: str
-    owner_id: str
-    repo_id: str
-    task_id: str
-    group_id: str
-    variant_id: str
-    skill_ref: SkillRef
-    channel: Literal["mcp_delivery", "mcp_explicit", "local_file"]
-    has_served_receipt: bool
-    has_read_ack: bool
-    task_succeeded: bool
-    observed_at: datetime
-    served_receipt_id: str | None = None
-    read_ack_id: str | None = None
-    delivery_id: str | None = None
-    principal_id: str | None = None
-
-
-def _require_strict_positive_int(val: object, *, label: str) -> int:
-    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
-        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid threshold {label}")
-    return val
-
-
-@dataclass(frozen=True)
-class DefaultThresholdConfig:
-    """Parameterized §19 threshold config (`pending_§19`, defaults: 5 ReadAcks, 2 repos / 3 tasks)."""
-
-    min_read_acks: int = DEFAULT_MIN_READ_ACKS
-    min_distinct_repos: int = DEFAULT_MIN_DISTINCT_REPOS
-    min_distinct_tasks_single_repo: int = DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO
-    require_non_inferior_success_rate: bool = True
-
-    def __post_init__(self) -> None:
-        _require_strict_positive_int(self.min_read_acks, label="min_read_acks")
-        _require_strict_positive_int(self.min_distinct_repos, label="min_distinct_repos")
-        _require_strict_positive_int(self.min_distinct_tasks_single_repo, label="min_distinct_tasks_single_repo")
-        if not isinstance(self.require_non_inferior_success_rate, bool):
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid threshold require_non_inferior_success_rate")
-
-    def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "min_read_acks": self.min_read_acks,
-            "min_distinct_repos": self.min_distinct_repos,
-            "min_distinct_tasks_single_repo": self.min_distinct_tasks_single_repo,
-            "require_non_inferior_success_rate": self.require_non_inferior_success_rate,
-        }
-
-
-@dataclass(frozen=True)
-class DefaultSwitchProposal:
-    """Immutable owner-default switch proposal binding full SkillRefs, closures, and exact counts."""
-
-    proposal_id: str
-    owner_id: str
-    group_id: str
-    current_default_variant: str | None
-    current_default_ref: SkillRef | None
-    candidate_variant: str
-    candidate_ref: SkillRef
-    candidate_closure_digests: tuple[ResourceDigest, ...]
-    valid_read_ack_count: int
-    distinct_repos: int
-    distinct_tasks: int
-    candidate_succeeded_count: int
-    candidate_total_count: int
-    default_succeeded_count: int
-    default_total_count: int
-    threshold_config: DefaultThresholdConfig
-
-    @property
-    def candidate_success_rate(self) -> float:
-        return (self.candidate_succeeded_count / self.candidate_total_count) if self.candidate_total_count > 0 else 0.0
-
-    @property
-    def default_success_rate(self) -> float:
-        return (self.default_succeeded_count / self.default_total_count) if self.default_total_count > 0 else 0.0
-
-    def proposal_digest(self) -> str:
-        return canonical_digest(
-            "skill_default_switch",
-            {
-                "proposal_id": self.proposal_id,
-                "owner_id": self.owner_id,
-                "group_id": self.group_id,
-                "current_default_variant": self.current_default_variant,
-                "current_default_ref": None if self.current_default_ref is None else self.current_default_ref.to_dict(),
-                "candidate_variant": self.candidate_variant,
-                "candidate_ref": self.candidate_ref.to_dict(),
-                "candidate_closure_digests": [d.to_dict() for d in self.candidate_closure_digests],
-                "valid_read_ack_count": self.valid_read_ack_count,
-                "distinct_repos": self.distinct_repos,
-                "distinct_tasks": self.distinct_tasks,
-                "candidate_succeeded_count": self.candidate_succeeded_count,
-                "candidate_total_count": self.candidate_total_count,
-                "default_succeeded_count": self.default_succeeded_count,
-                "default_total_count": self.default_total_count,
-                "threshold_config": self.threshold_config.to_dict(),
-            },
-        )
-
-
-def build_default_switch_approval_message(
-    store_id: str,
-    proposal: DefaultSwitchProposal,
-    *,
-    trust_generation: int,
-    nonce: str,
-    expires_at: datetime,
-    action: ApprovalAction = ApprovalAction.SKILL_PROMOTE,
-    risk_policy_version: int = RISK_POLICY_VERSION,
-    subject_revision: int = 1,
-) -> ApprovalMessage:
-    digest = proposal.proposal_digest()
-    res_digests: list[ResourceDigest] = [
-        ResourceDigest("proposal", digest),
-        ResourceDigest("candidate_ref", skill_ref_digest(proposal.candidate_ref)),
-    ]
-    if proposal.current_default_ref is not None:
-        res_digests.append(ResourceDigest("current_default_ref", skill_ref_digest(proposal.current_default_ref)))
-    for res in proposal.candidate_closure_digests:
-        res_digests.append(ResourceDigest(f"candidate:res:{res.name}", res.digest))
-    return ApprovalMessage(
-        store_id=store_id,
-        owner_id=proposal.owner_id,
-        trust_generation=trust_generation,
-        action=action,
-        subject_id=digest,
-        subject_revision=subject_revision,
-        resource_digests=tuple(sorted(res_digests, key=lambda d: d.name)),
-        target_files=(),
-        risk_level=classify_proposal_risk((RiskResource("c6"),)),
-        risk_policy_version=risk_policy_version,
-        recovery_scope=RecoveryScope.NONE,
-        nonce=nonce,
-        expires_at=expires_at,
-    )
-
-
-@dataclass(frozen=True)
-class DefaultSwitchEvaluation:
-    eligible: bool
-    reason: str
-    valid_read_ack_count: int
-    distinct_repos: int
-    distinct_tasks: int
-    ignored_served_only_count: int
-    ignored_local_file_count: int
-    ignored_explicit_read_count: int
-    proposal: DefaultSwitchProposal | None = None
-
-
-@dataclass(frozen=True)
-class DormantThresholdConfig:
-    """Parameterized §19 dormant idle threshold (`pending_§19`, default: 90 days)."""
-
-    idle_days: int = DEFAULT_DORMANT_IDLE_DAYS
-
-    def __post_init__(self) -> None:
-        _require_strict_positive_int(self.idle_days, label="idle_days")
-
-
-@dataclass(frozen=True)
-class PreparedSkillCandidate:
-    skill_ref: SkillRef
-    group_id: str
-    variant_id: str
-    scope: SkillScope
-    source_label: str
-    promoted: bool
-    degraded_codes: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class ServedReceiptRecord:
-    """Server-issued receipt tied 1-to-1 to a single OK get_artifact load."""
-
-    served_receipt_id: str
-    delivery_id: str | None
-    principal_id: str
-    repo_id: str
-    task_id: str | None
-    skill_ref: SkillRef
-    issued_after_usage_index: int
-    served_at: datetime
-    read_mode: Literal["delivery", "explicit"] = "delivery"
-    issued_scope: SkillScope = SkillScope.OWNER
-    issued_status: SkillStatus = SkillStatus.ACTIVE
-
-
-@dataclass(frozen=True)
-class ReadSkillResult:
-    status: Literal["ok", "redacted", "no_longer_eligible"]
-    skill_ref: SkillRef
-    scope: SkillScope | None = None
-    source_label: str | None = None
-    promoted: bool | None = None
-    resources: Mapping[str, bytes] = field(default_factory=dict)
-    read_mode: Literal["delivery", "explicit"] = "explicit"
-    served_receipt_id: str | None = None
-
-
-@dataclass(frozen=True)
-class BatchPromotionResult:
-    manifest_digest: str
-    promoted_refs: tuple[SkillRef, ...]
-    owner_heads: Mapping[tuple[str, str], SkillRef]
-
-
-@dataclass(frozen=True)
-class SkillStateRow:
-    ref: SkillRef
-    owner_id: str
-    source_repo_id: str
-    group_id: str
-    variant_id: str
-    scope: SkillScope
-    status: SkillStatus
-    resources: tuple[SkillResource, ...]
-    closure_digests: tuple[ResourceDigest, ...]
-    lineage: LineageSet
-    parent_refs: tuple[SkillRef, ...]
-    evidence_ids: tuple[str, ...]
-    reuse_read_ack_count: int
-    source_label: str
-    promoted: bool
+build_batch_promotion_manifest = build_manifest_from_records
 
 
 @dataclass(frozen=True)
@@ -1792,19 +190,12 @@ class PromotionStateSnapshot:
 
 
 class PromotionBackendProtocol(Protocol):
-    """Reusable contract for both fixture store and future SP3+SP4 production service."""
+    scope_label: Literal["runtime"]
 
     def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot: ...
-
     def issue_nonce(
-        self,
-        *,
-        action: ApprovalAction,
-        subject_id: str,
-        risk_level: RiskLevel,
-        now: datetime,
+        self, *, action: ApprovalAction, subject_id: str, risk_level: RiskLevel, now: datetime
     ) -> IssuedNonce: ...
-
     def commit_batch_promotion(
         self,
         principal: Principal,
@@ -1815,11 +206,9 @@ class PromotionBackendProtocol(Protocol):
         *,
         now: datetime,
     ) -> BatchPromotionResult: ...
-
     def prepare_task(
         self, principal: Principal, repo_id: str, *, group_id: str | None = None
     ) -> list[PreparedSkillCandidate]: ...
-
     def get_artifact(
         self,
         principal: Principal,
@@ -1829,62 +218,54 @@ class PromotionBackendProtocol(Protocol):
         delivery_id: str | None = None,
         task_id: str | None = None,
     ) -> ReadSkillResult: ...
-
     def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord: ...
 
 
-def assert_promotion_state_unchanged(
-    before: PromotionStateSnapshot, after: PromotionStateSnapshot
-) -> None:
-    assert after.skills == before.skills, "skills table changed unexpectedly"
-    assert after.project_heads == before.project_heads, "project_heads changed unexpectedly"
-    assert after.owner_heads == before.owner_heads, "owner_heads changed unexpectedly"
-    assert after.owner_defaults == before.owner_defaults, "owner_defaults changed unexpectedly"
-    assert after.repo_pins == before.repo_pins, "repo_pins changed unexpectedly"
-    assert after.variant_activity == before.variant_activity, "variant_activity changed unexpectedly"
-    assert after.issued_nonces == before.issued_nonces, "issued_nonces changed unexpectedly"
-    assert after.consumed_nonces == before.consumed_nonces, "consumed_nonces changed unexpectedly"
-    assert after.quarantined_digests == before.quarantined_digests, "quarantined_digests changed unexpectedly"
-    assert after.revoked_skill_refs == before.revoked_skill_refs, "revoked_skill_refs changed unexpectedly"
-    assert after.revoked_skill_digests == before.revoked_skill_digests, "revoked_skill_digests changed unexpectedly"
-    assert after.evidences == before.evidences, "evidences changed unexpectedly"
-    assert after.revoked_evidence_ids == before.revoked_evidence_ids, "revoked_evidence_ids changed unexpectedly"
-    assert after.evidence_acl == before.evidence_acl, "evidence_acl changed unexpectedly"
-    assert after.merge_proposals == before.merge_proposals, "merge_proposals changed unexpectedly"
-    assert after.usage_events == before.usage_events, "usage_events changed unexpectedly"
-    assert after.deliveries == before.deliveries, "deliveries changed unexpectedly"
-    assert after.issued_served_receipts == before.issued_served_receipts, "issued_served_receipts changed unexpectedly"
-    assert after.dormancy_refreshed_receipts == before.dormancy_refreshed_receipts, (
-        "dormancy_refreshed_receipts changed unexpectedly"
+def assert_promotion_state_unchanged(before: PromotionStateSnapshot, after: PromotionStateSnapshot) -> None:
+    """Assert every store, policy, CAS, ACL, usage, and authority slice remained identical across failure."""
+    pairs = (
+        ("skills table", before.skills, after.skills),
+        ("project_heads", before.project_heads, after.project_heads),
+        ("owner_heads", before.owner_heads, after.owner_heads),
+        ("owner_defaults", before.owner_defaults, after.owner_defaults),
+        ("repo_pins", before.repo_pins, after.repo_pins),
+        ("variant_activity", before.variant_activity, after.variant_activity),
+        ("issued_nonces", before.issued_nonces, after.issued_nonces),
+        ("consumed_nonces", before.consumed_nonces, after.consumed_nonces),
+        ("evidences", before.evidences, after.evidences),
+        ("revoked_evidence_ids", before.revoked_evidence_ids, after.revoked_evidence_ids),
+        ("evidence_acl", before.evidence_acl, after.evidence_acl),
+        ("quarantined_digests", before.quarantined_digests, after.quarantined_digests),
+        ("revoked_skill_refs", before.revoked_skill_refs, after.revoked_skill_refs),
+        ("revoked_skill_digests", before.revoked_skill_digests, after.revoked_skill_digests),
+        ("merge_proposals", before.merge_proposals, after.merge_proposals),
+        ("usage_events", before.usage_events, after.usage_events),
+        ("deliveries", before.deliveries, after.deliveries),
+        ("issued_served_receipts", before.issued_served_receipts, after.issued_served_receipts),
+        ("dormancy_refreshed_receipts", before.dormancy_refreshed_receipts, after.dormancy_refreshed_receipts),
+        ("repo_policies", before.repo_policies, after.repo_policies),
+        ("grants", before.grants, after.grants),
+        ("registered_principals", before.registered_principals, after.registered_principals),
+        ("checkout_ids", before.checkout_ids, after.checkout_ids),
+        ("signers", before.signers, after.signers),
+        ("trust_generation", before.trust_generation, after.trust_generation),
+        ("restore_epoch", before.restore_epoch, after.restore_epoch),
+        ("policy_locked", before.policy_locked, after.policy_locked),
+        ("default_threshold_config", before.default_threshold_config, after.default_threshold_config),
+        ("consumed_project_ack_receipts", before.consumed_project_ack_receipts, after.consumed_project_ack_receipts),
+        ("consumed_project_ack_ids", before.consumed_project_ack_ids, after.consumed_project_ack_ids),
+        ("authenticated_usage_indices", before.authenticated_usage_indices, after.authenticated_usage_indices),
+        (
+            "admitted_owner_delivery_indices",
+            before.admitted_owner_delivery_indices,
+            after.admitted_owner_delivery_indices,
+        ),
+        ("recorded_usage_event_keys", before.recorded_usage_event_keys, after.recorded_usage_event_keys),
+        ("delivery_seq", before.delivery_seq, after.delivery_seq),
+        ("receipt_seq", before.receipt_seq, after.receipt_seq),
     )
-    assert after.repo_policies == before.repo_policies, "repo_policies changed unexpectedly"
-    assert after.grants == before.grants, "grants changed unexpectedly"
-    assert after.registered_principals == before.registered_principals, "registered_principals changed unexpectedly"
-    assert after.checkout_ids == before.checkout_ids, "checkout_ids changed unexpectedly"
-    assert after.signers == before.signers, "signers changed unexpectedly"
-    assert after.trust_generation == before.trust_generation, "trust_generation changed unexpectedly"
-    assert after.restore_epoch == before.restore_epoch, "restore_epoch changed unexpectedly"
-    assert after.policy_locked == before.policy_locked, "policy_locked changed unexpectedly"
-    assert after.default_threshold_config == before.default_threshold_config, (
-        "default_threshold_config changed unexpectedly"
-    )
-    assert after.consumed_project_ack_receipts == before.consumed_project_ack_receipts, (
-        "consumed_project_ack_receipts changed unexpectedly"
-    )
-    assert after.consumed_project_ack_ids == before.consumed_project_ack_ids, (
-        "consumed_project_ack_ids changed unexpectedly"
-    )
-    assert after.authenticated_usage_indices == before.authenticated_usage_indices, (
-        "authenticated_usage_indices changed unexpectedly"
-    )
-    assert after.admitted_owner_delivery_indices == before.admitted_owner_delivery_indices, (
-        "admitted_owner_delivery_indices changed unexpectedly"
-    )
-    assert after.recorded_usage_event_keys == before.recorded_usage_event_keys, (
-        "recorded_usage_event_keys changed unexpectedly"
-    )
-    assert after.delivery_seq == before.delivery_seq, "delivery_seq changed unexpectedly"
-    assert after.receipt_seq == before.receipt_seq, "receipt_seq changed unexpectedly"
+    for label, b_val, a_val in pairs:
+        assert a_val == b_val, f"{label} changed unexpectedly"
 
 
 def assert_batch_promotion_transition(
@@ -1910,22 +291,20 @@ def assert_batch_promotion_transition(
         assert a_row.closure_digests == b_row.closure_digests
         assert a_row.lineage == b_row.lineage
         assert after.owner_heads[(owner_id, a_row.group_id, a_row.variant_id)] == ref
-
-    for ref, b_row in before.skills.items():
+    for ref, row in before.skills.items():
         if ref not in promoted_set:
-            assert after.skills[ref] == b_row, f"unpromoted skill {ref} was modified"
-
-    for pin_key, expected_ref in expected_unchanged_pins.items():
-        assert after.repo_pins[pin_key] == expected_ref, f"pin {pin_key} shifted!"
-
+            assert after.skills[ref] == row, f"unpromoted skill {ref} was modified"
+    for pin_key, pin_ref in expected_unchanged_pins.items():
+        assert after.repo_pins[pin_key] == pin_ref, f"pin {pin_key} shifted!"
     for ev_id in private_evidence_ids:
-        assert before.evidence_acl[(ev_id, source_repo_id)] == "allowed"
-        assert after.evidence_acl[(ev_id, source_repo_id)] == "allowed"
-        assert before.evidence_acl[(ev_id, reader_repo_id)] == "not_found"
-        assert after.evidence_acl[(ev_id, reader_repo_id)] == "not_found"
+        assert before.evidence_acl[(source_repo_id, ev_id)] == "allowed"
+        assert after.evidence_acl[(source_repo_id, ev_id)] == "allowed"
+        assert before.evidence_acl[(reader_repo_id, ev_id)] == "not_found"
+        assert after.evidence_acl[(reader_repo_id, ev_id)] == "not_found"
+    assert after.evidences == before.evidences
 
 
-@dataclass
+@dataclass(frozen=True)
 class DatasetRefs:
     store_id: str
     owner_id: str
@@ -1950,77 +329,257 @@ class DatasetRefs:
     pin_x_alpha: SkillPinRecord
 
 
-def _render_resource_diff(source: SkillVersionRecord, merged: Sequence[SkillResource], label: str) -> str:
-    source_map = {r.name: r.content.decode("utf-8", errors="replace").splitlines() for r in source.resources}
-    merged_map = {r.name: r.content.decode("utf-8", errors="replace").splitlines() for r in merged}
-    chunks: list[str] = []
-    for name in sorted(set(source_map) | set(merged_map)):
-        diff_lines = difflib.unified_diff(
-            source_map.get(name, []),
-            merged_map.get(name, []),
-            fromfile=f"{label}/{name}",
-            tofile=f"merged/{name}",
-            lineterm="",
-        )
-        chunks.extend(diff_lines)
-    return "\n".join(chunks)
+class _ProxyDictView(dict[object, object]):
+    """Readonly snapshot view supporting ``==`` and key lookup over DB-backed proxies."""
 
 
-class FixturePromotionStore:
-    """In-memory atomic batch promotion and variant store for SP4-4 oracle tests (``fixture``)."""
+_T_NOW = TypeVar("_T_NOW")
 
-    scope_label: Literal["fixture"] = SP4_PROMOTION_SCOPE
+
+def _with_now_ctx(clock: FakeClock, now: datetime, fn: Callable[[], _T_NOW]) -> _T_NOW:
+    prev = clock.now()
+    clock.set(now)
+    try:
+        return fn()
+    finally:
+        clock.set(prev)
+
+
+class RuntimePromotionStore:
+    """Real SQLite-backed SP4-4 runtime harness over ``SkillStore v14`` + ``PolicyStore v11``."""
+
+    scope_label: Literal["runtime"] = SP4_PROMOTION_SCOPE
 
     def __init__(
         self,
         *,
-        store_id: str,
+        store_id: str = "",
         owner_id: str,
         trust_generation: int = 1,
         restore_epoch: int = 1,
         now: datetime | None = None,
         default_threshold_config: DefaultThresholdConfig | None = None,
     ) -> None:
-        self.store_id = store_id
         self.owner_id = owner_id
-        self.trust_generation = trust_generation
-        self.restore_epoch = restore_epoch
-        self.policy_locked = False
-        self.now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
-        self.default_threshold_config = default_threshold_config or DefaultThresholdConfig()
-        self.repo_policies: dict[str, RepoPolicy] = {}
-        self.grants: set[tuple[str, str]] = set()
-        self.registered_principals: dict[str, Principal] = {}
-        self.checkout_ids: set[str] = set()
-        self.signers: dict[str, SignerRecord] = {}
-        self.issued_nonces: dict[str, tuple[IssuedNonce, datetime]] = {}
-        self.consumed_nonces: set[str] = set()
-        self.quarantined_digests: set[str] = set()
-        self.revoked_skill_refs: set[SkillRef] = set()
-        self.revoked_skill_digests: set[str] = set()
+        self.clock = FakeClock(now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC))
+        from superbrain.adapters.os import os_adapters
+
+        self.adapters = os_adapters(clock=self.clock)
+        self.root_dir = make_trusted_test_dir("sp4-promo")
+        _CREATED_DIRS.append(self.root_dir)
+        self.rt = open_kernel_job_runtime(
+            self.root_dir,
+            self.adapters,
+            role="sp4-promo",
+        )
+        _ = store_id
+        self.store_id = self.rt.store.store_id
+        self.skill_store = SkillStore(self.rt.store, self.rt.policy)
+        self.handoffs = HandoffStore(self.rt.store, self.rt.policy)
+        self.ssh_verifier = EdSshVerifier()
+        self.skill_service = SkillService(skills=self.skill_store, policy=self.rt.policy, clock=self.clock)
         self.revoked_evidence_ids: set[str] = set()
-        self.skills: dict[SkillRef, SkillVersionRecord] = {}
-        self.project_heads: dict[tuple[str, str, str, str], SkillRef] = {}
-        self.owner_heads: dict[tuple[str, str, str], SkillRef] = {}
-        self.owner_defaults: dict[tuple[str, str], str] = {}
-        self.repo_pins: dict[tuple[str, str, str], SkillRef] = {}
-        self.evidences: dict[str, EvidenceRecord] = {}
-        self.merge_proposals: dict[str, VariantMergeProposal] = {}
-        self.usage_events: list[SkillUsageEvent] = []
-        self.deliveries: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
-        self.issued_served_receipts: dict[str, ServedReceiptRecord] = {}
-        self.dormancy_refreshed_receipts: set[str] = set()
-        self.consumed_project_ack_receipts: set[str] = set()
-        self.consumed_project_ack_ids: set[str] = set()
-        self.authenticated_usage_indices: set[int] = set()
-        self.admitted_owner_delivery_indices: set[int] = set()
-        self.recorded_usage_event_keys: set[tuple[str, str, str, str]] = set()
-        self.variant_activity: dict[tuple[str, str, str], datetime] = {}
+        self._evidences_meta: dict[str, EvidenceRecord] = {}
+        self._skill_meta: dict[SkillRef, tuple[str, LineageSet, tuple[str, ...], tuple[SkillRef, ...], int, str]] = {}
+        self._extra_lineage: dict[SkillRef, LineageSet] = {}
+        self._restrictions = LiveRestrictions(
+            policy=self.rt.policy,
+            revoked_evidence_ids=self.revoked_evidence_ids,
+            get_evidences=lambda: self._evidences_meta,
+            extra_lineage=self._extra_lineage,
+        )
+        self.default_threshold_config = default_threshold_config or DefaultThresholdConfig()
+        self.promotion_service = SkillPromotionService(
+            store=self.rt.store,
+            skills=self.skill_store,
+            policy=self.rt.policy,
+            clock=self.clock,
+            ssh_verifier=self.ssh_verifier,
+            restrictions=self._restrictions,
+            default_threshold_policy=self.default_threshold_config,
+        )
+        write_restore_epoch(self.rt.store.root.store_dir, restore_epoch, self.adapters)
+        if trust_generation != 1:
+            self.rt.policy._write_generation(trust_generation)
+        with self.rt.policy._authority_tx() as db:
+            db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('store_owner', ?)", (owner_id,))
+
+        self._checkout_ids: set[str] = set()
+        self._deliveries_meta: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]] = {}
+        self._issued_receipts: dict[str, ServedReceiptRecord] = {}
+        self._dormancy_refreshed_receipts: set[str] = set()
+        self._usage_events: list[SkillUsageEvent] = []
+        self._consumed_project_ack_receipts: set[str] = set()
+        self._consumed_project_ack_ids: set[str] = set()
+        self._authenticated_usage_indices: set[int] = set()
+        self._admitted_owner_delivery_indices: set[int] = set()
+        self._recorded_usage_event_keys: set[tuple[str, str, str, str]] = set()
         self._delivery_seq = 0
         self._receipt_seq = 0
+        self._closed = False
+
+        self.consumed_nonces = LiveNonceSet(self.rt.policy, self.clock.now)
+        self.quarantined_digests = LiveQuarantineSet(self.rt.policy)
+        self.revoked_skill_refs = LiveRevokedRefsProxy(self.rt.policy)
+        self.revoked_skill_digests = LiveRevokedDigestsProxy(self.rt.policy, self.clock.now)
+        self.deliveries = LiveDeliveriesProxy(self.rt, self.skill_store, self._deliveries_meta, self.clock.now)
+        self.issued_served_receipts = LiveReceiptsProxy(self.rt, self._issued_receipts)
+        self.repo_policies = LiveRepoPoliciesProxy(self.rt.policy, self.clock.now)
+        self.signers = LiveSignersProxy(self.rt.policy)
+        self.merge_proposals = LiveMergeProposalsProxy(self.rt, self.clock.now)
+        self.skills = LiveSkillsProxy(
+            self.rt,
+            self.skill_store,
+            self.clock.now,
+            self._skill_meta,
+            lambda r, **kw: self.add_skill(r, **kw),
+        )
+        self.evidences = LiveEvidencesProxy(self.rt, self._evidences_meta, self.add_evidence)
+        _OPEN_STORES.append(self)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self.rt.close()
+            shutil.rmtree(self.root_dir, ignore_errors=True)
+
+    @property
+    def now(self) -> datetime:
+        return self.clock.now()
+
+    @now.setter
+    def now(self, val: datetime) -> None:
+        self.clock.set(val)
+
+    @property
+    def restore_epoch(self) -> int:
+        return read_restore_epoch(self.rt.store.root, schema_version=self.rt.store.schema_version, os_=self.adapters)
+
+    @restore_epoch.setter
+    def restore_epoch(self, value: int) -> None:
+        write_restore_epoch(self.rt.store.root.store_dir, value, self.adapters)
+
+    @property
+    def trust_generation(self) -> int:
+        return self.rt.policy.trust_generation()
+
+    @trust_generation.setter
+    def trust_generation(self, value: int) -> None:
+        self.rt.policy._write_generation(value)
+
+    @property
+    def policy_locked(self) -> bool:
+        return self.rt.policy.is_skill_serving_blocked_by_dr_lock(self.restore_epoch)
+
+    @policy_locked.setter
+    def policy_locked(self, value: bool) -> None:
+        with self.rt.policy._authority_tx() as db:
+            db.execute("DELETE FROM skill_block_reconcile_locks")
+            if value:
+                db.execute(
+                    "INSERT INTO skill_block_reconcile_locks (lock_id, state, trigger_reason, created_at, "
+                    "created_trust_generation, approved_restore_epoch) VALUES (?, 'locked', 'test_lock', ?, ?, NULL)",
+                    (new_id(), iso_utc(self.now), self.trust_generation),
+                )
+
+    @property
+    def grants(self) -> set[tuple[str, str]]:
+        rows = self.rt.policy._query("SELECT principal_id, repo_id FROM repo_grant", ())
+        return {(str(r[0]), str(r[1])) for r in rows}
+
+    @property
+    def registered_principals(self) -> dict[str, Principal]:
+        rows = self.rt.policy._query("SELECT id, owner_id, harness_id, machine_id FROM principal", ())
+        return {str(r[0]): Principal(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows}
+
+    @property
+    def checkout_ids(self) -> frozenset[str]:
+        rows = self.rt.policy._query("SELECT checkout_id FROM workspace_checkout", ())
+        return frozenset(str(r[0]) for r in rows) | frozenset(self._checkout_ids)
+
+    @property
+    def repo_pins(self) -> dict[tuple[str, str, str], SkillRef]:
+        return {(p.owner_id, p.repo_id, p.family_id): p.ref for p in self.skill_store.list_pins()}
+
+    @property
+    def owner_defaults(self) -> dict[tuple[str, str], str]:
+        heads = self.skill_store.list_scope_head_rows(owner_id=self.owner_id, scope=SkillScope.OWNER, repo_key="")
+        fams = {r.family_id for r in heads}
+        conn = sqlite3.connect(self.rt.store.root.store_db)
+        try:
+            if has_table(conn, "skill_default_proposals"):
+                for (g,) in conn.execute(
+                    "SELECT DISTINCT group_id FROM skill_default_proposals WHERE owner_id = ?", (self.owner_id,)
+                ).fetchall():
+                    fams.add(str(g))
+        finally:
+            conn.close()
+        out: dict[tuple[str, str], str] = {}
+        for fam in sorted(fams):
+            dv = self.skill_store.read_owner_default_variant(self.owner_id, fam)
+            if dv is not None:
+                out[(self.owner_id, fam)] = dv
+        return out
+
+    @property
+    def project_heads(self) -> dict[tuple[str, str, str, str], SkillRef]:
+        rows = self.skill_store.list_heads_in_scope(owner_id=self.owner_id, repo_id="")
+        _ = rows
+        conn = sqlite3.connect(self.rt.store.root.store_db)
+        try:
+            res = conn.execute(
+                "SELECT r.owner_id, h.repo_key, h.family_id, h.variant_key, "
+                "h.head_skill_id, h.head_revision_epoch, h.head_revision, h.head_digest "
+                "FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
+                "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
+                "AND r.digest = h.head_digest "
+                "WHERE h.scope = 'project' AND h.head_status != 'pending_approval'"
+            ).fetchall()
+            return {
+                (str(r[0]), str(r[1]), str(r[2]), str(r[3])): SkillRef(str(r[4]), int(r[5]), int(r[6]), str(r[7]))
+                for r in res
+            }
+        finally:
+            conn.close()
+
+    @property
+    def variant_activity(self) -> dict[tuple[str, str, str], datetime]:
+        return {
+            (d.owner_id, d.group_id, d.variant_key): parse_utc(d.last_activity_at)
+            for d in self.skill_store.list_dormant_states(self.owner_id)
+        }
+
+    @property
+    def usage_events(self) -> list[SkillUsageEvent]:
+        return self._usage_events
+
+    @property
+    def dormancy_refreshed_receipts(self) -> set[str]:
+        return self._dormancy_refreshed_receipts
+
+    @property
+    def consumed_project_ack_receipts(self) -> set[str]:
+        return self._consumed_project_ack_receipts
+
+    @property
+    def consumed_project_ack_ids(self) -> set[str]:
+        return self._consumed_project_ack_ids
+
+    @property
+    def authenticated_usage_indices(self) -> set[int]:
+        return self._authenticated_usage_indices
+
+    @property
+    def admitted_owner_delivery_indices(self) -> set[int]:
+        return self._admitted_owner_delivery_indices
+
+    @property
+    def recorded_usage_event_keys(self) -> set[tuple[str, str, str, str]]:
+        return self._recorded_usage_event_keys
 
     def set_default_threshold_config(self, config: DefaultThresholdConfig) -> None:
         self.default_threshold_config = config
+        self.promotion_service.set_default_threshold_policy(config)
 
     def register_repo(
         self,
@@ -2029,32 +588,67 @@ class FixturePromotionStore:
         principals: Sequence[Principal] = (),
         checkout_ids: Sequence[str] = (),
     ) -> None:
-        validated_checkouts = [require_opaque_id(cid, label="checkout_id") for cid in checkout_ids]
-        next_grants = {
-            (pid, rid)
-            for pid, rid in self.grants
-            if rid != policy.repo_id
-            or (
-                (reg := self.registered_principals.get(pid)) is not None
-                and reg.owner_id == policy.owner_id
-            )
-        }
-        next_principals = dict(self.registered_principals)
+        validated_chks = [require_opaque_id(cid, label="checkout_id") for cid in checkout_ids]
         for p in principals:
-            if p.owner_id == policy.owner_id:
-                next_grants.add((p.principal_id, policy.repo_id))
-                next_principals[p.principal_id] = p
-        self.repo_policies[policy.repo_id] = policy
-        self.grants = next_grants
-        self.registered_principals = next_principals
-        self.checkout_ids.update(validated_checkouts)
+            if p.owner_id != policy.owner_id:
+                raise BrainError(ErrorCode.IDENTITY_MISMATCH, "principal owner_id mismatch for repo policy")
+            require_opaque_id(p.principal_id, label="principal_id")
+        require_opaque_id(policy.repo_id, label="repo_id")
+        now_s = iso_utc(self.now)
+        with self.rt.policy._authority_tx() as db:
+            db.execute(
+                "INSERT INTO repo_policy (repo_id, owner_id, provider_egress_enabled, automatic_capture_enabled, "
+                "manual_submission_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(repo_id) DO UPDATE SET owner_id = excluded.owner_id, "
+                "provider_egress_enabled = excluded.provider_egress_enabled, "
+                "automatic_capture_enabled = excluded.automatic_capture_enabled, "
+                "manual_submission_enabled = excluded.manual_submission_enabled, updated_at = excluded.updated_at",
+                (
+                    policy.repo_id,
+                    policy.owner_id,
+                    1 if policy.provider_egress_enabled else 0,
+                    1 if policy.automatic_capture_enabled else 0,
+                    1 if policy.manual_submission_enabled else 0,
+                    now_s,
+                ),
+            )
+            db.execute(
+                "DELETE FROM repo_grant WHERE repo_id = ? AND principal_id IN "
+                "(SELECT id FROM principal WHERE owner_id != ?)",
+                (policy.repo_id, policy.owner_id),
+            )
+            for p in principals:
+                db.execute(
+                    "INSERT OR IGNORE INTO principal (id, owner_id, harness_id, machine_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (p.principal_id, p.owner_id, p.harness_id, p.machine_id, now_s),
+                )
+                db.execute(
+                    "INSERT OR IGNORE INTO repo_grant (principal_id, repo_id, granted_intent_id, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (p.principal_id, policy.repo_id, new_id(), now_s),
+                )
+            db.execute("DELETE FROM workspace_checkout WHERE repo_id = ?", (policy.repo_id,))
+            existing_mach = db.execute(
+                "SELECT machine_id FROM principal WHERE owner_id = ? LIMIT 1", (policy.owner_id,)
+            ).fetchone()
+            mach = (
+                principals[0].machine_id
+                if principals
+                else (str(existing_mach[0]) if existing_mach is not None else f"mac-{policy.repo_id}")
+            )
+            for cid in validated_chks:
+                db.execute(
+                    "INSERT OR REPLACE INTO workspace_checkout "
+                    "(checkout_id, owner_id, repo_id, machine_id, alias, checkout_path, path_identity, "
+                    "registered_intent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (cid, policy.owner_id, policy.repo_id, mach, cid, f"/chk/{cid}", cid, f"int-{cid}", now_s),
+                )
+        for cid in validated_chks:
+            self._checkout_ids.add(cid)
 
     def add_signer(
-        self,
-        enrollment: SignerEnrollment,
-        key: Ed25519PrivateKey | None = None,
-        *,
-        signer_id: str = "signer-1",
+        self, enrollment: SignerEnrollment, key: Ed25519PrivateKey | None = None, *, signer_id: str = "signer-1"
     ) -> SignerRecord:
         _ = key
         rec = SignerRecord(
@@ -2062,19 +656,23 @@ class FixturePromotionStore:
             owner_id=enrollment.owner_id,
             channel=enrollment.channel,
             key_digest=enrollment.key_digest,
-            tofu=True,
-            revoked=False,
             public_key=enrollment.public_key,
             credential_id=enrollment.credential_id,
+            sign_count=0,
+            tofu=True,
+            revoked=False,
         )
         self.signers[signer_id] = rec
-        return rec
+        return self.signers[signer_id]
 
     def revoke_signer(self, signer_id: str) -> None:
-        self.signers[signer_id] = replace(self.signers[signer_id], revoked=True)
+        with self.rt.policy._authority_tx() as db:
+            db.execute("UPDATE signer SET revoked_at = ? WHERE id = ?", (iso_utc(self.now), signer_id))
 
-    def bump_trust_generation(self) -> None:
-        self.trust_generation += 1
+    def bump_trust_generation(self) -> int:
+        next_gen = self.trust_generation + 1
+        self.trust_generation = next_gen
+        return next_gen
 
     def issue_nonce(
         self,
@@ -2085,401 +683,496 @@ class FixturePromotionStore:
         now: datetime,
         ttl: timedelta = APPROVAL_TTL,
     ) -> IssuedNonce:
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
-        nonce = secrets.token_urlsafe(24)
-        issued = IssuedNonce(
-            nonce=nonce,
-            action=action,
-            subject_id=subject_id,
-            risk_level=effective_risk(action, risk_level),
-            trust_generation=self.trust_generation,
-            expires_at=now + ttl,
-        )
-        self.issued_nonces[nonce] = (issued, now)
+        self.clock.set(now)
+        issued = self.rt.policy.issue_nonce(action=action, subject_id=subject_id, risk_level=risk_level)
+        if ttl != APPROVAL_TTL:
+            new_exp = iso_utc(now + ttl)
+            with self.rt.policy._authority_tx() as db:
+                db.execute("UPDATE approval_nonce SET expires_at = ? WHERE nonce = ?", (new_exp, issued.nonce))
+            return IssuedNonce(
+                nonce=issued.nonce,
+                action=action,
+                subject_id=subject_id,
+                risk_level=risk_level,
+                trust_generation=issued.trust_generation,
+                expires_at=now + ttl,
+            )
         return issued
 
     def add_evidence(self, ev: EvidenceRecord) -> None:
-        self.evidences[ev.evidence_id] = ev
+        self._evidences_meta[ev.evidence_id] = ev
+        dig = self.rt.store.cas.put(ev.content)
+        hid = new_id()
+        now_s = iso_utc(self.now)
+        task_id = f"task-ev-{ev.evidence_id}"
+        ep_id = f"ep-ev-{ev.evidence_id}"
+        with self.rt.store.transaction() as txn:
+            txn.hold(dig, "event", hid, RetentionClass.DURABLE, None)
+            txn.db.execute(
+                "INSERT OR IGNORE INTO tasks (task_id, owner_id, repo_id, checkout_id, current_revision, "
+                "current_revision_epoch, task_state, task_state_source, holder_principal, holder_session_ref, "
+                "created_at, updated_at, goal_ref, goal_holder_id) "
+                "VALUES (?, ?, ?, ?, 1, 1, 'open', 'test', NULL, NULL, ?, ?, NULL, NULL)",
+                (task_id, ev.owner_id, ev.repo_id, f"chk-{ev.repo_id}", now_s, now_s),
+            )
+            txn.db.execute(
+                "INSERT OR REPLACE INTO episodes (episode_id, task_id, owner_id, repo_id, checkout_id, "
+                "principal_id, session_ref, has_handoff_op, handoff_status, handoff_artifact_id, "
+                "committed_handoff_revision, committed_revision, committed_restore_epoch, "
+                "committed_writer_generation, evidence_ids_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'sess-ev', 0, NULL, NULL, NULL, NULL, 1, 1, ?, ?)",
+                (
+                    ep_id,
+                    task_id,
+                    ev.owner_id,
+                    ev.repo_id,
+                    f"chk-{ev.repo_id}",
+                    "p-ev",
+                    json.dumps([ev.evidence_id]),
+                    now_s,
+                ),
+            )
+            txn.db.execute(
+                "INSERT OR REPLACE INTO episode_evidence "
+                "(evidence_id, episode_id, task_id, idx, digest, cas_holder_id, created_at) "
+                "VALUES (?, ?, ?, 0, ?, ?, ?)",
+                (ev.evidence_id, ep_id, task_id, ev.digest, hid, now_s),
+            )
 
     def add_skill(
         self, rec: SkillVersionRecord, *, set_project_head: bool = True, set_owner_head: bool = False
     ) -> None:
-        self.skills[rec.ref] = rec
-        if set_project_head and rec.scope is SkillScope.PROJECT and rec.status is SkillStatus.ACTIVE:
-            self.project_heads[(rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)] = rec.ref
-        if set_owner_head and rec.scope is SkillScope.OWNER and rec.status is SkillStatus.ACTIVE:
-            self.owner_heads[(rec.owner_id, rec.group_id, rec.variant_id)] = rec.ref
-            self.variant_activity[(rec.owner_id, rec.group_id, rec.variant_id)] = self.now
+        self._skill_meta[rec.ref] = (
+            rec.source_repo_id,
+            rec.lineage,
+            rec.evidence_ids,
+            rec.parent_refs,
+            rec.reuse_read_ack_count,
+            rec.source_label,
+        )
+        all_lin: set[tuple[str, str]] = set(rec.lineage)
+        for ev_id in rec.evidence_ids:
+            all_lin.add(("evidence", ev_id))
+        if all_lin:
+            self._extra_lineage[rec.ref] = frozenset(all_lin)
+
+        norm_res = sorted(rec.resources, key=lambda r: r.name)
+        skill_md = next((r for r in norm_res if r.name == "SKILL.md"), norm_res[0])
+        l1_dig = self.rt.store.cas.put(skill_md.content)
+        l1_hid = new_id()
+        holds: list[tuple[str, str]] = [(l1_dig, l1_hid)]
+        res_meta: list[dict[str, object]] = []
+        for r in norm_res:
+            if r.name == "SKILL.md":
+                continue
+            rdig = self.rt.store.cas.put(r.content)
+            rhid = new_id()
+            holds.append((rdig, rhid))
+            res_meta.append(
+                {
+                    "relpath": r.name,
+                    "digest": rdig,
+                    "holder_id": rhid,
+                    "mime_type": "text/plain",
+                    "size_bytes": len(r.content),
+                    "executable": r.executable,
+                }
+            )
+        src_enum = (
+            SkillSource(rec.source_label)
+            if rec.source_label in {s.value for s in SkillSource}
+            else SkillSource.AGENT_REPORTED
+        )
+        now_s = iso_utc(self.now)
+        repo_key = "" if rec.scope is SkillScope.OWNER else rec.source_repo_id
+        update_head = (rec.scope is SkillScope.PROJECT and set_project_head) or (
+            rec.scope is SkillScope.OWNER and set_owner_head
+        )
+        with self.rt.store.transaction() as txn:
+            for dig, hid in holds:
+                txn.hold(dig, "event", hid, RetentionClass.DURABLE, None)
+            if update_head:
+                insert_revision_and_update_head(
+                    txn.db,
+                    ref=rec.ref,
+                    family_id=rec.group_id,
+                    variant_key=rec.variant_id,
+                    owner_id=rec.owner_id,
+                    scope=rec.scope,
+                    repo_key=repo_key,
+                    source=src_enum,
+                    status=rec.status,
+                    title=rec.ref.skill_id,
+                    l0_summary=f"Skill {rec.ref.skill_id} ({rec.group_id} {rec.variant_id})",
+                    l1_ref=l1_dig,
+                    l1_holder_id=l1_hid,
+                    res_meta=res_meta,
+                    tags=(rec.group_id, rec.variant_id, rec.scope.value),
+                    capabilities=(),
+                    base_ref=rec.parent_refs[0] if rec.parent_refs else None,
+                    high_risk=any(r.executable or r.command_reference for r in rec.resources),
+                    indirect_command=False,
+                    principal_id="seed-op",
+                    approval_id="seed-apr" if rec.status is SkillStatus.ACTIVE else None,
+                    stamp=now_s,
+                    sections_json=None,
+                )
+            else:
+                txn.db.execute(
+                    "INSERT INTO skill_families (family_id, owner_id, scope, repo_key, title, "
+                    "latest_revision_epoch, latest_revision, active_revision_epoch, active_revision, "
+                    "active_digest, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?) "
+                    "ON CONFLICT(family_id) DO NOTHING",
+                    (
+                        rec.group_id,
+                        rec.owner_id,
+                        rec.scope.value,
+                        repo_key,
+                        rec.ref.skill_id,
+                        rec.ref.revision_epoch,
+                        rec.ref.revision,
+                        now_s,
+                        now_s,
+                    ),
+                )
+                txn.db.execute(
+                    "INSERT INTO skill_revisions (skill_id, revision_epoch, revision, digest, family_id, "
+                    "variant_key, owner_id, scope, repo_key, source, status, title, l0_summary, l1_ref, "
+                    "l1_holder_id, resources_json, tags_json, capabilities_json, base_skill_id, "
+                    "base_revision_epoch, base_revision, base_digest, high_risk, indirect_command, "
+                    "created_at, created_by_principal, activated_at, activated_approval_id, sections_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', NULL, NULL, NULL, "
+                    "NULL, ?, 0, ?, 'seed-op', ?, ?, NULL)",
+                    (
+                        rec.ref.skill_id,
+                        rec.ref.revision_epoch,
+                        rec.ref.revision,
+                        rec.ref.digest,
+                        rec.group_id,
+                        rec.variant_id,
+                        rec.owner_id,
+                        rec.scope.value,
+                        repo_key,
+                        src_enum.value,
+                        rec.status.value,
+                        rec.ref.skill_id,
+                        f"Skill {rec.ref.skill_id} ({rec.group_id} {rec.variant_id})",
+                        l1_dig,
+                        l1_hid,
+                        json.dumps(res_meta),
+                        json.dumps([rec.group_id, rec.variant_id]),
+                        1 if any(r.executable or r.command_reference for r in rec.resources) else 0,
+                        now_s,
+                        now_s if rec.status is SkillStatus.ACTIVE else None,
+                        "seed-apr" if rec.status is SkillStatus.ACTIVE else None,
+                    ),
+                )
+            if rec.scope is SkillScope.OWNER and rec.status in {SkillStatus.ACTIVE, SkillStatus.DORMANT}:
+                marked = now_s if rec.status is SkillStatus.DORMANT else None
+                txn.db.execute(
+                    f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?) "
+                    "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+                    "status = excluded.status, "
+                    "marked_dormant_at = COALESCE(excluded.marked_dormant_at, "
+                    "skill_dormant_states.marked_dormant_at)",
+                    (rec.owner_id, rec.group_id, rec.variant_id, rec.status.value, now_s, marked, now_s),
+                )
+            ev_ids_linked = sorted({*rec.evidence_ids, *(eid for kind, eid in rec.lineage if kind == "evidence")})
+            if ev_ids_linked:
+                by_src: dict[tuple[str, str], list[str]] = {}
+                for ev_id in ev_ids_linked:
+                    ev_meta = self._evidences_meta.get(ev_id)
+                    key = (
+                        (ev_meta.owner_id, ev_meta.repo_id)
+                        if ev_meta is not None
+                        else (rec.owner_id, rec.source_repo_id)
+                    )
+                    by_src.setdefault(key, []).append(ev_id)
+                for (ev_own, ev_rep), grp_eids in sorted(by_src.items()):
+                    exp_ev: dict[str, dict[str, str]] = {}
+                    for eid in grp_eids:
+                        em = self._evidences_meta.get(eid)
+                        if em is not None:
+                            exp_ev[eid] = {
+                                "owner_id": em.owner_id,
+                                "repo_id": em.repo_id,
+                                "kind": em.kind,
+                                "digest": em.digest,
+                            }
+                    ep_sub = f"ep-sub-{new_id()}"
+                    txn.db.execute(
+                        "INSERT INTO skill_submission_outcomes (episode_id, owner_id, repo_id, principal_id, "
+                        "payload_json, created_at, checkout_id) VALUES (?, ?, ?, 'seed-op', ?, ?, NULL)",
+                        (
+                            ep_sub,
+                            ev_own,
+                            ev_rep,
+                            json.dumps(
+                                {
+                                    "skill_ref": rec.ref.to_dict(),
+                                    "evidence_ids": grp_eids,
+                                    "expected_evidence": exp_ev,
+                                }
+                            ),
+                            now_s,
+                        ),
+                    )
+            for idx in range(rec.reuse_read_ack_count):
+                dlv_id = f"dlv-seed-{new_id()}"
+                rcpt_id = f"rcpt-seed-{new_id()}"
+                ack_id = f"ack-seed-{new_id()}"
+                tsk_id = f"task-seed-{rec.ref.skill_id}-{idx}"
+                txn.db.execute(
+                    "INSERT INTO skill_deliveries (delivery_id, task_id, owner_id, repo_id, checkout_id, "
+                    "principal_id, os_name, session_ref, selector_mode, query_text, delivered_at, "
+                    "restore_epoch, trust_generation) VALUES (?, ?, ?, ?, 'chk-seed', 'p-seed', 'win32', "
+                    "NULL, 'local', '', ?, ?, 1)",
+                    (dlv_id, tsk_id, rec.owner_id, rec.source_repo_id, now_s, rec.ref.revision_epoch),
+                )
+                txn.db.execute(
+                    "INSERT INTO skill_delivery_items (delivery_id, item_order, skill_id, revision_epoch, "
+                    "revision, digest, family_id, scope, status_at_delivery, read_mode) "
+                    "VALUES (?, 0, ?, ?, ?, ?, ?, ?, 'active', 'delivery')",
+                    (dlv_id, *rec.ref.as_tuple(), rec.group_id, rec.scope.value),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_send_attempt (id, logical_result_id, principal_id, task_id, "
+                    "artifact_id, revision, digests_json, state, artifact_kind, revision_epoch, "
+                    "artifact_digest, delivery_id, read_mode) VALUES (?, ?, 'p-seed', ?, ?, ?, '[]', "
+                    "'served_only', 'skill', ?, ?, ?, 'delivery')",
+                    (
+                        rcpt_id,
+                        f"res-{new_id()}",
+                        tsk_id,
+                        rec.ref.skill_id,
+                        rec.ref.revision,
+                        rec.ref.revision_epoch,
+                        rec.ref.digest,
+                        dlv_id,
+                    ),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_read_ack "
+                    "(id, served_receipt_id, principal_id, task_id, revision, digests_json, "
+                    "artifact_id, revision_epoch) VALUES (?, ?, 'p-seed', ?, ?, '[]', ?, ?)",
+                    (ack_id, rcpt_id, tsk_id, rec.ref.revision, rec.ref.skill_id, rec.ref.revision_epoch),
+                )
 
     def set_pin(self, pin: SkillPinRecord) -> None:
-        self.repo_pins[(pin.owner_id, pin.repo_id, pin.group_id)] = pin.pinned_ref
-
-    def set_owner_default(self, owner_id: str, group_id: str, variant_id: str) -> None:
-        self.owner_defaults[(owner_id, group_id)] = variant_id
-
-    def quarantine_digest(self, digest: str) -> None:
-        self.quarantined_digests.add(require_sha256_digest(digest))
-
-    def revoke_skill(self, skill_ref: SkillRef) -> None:
-        self.revoked_skill_refs.add(skill_ref)
-        self.revoked_skill_digests.add(require_sha256_digest(skill_ref.digest))
-
-    def _authorize_repo(self, principal: Principal, repo_id: str) -> RepoPolicy:
-        rp = self.repo_policies.get(repo_id)
-        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
-            raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        return rp
-
-    def _require_operator(self, principal: Principal, owner_id: str) -> None:
-        if principal.owner_id != owner_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        if principal.harness_id != CLI_HARNESS_ID:
-            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
-
-    def _is_revoked(self, rec: SkillVersionRecord) -> bool:
-        return rec.ref in self.revoked_skill_refs or rec.ref.digest in self.revoked_skill_digests
-
-    def _is_quarantined(self, rec: SkillVersionRecord) -> bool:
-        return rec.ref.digest in self.quarantined_digests or any(
-            res.digest in self.quarantined_digests for res in rec.resources
+        rev = self.skill_store.read_revision_by_ref(pin.pinned_ref)
+        scope = SkillScope.OWNER if rev is None else rev.scope
+        repo_key = "" if scope is SkillScope.OWNER else (rev.repo_key if rev is not None else pin.repo_id)
+        var_key = "default" if rev is None else rev.variant_key
+        self.skill_store.pin_family(
+            repo_id=pin.repo_id,
+            family_id=pin.group_id,
+            ref=pin.pinned_ref,
+            owner_id=pin.owner_id,
+            scope=scope,
+            repo_key=repo_key,
+            variant_key=var_key,
+            principal_id="seed-op",
+            now=self.now,
         )
 
-    def _is_quarantined_or_revoked(self, rec: SkillVersionRecord) -> bool:
-        return self._is_revoked(rec) or self._is_quarantined(rec)
+    def set_owner_default(self, owner_id: str, group_id: str, variant_id: str) -> None:
+        heads = [
+            r
+            for r in self.skill_store.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")
+            if r.family_id == group_id and r.variant_key == variant_id
+        ]
+        if not heads:
+            raise BrainError(ErrorCode.NOT_FOUND, "owner variant head not found")
+        h = heads[0]
+        now_s = iso_utc(self.now)
+        rec = SkillDefaultProposalRecord(
+            proposal_id=f"seed-def-{owner_id}-{group_id}-{new_id()}",
+            owner_id=owner_id,
+            group_id=group_id,
+            current_default_variant=None,
+            current_default_ref=None,
+            candidate_variant=variant_id,
+            candidate_ref=h.ref,
+            candidate_closure_digests_json="[]",
+            valid_read_ack_count=5,
+            distinct_repos=2,
+            distinct_tasks=2,
+            candidate_succeeded_count=1,
+            candidate_total_count=1,
+            default_succeeded_count=0,
+            default_total_count=0,
+            proposal_digest=digest_bytes(f"seed-def:{owner_id}:{group_id}:{variant_id}".encode()),
+            status="approved",
+            approval_id="seed-def-apr",
+            created_at=now_s,
+            updated_at=now_s,
+        )
+        with self.rt.store.transaction() as txn:
+            self.skill_store.tx_upsert_default_proposal(txn, rec)
 
-    def _has_restricted_lineage(self, rec: SkillVersionRecord) -> bool:
-        for lin in rec.lineage:
-            if lin.source.digest in self.quarantined_digests:
-                return True
-            if lin.source.kind == "evidence":
-                ev = self.evidences.get(lin.source.id)
-                if (
-                    ev is None
-                    or lin.source.id in self.revoked_evidence_ids
-                    or ev.owner_id != lin.owner_id
-                    or ev.repo_id != lin.repo_id
-                    or ev.kind != lin.source.kind
-                    or ev.digest != lin.source.digest
-                    or ev.digest in self.quarantined_digests
-                ):
-                    return True
-            rp = self.repo_policies.get(lin.repo_id)
-            if rp is None or rp.owner_id != lin.owner_id:
-                return True
-        return False
+    def quarantine_digest(self, digest: str) -> None:
+        self.quarantined_digests.add(digest)
 
-    def _is_blocked(self, rec: SkillVersionRecord) -> bool:
-        return self._is_quarantined_or_revoked(rec) or self._has_restricted_lineage(rec)
+    def revoke_skill(self, skill_ref: SkillRef) -> None:
+        self.rt.policy.revoke_skill(
+            skill_id=skill_ref.skill_id,
+            revision_epoch=skill_ref.revision_epoch,
+            revision=skill_ref.revision,
+            digest=skill_ref.digest,
+        )
 
-    def _is_visible_in_repo(self, rec: SkillVersionRecord, owner_id: str, repo_id: str) -> bool:
-        if rec.owner_id != owner_id or rec.status in (SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED):
-            return False
-        if rec.scope is SkillScope.OWNER:
+    def _is_blocked(self, ref: SkillRef) -> bool:
+        rev = self.skill_store.read_revision_by_ref(ref)
+        if rev is None:
             return True
-        return rec.scope is SkillScope.PROJECT and rec.source_repo_id == repo_id
-
-    def _forbidden_identifiers(self, owner_id: str) -> frozenset[str]:
-        idents = set(self.repo_policies.keys())
-        idents.add(self.store_id)
-        idents.update(self.checkout_ids)
-        idents.update(ev_id for ev_id, ev in self.evidences.items() if ev.owner_id == owner_id)
-        for p in self.registered_principals.values():
-            if p.owner_id == owner_id:
-                idents.add(p.principal_id)
-                idents.add(p.machine_id)
-        return frozenset(idents)
-
-    def _verify_signed_approval(
-        self,
-        *,
-        owner_id: str,
-        approval: ApprovalMessage,
-        expected_subject_id: str,
-        expected_action: ApprovalAction,
-        expected_resource_digests: tuple[ResourceDigest, ...],
-        expected_risk_level: RiskLevel,
-        signer_id: str,
-        signature: bytes,
-        now: datetime,
-        expected_subject_revision: int = 1,
-    ) -> None:
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
-        if approval.store_id != self.store_id or approval.owner_id != owner_id:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_store_or_owner_mismatch")
-        if approval.risk_policy_version != RISK_POLICY_VERSION:
-            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "risk_policy_version_mismatch")
-        if approval.subject_revision != expected_subject_revision:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "subject_revision_mismatch")
-        if approval.trust_generation != self.trust_generation:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "trust_generation_mismatch")
-        if approval.action is not expected_action:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
-        if approval.subject_id != expected_subject_id:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_subject_mismatch")
-        if approval.target_files != () or approval.recovery_scope is not RecoveryScope.NONE:
-            raise BrainError(ErrorCode.INVALID_INPUT, "approval_targets_or_recovery_invalid")
-        if (
-            sorted(approval.resource_digests, key=lambda d: d.name)
-            != sorted(expected_resource_digests, key=lambda d: d.name)
-            or approval.risk_level is not expected_risk_level
+        if self.rt.policy.is_skill_revoked(
+            skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
         ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_resource_closure_or_risk_mismatch")
-        if approval.nonce in self.consumed_nonces:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce_already_consumed")
-        issued_entry = self.issued_nonces.get(approval.nonce)
-        if issued_entry is None:
-            raise BrainError(ErrorCode.UNAUTHENTICATED, "unissued_nonce")
-        issued, issued_at = issued_entry
-        if (
-            issued.action is not expected_action
-            or issued.subject_id != expected_subject_id
-            or issued.risk_level is not expected_risk_level
-            or issued.trust_generation != self.trust_generation
-            or canonical_utc(approval.expires_at) != canonical_utc(issued.expires_at)
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "nonce_binding_mismatch")
-        if now < issued_at:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_not_yet_valid")
-        if now >= approval.expires_at:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_expired")
-        signer = self.signers.get(signer_id)
-        if signer is None:
-            raise BrainError(ErrorCode.UNAUTHENTICATED, "unknown_signer")
-        if signer.revoked:
-            raise BrainError(ErrorCode.UNAUTHENTICATED, "signer_revoked")
-        if signer.owner_id != owner_id:
-            raise BrainError(ErrorCode.UNAUTHENTICATED, "signer_unauthorized")
-        allowed_channels = required_channels(expected_action, approval.risk_level, terminal_eligible=False)
-        if signer.channel not in allowed_channels or not verify_enrolled_signer_signature(
-            signer, approval, signature
-        ):
-            raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature")
-
-    def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot:
-        skills_view = {
-            ref: SkillStateRow(
-                ref=rec.ref,
-                owner_id=rec.owner_id,
-                source_repo_id=rec.source_repo_id,
-                group_id=rec.group_id,
-                variant_id=rec.variant_id,
-                scope=rec.scope,
-                status=rec.status,
-                resources=rec.resources,
-                closure_digests=rec.closure_digests(),
-                lineage=rec.lineage,
-                parent_refs=rec.parent_refs,
-                evidence_ids=rec.evidence_ids,
-                reuse_read_ack_count=rec.reuse_read_ack_count,
-                source_label=rec.source_label,
-                promoted=rec.promoted,
-            )
-            for ref, rec in self.skills.items()
-        }
-        ev_acl: dict[tuple[str, str], Literal["allowed", "not_found", "quarantined"]] = {}
-        for ev_id in self.evidences:
-            for rid, principal in repo_principals.items():
-                try:
-                    self.read_evidence(principal, rid, ev_id)
-                except BrainError as err:
-                    if err.code is ErrorCode.QUARANTINED:
-                        ev_acl[(ev_id, rid)] = "quarantined"
-                    elif err.code is ErrorCode.NOT_FOUND:
-                        ev_acl[(ev_id, rid)] = "not_found"
-                    else:
-                        raise
-                else:
-                    ev_acl[(ev_id, rid)] = "allowed"
-        return PromotionStateSnapshot(
-            skills=skills_view,
-            project_heads=dict(self.project_heads),
-            owner_heads=dict(self.owner_heads),
-            owner_defaults=dict(self.owner_defaults),
-            repo_pins=dict(self.repo_pins),
-            variant_activity=dict(self.variant_activity),
-            issued_nonces=dict(self.issued_nonces),
-            consumed_nonces=frozenset(self.consumed_nonces),
-            evidences=dict(self.evidences),
-            revoked_evidence_ids=frozenset(self.revoked_evidence_ids),
-            evidence_acl=ev_acl,
-            quarantined_digests=frozenset(self.quarantined_digests),
-            revoked_skill_refs=frozenset(self.revoked_skill_refs),
-            revoked_skill_digests=frozenset(self.revoked_skill_digests),
-            merge_proposals=dict(self.merge_proposals),
-            usage_events=tuple(self.usage_events),
-            deliveries=dict(self.deliveries),
-            issued_served_receipts=dict(self.issued_served_receipts),
-            dormancy_refreshed_receipts=frozenset(self.dormancy_refreshed_receipts),
-            repo_policies=dict(self.repo_policies),
-            grants=frozenset(self.grants),
-            registered_principals=dict(self.registered_principals),
-            checkout_ids=frozenset(self.checkout_ids),
-            signers=dict(self.signers),
-            trust_generation=self.trust_generation,
-            restore_epoch=self.restore_epoch,
-            policy_locked=self.policy_locked,
-            default_threshold_config=self.default_threshold_config,
-            consumed_project_ack_receipts=frozenset(self.consumed_project_ack_receipts),
-            consumed_project_ack_ids=frozenset(self.consumed_project_ack_ids),
-            authenticated_usage_indices=frozenset(self.authenticated_usage_indices),
-            admitted_owner_delivery_indices=frozenset(self.admitted_owner_delivery_indices),
-            recorded_usage_event_keys=frozenset(self.recorded_usage_event_keys),
-            delivery_seq=self._delivery_seq,
-            receipt_seq=self._receipt_seq,
+            return True
+        if self.rt.policy.is_quarantined(ref.digest) or self.rt.policy.is_quarantined(rev.l1_ref):
+            return True
+        if any(self.rt.policy.is_quarantined(r.digest) for r in rev.resources):
+            return True
+        return self._restrictions.has_restricted_record(ref, self.skill_store) or has_restricted_skill_lineage(
+            self.skill_store, ref, restrictions=self._restrictions
         )
 
     def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
-        candidates = [
-            self.skills[ref]
-            for (o, r, _g, _v), ref in self.project_heads.items()
-            if o == owner_id and r == source_repo_id and ref in self.skills
-        ]
-        eligible = [
-            rec
-            for rec in candidates
-            if rec.scope is SkillScope.PROJECT
-            and rec.status is SkillStatus.ACTIVE
-            and not self._is_blocked(rec)
-        ]
-        return sorted(
-            eligible,
-            key=lambda rec: (-rec.reuse_read_ack_count, rec.ref.skill_id, rec.ref.revision_epoch, rec.ref.revision),
-        )
-
-    def _candidate_for_group(
-        self, owner_id: str, repo_id: str, group_id: str, *, include_dormant_pinned: bool
-    ) -> PreparedSkillCandidate | None:
-        pinned_ref = self.repo_pins.get((owner_id, repo_id, group_id))
-        if pinned_ref is not None:
-            rec = self.skills.get(pinned_ref)
-            if (
-                rec is None
-                or not self._is_visible_in_repo(rec, owner_id, repo_id)
-                or self._is_blocked(rec)
-            ):
-                return None
-            if rec.status is SkillStatus.DORMANT:
-                if not include_dormant_pinned:
-                    return None
-                return PreparedSkillCandidate(
-                    skill_ref=rec.ref,
-                    group_id=rec.group_id,
-                    variant_id=rec.variant_id,
-                    scope=rec.scope,
-                    source_label=rec.source_label,
-                    promoted=rec.promoted,
-                    degraded_codes=("pinned_variant_dormant",),
-                )
-            return PreparedSkillCandidate(
-                skill_ref=rec.ref,
-                group_id=rec.group_id,
-                variant_id=rec.variant_id,
-                scope=rec.scope,
-                source_label=rec.source_label,
-                promoted=rec.promoted,
-            )
-
-        proj_candidates = [
-            self.skills[ref]
-            for (o, r, g, _v), ref in sorted(self.project_heads.items())
-            if o == owner_id and r == repo_id and g == group_id and ref in self.skills
-        ]
-        for rec in proj_candidates:
-            if (
-                rec.scope is SkillScope.PROJECT
-                and rec.status is SkillStatus.ACTIVE
-                and not self._is_blocked(rec)
-            ):
-                return PreparedSkillCandidate(
-                    skill_ref=rec.ref,
-                    group_id=rec.group_id,
-                    variant_id=rec.variant_id,
-                    scope=rec.scope,
-                    source_label=rec.source_label,
-                    promoted=rec.promoted,
-                )
-
-        default_var = self.owner_defaults.get((owner_id, group_id))
-        if default_var is not None:
-            head_ref = self.owner_heads.get((owner_id, group_id, default_var))
-            if head_ref is not None:
-                rec = self.skills.get(head_ref)
-                if (
-                    rec is not None
-                    and rec.scope is SkillScope.OWNER
-                    and rec.status is SkillStatus.ACTIVE
-                    and not self._is_blocked(rec)
-                ):
-                    return PreparedSkillCandidate(
-                        skill_ref=rec.ref,
-                        group_id=rec.group_id,
-                        variant_id=rec.variant_id,
-                        scope=rec.scope,
-                        source_label=rec.source_label,
-                        promoted=rec.promoted,
-                    )
-        return None
+        raw = self.promotion_service.promotion_queue(owner_id, source_repo_id)
+        return [self.skills[ref] for ref in raw if not self._is_blocked(ref)]
 
     def prepare_task(
         self, principal: Principal, repo_id: str, *, group_id: str | None = None
     ) -> list[PreparedSkillCandidate]:
-        self._authorize_repo(principal, repo_id)
-        groups = (
-            [group_id]
-            if group_id is not None
-            else sorted({rec.group_id for rec in self.skills.values() if rec.owner_id == principal.owner_id})
+        rp_map = self.repo_policies.snapshot()
+        rp = rp_map.get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
+            return []
+        res = self.skill_service.nominate_for_work_task(
+            owner_id=principal.owner_id,
+            repo_id=repo_id,
+            harness_id=principal.harness_id,
+            description=group_id or "",
+            context_budget_tokens=64000,
         )
+        wire_by_ref = {
+            SkillRef(str(w["id"]), ep, rv, str(w["digest"])): bool(w.get("promoted", False))
+            for w in res.wire_items
+            if isinstance(ep := w.get("revision_epoch"), int) and isinstance(rv := w.get("revision"), int)
+        }
         out: list[PreparedSkillCandidate] = []
-        for grp in groups:
-            cand = self._candidate_for_group(principal.owner_id, repo_id, grp, include_dormant_pinned=True)
-            if cand is not None:
-                out.append(cand)
-        return out
-
-    def create_delivery(
-        self, principal: Principal, repo_id: str, task_id: str, skill_refs: Sequence[SkillRef]
-    ) -> str:
-        self._authorize_repo(principal, repo_id)
-        require_opaque_id(task_id, label="task_id")
-        if not skill_refs:
-            raise BrainError(ErrorCode.INVALID_INPUT, "empty_delivery_refs")
-        nominated = {c.skill_ref for c in self.prepare_task(principal, repo_id)}
-        for ref in skill_refs:
-            rec = self.skills.get(ref)
-            if rec is None or not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
-                raise BrainError(ErrorCode.NOT_FOUND, "not found")
-            if ref not in nominated:
-                raise BrainError(ErrorCode.INVALID_INPUT, f"skill_ref_not_nominated:{ref.skill_id}")
-        self._delivery_seq += 1
-        delivery_id = f"dlv-{self._delivery_seq}"
-        self.deliveries[delivery_id] = (principal.principal_id, repo_id, task_id, tuple(skill_refs))
-        return delivery_id
-
-    def search_knowledge(
-        self, principal: Principal, repo_id: str, query: str = ""
-    ) -> list[PreparedSkillCandidate]:
-        self._authorize_repo(principal, repo_id)
-        q = query.casefold()
-        out: list[PreparedSkillCandidate] = []
-        for rec in sorted(self.skills.values(), key=lambda r: r.ref.sort_key()):
-            if not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
+        for rev in res.selected_revisions:
+            if group_id is not None and rev.family_id != group_id:
                 continue
-            if rec.status is not SkillStatus.ACTIVE or self._is_blocked(rec):
+            if self._is_blocked(rev.ref):
                 continue
-            if q:
-                text = b"".join(r.content for r in rec.resources).decode("utf-8", errors="replace").casefold()
-                if q not in rec.ref.skill_id.casefold() and q not in text:
-                    continue
+            degraded: tuple[str, ...] = ("pinned_variant_dormant",) if rev.status is SkillStatus.DORMANT else ()
             out.append(
                 PreparedSkillCandidate(
-                    skill_ref=rec.ref,
-                    group_id=rec.group_id,
-                    variant_id=rec.variant_id,
-                    scope=rec.scope,
-                    source_label=rec.source_label,
-                    promoted=rec.promoted,
+                    skill_ref=rev.ref,
+                    group_id=rev.family_id,
+                    variant_id=rev.variant_key,
+                    scope=rev.scope,
+                    source_label=rev.source.value,
+                    promoted=wire_by_ref.get(rev.ref, False),
+                    degraded_codes=degraded,
+                )
+            )
+        return out
+
+    def create_delivery(self, principal: Principal, repo_id: str, task_id: str, skill_refs: Sequence[SkillRef]) -> str:
+        rp = self.repo_policies.snapshot().get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
+            raise BrainError(ErrorCode.NOT_FOUND, "unauthorized repo access")
+        if not skill_refs:
+            raise BrainError(ErrorCode.INVALID_INPUT, "empty skill_refs")
+        require_opaque_id(task_id, label="task_id")
+        if self.policy_locked:
+            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+        pins = self.skill_store.list_pins_for_repo(repo_id=repo_id)
+        cands = self.skill_store.list_active_candidates_in_scope(owner_id=principal.owner_id, repo_id=repo_id)
+        cand_refs = {
+            c.ref
+            for c in cands
+            if (c.is_head or c.family_id in pins) and not self._is_blocked(c.ref)
+        }
+        for fam, pref in pins.items():
+            _ = fam
+            rev_p = self.skill_store.read_revision_by_ref(pref)
+            if rev_p is not None and not self._is_blocked(pref):
+                cand_refs.add(pref)
+        selected_revs = []
+        for ref in skill_refs:
+            rev = self.skill_store.read_revision_by_ref(ref)
+            if rev is None or rev.owner_id != principal.owner_id or (
+                rev.scope is SkillScope.PROJECT and rev.repo_key != repo_id
+            ):
+                raise BrainError(ErrorCode.NOT_FOUND, f"skill_not_found:{ref.skill_id}")
+            if ref not in cand_refs or self._is_blocked(ref):
+                raise BrainError(ErrorCode.INVALID_INPUT, f"skill_ref_not_nominated:{ref.skill_id}")
+            selected_revs.append(rev)
+        self._delivery_seq += 1
+        dlv_id = f"dlv-{self._delivery_seq}"
+        with self.rt.store.transaction() as txn:
+            txn.db.execute(
+                "INSERT INTO skill_deliveries (delivery_id, task_id, owner_id, repo_id, checkout_id, "
+                "principal_id, os_name, session_ref, selector_mode, query_text, delivered_at, "
+                "restore_epoch, trust_generation) VALUES (?, ?, ?, ?, 'chk-dlv', ?, 'win32', NULL, "
+                "'local', '', ?, ?, ?)",
+                (
+                    dlv_id,
+                    task_id,
+                    principal.owner_id,
+                    repo_id,
+                    principal.principal_id,
+                    iso_utc(self.now),
+                    self.restore_epoch,
+                    self.trust_generation,
+                ),
+            )
+            for idx, rev in enumerate(selected_revs):
+                txn.db.execute(
+                    "INSERT INTO skill_delivery_items (delivery_id, item_order, skill_id, revision_epoch, "
+                    "revision, digest, family_id, scope, status_at_delivery, read_mode) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'delivery')",
+                    (dlv_id, idx, *rev.ref.as_tuple(), rev.family_id, rev.scope.value, rev.status.value),
+                )
+        self._deliveries_meta[dlv_id] = (principal.principal_id, repo_id, task_id, tuple(skill_refs))
+        return dlv_id
+
+    def search_knowledge(self, principal: Principal, repo_id: str, query: str = "") -> list[PreparedSkillCandidate]:
+        rp = self.repo_policies.snapshot().get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
+            return []
+        res = self.skill_service.search_knowledge(
+            owner_id=principal.owner_id,
+            repo_id=repo_id,
+            harness_id=principal.harness_id,
+            query=query,
+            limit=50,
+        )
+        out: list[PreparedSkillCandidate] = []
+        raw_items = res.get("items")
+        if raw_items is None:
+            return []
+        assert isinstance(raw_items, (list, tuple))
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            ep_raw = item["revision_epoch"]
+            rev_raw = item["revision"]
+            assert isinstance(ep_raw, int) and isinstance(rev_raw, int)
+            ref = SkillRef(str(item["artifact_id"]), ep_raw, rev_raw, str(item["digest"]))
+            if self._is_blocked(ref):
+                continue
+            out.append(
+                PreparedSkillCandidate(
+                    skill_ref=ref,
+                    group_id=str(item["family_id"]),
+                    variant_id=str(item["variant_id"]),
+                    scope=SkillScope(str(item["scope"])),
+                    source_label=str(item["source"]),
+                    promoted=bool(item.get("promoted", False)),
                 )
             )
         return out
@@ -2494,147 +1187,129 @@ class FixturePromotionStore:
         task_id: str | None = None,
         now: datetime | None = None,
     ) -> ReadSkillResult:
-        served_at = now if now is not None else self.now
-        if served_at.tzinfo is None or served_at.utcoffset() is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "aware UTC datetime required")
-        self._authorize_repo(principal, repo_id)
-        if skill_ref is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "missing_skill_ref")
-        rec = self.skills.get(skill_ref)
-        if rec is None or not self._is_visible_in_repo(rec, principal.owner_id, repo_id):
+        eff_now = now or self.now
+        rp = self.repo_policies.snapshot().get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if self.policy_locked:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "policy_locked")
+        if skill_ref is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing skill_ref")
         read_mode: Literal["delivery", "explicit"] = "delivery" if delivery_id is not None else "explicit"
+        rev = self.skill_store.read_revision_by_ref(skill_ref)
+        if rev is None or rev.owner_id != principal.owner_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if rev.scope is SkillScope.PROJECT and rev.repo_key != repo_id:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
         if delivery_id is not None:
-            dlv = self.deliveries.get(delivery_id)
-            if dlv is None:
-                raise BrainError(ErrorCode.NOT_FOUND, "not found")
-            d_principal, d_repo, d_task, nominated = dlv
+            dlv = self.skill_store.read_skill_delivery_item(delivery_id=delivery_id, ref=skill_ref)
             if (
-                d_principal != principal.principal_id
-                or d_repo != repo_id
-                or task_id is None
-                or d_task != task_id
-                or skill_ref not in nominated
+                dlv is None
+                or dlv.repo_id != repo_id
+                or dlv.principal_id != principal.principal_id
+                or dlv.task_id != task_id
             ):
                 raise BrainError(ErrorCode.NOT_FOUND, "not found")
-            if self._is_blocked(rec):
-                return ReadSkillResult(
-                    status="redacted",
-                    skill_ref=skill_ref,
-                    scope=rec.scope,
-                    source_label=rec.source_label,
-                    promoted=rec.promoted,
-                    resources={},
-                    read_mode=read_mode,
-                )
-            cand = self._candidate_for_group(principal.owner_id, repo_id, rec.group_id, include_dormant_pinned=True)
-            if cand is None or cand.skill_ref != skill_ref:
-                return ReadSkillResult(
-                    status="no_longer_eligible",
-                    skill_ref=skill_ref,
-                    scope=rec.scope,
-                    source_label=rec.source_label,
-                    promoted=rec.promoted,
-                    resources={},
-                    read_mode=read_mode,
-                )
-        if self._is_blocked(rec):
-            return ReadSkillResult(
-                status="redacted",
-                skill_ref=skill_ref,
-                scope=rec.scope,
-                source_label=rec.source_label,
-                promoted=rec.promoted,
-                resources={},
-                read_mode=read_mode,
+        if (
+            self.rt.policy.is_skill_revoked(
+                skill_id=skill_ref.skill_id,
+                revision_epoch=skill_ref.revision_epoch,
+                revision=skill_ref.revision,
+                digest=skill_ref.digest,
             )
+            or self.rt.policy.is_quarantined(skill_ref.digest)
+            or self.rt.policy.is_quarantined(rev.l1_ref)
+            or any(self.rt.policy.is_quarantined(m.digest) for m in rev.resources)
+            or self._restrictions.has_restricted_record(skill_ref, self.skill_store)
+            or has_restricted_skill_lineage(self.skill_store, skill_ref, restrictions=self._restrictions)
+        ):
+            return ReadSkillResult(status="redacted", skill_ref=skill_ref, read_mode=read_mode)
+        if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        if read_mode == "delivery":
+            eligible_now = {c.skill_ref for c in self.prepare_task(principal, repo_id)}
+            if skill_ref not in eligible_now:
+                return ReadSkillResult(status="no_longer_eligible", skill_ref=skill_ref, read_mode="delivery")
+        md_bytes, res_map = self.skill_store.read_revision_content(skill_ref, now=eff_now, include_resources=True)
+        payload: dict[str, bytes] = {"SKILL.md": md_bytes, **res_map}
         self._receipt_seq += 1
-        served_receipt_id = f"rcpt-{self._receipt_seq}"
-        self.issued_served_receipts[served_receipt_id] = ServedReceiptRecord(
-            served_receipt_id=served_receipt_id,
+        rcpt_id = f"rcpt-{self._receipt_seq}"
+        resolved_task = task_id or (
+            self._deliveries_meta[delivery_id][2] if delivery_id in self._deliveries_meta else None
+        )
+        with self.rt.store.transaction() as txn:
+            txn.db.execute(
+                "INSERT INTO artifact_send_attempt (id, logical_result_id, principal_id, task_id, artifact_id, "
+                "revision, digests_json, state, artifact_kind, revision_epoch, artifact_digest, "
+                "delivery_id, read_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, '[]', 'served_only', 'skill', ?, ?, ?, ?)",
+                (
+                    rcpt_id,
+                    f"get-{new_id()}",
+                    principal.principal_id,
+                    resolved_task or "task-explicit",
+                    skill_ref.skill_id,
+                    skill_ref.revision,
+                    skill_ref.revision_epoch,
+                    skill_ref.digest,
+                    delivery_id,
+                    read_mode,
+                ),
+            )
+            if read_mode == "delivery" and rev.scope is SkillScope.OWNER and rev.status is SkillStatus.ACTIVE:
+                now_s = iso_utc(eff_now)
+                txn.db.execute(
+                    f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) "
+                    "VALUES (?, ?, ?, 'active', ?, NULL, NULL, NULL, ?) "
+                    "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+                    "last_activity_at = CASE WHEN excluded.last_activity_at > "
+                    "skill_dormant_states.last_activity_at "
+                    "THEN excluded.last_activity_at ELSE skill_dormant_states.last_activity_at END, "
+                    "updated_at = excluded.updated_at "
+                    "WHERE skill_dormant_states.status = 'active'",
+                    (rev.owner_id, rev.family_id, rev.variant_key, now_s, now_s),
+                )
+                self._dormancy_refreshed_receipts.add(rcpt_id)
+        self._issued_receipts[rcpt_id] = ServedReceiptRecord(
+            served_receipt_id=rcpt_id,
             delivery_id=delivery_id,
             principal_id=principal.principal_id,
             repo_id=repo_id,
-            task_id=task_id,
+            task_id=resolved_task,
             skill_ref=skill_ref,
-            issued_after_usage_index=len(self.usage_events),
-            served_at=served_at,
+            issued_after_usage_index=len(self._usage_events) - 1,
+            served_at=eff_now,
             read_mode=read_mode,
-            issued_scope=rec.scope,
-            issued_status=rec.status,
+            issued_scope=rev.scope,
+            issued_status=rev.status,
         )
-        if (
-            read_mode == "delivery"
-            and rec.scope is SkillScope.OWNER
-            and rec.status is SkillStatus.ACTIVE
-        ):
-            self.dormancy_refreshed_receipts.add(served_receipt_id)
-            key = (rec.owner_id, rec.group_id, rec.variant_id)
-            prev = self.variant_activity.get(key)
-            if prev is None or served_at > prev:
-                self.variant_activity[key] = served_at
+        promoted = skill_ref in self.rt.policy.list_committed_promoted_skill_refs(rev.owner_id)
         return ReadSkillResult(
             status="ok",
             skill_ref=skill_ref,
-            scope=rec.scope,
-            source_label=rec.source_label,
-            promoted=rec.promoted,
-            resources={r.name: r.content for r in rec.resources},
+            scope=rev.scope,
+            source_label=rev.source.value,
+            promoted=promoted,
+            resources=payload,
             read_mode=read_mode,
-            served_receipt_id=served_receipt_id,
+            served_receipt_id=rcpt_id,
         )
 
     def read_evidence(self, principal: Principal, repo_id: str, evidence_id: str) -> EvidenceRecord:
-        self._authorize_repo(principal, repo_id)
-        ev = self.evidences.get(evidence_id)
-        if ev is None or ev.owner_id != principal.owner_id or ev.repo_id != repo_id:
+        rp = self.repo_policies.snapshot().get(repo_id)
+        if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in self.grants:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        if evidence_id in self.revoked_evidence_ids or ev.digest in self.quarantined_digests:
-            raise BrainError(ErrorCode.QUARANTINED, "quarantined")
+        if evidence_id in self.revoked_evidence_ids:
+            raise BrainError(ErrorCode.QUARANTINED, "evidence_revoked")
+        ev_id, _ep, _tsk, dig, _cas_bytes = self.promotion_service.read_private_evidence(
+            principal=principal, repo_id=repo_id, evidence_id=evidence_id
+        )
+        if self.rt.policy.is_quarantined(dig):
+            raise BrainError(ErrorCode.QUARANTINED, "evidence_quarantined")
+        ev = self._evidences_meta.get(ev_id)
+        if ev is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "evidence not found")
         return ev
-
-    def _validate_promotion_item(
-        self,
-        item: CanonicalPromotionItem,
-        manifest: CanonicalPromotionManifest,
-        forbidden_idents: frozenset[str],
-    ) -> SkillVersionRecord:
-        sid = item.skill_ref.skill_id
-        rec = self.skills.get(item.skill_ref)
-        if rec is None:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"skill_ref_missing_or_epoch_changed:{sid}")
-        if rec.owner_id != manifest.owner_id:
-            raise BrainError(ErrorCode.NOT_FOUND, f"wrong_owner:{sid}")
-        if rec.source_repo_id != manifest.source_repo_id:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"source_repo_mismatch:{sid}")
-        if rec.scope is not SkillScope.PROJECT:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"invalid_skill_scope:{sid}")
-        if rec.status is not SkillStatus.ACTIVE:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"skill_not_active:{sid}")
-        if rec.group_id != item.group_id or rec.variant_id != item.variant_id:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"group_or_variant_mismatch:{sid}")
-        head_key = (rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)
-        if self.project_heads.get(head_key) != rec.ref:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"source_head_revision_changed:{sid}")
-        if any(r.executable or r.command_reference for r in rec.resources):
-            raise BrainError(ErrorCode.INVALID_INPUT, f"unactivated_scripted_resource:{sid}")
-        if rec.closure_digests() != item.closure_resource_digests:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"resource_closure_changed:{sid}")
-        if compute_skill_version_digest(rec.ref.skill_id, rec.resources) != rec.ref.digest:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"resource_bytes_modified:{sid}")
-        if self._is_revoked(rec):
-            raise BrainError(ErrorCode.QUARANTINED, f"skill_revoked:{sid}")
-        if self._is_quarantined(rec):
-            raise BrainError(ErrorCode.QUARANTINED, f"resource_quarantined:{sid}")
-        if self._has_restricted_lineage(rec):
-            raise BrainError(ErrorCode.QUARANTINED, f"lineage_restricted:{sid}")
-        cur_owner_head = self.owner_heads.get((manifest.owner_id, item.group_id, item.variant_id))
-        if cur_owner_head != item.expected_owner_head_ref:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"owner_head_mismatch:{sid}")
-        hits = check_project_content(rec.resources, forbidden_identifiers=forbidden_idents)
-        if hits:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
-        return rec
 
     def commit_batch_promotion(
         self,
@@ -2646,129 +1321,30 @@ class FixturePromotionStore:
         *,
         now: datetime,
     ) -> BatchPromotionResult:
-        self._require_operator(principal, manifest.owner_id)
-        if self.policy_locked:
-            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-        if manifest.store_id != self.store_id:
-            raise BrainError(ErrorCode.INVALID_INPUT, "manifest_store_id_mismatch")
-        if manifest.schema_version != PROMOTION_MANIFEST_SCHEMA_VERSION:
-            raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "unsupported_manifest_schema_version")
-        if manifest.target_scope is not SkillScope.OWNER:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid_target_scope")
-        if not manifest.items:
-            raise BrainError(ErrorCode.INVALID_INPUT, "empty_promotion_batch")
-        if len({item.skill_ref.skill_id for item in manifest.items}) != len(manifest.items):
-            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate_skill_id_in_batch")
-        if len({(item.group_id, item.variant_id) for item in manifest.items}) != len(manifest.items):
-            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate_group_variant_in_batch")
-
-        expected_msg = build_promotion_approval_message(
-            manifest,
-            trust_generation=self.trust_generation,
-            nonce=approval.nonce,
-            expires_at=approval.expires_at,
+        _grant, refs = _with_now_ctx(
+            self.clock,
+            now,
+            lambda: self.promotion_service.commit_batch_promotion(
+                actor=principal,
+                manifest=manifest,
+                approval=approval,
+                signer_id=signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                signature=signature,
+                now=now,
+            ),
         )
-        self._verify_signed_approval(
-            owner_id=manifest.owner_id,
-            approval=approval,
-            expected_subject_id=manifest.manifest_digest(),
-            expected_action=ApprovalAction.SKILL_PROMOTE,
-            expected_resource_digests=expected_msg.resource_digests,
-            expected_risk_level=expected_msg.risk_level,
-            signer_id=signer_id,
-            signature=signature,
-            now=now,
-        )
-
-        rp = self.repo_policies.get(manifest.source_repo_id)
-        if rp is None or rp.owner_id != manifest.owner_id or not rp.manual_submission_enabled:
-            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "repo_policy_disabled")
-
-        forbidden_idents = self._forbidden_identifiers(manifest.owner_id)
-        validated: list[SkillVersionRecord] = [
-            self._validate_promotion_item(item, manifest, forbidden_idents) for item in manifest.items
-        ]
-
-        # Atomic commit: all validations passed, now apply all mutations together.
-        self.consumed_nonces.add(approval.nonce)
-        promoted_refs: list[SkillRef] = []
-        updated_heads: dict[tuple[str, str], SkillRef] = {}
-        for rec in validated:
-            promoted_rec = replace(rec, scope=SkillScope.OWNER)
-            self.skills[rec.ref] = promoted_rec
-            head_key = (manifest.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id)
-            if self.project_heads.get(head_key) == rec.ref:
-                del self.project_heads[head_key]
-            self.owner_heads[(manifest.owner_id, rec.group_id, rec.variant_id)] = rec.ref
-            self.variant_activity[(manifest.owner_id, rec.group_id, rec.variant_id)] = now
-            if (manifest.owner_id, rec.group_id) not in self.owner_defaults:
-                self.owner_defaults[(manifest.owner_id, rec.group_id)] = rec.variant_id
-            promoted_refs.append(rec.ref)
-            updated_heads[(rec.group_id, rec.variant_id)] = rec.ref
-
+        heads = {
+            (r.family_id, r.variant_key): r.ref
+            for r in self.skill_store.list_scope_head_rows(
+                owner_id=manifest.owner_id, scope=SkillScope.OWNER, repo_key=""
+            )
+        }
         return BatchPromotionResult(
             manifest_digest=manifest.manifest_digest(),
-            promoted_refs=tuple(promoted_refs),
-            owner_heads=updated_heads,
+            promoted_refs=refs,
+            owner_heads=heads,
         )
-
-    def _ensure_merge_target_unused(self, owner_id: str, group_id: str, new_variant_id: str, new_skill_id: str) -> None:
-        if self.owner_defaults.get((owner_id, group_id)) == new_variant_id:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
-        if any(o == owner_id and g == group_id and v == new_variant_id for (o, g, v) in self.owner_heads):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
-        if any(o == owner_id and g == group_id and v == new_variant_id for (o, _r, g, v) in self.project_heads):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
-        if any(
-            rec.owner_id == owner_id and rec.group_id == group_id and rec.variant_id == new_variant_id
-            for rec in self.skills.values()
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_variant_already_exists")
-        if any(rec.ref.skill_id == new_skill_id for rec in self.skills.values()):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_target_skill_id_already_exists")
-
-    def _validate_merge_sources(
-        self,
-        owner_id: str,
-        group_id: str,
-        ref_a: SkillRef,
-        ref_b: SkillRef,
-        *,
-        missing_as_not_found: bool,
-    ) -> tuple[SkillVersionRecord, SkillVersionRecord]:
-        var_a = self.skills.get(ref_a)
-        var_b = self.skills.get(ref_b)
-        if (
-            var_a is None
-            or var_b is None
-            or var_a.owner_id != owner_id
-            or var_b.owner_id != owner_id
-            or var_a.group_id != group_id
-            or var_b.group_id != group_id
-        ):
-            if missing_as_not_found:
-                raise BrainError(ErrorCode.NOT_FOUND, "merge source variant not found")
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_not_active_owner")
-        if (
-            var_a.scope is not SkillScope.OWNER
-            or var_b.scope is not SkillScope.OWNER
-            or var_a.status is not SkillStatus.ACTIVE
-            or var_b.status is not SkillStatus.ACTIVE
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_not_active_owner")
-        if (
-            self.owner_heads.get((owner_id, group_id, var_a.variant_id)) != var_a.ref
-            or self.owner_heads.get((owner_id, group_id, var_b.variant_id)) != var_b.ref
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_source_head_changed")
-        if (
-            self._is_quarantined_or_revoked(var_a)
-            or self._is_quarantined_or_revoked(var_b)
-            or self._has_restricted_lineage(var_a)
-            or self._has_restricted_lineage(var_b)
-        ):
-            raise BrainError(ErrorCode.QUARANTINED, "merge_source_quarantined_or_restricted")
-        return var_a, var_b
 
     def propose_variant_merge(
         self,
@@ -2783,62 +1359,18 @@ class FixturePromotionStore:
         new_variant_id: str,
         merged_resources: Sequence[SkillResource],
     ) -> VariantMergeProposal:
-        self._require_operator(principal, owner_id)
-        var_a, var_b = self._validate_merge_sources(
-            owner_id, group_id, variant_a_ref, variant_b_ref, missing_as_not_found=True
-        )
-        if var_a.variant_id == var_b.variant_id:
-            raise BrainError(ErrorCode.INVALID_INPUT, "merge requires distinct variants")
-        req_skill_id = require_opaque_id(new_skill_id, label="new_skill_id")
-        req_variant_id = require_opaque_id(new_variant_id, label="new_variant_id")
-        self._ensure_merge_target_unused(owner_id, group_id, req_variant_id, req_skill_id)
-        if not merged_resources:
-            raise BrainError(ErrorCode.INVALID_INPUT, "empty merged resources")
-        if any(r.executable or r.command_reference for r in merged_resources):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
-        hits = check_project_content(merged_resources, forbidden_identifiers=self._forbidden_identifiers(owner_id))
-        if hits:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
-
-        merged_tuple = tuple(merged_resources)
-        merged_ref_digest = compute_skill_version_digest(req_skill_id, merged_tuple)
-        self._check_merged_output_quarantined(merged_ref_digest, merged_tuple)
-        proposal = VariantMergeProposal(
+        return self.promotion_service.propose_variant_merge(
+            actor=principal,
             proposal_id=proposal_id,
             owner_id=owner_id,
             group_id=group_id,
-            source_variant_a=variant_a_ref,
-            source_variant_b=variant_b_ref,
-            new_skill_id=req_skill_id,
-            new_variant_id=req_variant_id,
-            merged_resources=merged_tuple,
-            merged_ref_digest=merged_ref_digest,
-            closure_resource_digests=compute_skill_closure_digests(merged_tuple),
-            diff_vs_a=_render_resource_diff(var_a, merged_tuple, var_a.variant_id),
-            diff_vs_b=_render_resource_diff(var_b, merged_tuple, var_b.variant_id),
-            merged_lineage=frozenset(var_a.lineage | var_b.lineage),
-            status="pending_review",
+            variant_a_ref=variant_a_ref,
+            variant_b_ref=variant_b_ref,
+            new_skill_id=new_skill_id,
+            new_variant_id=new_variant_id,
+            merged_resources=merged_resources,
+            now=self.now,
         )
-        self.merge_proposals[proposal_id] = proposal
-        return proposal
-
-    def _check_merged_output_quarantined(
-        self,
-        merged_ref_digest: str,
-        merged_resources: Sequence[SkillResource],
-        *,
-        candidate_ref: SkillRef | None = None,
-    ) -> None:
-        if (
-            (
-                candidate_ref is not None
-                and (candidate_ref in self.revoked_skill_refs or candidate_ref.digest in self.revoked_skill_digests)
-            )
-            or merged_ref_digest in self.revoked_skill_digests
-            or merged_ref_digest in self.quarantined_digests
-            or any(r.digest in self.quarantined_digests for r in merged_resources)
-        ):
-            raise BrainError(ErrorCode.QUARANTINED, "merged_output_quarantined")
 
     def approve_variant_merge(
         self,
@@ -2850,131 +1382,31 @@ class FixturePromotionStore:
         *,
         now: datetime,
     ) -> SkillVersionRecord:
-        prop = self.merge_proposals.get(proposal_id)
-        if prop is None or prop.owner_id != principal.owner_id:
-            raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        self._require_operator(principal, prop.owner_id)
-        if self.policy_locked:
-            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-        if prop.status != "pending_review":
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
+        rev_row = _with_now_ctx(
+            self.clock,
+            now,
+            lambda: self.promotion_service.approve_variant_merge(
+                actor=principal,
+                proposal_id=proposal_id,
+                approval=approval,
+                signer_id=signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                signature=signature,
+                now=now,
+            ),
+        )
+        return self.skills[rev_row.ref]
 
-        expected_msg = build_variant_merge_approval_message(
-            self.store_id,
-            prop,
-            trust_generation=self.trust_generation,
-            nonce=approval.nonce,
-            expires_at=approval.expires_at,
-        )
-        self._verify_signed_approval(
-            owner_id=prop.owner_id,
-            approval=approval,
-            expected_subject_id=prop.proposal_digest(),
-            expected_action=ApprovalAction.SKILL_PROMOTE,
-            expected_resource_digests=expected_msg.resource_digests,
-            expected_risk_level=expected_msg.risk_level,
-            signer_id=signer_id,
-            signature=signature,
-            now=now,
-        )
-
-        self._ensure_merge_target_unused(prop.owner_id, prop.group_id, prop.new_variant_id, prop.new_skill_id)
-        var_a, var_b = self._validate_merge_sources(
-            prop.owner_id, prop.group_id, prop.source_variant_a, prop.source_variant_b, missing_as_not_found=False
-        )
-        if any(r.executable or r.command_reference for r in prop.merged_resources):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
-        if compute_skill_closure_digests(prop.merged_resources) != prop.closure_resource_digests:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_closure_mismatch")
-        if compute_skill_version_digest(prop.new_skill_id, prop.merged_resources) != prop.merged_ref_digest:
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_resources_tampered")
-        candidate_ref = SkillRef(
-            skill_id=prop.new_skill_id,
-            revision_epoch=self.restore_epoch,
-            revision=1,
-            digest=prop.merged_ref_digest,
-        )
-        self._check_merged_output_quarantined(
-            prop.merged_ref_digest, prop.merged_resources, candidate_ref=candidate_ref
-        )
-        if prop.merged_lineage != frozenset(var_a.lineage | var_b.lineage):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_lineage_mismatch")
-        hits = check_project_content(
-            prop.merged_resources, forbidden_identifiers=self._forbidden_identifiers(prop.owner_id)
-        )
-        if hits:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
-
-        self.consumed_nonces.add(approval.nonce)
-        merged_ref = SkillRef(
-            skill_id=prop.new_skill_id,
-            revision_epoch=self.restore_epoch,
-            revision=1,
-            digest=prop.merged_ref_digest,
-        )
-        merged_rec = SkillVersionRecord(
-            ref=merged_ref,
-            owner_id=prop.owner_id,
-            source_repo_id=var_a.source_repo_id,
-            group_id=prop.group_id,
-            variant_id=prop.new_variant_id,
-            scope=SkillScope.OWNER,
-            status=SkillStatus.ACTIVE,
-            resources=prop.merged_resources,
-            lineage=prop.merged_lineage,
-            parent_refs=(prop.source_variant_a, prop.source_variant_b),
-        )
-        self.merge_proposals[proposal_id] = replace(prop, status="approved")
-        self.add_skill(merged_rec, set_project_head=False, set_owner_head=True)
-        return merged_rec
-
-    def _verify_receipt_binding(
-        self, ev: SkillUsageEvent, usage_idx: int
-    ) -> tuple[ServedReceiptRecord, SkillVersionRecord] | None:
-        if usage_idx not in self.authenticated_usage_indices:
-            return None
-        if ev.channel != "mcp_delivery" or not ev.task_id.strip():
-            return None
-        if not ev.has_served_receipt or not ev.served_receipt_id or ev.delivery_id is None or not ev.principal_id:
-            return None
-        rcpt = self.issued_served_receipts.get(ev.served_receipt_id)
-        if (
-            rcpt is None
-            or rcpt.read_mode != "delivery"
-            or rcpt.delivery_id is None
-            or rcpt.delivery_id != ev.delivery_id
-            or rcpt.principal_id != ev.principal_id
-            or rcpt.repo_id != ev.repo_id
-            or rcpt.task_id != ev.task_id
-            or rcpt.skill_ref != ev.skill_ref
-            or usage_idx < rcpt.issued_after_usage_index
-            or ev.observed_at < rcpt.served_at
-        ):
-            return None
-        rp = self.repo_policies.get(ev.repo_id)
-        if rp is None or rp.owner_id != ev.owner_id:
-            return None
-        rec = self.skills.get(ev.skill_ref)
-        if (
-            rec is None
-            or rec.owner_id != ev.owner_id
-            or rec.group_id != ev.group_id
-            or rec.variant_id != ev.variant_id
-            or rec.status is not SkillStatus.ACTIVE
-            or self._is_blocked(rec)
-        ):
-            return None
-        return rcpt, rec
-
-    def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> None:
-        rp = self.repo_policies.get(event.repo_id)
+    def record_usage(self, event: SkillUsageEvent, *, principal: Principal | None = None) -> bool:
+        rp = self.repo_policies.snapshot().get(event.repo_id)
+        reg_p = self.registered_principals.get(principal.principal_id) if principal is not None else None
         auth_principal_id: str | None = (
             principal.principal_id
             if (
                 principal is not None
                 and bool(event.principal_id)
                 and event.principal_id == principal.principal_id
-                and self.registered_principals.get(principal.principal_id) == principal
+                and reg_p == principal
                 and principal.owner_id == event.owner_id
                 and rp is not None
                 and rp.owner_id == principal.owner_id
@@ -2982,97 +1414,203 @@ class FixturePromotionStore:
             )
             else None
         )
-        if auth_principal_id is not None:
-            dedup_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
-            if dedup_key in self.recorded_usage_event_keys:
-                return
-            self.recorded_usage_event_keys.add(dedup_key)
-        usage_idx = len(self.usage_events)
-        self.usage_events.append(event)
-        if event.channel != "mcp_delivery" or auth_principal_id is None:
-            return
-        self.authenticated_usage_indices.add(usage_idx)
-        verified = self._verify_receipt_binding(event, usage_idx)
-        if verified is None:
-            return
-        rcpt, rec = verified
-        if (
-            rcpt.issued_scope is SkillScope.OWNER
-            and rcpt.issued_status is SkillStatus.ACTIVE
-            and rec.scope is SkillScope.OWNER
-        ):
-            self.admitted_owner_delivery_indices.add(usage_idx)
-            if rcpt.served_receipt_id not in self.dormancy_refreshed_receipts:
-                self.dormancy_refreshed_receipts.add(rcpt.served_receipt_id)
-                key = (event.owner_id, event.group_id, event.variant_id)
-                prev = self.variant_activity.get(key)
-                if prev is None or rcpt.served_at > prev:
-                    self.variant_activity[key] = rcpt.served_at
-        elif (
-            rcpt.issued_scope is SkillScope.PROJECT
-            and rcpt.issued_status is SkillStatus.ACTIVE
-            and rec.scope is SkillScope.PROJECT
-        ):
-            proj_head = self.project_heads.get((rec.owner_id, rec.source_repo_id, rec.group_id, rec.variant_id))
-            if (
-                event.repo_id == rec.source_repo_id
-                and proj_head == rec.ref
-                and event.has_read_ack
-                and event.read_ack_id
-                and event.task_succeeded
-                and rcpt.served_receipt_id not in self.consumed_project_ack_receipts
-                and event.read_ack_id not in self.consumed_project_ack_ids
-            ):
-                self.consumed_project_ack_receipts.add(rcpt.served_receipt_id)
-                self.consumed_project_ack_ids.add(event.read_ack_id)
-                self.skills[rec.ref] = replace(rec, reuse_read_ack_count=rec.reuse_read_ack_count + 1)
-
-    def _valid_read_ack_events(
-        self, owner_id: str, group_id: str, variant_id: str, *, expected_ref: SkillRef | None = None
-    ) -> list[SkillUsageEvent]:
-        head_ref = expected_ref or self.owner_heads.get((owner_id, group_id, variant_id))
-        if head_ref is None:
-            return []
-        rec = self.skills.get(head_ref)
-        if rec is None or rec.scope is not SkillScope.OWNER or rec.status is not SkillStatus.ACTIVE:
-            return []
-        if self._is_blocked(rec):
-            return []
-        seen_receipts: set[str] = set()
-        seen_acks: set[str] = set()
-        valid: list[SkillUsageEvent] = []
-        for usage_idx, ev in enumerate(self.usage_events):
-            if (
-                usage_idx not in self.admitted_owner_delivery_indices
-                or not ev.has_read_ack
-                or not ev.served_receipt_id
-                or not ev.read_ack_id
-            ):
-                continue
-            if ev.served_receipt_id in seen_receipts or ev.read_ack_id in seen_acks:
-                continue
-            seen_receipts.add(ev.served_receipt_id)
-            seen_acks.add(ev.read_ack_id)
-            if (
-                ev.owner_id != owner_id
-                or ev.group_id != group_id
-                or ev.variant_id != variant_id
-                or ev.skill_ref != head_ref
-            ):
-                continue
-            valid.append(ev)
-        return valid
-
-    @staticmethod
-    def _is_threshold_config_compatible(
-        proposed: DefaultThresholdConfig, live: DefaultThresholdConfig
-    ) -> bool:
-        return (
-            proposed.min_read_acks >= live.min_read_acks
-            and proposed.min_distinct_repos >= live.min_distinct_repos
-            and proposed.min_distinct_tasks_single_repo >= live.min_distinct_tasks_single_repo
-            and (not live.require_non_inferior_success_rate or proposed.require_non_inferior_success_rate)
+        local_observer_ok = (
+            event.channel == "local_file"
+            and principal is None
+            and event.principal_id is None
+            and rp is not None
+            and rp.owner_id == event.owner_id
         )
+        if auth_principal_id is not None:
+            ev_key = (event.owner_id, event.repo_id, auth_principal_id, event.event_id)
+            if ev_key in self._recorded_usage_event_keys:
+                return False
+            self._recorded_usage_event_keys.add(ev_key)
+        idx = len(self._usage_events)
+        self._usage_events.append(event)
+        rev = self.skill_store.read_revision_by_ref(event.skill_ref)
+        if rev is None:
+            return False
+        if auth_principal_id is None or principal is None:
+            if not local_observer_ok:
+                return False
+            with self.rt.store.transaction() as txn:
+                txn.db.execute(
+                    "INSERT INTO skill_usage (usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, "
+                    "os_name, session_ref, task_id, skill_id, revision_epoch, revision, digest, level, read_mode, "
+                    "served_receipt_id, outcome_id, local_file_excluded, updated_at) "
+                    "VALUES (?, ?, '__local_file__', ?, ?, 'local', 'win32', NULL, ?, ?, ?, ?, ?, "
+                    "'declared_applied', 'local_file', NULL, NULL, 1, ?)",
+                    (
+                        new_id(),
+                        event.delivery_id or f"local-{new_id()}",
+                        event.owner_id,
+                        event.repo_id,
+                        event.task_id,
+                        *event.skill_ref.as_tuple(),
+                        iso_utc(event.observed_at),
+                    ),
+                )
+            return False
+
+        dormant_at_record = rev.status is not SkillStatus.ACTIVE or self._is_blocked(event.skill_ref)
+        admitted_delivery = False
+        admitted_project_ack = False
+        rcpt: ServedReceiptRecord | None = None
+        if event.channel == "mcp_delivery":
+            self._authenticated_usage_indices.add(idx)
+            rcpt = self._issued_receipts.get(event.served_receipt_id or "")
+            dlv = self._deliveries_meta.get(event.delivery_id or "") if event.delivery_id is not None else None
+            dlv_valid = (event.delivery_id is None and (rcpt is None or rcpt.delivery_id is None)) or (
+                dlv is not None
+                and dlv[0] == auth_principal_id
+                and dlv[1] == event.repo_id
+                and dlv[2] == event.task_id
+                and event.skill_ref in dlv[3]
+            )
+            receipt_ok = (
+                not dormant_at_record
+                and isinstance(event.task_id, str)
+                and bool(event.task_id.strip())
+                and event.has_served_receipt
+                and rcpt is not None
+                and rcpt.read_mode == "delivery"
+                and rcpt.issued_status is SkillStatus.ACTIVE
+                and rcpt.principal_id == auth_principal_id
+                and rcpt.repo_id == event.repo_id
+                and rcpt.skill_ref == event.skill_ref
+                and rcpt.issued_after_usage_index < idx
+                and event.observed_at >= rcpt.served_at
+                and (rcpt.delivery_id is None or event.delivery_id == rcpt.delivery_id)
+                and (rcpt.task_id is None or event.task_id == rcpt.task_id)
+                and dlv_valid
+            )
+            if receipt_ok and rcpt is not None:
+                if rcpt.issued_scope is SkillScope.OWNER and rev.scope is SkillScope.OWNER:
+                    self._admitted_owner_delivery_indices.add(idx)
+                    if rcpt.served_receipt_id not in self._dormancy_refreshed_receipts:
+                        self._dormancy_refreshed_receipts.add(rcpt.served_receipt_id)
+                    if (
+                        event.has_read_ack
+                        and isinstance(event.read_ack_id, str)
+                        and event.read_ack_id
+                        and not self.rt.store._query_ack_seen(rcpt.served_receipt_id, event.read_ack_id)
+                        if hasattr(self.rt.store, "_query_ack_seen")
+                        else (event.has_read_ack and isinstance(event.read_ack_id, str) and bool(event.read_ack_id))
+                    ):
+                        admitted_delivery = True
+                elif rcpt.issued_scope is SkillScope.PROJECT and rev.scope is SkillScope.PROJECT:
+                    proj_head = self.project_heads.get((rev.owner_id, rev.repo_key, rev.family_id, rev.variant_key))
+                    if (
+                        event.repo_id == rev.repo_key
+                        and proj_head == rev.ref
+                        and event.has_read_ack
+                        and isinstance(event.read_ack_id, str)
+                        and event.read_ack_id
+                        and event.task_succeeded
+                        and rcpt.served_receipt_id not in self._consumed_project_ack_receipts
+                        and event.read_ack_id not in self._consumed_project_ack_ids
+                    ):
+                        self._consumed_project_ack_receipts.add(rcpt.served_receipt_id)
+                        self._consumed_project_ack_ids.add(event.read_ack_id)
+                        admitted_project_ack = True
+                        admitted_delivery = True
+                        if event.skill_ref in self._skill_meta:
+                            sr, ln, ei, pr, ac, sl = self._skill_meta[event.skill_ref]
+                            self._skill_meta[event.skill_ref] = (sr, ln, ei, pr, ac + 1, sl)
+
+        det: dict[str, object] = {
+            "channel": event.channel,
+            "read_mode": "explicit" if event.channel == "mcp_explicit" else "delivery",
+            "outcome": "success" if event.task_succeeded else "failure",
+            "task_id": event.task_id,
+            "has_read_ack": admitted_delivery,
+            "admitted": admitted_delivery,
+            "dormant_at_record": dormant_at_record,
+        }
+        with self.rt.store.transaction() as txn:
+            if admitted_delivery and rcpt is not None and event.read_ack_id is not None:
+                existing_ack = txn.db.execute(
+                    "SELECT 1 FROM artifact_read_ack WHERE served_receipt_id = ? OR id = ?",
+                    (rcpt.served_receipt_id, event.read_ack_id),
+                ).fetchone()
+                if existing_ack is None:
+                    txn.db.execute(
+                        "INSERT INTO artifact_read_ack "
+                        "(id, served_receipt_id, principal_id, task_id, revision, digests_json, "
+                        "artifact_id, revision_epoch) VALUES (?, ?, ?, ?, ?, '[]', ?, ?)",
+                        (
+                            event.read_ack_id,
+                            rcpt.served_receipt_id,
+                            principal.principal_id,
+                            event.task_id,
+                            rev.ref.revision,
+                            rev.ref.skill_id,
+                            rev.ref.revision_epoch,
+                        ),
+                    )
+            if (
+                rcpt is not None
+                and rcpt.issued_scope is SkillScope.OWNER
+                and rev.scope is SkillScope.OWNER
+                and idx in self._admitted_owner_delivery_indices
+            ):
+                now_s = iso_utc(rcpt.served_at)
+                txn.db.execute(
+                    f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) "
+                    "VALUES (?, ?, ?, 'active', ?, NULL, NULL, NULL, ?) "
+                    "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+                    "last_activity_at = CASE WHEN excluded.last_activity_at > skill_dormant_states.last_activity_at "
+                    "THEN excluded.last_activity_at ELSE skill_dormant_states.last_activity_at END, "
+                    "updated_at = excluded.updated_at WHERE skill_dormant_states.status = 'active'",
+                    (rev.owner_id, rev.family_id, rev.variant_key, now_s, now_s),
+                )
+            elif event.channel == "local_file":
+                txn.db.execute(
+                    "INSERT INTO skill_usage (usage_id, delivery_id, principal_id, owner_id, repo_id, harness_id, "
+                    "os_name, session_ref, task_id, skill_id, revision_epoch, revision, digest, level, read_mode, "
+                    "served_receipt_id, outcome_id, local_file_excluded, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'win32', NULL, ?, ?, ?, ?, ?, 'declared_applied', "
+                    "'local_file', NULL, NULL, 1, ?)",
+                    (
+                        new_id(),
+                        event.delivery_id or f"local-{new_id()}",
+                        principal.principal_id,
+                        event.owner_id,
+                        event.repo_id,
+                        principal.harness_id,
+                        event.task_id,
+                        *event.skill_ref.as_tuple(),
+                        iso_utc(event.observed_at),
+                    ),
+                )
+            if (
+                event.channel != "mcp_delivery"
+                or (not dormant_at_record and idx in self._admitted_owner_delivery_indices)
+                or admitted_project_ack
+                or dormant_at_record
+            ):
+                record_skill_usage_event_in_db(
+                    txn.db,
+                    delivery_id=event.delivery_id,
+                    principal_id=principal.principal_id,
+                    owner_id=event.owner_id,
+                    repo_id=event.repo_id,
+                    harness_id=principal.harness_id,
+                    os_name="win32",
+                    task_id=event.task_id,
+                    ref=event.skill_ref,
+                    level="read_ack" if admitted_delivery else "declared_applied",
+                    read_mode=None
+                    if event.channel == "local_file"
+                    else ("explicit" if event.channel == "mcp_explicit" else "delivery"),
+                    served_receipt_id=event.served_receipt_id,
+                    outcome_id=event.event_id,
+                    local_file_excluded=(event.channel == "local_file"),
+                    detail=det,
+                    now=event.observed_at,
+                )
+        return admitted_delivery
 
     def evaluate_default_switch(
         self,
@@ -3082,110 +1620,12 @@ class FixturePromotionStore:
         *,
         config: DefaultThresholdConfig | None = None,
     ) -> DefaultSwitchEvaluation:
-        live_cfg = self.default_threshold_config
-        eff_cfg = config if config is not None else live_cfg
-        cand_head_ref = self.owner_heads.get((owner_id, group_id, candidate_variant))
-        cand_rec = self.skills.get(cand_head_ref) if cand_head_ref is not None else None
-        ignored_served_only = 0
-        ignored_local_file = 0
-        ignored_explicit_read = 0
-        for usage_idx, ev in enumerate(self.usage_events):
-            if ev.owner_id != owner_id or ev.group_id != group_id or ev.variant_id != candidate_variant:
-                continue
-            if cand_head_ref is not None and ev.skill_ref != cand_head_ref:
-                continue
-            if ev.channel == "local_file":
-                ignored_local_file += 1
-            elif ev.channel == "mcp_explicit":
-                ignored_explicit_read += 1
-            elif not ev.has_read_ack and usage_idx in self.admitted_owner_delivery_indices:
-                ignored_served_only += 1
-
-        valid_cand = self._valid_read_ack_events(
-            owner_id, group_id, candidate_variant, expected_ref=cand_head_ref
-        )
-        valid_count = len(valid_cand)
-        distinct_repos = len({ev.repo_id for ev in valid_cand})
-        distinct_tasks = len({(ev.repo_id, ev.task_id) for ev in valid_cand})
-
-        current_default = self.owner_defaults.get((owner_id, group_id))
-        current_default_ref = (
-            self.owner_heads.get((owner_id, group_id, current_default)) if current_default is not None else None
-        )
-
-        def_succ = 0
-        def_total = 0
-        default_rate = 0.0
-        if current_default is not None:
-            valid_def = self._valid_read_ack_events(
-                owner_id, group_id, current_default, expected_ref=current_default_ref
-            )
-            def_total = len(valid_def)
-            if def_total > 0:
-                def_succ = sum(1 for ev in valid_def if ev.task_succeeded)
-                default_rate = def_succ / def_total
-
-        cand_succ = sum(1 for ev in valid_cand if ev.task_succeeded)
-        cand_rate = (cand_succ / valid_count) if valid_count > 0 else 0.0
-
-        def _fail(reason: str) -> DefaultSwitchEvaluation:
-            return DefaultSwitchEvaluation(
-                eligible=False,
-                reason=reason,
-                valid_read_ack_count=valid_count,
-                distinct_repos=distinct_repos,
-                distinct_tasks=distinct_tasks,
-                ignored_served_only_count=ignored_served_only,
-                ignored_local_file_count=ignored_local_file,
-                ignored_explicit_read_count=ignored_explicit_read,
-            )
-
-        if not self._is_threshold_config_compatible(eff_cfg, live_cfg):
-            return _fail("threshold_below_store_policy")
-        if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
-            return _fail("candidate_not_active_owner")
-        if any(r.executable or r.command_reference for r in cand_rec.resources):
-            return _fail("unactivated_scripted_resource")
-        if self._is_blocked(cand_rec):
-            return _fail("candidate_quarantined_or_restricted")
-        if valid_count < eff_cfg.min_read_acks:
-            return _fail("read_ack_count_below_threshold")
-        if (
-            distinct_repos < eff_cfg.min_distinct_repos
-            and distinct_tasks < eff_cfg.min_distinct_tasks_single_repo
-        ):
-            return _fail("insufficient_repo_or_task_diversity")
-        if eff_cfg.require_non_inferior_success_rate and cand_rate < default_rate:
-            return _fail("inferior_success_rate")
-
-        proposal = DefaultSwitchProposal(
-            proposal_id=f"def-switch-{group_id}-{candidate_variant}",
+        return self.promotion_service.evaluate_default_switch(
             owner_id=owner_id,
             group_id=group_id,
-            current_default_variant=current_default,
-            current_default_ref=current_default_ref,
             candidate_variant=candidate_variant,
-            candidate_ref=cand_rec.ref,
-            candidate_closure_digests=cand_rec.closure_digests(),
-            valid_read_ack_count=valid_count,
-            distinct_repos=distinct_repos,
-            distinct_tasks=distinct_tasks,
-            candidate_succeeded_count=cand_succ,
-            candidate_total_count=valid_count,
-            default_succeeded_count=def_succ,
-            default_total_count=def_total,
-            threshold_config=eff_cfg,
-        )
-        return DefaultSwitchEvaluation(
-            eligible=True,
-            reason="eligible",
-            valid_read_ack_count=valid_count,
-            distinct_repos=distinct_repos,
-            distinct_tasks=distinct_tasks,
-            ignored_served_only_count=ignored_served_only,
-            ignored_local_file_count=ignored_local_file,
-            ignored_explicit_read_count=ignored_explicit_read,
-            proposal=proposal,
+            config=config,
+            now=self.now,
         )
 
     def apply_default_switch(
@@ -3198,147 +1638,146 @@ class FixturePromotionStore:
         *,
         now: datetime,
     ) -> str:
-        self._require_operator(principal, proposal.owner_id)
-        if self.policy_locked:
-            raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-
-        expected_msg = build_default_switch_approval_message(
-            self.store_id,
-            proposal,
-            trust_generation=self.trust_generation,
-            nonce=approval.nonce,
-            expires_at=approval.expires_at,
-        )
-        self._verify_signed_approval(
-            owner_id=proposal.owner_id,
-            approval=approval,
-            expected_subject_id=proposal.proposal_digest(),
-            expected_action=ApprovalAction.SKILL_PROMOTE,
-            expected_resource_digests=expected_msg.resource_digests,
-            expected_risk_level=expected_msg.risk_level,
-            signer_id=signer_id,
-            signature=signature,
-            now=now,
-        )
-
-        live_default = self.owner_defaults.get((proposal.owner_id, proposal.group_id))
-        if live_default != proposal.current_default_variant:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "default_changed_since_proposal")
-        if proposal.current_default_variant is not None:
-            live_default_ref = self.owner_heads.get(
-                (proposal.owner_id, proposal.group_id, proposal.current_default_variant)
-            )
-            if live_default_ref != proposal.current_default_ref:
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "current_default_head_changed")
-
-        live_cand_ref = self.owner_heads.get((proposal.owner_id, proposal.group_id, proposal.candidate_variant))
-        if live_cand_ref != proposal.candidate_ref:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "candidate_head_or_epoch_changed")
-        cand_rec = self.skills.get(proposal.candidate_ref)
-        if cand_rec is None or cand_rec.scope is not SkillScope.OWNER or cand_rec.status is not SkillStatus.ACTIVE:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "candidate_not_active_owner")
-        if any(r.executable or r.command_reference for r in cand_rec.resources):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unactivated_scripted_resource")
-        if (
-            cand_rec.closure_digests() != proposal.candidate_closure_digests
-            or compute_skill_version_digest(cand_rec.ref.skill_id, cand_rec.resources) != cand_rec.ref.digest
-        ):
-            raise BrainError(ErrorCode.INTEGRITY_FAILURE, "candidate_closure_or_bytes_changed")
-        if self._is_quarantined_or_revoked(cand_rec) or self._has_restricted_lineage(cand_rec):
-            raise BrainError(ErrorCode.QUARANTINED, "candidate_quarantined_or_restricted")
-        hits = check_project_content(
-            cand_rec.resources, forbidden_identifiers=self._forbidden_identifiers(proposal.owner_id)
-        )
-        if hits:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"project_content_rejected:{hits[0]}")
-
-        if not self._is_threshold_config_compatible(proposal.threshold_config, self.default_threshold_config):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "threshold_policy_changed")
-        live_eval = self.evaluate_default_switch(
-            proposal.owner_id,
-            proposal.group_id,
-            proposal.candidate_variant,
-            config=proposal.threshold_config,
-        )
-        if not live_eval.eligible or live_eval.proposal is None:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, f"threshold_no_longer_met:{live_eval.reason}")
-        att = live_eval.proposal
-        if (
-            att.valid_read_ack_count != proposal.valid_read_ack_count
-            or att.distinct_repos != proposal.distinct_repos
-            or att.distinct_tasks != proposal.distinct_tasks
-            or att.candidate_succeeded_count != proposal.candidate_succeeded_count
-            or att.candidate_total_count != proposal.candidate_total_count
-            or att.default_succeeded_count != proposal.default_succeeded_count
-            or att.default_total_count != proposal.default_total_count
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_evidence_drifted")
-
-        self.consumed_nonces.add(approval.nonce)
-        self.owner_defaults[(proposal.owner_id, proposal.group_id)] = proposal.candidate_variant
-        return proposal.candidate_variant
-
-    def _variant_owner_records(self, owner_id: str, group_id: str, variant_id: str) -> list[SkillVersionRecord]:
-        return sorted(
-            (
-                rec
-                for rec in self.skills.values()
-                if rec.owner_id == owner_id
-                and rec.group_id == group_id
-                and rec.variant_id == variant_id
-                and rec.scope is SkillScope.OWNER
+        return _with_now_ctx(
+            self.clock,
+            now,
+            lambda: self.promotion_service.apply_default_switch(
+                actor=principal,
+                proposal=proposal,
+                approval=approval,
+                signer_id=signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                signature=signature,
+                now=now,
             ),
-            key=lambda rec: rec.ref.sort_key(),
         )
 
     def sweep_dormant_variants(
         self, owner_id: str, *, now: datetime, config: DormantThresholdConfig
     ) -> tuple[SkillRef, ...]:
-        transitioned: list[SkillRef] = []
-        threshold = timedelta(days=config.idle_days)
-        for (o, g, v), head_ref in sorted(self.owner_heads.items()):
-            if o != owner_id:
-                continue
-            head_rec = self.skills.get(head_ref)
-            if head_rec is None or head_rec.status is not SkillStatus.ACTIVE:
-                continue
-            last_active = self.variant_activity.get((o, g, v), self.now)
-            if (now - last_active) >= threshold:
-                for rec in self._variant_owner_records(o, g, v):
-                    if rec.status is SkillStatus.ACTIVE:
-                        self.skills[rec.ref] = replace(rec, status=SkillStatus.DORMANT)
-                        transitioned.append(rec.ref)
-        return tuple(transitioned)
+        return _with_now_ctx(
+            self.clock,
+            now,
+            lambda: self.promotion_service.sweep_dormant_variants(owner_id=owner_id, now=now, config=config),
+        )
 
     def restore_dormant_variant(
         self, principal: Principal, owner_id: str, group_id: str, variant_id: str, *, now: datetime
     ) -> SkillVersionRecord:
-        self._require_operator(principal, owner_id)
-        head_ref = self.owner_heads.get((owner_id, group_id, variant_id))
-        if head_ref is None:
-            raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        head_rec = self.skills[head_ref]
-        if head_rec.status is not SkillStatus.DORMANT:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "variant is not dormant")
-        records = self._variant_owner_records(owner_id, group_id, variant_id)
-        dormant_records = [rec for rec in records if rec.status is SkillStatus.DORMANT]
-        for rec in dormant_records:
-            if self._is_blocked(rec):
-                raise BrainError(ErrorCode.QUARANTINED, "skill_revoked_or_quarantined")
-        for rec in dormant_records:
-            self.skills[rec.ref] = replace(rec, status=SkillStatus.ACTIVE)
-        self.variant_activity[(owner_id, group_id, variant_id)] = now
-        return self.skills[head_ref]
+        ref = _with_now_ctx(
+            self.clock,
+            now,
+            lambda: self.promotion_service.restore_dormant_variant(
+                actor=principal, owner_id=owner_id, group_id=group_id, variant_key=variant_id, now=now
+            ),
+        )
+        return self.skills[ref]
+
+    def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot:
+        skill_snap = self.skills.snapshot()
+        state_rows = {
+            ref: SkillStateRow(
+                ref=row.ref,
+                owner_id=row.owner_id,
+                source_repo_id=row.source_repo_id,
+                group_id=row.group_id,
+                variant_id=row.variant_id,
+                scope=row.scope,
+                status=row.status,
+                resources=row.resources,
+                closure_digests=row.closure_digests(),
+                lineage=row.lineage,
+                parent_refs=row.parent_refs,
+                evidence_ids=row.evidence_ids,
+                reuse_read_ack_count=row.reuse_read_ack_count,
+                source_label=row.source_label,
+                promoted=row.promoted,
+            )
+            for ref, row in skill_snap.items()
+        }
+        owner_heads = {
+            (r.owner_id, r.family_id, r.variant_key): r.ref
+            for r in self.skill_store.list_scope_head_rows(owner_id=self.owner_id, scope=SkillScope.OWNER, repo_key="")
+        }
+        nonces_raw = self.rt.policy._query(
+            "SELECT nonce, action, subject_id, risk_level, trust_generation, expires_at FROM approval_nonce", ()
+        )
+        issued_nonces = {
+            str(r[0]): (
+                IssuedNonce(
+                    nonce=str(r[0]),
+                    action=ApprovalAction(str(r[1])),
+                    subject_id=str(r[2]),
+                    risk_level=RiskLevel(str(r[3])),
+                    trust_generation=int(str(r[4])),
+                    expires_at=parse_utc(str(r[5])),
+                ),
+                parse_utc(str(r[5])),
+            )
+            for r in nonces_raw
+        }
+        acl: dict[tuple[str, str], Literal["allowed", "not_found", "quarantined"]] = {}
+        for ev_id in sorted(self._evidences_meta):
+            for repo_id, prin in repo_principals.items():
+                try:
+                    self.read_evidence(prin, repo_id, ev_id)
+                    acl[(repo_id, ev_id)] = "allowed"
+                except BrainError as err:
+                    if err.code is ErrorCode.QUARANTINED:
+                        acl[(repo_id, ev_id)] = "quarantined"
+                    elif err.code is ErrorCode.NOT_FOUND:
+                        acl[(repo_id, ev_id)] = "not_found"
+                    else:
+                        raise
+        return PromotionStateSnapshot(
+            skills=state_rows,
+            project_heads=self.project_heads,
+            owner_heads=owner_heads,
+            owner_defaults=self.owner_defaults,
+            repo_pins=self.repo_pins,
+            variant_activity=self.variant_activity,
+            issued_nonces=issued_nonces,
+            consumed_nonces=self.consumed_nonces._snapshot(),
+            evidences=self.evidences.snapshot(),
+            revoked_evidence_ids=frozenset(self.revoked_evidence_ids),
+            evidence_acl=acl,
+            quarantined_digests=self.quarantined_digests._snapshot(),
+            revoked_skill_refs=self.revoked_skill_refs._snapshot(),
+            revoked_skill_digests=self.revoked_skill_digests._snapshot(),
+            merge_proposals=self.merge_proposals.snapshot(),
+            usage_events=tuple(self._usage_events),
+            deliveries=dict(self._deliveries_meta),
+            issued_served_receipts=dict(self._issued_receipts),
+            dormancy_refreshed_receipts=frozenset(self._dormancy_refreshed_receipts),
+            repo_policies=self.repo_policies.snapshot(),
+            grants=frozenset(self.grants),
+            registered_principals=self.registered_principals,
+            checkout_ids=self.checkout_ids,
+            signers=self.signers.snapshot(),
+            trust_generation=self.trust_generation,
+            restore_epoch=self.restore_epoch,
+            policy_locked=self.policy_locked,
+            default_threshold_config=self.default_threshold_config,
+            consumed_project_ack_receipts=frozenset(self._consumed_project_ack_receipts),
+            consumed_project_ack_ids=frozenset(self._consumed_project_ack_ids),
+            authenticated_usage_indices=frozenset(self._authenticated_usage_indices),
+            admitted_owner_delivery_indices=frozenset(self._admitted_owner_delivery_indices),
+            recorded_usage_event_keys=frozenset(self._recorded_usage_event_keys),
+            delivery_seq=self._delivery_seq,
+            receipt_seq=self._receipt_seq,
+        )
+
+
+FixturePromotionStore = RuntimePromotionStore
 
 
 def build_repo_xy_batch_dataset(
     *,
     now: datetime | None = None,
     restore_epoch: int = 1,
-) -> tuple[FixturePromotionStore, DatasetRefs]:
-    """Construct the canonical synthetic Repo X / Repo Y 2-skill batch dataset (`fixture`)."""
+) -> tuple[RuntimePromotionStore, DatasetRefs]:
+    """Construct canonical Repo X / Repo Y batch dataset on a real ``SkillStore`` + ``PolicyStore`` runtime."""
     base_now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
-    store_id = "store-sp4-4-fixture"
     owner_id = "owner-dan"
     other_owner_id = "owner-mallory"
     repo_x = "repo-x"
@@ -3350,41 +1789,32 @@ def build_repo_xy_batch_dataset(
     principal_other = Principal("p-other-claude", other_owner_id, "claude-code", "mac-z")
     operator_cli = Principal("user-cli", owner_id, CLI_HARNESS_ID, "mac-x")
 
-    store = FixturePromotionStore(store_id=store_id, owner_id=owner_id, restore_epoch=restore_epoch, now=base_now)
+    store = RuntimePromotionStore(owner_id=owner_id, restore_epoch=restore_epoch, now=base_now)
     store.register_repo(
-        RepoPolicy(repo_x, owner_id, provider_egress_enabled=True),
-        principals=(principal_x,),
-        checkout_ids=("chk-x-1",),
+        RepoPolicy(repo_x, owner_id, provider_egress_enabled=True), principals=(principal_x,), checkout_ids=("chk-x-1",)
     )
     store.register_repo(
-        RepoPolicy(repo_y, owner_id, provider_egress_enabled=True),
-        principals=(principal_y,),
-        checkout_ids=("chk-y-1",),
+        RepoPolicy(repo_y, owner_id, provider_egress_enabled=True), principals=(principal_y,), checkout_ids=("chk-y-1",)
     )
     store.register_repo(
         RepoPolicy(repo_other, other_owner_id, provider_egress_enabled=True),
         principals=(principal_other,),
-        checkout_ids=("chk-other-1",),
+        checkout_ids=("chk-z-1",),
     )
+    enr, signer_key = enroll_ed25519_signer(owner_id, label="dan@workstation")
+    signer = store.add_signer(enr, signer_key, signer_id="signer-dan-1")
 
-    enrollment, signer_key = enroll_ed25519_signer(owner_id)
-    signer = store.add_signer(enrollment, signer_key)
-
-    ev_alpha_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_ALPHA_1"
     ev_alpha_1 = EvidenceRecord(
-        "ev-alpha-1", owner_id, repo_x, "evidence", ev_alpha_1_bytes, digest_bytes(ev_alpha_1_bytes)
+        "ev-alpha-1", owner_id, repo_x, "evidence", b"LOG_X_PRIVATE_ALPHA_1", digest_bytes(b"LOG_X_PRIVATE_ALPHA_1")
     )
-    ev_alpha_2_bytes = b"PRIVATE_EVIDENCE_REPO_X_ALPHA_2"
     ev_alpha_2 = EvidenceRecord(
-        "ev-alpha-2", owner_id, repo_x, "evidence", ev_alpha_2_bytes, digest_bytes(ev_alpha_2_bytes)
+        "ev-alpha-2", owner_id, repo_x, "evidence", b"LOG_X_PRIVATE_ALPHA_2", digest_bytes(b"LOG_X_PRIVATE_ALPHA_2")
     )
-    ev_beta_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_BETA_1"
     ev_beta_1 = EvidenceRecord(
-        "ev-beta-1", owner_id, repo_x, "evidence", ev_beta_1_bytes, digest_bytes(ev_beta_1_bytes)
+        "ev-beta-1", owner_id, repo_x, "evidence", b"LOG_X_PRIVATE_BETA_1", digest_bytes(b"LOG_X_PRIVATE_BETA_1")
     )
-    ev_gamma_1_bytes = b"PRIVATE_EVIDENCE_REPO_X_GAMMA_1"
     ev_gamma_1 = EvidenceRecord(
-        "ev-gamma-1", owner_id, repo_x, "evidence", ev_gamma_1_bytes, digest_bytes(ev_gamma_1_bytes)
+        "ev-gamma-1", owner_id, repo_x, "evidence", b"LOG_X_PRIVATE_GAMMA_1", digest_bytes(b"LOG_X_PRIVATE_GAMMA_1")
     )
     for ev in (ev_alpha_1, ev_alpha_2, ev_beta_1, ev_gamma_1):
         store.add_evidence(ev)
@@ -3393,9 +1823,8 @@ def build_repo_xy_batch_dataset(
         SkillResource("SKILL.md", b"# Alpha Skill v1\nWhen: lint fails.\nSteps: check cache.\n"),
         SkillResource("notes.md", b"Alpha v1 reference notes.\n"),
     )
-    alpha_v1_ref = SkillRef("skill-alpha", restore_epoch, 1, compute_skill_version_digest("skill-alpha", alpha_v1_res))
     alpha_v1 = SkillVersionRecord(
-        ref=alpha_v1_ref,
+        ref=SkillRef("skill-alpha", restore_epoch, 1, compute_skill_version_digest("skill-alpha", alpha_v1_res)),
         owner_id=owner_id,
         source_repo_id=repo_x,
         group_id="grp-alpha",
@@ -3404,17 +1833,14 @@ def build_repo_xy_batch_dataset(
         status=SkillStatus.ACTIVE,
         resources=alpha_v1_res,
         lineage=frozenset({ev_alpha_1.to_lineage_ref()}),
-        evidence_ids=("ev-alpha-1",),
-        reuse_read_ack_count=1,
+        evidence_ids=(ev_alpha_1.evidence_id,),
     )
-
     alpha_v2_res = (
         SkillResource("SKILL.md", b"# Alpha Skill v2\nWhen: lint fails.\nSteps: clear cache and re-run.\n"),
         SkillResource("checklist.md", b"1. Verify clean lock\n2. Re-run checks\n"),
     )
-    alpha_v2_ref = SkillRef("skill-alpha", restore_epoch, 2, compute_skill_version_digest("skill-alpha", alpha_v2_res))
     alpha_v2 = SkillVersionRecord(
-        ref=alpha_v2_ref,
+        ref=SkillRef("skill-alpha", restore_epoch, 2, compute_skill_version_digest("skill-alpha", alpha_v2_res)),
         owner_id=owner_id,
         source_repo_id=repo_x,
         group_id="grp-alpha",
@@ -3422,20 +1848,18 @@ def build_repo_xy_batch_dataset(
         scope=SkillScope.PROJECT,
         status=SkillStatus.ACTIVE,
         resources=alpha_v2_res,
-        lineage=frozenset({ev_alpha_1.to_lineage_ref(), ev_alpha_2.to_lineage_ref()}),
-        evidence_ids=("ev-alpha-1", "ev-alpha-2"),
-        parent_refs=(alpha_v1_ref,),
-        reuse_read_ack_count=4,
+        lineage=frozenset({ev_alpha_2.to_lineage_ref()}),
+        evidence_ids=(ev_alpha_2.evidence_id,),
+        parent_refs=(alpha_v1.ref,),
+        reuse_read_ack_count=5,
     )
-
     beta_v1_res = (
         SkillResource("SKILL.md", b"# Beta Skill v1\nWhen: schema drift.\nSteps: regenerate lock.\n"),
         SkillResource("checklist.md", b"- Check schema digest\n"),
         SkillResource("examples.md", b"Example clean command usage.\n"),
     )
-    beta_v1_ref = SkillRef("skill-beta", restore_epoch, 1, compute_skill_version_digest("skill-beta", beta_v1_res))
     beta_v1 = SkillVersionRecord(
-        ref=beta_v1_ref,
+        ref=SkillRef("skill-beta", restore_epoch, 1, compute_skill_version_digest("skill-beta", beta_v1_res)),
         owner_id=owner_id,
         source_repo_id=repo_x,
         group_id="grp-beta",
@@ -3444,16 +1868,12 @@ def build_repo_xy_batch_dataset(
         status=SkillStatus.ACTIVE,
         resources=beta_v1_res,
         lineage=frozenset({ev_beta_1.to_lineage_ref()}),
-        evidence_ids=("ev-beta-1",),
+        evidence_ids=(ev_beta_1.evidence_id,),
         reuse_read_ack_count=2,
     )
-
-    gamma_v1_res = (
-        SkillResource("SKILL.md", b"# Gamma Skill v1\nWhen: unused draft.\nSteps: verify output.\n"),
-    )
-    gamma_v1_ref = SkillRef("skill-gamma", restore_epoch, 1, compute_skill_version_digest("skill-gamma", gamma_v1_res))
+    gamma_v1_res = (SkillResource("SKILL.md", b"# Gamma Skill v1\nWhen: unused draft.\nSteps: verify output.\n"),)
     gamma_v1 = SkillVersionRecord(
-        ref=gamma_v1_ref,
+        ref=SkillRef("skill-gamma", restore_epoch, 1, compute_skill_version_digest("skill-gamma", gamma_v1_res)),
         owner_id=owner_id,
         source_repo_id=repo_x,
         group_id="grp-gamma",
@@ -3462,20 +1882,19 @@ def build_repo_xy_batch_dataset(
         status=SkillStatus.ACTIVE,
         resources=gamma_v1_res,
         lineage=frozenset({ev_gamma_1.to_lineage_ref()}),
-        evidence_ids=("ev-gamma-1",),
+        evidence_ids=(ev_gamma_1.evidence_id,),
         reuse_read_ack_count=0,
     )
-
-    store.add_skill(alpha_v1, set_project_head=False)
+    store.add_skill(alpha_v1, set_project_head=True)
     store.add_skill(alpha_v2, set_project_head=True)
     store.add_skill(beta_v1, set_project_head=True)
     store.add_skill(gamma_v1, set_project_head=True)
 
-    pin_x_alpha = SkillPinRecord(owner_id=owner_id, repo_id=repo_x, group_id="grp-alpha", pinned_ref=alpha_v1_ref)
+    pin_x_alpha = SkillPinRecord(owner_id=owner_id, repo_id=repo_x, group_id="grp-alpha", pinned_ref=alpha_v1.ref)
     store.set_pin(pin_x_alpha)
 
     refs = DatasetRefs(
-        store_id=store_id,
+        store_id=store.store_id,
         owner_id=owner_id,
         other_owner_id=other_owner_id,
         repo_x=repo_x,
@@ -3501,6 +1920,8 @@ def build_repo_xy_batch_dataset(
 
 
 __all__ = [
+    "_has_abs_posix_path",
+    "_iter_inline_blocks",
     "DEFAULT_DORMANT_IDLE_DAYS",
     "DEFAULT_MIN_DISTINCT_REPOS",
     "DEFAULT_MIN_DISTINCT_TASKS_SINGLE_REPO",
@@ -3523,6 +1944,7 @@ __all__ = [
     "PromotionBackendProtocol",
     "PromotionStateSnapshot",
     "ReadSkillResult",
+    "RuntimePromotionStore",
     "ServedReceiptRecord",
     "SkillPinRecord",
     "SkillRef",

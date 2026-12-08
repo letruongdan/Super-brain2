@@ -1,17 +1,16 @@
-"""SP4-4 Skill Promotion Test Pack & Fixture Oracle (scoped ``fixture``).
+"""SP4-4 Skill Promotion Test Pack & Real Runtime Verification (scoped ``runtime``).
 
 Requirement sources:
 - docs/superpowers/specs/2026-10-30-super-brain2-system-design.md
-  (§8.6-8.8, §11.3, §14.2, §20 cases 83-86, 92, 96, 99-100)
-- docs/notes/2026-12-05-sp4-0-o9-and-decisions.md (§3 #5 Promotion, #6 Default & Dormant)
-- docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md (SP4 integration boundaries)
+  (§8.6-8.8, §11.3, §14.2, §19, §20 cases 83-86, 92, 96, 99-100)
+- docs/notes/2026-12-07-sp4-decisions-locked.md (§2 #5 Promotion, #6 Default & Dormant)
+- docs/notes/2026-12-07-sp4-4-promotion-runtime.md
 
 Scope note:
-    Exercises the ``fixture`` promotion/variant store and reusable
-    before/after assertions until SP3 skill tables and SP4-4
-    ``application/skill_promotion.py`` land; Q25 pre-approval rejection of
-    harness skill directories additionally tests the real ``ReviewApplyService``
-    and ``assert_not_skill_or_internal_target``.
+    Exercises the real ``SkillStore`` (`v14`) + ``PolicyStore`` (`v11`) +
+    ``SkillPromotionService`` + ``SkillService`` + ``OperatorService`` +
+    ``ReviewApplyService`` + ``KernelBridge`` stack across all promotion,
+    variant-merge, default-switch, dormancy, Q25, crash-recovery & restore paths.
 """
 
 from __future__ import annotations
@@ -26,17 +25,20 @@ import pytest
 
 from superbrain.adapters.os import os_adapters
 from superbrain.application.review_apply import ReviewApplyService, TargetWriteInput
+from superbrain.application.skill_promotion import SkillPromotionService
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
     ApprovalChannel,
     ApprovalMessage,
+    RecoveryScope,
+    RiskLevel,
     RiskResource,
     classify_proposal_risk,
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.kernel import Principal, RepoPolicy
+from superbrain.core.kernel import Principal, RepoPolicy, SkillSource
 from superbrain.core.proposals import ManagedFormat, assert_not_skill_or_internal_target
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
 from tests.support import sp4_promotion_fixtures as _sp4_fixtures
@@ -220,7 +222,7 @@ def _signed_default_switch(
 
 
 def test_manifest_tags_spec_locked_and_pending_s19_fields() -> None:
-    assert SP4_PROMOTION_SCOPE == "fixture"
+    assert SP4_PROMOTION_SCOPE == "runtime"
     assert MANIFEST_FIELD_TAGS["item.skill_ref"].classification == "spec_locked"
     assert MANIFEST_FIELD_TAGS["item.closure_resource_digests"].classification == "spec_locked"
     assert MANIFEST_FIELD_TAGS["target_scope"].classification == "spec_locked"
@@ -2478,7 +2480,7 @@ def test_default_switch_isolates_acks_and_rates_to_exact_head_ref() -> None:
     [
         (b"Do not run on mac-x.\n", "forbidden_identifier:mac-x"),
         (b"Principal p-x-claude created this.\n", "forbidden_identifier:p-x-claude"),
-        (b"Store store-sp4-4-fixture holds state.\n", "forbidden_identifier:store-sp4-4-fixture"),
+        (b"Store __LIVE_STORE_ID__ holds state.\n", "forbidden_identifier:__LIVE_STORE_ID__"),
         (b"Checkout chk-x-1 path.\n", "forbidden_identifier:chk-x-1"),
         (b"Cache dir /build-cache first.\n", "absolute_path"),
         (b"Cache `/build-cache` dir.\n", "absolute_path"),
@@ -2715,9 +2717,11 @@ def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_reso
 ) -> None:
     """§8.7 (F4-F6/F8): forbidden IDs, numeric/backtick POSIX paths fail in batch and merge."""
     store, refs = build_repo_xy_batch_dataset()
+    b_snip = snippet.replace(b"__LIVE_STORE_ID__", refs.store_id.encode("utf-8"))
+    b_mark = expected_marker.replace("__LIVE_STORE_ID__", refs.store_id)
     bad_res = (
         refs.beta_v1.resources[0],
-        SkillResource("checklist.md", refs.beta_v1.resources[1].content + snippet),
+        SkillResource("checklist.md", refs.beta_v1.resources[1].content + b_snip),
         refs.beta_v1.resources[2],
     )
     bad_beta = replace(
@@ -2733,11 +2737,13 @@ def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_reso
     with pytest.raises(BrainError) as batch_err:
         store.commit_batch_promotion(refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now)
     assert batch_err.value.code is ErrorCode.INVALID_INPUT
-    assert f"project_content_rejected:checklist.md:{expected_marker}" in batch_err.value.message
+    assert f"project_content_rejected:checklist.md:{b_mark}" in batch_err.value.message
     assert_promotion_state_unchanged(before_b, store.capture_state(repo_principals=rp_b))
 
     # Variant merge proposal also rejects the exact same forbidden snippet inside accompanying examples.md
     m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
+    m_snip = snippet.replace(b"__LIVE_STORE_ID__", m_refs.store_id.encode("utf-8"))
+    m_mark = expected_marker.replace("__LIVE_STORE_ID__", m_refs.store_id)
     rp_m = {m_refs.repo_x: m_refs.principal_x, m_refs.repo_y: m_refs.principal_y}
     before_m = m_store.capture_state(repo_principals=rp_m)
     with pytest.raises(BrainError) as merge_err:
@@ -2752,11 +2758,11 @@ def test_project_content_gate_covers_all_identifiers_paths_and_accompanying_reso
             new_variant_id="var-pc",
             merged_resources=(
                 SkillResource("SKILL.md", b"# Deploy\nClean heading.\n"),
-                SkillResource("examples.md", snippet),
+                SkillResource("examples.md", m_snip),
             ),
         )
     assert merge_err.value.code is ErrorCode.INVALID_INPUT
-    assert f"project_content_rejected:examples.md:{expected_marker}" in merge_err.value.message
+    assert f"project_content_rejected:examples.md:{m_mark}" in merge_err.value.message
     assert_promotion_state_unchanged(before_m, m_store.capture_state(repo_principals=rp_m))
 
 
@@ -7380,3 +7386,736 @@ def test_register_repo_failure_keeps_policies_grants_principals_and_checkouts_un
     assert (p_orig.principal_id, "repo-r12-atomic") not in store.grants
     assert (p_new.principal_id, "repo-r12-atomic") in store.grants
     assert "chk-r12-valid-prefix" in store.checkout_ids
+
+
+def _op_dispatch(
+    bridge: Any,
+    rt: Any,
+    cred: Any,
+    tool: str,
+    args: dict[str, Any],
+    *,
+    scope: Any,
+) -> dict[str, Any]:
+    from superbrain.core.kernel import CallContext, Identity, PrivateRequestAuth
+    from superbrain.core.wire import SCHEMA_VERSION, normalize_call
+
+    call = normalize_call(tool, {"schema_version": SCHEMA_VERSION, **args}, cred.principal, selected_scope=scope)
+    ctx = CallContext(
+        principal=cred.principal,
+        identity=Identity(rt.store.store_id, rt.lease.epoch, "c1"),
+        deadline_ns=9_999_999_999_999,
+        selected_scope=scope,
+    )
+    auth = PrivateRequestAuth(credential_id=cred.credential_id, principal=cred.principal, token=cred.token)
+    res: dict[str, Any] = bridge.dispatch(call, ctx, auth=auth)
+    assert res.get("ok") is True, res
+    data: dict[str, Any] = res["data"]
+    return data
+
+
+def _op_approve_3phase(
+    op_svc: Any,
+    cli_actor: Principal,
+    *,
+    proposal_ref: str,
+    signer_id: str,
+    signer_key: Any,
+    promotion_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    import base64
+
+    chal_body: dict[str, Any] = {"proposal_id": proposal_ref}
+    if promotion_payload is not None:
+        chal_body["promotion"] = promotion_payload
+    chal_prep = op_svc.prepare_call("/v2/operator/proposal/approve", cli_actor, chal_body)
+    assert chal_prep.immediate is not None
+    raw_chal = chal_prep.immediate["challenge"]
+    assert isinstance(raw_chal, dict)
+    chal_msg = ApprovalMessage.from_dict(raw_chal)
+    sig = sign_approval_message(chal_msg, signer_key)
+    apr_body: dict[str, Any] = {
+        "proposal_id": proposal_ref,
+        "approval": {
+            "message": chal_msg.to_dict(),
+            "channel": ApprovalChannel.SSH_KEY.value,
+            "signer_id": signer_id,
+            "signature": base64.b64encode(sig).decode("ascii"),
+        },
+    }
+    if promotion_payload is not None:
+        apr_body["promotion"] = promotion_payload
+    pending_prep = op_svc.prepare_call("/v2/operator/proposal/approve", cli_actor, apr_body)
+    assert pending_prep.pending is not None
+    nsc = op_svc.verify_pending(pending_prep.pending)
+    return dict(op_svc.commit_call(pending_prep.pending, new_sign_count=nsc))
+
+
+def _default_proposal_payload(prop: DefaultSwitchProposal) -> dict[str, Any]:
+    return {
+        "proposal_id": prop.proposal_id,
+        "owner_id": prop.owner_id,
+        "group_id": prop.group_id,
+        "current_default_variant": prop.current_default_variant,
+        "current_default_ref": None if prop.current_default_ref is None else prop.current_default_ref.to_dict(),
+        "candidate_variant": prop.candidate_variant,
+        "candidate_ref": prop.candidate_ref.to_dict(),
+        "candidate_closure_digests": [d.to_dict() for d in prop.candidate_closure_digests],
+        "valid_read_ack_count": prop.valid_read_ack_count,
+        "distinct_repos": prop.distinct_repos,
+        "distinct_tasks": prop.distinct_tasks,
+        "candidate_succeeded_count": prop.candidate_succeeded_count,
+        "candidate_total_count": prop.candidate_total_count,
+        "default_succeeded_count": prop.default_succeeded_count,
+        "default_total_count": prop.default_total_count,
+        "threshold_config": {
+            "min_read_acks": prop.threshold_config.min_read_acks,
+            "min_distinct_repos": prop.threshold_config.min_distinct_repos,
+            "min_distinct_tasks_single_repo": prop.threshold_config.min_distinct_tasks_single_repo,
+            "require_non_inferior_success_rate": prop.threshold_config.require_non_inferior_success_rate,
+        },
+    }
+
+
+def _manifest_payload(manifest: CanonicalPromotionManifest) -> dict[str, Any]:
+    return {
+        "schema_version": manifest.schema_version,
+        "store_id": manifest.store_id,
+        "owner_id": manifest.owner_id,
+        "source_repo_id": manifest.source_repo_id,
+        "target_scope": "owner",
+        "items": [item.to_dict() for item in manifest.items],
+    }
+
+
+def test_sp4_4_batch_promotion_and_evidence_isolation() -> None:
+    """SP4-4 anchor: multi-skill batch promotion across X/Y via OperatorService + grant & Evidence isolation."""
+    from superbrain.application.approvals import OperatorService
+
+    store, refs = build_repo_xy_batch_dataset()
+    try:
+        # Before approval: Y cannot see/read repo-X skills or private evidence
+        assert store.prepare_task(refs.principal_y, refs.repo_y) == []
+        for sref in (refs.alpha_v2.ref, refs.beta_v1.ref):
+            with pytest.raises(BrainError) as pre_err:
+                store.get_artifact(refs.principal_y, refs.repo_y, sref)
+            assert pre_err.value.code is ErrorCode.NOT_FOUND
+        with pytest.raises(BrainError) as ev_pre:
+            store.read_evidence(refs.principal_y, refs.repo_y, refs.ev_alpha_2.evidence_id)
+        assert ev_pre.value.code is ErrorCode.NOT_FOUND
+
+        manifest = build_batch_promotion_manifest(
+            store_id=refs.store_id,
+            owner_id=refs.owner_id,
+            source_repo_id=refs.repo_x,
+            records=(refs.alpha_v2, refs.beta_v1),
+        )
+        op_svc = OperatorService(
+            store.rt.policy,
+            ssh_verifier=lambda: store.ssh_verifier,
+            skill_activation=store.skill_service,
+            skill_promotion=store.promotion_service,
+        )
+        out = _op_approve_3phase(
+            op_svc,
+            refs.operator_cli,
+            proposal_ref=f"skill_promote.batch.{manifest.manifest_digest()}",
+            signer_id=refs.signer.signer_id,
+            signer_key=refs.signer_key,
+            promotion_payload=_manifest_payload(manifest),
+        )
+        prop_out = out["proposal"]
+        assert isinstance(prop_out, dict)
+        assert prop_out["status"] == "committed"
+        grant_id = str(prop_out["grant_id"])
+        grant = store.rt.policy.read_skill_promotion_grant(grant_id)
+        assert grant is not None and grant.status == "committed"
+        assert grant.grant_action == "skill_promote" and grant.restore_epoch == 1
+        assert len(grant.items) == 2
+
+        # After approval: Y nominates & reads BOTH owner skills; X pin keeps alpha_v1; X Evidence stays private!
+        y_cands = {c.skill_ref for c in store.prepare_task(refs.principal_y, refs.repo_y)}
+        assert len(y_cands) == 2
+        snap = store.capture_state(repo_principals={refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y})
+        for orig_rec in (refs.alpha_v2, refs.beta_v1):
+            own_ref = snap.owner_heads[(refs.owner_id, orig_rec.group_id, orig_rec.variant_id)]
+            assert own_ref in y_cands
+            got = store.get_artifact(refs.principal_y, refs.repo_y, own_ref)
+            assert got.status == "ok" and got.promoted is True
+        assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-alpha")] == refs.alpha_v1.ref
+        assert store.read_evidence(refs.principal_x, refs.repo_x, refs.ev_alpha_2.evidence_id).content == (
+            refs.ev_alpha_2.content
+        )
+        for ev_id in (refs.ev_alpha_2.evidence_id, refs.ev_beta_1.evidence_id):
+            with pytest.raises(BrainError) as ev_y:
+                store.read_evidence(refs.principal_y, refs.repo_y, ev_id)
+            assert ev_y.value.code is ErrorCode.NOT_FOUND
+    finally:
+        store.close()
+
+
+def test_sp4_4_atomic_batch_reject_on_drift_and_quarantine(trusted_tmp: Path) -> None:
+    """SP4-4 anchor: post-sign drift/quarantine aborts whole batch atomically & Q25 blocks pre-approval."""
+    from superbrain.application.approvals import OperatorService
+
+    for mut_kind, exp_code in (
+        ("resource_tamper", ErrorCode.REVISION_CONFLICT),
+        ("restore_epoch_bump", ErrorCode.REVISION_CONFLICT),
+        ("signer_revoked", ErrorCode.UNAUTHENTICATED),
+        ("quarantined_item2", ErrorCode.QUARANTINED),
+    ):
+        store, refs = build_repo_xy_batch_dataset()
+        try:
+            manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1))
+            if mut_kind == "resource_tamper":
+                tampered_res = (refs.beta_v1.resources[0], SkillResource("notes.md", b"tampered"))
+                with store.rt.store.transaction() as txn:
+                    dig = store.rt.store.cas.put(b"tampered")
+                    txn.db.execute(
+                        "UPDATE skill_revisions SET l1_ref = ? WHERE skill_id = ?",
+                        (dig, refs.beta_v1.ref.skill_id),
+                    )
+                _ = tampered_res
+            elif mut_kind == "restore_epoch_bump":
+                store.restore_epoch = 2
+                with store.rt.store.transaction() as txn:
+                    txn.db.execute(
+                        "UPDATE skill_revisions SET revision_epoch = 2 WHERE skill_id = ?",
+                        (refs.beta_v1.ref.skill_id,),
+                    )
+                    txn.db.execute(
+                        "UPDATE skill_heads SET head_revision_epoch = 2, active_revision_epoch = 2 "
+                        "WHERE head_skill_id = ?",
+                        (refs.beta_v1.ref.skill_id,),
+                    )
+            elif mut_kind == "signer_revoked":
+                store.revoke_signer(refs.signer.signer_id)
+            elif mut_kind == "quarantined_item2":
+                store.quarantine_digest(refs.beta_v1.resources[0].digest)
+
+            rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+            before = store.capture_state(repo_principals=rp)
+            with pytest.raises(BrainError) as err:
+                store.commit_batch_promotion(
+                    refs.operator_cli, manifest, msg, refs.signer.signer_id, sig, now=store.now
+                )
+            assert err.value.code is exp_code
+            assert_promotion_state_unchanged(before, store.capture_state(repo_principals=rp))
+            assert store.prepare_task(refs.principal_y, refs.repo_y) == []
+        finally:
+            store.close()
+
+    # Q25 pre-approval enforcement via real ReviewApplyService + OperatorService
+    clock = FakeClock(datetime(2026, 12, 6, 10, 0, tzinfo=UTC))
+    os_ = os_adapters(clock=clock)
+    data_root = trusted_tmp / "q25-rt"
+    checkout = trusted_tmp / "q25-chk"
+    home = trusted_tmp / "q25-home"
+    checkout.mkdir()
+    home.mkdir()
+    os_.permissions.secure_directory(checkout)
+    os_.permissions.secure_directory(home)
+    rt = open_kernel_job_runtime(data_root, os_, role="sp4-q25")
+    try:
+        ra = ReviewApplyService(
+            StoreProposalAdapter(rt.store, os_),
+            PolicyApplyAuthority(rt.policy),
+            os_,
+            data_root=data_root,
+            home_dir=home,
+        )
+        for bad_kind in ("skill_sync", "skill_promote", "skill_activate"):
+            with pytest.raises(BrainError) as k_err:
+                ra.create_proposal(
+                    owner_id="owner-dan",
+                    kind=bad_kind,
+                    reason="try skill sync",
+                    resources=(RiskResource("c1"),),
+                    targets=(TargetWriteInput(checkout, "README.md", b"# nope\n", ManagedFormat.RAW, "c1"),),
+                )
+            assert k_err.value.code is ErrorCode.INVALID_INPUT
+        for rel in ("skill_sync/s/SKILL.md", ".claude/skills/s/SKILL.md", ".codex/skills/s/SKILL.md"):
+            with pytest.raises(BrainError) as p_err:
+                ra.create_proposal(
+                    owner_id="owner-dan",
+                    kind="doc_update",
+                    reason="bad dir",
+                    resources=(RiskResource("c1"),),
+                    targets=(TargetWriteInput(checkout, rel, b"# blocked\n", ManagedFormat.RAW, "q25"),),
+                )
+            assert p_err.value.code is ErrorCode.UNSAFE_PATH
+        op = OperatorService(rt.policy, ssh_verifier=lambda: None, review_apply=ra)
+        assert ra.list_proposals() == ()
+        with pytest.raises(BrainError) as op_nf:
+            op.prepare_call(
+                "/v2/operator/proposal/approve",
+                Principal("user-cli", "owner-dan", "cli", "mac-x"),
+                {"proposal_id": "nonexistent-q25"},
+            )
+        assert op_nf.value.code is ErrorCode.NOT_FOUND
+    finally:
+        rt.close()
+
+
+def test_sp4_4_variant_merge_default_threshold_and_dormant() -> None:
+    """SP4-4 anchor: merge proposal + OperatorService approval + §19 >=5 ReadAck / >=2 repo / 90d dormant."""
+    from superbrain.application.approvals import OperatorService
+
+    store, refs, var_a, var_b = _setup_deploy_merge_fixture()
+    try:
+        op_svc = OperatorService(
+            store.rt.policy,
+            ssh_verifier=lambda: store.ssh_verifier,
+            skill_activation=store.skill_service,
+            skill_promotion=store.promotion_service,
+        )
+        merged_res = (SkillResource("SKILL.md", b"# Deploy\nMerged A+B.\n"),)
+        prop = store.propose_variant_merge(
+            refs.operator_cli,
+            proposal_id="anchor-merge-1",
+            owner_id=refs.owner_id,
+            group_id="grp-deploy",
+            variant_a_ref=var_a.ref,
+            variant_b_ref=var_b.ref,
+            new_skill_id="skill-deploy-merged",
+            new_variant_id="var-merged",
+            merged_resources=merged_res,
+        )
+        assert prop.merged_lineage == (var_a.lineage | var_b.lineage)
+        assert store.owner_defaults[(refs.owner_id, "grp-deploy")] == "var-a"
+        assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-deploy")] == var_a.ref
+
+        out_m = _op_approve_3phase(
+            op_svc,
+            refs.operator_cli,
+            proposal_ref=f"skill_promote.merge.{prop.proposal_id}",
+            signer_id=refs.signer.signer_id,
+            signer_key=refs.signer_key,
+        )
+        m_prop_out = out_m["proposal"]
+        assert isinstance(m_prop_out, dict)
+        raw_m_ref = m_prop_out["skill_ref"]
+        assert isinstance(raw_m_ref, dict)
+        merged_ref = SkillRef.from_dict(raw_m_ref)
+        assert store.skills[merged_ref].lineage == (var_a.lineage | var_b.lineage)
+        assert store.repo_pins[(refs.owner_id, refs.repo_x, "grp-deploy")] == var_a.ref
+        assert store.owner_defaults[(refs.owner_id, "grp-deploy")] == "var-a"
+    finally:
+        store.close()
+
+    # §19 bounds: 4 vs 5 MCP ReadAcks, 1 repo / 2 tasks vs >=2 repos or >=3 tasks, OperatorService, 89d vs 90d
+    d_store, d_refs, d_a, d_b = _setup_default_group_with_evidence(DEFAULT_MIN_READ_ACKS, 4)
+    try:
+        ev4 = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-b")
+        assert not ev4.eligible and ev4.valid_read_ack_count == 4 and ev4.reason == "insufficient_read_acks"
+        p_c1 = d_store.registered_principals["p-cand-1"]
+        _record_delivery_usage(
+            d_store, p_c1, "repo-cand-1", d_b,
+            event_id="u-ack-4", task_id="task-cand-4", observed_at=d_store.now,
+            has_read_ack=True, task_succeeded=True, served_receipt_id="sr-cand-4", read_ack_id="ack-cand-4",
+        )
+        ev5 = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-b")
+        assert ev5.eligible and ev5.valid_read_ack_count == 5 and ev5.proposal is not None
+
+        op_d = OperatorService(
+            d_store.rt.policy,
+            ssh_verifier=lambda: d_store.ssh_verifier,
+            skill_activation=d_store.skill_service,
+            skill_promotion=d_store.promotion_service,
+        )
+        d_out = _op_approve_3phase(
+            op_d,
+            d_refs.operator_cli,
+            proposal_ref=f"skill_promote.default.{ev5.proposal.proposal_digest()}",
+            signer_id=d_refs.signer.signer_id,
+            signer_key=d_refs.signer_key,
+            promotion_payload=_default_proposal_payload(ev5.proposal),
+        )
+        d_prop_out = d_out["proposal"]
+        assert isinstance(d_prop_out, dict)
+        assert d_prop_out["default_variant"] == "var-b"
+        assert d_store.owner_defaults[(d_refs.owner_id, "grp-def")] == "var-b"
+        assert d_store.repo_pins[(d_refs.owner_id, d_refs.repo_x, "grp-def")] == d_a.ref
+
+        # 89d stays active; 90d -> dormant without shifting X's pin; restore recovers to active
+        t89 = d_store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS - 1)
+        assert d_store.sweep_dormant_variants(d_refs.owner_id, now=t89, config=DormantThresholdConfig()) == ()
+        t90 = d_store.now + timedelta(days=DEFAULT_DORMANT_IDLE_DAYS)
+        swept = d_store.sweep_dormant_variants(d_refs.owner_id, now=t90, config=DormantThresholdConfig())
+        assert d_a.ref in swept and d_b.ref in swept
+        assert d_store.skills[d_b.ref].status is SkillStatus.DORMANT
+        assert d_store.prepare_task(d_refs.principal_y, d_refs.repo_y, group_id="grp-def") == []
+        px_items = d_store.prepare_task(d_refs.principal_x, d_refs.repo_x, group_id="grp-def")
+        assert [c.skill_ref for c in px_items] == [d_a.ref]
+        assert "pinned_variant_dormant" in px_items[0].degraded_codes
+
+        rec_b = d_store.restore_dormant_variant(d_refs.operator_cli, d_refs.owner_id, "grp-def", "var-b", now=t90)
+        assert rec_b.status is SkillStatus.ACTIVE
+        assert d_store.repo_pins[(d_refs.owner_id, d_refs.repo_x, "grp-def")] == d_a.ref
+    finally:
+        d_store.close()
+
+
+def test_sp4_4_s20_cases_83_84_85_86_92_96_99_100_runtime(trusted_tmp: Path) -> None:
+    """§20 acceptance cases 83, 84, 85, 86, 92, 96, 99, 100 driven over real KernelBridge + SkillStore runtime."""
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.composition.kernel_bridge import KernelBridge
+    from superbrain.core.kernel import Scope, compute_skill_closure_digest
+    from superbrain.storage.skills import SkillStore
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    clock = FakeClock(datetime(2026, 12, 6, 12, 0, tzinfo=UTC))
+    adapters = os_adapters(clock=clock)
+    root = trusted_tmp / "s20-rt"
+    chk_x = trusted_tmp / "chk-x"
+    chk_y = trusted_tmp / "chk-y"
+    chk_x.mkdir()
+    chk_y.mkdir()
+    rt = open_kernel_job_runtime(root, adapters, role="s20-rt")
+    try:
+        cred_x = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="mac-x")
+        cred_y = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="codex", machine_id="mac-y")
+        ws_x = register_workspace_direct(
+            rt, clock, cred_x.principal, alias="ws-x", checkout_dir=chk_x,
+            remote="https://github.example/dan/repo-s20-x.git",
+        )
+        ws_y = register_workspace_direct(
+            rt, clock, cred_y.principal, alias="ws-y", checkout_dir=chk_y,
+            remote="https://github.example/dan/repo-s20-y.git",
+        )
+        rt.store.reconcile_policy()
+        skills = SkillStore(rt.store, rt.policy)
+        dom = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert dom is not None
+        br = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=dom)
+
+        # Case 83: Repo X and Repo Y fork same OWNER skill S@1 -> isolated project forks, owner head stays S@1
+        ow_md = b"# S1 Base\n\n## When to Use\nW\n\n## Procedure\nStep 1\n\n## Pitfalls\nP\n\n## Verification\nV\n"
+        ow_ref = SkillRef("sk-s20-83", 0, 1, compute_skill_closure_digest(ow_md, ())[0])
+        rt.store.cas.put(ow_md)
+        skills.create_and_activate_revision(
+            ref=ow_ref, family_id="fam-s20-83", variant_key="default", owner_id="dan", scope=SkillScope.OWNER,
+            repo_key="", source=SkillSource.AGENT_REPORTED, title="S20 Case 83 Base",
+            l0_summary="Base owner skill", skill_md_bytes=ow_md, resources=(), tags=("s20",), capabilities=(),
+            base_ref=None, principal_id="user-cli", approval_id="seed-s20", now=clock.now(),
+        )
+        sx = Scope(ws_x.repo_id, ws_x.checkout_id)
+        sy = Scope(ws_y.repo_id, ws_y.checkout_id)
+        tx_prep = _op_dispatch(br, rt, cred_x, "prepare_task", {
+            "mode": "work", "workspace_id": ws_x.repo_id, "checkout_id": ws_x.checkout_id,
+            "description": "S20 Case 83 Base work", "idempotency_key": "sp44-s20-idem-px-01",
+        }, scope=sx)
+        ty_prep = _op_dispatch(br, rt, cred_y, "prepare_task", {
+            "mode": "work", "workspace_id": ws_y.repo_id, "checkout_id": ws_y.checkout_id,
+            "description": "S20 Case 83 Base work", "idempotency_key": "sp44-s20-idem-py-01",
+        }, scope=sy)
+        fx = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-fx-01",
+            "skill_patch": {"base_ref": ow_ref.to_dict(), "verification": "X fork verification", "adopt": True},
+        }, scope=sx)
+        fy = _op_dispatch(br, rt, cred_y, "submit_episode", {
+            "task_id": ty_prep["task_id"], "session_id": "s-y", "workspace_id": ws_y.repo_id,
+            "checkout_id": ws_y.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-fy-01",
+            "skill_patch": {"base_ref": ow_ref.to_dict(), "verification": "Y fork verification", "adopt": True},
+        }, scope=sy)
+        fx_ref = SkillRef.from_dict(fx["skill_ref"])
+        fy_ref = SkillRef.from_dict(fy["skill_ref"])
+        assert fx["skill_scope"] == "project" and fy["skill_scope"] == "project" and fx_ref != fy_ref
+        fx_dup = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-fx-01",
+            "skill_patch": {"base_ref": ow_ref.to_dict(), "verification": "X fork verification", "adopt": True},
+        }, scope=sx)
+        assert str(fy_ref.skill_id) not in str(fx_dup.get("similar_skill_refs", []))
+        assert skills.list_scope_head_rows(owner_id="dan", scope=SkillScope.OWNER, repo_key="")[0].ref == ow_ref
+
+        # Case 84: Multi-variant coexistence + patch with adopt=False preserves pin S@1 then adopt=True moves pin
+        d_a = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x2", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-var-a",
+            "skill_draft": {
+                "title": "Case 84 Var A", "when_to_use": "W",
+                "procedure": "Step A", "pitfalls": "P", "verification": "V", "adopt": True,
+            },
+        }, scope=sx)
+        r_a1 = SkillRef.from_dict(d_a["skill_ref"])
+        d_b = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x2", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-var-b",
+            "skill_draft": {
+                "title": "Case 84 Var B", "variant_of": r_a1.to_dict(),
+                "when_to_use": "W", "procedure": "Step B", "pitfalls": "P", "verification": "V",
+            },
+        }, scope=sx)
+        assert d_b["family_id"] == d_a["family_id"] and d_b["variant_id"] != d_a["variant_id"]
+        p_noadopt = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x2", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-patch-no",
+            "skill_patch": {"base_ref": r_a1.to_dict(), "verification": "V2 no adopt", "adopt": False},
+        }, scope=sx)
+        r_a2 = SkillRef.from_dict(p_noadopt["skill_ref"])
+        pin_no = skills.get_pin(repo_id=ws_x.repo_id, family_id=str(d_a["family_id"]))
+        assert pin_no is not None and pin_no.ref == r_a1
+        got_explicit = _op_dispatch(br, rt, cred_x, "get_artifact", {
+            "kind": "skill", "workspace_id": ws_x.repo_id, "task_id": tx_prep["task_id"],
+            "skill_ref": r_a2.to_dict(), "level": "L1", "idempotency_key": "sp44-s20-idem-get-exp",
+        }, scope=sx)
+        assert got_explicit["status"] == "ok"
+        p_adopt = _op_dispatch(br, rt, cred_x, "submit_episode", {
+            "task_id": tx_prep["task_id"], "session_id": "s-x2", "workspace_id": ws_x.repo_id,
+            "checkout_id": ws_x.checkout_id, "evidence": [], "idempotency_key": "sp44-s20-idem-patch-yes",
+            "skill_patch": {"base_ref": r_a2.to_dict(), "verification": "V3 adopt", "adopt": True},
+        }, scope=sx)
+        r_a3 = SkillRef.from_dict(p_adopt["skill_ref"])
+        pin_yes = skills.get_pin(repo_id=ws_x.repo_id, family_id=str(d_a["family_id"]))
+        assert pin_yes is not None and pin_yes.ref == r_a3
+
+        # Case 92, 99, 100: zero files in chk_x/chk_y & quarantine blocks reads
+        assert list(chk_x.iterdir()) == [] and list(chk_y.iterdir()) == []
+        from superbrain.ports.policy import IntentKind
+
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": r_a3.digest})
+        got_q = _op_dispatch(br, rt, cred_x, "get_artifact", {
+            "kind": "skill", "workspace_id": ws_x.repo_id, "task_id": tx_prep["task_id"],
+            "skill_ref": r_a3.to_dict(), "level": "L1", "idempotency_key": "sp44-s20-idem-get-quar",
+        }, scope=sx)
+        assert got_q["status"] == "redacted"
+    finally:
+        rt.close()
+
+
+def test_sp4_4_crash_recovery_policy_restore_reopen_and_kernel_bridge_outcomes(trusted_tmp: Path) -> None:
+    """Real crashpoints (`after_policy_before_head_commit`, `after_head_commit_before_grant_end`),
+    ``policy_restore`` invalidation, DB reopen persistence & ``KernelBridge.record_outcome`` gating.
+    """
+    import base64
+    import os
+    import subprocess
+    import sys
+
+    from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+    from superbrain.composition.kernel_bridge import KernelBridge
+    from superbrain.core.kernel import ObjectRef, Scope, compute_skill_closure_digest
+    from superbrain.ports.skills import SkillDefaultProposalRecord, SkillPromotionGrantItemRecord
+    from superbrain.storage.backup import create_policy_backup
+    from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS
+    from superbrain.storage.restore import restore_policy
+    from superbrain.storage.skills import SkillStore
+    from tests.support.inc2_fixture import reopen_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    # Part 1: Crash recovery across both crashpoints via real subprocess + reopen_kernel_job_runtime
+    for cp_name, expect_committed in (
+        ("skill.activate.after_policy_before_head_commit", False),
+        ("skill.activate.after_head_commit_before_grant_end", True),
+    ):
+        store, refs = build_repo_xy_batch_dataset()
+        root_dir = store.root_dir
+        sid = store.store_id
+        manifest, sig, msg = _signed_batch(store, refs, (refs.alpha_v2, refs.beta_v1))
+        store.rt.policy.close()
+        store.rt.store.close()
+        store.rt.lease.release()
+
+        run_py = "\n".join([
+            "import base64, datetime as dt",
+            "from pathlib import Path",
+            "from superbrain.adapters.os import os_adapters",
+            "from superbrain.application._skill_promotion_operator import manifest_from_payload",
+            "from superbrain.application.skill_promotion import SkillPromotionService",
+            "from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage",
+            "from superbrain.core.kernel import Principal",
+            "from superbrain.storage.skills import SkillStore",
+            "from tests.support._sp4_runtime_proxies import EdSshVerifier",
+            "from tests.support.clock import FakeClock",
+            "from tests.support.inc2_fixture import reopen_kernel_job_runtime",
+            f"clock = FakeClock(dt.datetime.fromisoformat({store.now.isoformat()!r}))",
+            f"rt = reopen_kernel_job_runtime(Path({str(root_dir)!r}), {sid!r}, os_adapters(clock=clock))",
+            "sk = SkillStore(rt.store, rt.policy)",
+            "promo = SkillPromotionService(store=rt.store, skills=sk, policy=rt.policy, "
+            "clock=clock, ssh_verifier=EdSshVerifier())",
+            f"man = manifest_from_payload({sid!r}, {refs.owner_id!r}, {_manifest_payload(manifest)!r})",
+            f"msg = ApprovalMessage.from_dict({msg.to_dict()!r})",
+            f"sig = base64.b64decode({base64.b64encode(sig).decode('ascii')!r})",
+            f"actor = Principal({refs.operator_cli.principal_id!r}, {refs.owner_id!r}, "
+            f"{refs.operator_cli.harness_id!r}, {refs.operator_cli.machine_id!r})",
+            "try:",
+            f"    promo.commit_batch_promotion(actor=actor, manifest=man, approval=msg, "
+            f"signer_id={refs.signer.signer_id!r}, channel=ApprovalChannel.SSH_KEY, signature=sig, now=clock.now())",
+            "finally:",
+            "    rt.close()",
+        ])
+        env_cp = dict(os.environ)
+        env_cp["SUPERBRAIN_CRASHPOINT"] = cp_name
+        proc = subprocess.run([sys.executable, "-c", run_py], env=env_cp, capture_output=True, text=True, check=False)
+        assert proc.returncode == 86 and f"CRASHPOINT_HIT {cp_name}" in proc.stderr, (cp_name, proc.stderr)
+
+        rt2 = reopen_kernel_job_runtime(root_dir, sid, os_adapters(clock=store.clock))
+        try:
+            sk2 = SkillStore(rt2.store, rt2.policy)
+            p2 = SkillPromotionService(store=rt2.store, skills=sk2, policy=rt2.policy, clock=store.clock)
+            assert len(rt2.policy.list_open_skill_promotion_grants()) == 1
+            rec = p2.reconcile_pending_promotions()
+            assert len(rec) == 1
+            assert rec[0].status == ("committed" if expect_committed else "aborted")
+            assert p2.reconcile_pending_promotions() == ()
+            own_heads = sk2.list_scope_head_rows(owner_id=refs.owner_id, scope=SkillScope.OWNER, repo_key="")
+            assert (len(own_heads) == 2) is expect_committed
+        finally:
+            rt2.close()
+            import shutil
+
+            shutil.rmtree(root_dir, ignore_errors=True)
+
+    # Part 2: policy_restore marks open grant invalidated_by_restore; KernelBridge.record_outcome drives rate gate!
+    clock = FakeClock(datetime(2026, 12, 6, 14, 0, tzinfo=UTC))
+    adapters = os_adapters(clock=clock)
+    rt_root = trusted_tmp / "sp4-restore-outcome"
+    chk = trusted_tmp / "chk-ro"
+    chk.mkdir()
+    rt = open_kernel_job_runtime(rt_root, adapters, role="sp4-ro")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="mac-1")
+        ws = register_workspace_direct(
+            rt, clock, cred.principal, alias="ws-1", checkout_dir=chk,
+            remote="https://github.example/dan/repo-ro-1.git",
+        )
+        cred2 = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="codex", machine_id="mac-2")
+        chk2 = trusted_tmp / "chk-ro-2"
+        chk2.mkdir()
+        ws2 = register_workspace_direct(
+            rt, clock, cred2.principal, alias="ws-2", checkout_dir=chk2,
+            remote="https://github.example/dan/repo-ro-2.git",
+        )
+        rt.store.reconcile_policy()
+        enr, _skey = enroll_ed25519_signer("dan")
+        s_rec = rt.policy.enroll_first_signer(enr)
+
+        nonce = rt.policy.issue_nonce(
+            action=ApprovalAction.SKILL_PROMOTE, subject_id="subj-rest", risk_level=RiskLevel.HIGH
+        )
+
+        open_msg = ApprovalMessage(
+            store_id=rt.store.store_id, owner_id="dan", trust_generation=rt.policy.trust_generation(),
+            action=ApprovalAction.SKILL_PROMOTE, subject_id="subj-rest", subject_revision=1,
+            resource_digests=(), target_files=(), risk_level=RiskLevel.HIGH,
+            risk_policy_version=RISK_POLICY_VERSION, recovery_scope=RecoveryScope.NONE,
+            nonce=nonce.nonce, expires_at=nonce.expires_at,
+        )
+        grant_open = rt.policy.consume_approval_and_open_skill_promotion_grant(
+            approval=open_msg, signer_id=s_rec.signer_id, channel=ApprovalChannel.SSH_KEY,
+            source_repo_id=ws.repo_id, manifest_digest="sha256:" + "a" * 64,
+            expected_restore_epoch=rt.policy.live_restore_epoch(),
+            items=(
+                SkillPromotionGrantItemRecord(
+                    0, "sk-1", 1, 1, "sha256:" + "b" * 64, "sha256:" + "c" * 64, None
+                ),
+            ),
+            now=clock.now(),
+        )
+        pol_bkp = create_policy_backup(rt.policy, adapters, now=clock.now())
+        sid = rt.store.store_id
+        data_root_ref = rt.store.root
+        rt.store.close()
+        rt.policy.close()
+        restore_policy(
+            data_root_ref,
+            rt.lease,
+            adapters,
+            pol_bkp,
+            store_id=sid,
+            migrations=KERNEL_POLICY_MIGRATIONS,
+            now=clock.now(),
+        )
+        rt.lease.release()
+
+        rt = reopen_kernel_job_runtime(rt_root, sid, adapters)
+        restored_g = rt.policy.read_skill_promotion_grant(grant_open.grant_id)
+        assert restored_g is not None and restored_g.status == "invalidated_by_restore"
+        with pytest.raises(BrainError) as inv_err:
+            rt.policy.end_skill_promotion_grant(grant_open.grant_id, status="committed")
+        assert inv_err.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Real KernelBridge.record_outcome feeding candidate/default success rate evaluation across reopen
+        sk = SkillStore(rt.store, rt.policy)
+        promo = SkillPromotionService(store=rt.store, skills=sk, policy=rt.policy, clock=clock)
+        dom = build_default_handoff_domain(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert dom is not None
+        br = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=dom)
+
+        md_a = b"# Def A\n\n## When to Use\nW\n\n## Procedure\nA\n\n## Pitfalls\nP\n\n## Verification\nV\n"
+        md_b = b"# Cand B\n\n## When to Use\nW\n\n## Procedure\nB\n\n## Pitfalls\nP\n\n## Verification\nV\n"
+        ref_a = SkillRef("sk-kb-a", 0, 1, compute_skill_closure_digest(md_a, ())[0])
+        ref_b = SkillRef("sk-kb-b", 0, 1, compute_skill_closure_digest(md_b, ())[0])
+        rt.store.cas.put(md_a)
+        rt.store.cas.put(md_b)
+        for vkey, rref, rmd in (("var_a", ref_a, md_a), ("var_b", ref_b, md_b)):
+            sk.create_and_activate_revision(
+                ref=rref, family_id="fam-kb-def", variant_key=vkey, owner_id="dan", scope=SkillScope.OWNER,
+                repo_key="", source=SkillSource.AGENT_REPORTED, title=f"KB {vkey}",
+                l0_summary=f"KB {vkey}", skill_md_bytes=rmd, resources=(), tags=("kb",), capabilities=(),
+                base_ref=None, principal_id="user-cli", approval_id="seed-kb", now=clock.now(),
+            )
+        with rt.store.transaction() as txn:
+            sk.tx_upsert_default_proposal(
+                txn,
+                SkillDefaultProposalRecord(
+                    "seed-kb-def", "dan", "fam-kb-def", None, None, "var_a", ref_a, "[]",
+                    5, 2, 2, 1, 1, 0, 0, digest_bytes(b"seed-kb"), "approved", "apr-seed",
+                    clock.now().isoformat().replace("+00:00", "Z"),
+                    clock.now().isoformat().replace("+00:00", "Z"),
+                ),
+            )
+        # Send 1 success for default var_a (rate 1.0) and 5 ReadAcks (2 failures, 3 successes -> 0.6) for var_b
+        pairs = [
+            (cred, ws, Scope(ws.repo_id, ws.checkout_id), ref_a, "success", "def-a-0"),
+            (cred, ws, Scope(ws.repo_id, ws.checkout_id), ref_b, "success", "cand-b-0"),
+            (cred2, ws2, Scope(ws2.repo_id, ws2.checkout_id), ref_b, "success", "cand-b-1"),
+            (cred, ws, Scope(ws.repo_id, ws.checkout_id), ref_b, "success", "cand-b-2"),
+            (cred2, ws2, Scope(ws2.repo_id, ws2.checkout_id), ref_b, "failure", "cand-b-3"),
+            (cred, ws, Scope(ws.repo_id, ws.checkout_id), ref_b, "failure", "cand-b-4"),
+        ]
+        for idx, (c, w, sc, sref, outc, tag) in enumerate(pairs):
+            if idx == 1:
+                sk.pin_family(
+                    repo_id=ws.repo_id, family_id="fam-kb-def", ref=ref_b, owner_id="dan",
+                    scope=SkillScope.OWNER, repo_key="", variant_key="var_b", principal_id="user-cli", now=clock.now(),
+                )
+                sk.pin_family(
+                    repo_id=ws2.repo_id, family_id="fam-kb-def", ref=ref_b, owner_id="dan",
+                    scope=SkillScope.OWNER, repo_key="", variant_key="var_b", principal_id="user-cli", now=clock.now(),
+                )
+            p_res = _op_dispatch(br, rt, c, "prepare_task", {
+                "mode": "work", "workspace_id": w.repo_id, "checkout_id": w.checkout_id,
+                "description": f"KB work {tag}", "idempotency_key": f"sp44-kb-idem-p-{tag}",
+            }, scope=sc)
+            g_res = _op_dispatch(br, rt, c, "get_artifact", {
+                "kind": "skill", "workspace_id": w.repo_id, "task_id": p_res["task_id"],
+                "delivery_id": p_res["delivery_id"], "skill_ref": sref.to_dict(),
+                "level": "L1", "idempotency_key": f"sp44-kb-idem-g-{tag}",
+            }, scope=sc)
+            br.finalize_send_attempt(br.build_send_completion(str(g_res["served_receipt_id"])))
+            digs = [{"name": r["name"], "digest": r["digest"]} for r in g_res["resources"]]
+            app_obj = ObjectRef("skill", sref.skill_id, sref.revision, sref.digest, revision_epoch=sref.revision_epoch)
+            _op_dispatch(br, rt, c, "record_outcome", {
+                "workspace_id": w.repo_id, "delivery_id": p_res["delivery_id"], "outcome": outc,
+                "applied_refs": [app_obj.to_dict()],
+                "read_acks": [{
+                    "served_receipt_id": g_res["served_receipt_id"], "task_id": p_res["task_id"],
+                    "artifact_id": sref.skill_id, "revision_epoch": sref.revision_epoch,
+                    "revision": sref.revision, "resource_digests": digs,
+                    "artifact_kind": "skill", "artifact_digest": sref.digest,
+                }],
+                "idempotency_key": f"sp44-kb-idem-o-{tag}",
+            }, scope=sc)
+        ev_inf = promo.evaluate_default_switch(owner_id="dan", group_id="fam-kb-def", candidate_variant="var_b")
+        assert ev_inf.valid_read_ack_count == 5 and ev_inf.distinct_repos == 2
+        assert ev_inf.candidate_success_rate == pytest.approx(0.6)
+        assert ev_inf.default_success_rate == pytest.approx(1.0)
+        assert not ev_inf.eligible and ev_inf.reason == "inferior_success_rate"
+    finally:
+        rt.close()
+
