@@ -9,16 +9,20 @@ from datetime import datetime
 from typing import Protocol
 
 from superbrain.application._skill_promotion_eval import (
+    PromotionGrantAuthorityPort,
     PromotionPolicyReadPort,
     PromotionStoreReadPort,
     SkillRevisionLike,
     SourceRestrictionsCheckPort,
+    abort_uncommitted_promotion_grant,
     assess_promotion_risk,
     check_scripted_risk_agreement,
     forbidden_identifiers_for_owner,
     load_verified_promotion_resources,
     privacy_filter_check,
     verify_approval_signature,
+    verify_open_promotion_grant_before_commit,
+    verify_restore_epoch_parity,
 )
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import (
@@ -31,6 +35,7 @@ from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core._kernel_skills import SkillRef, SkillScope, SkillSource, SkillStatus
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.faults import crashpoint
 from superbrain.core.kernel import Principal
 from superbrain.domain.skills._project_content import check_project_content
 from superbrain.domain.skills.promotion import (
@@ -125,7 +130,7 @@ class StoreCasTxPort(Protocol):
     def transaction(self) -> AbstractContextManager[object]: ...
 
 
-class PolicyVariantAuthorityPort(PromotionPolicyReadPort, Protocol):
+class PolicyVariantAuthorityPort(PromotionGrantAuthorityPort, Protocol):
     def consume_approval_and_open_skill_promotion_grant(
         self,
         *,
@@ -142,10 +147,6 @@ class PolicyVariantAuthorityPort(PromotionPolicyReadPort, Protocol):
         expected_subject_revision: int = 1,
         items: Sequence[SkillPromotionGrantItemRecord],
         now: datetime | None = None,
-    ) -> SkillPromotionGrantRecord: ...
-
-    def end_skill_promotion_grant(
-        self, grant_id: str, *, status: str, ended_at: str | None = None
     ) -> SkillPromotionGrantRecord: ...
 
 
@@ -458,6 +459,7 @@ def approve_variant_merge_op(
         policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature, ssh_verifier=ssh_verifier
     )
     live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
     cas = store.cas
     cas.put(skill_md_res.content)
     for res in other_res:
@@ -476,7 +478,19 @@ def approve_variant_merge_op(
         items=(),
         now=now,
     )
+    store_committed = False
     try:
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(),
+            policy,
+            grant_id=grant.grant_id,
+            approval=approval,
+            signer_id=signer_id,
+            channel=channel,
+            signature=signature,
+            ssh_verifier=ssh_verifier,
+        )
+        crashpoint("skill.activate.after_policy_before_head_commit")
         res_inputs = tuple(
             (r.name, r.content, "text/markdown" if r.name.endswith(".md") else "text/plain", r.executable)
             for r in other_res
@@ -507,10 +521,13 @@ def approve_variant_merge_op(
                 fixed_revision=1,
             )
             skills.tx_approve_variant_merge_status(tx, proposal_id=proposal_id, approval_id=grant.approval_id, now=now)
-        policy.end_skill_promotion_grant(grant.grant_id, status="committed")
-        rev = skills.read_revision_by_ref(created_ref)
-        assert rev is not None
-        return rev
+        store_committed = True
+        crashpoint("skill.activate.after_head_commit_before_grant_end")
     except Exception:
-        policy.end_skill_promotion_grant(grant.grant_id, status="aborted")
+        if not store_committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
         raise
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")
+    rev = skills.read_revision_by_ref(created_ref)
+    assert rev is not None
+    return rev

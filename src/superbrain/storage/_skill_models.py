@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -97,7 +98,6 @@ def db_of(tx: object) -> sqlite3.Connection:
 
 
 def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
-    res_raw = json.loads(str(row[15]))
     resources = tuple(
         StoredSkillResourceMeta(
             relpath=str(item["relpath"]),
@@ -107,14 +107,11 @@ def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
             size_bytes=int(item.get("size_bytes", 0)),
             executable=bool(item.get("executable", False)),
         )
-        for item in res_raw
+        for item in json.loads(str(row[15]))
     )
-    base_ref = _opt_ref(row, 18)
     sections: dict[str, str | None] | None = None
-    if len(row) > 28 and row[28] is not None:
-        raw_sec = json.loads(str(row[28]))
-        if isinstance(raw_sec, dict):
-            sections = {str(k): (None if v is None else str(v)) for k, v in raw_sec.items()}
+    if len(row) > 28 and row[28] is not None and isinstance(raw_sec := json.loads(str(row[28])), dict):
+        sections = {str(k): (None if v is None else str(v)) for k, v in raw_sec.items()}
     return SkillRevisionRow(
         ref=SkillRef(str(row[0]), int(str(row[1])), int(str(row[2])), str(row[3])),
         family_id=str(row[4]), variant_key=str(row[5]), owner_id=str(row[6]),
@@ -123,7 +120,7 @@ def decode_revision_row(row: tuple[object, ...]) -> SkillRevisionRow:
         l1_ref=str(row[13]), l1_holder_id=str(row[14]), resources=resources,
         tags=tuple(str(t) for t in json.loads(str(row[16]))),
         capabilities=tuple(str(c) for c in json.loads(str(row[17]))),
-        base_ref=base_ref, high_risk=bool(row[22]), indirect_command=bool(row[23]),
+        base_ref=_opt_ref(row, 18), high_risk=bool(row[22]), indirect_command=bool(row[23]),
         created_at=str(row[24]), created_by_principal=str(row[25]),
         activated_at=None if row[26] is None else str(row[26]),
         activated_approval_id=None if row[27] is None else str(row[27]),
@@ -172,43 +169,41 @@ def resolve_legacy_outcome_checkout_in_db(conn: sqlite3.Connection, *, outcome_i
     task_ids: set[str] = set()
     if _table_exists(conn, "skill_usage_events"):
         escaped = outcome_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        for r in conn.execute(
+        for did, raw_det in conn.execute(
             "SELECT delivery_id, detail_json FROM skill_usage_events WHERE detail_json LIKE ? ESCAPE '\\'",
             (f"%{escaped}%",),
         ).fetchall():
             try:
-                detail = json.loads(str(r[1]))
+                detail = json.loads(str(raw_det))
             except (ValueError, TypeError):
                 continue
             if not isinstance(detail, dict) or detail.get("outcome_id") != outcome_id:
                 continue
-            if r[0]:
-                deliv_ids.add(str(r[0]))
-            tid = detail.get("task_id")
-            if isinstance(tid, str) and tid:
+            if did:
+                deliv_ids.add(str(did))
+            if isinstance(tid := detail.get("task_id"), str) and tid:
                 task_ids.add(tid)
     if _table_exists(conn, "skill_usage"):
-        for r in conn.execute(
-            "SELECT delivery_id, task_id FROM skill_usage WHERE outcome_id = ?",
-            (outcome_id,),
-        ).fetchall():
-            if r[0]:
-                deliv_ids.add(str(r[0]))
-            if r[1]:
-                task_ids.add(str(r[1]))
-    found_checkouts: set[str] = set()
+        for did, tid in conn.execute(
+            "SELECT delivery_id, task_id FROM skill_usage WHERE outcome_id = ?", (outcome_id,)
+        ):
+            if did:
+                deliv_ids.add(str(did))
+            if tid:
+                task_ids.add(str(tid))
+    found: set[str] = set()
     for did in sorted(deliv_ids):
         for tbl in ("deliveries", "skill_deliveries"):
             if _table_exists(conn, tbl):
-                row = conn.execute(f"SELECT checkout_id FROM {tbl} WHERE delivery_id = ?", (did,)).fetchone()
-                if row is not None and row[0]:
-                    found_checkouts.add(str(row[0]))
-    if not found_checkouts and task_ids and _table_exists(conn, "tasks"):
+                r = conn.execute(f"SELECT checkout_id FROM {tbl} WHERE delivery_id = ?", (did,)).fetchone()
+                if r is not None and r[0]:
+                    found.add(str(r[0]))
+    if not found and _table_exists(conn, "tasks"):
         for tid in sorted(task_ids):
-            row = conn.execute("SELECT checkout_id FROM tasks WHERE task_id = ?", (tid,)).fetchone()
-            if row is not None and row[0]:
-                found_checkouts.add(str(row[0]))
-    return next(iter(found_checkouts)) if len(found_checkouts) == 1 else None
+            r = conn.execute("SELECT checkout_id FROM tasks WHERE task_id = ?", (tid,)).fetchone()
+            if r is not None and r[0]:
+                found.add(str(r[0]))
+    return next(iter(found)) if len(found) == 1 else None
 
 
 MERGE_COLS = (
@@ -235,9 +230,7 @@ DEFAULT_PROP_COLS = (
 def variant_merge_params(rec: SkillVariantMergeRecord) -> tuple[object, ...]:
     """Pack ``SkillVariantMergeRecord`` into exact 24-column SQLite parameter tuple."""
     return (
-        rec.proposal_id, rec.owner_id, rec.group_id,
-        rec.source_a_ref.skill_id, rec.source_a_ref.revision_epoch, rec.source_a_ref.revision, rec.source_a_ref.digest,
-        rec.source_b_ref.skill_id, rec.source_b_ref.revision_epoch, rec.source_b_ref.revision, rec.source_b_ref.digest,
+        rec.proposal_id, rec.owner_id, rec.group_id, *rec.source_a_ref.as_tuple(), *rec.source_b_ref.as_tuple(),
         rec.new_skill_id, rec.new_variant_id, rec.merged_ref_digest, rec.closure_resource_digests_json,
         rec.diff_vs_a, rec.diff_vs_b, rec.merged_lineage_json, rec.merged_resources_json, rec.proposal_digest,
         rec.status, rec.approval_id, rec.created_at, rec.updated_at,
@@ -249,14 +242,11 @@ def default_proposal_params(rec: SkillDefaultProposalRecord) -> tuple[object, ..
     cur = rec.current_default_ref
     return (
         rec.proposal_id, rec.owner_id, rec.group_id, rec.current_default_variant,
-        None if cur is None else cur.skill_id, None if cur is None else cur.revision_epoch,
-        None if cur is None else cur.revision, None if cur is None else cur.digest,
-        rec.candidate_variant, rec.candidate_ref.skill_id, rec.candidate_ref.revision_epoch,
-        rec.candidate_ref.revision, rec.candidate_ref.digest, rec.candidate_closure_digests_json,
+        *((None, None, None, None) if cur is None else cur.as_tuple()),
+        rec.candidate_variant, *rec.candidate_ref.as_tuple(), rec.candidate_closure_digests_json,
         rec.valid_read_ack_count, rec.distinct_repos, rec.distinct_tasks,
-        rec.candidate_succeeded_count, rec.candidate_total_count,
-        rec.default_succeeded_count, rec.default_total_count,
-        rec.proposal_digest, rec.status, rec.approval_id, rec.created_at, rec.updated_at,
+        rec.candidate_succeeded_count, rec.candidate_total_count, rec.default_succeeded_count,
+        rec.default_total_count, rec.proposal_digest, rec.status, rec.approval_id, rec.created_at, rec.updated_at,
     )
 
 
@@ -286,9 +276,22 @@ def decode_default_proposal_row(row: tuple[object, ...]) -> SkillDefaultProposal
     return SkillDefaultProposalRecord(
         str(row[0]), str(row[1]), str(row[2]), None if row[3] is None else str(row[3]), _opt_ref(row, 4),
         str(row[8]), SkillRef(str(row[9]), int(str(row[10])), int(str(row[11])), str(row[12])),
-        str(row[13]), int(str(row[14])), int(str(row[15])), int(str(row[16])),
-        int(str(row[17])), int(str(row[18])), int(str(row[19])), int(str(row[20])),
-        str(row[21]), str(row[22]), None if row[23] is None else str(row[23]), str(row[24]), str(row[25]),
+        str(row[13]), int(str(row[14])), int(str(row[15])), int(str(row[16])), int(str(row[17])),
+        int(str(row[18])), int(str(row[19])), int(str(row[20])), str(row[21]), str(row[22]),
+        None if row[23] is None else str(row[23]), str(row[24]), str(row[25]),
+    )
+
+
+def _is_active_owner_explicit_ev(ev: tuple[str, str | None, str, str, str, int, str, str], owner_id: str) -> bool:
+    if ev[3] not in ("", "owner") or ev[4] not in ("", "active"):
+        return False
+    try:
+        det = json.loads(ev[6])
+    except ValueError:
+        return False
+    return (
+        isinstance(det, dict) and det.get("owner_id") in (None, owner_id)
+        and det.get("dormant_at_record") is not True and det.get("channel") == "mcp_explicit"
     )
 
 
@@ -296,11 +299,12 @@ def list_scope_head_rows_sql(
     conn: sqlite3.Connection, *, owner_id: str, scope: str, repo_key: str | None = ""
 ) -> tuple[SkillRevisionRow, ...]:
     """Return all ``SkillRevisionRow`` heads for ``(owner_id, scope[, repo_key])``."""
-    if not _table_exists(conn, "skill_heads") or not _table_exists(conn, "skill_revisions"):
+    if not (_table_exists(conn, "skill_heads") and _table_exists(conn, "skill_revisions")):
         return ()
     prefixed_cols = ", ".join(f"r.{c.strip()}" for c in REV_COLS.split(","))
-    repo_clause = "" if repo_key is None else " AND h.repo_key = ?"
-    params: tuple[object, ...] = (owner_id, scope) if repo_key is None else (owner_id, scope, repo_key)
+    repo_clause, params = (
+        ("", (owner_id, scope)) if repo_key is None else (" AND h.repo_key = ?", (owner_id, scope, repo_key))
+    )
     rows = conn.execute(
         f"SELECT {prefixed_cols} FROM skill_heads AS h JOIN skill_revisions AS r "
         "ON r.skill_id = h.head_skill_id AND r.revision_epoch = h.head_revision_epoch "
@@ -313,26 +317,20 @@ def list_scope_head_rows_sql(
 
 def read_owner_default_variant_sql(conn: sqlite3.Connection, *, owner_id: str, group_id: str) -> str | None:
     """Return approved owner default variant from ``skill_default_proposals`` or owner head fallback."""
-    if _table_exists(conn, "skill_default_proposals"):
-        row = conn.execute(
-            "SELECT candidate_variant FROM skill_default_proposals "
-            "WHERE owner_id = ? AND group_id = ? AND status = 'approved' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
-            (owner_id, group_id),
-        ).fetchone()
-        if row is not None:
-            return str(row[0])
-    if _table_exists(conn, "skill_heads"):
-        heads = conn.execute(
-            "SELECT h.variant_key FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
-            "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
-            "WHERE h.family_id = ? AND h.scope = 'owner' AND h.repo_key = '' AND r.owner_id = ? "
-            "AND h.head_skill_id IS NOT NULL "
-            "ORDER BY CASE WHEN h.variant_key = 'default' THEN 0 ELSE 1 END, "
-            "h.updated_at ASC, h.rowid ASC, h.variant_key ASC",
-            (group_id, owner_id),
-        ).fetchall()
-        if heads:
-            return str(heads[0][0])
+    if _table_exists(conn, "skill_default_proposals") and (row := conn.execute(
+        "SELECT candidate_variant FROM skill_default_proposals "
+        "WHERE owner_id = ? AND group_id = ? AND status = 'approved' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+        (owner_id, group_id),
+    ).fetchone()) is not None:
+        return str(row[0])
+    if _table_exists(conn, "skill_heads") and (heads := conn.execute(
+        "SELECT h.variant_key FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
+        "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
+        "WHERE h.family_id = ? AND h.scope = 'owner' AND h.repo_key = '' AND r.owner_id = ? "
+        "AND h.head_skill_id IS NOT NULL ORDER BY CASE WHEN h.variant_key = 'default' THEN 0 ELSE 1 END, "
+        "h.updated_at ASC, h.rowid ASC, h.variant_key ASC", (group_id, owner_id),
+    ).fetchall()):
+        return str(heads[0][0])
     return None
 
 
@@ -340,21 +338,21 @@ def read_dormant_and_defaults_maps(
     conn: sqlite3.Connection, *, owner_id: str
 ) -> tuple[set[tuple[str, str]], dict[str, str]]:
     """Return ``(dormant_keys, explicit_defaults)`` for ``owner_id``."""
-    dormant: set[tuple[str, str]] = set()
-    defaults: dict[str, str] = {}
-    if _table_exists(conn, "skill_dormant_states"):
-        for gid, vkey in conn.execute(
+    dormant: set[tuple[str, str]] = (
+        {(str(g), str(v)) for g, v in conn.execute(
             "SELECT group_id, variant_key FROM skill_dormant_states WHERE owner_id = ? AND status = 'dormant'",
             (owner_id,),
-        ).fetchall():
-            dormant.add((str(gid), str(vkey)))
-    if _table_exists(conn, "skill_default_proposals"):
-        for gid, var in conn.execute(
+        )}
+        if _table_exists(conn, "skill_dormant_states") else set()
+    )
+    defaults: dict[str, str] = (
+        {str(g): str(v) for g, v in conn.execute(
             "SELECT group_id, candidate_variant FROM skill_default_proposals "
             "WHERE owner_id = ? AND status = 'approved' ORDER BY updated_at ASC, rowid ASC",
             (owner_id,),
-        ).fetchall():
-            defaults[str(gid)] = str(var)
+        )}
+        if _table_exists(conn, "skill_default_proposals") else {}
+    )
     return dormant, defaults
 
 
@@ -401,14 +399,13 @@ def read_raw_promotion_telemetry_sql(
                 "AND di.revision_epoch = e.revision_epoch AND di.revision = e.revision AND di.digest = e.digest "
                 "LEFT JOIN skill_usage AS u ON u.delivery_id = e.delivery_id AND u.principal_id = e.principal_id "
                 "AND u.skill_id = e.skill_id AND u.revision_epoch = e.revision_epoch AND u.revision = e.revision "
-                "WHERE (d.owner_id = ? OR d.owner_id IS NULL) AND e.skill_id = ? AND e.revision_epoch = ? "
-                "AND e.revision = ? AND e.digest = ? ORDER BY e.recorded_at ASC, e.rowid ASC",
-                (owner_id, *ref.as_tuple()),
+                "WHERE (d.owner_id = ? OR (d.owner_id IS NULL AND (u.owner_id = ? OR u.owner_id IS NULL))) "
+                "AND e.skill_id = ? AND e.revision_epoch = ? AND e.revision = ? AND e.digest = ? "
+                "ORDER BY e.recorded_at ASC, e.rowid ASC",
+                (owner_id, owner_id, *ref.as_tuple()),
             ).fetchall()
         )
-    ignored_explicit = sum(
-        1 for ev in events if json.loads(ev[6]).get("channel") == "mcp_explicit"
-    )
+    ignored_explicit = sum(1 for ev in events if _is_active_owner_explicit_ev(ev, owner_id))
     ignored_served = ignored_local = 0
     if _table_exists(conn, "artifact_send_attempt"):
         ignored_served = int(conn.execute(
@@ -450,48 +447,37 @@ def read_private_evidence_sql(
 
 def read_evidence_ids_for_owner_sql(conn: sqlite3.Connection, owner_id: str) -> frozenset[str]:
     """Return every ``episode_evidence.evidence_id`` created by ``owner_id``."""
-    if not _table_exists(conn, "episode_evidence") or not _table_exists(conn, "episodes"):
+    if not (_table_exists(conn, "episode_evidence") and _table_exists(conn, "episodes")):
         return frozenset()
     rows = conn.execute(
-        "SELECT e.evidence_id FROM episode_evidence AS e "
-        "JOIN episodes AS ep ON ep.episode_id = e.episode_id WHERE ep.owner_id = ?",
-        (owner_id,),
+        "SELECT e.evidence_id FROM episode_evidence AS e JOIN episodes AS ep ON ep.episode_id = e.episode_id "
+        "WHERE ep.owner_id = ?", (owner_id,),
     ).fetchall()
     return frozenset(str(r[0]) for r in rows)
 
 
 def filter_candidates_for_promotion_sql(
-    conn: sqlite3.Connection,
-    base_rows: tuple[SkillCandidateRow, ...],
-    *,
-    owner_id: str,
-    pinned_families: dict[str, SkillRef],
+    conn: sqlite3.Connection, base_rows: tuple[SkillCandidateRow, ...], *,
+    owner_id: str, pinned_families: dict[str, SkillRef],
 ) -> tuple[SkillCandidateRow, ...]:
     """Overlay dormant states and explicit owner-default filtering over active candidate rows."""
     dormant, defaults = read_dormant_and_defaults_maps(conn, owner_id=owner_id)
     out: list[SkillCandidateRow] = []
     for cand in base_rows:
-        row = cand.row
-        pin_ref = pinned_families.get(row.family_id)
+        row, pin_ref = cand.row, pinned_families.get(cand.row.family_id)
         if pin_ref is not None and row.ref != pin_ref:
             continue
-        if (
-            row.scope is SkillScope.OWNER
-            and (row.family_id, row.variant_key) in dormant
-            and row.status is SkillStatus.ACTIVE
-        ):
+        if (row.scope is SkillScope.OWNER and row.status is SkillStatus.ACTIVE
+                and (row.family_id, row.variant_key) in dormant):
             row = replace(row, status=SkillStatus.DORMANT)
         exp_def = defaults.get(row.family_id)
         if exp_def is None and row.scope is SkillScope.OWNER:
-            exp_def = read_owner_default_variant_sql(conn, owner_id=owner_id, group_id=row.family_id)
-            if exp_def is not None:
+            if (exp_def := read_owner_default_variant_sql(conn, owner_id=owner_id, group_id=row.family_id)) is not None:
                 defaults[row.family_id] = exp_def
         if row.scope is SkillScope.OWNER and exp_def is not None and pin_ref is None and row.variant_key != exp_def:
             continue
-        is_def = (
-            cand.is_head
-            and row.scope is SkillScope.OWNER
-            and (row.variant_key == exp_def if exp_def is not None else cand.is_owner_default)
+        is_def = cand.is_head and row.scope is SkillScope.OWNER and (
+            row.variant_key == exp_def if exp_def is not None else cand.is_owner_default
         )
         out.append(replace(cand, row=row, is_owner_default=is_def))
     return tuple(out)
@@ -515,30 +501,71 @@ def insert_variant_merge_sql(db: sqlite3.Connection, rec: SkillVariantMergeRecor
 def _resolve_evidence_ref(
     conn: sqlite3.Connection, ev_id: str, fallback: tuple[str, str] | None = None
 ) -> LineageRef | None:
-    if _table_exists(conn, "episodes"):
-        ev_r = conn.execute(
-            "SELECT ep.owner_id, ep.repo_id, e.digest FROM episode_evidence AS e "
-            "JOIN episodes AS ep ON ep.episode_id = e.episode_id WHERE e.evidence_id = ?",
-            (ev_id,),
-        ).fetchone()
-        if ev_r is not None:
-            return LineageRef(str(ev_r[0]), str(ev_r[1]), ObjectRef("evidence", ev_id, revision=1, digest=str(ev_r[2])))
-    if fallback is not None:
-        raw_ev = conn.execute("SELECT digest FROM episode_evidence WHERE evidence_id = ?", (ev_id,)).fetchone()
-        if raw_ev is not None:
-            return LineageRef(fallback[0], fallback[1], ObjectRef("evidence", ev_id, revision=1, digest=str(raw_ev[0])))
+    if _table_exists(conn, "episodes") and (ev_r := conn.execute(
+        "SELECT ep.owner_id, ep.repo_id, e.digest FROM episode_evidence AS e "
+        "JOIN episodes AS ep ON ep.episode_id = e.episode_id WHERE e.evidence_id = ?", (ev_id,),
+    ).fetchone()) is not None:
+        return LineageRef(str(ev_r[0]), str(ev_r[1]), ObjectRef("evidence", ev_id, revision=1, digest=str(ev_r[2])))
+    if fallback is not None and (raw_ev := conn.execute(
+        "SELECT digest FROM episode_evidence WHERE evidence_id = ?", (ev_id,)
+    ).fetchone()) is not None:
+        return LineageRef(fallback[0], fallback[1], ObjectRef("evidence", ev_id, revision=1, digest=str(raw_ev[0])))
     return None
 
 
-def read_skill_evidence_lineage_sql(conn: sqlite3.Connection, ref: SkillRef) -> tuple[tuple[LineageRef, ...], bool]:
-    """Return ``(evidence LineageRefs, missing_anchor)`` for ``ref`` via submissions and merges."""
-    out: dict[str, LineageRef] = {}
-    missing, target_d = False, ref.to_dict()
+def collect_transitive_ancestors_sql(
+    conn: sqlite3.Connection, ref: SkillRef
+) -> tuple[tuple[SkillRevisionRow, ...], bool, tuple[SkillVariantMergeRecord, ...]]:
+    """Walk ``base_ref`` and approved ``skill_variant_merges`` sources transitively in BFS order."""
+    if not _table_exists(conn, "skill_revisions"):
+        return (), True, ()
+    has_merges = _table_exists(conn, "skill_variant_merges")
+    queue, seen, chain, merges, missing = deque([ref]), set(), [], [], False
+    while queue:
+        cur = queue.popleft()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        r_raw = conn.execute(
+            f"SELECT {REV_COLS} FROM skill_revisions WHERE skill_id=? AND revision_epoch=? AND revision=? AND digest=?",
+            cur.as_tuple(),
+        ).fetchone()
+        if r_raw is None:
+            missing = True
+            continue
+        rev = decode_revision_row(tuple(r_raw))
+        chain.append(rev)
+        if rev.base_ref is not None:
+            queue.append(rev.base_ref)
+        if has_merges and rev.scope is SkillScope.OWNER:
+            m_raw = conn.execute(
+                f"SELECT {MERGE_COLS} FROM skill_variant_merges WHERE owner_id=? AND group_id=? AND new_skill_id=? "
+                "AND new_variant_id=? AND merged_ref_digest=? AND status='approved' LIMIT 1",
+                (rev.owner_id, rev.family_id, rev.ref.skill_id, rev.variant_key, rev.ref.digest),
+            ).fetchone()
+            if m_raw is not None:
+                m_rec = decode_variant_merge_row(tuple(m_raw))
+                merges.append(m_rec)
+                queue.extend((m_rec.source_a_ref, m_rec.source_b_ref))
+    return tuple(chain), missing, tuple(merges)
 
-    def _add_ev(ev_id: str, fb: tuple[str, str] | None = None, exp: dict[str, object] | None = None) -> None:
+
+def read_skill_evidence_lineage_sql(conn: sqlite3.Connection, ref: SkillRef) -> tuple[tuple[LineageRef, ...], bool]:
+    """Return ``(evidence LineageRefs, missing_anchor)`` for ``ref`` across submissions & transitive merges."""
+    out: dict[str, LineageRef] = {}
+    missing = False
+    chain, _, merges = collect_transitive_ancestors_sql(conn, ref)
+    target_dicts = [r.ref.to_dict() for r in chain] or [ref.to_dict()]
+
+    def _add_ev(
+        ev_id: str,
+        fb: tuple[str, str] | None = None,
+        exp: dict[str, object] | None = None,
+        exp_owner: str | None = None,
+    ) -> None:
         nonlocal missing
         res = _resolve_evidence_ref(conn, ev_id, fb)
-        if res is None:
+        if res is None or (exp_owner is not None and res.owner_id != exp_owner):
             missing = True
         elif exp is not None:
             eo, er = str(exp["owner_id"]), str(exp["repo_id"])
@@ -552,26 +579,20 @@ def read_skill_evidence_lineage_sql(conn: sqlite3.Connection, ref: SkillRef) -> 
     if _table_exists(conn, "skill_submission_outcomes") and _table_exists(conn, "episode_evidence"):
         for owner_id, repo_id, raw_p in conn.execute(
             "SELECT owner_id, repo_id, payload_json FROM skill_submission_outcomes"
-        ).fetchall():
+        ):
             try:
                 p = json.loads(str(raw_p))
             except ValueError:
                 continue
-            if p.get("skill_ref") == target_d:
+            if p.get("skill_ref") in target_dicts:
                 exp_map = p.get("expected_evidence") if isinstance(p.get("expected_evidence"), dict) else {}
                 for ev_id in p.get("evidence_ids") or ():
                     raw_exp = exp_map.get(str(ev_id))
                     _add_ev(str(ev_id), (str(owner_id), str(repo_id)), raw_exp if isinstance(raw_exp, dict) else None)
-    if _table_exists(conn, "skill_variant_merges") and _table_exists(conn, "episode_evidence"):
-        m_row = conn.execute(
-            "SELECT merged_lineage_json FROM skill_variant_merges "
-            "WHERE new_skill_id = ? AND status = 'approved' LIMIT 1",
-            (ref.skill_id,),
-        ).fetchone()
-        if m_row is not None:
-            for item in json.loads(str(m_row[0])):
-                ev_id = item.get("id")
-                if item.get("kind") == "evidence" and isinstance(ev_id, str) and ev_id not in out:
-                    _add_ev(ev_id)
+    if _table_exists(conn, "episode_evidence"):
+        for m_rec in merges:
+            for item in json.loads(m_rec.merged_lineage_json):
+                if item.get("kind") == "evidence" and isinstance(ev_id := item.get("id"), str) and ev_id not in out:
+                    _add_ev(ev_id, exp_owner=m_rec.owner_id)
     return tuple(out[k] for k in sorted(out)), missing
 

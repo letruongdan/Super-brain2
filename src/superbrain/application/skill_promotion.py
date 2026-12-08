@@ -311,7 +311,12 @@ class SkillPromotionService:
         self, *, owner_id: str, now: datetime | None = None, config: DormantThresholdConfig | None = None
     ) -> tuple[SkillRef, ...]:
         return sweep_dormant_variants_op(
-            self._store, self._skills, owner_id=owner_id, now=now or self._clock.now(), config=config
+            self._store,
+            self._skills,
+            owner_id=owner_id,
+            now=now or self._clock.now(),
+            config=config,
+            policy=self._policy,
         )
 
     def restore_dormant_variant(

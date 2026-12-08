@@ -116,12 +116,13 @@ def _signed_batch(
     issue_nonce: bool = True,
     nonce_override: str | None = None,
     nonce_subject_override: str | None = None,
+    source_repo_id: str | None = None,
 ) -> tuple[CanonicalPromotionManifest, bytes, ApprovalMessage]:
     cur_now = now or store.now
     manifest = build_batch_promotion_manifest(
         store_id=refs.store_id,
         owner_id=refs.owner_id,
-        source_repo_id=refs.repo_x,
+        source_repo_id=source_repo_id or refs.repo_x,
         records=records,
         expected_owner_heads=expected_owner_heads,
     )
@@ -8118,4 +8119,546 @@ def test_sp4_4_crash_recovery_policy_restore_reopen_and_kernel_bridge_outcomes(t
         assert not ev_inf.eligible and ev_inf.reason == "inferior_success_rate"
     finally:
         rt.close()
+
+
+def test_sp4_4_r1_f1_post_commit_grant_close_and_reconcile_merge_default() -> None:
+    """R1 F1: post-commit grant-close keeps grants open; reconcile settles batch, merge, and default."""
+    import base64
+    import os
+    import subprocess
+    import sys
+    from typing import Any, cast
+
+    from superbrain.application._skill_promotion_defaults import apply_default_switch_op
+    from superbrain.application._skill_promotion_variants import approve_variant_merge_op
+    from superbrain.application.privacy import PrivacyFilter
+    from superbrain.application.skill_promotion import SkillPromotionService
+    from superbrain.storage.skills import SkillStore
+    from tests.support._sp4_runtime_proxies import EdSshVerifier
+    from tests.support.inc2_fixture import reopen_kernel_job_runtime
+
+    class _FailCommitClosePolicy:
+        def __init__(self, inner: Any, *, invalidated: bool = False) -> None:
+            self._inner = inner
+            self._invalidated = invalidated
+            self.aborted_calls: list[str] = []
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+        def read_skill_promotion_grant(self, grant_id: str) -> Any:
+            rec = self._inner.read_skill_promotion_grant(grant_id)
+            if self._invalidated and rec is not None:
+                return replace(rec, status="invalidated_by_restore")
+            return rec
+
+        def end_skill_promotion_grant(self, grant_id: str, *, status: str, ended_at: str | None = None) -> Any:
+            if status == "aborted":
+                self.aborted_calls.append(grant_id)
+                return self._inner.end_skill_promotion_grant(grant_id, status=status, ended_at=ended_at)
+            raise BrainError(ErrorCode.IO_ERROR, "simulated post-commit grant close failure")
+
+    # Part A: Post-commit grant-close preserves open grant and reconciles cleanly across batch/merge/default
+    # 1) Batch
+    b_store, b_refs = build_repo_xy_batch_dataset()
+    try:
+        man, b_sig, b_msg = _signed_batch(b_store, b_refs, (b_refs.alpha_v2,))
+        wrap_pol = _FailCommitClosePolicy(b_store.rt.policy)
+        svc = SkillPromotionService(
+            store=b_store.rt.store, skills=b_store.skill_store, policy=cast(Any, wrap_pol),
+            clock=b_store.clock, ssh_verifier=EdSshVerifier(), restrictions=b_store._restrictions,
+        )
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            svc.commit_batch_promotion(
+                actor=b_refs.operator_cli, manifest=man, approval=b_msg,
+                signer_id=b_refs.signer.signer_id, signature=b_sig,
+            )
+        assert wrap_pol.aborted_calls == []
+        open_g = b_store.rt.policy.list_open_skill_promotion_grants()
+        assert len(open_g) == 1 and open_g[0].status == "open"
+        rec_b = b_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_b) == 1 and rec_b[0].status == "committed"
+    finally:
+        b_store.close()
+
+    # 2) Variant merge post-commit grant close failure -> reconcile commits cleanly
+    m_store, m_refs, m_va, m_vb = _setup_deploy_merge_fixture()
+    try:
+        m_prop = m_store.propose_variant_merge(
+            m_refs.operator_cli, proposal_id="m-r1-f1", owner_id=m_refs.owner_id, group_id="grp-deploy",
+            variant_a_ref=m_va.ref, variant_b_ref=m_vb.ref, new_skill_id="skill-m-r1f1", new_variant_id="var-r1f1",
+            merged_resources=(SkillResource("SKILL.md", b"# Deploy Merged\nClean merge rule.\n"),),
+        )
+        m_sig, m_msg = _signed_merge(m_store, m_refs, m_prop)
+        wrap_m = _FailCommitClosePolicy(m_store.rt.policy)
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            approve_variant_merge_op(
+                m_store.rt.store, m_store.skill_store, cast(Any, wrap_m), actor=m_refs.operator_cli,
+                proposal_id=m_prop.proposal_id, approval=m_msg, signer_id=m_refs.signer.signer_id,
+                signature=m_sig, ssh_verifier=EdSshVerifier(), now=m_store.now, privacy=PrivacyFilter(),
+                restrictions=m_store._restrictions,
+            )
+        assert wrap_m.aborted_calls == []
+        open_mg = m_store.rt.policy.list_open_skill_promotion_grants()
+        assert len(open_mg) == 1 and open_mg[0].source_repo_id == "__variant_merge__"
+        rec_m = m_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_m) == 1 and rec_m[0].status == "committed"
+    finally:
+        m_store.close()
+
+    # 3) Default switch post-commit grant close failure -> reconcile commits cleanly
+    d_store, d_refs, d_va, d_vb = _setup_default_group_with_evidence(5, 5)
+    try:
+        ev = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-b")
+        assert ev.eligible and ev.proposal is not None
+        d_sig, d_msg = _signed_default_switch(d_store, d_refs, ev.proposal)
+        wrap_d = _FailCommitClosePolicy(d_store.rt.policy)
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            apply_default_switch_op(
+                d_store.rt.store, d_store.skill_store, cast(Any, wrap_d), actor=d_refs.operator_cli,
+                proposal=ev.proposal, approval=d_msg, signer_id=d_refs.signer.signer_id, signature=d_sig,
+                ssh_verifier=EdSshVerifier(), now=d_store.now, privacy=PrivacyFilter(),
+                restrictions=d_store._restrictions,
+            )
+        assert wrap_d.aborted_calls == []
+        open_dg = d_store.rt.policy.list_open_skill_promotion_grants()
+        assert len(open_dg) == 1 and open_dg[0].source_repo_id == "__default_switch__"
+        rec_d = d_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_d) == 1 and rec_d[0].status == "committed"
+        assert d_store.skill_store.read_owner_default_variant(d_refs.owner_id, "grp-def") == "var-b"
+    finally:
+        d_store.close()
+
+    # Part B: Pre-commit grant invalidation never masked or overwritten to aborted across all 3 paths
+    b2, r2 = build_repo_xy_batch_dataset()
+    try:
+        m2, s2, msg2 = _signed_batch(b2, r2, (r2.alpha_v2,))
+        inv_p = _FailCommitClosePolicy(b2.rt.policy, invalidated=True)
+        svc2 = SkillPromotionService(
+            store=b2.rt.store, skills=b2.skill_store, policy=cast(Any, inv_p), clock=b2.clock,
+            ssh_verifier=EdSshVerifier(), restrictions=b2._restrictions,
+        )
+        with pytest.raises(BrainError, match="promotion grant invalidated by restore") as inv_err:
+            svc2.commit_batch_promotion(
+                actor=r2.operator_cli, manifest=m2, approval=msg2, signer_id=r2.signer.signer_id, signature=s2
+            )
+        assert inv_err.value.code is ErrorCode.REVISION_CONFLICT and inv_p.aborted_calls == []
+    finally:
+        b2.close()
+
+    # Part C: Real crashpoints for BOTH approve_variant_merge and apply_default_switch
+    for cp_kind, cp_name, exp_status in (
+        ("merge", "skill.activate.after_policy_before_head_commit", "aborted"),
+        ("merge", "skill.activate.after_head_commit_before_grant_end", "committed"),
+        ("default", "skill.activate.after_policy_before_head_commit", "aborted"),
+        ("default", "skill.activate.after_head_commit_before_grant_end", "committed"),
+    ):
+        if cp_kind == "merge":
+            c_store, c_refs, c_va, c_vb = _setup_deploy_merge_fixture()
+            m_p = c_store.propose_variant_merge(
+                c_refs.operator_cli, proposal_id="cp-m", owner_id=c_refs.owner_id, group_id="grp-deploy",
+                variant_a_ref=c_va.ref, variant_b_ref=c_vb.ref, new_skill_id="skill-cp-m", new_variant_id="var-cp-m",
+                merged_resources=(SkillResource("SKILL.md", b"# Merge CP\nMerged cleanly.\n"),),
+            )
+            c_sig, c_msg = _signed_merge(c_store, c_refs, m_p)
+            call_line = (
+                f"promo.approve_variant_merge(actor=actor, proposal_id={m_p.proposal_id!r}, approval=msg, "
+                f"signer_id={c_refs.signer.signer_id!r}, channel=ApprovalChannel.SSH_KEY, "
+                "signature=sig, now=clock.now())"
+            )
+            msg_d = c_msg.to_dict()
+        else:
+            c_store, c_refs, _a, _b = _setup_default_group_with_evidence(5, 5)
+            c_ev = c_store.evaluate_default_switch(c_refs.owner_id, "grp-def", "var-b")
+            assert c_ev.proposal is not None
+            d_p = c_ev.proposal
+            c_sig, c_msg = _signed_default_switch(c_store, c_refs, d_p)
+            prop_pl: dict[str, Any] = {
+                "proposal_id": d_p.proposal_id, "owner_id": d_p.owner_id, "group_id": d_p.group_id,
+                "current_default_variant": d_p.current_default_variant,
+                "current_default_ref": None if d_p.current_default_ref is None else d_p.current_default_ref.to_dict(),
+                "candidate_variant": d_p.candidate_variant, "candidate_ref": d_p.candidate_ref.to_dict(),
+                "candidate_closure_digests": [x.to_dict() for x in d_p.candidate_closure_digests],
+                "valid_read_ack_count": d_p.valid_read_ack_count, "distinct_repos": d_p.distinct_repos,
+                "distinct_tasks": d_p.distinct_tasks,
+                "candidate_succeeded_count": d_p.candidate_succeeded_count,
+                "candidate_total_count": d_p.candidate_total_count,
+                "default_succeeded_count": d_p.default_succeeded_count,
+                "default_total_count": d_p.default_total_count,
+                "threshold_config": d_p.threshold_config.to_dict(),
+            }
+            call_line = (
+                f"promo.apply_default_switch(actor=actor, "
+                f"proposal=default_proposal_from_payload({c_refs.owner_id!r}, {prop_pl!r}), "
+                f"approval=msg, signer_id={c_refs.signer.signer_id!r}, channel=ApprovalChannel.SSH_KEY, "
+                f"signature=sig, now=clock.now())"
+            )
+            msg_d = c_msg.to_dict()
+        root_dir = c_store.root_dir
+        sid = c_store.store_id
+        now_iso = c_store.now.isoformat()
+        c_store.rt.policy.close()
+        c_store.rt.store.close()
+        c_store.rt.lease.release()
+        py_src = "\n".join([
+            "import base64, datetime as dt",
+            "from pathlib import Path",
+            "from superbrain.adapters.os import os_adapters",
+            "from superbrain.application._skill_promotion_operator import default_proposal_from_payload",
+            "from superbrain.application.skill_promotion import SkillPromotionService",
+            "from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage",
+            "from superbrain.core.kernel import Principal",
+            "from superbrain.storage.skills import SkillStore",
+            "from tests.support._sp4_runtime_proxies import EdSshVerifier",
+            "from tests.support.clock import FakeClock",
+            "from tests.support.inc2_fixture import reopen_kernel_job_runtime",
+            f"clock = FakeClock(dt.datetime.fromisoformat({now_iso!r}))",
+            f"rt = reopen_kernel_job_runtime(Path({str(root_dir)!r}), {sid!r}, os_adapters(clock=clock))",
+            "sk = SkillStore(rt.store, rt.policy)",
+            "promo = SkillPromotionService(store=rt.store, skills=sk, policy=rt.policy, "
+            "clock=clock, ssh_verifier=EdSshVerifier())",
+            f"msg = ApprovalMessage.from_dict({msg_d!r})",
+            f"sig = base64.b64decode({base64.b64encode(c_sig).decode('ascii')!r})",
+            f"actor = Principal({c_refs.operator_cli.principal_id!r}, {c_refs.owner_id!r}, "
+            f"{c_refs.operator_cli.harness_id!r}, {c_refs.operator_cli.machine_id!r})",
+            "try:",
+            f"    {call_line}",
+            "finally:",
+            "    rt.close()",
+        ])
+        env_cp = dict(os.environ)
+        env_cp["SUPERBRAIN_CRASHPOINT"] = cp_name
+        proc = subprocess.run([sys.executable, "-c", py_src], env=env_cp, capture_output=True, text=True, check=False)
+        assert proc.returncode == 86 and f"CRASHPOINT_HIT {cp_name}" in proc.stderr, proc.stderr
+        rt2 = reopen_kernel_job_runtime(root_dir, sid, os_adapters(clock=c_store.clock))
+        try:
+            sk2 = SkillStore(rt2.store, rt2.policy)
+            p2 = SkillPromotionService(store=rt2.store, skills=sk2, policy=rt2.policy, clock=c_store.clock)
+            assert len(rt2.policy.list_open_skill_promotion_grants()) == 1
+            rec = p2.reconcile_pending_promotions()
+            assert len(rec) == 1 and rec[0].status == exp_status
+            assert p2.reconcile_pending_promotions() == ()
+            if cp_kind == "merge":
+                m_row = sk2.read_variant_merge("cp-m")
+                assert m_row is not None and m_row.status == (
+                    "approved" if exp_status == "committed" else "pending_review"
+                )
+            else:
+                expected_def = "var-b" if exp_status == "committed" else "var-a"
+                assert sk2.read_owner_default_variant(c_refs.owner_id, "grp-def") == expected_def
+        finally:
+            rt2.close()
+            import shutil
+
+            shutil.rmtree(root_dir, ignore_errors=True)
+
+
+def test_sp4_4_r1_f2_dormant_dr_lock_and_epoch_mismatch() -> None:
+    """R1 F2: BOTH sweep_dormant_variants and restore_dormant_variant fail closed under DR lock or epoch mismatch."""
+    # Epoch mismatch rejects sweep without mutating state
+    from typing import Any, cast
+
+    class _EpochDiffPolicy:
+        def __init__(self, inner: Any, epoch: int) -> None:
+            self._inner = inner
+            self._epoch = epoch
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+        def live_restore_epoch(self) -> int:
+            return self._epoch
+
+    store, refs, _va, _vb = _setup_default_group_with_evidence(5, 5)
+    try:
+        t_idle = store.now + timedelta(days=95)
+        rp = {refs.repo_x: refs.principal_x, refs.repo_y: refs.principal_y}
+        # DR lock rejects sweep without mutating any dormant state/heads
+        before_sweep_lock = store.capture_state(repo_principals=rp)
+        store.policy_locked = True
+        with pytest.raises(BrainError, match="policy_locked") as e_sw_lock:
+            store.sweep_dormant_variants(refs.owner_id, now=t_idle, config=DormantThresholdConfig())
+        assert e_sw_lock.value.code is ErrorCode.POLICY_UNAVAILABLE
+        store.policy_locked = False
+        assert_promotion_state_unchanged(before_sweep_lock, store.capture_state(repo_principals=rp))
+
+        # Epoch mismatch rejects sweep without mutating state
+        svc_mismatch = SkillPromotionService(
+            store=store.rt.store,
+            skills=store.skill_store,
+            policy=cast(Any, _EpochDiffPolicy(store.rt.policy, store.skill_store.current_restore_epoch() + 1)),
+            clock=store.clock,
+            restrictions=store._restrictions,
+        )
+        with pytest.raises(BrainError, match="stale_restore_epoch") as e_sw_ep:
+            svc_mismatch.sweep_dormant_variants(
+                owner_id=refs.owner_id, now=t_idle, config=DormantThresholdConfig()
+            )
+        assert e_sw_ep.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Sweep succeeds cleanly, then verify BOTH DR lock and epoch mismatch reject restore_dormant_variant
+        swept = store.sweep_dormant_variants(refs.owner_id, now=t_idle, config=DormantThresholdConfig())
+        assert swept
+        store.policy_locked = True
+        with pytest.raises(BrainError, match="policy_locked") as e_rs_lock:
+            store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-def", "var-b", now=t_idle)
+        assert e_rs_lock.value.code is ErrorCode.POLICY_UNAVAILABLE
+        store.policy_locked = False
+
+        with pytest.raises(BrainError, match="stale_restore_epoch") as e_rs_ep:
+            svc_mismatch.restore_dormant_variant(
+                actor=refs.operator_cli, owner_id=refs.owner_id, group_id="grp-def", variant_key="var-b", now=t_idle
+            )
+        assert e_rs_ep.value.code is ErrorCode.REVISION_CONFLICT
+
+        # Positive control once unlocked and epoch aligned
+        restored = store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-def", "var-b", now=t_idle)
+        assert restored.ref.skill_id == _vb.ref.skill_id
+    finally:
+        store.close()
+
+
+def test_sp4_4_r1_f3_merged_lineage_nested_revocation_and_minors() -> None:
+    """R1 F3 + Minors: nested merge lineage, source revocation/quarantine blocking & strict payload bool rejection."""
+    from superbrain.application._skill_promotion_operator import (
+        default_proposal_from_payload,
+        is_pinned_dormant_eligible,
+        manifest_from_payload,
+    )
+    from tests.support._sp4_runtime_proxies import SkillPinRecord
+
+    store, refs = build_repo_xy_batch_dataset()
+    try:
+        # Seed PROJECT ancestor pa_base (stays PROJECT in repo X) -> pa (patched from pa_base, promoted to OWNER)
+        # Seed pb (with evidence ev-nest-b in repo Y), pc (repo X), and p_ok (clean twin)
+        r_pa_base = (SkillResource("SKILL.md", b"# Nested A Base\nBase A.\n"),)
+        pa_base = SkillVersionRecord(
+            ref=SkillRef("sk-n-pabase", 1, 1, compute_skill_version_digest("sk-n-pabase", r_pa_base)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-nested", variant_id="var-a",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_pa_base, lineage=frozenset(),
+        )
+        store.add_skill(pa_base, set_project_head=True, set_owner_head=False)
+        r_pa = (SkillResource("SKILL.md", b"# Nested A\nStep A clean.\n"),)
+        r_pb = (SkillResource("SKILL.md", b"# Nested B\nStep B clean.\n"),)
+        r_pc = (SkillResource("SKILL.md", b"# Nested C\nStep C clean.\n"),)
+        r_pa_clean = (SkillResource("SKILL.md", b"# Nested Clean\nClean twin.\n"),)
+        pa = SkillVersionRecord(
+            ref=SkillRef("sk-n-pa", 1, 2, compute_skill_version_digest("sk-n-pa", r_pa)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-nested", variant_id="var-a",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_pa,
+            lineage=frozenset({("skill", pa_base.ref.skill_id), ("evidence", refs.ev_beta_1.evidence_id)}),
+            parent_refs=(pa_base.ref,), evidence_ids=(refs.ev_beta_1.evidence_id,),
+        )
+        pb = SkillVersionRecord(
+            ref=SkillRef("sk-n-pb", 1, 1, compute_skill_version_digest("sk-n-pb", r_pb)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_y, group_id="grp-nested", variant_id="var-b",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_pb, lineage=frozenset(),
+        )
+        pc = SkillVersionRecord(
+            ref=SkillRef("sk-n-pc", 1, 1, compute_skill_version_digest("sk-n-pc", r_pc)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-nested", variant_id="var-c",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_pc, lineage=frozenset(),
+        )
+        p_ok = SkillVersionRecord(
+            ref=SkillRef("sk-n-ok", 1, 1, compute_skill_version_digest("sk-n-ok", r_pa_clean)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-clean", variant_id="var-ok",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_pa_clean, lineage=frozenset(),
+        )
+        for v in (pa, pb, pc, p_ok):
+            store.add_skill(v, set_project_head=True, set_owner_head=False)
+        for item in (pa, pc, p_ok, pb):
+            m_b, s_b, msg_b = _signed_batch(store, refs, (item,), source_repo_id=item.source_repo_id)
+            store.commit_batch_promotion(refs.operator_cli, m_b, msg_b, refs.signer.signer_id, s_b, now=store.now)
+
+        # Fetch OWNER heads created by batch promotion
+        heads_n = {
+            h.variant_key: h for h in store.skill_store.list_scope_head_rows(
+                owner_id=refs.owner_id, scope=SkillScope.OWNER, repo_key=""
+            ) if h.family_id == "grp-nested"
+        }
+        oa_ref, ob_ref, oc_ref = heads_n["var-a"].ref, heads_n["var-b"].ref, heads_n["var-c"].ref
+
+        # Level 1 merge M1 = merge(oa, ob), then Level 2 nested merge M2 = merge(M1, oc)
+        p1 = store.propose_variant_merge(
+            refs.operator_cli, proposal_id="m-nest-1", owner_id=refs.owner_id, group_id="grp-nested",
+            variant_a_ref=oa_ref, variant_b_ref=ob_ref, new_skill_id="sk-m1", new_variant_id="var-m1",
+            merged_resources=(SkillResource("SKILL.md", b"# Merged M1\nClean M1.\n"),),
+        )
+        s1, msg1 = _signed_merge(store, refs, p1)
+        m1_rev = store.approve_variant_merge(
+            refs.operator_cli, p1.proposal_id, msg1, refs.signer.signer_id, s1, now=store.now
+        )
+        p2 = store.propose_variant_merge(
+            refs.operator_cli, proposal_id="m-nest-2", owner_id=refs.owner_id, group_id="grp-nested",
+            variant_a_ref=m1_rev.ref, variant_b_ref=oc_ref, new_skill_id="sk-m2", new_variant_id="var-m2",
+            merged_resources=(SkillResource("SKILL.md", b"# Nested M2\nClean nested M2.\n"),),
+        )
+        assert {("skill", pa_base.ref.skill_id), ("evidence", refs.ev_beta_1.evidence_id)} <= p2.merged_lineage
+        s2, msg2 = _signed_merge(store, refs, p2)
+        m2_rev = store.approve_variant_merge(
+            refs.operator_cli, p2.proposal_id, msg2, refs.signer.signer_id, s2, now=store.now
+        )
+
+        # Feed 5 verified ReadAcks across X/Y for M2 so default switch is genuinely eligible before attack
+        store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-nested", m2_rev.ref))
+        store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-nested", m2_rev.ref))
+        m2_ver = store.skills[m2_rev.ref]
+        for idx, (princ, rid) in enumerate(
+            ((refs.principal_x, refs.repo_x), (refs.principal_y, refs.repo_y)) * 3
+        ):
+            if idx == 5:
+                break
+            _record_delivery_usage(
+                store, princ, rid, m2_ver, event_id=f"ev-nest-{idx}", task_id=f"tn-{idx}",
+                observed_at=store.now, has_read_ack=True, task_succeeded=True,
+                served_receipt_id=f"sr-n-{idx}", read_ack_id=f"ack-n-{idx}",
+            )
+        ev_clean = store.evaluate_default_switch(refs.owner_id, "grp-nested", "var-m2")
+        assert ev_clean.eligible and ev_clean.proposal is not None
+
+        # Dormant sweep marks M2 dormant while pinned to repo_x -> pin-eligible while clean!
+        t_dorm = store.now + timedelta(days=95)
+        store.sweep_dormant_variants(refs.owner_id, now=t_dorm, config=DormantThresholdConfig())
+        m2_row = store.skill_store.read_revision_by_ref(m2_rev.ref)
+        assert m2_row is not None and is_pinned_dormant_eligible(
+            store.skill_store, store.rt.policy, rev=m2_row, owner_id=refs.owner_id, repo_id=refs.repo_x,
+            harness_id="claude-code",
+        )
+
+        # Positive control before quarantine/revocation: M2 restores cleanly and passes default evaluation
+        store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-nested", "var-m2", now=t_dorm)
+        assert store.evaluate_default_switch(refs.owner_id, "grp-nested", "var-m2").eligible
+
+        # Sweep again so pinned dormant eligibility holds cleanly, then attack PROJECT ancestor pa_base
+        store.sweep_dormant_variants(refs.owner_id, now=t_dorm + timedelta(days=95), config=DormantThresholdConfig())
+        store.quarantine_digest(pa_base.ref.digest)
+        with pytest.raises(BrainError) as e_rest_proj:
+            store.restore_dormant_variant(
+                refs.operator_cli, refs.owner_id, "grp-nested", "var-m2", now=t_dorm + timedelta(days=95)
+            )
+        assert e_rest_proj.value.code is ErrorCode.QUARANTINED
+        assert not is_pinned_dormant_eligible(
+            store.skill_store, store.rt.policy, rev=m2_row, owner_id=refs.owner_id, repo_id=refs.repo_x,
+            harness_id="claude-code",
+        )
+        ev_q = store.evaluate_default_switch(refs.owner_id, "grp-nested", "var-m2")
+        assert not ev_q.eligible
+
+        # Post-merge attack B on fresh nested chain: revoke OWNER source ob2 inside M1b -> M2b!
+        r_qb = (SkillResource("SKILL.md", b"# Nested B2\nStep B2 clean.\n"),)
+        r_qc = (SkillResource("SKILL.md", b"# Nested C2\nStep C2 clean.\n"),)
+        r_qa2 = (SkillResource("SKILL.md", b"# Nested A2\nStep A2 clean.\n"),)
+        qa2 = SkillVersionRecord(
+            ref=SkillRef("sk-n-qa2", 1, 1, compute_skill_version_digest("sk-n-qa2", r_qa2)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-nest2", variant_id="var-a2",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_qa2, lineage=frozenset(),
+        )
+        qb2 = SkillVersionRecord(
+            ref=SkillRef("sk-n-qb2", 1, 1, compute_skill_version_digest("sk-n-qb2", r_qb)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_y, group_id="grp-nest2", variant_id="var-b2",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_qb, lineage=frozenset(),
+        )
+        qc2 = SkillVersionRecord(
+            ref=SkillRef("sk-n-qc2", 1, 1, compute_skill_version_digest("sk-n-qc2", r_qc)),
+            owner_id=refs.owner_id, source_repo_id=refs.repo_x, group_id="grp-nest2", variant_id="var-c2",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=r_qc, lineage=frozenset(),
+        )
+        for v2 in (qa2, qb2, qc2):
+            store.add_skill(v2, set_project_head=True, set_owner_head=False)
+            mb2, sb2, msgb2 = _signed_batch(store, refs, (v2,), now=t_dorm, source_repo_id=v2.source_repo_id)
+            store.commit_batch_promotion(refs.operator_cli, mb2, msgb2, refs.signer.signer_id, sb2, now=t_dorm)
+        h2 = {
+            h.variant_key: h for h in store.skill_store.list_scope_head_rows(
+                owner_id=refs.owner_id, scope=SkillScope.OWNER, repo_key=""
+            ) if h.family_id == "grp-nest2"
+        }
+        p2a = store.propose_variant_merge(
+            refs.operator_cli, proposal_id="m-n2-1", owner_id=refs.owner_id, group_id="grp-nest2",
+            variant_a_ref=h2["var-a2"].ref, variant_b_ref=h2["var-b2"].ref, new_skill_id="sk-m1b",
+            new_variant_id="var-m1b", merged_resources=(SkillResource("SKILL.md", b"# M1B\nClean M1B.\n"),),
+        )
+        s2a, msg2a = _signed_merge(store, refs, p2a, now=t_dorm)
+        m1b = store.approve_variant_merge(
+            refs.operator_cli, p2a.proposal_id, msg2a, refs.signer.signer_id, s2a, now=t_dorm
+        )
+        p2b = store.propose_variant_merge(
+            refs.operator_cli, proposal_id="m-n2-2", owner_id=refs.owner_id, group_id="grp-nest2",
+            variant_a_ref=m1b.ref, variant_b_ref=h2["var-c2"].ref, new_skill_id="sk-m2b",
+            new_variant_id="var-m2b", merged_resources=(SkillResource("SKILL.md", b"# M2B\nClean M2B.\n"),),
+        )
+        s2b, msg2b = _signed_merge(store, refs, p2b, now=t_dorm)
+        m2b = store.approve_variant_merge(
+            refs.operator_cli, p2b.proposal_id, msg2b, refs.signer.signer_id, s2b, now=t_dorm
+        )
+        store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_x, "grp-nest2", m2b.ref))
+        store.set_pin(SkillPinRecord(refs.owner_id, refs.repo_y, "grp-nest2", m2b.ref))
+        m2b_ver = store.skills[m2b.ref]
+        for idx, (princ, rid) in enumerate(((refs.principal_x, refs.repo_x), (refs.principal_y, refs.repo_y)) * 3):
+            if idx == 5:
+                break
+            _record_delivery_usage(
+                store, princ, rid, m2b_ver, event_id=f"ev-n2-{idx}", task_id=f"tn2-{idx}", observed_at=t_dorm,
+                has_read_ack=True, task_succeeded=True, served_receipt_id=f"sr-n2-{idx}", read_ack_id=f"ack-n2-{idx}",
+            )
+        ev_b_ok = store.evaluate_default_switch(refs.owner_id, "grp-nest2", "var-m2b")
+        assert ev_b_ok.eligible and ev_b_ok.proposal is not None
+
+        store.revoke_skill(h2["var-b2"].ref)
+        ev_rev = store.evaluate_default_switch(refs.owner_id, "grp-nest2", "var-m2b")
+        assert not ev_rev.eligible and ev_rev.reason == "candidate_quarantined_or_restricted"
+        d_sig, d_msg = _signed_default_switch(store, refs, ev_b_ok.proposal, now=t_dorm)
+        with pytest.raises(BrainError) as e_app_rev:
+            store.apply_default_switch(
+                refs.operator_cli, ev_b_ok.proposal, d_msg, refs.signer.signer_id, d_sig, now=t_dorm
+            )
+        assert e_app_rev.value.code is ErrorCode.QUARANTINED
+        t_dorm2 = t_dorm + timedelta(days=95)
+        store.sweep_dormant_variants(refs.owner_id, now=t_dorm2, config=DormantThresholdConfig())
+        m2b_row = store.skill_store.read_revision_by_ref(m2b.ref)
+        assert m2b_row is not None and not is_pinned_dormant_eligible(
+            store.skill_store, store.rt.policy, rev=m2b_row, owner_id=refs.owner_id, repo_id=refs.repo_x,
+            harness_id="claude-code",
+        )
+        with pytest.raises(BrainError) as e_rs_rev:
+            store.restore_dormant_variant(refs.operator_cli, refs.owner_id, "grp-nest2", "var-m2b", now=t_dorm2)
+        assert e_rs_rev.value.code is ErrorCode.QUARANTINED
+
+        # Positive twin: clean promoted group succeeds apply_default_switch without any interference
+        ok_head = store.skill_store.list_scope_head_rows(
+            owner_id=refs.owner_id, scope=SkillScope.OWNER, repo_key=""
+        )
+        ok_var = next(h for h in ok_head if h.family_id == "grp-clean")
+        assert not store.skill_store.has_blocked_skill_ancestors(ok_var.ref)
+
+        # Minor #1 & #2 checks: bool rejection in manifest_from_payload / default_proposal_from_payload
+        with pytest.raises(BrainError) as e_bool_m:
+            manifest_from_payload(
+                store.store_id, refs.owner_id,
+                {"schema_version": True, "source_repo_id": refs.repo_x, "items": [
+                    {"skill_ref": ok_var.ref.to_dict(), "group_id": "g", "variant_id": "v",
+                     "closure_resource_digests": []}
+                ]},
+            )
+        assert e_bool_m.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as e_bool_d:
+            default_proposal_from_payload(
+                refs.owner_id,
+                {"proposal_id": "p", "group_id": "g", "candidate_variant": "v", "candidate_ref": ok_var.ref.to_dict(),
+                 "candidate_closure_digests": [], "valid_read_ack_count": True, "distinct_repos": 2,
+                 "distinct_tasks": 3, "candidate_succeeded_count": 5, "candidate_total_count": 5,
+                 "default_succeeded_count": 0, "default_total_count": 0},
+            )
+        assert e_bool_d.value.code is ErrorCode.INVALID_INPUT
+
+        # Minor #2: dormant explicit read must NOT inflate ignored_explicit_read_count
+        store.skill_store.record_standalone_usage_event(
+            delivery_id=None, principal_id=refs.principal_x.principal_id, owner_id=refs.owner_id,
+            repo_id=refs.repo_x, harness_id="claude-code", task_id="tx-exp", ref=ok_var.ref,
+            level="declared_applied", local_file_excluded=False,
+            detail={"channel": "mcp_explicit", "dormant_at_record": True}, now=store.now,
+        )
+        assert store.skill_store.read_raw_promotion_telemetry(refs.owner_id, ok_var.ref)[2][2] == 0
+    finally:
+        store.close()
+
 

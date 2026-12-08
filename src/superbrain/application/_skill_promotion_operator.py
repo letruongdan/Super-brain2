@@ -140,6 +140,12 @@ def _parse_resource_digests(raw: JsonValue) -> tuple[ResourceDigest, ...]:
     return tuple(out)
 
 
+def _require_non_bool_int(val: object, *, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {label}: expected int")
+    return val
+
+
 def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, JsonValue]) -> CanonicalPromotionManifest:
     if str(payload.get("owner_id", owner_id)) != owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "manifest owner_id mismatch")
@@ -161,7 +167,7 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
             )
         )
     return CanonicalPromotionManifest(
-        schema_version=int(cast(int, payload.get("schema_version", 1))),
+        schema_version=_require_non_bool_int(payload.get("schema_version", 1), label="schema_version"),
         store_id=str(payload.get("store_id", store_id)),
         owner_id=owner_id,
         source_repo_id=str(payload["source_repo_id"]),
@@ -176,15 +182,21 @@ def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue
     raw_cfg = payload.get("threshold_config")
     cfg = DefaultThresholdConfig()
     if isinstance(raw_cfg, Mapping):
+        req_rate = raw_cfg.get("require_non_inferior_success_rate", cfg.require_non_inferior_success_rate)
+        if not isinstance(req_rate, bool):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid require_non_inferior_success_rate: expected bool")
         cfg = DefaultThresholdConfig(
-            min_read_acks=int(cast(int, raw_cfg.get("min_read_acks", cfg.min_read_acks))),
-            min_distinct_repos=int(cast(int, raw_cfg.get("min_distinct_repos", cfg.min_distinct_repos))),
-            min_distinct_tasks_single_repo=int(
-                cast(int, raw_cfg.get("min_distinct_tasks_single_repo", cfg.min_distinct_tasks_single_repo))
+            min_read_acks=_require_non_bool_int(
+                raw_cfg.get("min_read_acks", cfg.min_read_acks), label="min_read_acks"
             ),
-            require_non_inferior_success_rate=bool(
-                raw_cfg.get("require_non_inferior_success_rate", cfg.require_non_inferior_success_rate)
+            min_distinct_repos=_require_non_bool_int(
+                raw_cfg.get("min_distinct_repos", cfg.min_distinct_repos), label="min_distinct_repos"
             ),
+            min_distinct_tasks_single_repo=_require_non_bool_int(
+                raw_cfg.get("min_distinct_tasks_single_repo", cfg.min_distinct_tasks_single_repo),
+                label="min_distinct_tasks_single_repo",
+            ),
+            require_non_inferior_success_rate=req_rate,
         )
     raw_cur_ref = payload.get("current_default_ref")
     raw_cur_var = payload.get("current_default_variant")
@@ -197,13 +209,17 @@ def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue
         candidate_variant=str(payload["candidate_variant"]),
         candidate_ref=_parse_ref(payload["candidate_ref"]),
         candidate_closure_digests=_parse_resource_digests(payload["candidate_closure_digests"]),
-        valid_read_ack_count=int(cast(int, payload["valid_read_ack_count"])),
-        distinct_repos=int(cast(int, payload["distinct_repos"])),
-        distinct_tasks=int(cast(int, payload["distinct_tasks"])),
-        candidate_succeeded_count=int(cast(int, payload["candidate_succeeded_count"])),
-        candidate_total_count=int(cast(int, payload["candidate_total_count"])),
-        default_succeeded_count=int(cast(int, payload["default_succeeded_count"])),
-        default_total_count=int(cast(int, payload["default_total_count"])),
+        valid_read_ack_count=_require_non_bool_int(payload["valid_read_ack_count"], label="valid_read_ack_count"),
+        distinct_repos=_require_non_bool_int(payload["distinct_repos"], label="distinct_repos"),
+        distinct_tasks=_require_non_bool_int(payload["distinct_tasks"], label="distinct_tasks"),
+        candidate_succeeded_count=_require_non_bool_int(
+            payload["candidate_succeeded_count"], label="candidate_succeeded_count"
+        ),
+        candidate_total_count=_require_non_bool_int(payload["candidate_total_count"], label="candidate_total_count"),
+        default_succeeded_count=_require_non_bool_int(
+            payload["default_succeeded_count"], label="default_succeeded_count"
+        ),
+        default_total_count=_require_non_bool_int(payload["default_total_count"], label="default_total_count"),
         threshold_config=cfg,
     )
 

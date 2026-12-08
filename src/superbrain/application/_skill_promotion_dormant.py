@@ -8,6 +8,7 @@ from superbrain.application._skill_promotion_eval import (
     PromotionPolicyReadPort,
     SourceRestrictionsCheckPort,
     has_restricted_skill_lineage,
+    verify_restore_epoch_parity,
 )
 from superbrain.application._skill_promotion_variants import (
     StoreCasTxPort,
@@ -22,6 +23,13 @@ from superbrain.core.kernel import Principal
 from superbrain.domain.skills.promotion import DormantThresholdConfig, is_idle_for_dormant
 
 
+def _require_dormant_policy_unlocked(skills: VariantStorePort, policy: PromotionPolicyReadPort) -> None:
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
+    if policy.is_skill_serving_blocked_by_dr_lock(live_epoch):
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+
+
 def sweep_dormant_variants_op(
     store: StoreCasTxPort,
     skills: VariantStorePort,
@@ -29,8 +37,11 @@ def sweep_dormant_variants_op(
     owner_id: str,
     now: datetime,
     config: DormantThresholdConfig | None = None,
+    policy: PromotionPolicyReadPort | None = None,
 ) -> tuple[SkillRef, ...]:
     """Mark active owner variants dormant iff idle >= ``config.idle_days`` without shifting pins."""
+    if policy is not None:
+        _require_dormant_policy_unlocked(skills, policy)
     eff_cfg = config or DormantThresholdConfig()
     dorm_map = {(d.group_id, d.variant_key): d for d in skills.list_dormant_states(owner_id)}
     owner_heads = skills.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")
@@ -81,6 +92,7 @@ def restore_dormant_variant_op(
 ) -> SkillRef:
     """Recover dormant variant back to ``active`` cleanly without changing ``skill_pins`` or defaults."""
     require_owner_cli(actor, owner_id)
+    _require_dormant_policy_unlocked(skills, policy)
     owner_heads = [
         r
         for r in skills.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")

@@ -8,14 +8,17 @@ from datetime import datetime
 from typing import Protocol
 
 from superbrain.application._skill_promotion_eval import (
-    PromotionPolicyReadPort,
+    PromotionGrantAuthorityPort,
     PromotionStoreReadPort,
     SkillRevisionLike,
     SourceRestrictionsCheckPort,
+    abort_uncommitted_promotion_grant,
     check_scripted_risk_agreement,
     forbidden_identifiers_for_owner,
     load_verified_promotion_resources,
     verify_approval_signature,
+    verify_open_promotion_grant_before_commit,
+    verify_restore_epoch_parity,
 )
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import (
@@ -63,9 +66,10 @@ class SkillBatchStorePort(PromotionStoreReadPort, Protocol):
         approval_id: str,
         now: datetime,
     ) -> tuple[SkillRevisionLike, ...]: ...
+    def is_promotion_grant_committed_in_store(self, grant: SkillPromotionGrantRecord) -> bool: ...
 
 
-class PolicyBatchAuthorityPort(PromotionPolicyReadPort, Protocol):
+class PolicyBatchAuthorityPort(PromotionGrantAuthorityPort, Protocol):
     def consume_approval_and_open_skill_promotion_grant(
         self,
         *,
@@ -82,10 +86,6 @@ class PolicyBatchAuthorityPort(PromotionPolicyReadPort, Protocol):
         expected_subject_revision: int = 1,
         items: Sequence[SkillPromotionGrantItemRecord],
         now: datetime | None = None,
-    ) -> SkillPromotionGrantRecord: ...
-
-    def end_skill_promotion_grant(
-        self, grant_id: str, *, status: str, ended_at: str | None = None
     ) -> SkillPromotionGrantRecord: ...
 
     def read_skill_promotion_grant(self, grant_id: str) -> SkillPromotionGrantRecord | None: ...
@@ -282,8 +282,7 @@ def commit_batch_promotion_op(
     )
 
     live_epoch = skills.current_restore_epoch()
-    if live_epoch != policy.live_restore_epoch():
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "stale_restore_epoch")
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
 
     grant = policy.consume_approval_and_open_skill_promotion_grant(
         approval=approval,
@@ -299,18 +298,12 @@ def commit_batch_promotion_op(
         items=grant_items,
         now=now,
     )
+    store_committed = False
     try:
-        cur_grant = policy.read_skill_promotion_grant(grant.grant_id)
-        if (
-            cur_grant is None
-            or cur_grant.status != "open"
-            or cur_grant.restore_epoch != skills.current_restore_epoch()
-            or cur_grant.trust_generation != policy.trust_generation()
-            or policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch())
-        ):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion grant invalidated before store commit")
-        verify_approval_signature(
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(),
             policy,
+            grant_id=grant.grant_id,
             approval=approval,
             signer_id=signer_id,
             channel=channel,
@@ -327,12 +320,14 @@ def commit_batch_promotion_op(
                 approval_id=grant.approval_id,
                 now=now,
             )
+        store_committed = True
         crashpoint("skill.activate.after_head_commit_before_grant_end")
-        committed = policy.end_skill_promotion_grant(grant.grant_id, status="committed")
-        return committed, tuple(r.ref for r in promoted_rows)
     except Exception:
-        policy.end_skill_promotion_grant(grant.grant_id, status="aborted")
+        if not store_committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
         raise
+    committed = policy.end_skill_promotion_grant(grant.grant_id, status="committed")
+    return committed, tuple(r.ref for r in promoted_rows)
 
 
 def reconcile_pending_promotions_op(
@@ -354,14 +349,6 @@ def reconcile_pending_promotions_op(
         if signer is None or signer.revoked:
             reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status="aborted"))
             continue
-        all_committed = bool(grant.items) and all(
-            (rev := skills.read_revision_by_ref(SkillRef(it.skill_id, it.revision_epoch, it.revision, it.head_digest)))
-            is not None
-            and rev.scope is SkillScope.OWNER
-            and rev.status is SkillStatus.ACTIVE
-            and rev.activated_approval_id == grant.approval_id
-            for it in grant.items
-        )
-        target_status = "committed" if all_committed else "aborted"
+        target_status = "committed" if skills.is_promotion_grant_committed_in_store(grant) else "aborted"
         reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status=target_status))
     return tuple(reconciled)

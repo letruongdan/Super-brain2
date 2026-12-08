@@ -8,11 +8,14 @@ from datetime import datetime
 from superbrain.application._skill_promotion_eval import (
     PromotionPolicyReadPort,
     SourceRestrictionsCheckPort,
+    abort_uncommitted_promotion_grant,
     check_scripted_risk_agreement,
     forbidden_identifiers_for_owner,
     load_verified_promotion_resources,
     summarize_default_metrics,
     verify_approval_signature,
+    verify_open_promotion_grant_before_commit,
+    verify_restore_epoch_parity,
 )
 from superbrain.application._skill_promotion_variants import (
     PolicyVariantAuthorityPort,
@@ -25,6 +28,7 @@ from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_skills import SkillRef, SkillScope, SkillStatus
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.faults import crashpoint
 from superbrain.core.kernel import Principal
 from superbrain.domain.skills.promotion import (
     DefaultSwitchEvaluation,
@@ -254,6 +258,8 @@ def apply_default_switch_op(
     verify_approval_signature(
         policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature, ssh_verifier=ssh_verifier
     )
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
     grant = policy.consume_approval_and_open_skill_promotion_grant(
         approval=approval,
         signer_id=signer_id,
@@ -263,7 +269,7 @@ def apply_default_switch_op(
         target_scope="owner",
         grant_action="skill_promote",
         manifest_digest=proposal.proposal_digest(),
-        expected_restore_epoch=skills.current_restore_epoch(),
+        expected_restore_epoch=live_epoch,
         expected_subject_revision=expected_subject_revision,
         items=(),
         now=now,
@@ -291,11 +297,26 @@ def apply_default_switch_op(
         created_at=now_iso,
         updated_at=now_iso,
     )
+    store_committed = False
     try:
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(),
+            policy,
+            grant_id=grant.grant_id,
+            approval=approval,
+            signer_id=signer_id,
+            channel=channel,
+            signature=signature,
+            ssh_verifier=ssh_verifier,
+        )
+        crashpoint("skill.activate.after_policy_before_head_commit")
         with store.transaction() as tx:
             skills.tx_upsert_default_proposal(tx, rec)
-        policy.end_skill_promotion_grant(grant.grant_id, status="committed")
-        return proposal.candidate_variant
+        store_committed = True
+        crashpoint("skill.activate.after_head_commit_before_grant_end")
     except Exception:
-        policy.end_skill_promotion_grant(grant.grant_id, status="aborted")
+        if not store_committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
         raise
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")
+    return proposal.candidate_variant

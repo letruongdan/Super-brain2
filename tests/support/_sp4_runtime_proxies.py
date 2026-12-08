@@ -319,12 +319,17 @@ class LiveRestrictions(SourceRestrictionsCheckPort):
         return self._policy.is_quarantined(ref.source.digest)
 
     def has_restricted_record(self, skill_ref: SkillRef, skills: SkillStore) -> bool:
+        if skills.has_blocked_skill_ancestors(skill_ref):
+            return True
         ev_map = self._get_evidences()
-        for kind, src_id in self.extra_lineage.get(skill_ref, frozenset()):
-            if kind == "evidence":
-                ev = ev_map.get(src_id)
-                if ev is None or src_id in self.revoked_evidence_ids or self._policy.is_quarantined(ev.digest):
-                    return True
+        ancs, _ = skills.list_skill_ancestors(skill_ref)
+        check_refs = [skill_ref, *(a.ref for a in ancs if a.ref != skill_ref)]
+        for chk_ref in check_refs:
+            for kind, src_id in self.extra_lineage.get(chk_ref, frozenset()):
+                if kind == "evidence":
+                    ev = ev_map.get(src_id)
+                    if ev is None or src_id in self.revoked_evidence_ids or self._policy.is_quarantined(ev.digest):
+                        return True
         src_list, unknown = skills.skill_lineage_sources(skill_ref)
         if unknown:
             return True

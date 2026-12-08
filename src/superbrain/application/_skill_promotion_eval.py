@@ -25,7 +25,7 @@ from superbrain.domain.skills.promotion import (
     promotion_risk_resources,
 )
 from superbrain.ports.approval import SshApprovalVerifierPort
-from superbrain.ports.skills import SkillDefaultMetricsSummary, SkillResourceInput
+from superbrain.ports.skills import SkillDefaultMetricsSummary, SkillPromotionGrantRecord, SkillResourceInput
 
 
 class SkillResourceMetaLike(Protocol):
@@ -99,6 +99,63 @@ class PromotionPolicyReadPort(Protocol):
     def repo_policy_flags(self, repo_id: str) -> tuple[str | None, bool, bool]: ...
     def signer(self, signer_id: str) -> SignerRecord | None: ...
     def owner_forbidden_identifiers(self, owner_id: str) -> frozenset[str]: ...
+
+
+class PromotionGrantAuthorityPort(PromotionPolicyReadPort, Protocol):
+    """Policy authority checks plus open/close ``skill_promotion_grants`` operations."""
+
+    def read_skill_promotion_grant(self, grant_id: str) -> SkillPromotionGrantRecord | None: ...
+    def end_skill_promotion_grant(
+        self, grant_id: str, *, status: str, ended_at: str | None = None
+    ) -> SkillPromotionGrantRecord: ...
+
+
+def verify_restore_epoch_parity(skills_epoch: int, policy_epoch: int) -> None:
+    """Fail closed when ``SkillStore`` and ``PolicyStore`` restore epochs diverge."""
+    if skills_epoch != policy_epoch:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "stale_restore_epoch")
+
+
+def verify_open_promotion_grant_before_commit(
+    skills_epoch: int,
+    policy: PromotionGrantAuthorityPort,
+    *,
+    grant_id: str,
+    approval: ApprovalMessage,
+    signer_id: str,
+    channel: ApprovalChannel,
+    signature: bytes | None,
+    ssh_verifier: SshApprovalVerifierPort | None,
+) -> None:
+    """Re-verify open grant, restore epoch, trust generation, DR lock & signer right before store tx."""
+    cur_grant = policy.read_skill_promotion_grant(grant_id)
+    if cur_grant is None:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion grant invalidated before store commit")
+    if cur_grant.status == "invalidated_by_restore":
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion grant invalidated by restore")
+    if (
+        cur_grant.status != "open"
+        or cur_grant.restore_epoch != skills_epoch
+        or cur_grant.trust_generation != policy.trust_generation()
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion grant invalidated before store commit")
+    if policy.is_skill_serving_blocked_by_dr_lock(skills_epoch):
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+    verify_approval_signature(
+        policy,
+        approval=approval,
+        signer_id=signer_id,
+        channel=channel,
+        signature=signature,
+        ssh_verifier=ssh_verifier,
+    )
+
+
+def abort_uncommitted_promotion_grant(policy: PromotionGrantAuthorityPort, grant_id: str) -> None:
+    """Abort ``grant_id`` iff it is still ``open``, never overwriting committed or invalidated grants."""
+    cur = policy.read_skill_promotion_grant(grant_id)
+    if cur is not None and cur.status == "open":
+        policy.end_skill_promotion_grant(grant_id, status="aborted")
 
 
 class SourceRestrictionsCheckPort(Protocol):
@@ -273,6 +330,9 @@ def has_restricted_skill_lineage(
     extra_lineage: Sequence[LineageRef] = (),
 ) -> bool:
     """Return True if ``ref`` depends on unknown or restricted skill/evidence lineage sources."""
+    anc_blocked = getattr(skills, "has_blocked_skill_ancestors", None)
+    if callable(anc_blocked) and anc_blocked(ref):
+        return True
     sources, has_unknown = skills.skill_lineage_sources(ref)
     if has_unknown:
         return True
