@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime
+from decimal import Decimal
 
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.storage._policy_skills_schema import _ACT_GRANT_COLS
 
 DEFAULT_MAX_SKILL_REVIEWS_PER_DAY = 20
@@ -21,6 +24,22 @@ _CONFLICT_COLS = (
 
 def _table_set(db: sqlite3.Connection) -> set[str]:
     return {str(r[0]) for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+
+
+def require_utc_day(utc_day: str) -> str:
+    """Validate and return a strict ``YYYY-MM-DD`` UTC day key."""
+    if not isinstance(utc_day, str) or len(utc_day) != 10:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid utc_day")
+    try:
+        datetime.strptime(utc_day, "%Y-%m-%d")
+    except ValueError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid utc_day") from err
+    return utc_day
+
+
+def is_nonzero_decimal_cost(cost_usd: str) -> bool:
+    """Return True when ``cost_usd`` represents a concrete nonzero spend."""
+    return cost_usd != "unknown" and Decimal(cost_usd) != Decimal(0)
 
 
 def _ensure_restore_conflicts_table(db: sqlite3.Connection) -> None:
@@ -47,6 +66,29 @@ def _ensure_restore_conflicts_table(db: sqlite3.Connection) -> None:
     db.execute(
         f"CREATE INDEX IF NOT EXISTS idx_srrc_scope_day "
         f"ON {_RESTORE_CONFLICTS_TABLE} (owner_id, repo_id, utc_day, counted)"
+    )
+
+
+def _ensure_recipient_approvals_table(db: sqlite3.Connection) -> None:
+    """Create ``skill_review_recipient_approvals`` if missing for SP4-2 approved new recipients."""
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS skill_review_recipient_approvals ("
+        "approval_id TEXT PRIMARY KEY, "
+        "owner_id TEXT NOT NULL, "
+        "repo_id TEXT NOT NULL, "
+        "harness_id TEXT NOT NULL, "
+        "provider_endpoint_digest TEXT NOT NULL, "
+        "model_config_digest TEXT NOT NULL, "
+        "account_digest TEXT NOT NULL, "
+        "approved INTEGER NOT NULL CHECK (approved IN (0, 1)), "
+        "revoked INTEGER NOT NULL DEFAULT 0 CHECK (revoked IN (0, 1)), "
+        "expires_at TEXT, "
+        "updated_at TEXT NOT NULL)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_srra_scope_target "
+        "ON skill_review_recipient_approvals "
+        "(owner_id, repo_id, harness_id, provider_endpoint_digest, model_config_digest, account_digest)"
     )
 
 
@@ -192,6 +234,7 @@ def apply_policy_v11(db: sqlite3.Connection) -> None:
             "PRIMARY KEY (owner_id, repo_id, utc_day))"
         )
     _ensure_restore_conflicts_table(db)
+    _ensure_recipient_approvals_table(db)
 
 
 __all__ = [
@@ -199,9 +242,12 @@ __all__ = [
     "_CONFLICT_COLS",
     "_INV_COLS",
     "_RESTORE_CONFLICTS_TABLE",
+    "_ensure_recipient_approvals_table",
     "_ensure_restore_conflicts_table",
     "_ensure_rollover_cols",
     "_inv_select_cols",
     "_table_set",
     "apply_policy_v11",
+    "is_nonzero_decimal_cost",
+    "require_utc_day",
 ]

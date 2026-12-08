@@ -22,6 +22,7 @@ from superbrain.core.kernel import (
     require_opaque_id,
     require_sha256_digest,
 )
+from superbrain.domain.improvement._review_models import parse_utc
 from superbrain.domain.improvement.admission import (
     MAX_REVIEW_WINDOWS_PER_TASK,
     has_w2_qualifying_signal,
@@ -53,12 +54,39 @@ def gate_o9_profile(svc: SkillReviewService, now: datetime) -> str | None:
 
 
 def verify_matching_recipient(svc: SkillReviewService, segments: tuple[RecipientProfile, ...]) -> bool:
+    """Return True iff live O9 recipient profile matches at least one complete source segment (RESEND)."""
     if not segments or svc._current_fingerprint is None:
         return False
     tp = svc._current_fingerprint.recipient_profile
     if not tp.is_complete:
         return False
-    return all(seg.is_complete and seg.segment_key() == tp.segment_key() for seg in segments)
+    return any(seg.is_complete and seg.segment_key() == tp.segment_key() for seg in segments)
+
+
+def _has_approved_new_recipient(
+    svc: SkillReviewService,
+    *,
+    owner_id: str,
+    repo_id: str,
+    repo_policy: RepoPolicy,
+    segments: tuple[RecipientProfile, ...],
+    now: datetime,
+) -> bool:
+    if not repo_policy.provider_egress_enabled or not segments or svc._current_fingerprint is None:
+        return False
+    tp = svc._current_fingerprint.recipient_profile
+    if not tp.is_complete or not any(seg.is_complete for seg in segments):
+        return False
+    appr = svc._policy.find_skill_review_recipient_approval(
+        owner_id=owner_id,
+        repo_id=repo_id,
+        target_profile=tp,
+    )
+    if appr is None or not appr.approved or appr.revoked:
+        return False
+    if appr.expires_at is not None and parse_utc(appr.expires_at) <= now:
+        return False
+    return True
 
 
 def evaluate_blocking_reason(
@@ -74,8 +102,6 @@ def evaluate_blocking_reason(
         return "blocked_by_policy"
     if not repo_policy.post_session_review_enabled:
         return "post_session_review_disabled"
-    if not repo_policy.provider_egress_enabled:
-        return "no_valid_recipient"
     live_epoch = svc._review_store.current_restore_epoch()
     if svc._policy.is_skill_serving_blocked_by_dr_lock(live_epoch):
         return "accounting_locked"
@@ -88,7 +114,11 @@ def evaluate_blocking_reason(
         return "quota_exhausted"
     if gate_o9_profile(svc, now) is not None:
         return "profile_unverified"
-    if not verify_matching_recipient(svc, segment_profiles):
+    if verify_matching_recipient(svc, segment_profiles):
+        return None
+    if not _has_approved_new_recipient(
+        svc, owner_id=owner_id, repo_id=repo_id, repo_policy=repo_policy, segments=segment_profiles, now=now
+    ):
         return "no_valid_recipient"
     return None
 
@@ -265,8 +295,19 @@ def preflight_review(
         ), None
 
     target_profile = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
-    exposed = svc._review_store.list_eligible_exposed_events(
+    raw_exposed = svc._review_store.list_eligible_exposed_events(
         task_id=task_id, session_ref=binding.session_ref, now=now, target_profile=target_profile
+    )
+    exposed = tuple(
+        item
+        for item in raw_exposed
+        if svc._review_store.has_source_read_acl(
+            principal,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            source_ref=item.source_ref,
+        )
     )
     source_refs = tuple(item.source_ref for item in exposed)
     win_digest = compute_review_window_digest(
@@ -303,8 +344,51 @@ def preflight_review(
         ), None
 
     if not exposed:
+        if slot is not None or raw_exposed:
+            empty_dig = compute_review_window_digest(
+                task_id=task_id, session_ref=binding.session_ref, source_refs=()
+            )
+            return record_and_build_fallback(
+                svc,
+                task_id=task_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                checkout_id=checkout_id,
+                session_ref=binding.session_ref,
+                win_digest=empty_dig,
+                internal_reason="no_eligible_material",
+                material_refs=(),
+                now=now,
+            ), None
         return SkillReviewAdmissionResult(
             admitted=False, status="blocked_discarded", reason_code="no_review_material"
+        ), None
+
+    repo_policy = svc._policy.snapshot().repo_policies.get(repo_id)
+    block_reason = evaluate_blocking_reason(
+        svc,
+        owner_id=owner_id,
+        repo_id=repo_id,
+        repo_policy=repo_policy,
+        segment_profiles=tuple(item.segment.profile for item in exposed),
+        now=now,
+    )
+    if block_reason is not None and not (
+        slot is not None
+        and slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK
+        and slot.last_terminal_outcome is not None
+    ):
+        return record_and_build_fallback(
+            svc,
+            task_id=task_id,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            session_ref=binding.session_ref,
+            win_digest=win_digest,
+            internal_reason=block_reason,
+            material_refs=source_refs,
+            now=now,
         ), None
 
     # 3. Same-window terminal retry (§8.10:901), else W1 or W2 after W1 discarded + delta signal

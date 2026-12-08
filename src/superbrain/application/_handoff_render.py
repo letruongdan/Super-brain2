@@ -222,6 +222,7 @@ def _render_delivery(
             checkout_id=rec.checkout_id,
             task_id=rec.task_id,
             now=self._clock.now(),
+            principal=principal,
         )
         for code in review_codes:
             if code not in degraded_codes:

@@ -3,16 +3,23 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
+from superbrain.application import _skill_review_exec as sexec
 from superbrain.application import _skill_review_lifecycle as slife
 from superbrain.application import _skill_review_mcp as smcp
 from superbrain.application import _skill_review_preflight as spreflight
+from superbrain.application._skill_review_exec import DEFAULT_REVIEW_DEADLINE_S
+from superbrain.application._skill_review_exec import (
+    ReviewJobExecutionOutcome as ReviewJobExecutionOutcome,
+)
 from superbrain.application._skill_review_preflight import (
     SkillReviewAdmissionResult as SkillReviewAdmissionResult,
 )
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.application.jobs import JobService
+from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
@@ -31,8 +38,8 @@ from superbrain.core.kernel import (
 from superbrain.domain.improvement.admission import (
     DEFAULT_OBSERVER_CHANNEL_ID,
     DEFAULT_RECEIPT_MAX_AGE_S,
-    utc_day_for,
 )
+from superbrain.ports._skill_ports import SkillStorePort
 from superbrain.ports._skill_review_store import (
     ExposedReviewEvent,
     SkillReviewPolicyPort,
@@ -42,7 +49,7 @@ from superbrain.ports._skill_review_store import (
 from superbrain.ports.clock import Clock
 from superbrain.ports.continuity import RecipientProfile
 from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort
-from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
+from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint, ReviewRunnerPort
 
 
 class SkillReviewService:
@@ -64,6 +71,10 @@ class SkillReviewService:
         current_fingerprint: ReviewProfileFingerprint | None = None,
         registered_observer_channels: frozenset[str] = frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
         max_receipt_age_s: int = DEFAULT_RECEIPT_MAX_AGE_S,
+        skill_store: SkillStorePort | None = None,
+        review_runner: ReviewRunnerPort | None = None,
+        privacy_filter: PrivacyFilter | None = None,
+        review_workspace_root: Path | None = None,
     ) -> None:
         self._review_store = review_store
         self._policy = policy
@@ -76,6 +87,10 @@ class SkillReviewService:
         self._current_fingerprint = current_fingerprint
         self._observer_channels = registered_observer_channels
         self._max_receipt_age_s = max_receipt_age_s
+        self._skill_store = skill_store
+        self._review_runner = review_runner
+        self._privacy_filter = privacy_filter if privacy_filter is not None else PrivacyFilter()
+        self._review_workspace_root = review_workspace_root
 
     def _ensure_kernel(self) -> tuple[KernelStorePort, JobService]:
         return self._kernel_store, self._job_service
@@ -91,6 +106,9 @@ class SkillReviewService:
         writer_epoch: int,
         host_receipt: ReviewHostReceipt | None = None,
         current_fingerprint: ReviewProfileFingerprint | None = None,
+        skill_store: SkillStorePort | None = None,
+        review_runner: ReviewRunnerPort | None = None,
+        review_workspace_root: Path | None = None,
     ) -> None:
         self._review_store = review_store
         self._policy = policy
@@ -102,6 +120,12 @@ class SkillReviewService:
             self._host_receipt = host_receipt
         if current_fingerprint is not None:
             self._current_fingerprint = current_fingerprint
+        if skill_store is not None:
+            self._skill_store = skill_store
+        if review_runner is not None:
+            self._review_runner = review_runner
+        if review_workspace_root is not None:
+            self._review_workspace_root = review_workspace_root
 
     def _evaluate_blocking_reason(
         self,
@@ -229,10 +253,9 @@ class SkillReviewService:
                 now=now,
             )
         except BrainError:
-            q_stat = self._policy.read_skill_review_quota_status(
-                owner_id=owner_id, repo_id=repo_id, utc_day=utc_day_for(now)
+            block_reason = slife.resolve_quota_block_reason(
+                self._policy, owner_id=owner_id, repo_id=repo_id, now=now
             )
-            block_reason = "accounting_locked" if q_stat.locked else "quota_exhausted"
             return self._record_and_build_fallback(
                 task_id=task_id,
                 owner_id=owner_id,
@@ -504,12 +527,52 @@ class SkillReviewService:
         return smcp.render_request_improvement(self, result_id, principal, selected_scope=selected_scope)
 
     def query_prepare_task_seam(
-        self, *, owner_id: str, repo_id: str, checkout_id: str, task_id: str | None, now: datetime
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        task_id: str | None,
+        now: datetime,
+        principal: Principal | None = None,
     ) -> tuple[tuple[str, ...], dict[str, JsonValue] | None]:
         """Compute live ``degraded_codes`` and optional ``SkillReviewSeam`` for ``prepare_task``."""
         return smcp.query_prepare_task_seam(
-            self, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, task_id=task_id, now=now
+            self,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            task_id=task_id,
+            now=now,
+            principal=principal,
         )
+
+    def execute_review_job(
+        self,
+        *,
+        job_id: str,
+        scratch_dir: Path | None = None,
+        input_dir: Path | None = None,
+        deadline_s: float = DEFAULT_REVIEW_DEADLINE_S,
+        principal: Principal | None = None,
+        lease: JobLease | None = None,
+    ) -> ReviewJobExecutionOutcome:
+        """Execute one admitted ``skill_review`` job with live O9/ACL recheck and atomic commit."""
+        return sexec.execute_service_review_job(
+            self,
+            job_id=job_id,
+            scratch_dir=scratch_dir,
+            input_dir=input_dir,
+            deadline_s=deadline_s,
+            principal=principal,
+            lease=lease,
+        )
+
+    def process_next_queued_review(
+        self, *, deadline_s: float = DEFAULT_REVIEW_DEADLINE_S
+    ) -> ReviewJobExecutionOutcome | None:
+        """Lease and execute the next queued ``skill_review`` job if due."""
+        return sexec.process_service_next_queued_review(self, deadline_s=deadline_s)
 
 
 def run_automatic_review_scan(

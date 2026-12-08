@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
@@ -65,6 +64,7 @@ from superbrain.adapters.harness._profile_seal import open_pinned_readonly_bytes
 from superbrain.adapters.harness._profile_seal import pin_readonly_files_for_launch as pin_readonly_files_for_launch
 from superbrain.adapters.harness._profile_seal import read_verified_run_output as read_verified_run_output
 from superbrain.adapters.harness._profile_seal import verify_binding_seal as _verify_binding_seal
+from superbrain.adapters.os._o9_platform import assign_env_key_platform
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -86,10 +86,7 @@ def _merge_isolated_home_env(
             upper = key.upper()
             if upper in _DISALLOWED_AUTH_HOME_KEYS:
                 raise BrainError(ErrorCode.INVALID_INPUT, "recipient_env_mismatch")
-            if sys.platform == "win32":
-                for existing in [k for k in merged if k.upper() == upper and k != key]:
-                    del merged[existing]
-            merged[key] = val
+            assign_env_key_platform(merged, key, val)
     return merged
 
 

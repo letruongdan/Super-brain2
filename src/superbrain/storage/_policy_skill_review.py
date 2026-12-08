@@ -10,9 +10,11 @@ from superbrain.core._kernel_base import is_strict_int, require_opaque_id
 from superbrain.core._kernel_jobs import require_decimal
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports._skill_review_store import (
+    NewRecipientApprovalRecord,
     SkillReviewInvocationRecord,
     SkillReviewQuotaStatus,
 )
+from superbrain.ports.continuity import RecipientProfile
 from superbrain.storage._policy_skill_review_restore import (
     SkillReviewPolicyRestoreStageHook,
     with_default_policy_restore_hooks,
@@ -21,23 +23,16 @@ from superbrain.storage._policy_skill_review_schema import (
     _INV_COLS,
     _RESTORE_CONFLICTS_TABLE,
     DEFAULT_MAX_SKILL_REVIEWS_PER_DAY,
+    _ensure_recipient_approvals_table,
     _ensure_rollover_cols,
     _inv_select_cols,
     _table_set,
     apply_policy_v11,
+    is_nonzero_decimal_cost,
+    require_utc_day,
 )
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.ledger import utc_timestamp
-
-
-def _require_utc_day(utc_day: str) -> str:
-    if not isinstance(utc_day, str) or len(utc_day) != 10:
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid utc_day")
-    try:
-        datetime.strptime(utc_day, "%Y-%m-%d")
-    except ValueError as err:
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid utc_day") from err
-    return utc_day
 
 
 def _decode_invocation(row: tuple[object, ...]) -> SkillReviewInvocationRecord:
@@ -160,7 +155,7 @@ class PolicySkillReviewMixin:
         self._require_v11_review_tables()
         require_opaque_id(owner_id, label="owner_id")
         require_opaque_id(repo_id, label="repo_id")
-        day = _require_utc_day(utc_day)
+        day = require_utc_day(utc_day)
         try:
             return _query_quota_status_conn(self._db, owner_id=owner_id, repo_id=repo_id, utc_day=day)
         except sqlite3.Error as exc:
@@ -188,7 +183,7 @@ class PolicySkillReviewMixin:
         require_opaque_id(repo_id, label="repo_id")
         if not is_strict_int(attempt) or attempt < 1 or not is_strict_int(writer_epoch) or writer_epoch < 1:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid invocation reservation parameters")
-        day = _require_utc_day(utc_day)
+        day = require_utc_day(utc_day)
         stamp = utc_timestamp(now)
         with self._immediate() as db:
             _ensure_rollover_cols(db)
@@ -311,7 +306,7 @@ class PolicySkillReviewMixin:
             was_committed_count = prev.state != "reserved" and prev.counted
             eff_counted = (
                 True
-                if (eff_spawned or eff_unknown or was_committed_count or eff_cost != "unknown")
+                if (eff_spawned or eff_unknown or was_committed_count or is_nonzero_decimal_cost(eff_cost))
                 else (prev.counted and counted)
             )
             eff_state = "outcome_unknown" if eff_unknown else "settled"
@@ -339,7 +334,7 @@ class PolicySkillReviewMixin:
         """Roll back an unspawned UTC-day rollover in ``policy.db`` when paired ``store.db`` reservation fails."""
         self._require_v11_review_tables()
         require_opaque_id(invocation_id, label="invocation_id")
-        day = _require_utc_day(prev_utc_day)
+        day = require_utc_day(prev_utc_day)
         if not is_strict_int(prev_writer_epoch) or prev_writer_epoch < 1:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid prev_writer_epoch")
         with self._immediate() as db:
@@ -467,7 +462,7 @@ class PolicySkillReviewMixin:
         self._require_v11_review_tables()
         require_opaque_id(owner_id, label="owner_id")
         require_opaque_id(repo_id, label="repo_id")
-        day = _require_utc_day(utc_day)
+        day = require_utc_day(utc_day)
         if not isinstance(actor, str) or not actor.strip():
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid actor")
         stamp = utc_timestamp(self._now())
@@ -478,6 +473,107 @@ class PolicySkillReviewMixin:
                 "WHERE owner_id = ? AND repo_id = ? AND utc_day = ?",
                 (stamp, actor.strip(), owner_id, repo_id, day),
             )
+
+    def set_skill_review_recipient_approval(
+        self,
+        *,
+        approval_id: str,
+        owner_id: str,
+        repo_id: str,
+        target_profile: RecipientProfile,
+        approved: bool = True,
+        revoked: bool = False,
+        expires_at: datetime | None = None,
+        now: datetime,
+    ) -> None:
+        """Persist or update an explicit SP4-2 new-recipient approval row in ``policy.db``."""
+        self._require_v11_review_tables()
+        require_opaque_id(approval_id, label="approval_id")
+        require_opaque_id(owner_id, label="owner_id")
+        require_opaque_id(repo_id, label="repo_id")
+        if not isinstance(target_profile, RecipientProfile) or not target_profile.is_complete:
+            raise BrainError(ErrorCode.INVALID_INPUT, "target_profile must be a complete RecipientProfile")
+        exp_text = None if expires_at is None else utc_timestamp(expires_at)
+        stamp = utc_timestamp(now)
+        with self._immediate() as db:
+            _ensure_recipient_approvals_table(db)
+            db.execute(
+                "INSERT INTO skill_review_recipient_approvals ("
+                "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+                "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (approval_id) DO UPDATE SET "
+                "owner_id = excluded.owner_id, repo_id = excluded.repo_id, "
+                "harness_id = excluded.harness_id, "
+                "provider_endpoint_digest = excluded.provider_endpoint_digest, "
+                "model_config_digest = excluded.model_config_digest, "
+                "account_digest = excluded.account_digest, "
+                "approved = excluded.approved, revoked = excluded.revoked, "
+                "expires_at = excluded.expires_at, updated_at = excluded.updated_at",
+                (
+                    approval_id, owner_id, repo_id, target_profile.harness_id,
+                    target_profile.provider_endpoint_digest, target_profile.model_config_digest,
+                    target_profile.account_digest, 1 if approved else 0, 1 if revoked else 0,
+                    exp_text, stamp,
+                ),
+            )
+
+    def revoke_skill_review_recipient_approval(
+        self, *, approval_id: str, owner_id: str, repo_id: str, now: datetime
+    ) -> bool:
+        """Revoke an existing new-recipient approval row in ``policy.db``."""
+        self._require_v11_review_tables()
+        require_opaque_id(approval_id, label="approval_id")
+        require_opaque_id(owner_id, label="owner_id")
+        require_opaque_id(repo_id, label="repo_id")
+        stamp = utc_timestamp(now)
+        with self._immediate() as db:
+            if "skill_review_recipient_approvals" not in _table_set(db):
+                return False
+            cur = db.execute(
+                "UPDATE skill_review_recipient_approvals SET revoked = 1, updated_at = ? "
+                "WHERE approval_id = ? AND owner_id = ? AND repo_id = ?",
+                (stamp, approval_id, owner_id, repo_id),
+            )
+            return cur.rowcount > 0
+
+    def find_skill_review_recipient_approval(
+        self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+    ) -> NewRecipientApprovalRecord | None:
+        """Read matching approved (non-revoked prioritized, latest updated) recipient approval row."""
+        self._require_v11_review_tables()
+        if not target_profile.is_complete or "skill_review_recipient_approvals" not in _table_set(self._db):
+            return None
+        row = self._db.execute(
+            "SELECT approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+            "model_config_digest, account_digest, approved, revoked, expires_at "
+            "FROM skill_review_recipient_approvals "
+            "WHERE owner_id = ? AND repo_id = ? AND harness_id = ? AND provider_endpoint_digest = ? "
+            "AND model_config_digest = ? AND account_digest = ? "
+            "AND approved = 1 AND revoked = 0 ORDER BY updated_at DESC LIMIT 1",
+            (
+                owner_id, repo_id, target_profile.harness_id,
+                target_profile.provider_endpoint_digest,
+                target_profile.model_config_digest,
+                target_profile.account_digest,
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        return NewRecipientApprovalRecord(
+            approval_id=str(row[0]),
+            owner_id=str(row[1]),
+            repo_id=str(row[2]),
+            target_profile=RecipientProfile(
+                harness_id=str(row[3]),
+                provider_endpoint_digest=str(row[4]),
+                model_config_digest=str(row[5]),
+                account_digest=str(row[6]),
+            ),
+            approved=int(str(row[7])) == 1,
+            revoked=int(str(row[8])) == 1,
+            expires_at=None if row[9] is None else str(row[9]),
+        )
 
 
 __all__ = [

@@ -29,6 +29,7 @@ _WIRE_REASON_MAP: dict[str, tuple[str, bool]] = {
     "post_session_review_disabled": ("flag_disabled", False),
     "flag_disabled": ("flag_disabled", False),
     "profile_unverified": ("profile_unverified", False),
+    "no_eligible_material": ("no_valid_recipient", False),
     "no_eligible_recipient": ("no_valid_recipient", False),
     "no_valid_recipient": ("no_valid_recipient", False),
     "source_unavailable": ("no_valid_recipient", False),

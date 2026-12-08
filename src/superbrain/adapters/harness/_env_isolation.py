@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import stat
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -14,6 +13,11 @@ from superbrain.adapters.harness._scratch_pin import (
     open_pinned_scratch_dir,
 )
 from superbrain.adapters.harness._scratch_win32 import USE_WIN32_HANDLES, win_stat_physical_id
+from superbrain.adapters.os._o9_platform import (
+    lookup_platform_env_value,
+    platform_runtime_env_keys,
+    reject_win32_case_duplicate_keys,
+)
 from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
@@ -140,15 +144,7 @@ def _validate_env_key(key: object) -> str:
 
 
 def _lookup_env_value(base_env: Mapping[str, str], key: str) -> str | None:
-    if key in base_env and sys.platform != "win32":
-        return base_env[key]
-    if sys.platform == "win32":
-        upper = key.upper()
-        matches = [value for existing_key, value in base_env.items() if existing_key.upper() == upper]
-        if len(matches) > 1:
-            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
-        return matches[0] if matches else None
-    return base_env.get(key)
+    return lookup_platform_env_value(base_env, key)
 
 
 def reject_case_variant_duplicates(mapping: Mapping[str, str]) -> dict[str, str]:
@@ -191,7 +187,7 @@ def assemble_isolated_review_env(
         raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
     isolated: dict[str, str] = {}
     assigned_caller_upper: set[str] = set()
-    runtime_keys = _WIN32_RUNTIME_ENV_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_ENV_KEYS
+    runtime_keys = platform_runtime_env_keys(win32_keys=_WIN32_RUNTIME_ENV_KEYS, posix_keys=_POSIX_RUNTIME_ENV_KEYS)
     for key in runtime_keys:
         value = _lookup_env_value(base_env, key)
         if value is not None and "\x00" not in value:
@@ -396,15 +392,7 @@ def normalize_bound_dir_identity(dir_path: Path, *, resolved_iso_root: Path | No
 
 def resolve_validated_scratch_env_dir(env: Mapping[str, str], *, required: bool) -> Path | None:
     """Validate all present TMP/TEMP/TMPDIR entries and reject Win32 case-variant duplicates."""
-    if sys.platform == "win32":
-        seen_upper: set[str] = set()
-        for raw_key in env:
-            if not isinstance(raw_key, str) or "\x00" in raw_key:
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid review environment key")
-            upper = raw_key.upper()
-            if upper in seen_upper:
-                raise BrainError(ErrorCode.INVALID_INPUT, "duplicate case-variant review environment key")
-            seen_upper.add(upper)
+    reject_win32_case_duplicate_keys(env)
     first_path: Path | None = None
     expected_resolved: Path | None = None
     for key in ("TMP", "TEMP", "TMPDIR"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from decimal import Decimal
 
 from superbrain.application.jobs import JobService
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -143,6 +144,14 @@ def release_unused_quota_reservation(
         cost_usd="unknown",
         now=now,
     )
+
+
+def resolve_quota_block_reason(
+    policy: SkillReviewPolicyPort, *, owner_id: str, repo_id: str, now: datetime
+) -> str:
+    """Return ``accounting_locked`` if ``skill_review_accounting_locks`` blocks execution, else ``quota_exhausted``."""
+    q_stat = policy.read_skill_review_quota_status(owner_id=owner_id, repo_id=repo_id, utc_day=utc_day_for(now))
+    return "accounting_locked" if q_stat.locked else "quota_exhausted"
 
 
 def reserve_provider_invocation_and_quota(
@@ -320,9 +329,10 @@ def _settle_provider_and_policy_attempt(
         all_invs = review_store.read_provider_invocations_for_job(job_id)
 
     settled_prov_cost = _read_settled_provider_cost(ks, all_invs, target_attempt=target_attempt)
-    eff_cost = settled_prov_cost if settled_prov_cost is not None else cost_usd
-    eff_spawned = spawned or (settled_prov_cost is not None)
-    eff_counted = counted or (settled_prov_cost is not None)
+    has_prov_charge = settled_prov_cost is not None and Decimal(settled_prov_cost) != Decimal(0)
+    eff_cost = settled_prov_cost if has_prov_charge and settled_prov_cost is not None else cost_usd
+    eff_spawned = spawned or has_prov_charge
+    eff_counted = counted or has_prov_charge
 
     for prec in policy.list_skill_review_invocation_attempts(job_id):
         if prec.attempt < target_attempt and prec.state == "reserved":

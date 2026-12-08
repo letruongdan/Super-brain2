@@ -207,6 +207,7 @@ class ReviewCandidateItem:
     declared_exposure: continuity.ExposureEvidence | None = None
     internal_receipt_ids: tuple[str, ...] = ()
     carries_internal_ref: bool = False
+    backing_content_digest: str | None = None
 
     def __post_init__(self) -> None:
         req_ids(self.item_id, self.owner_id, self.repo_id, self.checkout_id, self.task_id, self.summary_kind)
@@ -236,6 +237,10 @@ class ReviewCandidateItem:
             and type(self.carries_internal_ref) is bool
         ):
             raise invalid_input()
+        if self.backing_content_digest is not None:
+            if self.source_kind is not ReviewSourceKind.OBSERVED_HANDOFF_ITEM:
+                raise invalid_input("backing_content_digest requires observed_handoff_item")
+            kernel.require_sha256_digest(self.backing_content_digest)
         object.__setattr__(self, "content", clone_json(self.content))
 
 

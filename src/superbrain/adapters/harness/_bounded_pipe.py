@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from ctypes import wintypes
 from typing import IO
 
 from superbrain.adapters.harness._process_identity import ProcessIdentity, ProcessTreeExitObservation
+from superbrain.adapters.os._o9_platform import is_win32_host, win32_wait_for_handle
 
 
 def _read_stream_bounded(
@@ -226,7 +224,7 @@ def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.
             proc.wait(timeout=rem_wait)
         else:
             proc.poll()
-    if sys.platform == "win32":
+    if is_win32_host():
         raw_handle = getattr(proc, "_handle", None)
         if raw_handle is not None:
             try:
@@ -236,10 +234,7 @@ def drain_terminated_popen(proc: subprocess.Popen[str], *, timeout_s: float = 1.
             rem_os = drain_deadline - time.monotonic()
             if handle_int > 0 and rem_os > 0:
                 wait_ms = max(1, int(rem_os * 1000))
-                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-                k32.WaitForSingleObject.restype = wintypes.DWORD
-                k32.WaitForSingleObject(wintypes.HANDLE(handle_int), wintypes.DWORD(wait_ms))
+                win32_wait_for_handle(handle_int, wait_ms)
     if proc.poll() is not None:
         close_threads: list[threading.Thread] = []
         for stream in (proc.stdout, proc.stderr):

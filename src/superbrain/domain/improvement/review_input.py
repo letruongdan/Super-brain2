@@ -268,6 +268,11 @@ def _evaluate_candidate(
     has_ref = sk is ReviewSourceKind.DERIVED_FIELD or _content_carries_internal_ref(
         item, _live_internal_tokens(live) | frozenset(extra_tokens), content_override=snap_obj
     )
+    expected_backing = (
+        item.backing_content_digest
+        if (sk is ReviewSourceKind.OBSERVED_HANDOFF_ITEM and item.backing_content_digest is not None)
+        else item.content_digest
+    )
     early_checks = (
         ((item.owner_id, item.repo_id, item.checkout_id, item.task_id)
          != (live.owner_id, live.repo_id, live.checkout_id, live.task_id), ExclusionReason.WRONG_BINDING),
@@ -277,8 +282,8 @@ def _evaluate_candidate(
         (has_ref, ExclusionReason.DERIVED_FIELD_CARRYING_REF),
         (sk.value not in ALLOWED_SOURCE_KINDS or item.summary_kind not in ALLOWED_SUMMARY_KINDS
          or item.source_ref.kind != "event", ExclusionReason.DISALLOWED_CONTENT_KIND),
-        (item.content_digest != actual or item.source_ref.digest != actual
-         or (mx is not None and mx.item_digest != actual), ExclusionReason.DIGEST_MISMATCH),
+        (item.content_digest != actual or item.source_ref.digest != expected_backing
+         or (mx is not None and mx.item_digest != expected_backing), ExclusionReason.DIGEST_MISMATCH),
         (after, ExclusionReason.AFTER_LAST_VERIFIED_MODEL_CALL),
         (item.channel_kind == "local_capture" or exp is continuity.ExposureEvidence.LOCAL_ONLY,
          ExclusionReason.LOCAL_ONLY_EXPOSURE),

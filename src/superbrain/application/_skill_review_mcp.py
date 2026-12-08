@@ -237,6 +237,7 @@ def query_prepare_task_seam(
     checkout_id: str,
     task_id: str | None,
     now: datetime,
+    principal: Principal | None = None,
 ) -> tuple[tuple[str, ...], dict[str, JsonValue] | None]:
     """Compute live ``degraded_codes`` and optional ``SkillReviewSeam`` for ``prepare_task``."""
     extra_codes: list[str] = []
@@ -252,51 +253,70 @@ def query_prepare_task_seam(
 
     seam: dict[str, JsonValue] | None = None
     repo_policy = svc._policy.snapshot().repo_policies.get(repo_id)
-    for cand_tid in svc._review_store.list_checkout_review_candidates(
-        owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id
-    ):
-        if svc._review_store.read_marker(cand_tid) is not None:
+    target_prof = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
+    candidates = svc._review_store.query_checkout_pending_seam_candidates(
+        owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, now=now, target_profile=target_prof
+    )
+    for cand in candidates:
+        if cand.slot is not None and cand.slot.active_job_id is not None:
             continue
-        slot = svc._review_store.read_slot(cand_tid)
-        if slot is not None and slot.active_job_id is not None:
+        if cand.session_state not in (SessionState.ENDED, SessionState.IN_PROGRESS_UNKNOWN):
             continue
-        binding = svc._review_store.resolve_task_session_binding(task_id=cand_tid)
-        if binding is None or binding.session_state not in (
-            SessionState.ENDED,
-            SessionState.IN_PROGRESS_UNKNOWN,
-        ):
+        if svc._review_store.has_agent_submitted_skill(task_id=cand.task_id, owner_id=owner_id):
             continue
-        target_prof = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
-        exposed = svc._review_store.list_eligible_exposed_events(
-            task_id=cand_tid, session_ref=binding.session_ref, now=now, target_profile=target_prof
+        if cand.exposed_events:
+            if cand.slot is not None and cand.slot.last_terminal_outcome is not None:
+                if (
+                    cand.slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK
+                    or cand.slot.last_terminal_outcome != "discarded"
+                ):
+                    continue
+                prev_ids = set(cand.slot.last_window_event_refs)
+                delta_events = [item.event for item in cand.exposed_events if item.event.event_id not in prev_ids]
+                if not delta_events or not has_w2_qualifying_signal(delta_events):
+                    continue
+            elif not has_w2_qualifying_signal([item.event for item in cand.exposed_events]):
+                continue
+        elif cand.pending_row is None:
+            continue
+
+        readable_exposed = tuple(
+            item
+            for item in cand.exposed_events
+            if item.segment.session_ref == cand.session_ref
+            and (
+                principal is None
+                or svc._review_store.has_source_read_acl(
+                    principal,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=checkout_id,
+                    source_ref=item.source_ref,
+                )
+            )
         )
-        if not exposed:
-            continue
-        if slot is not None and slot.last_terminal_outcome is not None:
-            if slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK or slot.last_terminal_outcome != "discarded":
-                continue
-            prev_ids = set(slot.last_window_event_refs)
-            delta_events = [item.event for item in exposed if item.event.event_id not in prev_ids]
-            if not delta_events or not has_w2_qualifying_signal(delta_events):
-                continue
-        elif not has_w2_qualifying_signal([item.event for item in exposed]):
-            continue
         block_reason = svc._evaluate_blocking_reason(
             owner_id=owner_id,
             repo_id=repo_id,
             repo_policy=repo_policy,
-            segment_profiles=tuple(item.segment.profile for item in exposed),
+            segment_profiles=tuple(item.segment.profile for item in readable_exposed),
             now=now,
         )
         if block_reason is None:
             continue
-        source_refs = tuple(item.source_ref for item in exposed)
-        win_digest = compute_review_window_digest(
-            task_id=cand_tid, session_ref=binding.session_ref, source_refs=source_refs
+        if block_reason != "blocked_by_policy" and not readable_exposed:
+            continue
+        source_refs = tuple(item.source_ref for item in readable_exposed)
+        win_digest = (
+            cand.pending_row.source_window_digest
+            if (not source_refs and cand.pending_row is not None)
+            else compute_review_window_digest(
+                task_id=cand.task_id, session_ref=cand.session_ref, source_refs=source_refs
+            )
         )
         seam = slife.build_wire_seam(
-            task_id=cand_tid,
-            session_ref=binding.session_ref,
+            task_id=cand.task_id,
+            session_ref=cand.session_ref,
             source_window_digest=win_digest,
             internal_reason=block_reason,
             material_refs=source_refs,

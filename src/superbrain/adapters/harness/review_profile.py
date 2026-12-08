@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import weakref
 from collections.abc import Callable, Mapping
@@ -58,6 +57,11 @@ from superbrain.adapters.harness._receipt_verify import verify_review_host_recei
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink as is_reparse_or_symlink
 from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir as open_pinned_scratch_dir
+from superbrain.adapters.os._o9_platform import (
+    assign_env_key_platform,
+    current_platform_name,
+    is_win32_host,
+)
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
@@ -226,9 +230,9 @@ class GuardedReviewRunner:
 
         if not is_valid_non_symlink_dir(request.scratch_dir):
             raise BrainError(ErrorCode.INVALID_INPUT, "scratch_dir must be an existing non-symlink directory")
-        if current_fingerprint.os_name != sys.platform:
+        if current_fingerprint.os_name != current_platform_name():
             return _refusal_result("host_os_mismatch")
-        if sys.platform != "win32":
+        if not is_win32_host():
             return _refusal_result("job_containment_unavailable", verdict)
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
@@ -320,10 +324,7 @@ class GuardedReviewRunner:
                         )
                     if scratch_iso_env is not None and upper == "CODEX_HOME":
                         continue
-                    if sys.platform == "win32":
-                        for existing in [k for k in isolated_env if k.upper() == upper and k != auth_key]:
-                            del isolated_env[existing]
-                    isolated_env[auth_key] = auth_val
+                    assign_env_key_platform(isolated_env, auth_key, auth_val)
                 resolved_scratch_str = str(pinned_scratch)
                 isolated_env["TMP"] = resolved_scratch_str
                 isolated_env["TEMP"] = resolved_scratch_str

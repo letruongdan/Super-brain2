@@ -1,11 +1,11 @@
-"""SP4-2 oracle: provenance filtering, outbound canonical bytes, pre-send/retry recheck, and fallback.
+"""SP4-2 oracle: provenance filtering, outbound canonical bytes, pre-send/retry recheck, and runtime integration.
 
-Scope: explicit ``fixture`` suite until SP3 skill store/usage/pin APIs and SP4-1/SP4-3
-daemon orchestration integrate.
+Scope: ``runtime`` suite verifying pure provenance rules, live SQLite provenance/policy
+rehydration, ``skill_review_prompt_v1``/``skill_review_output_v1``, and daemon/runner wiring.
 
 Requirement sources:
 - docs/superpowers/specs/2026-10-30-super-brain2-system-design.md (§7.2, §7.4, §8.10, §14.2, §20 cases 88-89, 98)
-- docs/notes/2026-12-05-sp4-0-o9-and-decisions.md (§3 proposals #1-#4, §4)
+- docs/notes/2026-12-07-sp4-decisions-locked.md (§2 decisions #1-#4, §3.3)
 """
 
 from __future__ import annotations
@@ -93,6 +93,8 @@ from tests.support.sp4_review_input_fixtures import (
     make_profile,
     make_run_request,
 )
+
+SP4_REVIEW_INPUT_SCOPE = "runtime"
 
 
 def _assert_no_internal_metadata(captured_bytes: bytes, items_source_refs: list[object]) -> None:
@@ -3640,3 +3642,781 @@ def test_stage2_round10_policy_read_diagnostic_unhashable_and_approval_bools(tmp
     r_pos2 = FakeSendPointRunner()
     ex_pos2 = execute_prepared_review(job=job2, live=ctx2, runner=r_pos2, request_template=req)
     assert ex_pos2.invoked is True and ex_pos2.diagnostic_code is None and r_pos2.calls[0].captured_bytes == expected2
+
+
+def test_sp4_2_runtime_provenance_prompt_output_v1_and_no_candidate_marker(trusted_tmp: Path) -> None:
+    """SP4-2 runtime: real SQLite provenance, derived OBSERVED_HANDOFF_ITEM, metadata suppression, output v1."""
+    import datetime as dt
+
+    from superbrain.adapters.os import os_adapters
+    from superbrain.composition._daemon_handoff_factory import build_default_skill_review_service
+    from superbrain.core.ids import new_id
+    from superbrain.domain.improvement.admission import REVIEW_OUTPUT_VERSION
+    from superbrain.domain.improvement.review_output import parse_review_output_v1
+    from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
+    from superbrain.ports.continuity import ExposureEvidence, RecipientProfile
+    from superbrain.ports.kernel import KernelTx
+    from superbrain.ports.skill_review import ReviewProfileVerdict
+    from superbrain.storage.capture_events import KernelCaptureStore
+    from superbrain.storage.idempotency import StagedKernelStore
+    from superbrain.storage.sessions import SessionStore
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    model_io_channel = "model_io"
+
+    assert SP4_REVIEW_INPUT_SCOPE == "runtime"
+    assert REVIEW_OUTPUT_VERSION == "skill_review_output_v1"
+
+    clock = FakeClock(dt.datetime(2026, 12, 7, 10, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    root_dir = trusted_tmp / "sp4-2-rt"
+    chk_dir = trusted_tmp / "sp4-2-chk"
+    chk_dir.mkdir(parents=True)
+    rt = open_kernel_job_runtime(root_dir, os_, role="sp4-2-runtime")
+    try:
+        fp = make_fingerprint()
+        rcpt = make_host_receipt(
+            fingerprint=fp,
+            observed_at=(clock.now() - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        cred = seed_principal_and_credential(
+            rt.policy, owner_id=OWNER_ID, harness_id=fp.harness_id, machine_id="mach-sp4-2"
+        )
+        ws = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-sp4-2",
+            checkout_dir=chk_dir,
+            remote="https://github.example/dan/repo-sp4-2.git",
+        )
+        rt.policy.set_repo_policy(
+            ws.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            indexing_enabled=True,
+            post_session_review_enabled=True,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        sessions = SessionStore(rt.store, rt.policy)
+        task_id = f"task-{new_id()}"
+        raw_sid = f"RAW-SP4-2-{new_id()[:6]}"
+        sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=fp.harness_id,
+            raw_session_id=raw_sid,
+            now=clock.now(),
+        )
+        other_sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=fp.harness_id,
+            raw_session_id=f"RAW-OTHER-{new_id()[:6]}",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref,
+            now=clock.now(),
+        )
+        seg_ok = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref, checkout_id=ws.checkout_id, profile=fp.recipient_profile, now=clock.now()
+        )
+        seg_unk = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref,
+            checkout_id=ws.checkout_id,
+            profile=RecipientProfile(
+                harness_id=fp.harness_id,
+                provider_endpoint_digest="unknown",
+                model_config_digest=fp.recipient_profile.model_config_digest,
+                account_digest=fp.recipient_profile.account_digest,
+            ),
+            now=clock.now(),
+        )
+        cap = KernelCaptureStore(rt.store)
+
+        def _commit_ev(
+            *,
+            ev_id: str,
+            sref: str,
+            stream: str,
+            seq: int,
+            kind: str,
+            payload: dict[str, JsonValue],
+            meta: dict[str, JsonValue] | None = None,
+            segment_id: str | None = None,
+            exposure: ExposureEvidence | None = None,
+            model_call_id: str | None = None,
+        ) -> tuple[str, str]:
+            clock.advance(dt.timedelta(seconds=1))
+            rec = CaptureEventRecord(
+                event_id=ev_id,
+                producer_stream=stream,
+                sequence=seq,
+                harness_id=fp.harness_id,
+                kind=kind,
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload=payload,
+                session_ref=sref,
+                source_metadata=dict(meta or {"channel_kind": model_io_channel}),
+            )
+            body = canonical_json(payload)
+            dig = digest_bytes(body)
+            staged = StagedCaptureEvent(
+                record=rec,
+                payload_bytes=body,
+                payload_digest=dig,
+                source="tool_observed",
+                source_verification="verified_host",
+            )
+            def _link_tx(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+                sessions.link_committed_event_in_tx(
+                    db,
+                    event=r.record,
+                    payload_digest=r.payload_digest,
+                    repo_id=ws.repo_id,
+                    checkout_id=ws.checkout_id,
+                )
+
+            cap.commit_staged_batch(
+                producer_stream=stream,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                principal_id=cred.principal.principal_id,
+                events=(staged,),
+                gaps=(),
+                now=clock.now(),
+                on_event_committed_in_tx=_link_tx,
+            )
+            if segment_id is not None and exposure is not None:
+                sessions.record_capture_exposure(
+                    event_id=ev_id, item_ref=ev_id, item_digest=dig, segment_id=segment_id,
+                    exposure_evidence=exposure, completed_model_call_id=model_call_id, recorded_at=clock.now(),
+                )
+            return ev_id, dig
+
+        # Eligible turn 1 & 2 (canonically ordered by sequence / event_id)
+        e1_id, e1_dig = _commit_ev(
+            ev_id="evt-rt-002", sref=sess.session_ref, stream="st-main", seq=2, kind="tool_post",
+            payload={"command": "pytest -q", "exit_code": 0, "signal": "error_fixed"},
+            meta={"channel_kind": model_io_channel, "summary_kind": "command_exit"},
+            segment_id=seg_ok.segment_id, exposure=ExposureEvidence.SENT_TO_RECIPIENT, model_call_id="mc-1",
+        )
+        e2_id, _e2_dig = _commit_ev(
+            ev_id="evt-rt-001", sref=sess.session_ref, stream="st-main", seq=1, kind="user_prompt",
+            payload={"text": "No, always check pinned handle first"},
+            meta={"channel_kind": model_io_channel, "summary_kind": "user_correction"},
+            segment_id=seg_ok.segment_id, exposure=ExposureEvidence.SENT_TO_RECIPIENT, model_call_id="mc-1",
+        )
+        # Disqualified events:
+        _commit_ev(
+            ev_id="evt-local", sref=sess.session_ref, stream="st-main", seq=3, kind="tool_post",
+            payload={"text": "EXCLUDED_LOCAL_ONLY"}, meta={"channel_kind": "local_capture", "summary_kind": "user"},
+            segment_id=seg_ok.segment_id, exposure=ExposureEvidence.LOCAL_ONLY, model_call_id=None,
+        )
+        _commit_ev(
+            ev_id="evt-unk-prof", sref=sess.session_ref, stream="st-main", seq=4, kind="user_prompt",
+            payload={"text": "EXCLUDED_INCOMPLETE_PROFILE"},
+            meta={"channel_kind": model_io_channel, "summary_kind": "user"},
+            segment_id=seg_unk.segment_id, exposure=ExposureEvidence.SENT_TO_RECIPIENT, model_call_id="mc-unk",
+        )
+        _commit_ev(
+            ev_id="evt-after-cutoff", sref=sess.session_ref, stream="st-main", seq=5, kind="user_prompt",
+            payload={"text": "EXCLUDED_AFTER_MODEL_CALL"},
+            meta={"channel_kind": "local_capture", "summary_kind": "user"},
+        )
+        _commit_ev(
+            ev_id="evt-cross-sess", sref=other_sess.session_ref, stream="st-other", seq=1, kind="user_prompt",
+            payload={"text": "EXCLUDED_CROSS_SESSION"}, meta={"channel_kind": model_io_channel, "summary_kind": "user"},
+        )
+        _commit_ev(
+            ev_id="evt-leak-meta", sref=sess.session_ref, stream="st-leak", seq=2, kind="user_prompt",
+            payload={"text": f"leak {task_id} forbidden"},
+            meta={"channel_kind": model_io_channel, "summary_kind": "user"},
+            segment_id=seg_ok.segment_id, exposure=ExposureEvidence.SENT_TO_RECIPIENT, model_call_id="mc-1",
+        )
+        # Also record derived observed handoff item + brain-only agent handoff patch
+        obs_payload = canonical_json({
+            "item_count": 1,
+            "source_events": [["st-main", 2, e1_id, e1_dig]],
+            "items": [["command_exit", e1_id, e1_dig]],
+            "test_runs": [{"command": "pytest -q", "exit_code": 0, "recorded_at": "2026-12-07T10:00:01Z"}],
+            "error_signatures": [],
+            "modified_files": [],
+            "user_corrections": [],
+            "last_event_at": clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "long_running": None,
+            "long_running_source": None,
+        })
+        obs_dig = digest_bytes(obs_payload)
+        obs_hid = new_id()
+        rt.store.cas.put(obs_payload)
+        ks_tmp = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        ks_tmp.stage_blob(obs_payload)
+
+        def _seed_handoff(tx: KernelTx) -> None:
+            tx.hold_blob(obs_payload, holder_id=obs_hid)
+
+        ks_tmp.transact(_seed_handoff)
+        with rt.store._db:
+            rt.store._db.execute(
+                "UPDATE task_handoffs SET observed_ref = ? WHERE task_id = ?", (obs_dig, task_id)
+            )
+            rt.store._db.execute(
+                "INSERT INTO handoff_revisions "
+                "(task_id, handoff_revision, source_kind, agent_ref, observed_ref, recorded_at) "
+                "VALUES (?, 1, 'observed', NULL, ?, ?)",
+                (task_id, obs_dig, clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")),
+            )
+            rt.store._db.execute(
+                "INSERT INTO handoff_revisions "
+                "(task_id, handoff_revision, source_kind, agent_ref, observed_ref, recorded_at) "
+                "VALUES (?, 2, 'agent', ?, NULL, ?)",
+                (task_id, digest_bytes(b"agent-patch-only"), clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")),
+            )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            task_id=task_id,
+            producer_stream="st-end",
+            event=CaptureEventRecord(
+                event_id="evt-rt-end",
+                producer_stream="st-end",
+                sequence=90,
+                harness_id=fp.harness_id,
+                kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done"},
+                session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+
+        # Strict JSON output parser negative controls + no_candidate parse
+        for bad_json in (
+            b"not-json",
+            b"{}",
+            b'{"schema_version": "wrong", "outcome": "no_candidate"}',
+            b'{"schema_version": "skill_review_output_v1", "outcome": "no_candidate", "candidate": {"kind": "draft"}}',
+            b'{"schema_version": "skill_review_output_v1", "outcome": "candidate", "cost_usd": NaN}',
+            canonical_json({
+                "schema_version": "skill_review_output_v1",
+                "outcome": "candidate",
+                "candidate": {
+                    "kind": "draft",
+                    "title": "Forbid adopt",
+                    "when_to_use": "When testing",
+                    "procedure": "1. Do step.",
+                    "pitfalls": "None",
+                    "verification": "pytest",
+                    "adopt": True,
+                },
+            }),
+        ):
+            with pytest.raises(BrainError):
+                parse_review_output_v1(bad_json)
+
+        ok_nc = parse_review_output_v1(
+            canonical_json({"schema_version": "skill_review_output_v1", "outcome": "no_candidate", "cost_usd": "0.11"})
+        )
+        assert ok_nc.outcome == "no_candidate" and ok_nc.cost_usd == "0.11"
+
+        captured_prompts: list[bytes] = []
+
+        class _MockRuntimeRunner:
+            def __init__(self, responses: list[bytes]) -> None:
+                self._responses = list(responses)
+
+            def run(
+                self,
+                *,
+                receipt: ReviewHostReceipt | None,
+                current_fingerprint: ReviewProfileFingerprint,
+                request: ReviewRunRequest,
+                now: dt.datetime | None = None,
+            ) -> ReviewRunResult:
+                del receipt, current_fingerprint, now
+                payload_bytes = request.prompt_text.encode("utf-8")
+                captured_prompts.append(payload_bytes)
+                out_file = request.scratch_dir / f"review_output_{len(captured_prompts)}.json"
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_bytes(self._responses.pop(0))
+                return ReviewRunResult(
+                    spawned=True,
+                    verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+                    exit_code=0,
+                    timed_out=False,
+                    output_path=out_file,
+                    fallback_reason=None,
+                )
+
+        # First attempt returns parse_error -> cancelled/discarded(parse_error) retaining accounting;
+        # Second attempt (W2 on error_fixed/user_correction signal) -> no_candidate -> durable marker result_ref=None.
+        runner = _MockRuntimeRunner([
+            b"{invalid json from host",
+            canonical_json({"schema_version": "skill_review_output_v1", "outcome": "no_candidate", "cost_usd": "0.09"}),
+        ])
+        svc = build_default_skill_review_service(
+            rt=rt,
+            clock=clock,
+            writer_epoch=rt.lease.epoch,
+            host_receipt=rcpt,
+            current_fingerprint=fp,
+            review_runner=runner,
+        )
+        assert svc is not None
+        adm = svc.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+
+        in_dir = trusted_tmp / "run_in_1"
+        sc_dir = trusted_tmp / "run_sc_1"
+        in_dir.mkdir()
+        sc_dir.mkdir()
+        exec_bad = svc.execute_review_job(
+            job_id=adm.job_id,
+            scratch_dir=sc_dir,
+            input_dir=in_dir,
+            deadline_s=5.0,
+        )
+        assert exec_bad.spawned is True
+        assert exec_bad.window_status == "discarded" and exec_bad.reason_code == "parse_error"
+        assert len(captured_prompts) == 1
+        assert len(captured_prompts[0]) <= 32 * 1024
+        decoded_prompt = json.loads(captured_prompts[0].decode("utf-8"))
+        assert decoded_prompt["prompt_version"] == "skill_review_prompt_v1"
+        assert [i["summary_kind"] for i in decoded_prompt["items"]] == [
+            "user_correction",
+            "command_exit",
+            "command_exit",
+        ]
+        assert [i["content_kind"] for i in decoded_prompt["items"]] == [
+            "filtered_turn", "filtered_turn", "observed_handoff_item"
+        ]
+        assert contains_any_forbidden_marker(
+            captured_prompts[0],
+            [
+                task_id,
+                raw_sid,
+                sess.session_ref,
+                ws.repo_id,
+                ws.checkout_id,
+                seg_ok.segment_id,
+                "mc-1",
+                e1_id,
+                e2_id,
+                "EXCLUDED_LOCAL_ONLY",
+                "EXCLUDED_INCOMPLETE_PROFILE",
+                "EXCLUDED_AFTER_MODEL_CALL",
+                "EXCLUDED_CROSS_SESSION",
+            ],
+        ) == []
+
+        # New delta signal opens W2 -> second invocation returns no_candidate & writes durable marker
+        _commit_ev(
+            ev_id="evt-rt-w2", sref=sess.session_ref, stream="st-main", seq=6, kind="tool_post",
+            payload={"command": "pytest tests/integration", "exit_code": 0, "signal": "error_fixed"},
+            meta={"channel_kind": model_io_channel, "summary_kind": "command_exit"},
+            segment_id=seg_ok.segment_id, exposure=ExposureEvidence.SENT_TO_RECIPIENT, model_call_id="mc-2",
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            task_id=task_id,
+            producer_stream="st-end-2",
+            event=CaptureEventRecord(
+                event_id="evt-rt-end-2",
+                producer_stream="st-end-2",
+                sequence=91,
+                harness_id=fp.harness_id,
+                kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done w2"},
+                session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+        adm2 = svc.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm2.admitted and adm2.job_id is not None and adm2.job_id != adm.job_id
+        exec_nc = svc.execute_review_job(job_id=adm2.job_id, scratch_dir=sc_dir, input_dir=in_dir, deadline_s=5.0)
+        assert exec_nc.spawned is True and exec_nc.window_status == "succeeded_no_candidate"
+        assert exec_nc.result_ref is None
+        marker = svc._review_store.read_marker(task_id)
+        assert marker is not None and marker.marker_kind == "succeeded_no_candidate" and marker.result_ref is None
+        qstat = rt.policy.read_skill_review_quota_status(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, utc_day=clock.now().strftime("%Y-%m-%d")
+        )
+        assert qstat.used_today == 2  # Both parse_error and no_candidate counted!
+    finally:
+        rt.close()
+
+
+def test_sp4_2_runtime_pre_send_and_retry_reverification_and_case88_89(trusted_tmp: Path) -> None:
+    """SP4-2 runtime (§20 cases 88, 89): O9 GuardedReviewRunner + daemon resolver + pre-send/retry recheck."""
+    import datetime as dt
+
+    from superbrain.adapters.harness.review_profile import GuardedReviewRunner
+    from superbrain.adapters.os import os_adapters
+    from superbrain.composition._daemon_handoff_factory import (
+        build_default_skill_review_service,
+        default_review_profile_resolver,
+    )
+    from superbrain.core.ids import new_id
+    from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+    from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
+    from superbrain.ports.continuity import ExposureEvidence
+    from superbrain.ports.policy import IntentKind
+    from superbrain.ports.skill_review import ReviewProfileVerdict
+    from superbrain.storage.capture_events import KernelCaptureStore
+    from superbrain.storage.sessions import SessionStore
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import make_bootstrap_auth, seed_principal_and_credential
+
+    model_io_channel = "model_io"
+    clock = FakeClock(dt.datetime(2026, 12, 7, 11, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    root_dir = trusted_tmp / "sp4-2-recheck"
+    chk_dir = trusted_tmp / "sp4-2-recheck-chk"
+    chk_dir.mkdir(parents=True)
+    rt = open_kernel_job_runtime(root_dir, os_, role="sp4-2-recheck")
+    try:
+        # Unconfigured host receipt on runtime resolves fail-closed -> None & fixture receipt rejected
+        assert default_review_profile_resolver(rt) is None
+        bad_rcpt_path = rt.root.root / "review_host_receipt.json"
+        bad_rcpt_path.write_text(
+            canonical_json(
+                make_host_receipt(
+                    fingerprint=make_fingerprint(), receipt_kind=ReviewReceiptKind.FIXTURE
+                ).to_dict()
+            ).decode("utf-8"),
+            encoding="utf-8",
+        )
+        assert default_review_profile_resolver(rt) is None
+        bad_rcpt_path.unlink()
+
+        src_profile = make_profile(provider_endpoint_digest=PROVIDER_OPENROUTER, account_digest=ACCOUNT_PRIMARY)
+        tgt_profile = make_profile(provider_endpoint_digest=PROVIDER_ANTHROPIC, account_digest=ACCOUNT_SECONDARY)
+        fp_tgt = make_fingerprint(profile=tgt_profile)
+        rcpt_tgt = make_host_receipt(
+            fingerprint=fp_tgt,
+            observed_at=(clock.now() - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        cred = seed_principal_and_credential(
+            rt.policy, owner_id=OWNER_ID, harness_id=src_profile.harness_id, machine_id="mach-89"
+        )
+        ws = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-sp4-2-r",
+            checkout_dir=chk_dir,
+            remote="https://github.example/dan/repo-sp4-2-r.git",
+        )
+        rt.policy.set_repo_policy(
+            ws.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            indexing_enabled=True,
+            post_session_review_enabled=True,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        sessions = SessionStore(rt.store, rt.policy)
+        task_id = f"task-{new_id()}"
+        sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=src_profile.harness_id,
+            raw_session_id="RAW-SP4-2-CASE89",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref,
+            now=clock.now(),
+        )
+        seg = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref, checkout_id=ws.checkout_id, profile=src_profile, now=clock.now()
+        )
+        ev_id = "evt-case89-1"
+        payload: dict[str, JsonValue] = {"command": "pytest", "exit_code": 0, "signal": "error_fixed"}
+        dig = digest_bytes(canonical_json(payload))
+        rec = CaptureEventRecord(
+            event_id=ev_id, producer_stream="st-89", sequence=1, harness_id=src_profile.harness_id,
+            kind="tool_post", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            payload=payload, session_ref=sess.session_ref,
+            source_metadata={"channel_kind": model_io_channel, "summary_kind": "command_exit"},
+        )
+        def _link_89(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+            sessions.link_committed_event_in_tx(
+                db,
+                event=r.record,
+                payload_digest=r.payload_digest,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+            )
+
+        KernelCaptureStore(rt.store).commit_staged_batch(
+            producer_stream="st-89", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id,
+            events=(StagedCaptureEvent(rec, canonical_json(payload), dig, "tool_observed", "verified_host"),),
+            gaps=(), now=clock.now(),
+            on_event_committed_in_tx=_link_89,
+        )
+        sessions.record_capture_exposure(
+            event_id=ev_id, item_ref=ev_id, item_digest=dig, segment_id=seg.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id="mc-89",
+            recorded_at=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id, task_id=task_id,
+            producer_stream="st-89-end",
+            event=CaptureEventRecord(
+                event_id="evt-89-end", producer_stream="st-89-end", sequence=90,
+                harness_id=src_profile.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "ended"}, session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+
+        # Case 89 negative: unapproved new recipient refuses with 0 spawns and fallback
+        svc_unapp = build_default_skill_review_service(
+            rt=rt, clock=clock, writer_epoch=rt.lease.epoch,
+            host_receipt=rcpt_tgt, current_fingerprint=fp_tgt,
+            review_runner=GuardedReviewRunner(
+                registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}), base_env={}
+            ),
+        )
+        assert svc_unapp is not None
+        adm_unapp = svc_unapp.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm_unapp.admitted is False and adm_unapp.status == "pending_fallback"
+        assert adm_unapp.reason_code == "no_valid_recipient"
+
+        # Case 89 positive: grant NewRecipientApproval in policy.db -> admitted
+        rt.policy.set_skill_review_recipient_approval(
+            approval_id="appr-case89", owner_id=OWNER_ID, repo_id=ws.repo_id,
+            target_profile=tgt_profile, approved=True, revoked=False, now=clock.now(),
+        )
+        spy_spawn_calls: list[bytes] = []
+
+        class _CountingRunner:
+            def run(
+                self,
+                *,
+                receipt: ReviewHostReceipt | None,
+                current_fingerprint: ReviewProfileFingerprint,
+                request: ReviewRunRequest,
+                now: dt.datetime | None = None,
+            ) -> ReviewRunResult:
+                del receipt, current_fingerprint, now
+                spy_spawn_calls.append(request.prompt_text.encode("utf-8"))
+                return ReviewRunResult(
+                    spawned=True, verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+                    exit_code=1, timed_out=False, output_path=None, fallback_reason="runner_failed",
+                )
+
+        svc_app = build_default_skill_review_service(
+            rt=rt, clock=clock, writer_epoch=rt.lease.epoch,
+            host_receipt=rcpt_tgt, current_fingerprint=fp_tgt, review_runner=_CountingRunner(),
+        )
+        assert svc_app is not None
+        adm_ok = svc_app.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm_ok.admitted and adm_ok.job_id is not None
+
+        # Pre-send drift with real GuardedReviewRunner must stop spawn with 0 calls
+        in_d = trusted_tmp / "r88_in"
+        sc_d = trusted_tmp / "r88_sc"
+        in_d.mkdir()
+        sc_d.mkdir()
+        guarded = GuardedReviewRunner(
+            registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+            base_env={},
+            spawn_fn=lambda *_a, **_kw: (_ for _ in ()).throw(
+                AssertionError("GuardedReviewRunner spawned on drifted/fixture")
+            ),
+        )
+        drifted_rcpt = make_host_receipt(
+            fingerprint=fp_tgt,
+            receipt_kind=ReviewReceiptKind.FIXTURE,
+            observed_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        svc_drift = build_default_skill_review_service(
+            rt=rt, clock=clock, writer_epoch=rt.lease.epoch,
+            host_receipt=drifted_rcpt, current_fingerprint=fp_tgt, review_runner=guarded,
+        )
+        assert svc_drift is not None
+        res_drift = svc_drift.execute_review_job(
+            job_id=adm_ok.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0
+        )
+        assert res_drift.spawned is False and res_drift.reason_code == "profile_unverified"
+        assert spy_spawn_calls == []
+
+        # Retry with flag disabled -> 0 spawns + fallback
+        rt.policy.set_repo_policy(
+            ws.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+            manual_submission_enabled=True, indexing_enabled=True, post_session_review_enabled=False,
+        )
+        adm_retry_flag = svc_app.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm_retry_flag.admitted is False and adm_retry_flag.fallback is not None
+
+        # Re-enable flag, quarantine source, verify retry -> 0 spawns + fallback;
+        # Also test read ACL revocation on a fresh queued job right before execute_review_job!
+        rt.policy.set_repo_policy(
+            ws.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+            manual_submission_enabled=True, indexing_enabled=True, post_session_review_enabled=True,
+        )
+        rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": dig})
+        rt.store.reconcile_policy()
+        adm_retry_quar = svc_app.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm_retry_quar.admitted is False and adm_retry_quar.fallback is not None
+
+        # Separate task testing pre-send credential/read-ACL revocation right before execute_review_job
+        task_acl = f"task-acl-{new_id()[:6]}"
+        cred_acl = seed_principal_and_credential(
+            rt.policy, owner_id=OWNER_ID, harness_id=tgt_profile.harness_id, machine_id="mach-acl"
+        )
+        chk_acl_dir = trusted_tmp / "sp4-2-recheck-acl-chk"
+        chk_acl_dir.mkdir(parents=True)
+        ws_acl = register_workspace_direct(
+            rt,
+            clock,
+            cred_acl.principal,
+            alias="repo-sp4-acl",
+            checkout_dir=chk_acl_dir,
+            remote="https://github.example/dan/repo-sp4-acl.git",
+        )
+        rt.policy.set_repo_policy(
+            ws_acl.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            indexing_enabled=True,
+            post_session_review_enabled=True,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=OWNER_ID, repo_id=ws_acl.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        sess_acl = sessions.bind_session(
+            principal_id=cred_acl.principal.principal_id,
+            repo_id=ws_acl.repo_id,
+            checkout_id=ws_acl.checkout_id,
+            harness_id=tgt_profile.harness_id,
+            raw_session_id="RAW-ACL-REVOKE",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_acl,
+            repo_id=ws_acl.repo_id,
+            checkout_id=ws_acl.checkout_id,
+            session_ref=sess_acl.session_ref,
+            now=clock.now(),
+        )
+        seg_acl = sessions.open_or_switch_segment(
+            session_ref=sess_acl.session_ref, checkout_id=ws_acl.checkout_id, profile=tgt_profile, now=clock.now()
+        )
+        pay_acl: dict[str, JsonValue] = {"command": "pytest -k acl", "exit_code": 0, "signal": "error_fixed"}
+        dig_acl = digest_bytes(canonical_json(pay_acl))
+        rec_acl = CaptureEventRecord(
+            event_id="evt-acl-1", producer_stream="st-acl", sequence=1, harness_id=tgt_profile.harness_id,
+            kind="tool_post", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            payload=pay_acl, session_ref=sess_acl.session_ref,
+            source_metadata={"channel_kind": model_io_channel, "summary_kind": "command_exit"},
+        )
+
+        def _link_acl(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+            sessions.link_committed_event_in_tx(
+                db,
+                event=r.record,
+                payload_digest=r.payload_digest,
+                repo_id=ws_acl.repo_id,
+                checkout_id=ws_acl.checkout_id,
+            )
+
+        KernelCaptureStore(rt.store).commit_staged_batch(
+            producer_stream="st-acl", repo_id=ws_acl.repo_id, checkout_id=ws_acl.checkout_id,
+            principal_id=cred_acl.principal.principal_id,
+            events=(StagedCaptureEvent(rec_acl, canonical_json(pay_acl), dig_acl, "tool_observed", "verified_host"),),
+            gaps=(), now=clock.now(),
+            on_event_committed_in_tx=_link_acl,
+        )
+        sessions.record_capture_exposure(
+            event_id="evt-acl-1", item_ref="evt-acl-1", item_digest=dig_acl, segment_id=seg_acl.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id="mc-acl",
+            recorded_at=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess_acl.session_ref, repo_id=ws_acl.repo_id, checkout_id=ws_acl.checkout_id, task_id=task_acl,
+            producer_stream="st-acl-end",
+            event=CaptureEventRecord(
+                event_id="evt-acl-end", producer_stream="st-acl-end", sequence=90,
+                harness_id=tgt_profile.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "ended"}, session_ref=sess_acl.session_ref,
+            ),
+            now=clock.now(),
+        )
+        adm_acl = svc_app.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws_acl.repo_id, checkout_id=ws_acl.checkout_id,
+            task_id=task_acl, session_ref=sess_acl.session_ref, principal=cred_acl.principal,
+        )
+        assert adm_acl.admitted and adm_acl.job_id is not None
+        rev_proof = make_bootstrap_auth(
+            store_id=rt.policy.store_id,
+            owner_id=OWNER_ID,
+            action="credential_revoke",
+            subject_id=cred_acl.credential_id,
+            trust_generation=rt.policy.snapshot().trust_generation,
+            expires_at=clock.now() + dt.timedelta(minutes=5),
+        )
+        rt.policy.record_authorized_revocation(cred_acl.credential_id, rev_proof)
+        rt.store.reconcile_policy()
+        res_acl = svc_app.execute_review_job(job_id=adm_acl.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0)
+        assert res_acl.spawned is False and res_acl.fallback is not None
+        assert spy_spawn_calls == []
+    finally:
+        rt.close()

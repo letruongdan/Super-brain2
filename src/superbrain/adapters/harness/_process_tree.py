@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import math
 import subprocess
-import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,7 +21,6 @@ from superbrain.adapters.harness._process_identity import (
     ProcessIdentity,
     ProcessTreeExitObservation,
     capture_process_identity,
-    filetime_ticks_to_utc_rfc3339,
     observe_process_tree_exit,
     win32_creation_ticks_for_handle,
 )
@@ -45,6 +43,8 @@ from superbrain.adapters.harness._win32_job import (
     win32_resume_process,
     win32_resume_process_status,
 )
+from superbrain.adapters.os._o9_platform import is_win32_host
+from superbrain.adapters.os._o9_process_identity import win32_capture_popen_root_identity
 from superbrain.core.errors import BrainError, ErrorCode
 
 _drain_terminated_popen = drain_terminated_popen
@@ -69,13 +69,12 @@ class BoundedProcessRunResult:
 
 
 def _capture_popen_root_identity(proc: subprocess.Popen[str]) -> ProcessIdentity | None:
-    if sys.platform == "win32":
-        raw_handle = getattr(proc, "_handle", None)
-        if not isinstance(raw_handle, bool) and isinstance(raw_handle, int) and raw_handle > 0:
-            ticks = win32_creation_ticks_for_handle(raw_handle)
-            if ticks is not None:
-                return ProcessIdentity(pid=proc.pid, started_at=filetime_ticks_to_utc_rfc3339(ticks))
-    return capture_process_identity(proc.pid)
+    return win32_capture_popen_root_identity(
+        proc.pid,
+        getattr(proc, "_handle", None),
+        creation_ticks_fn=win32_creation_ticks_for_handle,
+        capture_identity_fn=capture_process_identity,
+    )
 
 
 def _assign_win32_kill_job(proc: subprocess.Popen[str]) -> int | None:
@@ -203,7 +202,7 @@ def _kill_process_tree(
     *,
     deadline_monotonic: float | None = None,
 ) -> bool:
-    if sys.platform != "win32":
+    if not is_win32_host():
         return False
     drained = False
     try:
@@ -304,7 +303,7 @@ def spawn_bounded_process_observed(
 
     stdin_scratch = resolve_validated_scratch_env_dir(env, required=(stdin_text != ""))
 
-    if sys.platform != "win32":
+    if not is_win32_host():
         return BoundedProcessRunResult(
             exit_code=None,
             timed_out=False,

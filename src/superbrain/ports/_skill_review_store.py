@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     AuthSnapshot,
     InvocationState,
@@ -15,13 +16,24 @@ from superbrain.core.kernel import (
     JobRef,
     JobSpec,
     JobState,
+    LineageSet,
     ObjectRef,
     Principal,
     Scope,
     SkillRef,
+    SkillScope,
+    SkillSource,
+    SkillStatus,
 )
 from superbrain.ports.capture import CaptureEventRecord
-from superbrain.ports.continuity import RecipientProfile, SessionSegmentRecord, SessionState
+from superbrain.ports.continuity import (
+    ExposureEvidence,
+    ModelExchangeProof,
+    RecipientProfile,
+    SessionRecord,
+    SessionSegmentRecord,
+    SessionState,
+)
 from superbrain.ports.kernel import KernelTx
 
 MAX_REVIEW_WINDOWS_PER_TASK = 2
@@ -155,6 +167,119 @@ class SkillReviewInvocationRecord:
     pending_rollover_writer_epoch: int | None = None
 
 
+@dataclass(frozen=True)
+class NewRecipientApprovalRecord:
+    """Persistent repository approval authorizing review egress to a specific new ``RecipientProfile``."""
+
+    approval_id: str
+    owner_id: str
+    repo_id: str
+    target_profile: RecipientProfile
+    approved: bool
+    revoked: bool
+    expires_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ProvenanceCandidateRow:
+    """SQLite-rehydrated candidate item before pure domain filtering in ``domain.improvement``."""
+
+    item_id: str
+    owner_id: str
+    repo_id: str
+    checkout_id: str
+    task_id: str
+    session_ref: str
+    sequence: int
+    recorded_at: str
+    source_kind: str
+    summary_kind: str
+    source_ref: ObjectRef
+    content: JsonValue
+    content_digest: str
+    backing_content_digest: str | None
+    channel_kind: str
+    source_segment: SessionSegmentRecord | None
+    model_exchange: ModelExchangeProof | None
+    lineage: LineageSet
+    unknown_lineage: bool
+    holder_kind: str
+    holder_id: str | None
+    declared_exposure: ExposureEvidence | None
+    internal_receipt_ids: tuple[str, ...]
+    carries_internal_ref: bool
+
+
+@dataclass(frozen=True)
+class TaskProvenanceSnapshot:
+    """Authoritative SQLite provenance + window state snapshot for one ``(task_id, session_ref)``."""
+
+    task_id: str
+    owner_id: str
+    repo_id: str
+    checkout_id: str
+    session_ref: str
+    principal_id: str
+    session_record: SessionRecord | None
+    candidates: tuple[ProvenanceCandidateRow, ...]
+    last_verified_model_call_seq: int | None
+    last_verified_model_call_at: str | None
+    agent_submitted_skill: bool
+    review_success_marker_set: bool
+    history_unknown_marker_set: bool
+    has_review_material: bool
+
+
+@dataclass(frozen=True)
+class PendingSeamCandidate:
+    """Pre-loaded checkout review candidate row used to assemble ``prepare_task`` fallback in ``O(1)`` opens."""
+
+    task_id: str
+    owner_id: str
+    repo_id: str
+    checkout_id: str
+    session_ref: str
+    principal_id: str
+    session_state: SessionState
+    slot: SkillReviewSlotRow | None
+    exposed_events: tuple[ExposedReviewEvent, ...]
+    pending_row: SkillReviewPendingRow | None = None
+
+
+@dataclass(frozen=True)
+class ReviewSkillCommitPayload:
+    """Prepared skill revision + sanitized repo evidence for atomic SP4-3 review commit."""
+
+    skill_id: str
+    family_id: str
+    variant_key: str
+    owner_id: str
+    scope: SkillScope
+    repo_key: str
+    source: SkillSource
+    status: SkillStatus
+    title: str
+    l0_summary: str
+    skill_md_bytes: bytes
+    resources: tuple[tuple[str, bytes, str, bool], ...]
+    tags: tuple[str, ...]
+    capabilities: tuple[str, ...]
+    closure_digest: str
+    base_ref: SkillRef | None
+    high_risk: bool
+    indirect_command: bool
+    sections: Mapping[str, str | None]
+    expected_base_head_ref: SkillRef | None
+    expected_base_scope: SkillScope | None
+    expected_base_repo_key: str | None
+    expected_base_variant_key: str | None
+    similar_skill_refs: tuple[SkillRef, ...]
+    project_content_warnings: tuple[str, ...]
+    evidence_items: tuple[tuple[str, bytes], ...]
+    expected_revision: int = 1
+    expected_revision_epoch: int = 0
+
+
 class SkillReviewStorePort(Protocol):
     """Port for SP4-1 review slots, windows, markers, exposed events, & transactions."""
 
@@ -263,6 +388,57 @@ class SkillReviewStorePort(Protocol):
         now: datetime,
     ) -> None: ...
 
+    def load_task_provenance(
+        self,
+        *,
+        task_id: str,
+        session_ref: str,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        now: datetime,
+    ) -> TaskProvenanceSnapshot: ...
+
+    def is_source_blob_expired(self, *, source_ref: ObjectRef, now: datetime) -> bool: ...
+
+    def has_source_read_acl(
+        self,
+        principal: Principal,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str | None,
+        source_ref: ObjectRef,
+    ) -> bool: ...
+
+    def query_checkout_pending_seam_candidates(
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        now: datetime,
+        target_profile: RecipientProfile | None = None,
+    ) -> tuple[PendingSeamCandidate, ...]: ...
+
+    def next_skill_revision_numbers(self, *, family_id: str) -> tuple[int, int]: ...
+
+    def tx_commit_review_candidate(
+        self,
+        tx: KernelTx,
+        *,
+        job_id: str,
+        window_status: str,
+        episode_id: str,
+        commit_payload: ReviewSkillCommitPayload,
+        expected_writer_epoch: int | None = None,
+        expected_lease: JobLease | None = None,
+        spawned: bool = True,
+        counted: bool = True,
+        cost_usd: str = "unknown",
+        now: datetime,
+    ) -> tuple[SkillReviewWindowRow, SkillRef | None, tuple[str, ...]]: ...
+
 
 class SkillReviewPolicyPort(Protocol):
     """Port for SP4-1 review quota, DR lock, invocation reservation, and principal/scope ACL."""
@@ -273,6 +449,10 @@ class SkillReviewPolicyPort(Protocol):
     def snapshot(self) -> AuthSnapshot: ...
 
     def allows(self, principal: Principal, scope: Scope | None, *, action: str) -> bool: ...
+
+    def is_quarantined(self, digest: str) -> bool: ...
+
+    def is_tombstoned(self, holder_kind: str, holder_id: str) -> bool: ...
 
     def is_skill_serving_blocked_by_dr_lock(self, live_restore_epoch: int) -> bool: ...
 
@@ -327,10 +507,18 @@ class SkillReviewPolicyPort(Protocol):
         self, job_id: str
     ) -> tuple[SkillReviewInvocationRecord, ...]: ...
 
+    def find_skill_review_recipient_approval(
+        self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
+    ) -> NewRecipientApprovalRecord | None: ...
+
 
 __all__ = [
     "ExposedReviewEvent",
     "MAX_REVIEW_WINDOWS_PER_TASK",
+    "NewRecipientApprovalRecord",
+    "PendingSeamCandidate",
+    "ProvenanceCandidateRow",
+    "ReviewSkillCommitPayload",
     "SkillReviewInvocationRecord",
     "SkillReviewMarkerRow",
     "SkillReviewPendingRow",
@@ -340,5 +528,6 @@ __all__ = [
     "SkillReviewStorePort",
     "SkillReviewWindowRow",
     "TaskBindingInfo",
+    "TaskProvenanceSnapshot",
     "canonical_event_order_key",
 ]

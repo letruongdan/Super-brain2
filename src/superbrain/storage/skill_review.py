@@ -13,18 +13,25 @@ from superbrain.core.kernel import (
     JobSpec,
     JobState,
     ObjectRef,
+    Principal,
     SkillRef,
 )
 from superbrain.ports._skill_review_store import (
     ExposedReviewEvent,
+    PendingSeamCandidate,
+    ReviewSkillCommitPayload,
     SkillReviewMarkerRow,
     SkillReviewSlotRow,
     SkillReviewStorePort,
     SkillReviewWindowRow,
     TaskBindingInfo,
+    TaskProvenanceSnapshot,
 )
 from superbrain.ports.continuity import RecipientProfile
 from superbrain.ports.kernel import KernelTx
+from superbrain.storage import _skill_review_commit as scommit
+from superbrain.storage import _skill_review_provenance as sprov
+from superbrain.storage import _skill_review_seam as sseam
 from superbrain.storage import _skill_review_store as sstore
 from superbrain.storage import _skill_review_tx as stx
 from superbrain.storage._restore_epoch import read_restore_epoch
@@ -217,6 +224,114 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
             reason=reason,
             material_refs=material_refs,
             blocked_by_policy=blocked_by_policy,
+            now=now,
+        )
+
+    def load_task_provenance(
+        self,
+        *,
+        task_id: str,
+        session_ref: str,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        now: datetime,
+    ) -> TaskProvenanceSnapshot:
+        return sprov.load_task_provenance(
+            self._store,
+            self._policy,
+            task_id=task_id,
+            session_ref=session_ref,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            now=now,
+        )
+
+    def is_source_blob_expired(self, *, source_ref: ObjectRef, now: datetime) -> bool:
+        return sprov.is_source_blob_expired(self._store, source_ref=source_ref, now=now)
+
+    def has_source_read_acl(
+        self,
+        principal: Principal,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str | None,
+        source_ref: ObjectRef,
+    ) -> bool:
+        return sprov.has_source_read_acl(
+            self._store,
+            self._policy,
+            principal,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            source_ref=source_ref,
+        )
+
+    def query_checkout_pending_seam_candidates(
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        now: datetime,
+        target_profile: RecipientProfile | None = None,
+    ) -> tuple[PendingSeamCandidate, ...]:
+        return sseam.query_checkout_pending_seam_candidates(
+            self._store,
+            self._policy,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            now=now,
+            target_profile=target_profile,
+        )
+
+    def next_skill_revision_numbers(self, *, family_id: str) -> tuple[int, int]:
+        import contextlib
+
+        from superbrain.storage._skill_restore import has_table
+
+        ep = self.current_restore_epoch()
+        with contextlib.closing(sstore._ro_conn(self._store)) as conn:
+            if not has_table(conn, "skill_revisions"):
+                return ep, 1
+            row = conn.execute(
+                "SELECT COALESCE(MAX(revision), 0) FROM skill_revisions WHERE family_id = ?", (family_id,)
+            ).fetchone()
+        assert row is not None
+        return ep, int(str(row[0])) + 1
+
+    def tx_commit_review_candidate(
+        self,
+        tx: KernelTx,
+        *,
+        job_id: str,
+        window_status: str,
+        episode_id: str,
+        commit_payload: ReviewSkillCommitPayload,
+        expected_writer_epoch: int | None = None,
+        expected_lease: JobLease | None = None,
+        spawned: bool = True,
+        counted: bool = True,
+        cost_usd: str = "unknown",
+        now: datetime,
+    ) -> tuple[SkillReviewWindowRow, SkillRef | None, tuple[str, ...]]:
+        return scommit.tx_commit_review_candidate(
+            tx,
+            self._store,
+            job_id=job_id,
+            window_status=window_status,
+            episode_id=episode_id,
+            commit_payload=commit_payload,
+            expected_writer_epoch=expected_writer_epoch,
+            expected_lease=expected_lease,
+            policy=self._policy,
+            spawned=spawned,
+            counted=counted,
+            cost_usd=cost_usd,
             now=now,
         )
 

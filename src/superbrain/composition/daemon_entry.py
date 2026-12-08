@@ -216,6 +216,13 @@ def _open_owner_session(
         resolved_hv_resolver = (
             hooks.host_version_resolver if hooks.host_version_resolver is not None else probe_installed_host_version
         )
+        from superbrain.composition._daemon_handoff_factory import default_review_profile_resolver
+
+        resolved_review_resolver = (
+            hooks.review_profile_resolver
+            if hooks.review_profile_resolver is not None
+            else default_review_profile_resolver
+        )
         composite_domain = _DaemonCompositeDomain(
             job_service, domain,
             fallback_factory=(
@@ -223,7 +230,7 @@ def _open_owner_session(
                     rt=rt,
                     clock=resolved_clock,
                     writer_epoch=rt.lease.epoch,
-                    review_profile_resolver=hooks.review_profile_resolver,
+                    review_profile_resolver=resolved_review_resolver,
                 ) if domain is None else None
             ),
         )
