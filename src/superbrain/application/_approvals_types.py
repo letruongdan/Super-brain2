@@ -224,6 +224,7 @@ class SkillPromotionOperatorPort(Protocol):
         channel: ApprovalChannel,
         payload: Mapping[str, JsonValue],
         new_sign_count: int | None = None,
+        verified_proof: object | None = None,
     ) -> dict[str, JsonValue]: ...
 
 

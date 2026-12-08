@@ -126,6 +126,7 @@ def verify_open_promotion_grant_before_commit(
     channel: ApprovalChannel,
     signature: bytes | None,
     ssh_verifier: SshApprovalVerifierPort | None,
+    operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> None:
     """Re-verify open grant, restore epoch, trust generation, DR lock & signer right before store tx."""
     cur_grant = policy.read_skill_promotion_grant(grant_id)
@@ -148,6 +149,7 @@ def verify_open_promotion_grant_before_commit(
         channel=channel,
         signature=signature,
         ssh_verifier=ssh_verifier,
+        operator_proof=operator_proof,
     )
 
 
@@ -326,6 +328,7 @@ def has_restricted_skill_lineage(
     skills: PromotionStoreReadPort,
     ref: SkillRef,
     *,
+    policy: PromotionPolicyReadPort | None = None,
     restrictions: SourceRestrictionsCheckPort | None = None,
     extra_lineage: Sequence[LineageRef] = (),
 ) -> bool:
@@ -346,9 +349,20 @@ def has_restricted_skill_lineage(
                 return True
             if isinstance(ev_list, tuple):
                 ev_sources = ev_list
+    tomb_fn = None if policy is None else getattr(policy, "is_tombstoned", None)
     for src in (*sources, *ev_sources, *extra_lineage):
         if src.source.kind == "skill" and not skills.resolve_skill_source_for_egress(src):
             return True
+        if policy is not None:
+            if policy.is_quarantined(src.source.digest):
+                return True
+            if src.source.kind == "skill" and src.source.revision_epoch is not None and policy.is_skill_revoked(
+                skill_id=src.source.id, revision_epoch=src.source.revision_epoch,
+                revision=src.source.revision, digest=src.source.digest,
+            ):
+                return True
+            if callable(tomb_fn) and (tomb_fn("event", src.source.id) or tomb_fn(src.source.kind, src.source.id)):
+                return True
         if restrictions is not None and restrictions.is_restricted(src):
             return True
     return False
@@ -431,7 +445,7 @@ def load_verified_promotion_resources(
     for meta in resources_meta:
         if meta.digest and policy.is_quarantined(meta.digest):
             raise BrainError(ErrorCode.QUARANTINED, f"resource_quarantined:{ref.skill_id}")
-    if has_restricted_skill_lineage(skills, ref, restrictions=restrictions, extra_lineage=extra_lineage):
+    if has_restricted_skill_lineage(skills, ref, policy=policy, restrictions=restrictions, extra_lineage=extra_lineage):
         raise BrainError(ErrorCode.QUARANTINED, f"lineage_restricted:{ref.skill_id}")
     if not skills.verify_revision_closure_intact(ref, now=now):
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"resource_closure_changed:{ref.skill_id}")
@@ -486,6 +500,21 @@ def check_scripted_risk_agreement(
             raise BrainError(ErrorCode.INVALID_INPUT, f"unactivated_scripted_resource{suffix}")
 
 
+class VerifiedOperatorPromotionProof:
+    """Package-internal proof minted after ``OperatorService.verify_pending`` checks a signature."""
+
+    __slots__ = ("_nonce", "_signer_id", "_channel")
+
+    def __init__(self, *, _nonce: str, _signer_id: str, _channel: ApprovalChannel) -> None:
+        self._nonce = _nonce
+        self._signer_id = _signer_id
+        self._channel = _channel
+
+    def matches(self, *, approval: ApprovalMessage, signer_id: str, channel: ApprovalChannel) -> bool:
+        """Return True iff the proof binds this exact approval nonce, signer, and channel."""
+        return self._nonce == approval.nonce and self._signer_id == signer_id and self._channel is channel
+
+
 def verify_approval_signature(
     policy: PromotionPolicyReadPort,
     *,
@@ -494,8 +523,9 @@ def verify_approval_signature(
     channel: ApprovalChannel,
     signature: bytes | None,
     ssh_verifier: SshApprovalVerifierPort | None,
+    operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> None:
-    """Verify live signer active state & cryptographic SSH signature when verifier is supplied."""
+    """Verify live signer active state & cryptographic SSH (or verified operator) signature."""
     signer = policy.signer(signer_id)
     if signer is None:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: unknown signer")
@@ -505,14 +535,16 @@ def verify_approval_signature(
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: signer_revoked")
     if signer.channel is not channel:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: signer channel mismatch")
-    if ssh_verifier is not None and channel in (
-        ApprovalChannel.SSH_KEY,
-        ApprovalChannel.SSH_SK,
-        ApprovalChannel.SSH_SK_VERIFIED,
-    ):
+    if operator_proof is not None and operator_proof.matches(approval=approval, signer_id=signer_id, channel=channel):
+        return
+    if channel in (ApprovalChannel.SSH_KEY, ApprovalChannel.SSH_SK, ApprovalChannel.SSH_SK_VERIFIED):
+        if ssh_verifier is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "ssh verifier required for promotion approval")
         if signature is None:
             raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: missing approval signature")
         ssh_verifier.verify(approval, channel=channel, public_key=signer.public_key, signature=signature)
+        return
+    raise BrainError(ErrorCode.UNAUTHENTICATED, "non-ssh promotion approval requires verified operator channel")
 
 
 def collect_policy_digests_ok(policy: PromotionPolicyReadPort, digests: Iterable[str]) -> None:

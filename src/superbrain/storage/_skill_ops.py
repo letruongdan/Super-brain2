@@ -591,7 +591,7 @@ def touch_active_owner_delivery_in_tx(
             owner_id=owner_id,
             group_id=str(row[1]),
             variant_key=str(row[2]),
-            observed_at_iso=str(row[0]),
+            observed_at_iso=now_iso,
             now_iso=now_iso,
         )
 

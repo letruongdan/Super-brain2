@@ -127,6 +127,7 @@ class OperatorService:
         self._doctor_handler = doctor_handler
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
+        self._verified_promotions: set[tuple[str, str, str]] = set()
 
     def rebind_authorities(
         self,
@@ -142,6 +143,7 @@ class OperatorService:
         self._review_apply = review_apply
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
+        self._verified_promotions.clear()
         if live_layer2_check is not None:
             self._live_layer2_check = live_layer2_check
 
@@ -268,7 +270,10 @@ class OperatorService:
         if signer is None:
             raise _unauthenticated()
         if pending.channel is ApprovalChannel.PASSKEY_UV:
-            return self._verify_passkey(pending.message, pending.raw_approval, signer)
+            nsc = self._verify_passkey(pending.message, pending.raw_approval, signer)
+            if pending.promotion_ref is not None:
+                self._verified_promotions.add((pending.message.nonce, signer.signer_id, pending.channel.value))
+            return nsc
         verifier = self._ssh_verifier()
         if verifier is None:
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
@@ -295,6 +300,8 @@ class OperatorService:
             )
         if assurance is not assurance_for(pending.channel):
             raise _unauthenticated()
+        if pending.promotion_ref is not None:
+            self._verified_promotions.add((pending.message.nonce, signer.signer_id, pending.channel.value))
         return None
 
     def commit_call(self, pending: PendingApprovalCall, *, new_sign_count: int | None) -> dict[str, JsonValue]:

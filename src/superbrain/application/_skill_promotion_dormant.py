@@ -37,11 +37,10 @@ def sweep_dormant_variants_op(
     owner_id: str,
     now: datetime,
     config: DormantThresholdConfig | None = None,
-    policy: PromotionPolicyReadPort | None = None,
+    policy: PromotionPolicyReadPort,
 ) -> tuple[SkillRef, ...]:
     """Mark active owner variants dormant iff idle >= ``config.idle_days`` without shifting pins."""
-    if policy is not None:
-        _require_dormant_policy_unlocked(skills, policy)
+    _require_dormant_policy_unlocked(skills, policy)
     eff_cfg = config or DormantThresholdConfig()
     dorm_map = {(d.group_id, d.variant_key): d for d in skills.list_dormant_states(owner_id)}
     owner_heads = skills.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")
@@ -125,7 +124,7 @@ def restore_dormant_variant_op(
             or any(policy.is_quarantined(meta.digest) for meta in rev.resources)
         ):
             raise BrainError(ErrorCode.QUARANTINED, "cannot restore revoked or quarantined variant")
-        if has_restricted_skill_lineage(skills, r_ref, restrictions=restrictions):
+        if has_restricted_skill_lineage(skills, r_ref, policy=policy, restrictions=restrictions):
             raise BrainError(ErrorCode.QUARANTINED, "cannot restore variant with restricted lineage")
     now_iso = utc_iso(now)
     with store.transaction() as tx:

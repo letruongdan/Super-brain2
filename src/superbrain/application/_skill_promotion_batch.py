@@ -12,6 +12,7 @@ from superbrain.application._skill_promotion_eval import (
     PromotionStoreReadPort,
     SkillRevisionLike,
     SourceRestrictionsCheckPort,
+    VerifiedOperatorPromotionProof,
     abort_uncommitted_promotion_grant,
     check_scripted_risk_agreement,
     forbidden_identifiers_for_owner,
@@ -252,6 +253,7 @@ def commit_batch_promotion_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
     new_sign_count: int | None = None,
     expected_subject_revision: int = 1,
+    operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> tuple[SkillPromotionGrantRecord, tuple[SkillRef, ...]]:
     """Verify manifest & approval, open atomic policy grant, promote entire batch in 1 tx, commit grant."""
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != manifest.owner_id:
@@ -279,6 +281,7 @@ def commit_batch_promotion_op(
         channel=channel,
         signature=signature,
         ssh_verifier=ssh_verifier,
+        operator_proof=operator_proof,
     )
 
     live_epoch = skills.current_restore_epoch()
@@ -309,6 +312,7 @@ def commit_batch_promotion_op(
             channel=channel,
             signature=signature,
             ssh_verifier=ssh_verifier,
+            operator_proof=operator_proof,
         )
         crashpoint("skill.activate.after_policy_before_head_commit")
         with store.transaction() as tx:
@@ -337,17 +341,9 @@ def reconcile_pending_promotions_op(
     reconciled: list[SkillPromotionGrantRecord] = []
     live_epoch = skills.current_restore_epoch()
     policy_epoch = policy.live_restore_epoch()
-    live_gen = policy.trust_generation()
     for grant in policy.list_open_skill_promotion_grants():
         if grant.restore_epoch != live_epoch or grant.restore_epoch != policy_epoch:
             reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status="invalidated_by_restore"))
-            continue
-        if grant.trust_generation != live_gen or policy.is_skill_serving_blocked_by_dr_lock(live_epoch):
-            reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status="aborted"))
-            continue
-        signer = policy.signer(grant.signer_id)
-        if signer is None or signer.revoked:
-            reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status="aborted"))
             continue
         target_status = "committed" if skills.is_promotion_grant_committed_in_store(grant) else "aborted"
         reconciled.append(policy.end_skill_promotion_grant(grant.grant_id, status=target_status))

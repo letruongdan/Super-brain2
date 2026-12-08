@@ -16,8 +16,10 @@ from superbrain.application._skill_promotion_batch import (
 )
 from superbrain.application._skill_promotion_defaults import apply_default_switch_op
 from superbrain.application._skill_promotion_eval import (
+    PromotionPolicyReadPort,
     PromotionStoreReadPort,
     SourceRestrictionsCheckPort,
+    VerifiedOperatorPromotionProof,
     has_restricted_skill_lineage,
 )
 from superbrain.application._skill_promotion_variants import (
@@ -64,6 +66,7 @@ from superbrain.domain.skills.promotion import (
     lineage_to_json,
 )
 from superbrain.ports._skill_ports import SkillPolicyPort, SkillRevisionView, SkillStorePort
+from superbrain.ports.approval import SshApprovalVerifierPort
 from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.skills import SkillVariantMergeRecord
@@ -146,9 +149,18 @@ def _require_non_bool_int(val: object, *, label: str) -> int:
     return val
 
 
+def _require_str(raw: Mapping[str, JsonValue], key: str) -> str:
+    val = raw.get(key)
+    if not isinstance(val, str) or not val:
+        raise BrainError(ErrorCode.INVALID_INPUT, f"invalid {key}: expected non-empty str")
+    return val
+
+
 def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, JsonValue]) -> CanonicalPromotionManifest:
     if str(payload.get("owner_id", owner_id)) != owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "manifest owner_id mismatch")
+    if "target_scope" in payload and payload.get("target_scope") != "owner":
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid_target_scope")
     raw_items = payload.get("items")
     if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)) or not raw_items:
         raise BrainError(ErrorCode.INVALID_INPUT, "manifest requires non-empty items")
@@ -160,8 +172,8 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
         items.append(
             CanonicalPromotionItem(
                 skill_ref=_parse_ref(raw.get("skill_ref")),
-                group_id=str(raw["group_id"]),
-                variant_id=str(raw["variant_id"]),
+                group_id=_require_str(raw, "group_id"),
+                variant_id=_require_str(raw, "variant_id"),
                 expected_owner_head_ref=None if exp is None else _parse_ref(exp),
                 closure_resource_digests=_parse_resource_digests(raw.get("closure_resource_digests")),
             )
@@ -170,7 +182,7 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
         schema_version=_require_non_bool_int(payload.get("schema_version", 1), label="schema_version"),
         store_id=str(payload.get("store_id", store_id)),
         owner_id=owner_id,
-        source_repo_id=str(payload["source_repo_id"]),
+        source_repo_id=_require_str(payload, "source_repo_id"),
         target_scope="owner",
         items=tuple(items),
     )
@@ -200,26 +212,30 @@ def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue
         )
     raw_cur_ref = payload.get("current_default_ref")
     raw_cur_var = payload.get("current_default_variant")
+    if raw_cur_var is not None and not isinstance(raw_cur_var, str):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid current_default_variant")
     return DefaultSwitchProposal(
-        proposal_id=str(payload["proposal_id"]),
+        proposal_id=_require_str(payload, "proposal_id"),
         owner_id=owner_id,
-        group_id=str(payload["group_id"]),
-        current_default_variant=None if raw_cur_var is None else str(raw_cur_var),
+        group_id=_require_str(payload, "group_id"),
+        current_default_variant=raw_cur_var,
         current_default_ref=None if raw_cur_ref is None else _parse_ref(raw_cur_ref),
-        candidate_variant=str(payload["candidate_variant"]),
-        candidate_ref=_parse_ref(payload["candidate_ref"]),
-        candidate_closure_digests=_parse_resource_digests(payload["candidate_closure_digests"]),
-        valid_read_ack_count=_require_non_bool_int(payload["valid_read_ack_count"], label="valid_read_ack_count"),
-        distinct_repos=_require_non_bool_int(payload["distinct_repos"], label="distinct_repos"),
-        distinct_tasks=_require_non_bool_int(payload["distinct_tasks"], label="distinct_tasks"),
+        candidate_variant=_require_str(payload, "candidate_variant"),
+        candidate_ref=_parse_ref(payload.get("candidate_ref")),
+        candidate_closure_digests=_parse_resource_digests(payload.get("candidate_closure_digests")),
+        valid_read_ack_count=_require_non_bool_int(payload.get("valid_read_ack_count"), label="valid_read_ack_count"),
+        distinct_repos=_require_non_bool_int(payload.get("distinct_repos"), label="distinct_repos"),
+        distinct_tasks=_require_non_bool_int(payload.get("distinct_tasks"), label="distinct_tasks"),
         candidate_succeeded_count=_require_non_bool_int(
-            payload["candidate_succeeded_count"], label="candidate_succeeded_count"
+            payload.get("candidate_succeeded_count"), label="candidate_succeeded_count"
         ),
-        candidate_total_count=_require_non_bool_int(payload["candidate_total_count"], label="candidate_total_count"),
+        candidate_total_count=_require_non_bool_int(
+            payload.get("candidate_total_count"), label="candidate_total_count"
+        ),
         default_succeeded_count=_require_non_bool_int(
-            payload["default_succeeded_count"], label="default_succeeded_count"
+            payload.get("default_succeeded_count"), label="default_succeeded_count"
         ),
-        default_total_count=_require_non_bool_int(payload["default_total_count"], label="default_total_count"),
+        default_total_count=_require_non_bool_int(payload.get("default_total_count"), label="default_total_count"),
         threshold_config=cfg,
     )
 
@@ -298,25 +314,28 @@ def commit_operator_promotion_op(
     restrictions: SourceRestrictionsCheckPort | None,
     default_threshold_policy: DefaultThresholdConfig,
     new_sign_count: int | None = None,
+    ssh_verifier: SshApprovalVerifierPort | None = None,
+    verified_proof: object | None = None,
 ) -> dict[str, JsonValue]:
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != owner_id:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
+    op_proof = verified_proof if isinstance(verified_proof, VerifiedOperatorPromotionProof) else None
     cas_store = cast(StoreCasTxPort, store)
     var_policy = cast(PolicyVariantAuthorityPort, policy)
     if proposal_ref.startswith("skill_promote.merge."):
         pid = proposal_ref[len("skill_promote.merge.") :]
         rev = approve_variant_merge_op(
             cas_store, skills, var_policy, actor=actor, proposal_id=pid, approval=approval, signer_id=signer_id,
-            channel=channel, signature=None, ssh_verifier=None, now=now, privacy=privacy,
-            restrictions=restrictions, new_sign_count=new_sign_count,
+            channel=channel, signature=None, ssh_verifier=ssh_verifier, now=now, privacy=privacy,
+            restrictions=restrictions, new_sign_count=new_sign_count, operator_proof=op_proof,
         )
         return {"proposal": {"proposal_id": proposal_ref, "status": "approved", "skill_ref": rev.ref.to_dict()}}
     if proposal_ref.startswith("skill_promote.batch."):
         manifest = manifest_from_payload(store.store_id, owner_id, payload)
         grant, promoted_refs = commit_batch_promotion_op(
             store, skills, policy, actor=actor, manifest=manifest, approval=approval, signer_id=signer_id,
-            channel=channel, signature=None, ssh_verifier=None, now=now, privacy=privacy,
-            restrictions=restrictions, new_sign_count=new_sign_count,
+            channel=channel, signature=None, ssh_verifier=ssh_verifier, now=now, privacy=privacy,
+            restrictions=restrictions, new_sign_count=new_sign_count, operator_proof=op_proof,
         )
         return {
             "proposal": {
@@ -330,8 +349,9 @@ def commit_operator_promotion_op(
         prop = default_proposal_from_payload(owner_id, payload)
         new_def = apply_default_switch_op(
             cas_store, skills, var_policy, actor=actor, proposal=prop, approval=approval, signer_id=signer_id,
-            channel=channel, signature=None, ssh_verifier=None, store_policy=default_threshold_policy,
+            channel=channel, signature=None, ssh_verifier=ssh_verifier, store_policy=default_threshold_policy,
             now=now, privacy=privacy, restrictions=restrictions, new_sign_count=new_sign_count,
+            operator_proof=op_proof,
         )
         return {"proposal": {"proposal_id": proposal_ref, "status": "approved", "default_variant": new_def}}
     raise BrainError(ErrorCode.NOT_FOUND, "unknown promotion proposal")
@@ -373,7 +393,9 @@ def is_pinned_dormant_eligible(
     if callable(getattr(skills, "skill_lineage_sources", None)) and callable(
         getattr(skills, "resolve_skill_source_for_egress", None)
     ):
-        if has_restricted_skill_lineage(cast(PromotionStoreReadPort, skills), rev.ref):
+        if has_restricted_skill_lineage(
+            cast(PromotionStoreReadPort, skills), rev.ref, policy=cast(PromotionPolicyReadPort, policy)
+        ):
             return False
     return frozenset(rev.capabilities).issubset(harness_capabilities_for(harness_id))
 

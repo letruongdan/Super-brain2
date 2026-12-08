@@ -95,6 +95,7 @@ class PromotionFullPolicyPort(PolicyBatchAuthorityPort, PolicyVariantAuthorityPo
     """Combined ``PolicyStore`` protocol required by ``SkillPromotionService``."""
 
     def list_committed_promoted_skill_refs(self, owner_id: str | None = None) -> frozenset[SkillRef]: ...
+    def check_principal_repo_active(self, *, principal_id: str, owner_id: str, repo_id: str) -> None: ...
 
 
 class PromotionAppStorePort(StoreCasTxPort, StoreTxRunnerPort, Protocol):
@@ -145,7 +146,7 @@ class SkillPromotionService:
                 continue
             if any(self._policy.is_quarantined(m.digest) for m in rev.resources):
                 continue
-            if has_restricted_skill_lineage(self._skills, ref, restrictions=self._restrictions):
+            if has_restricted_skill_lineage(self._skills, ref, policy=self._policy, restrictions=self._restrictions):
                 continue
             acks = count_verified_project_read_acks(
                 self._skills, owner_id=owner_id, ref=ref, repo_id=source_repo_id
@@ -338,12 +339,17 @@ class SkillPromotionService:
         self, *, principal: Principal, repo_id: str, evidence_id: str
     ) -> tuple[str, str, str, str, bytes]:
         """Read private episode evidence strictly within the source ``(owner_id, repo_id)`` ACL."""
+        self._policy.check_principal_repo_active(
+            principal_id=principal.principal_id, owner_id=principal.owner_id, repo_id=repo_id
+        )
         row = self._skills.read_private_evidence(
             owner_id=principal.owner_id, repo_id=repo_id, evidence_id=evidence_id
         )
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "evidence not found")
         ev_id, ep_id, task_id, dig, holder_id = row
+        if self._policy.is_quarantined(dig):
+            raise BrainError(ErrorCode.QUARANTINED, "evidence_quarantined")
         cas_bytes = self._store.cas.read_held(
             dig, holder_kind="event", holder_id=holder_id, now=self._clock.now()
         )
@@ -377,6 +383,7 @@ class SkillPromotionService:
         channel: ApprovalChannel,
         payload: Mapping[str, JsonValue],
         new_sign_count: int | None = None,
+        verified_proof: object | None = None,
     ) -> dict[str, JsonValue]:
         """Commit an off-owner verified ``skill_promote.*`` proposal on the owner thread."""
         return commit_operator_promotion_op(
@@ -395,6 +402,8 @@ class SkillPromotionService:
             restrictions=self._restrictions,
             default_threshold_policy=self._default_threshold_policy,
             new_sign_count=new_sign_count,
+            ssh_verifier=self._ssh_verifier,
+            verified_proof=verified_proof,
         )
 
 

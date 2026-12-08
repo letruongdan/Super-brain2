@@ -14,6 +14,7 @@ from superbrain.application._skill_promotion_eval import (
     PromotionStoreReadPort,
     SkillRevisionLike,
     SourceRestrictionsCheckPort,
+    VerifiedOperatorPromotionProof,
     abort_uncommitted_promotion_grant,
     assess_promotion_risk,
     check_scripted_risk_agreement,
@@ -263,6 +264,8 @@ def propose_variant_merge_op(
 ) -> VariantMergeProposal:
     """Create pending merge proposal with diffs and union lineage without altering variants/pins/defaults."""
     require_owner_cli(actor, owner_id)
+    if new_variant_id == "default":
+        raise BrainError(ErrorCode.INVALID_INPUT, "merge_target_variant_reserved_default")
     if variant_a_ref == variant_b_ref:
         raise BrainError(ErrorCode.INVALID_INPUT, "cannot merge identical variants")
     if not merged_resources or not any(r.name == "SKILL.md" for r in merged_resources):
@@ -368,12 +371,15 @@ def approve_variant_merge_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
     new_sign_count: int | None = None,
     expected_subject_revision: int = 1,
+    operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> SkillRevisionLike:
     """Approve merge proposal and create merged owner revision atomically without shifting pins/default."""
     row = skills.read_variant_merge(proposal_id)
     if row is None:
         raise BrainError(ErrorCode.NOT_FOUND, "merge proposal not found")
     require_owner_cli(actor, row.owner_id)
+    if row.new_variant_id == "default":
+        raise BrainError(ErrorCode.INVALID_INPUT, "merge_target_variant_reserved_default")
     if row.status != "pending_review":
         raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
@@ -456,7 +462,8 @@ def approve_variant_merge_op(
     )
     check_scripted_risk_agreement(approval, merged_res, scripted=hi_risk)
     verify_approval_signature(
-        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature, ssh_verifier=ssh_verifier
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
+        ssh_verifier=ssh_verifier, operator_proof=operator_proof,
     )
     live_epoch = skills.current_restore_epoch()
     verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
@@ -489,6 +496,7 @@ def approve_variant_merge_op(
             channel=channel,
             signature=signature,
             ssh_verifier=ssh_verifier,
+            operator_proof=operator_proof,
         )
         crashpoint("skill.activate.after_policy_before_head_commit")
         res_inputs = tuple(

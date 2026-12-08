@@ -8,6 +8,7 @@ from datetime import datetime
 from superbrain.application._skill_promotion_eval import (
     PromotionPolicyReadPort,
     SourceRestrictionsCheckPort,
+    VerifiedOperatorPromotionProof,
     abort_uncommitted_promotion_grant,
     check_scripted_risk_agreement,
     forbidden_identifiers_for_owner,
@@ -27,6 +28,7 @@ from superbrain.application._skill_promotion_variants import (
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, ApprovalMessage
 from superbrain.core._kernel_skills import SkillRef, SkillScope, SkillStatus
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
 from superbrain.core.kernel import Principal
@@ -35,6 +37,7 @@ from superbrain.domain.skills.promotion import (
     DefaultSwitchProposal,
     DefaultThresholdConfig,
     build_default_switch_approval_message,
+    compute_skill_closure_digests,
     evaluate_threshold_reason,
 )
 from superbrain.ports.approval import SshApprovalVerifierPort
@@ -131,8 +134,33 @@ def evaluate_default_switch_op(
             metrics.ignored_served_only_count, metrics.ignored_local_file_count, metrics.ignored_explicit_read_count,
             cand_rate, def_rate, None,
         )
+    if proposal_id is not None:
+        resolved_proposal_id = proposal_id
+    else:
+        auto_tag = digest_bytes(
+            canonical_json({
+                "cur": None if cur_ref is None else cur_ref.to_dict(),
+                "cand": cand_ref.to_dict(),
+                "closure": [d.to_dict() for d in cand_closure],
+                "metrics": [
+                    metrics.valid_read_ack_count, metrics.distinct_repos, metrics.distinct_tasks,
+                    metrics.candidate_succeeded_count, metrics.candidate_total_count,
+                    metrics.default_succeeded_count, metrics.default_total_count,
+                ],
+            })
+        )[:12]
+        base_pid = f"def-{owner_id}-{group_id}-{candidate_variant}-{auto_tag}"
+        resolved_proposal_id = base_pid
+        reader = getattr(skills, "read_default_proposal", None)
+        idx = 0
+        while callable(reader):
+            prev = reader(resolved_proposal_id)
+            if prev is None or getattr(prev, "status", None) != "approved":
+                break
+            idx += 1
+            resolved_proposal_id = f"{base_pid}-{idx}"
     prop = DefaultSwitchProposal(
-        proposal_id=proposal_id or f"def-{owner_id}-{group_id}-{candidate_variant}",
+        proposal_id=resolved_proposal_id,
         owner_id=owner_id,
         group_id=group_id,
         current_default_variant=cur_var,
@@ -174,6 +202,7 @@ def apply_default_switch_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
     new_sign_count: int | None = None,
     expected_subject_revision: int = 1,
+    operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> str:
     """Re-verify threshold/state/signature and switch owner default while leaving ``skill_pins`` untouched."""
     require_owner_cli(actor, proposal.owner_id)
@@ -221,6 +250,10 @@ def apply_default_switch_op(
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "candidate_head_or_epoch_changed")
     if (
+        live_prop.candidate_closure_digests != proposal.candidate_closure_digests
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "resource_closure_changed")
+    if (
         live_prop.valid_read_ack_count != proposal.valid_read_ack_count
         or live_prop.distinct_repos != proposal.distinct_repos
         or live_prop.distinct_tasks != proposal.distinct_tasks
@@ -230,6 +263,8 @@ def apply_default_switch_op(
         or live_prop.default_total_count != proposal.default_total_count
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_evidence_drifted")
+    if live_prop.proposal_digest() != proposal.proposal_digest():
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_proposal_mismatch")
 
     cand_row = skills.read_revision_by_ref(proposal.candidate_ref)
     assert cand_row is not None
@@ -239,6 +274,8 @@ def apply_default_switch_op(
         resources_meta=cand_row.resources, now=now,
         forbidden_identifiers=forbidden, privacy=privacy, restrictions=restrictions,
     )
+    if compute_skill_closure_digests(res_tuple) != proposal.candidate_closure_digests:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "resource_closure_changed")
     check_scripted_risk_agreement(approval, res_tuple, scripted=scripted)
     expected = build_default_switch_approval_message(
         store.store_id, proposal,
@@ -256,7 +293,8 @@ def apply_default_switch_op(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_approval_mismatch")
 
     verify_approval_signature(
-        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature, ssh_verifier=ssh_verifier
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
+        ssh_verifier=ssh_verifier, operator_proof=operator_proof,
     )
     live_epoch = skills.current_restore_epoch()
     verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
@@ -308,6 +346,7 @@ def apply_default_switch_op(
             channel=channel,
             signature=signature,
             ssh_verifier=ssh_verifier,
+            operator_proof=operator_proof,
         )
         crashpoint("skill.activate.after_policy_before_head_commit")
         with store.transaction() as tx:

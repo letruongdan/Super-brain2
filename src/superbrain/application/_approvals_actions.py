@@ -237,6 +237,15 @@ def _commit_proposal_action(
     if pending.promotion_ref is not None:
         if self._skill_promotion is None or signer_id is None:
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        proof_key = (pending.message.nonce, signer_id, pending.channel.value)
+        if proof_key not in self._verified_promotions:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "unverified promotion approval")
+        self._verified_promotions.discard(proof_key)
+        from superbrain.application._skill_promotion_eval import VerifiedOperatorPromotionProof
+
+        op_proof = VerifiedOperatorPromotionProof(
+            _nonce=pending.message.nonce, _signer_id=signer_id, _channel=pending.channel
+        )
         return self._skill_promotion.commit_operator_promotion(
             proposal_ref=pending.promotion_ref,
             owner_id=pending.principal.owner_id,
@@ -246,6 +255,7 @@ def _commit_proposal_action(
             channel=pending.channel,
             payload=dict(pending.promotion_payload or {}),
             new_sign_count=new_sign_count,
+            verified_proof=op_proof,
         )
     if pending.skill_ref is not None:
         if self._skill_activation is None:

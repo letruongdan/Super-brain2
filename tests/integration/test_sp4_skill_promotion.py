@@ -8662,3 +8662,433 @@ def test_sp4_4_r1_f3_merged_lineage_nested_revocation_and_minors() -> None:
         store.close()
 
 
+def test_sp4_4_stage2_codex_r1_fixes() -> None:
+    """Close all 8 Important + 1 Minor findings from Stage-2 Codex review (#424)."""
+    import base64
+    import json
+    from typing import cast
+
+    from superbrain.application._skill_promotion_batch import commit_batch_promotion_op
+    from superbrain.application._skill_promotion_defaults import apply_default_switch_op
+    from superbrain.application._skill_promotion_dormant import sweep_dormant_variants_op
+    from superbrain.application._skill_promotion_eval import has_restricted_skill_lineage
+    from superbrain.application._skill_promotion_operator import (
+        default_proposal_from_payload,
+        manifest_from_payload,
+    )
+    from superbrain.application._skill_promotion_variants import (
+        approve_variant_merge_op,
+        utc_iso,
+    )
+    from superbrain.application.approvals import OperatorService
+    from superbrain.application.privacy import PrivacyFilter
+    from superbrain.core._kernel_base import ResourceDigest
+    from superbrain.domain.skills.promotion import (
+        PromotionSkillResource,
+        compute_skill_closure_digests,
+    )
+    from superbrain.ports.kernel import KernelTx
+    from superbrain.ports.skills import SkillDefaultProposalRecord, SkillVariantMergeRecord
+    from superbrain.storage.policy_store import PolicyStore
+    from tests.support._sp4_runtime_proxies import EdSshVerifier
+
+    class _FailCommitClosePolicy:
+        def __init__(self, inner: PolicyStore) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+        def end_skill_promotion_grant(self, grant_id: str, *, status: str, ended_at: str | None = None) -> Any:
+            if status == "committed":
+                raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "simulated post-commit grant close failure")
+            return self._inner.end_skill_promotion_grant(grant_id, status=status, ended_at=ended_at)
+
+    # Finding #1: Reconcile commits open durable grants even after post-commit signer revocation, DR lock,
+    # trust_generation bump, and subsequent dormant transition (batch, merge, default).
+    b_store, b_refs = build_repo_xy_batch_dataset()
+    try:
+        man, b_sig, b_msg = _signed_batch(b_store, b_refs, (b_refs.alpha_v2,))
+        svc_b = SkillPromotionService(
+            store=b_store.rt.store,
+            skills=b_store.skill_store,
+            policy=cast(Any, _FailCommitClosePolicy(b_store.rt.policy)),
+            clock=b_store.clock,
+            ssh_verifier=EdSshVerifier(),
+            restrictions=b_store._restrictions,
+        )
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            svc_b.commit_batch_promotion(
+                actor=b_refs.operator_cli, manifest=man, approval=b_msg,
+                signer_id=b_refs.signer.signer_id, signature=b_sig,
+            )
+        t_dorm = b_store.now + timedelta(days=95)
+        b_store.sweep_dormant_variants(b_refs.owner_id, now=t_dorm, config=DormantThresholdConfig())
+        b_store.signers[b_refs.signer.signer_id] = replace(b_refs.signer, revoked=True)
+        b_store.rt.policy._write_generation(b_store.rt.policy.trust_generation() + 1)
+        b_store.policy_locked = True
+        rec_b = b_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_b) == 1 and rec_b[0].status == "committed"
+    finally:
+        b_store.close()
+
+    m_store, m_refs, m_va, m_vb = _setup_deploy_merge_fixture()
+    try:
+        m_prop = m_store.propose_variant_merge(
+            m_refs.operator_cli, proposal_id="m-f1-s2", owner_id=m_refs.owner_id, group_id="grp-deploy",
+            variant_a_ref=m_va.ref, variant_b_ref=m_vb.ref, new_skill_id="skill-m-f1s2", new_variant_id="var-f1s2",
+            merged_resources=(SkillResource("SKILL.md", b"# Deploy F1\nClean merge rule.\n"),),
+        )
+        m_sig, m_msg = _signed_merge(m_store, m_refs, m_prop)
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            approve_variant_merge_op(
+                m_store.rt.store, m_store.skill_store, cast(Any, _FailCommitClosePolicy(m_store.rt.policy)),
+                actor=m_refs.operator_cli, proposal_id=m_prop.proposal_id, approval=m_msg,
+                signer_id=m_refs.signer.signer_id, signature=m_sig, ssh_verifier=EdSshVerifier(),
+                now=m_store.now, privacy=PrivacyFilter(), restrictions=m_store._restrictions,
+            )
+        t_dorm_m = m_store.now + timedelta(days=95)
+        m_store.sweep_dormant_variants(m_refs.owner_id, now=t_dorm_m, config=DormantThresholdConfig())
+        m_store.signers[m_refs.signer.signer_id] = replace(m_refs.signer, revoked=True)
+        m_store.policy_locked = True
+        rec_m = m_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_m) == 1 and rec_m[0].status == "committed"
+    finally:
+        m_store.close()
+
+    # Finding #2 & #3 & #1 (__default_switch__): A -> B -> A -> B default switches preserve unique proposal_ids,
+    # tx_upsert_default_proposal refuses conflicting overwrite, apply_default_switch verifies candidate_closure_digests,
+    # and __default_switch__ reconciles to committed after post-commit signer revoke + DR lock.
+    d_store, d_refs, d_va, d_vb = _setup_default_group_with_evidence(5, 5)
+    try:
+        ev1 = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-b")
+        assert ev1.eligible and ev1.proposal is not None
+        bad_prop = replace(
+            ev1.proposal,
+            candidate_closure_digests=(ResourceDigest(name="SKILL.md", digest=digest_bytes(b"tampered")),),
+        )
+        bad_sig, bad_msg = _signed_default_switch(d_store, d_refs, bad_prop)
+        with pytest.raises(BrainError, match="resource_closure_changed") as e_clos:
+            d_store.apply_default_switch(
+                d_refs.operator_cli, bad_prop, bad_msg, d_refs.signer.signer_id, bad_sig, now=d_store.now
+            )
+        assert e_clos.value.code is ErrorCode.REVISION_CONFLICT
+
+        sig1, msg1 = _signed_default_switch(d_store, d_refs, ev1.proposal)
+        # Finding #8 check on apply_default_switch too when ssh_verifier=None
+        svc_d_nossh = SkillPromotionService(
+            store=d_store.rt.store, skills=d_store.skill_store, policy=d_store.rt.policy,
+            clock=d_store.clock, ssh_verifier=None, restrictions=d_store._restrictions,
+        )
+        with pytest.raises(BrainError, match="ssh verifier required"):
+            svc_d_nossh.apply_default_switch(
+                actor=d_refs.operator_cli, proposal=ev1.proposal, approval=msg1,
+                signer_id=d_refs.signer.signer_id, signature=None, now=d_store.now,
+            )
+        assert (
+            d_store.apply_default_switch(
+                d_refs.operator_cli, ev1.proposal, msg1, d_refs.signer.signer_id, sig1, now=d_store.now
+            )
+            == "var-b"
+        )
+        row1_before = d_store.skill_store.read_default_proposal(ev1.proposal.proposal_id)
+        assert row1_before is not None and row1_before.approval_id is not None
+        for rid in (d_refs.repo_x, d_refs.repo_y):
+            d_store.set_pin(SkillPinRecord(d_refs.owner_id, rid, "grp-def", d_va.ref))
+        for idx, (princ, rid) in enumerate(
+            ((d_refs.principal_x, d_refs.repo_x), (d_refs.principal_y, d_refs.repo_y)) * 3
+        ):
+            if idx == 5:
+                break
+            _record_delivery_usage(
+                d_store, princ, rid, d_va, event_id=f"ev-f2-a-{idx}", task_id=f"tf2a-{idx}", observed_at=d_store.now,
+                has_read_ack=True, task_succeeded=True, served_receipt_id=f"sr-f2a-{idx}", read_ack_id=f"ack-f2a-{idx}",
+            )
+        ev2 = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-a")
+        assert ev2.eligible and ev2.proposal is not None and ev2.proposal.proposal_id != ev1.proposal.proposal_id
+        sig2, msg2 = _signed_default_switch(d_store, d_refs, ev2.proposal)
+        assert (
+            d_store.apply_default_switch(
+                d_refs.operator_cli, ev2.proposal, msg2, d_refs.signer.signer_id, sig2, now=d_store.now
+            )
+            == "var-a"
+        )
+        assert d_store.skill_store.read_owner_default_variant(d_refs.owner_id, "grp-def") == "var-a"
+
+        ev3 = d_store.evaluate_default_switch(d_refs.owner_id, "grp-def", "var-b")
+        assert ev3.eligible and ev3.proposal is not None and ev3.proposal.proposal_id != ev1.proposal.proposal_id
+        sig3, msg3 = _signed_default_switch(d_store, d_refs, ev3.proposal)
+        with pytest.raises(BrainError, match="simulated post-commit grant close failure"):
+            apply_default_switch_op(
+                d_store.rt.store, d_store.skill_store, cast(Any, _FailCommitClosePolicy(d_store.rt.policy)),
+                actor=d_refs.operator_cli, proposal=ev3.proposal, approval=msg3, signer_id=d_refs.signer.signer_id,
+                signature=sig3, ssh_verifier=EdSshVerifier(), now=d_store.now, privacy=PrivacyFilter(),
+                restrictions=d_store._restrictions,
+            )
+        d_store.signers[d_refs.signer.signer_id] = replace(d_refs.signer, revoked=True)
+        d_store.policy_locked = True
+        rec_d = d_store.promotion_service.reconcile_pending_promotions()
+        assert len(rec_d) == 1 and rec_d[0].status == "committed"
+        d_store.policy_locked = False
+        assert d_store.skill_store.read_owner_default_variant(d_refs.owner_id, "grp-def") == "var-b"
+
+        row1_after = d_store.skill_store.read_default_proposal(ev1.proposal.proposal_id)
+        assert row1_after is not None and row1_after.approval_id == row1_before.approval_id
+
+        conflict_rec = SkillDefaultProposalRecord(
+            ev1.proposal.proposal_id, d_refs.owner_id, "grp-def", "var-b", d_vb.ref, "var-a", d_va.ref,
+            "[]", 5, 2, 2, 5, 5, 5, 5, digest_bytes(b"conflict"), "approved", "apr-conflict",
+            utc_iso(d_store.now), utc_iso(d_store.now),
+        )
+        with pytest.raises(BrainError, match="default_proposal_conflict") as e_conf:
+            with d_store.rt.store.transaction() as txn:
+                d_store.skill_store.tx_upsert_default_proposal(txn, conflict_rec)
+        assert e_conf.value.code is ErrorCode.REVISION_CONFLICT
+    finally:
+        d_store.close()
+
+    # Finding #4, #5, #6, #7, #8 & Minor
+    s_store, s_refs = build_repo_xy_batch_dataset()
+    try:
+        ev_id = s_refs.ev_alpha_1.evidence_id
+        assert s_store.promotion_service.read_private_evidence(
+            principal=s_refs.principal_x, repo_id=s_refs.repo_x, evidence_id=ev_id
+        )[-1] == s_refs.ev_alpha_1.content
+        with pytest.raises(BrainError, match="grant") as e_acl:
+            s_store.promotion_service.read_private_evidence(
+                principal=s_refs.principal_y, repo_id=s_refs.repo_x, evidence_id=ev_id
+            )
+        assert e_acl.value.code is ErrorCode.UNAUTHENTICATED
+
+        # Finding #5: restrictions=None STILL blocks quarantined Evidence across queue/eval/merge/dormant
+        svc_no_restr = SkillPromotionService(
+            store=s_store.rt.store, skills=s_store.skill_store, policy=s_store.rt.policy,
+            clock=s_store.clock, ssh_verifier=EdSshVerifier(), restrictions=None,
+        )
+        s_res_ev = (
+            SkillResource("SKILL.md", b"# Ev Skill\n\n## When to Use\nW\n\n## Procedure\nP\n\n## Verification\nV\n"),
+        )
+        sk_with_ev = SkillVersionRecord(
+            ref=SkillRef("skill-with-ev-f5", 1, 1, compute_skill_version_digest("skill-with-ev-f5", s_res_ev)),
+            owner_id=s_refs.owner_id, source_repo_id=s_refs.repo_x, group_id="grp-f5", variant_id="var-ev",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=s_res_ev,
+            lineage=frozenset({("evidence", ev_id)}), evidence_ids=(ev_id,),
+        )
+        s_store.add_skill(sk_with_ev, set_project_head=True, set_owner_head=False)
+        assert sk_with_ev.ref in svc_no_restr.promotion_queue(s_refs.owner_id, s_refs.repo_x)
+        s_store.quarantined_digests.add(s_refs.ev_alpha_1.digest)
+        assert has_restricted_skill_lineage(
+            s_store.skill_store, sk_with_ev.ref, policy=s_store.rt.policy, restrictions=None
+        )
+        assert s_store.skill_store.has_blocked_skill_ancestors(sk_with_ev.ref)
+        assert sk_with_ev.ref not in svc_no_restr.promotion_queue(s_refs.owner_id, s_refs.repo_x)
+
+        # Positive twin & Finding #6: merge targeting reserved "default" variant rejected at propose AND approve
+        g1_res = (SkillResource("SKILL.md", b"# Gamma One\nClean.\n"),)
+        g2_res = (SkillResource("SKILL.md", b"# Gamma Two\nClean.\n"),)
+        g1 = SkillVersionRecord(
+            ref=SkillRef("skill-g1-f6", 1, 1, compute_skill_version_digest("skill-g1-f6", g1_res)),
+            owner_id=s_refs.owner_id, source_repo_id=s_refs.repo_x, group_id="grp-f6", variant_id="var-g1",
+            scope=SkillScope.OWNER, status=SkillStatus.ACTIVE, resources=g1_res, lineage=frozenset(),
+        )
+        g2 = SkillVersionRecord(
+            ref=SkillRef("skill-g2-f6", 1, 1, compute_skill_version_digest("skill-g2-f6", g2_res)),
+            owner_id=s_refs.owner_id, source_repo_id=s_refs.repo_x, group_id="grp-f6", variant_id="var-g2",
+            scope=SkillScope.OWNER, status=SkillStatus.ACTIVE, resources=g2_res, lineage=frozenset(),
+        )
+        s_store.add_skill(g1, set_project_head=False, set_owner_head=True)
+        s_store.add_skill(g2, set_project_head=False, set_owner_head=True)
+        with pytest.raises(BrainError, match="reserved_default") as e_mdef:
+            s_store.propose_variant_merge(
+                s_refs.operator_cli, proposal_id="m-f6-def", owner_id=s_refs.owner_id, group_id="grp-f6",
+                variant_a_ref=g1.ref, variant_b_ref=g2.ref, new_skill_id="skill-m-f6def", new_variant_id="default",
+                merged_resources=(SkillResource("SKILL.md", b"# Merged Default\nClean.\n"),),
+            )
+        assert e_mdef.value.code is ErrorCode.INVALID_INPUT
+        m_bad_res = (PromotionSkillResource("SKILL.md", b"# Legacy Default\nClean.\n"),)
+        m_bad_clo = json.dumps([d.to_dict() for d in compute_skill_closure_digests(m_bad_res)])
+        legacy_def_rec = SkillVariantMergeRecord(
+            "m-f6-legacy", s_refs.owner_id, "grp-f6", g1.ref, g2.ref, "skill-m-f6leg", "default",
+            compute_skill_version_digest("skill-m-f6leg", (SkillResource("SKILL.md", b"# Legacy Default\nClean.\n"),)),
+            m_bad_clo, "", "", "[]",
+            json.dumps([{"name": "SKILL.md", "content": "# Legacy Default\nClean.\n", "executable": False}]),
+            digest_bytes(b"leg"), "pending_review", None, utc_iso(s_store.now), utc_iso(s_store.now),
+        )
+        with s_store.rt.store.transaction() as txn:
+            s_store.skill_store.tx_insert_variant_merge(txn, legacy_def_rec)
+        m_bad_prop = VariantMergeProposal(
+            "m-f6-legacy", s_refs.owner_id, "grp-f6", g1.ref, g2.ref, "skill-m-f6leg", "default",
+            m_bad_res, legacy_def_rec.merged_ref_digest, compute_skill_closure_digests(m_bad_res),
+            "", "", frozenset(),
+        )
+        with pytest.raises(BrainError, match="reserved_default") as e_mdef_app:
+            approve_variant_merge_op(
+                s_store.rt.store, s_store.skill_store, s_store.rt.policy,
+                actor=s_refs.operator_cli, proposal_id="m-f6-legacy",
+                approval=build_variant_merge_approval_message(
+                    s_store.store_id, m_bad_prop, trust_generation=s_store.trust_generation,
+                    nonce="n-leg", expires_at=s_store.now + timedelta(minutes=5),
+                ),
+                signer_id=s_refs.signer.signer_id, ssh_verifier=EdSshVerifier(), now=s_store.now,
+                privacy=PrivacyFilter(),
+            )
+        assert e_mdef_app.value.code is ErrorCode.INVALID_INPUT
+
+        # Finding #7: mandatory policy on sweep_dormant_variants_op + get_artifact read time refreshes idle window
+        with pytest.raises(TypeError):
+            cast(Any, sweep_dormant_variants_op)(
+                s_store.rt.store, s_store.skill_store, owner_id=s_refs.owner_id, now=s_store.now
+            )
+        t0 = s_store.now
+        dlv_f7 = s_store.create_delivery(s_refs.principal_y, s_refs.repo_y, "t-f7-dlv", (g1.ref,))
+        t_read = t0 + timedelta(days=60)
+        with s_store.rt.store.transaction() as txn:
+            s_store.skill_store.tx_record_skill_get_result(
+                cast(KernelTx, txn), result_id="res-f7-read", task_id="t-f7-dlv", delivery_id=dlv_f7,
+                owner_id=s_refs.owner_id, repo_id=s_refs.repo_y, principal_id=s_refs.principal_y.principal_id,
+                ref=g1.ref, level="L1", read_mode="delivery", status="ok", reason=None, now=t_read,
+            )
+        swept_100 = s_store.sweep_dormant_variants(
+            s_refs.owner_id, now=t0 + timedelta(days=100), config=DormantThresholdConfig()
+        )
+        assert g1.ref not in swept_100
+        g1_row_100 = s_store.skill_store.read_revision_by_ref(g1.ref)
+        assert g1_row_100 is not None and g1_row_100.status is SkillStatus.ACTIVE
+        swept_150 = s_store.sweep_dormant_variants(
+            s_refs.owner_id, now=t0 + timedelta(days=150), config=DormantThresholdConfig()
+        )
+        assert g1.ref in swept_150
+        for vkey in ("var-g1", "var-g2"):
+            s_store.restore_dormant_variant(
+                s_refs.operator_cli, s_refs.owner_id, "grp-f6", vkey, now=t0 + timedelta(days=150)
+            )
+
+        # Finding #8: ssh_verifier=None cannot bypass commit; OperatorService verifies before commit
+        svc_no_ssh = SkillPromotionService(
+            store=s_store.rt.store, skills=s_store.skill_store, policy=s_store.rt.policy,
+            clock=s_store.clock, ssh_verifier=None, restrictions=s_store._restrictions,
+        )
+        c8_res = (
+            SkillResource(
+                "SKILL.md",
+                b"# Clean Batch 8\n\n## When to Use\nW\n\n## Procedure\nP\n\n## Verification\nV\n",
+            ),
+        )
+        sk_clean8 = SkillVersionRecord(
+            ref=SkillRef("skill-clean-f8", 1, 1, compute_skill_version_digest("skill-clean-f8", c8_res)),
+            owner_id=s_refs.owner_id, source_repo_id=s_refs.repo_x, group_id="grp-clean8", variant_id="var-c8",
+            scope=SkillScope.PROJECT, status=SkillStatus.ACTIVE, resources=c8_res, lineage=frozenset(),
+        )
+        s_store.add_skill(sk_clean8, set_project_head=True, set_owner_head=False)
+        man8, _sig8, msg8 = _signed_batch(s_store, s_refs, (sk_clean8,))
+        with pytest.raises(BrainError, match="ssh verifier required") as e_noss1:
+            svc_no_ssh.commit_batch_promotion(
+                actor=s_refs.operator_cli, manifest=man8, approval=msg8,
+                signer_id=s_refs.signer.signer_id, signature=None,
+            )
+        assert e_noss1.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+        with pytest.raises(BrainError, match="signer channel mismatch") as e_term:
+            svc_no_ssh.commit_batch_promotion(
+                actor=s_refs.operator_cli, manifest=man8, approval=msg8,
+                signer_id=s_refs.signer.signer_id, channel=ApprovalChannel.TERMINAL, signature=None,
+            )
+        assert e_term.value.code is ErrorCode.UNAUTHENTICATED
+        from superbrain.core._kernel_approval import SignerRecord
+
+        pk_sid = "signer-pk-f8"
+        s_store.signers[pk_sid] = SignerRecord(
+            signer_id=pk_sid, owner_id=s_refs.owner_id, channel=ApprovalChannel.PASSKEY_UV,
+            public_key=s_refs.signer.public_key, key_digest=digest_bytes(b"pk-f8"),
+            credential_id="cred-f8", sign_count=0, tofu=False, revoked=False,
+        )
+        with pytest.raises(BrainError, match="non-ssh promotion approval requires verified operator channel") as e_pk:
+            svc_no_ssh.commit_batch_promotion(
+                actor=s_refs.operator_cli, manifest=man8, approval=msg8,
+                signer_id=pk_sid, channel=ApprovalChannel.PASSKEY_UV, signature=None,
+            )
+        assert e_pk.value.code is ErrorCode.UNAUTHENTICATED
+        with pytest.raises(BrainError, match="ssh verifier required"):
+            commit_batch_promotion_op(
+                s_store.rt.store, s_store.skill_store, s_store.rt.policy,
+                actor=s_refs.operator_cli, manifest=man8, approval=msg8, signer_id=s_refs.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY, signature=None, ssh_verifier=None,
+                now=s_store.now, privacy=PrivacyFilter(), restrictions=s_store._restrictions,
+            )
+        m8_prop = s_store.propose_variant_merge(
+            s_refs.operator_cli, proposal_id="m-f8-ssh", owner_id=s_refs.owner_id, group_id="grp-f6",
+            variant_a_ref=g1.ref, variant_b_ref=g2.ref, new_skill_id="skill-m-f8ssh", new_variant_id="var-f8ssh",
+            merged_resources=(SkillResource("SKILL.md", b"# M8 SSH\nClean.\n"),),
+        )
+        _m8_sig, m8_msg = _signed_merge(s_store, s_refs, m8_prop)
+        with pytest.raises(BrainError, match="ssh verifier required"):
+            svc_no_ssh.approve_variant_merge(
+                actor=s_refs.operator_cli, proposal_id=m8_prop.proposal_id, approval=m8_msg,
+                signer_id=s_refs.signer.signer_id, signature=None,
+            )
+        op_svc = OperatorService(
+            s_store.rt.policy, ssh_verifier=lambda: EdSshVerifier(), skill_promotion=svc_no_ssh
+        )
+        chal = op_svc.prepare_call(
+            "/v2/operator/proposal/approve",
+            s_refs.operator_cli,
+            {"proposal_id": f"skill_promote.merge.{m8_prop.proposal_id}"},
+        )
+        assert chal.immediate is not None
+        ch_msg = ApprovalMessage.from_dict(cast(dict[str, Any], chal.immediate["challenge"]))
+        ch_sig = sign_approval_message(ch_msg, s_refs.signer_key)
+        prep_m = op_svc.prepare_call(
+            "/v2/operator/proposal/approve",
+            s_refs.operator_cli,
+            {
+                "proposal_id": f"skill_promote.merge.{m8_prop.proposal_id}",
+                "approval": {
+                    "message": ch_msg.to_dict(),
+                    "channel": ApprovalChannel.SSH_KEY.value,
+                    "signer_id": s_refs.signer.signer_id,
+                    "signature": base64.b64encode(ch_sig).decode("ascii"),
+                },
+            },
+        )
+        assert prep_m.pending is not None
+        with pytest.raises(BrainError, match="unverified promotion approval") as e_unver:
+            op_svc.commit_call(prep_m.pending, new_sign_count=None)
+        assert e_unver.value.code is ErrorCode.UNAUTHENTICATED
+        op_svc.verify_pending(prep_m.pending)
+        ok_res = op_svc.commit_call(prep_m.pending, new_sign_count=None)
+        assert cast(dict[str, Any], ok_res["proposal"])["status"] == "approved"
+
+        # Minor: manifest_from_payload missing keys or non-"owner" target_scope raise INVALID_INPUT
+        with pytest.raises(BrainError) as e_miss_repo:
+            manifest_from_payload(
+                s_store.store_id, s_refs.owner_id,
+                {"items": [{
+                    "skill_ref": s_refs.alpha_v2.ref.to_dict(), "group_id": "g",
+                    "variant_id": "v", "closure_resource_digests": [],
+                }]},
+            )
+        assert e_miss_repo.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as e_miss_gid:
+            manifest_from_payload(
+                s_store.store_id, s_refs.owner_id,
+                {"source_repo_id": s_refs.repo_x, "items": [{
+                    "skill_ref": s_refs.alpha_v2.ref.to_dict(), "variant_id": "v", "closure_resource_digests": [],
+                }]},
+            )
+        assert e_miss_gid.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError, match="invalid_target_scope") as e_tscope:
+            manifest_from_payload(
+                s_store.store_id, s_refs.owner_id,
+                {"source_repo_id": s_refs.repo_x, "target_scope": "repo", "items": [{
+                    "skill_ref": s_refs.alpha_v2.ref.to_dict(), "group_id": "g",
+                    "variant_id": "v", "closure_resource_digests": [],
+                }]},
+            )
+        assert e_tscope.value.code is ErrorCode.INVALID_INPUT
+        with pytest.raises(BrainError) as e_miss_dp:
+            default_proposal_from_payload(s_refs.owner_id, {"group_id": "g"})
+        assert e_miss_dp.value.code is ErrorCode.INVALID_INPUT
+    finally:
+        s_store.close()
+
+
+
