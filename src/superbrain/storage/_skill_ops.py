@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import SkillRef, SkillScope, SkillSource, SkillStatus
 from superbrain.storage._skill_models import (
+    DORMANT_COLS,
     HEAD_COLS,
     REV_COLS,
     SkillHeadRow,
@@ -408,3 +409,189 @@ def delete_pin_in_tx(
         (stamp, principal_id, repo_id, family_id),
     )
     return prev_ref
+
+
+def touch_variant_activity_in_tx(
+    db: sqlite3.Connection,
+    *,
+    owner_id: str,
+    group_id: str,
+    variant_key: str,
+    observed_at_iso: str,
+    now_iso: str,
+) -> None:
+    """Refresh ``skill_dormant_states.last_activity_at`` monotonically while variant is active."""
+    row = db.execute(
+        "SELECT status, last_activity_at FROM skill_dormant_states "
+        "WHERE owner_id = ? AND group_id = ? AND variant_key = ?",
+        (owner_id, group_id, variant_key),
+    ).fetchone()
+    if row is None:
+        db.execute(
+            f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) VALUES (?, ?, ?, 'active', ?, NULL, NULL, NULL, ?)",
+            (owner_id, group_id, variant_key, observed_at_iso, now_iso),
+        )
+        return
+    if str(row[0]) != "active":
+        return
+    prev_iso = str(row[1])
+    new_iso = observed_at_iso if observed_at_iso > prev_iso else prev_iso
+    db.execute(
+        "UPDATE skill_dormant_states SET last_activity_at = ?, updated_at = ? "
+        "WHERE owner_id = ? AND group_id = ? AND variant_key = ? AND status = 'active'",
+        (new_iso, now_iso, owner_id, group_id, variant_key),
+    )
+
+
+def promote_batch_to_owner_in_tx(
+    db: sqlite3.Connection,
+    *,
+    owner_id: str,
+    source_repo_id: str,
+    items: Sequence[tuple[SkillRef, str, str, SkillRef | None]],
+    approval_id: str,
+    now_iso: str,
+) -> tuple[SkillRevisionRow, ...]:
+    """Atomically promote project skill items to owner scope inside one ``store`` transaction."""
+    promoted: list[SkillRevisionRow] = []
+    seen_refs: set[SkillRef] = set()
+    for ref, group_id, variant_id, expected_owner_head in items:
+        if ref in seen_refs:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate skill_ref in batch promotion manifest")
+        seen_refs.add(ref)
+        rev = read_revision_by_ref_in_tx(db, ref)
+        if rev is None:
+            raise BrainError(ErrorCode.NOT_FOUND, f"promotion target {ref.skill_id} not found")
+        if rev.owner_id != owner_id or rev.scope is not SkillScope.PROJECT or rev.repo_key != source_repo_id:
+            raise BrainError(ErrorCode.IDENTITY_MISMATCH, "promotion item source owner/repo/scope mismatch")
+        if rev.family_id != group_id or rev.variant_key != variant_id:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion item group/variant drift")
+        if rev.status is not SkillStatus.ACTIVE:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, f"promotion item status {rev.status.value} not active")
+        owner_head = read_head_row_in_tx(
+            db, family_id=group_id, variant_key=variant_id, scope=SkillScope.OWNER, repo_key=""
+        )
+        if (None if owner_head is None else owner_head.head_ref) != expected_owner_head:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "owner_head_changed")
+        upd = db.execute(
+            "UPDATE skill_revisions SET scope = 'owner', repo_key = '', status = 'active', "
+            "activated_at = COALESCE(activated_at, ?), activated_approval_id = ? "
+            "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ? AND status = 'active'",
+            (now_iso, approval_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+        )
+        if upd.rowcount != 1:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "failed updating promotion target revision")
+        db.execute(
+            f"INSERT INTO skill_heads ({HEAD_COLS}) VALUES (?, ?, 'owner', '', ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) "
+            "ON CONFLICT(family_id, variant_key, scope, repo_key) DO UPDATE SET "
+            "head_skill_id = excluded.head_skill_id, head_revision_epoch = excluded.head_revision_epoch, "
+            "head_revision = excluded.head_revision, head_digest = excluded.head_digest, head_status = 'active', "
+            "active_skill_id = excluded.active_skill_id, "
+            "active_revision_epoch = excluded.active_revision_epoch, "
+            "active_revision = excluded.active_revision, active_digest = excluded.active_digest, "
+            "updated_at = excluded.updated_at",
+            (
+                group_id, variant_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest,
+                ref.skill_id, ref.revision_epoch, ref.revision, ref.digest, now_iso,
+            ),
+        )
+        proj_head = read_head_row_in_tx(
+            db, family_id=group_id, variant_key=variant_id, scope=SkillScope.PROJECT, repo_key=source_repo_id
+        )
+        if proj_head is not None and proj_head.head_ref == ref:
+            db.execute(
+                "DELETE FROM skill_heads "
+                "WHERE family_id = ? AND variant_key = ? AND scope = 'project' AND repo_key = ?",
+                (group_id, variant_id, source_repo_id),
+            )
+        db.execute(
+            f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) VALUES (?, ?, ?, 'active', ?, NULL, NULL, NULL, ?) "
+            "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+            "status = 'active', last_activity_at = excluded.last_activity_at, updated_at = excluded.updated_at",
+            (owner_id, group_id, variant_id, now_iso, now_iso),
+        )
+        updated_rev = read_revision_by_ref_in_tx(db, ref)
+        assert updated_rev is not None
+        promoted.append(updated_rev)
+    return tuple(promoted)
+
+
+def transition_variant_dormancy_in_tx(
+    db: sqlite3.Connection,
+    *,
+    owner_id: str,
+    group_id: str,
+    variant_key: str,
+    from_status: str,
+    to_status: str,
+    last_activity_at: str,
+    marked_dormant_at: str | None,
+    recovered_at: str | None,
+    recovered_by: str | None,
+    now_iso: str,
+) -> tuple[SkillRef, ...]:
+    """Transition owner revisions and ``skill_dormant_states`` between ``active`` and ``dormant``."""
+    revs = db.execute(
+        "SELECT skill_id, revision_epoch, revision, digest FROM skill_revisions "
+        "WHERE owner_id = ? AND family_id = ? AND variant_key = ? AND scope = 'owner' AND status = ? "
+        "ORDER BY skill_id, revision_epoch, revision",
+        (owner_id, group_id, variant_key, from_status),
+    ).fetchall()
+    db.execute(
+        "UPDATE skill_revisions SET status = ? "
+        "WHERE owner_id = ? AND family_id = ? AND variant_key = ? AND scope = 'owner' AND status = ?",
+        (to_status, owner_id, group_id, variant_key, from_status),
+    )
+    db.execute(
+        "UPDATE skill_heads SET head_status = ?, updated_at = ? "
+        "WHERE family_id = ? AND variant_key = ? AND scope = 'owner' AND repo_key = '' AND head_status = ?",
+        (to_status, now_iso, group_id, variant_key, from_status),
+    )
+    db.execute(
+        f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+        "status = excluded.status, last_activity_at = excluded.last_activity_at, "
+        "marked_dormant_at = COALESCE(excluded.marked_dormant_at, skill_dormant_states.marked_dormant_at), "
+        "recovered_at = COALESCE(excluded.recovered_at, skill_dormant_states.recovered_at), "
+        "recovered_by = COALESCE(excluded.recovered_by, skill_dormant_states.recovered_by), "
+        "updated_at = excluded.updated_at",
+        (
+            owner_id,
+            group_id,
+            variant_key,
+            to_status,
+            last_activity_at,
+            marked_dormant_at,
+            recovered_at,
+            recovered_by,
+            now_iso,
+        ),
+    )
+    return tuple(SkillRef(str(r[0]), int(str(r[1])), int(str(r[2])), str(r[3])) for r in revs)
+
+
+def touch_active_owner_delivery_in_tx(
+    db: sqlite3.Connection, *, delivery_id: str, owner_id: str, ref: SkillRef, now_iso: str
+) -> None:
+    """Refresh variant dormancy timestamp when an active owner delivery receipt is served."""
+    row = db.execute(
+        "SELECT d.delivered_at, di.family_id, r.variant_key "
+        "FROM skill_deliveries AS d "
+        "JOIN skill_delivery_items AS di ON di.delivery_id = d.delivery_id "
+        "JOIN skill_revisions AS r ON r.skill_id = di.skill_id AND r.revision_epoch = di.revision_epoch "
+        "AND r.revision = di.revision AND r.digest = di.digest "
+        "WHERE d.delivery_id = ? AND d.owner_id = ? AND di.scope = 'owner' "
+        "AND di.status_at_delivery = 'active' AND di.skill_id = ? "
+        "AND di.revision_epoch = ? AND di.revision = ? AND di.digest = ? AND r.status = 'active'",
+        (delivery_id, owner_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest),
+    ).fetchone()
+    if row is not None:
+        touch_variant_activity_in_tx(
+            db,
+            owner_id=owner_id,
+            group_id=str(row[1]),
+            variant_key=str(row[2]),
+            observed_at_iso=now_iso,
+            now_iso=now_iso,
+        )
+

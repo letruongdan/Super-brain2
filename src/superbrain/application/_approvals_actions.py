@@ -14,6 +14,7 @@ from superbrain.application._approvals_types import (
     _journal_json,
     _proposal_json,
     prepare_proposal_challenge,
+    prepare_skill_promotion_challenge,
     prepare_skill_proposal_challenge,
     skill_proposal_json,
 )
@@ -130,10 +131,49 @@ def _prepare_proposal_action(
     pid = body.get("proposal_id")
     if not isinstance(pid, str) or not pid:
         raise _invalid()
-    allowed_keys = {"proposal_id", "approval"} if "approval" in body else {"proposal_id", "recovery_scope"}
+    is_promo = pid.startswith("skill_promote.")
+    allowed_keys = (
+        {"proposal_id", "approval", "promotion"}
+        if is_promo and "approval" in body
+        else {"proposal_id", "promotion"}
+        if is_promo
+        else {"proposal_id", "approval"}
+        if "approval" in body
+        else {"proposal_id", "recovery_scope"}
+    )
     if not set(body) <= allowed_keys:
         raise _invalid()
     action = _m._PROPOSAL_PATH_ACTIONS[path]
+    if is_promo:
+        if path != "/v2/operator/proposal/approve":
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "skill promotion only supports approve")
+        if self._skill_promotion is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        raw_promo = body.get("promotion")
+        if raw_promo is not None and not isinstance(raw_promo, Mapping):
+            raise _invalid()
+        view = self._skill_promotion.find_promotion_proposal_view(
+            pid, owner_id=principal.owner_id, payload=raw_promo
+        )
+        if view is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        self._refresh_live_layer2()
+        if "approval" not in body:
+            if view.get("status") not in {"pending_review", "open", "pending"}:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "promotion proposal is not pending")
+            return prepare_skill_promotion_challenge(self._policy, view)
+        message, channel_used, signer, raw_approval = self._parse_approval(principal, body["approval"])
+        if channel_used not in SIGNER_CHANNELS or signer is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        if message.action is not ApprovalAction.SKILL_PROMOTE or message.subject_id != str(view["subject_id"]):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+        return PreparedOperatorCall(
+            pending=PendingApprovalCall(
+                path=path, principal=principal, token=token, enrollment=None, revoke_signer_id=None,
+                message=message, channel=channel_used, signer=signer, raw_approval=raw_approval,
+                proposal_id=pid, promotion_ref=pid, promotion_payload=raw_promo,
+            )
+        )
     if pid.startswith("skill_activate."):
         if path not in {"/v2/operator/proposal/approve", "/v2/operator/proposal/reject"}:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "skill proposals only support approve or reject")
@@ -166,6 +206,7 @@ def _prepare_proposal_action(
     prop = self._review_apply.get_proposal(pid)
     if prop.owner_id != principal.owner_id:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
+    self._review_apply.assert_proposal_targets_safe(prop)
     self._refresh_live_layer2()
     if "approval" not in body:
         return prepare_proposal_challenge(self._policy, self._review_apply, prop, action=action, body=body)
@@ -193,6 +234,29 @@ def _prepare_proposal_action(
 def _commit_proposal_action(
     self: _m.OperatorService, pending: PendingApprovalCall, *, signer_id: str | None, new_sign_count: int | None
 ) -> dict[str, JsonValue]:
+    if pending.promotion_ref is not None:
+        if self._skill_promotion is None or signer_id is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        proof_key = (pending.message.canonical_bytes(), signer_id, pending.channel.value)
+        if proof_key not in self._verified_promotions:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "unverified promotion approval")
+        self._verified_promotions.discard(proof_key)
+        from superbrain.application._skill_promotion_eval import _mint_verified_operator_proof
+
+        op_proof = _mint_verified_operator_proof(
+            approval=pending.message, signer_id=signer_id, channel=pending.channel
+        )
+        return self._skill_promotion.commit_operator_promotion(
+            proposal_ref=pending.promotion_ref,
+            owner_id=pending.principal.owner_id,
+            actor=pending.principal,
+            approval=pending.message,
+            signer_id=signer_id,
+            channel=pending.channel,
+            payload=dict(pending.promotion_payload or {}),
+            new_sign_count=new_sign_count,
+            verified_proof=op_proof,
+        )
     if pending.skill_ref is not None:
         if self._skill_activation is None:
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
