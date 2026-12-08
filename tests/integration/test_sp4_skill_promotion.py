@@ -9091,4 +9091,153 @@ def test_sp4_4_stage2_codex_r1_fixes() -> None:
         s_store.close()
 
 
+def test_sp4_4_stage2_codex_r2_fixes() -> None:
+    """Close Stage-2 R2 findings (#451): unforgeable canonical proof, non-downgrade upsert & strict payload str."""
+    import base64
+    from dataclasses import replace
+    from typing import cast
+
+    from superbrain.application._skill_promotion_eval import (
+        VerifiedOperatorPromotionProof,
+        _mint_verified_operator_proof,
+        verify_approval_signature,
+    )
+    from superbrain.application._skill_promotion_operator import (
+        default_proposal_from_payload,
+        manifest_from_payload,
+    )
+    from superbrain.application.approvals import OperatorService, PendingApprovalCall
+    from superbrain.ports.skills import SkillDefaultProposalRecord
+    from tests.support._sp4_runtime_proxies import EdSshVerifier
+
+    store, refs = build_repo_xy_batch_dataset()
+    try:
+        # 1a. Caller-constructed VerifiedOperatorPromotionProof is rejected
+        with pytest.raises(BrainError, match="forged") as e_ctor:
+            VerifiedOperatorPromotionProof()
+        assert e_ctor.value.code is ErrorCode.UNAUTHENTICATED
+
+        # 1b. Direct commit_operator_promotion rejects non-genuine verified_proof (both with and without ssh_verifier)
+        man, _sig, msg = _signed_batch(store, refs, (refs.alpha_v2,))
+        bad_proof = cast(Any, type("_FakeProof", (), {"matches": lambda self, **kw: True})())
+        svc_no_ssh = SkillPromotionService(
+            store=store.rt.store, skills=store.skill_store, policy=store.rt.policy,
+            clock=store.clock, ssh_verifier=None, restrictions=store._restrictions,
+        )
+        with pytest.raises(BrainError, match="forged operator proof") as e_fake1:
+            svc_no_ssh.commit_operator_promotion(
+                proposal_ref=f"skill_promote.batch.{man.manifest_digest()}",
+                owner_id=refs.owner_id, actor=refs.operator_cli, approval=msg,
+                signer_id=refs.signer.signer_id, channel=ApprovalChannel.SSH_KEY,
+                payload=_manifest_payload(man), verified_proof=bad_proof,
+            )
+        assert e_fake1.value.code is ErrorCode.UNAUTHENTICATED
+        with pytest.raises(BrainError, match="forged operator proof") as e_fake2:
+            store.promotion_service.commit_operator_promotion(
+                proposal_ref=f"skill_promote.batch.{man.manifest_digest()}",
+                owner_id=refs.owner_id, actor=refs.operator_cli, approval=msg,
+                signer_id=refs.signer.signer_id, channel=ApprovalChannel.SSH_KEY,
+                payload=_manifest_payload(man), verified_proof=bad_proof,
+            )
+        assert e_fake2.value.code is ErrorCode.UNAUTHENTICATED
+
+        # 1c. Same-nonce message substitution rejected in BOTH _minted proof AND OperatorService.commit_call
+        minted = _mint_verified_operator_proof(
+            approval=msg, signer_id=refs.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        sub_msg = replace(msg, subject_id="tampered-subject-same-nonce")
+        with pytest.raises(BrainError, match="forged or mismatched") as e_sub:
+            verify_approval_signature(
+                store.rt.policy, approval=sub_msg, signer_id=refs.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY, signature=None, ssh_verifier=None, operator_proof=minted,
+            )
+        assert e_sub.value.code is ErrorCode.UNAUTHENTICATED
+
+        op_svc = OperatorService(
+            store.rt.policy, ssh_verifier=lambda: EdSshVerifier(), skill_promotion=svc_no_ssh
+        )
+        prop_ref = f"skill_promote.batch.{man.manifest_digest()}"
+        mpay = _manifest_payload(man)
+        chal = op_svc.prepare_call(
+            "/v2/operator/proposal/approve", refs.operator_cli,
+            {"proposal_id": prop_ref, "promotion": mpay},
+        )
+        assert chal.immediate is not None
+        ch_msg = ApprovalMessage.from_dict(cast(dict[str, Any], chal.immediate["challenge"]))
+        ch_sig = sign_approval_message(ch_msg, refs.signer_key)
+        prep = op_svc.prepare_call(
+            "/v2/operator/proposal/approve", refs.operator_cli,
+            {
+                "proposal_id": prop_ref,
+                "promotion": mpay,
+                "approval": {
+                    "message": ch_msg.to_dict(),
+                    "channel": ApprovalChannel.SSH_KEY.value,
+                    "signer_id": refs.signer.signer_id,
+                    "signature": base64.b64encode(ch_sig).decode("ascii"),
+                },
+            },
+        )
+        assert prep.pending is not None
+        op_svc.verify_pending(prep.pending)
+        swapped_pending = PendingApprovalCall(
+            path=prep.pending.path, principal=prep.pending.principal, token=prep.pending.token,
+            enrollment=None, revoke_signer_id=None,
+            message=replace(prep.pending.message, subject_id="different-subject-same-nonce"),
+            channel=prep.pending.channel, signer=prep.pending.signer, raw_approval=prep.pending.raw_approval,
+            proposal_id=prep.pending.proposal_id, promotion_ref=prep.pending.promotion_ref,
+            promotion_payload=prep.pending.promotion_payload,
+        )
+        with pytest.raises(BrainError, match="unverified promotion approval") as e_swap:
+            op_svc.commit_call(swapped_pending, new_sign_count=None)
+        assert e_swap.value.code is ErrorCode.UNAUTHENTICATED
+        # Positive twin: original verified pending call still commits cleanly!
+        ok_commit = op_svc.commit_call(prep.pending, new_sign_count=None)
+        assert cast(dict[str, Any], ok_commit["proposal"])["status"] == "committed"
+
+        # 2. tx_upsert_default_proposal refuses downgrading 'approved' row even with same proposal_id & approval_id
+        d_rec = SkillDefaultProposalRecord(
+            "prop-r2-f2", refs.owner_id, "grp-r2", None, None, "var-b", refs.alpha_v2.ref,
+            "[]", 5, 2, 2, 5, 5, 0, 0, digest_bytes(b"r2-f2-prop"), "approved", "apr-r2-f2",
+            "2026-12-06T10:00:00Z", "2026-12-06T10:00:00Z",
+        )
+        with store.rt.store.transaction() as txn:
+            store.skill_store.tx_upsert_default_proposal(txn, d_rec)
+        for bad_status in ("pending_review", "rejected"):
+            downgraded = replace(d_rec, status=bad_status)
+            with pytest.raises(BrainError, match="default_proposal_conflict") as e_down:
+                with store.rt.store.transaction() as txn:
+                    store.skill_store.tx_upsert_default_proposal(txn, downgraded)
+            assert e_down.value.code is ErrorCode.REVISION_CONFLICT
+        kept = store.skill_store.read_default_proposal("prop-r2-f2")
+        assert kept is not None and kept.status == "approved"
+
+        # 3 (Minor): explicit owner_id / store_id reject non-str or empty values instead of coercing str(...)
+        from superbrain.core.jsonvalue import JsonValue
+
+        base_item: dict[str, JsonValue] = {
+            "skill_ref": refs.alpha_v2.ref.to_dict(), "group_id": "g",
+            "variant_id": "v", "closure_resource_digests": [],
+        }
+        for bad_val in (None, "", 123):
+            with pytest.raises(BrainError) as e_own:
+                manifest_from_payload(
+                    store.store_id, refs.owner_id,
+                    {"owner_id": bad_val, "source_repo_id": refs.repo_x, "items": [base_item]},
+                )
+            assert e_own.value.code is ErrorCode.INVALID_INPUT
+            with pytest.raises(BrainError) as e_sid:
+                manifest_from_payload(
+                    store.store_id, refs.owner_id,
+                    {"store_id": bad_val, "source_repo_id": refs.repo_x, "items": [base_item]},
+                )
+            assert e_sid.value.code is ErrorCode.INVALID_INPUT
+            with pytest.raises(BrainError) as e_down2:
+                default_proposal_from_payload(refs.owner_id, {"owner_id": bad_val})
+            assert e_down2.value.code is ErrorCode.INVALID_INPUT
+    finally:
+        store.close()
+
+
+
 

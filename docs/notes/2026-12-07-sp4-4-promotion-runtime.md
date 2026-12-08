@@ -17,14 +17,14 @@ SP4-4 transitions the `fixture`-scoped promotion contract (see [2026-12-06-sp4-4
 | Ports | `src/superbrain/ports/skills.py` | 597 | Re-exported SP4-4 grant/merge/default/dormant port contracts |
 | Application | `src/superbrain/application/skill_promotion.py` | 593 | `SkillPromotionService`, `SkillPromotionDeliveryMixin`, `read_private_evidence` ACL & quarantine check |
 | Application | `src/superbrain/application/_skill_promotion_batch.py` | 350 | Single-tx batch promotion, crashpoints, store-first `reconcile_pending_promotions_op` |
-| Application | `src/superbrain/application/_skill_promotion_eval.py` | 554 | Closure integrity, shared grant-commit guards, `VerifiedOperatorPromotionProof`, SSH/operator enforcement, lineage/quarantine checks |
+| Application | `src/superbrain/application/_skill_promotion_eval.py` | 596 | Closure integrity, shared grant-commit guards, sealed canonical-bytes `VerifiedOperatorPromotionProof`, SSH/operator enforcement, lineage/quarantine checks |
 | Application | `src/superbrain/application/_skill_promotion_variants.py` | 541 | Private variant merge proposal/approval, reserved `"default"` block, closure verification |
 | Application | `src/superbrain/application/_skill_promotion_defaults.py` | 361 | Owner default switch evaluation, non-colliding `proposal_id`, closure & approval commit |
 | Application | `src/superbrain/application/_skill_promotion_dormant.py` | 144 | `90d` idle dormant sweep & owner recovery with mandatory policy DR-lock/epoch guards |
-| Application | `src/superbrain/application/_skill_promotion_operator.py` | 534 | Operator challenge preparation, proof-bound commit dispatch, strict payload validation, pinned-dormant helpers |
+| Application | `src/superbrain/application/_skill_promotion_operator.py` | 539 | Operator challenge preparation, proof-bound commit dispatch, strict `owner_id`/`store_id`/payload validation, pinned-dormant helpers |
 | Application | `src/superbrain/application/skills.py` | 586 | Parallel repo `X`/`Y` skill fork & revision effect preparation |
-| Application | `src/superbrain/application/approvals.py` | 533 | `OperatorService` off-thread signature verification & verified promotion nonce tracking |
-| Application | `src/superbrain/application/_approvals_actions.py` | 315 | `skill_promote` prepare & proof-validated commit dispatch routing |
+| Application | `src/superbrain/application/approvals.py` | 537 | `OperatorService` off-thread signature verification & canonical-message promotion nonce tracking |
+| Application | `src/superbrain/application/_approvals_actions.py` | 315 | `skill_promote` prepare & sealed canonical-message proof commit dispatch |
 | Application | `src/superbrain/application/_approvals_types.py` | 556 | `SkillPromotionOperatorPort` & HIGH-risk challenge builders |
 | Application | `src/superbrain/application/review_apply.py` | 493 | Q25 pre-approval `INVALID_INPUT` (`skill_sync`/`skill*`) & `UNSAFE_PATH` harness skill dir checks |
 | Composition | `src/superbrain/composition/operator_entry.py` | 284 | Operator promotion action wiring |
@@ -33,10 +33,10 @@ SP4-4 transitions the `fixture`-scoped promotion contract (see [2026-12-06-sp4-4
 | Storage | `src/superbrain/storage/skills.py` | 597 | `SkillStore` batch/merge/default/dormant persistence APIs |
 | Storage | `src/superbrain/storage/_skill_models.py` | 598 | SQL helpers for scope heads, private `Evidence` ACL (`(owner_id, repo_id)`), BFS merge/base lineage, telemetry queries |
 | Storage | `src/superbrain/storage/_skill_ops.py` | 597 | Single-tx batch promotion, default switch, read-time `now_iso` dormancy refresh & conflict guards |
-| Storage | `src/superbrain/storage/_skill_queries.py` | 598 | Closure verification, ancestor/evidence quarantine checks, non-clobber default upsert, store-commit grant check |
-| Tests/Support | `tests/support/_sp4_runtime_proxies.py`, `tests/support/sp4_promotion_fixtures.py`, `tests/integration/test_sp4_skill_promotion.py` | — | Live `SkillStore` + `PolicyStore` proxies & `555` integration tests (`runtime` scope) |
+| Storage | `src/superbrain/storage/_skill_queries.py` | 599 | Closure verification, ancestor/evidence quarantine checks, non-downgrade default upsert, store-commit grant check |
+| Tests/Support | `tests/support/_sp4_runtime_proxies.py`, `tests/support/sp4_promotion_fixtures.py`, `tests/integration/test_sp4_skill_promotion.py` | — | Live `SkillStore` + `PolicyStore` proxies & `556` integration tests (`runtime` scope) |
 
-All `src/**/*.py` files were verified `<= 600` LOC (`OVER600: []`, max `598` LOC).
+All `src/**/*.py` files were verified `<= 600` LOC (`OVER600: []`, max `599` LOC).
 
 ## 2. Core Guarantees Implemented & Verified
 
@@ -63,9 +63,9 @@ All `src/**/*.py` files were verified `<= 600` LOC (`OVER600: []`, max `598` LOC
   - Initial SP4-4 end-to-end runtime anchor extension (`task-1813` -> `task-1902`): **`5 passed, 546 deselected in 9.82s`** (`636 passed, 1 skipped` on Py `3.14.3` & `3.11.9` at `7aca5ec`).
 - **Stage-1 `#404` REDs -> GREEN:**
   - Three new runtime regression tests (`test_sp4_4_r1_f1_post_commit_grant_close_and_reconcile_merge_default`, `test_sp4_4_r1_f2_dormant_dr_lock_and_epoch_mismatch`, `test_sp4_4_r1_f3_merged_lineage_nested_revocation_and_minors`) verified all 3 Stage-1 findings, adjacent variants, and Minors #1/#2 (`task-2248`: **`3 passed, 551 deselected in 20.58s`**).
-- **Stage-2 `#424` REDs -> GREEN:**
+- **Stage-2 `#424` & `#451` REDs -> GREEN:**
   - Intermediate telemetry drift ordering failure caught on `test_apply_default_switch_refuses_stale_state_and_keeps_pin_stable` (`task-2502`, fixed by ordering `candidate_closure_digests` vs `default_switch_evidence_drifted` checks in `_skill_promotion_defaults.py`, `task-2508`: **`20 passed, 534 deselected in 48.02s`**).
-  - Full Stage-2 regression test `test_sp4_4_stage2_codex_r1_fixes` verifies all 8 Important findings + Minor across live `SkillStore`, `PolicyStore`, `OperatorService`, and `SkillPromotionService` (`1 passed, 554 deselected in 6.24s`).
+  - Full Stage-2 R1 & R2 regression tests `test_sp4_4_stage2_codex_r1_fixes` and `test_sp4_4_stage2_codex_r2_fixes` verify all `#424` and `#451` findings across live `SkillStore`, `PolicyStore`, `OperatorService`, and `SkillPromotionService` (`2 passed, 554 deselected in 6.55s`, `task-2728`).
 
 ### 3.2 Isolated Single-Fault Behavioral Mutations (`tests/integration/test_sp4_skill_promotion.py`)
 Executed via isolated temporary single-fault mutations with SHA-256 byte-for-byte restoration (`task-2256` & `run_m9.py`):
@@ -94,20 +94,25 @@ Executed via isolated temporary single-fault mutations with SHA-256 byte-for-byt
 | `M18` | `_skill_promotion_variants.py`: disable `new_variant_id == "default"` guard in `propose_variant_merge_op` | `test_sp4_4_stage2_codex_r1_fixes` | **KILLED (`rc=1`)** | Merge targeting `"default"` was accepted at propose (`1 failed, 554 deselected in 5.51s`, `task-2622`) |
 | `M19` | `_skill_ops.py`: revert `observed_at_iso=now_iso` back to `observed_at_iso=str(row[0])` (`d.delivered_at`) | `test_sp4_4_stage2_codex_r1_fixes` | **KILLED (`rc=1`)** | Active owner variant read at `+60d` swept dormant at `+100d` (`40d` after read) (`1 failed, 554 deselected in 5.37s`, `task-2622`) |
 | `M20` | `_skill_promotion_eval.py`: return cleanly when `ssh_verifier is None` on SSH channel | `test_sp4_4_stage2_codex_r1_fixes` | **KILLED (`rc=1`)** | Direct promotion with `ssh_verifier=None` bypassed verification (`1 failed, 554 deselected in 3.78s`, `task-2622`) |
+| `M21` | `_skill_promotion_eval.py`: replace `VerifiedOperatorPromotionProof.__init__` rejection with no-op `pass` | `test_sp4_4_stage2_codex_r2_fixes` | **KILLED (`rc=1`)** | Caller-constructed `VerifiedOperatorPromotionProof()` was not rejected (`1 failed, 555 deselected in 0.79s`, `task-2733`) |
+| `M21b` | `_skill_promotion_eval.py`: omit `self._msg_bytes == approval.canonical_bytes()` inside `VerifiedOperatorPromotionProof.matches` | `test_sp4_4_stage2_codex_r2_fixes` | **KILLED (`rc=1`)** | Same-nonce `subject_id` substitution bypassed `verify_approval_signature` (`1 failed, 555 deselected in 0.81s`, `task-2733`) |
+| `M21c` | `_approvals_actions.py`: key `_verified_promotions` by `pending.message.nonce` instead of `pending.message.canonical_bytes()` | `test_sp4_4_stage2_codex_r2_fixes` | **KILLED (`rc=1`)** | Same-nonce `PendingApprovalCall` swap bypassed `OperatorService.commit_call` (`1 failed, 555 deselected in 0.83s`, `task-2733`) |
+| `M22` | `_skill_queries.py`: drop `rec.status != "approved"` from `tx_upsert_default_proposal` conflict guard | `test_sp4_4_stage2_codex_r2_fixes` | **KILLED (`rc=1`)** | Same-`proposal_id` / same-`approval_id` downgrade to `'pending_review'` was not blocked (`1 failed, 555 deselected in 0.90s`, `task-2733`) |
+| `M23` | `_skill_promotion_operator.py`: revert explicit `owner_id`/`store_id` validation to `str(payload.get(...))` | `test_sp4_4_stage2_codex_r2_fixes` | **KILLED (`rc=1`)** | Non-str/empty `owner_id` / `store_id` coerced silently instead of raising `INVALID_INPUT` (`1 failed, 555 deselected in 0.91s`, `task-2733`) |
 
 ### 3.3 Post-Final-Edit Static & Dual-Python Verification Matrix
-All checks below ran after the final `.py` code/test edit (`task-2641`):
+All checks below ran after the final `.py` code/test edit (`task-2728` / `task-2738`):
 
 | Gate | Environment / Invocation | Outcome |
 |---|---|---|
-| File LOC Cap (`<= 600`) | `src/**/*.py` line count check | `OVER600: []` (max `598`) |
+| File LOC Cap (`<= 600`) | `src/**/*.py` line count check | `OVER600: []` (max `599`) |
 | Lint | `uv run ruff check src tests scripts` | `All checks passed!` |
 | Strict Typing | `uv run mypy --strict src tests scripts` | `Success: no issues found in 651 source files` |
 | Architecture Boundaries | `uv run lint-imports` | `Analyzed 348 files, 2435 dependencies` · `Contracts: 2 kept, 0 broken` |
-| 10-Suite Matrix (Py `3.14.3`) | `uv run pytest` (`test_imports.py`, `test_t9_ci_seal.py`, `test_sp3_skill_contract.py`, `test_sp3_skill_restore.py`, `test_sp4_review_admission.py`, `test_review_apply_cli_and_operator.py`, `test_sp3_skill_submission.py`, `test_sp3_skill_delivery.py`, `test_sp3_skill_usage.py`, `test_sp4_skill_promotion.py`) | **`640 passed, 1 skipped in 852.80s`** (`task-2641`) |
-| 10-Suite Matrix (Py `3.11.9`) | `venv311` (`PYTHONPYCACHEPREFIX` isolated, `cpython-311` `.pyc` cleared, `PYTHONPATH=<ws>\src;<ws>`) same 10 files | **`640 passed, 1 skipped in 851.69s`** (`task-2641`; sole skip: `tests/storage/test_sp3_skill_restore.py:3004: OS symlink creation unavailable in non-CI host: OSError`) |
+| 10-Suite Matrix (Py `3.14.3`) | `uv run pytest` (`test_imports.py`, `test_t9_ci_seal.py`, `test_sp3_skill_contract.py`, `test_sp3_skill_restore.py`, `test_sp4_review_admission.py`, `test_review_apply_cli_and_operator.py`, `test_sp3_skill_submission.py`, `test_sp3_skill_delivery.py`, `test_sp3_skill_usage.py`, `test_sp4_skill_promotion.py`) | **`641 passed, 1 skipped in 848.73s`** (`task-2738`) |
+| 10-Suite Matrix (Py `3.11.9`) | `venv311` (`PYTHONPYCACHEPREFIX` isolated, `cpython-311` `.pyc` cleared, `PYTHONPATH=<ws>\src;<ws>`) same 10 files | **`641 passed, 1 skipped in 858.40s`** (`task-2738`; sole skip: `tests/storage/test_sp3_skill_restore.py:3004: OS symlink creation unavailable in non-CI host: OSError`) |
 
-*(Note: `test_sp4_skill_promotion.py` accounts for all `555` runtime SP4-4 tests within the `640`-passed total; `test_sp3_skill_restore.py:3004` is the sole host OS symlink skip on Windows non-CI hosts.)*
+*(Note: `test_sp4_skill_promotion.py` accounts for all `556` runtime SP4-4 tests within the `641`-passed total; `test_sp3_skill_restore.py:3004` is the sole host OS symlink skip on Windows non-CI hosts.)*
 
 ## 4. 11-Lens Self-Audit Table
 
@@ -122,8 +127,8 @@ All checks below ran after the final `.py` code/test edit (`task-2641`):
 | 7 | Fail closed at limits and on the unknown | `holds` | Unknown/restricted lineage or blocked merge ancestors raise `QUARANTINED`, malformed JSON/depths/duplicate keys/bool payload ints (`_require_non_bool_int`) raise `INVALID_INPUT`, missing policy/DR lock raises `POLICY_UNAVAILABLE`, and HTML wrapper depth caps (`_MAX_WRAPPER_PASSES`) fail closed. |
 | 8 | What actually left, and to whom | `holds` | Repo `X` -> `owner` promotion keeps `Evidence` repo-scoped (never readable by repo `Y`), §8.7 gate blocks workspace identifiers/absolute paths on owner promotion/merge/default switch, and dormant/revoked/quarantined artifacts (including descendants of revoked/quarantined merge sources) redact/block reads. |
 | 9 | The world outside the daemon | `holds` | Pre-approval Q25 (`review_apply.py` + `core/proposals.py`) rejects any `ChangeProposal` targeting `.claude/skills`, `.codex/skills`, `skill_sync`, or internal store dirs (`UNSAFE_PATH` / `INVALID_INPUT`), ensuring zero outside writes into harness skill directories (`Case 92` checked on disk). |
-| 10 | Evidence and oracles | `holds` | Verified via `555` live-runtime SP4-4 tests (including Stage-2 `#424` regressions + positive/negative twins, `<= 600` LOC), isolated fault mutants (`M1..M7`, `M9a`, `M9b`, `M10..M20` killed, `M8` CAS note), and `640 passed, 1 skipped` parity across Python `3.14.3` and `3.11.9`. |
-| 11 | The document agrees with itself | `fixed here` | File inventory, exact LOC, test counts, mutant IDs (`M1..M7`, `M9a`, `M9b`, `M10..M20` killed, `M8` CAS note), Stage-1 `#404` and Stage-2 `#424` 3-part Fix Notes, and cross-reference in `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md` match the observed repository state verbatim. |
+| 10 | Evidence and oracles | `holds` | Verified via `556` live-runtime SP4-4 tests (including Stage-2 `#424` and `#451` regressions + positive/negative twins, `<= 600` LOC), isolated fault mutants (`M1..M7`, `M9a`, `M9b`, `M10..M23` killed, `M8` CAS note), and `641 passed, 1 skipped` parity across Python `3.14.3` and `3.11.9`. |
+| 11 | The document agrees with itself | `fixed here` | File inventory, exact LOC, test counts, mutant IDs (`M1..M7`, `M9a`, `M9b`, `M10..M23` killed, `M8` CAS note), Stage-1 `#404`, Stage-2 R1 `#424`, and Stage-2 R2 `#451` 3-part Fix Notes, plus cross-reference in `docs/notes/2026-12-06-sp4-4-promotion-test-pack.md` match the observed repository state verbatim. |
 
 ## 5. Stage-1 `#404` 3-Part 11-Lens Fix Notes (`@reviewer`)
 
@@ -364,3 +369,61 @@ All checks below ran after the final `.py` code/test edit (`task-2641`):
    9. The world outside the daemon: `not applicable` (in-memory JSON dictionary validation only).
    10. Evidence and oracles: `fixed here` (`test_sp4_4_stage2_codex_r1_fixes` exercises missing `source_repo_id`, missing item `group_id`, invalid `target_scope="repo"`, and minimal `default_proposal_from_payload`).
    11. The document agrees with itself: `fixed here` (§1 LOC and this Fix Note accurately reflect `_skill_promotion_operator.py`).
+
+## 7. Stage-2 R2 `#451` 3-Part 11-Lens Fix Notes (`@codex-reviewer`)
+
+### Finding #1 (Lens 4, Lens 6, Lens 7: Sealed canonical-message `VerifiedOperatorPromotionProof` & fail-closed rejection on forged proofs)
+1. **Invariant:** Every promotion commit must bind successful cryptographic verification to the exact canonical approval message (`subject_id`, `action`, `owner_id`, `store_id`, `nonce`, and remaining message fields) and reject caller-forged proof objects across both direct and operator entrypoints.
+2. **Sibling sweep:** Audited `VerifiedOperatorPromotionProof`, `verify_approval_signature`, `verify_open_promotion_grant_before_commit` (`_skill_promotion_eval.py`), `OperatorService` (`approvals.py`, `_approvals_actions.py`), `commit_operator_promotion_op` (`_skill_promotion_operator.py`), and direct service entrypoints (`SkillPromotionService` in `skill_promotion.py`, `commit_batch_promotion_op`, `approve_variant_merge_op`, `apply_default_switch_op`):
+   - Made `VerifiedOperatorPromotionProof.__init__` raise `BrainError(UNAUTHENTICATED, "caller-forged operator proof")` (`_skill_promotion_eval.py`), restricted instantiation to `_mint_verified_operator_proof(...)` with private module sentinel `_OPERATOR_PROOF_SEAL`, and bound `_msg_bytes = approval.canonical_bytes()` (checking exact canonical message byte equality + `_seal` + `_signer_id` + `_channel` in `matches`) (`fixed here`).
+   - Updated `verify_approval_signature` (`_skill_promotion_eval.py`) so any non-`None` `operator_proof` failing `isinstance(..., VerifiedOperatorPromotionProof)` or `matches(...)` raises `BrainError(UNAUTHENTICATED)` immediately without falling through, and added explicit type guard in `commit_operator_promotion_op` (`_skill_promotion_operator.py`) rejecting non-genuine `verified_proof` objects even when `ssh_verifier` is present (`fixed here`).
+   - Updated `OperatorService._verified_promotions` (`approvals.py`) and `_approvals_actions._commit_proposal_action` to key verified promotion proofs on `(pending.message.canonical_bytes(), signer_id, pending.channel.value)` rather than `nonce` alone (`fixed here`).
+   - Checked `SkillPromotionService.commit_batch_promotion`, `approve_variant_merge`, and `apply_default_switch`: none accept `verified_proof` or `operator_proof` parameters — direct service callers always require cryptographic `ssh_verifier` + `signature` (`holds`).
+   - Verified in `test_sp4_4_stage2_codex_r2_fixes` + killed mutants `M21`, `M21b`, `M21c` (`fixed here`).
+3. **Lens table:**
+   1. Crash between two durable steps: `holds` (proof validation runs before opening `skill_promotion_grants` and again in `verify_open_promotion_grant_before_commit`).
+   2. Restore, rollback and migration rewind state: `holds` (`OperatorService.rebind_authorities` clears `_verified_promotions` on online restore; cryptographic binding stays in-memory per request).
+   3. Old binaries, old data, version fences: `holds` (`ApprovalMessage.canonical_bytes()` already encodes `risk_policy_version` and `subject_revision` without schema changes).
+   4. Every path to the same invariant: `fixed here` (all batch/merge/default direct calls, `commit_operator_promotion_op`, and `OperatorService.commit_call` reject forged proofs and same-nonce message substitutions).
+   5. Concurrency, shutdown and cutoffs: `holds` (consumes `(canonical_bytes, signer_id, channel)` entry via `discard` on dispatch).
+   6. Authority, identity and scope: `fixed here` (binds `store_id`, `owner_id`, `action`, `subject_id`, `subject_revision`, `resource_digests`, `nonce`, and signer/channel cryptographically).
+   7. Fail closed at limits and on the unknown: `fixed here` (caller-constructed `VerifiedOperatorPromotionProof()`, duck-typed fake proofs, or substituted `ApprovalMessage` fields raise `ErrorCode.UNAUTHENTICATED`).
+   8. What actually left, and to whom: `not applicable` (inbound approval proof verification before committing any owner promotion).
+   9. The world outside the daemon: `holds` (preserves off-owner-thread `ssh-keygen` verification in `OperatorService.verify_pending`).
+   10. Evidence and oracles: `fixed here` (`test_sp4_4_stage2_codex_r2_fixes` exercises direct instantiation, fake object on both `svc_no_ssh` and verified `SkillPromotionService`, same-nonce `subject_id` substitution in `verify_approval_signature` and `OperatorService.commit_call`, plus positive twin; `M21`, `M21b`, `M21c` killed).
+   11. The document agrees with itself: `fixed here` (§1 LOC, §3.2 `M21`/`M21b`/`M21c`, and this Fix Note match code and tests).
+
+### Finding #2 (Lens 1, Lens 4, Lens 5: Refuse status downgrade on `'approved'` `skill_default_proposals` rows)
+1. **Invariant:** Once a `skill_default_proposals` row is `'approved'`, it must remain durable commit evidence and never be downgraded to `'pending_review'` or `'rejected'`.
+2. **Sibling sweep:** Audited `SkillPromotionStoreMixin.tx_upsert_default_proposal` (`_skill_queries.py`), `apply_default_switch_op` (`_skill_promotion_defaults.py`), and sibling status transitions `tx_approve_variant_merge_status` (`_skill_queries.py:532`, guarded by `WHERE status = 'pending_review'` and `rowcount == 1` — holds) & `tx_promote_batch_to_owner` (`_skill_ops.py`: insert-only owner activation — holds):
+   - Strengthened `tx_upsert_default_proposal` Python conflict guard (`_skill_queries.py`) to raise `BrainError(REVISION_CONFLICT, "default_proposal_conflict")` whenever `str(cur[14]) == "approved"` and either `rec.status != "approved"` or `approval_id` differs, closing same-`proposal_id` + same-`approval_id` downgrades (`fixed here`).
+   - Hardened SQL `ON CONFLICT(proposal_id) DO UPDATE SET status = CASE WHEN skill_default_proposals.status = 'approved' THEN 'approved' ELSE excluded.status END` as SQL-level defense in depth (`fixed here`).
+   - Verified `'pending_review'` and `'rejected'` downgrade attempts in `test_sp4_4_stage2_codex_r2_fixes` + killed mutant `M22` (`fixed here`).
+3. **Lens table:**
+   1. Crash between two durable steps: `fixed here` (ensures durable `'approved'` evidence used by `is_promotion_grant_committed_in_store` for `__default_switch__` cannot be erased).
+   2. Restore, rollback and migration rewind state: `holds` (restored `'approved'` rows retain protection across restart and crash recovery).
+   3. Old binaries, old data, version fences: `holds` (SQL `CASE` guard uses standard SQLite syntax over existing `skill_default_proposals.status` column).
+   4. Every path to the same invariant: `fixed here` (both pre-check Python guard and SQL `ON CONFLICT` clause enforce monotonic `'approved'` finality alongside `tx_approve_variant_merge_status`).
+   5. Concurrency, shutdown and cutoffs: `fixed here` (prevents out-of-order/concurrent upsert with same `proposal_id` and `approval_id` from reverting committed `'approved'` status).
+   6. Authority, identity and scope: `holds` (owner, group, candidate ref, closure, and `proposal_digest` checks remain enforced).
+   7. Fail closed at limits and on the unknown: `fixed here` (any non-`'approved'` write over an `'approved'` row raises `BrainError(REVISION_CONFLICT)` inside the transaction).
+   8. What actually left, and to whom: `not applicable` (internal default proposal state machine transition guard).
+   9. The world outside the daemon: `not applicable` (pure SQLite transaction inside `brain.db`).
+   10. Evidence and oracles: `fixed here` (`test_sp4_4_stage2_codex_r2_fixes` tests both `'pending_review'` and `'rejected'` writes using identical `proposal_id` + `approval_id`; `M22` killed).
+   11. The document agrees with itself: `fixed here` (§1 LOC and §3.2 `M22` match `_skill_queries.py`).
+
+### Minor Note (Lens 4, Lens 7: Strict `_require_str` validation for explicit `owner_id` & `store_id` in payload parsers)
+1. **Invariant:** Explicit `owner_id` and `store_id` keys in operator promotion JSON payloads must pass strict non-empty `str` validation before ownership comparison rather than being coerced via `str(...)`.
+2. **Sibling sweep:** Audited `manifest_from_payload` and `default_proposal_from_payload` in `_skill_promotion_operator.py`: replaced `str(payload.get("owner_id", owner_id))` in both functions and `str(payload.get("store_id", store_id))` in `manifest_from_payload` with `_require_str(payload, ...)` when key is present (rejecting `None`, `""`, or `int` with `ErrorCode.INVALID_INPUT` while preserving `IDENTITY_MISMATCH` on valid differing strings). Verified `test_sp4_4_stage2_codex_r2_fixes` and mutant `M23` (`fixed here`).
+3. **Lens table:**
+   1. Crash between two durable steps: `holds` (pure pre-mutation JSON validation).
+   2. Restore, rollback and migration rewind state: `holds` (stateless input check).
+   3. Old binaries, old data, version fences: `holds` (omitted `owner_id` / `store_id` defaults cleanly to authenticated context values).
+   4. Every path to the same invariant: `fixed here` (`manifest_from_payload` and `default_proposal_from_payload` validate explicit identity keys uniformly with `_require_str`).
+   5. Concurrency, shutdown and cutoffs: `holds` (constant-time local check).
+   6. Authority, identity and scope: `fixed here` (prevents `None`/`int` type-coerced `owner_id` / `store_id` values from entering `CanonicalPromotionManifest` or `DefaultSwitchProposal`).
+   7. Fail closed at limits and on the unknown: `fixed here` (empty or non-string `owner_id` / `store_id` raises `BrainError(INVALID_INPUT)`).
+   8. What actually left, and to whom: `not applicable` (inbound payload parser before approval challenge/commit).
+   9. The world outside the daemon: `not applicable` (in-memory dict parsing only).
+   10. Evidence and oracles: `fixed here` (`test_sp4_4_stage2_codex_r2_fixes` verifies `None`, `""`, and `123` on `owner_id` and `store_id`; `M23` killed).
+   11. The document agrees with itself: `fixed here` (§1 LOC and §3.2 `M23` agree cleanly).

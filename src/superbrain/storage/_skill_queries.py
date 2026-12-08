@@ -548,13 +548,14 @@ class SkillPromotionStoreMixin:
             "FROM skill_default_proposals WHERE proposal_id = ?", (rec.proposal_id,),
         ).fetchone()
         if cur is not None and (tuple(cur[:14]) != (*params[1:14], params[21]) or (
-            str(cur[14]) == "approved" and str(cur[15] or "") != str(params[23] or "")
+            str(cur[14]) == "approved" and (rec.status != "approved" or str(cur[15] or "") != str(params[23] or ""))
         )):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_conflict")
         conn.execute(
             f"INSERT INTO skill_default_proposals ({DEFAULT_PROP_COLS}) VALUES ({', '.join('?' * 26)}) "
-            "ON CONFLICT(proposal_id) DO UPDATE SET status = excluded.status, "
-            "approval_id = excluded.approval_id, updated_at = excluded.updated_at", params,
+            "ON CONFLICT(proposal_id) DO UPDATE SET status = CASE WHEN skill_default_proposals.status = 'approved' "
+            "THEN 'approved' ELSE excluded.status END, approval_id = excluded.approval_id, "
+            "updated_at = excluded.updated_at", params,
         )
 
     def tx_transition_variant_dormancy(

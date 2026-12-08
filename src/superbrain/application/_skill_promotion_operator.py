@@ -157,8 +157,11 @@ def _require_str(raw: Mapping[str, JsonValue], key: str) -> str:
 
 
 def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, JsonValue]) -> CanonicalPromotionManifest:
-    if str(payload.get("owner_id", owner_id)) != owner_id:
+    if "owner_id" in payload and _require_str(payload, "owner_id") != owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "manifest owner_id mismatch")
+    resolved_store_id = _require_str(payload, "store_id") if "store_id" in payload else store_id
+    if not isinstance(resolved_store_id, str) or not resolved_store_id:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid store_id: expected non-empty str")
     if "target_scope" in payload and payload.get("target_scope") != "owner":
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid_target_scope")
     raw_items = payload.get("items")
@@ -180,7 +183,7 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
         )
     return CanonicalPromotionManifest(
         schema_version=_require_non_bool_int(payload.get("schema_version", 1), label="schema_version"),
-        store_id=str(payload.get("store_id", store_id)),
+        store_id=resolved_store_id,
         owner_id=owner_id,
         source_repo_id=_require_str(payload, "source_repo_id"),
         target_scope="owner",
@@ -189,7 +192,7 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
 
 
 def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue]) -> DefaultSwitchProposal:
-    if str(payload.get("owner_id", owner_id)) != owner_id:
+    if "owner_id" in payload and _require_str(payload, "owner_id") != owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "proposal owner_id mismatch")
     raw_cfg = payload.get("threshold_config")
     cfg = DefaultThresholdConfig()
@@ -319,6 +322,8 @@ def commit_operator_promotion_op(
 ) -> dict[str, JsonValue]:
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != owner_id:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
+    if verified_proof is not None and not isinstance(verified_proof, VerifiedOperatorPromotionProof):
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: forged operator proof")
     op_proof = verified_proof if isinstance(verified_proof, VerifiedOperatorPromotionProof) else None
     cas_store = cast(StoreCasTxPort, store)
     var_policy = cast(PolicyVariantAuthorityPort, policy)

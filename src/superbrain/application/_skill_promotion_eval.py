@@ -500,19 +500,55 @@ def check_scripted_risk_agreement(
             raise BrainError(ErrorCode.INVALID_INPUT, f"unactivated_scripted_resource{suffix}")
 
 
+_OPERATOR_PROOF_SEAL = object()
+
+
 class VerifiedOperatorPromotionProof:
-    """Package-internal proof minted after ``OperatorService.verify_pending`` checks a signature."""
+    """Opaque proof minted exclusively by ``OperatorService`` after ``verify_pending``."""
 
-    __slots__ = ("_nonce", "_signer_id", "_channel")
+    __slots__ = ("_seal", "_msg_bytes", "_signer_id", "_channel")
+    _seal: object
+    _msg_bytes: bytes
+    _signer_id: str
+    _channel: ApprovalChannel
 
-    def __init__(self, *, _nonce: str, _signer_id: str, _channel: ApprovalChannel) -> None:
-        self._nonce = _nonce
-        self._signer_id = _signer_id
-        self._channel = _channel
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "caller-forged operator proof")
+
+    @classmethod
+    def _mint(
+        cls,
+        *,
+        seal: object,
+        approval: ApprovalMessage,
+        signer_id: str,
+        channel: ApprovalChannel,
+    ) -> VerifiedOperatorPromotionProof:
+        if seal is not _OPERATOR_PROOF_SEAL:
+            raise BrainError(ErrorCode.UNAUTHENTICATED, "caller-forged operator proof")
+        obj = object.__new__(cls)
+        obj._seal = seal
+        obj._msg_bytes = approval.canonical_bytes()
+        obj._signer_id = signer_id
+        obj._channel = channel
+        return obj
 
     def matches(self, *, approval: ApprovalMessage, signer_id: str, channel: ApprovalChannel) -> bool:
-        """Return True iff the proof binds this exact approval nonce, signer, and channel."""
-        return self._nonce == approval.nonce and self._signer_id == signer_id and self._channel is channel
+        """Return True iff sealed and bound to the exact canonical approval message, signer, and channel."""
+        return (
+            self._seal is _OPERATOR_PROOF_SEAL
+            and self._msg_bytes == approval.canonical_bytes()
+            and self._signer_id == signer_id
+            and self._channel is channel
+        )
+
+
+def _mint_verified_operator_proof(
+    *, approval: ApprovalMessage, signer_id: str, channel: ApprovalChannel
+) -> VerifiedOperatorPromotionProof:
+    return VerifiedOperatorPromotionProof._mint(
+        seal=_OPERATOR_PROOF_SEAL, approval=approval, signer_id=signer_id, channel=channel
+    )
 
 
 def verify_approval_signature(
@@ -535,7 +571,13 @@ def verify_approval_signature(
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: signer_revoked")
     if signer.channel is not channel:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: signer channel mismatch")
-    if operator_proof is not None and operator_proof.matches(approval=approval, signer_id=signer_id, channel=channel):
+    if operator_proof is not None:
+        if not isinstance(operator_proof, VerifiedOperatorPromotionProof) or not operator_proof.matches(
+            approval=approval, signer_id=signer_id, channel=channel
+        ):
+            raise BrainError(
+                ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: forged or mismatched operator proof"
+            )
         return
     if channel in (ApprovalChannel.SSH_KEY, ApprovalChannel.SSH_SK, ApprovalChannel.SSH_SK_VERIFIED):
         if ssh_verifier is None:
