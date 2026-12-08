@@ -116,11 +116,11 @@ def resolve_task_session_binding(store: Store, *, task_id: str) -> TaskBindingIn
         owner_id, repo_id, checkout_id = str(trow[0]), str(trow[1]), str(trow[2])
         sref = None if trow[3] is None else str(trow[3])
         if sref is None and has_table(conn, "session_task_events"):
-            erow = conn.execute(
-                "SELECT session_ref FROM session_task_events WHERE task_id = ? LIMIT 1", (task_id,)
-            ).fetchone()
-            if erow is not None:
-                sref = str(erow[0])
+            erows = conn.execute(
+                "SELECT DISTINCT session_ref FROM session_task_events WHERE task_id = ? LIMIT 2", (task_id,)
+            ).fetchall()
+            if len(erows) == 1:
+                sref = str(erows[0][0])
         if sref is None:
             return None
         srow = conn.execute(
@@ -440,6 +440,11 @@ def list_pending_auto_review_tasks(
             "LEFT JOIN skill_review_markers AS m ON m.task_id = t.task_id "
             "LEFT JOIN skill_review_slots AS sr ON sr.task_id = t.task_id "
             "WHERE s.state IN ('ended', 'in_progress_unknown') AND m.task_id IS NULL "
+            "AND s.repo_id = t.repo_id AND s.checkout_id = t.checkout_id "
+            "AND (t.holder_principal IS NULL OR t.holder_principal = s.principal_id) "
+            "AND (t.holder_session_ref IS NOT NULL OR ("
+            "SELECT COUNT(DISTINCT ste2.session_ref) FROM session_task_events AS ste2 "
+            "WHERE ste2.task_id = t.task_id) = 1) "
             "AND (sr.task_id IS NULL OR (sr.active_job_id IS NULL AND ("
             "sr.last_terminal_outcome IS NULL OR ("
             "sr.last_terminal_outcome = 'discarded' AND sr.last_window_no < 2)))) "

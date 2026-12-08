@@ -278,6 +278,7 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
         checkout_id: str,
         now: datetime,
         target_profile: RecipientProfile | None = None,
+        principal_id: str | None = None,
     ) -> tuple[PendingSeamCandidate, ...]:
         return sseam.query_checkout_pending_seam_candidates(
             self._store,
@@ -287,6 +288,7 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
             checkout_id=checkout_id,
             now=now,
             target_profile=target_profile,
+            principal_id=principal_id,
         )
 
     def next_skill_revision_numbers(self, *, family_id: str) -> tuple[int, int]:

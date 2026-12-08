@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 from superbrain.adapters.os import os_adapters
 from superbrain.composition._daemon_handoff_factory import (
     build_default_handoff_domain,
@@ -27,6 +29,7 @@ from superbrain.core._kernel_approval import (
     policy_change_subject_id,
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
@@ -1327,5 +1330,832 @@ def test_sp4_3_prepare_task_latency_budget_and_blocked_fallback(trusted_tmp: Pat
         assert res_clean["ok"] is True
         assert "skill_review_pending" not in res_clean["data"]["degraded_codes"]
         assert res_clean["data"].get("skill_review") is None
+    finally:
+        rt.close()
+
+
+def test_sp4_3_prepare_task_acl_principal_checkout_and_ambiguous_session_isolation(trusted_tmp: Path) -> None:
+    """Finding 1: newer cross-principal/unreadable/ambiguous tasks & cross-chk markers stay isolated."""
+    from superbrain.core.kernel import ObjectRef
+    from superbrain.ports.continuity import SessionState
+    from superbrain.storage._skill_review_provenance import has_source_read_acl
+    from superbrain.storage._skill_review_store import (
+        list_pending_auto_review_tasks,
+        resolve_task_session_binding,
+    )
+    from superbrain.storage.skill_review import SkillReviewStoreAdapter
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-3-f1-isolation"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-3-f1-iso")
+    try:
+        chk1_dir = trusted_tmp / "chk-f1-1"
+        chk1_dir.mkdir(parents=True)
+        chk2_dir = trusted_tmp / "chk-f1-2"
+        chk2_dir.mkdir(parents=True)
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="mach-1")
+        ws1 = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-f1",
+            checkout_dir=chk1_dir,
+            remote="https://github.example/dan/repo-transport-a.git",
+        )
+        ws2 = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-f1-chk2",
+            checkout_dir=chk2_dir,
+            remote="https://github.example/dan/repo-transport-a.git",
+        )
+        assert ws1.repo_id == ws2.repo_id and ws1.checkout_id != ws2.checkout_id
+        rt.policy.set_repo_policy(
+            ws1.repo_id, provider_egress_enabled=True, manual_submission_enabled=True, post_session_review_enabled=True
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws1.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+        fp = rcpt.fingerprint
+        other_cred = seed_principal_and_credential(
+            rt.policy, owner_id=cred.principal.owner_id, harness_id="codex", machine_id="mach-f1-2"
+        )
+
+        # 1a. Seed caller's task FIRST, then newer cross-principal task SECOND (newer updated_at wins ORDER BY!)
+        t_mine = f"task-mine-{new_id()}"
+        s_mine = _seed_ended_task_with_exposure(
+            rt,
+            clock,
+            cred=cred,
+            ws=ws1,
+            fp=fp,
+            task_id=t_mine,
+            raw_sid="RAW-F1-MINE",
+            stream="st-f1-mine",
+            signal_tag="mine",
+            principal=cred.principal,
+        )
+        clock.advance(dt.timedelta(seconds=30))
+        t_other_newer = f"task-other-newer-{new_id()}"
+        _seed_ended_task_with_exposure(
+            rt,
+            clock,
+            cred=cred,
+            ws=ws1,
+            fp=fp,
+            task_id=t_other_newer,
+            raw_sid="RAW-F1-OTH",
+            stream="st-f1-oth",
+            signal_tag="othnew",
+            principal=other_cred.principal,
+        )
+
+        # Direct ACL check must reject cross-principal event even in same repo/checkout
+        oth_ev_row = rt.store._db.execute(
+            "SELECT e.event_id, e.payload_digest FROM session_task_events AS ste "
+            "JOIN capture_events AS e ON e.event_id = ste.event_id WHERE ste.task_id = ?",
+            (t_other_newer,),
+        ).fetchone()
+        assert oth_ev_row is not None
+        oth_ref = ObjectRef(kind="event", id=str(oth_ev_row[0]), revision=1, digest=str(oth_ev_row[1]))
+        assert (
+            has_source_read_acl(
+                rt.store,
+                rt.policy,
+                cred.principal,
+                owner_id=cred.principal.owner_id,
+                repo_id=ws1.repo_id,
+                checkout_id=ws1.checkout_id,
+                source_ref=oth_ref,
+            )
+            is False
+        )
+        # Cross-checkout ACL check on caller's own event must also reject when checkout_id differs
+        mine_ev_row = rt.store._db.execute(
+            "SELECT e.event_id, e.payload_digest FROM session_task_events AS ste "
+            "JOIN capture_events AS e ON e.event_id = ste.event_id WHERE ste.task_id = ?",
+            (t_mine,),
+        ).fetchone()
+        assert mine_ev_row is not None
+        mine_ref = ObjectRef(kind="event", id=str(mine_ev_row[0]), revision=1, digest=str(mine_ev_row[1]))
+        assert (
+            has_source_read_acl(
+                rt.store,
+                rt.policy,
+                cred.principal,
+                owner_id=cred.principal.owner_id,
+                repo_id=ws2.repo_id,
+                checkout_id=ws2.checkout_id,
+                source_ref=mine_ref,
+            )
+            is False
+        )
+
+        # Even though t_other_newer is newer, caller cred receives t_mine
+        domain = build_default_handoff_domain(
+            rt=rt, clock=clock, writer_epoch=rt.lease.epoch, host_receipt=rcpt, current_fingerprint=fp
+        )
+        assert domain is not None
+        bridge = KernelBridge(store=rt.store, policy=rt.policy, clock=clock, writer_epoch=rt.lease.epoch, domain=domain)
+        rt.policy.set_repo_policy(
+            ws1.repo_id, provider_egress_enabled=True, manual_submission_enabled=True, post_session_review_enabled=False
+        )
+        rt.store.reconcile_policy()
+        prep_mine = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "prepare_task",
+            {
+                "workspace_id": ws1.repo_id,
+                "checkout_id": ws1.checkout_id,
+                "description": "F1a",
+                "idempotency_key": "sp4-3-prep-f1a-01",
+            },
+            scope=Scope(ws1.repo_id, ws1.checkout_id),
+        )
+        assert prep_mine["ok"] is True
+        assert prep_mine["data"]["skill_review"]["task_id"] == t_mine
+        assert [r["id"] for r in prep_mine["data"]["skill_review"]["material_refs"]] == [mine_ref.id]
+
+        # 1b. When caller's task has ONLY unreadable events (exposed_events non-empty, readable_exposed=())
+        # even with manual_submission=False (blocked_by_policy), cred must NOT see skill_review_pending!
+        # Register a 3rd repo/checkout where capture_events belong to other_cred (unreadable!)
+        chk3_dir = trusted_tmp / "chk-f1-3"
+        chk3_dir.mkdir(parents=True)
+        ws3 = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-f1-blk",
+            checkout_dir=chk3_dir,
+            remote="https://github.example/dan/repo-f1-blk.git",
+        )
+        rt.policy.set_repo_policy(
+            ws3.repo_id, provider_egress_enabled=True, manual_submission_enabled=False, post_session_review_enabled=True
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=cred.principal.owner_id, repo_id=ws3.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        t_unread_only = f"task-unread-{new_id()}"
+        _seed_ended_task_with_exposure(
+            rt,
+            clock,
+            cred=cred,
+            ws=ws3,
+            fp=fp,
+            task_id=t_unread_only,
+            raw_sid="RAW-F1-UNREAD",
+            stream="st-f1-unr",
+            signal_tag="unr",
+            principal=other_cred.principal,
+        )
+        # Re-attribute session/task holder to cred while capture_events stay owned by other_cred -> 0 readable events!
+        with rt.store._immediate() as db:
+            db.execute(
+                "UPDATE sessions SET principal_id = ? WHERE repo_id = ? AND checkout_id = ?",
+                (cred.principal.principal_id, ws3.repo_id, ws3.checkout_id),
+            )
+            db.execute(
+                "UPDATE tasks SET holder_principal = ? WHERE task_id = ?",
+                (cred.principal.principal_id, t_unread_only),
+            )
+        prep_unr_blk = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "prepare_task",
+            {
+                "workspace_id": ws3.repo_id,
+                "checkout_id": ws3.checkout_id,
+                "description": "F1b",
+                "idempotency_key": "sp4-3-prep-f1b-01",
+            },
+            scope=Scope(ws3.repo_id, ws3.checkout_id),
+        )
+        assert prep_unr_blk["ok"] is True
+        assert "skill_review_pending" not in prep_unr_blk["data"]["degraded_codes"]
+        assert prep_unr_blk["data"].get("skill_review") is None
+        # Even if pending_row existed with blocked_by_policy=1, unreadable exposed_events fail closed
+        svc_f1_pre = _build_svc(rt, clock, rcpt, fp)
+        s_unr_row = rt.store._db.execute(
+            "SELECT holder_session_ref FROM tasks WHERE task_id = ?", (t_unread_only,)
+        ).fetchone()
+        assert s_unr_row is not None
+        s_unr = str(s_unr_row[0])
+        svc_f1_pre._review_store.upsert_pending_review(
+            task_id=t_unread_only,
+            owner_id=cred.principal.owner_id,
+            repo_id=ws3.repo_id,
+            checkout_id=ws3.checkout_id,
+            session_ref=str(s_unr),
+            source_window_digest="sha256:" + ("0" * 64),
+            reason="blocked_by_policy",
+            material_refs=(),
+            blocked_by_policy=True,
+            now=clock.now(),
+        )
+        prep_unr_pend = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "prepare_task",
+            {
+                "workspace_id": ws3.repo_id,
+                "checkout_id": ws3.checkout_id,
+                "description": "F1b pending row",
+                "idempotency_key": "sp4-3-prep-f1b-02",
+            },
+            scope=Scope(ws3.repo_id, ws3.checkout_id),
+        )
+        assert prep_unr_pend["ok"] is True
+        assert "skill_review_pending" not in prep_unr_pend["data"]["degraded_codes"]
+        assert prep_unr_pend["data"].get("skill_review") is None
+        # Also verify non-empty exposed_events with ACL denied + manual_submission=False stays suppressed
+        import unittest.mock as _mock
+
+        t_acl_exp = f"task-acl-exp-{new_id()}"
+        _seed_ended_task_with_exposure(
+            rt,
+            clock,
+            cred=cred,
+            ws=ws3,
+            fp=fp,
+            task_id=t_acl_exp,
+            raw_sid="RAW-F1-ACLEXP",
+            stream="st-f1-aclexp",
+            signal_tag="aclexp",
+            principal=cred.principal,
+        )
+        with _mock.patch.object(SkillReviewStoreAdapter, "has_source_read_acl", return_value=False):
+            prep_acl_exp = _dispatch(
+                bridge,
+                rt,
+                cred,
+                "prepare_task",
+                {
+                    "workspace_id": ws3.repo_id,
+                    "checkout_id": ws3.checkout_id,
+                    "description": "F1b exposed ACL denied",
+                    "idempotency_key": "sp4-3-prep-f1b-03",
+                },
+                scope=Scope(ws3.repo_id, ws3.checkout_id),
+            )
+        assert prep_acl_exp["ok"] is True
+        assert "skill_review_pending" not in prep_acl_exp["data"]["degraded_codes"]
+        assert prep_acl_exp["data"].get("skill_review") is None
+        # Positive twin: when t_acl_exp's exposed events are readable, blocked_by_policy surfaces without material_refs
+        prep_acl_pos = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "prepare_task",
+            {
+                "workspace_id": ws3.repo_id,
+                "checkout_id": ws3.checkout_id,
+                "description": "F1b positive twin",
+                "idempotency_key": "sp4-3-prep-f1b-04",
+            },
+            scope=Scope(ws3.repo_id, ws3.checkout_id),
+        )
+        assert prep_acl_pos["ok"] is True
+        assert "skill_review_pending" in prep_acl_pos["data"]["degraded_codes"]
+        assert prep_acl_pos["data"]["skill_review"]["reason"] == "blocked_by_policy"
+        assert "material_refs" not in prep_acl_pos["data"]["skill_review"]
+
+        # 1c. Cross-checkout marker isolation on ws1 vs ws2 (same repo_id, different checkout_id)
+        svc_f1 = _build_svc(rt, clock, rcpt, fp)
+        t_chk1_mark = f"task-chk1-mark-{new_id()}"
+        with rt.store._immediate() as db:
+            db.execute(
+                "INSERT INTO skill_review_markers "
+                "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+                "marker_kind, job_id, restore_epoch, recorded_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'history_unknown', NULL, 0, ?)",
+                (
+                    t_chk1_mark,
+                    cred.principal.owner_id,
+                    ws1.repo_id,
+                    ws1.checkout_id,
+                    s_mine,
+                    cred.principal.principal_id,
+                    "2026-12-07T10:10:00Z",
+                ),
+            )
+        codes_chk2, _ = svc_f1.query_prepare_task_seam(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws2.repo_id,
+            checkout_id=ws2.checkout_id,
+            task_id=t_chk1_mark,
+            now=clock.now(),
+            principal=cred.principal,
+        )
+        assert "skill_review_history_unknown" not in codes_chk2
+        codes_other_p, _ = svc_f1.query_prepare_task_seam(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws1.repo_id,
+            checkout_id=ws1.checkout_id,
+            task_id=t_chk1_mark,
+            now=clock.now(),
+            principal=other_cred.principal,
+        )
+        assert "skill_review_history_unknown" not in codes_other_p
+        # Positive twin: matching owner/repo/checkout/principal sees marker degraded code
+        codes_chk1, _ = svc_f1.query_prepare_task_seam(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws1.repo_id,
+            checkout_id=ws1.checkout_id,
+            task_id=t_chk1_mark,
+            now=clock.now(),
+            principal=cred.principal,
+        )
+        assert "skill_review_history_unknown" in codes_chk1
+
+        # 1d. Ambiguous multi-session task (holder_session_ref IS NULL + 2 distinct session_refs) fails closed
+        t_ambig = f"task-ambig-{new_id()}"
+        sessions = SessionStore(rt.store, rt.policy)
+        sess_a1 = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws2.repo_id,
+            checkout_id=ws2.checkout_id,
+            harness_id="claude-code",
+            raw_session_id="RAW-AMB-1",
+            now=clock.now(),
+        )
+        sess_a2 = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws2.repo_id,
+            checkout_id=ws2.checkout_id,
+            harness_id="claude-code",
+            raw_session_id="RAW-AMB-2",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=t_ambig,
+            repo_id=ws2.repo_id,
+            checkout_id=ws2.checkout_id,
+            session_ref=sess_a1.session_ref,
+            now=clock.now(),
+        )
+        seg_a1 = sessions.open_or_switch_segment(
+            session_ref=sess_a1.session_ref, checkout_id=ws2.checkout_id, profile=fp.recipient_profile, now=clock.now()
+        )
+        seg_a2 = sessions.open_or_switch_segment(
+            session_ref=sess_a2.session_ref, checkout_id=ws2.checkout_id, profile=fp.recipient_profile, now=clock.now()
+        )
+        record_material_event(
+            rt, clock, cred_principal_id=cred.principal.principal_id, ws=ws2,
+            session_ref=sess_a1.session_ref, task_id=t_ambig, segment_id=seg_a1.segment_id,
+            stream="st-amb-1", seq=1, signal_tag="amb1",
+        )
+        clock.advance(dt.timedelta(seconds=1))
+        with rt.store._immediate() as db:
+            db.execute(
+                "UPDATE continuity_refresh_state SET session_ref = ? WHERE task_id = ?",
+                (sess_a2.session_ref, t_ambig),
+            )
+        record_material_event(
+            rt, clock, cred_principal_id=cred.principal.principal_id, ws=ws2,
+            session_ref=sess_a2.session_ref, task_id=t_ambig, segment_id=seg_a2.segment_id,
+            stream="st-amb-2", seq=1, signal_tag="amb2",
+        )
+        with rt.store._immediate() as db:
+            db.execute("UPDATE tasks SET holder_session_ref = NULL WHERE task_id = ?", (t_ambig,))
+            db.execute(
+                "UPDATE sessions SET state = ? WHERE session_ref IN (?, ?)",
+                (SessionState.ENDED.value, sess_a1.session_ref, sess_a2.session_ref),
+            )
+        distinct_srefs = rt.store._db.execute(
+            "SELECT COUNT(DISTINCT session_ref) FROM session_task_events WHERE task_id = ?", (t_ambig,)
+        ).fetchone()[0]
+        assert int(distinct_srefs) == 2
+        assert resolve_task_session_binding(rt.store, task_id=t_ambig) is None
+        auto_rows = list_pending_auto_review_tasks(rt.store, limit=32)
+        assert all(row[0] != t_ambig for row in auto_rows)
+        cands_ws2 = SkillReviewStoreAdapter(rt.store, rt.policy).query_checkout_pending_seam_candidates(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws2.repo_id,
+            checkout_id=ws2.checkout_id,
+            now=clock.now(),
+            target_profile=fp.recipient_profile,
+        )
+        assert all(c.task_id != t_ambig for c in cands_ws2)
+        prep_ambig = _dispatch(
+            bridge,
+            rt,
+            cred,
+            "prepare_task",
+            {
+                "workspace_id": ws2.repo_id,
+                "checkout_id": ws2.checkout_id,
+                "description": "F1d",
+                "idempotency_key": "sp4-3-prep-f1d-01",
+            },
+            scope=Scope(ws2.repo_id, ws2.checkout_id),
+        )
+        assert prep_ambig["ok"] is True
+        assert "skill_review_pending" not in prep_ambig["data"]["degraded_codes"]
+    finally:
+        rt.close()
+
+
+def test_sp4_3_recipient_approval_revocation_survives_policy_restore_and_missing_live(trusted_tmp: Path) -> None:
+    """Finding 2: revoked skill_review_recipient_approvals survive normal, chained, & missing/corrupt policy restore."""
+    from superbrain.ports.continuity import RecipientProfile
+    from tests.support.sp4_review_input_fixtures import (
+        ACCOUNT_SECONDARY,
+        PROVIDER_ANTHROPIC,
+        make_profile,
+    )
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-3-f2-restore"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-3-f2")
+    store_id = rt.store.store_id
+    target_prof: RecipientProfile = make_profile(
+        provider_endpoint_digest=PROVIDER_ANTHROPIC, account_digest=ACCOUNT_SECONDARY
+    )
+    try:
+        cred, ws, rcpt, fp = _setup_workspace(rt, clock, trusted_tmp / "chk-f2", cap=20)
+        # Backup B0 BEFORE approval exists (and BEFORE table is populated)
+        bkp_b0 = create_policy_backup(rt.policy, os_, clock.now())
+        clock.advance(dt.timedelta(seconds=5))
+
+        # Approve recipient A1 -> Backup B1 -> Revoke A1
+        rt.policy.set_skill_review_recipient_approval(
+            approval_id="appr-f2-a1",
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_prof,
+            approved=True,
+            revoked=False,
+            now=clock.now(),
+        )
+        bkp_b1 = create_policy_backup(rt.policy, os_, clock.now())
+        clock.advance(dt.timedelta(seconds=5))
+        assert (
+            rt.policy.revoke_skill_review_recipient_approval(
+                approval_id="appr-f2-a1",
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                now=clock.now(),
+            )
+            is True
+        )
+
+        # Positive task exposed only on target_prof (distinct from host fingerprint fp)
+        sessions = SessionStore(rt.store, rt.policy)
+        sess_tgt = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=target_prof.harness_id,
+            raw_session_id="RAW-F2-TGT",
+            now=clock.now(),
+        )
+        t_tgt = f"task-f2-tgt-{new_id()}"
+        sessions.ensure_task_handoff(
+            task_id=t_tgt,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            session_ref=sess_tgt.session_ref,
+            now=clock.now(),
+        )
+        seg_tgt = sessions.open_or_switch_segment(
+            session_ref=sess_tgt.session_ref, checkout_id=ws.checkout_id, profile=target_prof, now=clock.now()
+        )
+        record_material_event(
+            rt, clock, cred_principal_id=cred.principal.principal_id, ws=ws,
+            session_ref=sess_tgt.session_ref, task_id=t_tgt, segment_id=seg_tgt.segment_id,
+            stream="st-f2-tgt", seq=1, signal_tag="f2",
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess_tgt.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id, task_id=t_tgt,
+            producer_stream="st-f2-end",
+            event=CaptureEventRecord(
+                event_id="evt-f2-end", producer_stream="st-f2-end", sequence=90,
+                harness_id=target_prof.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                payload={"summary": "ended"}, session_ref=sess_tgt.session_ref,
+            ),
+            now=clock.now(),
+        )
+        assert ACCOUNT_SECONDARY != fp.recipient_profile.account_digest
+    finally:
+        rt.close()
+
+    # 2a. Restore B1 directly -> revoked A1 MUST NOT resurrect
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp_b1, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+    rt2 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        assert (
+            rt2.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, target_profile=target_prof
+            )
+            is None
+        )
+        rt2.policy.unlock_skill_review_accounting_lock(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            utc_day=_BASE_TIME.strftime("%Y-%m-%d"),
+            actor=cred.principal.owner_id,
+        )
+        rt2.store.reconcile_policy()
+        svc2 = _build_svc(rt2, clock, _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now()), fp)
+        adm_rev = svc2.trigger_post_session_review(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            task_id=t_tgt,
+            session_ref=rt2.store._db.execute(
+                "SELECT holder_session_ref FROM tasks WHERE task_id = ?", (t_tgt,)
+            ).fetchone()[0],
+            principal=cred.principal,
+        )
+        assert adm_rev.admitted is False and adm_rev.reason_code == "no_valid_recipient"
+    finally:
+        rt2.close()
+
+    # 2b. Chained restore: restore B0 (before table/approval) then restore B1 -> revocation MUST STILL hold!
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        restore_policy(
+            root, lease, os_, bkp_b0, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        restore_policy(
+            root, lease, os_, bkp_b1, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+    rt3 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        assert (
+            rt3.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, target_profile=target_prof
+            )
+            is None
+        )
+    finally:
+        rt3.close()
+
+    # 2c. Missing live_policy_db on restore of B1 -> fail-closed: active approval in B1 must be invalidated!
+    clock.advance(dt.timedelta(seconds=5))
+    with maintenance_lease(root_path, os_) as (root, lease):
+        root.policy_db.unlink()
+        restore_policy(
+            root,
+            lease,
+            os_,
+            bkp_b1,
+            store_id=store_id,
+            now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+            allow_corrupt_live=True,
+        )
+    rt4 = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        assert (
+            rt4.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id, repo_id=ws.repo_id, target_profile=target_prof
+            )
+            is None
+        )
+        # Positive twin: fresh non-revoked approval A2 after restore succeeds cleanly
+        rt4.policy.set_skill_review_recipient_approval(
+            approval_id="appr-f2-a2",
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_prof,
+            approved=True,
+            revoked=False,
+            now=clock.now(),
+        )
+        found_a2 = rt4.policy.find_skill_review_recipient_approval(
+            owner_id=cred.principal.owner_id, repo_id=ws.repo_id, target_profile=target_prof
+        )
+        assert found_a2 is not None and found_a2.approval_id == "appr-f2-a2" and found_a2.revoked is False
+    finally:
+        rt4.close()
+
+
+def test_sp4_3_tx_commit_terminal_retry_fences_result_and_settlement(trusted_tmp: Path) -> None:
+    """Finding 3: terminal retry of tx_commit_review_candidate enforces epoch, lease, result_ref, & settlement."""
+    from dataclasses import replace
+
+    from superbrain.application._skill_review_commit_prep import prepare_candidate_commit_payload
+    from superbrain.application._skill_review_context import build_live_context, to_review_candidate_item
+    from superbrain.application.privacy import PrivacyFilter
+    from superbrain.core.kernel import JobLease
+    from superbrain.domain.improvement import parse_review_output_v1, prepare_review_job
+    from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+    from superbrain.storage.skill_review import SkillReviewStoreAdapter
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_path = trusted_tmp / "sp4-3-f3-retry"
+    rt = open_kernel_job_runtime(root_path, os_, role="sp4-3-f3")
+    try:
+        cred, ws, rcpt, fp = _setup_workspace(rt, clock, trusted_tmp / "chk-f3", cap=20)
+        t_ok = f"task-f3-{new_id()}"
+        s_ok = _seed_ended_task_with_exposure(
+            rt, clock, cred=cred, ws=ws, fp=fp, task_id=t_ok, raw_sid="RAW-F3", stream="st-f3", signal_tag="f3"
+        )
+        raw_out = canonical_json({
+            "schema_version": REVIEW_OUTPUT_VERSION,
+            "outcome": "candidate",
+            "cost_usd": "0.14",
+            "candidate": {
+                "kind": "draft",
+                "title": "F3 Terminal Retry Skill",
+                "when_to_use": "When testing terminal commit retry fences",
+                "procedure": "1. Verify lease, epoch, result_ref, settlement",
+                "pitfalls": "Avoid returning unverified terminal success",
+                "verification": "Mismatch raises REVISION_CONFLICT",
+            },
+        })
+        runner = _MockReviewRunner([_RunnerStep(raw_out)])
+        svc = _build_svc(rt, clock, rcpt, fp, runner=runner)
+        adm = svc.trigger_post_session_review(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            task_id=t_ok,
+            session_ref=s_ok,
+            principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+        # Compute matching ReviewSkillCommitPayload BEFORE execution commits revision 1
+        adapter = SkillReviewStoreAdapter(rt.store, rt.policy)
+        win_pre = adapter.read_window_by_job(adm.job_id)
+        assert win_pre is not None
+        snap = adapter.load_task_provenance(
+            task_id=win_pre.task_id,
+            session_ref=win_pre.session_ref,
+            owner_id=win_pre.owner_id,
+            repo_id=win_pre.repo_id,
+            checkout_id=win_pre.checkout_id,
+            now=clock.now(),
+        )
+        assert snap.session_record is not None
+        live = build_live_context(
+            win=win_pre,
+            snap=snap,
+            session_record=snap.session_record,
+            principal=cred.principal,
+            policy=rt.policy,
+            review_store=adapter,
+            host_receipt=rcpt,
+            current_fingerprint=fp,
+            registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+            max_receipt_age_s=7 * 86_400,
+            now=clock.now(),
+        )
+        prep = prepare_review_job(live=live, candidates=tuple(to_review_candidate_item(c) for c in snap.candidates))
+        assert prep.job is not None
+        parsed = parse_review_output_v1(raw_out)
+        _ep_id, commit_payload = prepare_candidate_commit_payload(
+            parsed=parsed,
+            win=win_pre,
+            prepared_job=prep.job,
+            skill_store=SkillStore(rt.store, rt.policy),
+            review_store=adapter,
+            policy=rt.policy,
+            privacy_filter=PrivacyFilter(),
+            now=clock.now(),
+        )
+
+        out = svc.execute_review_job(job_id=adm.job_id)
+        assert out.window_status == "succeeded_draft" and out.result_ref is not None
+        ks, _ = svc._ensure_kernel()
+        win = adapter.read_window_by_job(adm.job_id)
+        assert win is not None
+        jrow = ks.transact(lambda tx: tx.read_job(adm.job_id))
+        assert jrow is not None and jrow.lease_id is not None and jrow.writer_epoch == rt.lease.epoch
+        exact_lease = JobLease(
+            job_id=jrow.job_id,
+            attempt=jrow.attempt,
+            writer_epoch=jrow.writer_epoch,
+            lease_id=jrow.lease_id,
+        )
+
+        # 3a. Exact matching idempotent replay succeeds cleanly without creating duplicate episodes
+        commit_payload = replace(
+            commit_payload,
+            skill_id=out.result_ref.skill_id,
+            expected_revision_epoch=out.result_ref.revision_epoch,
+            expected_revision=out.result_ref.revision,
+            closure_digest=out.result_ref.digest,
+        )
+        ep_before = rt.store._db.execute("SELECT COUNT(*) FROM episodes WHERE task_id = ?", (t_ok,)).fetchone()[0]
+        replay_win, replay_ref, replay_eids = ks.transact(
+            lambda tx: adapter.tx_commit_review_candidate(
+                tx,
+                job_id=adm.job_id,
+                window_status="succeeded_draft",
+                episode_id=f"ep-replay-{new_id()}",
+                commit_payload=commit_payload,
+                expected_writer_epoch=rt.lease.epoch,
+                expected_lease=exact_lease,
+                spawned=True,
+                counted=True,
+                cost_usd="0.14",
+                now=clock.now(),
+            )
+        )
+        assert replay_win.status == "succeeded_draft" and replay_ref == out.result_ref
+        assert tuple(replay_eids) == tuple(out.evidence_ids)
+        ep_after = rt.store._db.execute("SELECT COUNT(*) FROM episodes WHERE task_id = ?", (t_ok,)).fetchone()[0]
+        assert ep_before == ep_after
+
+        # 3b. Stale expected_writer_epoch MUST raise REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_ep:
+            ks.transact(
+                lambda tx: adapter.tx_commit_review_candidate(
+                    tx,
+                    job_id=adm.job_id,
+                    window_status="succeeded_draft",
+                    episode_id=f"ep-bad-ep-{new_id()}",
+                    commit_payload=commit_payload,
+                    expected_writer_epoch=rt.lease.epoch + 1,
+                    expected_lease=exact_lease,
+                    spawned=True,
+                    counted=True,
+                    cost_usd="0.14",
+                    now=clock.now(),
+                )
+            )
+        assert exc_ep.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 3c. Missing / mismatched lease MUST raise REVISION_CONFLICT
+        for bad_lease in (None, replace(exact_lease, lease_id=new_id()), replace(exact_lease, attempt=99)):
+            with pytest.raises(BrainError) as exc_l:
+                ks.transact(
+                    lambda tx, bl=bad_lease: adapter.tx_commit_review_candidate(
+                        tx,
+                        job_id=adm.job_id,
+                        window_status="succeeded_draft",
+                        episode_id=f"ep-bad-lease-{new_id()}",
+                        commit_payload=commit_payload,
+                        expected_writer_epoch=rt.lease.epoch,
+                        expected_lease=bl,
+                        spawned=True,
+                        counted=True,
+                        cost_usd="0.14",
+                        now=clock.now(),
+                    )
+                )
+            assert exc_l.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 3d. Mismatched cost_usd / settlement MUST raise REVISION_CONFLICT
+        with pytest.raises(BrainError) as exc_cost:
+            ks.transact(
+                lambda tx: adapter.tx_commit_review_candidate(
+                    tx,
+                    job_id=adm.job_id,
+                    window_status="succeeded_draft",
+                    episode_id=f"ep-bad-cost-{new_id()}",
+                    commit_payload=commit_payload,
+                    expected_writer_epoch=rt.lease.epoch,
+                    expected_lease=exact_lease,
+                    spawned=True,
+                    counted=True,
+                    cost_usd="0.99",
+                    now=clock.now(),
+                )
+            )
+        assert exc_cost.value.code is ErrorCode.REVISION_CONFLICT
+
+        # 3e. Mismatched commit_payload skill_id or closure_digest MUST raise REVISION_CONFLICT
+        for bad_payload in (
+            replace(commit_payload, skill_id="sk-different-skill"),
+            replace(commit_payload, closure_digest="sha256:" + ("f" * 64)),
+        ):
+            with pytest.raises(BrainError) as exc_ref:
+                ks.transact(
+                    lambda tx, bp=bad_payload: adapter.tx_commit_review_candidate(
+                        tx,
+                        job_id=adm.job_id,
+                        window_status="succeeded_draft",
+                        episode_id=f"ep-bad-ref-{new_id()}",
+                        commit_payload=bp,
+                        expected_writer_epoch=rt.lease.epoch,
+                        expected_lease=exact_lease,
+                        spawned=True,
+                        counted=True,
+                        cost_usd="0.14",
+                        now=clock.now(),
+                    )
+                )
+            assert exc_ref.value.code is ErrorCode.REVISION_CONFLICT
     finally:
         rt.close()

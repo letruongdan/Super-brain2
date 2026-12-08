@@ -30,6 +30,7 @@ def query_checkout_pending_seam_candidates(
     checkout_id: str,
     now: datetime,
     target_profile: RecipientProfile | None = None,
+    principal_id: str | None = None,
 ) -> tuple[PendingSeamCandidate, ...]:
     """Single-connection batch scan returning checkout tasks needing fallback ``prepare_task`` evaluation."""
     with contextlib.closing(_ro_conn(store)) as conn:
@@ -71,10 +72,16 @@ def query_checkout_pending_seam_candidates(
             if has_markers
             else ""
         )
+        prin_sql = " AND (holder_principal IS NULL OR holder_principal = ?)" if principal_id is not None else ""
+        task_params: tuple[object, ...] = (
+            (owner_id, repo_id, checkout_id, principal_id)
+            if principal_id is not None
+            else (owner_id, repo_id, checkout_id)
+        )
         for (tid,) in conn.execute(
-            f"SELECT task_id FROM tasks WHERE owner_id = ? AND repo_id = ? AND checkout_id = ?{not_marked_sql} "
-            "ORDER BY updated_at DESC LIMIT 32",
-            (owner_id, repo_id, checkout_id),
+            f"SELECT task_id FROM tasks WHERE owner_id = ? AND repo_id = ? AND checkout_id = ?"
+            f"{not_marked_sql}{prin_sql} ORDER BY updated_at DESC LIMIT 32",
+            task_params,
         ).fetchall():
             if str(tid) not in ordered_tids:
                 ordered_tids.append(str(tid))
@@ -110,13 +117,17 @@ def query_checkout_pending_seam_candidates(
                 ordered_tids,
             ).fetchall()
         }
-        ste_sess: dict[str, str] = {}
+        ste_sessions: dict[str, set[str]] = {}
         if has_table(conn, "session_task_events"):
             for tid_r, sref_r in conn.execute(
-                f"SELECT task_id, session_ref FROM session_task_events WHERE task_id IN ({ph})",
+                f"SELECT DISTINCT task_id, session_ref FROM session_task_events WHERE task_id IN ({ph})",
                 ordered_tids,
             ).fetchall():
-                ste_sess.setdefault(str(tid_r), str(sref_r))
+                ste_sessions.setdefault(str(tid_r), set()).add(str(sref_r))
+        # Fail closed when holder_session_ref is NULL and >1 distinct sessions touched the task.
+        ste_sess: dict[str, str] = {
+            tid_k: next(iter(srefs)) for tid_k, srefs in ste_sessions.items() if len(srefs) == 1
+        }
 
         sess_refs = sorted({
             s for tid in ordered_tids if (s := (task_rows.get(tid, (None, None))[0] or ste_sess.get(tid))) is not None
@@ -147,6 +158,8 @@ def query_checkout_pending_seam_candidates(
             continue
         prin = h_prin if h_prin is not None else s_prin
         if prin != s_prin or s_state not in (SessionState.ENDED, SessionState.IN_PROGRESS_UNKNOWN):
+            continue
+        if principal_id is not None and prin != principal_id:
             continue
         exposed = list_eligible_exposed_events(
             store, policy, task_id=tid, session_ref=sref, now=now, target_profile=target_profile

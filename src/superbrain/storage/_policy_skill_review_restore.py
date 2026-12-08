@@ -16,9 +16,12 @@ from superbrain.storage._policy_skill_review_schema import (
     _CONFLICT_COLS,
     _INV_COLS,
     _RESTORE_CONFLICTS_TABLE,
+    _ensure_recipient_approvals_table,
     _ensure_restore_conflicts_table,
     _ensure_rollover_cols,
     _table_set,
+    carry_forward_recipient_approvals,
+    revoke_all_staged_recipient_approvals,
 )
 from superbrain.storage._policy_skills import SkillPolicyRestoreStageHook
 from superbrain.storage.backup import BackupManifest
@@ -438,6 +441,7 @@ class SkillReviewPolicyRestoreStageHook:
         if not {"skill_review_invocations", "skill_review_accounting_locks"} <= staged_tables:
             return
         _ensure_restore_conflicts_table(staged_policy_db)
+        _ensure_recipient_approvals_table(staged_policy_db)
         _ensure_rollover_cols(staged_policy_db)
         staged_tables = _table_set(staged_policy_db)
         staged_conflicts = [
@@ -473,6 +477,7 @@ class SkillReviewPolicyRestoreStageHook:
         )
 
         if live_policy_db is None or not os.path.lexists(live_policy_db):
+            revoke_all_staged_recipient_approvals(staged_policy_db, stamp=stamp)
             _replay_conflict_rows(staged_policy_db, staged_conflicts, set())
             _lock_staged_scopes(
                 staged_policy_db, staged_tables, today_utc=today_utc,
@@ -481,6 +486,7 @@ class SkillReviewPolicyRestoreStageHook:
             return
 
         live_rows: list[tuple[object, ...]] | None = None
+        live_tables: set[str] = set()
         live_conflicts: list[tuple[object, ...]] = []
         live_locks: list[tuple[object, ...]] = []
         live_db: sqlite3.Connection | None = None
@@ -505,7 +511,9 @@ class SkillReviewPolicyRestoreStageHook:
                         "FROM skill_review_accounting_locks WHERE lock_state = 'locked'"
                     ).fetchall()
                 ]
+            carry_forward_recipient_approvals(live_db, staged_policy_db, live_tables=live_tables, stamp=stamp)
         except (BrainError, sqlite3.DatabaseError):
+            revoke_all_staged_recipient_approvals(staged_policy_db, stamp=stamp)
             _replay_conflict_rows(staged_policy_db, staged_conflicts, set())
             _lock_staged_scopes(
                 staged_policy_db, staged_tables, today_utc=today_utc,

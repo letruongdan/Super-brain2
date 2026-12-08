@@ -419,6 +419,7 @@ class SkillReviewStorePort(Protocol):
         checkout_id: str,
         now: datetime,
         target_profile: RecipientProfile | None = None,
+        principal_id: str | None = None,
     ) -> tuple[PendingSeamCandidate, ...]: ...
 
     def next_skill_revision_numbers(self, *, family_id: str) -> tuple[int, int]: ...

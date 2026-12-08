@@ -13,10 +13,12 @@ from superbrain.ports._skill_review_store import ReviewSkillCommitPayload, Skill
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.skills import SkillPinState, SkillStoredSubmissionResult
 from superbrain.storage._handoff_rows import _insert_episode_evidence
-from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import db_of
 from superbrain.storage._skill_review_store import decode_window, tx_check_succeed_preconditions
-from superbrain.storage._skill_review_tx import tx_finish_review_window
+from superbrain.storage._skill_review_tx import (
+    prepare_window_terminal_settlement_and_check_fences,
+    tx_finish_review_window,
+)
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.skills import SkillStore
@@ -48,6 +50,8 @@ def tx_commit_review_candidate(
 
     if expected_lease is not None and not isinstance(expected_lease, JobLease):
         raise BrainError(ErrorCode.INVALID_INPUT, "expected JobLease")
+    if window_status not in ("succeeded_draft", "succeeded_patch"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid commit window_status")
     now_utc, _ = require_aware_utc(now)
     stamp = utc_timestamp(now_utc)
     db = db_of(tx)
@@ -63,10 +67,37 @@ def tx_commit_review_candidate(
         raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
     win = decode_window(tuple(wrow_raw))
 
-    if win.status not in ("queued", "leased", "running"):
-        if win.status == window_status and win.result_ref is not None:
-            return win, win.result_ref, ()
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "skill review window already terminal")
+    pred_ref = SkillRef(
+        skill_id=commit_payload.skill_id,
+        revision_epoch=commit_payload.expected_revision_epoch,
+        revision=commit_payload.expected_revision,
+        digest=commit_payload.closure_digest,
+    )
+    _jrow, _meta, _payload, already_terminal = prepare_window_terminal_settlement_and_check_fences(
+        tx,
+        store,
+        job_id=job_id,
+        win=win,
+        window_status=window_status,
+        job_state=JobState.SUCCEEDED,
+        terminal_reason=None,
+        result_ref=pred_ref,
+        expected_writer_epoch=expected_writer_epoch,
+        expected_lease=expected_lease if isinstance(expected_lease, JobLease) else None,
+        spawned=spawned,
+        counted=counted,
+        cost_usd=cost_usd,
+    )
+    if already_terminal:
+        if win.result_ref is None:
+            return win, None, ()
+        ep_row = db.execute(
+            "SELECT evidence_ids_json FROM episodes "
+            "WHERE task_id = ? AND session_ref = ? AND principal_id = ? ORDER BY created_at DESC LIMIT 1",
+            (win.task_id, win.session_ref, SKILL_REVIEW_ACTOR),
+        ).fetchone()
+        replay_eids = tuple(str(x) for x in json.loads(str(ep_row[0]))) if ep_row is not None else ()
+        return win, win.result_ref, replay_eids
 
     existing_m = db.execute(
         "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (win.task_id,)
@@ -112,19 +143,6 @@ def tx_commit_review_candidate(
             now=now_utc,
         )
         return disc_win, None, ()
-
-    # Verify lease & epoch BEFORE writing Evidence / Episode / SkillRevision so stale writers fail cleanly.
-    jrow = tx.read_job(job_id)
-    if jrow is None:
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "job is not active")
-    restore_ep = read_restore_epoch(store.root, schema_version=store.schema_version)
-    if expected_writer_epoch is not None and (
-        expected_writer_epoch < restore_ep
-        or (jrow.writer_epoch is not None and jrow.writer_epoch != expected_writer_epoch)
-    ):
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "stale writer_epoch for review window")
-    if expected_lease is not None and not jrow.matches(expected_lease, jrow.state):
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "stale or mismatched job lease")
 
     # 1. Stage/hold Evidence blobs + Episode row (linked to repo task ONLY; never changes pins/grants/proposals).
     ev_held: list[tuple[str, str, str]] = []

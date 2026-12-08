@@ -237,6 +237,49 @@ def apply_policy_v11(db: sqlite3.Connection) -> None:
     _ensure_recipient_approvals_table(db)
 
 
+def carry_forward_recipient_approvals(
+    live_db: sqlite3.Connection,
+    staged_db: sqlite3.Connection,
+    *,
+    live_tables: set[str],
+    stamp: str,
+) -> None:
+    """Carry forward revoked or disapproved ``skill_review_recipient_approvals`` tombstones from live DB."""
+    if "skill_review_recipient_approvals" not in live_tables:
+        return
+    _ensure_recipient_approvals_table(staged_db)
+    rows = live_db.execute(
+        "SELECT approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+        "model_config_digest, account_digest, approved, revoked, expires_at, updated_at "
+        "FROM skill_review_recipient_approvals WHERE revoked = 1 OR approved = 0"
+    ).fetchall()
+    for row in rows:
+        row_vals = tuple(row)
+        staged_db.execute(
+            "INSERT INTO skill_review_recipient_approvals ("
+            "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+            "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (approval_id) DO UPDATE SET "
+            "approved = CASE WHEN excluded.approved = 0 OR skill_review_recipient_approvals.approved = 0 "
+            "THEN 0 ELSE excluded.approved END, "
+            "revoked = CASE WHEN excluded.revoked = 1 OR skill_review_recipient_approvals.revoked = 1 "
+            "THEN 1 ELSE excluded.revoked END, "
+            "updated_at = CASE WHEN excluded.updated_at > skill_review_recipient_approvals.updated_at "
+            "THEN excluded.updated_at ELSE ? END",
+            (*row_vals, stamp),
+        )
+
+
+def revoke_all_staged_recipient_approvals(staged_db: sqlite3.Connection, *, stamp: str) -> None:
+    """Fail-closed invalidation of staged recipient approvals when live policy DB is missing/corrupt."""
+    _ensure_recipient_approvals_table(staged_db)
+    staged_db.execute(
+        "UPDATE skill_review_recipient_approvals SET revoked = 1, updated_at = ? WHERE revoked = 0",
+        (stamp,),
+    )
+
+
 __all__ = [
     "DEFAULT_MAX_SKILL_REVIEWS_PER_DAY",
     "_CONFLICT_COLS",
@@ -248,6 +291,8 @@ __all__ = [
     "_inv_select_cols",
     "_table_set",
     "apply_policy_v11",
+    "carry_forward_recipient_approvals",
     "is_nonzero_decimal_cost",
     "require_utc_day",
+    "revoke_all_staged_recipient_approvals",
 ]

@@ -510,7 +510,7 @@ def has_source_read_acl(
     checkout_id: str | None,
     source_ref: ObjectRef,
 ) -> bool:
-    """Check fresh live principal authorization and source repo ownership in ``policy.db`` & ``store.db``."""
+    """Check fresh live principal authorization and source repo/checkout/principal ownership."""
     if principal.owner_id != owner_id:
         return False
     if not policy.allows(principal, Scope(repo_id, checkout_id), action="request_improvement"):
@@ -519,8 +519,14 @@ def has_source_read_acl(
         with contextlib.closing(_ro_conn(store)) as conn:
             if has_table(conn, "capture_events"):
                 rows = conn.execute(
-                    "SELECT repo_id FROM capture_events WHERE event_id = ?", (source_ref.id,)
+                    "SELECT repo_id, checkout_id, principal_id FROM capture_events WHERE event_id = ?",
+                    (source_ref.id,),
                 ).fetchall()
-                if rows and not any(str(r[0]) == repo_id for r in rows):
+                if not rows or not any(
+                    str(r[0]) == repo_id
+                    and (checkout_id is None or str(r[1]) == checkout_id)
+                    and str(r[2]) == principal.principal_id
+                    for r in rows
+                ):
                     return False
     return True

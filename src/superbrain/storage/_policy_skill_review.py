@@ -497,6 +497,12 @@ class PolicySkillReviewMixin:
         stamp = utc_timestamp(now)
         with self._immediate() as db:
             _ensure_recipient_approvals_table(db)
+            existing = db.execute(
+                "SELECT revoked FROM skill_review_recipient_approvals WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+            if existing is not None and int(str(existing[0])) == 1 and not revoked:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot unrevoke recipient approval")
             db.execute(
                 "INSERT INTO skill_review_recipient_approvals ("
                 "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "

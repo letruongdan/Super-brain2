@@ -12,6 +12,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     JobErrorCode,
     JobLease,
+    JobRecord,
     JobRef,
     JobSpec,
     JobState,
@@ -211,37 +212,23 @@ def tx_admit_review_window(
     return job_ref
 
 
-def tx_finish_review_window(
+def prepare_window_terminal_settlement_and_check_fences(
     tx: KernelTx,
     store: Store,
     *,
     job_id: str,
+    win: SkillReviewWindowRow,
     window_status: str,
     job_state: JobState,
-    terminal_reason: str | None = None,
-    job_error: JobErrorCode | None = None,
-    result_ref: SkillRef | None = None,
-    expected_writer_epoch: int | None = None,
-    expected_lease: JobLease | None = None,
-    policy: PolicyStore | None = None,
-    spawned: bool = False,
-    counted: bool = False,
-    cost_usd: str = "unknown",
-    now: datetime,
-) -> SkillReviewWindowRow:
-    db = db_of(tx)
-    stamp = utc_timestamp(now)
-    wrow_raw = db.execute(
-        "SELECT job_id, task_id, window_no, owner_id, repo_id, checkout_id, session_ref, principal_id, "
-        "trigger_source, source_window_digest, event_refs_json, request_payload_digest, status, "
-        "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest, "
-        "settlement_json FROM skill_review_windows WHERE job_id = ?",
-        (job_id,),
-    ).fetchone()
-    if wrow_raw is None:
-        raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
-    win = decode_window(tuple(wrow_raw))
-
+    terminal_reason: str | None,
+    result_ref: SkillRef | None,
+    expected_writer_epoch: int | None,
+    expected_lease: JobLease | None,
+    spawned: bool,
+    counted: bool,
+    cost_usd: str,
+) -> tuple[JobRecord, dict[str, object], str, bool]:
+    """Verify job lease/epoch fences & canonical settlement; return ``(jrow, meta, json, already_terminal)``."""
     jrow = tx.read_job(job_id)
     if jrow is None:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "job is not active")
@@ -295,7 +282,7 @@ def tx_finish_review_window(
             result_ref=result_ref,
             settlement_meta=settlement_meta,
         ):
-            return win
+            return jrow, settlement_meta, settlement_payload, True
         raise BrainError(ErrorCode.REVISION_CONFLICT, "skill review window already terminal")
 
     if jrow.state not in (JobState.QUEUED, JobState.LEASED, JobState.RUNNING):
@@ -305,6 +292,57 @@ def tx_finish_review_window(
             raise BrainError(ErrorCode.REVISION_CONFLICT, "active lease required to finish leased/running review job")
     elif expected_lease is not None:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "stale or mismatched job lease")
+    return jrow, settlement_meta, settlement_payload, False
+
+
+def tx_finish_review_window(
+    tx: KernelTx,
+    store: Store,
+    *,
+    job_id: str,
+    window_status: str,
+    job_state: JobState,
+    terminal_reason: str | None = None,
+    job_error: JobErrorCode | None = None,
+    result_ref: SkillRef | None = None,
+    expected_writer_epoch: int | None = None,
+    expected_lease: JobLease | None = None,
+    policy: PolicyStore | None = None,
+    spawned: bool = False,
+    counted: bool = False,
+    cost_usd: str = "unknown",
+    now: datetime,
+) -> SkillReviewWindowRow:
+    db = db_of(tx)
+    stamp = utc_timestamp(now)
+    wrow_raw = db.execute(
+        "SELECT job_id, task_id, window_no, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+        "trigger_source, source_window_digest, event_refs_json, request_payload_digest, status, "
+        "terminal_reason, result_skill_id, result_revision_epoch, result_revision, result_digest, "
+        "settlement_json FROM skill_review_windows WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    if wrow_raw is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
+    win = decode_window(tuple(wrow_raw))
+
+    jrow, _settlement_meta, settlement_payload, already_terminal = prepare_window_terminal_settlement_and_check_fences(
+        tx,
+        store,
+        job_id=job_id,
+        win=win,
+        window_status=window_status,
+        job_state=job_state,
+        terminal_reason=terminal_reason,
+        result_ref=result_ref,
+        expected_writer_epoch=expected_writer_epoch,
+        expected_lease=expected_lease,
+        spawned=spawned,
+        counted=counted,
+        cost_usd=cost_usd,
+    )
+    if already_terminal:
+        return win
 
     existing_m = db.execute(
         "SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (win.task_id,)

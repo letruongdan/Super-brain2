@@ -243,7 +243,13 @@ def query_prepare_task_seam(
     extra_codes: list[str] = []
     if task_id is not None:
         marker = svc._review_store.read_marker(task_id)
-        if marker is not None and marker.repo_id == repo_id and marker.owner_id == owner_id:
+        if (
+            marker is not None
+            and marker.owner_id == owner_id
+            and marker.repo_id == repo_id
+            and marker.checkout_id == checkout_id
+            and (principal is None or marker.principal_id == principal.principal_id)
+        ):
             if marker.marker_kind == "history_unknown":
                 extra_codes.append("skill_review_history_unknown")
             else:
@@ -254,10 +260,20 @@ def query_prepare_task_seam(
     seam: dict[str, JsonValue] | None = None
     repo_policy = svc._policy.snapshot().repo_policies.get(repo_id)
     target_prof = svc._current_fingerprint.recipient_profile if svc._current_fingerprint is not None else None
+    eff_prin_id = None if principal is None else principal.principal_id
     candidates = svc._review_store.query_checkout_pending_seam_candidates(
-        owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, now=now, target_profile=target_prof
+        owner_id=owner_id,
+        repo_id=repo_id,
+        checkout_id=checkout_id,
+        now=now,
+        target_profile=target_prof,
+        principal_id=eff_prin_id,
     )
     for cand in candidates:
+        if (cand.owner_id, cand.repo_id, cand.checkout_id) != (owner_id, repo_id, checkout_id):
+            continue
+        if eff_prin_id is not None and cand.principal_id != eff_prin_id:
+            continue
         if cand.slot is not None and cand.slot.active_job_id is not None:
             continue
         if cand.session_state not in (SessionState.ENDED, SessionState.IN_PROGRESS_UNKNOWN):
@@ -295,6 +311,29 @@ def query_prepare_task_seam(
                 )
             )
         )
+        readable_pending_refs: tuple[ObjectRef, ...] = (
+            ()
+            if (
+                readable_exposed
+                or cand.exposed_events
+                or cand.pending_row is None
+                or cand.pending_row.session_ref != cand.session_ref
+            )
+            else tuple(
+                ref
+                for ref in cand.pending_row.material_refs
+                if principal is None
+                or svc._review_store.has_source_read_acl(
+                    principal,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=checkout_id,
+                    source_ref=ref,
+                )
+            )
+        )
+        if not readable_exposed and not readable_pending_refs:
+            continue
         block_reason = svc._evaluate_blocking_reason(
             owner_id=owner_id,
             repo_id=repo_id,
@@ -304,9 +343,9 @@ def query_prepare_task_seam(
         )
         if block_reason is None:
             continue
-        if block_reason != "blocked_by_policy" and not readable_exposed:
-            continue
-        source_refs = tuple(item.source_ref for item in readable_exposed)
+        source_refs = (
+            tuple(item.source_ref for item in readable_exposed) if readable_exposed else readable_pending_refs
+        )
         win_digest = (
             cand.pending_row.source_window_digest
             if (not source_refs and cand.pending_row is not None)
