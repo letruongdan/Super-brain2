@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-codex-cli-b415fae2",
+  "receipt_id": "rcpt-sp4-o9-codex-cli-9717af36",
   "receipt_kind": "native",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:b9938ff6d5087c524a98801c74c1c17315dab14c805e3be36d5fe0d7e2483522",
+  "build_digest": "sha256:66bd06e6374f320b16338ef402c921967597c8858b7d7e51a707a412eceedea4",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "codex",
@@ -72,6 +72,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n2"
     }
   ],
-  "observed_at": "2026-12-08T03:48:10Z",
-  "receipt_digest": "sha256:b9b6b31d5598002ca34b7a16572f61bd386261ae61571e6baa0e4aa65a494fe1"
+  "observed_at": "2026-12-08T04:39:40Z",
+  "receipt_digest": "sha256:fe01c89daeca928da7694a56d7bbca874a4d760a160d2844aa1279caa30eaf81"
 }
