@@ -4522,3 +4522,460 @@ def test_sp4_2_runtime_pre_send_and_retry_reverification_and_case88_89(trusted_t
         assert int(prov_rows) == 0 and spy_spawn_calls == []
     finally:
         rt.close()
+
+
+def test_sp4_2_stage2_json_depth_and_duplicate_keys_fail_closed(trusted_tmp: Path) -> None:
+    """Stage-2 F5+Minor1: reject deeply nested JSON (RecursionError) & duplicate JSON keys as BrainError."""
+    import datetime as dt
+
+    from superbrain.adapters.os import os_adapters
+    from superbrain.composition._daemon_handoff_factory import build_default_skill_review_service
+    from superbrain.core.ids import new_id
+    from superbrain.domain.improvement.review_output import MAX_REVIEW_OUTPUT_BYTES, parse_review_output_v1
+    from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
+    from superbrain.ports.continuity import ExposureEvidence
+    from superbrain.ports.skill_review import ReviewProfileVerdict
+    from superbrain.storage.capture_events import KernelCaptureStore
+    from superbrain.storage.sessions import SessionStore
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    # F5: Deeply nested JSON within MAX_REVIEW_OUTPUT_BYTES -> BrainError(INVALID_INPUT), NOT RecursionError
+    deep_json = (b'{"a":' * 15000) + b"1" + (b"}" * 15000)
+    assert len(deep_json) < MAX_REVIEW_OUTPUT_BYTES
+    with pytest.raises(BrainError) as exc_deep:
+        parse_review_output_v1(deep_json)
+    assert exc_deep.value.code is ErrorCode.INVALID_INPUT
+
+    # Minor 1: Duplicate key overwriting invalid branch with valid branch MUST be rejected
+    dup_json = (
+        b'{"schema_version": "skill_review_output_v1", '
+        b'"outcome": "candidate", "outcome": "no_candidate", "cost_usd": "0.05"}'
+    )
+    with pytest.raises(BrainError) as exc_dup:
+        parse_review_output_v1(dup_json)
+    assert exc_dup.value.code is ErrorCode.INVALID_INPUT
+
+    # Worker step receiving deep JSON from host settles discarded(parse_error) retaining accounting
+    clock = FakeClock(dt.datetime(2026, 12, 7, 12, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    rt = open_kernel_job_runtime(trusted_tmp / "sp4-2-s2-f5", os_, role="sp4-2-s2-f5")
+    try:
+        fp = make_fingerprint()
+        rcpt = make_host_receipt(
+            fingerprint=fp, observed_at=(clock.now() - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+        cred = seed_principal_and_credential(
+            rt.policy, owner_id=OWNER_ID, harness_id=fp.harness_id, machine_id="mach-s2-f5"
+        )
+        chk = trusted_tmp / "sp4-2-s2-f5-chk"
+        chk.mkdir(parents=True)
+        ws = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-sp4-s2-f5",
+            checkout_dir=chk, remote="https://github.example/dan/repo-sp4-s2-f5.git",
+        )
+        rt.policy.set_repo_policy(
+            ws.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+            manual_submission_enabled=True, indexing_enabled=True, post_session_review_enabled=True,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        sessions = SessionStore(rt.store, rt.policy)
+        task_id = f"task-s2-f5-{new_id()[:6]}"
+        sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            harness_id=fp.harness_id, raw_session_id=f"RAW-S2-F5-{new_id()[:6]}", now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref, now=clock.now(),
+        )
+        seg = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref, checkout_id=ws.checkout_id, profile=fp.recipient_profile, now=clock.now()
+        )
+        pay: dict[str, JsonValue] = {"command": "pytest -q", "exit_code": 0, "signal": "error_fixed"}
+        raw = canonical_json(pay)
+        dig = digest_bytes(raw)
+        rec = CaptureEventRecord(
+            event_id="evt-s2-f5", producer_stream="st-s2-f5", sequence=1, harness_id=fp.harness_id,
+            kind="tool_post", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            payload=pay, session_ref=sess.session_ref,
+            source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit"},
+        )
+        def _link_f5(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+            sessions.link_committed_event_in_tx(
+                db, event=r.record, payload_digest=r.payload_digest, repo_id=ws.repo_id, checkout_id=ws.checkout_id
+            )
+
+        KernelCaptureStore(rt.store).commit_staged_batch(
+            producer_stream="st-s2-f5", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            principal_id=cred.principal.principal_id,
+            events=(StagedCaptureEvent(rec, raw, dig, "tool_observed", "verified_host"),),
+            gaps=(), now=clock.now(),
+            on_event_committed_in_tx=_link_f5,
+        )
+        sessions.record_capture_exposure(
+            event_id="evt-s2-f5", item_ref="evt-s2-f5", item_digest=dig, segment_id=seg.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id="mc-f5",
+            recorded_at=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id, task_id=task_id,
+            producer_stream="st-s2-f5-end",
+            event=CaptureEventRecord(
+                event_id="evt-s2-f5-end", producer_stream="st-s2-f5-end", sequence=99, harness_id=fp.harness_id,
+                kind="session_end", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done"}, session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+
+        class _DeepJsonRunner:
+            def run(
+                self, *, receipt: ReviewHostReceipt | None, current_fingerprint: ReviewProfileFingerprint,
+                request: ReviewRunRequest, now: dt.datetime | None = None,
+            ) -> ReviewRunResult:
+                del receipt, current_fingerprint, now
+                out_f = request.scratch_dir / "deep.json"
+                out_f.parent.mkdir(parents=True, exist_ok=True)
+                out_f.write_bytes(deep_json)
+                return ReviewRunResult(
+                    spawned=True, verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+                    exit_code=0, timed_out=False, output_path=out_f, fallback_reason=None,
+                )
+
+        svc = build_default_skill_review_service(
+            rt=rt, clock=clock, writer_epoch=rt.lease.epoch,
+            host_receipt=rcpt, current_fingerprint=fp, review_runner=_DeepJsonRunner(),
+        )
+        assert svc is not None
+        adm = svc.trigger_post_session_review(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_id, session_ref=sess.session_ref, principal=cred.principal,
+        )
+        assert adm.admitted and adm.job_id is not None
+        in_d = trusted_tmp / "s2_f5_in"
+        sc_d = trusted_tmp / "s2_f5_sc"
+        in_d.mkdir()
+        sc_d.mkdir()
+        out = svc.execute_review_job(job_id=adm.job_id, scratch_dir=sc_d, input_dir=in_d, deadline_s=5.0)
+        assert out.spawned is True and out.window_status == "discarded" and out.reason_code == "parse_error"
+    finally:
+        rt.close()
+
+
+def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> None:
+    """Stage-2 F1: bind OBSERVED_HANDOFF_ITEM strictly to backing event content & digest."""
+    import datetime as dt
+
+    from superbrain.adapters.os import os_adapters
+    from superbrain.application._skill_review_context import (
+        build_live_context,
+        to_review_candidate_item,
+    )
+    from superbrain.core.ids import new_id
+    from superbrain.domain.improvement.review_input import prepare_review_job
+    from superbrain.ports._skill_review_store import SkillReviewWindowRow
+    from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
+    from superbrain.ports.continuity import ExposureEvidence
+    from superbrain.storage.capture_events import KernelCaptureStore
+    from superbrain.storage.idempotency import StagedKernelStore
+    from superbrain.storage.sessions import SessionStore
+    from superbrain.storage.skill_review import SkillReviewStoreAdapter
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import register_workspace_direct
+    from tests.support.kernel_auth import seed_principal_and_credential
+
+    clock = FakeClock(dt.datetime(2026, 12, 7, 12, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    root_dir = trusted_tmp / "sp4-2-s2-obs"
+    chk_dir = trusted_tmp / "sp4-2-s2-chk"
+    chk_dir.mkdir(parents=True)
+    rt = open_kernel_job_runtime(root_dir, os_, role="sp4-2-s2-obs")
+    try:
+        fp = make_fingerprint()
+        rcpt = make_host_receipt(
+            fingerprint=fp,
+            observed_at=(clock.now() - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        cred = seed_principal_and_credential(
+            rt.policy, owner_id=OWNER_ID, harness_id=fp.harness_id, machine_id="mach-s2-obs"
+        )
+        ws = register_workspace_direct(
+            rt,
+            clock,
+            cred.principal,
+            alias="repo-sp4-s2-obs",
+            checkout_dir=chk_dir,
+            remote="https://github.example/dan/repo-sp4-s2-obs.git",
+        )
+        rt.policy.set_repo_policy(
+            ws.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            indexing_enabled=True,
+            post_session_review_enabled=True,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id=OWNER_ID, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        sessions = SessionStore(rt.store, rt.policy)
+        task_id = f"task-s2-obs-{new_id()[:6]}"
+        sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=fp.harness_id,
+            raw_session_id=f"RAW-S2-OBS-{new_id()[:6]}",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=task_id, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref, now=clock.now(),
+        )
+        seg = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref, checkout_id=ws.checkout_id, profile=fp.recipient_profile, now=clock.now()
+        )
+        cap = KernelCaptureStore(rt.store)
+
+        def _commit(
+            *, ev_id: str, seq: int, kind: str, payload: dict[str, JsonValue],
+            meta: dict[str, JsonValue], exposed: bool,
+        ) -> tuple[str, str]:
+            clock.advance(dt.timedelta(seconds=1))
+            rec = CaptureEventRecord(
+                event_id=ev_id, producer_stream="st-s2", sequence=seq, harness_id=fp.harness_id,
+                kind=kind, recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload=payload, session_ref=sess.session_ref, source_metadata=meta,
+            )
+            raw = canonical_json(payload)
+            dig = digest_bytes(raw)
+            def _link_obs(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+                sessions.link_committed_event_in_tx(
+                    db, event=r.record, payload_digest=r.payload_digest,
+                    repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                )
+
+            cap.commit_staged_batch(
+                producer_stream="st-s2", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                principal_id=cred.principal.principal_id,
+                events=(StagedCaptureEvent(rec, raw, dig, "tool_observed", "verified_host"),),
+                gaps=(), now=clock.now(),
+                on_event_committed_in_tx=_link_obs,
+            )
+            if exposed:
+                sessions.record_capture_exposure(
+                    event_id=ev_id, item_ref=ev_id, item_digest=dig, segment_id=seg.segment_id,
+                    exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id="mc-s2",
+                    recorded_at=clock.now(),
+                )
+            return ev_id, dig
+
+        e_cmd, d_cmd = _commit(
+            ev_id="evt-s2-cmd", seq=1, kind="tool_post",
+            payload={"command": "pytest -q tests/pub.py", "exit_code": 0, "signal": "error_fixed"},
+            meta={"channel_kind": "model_io", "summary_kind": "command_exit"}, exposed=True,
+        )
+        e_usr, d_usr = _commit(
+            ev_id="evt-s2-usr", seq=2, kind="user_prompt",
+            payload={"text": "Always pin handle before write"},
+            meta={"channel_kind": "model_io", "summary_kind": "user_correction"}, exposed=True,
+        )
+        e_err, d_err = _commit(
+            ev_id="evt-s2-err", seq=3, kind="error",
+            payload={"error_signature": "IntegrityError: UNIQUE failed"},
+            meta={"channel_kind": "model_io", "summary_kind": "error"}, exposed=True,
+        )
+        e_file, d_file = _commit(
+            ev_id="evt-s2-file", seq=4, kind="file_edit",
+            payload={"tool_name": "edit", "file_path": "src/pub/pin.py"},
+            meta={"channel_kind": "model_io", "summary_kind": "file_changed"}, exposed=True,
+        )
+        _commit(
+            ev_id="evt-s2-loc", seq=5, kind="user_prompt",
+            payload={"text": "SECRET_LOCAL_ONLY_CORRECTION"},
+            meta={"channel_kind": "local_capture", "summary_kind": "user_correction"}, exposed=False,
+        )
+
+        # Seed observed summary whose task-wide lists include forged / local-only entries + bogus item kind
+        obs_payload = canonical_json({
+            "item_count": 5,
+            "source_events": [["st-s2", 1, e_cmd, d_cmd]],
+            "items": [
+                ["command_exit", e_cmd, d_cmd],
+                ["user_message", e_usr, d_usr],
+                ["error", e_err, d_err],
+                ["file_changed", e_file, d_file],
+                ["user_message", e_cmd, d_cmd],  # mismatch kind: e_cmd has no user text!
+                ["command_exit", e_cmd, digest_bytes(b"wrong-digest")],  # mismatch digest!
+            ],
+            "test_runs": [{"command": "SECRET_FORGED_TEST_RUN", "exit_code": 1, "recorded_at": "2026-12-07T12:00:01Z"}],
+            "user_corrections": ["SECRET_LOCAL_ONLY_CORRECTION"],
+            "error_signatures": [{"signature": "SECRET_FORGED_SIG", "count": 9}],
+            "modified_files": ["SECRET_FORGED_FILE.py"],
+            "last_event_at": clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "long_running": None,
+            "long_running_source": None,
+        })
+        obs_dig = digest_bytes(obs_payload)
+        rt.store.cas.put(obs_payload)
+        ks_tmp = StagedKernelStore(rt.store, rt.policy, writer_epoch=rt.lease.epoch)
+        ks_tmp.stage_blob(obs_payload)
+        ks_tmp.transact(lambda tx: tx.hold_blob(obs_payload, holder_id=new_id()))
+        with rt.store._db:
+            rt.store._db.execute("UPDATE task_handoffs SET observed_ref = ? WHERE task_id = ?", (obs_dig, task_id))
+            rt.store._db.execute(
+                "INSERT INTO handoff_revisions "
+                "(task_id, handoff_revision, source_kind, agent_ref, observed_ref, recorded_at) "
+                "VALUES (?, 1, 'observed', NULL, ?, ?)",
+                (task_id, obs_dig, clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")),
+            )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id, task_id=task_id,
+            producer_stream="st-s2-end",
+            event=CaptureEventRecord(
+                event_id="evt-s2-end", producer_stream="st-s2-end", sequence=99, harness_id=fp.harness_id,
+                kind="session_end", recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done"}, session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+
+        adapter = SkillReviewStoreAdapter(rt.store, rt.policy)
+        snap = adapter.load_task_provenance(
+            task_id=task_id, session_ref=sess.session_ref,
+            owner_id=OWNER_ID, repo_id=ws.repo_id, checkout_id=ws.checkout_id, now=clock.now(),
+        )
+        obs_items = [c for c in snap.candidates if c.source_kind == ReviewSourceKind.OBSERVED_HANDOFF_ITEM]
+        assert len(obs_items) == 4  # invalid/mismatched items excluded
+        obs_contents = canonical_json([c.content for c in obs_items])
+        for forbidden in (
+            b"SECRET_FORGED_TEST_RUN",
+            b"SECRET_LOCAL_ONLY_CORRECTION",
+            b"SECRET_FORGED_SIG",
+            b"SECRET_FORGED_FILE.py",
+        ):
+            assert forbidden not in obs_contents
+        assert b"pytest -q tests/pub.py" in obs_contents
+        assert b"Always pin handle before write" in obs_contents
+        assert b"IntegrityError: UNIQUE failed" in obs_contents
+        assert b"src/pub/pin.py" in obs_contents
+
+        assert snap.session_record is not None
+        live = build_live_context(
+            win=SkillReviewWindowRow(
+                job_id="job-s2",
+                task_id=task_id,
+                window_no=1,
+                owner_id=OWNER_ID,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                session_ref=sess.session_ref,
+                principal_id=cred.principal.principal_id,
+                trigger_source="post_session",
+                source_window_digest=digest_bytes(b"w1"),
+                event_refs=(),
+                request_payload_digest=digest_bytes(b"req-s2"),
+                status="queued",
+                terminal_reason=None,
+                result_ref=None,
+            ),
+            snap=snap, session_record=snap.session_record, principal=cred.principal,
+            policy=rt.policy, review_store=adapter, host_receipt=rcpt, current_fingerprint=fp,
+            registered_observer_channels=frozenset({"sp4-o9-local-observer-v1"}),
+            max_receipt_age_s=7 * 86_400, now=clock.now(),
+        )
+        prep = prepare_review_job(live=live, candidates=tuple(to_review_candidate_item(c) for c in snap.candidates))
+        assert prep.job is not None
+        assert b"SECRET_FORGED_TEST_RUN" not in prep.job.outbound_payload.canonical_bytes
+        assert b"SECRET_LOCAL_ONLY_CORRECTION" not in prep.job.outbound_payload.canonical_bytes
+    finally:
+        rt.close()
+
+
+def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare_task_probe(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage-2 F2: default_review_profile_resolver verifies O9 receipt BEFORE probing & prepare_task avoids probing."""
+    import datetime as dt
+
+    import superbrain.adapters.harness.host_version as hv_mod
+    import superbrain.adapters.os.host_probe as hp_mod
+    from superbrain.adapters.os import os_adapters
+    from superbrain.composition._daemon_handoff_factory import (
+        default_review_profile_resolver,
+        make_default_handoff_domain_factory,
+    )
+    from superbrain.ports.skill_review import O9ProbeKind
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+
+    clock = FakeClock(dt.datetime(2026, 12, 7, 12, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    rt = open_kernel_job_runtime(trusted_tmp / "sp4-2-s2-res", os_, role="sp4-2-s2-res")
+    try:
+        probe_calls: list[str] = []
+
+        def _spy_probe(harness_id: str, *, timeout_s: float = 2.0) -> str | None:
+            del timeout_s
+            probe_calls.append(harness_id)
+            return "2.1.337"
+
+        fake_exe = trusted_tmp / "bin" / "claude.exe"
+        fake_exe.parent.mkdir(parents=True)
+        fake_exe.write_bytes(b"fake-host")
+        monkeypatch.setattr(hv_mod, "probe_installed_host_version", _spy_probe)
+        monkeypatch.setattr(hp_mod, "find_host_executable", lambda _name: fake_exe)
+
+        fp = make_fingerprint(command_argv=(str(fake_exe), "--restricted", "--tools", "", "-p"))
+        rcpt_path = rt.root.root / "review_host_receipt.json"
+        allow_path = rt.root.root / "review_accepted_build_digests.json"
+        allow_path.write_text(canonical_json([BUILD_DIGEST]).decode("utf-8"), encoding="utf-8")
+
+        now_utc = dt.datetime.now(dt.UTC)
+        now_iso = (now_utc - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # 1. Failed O9 probe, unregistered channel, expired receipt, untrusted build_digest -> None with 0 probes!
+        for bad_rcpt in (
+            make_host_receipt(
+                fingerprint=fp, observed_at=now_iso, failed_probe=O9ProbeKind.TOOL_RESTRICTION
+            ),
+            make_host_receipt(fingerprint=fp, observed_at=now_iso, observer_channel_id="rogue-observer"),
+            make_host_receipt(fingerprint=fp, observed_at="2026-11-01T00:00:00Z"),
+        ):
+            rcpt_path.write_text(canonical_json(bad_rcpt.to_dict()).decode("utf-8"), encoding="utf-8")
+            assert default_review_profile_resolver(rt) is None
+            assert probe_calls == []
+
+        # Untrusted build_digest rejected BEFORE probe
+        good_rcpt = make_host_receipt(fingerprint=fp, observed_at=now_iso)
+        rcpt_path.write_text(canonical_json(good_rcpt.to_dict()).decode("utf-8"), encoding="utf-8")
+        allow_path.write_text(
+            canonical_json([digest_bytes(b"other-build")]).decode("utf-8"), encoding="utf-8"
+        )
+        assert default_review_profile_resolver(rt) is None
+        assert probe_calls == []
+
+        # 2. Matching build allowlist: prepare_task lazy domain factory executes 0 host probes!
+        allow_path.write_text(canonical_json([BUILD_DIGEST]).decode("utf-8"), encoding="utf-8")
+        dom_factory = make_default_handoff_domain_factory(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        assert dom_factory is not None
+        dom = dom_factory()
+        assert dom is not None
+        assert probe_calls == []
+
+        # 3. Direct default_review_profile_resolver (used by scan/worker) DOES verify + probe live host once
+        resolved = default_review_profile_resolver(rt)
+        assert resolved is not None and resolved[0] == good_rcpt
+        assert probe_calls == ["claude-code"]
+    finally:
+        rt.close()
+

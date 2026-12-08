@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from superbrain.application.dispatch import KernelToolDomain
 from superbrain.application.jobs import JobService
-from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+from superbrain.domain.improvement.admission import (
+    DEFAULT_OBSERVER_CHANNEL_ID,
+    DEFAULT_RECEIPT_MAX_AGE_S,
+)
 from superbrain.ports.clock import Clock
 from superbrain.storage.idempotency import StagedKernelStore
 from superbrain.storage.runtime import Runtime
@@ -26,27 +31,95 @@ if TYPE_CHECKING:
 ProfileResolver = Callable[[Runtime], "tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None"]
 
 
-def default_review_profile_resolver(rt: Runtime) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None:
-    """Resolve verified native O9 host receipt & live host fingerprint, failing closed to ``None``."""
+def resolve_accepted_build_digests(
+    rt: Runtime,
+    *,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> frozenset[str]:
+    """Resolve trusted O9 ``build_digest`` allowlist from arg, env, or pinned root file; fail closed to empty."""
+    from superbrain.core.errors import BrainError
+    from superbrain.core.kernel import require_sha256_digest
+
+    if accepted_build_digests is not None:
+        return frozenset(accepted_build_digests)
+    out: set[str] = set()
+    env_digs = os.environ.get("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", "").strip()
+    if env_digs:
+        for tok in env_digs.split(","):
+            cand = tok.strip()
+            if not cand:
+                continue
+            try:
+                out.add(require_sha256_digest(cand))
+            except BrainError:
+                return frozenset()
+        return frozenset(out)
+    allow_path = rt.root.root / "review_accepted_build_digests.json"
+    if not allow_path.exists() or allow_path.is_symlink() or not allow_path.is_file():
+        return frozenset()
+    try:
+        raw = json.loads(allow_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return frozenset()
+    if not isinstance(raw, list):
+        return frozenset()
+    for item in raw:
+        if not isinstance(item, str):
+            return frozenset()
+        try:
+            out.add(require_sha256_digest(item))
+        except BrainError:
+            return frozenset()
+    return frozenset(out)
+
+
+def default_review_profile_resolver(
+    rt: Runtime,
+    *,
+    now: datetime | None = None,
+    probe_host_version: bool = True,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None:
+    """Resolve verified native O9 host receipt & fingerprint, failing closed before host probing."""
     from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file
+    from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt
+    from superbrain.adapters.harness._strict_json import strict_json_loads
     from superbrain.adapters.harness.host_version import probe_installed_host_version
     from superbrain.adapters.os._o9_platform import current_platform_name
     from superbrain.adapters.os.host_probe import find_host_executable
     from superbrain.core.errors import BrainError
-    from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint, ReviewReceiptKind
+    from superbrain.core.jsonvalue import JsonValue
+    from superbrain.ports.skill_review import (
+        ReviewHostReceipt,
+        ReviewProfileFingerprint,
+        ReviewProfileState,
+    )
 
     env_path = os.environ.get("SUPERBRAIN_REVIEW_RECEIPT_PATH", "").strip()
     receipt_path = Path(env_path) if env_path else (rt.root.root / "review_host_receipt.json")
     if not receipt_path.exists() or receipt_path.is_symlink() or not receipt_path.is_file():
         return None
     try:
-        raw_data = json.loads(receipt_path.read_text(encoding="utf-8"))
-        rcpt = ReviewHostReceipt.from_dict(raw_data)
-    except (OSError, ValueError, TypeError, BrainError):
+        raw_data = strict_json_loads(receipt_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_data, Mapping):
+            return None
+        typed_data: Mapping[str, JsonValue] = raw_data
+        rcpt = ReviewHostReceipt.from_dict(typed_data)
+    except (OSError, ValueError, TypeError, BrainError, RecursionError):
         return None
-    if rcpt.receipt_kind is not ReviewReceiptKind.NATIVE:
-        return None
-    if rcpt.compute_digest() != rcpt.receipt_digest:
+
+    eff_now = datetime.now(UTC) if now is None else now
+    eff_builds = resolve_accepted_build_digests(rt, accepted_build_digests=accepted_build_digests)
+    verdict = verify_review_host_receipt(
+        rcpt,
+        current_fingerprint=rcpt.fingerprint,
+        registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+        accepted_build_digests=eff_builds,
+        allow_fixture=False,
+        now=eff_now,
+        max_age_s=DEFAULT_RECEIPT_MAX_AGE_S,
+    )
+    if verdict.state is not ReviewProfileState.VERIFIED:
         return None
 
     harness_id = rcpt.fingerprint.harness_id
@@ -61,9 +134,12 @@ def default_review_profile_resolver(rt: Runtime) -> tuple[ReviewHostReceipt, Rev
         exe_lookup = "claude" if harness_id == "claude-code" else harness_id
         if find_host_executable(exe_lookup) is None:
             return None
-    live_ver = probe_installed_host_version(harness_id)
-    if not live_ver or live_ver != rcpt.fingerprint.host_version:
-        return None
+    if probe_host_version:
+        live_ver = probe_installed_host_version(harness_id)
+        if not live_ver or live_ver != rcpt.fingerprint.host_version:
+            return None
+    else:
+        live_ver = rcpt.fingerprint.host_version
     live_fp = ReviewProfileFingerprint(
         os_name=live_os,
         harness_id=harness_id,
@@ -85,6 +161,7 @@ def build_default_skill_review_service(
     profile_resolver: ProfileResolver | None = None,
     skill_store: SkillStorePort | None = None,
     review_runner: ReviewRunnerPort | None = None,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> SkillReviewService | None:
     """Build the production SP4-1..3 ``SkillReviewService`` when store v14 and policy v11 are admitted."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
@@ -108,11 +185,15 @@ def build_default_skill_review_service(
         writer_epoch=writer_epoch,
         accounting=rt.policy if rt.policy.schema_version >= 4 else None,
     )
+    eff_builds = resolve_accepted_build_digests(rt, accepted_build_digests=accepted_build_digests)
     eff_skill_store = skill_store if skill_store is not None else SkillStore(rt.store, rt.policy)
     eff_runner = (
         review_runner
         if review_runner is not None
-        else GuardedReviewRunner(registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}))
+        else GuardedReviewRunner(
+            registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+            accepted_build_digests=eff_builds,
+        )
     )
     return SkillReviewService(
         review_store=SkillReviewStoreAdapter(rt.store, rt.policy),
@@ -139,6 +220,7 @@ def build_default_handoff_domain(
     current_fingerprint: ReviewProfileFingerprint | None = None,
     review_profile_resolver: ProfileResolver | None = None,
     review_runner: ReviewRunnerPort | None = None,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> KernelToolDomain | None:
     """Build the production SP2-4/5/SP4 ``HandoffKernelDomain`` when store v8 and policy v5 are admitted."""
     if rt.store.schema_version < 8 or rt.policy.schema_version < 5:
@@ -157,14 +239,27 @@ def build_default_handoff_domain(
             clock=clock,
         )
 
+    eff_profile_resolver = (
+        (
+            lambda r: default_review_profile_resolver(
+                r,
+                now=clock.now(),
+                probe_host_version=False,
+                accepted_build_digests=accepted_build_digests,
+            )
+        )
+        if review_profile_resolver is None or review_profile_resolver is default_review_profile_resolver
+        else review_profile_resolver
+    )
     review_svc = build_default_skill_review_service(
         rt=rt,
         clock=clock,
         writer_epoch=writer_epoch,
         host_receipt=host_receipt,
         current_fingerprint=current_fingerprint,
-        profile_resolver=review_profile_resolver,
+        profile_resolver=eff_profile_resolver,
         review_runner=review_runner,
+        accepted_build_digests=accepted_build_digests,
     )
 
     return HandoffKernelDomain(
@@ -232,14 +327,27 @@ def run_daemon_review_scan(
     profile_resolver: ProfileResolver | None = None,
     max_scan: int = 256,
     scan_cursor: list[tuple[str, str] | None] | None = None,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> int:
     """Run one automatic SP4-1 post-session review admission pass inside the daemon continuity scan."""
-    resolver = default_review_profile_resolver if profile_resolver is None else profile_resolver
+    resolver = (
+        (
+            lambda r: default_review_profile_resolver(
+                r,
+                now=clock.now(),
+                probe_host_version=True,
+                accepted_build_digests=accepted_build_digests,
+            )
+        )
+        if profile_resolver is None
+        else profile_resolver
+    )
     svc = build_default_skill_review_service(
         rt=rt,
         clock=clock,
         writer_epoch=rt.lease.epoch,
         profile_resolver=resolver,
+        accepted_build_digests=accepted_build_digests,
     )
     if svc is None:
         return 0
@@ -263,15 +371,28 @@ def run_daemon_review_worker_step(
     profile_resolver: ProfileResolver | None = None,
     review_runner: ReviewRunnerPort | None = None,
     deadline_s: float = 60.0,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> ReviewJobExecutionOutcome | None:
     """Execute one queued SP4 ``skill_review`` job using verified O9 receipt + ``GuardedReviewRunner``."""
-    resolver = default_review_profile_resolver if profile_resolver is None else profile_resolver
+    resolver = (
+        (
+            lambda r: default_review_profile_resolver(
+                r,
+                now=clock.now(),
+                probe_host_version=True,
+                accepted_build_digests=accepted_build_digests,
+            )
+        )
+        if profile_resolver is None
+        else profile_resolver
+    )
     svc = build_default_skill_review_service(
         rt=rt,
         clock=clock,
         writer_epoch=rt.lease.epoch,
         profile_resolver=resolver,
         review_runner=review_runner,
+        accepted_build_digests=accepted_build_digests,
     )
     if svc is None:
         return None
@@ -287,11 +408,11 @@ def make_default_handoff_domain_factory(
     current_fingerprint: ReviewProfileFingerprint | None = None,
     review_profile_resolver: ProfileResolver | None = None,
     review_runner: ReviewRunnerPort | None = None,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> Callable[[], KernelToolDomain | None] | None:
     """Return a lazy builder for ``HandoffKernelDomain`` when store v8 and policy v5 are admitted."""
     if rt.store.schema_version < 8 or rt.policy.schema_version < 5:
         return None
-    eff_resolver = default_review_profile_resolver if review_profile_resolver is None else review_profile_resolver
 
     def _build() -> KernelToolDomain | None:
         return build_default_handoff_domain(
@@ -300,8 +421,9 @@ def make_default_handoff_domain_factory(
             writer_epoch=writer_epoch,
             host_receipt=host_receipt,
             current_fingerprint=current_fingerprint,
-            review_profile_resolver=eff_resolver,
+            review_profile_resolver=review_profile_resolver,
             review_runner=review_runner,
+            accepted_build_digests=accepted_build_digests,
         )
 
     return _build

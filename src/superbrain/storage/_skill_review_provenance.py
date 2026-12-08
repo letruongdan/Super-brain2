@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sqlite3
+from collections.abc import Mapping
 from datetime import datetime
 
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -170,35 +171,59 @@ def _read_task_lineage(conn: sqlite3.Connection, task_id: str) -> tuple[frozense
 
 
 def _sanitized_observed_item_content(
-    summary: dict[str, JsonValue],
+    b_row: ProvenanceCandidateRow,
     kind: str,
-) -> tuple[str, JsonValue]:
-    if kind == "user_message":
-        corrs = summary.get("user_corrections")
-        if isinstance(corrs, list) and corrs and isinstance(corrs[0], str):
-            return "user_correction", {"item_kind": "user_correction", "text": corrs[0]}
-        return "user", {"item_kind": "user", "text": "observed user message"}
-    if kind == "command_exit":
-        runs = summary.get("test_runs")
-        if isinstance(runs, list) and runs and isinstance(runs[0], dict):
-            r0 = runs[0]
+) -> tuple[str, JsonValue] | None:
+    if not isinstance(b_row.content, Mapping):
+        return None
+    payload = b_row.content
+    norm = kind.strip().lower()
+    if norm in ("user_message", "user_correction"):
+        raw_text = payload.get("text")
+        if not isinstance(raw_text, str):
+            raw_text = payload.get("prompt")
+        if isinstance(raw_text, str) and raw_text.strip():
+            is_corr = norm == "user_correction" or b_row.summary_kind == "user_correction"
+            out_kind = "user_correction" if is_corr else "user"
+            return out_kind, {"item_kind": out_kind, "text": raw_text.strip()}
+        return None
+    if norm in ("command_exit", "test_run"):
+        cmd = payload.get("command")
+        if not isinstance(cmd, str):
+            tool_in = payload.get("tool_input")
+            if isinstance(tool_in, Mapping):
+                cmd = tool_in.get("command")
+        exit_code = payload.get("exit_code")
+        if isinstance(cmd, str) and cmd.strip() and type(exit_code) is int:
             return "command_exit", {
                 "item_kind": "command_exit",
-                "command": r0.get("command", ""),
-                "exit_code": r0.get("exit_code", 0),
+                "command": cmd.strip(),
+                "exit_code": exit_code,
             }
-        return "command_exit", {"item_kind": "command_exit"}
-    if kind == "error":
-        sigs = summary.get("error_signatures")
-        if isinstance(sigs, list) and sigs and isinstance(sigs[0], dict):
-            return "error", {"item_kind": "error", "error_signature": sigs[0].get("signature", "")}
-        return "error", {"item_kind": "error"}
-    if kind == "file_changed":
-        files = summary.get("modified_files")
-        if isinstance(files, list) and files and isinstance(files[0], str):
-            return "file_changed", {"item_kind": "file_changed", "path": files[0]}
-        return "file_changed", {"item_kind": "file_changed"}
-    return kind, {"item_kind": kind}
+        return None
+    if norm in ("error", "error_signature"):
+        sig = payload.get("error_signature")
+        if not isinstance(sig, str):
+            sig = payload.get("signature")
+        if isinstance(sig, str) and sig.strip():
+            return "error", {"item_kind": "error", "error_signature": sig.strip()}
+        return None
+    if norm == "file_changed":
+        paths: list[str] = []
+        for k in ("file_path", "path"):
+            val = payload.get(k)
+            if isinstance(val, str) and val.strip() and val.strip() not in paths:
+                paths.append(val.strip())
+        tool_in = payload.get("tool_input")
+        if isinstance(tool_in, Mapping):
+            for k in ("file_path", "path"):
+                val = tool_in.get(k)
+                if isinstance(val, str) and val.strip() and val.strip() not in paths:
+                    paths.append(val.strip())
+        if paths:
+            return "file_changed", {"item_kind": "file_changed", "path": paths[0]}
+        return None
+    return None
 
 
 def load_task_provenance(
@@ -377,9 +402,16 @@ def load_task_provenance(
                                 continue
                             raw_kind, b_eid, b_dig = str(entry[0]), str(entry[1]), str(entry[2])
                             b_row = backing_index.get(b_eid)
-                            if b_row is None:
+                            if (
+                                b_row is None
+                                or b_row.content_digest != b_dig
+                                or digest_bytes(canonical_json(b_row.content)) != b_dig
+                            ):
                                 continue
-                            norm_kind, obs_content = _sanitized_observed_item_content(obs_summary, raw_kind)
+                            derived = _sanitized_observed_item_content(b_row, raw_kind)
+                            if derived is None:
+                                continue
+                            norm_kind, obs_content = derived
                             obs_dig = digest_bytes(canonical_json(obs_content))
                             candidates.append(
                                 ProvenanceCandidateRow(

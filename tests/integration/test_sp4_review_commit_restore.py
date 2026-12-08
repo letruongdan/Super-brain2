@@ -2159,3 +2159,326 @@ def test_sp4_3_tx_commit_terminal_retry_fences_result_and_settlement(trusted_tmp
             assert exc_ref.value.code is ErrorCode.REVISION_CONFLICT
     finally:
         rt.close()
+
+
+def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_signal(
+    trusted_tmp: Path,
+) -> None:
+    """Stage-2 F3: disallow approval retarget/expiry-extension + carry forward active restrictions."""
+    from superbrain.ports.continuity import RecipientProfile
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_dir = trusted_tmp / "sp4-3-s2-r34"
+    rt = open_kernel_job_runtime(root_dir, os_, role="sp4-3-s2-r34")
+    store_id = rt.store.store_id
+    try:
+        cred, ws, _rcpt, fp = _setup_workspace(rt, clock, trusted_tmp / "chk-s2-r34", cap=20)
+        target_a = RecipientProfile(
+            harness_id=fp.harness_id,
+            provider_endpoint_digest=digest_bytes(b"https://api.anthropic.com"),
+            model_config_digest=fp.recipient_profile.model_config_digest,
+            account_digest=digest_bytes(b"acct-s2-a"),
+        )
+        target_b = RecipientProfile(
+            harness_id=fp.harness_id,
+            provider_endpoint_digest=digest_bytes(b"https://api.anthropic.com"),
+            model_config_digest=fp.recipient_profile.model_config_digest,
+            account_digest=digest_bytes(b"acct-s2-b"),
+        )
+
+        exp_1h = clock.now() + dt.timedelta(hours=1)
+        exp_2h = clock.now() + dt.timedelta(hours=2)
+        exp_10m = clock.now() + dt.timedelta(minutes=10)
+        rt.policy.set_skill_review_recipient_approval(
+            approval_id="appr-s2-1",
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_a,
+            approved=True,
+            revoked=False,
+            expires_at=exp_1h,
+            now=clock.now(),
+        )
+        bkp = create_policy_backup(rt.policy, os_, clock.now())
+        clock.advance(dt.timedelta(seconds=5))
+
+        # F3a: Retargeting approval_id to another profile, repo, or owner MUST raise REVISION_CONFLICT
+        for bad_kwargs in (
+            {"owner_id": cred.principal.owner_id, "repo_id": ws.repo_id, "target_profile": target_b},
+            {"owner_id": cred.principal.owner_id, "repo_id": "repo-other-x", "target_profile": target_a},
+            {"owner_id": "owner-other-x", "repo_id": ws.repo_id, "target_profile": target_a},
+        ):
+            with pytest.raises(BrainError) as exc_rt:
+                rt.policy.set_skill_review_recipient_approval(
+                    approval_id="appr-s2-1",
+                    approved=True,
+                    revoked=False,
+                    expires_at=exp_1h,
+                    now=clock.now(),
+                    **bad_kwargs,
+                )
+            assert exc_rt.value.code is ErrorCode.REVISION_CONFLICT
+
+        # F3b: Extending expires_at (later timestamp or clearing to None) MUST raise REVISION_CONFLICT
+        for bad_exp in (exp_2h, None):
+            with pytest.raises(BrainError) as exc_ext:
+                rt.policy.set_skill_review_recipient_approval(
+                    approval_id="appr-s2-1",
+                    owner_id=cred.principal.owner_id,
+                    repo_id=ws.repo_id,
+                    target_profile=target_a,
+                    approved=True,
+                    revoked=False,
+                    expires_at=bad_exp,
+                    now=clock.now(),
+                )
+            assert exc_ext.value.code is ErrorCode.REVISION_CONFLICT
+
+        # F3c: Shortening expires_at is allowed AND MUST survive restoring older backup bkp!
+        rt.policy.set_skill_review_recipient_approval(
+            approval_id="appr-s2-1",
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_a,
+            approved=True,
+            revoked=False,
+            expires_at=exp_10m,
+            now=clock.now(),
+        )
+    finally:
+        rt.close()
+
+    with maintenance_lease(root_dir, os_) as (root, lease):
+        restore_policy(
+            root,
+            lease,
+            os_,
+            bkp,
+            store_id=store_id,
+            now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt2 = reopen_kernel_job_runtime(root_dir, store_id, os_)
+    try:
+        restored = rt2.policy.find_skill_review_recipient_approval(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            target_profile=target_a,
+        )
+        assert restored is not None
+        assert restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+        # F3d: Retarget conflict between live DB and backup during restore MUST fail closed (revoked=1)
+        with rt2.policy._immediate() as db:
+            db.execute(
+                "UPDATE skill_review_recipient_approvals SET account_digest = ? WHERE approval_id = ?",
+                (target_b.account_digest, "appr-s2-1"),
+            )
+    finally:
+        rt2.close()
+    with maintenance_lease(root_dir, os_) as (root, lease):
+        restore_policy(
+            root,
+            lease,
+            os_,
+            bkp,
+            store_id=store_id,
+            now=clock.now(),
+            migrations=KERNEL_POLICY_MIGRATIONS,
+        )
+    rt3 = reopen_kernel_job_runtime(root_dir, store_id, os_)
+    try:
+        assert (
+            rt3.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                target_profile=target_a,
+            )
+            is None
+        )
+        assert (
+            rt3.policy.find_skill_review_recipient_approval(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                target_profile=target_b,
+            )
+            is None
+        )
+    finally:
+        rt3.close()
+
+
+def test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2(
+    trusted_tmp: Path,
+) -> None:
+    """Stage-2 F4: query_prepare_task_seam evaluates W1/W2 qualifying signal strictly on ACL-readable exposed events."""
+    import unittest.mock as _mock
+
+    from superbrain.ports.continuity import ExposureEvidence
+
+    clock = FakeClock(_BASE_TIME)
+    os_ = os_adapters(clock=clock)
+    root_dir = trusted_tmp / "sp4-3-s2-f4"
+    rt = open_kernel_job_runtime(root_dir, os_, role="sp4-3-s2-f4")
+    try:
+        cred, ws, rcpt, fp = _setup_workspace(rt, clock, trusted_tmp / "chk-s2-f4", cap=20)
+        rt.policy.set_repo_policy(
+            ws.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            indexing_enabled=True,
+            post_session_review_enabled=False,
+        )
+        rt.store.reconcile_policy()
+        sessions = SessionStore(rt.store, rt.policy)
+        cap = KernelCaptureStore(rt.store)
+        sess = sessions.bind_session(
+            principal_id=cred.principal.principal_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            harness_id=fp.harness_id,
+            raw_session_id="RAW-S2-F4",
+            now=clock.now(),
+        )
+        task_w1 = f"task-s2-f4-{new_id()[:6]}"
+        sessions.ensure_task_handoff(
+            task_id=task_w1, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            session_ref=sess.session_ref, now=clock.now(),
+        )
+        seg = sessions.open_or_switch_segment(
+            session_ref=sess.session_ref, checkout_id=ws.checkout_id,
+            profile=fp.recipient_profile, now=clock.now(),
+        )
+
+        def _commit_ev(ev_id: str, seq: int, kind: str, payload: dict[str, JsonValue]) -> None:
+            clock.advance(dt.timedelta(seconds=1))
+            raw = canonical_json(payload)
+            dig = digest_bytes(raw)
+            rec = CaptureEventRecord(
+                event_id=ev_id, producer_stream="st-s2-f4", sequence=seq, harness_id=fp.harness_id,
+                kind=kind, recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                payload=payload, session_ref=sess.session_ref,
+                source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit"},
+            )
+            def _link_f4(db: sqlite3.Connection, r: StagedCaptureEvent) -> None:
+                sessions.link_committed_event_in_tx(
+                    db,
+                    event=r.record,
+                    payload_digest=r.payload_digest,
+                    repo_id=ws.repo_id,
+                    checkout_id=ws.checkout_id,
+                )
+
+            cap.commit_staged_batch(
+                producer_stream="st-s2-f4", repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+                principal_id=cred.principal.principal_id,
+                events=(StagedCaptureEvent(rec, raw, dig, "tool_observed", "verified_host"),),
+                gaps=(), now=clock.now(),
+                on_event_committed_in_tx=_link_f4,
+            )
+            sessions.record_capture_exposure(
+                event_id=ev_id, item_ref=ev_id, item_digest=dig, segment_id=seg.segment_id,
+                exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT, completed_model_call_id=f"mc-f4-{seq}",
+                recorded_at=clock.now(),
+            )
+
+        # Event 1: readable, NO qualifying signal
+        _commit_ev("evt-f4-plain", 1, "tool_post", {"command": "echo ok", "exit_code": 0})
+        # Event 2: has error_fixed signal, but fails per-source read ACL
+        _commit_ev(
+            "evt-f4-unreadable-sig",
+            2,
+            "error_fixed",
+            {"command": "pytest -q", "exit_code": 0, "signal": "error_fixed"},
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        sessions.record_session_event(
+            session_ref=sess.session_ref, repo_id=ws.repo_id, checkout_id=ws.checkout_id,
+            task_id=task_w1, producer_stream="st-f4-end",
+            event=CaptureEventRecord(
+                event_id="evt-f4-end", producer_stream="st-f4-end", sequence=90,
+                harness_id=fp.harness_id, kind="session_end",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload={"summary": "done"}, session_ref=sess.session_ref,
+            ),
+            now=clock.now(),
+        )
+        svc = _build_svc(rt, clock, rcpt, fp)
+        orig_acl = svc._review_store.has_source_read_acl
+
+        def _deny_sig_acl(
+            principal: Any,
+            *,
+            owner_id: str,
+            repo_id: str,
+            checkout_id: str | None,
+            source_ref: Any,
+        ) -> bool:
+            if getattr(source_ref, "id", None) == "evt-f4-unreadable-sig":
+                return False
+            return bool(
+                orig_acl(
+                    principal,
+                    owner_id=owner_id,
+                    repo_id=repo_id,
+                    checkout_id=checkout_id,
+                    source_ref=source_ref,
+                )
+            )
+
+        with _mock.patch.object(svc._review_store, "has_source_read_acl", side_effect=_deny_sig_acl):
+            _codes, seam = svc.query_prepare_task_seam(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                task_id=None,
+                principal=cred.principal,
+                now=clock.now(),
+            )
+            assert seam is None
+
+            # W2: discarded W1 with evt-f4-plain + unreadable delta MUST NOT qualify!
+            with rt.store._db:
+                rt.store._db.execute(
+                    "INSERT INTO skill_review_slots "
+                    "(task_id, owner_id, repo_id, checkout_id, session_ref, principal_id, "
+                    "active_job_id, active_window_no, active_window_digest, last_window_no, "
+                    "last_terminal_outcome, last_terminal_reason, last_window_event_refs_json, "
+                    "last_terminal_job_id, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 1, 'discarded', 'parse_error', ?, 'job-w1', ?)",
+                    (
+                        task_w1,
+                        cred.principal.owner_id,
+                        ws.repo_id,
+                        ws.checkout_id,
+                        sess.session_ref,
+                        cred.principal.principal_id,
+                        canonical_json(["evt-f4-plain"]).decode("utf-8"),
+                        clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    ),
+                )
+            _codes_w2, seam_w2 = svc.query_prepare_task_seam(
+                owner_id=cred.principal.owner_id,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                task_id=None,
+                principal=cred.principal,
+                now=clock.now(),
+            )
+            assert seam_w2 is None
+
+        # Positive twin: when evt-f4-unreadable-sig IS ACL-readable, W2 seam emits with only readable refs!
+        _codes2, seam2 = svc.query_prepare_task_seam(
+            owner_id=cred.principal.owner_id,
+            repo_id=ws.repo_id,
+            checkout_id=ws.checkout_id,
+            task_id=None,
+            principal=cred.principal,
+            now=clock.now(),
+        )
+        assert seam2 is not None
+        assert len(seam2["material_refs"]) == 2
+    finally:
+        rt.close()

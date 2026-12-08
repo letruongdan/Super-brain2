@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from superbrain.core.errors import BrainError, ErrorCode
@@ -237,6 +237,86 @@ def apply_policy_v11(db: sqlite3.Connection) -> None:
     _ensure_recipient_approvals_table(db)
 
 
+def _parse_utc_iso(raw: str) -> datetime:
+    norm = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    return datetime.fromisoformat(norm).astimezone(UTC)
+
+
+def _earlier_expiry(exp_a: str | None, exp_b: str | None) -> str | None:
+    if exp_a is None:
+        return exp_b
+    if exp_b is None:
+        return exp_a
+    return exp_a if _parse_utc_iso(exp_a) <= _parse_utc_iso(exp_b) else exp_b
+
+
+def upsert_skill_review_recipient_approval(
+    db: sqlite3.Connection,
+    *,
+    approval_id: str,
+    owner_id: str,
+    repo_id: str,
+    harness_id: str,
+    provider_endpoint_digest: str,
+    model_config_digest: str,
+    account_digest: str,
+    approved: bool,
+    revoked: bool,
+    exp_text: str | None,
+    stamp: str,
+) -> None:
+    """Insert or monotonically restrict an approval row, rejecting retargeting or expiry extension."""
+    _ensure_recipient_approvals_table(db)
+    existing = db.execute(
+        "SELECT owner_id, repo_id, harness_id, provider_endpoint_digest, model_config_digest, "
+        "account_digest, approved, revoked, expires_at "
+        "FROM skill_review_recipient_approvals WHERE approval_id = ?",
+        (approval_id,),
+    ).fetchone()
+    incoming_key = (
+        owner_id,
+        repo_id,
+        harness_id,
+        provider_endpoint_digest,
+        model_config_digest,
+        account_digest,
+    )
+    if existing is not None:
+        existing_key = tuple(str(existing[i]) for i in range(6))
+        if existing_key != incoming_key:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot retarget recipient approval")
+        if int(str(existing[7])) == 1 and not revoked:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot unrevoke recipient approval")
+        if int(str(existing[6])) == 0 and approved:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot re-approve disapproved recipient approval")
+        if existing[8] is not None and (
+            exp_text is None or _parse_utc_iso(exp_text) > _parse_utc_iso(str(existing[8]))
+        ):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot extend recipient approval expiry")
+    db.execute(
+        "INSERT INTO skill_review_recipient_approvals ("
+        "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+        "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (approval_id) DO UPDATE SET "
+        "approved = excluded.approved, revoked = excluded.revoked, "
+        "expires_at = excluded.expires_at, updated_at = excluded.updated_at",
+        (
+            approval_id,
+            owner_id,
+            repo_id,
+            harness_id,
+            provider_endpoint_digest,
+            model_config_digest,
+            account_digest,
+            1 if approved else 0,
+            1 if revoked else 0,
+            exp_text,
+            stamp,
+        ),
+    )
+
+
 def carry_forward_recipient_approvals(
     live_db: sqlite3.Connection,
     staged_db: sqlite3.Connection,
@@ -244,30 +324,56 @@ def carry_forward_recipient_approvals(
     live_tables: set[str],
     stamp: str,
 ) -> None:
-    """Carry forward revoked or disapproved ``skill_review_recipient_approvals`` tombstones from live DB."""
+    """Carry forward revocations, disapprovals, shortened expiries, and retarget-conflict revokes."""
     if "skill_review_recipient_approvals" not in live_tables:
         return
     _ensure_recipient_approvals_table(staged_db)
     rows = live_db.execute(
         "SELECT approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
         "model_config_digest, account_digest, approved, revoked, expires_at, updated_at "
-        "FROM skill_review_recipient_approvals WHERE revoked = 1 OR approved = 0"
+        "FROM skill_review_recipient_approvals"
     ).fetchall()
     for row in rows:
-        row_vals = tuple(row)
+        appr_id = str(row[0])
+        live_key = tuple(str(row[i]) for i in range(1, 7))
+        live_app = int(str(row[7]))
+        live_rev = int(str(row[8]))
+        live_exp = None if row[9] is None else str(row[9])
+        live_upd = str(row[10])
+        staged = staged_db.execute(
+            "SELECT owner_id, repo_id, harness_id, provider_endpoint_digest, model_config_digest, "
+            "account_digest, approved, revoked, expires_at, updated_at "
+            "FROM skill_review_recipient_approvals WHERE approval_id = ?",
+            (appr_id,),
+        ).fetchone()
+        if staged is None:
+            if live_rev == 1 or live_app == 0:
+                staged_db.execute(
+                    "INSERT INTO skill_review_recipient_approvals ("
+                    "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
+                    "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    tuple(row),
+                )
+            continue
+        staged_key = tuple(str(staged[i]) for i in range(6))
+        staged_upd = str(staged[9])
+        merged_upd = max(live_upd, staged_upd, stamp)
+        if staged_key != live_key:
+            staged_db.execute(
+                "UPDATE skill_review_recipient_approvals "
+                "SET approved = 0, revoked = 1, updated_at = ? WHERE approval_id = ?",
+                (merged_upd, appr_id),
+            )
+            continue
+        merged_app = 0 if (live_app == 0 or int(str(staged[6])) == 0) else 1
+        merged_rev = 1 if (live_rev == 1 or int(str(staged[7])) == 1) else 0
+        staged_exp = None if staged[8] is None else str(staged[8])
+        merged_exp = _earlier_expiry(live_exp, staged_exp)
         staged_db.execute(
-            "INSERT INTO skill_review_recipient_approvals ("
-            "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
-            "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (approval_id) DO UPDATE SET "
-            "approved = CASE WHEN excluded.approved = 0 OR skill_review_recipient_approvals.approved = 0 "
-            "THEN 0 ELSE excluded.approved END, "
-            "revoked = CASE WHEN excluded.revoked = 1 OR skill_review_recipient_approvals.revoked = 1 "
-            "THEN 1 ELSE excluded.revoked END, "
-            "updated_at = CASE WHEN excluded.updated_at > skill_review_recipient_approvals.updated_at "
-            "THEN excluded.updated_at ELSE ? END",
-            (*row_vals, stamp),
+            "UPDATE skill_review_recipient_approvals "
+            "SET approved = ?, revoked = ?, expires_at = ?, updated_at = ? WHERE approval_id = ?",
+            (merged_app, merged_rev, merged_exp, merged_upd, appr_id),
         )
 
 
@@ -295,4 +401,5 @@ __all__ = [
     "is_nonzero_decimal_cost",
     "require_utc_day",
     "revoke_all_staged_recipient_approvals",
+    "upsert_skill_review_recipient_approval",
 ]

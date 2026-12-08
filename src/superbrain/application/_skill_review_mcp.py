@@ -280,22 +280,6 @@ def query_prepare_task_seam(
             continue
         if svc._review_store.has_agent_submitted_skill(task_id=cand.task_id, owner_id=owner_id):
             continue
-        if cand.exposed_events:
-            if cand.slot is not None and cand.slot.last_terminal_outcome is not None:
-                if (
-                    cand.slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK
-                    or cand.slot.last_terminal_outcome != "discarded"
-                ):
-                    continue
-                prev_ids = set(cand.slot.last_window_event_refs)
-                delta_events = [item.event for item in cand.exposed_events if item.event.event_id not in prev_ids]
-                if not delta_events or not has_w2_qualifying_signal(delta_events):
-                    continue
-            elif not has_w2_qualifying_signal([item.event for item in cand.exposed_events]):
-                continue
-        elif cand.pending_row is None:
-            continue
-
         readable_exposed = tuple(
             item
             for item in cand.exposed_events
@@ -334,6 +318,19 @@ def query_prepare_task_seam(
         )
         if not readable_exposed and not readable_pending_refs:
             continue
+        if cand.exposed_events:
+            if cand.slot is not None and cand.slot.last_terminal_outcome is not None:
+                if (
+                    cand.slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK
+                    or cand.slot.last_terminal_outcome != "discarded"
+                ):
+                    continue
+                prev_ids = set(cand.slot.last_window_event_refs)
+                delta_events = [item.event for item in readable_exposed if item.event.event_id not in prev_ids]
+                if not delta_events or not has_w2_qualifying_signal(delta_events):
+                    continue
+            elif not has_w2_qualifying_signal([item.event for item in readable_exposed]):
+                continue
         block_reason = svc._evaluate_blocking_reason(
             owner_id=owner_id,
             repo_id=repo_id,

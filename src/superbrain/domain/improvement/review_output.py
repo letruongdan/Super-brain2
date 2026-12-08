@@ -82,6 +82,15 @@ def _reject_json_constant(token: str) -> object:
     raise _parse_error(f"invalid json constant in review output: {token}")
 
 
+def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, val in pairs:
+        if key in out:
+            raise _parse_error(f"duplicate json key in review output: {key}")
+        out[key] = val
+    return out
+
+
 def _parse_cost_usd(raw_val: object) -> str:
     if raw_val is None:
         return "unknown"
@@ -119,8 +128,12 @@ def parse_review_output_v1(raw_bytes: bytes) -> ParsedReviewOutput:
     except UnicodeDecodeError as exc:
         raise _parse_error("invalid UTF-8 review output") from exc
     try:
-        parsed = json.loads(text, parse_constant=_reject_json_constant)
-    except (ValueError, TypeError) as exc:
+        parsed = json.loads(
+            text,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_dup_keys,
+        )
+    except (ValueError, TypeError, RecursionError, OverflowError, MemoryError) as exc:
         raise _parse_error("invalid JSON review output") from exc
     if not isinstance(parsed, dict):
         raise _parse_error("review output top-level must be JSON object")

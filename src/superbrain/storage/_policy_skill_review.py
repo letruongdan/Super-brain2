@@ -23,13 +23,13 @@ from superbrain.storage._policy_skill_review_schema import (
     _INV_COLS,
     _RESTORE_CONFLICTS_TABLE,
     DEFAULT_MAX_SKILL_REVIEWS_PER_DAY,
-    _ensure_recipient_approvals_table,
     _ensure_rollover_cols,
     _inv_select_cols,
     _table_set,
     apply_policy_v11,
     is_nonzero_decimal_cost,
     require_utc_day,
+    upsert_skill_review_recipient_approval,
 )
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.ledger import utc_timestamp
@@ -496,32 +496,19 @@ class PolicySkillReviewMixin:
         exp_text = None if expires_at is None else utc_timestamp(expires_at)
         stamp = utc_timestamp(now)
         with self._immediate() as db:
-            _ensure_recipient_approvals_table(db)
-            existing = db.execute(
-                "SELECT revoked FROM skill_review_recipient_approvals WHERE approval_id = ?",
-                (approval_id,),
-            ).fetchone()
-            if existing is not None and int(str(existing[0])) == 1 and not revoked:
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "cannot unrevoke recipient approval")
-            db.execute(
-                "INSERT INTO skill_review_recipient_approvals ("
-                "approval_id, owner_id, repo_id, harness_id, provider_endpoint_digest, "
-                "model_config_digest, account_digest, approved, revoked, expires_at, updated_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT (approval_id) DO UPDATE SET "
-                "owner_id = excluded.owner_id, repo_id = excluded.repo_id, "
-                "harness_id = excluded.harness_id, "
-                "provider_endpoint_digest = excluded.provider_endpoint_digest, "
-                "model_config_digest = excluded.model_config_digest, "
-                "account_digest = excluded.account_digest, "
-                "approved = excluded.approved, revoked = excluded.revoked, "
-                "expires_at = excluded.expires_at, updated_at = excluded.updated_at",
-                (
-                    approval_id, owner_id, repo_id, target_profile.harness_id,
-                    target_profile.provider_endpoint_digest, target_profile.model_config_digest,
-                    target_profile.account_digest, 1 if approved else 0, 1 if revoked else 0,
-                    exp_text, stamp,
-                ),
+            upsert_skill_review_recipient_approval(
+                db,
+                approval_id=approval_id,
+                owner_id=owner_id,
+                repo_id=repo_id,
+                harness_id=target_profile.harness_id,
+                provider_endpoint_digest=target_profile.provider_endpoint_digest,
+                model_config_digest=target_profile.model_config_digest,
+                account_digest=target_profile.account_digest,
+                approved=approved,
+                revoked=revoked,
+                exp_text=exp_text,
+                stamp=stamp,
             )
 
     def revoke_skill_review_recipient_approval(

@@ -126,7 +126,15 @@ def make_host_receipt(
         O9ProbeObservation(
             probe_kind=kind,
             passed=(kind is not failed_probe),
-            detail_code="ok" if kind is not failed_probe else "probe_failed",
+            detail_code=(
+                "probe_failed"
+                if kind is failed_probe
+                else (
+                    "ok_win32_job_resumed_contained_n2"
+                    if (kind is O9ProbeKind.DEADLINE_CLEANUP and fp.os_name == "win32")
+                    else "ok"
+                )
+            ),
         )
         for kind in O9ProbeKind
     )
