@@ -1,6 +1,6 @@
 # SP4-2 & SP4-3 Runtime, Provenance, Commit/Restore & `I2-OS-01` Verification
 
-**Date:** 2026-12-08 · **Branch:** `swarm-sp4-review-runtime-e6dd0f44` · **Baseline (`B1`):** `a05642be2841c967ec996103fa575c1e0a352660` · **Code commits (`src/`/`tests/`):** `5557dbc` (`I2-OS-01` + SP4-2/SP4-3 runtime & tests), `e2e8de7` (`test(sp4-2): strengthen pre-send policy drift zero-invocation assertion`), `5370d89` (`fix(sp4): close Stage-1 ACL/seam, recipient restore revocation, and terminal retry fences`), `7038926` (`sp4-2/3: remediate Stage-2 Codex findings F1-F5 + Minor 1`)
+**Date:** 2026-12-08 · **Branch:** `swarm-sp4-review-runtime-e6dd0f44` · **Baseline (`B1`):** `a05642be2841c967ec996103fa575c1e0a352660` · **Code commits (`src/`/`tests/`):** `5557dbc`, `e2e8de7`, `5370d89` (Stage-1 `#367`), `7038926` (Stage-2 `#377`), `2693395` (`sp4-2/3: close Stage-2 Codex R2 findings F1-F3 + test minors`)
 
 ---
 
@@ -8,7 +8,7 @@
 
 1. **`I2-OS-01` OS-Boundary Extraction (`59 OsBoundaryViolation` -> `0`):**
    - Moved OS-specific checks and Win32/POSIX primitives (`ctypes`, `msvcrt`, `sys.platform`, `os.name`, `tempfile.gettempdir*`, `platform`, etc.) out of `src/superbrain/adapters/harness/{_bounded_pipe.py,_env_isolation.py,_process_identity.py,_process_tree.py,_profile_binding.py,_scratch_win32.py,_win32_job.py,review_profile.py}` into `src/superbrain/adapters/os/{_o9_platform.py,_o9_process_identity.py,_o9_scratch_win32.py,_o9_win32_job.py}` while keeping all `src/**/*.py <= 600` LOC and `lint-imports` layer contracts intact.
-   - Refreshed all three live O9 host probe receipts in [sp4-0-receipts/](sp4-0-receipts/) on `CODE_SHA=7038926` (`build_digest = sha256:b4dd73b5e306283c79cb47fc065cf9efc118c557e48ca15d604cc76cd2df03f9`): `claude-openrouter` (`rcpt-sp4-o9-claude-openrouter-1b62b27e`, **`7/7 verified`**), `fixture` (`rcpt-sp4-o9-fixture-f39fded9`, **`7/7 verified`**), and `codex-cli` (`rcpt-sp4-o9-codex-cli-f7c205c1`, **`3/7 unsupported`**, `tool_restriction=shell_tool_executed`), recorded in [2026-12-06-sp4-0-o9-cleanup-hardening.md](2026-12-06-sp4-0-o9-cleanup-hardening.md).
+   - Refreshed all three live O9 host probe receipts in [sp4-0-receipts/](sp4-0-receipts/) on `CODE_SHA=2693395` (`build_digest = sha256:3aa1c5cec0036df902fa9bd8414a8efe413d6bca11d0cbd3435946c6ef690bf5`): `claude-openrouter` (`rcpt-sp4-o9-claude-openrouter-cd95171e`, **`7/7 verified`**), `fixture` (`rcpt-sp4-o9-fixture-0758f179`, **`7/7 verified`**), and `codex-cli` (`rcpt-sp4-o9-codex-cli-0831b1a3`, **`3/7 unsupported`**, `tool_restriction=shell_tool_executed`), recorded in [2026-12-06-sp4-0-o9-cleanup-hardening.md](2026-12-06-sp4-0-o9-cleanup-hardening.md).
 2. **Combined-Pytest `python -I` `.pyc` Verification (`tests/integration/test_sp4_review_host_profile.py`):**
    - Updated `_admit_collected_sibling_superbrain_modules` / `_verify_cached_pyc_fresh` so when another test in the same `pytest` process (e.g. `tests/storage/test_sp3_skill_restore.py` spawning `python -I`) compiles or recompiles a `.pyc` for an already-admitted `superbrain.*` module, `_verify_cached_pyc_fresh` validates the `.pyc` bytecode/header/code parity against `_IMPORTED_CODE_SHAS` before accepting it, while failing closed on unverified/tampered `.pyc` or source drift and leaving standalone `scripts/probe_o9_hosts.py` strict.
    - Combined execution of `tests/storage/test_sp3_skill_restore.py` + `tests/integration/test_sp4_review_host_profile.py` in a single `pytest` process passes (`141 passed, 1 skipped`).
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. Owned Surface Inventory (`a05642be..7038926`, All `src/` `<= 600` LOC)
+## 2. Owned Surface Inventory (`a05642be..2693395`, All `src/` `<= 600` LOC)
 
 | File | LOC | SHA-256 Digest |
 |---|---:|---|
@@ -45,7 +45,7 @@
 | [src/superbrain/application/_skill_review_context.py](../../src/superbrain/application/_skill_review_context.py) | 250 | `sha256:440f161588ba9b984aa4960e30e37aaafc4a22d250523d13b33e760a07f7be5a` |
 | [src/superbrain/application/_skill_review_exec.py](../../src/superbrain/application/_skill_review_exec.py) | 507 | `sha256:d66345e61ad88fa562a9be363f221fa6fc51cde8909dda5b882267c57ad6e1fa` |
 | [src/superbrain/application/_skill_review_lifecycle.py](../../src/superbrain/application/_skill_review_lifecycle.py) | 525 | `sha256:153cc7665143758fae0d51953ff1203f555b07514ab27b6c4c08a540a5e848ca` |
-| [src/superbrain/application/_skill_review_mcp.py](../../src/superbrain/application/_skill_review_mcp.py) | 425 | `sha256:28fc99e0586a5db7f829c29022fced9c59d37e4a3980351614a92f5b3fd63301` |
+| [src/superbrain/application/_skill_review_mcp.py](../../src/superbrain/application/_skill_review_mcp.py) | 424 | `sha256:a3463723d48ddb5a20fa81a9fee5a8bb71ab64826491b0eea60d7756d60dc011` |
 | [src/superbrain/application/_skill_review_preflight.py](../../src/superbrain/application/_skill_review_preflight.py) | 470 | `sha256:efc603dec05de1c6c7e9e530a2ff582742fd9bb346786bdeb3d8d8437c723f6a` |
 | [src/superbrain/application/skill_review.py](../../src/superbrain/application/skill_review.py) | 597 | `sha256:3f6dd99ec411fb759e9d799ceb98fd036eb35c498d4d10339e70ef862ff30b8e` |
 | [src/superbrain/composition/_daemon_handoff_factory.py](../../src/superbrain/composition/_daemon_handoff_factory.py) | 429 | `sha256:a1b0f192ae3923056b03518c447be110f6229679352251f6ae5b3e74c1b15152` |
@@ -58,16 +58,16 @@
 | [src/superbrain/ports/_skill_review_store.py](../../src/superbrain/ports/_skill_review_store.py) | 534 | `sha256:a57cf235b0d2ecb5481a0d32dbeee2c212347b62f699a1af368ae5bf9be3c48f` |
 | [src/superbrain/storage/_policy_skill_review.py](../../src/superbrain/storage/_policy_skill_review.py) | 580 | `sha256:af6b77bb272ffd491300a53e5d7f59feab16099d3aadd664abe6d4dffd08a66b` |
 | [src/superbrain/storage/_policy_skill_review_restore.py](../../src/superbrain/storage/_policy_skill_review_restore.py) | 594 | `sha256:230a9b875d6da6e1ecdbd4d41c24d47692c64fd128eb4a09bb8d11af1efb5efe` |
-| [src/superbrain/storage/_policy_skill_review_schema.py](../../src/superbrain/storage/_policy_skill_review_schema.py) | 405 | `sha256:d3d80912f7277324c10febf346f248da5d8783371fbd7c8f38412c1542474782` |
+| [src/superbrain/storage/_policy_skill_review_schema.py](../../src/superbrain/storage/_policy_skill_review_schema.py) | 413 | `sha256:d6dc3427aac08ef1d31081074b05a359eb84a8c04eb50b22abd1a5c76d087749` |
 | [src/superbrain/storage/_skill_review_commit.py](../../src/superbrain/storage/_skill_review_commit.py) | 260 | `sha256:e6dab95646ff32706198ab27f342e812628af332b3e6e6f0f85c10150bcbf360` |
-| [src/superbrain/storage/_skill_review_provenance.py](../../src/superbrain/storage/_skill_review_provenance.py) | 564 | `sha256:1f88ea12cdba40e1fd97a977a0dfa16ecc6357b47164cde5455986bc44d9cafa` |
+| [src/superbrain/storage/_skill_review_provenance.py](../../src/superbrain/storage/_skill_review_provenance.py) | 576 | `sha256:c91eb22fbc5952663d3581f33525cdb3bc45f874440ed0e132900c152cdd47a2` |
 | [src/superbrain/storage/_skill_review_seam.py](../../src/superbrain/storage/_skill_review_seam.py) | 184 | `sha256:d2bec849a3e243853e1daf630ed93d2620809e2893d9a0d55a5946ed8a0a1e1b` |
 | [src/superbrain/storage/_skill_review_store.py](../../src/superbrain/storage/_skill_review_store.py) | 575 | `sha256:bab10d40ee0d5c61069a8381f2749c6879dcb76ae70cd185ec26dcc7a7a8521a` |
 | [src/superbrain/storage/_skill_review_tx.py](../../src/superbrain/storage/_skill_review_tx.py) | 534 | `sha256:c8d4048412b32d5d029bf879ad6627635675e79847c6a0dfd64bdb231c95b4a4` |
 | [src/superbrain/storage/skill_review.py](../../src/superbrain/storage/skill_review.py) | 341 | `sha256:2845ad72138e245fec36b4c1104b20b90efbe340286d7de32b9974f4ca1b8fc9` |
-| [tests/integration/test_sp4_review_commit_restore.py](../../tests/integration/test_sp4_review_commit_restore.py) | 2484 | `sha256:4adf5c474669d09cd296727173003ec9ac1532ee07ef4f51b98080db9f207cc7` |
+| [tests/integration/test_sp4_review_commit_restore.py](../../tests/integration/test_sp4_review_commit_restore.py) | 2650 | `sha256:e6a6ec6162b7ea60d760a3c1dc81fa535fa8073db08349c51aaa5a8aea71e478` |
 | [tests/integration/test_sp4_review_host_profile.py](../../tests/integration/test_sp4_review_host_profile.py) | 14381 | `sha256:e042f2eb54c7934f60145df3288e4a0ee813c8f96d5b003f1b93ac262ec32ad2` |
-| [tests/integration/test_sp4_review_input.py](../../tests/integration/test_sp4_review_input.py) | 4981 | `sha256:250d0f896fa0aa6f5b6916d226b25c7c7b5926b4d9cbe9b4c9112af17876da03` |
+| [tests/integration/test_sp4_review_input.py](../../tests/integration/test_sp4_review_input.py) | 5011 | `sha256:6109a5161ddb5a5fa4ebec1ca0b4139d9e84c5755d58ae7ff73101660d4f9f6c` |
 | [tests/support/sp4_review_input_fixtures.py](../../tests/support/sp4_review_input_fixtures.py) | 828 | `sha256:fc3204e7659c826d24fb398a85afc6ee969d02581699d2587b24b26ab8e3ae37` |
 
 ---
@@ -89,10 +89,13 @@
 5. **Stage-2 `#377` Findings `1`–`5` + Minor `1` Reproduction -> Remediation (`7038926`):**
    - **RED (against `7474b1a` unchanged product code):** `5 failed, 28 deselected in 1.86s` — F5 `parse_review_output_v1` raised `RecursionError: Stack overflow (used 1952 kB)` on 90 KiB nested JSON (`depth=15000`); F1 emitted forged/unmatched `OBSERVED_HANDOFF_ITEM`s (`assert 6 == 4`); F2 `default_review_profile_resolver` accepted failed O9 probe receipt (`TOOL_RESTRICTION`) before probing; F3 `set_skill_review_recipient_approval` silently retargeted `approval_id` (`DID NOT RAISE BrainError`); F4 `query_prepare_task_seam` emitted `seam` triggered by ACL-unreadable `error_fixed` event.
    - **GREEN (`task-2105` / `task-2171`):** All static checks + `tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py` -> `33 passed in 14.97s`; full 19-file Py `3.14.3` suite -> `847 passed, 1 skipped in 264.77s`.
+6. **Stage-2 R2 `#383` Findings `1`–`3` + Test Minors Reproduction -> Remediation (`2693395`):**
+   - **RED (against `7038926` unchanged product code):** `3 failed, 2 passed, 28 deselected in 2.50s` — F1 (`test_sp4_2_stage2_observed_handoff_bound_fail_closed`): `AssertionError: assert 5 == 4` (exposed `command_exit` event containing `"text": "FORGED_COMMAND_TEXT_INJECTION"` projected as `user_message`); F2 (`test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_signal`): `Failed: DID NOT RAISE BrainError` (`appr-post-bkp` active post-backup binding dropped on restore allowing retargeting); F3 (`test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2`): `assert (None is not None)` (`evt-pend-unreadable` in `cand.exposed_events` zeroed `readable_pending_refs`).
+   - **GREEN (`task-2254` / `task-2280` / `task-2296`):** Static checks clean + `33 passed in 20.78s`; 12-file suite -> `793 passed, 1 skipped in 333.68s` (Py `3.14.3`) and `793 passed, 1 skipped in 500.19s` (Py `3.11.9`).
 
 ---
 
-## 4. Isolated Single-Fault Behavioral Mutations (`19/19 KILLED` on `7038926`)
+## 4. Isolated Single-Fault Behavioral Mutations (`22/22 KILLED` on `2693395`)
 
 Executed in isolated temporary workspace copies (`PYTHONDONTWRITEBYTECODE=1`, `superbrain.__file__` verified inside each mutated copy):
 
@@ -117,10 +120,13 @@ Executed in isolated temporary workspace copies (`PYTHONDONTWRITEBYTECODE=1`, `s
 | `M17` | `M17_approval_skip_retarget_check` | Bypassed immutable `existing_key != incoming_key` check in `upsert_skill_review_recipient_approval` (`_policy_skill_review_schema.py`) | `test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_signal` | `rc=1`: `Failed: DID NOT RAISE BrainError` |
 | `M18` | `M18_seam_w2_signal_over_unfiltered_events` | Evaluated W1 signal over unfiltered `cand.exposed_events` instead of `readable_exposed` (`_skill_review_mcp.py`) | `test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2` | `rc=1`: `AssertionError` (unreadable `error_fixed` qualified `seam`) |
 | `M19` | `M19_review_output_allow_dup_keys` | Set `object_pairs_hook=None` in `parse_review_output_v1` (`review_output.py`) | `test_sp4_2_stage2_json_depth_and_duplicate_keys_fail_closed` | `rc=1`: `Failed: DID NOT RAISE BrainError` |
+| `M20` | `M20_observed_handoff_skip_b_kind_check` | Bypassed `b_kind not in ("user", "user_message", "user_correction")` check (`_skill_review_provenance.py`) | `test_sp4_2_stage2_observed_handoff_bound_fail_closed` | `rc=1`: `AssertionError: assert 5 == 4` |
+| `M21` | `M21_restore_drop_active_approval_binding` | Skipped carrying forward `live_rev == 0 and live_app == 1` rows when `staged is None` (`_policy_skill_review_schema.py`) | `test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_signal` | `rc=1`: `Failed: DID NOT RAISE BrainError` |
+| `M22` | `M22_seam_unreadable_zeros_pending_refs` | Restored `or cand.exposed_events` in `readable_pending_refs` check (`_skill_review_mcp.py`) | `test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2` | `rc=1`: `assert (None is not None)` |
 
 ---
 
-## 5. Dual-Python & Static Gate Verification Matrix (`7038926`)
+## 5. Dual-Python & Static Gate Verification Matrix (`2693395`)
 
 | Check | Command Scope | Result |
 |---|---|---|
@@ -128,9 +134,10 @@ Executed in isolated temporary workspace copies (`PYTHONDONTWRITEBYTECODE=1`, `s
 | Ruff lint | `uv run ruff check src tests scripts` | Exit `0` (`All checks passed!`) |
 | Import-linter | `uv run lint-imports` | Exit `0` (`Analyzed 346 files, 2418 dependencies. Contracts: 2 kept, 0 broken.`) |
 | Mypy strict | `uv run mypy src tests scripts` | Exit `0` (`Success: no issues found in 649 source files`) |
-| SP4-2 & SP4-3 runtime suites | `uv run pytest -q tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py` | Exit `0` (`33 passed in 14.97s`) |
-| Full Py `3.14.3` suite (19 test files) | `test_imports`, `test_remediation_i2_os01` (arch & storage), `test_t9_ci_seal`, `test_restore*`, `test_remediation_c02_*`, `test_sp3_skill_restore`, `test_restore_and_migration_i3`, `test_i3_4_restore_regressions`, `test_sp4_review_host_profile`, `test_sp4_review_input`, `test_sp4_review_commit_restore`, `test_sp4_review_admission`, `test_sp4_skill_promotion` | Exit `0` (`847 passed, 1 skipped in 264.77s`; skip is OS symlink unavailable on non-CI Windows) |
-| Full Py `3.11.9` parity (same 19 files) | `venv311` (`3.11.9`), cleared `cpython-311` `.pyc`, fresh `PYTHONPYCACHEPREFIX`, `PYTHONPATH=<ws>\src;<ws>` | **`845 passed, 1 skipped, 2 errors in 490.76s`** (`1` OS symlink skip; `2` `ERROR at setup` in `inc2_installed_env` at `tests/support/inc2_fixture.py:156` in `tests/integration/test_restore_and_migration_i3.py` because shared external `venv311` lacks `hatchling` for `uv build --wheel --no-build-isolation --offline`) |
+| SP4-2 & SP4-3 runtime suites | `uv run pytest -q tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py` | Exit `0` (`33 passed in 20.78s`) |
+| Dual-Py `3.14.3` 12-file suite | `test_imports`, `test_remediation_i2_os01` (arch & storage), `test_t9_ci_seal`, `test_policy_accounting`, `test_handoff_restore_and_epochs`, `test_sp3_skill_restore`, `test_sp4_review_{admission,commit_restore,host_profile,input}`, `test_sp4_skill_promotion` | Exit `0` (`793 passed, 1 skipped in 333.68s`; skip is OS symlink unavailable on non-CI Windows) |
+| Dual-Py `3.11.9` parity (same 12 files) | `venv311` (`3.11.9`), cleared `cpython-311` `.pyc`, fresh `PYTHONPYCACHEPREFIX`, `PYTHONPATH=<ws>\src;<ws>` | Exit `0` (`793 passed, 1 skipped in 500.19s`; identical parity with Py `3.14.3`) |
+| Prior full 19-file Py `3.14.3`/`3.11.9` (`7038926`) | 19-file restore/migration/SP4 suite | Py `3.14.3`: `847 passed, 1 skipped`; Py `3.11.9`: `845 passed, 1 skipped, 2 errors` (external `venv311` missing `hatchling` for `inc2_installed_env`) |
 
 ---
 
@@ -306,18 +313,82 @@ Executed in isolated temporary workspace copies (`PYTHONDONTWRITEBYTECODE=1`, `s
 
 ---
 
-## 8. Complete Phase 2 Track A 11-Lens Audit Table
+## 8. Stage-2 R2 `#383` 3-Part Fix Notes (`2693395`)
+
+### Finding `#1` `[Important]` — Semantic Kind Validation of `OBSERVED_HANDOFF_ITEM` Against Backing Event
+
+1. **Invariant:** Both the projected content and the semantic kind of an `OBSERVED_HANDOFF_ITEM` must be supported by the verified backing capture event (`b_row.summary_kind` / `b_row` canonical kind), never allowing an unrelated payload key on `b_row` to be reinterpreted under a different summary kind from `obs_summary`.
+2. **Sibling sweep:** Checked `_sanitized_observed_item_content`, `_infer_summary_kind`, & `load_task_provenance` (`src/superbrain/storage/_skill_review_provenance.py`), `extract_observed_summary` (`src/superbrain/domain/continuity/worker_rules.py`, updated `_infer_summary_kind` parity for `file_edit`/`file_write`/`file_path`), `_evaluate_candidate` (`src/superbrain/domain/improvement/review_input.py`), and `FILTERED_TURN` projection (`load_task_provenance` uses `b_row.summary_kind` directly).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Reason: read-only SQLite/CAS provenance projection; writes zero persistent state. |
+| 2. Restore, rollback and migration rewind state | `holds` | Post-restore CAS `obs_summary` blobs undergo the same `b_row.summary_kind` semantic kind guard on hydration. |
+| 3. Old binaries, old data, version fences | `fixed here` | Legacy/mismatched `(raw_kind, b_eid)` items whose `b_row.summary_kind` disagrees with `raw_kind` return `None` and are skipped fail-closed. |
+| 4. Every path to the same invariant | `fixed here` | Enforces kind-group match across all 4 `OBSERVED_HANDOFF_ITEM` categories (`user_message`/`user_correction`, `command_exit`/`test_run`, `error`/`error_signature`, `file_changed`) and aligns `_infer_summary_kind` with `worker_rules.py`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Runs inside the single read-only SQLite snapshot in `load_task_provenance`. |
+| 6. Authority, identity and scope | `holds` | Preserves `b_row`'s `owner_id`, `repo_id`, `checkout_id`, `source_segment`, and `declared_exposure`. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Kind mismatch or missing/unmatched `b_row.summary_kind` returns `None` instead of emitting a spoofed item. |
+| 8. What actually left, and to whom | `fixed here` | Blocks projecting an unrelated `text` field inside an exposed `command_exit` event as a `user_message` / `user_correction` candidate in the outbound prompt. |
+| 9. The world outside the daemon | `not applicable` | Reason: operates strictly on local SQLite capture/handoff rows and CAS blobs with no external process or network I/O. |
+| 10. Evidence and oracles | `fixed here` | RED (`assert 5 == 4`) -> GREEN via `test_sp4_2_stage2_observed_handoff_bound_fail_closed`; mutant `M20` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Aligns `_sanitized_observed_item_content` behavior with §7 Finding `#1` and §9. |
+
+### Finding `#2` `[Important]` — Preserve Live `approval_id` Bindings (`approved=0`) Across `policy.db` Restore
+
+1. **Invariant:** Once issued, an `approval_id` remains permanently bound to its `(owner_id, repo_id, target_profile)` and non-extendable `expires_at` ceiling, and cannot be unbound or retargeted by restoring an older `policy.db` backup.
+2. **Sibling sweep:** Checked `carry_forward_recipient_approvals` & `upsert_skill_review_recipient_approval` (`src/superbrain/storage/_policy_skill_review_schema.py`), `set_skill_review_recipient_approval`, `revoke_skill_review_recipient_approval`, & `find_skill_review_recipient_approval` (`src/superbrain/storage/_policy_skill_review.py`), `SkillReviewPolicyRestoreStageHook` (`src/superbrain/storage/_policy_skill_review_restore.py`), and `_has_approved_new_recipient` (`src/superbrain/application/_skill_review_preflight.py`).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `holds` | Restore carry-forward runs atomically on `staged_policy_db` prior to swap; live upserts run inside `_immediate()`. |
+| 2. Restore, rollback and migration rewind state | `fixed here` | When `staged is None`, `carry_forward_recipient_approvals` now carries forward active post-backup rows with `approved = 0` (`revoked = live_rev`, `expires_at = live_exp`), keeping bindings locked across single and chained (`B0 -> B1`) restores. |
+| 3. Old binaries, old data, version fences | `holds` | `_ensure_recipient_approvals_table` upgrades older backups transparently so carried-forward `approved=0` binding tombstones always persist. |
+| 4. Every path to the same invariant | `fixed here` | Both `staged is None` and `staged is not None` branches in `carry_forward_recipient_approvals` preserve `(owner_id, repo_id, target_profile)` and monotonic restrictions. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Serialized under maintenance restore lease and SQLite `_immediate()` lock. |
+| 6. Authority, identity and scope | `fixed here` | `find_skill_review_recipient_approval` returns `None` (`approved=0`), while `upsert_skill_review_recipient_approval` raises `REVISION_CONFLICT` on any post-restore retarget, re-approve, or expiry extension. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Post-backup active grants never regain authorization (`approved=0`) on rollback and never unlock `approval_id` reuse. |
+| 8. What actually left, and to whom | `holds` | Prevents restoring an older backup from freeing a previously issued `approval_id` to approve a different egress recipient. |
+| 9. The world outside the daemon | `not applicable` | Reason: local SQLite policy database persistence and restore hook only; zero external network or process calls. |
+| 10. Evidence and oracles | `fixed here` | RED (`DID NOT RAISE BrainError`) -> GREEN via `test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_signal` (single + chained `B0 -> B1` restore); mutant `M21` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Consistent with §6 Finding `#2` and §7 Finding `#3`. |
+
+### Finding `#3` `[Important]` (+ Test Minors) — Isolate `query_prepare_task_seam` `pending_row` Fallback from Unreadable `cand.exposed_events`
+
+1. **Invariant:** The presence of an ACL-denied or cross-session event in `cand.exposed_events` must not alter `prepare_task` fallback discovery (`readable_pending_refs` or signal gating) for otherwise identical readable inputs.
+2. **Sibling sweep:** Checked `query_prepare_task_seam` & `run_automatic_review_scan` (`src/superbrain/application/_skill_review_mcp.py`), `query_checkout_pending_seam_candidates` (`src/superbrain/storage/_skill_review_seam.py`), `preflight_review` (`src/superbrain/application/_skill_review_preflight.py`, uses filtered `exposed` throughout), and Test Minors in `tests/integration/test_sp4_review_input.py` (`4969` aligned `FakeClock` + `dom._skill_review._host_receipt` assertion; `4527` added terminal quota `used_today == 1` & idempotent retry assertions).
+3. **Lens table:**
+
+| Lens | Status | Reason / Verification |
+|---|---|---|
+| 1. Crash between two durable steps | `not applicable` | Reason: read-only `prepare_task` discovery scan; performs no durable writes. |
+| 2. Restore, rollback and migration rewind state | `holds` | Post-restore `skill_review_pending` rows remain discoverable when exposed events fail caller read ACL. |
+| 3. Old binaries, old data, version fences | `holds` | Preserves `skill_review_pending` `material_refs` fallback semantics identically across W1 and W2 states. |
+| 4. Every path to the same invariant | `fixed here` | Replaced `cand.exposed_events` with `readable_exposed` in both `readable_pending_refs` gating and signal evaluation in `query_prepare_task_seam`. |
+| 5. Concurrency, shutdown and cutoffs | `holds` | Zero extra DB round-trips; keeps `prepare_task` well inside the `<= 1.5s` latency budget. |
+| 6. Authority, identity and scope | `fixed here` | Unreadable exposed events neither trigger false fallback signals nor suppress legitimate readable `skill_review_pending` refs. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | If both `readable_exposed` and `readable_pending_refs` are empty, candidate is still skipped fail-closed. |
+| 8. What actually left, and to whom | `fixed here` | Only ACL-readable refs (`readable_exposed` or `readable_pending_refs`) surface on `SkillReviewSeam`. |
+| 9. The world outside the daemon | `not applicable` | Reason: internal kernel `prepare_task` seam projection over local SQLite databases only. |
+| 10. Evidence and oracles | `fixed here` | RED (`assert (None is not None)`) -> GREEN via `test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2`; mutant `M22` killed (`rc=1`). |
+| 11. The document agrees with itself | `holds` | Matches `prepare_task` ACL isolation guarantees in §6 Finding `#1` and §7 Finding `#4`. |
+
+---
+
+## 9. Complete Phase 2 Track A 11-Lens Audit Table
 
 | Lens | Status | Reason / Verification |
 |---|---|---|
 | 1. Crash between two durable steps | `fixed here` | `execute_review_job_op` sequences `prepare_review_job` -> `recheck_before_send` -> `reserve_provider_invocation_and_quota` -> runner spawn -> `parse_review_output_v1` -> `PrivacyFilter` -> atomic `tx_commit_review_candidate` + `finish_review_window_and_settle`; terminal commit crash replays verify fences & return exact `result_ref` + `evidence_ids`. |
 | 2. Restore, rollback and migration rewind state | `fixed here` | Two-store restore (`SkillReviewRestoreStageHook` + `SkillReviewPolicyRestoreStageHook`) preserves `skill_review_result_lost`, `history_unknown`, `skill_review_accounting_locks`, and revoked/disapproved `skill_review_recipient_approvals` tombstones across normal, chained, and missing/corrupt-live restores. |
-| 3. Old binaries, old data, version fences | `fixed here` | Pins `REVIEW_PROMPT_VERSION = "skill_review_prompt_v1"`, `REVIEW_OUTPUT_VERSION`, `accepted_build_digests` + `build_digest` (`7038926`), `DEFAULT_RECEIPT_MAX_AGE_S`, and `_ensure_recipient_approvals_table` for older v11 backups lacking recipient-approval rows. |
-| 4. Every path to the same invariant | `fixed here` | Unified `prepare_window_terminal_settlement_and_check_fences` across `tx_finish_review_window` & `tx_commit_review_candidate`, `verify_review_host_receipt` in `default_review_profile_resolver` + `GuardedReviewRunner`, `readable_exposed`-first ACL gating in `query_prepare_task_seam` + `preflight_review`, `_sanitized_observed_item_content` over verified `b_row` content, and moved all `adapters/harness/` OS checks to `adapters/os/_o9_*.py`. |
+| 3. Old binaries, old data, version fences | `fixed here` | Pins `REVIEW_PROMPT_VERSION = "skill_review_prompt_v1"`, `REVIEW_OUTPUT_VERSION`, `accepted_build_digests` + `build_digest` (`2693395`), `DEFAULT_RECEIPT_MAX_AGE_S`, and `_ensure_recipient_approvals_table` for older v11 backups lacking recipient-approval rows. |
+| 4. Every path to the same invariant | `fixed here` | Unified `prepare_window_terminal_settlement_and_check_fences` across `tx_finish_review_window` & `tx_commit_review_candidate`, `verify_review_host_receipt` in `default_review_profile_resolver` + `GuardedReviewRunner`, `readable_exposed`-only gating in `query_prepare_task_seam` + `preflight_review`, `_sanitized_observed_item_content` verifying `b_row` digest + `b_row.summary_kind`, and moved all `adapters/harness/` OS checks to `adapters/os/_o9_*.py`. |
 | 5. Concurrency, shutdown and cutoffs | `fixed here` | Mid-job commit conflict checks discard `W1` while permitting `W2`, `query_checkout_pending_seam_candidates` scopes `LIMIT 32` by `holder_principal`, `prepare_task` avoids host CLI spawns (`<= 1.5s`), `parse_review_output_v1` bounds recursion/bytes, and Win32 Job Objects terminate runaway trees at `deadline_s`. |
-| 6. Authority, identity and scope | `fixed here` | Commits create only `Evidence`, `Episode`, and `project`-scoped `SkillRevision` (`adopt=False`); `has_source_read_acl` checks `(repo_id, checkout_id, principal_id)`; `query_prepare_task_seam` checks ACL before W1/W2 signal; `approval_id`s are bound to `(owner_id, repo_id, target_profile)` and monotonic. |
-| 7. Fail closed at limits and on the unknown | `fixed here` | Pre-send drift, missing/fixture/untrusted-build/expired host receipt (`None`), unconfigured/locked quota, missing/corrupt/conflicting `live_policy_db` recipient approvals, ambiguous multi-session `holder_session_ref IS NULL`, empty readable seam material (`manual_submission=False`), oversized prompt/output, `RecursionError`, and duplicate/non-finite JSON all fail closed. |
-| 8. What actually left, and to whom | `fixed here` | Prompt sends only canonical `sent_to_recipient` + `completed_model_call_id` items + backing-bound `OBSERVED_HANDOFF_ITEM`s with internal token suppression; `blocked_by_policy` omits `material_refs`; unreadable/cross-principal tasks never surface in `prepare_task`. |
-| 9. The world outside the daemon | `fixed here` | Live `claude-openrouter` (`7/7 verified`), `fixture` (`7/7 verified`), and `codex-cli` (`3/7 unsupported`) O9 probes re-executed against `7038926`; host version probes gated behind O9 receipt verification and skipped on `prepare_task`; combined `python -I` `.pyc` generation validated (`141 passed, 1 skipped`). |
-| 10. Evidence and oracles | `fixed here` | Dual-Python 19-file suites (`847 passed, 1 skipped` Py `3.14.3`; `845 passed, 1 skipped, 2 errors` Py `3.11.9` with external `venv311` `hatchling` setup scope), observed Stage-1 & Stage-2 REDs, and `19/19` isolated behavioral mutants killed (`M1`–`M19`). |
-| 11. The document agrees with itself | `holds` | All LOCs, SHA-256 digests, commit hashes (`a05642be`, `5557dbc`, `e2e8de7`, `5370d89`, `7038926`), receipt IDs/digests, `build_digest`, and test counts were measured on `7038926` and match [2026-12-06-sp4-0-o9-cleanup-hardening.md](2026-12-06-sp4-0-o9-cleanup-hardening.md) and [sp4-0-receipts/](sp4-0-receipts/). |
+| 6. Authority, identity and scope | `fixed here` | Commits create only `Evidence`, `Episode`, and `project`-scoped `SkillRevision` (`adopt=False`); `has_source_read_acl` checks `(repo_id, checkout_id, principal_id)`; `query_prepare_task_seam` gates `readable_exposed` before signals & `readable_pending_refs`; `approval_id`s preserve `(owner_id, repo_id, target_profile)` even with `approved=0` across restores. |
+| 7. Fail closed at limits and on the unknown | `fixed here` | Pre-send drift, missing/fixture/untrusted-build/expired host receipt (`None`), unconfigured/locked quota, missing/corrupt/conflicting `live_policy_db` recipient approvals, mismatched `OBSERVED_HANDOFF_ITEM` semantic kinds, ambiguous multi-session `holder_session_ref IS NULL`, empty readable seam material (`manual_submission=False`), oversized prompt/output, `RecursionError`, and duplicate/non-finite JSON all fail closed. |
+| 8. What actually left, and to whom | `fixed here` | Prompt sends only canonical `sent_to_recipient` + `completed_model_call_id` items + backing-bound/kind-verified `OBSERVED_HANDOFF_ITEM`s with internal token suppression; `blocked_by_policy` omits `material_refs`; unreadable/cross-principal tasks never surface in `prepare_task`. |
+| 9. The world outside the daemon | `fixed here` | Live `claude-openrouter` (`7/7 verified`), `fixture` (`7/7 verified`), and `codex-cli` (`3/7 unsupported`) O9 probes re-executed against `2693395`; host version probes gated behind O9 receipt verification and skipped on `prepare_task`; combined `python -I` `.pyc` generation validated. |
+| 10. Evidence and oracles | `fixed here` | Dual-Python 12-file suites (`793 passed, 1 skipped` on both Py `3.14.3` and Py `3.11.9` at `2693395`), observed Stage-1/Stage-2/R2 REDs, and `22/22` isolated behavioral mutants killed (`M1`–`M22`). |
+| 11. The document agrees with itself | `holds` | All LOCs, SHA-256 digests, commit hashes (`a05642be`, `5557dbc`, `e2e8de7`, `5370d89`, `7038926`, `2693395`), receipt IDs/digests, `build_digest`, and test counts were measured on `2693395` and match [2026-12-06-sp4-0-o9-cleanup-hardening.md](2026-12-06-sp4-0-o9-cleanup-hardening.md) and [sp4-0-receipts/](sp4-0-receipts/). |

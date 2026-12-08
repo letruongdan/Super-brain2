@@ -1,9 +1,9 @@
 {
   "schema_version": "sp4-o9-review-host-receipt-v1",
-  "receipt_id": "rcpt-sp4-o9-fixture-f39fded9",
+  "receipt_id": "rcpt-sp4-o9-fixture-0758f179",
   "receipt_kind": "fixture",
   "observer_channel_id": "sp4-o9-local-observer-v1",
-  "build_digest": "sha256:b4dd73b5e306283c79cb47fc065cf9efc118c557e48ca15d604cc76cd2df03f9",
+  "build_digest": "sha256:3aa1c5cec0036df902fa9bd8414a8efe413d6bca11d0cbd3435946c6ef690bf5",
   "fingerprint": {
     "os_name": "win32",
     "harness_id": "fixture-runner",
@@ -58,6 +58,6 @@
       "detail_code": "ok_win32_job_resumed_contained_n5"
     }
   ],
-  "observed_at": "2026-12-08T08:02:53Z",
-  "receipt_digest": "sha256:01c802de785eb915920dd15a2a2b4199794ca622cc4c5e48bd63bdd5a34e6661"
+  "observed_at": "2026-12-08T08:39:11Z",
+  "receipt_digest": "sha256:3c8216bff862262ae2770a8a9f00aab9cf81eab15817f592d601754c818ab478"
 }
