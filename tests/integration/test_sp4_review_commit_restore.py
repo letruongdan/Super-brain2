@@ -2186,6 +2186,12 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
             model_config_digest=fp.recipient_profile.model_config_digest,
             account_digest=digest_bytes(b"acct-s2-b"),
         )
+        target_c = RecipientProfile(
+            harness_id=fp.harness_id,
+            provider_endpoint_digest=digest_bytes(b"https://api.anthropic.com"),
+            model_config_digest=fp.recipient_profile.model_config_digest,
+            account_digest=digest_bytes(b"acct-s2-c"),
+        )
 
         exp_1h = clock.now() + dt.timedelta(hours=1)
         exp_2h = clock.now() + dt.timedelta(hours=2)
@@ -2250,7 +2256,7 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
             approval_id="appr-post-bkp",
             owner_id=cred.principal.owner_id,
             repo_id=ws.repo_id,
-            target_profile=target_a,
+            target_profile=target_c,
             approved=True,
             revoked=False,
             expires_at=exp_1h,
@@ -2280,12 +2286,12 @@ def test_sp4_3_stage2_recipient_approval_retarget_extend_and_prepare_task_acl_si
         assert restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%SZ") or (
             restored.expires_at == exp_10m.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         )
-        # Post-backup active approval appr-post-bkp MUST NOT authorize target_a AND MUST NOT allow retargeting!
+        # Post-backup active approval appr-post-bkp MUST NOT authorize target_c AND MUST NOT allow retargeting!
         assert (
             rt2.policy.find_skill_review_recipient_approval(
                 owner_id=cred.principal.owner_id,
                 repo_id=ws.repo_id,
-                target_profile=target_b,
+                target_profile=target_c,
             )
             is None
         )

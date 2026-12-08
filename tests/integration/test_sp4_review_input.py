@@ -4820,15 +4820,20 @@ def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> N
             payload={"command": "echo hi", "exit_code": 0, "text": "FORGED_COMMAND_TEXT_INJECTION"},
             meta={"channel_kind": "model_io", "summary_kind": "command_exit"}, exposed=True,
         )
+        e_plain_usr, d_plain_usr = _commit(
+            ev_id="evt-s2-plain-usr", seq=6, kind="user_prompt",
+            payload={"text": "ORDINARY_USER_MSG_NOT_CORRECTION"},
+            meta={"channel_kind": "model_io", "summary_kind": "user"}, exposed=True,
+        )
         _commit(
-            ev_id="evt-s2-loc", seq=6, kind="user_prompt",
+            ev_id="evt-s2-loc", seq=7, kind="user_prompt",
             payload={"text": "SECRET_LOCAL_ONLY_CORRECTION"},
             meta={"channel_kind": "local_capture", "summary_kind": "user_correction"}, exposed=False,
         )
 
         # Seed observed summary whose task-wide lists include forged / local-only entries + bogus item kind
         obs_payload = canonical_json({
-            "item_count": 6,
+            "item_count": 7,
             "source_events": [["st-s2", 1, e_cmd, d_cmd]],
             "items": [
                 ["command_exit", e_cmd, d_cmd],
@@ -4836,6 +4841,7 @@ def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> N
                 ["error", e_err, d_err],
                 ["file_changed", e_file, d_file],
                 ["user_message", e_cmd_text, d_cmd_text],  # mismatch kind: command_exit with text field!
+                ["user_correction", e_plain_usr, d_plain_usr],  # spoofing user -> user_correction via obs_summary!
                 ["command_exit", e_usr, d_usr],  # mismatch kind: user_prompt
                 ["error", e_cmd, d_cmd],  # mismatch kind: command_exit
                 ["file_changed", e_usr, d_usr],  # mismatch kind: user_prompt
@@ -4888,6 +4894,7 @@ def test_sp4_2_stage2_observed_handoff_bound_fail_closed(trusted_tmp: Path) -> N
             b"SECRET_FORGED_SIG",
             b"SECRET_FORGED_FILE.py",
             b"FORGED_COMMAND_TEXT_INJECTION",
+            b"ORDINARY_USER_MSG_NOT_CORRECTION",
         ):
             assert forbidden not in obs_contents
         assert b"pytest -q tests/pub.py" in obs_contents

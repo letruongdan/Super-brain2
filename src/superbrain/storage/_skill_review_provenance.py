@@ -185,12 +185,13 @@ def _sanitized_observed_item_content(
     if norm in ("user_message", "user_correction"):
         if b_kind not in ("user", "user_message", "user_correction"):
             return None
+        if norm == "user_correction" and b_kind != "user_correction":
+            return None
         raw_text = payload.get("text")
         if not isinstance(raw_text, str):
             raw_text = payload.get("prompt")
         if isinstance(raw_text, str) and raw_text.strip():
-            is_corr = norm == "user_correction" or b_kind == "user_correction"
-            out_kind = "user_correction" if is_corr else "user"
+            out_kind = "user_correction" if b_kind == "user_correction" else "user"
             return out_kind, {"item_kind": out_kind, "text": raw_text.strip()}
         return None
     if norm in ("command_exit", "test_run"):
