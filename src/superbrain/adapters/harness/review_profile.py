@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import weakref
@@ -74,6 +75,28 @@ from superbrain.ports.skill_review import (
 )
 
 SpawnCallable = Callable[..., tuple[int | None, bool, str, str]]
+
+_CLAUDE_REVIEW_SCHEMA_SUFFIX = (
+    "\n\nRespond ONLY with one valid raw JSON object (no markdown fences, no commentary, no extra top-level keys) "
+    'matching schema_version="skill_review_output_v1":\n'
+    '- Either {"schema_version":"skill_review_output_v1","outcome":"no_candidate","cost_usd":"0.01"}\n'
+    '- Or {"schema_version":"skill_review_output_v1","outcome":"candidate","candidate":{"kind":"draft",'
+    '"title":"<concise title>","when_to_use":"<when>","procedure":"<steps>","pitfalls":"<pitfalls>",'
+    '"verification":"<how to verify>","tags":["<tag>"],"adopt":false},"cost_usd":"0.01"}'
+)
+
+
+def _format_runtime_review_prompt(harness_id: str, prompt_text: str) -> str:
+    """Append strict ``skill_review_output_v1`` instructions for real headless ``claude-code`` spawns."""
+    if harness_id != "claude-code" or not prompt_text.lstrip().startswith("{"):
+        return prompt_text
+    try:
+        parsed = json.loads(prompt_text)
+    except ValueError:
+        return prompt_text
+    if isinstance(parsed, dict) and parsed.get("schema_version") == "skill_review_input_v1":
+        return prompt_text + _CLAUDE_REVIEW_SCHEMA_SUFFIX
+    return prompt_text
 
 
 def build_isolated_review_env(
@@ -377,11 +400,14 @@ class GuardedReviewRunner:
 
             def _invoke_spawn() -> tuple[ReviewRunResult | None, int | None, bool, str]:
                 if self._custom_spawn_fn is None:
+                    stdin_prompt = _format_runtime_review_prompt(
+                        current_fingerprint.harness_id, request.prompt_text
+                    )
                     run_res = spawn_bounded_process_observed(
                         current_fingerprint.command_argv,
                         cwd=request.input_dir,
                         env=isolated_env,
-                        stdin_text=request.prompt_text,
+                        stdin_text=stdin_prompt,
                         deadline_s=request.deadline_s,
                         scratch_pin=scratch_pin,
                     )

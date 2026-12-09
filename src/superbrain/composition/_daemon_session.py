@@ -28,6 +28,7 @@ from superbrain.composition._daemon_handoff_factory import (
     make_default_handoff_domain_factory as make_default_handoff_domain_factory,
 )
 from superbrain.composition._daemon_job_recovery import LeasedAttempts
+from superbrain.composition._daemon_review_worker import DaemonReviewWorker
 from superbrain.composition._endpoint import BoundLoopbackListener
 from superbrain.composition.kernel_bridge import KernelBridge
 from superbrain.core.errors import BrainError, ErrorCode
@@ -285,6 +286,7 @@ class _AdmittedOwnerSession(OwnerSession):
         reply_meta: dict[str, tuple[AuthGrantStamp | None, SendAttemptCompletion | None]],
         operator: OperatorHandle | None = None,
         doctor_runner: DaemonDoctorRunner | None = None,
+        notify_work: Callable[[], None] | None = None,
     ) -> None:
         self._rt = rt
         self._ready = ready
@@ -302,6 +304,7 @@ class _AdmittedOwnerSession(OwnerSession):
         self._reply_meta = reply_meta
         self._operator = operator
         self._doctor_runner = doctor_runner
+        self._review_worker = DaemonReviewWorker(notify_work=notify_work)
         self._claim_lock = threading.Lock()
         self._claim_closed = False
         self._metrics_lock = threading.Lock()
@@ -377,6 +380,7 @@ class _AdmittedOwnerSession(OwnerSession):
             self._ready = ready
         self._bridge.rebind_stores(store=rt.store, policy=rt.policy, writer_epoch=rt.lease.epoch)
         self._continuity_worker.rebind(rt=rt, job_service=job_service)
+        self._review_worker.rebind_after_restore()
         if self._doctor_runner is not None:
             self._doctor_runner.rebind_after_restore(
                 rt=rt,
@@ -506,7 +510,8 @@ class _AdmittedOwnerSession(OwnerSession):
             join_failed = self._worker_join_failed
         exec_drained = self._executor is None or self._executor.is_drained
         doc_drained = self._doctor_runner is None or self._doctor_runner.is_drained
-        worker_drained = (not join_failed) and exec_drained and doc_drained
+        rev_drained = self._review_worker.is_drained
+        worker_drained = (not join_failed) and exec_drained and doc_drained and rev_drained
         return drained, worker_drained
 
     def begin_stop(self) -> None:
@@ -516,13 +521,16 @@ class _AdmittedOwnerSession(OwnerSession):
         self._close_claim_gate()
         if self._doctor_runner is not None:
             self._doctor_runner.begin_stop()
+        self._review_worker.begin_stop()
 
     def join_worker(self, timeout_s: float) -> bool:
         deadline_mono = time.monotonic() + max(0.0, timeout_s)
         exec_ok = True if self._executor is None else self._executor.close(max(0.0, timeout_s))
         rem = max(0.0, deadline_mono - time.monotonic())
         doc_ok = True if self._doctor_runner is None else self._doctor_runner.join(rem)
-        drained = exec_ok and doc_ok
+        rem_rev = max(0.0, deadline_mono - time.monotonic())
+        rev_ok = self._review_worker.join(rem_rev)
+        drained = exec_ok and doc_ok and rev_ok
         if not drained:
             with self._metrics_lock:
                 self._worker_join_failed = True

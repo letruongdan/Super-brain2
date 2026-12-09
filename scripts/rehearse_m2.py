@@ -6,6 +6,7 @@ import argparse
 import contextlib
 import datetime as dt
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from scripts._m2_helpers import (
     build_native_o9_review_context,
     generate_ssh_operator_key,
     live_m2_daemon,
+    load_openrouter_settings_env,
     operator_approve_skill_promote,
     run_claude_kill_mid_task,
     run_claude_mcp_task,
@@ -275,7 +277,13 @@ def _query_usage_by_variant(store_db: Path, *, family_id: str) -> list[dict[str,
     ]
 
 
-def _make_fixture_o9_receipt(now: dt.datetime, build_digest: str) -> ReviewHostReceipt:
+def _make_fixture_driver_o9_receipt(
+    now: dt.datetime,
+    build_digest: str,
+    *,
+    receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
+) -> ReviewHostReceipt:
+    """Build synthetic O9 receipt for ``--mode fixture`` (uses ``NATIVE`` only when testing positive review gate)."""
     fp = ReviewProfileFingerprint(
         os_name="win32" if sys.platform == "win32" else sys.platform,
         harness_id="claude-code",
@@ -292,8 +300,8 @@ def _make_fixture_o9_receipt(now: dt.datetime, build_digest: str) -> ReviewHostR
     )
     probes = tuple(O9ProbeObservation(kind, True, "ok") for kind in O9ProbeKind)
     return ReviewHostReceipt.build(
-        receipt_id="rcpt-m2-fixture-o9",
-        receipt_kind=ReviewReceiptKind.NATIVE,
+        receipt_id="rcpt-m2-fixture-synthetic-o9",
+        receipt_kind=receipt_kind,
         observer_channel_id=DEFAULT_OBSERVER_CHANNEL_ID,
         build_digest=build_digest,
         fingerprint=fp,
@@ -560,13 +568,14 @@ def run_m2_rehearsal(
         host_versions: dict[str, str] = {"claude-code": o9_meta["host_version"], "codex": "0.174.0"}
     else:
         build_dig = digest_bytes(b"m2-fixture-build")
-        rcpt = _make_fixture_o9_receipt(clock.now(), build_dig)
+        rcpt = _make_fixture_driver_o9_receipt(clock.now(), build_dig, receipt_kind=ReviewReceiptKind.NATIVE)
         fp = rcpt.fingerprint
         o9_meta = {
             "receipt_id": rcpt.receipt_id,
             "build_digest": rcpt.build_digest,
             "host_version": fp.host_version,
             "model": "fixture-review-runner",
+            "receipt_kind_for_gate": "synthetic_native_for_fixture_control",
         }
         review_runner = _FixtureReviewRunner(
             {
@@ -1307,6 +1316,18 @@ def run_m2_rehearsal(
         (cred_codex.token, "<CRED_TOKEN>"),
         (cred_cli.token, "<CRED_TOKEN>"),
     ]
+    for env_key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
+        env_val = os.environ.get(env_key, "").strip()
+        if env_val:
+            redact_pairs.append((env_val, "<API_TOKEN>"))
+    try:
+        or_cfg = load_openrouter_settings_env()
+        for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+            tok = or_cfg.get(k, "").strip()
+            if tok:
+                redact_pairs.append((tok, "<API_TOKEN>"))
+    except (OSError, ValueError, RuntimeError):
+        pass
     sanitized = cast(dict[str, JsonValue], sanitize_json(receipt, redact_pairs))
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1335,6 +1356,11 @@ def _execute_killed_session_review(
     python_exe: Path,
 ) -> dict[str, JsonValue]:
     """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
+    is_native_kill = kill_meta.get("os_pid") is not None
+    raw_session_id = str(kill_meta.get("claude_session_id") or "").strip() or f"RAW-M2-KILL-{new_id()[:8]}"
+    capture_provenance = (
+        "live_killed_host_stream_bound_by_driver" if is_native_kill else "fixture_driver_seeded_session"
+    )
     rt_k = open_kernel_job_runtime(data_root, os_, role="m2-kill-seed")
     try:
         sessions = SessionStore(rt_k.store, rt_k.policy)
@@ -1343,7 +1369,7 @@ def _execute_killed_session_review(
             repo_id=ws_x.repo_id,
             checkout_id=ws_x.checkout_id,
             harness_id="claude-code",
-            raw_session_id=f"RAW-M2-KILL-{new_id()[:8]}",
+            raw_session_id=raw_session_id,
             now=clock.now(),
         )
         sessions.ensure_task_handoff(
@@ -1360,12 +1386,25 @@ def _execute_killed_session_review(
             now=clock.now(),
         )
         claude_adapter = ClaudeCodeCaptureAdapter(os_)
-        ev_payload: dict[str, JsonValue] = {
-            "command": "python check_x.py",
-            "exit_code": 0,
-            "signal": "error_fixed",
-            "detail": "Fixed atomic state.json write to schema_version=2 mode=strict status=ok",
-        }
+        pre_kill_tools = kill_meta.get("pre_kill_tool_uses")
+        ev_payload: dict[str, JsonValue] = (
+            {
+                "command": f"claude-code mid-task prepare_task pid={kill_meta.get('os_pid')}",
+                "exit_code": 0,
+                "signal": "error_fixed",
+                "detail": (
+                    f"Killed claude.EXE session={raw_session_id} after prepare_task on atomic state.json "
+                    f"(schema_version=2 mode=strict), pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
+                ),
+            }
+            if is_native_kill
+            else {
+                "command": "python check_x.py",
+                "exit_code": 0,
+                "signal": "error_fixed",
+                "detail": "Fixed atomic state.json write to schema_version=2 mode=strict status=ok",
+            }
+        )
         adapted = claude_adapter.adapt_hook_event(
             {
                 "event_id": f"ev-m2-kill-{new_id()[:8]}",
@@ -1460,17 +1499,12 @@ def _execute_killed_session_review(
             f"daemon review worker did not settle killed-session review job for {kill_task_id}"
         )
         r_jid, r_status, r_reason, r_skill_id = settled_win
-        branch = (
-            "post_session_review_draft"
-            if r_status == "succeeded_draft" and r_skill_id is not None
-            else (
-                "post_session_review_no_candidate"
-                if r_status == "succeeded_no_candidate"
-                else "skill_review_pending_fallback"
-            )
-        )
         fallback_codes: list[JsonValue] = []
-        if branch == "skill_review_pending_fallback":
+        if r_status in ("succeeded_draft", "succeeded_patch") and r_skill_id is not None:
+            branch = "post_session_review_draft"
+        elif r_status == "succeeded_no_candidate":
+            branch = "post_session_review_no_candidate"
+        elif r_status == "cancelled":
             with McpStdioClient(
                 python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
             ) as mcp_fb:
@@ -1485,9 +1519,20 @@ def _execute_killed_session_review(
                 )
                 assert p_fb["ok"] is True
                 fallback_codes = [str(c) for c in cast(list[Any], p_fb["data"].get("degraded_codes", []))]
+            assert "skill_review_pending" in fallback_codes, (
+                f"cancelled killed-session review lacked skill_review_pending in degraded_codes: {fallback_codes}"
+            )
+            branch = "skill_review_pending_fallback"
+        else:
+            raise AssertionError(
+                f"killed-session review ended in unacceptable state: "
+                f"status={r_status} reason={r_reason} skill_id={r_skill_id}"
+            )
         return {
             **kill_meta,
             "task_id": kill_task_id,
+            "raw_session_id": raw_session_id,
+            "capture_provenance": capture_provenance,
             "session_liveness_after_kill": sess_after.state.value,
             "review_job_id": r_jid,
             "window_status": r_status,
@@ -1541,7 +1586,9 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             owner_id="dan", repo_id=ws_z.repo_id, enabled=True, max_reviews_per_day=20
         )
         rt.store.reconcile_policy()
-        rcpt_unver = _make_fixture_o9_receipt(clock.now(), digest_bytes(b"untrusted-build"))
+        rcpt_unver = _make_fixture_driver_o9_receipt(
+            clock.now(), digest_bytes(b"untrusted-build"), receipt_kind=ReviewReceiptKind.FIXTURE
+        )
         sessions = SessionStore(rt.store, rt.policy)
 
         def _seed_killed(ws: WorkspaceBinding, repo_dir: Path, stream: str, ev_id: str) -> str:
@@ -1658,11 +1705,16 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
         settled = False
         while time.monotonic() < deadline:
             with contextlib.closing(sqlite3.connect(store_db)) as conn:
-                row = conn.execute(
-                    "SELECT status, terminal_reason FROM skill_review_windows WHERE task_id = ?", (tid,)
+                prow = conn.execute(
+                    "SELECT reason FROM skill_review_pending WHERE task_id = ?", (tid,)
                 ).fetchone()
-                if row is not None and str(row[0]) != "queued":
-                    settled = str(row[0]) == "cancelled" and str(row[1]) == "profile_unverified"
+                wcnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (tid,)
+                    ).fetchone()[0]
+                )
+                if prow is not None:
+                    settled = str(prow[0]) == "profile_unverified" and wcnt == 0
                     break
             time.sleep(0.05)
         assert settled

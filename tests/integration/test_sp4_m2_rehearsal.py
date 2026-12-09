@@ -22,7 +22,7 @@ def test_rehearse_m2_native_refuses_without_owner_approval(
 
 
 def test_redact_text_and_sanitize_json_masks_windows_paths_and_tokens() -> None:
-    """Receipt sanitizer masks mixed-case Windows/POSIX paths and secret bearer tokens."""
+    """Receipt sanitizer masks mixed-case Windows/POSIX paths, arbitrary home dirs, and API/bearer tokens."""
     replacements = [
         (r"C:\Users\ExampleUser", "<USER_HOME>"),
         ("secret-token-value-1234", "<CRED_TOKEN>"),
@@ -30,11 +30,17 @@ def test_redact_text_and_sanitize_json_masks_windows_paths_and_tokens() -> None:
     payload = {
         "win_path": r"c:\users\exampleuser\repo\state.json",
         "posix_path": "C:/Users/ExampleUser/nested",
+        "agent_messages": [r"Read C:\Users\AnotherUser\secret\file.txt and /home/alice/dev/x"],
+        "stdout": "auth sk-or-v1-abc1234567890xyz sk-proj-1234567890abcdef1234 Bearer my-live-jwt-token-99",
         "nested": ["Bearer secret-token-value-1234", 42, True],
     }
     sanitized = cast(dict[str, Any], sanitize_json(payload, replacements))
     assert sanitized["win_path"] == r"<USER_HOME>\repo\state.json"
     assert sanitized["posix_path"] == "<USER_HOME>/nested"
+    msg = cast(list[str], sanitized["agent_messages"])[0]
+    assert "AnotherUser" not in msg and "alice" not in msg and "<USER_HOME>" in msg
+    out_s = str(sanitized["stdout"])
+    assert "sk-or-v1-" not in out_s and "sk-proj-" not in out_s and "my-live-jwt-token-99" not in out_s
     assert sanitized["nested"] == ["Bearer <CRED_TOKEN>", 42, True]
     assert "ExampleUser" not in redact_text("C:/Users/ExampleUser/x", replacements)
 
@@ -98,6 +104,10 @@ def test_rehearse_m2_fixture_all_criteria_and_redaction(trusted_tmp: Path) -> No
     assert c5["session_liveness_after_kill"] == "in_progress_unknown"
     assert c5["branch_taken"] == "post_session_review_draft"
     assert c5["window_status"] == "succeeded_draft"
+    assert c5["capture_provenance"] == "fixture_driver_seeded_session"
+    assert str(c5["raw_session_id"]).startswith("RAW-M2-KILL-")
+    o9_prof = cast(dict[str, Any], receipt["o9_review_profile"])
+    assert o9_prof["receipt_kind_for_gate"] == "synthetic_native_for_fixture_control"
 
     alt = cast(dict[str, Any], receipt["fixture_alternate_review_branch"])
     assert alt["receipt_kind"] == "fixture"
@@ -114,6 +124,22 @@ def test_rehearse_m2_fixture_all_criteria_and_redaction(trusted_tmp: Path) -> No
     assert home_str not in raw and home_str.replace("\\", "\\\\") not in raw
     assert work_str not in raw and work_str.replace("\\", "\\\\") not in raw
     assert "sb_tok_" not in raw
+
+
+def test_claude_stream_unwraps_skill_review_output_and_formats_prompt() -> None:
+    """Claude stream output unwraps ``skill_review_output_v1`` JSON while leaving non-schema text wrapped."""
+    from superbrain.adapters.harness._claude_stream import _extract_review_output_json_bytes
+    from superbrain.adapters.harness.review_profile import _format_runtime_review_prompt
+
+    fenced = '```json\n{"schema_version": "skill_review_output_v1", "outcome": "no_candidate", "cost_usd": "0.01"}\n```'
+    extracted = _extract_review_output_json_bytes(fenced)
+    assert extracted is not None and json.loads(extracted.decode("utf-8"))["outcome"] == "no_candidate"
+    assert _extract_review_output_json_bytes("hello world") is None
+
+    inp = json.dumps({"schema_version": "skill_review_input_v1", "items": []})
+    formatted = _format_runtime_review_prompt("claude-code", inp)
+    assert "skill_review_output_v1" in formatted and formatted.startswith(inp)
+    assert _format_runtime_review_prompt("claude-code", "Summarize fix.") == "Summarize fix."
 
 
 def test_verify_review_profile_receipt_accepts_placeholder_command_argv_matcher() -> None:

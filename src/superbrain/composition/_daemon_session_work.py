@@ -18,7 +18,6 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import (
     AuthGrantStamp,
     CallResult,
-    JobState,
     OwnerReply,
     SendAttemptCompletion,
     ShutdownReport,
@@ -40,6 +39,8 @@ def teardown_on_owner(self: _m._AdmittedOwnerSession, *, overrun: bool, cancelle
     self._close_claim_gate()
     if self._doctor_runner is not None:
         self._doctor_runner.cancel_on_teardown()
+    self._review_worker.begin_stop()
+    self._review_worker.discard_on_teardown()
     drained, worker_drained = self.shutdown_metrics()
     removed = False
     try:
@@ -188,7 +189,7 @@ def step_owner_work(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool) -> 
         if allow_new_jobs:
             scan_continuity_if_due(self)
             did_work = self._claim_and_submit_job() or did_work
-            did_work = step_skill_review_worker(self) or did_work
+        did_work = step_skill_review_worker(self, allow_new_jobs=allow_new_jobs) or did_work
     if self._doctor_runner is not None and self._doctor_runner.step(allow_new_jobs=allow_new_jobs):
         did_work = True
     if self._bridge.process_next_queued(block=False):
@@ -228,35 +229,17 @@ def scan_continuity_if_due(self: _m._AdmittedOwnerSession) -> None:
         _m._LOGGER.warning("continuity scan failed (code=%s)", err.code.value)
 
 
-def step_skill_review_worker(self: _m._AdmittedOwnerSession) -> bool:
-    """Execute at most one queued SP4 ``skill_review`` job on the owner session when idle/admitted."""
-    if not self._hooks.review_worker_enabled or not self._can_start_claimed_job():
-        return False
-    try:
-        has_queued = self._job_store.transact(
-            lambda tx: any(
-                row.state is JobState.QUEUED
-                for row in tx.active_jobs_by_kinds((SKILL_REVIEW_JOB_KIND,), 16)
-            )
-        )
-    except BrainError:
-        return False
-    if not has_queued:
-        return False
-    try:
-        from superbrain.composition._daemon_handoff_factory import run_daemon_review_worker_step
-
-        outcome = run_daemon_review_worker_step(
-            rt=self._rt,
-            clock=self._clock,
-            profile_resolver=self._hooks.review_profile_resolver,
-            review_runner=self._hooks.review_runner,
-            accepted_build_digests=self._hooks.accepted_build_digests,
-        )
-        return outcome is not None
-    except BrainError as err:
-        _m._LOGGER.warning("skill review worker step failed (code=%s)", err.code.value)
-        return False
+def step_skill_review_worker(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool = True) -> bool:
+    """Poll completed off-thread ``skill_review`` work or start at most one queued job non-blockingly."""
+    return self._review_worker.step(
+        rt=self._rt,
+        job_store=self._job_store,
+        clock=self._clock,
+        hooks=self._hooks,
+        allow_new_jobs=allow_new_jobs,
+        can_start_job=self._can_start_claimed_job(),
+        is_stopping=self._is_stopping(),
+    )
 
 
 def dispatch_worker_command(self: _m._AdmittedOwnerSession, cmd: WorkerCommand) -> None:

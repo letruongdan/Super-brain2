@@ -22,12 +22,20 @@ from superbrain.storage.runtime import Runtime
 from superbrain.storage.skill_review import SkillReviewStoreAdapter
 
 if TYPE_CHECKING:
-    from superbrain.application._skill_review_exec import ReviewJobExecutionOutcome
+    from superbrain.application._skill_review_exec import (
+        PreparedReviewExecution,
+        ReviewJobExecutionOutcome,
+    )
     from superbrain.application.skill_promotion import SkillPromotionService
     from superbrain.application.skill_review import SkillReviewService
     from superbrain.application.skills import SkillService
     from superbrain.ports._skill_ports import SkillStorePort
-    from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint, ReviewRunnerPort
+    from superbrain.ports.skill_review import (
+        ReviewHostReceipt,
+        ReviewProfileFingerprint,
+        ReviewRunnerPort,
+        ReviewRunResult,
+    )
 
 ProfileResolver = Callable[[Runtime], "tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None"]
 
@@ -392,16 +400,14 @@ def run_daemon_review_scan(
     )
 
 
-def run_daemon_review_worker_step(
+def _build_worker_review_service(
     *,
     rt: Runtime,
     clock: Clock,
     profile_resolver: ProfileResolver | None = None,
     review_runner: ReviewRunnerPort | None = None,
-    deadline_s: float = 60.0,
     accepted_build_digests: AbstractSet[str] | None = None,
-) -> ReviewJobExecutionOutcome | None:
-    """Execute one queued SP4 ``skill_review`` job using verified O9 receipt + ``GuardedReviewRunner``."""
+) -> SkillReviewService | None:
     resolver = (
         (
             lambda r: default_review_profile_resolver(
@@ -414,13 +420,75 @@ def run_daemon_review_worker_step(
         if profile_resolver is None
         else profile_resolver
     )
-    svc = build_default_skill_review_service(
+    return build_default_skill_review_service(
         rt=rt,
         clock=clock,
         writer_epoch=rt.lease.epoch,
         profile_resolver=resolver,
         review_runner=review_runner,
         accepted_build_digests=accepted_build_digests,
+    )
+
+
+def prepare_daemon_review_worker_run(
+    *,
+    rt: Runtime,
+    clock: Clock,
+    profile_resolver: ProfileResolver | None = None,
+    review_runner: ReviewRunnerPort | None = None,
+    deadline_s: float = 60.0,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> ReviewJobExecutionOutcome | PreparedReviewExecution | None:
+    """Run owner-thread preflight for one queued ``skill_review`` job before off-thread spawn."""
+    from superbrain.application._skill_review_exec import prepare_service_next_queued_review
+
+    svc = _build_worker_review_service(
+        rt=rt, clock=clock, profile_resolver=profile_resolver,
+        review_runner=review_runner, accepted_build_digests=accepted_build_digests,
+    )
+    if svc is None:
+        return None
+    return prepare_service_next_queued_review(svc, deadline_s=deadline_s)
+
+
+def finish_daemon_review_worker_run(
+    *,
+    rt: Runtime,
+    clock: Clock,
+    prepared: PreparedReviewExecution,
+    run_res: ReviewRunResult,
+    raw_output: bytes | None,
+) -> ReviewJobExecutionOutcome | None:
+    """Commit or settle an off-thread ``skill_review`` runner outcome on the owner thread."""
+    from superbrain.application._skill_review_exec import finalize_service_review_run
+
+    svc = build_default_skill_review_service(
+        rt=rt,
+        clock=clock,
+        writer_epoch=rt.lease.epoch,
+        host_receipt=prepared.live_send.host_receipt,
+        current_fingerprint=prepared.live_send.current_fingerprint,
+        review_runner=prepared.review_runner,
+    )
+    if svc is None:
+        prepared.stack.close()
+        return None
+    return finalize_service_review_run(svc, prepared, run_res, raw_output)
+
+
+def run_daemon_review_worker_step(
+    *,
+    rt: Runtime,
+    clock: Clock,
+    profile_resolver: ProfileResolver | None = None,
+    review_runner: ReviewRunnerPort | None = None,
+    deadline_s: float = 60.0,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> ReviewJobExecutionOutcome | None:
+    """Execute one queued SP4 ``skill_review`` job synchronously via O9 receipt + ``GuardedReviewRunner``."""
+    svc = _build_worker_review_service(
+        rt=rt, clock=clock, profile_resolver=profile_resolver,
+        review_runner=review_runner, accepted_build_digests=accepted_build_digests,
     )
     if svc is None:
         return None

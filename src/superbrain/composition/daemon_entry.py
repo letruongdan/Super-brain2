@@ -349,6 +349,7 @@ def _open_owner_session(
             reply_meta=reply_meta,
             operator=operator,
             doctor_runner=doctor_runner,
+            notify_work=owner_wake,
         )
         session_box.append(session)
         owner_wake()

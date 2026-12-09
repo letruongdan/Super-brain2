@@ -2725,9 +2725,17 @@ def test_sp4_daemon_worker_loop_executes_and_settles_queued_skill_review(trusted
     finally:
         rt.close()
 
+    runner_entered = threading.Event()
+    runner_release = threading.Event()
+
+    def _on_runner_enter() -> None:
+        runner_entered.set()
+        assert runner_release.wait(timeout=10.0)
+
     runner = _MockReviewRunner(
         [
             _RunnerStep(
+                on_run=_on_runner_enter,
                 raw_bytes=canonical_json(
                     {
                         "schema_version": REVIEW_OUTPUT_VERSION,
@@ -2744,7 +2752,7 @@ def test_sp4_daemon_worker_loop_executes_and_settles_queued_skill_review(trusted
                         },
                         "cost_usd": "0.02",
                     }
-                )
+                ),
             )
         ]
     )
@@ -2792,6 +2800,15 @@ def test_sp4_daemon_worker_loop_executes_and_settles_queued_skill_review(trusted
         client = LoopbackClient(monotonic_ns=mono.monotonic_ns)
         scope = Scope(ws.repo_id, ws.checkout_id)
 
+        # Finding #3: While external review runner is blocked in flight, daemon bridge remains responsive.
+        assert runner_entered.wait(timeout=10.0), "daemon review worker never entered background runner"
+        gh = client.call(
+            target,
+            ToolCommand("get_health", {"schema_version": SCHEMA_VERSION}, token=cred.token, selected_scope=None),
+        )
+        assert gh["ok"] is True, gh
+        runner_release.set()
+
         settled_row: tuple[str, str, str | None] | None = None
         for _ in range(80):
             with contextlib.closing(sqlite3.connect(DataRoot.at(root_path).store_db)) as conn:
@@ -2820,6 +2837,7 @@ def test_sp4_daemon_worker_loop_executes_and_settles_queued_skill_review(trusted
         gj_data = gj["data"]
         assert gj["ok"] is True and isinstance(gj_data, dict) and gj_data["state"] == "succeeded"
     finally:
+        runner_release.set()
         stop_evt.set()
         thr.join(timeout=5.0)
         assert exits == [0]

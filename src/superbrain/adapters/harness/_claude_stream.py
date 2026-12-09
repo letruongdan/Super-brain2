@@ -174,6 +174,24 @@ def _write_all_bytes(fd: int, payload: bytes) -> None:
         written += step
 
 
+def _extract_review_output_json_bytes(result_text: str) -> bytes | None:
+    """Unwrap raw ``skill_review_output_v1`` JSON object (with optional ```json fences) when present."""
+    stripped = result_text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            stripped = "\n".join(lines[1:-1]).strip()
+    if not stripped.startswith("{"):
+        return None
+    try:
+        obj = strict_json_loads(stripped)
+    except (ValueError, TypeError, BrainError):
+        return None
+    if isinstance(obj, Mapping) and obj.get("schema_version") == "skill_review_output_v1":
+        return json.dumps(dict(obj), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return None
+
+
 def persist_claude_stream_output_under_pin(
     raw_stdout: str,
     rc: int | None,
@@ -194,7 +212,12 @@ def persist_claude_stream_output_under_pin(
         return None
     result_text = str(parsed["result"])
     try:
-        payload_bytes = json.dumps({"result": result_text}, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        unwrapped = _extract_review_output_json_bytes(result_text)
+        payload_bytes = (
+            unwrapped
+            if unwrapped is not None
+            else json.dumps({"result": result_text}, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        )
     except (ValueError, TypeError, UnicodeEncodeError):
         return None
     if len(payload_bytes) > MAX_REVIEW_OUTPUT_BYTES:

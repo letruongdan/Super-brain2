@@ -6,46 +6,45 @@ import contextlib
 import shutil
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from superbrain.application._skill_review_commit_prep import prepare_candidate_commit_payload
 from superbrain.application._skill_review_context import (
-    SqliteReviewPolicyView,
     build_live_context,
-    persist_fallback,
-    read_runner_output_bytes,
     resolve_job_principal,
     to_review_candidate_item,
     unverified_profile_fingerprint,
 )
-from superbrain.application._skill_review_lifecycle import (
-    _decode_settlement,
-    _settle_provider_and_policy_attempt,
-    finish_review_window_and_settle,
-    reserve_provider_invocation_and_quota,
+from superbrain.application._skill_review_finish import (
+    PreparedReviewExecution as PreparedReviewExecution,
 )
+from superbrain.application._skill_review_finish import (
+    ReviewJobExecutionOutcome as ReviewJobExecutionOutcome,
+)
+from superbrain.application._skill_review_finish import (
+    finalize_review_job_op as finalize_review_job_op,
+)
+from superbrain.application._skill_review_finish import (
+    finish_without_commit as _finish_without_commit,
+)
+from superbrain.application._skill_review_finish import (
+    run_prepared_review_subprocess as run_prepared_review_subprocess,
+)
+from superbrain.application._skill_review_lifecycle import reserve_provider_invocation_and_quota
 from superbrain.application.jobs import JobService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
-    JobErrorCode,
     JobLease,
     JobState,
     KernelRecord,
-    ObjectRef,
     Principal,
-    SkillRef,
-    result_descriptor,
 )
 from superbrain.domain.improvement import (
     SkillReviewFallback,
-    execute_prepared_review,
-    parse_review_output_v1,
     prepare_review_job,
     recheck_before_send,
 )
@@ -53,7 +52,6 @@ from superbrain.ports._skill_ports import SkillStorePort
 from superbrain.ports._skill_review_store import (
     SkillReviewPolicyPort,
     SkillReviewStorePort,
-    SkillReviewWindowRow,
 )
 from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort, KernelTx
 from superbrain.ports.skill_review import (
@@ -61,6 +59,7 @@ from superbrain.ports.skill_review import (
     ReviewProfileFingerprint,
     ReviewRunnerPort,
     ReviewRunRequest,
+    ReviewRunResult,
 )
 
 if TYPE_CHECKING:
@@ -77,21 +76,6 @@ _DISCARD_GATE_REASONS: frozenset[str] = frozenset(
         "skill_review_history_unknown",
     }
 )
-
-
-@dataclass(frozen=True)
-class ReviewJobExecutionOutcome:
-    """Structured result of running one SP4 skill-review worker attempt."""
-
-    job_id: str
-    spawned: bool
-    window_status: str
-    reason_code: str | None
-    result_ref: SkillRef | None = None
-    fallback: dict[str, JsonValue] | None = None
-    episode_id: str | None = None
-    evidence_ids: tuple[str, ...] = ()
-    cost_usd: str = "unknown"
 
 
 def _lease_or_start_review_job(
@@ -139,61 +123,7 @@ def _lease_or_start_review_job(
     return lease
 
 
-def _finish_without_commit(
-    *,
-    review_store: SkillReviewStorePort,
-    policy: SkillReviewPolicyPort,
-    kernel_store: KernelStorePort,
-    blob_stager: KernelBlobStagePort,
-    job_svc: JobService,
-    writer_epoch: int,
-    lease: JobLease,
-    win: SkillReviewWindowRow,
-    window_status: str,
-    job_state: JobState,
-    terminal_reason: str | None,
-    job_error: JobErrorCode | None = None,
-    spawned: bool,
-    counted: bool,
-    cost_usd: str,
-    fallback: SkillReviewFallback | None,
-    now: datetime,
-) -> ReviewJobExecutionOutcome:
-    finish_review_window_and_settle(
-        review_store=review_store,
-        policy=policy,
-        kernel_store=kernel_store,
-        blob_stager=blob_stager,
-        job_svc=job_svc,
-        job_id=win.job_id,
-        window_status=window_status,
-        job_state=job_state,
-        terminal_reason=terminal_reason,
-        job_error=job_error,
-        result_ref=None,
-        spawned=spawned,
-        counted=counted,
-        cost_usd=cost_usd,
-        expected_writer_epoch=writer_epoch,
-        expected_lease=lease,
-        now=now,
-    )
-    fin = review_store.read_window_by_job(win.job_id) or win
-    fb_dict = None
-    if fallback is not None and fin.status not in ("succeeded_draft", "succeeded_patch", "succeeded_no_candidate"):
-        fb_dict = persist_fallback(review_store, win=fin, fallback=fallback, now=now)
-    return ReviewJobExecutionOutcome(
-        job_id=win.job_id,
-        spawned=spawned,
-        window_status=fin.status,
-        reason_code=fin.terminal_reason,
-        result_ref=fin.result_ref,
-        fallback=fb_dict,
-        cost_usd=cost_usd,
-    )
-
-
-def execute_review_job_op(
+def prepare_review_job_op(
     *,
     review_store: SkillReviewStorePort,
     policy: SkillReviewPolicyPort,
@@ -217,8 +147,8 @@ def execute_review_job_op(
     principal: Principal | None = None,
     lease: JobLease | None = None,
     command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
-) -> ReviewJobExecutionOutcome:
-    """Execute one admitted SP4 review job with pre-send recheck, strict parsing, and atomic commit."""
+) -> ReviewJobExecutionOutcome | PreparedReviewExecution:
+    """Lease, prepare, recheck, reserve quota, and stage workspace before off-thread runner spawn."""
     win = review_store.read_window_by_job(job_id)
     if win is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
@@ -318,8 +248,8 @@ def execute_review_job_op(
             cost_usd="unknown", fallback=fb_acct, now=now,
         )
 
-    raw_output: bytes | None = None
-    with contextlib.ExitStack() as stack:
+    stack = contextlib.ExitStack()
+    try:
         eff_in, eff_sc = input_dir, scratch_dir
         if eff_in is None or eff_sc is None:
             if review_workspace_root is not None:
@@ -332,146 +262,63 @@ def execute_review_job_op(
             eff_sc = eff_sc or (base_dir / "scratch")
             eff_in.mkdir(parents=True, exist_ok=True)
             eff_sc.mkdir(parents=True, exist_ok=True)
-        exec_res = execute_prepared_review(
-            job=prep.job,
-            live=live_send,
-            runner=review_runner,
-            request_template=ReviewRunRequest(
-                input_dir=eff_in, scratch_dir=eff_sc, prompt_text="pending", deadline_s=deadline_s
-            ),
-            fallback_candidates=send_cands,
-            post_run_policy_view_factory=lambda: SqliteReviewPolicyView(policy, review_store, now=now),
+        assert pre_gate.outbound_bytes is not None
+        req = ReviewRunRequest(
+            input_dir=eff_in, scratch_dir=eff_sc,
+            prompt_text=pre_gate.outbound_bytes.decode("utf-8"), deadline_s=deadline_s,
         )
-        run_res = exec_res.run_result
-        if (
-            exec_res.gate_outcome.allowed_to_send
-            and run_res is not None
-            and run_res.spawned
-            and not run_res.timed_out
-            and run_res.exit_code == 0
-        ):
-            try:
-                raw_output = read_runner_output_bytes(review_runner, run_res)
-            except BrainError:
-                raw_output = None
-
-    if not exec_res.gate_outcome.allowed_to_send:
-        reason = exec_res.gate_outcome.blocked_reason or "source_unavailable"
-        win_st = "discarded" if exec_res.gate_outcome.discarded else "cancelled"
-        return _finish_without_commit(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status=win_st,
-            job_state=JobState.CANCELLED, terminal_reason=reason, spawned=False, counted=False,
-            cost_usd="unknown", fallback=exec_res.fallback, now=now,
-        )
-
-    assert run_res is not None
-    if not run_res.spawned:
-        return _finish_without_commit(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="cancelled",
-            job_state=JobState.CANCELLED, terminal_reason=run_res.fallback_reason or "profile_unverified",
-            spawned=False, counted=False, cost_usd="unknown", fallback=exec_res.fallback, now=now,
-        )
-    if run_res.timed_out or run_res.exit_code != 0:
-        err = JobErrorCode.DEADLINE_EXCEEDED if run_res.timed_out else None
-        reason = run_res.fallback_reason or ("deadline_exceeded" if run_res.timed_out else "runner_failed")
-        win_st = "cancelled" if run_res.timed_out else "discarded"
-        j_st = JobState.FAILED if run_res.timed_out else JobState.CANCELLED
-        return _finish_without_commit(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status=win_st,
-            job_state=j_st, terminal_reason=reason, job_error=err, spawned=True, counted=True,
-            cost_usd="unknown", fallback=exec_res.fallback, now=now,
-        )
-
-    try:
-        if raw_output is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
-        parsed = parse_review_output_v1(raw_output)
-    except BrainError:
-        return _finish_without_commit(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="discarded",
-            job_state=JobState.CANCELLED, terminal_reason="parse_error", spawned=True, counted=True,
-            cost_usd="unknown", fallback=None, now=now,
-        )
-
-    if parsed.outcome == "no_candidate":
-        finish_review_window_and_settle(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, job_id=win.job_id, window_status="succeeded_no_candidate",
-            job_state=JobState.SUCCEEDED, result_ref=None, spawned=True, counted=True,
-            cost_usd=parsed.cost_usd, expected_writer_epoch=writer_epoch, expected_lease=eff_lease, now=now,
-        )
-        fin = review_store.read_window_by_job(win.job_id) or win
-        return ReviewJobExecutionOutcome(
-            job_id=win.job_id, spawned=True, window_status=fin.status, reason_code=fin.terminal_reason,
-            result_ref=fin.result_ref, cost_usd=parsed.cost_usd,
-        )
-
-    if skill_store is None:
-        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "skill_store required to commit review candidate")
-
-    try:
-        episode_id, commit_payload = prepare_candidate_commit_payload(
-            parsed=parsed, win=win, prepared_job=prep.job, skill_store=skill_store,
-            review_store=review_store, policy=policy, privacy_filter=privacy_filter, now=now,
-        )
-    except BrainError as exc:
-        discard_code = "blocked_by_policy" if exc.code is ErrorCode.CAPABILITY_UNAVAILABLE else "invalid_candidate"
-        if "privacy filter" in exc.message:
-            discard_code = "privacy_filter_rejected"
-        return _finish_without_commit(
-            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="discarded",
-            job_state=JobState.CANCELLED, terminal_reason=discard_code, spawned=True, counted=True,
-            cost_usd=parsed.cost_usd, fallback=None, now=now,
-        )
-
-    win_status = "succeeded_draft" if parsed.candidate_kind == "draft" else "succeeded_patch"
-    for _eid, ev_bytes in commit_payload.evidence_items:
-        blob_stager.stage_blob(ev_bytes)
-    blob_stager.stage_blob(commit_payload.skill_md_bytes)
-    for _name, rbytes, _mime, _ex in commit_payload.resources:
-        blob_stager.stage_blob(rbytes)
-    pred_obj_ref = ObjectRef(
-        kind="skill",
-        id=commit_payload.skill_id,
-        revision=commit_payload.expected_revision,
-        digest=commit_payload.closure_digest,
-        revision_epoch=commit_payload.expected_revision_epoch,
+    except BaseException:
+        stack.close()
+        raise
+    return PreparedReviewExecution(
+        win=win, lease=eff_lease, prep_job=prep.job, live_send=live_send, send_cands=send_cands,
+        review_runner=review_runner, request=req, skill_store=skill_store, privacy_filter=privacy_filter,
+        writer_epoch=writer_epoch, now=now, stack=stack,
     )
-    blob_stager.stage_blob(result_descriptor(win.job_id, (pred_obj_ref,)))
 
-    fin_win, created_ref, ev_ids = kernel_store.transact(
-        lambda tx: review_store.tx_commit_review_candidate(
-            tx, job_id=win.job_id, window_status=win_status, episode_id=episode_id,
-            commit_payload=commit_payload, expected_writer_epoch=writer_epoch, expected_lease=eff_lease,
-            spawned=True, counted=True, cost_usd=parsed.cost_usd, now=now,
-        )
+
+def execute_review_job_op(
+    *,
+    review_store: SkillReviewStorePort,
+    policy: SkillReviewPolicyPort,
+    kernel_store: KernelStorePort,
+    blob_stager: KernelBlobStagePort,
+    job_svc: JobService,
+    writer_epoch: int,
+    job_id: str,
+    host_receipt: ReviewHostReceipt | None,
+    current_fingerprint: ReviewProfileFingerprint | None,
+    registered_observer_channels: frozenset[str],
+    max_receipt_age_s: int,
+    review_runner: ReviewRunnerPort | None,
+    skill_store: SkillStorePort | None,
+    privacy_filter: PrivacyFilter,
+    now: datetime,
+    scratch_dir: Path | None = None,
+    input_dir: Path | None = None,
+    review_workspace_root: Path | None = None,
+    deadline_s: float = DEFAULT_REVIEW_DEADLINE_S,
+    principal: Principal | None = None,
+    lease: JobLease | None = None,
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
+) -> ReviewJobExecutionOutcome:
+    """Execute one admitted SP4 review job synchronously (for callers outside the owner loop)."""
+    prep = prepare_review_job_op(
+        review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
+        job_svc=job_svc, writer_epoch=writer_epoch, job_id=job_id, host_receipt=host_receipt,
+        current_fingerprint=current_fingerprint, registered_observer_channels=registered_observer_channels,
+        max_receipt_age_s=max_receipt_age_s, review_runner=review_runner, skill_store=skill_store,
+        privacy_filter=privacy_filter, now=now, scratch_dir=scratch_dir, input_dir=input_dir,
+        review_workspace_root=review_workspace_root, deadline_s=deadline_s, principal=principal,
+        lease=lease, command_argv_matcher=command_argv_matcher,
     )
-    t_attempt, t_spawned, t_counted, t_cost = _decode_settlement(
-        fin_win.settlement_json,
-        fallback_attempt=eff_lease.attempt,
-        spawned=True,
-        counted=True,
-        cost_usd=parsed.cost_usd,
-    )
-    _settle_provider_and_policy_attempt(
-        review_store=review_store, policy=policy, job_svc=job_svc, job_id=win.job_id,
-        target_attempt=t_attempt, spawned=t_spawned, counted=t_counted, cost_usd=t_cost,
-        now=now, kernel_store=kernel_store,
-    )
-    return ReviewJobExecutionOutcome(
-        job_id=win.job_id,
-        spawned=True,
-        window_status=fin_win.status,
-        reason_code=fin_win.terminal_reason,
-        result_ref=created_ref,
-        episode_id=episode_id if created_ref is not None else None,
-        evidence_ids=ev_ids,
-        cost_usd=t_cost,
+    if isinstance(prep, ReviewJobExecutionOutcome):
+        return prep
+    run_res, raw_output = run_prepared_review_subprocess(prep)
+    return finalize_review_job_op(
+        prep, run_res, raw_output,
+        review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
+        job_svc=job_svc, now=now,
     )
 
 
@@ -484,7 +331,6 @@ def execute_service_review_job(
     deadline_s: float = DEFAULT_REVIEW_DEADLINE_S,
     principal: Principal | None = None,
     lease: JobLease | None = None,
-    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewJobExecutionOutcome:
     """Thin service wrapper for ``SkillReviewService.execute_review_job``."""
     ks, job_svc = svc._ensure_kernel()
@@ -499,14 +345,48 @@ def execute_service_review_job(
     )
 
 
-def process_service_next_queued_review(
+def prepare_service_next_queued_review(
     svc: SkillReviewService, *, deadline_s: float = DEFAULT_REVIEW_DEADLINE_S
-) -> ReviewJobExecutionOutcome | None:
-    """Lease the earliest queued ``skill_review`` job on ``svc`` and execute it."""
+) -> ReviewJobExecutionOutcome | PreparedReviewExecution | None:
+    """Lease the earliest queued ``skill_review`` job and run owner-thread preflight."""
     from superbrain.domain.improvement.admission import SKILL_REVIEW_JOB_KIND
 
     ks, job_svc = svc._ensure_kernel()
     lease = job_svc.lease_next_for_kinds(svc._writer_epoch, svc._clock.now(), (SKILL_REVIEW_JOB_KIND,))
     if lease is None:
         return None
-    return execute_service_review_job(svc, job_id=lease.job_id, deadline_s=deadline_s, lease=lease)
+    return prepare_review_job_op(
+        review_store=svc._review_store, policy=svc._policy, kernel_store=ks, blob_stager=svc._blob_stager,
+        job_svc=job_svc, writer_epoch=svc._writer_epoch, job_id=lease.job_id, host_receipt=svc._host_receipt,
+        current_fingerprint=svc._current_fingerprint, registered_observer_channels=svc._observer_channels,
+        max_receipt_age_s=svc._max_receipt_age_s, review_runner=svc._review_runner,
+        skill_store=svc._skill_store, privacy_filter=svc._privacy_filter, now=svc._clock.now(),
+        review_workspace_root=svc._review_workspace_root, deadline_s=deadline_s, lease=lease,
+        command_argv_matcher=svc._command_argv_matcher,
+    )
+
+
+def finalize_service_review_run(
+    svc: SkillReviewService,
+    prepared: PreparedReviewExecution,
+    run_res: ReviewRunResult,
+    raw_output: bytes | None,
+) -> ReviewJobExecutionOutcome:
+    """Commit or settle a background ``PreparedReviewExecution`` on the owner thread."""
+    ks, job_svc = svc._ensure_kernel()
+    return finalize_review_job_op(
+        prepared, run_res, raw_output,
+        review_store=svc._review_store, policy=svc._policy, kernel_store=ks, blob_stager=svc._blob_stager,
+        job_svc=job_svc, now=svc._clock.now(),
+    )
+
+
+def process_service_next_queued_review(
+    svc: SkillReviewService, *, deadline_s: float = DEFAULT_REVIEW_DEADLINE_S
+) -> ReviewJobExecutionOutcome | None:
+    """Lease the earliest queued ``skill_review`` job on ``svc`` and execute it synchronously."""
+    prep = prepare_service_next_queued_review(svc, deadline_s=deadline_s)
+    if prep is None or isinstance(prep, ReviewJobExecutionOutcome):
+        return prep
+    run_res, raw_output = run_prepared_review_subprocess(prep)
+    return finalize_service_review_run(svc, prep, run_res, raw_output)

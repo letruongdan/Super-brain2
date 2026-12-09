@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -68,6 +69,16 @@ class OffsetUtcClock:
             return self._base + elapsed + self._offset
 
 
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"sk-or-v1-[A-Za-z0-9_-]{8,}"), "<API_TOKEN>"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "<API_TOKEN>"),
+    (re.compile(r"\bsb_tok_[A-Za-z0-9_.-]+"), "<CRED_TOKEN>"),
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9_.-]{12,}"), r"\1<CRED_TOKEN>"),
+    (re.compile(r"(?i)[A-Za-z]:[/\\]Users[/\\][^/\\\"\'\s,;]+"), "<USER_HOME>"),
+    (re.compile(r"/(?:Users|home)/[^/\"\'\s,;]+"), "<USER_HOME>"),
+)
+
+
 def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
     """Replace private paths and secrets deterministically in serialized strings."""
     out = text
@@ -84,6 +95,8 @@ def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             while idx != -1:
                 out = out[:idx] + tag + out[idx + len(raw) :]
                 idx = out.lower().find(low, idx + len(tag))
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
     return out
 
 
@@ -669,12 +682,15 @@ def run_claude_kill_mid_task(
     if proc.poll() is None:
         proc.kill()
     rc = proc.wait(timeout=10)
+    parsed_stream = _parse_claude_stream_json("\n".join(lines))
     return {
         "os_pid": proc.pid,
         "killed_mid_task": True,
         "saw_prepare_before_kill": saw_prepare,
         "returncode": rc,
         "captured_events_count": len(lines),
+        "claude_session_id": parsed_stream.get("session_id", ""),
+        "pre_kill_tool_uses": parsed_stream.get("tool_uses", []),
     }
 
 
