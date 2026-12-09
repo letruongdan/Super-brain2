@@ -180,10 +180,12 @@ def _open_owner_session(
             )
         from superbrain.composition._daemon_handoff_factory import (
             reconcile_skill_activations_for_runtime,
+            reconcile_skill_promotions_for_runtime,
             reconcile_skill_review_for_runtime,
         )
 
         reconcile_skill_activations_for_runtime(rt=rt, clock=resolved_clock)
+        reconcile_skill_promotions_for_runtime(rt=rt, clock=resolved_clock)
         reconcile_skill_review_for_runtime(rt=rt, clock=resolved_clock)
 
         instance_id = new_id()
@@ -351,7 +353,10 @@ def _open_owner_session(
         session_box.append(session)
         owner_wake()
         if operator is not None:
-            from superbrain.composition._daemon_handoff_factory import build_default_skill_service
+            from superbrain.composition._daemon_handoff_factory import (
+                build_default_skill_promotion_service,
+                build_default_skill_service,
+            )
 
             review_apply = build_review_apply_service(
                 rt.store,
@@ -375,6 +380,7 @@ def _open_owner_session(
                     restore_handler=restore_handler,
                     doctor_handler=doctor_runner,
                     skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
+                    skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,
                     server_cert_path=verified_tls.cert_path,

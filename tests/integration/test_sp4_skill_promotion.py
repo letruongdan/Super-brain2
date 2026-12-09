@@ -9239,5 +9239,73 @@ def test_sp4_4_stage2_codex_r2_fixes() -> None:
         store.close()
 
 
+def test_sp4_4_operator_proof_forbids_subclassing_and_requires_exact_type() -> None:
+    """Phase-3 (#473): ``VerifiedOperatorPromotionProof`` blocks subclassing and requires exact ``type(...) is``."""
+    from unittest.mock import MagicMock
+
+    from superbrain.application._skill_promotion_eval import (
+        VerifiedOperatorPromotionProof,
+        _mint_verified_operator_proof,
+        verify_approval_signature,
+    )
+
+    with pytest.raises(TypeError, match="cannot be subclassed"):
+        type(
+            "_ForgedProofSubclass",
+            (VerifiedOperatorPromotionProof,),
+            {"matches": lambda _self, **_kw: True},
+        )
+
+    store, refs = build_repo_xy_batch_dataset()
+    try:
+        man, _sig, msg = _signed_batch(store, refs, (refs.alpha_v2,))
+        mock_proof = MagicMock(spec=VerifiedOperatorPromotionProof)
+        mock_proof.matches.return_value = True
+        assert isinstance(mock_proof, VerifiedOperatorPromotionProof)
+        assert type(mock_proof) is not VerifiedOperatorPromotionProof
+
+        with pytest.raises(BrainError, match="forged or mismatched") as e_eval:
+            verify_approval_signature(
+                store.rt.policy,
+                approval=msg,
+                signer_id=refs.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                signature=None,
+                ssh_verifier=None,
+                operator_proof=mock_proof,
+            )
+        assert e_eval.value.code is ErrorCode.UNAUTHENTICATED
+
+        with pytest.raises(BrainError, match="forged operator proof") as e_op:
+            store.promotion_service.commit_operator_promotion(
+                proposal_ref=f"skill_promote.batch.{man.manifest_digest()}",
+                owner_id=refs.owner_id,
+                actor=refs.operator_cli,
+                approval=msg,
+                signer_id=refs.signer.signer_id,
+                channel=ApprovalChannel.SSH_KEY,
+                payload=_manifest_payload(man),
+                verified_proof=mock_proof,
+            )
+        assert e_op.value.code is ErrorCode.UNAUTHENTICATED
+
+        # Positive twin: genuine minted proof has exact type and passes verification
+        genuine = _mint_verified_operator_proof(
+            approval=msg, signer_id=refs.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+        assert type(genuine) is VerifiedOperatorPromotionProof
+        verify_approval_signature(
+            store.rt.policy,
+            approval=msg,
+            signer_id=refs.signer.signer_id,
+            channel=ApprovalChannel.SSH_KEY,
+            signature=None,
+            ssh_verifier=None,
+            operator_proof=genuine,
+        )
+    finally:
+        store.close()
+
+
 
 

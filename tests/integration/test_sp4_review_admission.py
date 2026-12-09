@@ -1265,7 +1265,7 @@ def test_daemon_auto_scan_and_generic_executor_skips_skill_review(trusted_tmp: P
                 stop_event=stop_evt,
                 shutdown_grace_s=1.0,
                 on_ready=_on_ready,
-                hooks=DaemonTestHooks(review_profile_resolver=lambda _rt: (rcpt, fp)),
+                hooks=DaemonTestHooks(review_profile_resolver=lambda _rt: (rcpt, fp), review_worker_enabled=False),
             )
         ),
         name="sp4-auto-daemon",

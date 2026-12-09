@@ -23,6 +23,7 @@ from superbrain.storage.skill_review import SkillReviewStoreAdapter
 
 if TYPE_CHECKING:
     from superbrain.application._skill_review_exec import ReviewJobExecutionOutcome
+    from superbrain.application.skill_promotion import SkillPromotionService
     from superbrain.application.skill_review import SkillReviewService
     from superbrain.application.skills import SkillService
     from superbrain.ports._skill_ports import SkillStorePort
@@ -286,12 +287,37 @@ def build_default_skill_service(*, rt: Runtime, clock: Clock) -> SkillService | 
     )
 
 
+def build_default_skill_promotion_service(*, rt: Runtime, clock: Clock) -> SkillPromotionService | None:
+    """Build the production SP4-4 ``SkillPromotionService`` when store v14 and policy v11 are admitted."""
+    if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
+        return None
+    from superbrain.application.skill_promotion import SkillPromotionService
+    from superbrain.composition.operator_entry import make_lazy_ssh_verifier
+    from superbrain.storage.skills import SkillStore
+
+    return SkillPromotionService(
+        store=rt.store,
+        skills=SkillStore(rt.store, rt.policy),
+        policy=rt.policy,
+        clock=clock,
+        ssh_verifier=make_lazy_ssh_verifier(rt.os_)(),
+    )
+
+
 def reconcile_skill_activations_for_runtime(*, rt: Runtime, clock: Clock) -> int:
     """Reconcile any stranded SP3 ``skill_activation_grants`` at daemon startup or post-restore."""
     svc = build_default_skill_service(rt=rt, clock=clock)
     if svc is None:
         return 0
     return int(svc.reconcile_pending_activations())
+
+
+def reconcile_skill_promotions_for_runtime(*, rt: Runtime, clock: Clock) -> int:
+    """Reconcile any stranded SP4-4 ``skill_promotion_grants`` at daemon startup or post-restore."""
+    svc = build_default_skill_promotion_service(rt=rt, clock=clock)
+    if svc is None:
+        return 0
+    return len(svc.reconcile_pending_promotions())
 
 
 def reconcile_skill_review_for_runtime(*, rt: Runtime, clock: Clock) -> int:

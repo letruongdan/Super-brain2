@@ -1,0 +1,783 @@
+"""Helpers for SP4-5 M2 rehearsal: sanitization, MCP stdio shim, SSH signing, and native host drivers."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import datetime as dt
+import json
+import os
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+from superbrain.adapters.harness._profile_binding import build_authorized_profile_binding
+from superbrain.adapters.harness._profile_digest import derive_profile_config_digest
+from superbrain.adapters.harness.host_version import probe_installed_host_version
+from superbrain.adapters.harness.review_profile import GuardedReviewRunner
+from superbrain.adapters.os import find_ssh_keygen
+from superbrain.adapters.os.host_probe import find_host_executable
+from superbrain.composition._operator_client import OperatorEndpointClient
+from superbrain.core._kernel_approval import (
+    APPROVAL_NAMESPACE,
+    ApprovalChannel,
+    ApprovalMessage,
+    SignerEnrollment,
+)
+from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.client_profile import CLIENT_PROFILE_VERSION
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import DaemonConfig, Principal, Ready, Scope, WorkspaceBinding
+from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+from superbrain.ports.clock import Clock
+from superbrain.ports.os import OsAdapters
+from superbrain.ports.skill_review import (
+    ReviewHostReceipt,
+    ReviewProfileFingerprint,
+    ReviewReceiptKind,
+)
+from superbrain.storage.runtime import Runtime
+from tests.support.kernel_auth import SeededCredential
+
+_OPENROUTER_RECEIPT_REL = Path("docs/notes/sp4-0-receipts/claude-code-openrouter-o9-receipt.json")
+
+
+class OffsetUtcClock:
+    """Thread-safe UTC wall clock with explicit forward advance for idle-kill rehearsal checks."""
+
+    def __init__(self, base: dt.datetime | None = None) -> None:
+        self._lock = threading.Lock()
+        self._base = base if base is not None else dt.datetime.now(dt.UTC)
+        self._mono_start = time.monotonic()
+        self._offset = dt.timedelta(0)
+
+    def now(self) -> dt.datetime:
+        with self._lock:
+            elapsed = dt.timedelta(seconds=time.monotonic() - self._mono_start)
+            return self._base + elapsed + self._offset
+
+    def advance(self, delta: dt.timedelta) -> dt.datetime:
+        with self._lock:
+            self._offset += delta
+            elapsed = dt.timedelta(seconds=time.monotonic() - self._mono_start)
+            return self._base + elapsed + self._offset
+
+
+def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
+    """Replace private paths and secrets deterministically in serialized strings."""
+    out = text
+    for raw, tag in sorted(replacements, key=lambda item: len(item[0]), reverse=True):
+        if not raw:
+            continue
+        out = out.replace(raw, tag)
+        fwd = raw.replace("\\", "/")
+        if fwd != raw:
+            out = out.replace(fwd, tag)
+        low = raw.lower()
+        if low != raw and low in out.lower():
+            idx = out.lower().find(low)
+            while idx != -1:
+                out = out[:idx] + tag + out[idx + len(raw) :]
+                idx = out.lower().find(low, idx + len(tag))
+    return out
+
+
+def sanitize_json(value: Any, replacements: Sequence[tuple[str, str]]) -> JsonValue:
+    """Recursively redact sensitive strings/paths inside JSON receipts."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return redact_text(value, replacements)
+    if isinstance(value, Path):
+        return redact_text(str(value), replacements)
+    if isinstance(value, Mapping):
+        return {redact_text(str(k), replacements): sanitize_json(v, replacements) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_json(item, replacements) for item in value]
+    return redact_text(str(value), replacements)
+
+
+def write_client_profile(
+    *,
+    profile_path: Path,
+    cred_path: Path,
+    cred: SeededCredential,
+    cfg: DaemonConfig,
+    tls_ca_path: Path,
+    leaf_cert_sha256: str,
+    ws: WorkspaceBinding,
+    checkout_dir: Path,
+    os_: OsAdapters,
+) -> Path:
+    """Write an owner-only credential file and bound ``ClientProfile`` JSON for ``shim_entry``."""
+    profile_path.parent.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(profile_path.parent)
+    cred_path.write_text(cred.token, encoding="utf-8")
+    os_.permissions.secure_file(cred_path)
+    payload: dict[str, JsonValue] = {
+        "version": CLIENT_PROFILE_VERSION,
+        "endpoint_path": str(cfg.data_root / "endpoint.json"),
+        "expected_store_id": cfg.expected_store_id,
+        "ca_file": str(tls_ca_path),
+        "leaf_cert_sha256": leaf_cert_sha256,
+        "credential_file": str(cred_path),
+        "workspace": {
+            "alias": ws.alias,
+            "checkout_path": str(checkout_dir),
+            "expected_workspace_id": ws.repo_id,
+            "expected_checkout_id": ws.checkout_id,
+        },
+    }
+    profile_path.write_bytes(canonical_json(payload))
+    os_.permissions.secure_file(profile_path)
+    return profile_path
+
+
+class McpStdioClient:
+    """Real JSON-RPC client driving ``python -m superbrain.composition.shim_entry --profile ...``."""
+
+    def __init__(self, *, python_exe: Path, profile_path: Path, cwd: Path, repo_root: Path) -> None:
+        self._python_exe = python_exe
+        self._profile_path = profile_path
+        self._cwd = cwd
+        self._repo_root = repo_root
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._next_id = 1
+
+    def __enter__(self) -> McpStdioClient:
+        env = dict(os.environ)
+        src_dir = str(self._repo_root / "src")
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
+        self._proc = subprocess.Popen(
+            [str(self._python_exe), "-m", "superbrain.composition.shim_entry", "--profile", str(self._profile_path)],
+            cwd=str(self._cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        init_res = self._request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "m2-harness", "version": "1.0"},
+            },
+        )
+        if "result" not in init_res:
+            raise RuntimeError(f"MCP initialize failed: {init_res}")
+        self._notify("notifications/initialized", {})
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _send(self, frame: Mapping[str, JsonValue]) -> None:
+        assert self._proc is not None and self._proc.stdin is not None
+        self._proc.stdin.write(canonical_json(frame) + b"\n")
+        self._proc.stdin.flush()
+
+    def _notify(self, method: str, params: Mapping[str, JsonValue]) -> None:
+        self._send({"jsonrpc": "2.0", "method": method, "params": dict(params)})
+
+    def _request(self, method: str, params: Mapping[str, JsonValue]) -> dict[str, Any]:
+        assert self._proc is not None and self._proc.stdout is not None
+        req_id = self._next_id
+        self._next_id += 1
+        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": dict(params)})
+        line = self._proc.stdout.readline()
+        if not line:
+            stderr = self._proc.stderr.read().decode("utf-8", errors="replace") if self._proc.stderr else ""
+            raise RuntimeError(f"MCP stdio EOF on {method}: stderr={stderr}")
+        return cast(dict[str, Any], json.loads(line.decode("utf-8")))
+
+    def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> dict[str, Any]:
+        res = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
+        if "result" not in res:
+            raise RuntimeError(f"MCP tools/call error: {res}")
+        result = res["result"]
+        sc = result.get("structuredContent")
+        if isinstance(sc, dict):
+            return cast(dict[str, Any], sc)
+        content = result.get("content", [])
+        if content and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
+            return cast(dict[str, Any], json.loads(content[0]["text"]))
+        return cast(dict[str, Any], result)
+
+    def kill_abruptly(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.kill()
+            self._proc.wait(timeout=5)
+
+    def close(self) -> None:
+        if self._proc is not None:
+            if self._proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    self._proc.stdin.close()
+            if self._proc.poll() is None:
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    self._proc.wait(timeout=5)
+                if self._proc.poll() is None:
+                    self._proc.kill()
+                    self._proc.wait(timeout=5)
+            self._proc = None
+
+
+@dataclass(frozen=True)
+class SshOperatorKey:
+    private_key_path: Path
+    public_key_line: str
+    enrollment: SignerEnrollment
+
+
+def generate_ssh_operator_key(ssh_dir: Path, owner_id: str, os_: OsAdapters) -> SshOperatorKey:
+    """Create a real Ed25519 OpenSSH keypair in ``ssh_dir`` for real ``ssh-keygen`` signing."""
+    keygen = find_ssh_keygen()
+    if keygen is None:
+        raise RuntimeError("ssh-keygen binary not available for real SSH approval")
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(ssh_dir)
+    key_path = ssh_dir / "m2_operator_ed25519"
+    proc = subprocess.run(
+        [str(keygen), "-t", "ed25519", "-N", "", "-C", f"{owner_id}@m2-rehearsal", "-f", str(key_path)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ssh-keygen failed: rc={proc.returncode} {proc.stderr}")
+    pub_line = (key_path.with_suffix(".pub")).read_text(encoding="ascii").strip()
+    enrollment = SignerEnrollment(owner_id=owner_id, channel=ApprovalChannel.SSH_KEY, public_key=pub_line)
+    return SshOperatorKey(private_key_path=key_path, public_key_line=pub_line, enrollment=enrollment)
+
+
+def sign_approval_with_ssh_keygen(msg: ApprovalMessage, key_path: Path) -> bytes:
+    """Sign ``ApprovalMessage.canonical_bytes()`` via real ``ssh-keygen -Y sign``."""
+    keygen = find_ssh_keygen()
+    if keygen is None:
+        raise RuntimeError("ssh-keygen binary not available")
+    payload_file = key_path.parent / f"approve_{uuid.uuid4().hex[:8]}.bin"
+    sig_file = Path(f"{payload_file}.sig")
+    try:
+        payload_file.write_bytes(msg.canonical_bytes())
+        proc = subprocess.run(
+            [str(keygen), "-Y", "sign", "-f", str(key_path), "-n", APPROVAL_NAMESPACE, str(payload_file)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if proc.returncode != 0 or not sig_file.exists():
+            raise RuntimeError(f"ssh-keygen -Y sign failed: rc={proc.returncode} {proc.stderr}")
+        return sig_file.read_bytes()
+    finally:
+        payload_file.unlink(missing_ok=True)
+        sig_file.unlink(missing_ok=True)
+
+
+def operator_approve_skill_promote(
+    *,
+    operator_profile_path: Path,
+    proposal_ref: str,
+    manifest_payload: Mapping[str, JsonValue],
+    signer_id: str,
+    ssh_key_path: Path,
+    os_: OsAdapters,
+) -> dict[str, JsonValue]:
+    """Execute live two-step ``/v2/operator/proposal/approve`` against ``OperatorService``."""
+    client = OperatorEndpointClient(operator_profile_path, os_=os_)
+    chal_res = client.call(
+        "/v2/operator/proposal/approve",
+        {"proposal_id": proposal_ref, "promotion": dict(manifest_payload)},
+    )
+    if chal_res.get("ok") is not True:
+        raise RuntimeError(f"operator challenge failed: {chal_res}")
+    chal_data = cast(dict[str, JsonValue], chal_res["data"])
+    msg = ApprovalMessage.from_dict(cast(Mapping[str, JsonValue], chal_data["challenge"]))
+    sig_bytes = sign_approval_with_ssh_keygen(msg, ssh_key_path)
+    commit_res = client.call(
+        "/v2/operator/proposal/approve",
+        {
+            "proposal_id": proposal_ref,
+            "promotion": dict(manifest_payload),
+            "approval": {
+                "message": msg.to_dict(),
+                "channel": ApprovalChannel.SSH_KEY.value,
+                "signer_id": signer_id,
+                "signature": base64.b64encode(sig_bytes).decode("ascii"),
+            },
+        },
+    )
+    if commit_res.get("ok") is not True:
+        raise RuntimeError(f"operator promotion commit failed: {commit_res}")
+    return cast(dict[str, JsonValue], commit_res["data"])
+
+
+def load_openrouter_settings_env() -> dict[str, str]:
+    """Read verified OpenRouter env keys from ``~/.claude/settings.json`` without echoing secrets."""
+    raw = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    env_map = raw.get("env", {})
+    model = str(env_map.get("ANTHROPIC_MODEL") or raw.get("model") or "").strip()
+    base_url = str(env_map.get("ANTHROPIC_BASE_URL") or "").strip()
+    token = str(env_map.get("ANTHROPIC_AUTH_TOKEN") or "").strip()
+    if not (model and base_url and token):
+        raise RuntimeError("OpenRouter ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN/ANTHROPIC_MODEL required")
+    out: dict[str, str] = {
+        "ANTHROPIC_BASE_URL": base_url,
+        "ANTHROPIC_AUTH_TOKEN": token,
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_SMALL_FAST_MODEL": model,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+    }
+    for k in ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
+        if k in env_map and str(env_map[k]).strip():
+            out[k] = str(env_map[k]).strip()
+    return out
+
+
+def build_native_o9_review_context(
+    *,
+    work_dir: Path,
+    repo_root: Path,
+    clock: Clock,
+    os_: OsAdapters,
+) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint, GuardedReviewRunner, dict[str, str]]:
+    """Load real O9 ``claude-code`` OpenRouter receipt and construct pinned ``GuardedReviewRunner``."""
+    rcpt_path = repo_root / _OPENROUTER_RECEIPT_REL
+    rcpt = ReviewHostReceipt.from_dict(json.loads(rcpt_path.read_text(encoding="utf-8")))
+    if rcpt.receipt_kind is not ReviewReceiptKind.NATIVE:
+        raise RuntimeError("O9 claude-code receipt must be native")
+    claude_exe = find_host_executable("claude")
+    if claude_exe is None:
+        raise RuntimeError("claude executable not found")
+    claude_res = claude_exe.resolve(strict=True)
+    claude_sha = digest_bytes(claude_res.read_bytes())
+    live_ver = probe_installed_host_version("claude-code")
+    if live_ver != rcpt.fingerprint.host_version:
+        raise RuntimeError(f"claude host version drift: receipt={rcpt.fingerprint.host_version} live={live_ver}")
+
+    o9_cfg_dir = work_dir / "o9_review_cfg"
+    o9_cfg_dir.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(o9_cfg_dir)
+
+    or_env = load_openrouter_settings_env()
+    settings_bytes = canonical_json({"env": or_env})
+    settings_file = o9_cfg_dir / "claude_review_settings.json"
+    settings_file.write_bytes(settings_bytes)
+    os_.permissions.secure_file(settings_file)
+    settings_sha = digest_bytes(settings_bytes)
+
+    empty_mcp_bytes = b'{"mcpServers":{}}'
+    empty_mcp_file = o9_cfg_dir / "empty_mcp.json"
+    empty_mcp_file.write_bytes(empty_mcp_bytes)
+    os_.permissions.secure_file(empty_mcp_file)
+    empty_mcp_sha = digest_bytes(empty_mcp_bytes)
+
+    concrete_argv = (
+        str(claude_res),
+        "--restricted",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(empty_mcp_file),
+        "--settings",
+        str(settings_file),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "-p",
+    )
+    cfg_digest = derive_profile_config_digest(
+        harness_id="claude-code",
+        command_argv=concrete_argv,
+        executable_path=claude_res,
+        executable_sha256=claude_sha,
+        settings_bytes_list=(settings_bytes,),
+        mcp_config_bytes_list=(empty_mcp_bytes,),
+        use_isolated_home_placeholders=True,
+    )
+    if cfg_digest != rcpt.fingerprint.profile_config_digest:
+        raise RuntimeError("O9 profile_config_digest mismatch against ~/.claude/settings.json")
+
+    live_fp = ReviewProfileFingerprint(
+        os_name=rcpt.fingerprint.os_name,
+        harness_id="claude-code",
+        host_version=live_ver,
+        command_argv=concrete_argv,
+        profile_config_digest=cfg_digest,
+        recipient_profile=rcpt.fingerprint.recipient_profile,
+    )
+    binding = build_authorized_profile_binding(
+        fingerprint=live_fp,
+        receipt=rcpt,
+        expected_executable_sha256=claude_sha,
+        pinned_files=((claude_res, claude_sha), (settings_file, settings_sha), (empty_mcp_file, empty_mcp_sha)),
+        isolate_scratch_home=True,
+    )
+    runner = GuardedReviewRunner(
+        registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+        accepted_build_digests=frozenset({rcpt.build_digest}),
+        profile_binding=binding,
+    )
+    meta = {
+        "receipt_id": rcpt.receipt_id,
+        "build_digest": rcpt.build_digest,
+        "host_version": live_ver,
+        "model": or_env["ANTHROPIC_MODEL"],
+    }
+    _ = clock.now()
+    return rcpt, live_fp, runner, meta
+
+
+def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
+    """Extract tool calls, tool results, and final assistant result from Claude stream-json."""
+    tool_uses: list[dict[str, Any]] = []
+    tool_results: list[dict[str, Any]] = []
+    final_result = ""
+    session_id = ""
+    for raw in stdout_text.splitlines():
+        raw_s = raw.strip()
+        if not raw_s:
+            continue
+        try:
+            evt = json.loads(raw_s)
+        except ValueError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        if isinstance(evt.get("session_id"), str) and not session_id:
+            session_id = evt["session_id"]
+        if evt.get("type") == "result" and isinstance(evt.get("result"), str):
+            final_result = evt["result"]
+        msg = evt.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+            for block in msg["content"]:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    tool_uses.append(
+                        {"name": block.get("name"), "input": block.get("input")}
+                    )
+                elif block.get("type") == "tool_result":
+                    tool_results.append(
+                        {"tool_use_id": block.get("tool_use_id"), "is_error": bool(block.get("is_error"))}
+                    )
+    return {
+        "session_id": session_id,
+        "tool_uses": tool_uses,
+        "tool_results": tool_results,
+        "final_result": final_result,
+    }
+
+
+def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
+    """Extract MCP tool calls, command executions, and final message from Codex --json."""
+    mcp_calls: list[dict[str, Any]] = []
+    agent_messages: list[str] = []
+    thread_id = ""
+    for raw in stdout_text.splitlines():
+        raw_s = raw.strip()
+        if not raw_s:
+            continue
+        try:
+            evt = json.loads(raw_s)
+        except ValueError:
+            continue
+        if not isinstance(evt, dict):
+            continue
+        if evt.get("type") == "thread.started" and isinstance(evt.get("thread_id"), str):
+            thread_id = evt["thread_id"]
+        if evt.get("type") == "item.completed" and isinstance(evt.get("item"), dict):
+            item = evt["item"]
+            if item.get("type") == "mcp_tool_call":
+                mcp_calls.append(
+                    {
+                        "server": item.get("server"),
+                        "tool": item.get("tool"),
+                        "arguments": item.get("arguments"),
+                        "error": item.get("error"),
+                    }
+                )
+            elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                agent_messages.append(item["text"])
+    return {"thread_id": thread_id, "mcp_calls": mcp_calls, "agent_messages": agent_messages}
+
+
+def run_claude_mcp_task(
+    *,
+    work_dir: Path,
+    repo_dir: Path,
+    profile_path: Path,
+    python_exe: Path,
+    repo_root: Path,
+    prompt: str,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Execute real ``claude.EXE`` (OpenRouter) connected to ``shim_entry`` on ``repo_dir``."""
+    claude_exe = find_host_executable("claude")
+    if claude_exe is None:
+        raise RuntimeError("claude executable unavailable")
+    cfg_dir = work_dir / f"claude_run_{uuid.uuid4().hex[:8]}"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    or_env = load_openrouter_settings_env()
+    settings_path = cfg_dir / "settings.json"
+    settings_path.write_bytes(canonical_json({"env": or_env}))
+    mcp_cfg = cfg_dir / "mcp.json"
+    mcp_cfg.write_bytes(
+        canonical_json(
+            {
+                "mcpServers": {
+                    "superbrain": {
+                        "command": str(python_exe),
+                        "args": ["-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
+                        "env": {"PYTHONPATH": str(repo_root / "src")},
+                    }
+                }
+            }
+        )
+    )
+    cmd = [
+        str(claude_exe),
+        "--settings",
+        str(settings_path),
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(mcp_cfg),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode",
+        "bypassPermissions",
+        "--tools",
+        "Bash,Read,Edit,Write",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "-p",
+        prompt,
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    parsed = _parse_claude_stream_json(proc.stdout)
+    return {
+        "returncode": proc.returncode,
+        "parsed": parsed,
+        "stderr_tail": proc.stderr[-500:] if proc.stderr else "",
+    }
+
+
+def run_claude_kill_mid_task(
+    *,
+    work_dir: Path,
+    repo_dir: Path,
+    profile_path: Path,
+    python_exe: Path,
+    repo_root: Path,
+    prompt: str,
+    timeout_s: float = 60.0,
+) -> dict[str, Any]:
+    """Start real ``claude.EXE`` with MCP, wait until ``prepare_task`` completes, then kill mid-task."""
+    claude_exe = find_host_executable("claude")
+    if claude_exe is None:
+        raise RuntimeError("claude executable unavailable")
+    cfg_dir = work_dir / f"claude_kill_{uuid.uuid4().hex[:8]}"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    or_env = load_openrouter_settings_env()
+    settings_path = cfg_dir / "settings.json"
+    settings_path.write_bytes(canonical_json({"env": or_env}))
+    mcp_cfg = cfg_dir / "mcp.json"
+    mcp_cfg.write_bytes(
+        canonical_json(
+            {
+                "mcpServers": {
+                    "superbrain": {
+                        "command": str(python_exe),
+                        "args": ["-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
+                        "env": {"PYTHONPATH": str(repo_root / "src")},
+                    }
+                }
+            }
+        )
+    )
+    cmd = [
+        str(claude_exe),
+        "--settings",
+        str(settings_path),
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(mcp_cfg),
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "--permission-mode",
+        "bypassPermissions",
+        "--tools",
+        "Bash,Read,Edit,Write",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "-p",
+        prompt,
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    lines: list[str] = []
+    saw_prepare = False
+    deadline = time.monotonic() + timeout_s
+    assert proc.stdout is not None
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+            continue
+        lines.append(line)
+        if "mcp__superbrain__prepare_task" in line or '"tool_result"' in line:
+            saw_prepare = True
+            # Kill abruptly BEFORE skill write or clean session-end event.
+            proc.kill()
+            break
+    if proc.poll() is None:
+        proc.kill()
+    rc = proc.wait(timeout=10)
+    return {
+        "os_pid": proc.pid,
+        "killed_mid_task": True,
+        "saw_prepare_before_kill": saw_prepare,
+        "returncode": rc,
+        "captured_events_count": len(lines),
+    }
+
+
+def run_codex_mcp_task(
+    *,
+    repo_dir: Path,
+    profile_path: Path | None,
+    python_exe: Path,
+    repo_root: Path,
+    prompt: str,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Execute real ``codex.EXE exec`` connected to ``shim_entry`` (or without MCP for local control)."""
+    codex_exe = find_host_executable("codex")
+    if codex_exe is None:
+        raise RuntimeError("codex executable unavailable")
+    cmd: list[str] = [
+        str(codex_exe),
+        "exec",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "-c",
+        'approval_policy="never"',
+    ]
+    if profile_path is not None:
+        shim_args = ["-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)]
+        cmd.extend(
+            [
+                "-c",
+                f"mcp_servers.superbrain.command={json.dumps(str(python_exe))}",
+                "-c",
+                f"mcp_servers.superbrain.args={json.dumps(shim_args)}",
+                "-c",
+                f"mcp_servers.superbrain.env.PYTHONPATH={json.dumps(str(repo_root / 'src'))}",
+            ]
+        )
+    cmd.extend(["-C", str(repo_dir), "--json", prompt])
+    proc = subprocess.run(
+        cmd,
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    return {
+        "returncode": proc.returncode,
+        "parsed": _parse_codex_jsonl(proc.stdout),
+        "stderr_tail": proc.stderr[-500:] if proc.stderr else "",
+    }
+
+
+@contextlib.contextmanager
+def live_m2_daemon(
+    *,
+    cfg: DaemonConfig,
+    adapters: OsAdapters,
+    clock: Clock,
+    mono: Any,
+    hooks: Any,
+) -> Iterator[Ready]:
+    """Run ``daemon_entry.serve`` on a background thread and stop cleanly on exit."""
+    import superbrain.composition.daemon_entry as daemon_entry
+
+    ready_evt = threading.Event()
+    stop_evt = threading.Event()
+    box: dict[str, Any] = {}
+    exits: list[int] = []
+
+    def _on_ready(ready: Ready, loop: Any) -> None:
+        box["ready"] = ready
+        box["loop"] = loop
+        ready_evt.set()
+
+    thr = threading.Thread(
+        target=lambda: exits.append(
+            daemon_entry.serve(
+                cfg,
+                os_=adapters,
+                clock=clock,
+                monotonic_clock=mono,
+                stop_event=stop_evt,
+                shutdown_grace_s=2.0,
+                on_ready=_on_ready,
+                hooks=hooks,
+            )
+        ),
+        name="m2-live-daemon",
+        daemon=True,
+    )
+    thr.start()
+    try:
+        if not ready_evt.wait(timeout=20.0):
+            raise RuntimeError(f"daemon failed to start: exits={exits}")
+        yield cast(Ready, box["ready"])
+    finally:
+        stop_evt.set()
+        thr.join(timeout=10.0)
+        if exits != [0]:
+            raise RuntimeError(f"daemon exited uncleanly: {exits}")
+
+
+def dummy_runtime_type_anchor(_rt: Runtime, _prin: Principal, _scope: Scope) -> None:
+    """Keep type imports explicitly referenced."""
+    _ = (_rt, _prin, _scope)

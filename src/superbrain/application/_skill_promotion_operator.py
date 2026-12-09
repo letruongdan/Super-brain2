@@ -322,9 +322,9 @@ def commit_operator_promotion_op(
 ) -> dict[str, JsonValue]:
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != owner_id:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
-    if verified_proof is not None and not isinstance(verified_proof, VerifiedOperatorPromotionProof):
+    if verified_proof is not None and type(verified_proof) is not VerifiedOperatorPromotionProof:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: forged operator proof")
-    op_proof = verified_proof if isinstance(verified_proof, VerifiedOperatorPromotionProof) else None
+    op_proof = verified_proof if type(verified_proof) is VerifiedOperatorPromotionProof else None
     cas_store = cast(StoreCasTxPort, store)
     var_policy = cast(PolicyVariantAuthorityPort, policy)
     if proposal_ref.startswith("skill_promote.merge."):

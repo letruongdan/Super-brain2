@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from datetime import datetime
-from typing import Protocol
+from typing import Protocol, final
 
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import (
@@ -503,6 +503,7 @@ def check_scripted_risk_agreement(
 _OPERATOR_PROOF_SEAL = object()
 
 
+@final
 class VerifiedOperatorPromotionProof:
     """Opaque proof minted exclusively by ``OperatorService`` after ``verify_pending``."""
 
@@ -511,6 +512,9 @@ class VerifiedOperatorPromotionProof:
     _msg_bytes: bytes
     _signer_id: str
     _channel: ApprovalChannel
+
+    def __init_subclass__(cls, **_kwargs: object) -> None:
+        raise TypeError("VerifiedOperatorPromotionProof cannot be subclassed")
 
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "caller-forged operator proof")
@@ -524,7 +528,7 @@ class VerifiedOperatorPromotionProof:
         signer_id: str,
         channel: ApprovalChannel,
     ) -> VerifiedOperatorPromotionProof:
-        if seal is not _OPERATOR_PROOF_SEAL:
+        if cls is not VerifiedOperatorPromotionProof or seal is not _OPERATOR_PROOF_SEAL:
             raise BrainError(ErrorCode.UNAUTHENTICATED, "caller-forged operator proof")
         obj = object.__new__(cls)
         obj._seal = seal
@@ -572,7 +576,7 @@ def verify_approval_signature(
     if signer.channel is not channel:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: signer channel mismatch")
     if operator_proof is not None:
-        if not isinstance(operator_proof, VerifiedOperatorPromotionProof) or not operator_proof.matches(
+        if type(operator_proof) is not VerifiedOperatorPromotionProof or not operator_proof.matches(
             approval=approval, signer_id=signer_id, channel=channel
         ):
             raise BrainError(

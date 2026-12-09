@@ -2654,3 +2654,172 @@ def test_sp4_3_stage2_prepare_task_acl_before_signal_w1_and_w2(
         assert seam_p["material_refs"] == [pend_ref.to_dict()]
     finally:
         rt.close()
+
+
+def test_sp4_daemon_worker_loop_executes_and_settles_queued_skill_review(trusted_tmp: Path) -> None:
+    """Phase-3 (#401): live daemon worker loop executes admitted ``skill_review`` jobs end-to-end."""
+    import contextlib
+    import threading
+
+    from superbrain.adapters.os.tls_material import create_store_tls
+    from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
+    from superbrain.composition import daemon_entry
+    from superbrain.composition._daemon_session import DaemonTestHooks
+    from superbrain.core.kernel import DaemonConfig, Ready, ToolCommand
+    from superbrain.ports.skill_review import ReviewReceiptKind
+    from tests.integration.test_sp4_review_admission import (
+        _OPENROUTER_RECEIPT_PATH,
+        _load_receipt,
+        _make_live_fingerprint,
+        _seed_review_workspace,
+    )
+    from tests.support.clock import FakeClock
+    from tests.support.inc2_fixture import open_kernel_job_runtime
+    from tests.support.inc2_transport import FakeMonotonicClock
+    from tests.support.kernel_auth import make_bootstrap_auth
+
+    clock = FakeClock(dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.UTC))
+    mono = FakeMonotonicClock()
+    adapters = os_adapters(clock=clock, monotonic=mono)
+    root_path = trusted_tmp / "sp4-worker-loop"
+    tls_dir = trusted_tmp / "sp4-worker-tls"
+    rcpt = _load_receipt(_OPENROUTER_RECEIPT_PATH, observed_at=clock.now())
+    fp = _make_live_fingerprint(rcpt)
+    assert rcpt.receipt_kind is ReviewReceiptKind.NATIVE
+
+    rt = open_kernel_job_runtime(root_path, adapters, role="sp4-worker-loop")
+    try:
+        cred, ws, sref, task_id, seg_id, rcpt = _seed_review_workspace(
+            rt, clock, trusted_tmp / "sp4-worker-chk", alias="repo-worker-sp4", raw_sid="RAW-WORKER-SP4",
+            end_session=True, rcpt=rcpt,
+        )
+        record_material_event(
+            rt,
+            clock,
+            cred_principal_id=cred.principal.principal_id,
+            ws=ws,
+            session_ref=sref,
+            task_id=task_id,
+            segment_id=seg_id,
+            stream="s-worker",
+            seq=1,
+            signal_tag="daemon-worker",
+        )
+        store_id = rt.store.store_id
+        tls = create_store_tls(
+            store_id,
+            tls_dir,
+            make_bootstrap_auth(
+                store_id=store_id,
+                owner_id="dan",
+                action="provision_tls",
+                subject_id=store_id,
+                trust_generation=1,
+                expires_at=clock.now() + dt.timedelta(hours=4),
+                destination=tls_dir,
+            ),
+            clock,
+            adapters,
+        )
+        cfg = DaemonConfig(1, root_path, store_id, tls.cert_path, tls.key_path)
+    finally:
+        rt.close()
+
+    runner = _MockReviewRunner(
+        [
+            _RunnerStep(
+                raw_bytes=canonical_json(
+                    {
+                        "schema_version": REVIEW_OUTPUT_VERSION,
+                        "outcome": "candidate",
+                        "candidate": {
+                            "kind": "draft",
+                            "title": "Daemon Worker Draft Skill",
+                            "when_to_use": "When running daemon skill review worker",
+                            "procedure": "Verify worker executes and settles queued job.",
+                            "pitfalls": "Do not bypass O9 receipt checks.",
+                            "verification": "Run targeted pytest suite.",
+                            "tags": ["daemon", "review"],
+                            "adopt": False,
+                        },
+                        "cost_usd": "0.02",
+                    }
+                )
+            )
+        ]
+    )
+
+    ready_evt = threading.Event()
+    stop_evt = threading.Event()
+    box: dict[str, Any] = {}
+    exits: list[int] = []
+
+    def _on_ready(ready: Ready, loop: Any) -> None:
+        box["ready"] = ready
+        box["loop"] = loop
+        ready_evt.set()
+
+    thr = threading.Thread(
+        target=lambda: exits.append(
+            daemon_entry.serve(
+                cfg,
+                os_=adapters,
+                clock=clock,
+                monotonic_clock=mono,
+                stop_event=stop_evt,
+                shutdown_grace_s=1.0,
+                on_ready=_on_ready,
+                hooks=DaemonTestHooks(
+                    review_profile_resolver=lambda _rt: (rcpt, fp),
+                    review_runner=runner,
+                    accepted_build_digests=frozenset({rcpt.build_digest}),
+                ),
+            )
+        ),
+        name="sp4-review-worker-daemon",
+        daemon=True,
+    )
+    thr.start()
+    try:
+        assert ready_evt.wait(timeout=15.0), f"daemon did not become ready: exits={exits}"
+        ready = cast(Ready, box["ready"])
+        target = LoopbackTarget(
+            endpoint=ready.endpoint,
+            expected_store_id=store_id,
+            ca_pem=tls.ca_cert_path.read_text(encoding="utf-8"),
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+        )
+        client = LoopbackClient(monotonic_ns=mono.monotonic_ns)
+        scope = Scope(ws.repo_id, ws.checkout_id)
+
+        settled_row: tuple[str, str, str | None] | None = None
+        for _ in range(80):
+            with contextlib.closing(sqlite3.connect(DataRoot.at(root_path).store_db)) as conn:
+                row = conn.execute(
+                    "SELECT job_id, status, result_skill_id FROM skill_review_windows WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if row is not None and str(row[1]) != "queued":
+                    settled_row = (str(row[0]), str(row[1]), str(row[2]) if row[2] is not None else None)
+                    break
+            time.sleep(0.05)
+        assert settled_row is not None, "queued skill_review job was never executed/settled by daemon worker loop"
+        jid, win_status, result_skill_id = settled_row
+        assert win_status == "succeeded_draft" and result_skill_id is not None
+        assert runner.spawn_count == 1
+
+        gj = client.call(
+            target,
+            ToolCommand(
+                "get_job",
+                {"schema_version": SCHEMA_VERSION, "job_id": jid},
+                token=cred.token,
+                selected_scope=scope,
+            ),
+        )
+        gj_data = gj["data"]
+        assert gj["ok"] is True and isinstance(gj_data, dict) and gj_data["state"] == "succeeded"
+    finally:
+        stop_evt.set()
+        thr.join(timeout=5.0)
+        assert exits == [0]

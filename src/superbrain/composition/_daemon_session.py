@@ -6,13 +6,14 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
+    from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint, ReviewRunnerPort
 
 from superbrain.application.approvals import OperatorHandle
 from superbrain.application.continuity_worker import ContinuityWorkerCoordinator
@@ -88,6 +89,9 @@ class DaemonTestHooks:
     review_profile_resolver: (
         Callable[[Runtime], tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None] | None
     ) = None
+    review_runner: ReviewRunnerPort | None = None
+    accepted_build_digests: AbstractSet[str] | None = None
+    review_worker_enabled: bool = True
 
 
 _DEFAULT_HANDOFF_TOOLS: frozenset[str] = frozenset(

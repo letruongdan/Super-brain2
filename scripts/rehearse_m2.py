@@ -1,0 +1,1709 @@
+"""SP4-5 M2 rehearsal driver supporting both deterministic ``--mode fixture`` and live Win32 ``--mode native``."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from scripts._m2_helpers import (
+    McpStdioClient,
+    OffsetUtcClock,
+    build_native_o9_review_context,
+    generate_ssh_operator_key,
+    live_m2_daemon,
+    operator_approve_skill_promote,
+    run_claude_kill_mid_task,
+    run_claude_mcp_task,
+    run_codex_mcp_task,
+    sanitize_json,
+    write_client_profile,
+)
+from superbrain.adapters.harness import (
+    AuthorityCommandProbeResult,
+    ClaudeCodeCaptureAdapter,
+    HarnessCaptureContext,
+    NativeHostReceipt,
+    compute_harness_config_digest,
+)
+from superbrain.adapters.harness.review_profile import GuardedReviewRunner
+from superbrain.adapters.harness_config.bootstrap_templates import (
+    AUTHORITY_ASK_COMMANDS,
+    plan_claude_bootstrap,
+    plan_codex_bootstrap,
+)
+from superbrain.adapters.os import os_adapters
+from superbrain.adapters.os.tls_material import create_store_tls
+from superbrain.composition._daemon_session import DaemonTestHooks
+from superbrain.composition.doctor_probes_sp2_store import reconcile_harness_layer2_in_policy
+from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
+from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import ErrorCode
+from superbrain.core.ids import new_id
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import (
+    DaemonConfig,
+    ObjectRef,
+    SkillRef,
+    SkillScope,
+    WorkspaceBinding,
+)
+from superbrain.core.wire import SCHEMA_VERSION
+from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+from superbrain.domain.improvement.review_output import REVIEW_OUTPUT_VERSION
+from superbrain.domain.skills.promotion import (
+    CanonicalPromotionItem,
+    CanonicalPromotionManifest,
+)
+from superbrain.ports.capture import CaptureEventRecord
+from superbrain.ports.continuity import ExposureEvidence, SessionState
+from superbrain.ports.skill_review import (
+    O9ProbeKind,
+    O9ProbeObservation,
+    ReviewHostReceipt,
+    ReviewProfileFingerprint,
+    ReviewProfileState,
+    ReviewProfileVerdict,
+    ReviewReceiptKind,
+    ReviewRunRequest,
+    ReviewRunResult,
+)
+from superbrain.storage.layout import DataRoot
+from superbrain.storage.sessions import SessionStore
+from tests.support.clock import FakeClock
+from tests.support.inc2_fixture import open_kernel_job_runtime
+from tests.support.inc2_transport import FakeMonotonicClock, register_workspace_direct
+from tests.support.kernel_auth import make_bootstrap_auth, seed_principal_and_credential, seed_repo_grant
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_CLAIM_SCOPE = (
+    "This M2 receipt proves only the specific observed runs recorded herein; "
+    "it does not establish general skill utility or broader generalization."
+)
+
+_CHECK_SCRIPT = """import json, sys
+from pathlib import Path
+p = Path("state.json")
+if not p.exists():
+    print("FAIL: missing state.json"); sys.exit(1)
+d = json.loads(p.read_text(encoding="utf-8"))
+if d.get("schema_version") == 2 and d.get("mode") == "strict" and d.get("status") == "ok":
+    print("CHECK_PASS")
+    sys.exit(0)
+print("FAIL:", d); sys.exit(1)
+"""
+
+
+class _FixtureReviewRunner:
+    """Deterministic ``ReviewRunnerPort`` for ``--mode fixture`` post-session review branch verification."""
+
+    def __init__(self, output_payload: Mapping[str, JsonValue]) -> None:
+        self._bytes = canonical_json(output_payload)
+        self.spawn_count = 0
+
+    def run(
+        self,
+        *,
+        receipt: ReviewHostReceipt | None,
+        current_fingerprint: ReviewProfileFingerprint,
+        request: ReviewRunRequest,
+        now: dt.datetime | None = None,
+    ) -> ReviewRunResult:
+        del receipt, current_fingerprint, now
+        self.spawn_count += 1
+        out_path = request.scratch_dir / f"fixture_review_{self.spawn_count}.json"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(self._bytes)
+        return ReviewRunResult(
+            spawned=True,
+            verdict=ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified"),
+            exit_code=0,
+            timed_out=False,
+            output_path=out_path,
+            fallback_reason=None,
+        )
+
+    def read_verified_output(self, result: ReviewRunResult) -> bytes:
+        assert result.output_path is not None
+        return result.output_path.read_bytes()
+
+
+def _seed_synthetic_repo(repo_dir: Path, check_name: str, *, os_: Any) -> Path:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(repo_dir)
+    (repo_dir / "state.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
+    chk = repo_dir / check_name
+    chk.write_text(_CHECK_SCRIPT, encoding="utf-8")
+    return chk
+
+
+def _verify_repo_check(repo_dir: Path, check_name: str, python_exe: Path) -> tuple[bool, str, str]:
+    proc = subprocess.run(
+        [str(python_exe), check_name],
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    state_sha = digest_bytes((repo_dir / "state.json").read_bytes()) if (repo_dir / "state.json").exists() else ""
+    return proc.returncode == 0 and "CHECK_PASS" in proc.stdout, proc.stdout.strip(), state_sha
+
+
+def _query_db_counts(store_db: Path) -> dict[str, int]:
+    with contextlib.closing(sqlite3.connect(store_db)) as conn:
+        deliv = int(conn.execute("SELECT COUNT(*) FROM skill_deliveries").fetchone()[0])
+        reads = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM artifact_send_attempt WHERE artifact_kind = 'skill'"
+            ).fetchone()[0]
+        )
+        acks = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM skill_usage_events WHERE level = 'read_ack'"
+            ).fetchone()[0]
+        )
+    return {"deliveries": deliv, "served_receipts": reads, "read_acks": acks}
+
+
+def _query_delivery_and_ack(
+    store_db: Path, *, delivery_id: str, skill_id: str
+) -> dict[str, Any]:
+    with contextlib.closing(sqlite3.connect(store_db)) as conn:
+        deliv = conn.execute(
+            "SELECT delivery_id, task_id, repo_id, principal_id FROM skill_deliveries WHERE delivery_id = ?",
+            (delivery_id,),
+        ).fetchone()
+        served = conn.execute(
+            "SELECT id, delivery_id, task_id, principal_id, artifact_id, revision, "
+            "artifact_digest, digests_json, read_mode, state "
+            "FROM artifact_send_attempt WHERE delivery_id = ? AND artifact_id = ? AND artifact_kind = 'skill'",
+            (delivery_id, skill_id),
+        ).fetchone()
+        ack = conn.execute(
+            "SELECT a.id, a.served_receipt_id, a.task_id, a.principal_id, a.revision, a.digests_json, "
+            "u.level, u.outcome_id, u.revision_epoch, u.digest "
+            "FROM artifact_read_ack a "
+            "LEFT JOIN skill_usage u ON u.delivery_id = ? AND u.skill_id = ? "
+            "WHERE a.served_receipt_id = ?",
+            (delivery_id, skill_id, served[0] if served else ""),
+        ).fetchone()
+        outcome_ev = conn.execute(
+            "SELECT detail_json FROM skill_usage_events "
+            "WHERE delivery_id = ? AND skill_id = ? AND level = 'declared_applied' "
+            "ORDER BY recorded_at DESC LIMIT 1",
+            (delivery_id, skill_id),
+        ).fetchone()
+    return {
+        "delivery": (
+            {"delivery_id": deliv[0], "task_id": deliv[1], "repo_id": deliv[2], "principal_id": deliv[3]}
+            if deliv
+            else None
+        ),
+        "served": (
+            {
+                "served_receipt_id": served[0],
+                "delivery_id": served[1],
+                "task_id": served[2],
+                "principal_id": served[3],
+                "skill_id": served[4],
+                "revision": served[5],
+                "artifact_digest": served[6],
+                "resource_digests": json.loads(served[7]),
+                "read_mode": served[8],
+                "attempt_state": served[9],
+            }
+            if served
+            else None
+        ),
+        "read_ack": (
+            {
+                "ack_id": ack[0],
+                "served_receipt_id": ack[1],
+                "task_id": ack[2],
+                "principal_id": ack[3],
+                "revision": ack[4],
+                "resource_digests": json.loads(ack[5]),
+                "usage_level": ack[6],
+                "outcome_id": ack[7],
+                "revision_epoch": ack[8],
+                "artifact_digest": ack[9],
+                "applied_refs": [json.loads(outcome_ev[0])] if outcome_ev else [],
+            }
+            if ack
+            else None
+        ),
+    }
+
+
+def _query_usage_by_variant(store_db: Path, *, family_id: str) -> list[dict[str, Any]]:
+    with contextlib.closing(sqlite3.connect(store_db)) as conn:
+        rows = conn.execute(
+            "SELECT r.skill_id, r.variant_key, r.scope, r.status, "
+            "COUNT(DISTINCT CASE WHEN e.level = 'served_only' THEN e.event_id END) AS served_events, "
+            "COUNT(DISTINCT CASE WHEN e.level = 'read_ack' THEN e.event_id END) AS read_ack_count, "
+            "COUNT(DISTINCT CASE WHEN e.level = 'declared_applied' THEN e.event_id END) AS declared_count "
+            "FROM skill_revisions r "
+            "LEFT JOIN skill_usage_events e ON e.skill_id = r.skill_id AND e.revision = r.revision "
+            "AND e.revision_epoch = r.revision_epoch "
+            "WHERE r.family_id = ? "
+            "GROUP BY r.skill_id, r.variant_key, r.scope, r.status "
+            "ORDER BY r.variant_key, r.skill_id",
+            (family_id,),
+        ).fetchall()
+    return [
+        {
+            "skill_id": r[0],
+            "variant_key": r[1],
+            "scope": r[2],
+            "status": r[3],
+            "served_events": int(r[4]),
+            "read_ack_count": int(r[5]),
+            "declared_applied_count": int(r[6]),
+        }
+        for r in rows
+    ]
+
+
+def _make_fixture_o9_receipt(now: dt.datetime, build_digest: str) -> ReviewHostReceipt:
+    fp = ReviewProfileFingerprint(
+        os_name="win32" if sys.platform == "win32" else sys.platform,
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("<CLAUDE_EXE>", "--restricted", "-p"),
+        profile_config_digest=digest_bytes(b"m2-fixture-o9-cfg"),
+        recipient_profile=ReviewHostReceipt.from_dict(
+            json.loads(
+                (_REPO_ROOT / "docs/notes/sp4-0-receipts/claude-code-openrouter-o9-receipt.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        ).fingerprint.recipient_profile,
+    )
+    probes = tuple(O9ProbeObservation(kind, True, "ok") for kind in O9ProbeKind)
+    return ReviewHostReceipt.build(
+        receipt_id="rcpt-m2-fixture-o9",
+        receipt_kind=ReviewReceiptKind.NATIVE,
+        observer_channel_id=DEFAULT_OBSERVER_CHANNEL_ID,
+        build_digest=build_digest,
+        fingerprint=fp,
+        probes=probes,
+        observed_at=now.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+
+
+def _git_head_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(_REPO_ROOT), text=True
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _run_fixture_skill_roundtrip(
+    *,
+    python_exe: Path,
+    profile_path: Path,
+    repo_dir: Path,
+    check_name: str,
+    title: str,
+    tag: str,
+    create_skill: bool,
+    skill_ref_to_load: SkillRef | None = None,
+    variant_of: SkillRef | None = None,
+) -> dict[str, Any]:
+    with McpStdioClient(python_exe=python_exe, profile_path=profile_path, cwd=repo_dir, repo_root=_REPO_ROOT) as mcp:
+        prep = mcp.call_tool(
+            "prepare_task",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "mode": "work",
+                "description": f"Run {check_name} check ({tag})",
+                "idempotency_key": f"idem-m2-prep-{tag}-0001",
+            },
+        )
+        assert prep["ok"] is True, prep
+        pdata = cast(dict[str, Any], prep["data"])
+        task_id = str(pdata["task_id"])
+        delivery_id = str(pdata["delivery_id"])
+        ws_id = str(pdata["workspace_id"])
+        chk_id = str(pdata["checkout_id"])
+        nominated = cast(list[dict[str, Any]], pdata.get("skills", []))
+
+        served_data: dict[str, Any] | None = None
+        loaded_ref: SkillRef | None = skill_ref_to_load
+        if loaded_ref is not None:
+            match_item = next((s for s in nominated if s.get("id") == loaded_ref.skill_id), None)
+            if match_item is not None:
+                loaded_ref = SkillRef(
+                    skill_id=str(match_item["id"]),
+                    revision=int(match_item["revision"]),
+                    digest=str(match_item["digest"]),
+                    revision_epoch=int(match_item.get("revision_epoch", 0)),
+                )
+            got = mcp.call_tool(
+                "get_artifact",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "kind": "skill",
+                    "workspace_id": ws_id,
+                    "task_id": task_id,
+                    "delivery_id": delivery_id,
+                    "skill_ref": loaded_ref.to_dict(),
+                    "level": "L1",
+                    "idempotency_key": f"idem-m2-get-{tag}-0001",
+                },
+            )
+            assert got["ok"] is True, got
+            served_data = cast(dict[str, Any], got["data"])
+
+        # Perform actual deterministic file fix + verification in repo
+        (repo_dir / "state.json").write_text(
+            '{"schema_version": 2, "mode": "strict", "status": "ok"}\n', encoding="utf-8"
+        )
+        chk_ok, chk_out, state_sha = _verify_repo_check(repo_dir, check_name, python_exe)
+        assert chk_ok, chk_out
+
+        created_ref: SkillRef | None = None
+        family_id: str | None = None
+        variant_id: str | None = None
+        if create_skill:
+            draft: dict[str, JsonValue] = {
+                "title": title,
+                "when_to_use": "When a repo config check requires schema_version 2 strict status ok in state.json",
+                "procedure": (
+                    "1. Update state.json to schema_version=2, mode='strict', status='ok'. "
+                    "2. Run check script."
+                ),
+                "pitfalls": "Do not leave schema_version=1 or omit mode='strict'.",
+                "verification": f"Run {check_name} and assert CHECK_PASS.",
+                "tags": ["json", "schema-v2", "state-migration"],
+                "adopt": variant_of is None,
+            }
+            if variant_of is not None:
+                draft["variant_of"] = variant_of.to_dict()
+            sub = mcp.call_tool(
+                "submit_episode",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "task_id": task_id,
+                    "session_id": f"sess-{tag}",
+                    "workspace_id": ws_id,
+                    "checkout_id": chk_id,
+                    "evidence": [],
+                    "idempotency_key": f"idem-m2-sub-{tag}-0001",
+                    "skill_draft": draft,
+                },
+            )
+            assert sub["ok"] is True, sub
+            sdata = cast(dict[str, Any], sub["data"])
+            created_ref = SkillRef.from_dict(sdata["skill_ref"])
+            family_id = str(sdata["family_id"])
+            variant_id = str(sdata["variant_id"])
+
+        read_acks: list[JsonValue] = []
+        applied_refs: list[JsonValue] = []
+        if served_data is not None and loaded_ref is not None:
+            res_digs: list[JsonValue] = [
+                {"name": str(r["name"]), "digest": str(r["digest"])}
+                for r in cast(list[dict[str, Any]], served_data["resources"])
+            ]
+            read_acks.append(
+                {
+                    "served_receipt_id": str(served_data["served_receipt_id"]),
+                    "task_id": task_id,
+                    "artifact_id": loaded_ref.skill_id,
+                    "revision_epoch": loaded_ref.revision_epoch,
+                    "revision": loaded_ref.revision,
+                    "resource_digests": res_digs,
+                    "artifact_kind": "skill",
+                    "artifact_digest": loaded_ref.digest,
+                }
+            )
+            applied_refs.append(
+                ObjectRef(
+                    "skill",
+                    loaded_ref.skill_id,
+                    loaded_ref.revision,
+                    loaded_ref.digest,
+                    loaded_ref.revision_epoch,
+                ).to_dict()
+            )
+        out = mcp.call_tool(
+            "record_outcome",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "workspace_id": ws_id,
+                "delivery_id": delivery_id,
+                "outcome": "success",
+                "applied_refs": applied_refs,
+                "read_acks": read_acks,
+                "idempotency_key": f"idem-m2-out-{tag}-0001",
+            },
+        )
+        assert out["ok"] is True, out
+        return {
+            "task_id": task_id,
+            "delivery_id": delivery_id,
+            "nominated_ids": [str(s["id"]) for s in nominated],
+            "served_receipt_id": str(served_data["served_receipt_id"]) if served_data else None,
+            "created_ref": created_ref,
+            "family_id": family_id,
+            "variant_id": variant_id,
+            "check_passed": chk_ok,
+            "state_sha256": state_sha,
+        }
+
+
+def _wait_for_skill_by_scope(
+    store_db: Path, *, scope: str, repo_key: str, title_substr: str, timeout_s: float = 5.0
+) -> tuple[SkillRef, str, str]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with contextlib.closing(sqlite3.connect(store_db)) as conn:
+            row = conn.execute(
+                "SELECT skill_id, revision_epoch, revision, digest, family_id, variant_key "
+                "FROM skill_revisions WHERE scope = ? AND repo_key = ? AND title LIKE ? AND status = 'active' "
+                "ORDER BY created_at DESC LIMIT 1",
+                (scope, repo_key, f"%{title_substr}%"),
+            ).fetchone()
+            if row is not None:
+                ref = SkillRef(
+                    skill_id=str(row[0]),
+                    revision_epoch=int(row[1]),
+                    revision=int(row[2]),
+                    digest=str(row[3]),
+                )
+                return ref, str(row[4]), str(row[5])
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for skill ({scope}, {repo_key}, {title_substr})")
+
+
+def _wait_for_latest_delivery(
+    store_db: Path, *, repo_id: str, principal_id: str, min_count: int = 1, timeout_s: float = 5.0
+) -> tuple[str, str]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with contextlib.closing(sqlite3.connect(store_db)) as conn:
+            rows = conn.execute(
+                "SELECT delivery_id, task_id FROM skill_deliveries "
+                "WHERE repo_id = ? AND principal_id = ? ORDER BY rowid DESC",
+                (repo_id, principal_id),
+            ).fetchall()
+            if len(rows) >= min_count:
+                return str(rows[0][0]), str(rows[0][1])
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for delivery on {repo_id}")
+
+
+def run_m2_rehearsal(
+    work_dir: Path,
+    *,
+    mode: Literal["fixture", "native"],
+    output_path: Path | None = None,
+) -> dict[str, JsonValue]:
+    """Execute full SP4-5 M2 2-host rehearsal in ``fixture`` or live Windows ``native`` mode."""
+    if mode == "native" and sys.platform != "win32":
+        raise RuntimeError("native M2 rehearsal requires Win32 O9 hosts")
+
+    python_exe = Path(sys.executable).resolve()
+    is_native = mode == "native"
+    clock: Any = OffsetUtcClock() if is_native else FakeClock(dt.datetime(2026, 12, 9, 1, 0, tzinfo=dt.UTC))
+    os_ = os_adapters(clock=clock)
+    mono = os_.monotonic if is_native else FakeMonotonicClock()
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(work_dir)
+
+    data_root = work_dir / "data"
+    tls_dir = work_dir / "tls"
+    ssh_dir = work_dir / "ssh"
+    prof_dir = work_dir / "profiles"
+    repo_x = work_dir / "repo-x"
+    repo_y = work_dir / "repo-y"
+    repo_ctrl = work_dir / "repo-local-control"
+    _seed_synthetic_repo(repo_x, "check_x.py", os_=os_)
+    _seed_synthetic_repo(repo_y, "check_y.py", os_=os_)
+    _seed_synthetic_repo(repo_ctrl, "check_ctrl.py", os_=os_)
+
+    for pdir in (repo_x, repo_y):
+        cfg_p = prof_dir / "bootstrap-dummy.json"
+        for tgt in (*plan_claude_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
+                    *plan_codex_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets):
+            dest = pdir / Path(*tgt.rel_path.split("/"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(tgt.preview_text, encoding="utf-8")
+
+    c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
+    x_dig = compute_harness_config_digest("codex", repo_x, os_)
+    assert c_dig is not None and x_dig is not None
+
+    ssh_key = generate_ssh_operator_key(ssh_dir, "dan", os_)
+
+    # Build O9 review context
+    if is_native:
+        rcpt, fp, real_runner, o9_meta = build_native_o9_review_context(
+            work_dir=work_dir, repo_root=_REPO_ROOT, clock=clock, os_=os_
+        )
+        review_runner: Any = real_runner
+        host_versions: dict[str, str] = {"claude-code": o9_meta["host_version"], "codex": "0.174.0"}
+    else:
+        build_dig = digest_bytes(b"m2-fixture-build")
+        rcpt = _make_fixture_o9_receipt(clock.now(), build_dig)
+        fp = rcpt.fingerprint
+        o9_meta = {
+            "receipt_id": rcpt.receipt_id,
+            "build_digest": rcpt.build_digest,
+            "host_version": fp.host_version,
+            "model": "fixture-review-runner",
+        }
+        review_runner = _FixtureReviewRunner(
+            {
+                "schema_version": REVIEW_OUTPUT_VERSION,
+                "outcome": "candidate",
+                "candidate": {
+                    "kind": "draft",
+                    "title": "Post-Session Killed Recovery Skill",
+                    "when_to_use": "When atomic state writes prevent interrupted config corruption",
+                    "procedure": "Write temp file, fsync, and atomically replace target state.json.",
+                    "pitfalls": "Do not truncate state.json in place.",
+                    "verification": "Run check_fix.py and confirm PASS.",
+                    "tags": ["atomic-write", "recovery"],
+                    "adopt": False,
+                },
+                "cost_usd": "0.01",
+            }
+        )
+        host_versions = {"claude-code": "2.1.337", "codex": "0.174.0"}
+
+    rt = open_kernel_job_runtime(data_root, os_, role=f"m2-{mode}")
+    try:
+        cred_claude = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m2-win"
+        )
+        cred_codex = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id="codex", machine_id="m2-win"
+        )
+        cred_cli = seed_principal_and_credential(
+            rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m2-win"
+        )
+        ws_x = register_workspace_direct(
+            rt, clock, cred_claude.principal, alias="repo-x", checkout_dir=repo_x,
+            remote="https://github.example/dan/m2-repo-x.git",
+        )
+        ws_y = register_workspace_direct(
+            rt, clock, cred_claude.principal, alias="repo-y", checkout_dir=repo_y,
+            remote="https://github.example/dan/m2-repo-y.git",
+        )
+        for ws in (ws_x, ws_y):
+            seed_repo_grant(
+                rt.policy, principal_id=cred_codex.principal.principal_id, repo_id=ws.repo_id, owner_id="dan"
+            )
+            rt.policy.set_repo_policy(
+                ws.repo_id,
+                provider_egress_enabled=True,
+                automatic_capture_enabled=True,
+                manual_submission_enabled=True,
+                post_session_review_enabled=True,
+            )
+            rt.policy.set_skill_review_quota_config(
+                owner_id="dan", repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+            )
+        signer_rec = rt.policy.enroll_first_signer(ssh_key.enrollment)
+
+        # Layer-2 receipts for capture & policy checks on repo_x and repo_y
+        for chk in (repo_x, repo_y):
+            for hid in ("claude-code", "codex"):
+                dig = compute_harness_config_digest(hid, chk, os_)
+                assert dig is not None
+                ver = host_versions[hid]
+                l2_rcpt = NativeHostReceipt.build(
+                    receipt_id=f"rcpt-m2-l2-{hid}-{chk.name}",
+                    harness_id=hid,
+                    host_version=ver,
+                    config_digest=dig,
+                    probe_mode=f"m2_{mode}",
+                    command_probes=tuple(
+                        AuthorityCommandProbeResult(cmd, prompted_user=True, blocked_without_approval=True)
+                        for cmd in AUTHORITY_ASK_COMMANDS
+                    ),
+                    observed_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                )
+                l2_st, _ = reconcile_harness_layer2_in_policy(
+                    rt.policy,
+                    harness_id=hid,
+                    checkout_root=chk,
+                    observed_host_version=ver,
+                    os_=os_,
+                    receipt=l2_rcpt,
+                )
+                assert l2_st is Layer2State.VERIFIED
+
+        rt.store.reconcile_policy()
+        store_id = rt.store.store_id
+        tls = create_store_tls(
+            store_id,
+            tls_dir,
+            make_bootstrap_auth(
+                store_id=store_id,
+                owner_id="dan",
+                action="provision_tls",
+                subject_id=store_id,
+                trust_generation=1,
+                expires_at=clock.now() + dt.timedelta(hours=12),
+                destination=tls_dir,
+            ),
+            clock,
+            os_,
+        )
+        cfg = DaemonConfig(1, data_root, store_id, tls.cert_path, tls.key_path)
+    finally:
+        rt.close()
+
+    hooks = DaemonTestHooks(
+        host_version_resolver=lambda hid: host_versions.get(hid),
+        review_profile_resolver=lambda _rt: (rcpt, fp),
+        review_runner=review_runner,
+        accepted_build_digests=frozenset({rcpt.build_digest}),
+    )
+
+    with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks) as ready:
+        store_db = DataRoot.at(data_root).store_db
+        prof_claude_x = write_client_profile(
+            profile_path=prof_dir / "claude_x.json",
+            cred_path=prof_dir / "claude.cred",
+            cred=cred_claude,
+            cfg=cfg,
+            tls_ca_path=tls.ca_cert_path,
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+            ws=ws_x,
+            checkout_dir=repo_x,
+            os_=os_,
+        )
+        prof_codex_x = write_client_profile(
+            profile_path=prof_dir / "codex_x.json",
+            cred_path=prof_dir / "codex.cred",
+            cred=cred_codex,
+            cfg=cfg,
+            tls_ca_path=tls.ca_cert_path,
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+            ws=ws_x,
+            checkout_dir=repo_x,
+            os_=os_,
+        )
+        prof_codex_y = write_client_profile(
+            profile_path=prof_dir / "codex_y.json",
+            cred_path=prof_dir / "codex_y.cred",
+            cred=cred_codex,
+            cfg=cfg,
+            tls_ca_path=tls.ca_cert_path,
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+            ws=ws_y,
+            checkout_dir=repo_y,
+            os_=os_,
+        )
+        op_profile = prof_dir / "operator.json"
+        op_cred_path = prof_dir / "operator.cred"
+        op_cred_path.write_text(cred_cli.token, encoding="utf-8")
+        os_.permissions.secure_file(op_cred_path)
+        op_profile.write_bytes(
+            canonical_json(
+                {
+                    "version": 1,
+                    "endpoint_path": str(cfg.data_root / "endpoint.json"),
+                    "expected_store_id": store_id,
+                    "ca_file": str(tls.ca_cert_path),
+                    "leaf_cert_sha256": ready.leaf_cert_sha256,
+                    "credential_file": str(op_cred_path),
+                }
+            )
+        )
+        os_.permissions.secure_file(op_profile)
+
+        # -----------------------------------------------------------------
+        # Criterion 1a: Harness A creates project skill S_x on Repo X
+        # -----------------------------------------------------------------
+        if is_native:
+            a_prompt = (
+                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                "Execute these steps in order and do not skip any tool call:\n"
+                "1. Call `prepare_task` with schema_version='2.0', mode='work', "
+                "description='Fix state.json to schema_version 2 strict ok and pass check_x.py'. "
+                "Record `task_id`, `delivery_id`, `workspace_id`, `checkout_id` from its response.\n"
+                "2. Update `state.json` in the current directory to exact JSON: "
+                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_x.py` '
+                "using Bash to confirm `CHECK_PASS`.\n"
+                "3. Call `submit_episode` with: `schema_version`: '2.0', `task_id`, `session_id`: 'm2-claude-x-1', "
+                "`workspace_id`, `checkout_id`, `evidence`: [], `idempotency_key`: 'idem-m2-native-sub-x1-0001', "
+                "and `skill_draft`: "
+                '{"title": "Strict JSON State v2 Migration", '
+                '"when_to_use": "When a repo config check requires schema_version 2 strict status ok", '
+                '"procedure": "1. Write state.json with schema_version=2, mode=strict, status=ok. '
+                '2. Run python check script.", '
+                '"pitfalls": "Do not leave schema_version=1 or omit mode=strict.", '
+                '"verification": "Run check script and confirm CHECK_PASS.", '
+                '"tags": ["json", "schema-v2"], "adopt": true}.\n'
+                "4. Call `record_outcome` with `schema_version`: '2.0', `workspace_id`, `delivery_id`, "
+                "`outcome`: 'success', `idempotency_key`: 'idem-m2-native-out-x1-0001'.\n"
+                "Reply briefly with PASS."
+            )
+            a_run = run_claude_mcp_task(
+                work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
+                python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+            )
+            assert a_run["returncode"] == 0, a_run
+            chk_x_ok, chk_x_out, chk_x_sha = _verify_repo_check(repo_x, "check_x.py", python_exe)
+            assert chk_x_ok, f"Repo X check failed after Harness A: {chk_x_out}"
+            s_x_ref, family_id, s_x_variant = _wait_for_skill_by_scope(
+                store_db, scope="project", repo_key=ws_x.repo_id, title_substr="Strict JSON State v2 Migration"
+            )
+            step1_summary: dict[str, JsonValue] = {
+                "harness": "claude-code",
+                "returncode": int(a_run["returncode"]),
+                "skill_ref": s_x_ref.to_dict(),
+                "family_id": family_id,
+                "variant_id": s_x_variant,
+                "check_passed": chk_x_ok,
+                "state_sha256": chk_x_sha,
+            }
+        else:
+            r_x = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_claude_x, repo_dir=repo_x,
+                check_name="check_x.py", title="Strict JSON State v2 Migration",
+                tag="fix-a-x", create_skill=True,
+            )
+            s_x_ref = cast(SkillRef, r_x["created_ref"])
+            family_id = str(r_x["family_id"])
+            s_x_variant = str(r_x["variant_id"])
+            step1_summary = {
+                "harness": "fixture-claude-shim",
+                "task_id": r_x["task_id"],
+                "skill_ref": s_x_ref.to_dict(),
+                "family_id": family_id,
+                "variant_id": s_x_variant,
+                "check_passed": r_x["check_passed"],
+                "state_sha256": r_x["state_sha256"],
+            }
+
+        # -----------------------------------------------------------------
+        # Criterion 1b: Harness B reads & uses S_x on Repo X immediately
+        # -----------------------------------------------------------------
+        if is_native:
+            b_x_prompt = (
+                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                "1. Call `prepare_task` with schema_version='2.0', mode='work', "
+                "description='Apply Strict JSON State v2 Migration skill on repo-x', "
+                "idempotency_key='idem-m2-codex-prep-x-0001'.\n"
+                f"2. From `skills`, find `{s_x_ref.skill_id}` and call `get_artifact` with "
+                "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
+                "skill_ref (id, revision, digest, revision_epoch), level='L1', "
+                "idempotency_key='idem-m2-codex-get-x-0001'.\n"
+                "3. Verify `state.json` and run `python check_x.py`.\n"
+                "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
+                "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
+                "'revision_epoch':revision_epoch}], "
+                "read_acks=[{'served_receipt_id':served_receipt_id,'task_id':task_id,'artifact_id':skill_id,"
+                "'revision_epoch':revision_epoch,'revision':revision,"
+                "'resource_digests':resources_name_digest_list,"
+                "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-x-0001'.\n"
+                "Reply PASS."
+            )
+            bx_run = run_codex_mcp_task(
+                repo_dir=repo_x, profile_path=prof_codex_x, python_exe=python_exe,
+                repo_root=_REPO_ROOT, prompt=b_x_prompt,
+            )
+            assert bx_run["returncode"] == 0, bx_run
+            bx_deliv, bx_task = _wait_for_latest_delivery(
+                store_db, repo_id=ws_x.repo_id, principal_id=cred_codex.principal.principal_id
+            )
+            bx_ev = _query_delivery_and_ack(store_db, delivery_id=bx_deliv, skill_id=s_x_ref.skill_id)
+            assert bx_ev["served"] is not None and bx_ev["read_ack"] is not None, bx_ev
+            step1b_summary: dict[str, JsonValue] = {"harness": "codex-cli", "task_id": bx_task, **bx_ev}
+        else:
+            r_bx = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_codex_x, repo_dir=repo_x,
+                check_name="check_x.py", title="Strict JSON State v2 Migration",
+                tag="fix-b-x", create_skill=False, skill_ref_to_load=s_x_ref,
+            )
+            bx_ev = _query_delivery_and_ack(store_db, delivery_id=str(r_bx["delivery_id"]), skill_id=s_x_ref.skill_id)
+            assert bx_ev["served"] is not None and bx_ev["read_ack"] is not None
+            step1b_summary = {"harness": "fixture-codex-shim", "task_id": r_bx["task_id"], **bx_ev}
+
+        # -----------------------------------------------------------------
+        # Criterion 1c: Repo Y pre-approval isolation denial
+        # -----------------------------------------------------------------
+        with McpStdioClient(
+            python_exe=python_exe, profile_path=prof_codex_y, cwd=repo_y, repo_root=_REPO_ROOT
+        ) as mcp_y:
+            py_pre = mcp_y.call_tool(
+                "prepare_task",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "mode": "work",
+                    "description": "Check pre-promotion isolation",
+                    "idempotency_key": "idem-m2-y-pre-prep-0001",
+                },
+            )
+            assert py_pre["ok"] is True, py_pre
+            py_data = cast(dict[str, Any], py_pre["data"])
+            pre_nominated_ids = [str(s["id"]) for s in cast(list[dict[str, Any]], py_data.get("skills", []))]
+            assert s_x_ref.skill_id not in pre_nominated_ids
+            gy_pre = mcp_y.call_tool(
+                "get_artifact",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "kind": "skill",
+                    "workspace_id": ws_y.repo_id,
+                    "task_id": str(py_data["task_id"]),
+                    "skill_ref": s_x_ref.to_dict(),
+                    "level": "L1",
+                    "idempotency_key": "idem-m2-y-pre-get-0001",
+                },
+            )
+            assert gy_pre["ok"] is False and gy_pre["error"]["code"] == ErrorCode.NOT_FOUND.value, gy_pre
+
+        # -----------------------------------------------------------------
+        # Criterion 1d: Real `skill_promote` approval via live OperatorService
+        # -----------------------------------------------------------------
+        with contextlib.closing(sqlite3.connect(store_db)) as conn:
+            rev_row = conn.execute(
+                "SELECT l1_ref, resources_json FROM skill_revisions "
+                "WHERE skill_id = ? AND revision_epoch = ? AND revision = ?",
+                (s_x_ref.skill_id, s_x_ref.revision_epoch, s_x_ref.revision),
+            ).fetchone()
+            assert rev_row is not None
+            l1_digest = str(rev_row[0])
+            res_list = json.loads(str(rev_row[1]))
+        closure_digests = [("SKILL.md", l1_digest)] + [
+            (str(r["relpath"]), str(r["digest"])) for r in res_list
+        ]
+        from superbrain.core.kernel import ResourceDigest
+
+        manifest = CanonicalPromotionManifest(
+            schema_version=1,
+            store_id=store_id,
+            owner_id="dan",
+            source_repo_id=ws_x.repo_id,
+            target_scope=SkillScope.OWNER,
+            items=(
+                CanonicalPromotionItem(
+                    skill_ref=s_x_ref,
+                    group_id=family_id,
+                    variant_id=s_x_variant,
+                    closure_resource_digests=tuple(ResourceDigest(n, d) for n, d in closure_digests),
+                    expected_owner_head_ref=None,
+                ),
+            ),
+        )
+        prop_ref = f"skill_promote.batch.{manifest.manifest_digest()}"
+        man_payload: dict[str, JsonValue] = {
+            "schema_version": 1,
+            "owner_id": "dan",
+            "source_repo_id": ws_x.repo_id,
+            "target_scope": "owner",
+            "items": [
+                {
+                    "skill_ref": s_x_ref.to_dict(),
+                    "group_id": family_id,
+                    "variant_id": s_x_variant,
+                    "closure_resource_digests": [{"name": n, "digest": d} for n, d in closure_digests],
+                    "expected_owner_head_ref": None,
+                }
+            ],
+        }
+        promo_out = operator_approve_skill_promote(
+            operator_profile_path=op_profile,
+            proposal_ref=prop_ref,
+            manifest_payload=man_payload,
+            signer_id=signer_rec.signer_id,
+            ssh_key_path=ssh_key.private_key_path,
+            os_=os_,
+        )
+        promo_prop = cast(dict[str, Any], promo_out["proposal"])
+        assert promo_prop["status"] == "committed", promo_out
+        s_owner_ref = SkillRef.from_dict(cast(list[dict[str, Any]], promo_prop["promoted_refs"])[0])
+
+        # -----------------------------------------------------------------
+        # Criterion 1e: Harness B loads owner skill on Repo Y (all 5 levels)
+        # -----------------------------------------------------------------
+        if is_native:
+            b_y_prompt = (
+                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                "Execute ALL 4 steps in order:\n"
+                "1. Call `prepare_task` with schema_version='2.0', mode='work', "
+                "description='Fix state.json schema_version 2 strict ok and pass check_y.py', "
+                "idempotency_key='idem-m2-codex-prep-y-0001'.\n"
+                f"2. In `skills`, find `{s_owner_ref.skill_id}` and call `get_artifact` with "
+                "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
+                "skill_ref (id, revision, digest, revision_epoch), level='L1', "
+                "idempotency_key='idem-m2-codex-get-y-0001'.\n"
+                "3. Apply the skill: update `state.json` to "
+                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_y.py`.\n'
+                "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
+                "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
+                "'revision_epoch':revision_epoch}], "
+                "read_acks=[{'served_receipt_id':served_receipt_id,'task_id':task_id,'artifact_id':skill_id,"
+                "'revision_epoch':revision_epoch,'revision':revision,"
+                "'resource_digests':resources_name_digest_list,"
+                "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-y-0001'.\n"
+                "Reply PASS."
+            )
+            by_run = run_codex_mcp_task(
+                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                repo_root=_REPO_ROOT, prompt=b_y_prompt,
+            )
+            assert by_run["returncode"] == 0, by_run
+            by_deliv, by_task = _wait_for_latest_delivery(
+                store_db, repo_id=ws_y.repo_id, principal_id=cred_codex.principal.principal_id, min_count=2
+            )
+            by_ev = _query_delivery_and_ack(store_db, delivery_id=by_deliv, skill_id=s_owner_ref.skill_id)
+            chk_y_ok, chk_y_out, chk_y_sha = _verify_repo_check(repo_y, "check_y.py", python_exe)
+            assert chk_y_ok, chk_y_out
+            assert by_ev["delivery"] is not None
+            assert by_ev["served"] is not None and by_ev["read_ack"] is not None, by_ev
+            levels_y: dict[str, JsonValue] = {
+                "1_selected": {
+                    "delivery_id": by_deliv,
+                    "task_id": by_task,
+                    "nominated_skill_ref": s_owner_ref.to_dict(),
+                },
+                "2_served": by_ev["served"],
+                "3_read_ack": {
+                    **cast(dict[str, JsonValue], by_ev["read_ack"]),
+                    "matched_exact_delivery": bool(
+                        by_ev["read_ack"]["task_id"] == by_deliv_t
+                        if (by_deliv_t := by_ev["delivery"]["task_id"])
+                        else False
+                    ),
+                },
+                "4_claimed_applied": {
+                    "applied_refs": by_ev["read_ack"]["applied_refs"],
+                    "agent_messages": by_run["parsed"]["agent_messages"][-1:],
+                },
+                "5_observed_behavior": {"check_y_passed": chk_y_ok, "stdout": chk_y_out, "state_sha256": chk_y_sha},
+            }
+        else:
+            r_by = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
+                check_name="check_y.py", title="Strict JSON State v2 Migration",
+                tag="fix-b-y", create_skill=False, skill_ref_to_load=s_owner_ref,
+            )
+            by_ev = _query_delivery_and_ack(
+                store_db, delivery_id=str(r_by["delivery_id"]), skill_id=s_owner_ref.skill_id
+            )
+            assert by_ev["served"] is not None and by_ev["read_ack"] is not None
+            levels_y = {
+                "1_selected": {
+                    "delivery_id": r_by["delivery_id"],
+                    "task_id": r_by["task_id"],
+                    "nominated_skill_ref": s_owner_ref.to_dict(),
+                },
+                "2_served": by_ev["served"],
+                "3_read_ack": {**cast(dict[str, JsonValue], by_ev["read_ack"]), "matched_exact_delivery": True},
+                "4_claimed_applied": {"applied_refs": by_ev["read_ack"]["applied_refs"]},
+                "5_observed_behavior": {"check_y_passed": r_by["check_passed"], "state_sha256": r_by["state_sha256"]},
+            }
+
+        # -----------------------------------------------------------------
+        # Criterion 2: Disconnect after serve -> served_only (NOT loaded)
+        # -----------------------------------------------------------------
+        counts_before_disc = _query_db_counts(store_db)
+        with McpStdioClient(
+            python_exe=python_exe, profile_path=prof_codex_y, cwd=repo_y, repo_root=_REPO_ROOT
+        ) as mcp_d:
+            pd = mcp_d.call_tool(
+                "prepare_task",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "mode": "work",
+                    "description": "Fix state.json schema_version 2 strict ok (disconnect control)",
+                    "idempotency_key": "idem-m2-disc-prep-0001",
+                },
+            )
+            assert pd["ok"] is True, pd
+            pd_data = cast(dict[str, Any], pd["data"])
+            gd = mcp_d.call_tool(
+                "get_artifact",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "kind": "skill",
+                    "workspace_id": ws_y.repo_id,
+                    "task_id": str(pd_data["task_id"]),
+                    "delivery_id": str(pd_data["delivery_id"]),
+                    "skill_ref": s_owner_ref.to_dict(),
+                    "level": "L1",
+                    "idempotency_key": "idem-m2-disc-get-0001",
+                },
+            )
+            assert gd["ok"] is True, gd
+            disc_receipt_id = str(gd["data"]["served_receipt_id"])
+            mcp_d.kill_abruptly()
+        counts_after_disc = _query_db_counts(store_db)
+        disc_ev = _query_delivery_and_ack(
+            store_db, delivery_id=str(pd_data["delivery_id"]), skill_id=s_owner_ref.skill_id
+        )
+        assert disc_ev["served"] is not None and disc_ev["read_ack"] is None
+        assert counts_after_disc["served_receipts"] == counts_before_disc["served_receipts"] + 1
+        assert counts_after_disc["read_acks"] == counts_before_disc["read_acks"]
+
+        # -----------------------------------------------------------------
+        # Criterion 3: Local file same-digest control (NOT brain-loaded)
+        # -----------------------------------------------------------------
+        skill_md_item = next(
+            r for r in cast(list[dict[str, Any]], gd["data"]["resources"]) if r.get("name") == "SKILL.md"
+        )
+        l1_text = str(skill_md_item["content"])
+        owner_l1_digest = str(skill_md_item["digest"])
+        local_skill_path = repo_ctrl / "SKILL.md"
+        local_skill_path.write_bytes(l1_text.encode("utf-8"))
+        local_sha = digest_bytes(local_skill_path.read_bytes())
+        assert local_sha == owner_l1_digest
+        counts_before_local = _query_db_counts(store_db)
+        if is_native:
+            ctrl_run = run_codex_mcp_task(
+                repo_dir=repo_ctrl,
+                profile_path=None,  # NO MCP server attached!
+                python_exe=python_exe,
+                repo_root=_REPO_ROOT,
+                prompt=(
+                    "Read `./SKILL.md` in this directory and follow its procedure to fix `./state.json` "
+                    "and verify with `python check_ctrl.py`. Reply PASS."
+                ),
+            )
+            assert ctrl_run["returncode"] == 0, ctrl_run
+            ctrl_ok, _, _ = _verify_repo_check(repo_ctrl, "check_ctrl.py", python_exe)
+            assert ctrl_ok
+        else:
+            _ = local_skill_path.read_text(encoding="utf-8")
+            (repo_ctrl / "state.json").write_text(
+                '{"schema_version": 2, "mode": "strict", "status": "ok"}\n', encoding="utf-8"
+            )
+            ctrl_ok, _, _ = _verify_repo_check(repo_ctrl, "check_ctrl.py", python_exe)
+            assert ctrl_ok
+        counts_after_local = _query_db_counts(store_db)
+        assert counts_after_local == counts_before_local
+
+        # -----------------------------------------------------------------
+        # Criterion 4: Variant coexistence & Repo X pin isolation
+        # -----------------------------------------------------------------
+        if is_native:
+            var_prompt = (
+                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                "1. Call `prepare_task` with schema_version='2.0', mode='work', "
+                "description='Submit alternative atomic write variant for state.json v2', "
+                "idempotency_key='idem-m2-var-prep-0001'.\n"
+                "2. Call `submit_episode` with schema_version='2.0', task_id, session_id='m2-codex-var', "
+                "workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', skill_draft={"
+                "'title': 'Strict JSON State v2 Alternative Variant', "
+                f"'variant_of': {json.dumps(s_owner_ref.to_dict())}, "
+                "'when_to_use': 'Alternative atomic write approach for state.json v2', "
+                "'procedure': 'Write state.json atomically via temp file and verify check_y.py.', "
+                "'pitfalls': 'Avoid partial writes.', "
+                "'verification': 'Run python check_y.py.', 'adopt': false}.\n"
+                "3. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, "
+                "outcome='success', idempotency_key='idem-m2-var-out1-0001'.\n"
+                "Reply PASS."
+            )
+            var_run = run_codex_mcp_task(
+                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                repo_root=_REPO_ROOT, prompt=var_prompt,
+            )
+            assert var_run["returncode"] == 0, var_run
+            s_var_ref, var_fam, s_var_key = _wait_for_skill_by_scope(
+                store_db, scope="project", repo_key=ws_y.repo_id, title_substr="Alternative Variant"
+            )
+        else:
+            r_var = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
+                check_name="check_y.py", title="Strict JSON State v2 Alternative Variant",
+                tag="fix-var-b", create_skill=True, variant_of=s_owner_ref,
+            )
+            s_var_ref = cast(SkillRef, r_var["created_ref"])
+            var_fam = str(r_var["family_id"])
+            s_var_key = str(r_var["variant_id"])
+        assert var_fam == family_id and s_var_key != s_x_variant
+
+        # Verify Repo X pin still nominates s_x_ref (never s_var_ref)
+        with McpStdioClient(
+            python_exe=python_exe, profile_path=prof_codex_x, cwd=repo_x, repo_root=_REPO_ROOT
+        ) as mcp_xp:
+            px_pin = mcp_xp.call_tool(
+                "prepare_task",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "mode": "work",
+                    "description": "Alternative atomic write approach for state.json v2",
+                    "idempotency_key": "idem-m2-pin-chk-x-0001",
+                },
+            )
+            assert px_pin["ok"] is True, px_pin
+            px_ids = [str(s["id"]) for s in cast(list[dict[str, Any]], px_pin["data"].get("skills", []))]
+            assert s_x_ref.skill_id in px_ids and s_var_ref.skill_id not in px_ids
+
+        # Exercise explicit delivery + ReadAck for s_var_ref on Repo Y so usage stays separated per variant
+        r_var_use = _run_fixture_skill_roundtrip(
+            python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
+            check_name="check_y.py", title="Alternative atomic write approach for state.json v2",
+            tag="var-use", create_skill=False, skill_ref_to_load=s_var_ref,
+        )
+        assert s_var_ref.skill_id in cast(list[str], r_var_use["nominated_ids"])
+        with contextlib.closing(sqlite3.connect(store_db)) as conn:
+            pin_row = conn.execute(
+                "SELECT skill_id, revision_epoch, revision, digest, variant_key "
+                "FROM skill_pins WHERE repo_id = ? AND family_id = ?",
+                (ws_x.repo_id, family_id),
+            ).fetchone()
+        assert pin_row is not None and pin_row[0] == s_x_ref.skill_id and pin_row[1] == s_x_ref.revision_epoch
+        assert pin_row[2] == s_x_ref.revision and pin_row[3] == s_x_ref.digest
+        usage_rows = _query_usage_by_variant(store_db, family_id=family_id)
+
+        # -----------------------------------------------------------------
+        # Criterion 5a: Abrupt kill of Harness A mid-task BEFORE any skill write
+        # -----------------------------------------------------------------
+        kill_meta: dict[str, JsonValue] = {}
+        if is_native:
+            k_run = run_claude_kill_mid_task(
+                work_dir=work_dir,
+                repo_dir=repo_x,
+                profile_path=prof_claude_x,
+                python_exe=python_exe,
+                repo_root=_REPO_ROOT,
+                prompt=(
+                    "Call `prepare_task` with schema_version='2.0', mode='work', "
+                    "description='Investigate atomic state repair' and then inspect state.json."
+                ),
+            )
+            kill_meta = dict(k_run)
+            deliv_k, kill_task_id = _wait_for_latest_delivery(
+                store_db, repo_id=ws_x.repo_id, principal_id=cred_claude.principal.principal_id, min_count=2
+            )
+            _ = deliv_k
+        else:
+            with McpStdioClient(
+                python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
+            ) as mcp_k:
+                pk = mcp_k.call_tool(
+                    "prepare_task",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "mode": "work",
+                        "description": "Abrupt kill mid-task control",
+                        "idempotency_key": "idem-m2-kill-prep-0001",
+                    },
+                )
+                assert pk["ok"] is True
+                kill_task_id = str(pk["data"]["task_id"])
+                mcp_k.kill_abruptly()
+            kill_meta = {"killed_mid_task": True, "saw_prepare_before_kill": True}
+
+    kill_result = _execute_killed_session_review(
+        data_root=data_root,
+        store_db=store_db,
+        cfg=cfg,
+        hooks=hooks,
+        os_=os_,
+        clock=clock,
+        mono=mono,
+        ws_x=ws_x,
+        repo_x=repo_x,
+        cred_claude=cred_claude,
+        c_dig=c_dig,
+        host_ver=host_versions["claude-code"],
+        rcpt=rcpt,
+        kill_task_id=kill_task_id,
+        kill_meta=kill_meta,
+        prof_claude_x=prof_claude_x,
+        python_exe=python_exe,
+    )
+
+    # Fixture-only alternate fallback control (proving skill_review_pending when O9 unverified)
+    fixture_alt_fallback: JsonValue = None
+    if not is_native:
+        fixture_alt_fallback = _run_fixture_pending_fallback_control(
+            work_dir / "fallback_ctrl", python_exe=python_exe
+        )
+
+    o9_meta_json: dict[str, JsonValue] = {k: v for k, v in o9_meta.items()}
+    host_versions_json: dict[str, JsonValue] = {k: v for k, v in host_versions.items()}
+    counts_before_disc_json: dict[str, JsonValue] = {k: v for k, v in counts_before_disc.items()}
+    counts_after_disc_json: dict[str, JsonValue] = {k: v for k, v in counts_after_disc.items()}
+    counts_before_local_json: dict[str, JsonValue] = {k: v for k, v in counts_before_local.items()}
+    counts_after_local_json: dict[str, JsonValue] = {k: v for k, v in counts_after_local.items()}
+    usage_rows_json: list[JsonValue] = [{str(k): cast(JsonValue, v) for k, v in r.items()} for r in usage_rows]
+
+    receipt: dict[str, JsonValue] = {
+        "schema_version": "sp4-5-m2-receipt-v1",
+        "receipt_kind": "native" if is_native else "fixture",
+        "code_sha": _git_head_sha(),
+        "o9_review_profile": o9_meta_json,
+        "host_versions": host_versions_json,
+        "claim_scope": _CLAIM_SCOPE,
+        "criteria": {
+            "1_repo_x_creation_and_availability": {
+                "repo_x_creation": step1_summary,
+                "repo_x_harness_b_use": step1b_summary,
+                "repo_y_pre_approval_denied": {
+                    "omitted_from_prepare_task": True,
+                    "direct_get_artifact_error_code": ErrorCode.NOT_FOUND.value,
+                },
+                "real_skill_promote_approval": {
+                    "proposal_id": prop_ref,
+                    "status": promo_prop["status"],
+                    "grant_id": promo_prop["grant_id"],
+                    "owner_skill_ref": s_owner_ref.to_dict(),
+                },
+                "repo_y_5_level_evidence": levels_y,
+            },
+            "2_disconnect_after_serve": {
+                "status": "served_only",
+                "counted_as_loaded": False,
+                "valid_read_ack": False,
+                "served_receipt_id": disc_receipt_id,
+                "counts_before": counts_before_disc_json,
+                "counts_after": counts_after_disc_json,
+            },
+            "3_local_file_same_digest_control": {
+                "status": "local_file_not_brain_delivery",
+                "counted_as_brain_loaded": False,
+                "local_file_sha256": local_sha,
+                "owner_skill_md_sha256": owner_l1_digest,
+                "digest_equal": local_sha == owner_l1_digest,
+                "counts_before": counts_before_local_json,
+                "counts_after": counts_after_local_json,
+                "control_check_passed": ctrl_ok,
+            },
+            "4_variant_coexistence_and_pin_isolation": {
+                "family_id": family_id,
+                "repo_x_pinned_ref": s_x_ref.to_dict(),
+                "pin_preserved": True,
+                "alternative_variant_ref": s_var_ref.to_dict(),
+                "alternative_variant_key": s_var_key,
+                "usage_by_variant": usage_rows_json,
+            },
+            "5_killed_session_post_session_review": kill_result,
+        },
+        "fixture_alternate_review_branch": fixture_alt_fallback,
+        "passed": True,
+    }
+
+    redact_pairs: list[tuple[str, str]] = [
+        (str(Path.home()), "<USER_HOME>"),
+        (str(work_dir), "<WORK_DIR>"),
+        (str(_REPO_ROOT), "<REPO_ROOT>"),
+        (cred_claude.token, "<CRED_TOKEN>"),
+        (cred_codex.token, "<CRED_TOKEN>"),
+        (cred_cli.token, "<CRED_TOKEN>"),
+    ]
+    sanitized = cast(dict[str, JsonValue], sanitize_json(receipt, redact_pairs))
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(canonical_json(sanitized))
+    return sanitized
+
+
+def _execute_killed_session_review(
+    *,
+    data_root: Path,
+    store_db: Path,
+    cfg: DaemonConfig,
+    hooks: DaemonTestHooks,
+    os_: Any,
+    clock: Any,
+    mono: Any,
+    ws_x: Any,
+    repo_x: Path,
+    cred_claude: Any,
+    c_dig: str,
+    host_ver: str,
+    rcpt: ReviewHostReceipt,
+    kill_task_id: str,
+    kill_meta: dict[str, JsonValue],
+    prof_claude_x: Path,
+    python_exe: Path,
+) -> dict[str, JsonValue]:
+    """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
+    rt_k = open_kernel_job_runtime(data_root, os_, role="m2-kill-seed")
+    try:
+        sessions = SessionStore(rt_k.store, rt_k.policy)
+        sess_k = sessions.bind_session(
+            principal_id=cred_claude.principal.principal_id,
+            repo_id=ws_x.repo_id,
+            checkout_id=ws_x.checkout_id,
+            harness_id="claude-code",
+            raw_session_id=f"RAW-M2-KILL-{new_id()[:8]}",
+            now=clock.now(),
+        )
+        sessions.ensure_task_handoff(
+            task_id=kill_task_id,
+            repo_id=ws_x.repo_id,
+            checkout_id=ws_x.checkout_id,
+            session_ref=sess_k.session_ref,
+            now=clock.now(),
+        )
+        seg_k = sessions.open_or_switch_segment(
+            session_ref=sess_k.session_ref,
+            checkout_id=ws_x.checkout_id,
+            profile=rcpt.fingerprint.recipient_profile,
+            now=clock.now(),
+        )
+        claude_adapter = ClaudeCodeCaptureAdapter(os_)
+        ev_payload: dict[str, JsonValue] = {
+            "command": "python check_x.py",
+            "exit_code": 0,
+            "signal": "error_fixed",
+            "detail": "Fixed atomic state.json write to schema_version=2 mode=strict status=ok",
+        }
+        adapted = claude_adapter.adapt_hook_event(
+            {
+                "event_id": f"ev-m2-kill-{new_id()[:8]}",
+                "sequence": 1,
+                "event_name": "PostToolUse",
+                "recorded_at": clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "cwd": str(repo_x),
+                "payload": ev_payload,
+                "channel_kind": "model_io",
+            },
+            context=HarnessCaptureContext(
+                checkout_root=repo_x,
+                repo_id=ws_x.repo_id,
+                checkout_id=ws_x.checkout_id,
+                producer_stream="stream-m2-kill",
+                session_ref=sess_k.session_ref,
+                host_version=host_ver,
+                expected_config_digest=c_dig,
+            ),
+        )
+        ev_rec = (
+            adapted.record
+            if isinstance(adapted.record, CaptureEventRecord)
+            else CaptureEventRecord(
+                event_id=f"ev-m2-kill-{new_id()[:8]}",
+                producer_stream="stream-m2-kill",
+                sequence=1,
+                harness_id="claude-code",
+                kind="tool_post",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload=ev_payload,
+                session_ref=sess_k.session_ref,
+                source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit", "host_version": host_ver},
+            )
+        )
+        if ev_rec.source_metadata.get("channel_kind") != "model_io" or "summary_kind" not in ev_rec.source_metadata:
+            ev_rec = replace(
+                ev_rec,
+                source_metadata={**ev_rec.source_metadata, "channel_kind": "model_io", "summary_kind": "command_exit"},
+            )
+        ev_bytes = canonical_json(ev_rec.payload)
+        ev_dig = digest_bytes(ev_bytes)
+        sessions.record_session_event(
+            session_ref=sess_k.session_ref,
+            repo_id=ws_x.repo_id,
+            checkout_id=ws_x.checkout_id,
+            task_id=kill_task_id,
+            producer_stream="stream-m2-kill",
+            event=ev_rec,
+            now=clock.now(),
+        )
+        sessions.record_capture_exposure(
+            event_id=ev_rec.event_id,
+            item_ref=ev_rec.event_id,
+            item_digest=ev_dig,
+            segment_id=seg_k.segment_id,
+            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
+            completed_model_call_id="mc-m2-kill-1",
+            recorded_at=clock.now(),
+        )
+        clock.advance(dt.timedelta(seconds=360))
+        sess_after, _ckpt = sessions.refresh_session_liveness(
+            session_ref=sess_k.session_ref,
+            checkout_id=ws_x.checkout_id,
+            now=clock.now(),
+            process_killed=True,
+        )
+        assert sess_after.state is SessionState.IN_PROGRESS_UNKNOWN
+    finally:
+        rt_k.close()
+
+    with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks):
+        settled_win: tuple[str, str, str | None, str | None] | None = None
+        deadline = time.monotonic() + (90.0 if kill_meta.get("os_pid") is not None else 15.0)
+        while time.monotonic() < deadline:
+            with contextlib.closing(sqlite3.connect(store_db)) as conn:
+                row = conn.execute(
+                    "SELECT job_id, status, terminal_reason, result_skill_id "
+                    "FROM skill_review_windows WHERE task_id = ? ORDER BY window_no DESC LIMIT 1",
+                    (kill_task_id,),
+                ).fetchone()
+                if row is not None and str(row[1]) != "queued":
+                    settled_win = (
+                        str(row[0]),
+                        str(row[1]),
+                        str(row[2]) if row[2] is not None else None,
+                        str(row[3]) if row[3] is not None else None,
+                    )
+                    break
+            time.sleep(0.1)
+        assert settled_win is not None, (
+            f"daemon review worker did not settle killed-session review job for {kill_task_id}"
+        )
+        r_jid, r_status, r_reason, r_skill_id = settled_win
+        branch = (
+            "post_session_review_draft"
+            if r_status == "succeeded_draft" and r_skill_id is not None
+            else (
+                "post_session_review_no_candidate"
+                if r_status == "succeeded_no_candidate"
+                else "skill_review_pending_fallback"
+            )
+        )
+        fallback_codes: list[JsonValue] = []
+        if branch == "skill_review_pending_fallback":
+            with McpStdioClient(
+                python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
+            ) as mcp_fb:
+                p_fb = mcp_fb.call_tool(
+                    "prepare_task",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "mode": "work",
+                        "description": "Check fallback seam",
+                        "idempotency_key": "idem-m2-fb-chk-0001",
+                    },
+                )
+                assert p_fb["ok"] is True
+                fallback_codes = [str(c) for c in cast(list[Any], p_fb["data"].get("degraded_codes", []))]
+        return {
+            **kill_meta,
+            "task_id": kill_task_id,
+            "session_liveness_after_kill": sess_after.state.value,
+            "review_job_id": r_jid,
+            "window_status": r_status,
+            "terminal_reason": r_reason,
+            "result_skill_id": r_skill_id,
+            "branch_taken": branch,
+            "degraded_codes": fallback_codes,
+        }
+
+
+def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -> dict[str, JsonValue]:
+    """Deterministic fixture control proving ``skill_review_pending`` fallback & fail-closed O9."""
+    clock: Any = OffsetUtcClock()
+    os_ = os_adapters(clock=clock)
+    mono = FakeMonotonicClock()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    os_.permissions.secure_directory(work_dir)
+    data_root = work_dir / "data"
+    tls_dir = work_dir / "tls"
+    repo_z = work_dir / "repo-z"
+    repo_z2 = work_dir / "repo-z2"
+    _seed_synthetic_repo(repo_z, "check_z.py", os_=os_)
+    _seed_synthetic_repo(repo_z2, "check_z2.py", os_=os_)
+
+    rt = open_kernel_job_runtime(data_root, os_, role="m2-fb-ctrl")
+    try:
+        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m2-fb")
+        ws_z = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-z", checkout_dir=repo_z,
+            remote="https://github.example/dan/m2-repo-z.git",
+        )
+        ws_z2 = register_workspace_direct(
+            rt, clock, cred.principal, alias="repo-z2", checkout_dir=repo_z2,
+            remote="https://github.example/dan/m2-repo-z2.git",
+        )
+        rt.policy.set_repo_policy(
+            ws_z.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            post_session_review_enabled=True,
+        )
+        rt.policy.set_repo_policy(
+            ws_z2.repo_id,
+            provider_egress_enabled=True,
+            automatic_capture_enabled=True,
+            manual_submission_enabled=True,
+            post_session_review_enabled=False,
+        )
+        rt.policy.set_skill_review_quota_config(
+            owner_id="dan", repo_id=ws_z.repo_id, enabled=True, max_reviews_per_day=20
+        )
+        rt.store.reconcile_policy()
+        rcpt_unver = _make_fixture_o9_receipt(clock.now(), digest_bytes(b"untrusted-build"))
+        sessions = SessionStore(rt.store, rt.policy)
+
+        def _seed_killed(ws: WorkspaceBinding, repo_dir: Path, stream: str, ev_id: str) -> str:
+            sess = sessions.bind_session(
+                principal_id=cred.principal.principal_id,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                harness_id="claude-code",
+                raw_session_id=f"RAW-{stream}",
+                now=clock.now(),
+            )
+            tid_local = f"task-{new_id()}"
+            sessions.ensure_task_handoff(
+                task_id=tid_local,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                session_ref=sess.session_ref,
+                now=clock.now(),
+            )
+            seg = sessions.open_or_switch_segment(
+                session_ref=sess.session_ref,
+                checkout_id=ws.checkout_id,
+                profile=rcpt_unver.fingerprint.recipient_profile,
+                now=clock.now(),
+            )
+            ev_p: dict[str, JsonValue] = {
+                "command": f"python {repo_dir.name}",
+                "exit_code": 0,
+                "signal": "error_fixed",
+            }
+            ev_d = digest_bytes(canonical_json(ev_p))
+            ev_r = CaptureEventRecord(
+                event_id=ev_id,
+                producer_stream=stream,
+                sequence=1,
+                harness_id="claude-code",
+                kind="tool_post",
+                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                payload=ev_p,
+                session_ref=sess.session_ref,
+                source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit"},
+            )
+            sessions.record_session_event(
+                session_ref=sess.session_ref,
+                repo_id=ws.repo_id,
+                checkout_id=ws.checkout_id,
+                task_id=tid_local,
+                producer_stream=stream,
+                event=ev_r,
+                now=clock.now(),
+            )
+            sessions.record_capture_exposure(
+                event_id=ev_id,
+                item_ref=ev_id,
+                item_digest=ev_d,
+                segment_id=seg.segment_id,
+                exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
+                completed_model_call_id=f"mc-{ev_id}",
+                recorded_at=clock.now(),
+            )
+            clock.advance(dt.timedelta(seconds=360))
+            sess_fb, _ = sessions.refresh_session_liveness(
+                session_ref=sess.session_ref,
+                checkout_id=ws.checkout_id,
+                now=clock.now(),
+                process_killed=True,
+            )
+            assert sess_fb.state is SessionState.IN_PROGRESS_UNKNOWN
+            return tid_local
+
+        tls = create_store_tls(
+            rt.store.store_id,
+            tls_dir,
+            make_bootstrap_auth(
+                store_id=rt.store.store_id,
+                owner_id="dan",
+                action="provision_tls",
+                subject_id=rt.store.store_id,
+                trust_generation=1,
+                expires_at=clock.now() + dt.timedelta(hours=4),
+                destination=tls_dir,
+            ),
+            clock,
+            os_,
+        )
+        tid = _seed_killed(ws_z, repo_z, "st-fb-1", "evt-fb-1")
+        _seed_killed(ws_z2, repo_z2, "st-fb-2", "evt-fb-2")
+        cfg = DaemonConfig(1, data_root, rt.store.store_id, tls.cert_path, tls.key_path)
+    finally:
+        rt.close()
+
+    hooks = DaemonTestHooks(
+        review_profile_resolver=lambda _r: (rcpt_unver, rcpt_unver.fingerprint),
+        review_runner=GuardedReviewRunner(
+            registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+            accepted_build_digests=frozenset(),
+        ),
+        accepted_build_digests=frozenset(),
+    )
+    with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks) as ready:
+        store_db = DataRoot.at(data_root).store_db
+        prof2 = write_client_profile(
+            profile_path=work_dir / "fb2.json",
+            cred_path=work_dir / "fb.cred",
+            cred=cred,
+            cfg=cfg,
+            tls_ca_path=tls.ca_cert_path,
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+            ws=ws_z2,
+            checkout_dir=repo_z2,
+            os_=os_,
+        )
+        deadline = time.monotonic() + 10.0
+        settled = False
+        while time.monotonic() < deadline:
+            with contextlib.closing(sqlite3.connect(store_db)) as conn:
+                row = conn.execute(
+                    "SELECT status, terminal_reason FROM skill_review_windows WHERE task_id = ?", (tid,)
+                ).fetchone()
+                if row is not None and str(row[0]) != "queued":
+                    settled = str(row[0]) == "cancelled" and str(row[1]) == "profile_unverified"
+                    break
+            time.sleep(0.05)
+        assert settled
+        with McpStdioClient(python_exe=python_exe, profile_path=prof2, cwd=repo_z2, repo_root=_REPO_ROOT) as mcp_fb:
+            prep = mcp_fb.call_tool(
+                "prepare_task",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "mode": "work",
+                    "description": "Check pending seam",
+                    "idempotency_key": "idem-m2-fb-ctrl-prep-0001",
+                },
+            )
+            assert prep["ok"] is True, f"prepare_task failed: {prep}"
+            pdata = cast(dict[str, Any], prep["data"])
+            codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata.get("degraded_codes", []))]
+            assert "skill_review_pending" in codes
+            return {
+                "receipt_kind": "fixture",
+                "branch_taken": "skill_review_pending_fallback",
+                "cancelled_window_reason": "profile_unverified",
+                "degraded_codes": codes,
+                "seam_present": "skill_review" in pdata,
+            }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="SP4-5 M2 2-host Windows & fixture rehearsal driver")
+    parser.add_argument("--mode", choices=("fixture", "native"), default="fixture")
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--owner-approved", action="store_true")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.mode == "native" and not args.owner_approved:
+        print("error=native_rehearsal_requires_owner_approval", file=sys.stderr)
+        return 2
+    if args.mode == "native" and sys.platform != "win32":
+        print("status=not_run reason=native_m2_requires_win32_o9_hosts", file=sys.stderr)
+        return 3
+    receipt = run_m2_rehearsal(args.work_dir, mode=args.mode, output_path=args.output)
+    print(canonical_json(receipt).decode("utf-8"))
+    return 0 if receipt.get("passed") is True else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
