@@ -1181,7 +1181,9 @@ def run_m2_rehearsal(
                 repo_root=_REPO_ROOT,
                 prompt=(
                     "Call `prepare_task` with schema_version='2.0', mode='work', "
-                    "description='Investigate atomic state repair' and then inspect state.json."
+                    "description='Investigate atomic state repair', "
+                    "idempotency_key='idem-m2-claude-kill-0001'. "
+                    "After prepare_task succeeds, use Read on state.json and wait."
                 ),
             )
             kill_meta = dict(k_run)

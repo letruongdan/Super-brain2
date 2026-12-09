@@ -647,6 +647,7 @@ def run_claude_kill_mid_task(
         text=True,
     )
     lines: list[str] = []
+    saw_tool_use = False
     saw_prepare = False
     deadline = time.monotonic() + timeout_s
     assert proc.stdout is not None
@@ -658,9 +659,11 @@ def run_claude_kill_mid_task(
             time.sleep(0.05)
             continue
         lines.append(line)
-        if "mcp__superbrain__prepare_task" in line or '"tool_result"' in line:
+        if "mcp__superbrain__prepare_task" in line:
+            saw_tool_use = True
+        if saw_tool_use and '"tool_result"' in line:
             saw_prepare = True
-            # Kill abruptly BEFORE skill write or clean session-end event.
+            # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
             proc.kill()
             break
     if proc.poll() is None:
