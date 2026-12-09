@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -11,12 +12,8 @@ from superbrain.application import _skill_review_lifecycle as slife
 from superbrain.application import _skill_review_mcp as smcp
 from superbrain.application import _skill_review_preflight as spreflight
 from superbrain.application._skill_review_exec import DEFAULT_REVIEW_DEADLINE_S
-from superbrain.application._skill_review_exec import (
-    ReviewJobExecutionOutcome as ReviewJobExecutionOutcome,
-)
-from superbrain.application._skill_review_preflight import (
-    SkillReviewAdmissionResult as SkillReviewAdmissionResult,
-)
+from superbrain.application._skill_review_exec import ReviewJobExecutionOutcome as ReviewJobExecutionOutcome
+from superbrain.application._skill_review_preflight import SkillReviewAdmissionResult as SkillReviewAdmissionResult
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.application.jobs import JobService
 from superbrain.application.privacy import PrivacyFilter
@@ -75,6 +72,7 @@ class SkillReviewService:
         review_runner: ReviewRunnerPort | None = None,
         privacy_filter: PrivacyFilter | None = None,
         review_workspace_root: Path | None = None,
+        command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
     ) -> None:
         self._review_store = review_store
         self._policy = policy
@@ -91,6 +89,7 @@ class SkillReviewService:
         self._review_runner = review_runner
         self._privacy_filter = privacy_filter if privacy_filter is not None else PrivacyFilter()
         self._review_workspace_root = review_workspace_root
+        self._command_argv_matcher = command_argv_matcher
 
     def _ensure_kernel(self) -> tuple[KernelStorePort, JobService]:
         return self._kernel_store, self._job_service

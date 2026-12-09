@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 from superbrain.application._skill_review_lifecycle import build_wire_seam
@@ -155,6 +156,7 @@ def build_live_context(
     registered_observer_channels: frozenset[str],
     max_receipt_age_s: int,
     now: datetime,
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewLiveContext:
     qstat = policy.read_skill_review_quota_status(
         owner_id=win.owner_id, repo_id=win.repo_id, utc_day=utc_day_for(now)
@@ -183,6 +185,7 @@ def build_live_context(
         max_receipt_age_s=max_receipt_age_s,
         accounting_locked=qstat.locked,
         quota_remaining=qstat.remaining if qstat.enabled else 0,
+        command_argv_matcher=command_argv_matcher,
     )
 
 

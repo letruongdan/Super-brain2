@@ -114,3 +114,74 @@ def test_rehearse_m2_fixture_all_criteria_and_redaction(trusted_tmp: Path) -> No
     assert home_str not in raw and home_str.replace("\\", "\\\\") not in raw
     assert work_str not in raw and work_str.replace("\\", "\\\\") not in raw
     assert "sb_tok_" not in raw
+
+
+def test_verify_review_profile_receipt_accepts_placeholder_command_argv_matcher() -> None:
+    """Native placeholder receipt ``command_argv`` verifies with injected matcher & fails without."""
+    import datetime as dt
+
+    from superbrain.core.canonical import digest_bytes
+    from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+    from superbrain.domain.improvement.review_input import verify_review_profile_receipt
+    from superbrain.ports.continuity import RecipientProfile
+    from superbrain.ports.skill_review import (
+        O9ProbeKind,
+        O9ProbeObservation,
+        ReviewHostReceipt,
+        ReviewProfileFingerprint,
+        ReviewProfileState,
+        ReviewReceiptKind,
+    )
+
+    now = dt.datetime(2026, 12, 9, 1, 0, tzinfo=dt.UTC)
+    rp = RecipientProfile(
+        harness_id="claude-code",
+        provider_endpoint_digest=digest_bytes(b"https://openrouter.ai/api"),
+        model_config_digest=digest_bytes(b"z-ai/glm-5.3-flash"),
+        account_digest=digest_bytes(b"acct"),
+    )
+    rcpt_fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=("<USER_HOME>/.local/bin/claude.exe", "--settings", "<ISOLATED_SETTINGS_JSON>", "-p"),
+        profile_config_digest=digest_bytes(b"cfg"),
+        recipient_profile=rp,
+    )
+    live_fp = ReviewProfileFingerprint(
+        os_name="win32",
+        harness_id="claude-code",
+        host_version="2.1.337",
+        command_argv=(r"C:\Users\example\.local\bin\claude.EXE", "--settings", r"C:\tmp\s.json", "-p"),
+        profile_config_digest=digest_bytes(b"cfg"),
+        recipient_profile=rp,
+    )
+    probes = tuple(O9ProbeObservation(k, True, "ok") for k in O9ProbeKind)
+    rcpt = ReviewHostReceipt.build(
+        receipt_id="rcpt-test-argv-match",
+        receipt_kind=ReviewReceiptKind.NATIVE,
+        observer_channel_id=DEFAULT_OBSERVER_CHANNEL_ID,
+        build_digest=digest_bytes(b"build"),
+        fingerprint=rcpt_fp,
+        probes=probes,
+        observed_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    v_default = verify_review_profile_receipt(
+        rcpt,
+        current_fingerprint=live_fp,
+        registered_observer_channels={DEFAULT_OBSERVER_CHANNEL_ID},
+        now=now,
+        max_age_s=3600,
+    )
+    assert v_default.state is ReviewProfileState.UNKNOWN and v_default.reason == "command_argv_changed"
+
+    v_matched = verify_review_profile_receipt(
+        rcpt,
+        current_fingerprint=live_fp,
+        registered_observer_channels={DEFAULT_OBSERVER_CHANNEL_ID},
+        now=now,
+        max_age_s=3600,
+        command_argv_matcher=lambda r, c: len(r) == len(c) and r[1] == c[1] and r[3] == c[3],
+    )
+    assert v_matched.state is ReviewProfileState.VERIFIED
+

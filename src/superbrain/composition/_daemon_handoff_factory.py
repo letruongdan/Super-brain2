@@ -167,6 +167,7 @@ def build_default_skill_review_service(
     """Build the production SP4-1..3 ``SkillReviewService`` when store v14 and policy v11 are admitted."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return None
+    from superbrain.adapters.harness._profile_seal import match_receipt_command_argv
     from superbrain.adapters.harness.review_profile import GuardedReviewRunner
     from superbrain.application.skill_review import SkillReviewService
     from superbrain.storage.skills import SkillStore
@@ -209,6 +210,7 @@ def build_default_skill_review_service(
         skill_store=eff_skill_store,
         review_runner=eff_runner,
         review_workspace_root=rt.root.root / "review_run",
+        command_argv_matcher=match_receipt_command_argv,
     )
 
 

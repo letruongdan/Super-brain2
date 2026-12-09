@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -215,6 +216,7 @@ def execute_review_job_op(
     deadline_s: float = DEFAULT_REVIEW_DEADLINE_S,
     principal: Principal | None = None,
     lease: JobLease | None = None,
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewJobExecutionOutcome:
     """Execute one admitted SP4 review job with pre-send recheck, strict parsing, and atomic commit."""
     win = review_store.read_window_by_job(job_id)
@@ -245,6 +247,7 @@ def execute_review_job_op(
         win=win, snap=snap, session_record=snap.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
+        command_argv_matcher=command_argv_matcher,
     )
     prep = prepare_review_job(live=live_prep, candidates=candidates)
     if prep.job is None:
@@ -284,6 +287,7 @@ def execute_review_job_op(
         win=win, snap=snap_send, session_record=snap_send.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
+        command_argv_matcher=command_argv_matcher,
     )
     pre_gate = recheck_before_send(job=prep.job, live=live_send, fallback_candidates=send_cands)
     if not pre_gate.allowed_to_send:
@@ -480,6 +484,7 @@ def execute_service_review_job(
     deadline_s: float = DEFAULT_REVIEW_DEADLINE_S,
     principal: Principal | None = None,
     lease: JobLease | None = None,
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewJobExecutionOutcome:
     """Thin service wrapper for ``SkillReviewService.execute_review_job``."""
     ks, job_svc = svc._ensure_kernel()
@@ -490,7 +495,7 @@ def execute_service_review_job(
         max_receipt_age_s=svc._max_receipt_age_s, review_runner=svc._review_runner,
         skill_store=svc._skill_store, privacy_filter=svc._privacy_filter, now=svc._clock.now(),
         scratch_dir=scratch_dir, input_dir=input_dir, review_workspace_root=svc._review_workspace_root,
-        deadline_s=deadline_s, principal=principal, lease=lease,
+        deadline_s=deadline_s, principal=principal, lease=lease, command_argv_matcher=svc._command_argv_matcher,
     )
 
 

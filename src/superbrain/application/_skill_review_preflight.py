@@ -49,6 +49,7 @@ def gate_o9_profile(svc: SkillReviewService, now: datetime) -> str | None:
         registered_observer_channels=svc._observer_channels,
         now=now,
         max_age_s=svc._max_receipt_age_s,
+        command_argv_matcher=svc._command_argv_matcher,
     )
     return None if verdict.state.value == "verified" else "profile_unverified"
 

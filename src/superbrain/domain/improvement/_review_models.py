@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -414,6 +414,7 @@ class ReviewLiveContext:
     max_receipt_age_s: float | None = None
     accounting_locked: bool = False
     quota_remaining: int | None = None
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None
 
     def __post_init__(self) -> None:
         req_ids(self.job_id, self.owner_id, self.repo_id, self.checkout_id, self.task_id)

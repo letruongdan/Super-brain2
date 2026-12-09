@@ -79,6 +79,7 @@ def compute_review_window_digest(
 def verify_review_profile_receipt(
     receipt: skill_review.ReviewHostReceipt | None, *, current_fingerprint: skill_review.ReviewProfileFingerprint,
     registered_observer_channels: AbstractSet[str], now: datetime, max_age_s: float | None = None,
+    command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> skill_review.ReviewProfileVerdict:
     """Fail-closed O9 check rejecting ``fixture`` receipts; pass trusted root-store receipt & finite ``max_age_s``."""
     now_dt = require_aware_utc(now)
@@ -87,6 +88,7 @@ def verify_review_profile_receipt(
         return verdict(unk, "receipt_missing")
     rfp, cfp = receipt.fingerprint, current_fingerprint
     rp, cp = rfp.recipient_profile, cfp.recipient_profile
+    argv_ok = (command_argv_matcher or (lambda a, b: a == b))(rfp.command_argv, cfp.command_argv)
     checks = (
         (receipt.schema_version != skill_review.REVIEW_HOST_RECEIPT_SCHEMA_VERSION, "schema_version_mismatch"),
         (receipt.compute_digest() != receipt.receipt_digest, "invalid_receipt_digest"),
@@ -96,7 +98,7 @@ def verify_review_profile_receipt(
         (rp.segment_key() != cp.segment_key(), "recipient_profile_changed"),
         (rfp.os_name != cfp.os_name, "os_changed"), (rfp.harness_id != cfp.harness_id, "harness_changed"),
         (rfp.host_version != cfp.host_version, "host_version_changed"),
-        (rfp.command_argv != cfp.command_argv, "command_argv_changed"),
+        (not argv_ok, "command_argv_changed"),
         (rfp.profile_config_digest != cfp.profile_config_digest, "profile_config_digest_changed"),
     )
     if bad := next((msg for cond, msg in checks if cond), None):
@@ -404,7 +406,7 @@ def _check_live_execution_gates(
         return block, False, True
     verdict = verify_review_profile_receipt(
         live.host_receipt, current_fingerprint=fp, registered_observer_channels=live.registered_observer_channels,
-        now=live.now, max_age_s=live.max_receipt_age_s,
+        now=live.now, max_age_s=live.max_receipt_age_s, command_argv_matcher=live.command_argv_matcher,
     )
     ok = verdict.state is skill_review.ReviewProfileState.VERIFIED
     return (None, False, True) if ok else ("profile_unverified", False, True)
