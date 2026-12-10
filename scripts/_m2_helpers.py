@@ -73,9 +73,9 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"sk-or-v1-[A-Za-z0-9_-]{8,}"), "<API_TOKEN>"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "<API_TOKEN>"),
     (re.compile(r"\bsb_tok_[A-Za-z0-9_.-]+"), "<CRED_TOKEN>"),
-    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9_.-]{12,}"), r"\1<CRED_TOKEN>"),
-    (re.compile(r"(?i)[A-Za-z]:[/\\]Users[/\\][^/\\\"\'\s,;]+"), "<USER_HOME>"),
-    (re.compile(r"/(?:Users|home)/[^/\"\'\s,;]+"), "<USER_HOME>"),
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9_.+/=-]{12,}"), r"\1<CRED_TOKEN>"),
+    (re.compile(r"(?i)[A-Za-z]:[/\\]Users[/\\](?:[^/\\\"\'\r\n\t,;]+(?=[/\\])|[^/\\\"\'\s,;]+)"), "<USER_HOME>"),
+    (re.compile(r"/(?:Users|home)/(?:[^/\"\'\r\n\t,;]+(?=/)|[^/\"\'\s,;]+)"), "<USER_HOME>"),
 )
 
 
@@ -662,6 +662,7 @@ def run_claude_kill_mid_task(
     lines: list[str] = []
     saw_tool_use = False
     saw_prepare = False
+    killed_while_alive = False
     deadline = time.monotonic() + timeout_s
     assert proc.stdout is not None
     while time.monotonic() < deadline:
@@ -675,21 +676,30 @@ def run_claude_kill_mid_task(
         if "mcp__superbrain__prepare_task" in line:
             saw_tool_use = True
         if saw_tool_use and '"tool_result"' in line:
+            assert proc.poll() is None, "claude.EXE exited before mid-task kill could fire"
             saw_prepare = True
+            killed_while_alive = True
             # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
             proc.kill()
             break
-    if proc.poll() is None:
-        proc.kill()
+    if not saw_prepare:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        raise RuntimeError("claude.EXE did not complete prepare_task while alive before timeout/exit")
     rc = proc.wait(timeout=10)
     parsed_stream = _parse_claude_stream_json("\n".join(lines))
+    claude_session_id = str(parsed_stream.get("session_id") or "").strip()
+    if not claude_session_id:
+        raise RuntimeError("killed claude.EXE stream-json did not contain non-empty session_id")
     return {
         "os_pid": proc.pid,
         "killed_mid_task": True,
+        "killed_while_alive": killed_while_alive,
         "saw_prepare_before_kill": saw_prepare,
         "returncode": rc,
         "captured_events_count": len(lines),
-        "claude_session_id": parsed_stream.get("session_id", ""),
+        "claude_session_id": claude_session_id,
         "pre_kill_tool_uses": parsed_stream.get("tool_uses", []),
     }
 

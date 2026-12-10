@@ -1357,7 +1357,16 @@ def _execute_killed_session_review(
 ) -> dict[str, JsonValue]:
     """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
     is_native_kill = kill_meta.get("os_pid") is not None
-    raw_session_id = str(kill_meta.get("claude_session_id") or "").strip() or f"RAW-M2-KILL-{new_id()[:8]}"
+    raw_claude_sid = str(kill_meta.get("claude_session_id") or "").strip()
+    if is_native_kill:
+        assert kill_meta.get("saw_prepare_before_kill") is True, (
+            "native mid-task kill must follow prepare_task tool_result"
+        )
+        assert kill_meta.get("killed_while_alive") is True, (
+            "native mid-task kill must kill a live process (proc.poll() is None)"
+        )
+        assert raw_claude_sid, "native killed host stream must provide non-empty claude_session_id"
+    raw_session_id = raw_claude_sid or f"RAW-M2-KILL-{new_id()[:8]}"
     capture_provenance = (
         "live_killed_host_stream_bound_by_driver" if is_native_kill else "fixture_driver_seeded_session"
     )
@@ -1476,8 +1485,29 @@ def _execute_killed_session_review(
     finally:
         rt_k.close()
 
+    def _verify_pending_fallback_seam(label: str) -> list[JsonValue]:
+        with McpStdioClient(
+            python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
+        ) as mcp_fb:
+            p_fb = mcp_fb.call_tool(
+                "prepare_task",
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "mode": "work",
+                    "description": "Check fallback seam",
+                    "idempotency_key": "idem-m2-fb-chk-0001",
+                },
+            )
+            assert p_fb["ok"] is True
+            codes: list[JsonValue] = [str(c) for c in cast(list[Any], p_fb["data"].get("degraded_codes", []))]
+        assert "skill_review_pending" in codes, (
+            f"{label} killed-session review lacked skill_review_pending in degraded_codes: {codes}"
+        )
+        return codes
+
     with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks):
         settled_win: tuple[str, str, str | None, str | None] | None = None
+        pending_reason: str | None = None
         deadline = time.monotonic() + (90.0 if kill_meta.get("os_pid") is not None else 15.0)
         while time.monotonic() < deadline:
             with contextlib.closing(sqlite3.connect(store_db)) as conn:
@@ -1494,40 +1524,44 @@ def _execute_killed_session_review(
                         str(row[3]) if row[3] is not None else None,
                     )
                     break
+                if row is None:
+                    prow = conn.execute(
+                        "SELECT reason FROM skill_review_pending WHERE task_id = ?",
+                        (kill_task_id,),
+                    ).fetchone()
+                    if prow is not None:
+                        pending_reason = str(prow[0])
+                        break
             time.sleep(0.1)
-        assert settled_win is not None, (
+        assert settled_win is not None or pending_reason is not None, (
             f"daemon review worker did not settle killed-session review job for {kill_task_id}"
         )
-        r_jid, r_status, r_reason, r_skill_id = settled_win
         fallback_codes: list[JsonValue] = []
-        if r_status in ("succeeded_draft", "succeeded_patch") and r_skill_id is not None:
-            branch = "post_session_review_draft"
-        elif r_status == "succeeded_no_candidate":
-            branch = "post_session_review_no_candidate"
-        elif r_status == "cancelled":
-            with McpStdioClient(
-                python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
-            ) as mcp_fb:
-                p_fb = mcp_fb.call_tool(
-                    "prepare_task",
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "mode": "work",
-                        "description": "Check fallback seam",
-                        "idempotency_key": "idem-m2-fb-chk-0001",
-                    },
+        r_jid: str | None
+        r_status: str | None
+        r_reason: str | None
+        r_skill_id: str | None
+        if settled_win is not None:
+            r_jid, r_status, r_reason, r_skill_id = settled_win
+            if r_status in ("succeeded_draft", "succeeded_patch") and r_skill_id is not None:
+                branch = "post_session_review_draft"
+            elif r_status == "succeeded_no_candidate":
+                branch = "post_session_review_no_candidate"
+            elif r_status == "cancelled":
+                fallback_codes = _verify_pending_fallback_seam("cancelled")
+                branch = "skill_review_pending_fallback"
+            else:
+                raise AssertionError(
+                    f"killed-session review ended in unacceptable state: "
+                    f"status={r_status} reason={r_reason} skill_id={r_skill_id}"
                 )
-                assert p_fb["ok"] is True
-                fallback_codes = [str(c) for c in cast(list[Any], p_fb["data"].get("degraded_codes", []))]
-            assert "skill_review_pending" in fallback_codes, (
-                f"cancelled killed-session review lacked skill_review_pending in degraded_codes: {fallback_codes}"
-            )
-            branch = "skill_review_pending_fallback"
         else:
-            raise AssertionError(
-                f"killed-session review ended in unacceptable state: "
-                f"status={r_status} reason={r_reason} skill_id={r_skill_id}"
-            )
+            r_jid = None
+            r_status = None
+            r_reason = pending_reason
+            r_skill_id = None
+            fallback_codes = _verify_pending_fallback_seam(f"pending({pending_reason})")
+            branch = "skill_review_pending_fallback"
         return {
             **kill_meta,
             "task_id": kill_task_id,
@@ -1735,7 +1769,7 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             return {
                 "receipt_kind": "fixture",
                 "branch_taken": "skill_review_pending_fallback",
-                "cancelled_window_reason": "profile_unverified",
+                "pending_or_cancelled_reason": "profile_unverified",
                 "degraded_codes": codes,
                 "seam_present": "skill_review" in pdata,
             }

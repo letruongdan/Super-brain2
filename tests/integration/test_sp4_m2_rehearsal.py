@@ -29,18 +29,30 @@ def test_redact_text_and_sanitize_json_masks_windows_paths_and_tokens() -> None:
     ]
     payload = {
         "win_path": r"c:\users\exampleuser\repo\state.json",
+        "win_space_path": r"C:\Users\First Last\secret\file.txt",
         "posix_path": "C:/Users/ExampleUser/nested",
+        "posix_space_path": "/home/first last/dev/x",
         "agent_messages": [r"Read C:\Users\AnotherUser\secret\file.txt and /home/alice/dev/x"],
-        "stdout": "auth sk-or-v1-abc1234567890xyz sk-proj-1234567890abcdef1234 Bearer my-live-jwt-token-99",
+        "stdout": (
+            "auth sk-or-v1-abc1234567890xyz sk-proj-1234567890abcdef1234 "
+            "Bearer my-live-jwt-token-99 Bearer abc123+/def456=="
+        ),
         "nested": ["Bearer secret-token-value-1234", 42, True],
     }
     sanitized = cast(dict[str, Any], sanitize_json(payload, replacements))
     assert sanitized["win_path"] == r"<USER_HOME>\repo\state.json"
+    assert sanitized["win_space_path"] == r"<USER_HOME>\secret\file.txt"
     assert sanitized["posix_path"] == "<USER_HOME>/nested"
+    assert sanitized["posix_space_path"] == "<USER_HOME>/dev/x"
     msg = cast(list[str], sanitized["agent_messages"])[0]
     assert "AnotherUser" not in msg and "alice" not in msg and "<USER_HOME>" in msg
     out_s = str(sanitized["stdout"])
-    assert "sk-or-v1-" not in out_s and "sk-proj-" not in out_s and "my-live-jwt-token-99" not in out_s
+    assert (
+        "sk-or-v1-" not in out_s
+        and "sk-proj-" not in out_s
+        and "my-live-jwt-token-99" not in out_s
+        and "abc123+/def456==" not in out_s
+    )
     assert sanitized["nested"] == ["Bearer <CRED_TOKEN>", 42, True]
     assert "ExampleUser" not in redact_text("C:/Users/ExampleUser/x", replacements)
 
@@ -112,7 +124,7 @@ def test_rehearse_m2_fixture_all_criteria_and_redaction(trusted_tmp: Path) -> No
     alt = cast(dict[str, Any], receipt["fixture_alternate_review_branch"])
     assert alt["receipt_kind"] == "fixture"
     assert alt["branch_taken"] == "skill_review_pending_fallback"
-    assert alt["cancelled_window_reason"] == "profile_unverified"
+    assert alt["pending_or_cancelled_reason"] == "profile_unverified"
     assert "skill_review_pending" in cast(list[str], alt["degraded_codes"])
     assert alt["seam_present"] is True
 
@@ -210,4 +222,37 @@ def test_verify_review_profile_receipt_accepts_placeholder_command_argv_matcher(
         command_argv_matcher=lambda r, c: len(r) == len(c) and r[1] == c[1] and r[3] == c[3],
     )
     assert v_matched.state is ReviewProfileState.VERIFIED
+
+
+def test_native_kill_provenance_fails_closed_without_live_kill_and_session_id(tmp_path: Path) -> None:
+    """Native killed-session binding refuses missing ``killed_while_alive`` or empty ``claude_session_id``."""
+    import pytest
+
+    from scripts.rehearse_m2 import _execute_killed_session_review
+
+    for bad_meta in (
+        {"os_pid": 1234, "saw_prepare_before_kill": False, "killed_while_alive": True, "claude_session_id": "sid-1"},
+        {"os_pid": 1234, "saw_prepare_before_kill": True, "killed_while_alive": False, "claude_session_id": "sid-1"},
+        {"os_pid": 1234, "saw_prepare_before_kill": True, "killed_while_alive": True, "claude_session_id": ""},
+    ):
+        with pytest.raises(AssertionError):
+            _execute_killed_session_review(
+                data_root=tmp_path,
+                store_db=tmp_path / "brain.db",
+                cfg=cast(Any, None),
+                hooks=cast(Any, None),
+                os_=cast(Any, None),
+                clock=cast(Any, None),
+                mono=cast(Any, None),
+                ws_x=cast(Any, None),
+                repo_x=tmp_path,
+                cred_claude=cast(Any, None),
+                c_dig="sha256:0",
+                host_ver="2.1.337",
+                rcpt=cast(Any, None),
+                kill_task_id="t-1",
+                kill_meta=cast(Any, bad_meta),
+                prof_claude_x=tmp_path / "p.json",
+                python_exe=tmp_path / "python.exe",
+            )
 
