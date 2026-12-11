@@ -807,6 +807,44 @@ def test_f08_quota_rollover_midflight_reduction_restore_lock_and_retry(trusted_t
         out2 = svc.execute_review_job(job_id=jid2)
         assert out2.window_status == "succeeded_draft" and runner.calls == 2
 
+        # Mid-flight quota reduction/disablement blocks execution before launch with 0 spawns
+        rt_mid, c_mid, cr_mid, ws_mid, _sm, tid_mid, _em, rc_mid, svc_mid = _setup_review_case(
+            trusted_tmp / "q_mid_disable",
+            runner=SpyReviewRunner([SpyRunnerStep(_draft_output("Should Not Run"))]),
+            max_reviews_per_day=5,
+        )
+        try:
+            jid_mid = _admit_manual(rt_mid, c_mid, cr_mid, ws_mid, tid_mid, rc_mid)
+            rt_mid.policy.set_skill_review_quota_config(
+                owner_id="dan", repo_id=ws_mid.repo_id, enabled=False, max_reviews_per_day=0
+            )
+            out_mid = svc_mid.execute_review_job(job_id=jid_mid)
+            assert out_mid.spawned is False and out_mid.window_status == "cancelled"
+        finally:
+            rt_mid.close()
+
+        # Retry without live reservation (reservation released) MUST fail closed with 0 spawns
+        rt_nr, c_nr, cr_nr, ws_nr, _sn, tid_nr, _en, rc_nr, svc_nr = _setup_review_case(
+            trusted_tmp / "q_no_live_res",
+            runner=SpyReviewRunner([SpyRunnerStep(_draft_output("No Res Retry"))]),
+            max_reviews_per_day=5,
+        )
+        try:
+            jid_nr = _admit_manual(rt_nr, c_nr, cr_nr, ws_nr, tid_nr, rc_nr)
+            inv_nr = rt_nr.policy.read_skill_review_invocation(job_id=jid_nr, attempt=1)
+            assert inv_nr is not None
+            rt_nr.policy.settle_skill_review_invocation(
+                invocation_id=inv_nr.invocation_id,
+                counted=False,
+                spawned=False,
+                cost_usd="unknown",
+                now=c_nr.now(),
+            )
+            out_nr = svc_nr.execute_review_job(job_id=jid_nr)
+            assert out_nr.spawned is False
+        finally:
+            rt_nr.close()
+
         pol_bkp = create_policy_backup(rt.policy, rt.os_, clock.now())
         sid = rt.store.store_id
         rt.close()

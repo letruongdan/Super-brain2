@@ -8,12 +8,14 @@ import datetime as dt
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+import superbrain.composition.daemon_entry as daemon_entry
+import superbrain.composition.review_cli_entry as review_cli_entry
 from scripts._m2_helpers import generate_ssh_operator_key, sign_approval_with_ssh_keygen
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.tls_material import create_store_tls
@@ -21,7 +23,6 @@ from superbrain.application.approvals import OperatorService
 from superbrain.application.skill_promotion import SkillPromotionService
 from superbrain.application.skills import SkillService
 from superbrain.cli_api.loopback import LoopbackClient
-from superbrain.composition import daemon_entry, review_cli_entry
 from superbrain.composition._daemon_handoff_factory import (
     build_default_handoff_domain,
     build_default_skill_promotion_service,
@@ -33,6 +34,7 @@ from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
     ApprovalAction,
     ApprovalChannel,
+    ApprovalMessage,
     RiskLevel,
 )
 from superbrain.core.errors import BrainError, ErrorCode
@@ -314,7 +316,7 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     """F11: real review CLI handles list/show/approve/reject for skill_promote & prepare_task warns dormant pin."""
-    clock = FakeClock(_PAST_NOW)
+    clock = FakeClock(dt.datetime(2026, 9, 10, 12, 0, 0, tzinfo=dt.UTC))
     adapters = os_adapters(clock=clock)
     root = trusted_tmp / "f11_root"
     tls_dir = trusted_tmp / "f11_tls"
@@ -328,16 +330,11 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
             .fingerprint.recipient_profile,
         )
         cred_cli = seed_principal_and_credential(rt.policy, owner_id=_OWNER, harness_id=CLI_HARNESS_ID, machine_id="m1")
-        rt.policy.enroll_first_signer(ssh_key.enrollment)
+        signer_f11 = rt.policy.enroll_first_signer(ssh_key.enrollment)
         skills = SkillStore(rt.store, rt.policy)
         ref_a = _seed_owner_variant(
             rt, skills, clock, skill_id="sk-f11-a", family_id="fam-f11", variant_key="var-a",
             title="F11 Deterministic Pin Skill", principal_id=cred_w.principal.principal_id,
-        )
-        clock.advance(dt.timedelta(seconds=5))
-        ref_b = _seed_owner_variant(
-            rt, skills, clock, skill_id="sk-f11-b", family_id="fam-f11", variant_key="var-b",
-            title="F11 Alt Variant", principal_id=cred_w.principal.principal_id,
         )
         skills.pin_family(
             repo_id=ws_x.repo_id, family_id="fam-f11", ref=ref_a, owner_id=_OWNER,
@@ -346,21 +343,42 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
         )
         promo = build_default_skill_promotion_service(rt=rt, clock=clock)
         assert promo is not None
+        # Sweep fam-f11 var-a dormant BEFORE creating CLI merge sources so fam-f11-cli stays active
+        t_dorm = clock.now() + dt.timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 1)
+        swept = promo.sweep_dormant_variants(owner_id=_OWNER, now=t_dorm, config=DormantThresholdConfig())
+        assert ref_a in swept
+        clock.set(t_dorm + dt.timedelta(seconds=5))
+        ref_cli_1 = _seed_owner_variant(
+            rt, skills, clock, skill_id="sk-f11-cli-1", family_id="fam-f11-cli", variant_key="var-a",
+            title="F11 CLI Merge Source 1", principal_id=cred_w.principal.principal_id,
+        )
+        clock.advance(dt.timedelta(seconds=2))
+        ref_cli_2 = _seed_owner_variant(
+            rt, skills, clock, skill_id="sk-f11-cli-2", family_id="fam-f11-cli", variant_key="var-b",
+            title="F11 CLI Merge Source 2", principal_id=cred_w.principal.principal_id,
+        )
         prop = promo.propose_variant_merge(
             actor=cred_cli.principal,
             proposal_id="merge-f11-1",
             owner_id=_OWNER,
-            group_id="fam-f11",
-            variant_a_ref=ref_a,
-            variant_b_ref=ref_b,
-            new_skill_id="sk-f11-merged",
-            new_variant_id="var-merged",
+            group_id="fam-f11-cli",
+            variant_a_ref=ref_cli_1,
+            variant_b_ref=ref_cli_2,
+            new_skill_id="sk-f11-merged-1",
+            new_variant_id="var-merged-1",
             merged_resources=(PromotionSkillResource("SKILL.md", b"# Merged F11\nSafe merged guide.\n"),),
         )
-        # Sweep var-a dormant BEFORE daemon launch and test real prepare_task warning twin
-        t_dorm = clock.now() + dt.timedelta(days=DEFAULT_DORMANT_IDLE_DAYS + 1)
-        swept = promo.sweep_dormant_variants(owner_id=_OWNER, now=t_dorm, config=DormantThresholdConfig())
-        assert ref_a in swept
+        prop2 = promo.propose_variant_merge(
+            actor=cred_cli.principal,
+            proposal_id="merge-f11-2",
+            owner_id=_OWNER,
+            group_id="fam-f11-cli",
+            variant_a_ref=ref_cli_1,
+            variant_b_ref=ref_cli_2,
+            new_skill_id="sk-f11-merged-2",
+            new_variant_id="var-merged-2",
+            merged_resources=(PromotionSkillResource("SKILL.md", b"# Merged F11 Alt\nReject candidate.\n"),),
+        )
         store_id = rt.store.store_id
         tls_info = create_store_tls(
             store_id,
@@ -383,7 +401,21 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
         list_out = json.loads(capfd.readouterr().out)
         pids = {p["proposal_id"] for p in list_out["data"]["proposals"]}
         m_pid = f"skill_promote.merge.{prop.proposal_id}"
-        assert m_pid in pids
+        m_pid2 = f"skill_promote.merge.{prop2.proposal_id}"
+        assert m_pid in pids and m_pid2 in pids
+
+        # Unauthorized / invalid token CLI profile rejected cleanly (exit 1)
+        unauth_tok = write_credential_file(trusted_tmp / "unauth.tok", "sb_tok_unauthorized_0000")
+        unauth_ca = write_ca_file(trusted_tmp / "unauth_ca.pem", tls_info.ca_cert_path.read_text(encoding="utf-8"))
+        unauth_prof, _ = write_client_profile_file(
+            trusted_tmp / "unauth.profile.json",
+            endpoint_path=DataRoot.at(root).endpoint_path,
+            expected_store_id=store_id,
+            ca_file=unauth_ca,
+            leaf_cert_sha256=ready.leaf_cert_sha256,
+            credential_file=unauth_tok,
+        )
+        assert review_cli_entry.main(["review", "list", "--profile", str(unauth_prof)]) == 1
 
         capfd.readouterr()
         assert review_cli_entry.main(["review", "show", m_pid, "--profile", str(prof), "--json"]) == 0
@@ -396,11 +428,7 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
             ["review", "approve", m_pid, "--profile", str(prof), "--approval-file", str(bad_appr)]
         ) == 1
 
-        # Missing approval payload on reject returns non-zero without rejecting; operator reject challenge MUST work.
-        capfd.readouterr()
-        rc_rej_pre = review_cli_entry.main(["review", "reject", m_pid, "--profile", str(prof), "--json"])
-        assert rc_rej_pre != 0
-        # Real operator challenge + reject or list check: use LoopbackClient challenge then review reject
+        # Positive canonical CLI approval twin: sign real challenge and approve via review_cli_entry.main -> rc == 0
         from superbrain.adapters.os.daemon_config import (
             read_client_ca,
             read_client_credential,
@@ -417,8 +445,38 @@ def test_f11_real_cli_and_operator_skill_promote_lifecycle_and_dormant_prepare_w
             leaf_cert_sha256=cprof.leaf_cert_sha256,
         )
         tok = read_client_credential(cprof.credential_file, adapters)
+        ch_ap = LoopbackClient().call_operator(
+            targ, "/v2/operator/proposal/approve", json.dumps({"proposal_id": m_pid}).encode("utf-8"), tok
+        )
+        assert ch_ap["ok"] is True, ch_ap
+        chal_data = cast(dict[str, JsonValue], ch_ap["data"])
+        ap_msg = ApprovalMessage.from_dict(cast(Mapping[str, JsonValue], chal_data["challenge"]))
+        ap_sig = sign_approval_with_ssh_keygen(ap_msg, ssh_key.private_key_path)
+        valid_appr = write_owner_only_bytes(
+            trusted_tmp / "valid_appr.json",
+            json.dumps(
+                {
+                    "channel": "ssh_key",
+                    "signer_id": signer_f11.signer_id,
+                    "message": ap_msg.to_dict(),
+                    "signature": base64.b64encode(ap_sig).decode("ascii"),
+                }
+            ).encode("utf-8"),
+        )
+        capfd.readouterr()
+        rc_ap = review_cli_entry.main(
+            ["review", "approve", m_pid, "--profile", str(prof), "--approval-file", str(valid_appr), "--json"]
+        )
+        assert rc_ap == 0, capfd.readouterr().err
+        ap_out = json.loads(capfd.readouterr().out)
+        assert ap_out["ok"] is True and ap_out["data"]["proposal"]["status"] == "approved"
+
+        # Missing approval payload on reject returns non-zero without rejecting; operator reject challenge MUST work.
+        capfd.readouterr()
+        rc_rej_pre = review_cli_entry.main(["review", "reject", m_pid2, "--profile", str(prof), "--json"])
+        assert rc_rej_pre != 0
         ch_resp = LoopbackClient().call_operator(
-            targ, "/v2/operator/proposal/reject", json.dumps({"proposal_id": m_pid}).encode("utf-8"), tok
+            targ, "/v2/operator/proposal/reject", json.dumps({"proposal_id": m_pid2}).encode("utf-8"), tok
         )
         assert ch_resp["ok"] is True, f"F11: skill_promote reject challenge failed: {ch_resp}"
 
