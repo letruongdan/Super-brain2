@@ -29,25 +29,25 @@ Before Streams A (`F01–F03`) and B (`F04–F10`) modify runtime wiring:
 
 | ID | Prio | Stream | Owner | Test Author | State | Oracle / Sealed Suite | RED (`5187987`) | GREEN SHA | Mutation | Reviewer Sign-off |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **F01** | P1 | A | `sp4-stream-a` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_a_o9_daemon.py` | pending | pending | pending | pending |
-| **F02** | P1 | A | `sp4-stream-a` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_a_o9_daemon.py` | pending | pending | pending | pending |
-| **F03** | P2 | A | `sp4-stream-a` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_a_o9_daemon.py` | pending | pending | pending | pending |
-| **F04** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F05** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F06** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F07** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F08** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F09** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F10** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_b_review_flow.py` | pending | pending | pending | pending |
-| **F11** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_c_promotion.py` | pending | pending | pending | pending |
-| **F12** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_c_promotion.py` | pending | pending | pending | pending |
-| **F13** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_c_promotion.py` | pending | pending | pending | pending |
-| **F14** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_c_promotion.py` | pending | pending | pending | pending |
-| **F15** | P2 | C | `sp4-stream-c` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_c_promotion.py` | pending | pending | pending | pending |
-| **F16** | P1 | D | `sp4-stream-d` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_d_m2.py` | pending | pending | pending | pending |
-| **F17** | P1 | D | `sp4-stream-d` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_d_m2.py` | pending | pending | pending | pending |
-| **F18** | P2 | D | `sp4-stream-d` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_d_m2.py` | pending | pending | pending | pending |
-| **F19** | P1 | E | `sp4-stream-e` | `sp4-test-author` | `open` (`unverified`) | `test_sp4_remed_e_gate_f19.py` | pending | pending | pending | pending |
+| **F01** | P1 | A | `sp4-stream-a` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_a_o9_daemon.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F02** | P1 | A | `sp4-stream-a` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_a_o9_daemon.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F03** | P2 | A | `sp4-stream-a` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_a_o9_daemon.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F04** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F05** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F06** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F07** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F08** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F09** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F10** | P1 | B | `sp4-stream-b` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_b_review_flow.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F11** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_c_promotion.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F12** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_c_promotion.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F13** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_c_promotion.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F14** | P1 | C | `sp4-stream-c` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_c_promotion.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F15** | P2 | C | `sp4-stream-c` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_c_promotion.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F16** | P1 | D | `sp4-stream-d` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_d_m2.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F17** | P1 | D | `sp4-stream-d` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_d_m2.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F18** | P2 | D | `sp4-stream-d` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_d_m2.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
+| **F19** | P1 | E | `sp4-stream-e` | `sp4-test-author` | `red_sealed` | `test_sp4_remed_e_gate_f19.py` | `da4610f6` (RED on `5187987`) | pending | pending | pending |
 
 ---
 
@@ -55,7 +55,7 @@ Before Streams A (`F01–F03`) and B (`F04–F10`) modify runtime wiring:
 
 - Seal tool: `C:/Users/letru/.agents/skills/bug-proof-testing/scripts/test_lock.py`
 - Manifest output path (outside repo inputs): `C:/Users/letru/.gemini/antigravity/brain/c3b9a06f-88c1-428c-8aa7-b2fc16923deb/scratch/sp4-remediation-test-seal.json`
-- Retained digest (`reviewer`): *pending Step 0–1 oracle seal*
+- Retained digest (`sp4-reviewer` `#546`): `sha256:b95cf6581b5184b3efc7c9e5501613019d59e534ce1c881098e97130446b8b6b` (`310` files, `selectors: ["pyproject.toml", "tests"]`)
 
 ---
 
