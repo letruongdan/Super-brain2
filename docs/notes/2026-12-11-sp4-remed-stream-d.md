@@ -223,3 +223,59 @@ Every M2 delivery-and-acknowledgment gate must verify the complete correlated tu
   - `M5` (`m5_f18_ack_events_limit1` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (conflicting second `read_ack` row masked by `LIMIT 1`).
   - `M6` (`m6_f18_ack_events_singleton_fallback` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (omitted `ack_events` fallback).
   - `M7` (`m7_f18_skip_usage_epoch` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (`test_f18`).
+
+---
+
+## Step 5 Addendum (`#728` — Criterion 5a Mid-Task Kill Driver & Idempotent MCP Retry, `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`)
+
+### Finding Summary (`#728`)
+
+During live Step 5 Windows native M2 execution on `sp4_review_promotion`, `run_claude_kill_mid_task` in `scripts/_m2_helpers.py` armed `saw_prepare` by substring matching `"mcp__superbrain__prepare_task" in line` and `'"tool_result"' in line`. Because Claude Code `stream-json` emits `"tools": [..., "mcp__superbrain__prepare_task", ...]` in line 1 (`type="system"`, `subtype="init"`), calling `Read` on `state.json` before `prepare_task` fired the mid-task kill prematurely on an unrelated `Read` `tool_result` with `prepare_task` never invoked. Separately, under Windows native load, idempotent `McpStdioClient.call_tool` invocations in `rehearse_m2.py` could receive transient `deadline_exceeded` followed immediately by `in_progress` while the loopback reservation remained active.
+
+### 1. Invariant
+
+A live mid-task kill signal must only fire after observing an authenticated, non-error JSON `tool_result` correlated by `tool_use_id` to an issued `prepare_task` `tool_use` with a positive payload identifier, and any automated retry of an IPC/MCP tool call must require a non-empty caller-supplied idempotency key and limit retries strictly to transient in-flight/deadline codes.
+
+### 2. Sibling Sweep
+
+- **All Claude/Codex host parsers & drivers (`scripts/_m2_helpers.py`):** Checked `run_claude_kill_mid_task`, `_parse_claude_stream_json`, `run_claude_mcp_task`, and `run_codex_mcp_task`. Extracted shared `_extract_claude_stream_event_fields`, `_iter_tool_result_payload_dicts`, `_is_valid_prepare_task_tool_result`, `ClaudePrepareKillTracker`, and `_build_claude_mcp_cmd` so `_parse_claude_stream_json` and `run_claude_kill_mid_task` decode `stream-json` identically; `run_codex_mcp_task` and `_parse_codex_jsonl` parse `item.completed` (`type="mcp_tool_call"`) directly without substring matching and turned out fine.
+- **All Criterion 5a & fallback MCP callers (`scripts/rehearse_m2.py`):** Checked Criterion 5a prompt in `run_m2_rehearsal` (hardened to require `prepare_task` strictly before `Read` + wait) and `_verify_pending_fallback_seam` (`assert p_fb["ok"] is True, p_fb` added so failed `prepare_task` raises immediately instead of proceeding to an unrelated `get_artifact` error). Checked `McpStdioClient.call_tool` retry gating across all `rehearse_m2.py` callers: retries (`0.5s, 1.0s, 2.0s, 4.0s`) trigger only when `idempotency_key` is a non-empty `str` and `error.code in {"deadline_exceeded", "in_progress"}`; non-idempotent calls (`backoffs_s = ()`) and non-transient error codes fail closed after attempt 1.
+- **Daemon/src isolation:** Verified `src/` and `tests/` were not modified; `.verification/task9-seal.json` (`334` files) differs solely on `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py`, requiring `[reseal-authorized]` review sign-off.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Mid-task kill executes only after `assert proc.poll() is None` following structured `tool_use_id` + `delivery_id` correlation; if `prepare_task` never succeeds, helper cleans up the process and raises structured diagnostics (`rc`, `events`, `tool_uses`, `tool_results`). |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness driver (`_m2_helpers.py` / `rehearse_m2.py`) does not store persistent state or touch migrations/restore epochs (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_parse_claude_stream_json` preserves its exact return dictionary shape (`session_id`, `tool_uses`, `tool_results`, `final_result`); `ClaudePrepareKillTracker` uses schema-tolerant text/JSON extraction (`delivery_id` top-level or `data.delivery_id`). |
+| 4 | Every path to the same invariant | fixed here | Unified `stream-json` line extraction in `_extract_claude_stream_event_fields` across both `_parse_claude_stream_json` and `ClaudePrepareKillTracker`; enforced strict `idempotency_key` + transient-code gating uniformly in `McpStdioClient.call_tool`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Widened `run_claude_kill_mid_task` bounded wait (`timeout_s=90.0`) and `run_claude_mcp_task` (`timeout_s=180.0`) while guaranteeing `proc.kill()` + `proc.wait(timeout=10)` on both success and failure/timeout exit paths. |
+| 6 | Authority, identity and scope | holds | `_is_valid_prepare_task_tool_result` rejects `is_error=True`, `ok=False`, non-null `error`, missing `delivery_id`, or unlinked `tool_use_id`s; `McpStdioClient` refuses retries unless an explicit non-empty `idempotency_key` is present. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Unrecognized JSON lines, banner `"init"` tools, non-`prepare_task` tool calls (`Read`), and unparseable `tool_result` payloads return `False`; bounded retry exits fail-closed after 4 backoffs with original `parsed` error intact. |
+| 8 | What actually left, and to whom | holds | Receipts retain only sanitized `pre_kill_tool_uses` and stream metadata (`captured_events_count`, `claude_session_id`, `task_id`); failure diagnostics record event counts and tool names/IDs without private local paths or secrets. |
+| 9 | The world outside the daemon | fixed here | Accounted for real `claude.EXE` Windows stream buffering, tool-ordering variance (hardened Criterion 5a prompt), and transient daemon loopback deadline contention (`DEADLINE_EXCEEDED` -> `IN_PROGRESS`) under real subprocess load. |
+| 10 | Evidence and oracles | fixed here | Verified against real live Windows native M2 dry-run (`passed=true`, `saw_prepare_before_kill=true`, `killed_while_alive=true`, `criterion5_verified=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`), dual-Python `19 passed`, synthetic stream-json + retry controls, and `3/3` killed behavioral mutants (`rc=1`). |
+| 11 | The document agrees with itself | fixed here | Updated ledger notes match committed driver behavior at `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c` verbatim (`skill_review_pending_fallback` branch semantics, timeouts, and seal status). |
+
+### Verification Summary (`CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`)
+
+- **Test Seal (`v9` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Task 9 Seal Scope (`.verification/task9-seal.json`, `334` files):** Differs solely on Stream D-owned `scripts/_m2_helpers.py` (`sha256:458c9defcbe6f... -> sha256:cae79829b0dac...`) and `scripts/rehearse_m2.py` (`sha256:53bc4a03096d7... -> sha256:818ed99eb872c...`); `[reseal-authorized]` requested on review pass.
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Live Windows Native M2 Dry-Run (`rehearse_m2.py --mode native --owner-approved`, `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`):**
+  - `passed=true`, `receipt_kind="native"`, `live_layer2_verified=true`, `used_default_daemon_config=true`
+  - `read_ack_verified={"repo_x": true, "repo_y": true}`
+  - `criterion5_verified=true`: `saw_prepare_before_kill=true`, `killed_while_alive=true`, `captured_events_count=11`, `pre_kill_tool_uses=[mcp__superbrain__prepare_task]`, `branch_taken="skill_review_pending_fallback"`, `window_status=null`, `0` secret/private-path leaks.
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.93s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 118.44s (0:01:58)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`3/3` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: `ClaudePrepareKillTracker` fires solely at valid `prepare_task` `tool_result` (ignores `system/init` tools banner, `Read` `tool_result`, and `ok=False` `prepare_task` `tool_result`); `McpStdioClient.call_tool` retries transient `deadline_exceeded`/`in_progress` only when `idempotency_key` is non-empty.
+  - `m_substring_init_plus_read`: **Killed (`rc=1`)**
+  - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
+  - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
+
