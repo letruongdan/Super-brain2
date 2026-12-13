@@ -39,6 +39,8 @@ def _setup_native_context_inputs(
     receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
     auth_token: str = "sk-or-v1-remed-m2-native-0001",
     model_name: str = "z-ai/glm-5.3-flash",
+    approve_build_digest: bool = True,
+    unset_accepted_build_digests: bool = False,
 ) -> tuple[FakeClock, Any, Path, ReviewHostReceipt, Path]:
     clock = FakeClock(dt.datetime(2026, 12, 10, 14, 0, 0, tzinfo=dt.UTC))
     os_ = os_adapters(clock=clock)
@@ -88,6 +90,12 @@ def _setup_native_context_inputs(
     monkeypatch.setenv("USERPROFILE", str(home_dir))
     monkeypatch.setenv("HOME", str(home_dir))
     monkeypatch.setenv("OPENROUTER_API_KEY", auth_token)
+    if unset_accepted_build_digests:
+        monkeypatch.delenv("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", raising=False)
+    elif approve_build_digest:
+        monkeypatch.setenv("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", rcpt_custom.build_digest)
+    else:
+        monkeypatch.setenv("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", digest_bytes(b"other-unapproved-build"))
     monkeypatch.setattr(m2_helpers, "find_host_executable", lambda name: exe_path if name == "claude" else None)
     monkeypatch.setattr(
         m2_helpers,
@@ -137,6 +145,22 @@ def test_f16_m2_native_observer_config_separation_and_fixture_controls(
     with pytest.raises((BrainError, RuntimeError, ValueError)):
         m2_helpers.build_native_o9_review_context(
             work_dir=w_ttl, repo_root=repo_ttl, clock=c_ttl, os_=o_ttl
+        )
+
+    c_bld, o_bld, w_bld, _r_bld, repo_bld = _setup_native_context_inputs(
+        trusted_tmp / "bad_bld_unset", monkeypatch, unset_accepted_build_digests=True
+    )
+    with pytest.raises((BrainError, RuntimeError, ValueError)):
+        m2_helpers.build_native_o9_review_context(
+            work_dir=w_bld, repo_root=repo_bld, clock=c_bld, os_=o_bld
+        )
+
+    c_unapp, o_unapp, w_unapp, _r_unapp, repo_unapp = _setup_native_context_inputs(
+        trusted_tmp / "bad_bld_unapproved", monkeypatch, approve_build_digest=False
+    )
+    with pytest.raises((BrainError, RuntimeError, ValueError)):
+        m2_helpers.build_native_o9_review_context(
+            work_dir=w_unapp, repo_root=repo_unapp, clock=c_unapp, os_=o_unapp
         )
     _ = rcpt_ok
 
