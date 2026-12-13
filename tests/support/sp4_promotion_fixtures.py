@@ -9,20 +9,24 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import shutil
 import sqlite3
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar, cast
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from superbrain.adapters.os import os_adapters
 from superbrain.application._skill_promotion_eval import has_restricted_skill_lineage
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.application.skill_promotion import SkillPromotionService
 from superbrain.application.skills import SkillService
+from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.core._kernel_approval import (
     APPROVAL_TTL,
     CLI_HARNESS_ID,
@@ -74,14 +78,27 @@ from superbrain.domain.skills.promotion import (
     skill_ref_digest,
 )
 from superbrain.ports.skills import SkillDefaultProposalRecord
+from superbrain.storage import _policy_approvals as approvals
+from superbrain.storage._policy_skills_schema import (
+    check_dr_lock_rows,
+    query_dr_locks,
+    query_skill_revocations,
+)
 from superbrain.storage._restore_epoch import read_restore_epoch, write_restore_epoch
-from superbrain.storage._skill_models import DORMANT_COLS
+from superbrain.storage._skill_models import DORMANT_COLS, read_owner_default_variant_sql
 from superbrain.storage._skill_ops import insert_revision_and_update_head
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage._skill_usage_store import record_skill_usage_event_in_db
+from superbrain.storage.cas import HOLDERS_TABLE, blob_path
 from superbrain.storage.handoffs import HandoffStore
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.kinds import RetentionClass
+from superbrain.storage.layout import DataRoot, prepare_data_root, secure_subdirectories
+from superbrain.storage.policy_store import PolicyStore
+from superbrain.storage.runtime import Runtime
 from superbrain.storage.skills import SkillStore
+from superbrain.storage.store import Store
+from superbrain.storage.writer import acquire_writer
 from tests.support._sp4_runtime_proxies import (
     BatchPromotionResult,
     EdSshVerifier,
@@ -122,6 +139,9 @@ from tests.support.inc2_transport import make_trusted_test_dir
 SP4_PROMOTION_SCOPE: Literal["runtime"] = "runtime"
 _OPEN_STORES: list[RuntimePromotionStore] = []
 _CREATED_DIRS: list[Path] = []
+_DATASET_TEMPLATE_LOCK = threading.RLock()
+_DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
+_T_DS = TypeVar("_T_DS")
 
 
 @atexit.register
@@ -336,6 +356,107 @@ class _ProxyDictView(dict[object, object]):
 _T_NOW = TypeVar("_T_NOW")
 
 
+@dataclass(frozen=True)
+class _StoreTemplateSnapshot:
+    now: datetime
+    restore_epoch: int
+    default_threshold_config: DefaultThresholdConfig
+    revoked_evidence_ids: tuple[str, ...]
+    evidences_meta: dict[str, EvidenceRecord]
+    skill_meta: dict[SkillRef, tuple[str, LineageSet, tuple[str, ...], tuple[SkillRef, ...], int, str]]
+    extra_lineage: dict[SkillRef, LineageSet]
+    checkout_ids: frozenset[str]
+    deliveries_meta: dict[str, tuple[str, str, str, tuple[SkillRef, ...]]]
+    issued_receipts: dict[str, ServedReceiptRecord]
+    dormancy_refreshed_receipts: frozenset[str]
+    usage_events: tuple[SkillUsageEvent, ...]
+    consumed_project_ack_receipts: frozenset[str]
+    consumed_project_ack_ids: frozenset[str]
+    authenticated_usage_indices: frozenset[int]
+    admitted_owner_delivery_indices: frozenset[int]
+    recorded_usage_event_keys: frozenset[tuple[str, str, str, str]]
+    delivery_seq: int
+    receipt_seq: int
+
+
+@dataclass(frozen=True)
+class _PromotionDatasetTemplate:
+    tpl_dir: Path
+    owner_id: str
+    trust_generation: int
+    snapshot: _StoreTemplateSnapshot
+    payload: object
+
+
+def _copy_cas_tree(src_cas: Path, dst_cas: Path) -> None:
+    if not src_cas.is_dir():
+        return
+    for shard in src_cas.iterdir():
+        if shard.is_dir():
+            dst_shard = dst_cas / shard.name
+            dst_shard.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                os.chmod(dst_shard, 0o700)
+            for blob in shard.iterdir():
+                if blob.is_file():
+                    dst_blob = dst_shard / blob.name
+                    shutil.copyfile(blob, dst_blob)
+                    if os.name != "nt":
+                        os.chmod(dst_blob, 0o600)
+
+
+class _SecureFilePort(Protocol):
+    def secure_file(self, path: Path) -> None: ...
+
+
+def _rotate_store_identity_and_checkpoint(
+    root: DataRoot,
+    perms: _SecureFilePort,
+    *,
+    rotate_ids: bool,
+    checkpoint: bool,
+) -> str | None:
+    """Assign a fresh ``store_id`` and ``request_digest_key`` on closed DBs and/or checkpoint WAL."""
+    new_sid = new_id() if rotate_ids else None
+    for db_p in (root.policy_db, root.store_db):
+        conn = sqlite3.connect(db_p, timeout=5.0)
+        try:
+            if not checkpoint:
+                conn.execute("PRAGMA synchronous = OFF")
+            if new_sid is not None:
+                cur = conn.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (new_sid,))
+                assert cur.rowcount == 1
+                if db_p == root.policy_db:
+                    has_digest_key = (
+                        conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_digest_key'"
+                        ).fetchone()
+                        is not None
+                    )
+                    if has_digest_key:
+                        cur_k = conn.execute(
+                            "UPDATE request_digest_key SET id = ?, key_bytes = ?",
+                            (new_id(), os.urandom(32)),
+                        )
+                        assert cur_k.rowcount == 1
+                conn.commit()
+            if checkpoint:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("PRAGMA journal_mode = DELETE")
+        finally:
+            conn.close()
+        assert not os.path.lexists(str(db_p) + "-wal")
+        assert not os.path.lexists(str(db_p) + "-shm")
+        perms.secure_file(db_p)
+    if os.path.lexists(root.restore_epoch_path):
+        perms.secure_file(root.restore_epoch_path)
+    return new_sid
+
+
+def _checkpoint_closed_template_dbs(root: DataRoot) -> None:
+    _rotate_store_identity_and_checkpoint(root, os_adapters().permissions, rotate_ids=False, checkpoint=True)
+
+
 def _with_now_ctx(clock: FakeClock, now: datetime, fn: Callable[[], _T_NOW]) -> _T_NOW:
     prev = clock.now()
     clock.set(now)
@@ -437,6 +558,142 @@ class RuntimePromotionStore:
         self.evidences = LiveEvidencesProxy(self.rt, self._evidences_meta, self.add_evidence)
         _OPEN_STORES.append(self)
 
+    def _init_runtime_proxies(self) -> None:
+        self.skill_store = SkillStore(self.rt.store, self.rt.policy)
+        self.handoffs = HandoffStore(self.rt.store, self.rt.policy)
+        self.ssh_verifier = EdSshVerifier()
+        self.skill_service = SkillService(skills=self.skill_store, policy=self.rt.policy, clock=self.clock)
+        self._restrictions = LiveRestrictions(
+            policy=self.rt.policy,
+            revoked_evidence_ids=self.revoked_evidence_ids,
+            get_evidences=lambda: self._evidences_meta,
+            extra_lineage=self._extra_lineage,
+        )
+        self.promotion_service = SkillPromotionService(
+            store=self.rt.store,
+            skills=self.skill_store,
+            policy=self.rt.policy,
+            clock=self.clock,
+            ssh_verifier=self.ssh_verifier,
+            restrictions=self._restrictions,
+            default_threshold_policy=self.default_threshold_config,
+        )
+        self.consumed_nonces = LiveNonceSet(self.rt.policy, self.clock.now)
+        self.quarantined_digests = LiveQuarantineSet(self.rt.policy)
+        self.revoked_skill_refs = LiveRevokedRefsProxy(self.rt.policy)
+        self.revoked_skill_digests = LiveRevokedDigestsProxy(self.rt.policy, self.clock.now)
+        self.deliveries = LiveDeliveriesProxy(self.rt, self.skill_store, self._deliveries_meta, self.clock.now)
+        self.issued_served_receipts = LiveReceiptsProxy(self.rt, self._issued_receipts)
+        self.repo_policies = LiveRepoPoliciesProxy(self.rt.policy, self.clock.now)
+        self.signers = LiveSignersProxy(self.rt.policy)
+        self.merge_proposals = LiveMergeProposalsProxy(self.rt, self.clock.now)
+        self.skills = LiveSkillsProxy(
+            self.rt,
+            self.skill_store,
+            self.clock.now,
+            self._skill_meta,
+            lambda r, **kw: self.add_skill(r, **kw),
+        )
+        self.evidences = LiveEvidencesProxy(self.rt, self._evidences_meta, self.add_evidence)
+
+    @classmethod
+    def _from_cloned_template(cls, tpl: _PromotionDatasetTemplate) -> RuntimePromotionStore:
+        snap = tpl.snapshot
+        clock = FakeClock(snap.now)
+        adapters = os_adapters(clock=clock)
+        root_dir = make_trusted_test_dir("sp4-promo")
+        _CREATED_DIRS.append(root_dir)
+        tpl_root = DataRoot.at(tpl.tpl_dir)
+        data_root = prepare_data_root(root_dir, adapters)
+        lease = acquire_writer(data_root, adapters)
+        handlers, kinds_obj = kernel_store_extensions()
+        policy: PolicyStore | None = None
+        store: Store | None = None
+        try:
+            secure_subdirectories(data_root, lease, adapters)
+            shutil.copyfile(tpl_root.policy_db, data_root.policy_db)
+            shutil.copyfile(tpl_root.store_db, data_root.store_db)
+            if os.path.lexists(tpl_root.restore_epoch_path):
+                shutil.copyfile(tpl_root.restore_epoch_path, data_root.restore_epoch_path)
+            _rotate_store_identity_and_checkpoint(
+                data_root, adapters.permissions, rotate_ids=True, checkpoint=False
+            )
+            _copy_cas_tree(tpl_root.cas_dir, data_root.cas_dir)
+            policy = PolicyStore.open(data_root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
+            store = Store.open(
+                data_root, lease, adapters, policy, handlers, kinds_obj, migrations=KERNEL_STORE_MIGRATIONS
+            )
+            policy.mark_store_published()
+        except BaseException as err:
+            try:
+                if store is not None and not store.closed:
+                    store.close()
+            except BrainError as cleanup:
+                err.add_note(f"closing the store after the failure also failed: {cleanup}")
+            try:
+                if policy is not None and not policy.closed:
+                    policy.close()
+            except BrainError as cleanup:
+                err.add_note(f"closing the policy store after the failure also failed: {cleanup}")
+            finally:
+                if lease.open_handles():
+                    err.add_note(f"the writer lock stays held: {sorted(lease.open_handles())} could not be closed")
+                else:
+                    lease.release()
+            raise
+
+        inst = cls.__new__(cls)
+        inst.owner_id = tpl.owner_id
+        inst.clock = clock
+        inst.adapters = adapters
+        inst.root_dir = root_dir
+        inst.rt = Runtime(root=data_root, lease=lease, policy=policy, store=store, os_=adapters)
+        inst.store_id = inst.rt.store.store_id
+        inst.revoked_evidence_ids = set(snap.revoked_evidence_ids)
+        inst._evidences_meta = dict(snap.evidences_meta)
+        inst._skill_meta = dict(snap.skill_meta)
+        inst._extra_lineage = dict(snap.extra_lineage)
+        inst.default_threshold_config = snap.default_threshold_config
+        inst._checkout_ids = set(snap.checkout_ids)
+        inst._deliveries_meta = dict(snap.deliveries_meta)
+        inst._issued_receipts = dict(snap.issued_receipts)
+        inst._dormancy_refreshed_receipts = set(snap.dormancy_refreshed_receipts)
+        inst._usage_events = list(snap.usage_events)
+        inst._consumed_project_ack_receipts = set(snap.consumed_project_ack_receipts)
+        inst._consumed_project_ack_ids = set(snap.consumed_project_ack_ids)
+        inst._authenticated_usage_indices = set(snap.authenticated_usage_indices)
+        inst._admitted_owner_delivery_indices = set(snap.admitted_owner_delivery_indices)
+        inst._recorded_usage_event_keys = set(snap.recorded_usage_event_keys)
+        inst._delivery_seq = snap.delivery_seq
+        inst._receipt_seq = snap.receipt_seq
+        inst._closed = False
+        inst._init_runtime_proxies()
+        _OPEN_STORES.append(inst)
+        return inst
+
+    def _capture_template_snapshot(self) -> _StoreTemplateSnapshot:
+        return _StoreTemplateSnapshot(
+            now=self.clock.now(),
+            restore_epoch=self.restore_epoch,
+            default_threshold_config=self.default_threshold_config,
+            revoked_evidence_ids=tuple(sorted(self.revoked_evidence_ids)),
+            evidences_meta=dict(self._evidences_meta),
+            skill_meta=dict(self._skill_meta),
+            extra_lineage=dict(self._extra_lineage),
+            checkout_ids=frozenset(self._checkout_ids),
+            deliveries_meta=dict(self._deliveries_meta),
+            issued_receipts=dict(self._issued_receipts),
+            dormancy_refreshed_receipts=frozenset(self._dormancy_refreshed_receipts),
+            usage_events=tuple(self._usage_events),
+            consumed_project_ack_receipts=frozenset(self._consumed_project_ack_receipts),
+            consumed_project_ack_ids=frozenset(self._consumed_project_ack_ids),
+            authenticated_usage_indices=frozenset(self._authenticated_usage_indices),
+            admitted_owner_delivery_indices=frozenset(self._admitted_owner_delivery_indices),
+            recorded_usage_event_keys=frozenset(self._recorded_usage_event_keys),
+            delivery_seq=self._delivery_seq,
+            receipt_seq=self._receipt_seq,
+        )
+
     def close(self) -> None:
         if not self._closed:
             self._closed = True
@@ -523,8 +780,6 @@ class RuntimePromotionStore:
 
     @property
     def project_heads(self) -> dict[tuple[str, str, str, str], SkillRef]:
-        rows = self.skill_store.list_heads_in_scope(owner_id=self.owner_id, repo_id="")
-        _ = rows
         conn = sqlite3.connect(self.rt.store.root.store_db)
         try:
             res = conn.execute(
@@ -1033,16 +1288,20 @@ class RuntimePromotionStore:
             return True
         if any(self.rt.policy.is_quarantined(r.digest) for r in rev.resources):
             return True
-        return self._restrictions.has_restricted_record(ref, self.skill_store) or has_restricted_skill_lineage(
-            self.skill_store, ref, restrictions=self._restrictions
-        )
+        return has_restricted_skill_lineage(self.skill_store, ref, restrictions=self._restrictions)
 
     def promotion_queue(self, owner_id: str, source_repo_id: str) -> list[SkillVersionRecord]:
         raw = self.promotion_service.promotion_queue(owner_id, source_repo_id)
         return [self.skills[ref] for ref in raw if not self._is_blocked(ref)]
 
     def prepare_task(
-        self, principal: Principal, repo_id: str, *, group_id: str | None = None
+        self,
+        principal: Principal,
+        repo_id: str,
+        *,
+        group_id: str | None = None,
+        _only_ref: SkillRef | None = None,
+        _skip_block_check: bool = False,
     ) -> list[PreparedSkillCandidate]:
         rp_map = self.repo_policies.snapshot()
         rp = rp_map.get(repo_id)
@@ -1062,9 +1321,11 @@ class RuntimePromotionStore:
         }
         out: list[PreparedSkillCandidate] = []
         for rev in res.selected_revisions:
+            if _only_ref is not None and rev.ref != _only_ref:
+                continue
             if group_id is not None and rev.family_id != group_id:
                 continue
-            if self._is_blocked(rev.ref):
+            if not _skip_block_check and self._is_blocked(rev.ref):
                 continue
             degraded: tuple[str, ...] = ("pinned_variant_dormant",) if rev.status is SkillStatus.DORMANT else ()
             out.append(
@@ -1091,15 +1352,9 @@ class RuntimePromotionStore:
             raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
         pins = self.skill_store.list_pins_for_repo(repo_id=repo_id)
         cands = self.skill_store.list_active_candidates_in_scope(owner_id=principal.owner_id, repo_id=repo_id)
-        cand_refs = {
-            c.ref
-            for c in cands
-            if (c.is_head or c.family_id in pins) and not self._is_blocked(c.ref)
-        }
-        for fam, pref in pins.items():
-            _ = fam
-            rev_p = self.skill_store.read_revision_by_ref(pref)
-            if rev_p is not None and not self._is_blocked(pref):
+        cand_refs = {c.ref for c in cands if c.is_head or c.family_id in pins}
+        for _fam, pref in pins.items():
+            if pref in skill_refs and self.skill_store.read_revision_by_ref(pref) is not None:
                 cand_refs.add(pref)
         selected_revs = []
         for ref in skill_refs:
@@ -1227,7 +1482,9 @@ class RuntimePromotionStore:
         if rev.status in {SkillStatus.PENDING_APPROVAL, SkillStatus.REJECTED}:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
         if read_mode == "delivery":
-            eligible_now = {c.skill_ref for c in self.prepare_task(principal, repo_id)}
+            eligible_now = {
+                c.skill_ref for c in self.prepare_task(principal, repo_id, _only_ref=skill_ref, _skip_block_check=True)
+            }
             if skill_ref not in eligible_now:
                 return ReadSkillResult(status="no_longer_eligible", skill_ref=skill_ref, read_mode="delivery")
         md_bytes, res_map = self.skill_store.read_revision_content(skill_ref, now=eff_now, include_resources=True)
@@ -1612,6 +1869,186 @@ class RuntimePromotionStore:
                 )
         return admitted_delivery
 
+    def seed_admitted_delivery_acks_batch(
+        self,
+        specs: Sequence[tuple[Principal, str, SkillVersionRecord, str, str, datetime, str]],
+    ) -> None:
+        """Seed N admitted owner-delivery read-acks across delivery, artifact, and usage tables in ONE txn.
+
+        Each tuple is ``(principal, repo_id, skill, event_id, task_id, observed_at, read_ack_id)``.
+        Preconditions match ``create_delivery`` + ``get_artifact(delivery)`` + ``record_usage(read_ack)``
+        for an active, unblocked OWNER skill revision on authorized repos.
+        """
+        if not specs:
+            return
+        grants = self.grants
+        rp_map = self.repo_policies.snapshot()
+        reg_map = self.registered_principals
+        pins = self.repo_pins
+        checked_skills: set[SkillRef] = set()
+        now_iso = iso_utc(self.now)
+        restore_epoch = self.restore_epoch
+        trust_generation = self.trust_generation
+        with self.rt.store.transaction() as txn:
+            for principal, repo_id, rec, event_id, task_id, observed_at, read_ack_id in specs:
+                require_opaque_id(task_id, label="task_id")
+                require_opaque_id(read_ack_id, label="read_ack_id")
+                rp = rp_map.get(repo_id)
+                if rp is None or rp.owner_id != principal.owner_id or (principal.principal_id, repo_id) not in grants:
+                    raise BrainError(ErrorCode.NOT_FOUND, "unauthorized repo access")
+                if reg_map.get(principal.principal_id) != principal:
+                    raise BrainError(ErrorCode.NOT_FOUND, "principal_not_registered")
+                if rec.ref not in checked_skills:
+                    rev = self.skill_store.read_revision_by_ref(rec.ref)
+                    if rev is None or rev.owner_id != principal.owner_id:
+                        raise BrainError(ErrorCode.NOT_FOUND, f"skill_not_found:{rec.ref.skill_id}")
+                    if rev.scope is not SkillScope.OWNER or rev.status is not SkillStatus.ACTIVE:
+                        raise BrainError(ErrorCode.INVALID_INPUT, f"skill_not_owner_active:{rec.ref.skill_id}")
+                    if self._is_blocked(rec.ref):
+                        raise BrainError(ErrorCode.INVALID_INPUT, f"skill_ref_blocked:{rec.ref.skill_id}")
+                    checked_skills.add(rec.ref)
+                if pins.get((rec.owner_id, repo_id, rec.group_id)) != rec.ref:
+                    raise BrainError(ErrorCode.INVALID_INPUT, f"skill_ref_not_nominated:{rec.ref.skill_id}")
+                ev_key = (rec.owner_id, repo_id, principal.principal_id, event_id)
+                if ev_key in self._recorded_usage_event_keys:
+                    raise BrainError(ErrorCode.INVALID_INPUT, f"duplicate_usage_event:{event_id}")
+
+                self._delivery_seq += 1
+                dlv_id = f"dlv-{self._delivery_seq}"
+                self._receipt_seq += 1
+                rcpt_id = f"rcpt-{self._receipt_seq}"
+
+                txn.db.execute(
+                    "INSERT INTO skill_deliveries (delivery_id, task_id, owner_id, repo_id, checkout_id, "
+                    "principal_id, os_name, session_ref, selector_mode, query_text, delivered_at, "
+                    "restore_epoch, trust_generation) VALUES (?, ?, ?, ?, 'chk-dlv', ?, 'win32', NULL, "
+                    "'local', '', ?, ?, ?)",
+                    (
+                        dlv_id,
+                        task_id,
+                        principal.owner_id,
+                        repo_id,
+                        principal.principal_id,
+                        now_iso,
+                        restore_epoch,
+                        trust_generation,
+                    ),
+                )
+                txn.db.execute(
+                    "INSERT INTO skill_delivery_items (delivery_id, item_order, skill_id, revision_epoch, "
+                    "revision, digest, family_id, scope, status_at_delivery, read_mode) "
+                    "VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, 'delivery')",
+                    (dlv_id, *rec.ref.as_tuple(), rec.group_id, rec.scope.value, rec.status.value),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_send_attempt (id, logical_result_id, principal_id, task_id, artifact_id, "
+                    "revision, digests_json, state, artifact_kind, revision_epoch, artifact_digest, "
+                    "delivery_id, read_mode) "
+                    "VALUES (?, ?, ?, ?, ?, ?, '[]', 'served_only', 'skill', ?, ?, ?, 'delivery')",
+                    (
+                        rcpt_id,
+                        f"get-{new_id()}",
+                        principal.principal_id,
+                        task_id,
+                        rec.ref.skill_id,
+                        rec.ref.revision,
+                        rec.ref.revision_epoch,
+                        rec.ref.digest,
+                        dlv_id,
+                    ),
+                )
+                txn.db.execute(
+                    "INSERT INTO artifact_read_ack "
+                    "(id, served_receipt_id, principal_id, task_id, revision, digests_json, "
+                    "artifact_id, revision_epoch) VALUES (?, ?, ?, ?, ?, '[]', ?, ?)",
+                    (
+                        read_ack_id,
+                        rcpt_id,
+                        principal.principal_id,
+                        task_id,
+                        rec.ref.revision,
+                        rec.ref.skill_id,
+                        rec.ref.revision_epoch,
+                    ),
+                )
+                eff_s = iso_utc(observed_at)
+                txn.db.execute(
+                    f"INSERT INTO skill_dormant_states ({DORMANT_COLS}) "
+                    "VALUES (?, ?, ?, 'active', ?, NULL, NULL, NULL, ?) "
+                    "ON CONFLICT(owner_id, group_id, variant_key) DO UPDATE SET "
+                    "last_activity_at = CASE WHEN excluded.last_activity_at > skill_dormant_states.last_activity_at "
+                    "THEN excluded.last_activity_at ELSE skill_dormant_states.last_activity_at END, "
+                    "updated_at = excluded.updated_at WHERE skill_dormant_states.status = 'active'",
+                    (rec.owner_id, rec.group_id, rec.variant_id, eff_s, eff_s),
+                )
+                det: dict[str, object] = {
+                    "channel": "mcp_delivery",
+                    "read_mode": "delivery",
+                    "outcome": "success",
+                    "task_id": task_id,
+                    "has_read_ack": True,
+                    "admitted": True,
+                    "dormant_at_record": False,
+                }
+                record_skill_usage_event_in_db(
+                    txn.db,
+                    delivery_id=dlv_id,
+                    principal_id=principal.principal_id,
+                    owner_id=rec.owner_id,
+                    repo_id=repo_id,
+                    harness_id=principal.harness_id,
+                    os_name="win32",
+                    task_id=task_id,
+                    ref=rec.ref,
+                    level="read_ack",
+                    read_mode="delivery",
+                    served_receipt_id=rcpt_id,
+                    outcome_id=event_id,
+                    local_file_excluded=False,
+                    detail=det,
+                    now=observed_at,
+                )
+
+                self._deliveries_meta[dlv_id] = (principal.principal_id, repo_id, task_id, (rec.ref,))
+                idx = len(self._usage_events)
+                self._issued_receipts[rcpt_id] = ServedReceiptRecord(
+                    served_receipt_id=rcpt_id,
+                    delivery_id=dlv_id,
+                    principal_id=principal.principal_id,
+                    repo_id=repo_id,
+                    task_id=task_id,
+                    skill_ref=rec.ref,
+                    issued_after_usage_index=idx - 1,
+                    served_at=observed_at,
+                    read_mode="delivery",
+                    issued_scope=rec.scope,
+                    issued_status=rec.status,
+                )
+                self._dormancy_refreshed_receipts.add(rcpt_id)
+                self._recorded_usage_event_keys.add(ev_key)
+                self._usage_events.append(
+                    SkillUsageEvent(
+                        event_id=event_id,
+                        owner_id=rec.owner_id,
+                        repo_id=repo_id,
+                        task_id=task_id,
+                        group_id=rec.group_id,
+                        variant_id=rec.variant_id,
+                        skill_ref=rec.ref,
+                        channel="mcp_delivery",
+                        has_served_receipt=True,
+                        has_read_ack=True,
+                        task_succeeded=True,
+                        observed_at=observed_at,
+                        served_receipt_id=rcpt_id,
+                        read_ack_id=read_ack_id,
+                        delivery_id=dlv_id,
+                        principal_id=principal.principal_id,
+                    )
+                )
+                self._authenticated_usage_indices.add(idx)
+                self._admitted_owner_delivery_indices.add(idx)
+
     def evaluate_default_switch(
         self,
         owner_id: str,
@@ -1674,7 +2111,190 @@ class RuntimePromotionStore:
         return self.skills[ref]
 
     def capture_state(self, *, repo_principals: Mapping[str, Principal]) -> PromotionStateSnapshot:
-        skill_snap = self.skills.snapshot()
+        now_iso = iso_utc(self.clock.now())
+        restore_epoch = self.restore_epoch
+        owner_heads: dict[tuple[str, str, str], SkillRef] = {}
+        project_heads: dict[tuple[str, str, str, str], SkillRef] = {}
+        owner_defaults: dict[tuple[str, str], str] = {}
+        repo_pins: dict[tuple[str, str, str], SkillRef] = {}
+        variant_activity: dict[tuple[str, str, str], datetime] = {}
+        ep_ev_rows: dict[tuple[str, str, str], tuple[str, str]] = {}
+        active_holders: set[tuple[str, str]] = set()
+
+        ident = threading.get_ident()
+        st = self.rt.store
+        pol = self.rt.policy
+        own_s = st.closed or st.in_transaction or st._owner != ident
+        own_p = pol.closed or pol._owner != ident or pol._db.in_transaction
+        s_conn = sqlite3.connect(st.root.store_db) if own_s else st._db
+        p_conn = sqlite3.connect(pol.root.policy_db) if own_p else pol._db
+        try:
+            skill_snap = (
+                self.skills._all(conn=s_conn, p_conn=p_conn)
+                if type(self.skills).snapshot is LiveSkillsProxy.snapshot
+                else self.skills.snapshot()
+            )
+            merge_proposals = (
+                self.merge_proposals._all(conn=s_conn)
+                if type(self.merge_proposals).snapshot is LiveMergeProposalsProxy.snapshot
+                else self.merge_proposals.snapshot()
+            )
+            s_tables = {
+                str(r[0])
+                for r in s_conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
+            if "skill_heads" in s_tables:
+                oh_rows = s_conn.execute(
+                    "SELECT r.owner_id, h.family_id, h.variant_key, h.head_skill_id, "
+                    "h.head_revision_epoch, h.head_revision, h.head_digest "
+                    "FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
+                    "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
+                    "AND r.digest = h.head_digest "
+                    "WHERE h.scope = 'owner' AND h.repo_key = '' AND r.owner_id = ?",
+                    (self.owner_id,),
+                ).fetchall()
+                owner_heads = {
+                    (str(r[0]), str(r[1]), str(r[2])): SkillRef(str(r[3]), int(r[4]), int(r[5]), str(r[6]))
+                    for r in oh_rows
+                }
+                if "skill_revisions" in s_tables:
+                    ph_rows = s_conn.execute(
+                        "SELECT r.owner_id, h.repo_key, h.family_id, h.variant_key, "
+                        "h.head_skill_id, h.head_revision_epoch, h.head_revision, h.head_digest "
+                        "FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
+                        "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
+                        "AND r.digest = h.head_digest "
+                        "WHERE h.scope = 'project' AND h.head_status != 'pending_approval'"
+                    ).fetchall()
+                    project_heads = {
+                        (str(r[0]), str(r[1]), str(r[2]), str(r[3])): SkillRef(
+                            str(r[4]), int(r[5]), int(r[6]), str(r[7])
+                        )
+                        for r in ph_rows
+                    }
+            fams = {k[1] for k in owner_heads}
+            if "skill_default_proposals" in s_tables:
+                for (g,) in s_conn.execute(
+                    "SELECT DISTINCT group_id FROM skill_default_proposals WHERE owner_id = ?", (self.owner_id,)
+                ).fetchall():
+                    fams.add(str(g))
+            for fam in sorted(fams):
+                dv = read_owner_default_variant_sql(s_conn, owner_id=self.owner_id, group_id=fam)
+                if dv is not None:
+                    owner_defaults[(self.owner_id, fam)] = dv
+            if "skill_pins" in s_tables:
+                for p_own, p_rep, p_fam, p_sid, p_ep, p_rev, p_dig in s_conn.execute(
+                    "SELECT owner_id, repo_id, family_id, skill_id, revision_epoch, revision, digest FROM skill_pins"
+                ).fetchall():
+                    repo_pins[(str(p_own), str(p_rep), str(p_fam))] = SkillRef(
+                        str(p_sid), int(p_ep), int(p_rev), str(p_dig)
+                    )
+            if "skill_dormant_states" in s_tables:
+                for d_own, d_fam, d_var, d_act in s_conn.execute(
+                    "SELECT owner_id, group_id, variant_key, last_activity_at "
+                    "FROM skill_dormant_states WHERE owner_id = ?",
+                    (self.owner_id,),
+                ).fetchall():
+                    variant_activity[(str(d_own), str(d_fam), str(d_var))] = parse_utc(str(d_act))
+            if type(self).read_evidence is RuntimePromotionStore.read_evidence and self._evidences_meta:
+                if "episode_evidence" in s_tables and "episodes" in s_tables:
+                    for ev_id_r, ep_own, ep_rep, ee_dig, ee_hid in s_conn.execute(
+                        "SELECT ee.evidence_id, ep.owner_id, ep.repo_id, ee.digest, ee.cas_holder_id "
+                        "FROM episode_evidence AS ee JOIN episodes AS ep ON ep.episode_id = ee.episode_id"
+                    ).fetchall():
+                        ep_ev_rows[(str(ep_own), str(ep_rep), str(ev_id_r))] = (str(ee_dig), str(ee_hid))
+                if HOLDERS_TABLE in s_tables:
+                    for h_id, h_dig, h_exp in s_conn.execute(
+                        f"SELECT holder_id, digest, expires_at FROM {HOLDERS_TABLE} WHERE holder_kind = 'event'"
+                    ).fetchall():
+                        if h_exp is None or str(h_exp) > now_iso:
+                            active_holders.add((str(h_id), str(h_dig)))
+
+            # Consolidated policy.db reads (1 connection vs ~15 separate PolicyStore roundtrips)
+            repo_policies = {
+                str(r[0]): RepoPolicy(
+                    repo_id=str(r[0]),
+                    owner_id=str(r[1]),
+                    provider_egress_enabled=bool(r[2]),
+                    automatic_capture_enabled=bool(r[3]),
+                    manual_submission_enabled=bool(r[4]),
+                )
+                for r in p_conn.execute(
+                    "SELECT repo_id, owner_id, provider_egress_enabled, automatic_capture_enabled, "
+                    "manual_submission_enabled FROM repo_policy"
+                ).fetchall()
+            }
+            grants = frozenset(
+                (str(r[0]), str(r[1]))
+                for r in p_conn.execute("SELECT principal_id, repo_id FROM repo_grant").fetchall()
+            )
+            registered_principals = {
+                str(r[0]): Principal(str(r[0]), str(r[1]), str(r[2]), str(r[3]))
+                for r in p_conn.execute("SELECT id, owner_id, harness_id, machine_id FROM principal").fetchall()
+            }
+            checkout_ids = frozenset(
+                str(r[0]) for r in p_conn.execute("SELECT checkout_id FROM workspace_checkout").fetchall()
+            ) | frozenset(self._checkout_ids)
+            quarantined_digests = frozenset(
+                str(r[0]) for r in p_conn.execute("SELECT digest FROM quarantine").fetchall()
+            )
+            tombstoned_events = frozenset(
+                str(r[0])
+                for r in p_conn.execute(
+                    "SELECT holder_id FROM tombstones WHERE holder_kind = 'event'"
+                ).fetchall()
+            )
+            nonces_raw = p_conn.execute(
+                "SELECT nonce, action, subject_id, risk_level, trust_generation, expires_at, state FROM approval_nonce"
+            ).fetchall()
+            issued_nonces: dict[str, tuple[IssuedNonce, datetime]] = {}
+            consumed_nonces_set: set[str] = set()
+            for r in nonces_raw:
+                nonce_s = str(r[0])
+                exp_dt = parse_utc(str(r[5]))
+                issued_nonces[nonce_s] = (
+                    IssuedNonce(
+                        nonce=nonce_s,
+                        action=ApprovalAction(str(r[1])),
+                        subject_id=str(r[2]),
+                        risk_level=RiskLevel(str(r[3])),
+                        trust_generation=int(str(r[4])),
+                        expires_at=exp_dt,
+                    ),
+                    exp_dt,
+                )
+                if str(r[6]) == "consumed":
+                    consumed_nonces_set.add(nonce_s)
+            consumed_nonces = frozenset(consumed_nonces_set)
+            skill_revocations = query_skill_revocations(p_conn)
+            revoked_skill_refs = frozenset(
+                SkillRef(r.skill_id, r.revision_epoch, r.revision, r.digest)
+                for r in skill_revocations
+                if not r.skill_id.startswith("digest-")
+            )
+            revoked_skill_digests = frozenset(r.digest for r in skill_revocations)
+            signers = {}
+            for (raw_id,) in p_conn.execute("SELECT id FROM signer").fetchall():
+                s_rec = approvals.read_signer(p_conn, str(raw_id))
+                if s_rec is not None:
+                    signers[s_rec.signer_id] = s_rec
+            trust_rows = p_conn.execute("SELECT id, generation FROM trust").fetchall()
+            if (
+                len(trust_rows) != 1
+                or type(trust_rows[0][0]) is not int
+                or trust_rows[0][0] != 1
+                or type(trust_rows[0][1]) is not int
+                or trust_rows[0][1] < 1
+            ):
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "the policy store has no valid trust generation")
+            trust_generation = int(trust_rows[0][1])
+            policy_locked = check_dr_lock_rows(query_dr_locks(p_conn), restore_epoch)
+        finally:
+            if own_p:
+                p_conn.close()
+            if own_s:
+                s_conn.close()
+
         state_rows = {
             ref: SkillStateRow(
                 ref=row.ref,
@@ -1695,68 +2315,82 @@ class RuntimePromotionStore:
             )
             for ref, row in skill_snap.items()
         }
-        owner_heads = {
-            (r.owner_id, r.family_id, r.variant_key): r.ref
-            for r in self.skill_store.list_scope_head_rows(owner_id=self.owner_id, scope=SkillScope.OWNER, repo_key="")
-        }
-        nonces_raw = self.rt.policy._query(
-            "SELECT nonce, action, subject_id, risk_level, trust_generation, expires_at FROM approval_nonce", ()
-        )
-        issued_nonces = {
-            str(r[0]): (
-                IssuedNonce(
-                    nonce=str(r[0]),
-                    action=ApprovalAction(str(r[1])),
-                    subject_id=str(r[2]),
-                    risk_level=RiskLevel(str(r[3])),
-                    trust_generation=int(str(r[4])),
-                    expires_at=parse_utc(str(r[5])),
-                ),
-                parse_utc(str(r[5])),
-            )
-            for r in nonces_raw
-        }
+
         acl: dict[tuple[str, str], Literal["allowed", "not_found", "quarantined"]] = {}
-        for ev_id in sorted(self._evidences_meta):
-            for repo_id, prin in repo_principals.items():
-                try:
-                    self.read_evidence(prin, repo_id, ev_id)
-                    acl[(repo_id, ev_id)] = "allowed"
-                except BrainError as err:
-                    if err.code is ErrorCode.QUARANTINED:
-                        acl[(repo_id, ev_id)] = "quarantined"
-                    elif err.code is ErrorCode.NOT_FOUND:
+        if type(self).read_evidence is RuntimePromotionStore.read_evidence:
+            ev_blob_ok: dict[str, bool] = {}
+            for ev_id in sorted(self._evidences_meta):
+                for repo_id, prin in repo_principals.items():
+                    rp = repo_policies.get(repo_id)
+                    p_rec = registered_principals.get(prin.principal_id)
+                    if (
+                        rp is None
+                        or p_rec is None
+                        or rp.owner_id != prin.owner_id
+                        or p_rec.owner_id != prin.owner_id
+                        or (prin.principal_id, repo_id) not in grants
+                    ):
                         acl[(repo_id, ev_id)] = "not_found"
-                    else:
-                        raise
+                        continue
+                    row_ev = ep_ev_rows.get((prin.owner_id, repo_id, ev_id))
+                    if row_ev is None:
+                        acl[(repo_id, ev_id)] = "not_found"
+                        continue
+                    dig, hid = row_ev
+                    if dig in quarantined_digests:
+                        acl[(repo_id, ev_id)] = "quarantined"
+                        continue
+                    if (hid, dig) not in active_holders or hid in tombstoned_events:
+                        acl[(repo_id, ev_id)] = "not_found"
+                        continue
+                    if dig not in ev_blob_ok:
+                        try:
+                            raw = blob_path(self.rt.store.cas._cas_dir, dig).read_bytes()
+                            ev_blob_ok[dig] = digest_bytes(raw) == dig
+                        except (BrainError, OSError):
+                            ev_blob_ok[dig] = False
+                    acl[(repo_id, ev_id)] = "allowed" if ev_blob_ok[dig] else "not_found"
+        else:
+            for ev_id in sorted(self._evidences_meta):
+                for repo_id, prin in repo_principals.items():
+                    try:
+                        self.read_evidence(prin, repo_id, ev_id)
+                        acl[(repo_id, ev_id)] = "allowed"
+                    except BrainError as err:
+                        if err.code is ErrorCode.QUARANTINED:
+                            acl[(repo_id, ev_id)] = "quarantined"
+                        elif err.code is ErrorCode.NOT_FOUND:
+                            acl[(repo_id, ev_id)] = "not_found"
+                        else:
+                            raise
         return PromotionStateSnapshot(
             skills=state_rows,
-            project_heads=self.project_heads,
+            project_heads=project_heads,
             owner_heads=owner_heads,
-            owner_defaults=self.owner_defaults,
-            repo_pins=self.repo_pins,
-            variant_activity=self.variant_activity,
+            owner_defaults=owner_defaults,
+            repo_pins=repo_pins,
+            variant_activity=variant_activity,
             issued_nonces=issued_nonces,
-            consumed_nonces=self.consumed_nonces._snapshot(),
+            consumed_nonces=consumed_nonces,
             evidences=self.evidences.snapshot(),
             revoked_evidence_ids=frozenset(self.revoked_evidence_ids),
             evidence_acl=acl,
-            quarantined_digests=self.quarantined_digests._snapshot(),
-            revoked_skill_refs=self.revoked_skill_refs._snapshot(),
-            revoked_skill_digests=self.revoked_skill_digests._snapshot(),
-            merge_proposals=self.merge_proposals.snapshot(),
+            quarantined_digests=quarantined_digests,
+            revoked_skill_refs=revoked_skill_refs,
+            revoked_skill_digests=revoked_skill_digests,
+            merge_proposals=merge_proposals,
             usage_events=tuple(self._usage_events),
             deliveries=dict(self._deliveries_meta),
             issued_served_receipts=dict(self._issued_receipts),
             dormancy_refreshed_receipts=frozenset(self._dormancy_refreshed_receipts),
-            repo_policies=self.repo_policies.snapshot(),
-            grants=frozenset(self.grants),
-            registered_principals=self.registered_principals,
-            checkout_ids=self.checkout_ids,
-            signers=self.signers.snapshot(),
-            trust_generation=self.trust_generation,
-            restore_epoch=self.restore_epoch,
-            policy_locked=self.policy_locked,
+            repo_policies=repo_policies,
+            grants=grants,
+            registered_principals=registered_principals,
+            checkout_ids=checkout_ids,
+            signers=signers,
+            trust_generation=trust_generation,
+            restore_epoch=restore_epoch,
+            policy_locked=policy_locked,
             default_threshold_config=self.default_threshold_config,
             consumed_project_ack_receipts=frozenset(self._consumed_project_ack_receipts),
             consumed_project_ack_ids=frozenset(self._consumed_project_ack_ids),
@@ -1771,12 +2405,55 @@ class RuntimePromotionStore:
 FixturePromotionStore = RuntimePromotionStore
 
 
-def build_repo_xy_batch_dataset(
+def _default_update_cloned_payload(payload: _T_DS, new_store_id: str) -> _T_DS:
+    if isinstance(payload, DatasetRefs):
+        return cast(_T_DS, replace(payload, store_id=new_store_id))
+    if isinstance(payload, tuple) and payload and isinstance(payload[0], DatasetRefs):
+        updated_refs = replace(payload[0], store_id=new_store_id)
+        return cast(_T_DS, (updated_refs, *payload[1:]))
+    return payload
+
+
+def clone_cached_promotion_dataset(
+    cache_key: Hashable,
+    seed_fn: Callable[[], tuple[RuntimePromotionStore, _T_DS]],
+    *,
+    update_payload: Callable[[_T_DS, str], _T_DS] | None = None,
+) -> tuple[RuntimePromotionStore, _T_DS]:
+    """Return an isolated ``RuntimePromotionStore`` cloned from a closed per-process template."""
+    with _DATASET_TEMPLATE_LOCK:
+        tpl = _DATASET_TEMPLATE_CACHE.get(cache_key)
+        if tpl is None or not tpl.tpl_dir.is_dir():
+            seed_store, seed_payload = seed_fn()
+            snap = seed_store._capture_template_snapshot()
+            trust_gen = seed_store.trust_generation
+            owner_id = seed_store.owner_id
+            tpl_dir = seed_store.root_dir
+            seed_root = seed_store.rt.root
+            seed_store.rt.close()
+            seed_store._closed = True
+            if seed_store in _OPEN_STORES:
+                _OPEN_STORES.remove(seed_store)
+            _checkpoint_closed_template_dbs(seed_root)
+            tpl = _PromotionDatasetTemplate(
+                tpl_dir=tpl_dir,
+                owner_id=owner_id,
+                trust_generation=trust_gen,
+                snapshot=snap,
+                payload=seed_payload,
+            )
+            _DATASET_TEMPLATE_CACHE[cache_key] = tpl
+    clone = RuntimePromotionStore._from_cloned_template(tpl)
+    updater = update_payload or _default_update_cloned_payload
+    payload = updater(cast(_T_DS, tpl.payload), clone.store_id)
+    return clone, payload
+
+
+def _seed_repo_xy_batch_dataset(
     *,
     now: datetime | None = None,
     restore_epoch: int = 1,
 ) -> tuple[RuntimePromotionStore, DatasetRefs]:
-    """Construct canonical Repo X / Repo Y batch dataset on a real ``SkillStore`` + ``PolicyStore`` runtime."""
     base_now = now or datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
     owner_id = "owner-dan"
     other_owner_id = "owner-mallory"
@@ -1919,6 +2596,20 @@ def build_repo_xy_batch_dataset(
     return store, refs
 
 
+def build_repo_xy_batch_dataset(
+    *,
+    now: datetime | None = None,
+    restore_epoch: int = 1,
+) -> tuple[RuntimePromotionStore, DatasetRefs]:
+    """Construct canonical Repo X / Repo Y batch dataset on a real ``SkillStore`` + ``PolicyStore`` runtime."""
+    if now is None and restore_epoch == 1:
+        return clone_cached_promotion_dataset(
+            ("repo_xy_batch", 1),
+            lambda: _seed_repo_xy_batch_dataset(now=None, restore_epoch=1),
+        )
+    return _seed_repo_xy_batch_dataset(now=now, restore_epoch=restore_epoch)
+
+
 __all__ = [
     "_has_abs_posix_path",
     "_iter_inline_blocks",
@@ -1963,6 +2654,7 @@ __all__ = [
     "build_repo_xy_batch_dataset",
     "build_variant_merge_approval_message",
     "check_project_content",
+    "clone_cached_promotion_dataset",
     "compute_skill_closure_digests",
     "compute_skill_version_digest",
     "enroll_ed25519_signer",
