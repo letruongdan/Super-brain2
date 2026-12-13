@@ -357,11 +357,11 @@ Termination state (`saw_prepare`, `killed_while_alive`) must only transition aft
 
 | # | Lens | Status | Reason / Verification |
 | --- | --- | --- | --- |
-| 1 | Crash between two durable steps | holds | `_terminate_if_alive` prevents false `saw_prepare=True` / `killed_while_alive=True` if the host exits between `poll()` and `kill()`. |
+| 1 | Crash between two durable steps | holds | `_terminate_if_alive` prevents false `saw_prepare=True` / `killed_while_alive=True` when pre-kill `poll()` sees exit, `kill()` raises `ProcessLookupError` / exit-race `OSError`, or Win32/pre-set `proc.returncode` is populated (POSIX `send_signal` suppression with `returncode=None` is not claimed; see `#736`/`#738`). |
 | 2 | Restore, rollback and migration rewind state | not applicable | Harness driver & docs fix only; no store migrations or snapshots (`src/` untouched). |
 | 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` keep exact pre-refactor event extraction and schema. |
 | 4 | Every path to the same invariant | fixed here | Shared `_terminate_if_alive` enforces uniform live-kill & cleanup across `proc.stdout is None`, mid-task kill, and timeout/failure exit paths. |
-| 5 | Concurrency, shutdown and cutoffs | fixed here | `proc.stdout is None` now terminates and waits (`timeout=10`) on `proc` before raising; race exits between `poll()` and `kill()` return `False` cleanly to structured failure. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `proc.stdout is None` now terminates and waits (`timeout=10`) on `proc` before raising; pre-kill `poll()` exits, `ProcessLookupError` / exit-race `OSError`, and Win32/pre-set `proc.returncode` exits return `False` cleanly to structured failure (POSIX `send_signal` suppression leaving `returncode=None` is outside Win32 scope; see `#736`/`#738`). |
 | 6 | Authority, identity and scope | holds | `ClaudePrepareKillTracker` continues strict bi-directional `tool_use_id -> tool_name` tracking with `ambiguous_tool_use_ids` disqualification. |
 | 7 | Fail closed at limits and on the unknown | fixed here | Non-allowlisted stream tool names never appear in failure messages (`unknown_tool_count` only); non-`ErrorCode` / malformed fallback probe failures collapse to static `error_code="invalid_response"`. |
 | 8 | What actually left, and to whom | fixed here | Failure diagnostics emit strictly allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `{e.value for e in ErrorCode}` codes (`"invalid_response"` fallback); zero raw stream strings or MCP payloads leave. |
@@ -435,6 +435,57 @@ A kill-dispatch helper and its fix notes must state the exact platform scope pro
   - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies silent `Popen.kill()` exit (`SilentExitedKillProc`), positive live kill (`LiveKilledProc`), `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
   - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`: **All `7/7` Killed (`rc=1`)**.
 - **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 4 Addendum (`#740`, `CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e`)
+
+### Findings Summary (`#740`)
+
+1. **Doc/docstring cross-platform accuracy (`docs/notes/2026-12-11-sp4-remed-stream-d.md:360,364`, `scripts/_m2_helpers.py`):** Earlier `#734` Lens table rows (`360`, `364`) still overclaimed that exits between `poll()` and `kill()` always fail closed cross-platform, and `_terminate_if_alive`'s docstring (`"Kill proc only if alive; return True iff kill was dispatched before process exit."`) omitted the POSIX `send_signal` `ProcessLookupError`-suppression caveat.
+2. **Sibling `kill_abruptly()` dispatch verification (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`):** `McpStdioClient.kill_abruptly()` returned `None`, and both Criterion 2 (`rehearse_m2.py:1700`) and Criterion 5 (`rehearse_m2.py:1860-1861`) called `kill_abruptly()` without verifying kill dispatch (Criterion 5 hardcoded `killed_mid_task=True`).
+
+### 1. Invariant
+
+Every rehearsal path that relies on abrupt process termination must inspect the verified boolean outcome of `_terminate_if_alive`, and every doc/docstring describing `_terminate_if_alive` must match the platform outcomes it can actually observe.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Generalized `_terminate_if_alive(proc: subprocess.Popen[Any]) -> bool` and updated its docstring to state explicitly (`"Dispatch kill iff proc appears alive; return False on pre-exit or Win32/preset returncode"` with comment detailing Win32 `TerminateProcess` vs POSIX `send_signal`). Updated `McpStdioClient.kill_abruptly()` to call `_terminate_if_alive(self._proc)`, reap with `wait(timeout=5)`, and return `bool` (`False` when `_proc is None` or already exited). Updated `McpStdioClient.close()` fallback kill path to reuse `_terminate_if_alive(self._proc)`.
+- **`scripts/rehearse_m2.py`:** Updated Criterion 2 (`line 1700`: raises `RuntimeError` if `not mcp_d.kill_abruptly()`) and Criterion 5 fixture kill control (`lines 1860-1861`: captures `killed_abruptly = mcp_k.kill_abruptly()`, raises `RuntimeError` if `not killed_abruptly`, and sets `kill_meta = {"killed_mid_task": killed_abruptly, "saw_prepare_before_kill": True}`). Checked all `.kill()` / `.terminate()` occurrences across `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py` (`261`, `273`, `874`, `1700`, `1860`): zero remaining unguarded callers.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Narrowed earlier `#734` Lens 1 and Lens 5 rows (`360`, `364`) to align consistently with `#736`/`#738`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Criterion 2 (`mcp_d.kill_abruptly()`) and Criterion 5 (`mcp_k.kill_abruptly()`) fail fast if the shim exited before abrupt kill dispatch instead of claiming `killed_mid_task=True`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness kill helper & docs fix only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | fixed here | Unified `McpStdioClient.kill_abruptly`, `McpStdioClient.close`, and `run_claude_kill_mid_task` onto shared `_terminate_if_alive(proc: Popen[Any])`, and gated both Criterion 2 (`1700`) and Criterion 5 (`1860-1861`). |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Both `kill_abruptly()` and `close()` use `_terminate_if_alive` + bounded `wait(timeout=5)`, avoiding `Popen.kill()` exceptions or unverified termination claims. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `kill_abruptly()` returns `False` on `self._proc is None` or already-exited shim; callers raise `RuntimeError` rather than silently succeeding or setting `killed_mid_task=True`. |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | Docstring and comment in `_terminate_if_alive` state Win32 `TerminateProcess` vs POSIX `send_signal` semantics explicitly without cross-platform overclaim. |
+| 10 | Evidence and oracles | fixed here | Verified with negative (`ExitedShimProc` -> `kill_abruptly() is False`), positive (`LiveShimProc` -> `True` + `killed` + `waited`), `m_kill_abruptly_returns_true_unconditionally` (`8/8` killed mutants `rc=1`), and dual-Python `19 passed` exercising live fixture Criterion 2 & Criterion 5 `kill_abruptly()` paths. |
+| 11 | The document agrees with itself | fixed here | Aligned lines `360` and `364` with `#736`/`#738` and recorded exact `CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e` receipts. |
+
+### Verification Summary (`CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.25s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 117.42s (0:01:57)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`8/8` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `McpStdioClient.kill_abruptly()` negative/positive cases (`ExitedShimProc` / `LiveShimProc`), `SilentExitedKillProc`, `LiveKilledProc`, `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`: **All `8/8` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
 
 
 
