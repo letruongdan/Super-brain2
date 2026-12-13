@@ -465,7 +465,7 @@ Every rehearsal path that relies on abrupt process termination must inspect the 
 | 4 | Every path to the same invariant | fixed here | Unified `McpStdioClient.kill_abruptly`, `McpStdioClient.close`, and `run_claude_kill_mid_task` onto shared `_terminate_if_alive(proc: Popen[Any])`, and gated both Criterion 2 (`1700`) and Criterion 5 (`1860-1861`). |
 | 5 | Concurrency, shutdown and cutoffs | fixed here | Both `kill_abruptly()` and `close()` use `_terminate_if_alive` + bounded `wait(timeout=5)`, avoiding `Popen.kill()` exceptions or unverified termination claims. |
 | 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
-| 7 | Fail closed at limits and on the unknown | fixed here | `kill_abruptly()` returns `False` on `self._proc is None` or already-exited shim; callers raise `RuntimeError` rather than silently succeeding or setting `killed_mid_task=True`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `kill_abruptly()` returns `False` on `self._proc is None` or already-exited shim (Win32/`pre-set` `returncode` / `ProcessLookupError`; POSIX `send_signal` & `wait()` signal check closed in `#742` below); callers raise `RuntimeError` rather than silently succeeding or setting `killed_mid_task=True`. |
 | 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
 | 9 | The world outside the daemon | fixed here | Docstring and comment in `_terminate_if_alive` state Win32 `TerminateProcess` vs POSIX `send_signal` semantics explicitly without cross-platform overclaim. |
 | 10 | Evidence and oracles | fixed here | Verified with negative (`ExitedShimProc` -> `kill_abruptly() is False`), positive (`LiveShimProc` -> `True` + `killed` + `waited`), `m_kill_abruptly_returns_true_unconditionally` (`8/8` killed mutants `rc=1`), and dual-Python `19 passed` exercising live fixture Criterion 2 & Criterion 5 `kill_abruptly()` paths. |
@@ -485,6 +485,60 @@ Every rehearsal path that relies on abrupt process termination must inspect the 
   - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `McpStdioClient.kill_abruptly()` negative/positive cases (`ExitedShimProc` / `LiveShimProc`), `SilentExitedKillProc`, `LiveKilledProc`, `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
   - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`: **All `8/8` Killed (`rc=1`)**.
 - **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 5 Addendum (`#742`, `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`)
+
+### Findings Summary (`#742`)
+
+1. **`kill_abruptly()` / `close()` `TimeoutExpired` suppression (`scripts/_m2_helpers.py:264,276`):** Both `kill_abruptly()` and `close()` suppressed `subprocess.TimeoutExpired` on `wait(timeout=5)` (and `close()` cleared `self._proc = None` afterward), risking false `killed_mid_task=True` / Criterion 2 verification while the process remained alive and preventing cleanup retries.
+2. **POSIX `send_signal()` / zombie exit race (`scripts/_m2_helpers.py`, `docs/notes/2026-12-11-sp4-remed-stream-d.md`):** On POSIX (`os.name != "nt"`), `Popen.kill()` calls `Popen.send_signal()`, which suppresses `ProcessLookupError` without setting `returncode`, allowing natural exits between `poll()` and `kill()` to pass `_terminate_if_alive()` and `kill_abruptly()` unnoticed.
+
+### 1. Invariant
+
+Process-death verification must propagate reap timeouts without clearing process state, and abrupt termination must reject natural exits on both Win32 (`TerminateProcess` exit/return-code detection) and POSIX (`os.kill(..., SIGKILL)` + post-`wait()` `-SIGKILL` check).
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive`, `_killed_by_signal_or_win32`, `kill_abruptly`, `close`, `run_claude_kill_mid_task`):**
+  - `_terminate_if_alive(proc)`: when `os.name != "nt"` and `isinstance(proc, subprocess.Popen)` with `signal.SIGKILL`, invokes `os.kill(proc.pid, sigkill)` directly so missing/reaped processes raise `ProcessLookupError` instead of being suppressed by `Popen.send_signal()`.
+  - Added `_killed_by_signal_or_win32(proc, rc)` verifying `rc == -sigkill` after `wait()` on POSIX `subprocess.Popen` instances (closing the natural-exit-into-zombie window on POSIX too).
+  - Removed `contextlib.suppress(subprocess.TimeoutExpired)` from `kill_abruptly()`, `close()` (escalation/reap path; `self._proc` remains non-`None` if `wait(timeout=5)` raises so callers can retry), and `run_claude_kill_mid_task`'s `proc.stdout is None` path (`wait(timeout=10)`).
+  - Updated `run_claude_kill_mid_task` to reap once (`rc_kill = proc.wait(timeout=10)`) inside the kill branch and gate `saw_prepare`/`killed_while_alive` on `_killed_by_signal_or_win32(proc, rc_kill)` as well.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Aligned `#740` Lens 7 row to point to the `#742` POSIX closure here.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `kill_abruptly()` and `run_claude_kill_mid_task` verify both kill dispatch and post-`wait()` exit status before reporting killed state. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness subprocess kill & reap logic only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | fixed here | Both `McpStdioClient.kill_abruptly` (Criterion 2 & Criterion 5 fixture) and `run_claude_kill_mid_task` (native) share `_terminate_if_alive` + `_killed_by_signal_or_win32` + non-suppressed `wait()`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Removed `suppress(TimeoutExpired)` in `kill_abruptly()`, `close()`, and `proc.stdout is None`; `close()` keeps `self._proc` intact on `TimeoutExpired` so callers can retry cleanup. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Reap timeouts raise `TimeoutExpired`; Win32 `TerminateProcess` pre-exit and POSIX `os.kill(SIGKILL)` `ProcessLookupError` or non-`-SIGKILL` zombie exit all fail closed (`False` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | Explicitly handles both Win32 (`TerminateProcess` `PermissionError` -> `GetExitCodeProcess` -> `proc.returncode`) and POSIX (`os.kill(pid, SIGKILL)` + `rc == -SIGKILL` check after `wait()`). |
+| 10 | Evidence and oracles | fixed here | Verified with timeout/retry controls (`TimeoutKillShimProc`, `CloseTimeoutProc`), POSIX controls (`FakePosixPopen` `ProcessLookupError`, zombie `rc=0`, live `rc=-9`), `10/10` killed mutants (`rc=1`), and dual-Python `19 passed` on `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`. |
+| 11 | The document agrees with itself | fixed here | Cross-referenced `#742` POSIX closure from `#740` Lens 7 row and recorded exact `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5` receipts. |
+
+### Verification Summary (`CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.69s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 120.66s (0:02:00)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `TimeoutKillShimProc`, `CloseTimeoutProc` (retains `_proc` on timeout, succeeds on retry), POSIX `FakePosixPopen` (`ProcessLookupError`, zombie `rc=0`, `SIGKILL` `rc=-9`), `ExitedShimProc`, `LiveShimProc`, `SilentExitedKillProc`, `LiveKilledProc`, `RaceKillProc`, `NoStdoutProc`, bi-directional ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`, `m_kill_abruptly_suppresses_timeout`, `m_close_clears_proc_on_timeout`: **All `10/10` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
 
 
 
