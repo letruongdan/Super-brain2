@@ -228,7 +228,8 @@ class McpStdioClient:
 
     def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> dict[str, Any]:
         idem = arguments.get("idempotency_key")
-        max_attempts = 3 if isinstance(idem, str) and bool(idem) else 1
+        backoffs_s = (0.5, 1.0, 2.0, 4.0) if isinstance(idem, str) and bool(idem) else ()
+        max_attempts = len(backoffs_s) + 1
         for attempt in range(max_attempts):
             res = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
             if "result" not in res:
@@ -245,12 +246,12 @@ class McpStdioClient:
                     parsed = cast(dict[str, Any], result)
             err_obj = parsed.get("error")
             if (
-                attempt + 1 < max_attempts
+                attempt < len(backoffs_s)
                 and parsed.get("ok") is False
                 and isinstance(err_obj, Mapping)
                 and err_obj.get("code") == ErrorCode.DEADLINE_EXCEEDED.value
             ):
-                time.sleep(0.25)
+                time.sleep(backoffs_s[attempt])
                 continue
             return parsed
         raise AssertionError("unreachable")
@@ -810,7 +811,7 @@ def run_claude_mcp_task(
     python_exe: Path,
     repo_root: Path,
     prompt: str,
-    timeout_s: float = 120.0,
+    timeout_s: float = 180.0,
 ) -> dict[str, Any]:
     """Execute real ``claude.EXE`` (OpenRouter) connected to ``shim_entry`` on ``repo_dir``."""
     cmd = _build_claude_mcp_cmd(
