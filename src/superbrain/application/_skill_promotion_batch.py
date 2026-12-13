@@ -68,6 +68,10 @@ class SkillBatchStorePort(PromotionStoreReadPort, Protocol):
         approval_id: str,
         now: datetime,
     ) -> tuple[SkillRevisionLike, ...]: ...
+    def is_batch_promotion_rejected(self, *, owner_id: str, manifest_digest: str) -> bool: ...
+    def tx_record_batch_promotion_rejection(
+        self, tx: object, *, owner_id: str, manifest_digest: str, approval_id: str
+    ) -> None: ...
     def is_promotion_grant_committed_in_store(self, grant: SkillPromotionGrantRecord) -> bool: ...
 
 
@@ -156,6 +160,8 @@ def _validate_batch_preconditions(
 ) -> tuple[list[tuple[SkillRef, str, str, SkillRef | None]], list[SkillPromotionGrantItemRecord]]:
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+    if skills.is_batch_promotion_rejected(owner_id=manifest.owner_id, manifest_digest=manifest.manifest_digest()):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_rejected")
     src_owner, _auto, manual_enabled = policy.repo_policy_flags(manifest.source_repo_id)
     if src_owner != manifest.owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "source_repo_id does not belong to owner")
@@ -340,6 +346,66 @@ def commit_batch_promotion_op(
         raise
     committed = policy.end_skill_promotion_grant(grant.grant_id, status="committed")
     return committed, tuple(r.ref for r in promoted_rows)
+
+
+def reject_batch_promotion_op(
+    store: StoreTxRunnerPort, skills: SkillBatchStorePort, policy: PolicyBatchAuthorityPort, *,
+    actor: Principal, manifest: CanonicalPromotionManifest, expected_digest: str, approval: ApprovalMessage,
+    signer_id: str, channel: ApprovalChannel = ApprovalChannel.SSH_KEY, signature: bytes | None = None,
+    ssh_verifier: SshApprovalVerifierPort | None = None, now: datetime, new_sign_count: int | None = None,
+    expected_subject_revision: int = 1, operator_proof: VerifiedOperatorPromotionProof | None = None,
+) -> None:
+    """Verify signed ``REJECT`` binding for ``manifest`` and record durable terminal rejection."""
+    if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != manifest.owner_id:
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
+    if approval.action is not ApprovalAction.REJECT:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
+    if approval.owner_id != manifest.owner_id:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "approval owner mismatch")
+    if manifest.manifest_digest() != expected_digest:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "manifest_digest_mismatch")
+    if skills.is_batch_promotion_rejected(owner_id=manifest.owner_id, manifest_digest=expected_digest):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_already_rejected")
+    _check_manifest_binding(
+        manifest, store_id=store.store_id, approval=approval, expected_subject_revision=expected_subject_revision
+    )
+    verify_approval_signature(
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
+        ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+    )
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
+    grant_items = tuple(
+        SkillPromotionGrantItemRecord(
+            item_order=idx, skill_id=it.skill_ref.skill_id, revision_epoch=it.skill_ref.revision_epoch,
+            revision=it.skill_ref.revision, head_digest=it.skill_ref.digest,
+            closure_digest=skill_ref_digest(it.skill_ref), expected_owner_head=it.expected_owner_head_ref,
+        )
+        for idx, it in enumerate(manifest.items)
+    )
+    grant = policy.consume_approval_and_open_skill_promotion_grant(
+        approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
+        source_repo_id=manifest.source_repo_id, target_scope="owner", grant_action="reject",
+        manifest_digest=expected_digest, expected_restore_epoch=live_epoch,
+        expected_subject_revision=expected_subject_revision, items=grant_items, now=now,
+    )
+    committed = False
+    try:
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(), policy, grant_id=grant.grant_id, approval=approval,
+            signer_id=signer_id, channel=channel, signature=signature,
+            ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+        )
+        with store.transaction() as tx:
+            skills.tx_record_batch_promotion_rejection(
+                tx, owner_id=manifest.owner_id, manifest_digest=expected_digest, approval_id=grant.approval_id
+            )
+        committed = True
+    except Exception:
+        if not committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
+        raise
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")
 
 
 def reconcile_pending_promotions_op(

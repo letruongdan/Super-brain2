@@ -520,6 +520,8 @@ class SkillService(SkillPromotionDeliveryMixin, SkillDeliveryServiceMixin, Skill
     def find_proposal_revision(self, proposal_ref: str, *, owner_id: str) -> SkillRevisionView | None:
         if proposal_ref.startswith("skill_activate.") and len(parts := proposal_ref.split(".")) == 2:
             matches = [r for r in self._skills.list_pending_revisions(owner_id=owner_id) if r.ref.skill_id == parts[1]]
+            if not matches:
+                matches = list(self._skills.list_revisions_by_skill_id(parts[1], owner_id=owner_id))
             if len(matches) == 1:
                 return matches[0]
             if len(matches) > 1:
