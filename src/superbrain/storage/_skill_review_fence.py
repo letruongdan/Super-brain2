@@ -55,6 +55,9 @@ def exceed_json_depth(text: str, *, max_depth: int = _MAX_STORAGE_JSON_DEPTH) ->
     return False
 
 
+_NON_SUBMISSION_SKILL_STATUSES: frozenset[str] = frozenset({"pin_changed", "not_stored_policy", "pin_only"})
+
+
 def is_agent_skill_submission_payload(raw_json: object) -> bool:
     """Canonical fail-closed predicate for SP3 ``submit_episode`` skill creation (F07)."""
     text = str(raw_json)
@@ -66,19 +69,20 @@ def is_agent_skill_submission_payload(raw_json: object) -> bool:
         return True
     if not isinstance(parsed, dict):
         return True
-    skill_status = parsed.get("skill_status")
+    if "skill_status" in parsed:
+        skill_status = parsed["skill_status"]
+        if not isinstance(skill_status, str):
+            return True
+        if skill_status in ("stored", "pending_approval"):
+            return True
+        if skill_status in _NON_SUBMISSION_SKILL_STATUSES:
+            legacy_status = parsed.get("status")
+            if legacy_status is None:
+                return False
+            return not (isinstance(legacy_status, str) and legacy_status in _NON_SUBMISSION_SKILL_STATUSES)
+        return True
     legacy_status = parsed.get("status")
-    if skill_status is not None and not isinstance(skill_status, str):
-        return True
-    if legacy_status is not None and not isinstance(legacy_status, str):
-        return True
-    if skill_status in ("stored", "pending_approval") or legacy_status in ("stored", "pending_approval"):
-        return True
-    if skill_status is None and legacy_status is None:
-        return True
-    if skill_status in ("pin_changed", "not_stored_policy"):
-        return False
-    if legacy_status is not None and skill_status is None:
+    if isinstance(legacy_status, str) and legacy_status in _NON_SUBMISSION_SKILL_STATUSES:
         return False
     return True
 
