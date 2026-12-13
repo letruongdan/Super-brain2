@@ -29,8 +29,10 @@ from superbrain.application._skill_promotion_eval import (
     has_restricted_skill_lineage,
 )
 from superbrain.application._skill_promotion_operator import (
+    apply_pinned_dormant_get_artifact,
     augment_nomination_with_pinned_dormant,
     commit_operator_promotion_op,
+    dormant_pin_degraded_codes,
     is_pinned_dormant_eligible,
     merge_proposal_view,
     prepare_promotion_view_op,
@@ -87,7 +89,9 @@ class PromotionFullStorePort(SkillBatchStorePort, VariantStorePort, Protocol):
     ) -> tuple[str, str, str, str, str] | None: ...
 
     def list_pins_for_repo(self, *, repo_id: str) -> dict[str, SkillRef]: ...
-    def read_default_proposal(self, proposal_id: str) -> SkillDefaultProposalRecord | None: ...
+    def read_default_proposal(
+        self, proposal_id: str, *, owner_id: str | None = None
+    ) -> SkillDefaultProposalRecord | None: ...
     def list_pending_variant_merges(self, owner_id: str) -> tuple[SkillVariantMergeRecord, ...]: ...
 
 
@@ -373,37 +377,17 @@ class SkillPromotionService:
         )
 
     def commit_operator_promotion(
-        self,
-        *,
-        proposal_ref: str,
-        owner_id: str,
-        actor: Principal,
-        approval: ApprovalMessage,
-        signer_id: str,
-        channel: ApprovalChannel,
-        payload: Mapping[str, JsonValue],
-        new_sign_count: int | None = None,
-        verified_proof: object | None = None,
+        self, *, proposal_ref: str, owner_id: str, actor: Principal, approval: ApprovalMessage,
+        signer_id: str, channel: ApprovalChannel, payload: Mapping[str, JsonValue],
+        new_sign_count: int | None = None, verified_proof: object | None = None, reject: bool = False,
     ) -> dict[str, JsonValue]:
         """Commit an off-owner verified ``skill_promote.*`` proposal on the owner thread."""
         return commit_operator_promotion_op(
-            self._store,
-            self._skills,
-            self._policy,
-            proposal_ref=proposal_ref,
-            owner_id=owner_id,
-            actor=actor,
-            approval=approval,
-            signer_id=signer_id,
-            channel=channel,
-            payload=payload,
-            now=self._clock.now(),
-            privacy=self._privacy,
-            restrictions=self._restrictions,
-            default_threshold_policy=self._default_threshold_policy,
-            new_sign_count=new_sign_count,
-            ssh_verifier=self._ssh_verifier,
-            verified_proof=verified_proof,
+            self._store, self._skills, self._policy, proposal_ref=proposal_ref, owner_id=owner_id,
+            actor=actor, approval=approval, signer_id=signer_id, channel=channel, payload=payload,
+            now=self._clock.now(), privacy=self._privacy, restrictions=self._restrictions,
+            default_threshold_policy=self._default_threshold_policy, new_sign_count=new_sign_count,
+            ssh_verifier=self._ssh_verifier, verified_proof=verified_proof, reject=reject,
         )
 
 
@@ -533,25 +517,18 @@ class SkillPromotionDeliveryMixin:
         level = str(args.get("level"))
 
         def _apply_pinned_dormant(tx: KernelTx) -> StoredResult:
-            res: StoredResult = base_apply(tx)
-            self._skills.tx_record_skill_get_result(  # type: ignore[attr-defined]
-                tx,
-                result_id=result_id,
-                task_id=task_id,
-                delivery_id=delivery_id,
-                owner_id=ctx.principal.owner_id,
-                repo_id=repo_id,
-                principal_id=ctx.principal.principal_id,
-                ref=ref,
-                level=level,
-                read_mode="delivery",
-                status="ok",
-                reason=None,
-                now=now,
+            return apply_pinned_dormant_get_artifact(
+                skills=self._skills, tx=tx, result_id=result_id, task_id=task_id, delivery_id=delivery_id,  # type: ignore[attr-defined]
+                owner_id=ctx.principal.owner_id, repo_id=repo_id, principal_id=ctx.principal.principal_id,
+                ref=ref, level=level, now=now,
             )
-            return res
 
         return blobs, _apply_pinned_dormant
+
+    def delivery_degraded_codes(self, delivery_id: str, *, owner_id: str, repo_id: str) -> tuple[str, ...]:
+        return dormant_pin_degraded_codes(
+            skills=self._skills, policy=self._policy, delivery_id=delivery_id, owner_id=owner_id, repo_id=repo_id  # type: ignore[attr-defined]
+        )
 
     def render_get_artifact(
         self, result_id: str, principal: Principal, *, selected_scope: Scope | None

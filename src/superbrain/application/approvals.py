@@ -209,13 +209,22 @@ class OperatorService:
                 items.extend(self._skill_promotion.list_pending_promotion_views(owner_id=principal.owner_id))
             return PreparedOperatorCall(immediate={"proposals": items})
         if path == "/v2/operator/proposal/show":
-            if set(body) != {"proposal_id"} or not isinstance(body.get("proposal_id"), str) or not body["proposal_id"]:
+            raw_pid = body.get("proposal_id")
+            if not isinstance(raw_pid, str) or not raw_pid:
                 raise _invalid()
-            pid = str(body["proposal_id"])
+            pid = raw_pid
+            allowed = {"proposal_id", "promotion"} if pid.startswith("skill_promote.") else {"proposal_id"}
+            if not set(body) <= allowed:
+                raise _invalid()
             if pid.startswith("skill_promote."):
                 if self._skill_promotion is None:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-                view = self._skill_promotion.find_promotion_proposal_view(pid, owner_id=principal.owner_id)
+                raw_promo = body.get("promotion")
+                if raw_promo is not None and not isinstance(raw_promo, Mapping):
+                    raise _invalid()
+                view = self._skill_promotion.find_promotion_proposal_view(
+                    pid, owner_id=principal.owner_id, payload=raw_promo
+                )
                 if view is None:
                     raise BrainError(ErrorCode.NOT_FOUND, "not found")
                 return PreparedOperatorCall(immediate={"proposal": view})
@@ -223,7 +232,8 @@ class OperatorService:
                 if self._skill_activation is None:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
                 rev = self._skill_activation.find_proposal_revision(pid, owner_id=principal.owner_id)
-                assert rev is not None
+                if rev is None:
+                    raise BrainError(ErrorCode.NOT_FOUND, "not found")
                 return PreparedOperatorCall(immediate={"proposal": skill_proposal_json(rev)})
             if self._review_apply is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")

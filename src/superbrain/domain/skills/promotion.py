@@ -17,7 +17,7 @@ from superbrain.core._kernel_approval import (
     classify_proposal_risk,
 )
 from superbrain.core._kernel_base import ResourceDigest
-from superbrain.core._kernel_skills import SkillRef, SkillScope
+from superbrain.core._kernel_skills import SkillRef, SkillScope, validate_resource_relpath
 from superbrain.core.canonical import canonical_json, digest_bytes, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -139,6 +139,18 @@ MANIFEST_FIELD_TAGS: dict[str, ManifestFieldSpec] = {
 }
 
 
+def validate_promotion_resource_name(name: object) -> str:
+    """Validate a skill promotion closure resource name (``SKILL.md`` or SP3 POSIX relpath)."""
+    if not isinstance(name, str) or not name:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource name")
+    if name == "SKILL.md":
+        return name
+    try:
+        return validate_resource_relpath(name)
+    except BrainError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource name") from err
+
+
 @dataclass(frozen=True)
 class PromotionSkillResource:
     """One named resource file inside a skill promotion closure."""
@@ -149,8 +161,7 @@ class PromotionSkillResource:
     command_reference: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name or "/" in self.name or "\\" in self.name:
-            raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource name")
+        validate_promotion_resource_name(self.name)
         if not isinstance(self.content, bytes):
             raise BrainError(ErrorCode.INVALID_INPUT, "resource content must be bytes")
 
@@ -173,12 +184,15 @@ def canonical_digest(kind: str, manifest: Mapping[str, JsonValue]) -> str:
 
 def compute_skill_closure_digests(resources: Sequence[PromotionResourceLike]) -> tuple[ResourceDigest, ...]:
     """Return sorted ``ResourceDigest`` pairs covering every file in ``resources``."""
-    return tuple(
-        sorted(
-            (ResourceDigest(name=res.name, digest=digest_bytes(res.content)) for res in resources),
-            key=lambda d: d.name,
-        )
-    )
+    seen: set[str] = set()
+    digests: list[ResourceDigest] = []
+    for res in resources:
+        name = validate_promotion_resource_name(res.name)
+        if name in seen:
+            raise BrainError(ErrorCode.INVALID_INPUT, "duplicate resource name")
+        seen.add(name)
+        digests.append(ResourceDigest(name=name, digest=digest_bytes(res.content)))
+    return tuple(sorted(digests, key=lambda d: d.name))
 
 
 def compute_skill_version_digest(skill_id: str, resources: Sequence[PromotionResourceLike]) -> str:
@@ -462,4 +476,5 @@ __all__ = [
     "promotion_risk_resources",
     "require_strict_positive_int",
     "skill_ref_digest",
+    "validate_promotion_resource_name",
 ]

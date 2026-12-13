@@ -12,49 +12,14 @@ from superbrain.core._kernel_skills import compute_skill_closure_digest
 from superbrain.core.canonical import canonical_digest, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import LineageRef, ObjectRef, SkillRef, SkillScope, SkillStatus
+from superbrain.ports import skills as _sp
 from superbrain.ports.kernel import KernelTx
-from superbrain.ports.skills import (
-    SkillDefaultProposalRecord,
-    SkillDormantStateRecord,
-    SkillPromotionGrantRecord,
-    SkillVariantMergeRecord,
-)
+from superbrain.storage import _skill_models as _sm
+from superbrain.storage import _skill_ops as _so
+from superbrain.storage import _skill_promotion_sql as _sps
 from superbrain.storage._skill_delivery_store import SkillCandidateRow
-from superbrain.storage._skill_models import (
-    DEFAULT_PROP_COLS,
-    DORMANT_COLS,
-    MERGE_COLS,
-    REV_COLS,
-    SkillRevisionRow,
-    collect_transitive_ancestors_sql,
-    db_of,
-    decode_default_proposal_row,
-    decode_dormant_state_row,
-    decode_revision_row,
-    decode_variant_merge_row,
-    default_proposal_params,
-    filter_candidates_for_promotion_sql,
-    insert_variant_merge_sql,
-    list_scope_head_rows_sql,
-    read_evidence_ids_for_owner_sql,
-    read_owner_default_variant_sql,
-    read_private_evidence_sql,
-    read_raw_promotion_telemetry_sql,
-    read_skill_evidence_lineage_sql,
-)
-from superbrain.storage._skill_ops import (
-    promote_batch_to_owner_in_tx,
-    read_head_row_in_tx,
-    read_revision_by_ref_in_tx,
-    touch_active_owner_delivery_in_tx,
-    transition_variant_dormancy_in_tx,
-)
-from superbrain.storage._skill_restore import (
-    PIN_LOSS_COLS,
-    SkillPinLossRecord,
-    decode_pin_loss,
-    has_table,
-)
+from superbrain.storage._skill_models import SkillRevisionRow, db_of
+from superbrain.storage._skill_restore import PIN_LOSS_COLS, SkillPinLossRecord, decode_pin_loss, has_table
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -95,10 +60,10 @@ def verify_closure_blobs_in_tx(
 def is_revision_head_in_db(db: sqlite3.Connection, ref: SkillRef) -> bool:
     if not has_table(db, "skill_revisions") or not has_table(db, "skill_heads"):
         return False
-    rev = read_revision_by_ref_in_tx(db, ref)
+    rev = _so.read_revision_by_ref_in_tx(db, ref)
     if rev is None or rev.status is not SkillStatus.ACTIVE:
         return False
-    head = read_head_row_in_tx(
+    head = _so.read_head_row_in_tx(
         db, family_id=rev.family_id, variant_key=rev.variant_key, scope=rev.scope, repo_key=rev.repo_key
     )
     return head is not None and head.active_ref == ref
@@ -108,7 +73,7 @@ def list_skill_ancestors_in_db(
     db: sqlite3.Connection, ref: SkillRef
 ) -> tuple[tuple[SkillRevisionRow, ...], bool]:
     """Walk ``ref`` across ``base_ref`` and approved ``skill_variant_merges`` sources."""
-    chain, missing, _ = collect_transitive_ancestors_sql(db, ref)
+    chain, missing, _ = _sm.collect_transitive_ancestors_sql(db, ref)
     return chain, missing
 
 
@@ -140,12 +105,7 @@ def skill_lineage_sources_for_ref(
 
 
 def read_applied_skill_read_source_in_db(
-    db: sqlite3.Connection,
-    *,
-    delivery_id: str,
-    task_id: str,
-    principal_id: str,
-    ref: SkillRef,
+    db: sqlite3.Connection, *, delivery_id: str, task_id: str, principal_id: str, ref: SkillRef,
 ) -> str | None:
     """Determine how ``ref`` was actually ACKed as read for ``(delivery_id, task_id, principal_id)``."""
     has_acks = has_table(db, "artifact_read_ack") and has_table(db, "artifact_send_attempt")
@@ -222,7 +182,7 @@ class SkillQueryMixin:
 
     def verify_revision_closure_intact(self, ref: SkillRef, *, now: datetime) -> bool:
         with self._store.transaction() as txn:
-            rev = read_revision_by_ref_in_tx(txn.db, ref)
+            rev = _so.read_revision_by_ref_in_tx(txn.db, ref)
             if rev is None:
                 return False
             try:
@@ -231,31 +191,33 @@ class SkillQueryMixin:
             except BrainError:
                 return False
 
-    def list_pending_revisions(self, *, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+    def _query_revisions(self, where_sql: str, params: tuple[object, ...]) -> tuple[SkillRevisionRow, ...]:
         def _q(c: sqlite3.Connection) -> tuple[SkillRevisionRow, ...]:
             if not has_table(c, "skill_revisions"):
                 return ()
-            rows = c.execute(
-                f"SELECT {REV_COLS} FROM skill_revisions WHERE owner_id = ? AND status = 'pending_approval' "
-                "ORDER BY created_at ASC, skill_id ASC, revision_epoch ASC, revision ASC",
-                (owner_id,),
-            ).fetchall()
-            return tuple(decode_revision_row(tuple(r)) for r in rows)
+            rows = c.execute(f"SELECT {_sm.REV_COLS} FROM skill_revisions WHERE {where_sql}", params).fetchall()
+            return tuple(_sm.decode_revision_row(tuple(r)) for r in rows)
         return self._with_read_conn(_q)
+
+    def list_pending_revisions(self, *, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+        return self._query_revisions(
+            "owner_id = ? AND status = 'pending_approval' "
+            "ORDER BY created_at ASC, skill_id ASC, revision_epoch ASC, revision ASC", (owner_id,),
+        )
+
+    def list_revisions_by_skill_id(self, skill_id: str, *, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+        return self._query_revisions(
+            "skill_id = ? AND owner_id = ? ORDER BY revision_epoch ASC, revision ASC", (skill_id, owner_id)
+        )
 
     def read_revision_by_epoch_num(
         self, *, skill_id: str, revision_epoch: int, revision: int, owner_id: str
     ) -> SkillRevisionRow | None:
-        def _q(c: sqlite3.Connection) -> SkillRevisionRow | None:
-            if not has_table(c, "skill_revisions"):
-                return None
-            row = c.execute(
-                f"SELECT {REV_COLS} FROM skill_revisions "
-                "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND owner_id = ?",
-                (skill_id, revision_epoch, revision, owner_id),
-            ).fetchone()
-            return None if row is None else decode_revision_row(tuple(row))
-        return self._with_read_conn(_q)
+        rows = self._query_revisions(
+            "skill_id = ? AND revision_epoch = ? AND revision = ? AND owner_id = ?",
+            (skill_id, revision_epoch, revision, owner_id),
+        )
+        return rows[0] if rows else None
 
     def list_skill_ancestors(self, ref: SkillRef) -> tuple[tuple[SkillRevisionRow, ...], bool]:
         return self._with_read_conn(lambda c: list_skill_ancestors_in_db(c, ref))
@@ -293,13 +255,13 @@ class SkillQueryMixin:
     def has_blocked_skill_ancestors(self, ref: SkillRef) -> bool:
         """Return True iff any contributing ancestor or evidence source is missing or blocked."""
         def _chk(c: sqlite3.Connection) -> bool:
-            chain, missing, _ = collect_transitive_ancestors_sql(c, ref)
+            chain, missing, _ = _sm.collect_transitive_ancestors_sql(c, ref)
             if not chain or missing:
                 return True
             root_owner = chain[0].owner_id
             if any(anc.owner_id != root_owner or self._is_revision_blocked_in_policy(anc) for anc in chain[1:]):
                 return True
-            ev_sources, ev_missing = read_skill_evidence_lineage_sql(c, ref)
+            ev_sources, ev_missing = _sm.read_skill_evidence_lineage_sql(c, ref)
             return ev_missing or any(
                 self._policy.is_quarantined(ev.source.digest)
                 or self._policy.is_tombstoned("evidence", ev.source.id)
@@ -315,9 +277,8 @@ class SkillQueryMixin:
         try:
             from superbrain.storage._restore_epoch import read_restore_epoch
 
-            if self._policy.is_skill_serving_blocked_by_dr_lock(
-                read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
-            ):
+            ep = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
+            if self._policy.is_skill_serving_blocked_by_dr_lock(ep):
                 return False
         except BrainError:
             return False
@@ -325,13 +286,13 @@ class SkillQueryMixin:
             if not has_table(c, "skill_revisions"):
                 return False
             rows = c.execute(
-                f"SELECT {REV_COLS} FROM skill_revisions "
+                f"SELECT {_sm.REV_COLS} FROM skill_revisions "
                 "WHERE skill_id = ? AND revision_epoch = ? AND revision = ? AND digest = ?",
                 (ref.source.id, ref.source.revision_epoch, ref.source.revision, ref.source.digest),
             ).fetchall()
             if len(rows) != 1:
                 return False
-            rev = decode_revision_row(tuple(rows[0]))
+            rev = _sm.decode_revision_row(tuple(rows[0]))
             if rev.owner_id != ref.owner_id or (rev.scope is SkillScope.PROJECT and rev.repo_key != ref.repo_id):
                 return False
             return not self._is_revision_blocked_in_policy(rev)
@@ -440,7 +401,7 @@ class SkillPromotionStoreMixin:
         )
         pinned = dict(self.list_pins_for_repo(repo_id=repo_id))  # type: ignore[attr-defined]
         return self._with_read_conn(
-            lambda c: filter_candidates_for_promotion_sql(
+            lambda c: _sm.filter_candidates_for_promotion_sql(
                 c, base_rows, owner_id=owner_id, pinned_families=pinned
             )
         )
@@ -457,7 +418,7 @@ class SkillPromotionStoreMixin:
             status=status, reason=reason, now=now,
         )
         if status == "ok" and read_mode == "delivery" and delivery_id is not None and level in {"L1", "L2"}:
-            touch_active_owner_delivery_in_tx(
+            _so.touch_active_owner_delivery_in_tx(
                 db_of(tx), delivery_id=delivery_id, owner_id=owner_id, ref=ref, now_iso=utc_timestamp(now)
             )
 
@@ -465,135 +426,126 @@ class SkillPromotionStoreMixin:
         self, *, owner_id: str, scope: SkillScope, repo_key: str | None = ""
     ) -> tuple[SkillRevisionRow, ...]:
         return self._with_read_conn(
-            lambda c: list_scope_head_rows_sql(c, owner_id=owner_id, scope=scope.value, repo_key=repo_key)
+            lambda c: _sm.list_scope_head_rows_sql(c, owner_id=owner_id, scope=scope.value, repo_key=repo_key)
         )
 
     def read_owner_default_variant(self, owner_id: str, group_id: str) -> str | None:
-        return self._with_read_conn(lambda c: read_owner_default_variant_sql(c, owner_id=owner_id, group_id=group_id))
+        return self._with_read_conn(
+            lambda c: _sm.read_owner_default_variant_sql(c, owner_id=owner_id, group_id=group_id)
+        )
 
     def read_raw_promotion_telemetry(self, owner_id: str, ref: SkillRef) -> tuple[
         tuple[tuple[str, str, str, str, str, str, str], ...],
         tuple[tuple[str, str | None, str, str, str, int, str, str], ...],
         tuple[int, int, int],
     ]:
-        return self._with_read_conn(lambda c: read_raw_promotion_telemetry_sql(c, owner_id=owner_id, ref=ref))
+        return self._with_read_conn(lambda c: _sm.read_raw_promotion_telemetry_sql(c, owner_id=owner_id, ref=ref))
 
-    def read_variant_merge(self, proposal_id: str) -> SkillVariantMergeRecord | None:
+    def read_variant_merge(self, proposal_id: str) -> _sp.SkillVariantMergeRecord | None:
         return self._fetch_one_decoded(
-            "skill_variant_merges", MERGE_COLS, "proposal_id = ?", (proposal_id,), decode_variant_merge_row
+            "skill_variant_merges", _sm.MERGE_COLS, "proposal_id = ?", (proposal_id,), _sm.decode_variant_merge_row
         )
 
-    def list_pending_variant_merges(self, owner_id: str) -> tuple[SkillVariantMergeRecord, ...]:
+    def list_pending_variant_merges(self, owner_id: str) -> tuple[_sp.SkillVariantMergeRecord, ...]:
         return self._fetch_many_decoded(
-            "skill_variant_merges",
-            MERGE_COLS,
-            "owner_id = ? AND status = 'pending_review'",
-            "created_at, proposal_id",
-            (owner_id,),
-            decode_variant_merge_row,
+            "skill_variant_merges", _sm.MERGE_COLS, "owner_id = ? AND status = 'pending_review'",
+            "created_at, proposal_id", (owner_id,), _sm.decode_variant_merge_row,
         )
 
-    def list_dormant_states(self, owner_id: str) -> tuple[SkillDormantStateRecord, ...]:
+    def list_dormant_states(self, owner_id: str) -> tuple[_sp.SkillDormantStateRecord, ...]:
         return self._fetch_many_decoded(
-            "skill_dormant_states", DORMANT_COLS, "owner_id = ?", "group_id, variant_key",
-            (owner_id,), decode_dormant_state_row,
+            "skill_dormant_states", _sm.DORMANT_COLS, "owner_id = ?", "group_id, variant_key",
+            (owner_id,), _sm.decode_dormant_state_row,
         )
 
-    def read_default_proposal(self, proposal_id: str) -> SkillDefaultProposalRecord | None:
-        return self._fetch_one_decoded(
-            "skill_default_proposals", DEFAULT_PROP_COLS, "proposal_id = ?", (proposal_id,), decode_default_proposal_row
-        )
+    def read_default_proposal(
+        self, proposal_id: str, *, owner_id: str | None = None
+    ) -> _sp.SkillDefaultProposalRecord | None:
+        return self._with_read_conn(lambda c: _sps.read_default_prop_in_db(c, proposal_id, owner_id))
 
     def read_private_evidence(
         self, *, owner_id: str, repo_id: str, evidence_id: str
     ) -> tuple[str, str, str, str, str] | None:
         return self._with_read_conn(
-            lambda c: read_private_evidence_sql(c, owner_id=owner_id, repo_id=repo_id, evidence_id=evidence_id)
+            lambda c: _sm.read_private_evidence_sql(c, owner_id=owner_id, repo_id=repo_id, evidence_id=evidence_id)
         )
 
     def owner_evidence_ids(self, owner_id: str) -> frozenset[str]:
-        return self._with_read_conn(lambda c: read_evidence_ids_for_owner_sql(c, owner_id))
-
+        return self._with_read_conn(lambda c: _sm.read_evidence_ids_for_owner_sql(c, owner_id))
     def read_skill_evidence_lineage(self, ref: SkillRef) -> tuple[tuple[LineageRef, ...], bool]:
-        return self._with_read_conn(lambda c: read_skill_evidence_lineage_sql(c, ref))
+        return self._with_read_conn(lambda c: _sm.read_skill_evidence_lineage_sql(c, ref))
+
+    def _row_exists(self, table: str, where: str, params: tuple[object, ...]) -> bool:
+        return self._with_read_conn(
+            lambda c: has_table(c, table)
+            and c.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", params).fetchone() is not None
+        )
+
+    def read_batch_promotion_decision(self, *, owner_id: str, manifest_digest: str) -> str | None:
+        return self._with_read_conn(
+            lambda c: _sps.read_batch_decision_in_db(c, owner_id=owner_id, manifest_digest=manifest_digest)
+        )
+
+    def is_batch_promotion_rejected(self, *, owner_id: str, manifest_digest: str) -> bool:
+        return self.read_batch_promotion_decision(owner_id=owner_id, manifest_digest=manifest_digest) == "rejected"
+
+    def is_default_proposal_rejected(self, *, owner_id: str, proposal_digest: str) -> bool:
+        return self._row_exists(
+            "applied_intents", "intent_id = ?", (f"skill_promote_default_reject:{owner_id}:{proposal_digest}",)
+        ) or self._row_exists(
+            "skill_default_proposals", "owner_id = ? AND proposal_digest = ? AND status = 'rejected'",
+            (owner_id, proposal_digest),
+        )
+
+    def tx_claim_batch_promotion_decision(
+        self, tx: object, *, owner_id: str, manifest_digest: str, decision: str, approval_id: str
+    ) -> None:
+        _sps.claim_batch_decision_sql(
+            db_of(tx), owner_id=owner_id, manifest_digest=manifest_digest, decision=decision, approval_id=approval_id
+        )
 
     def tx_promote_batch_to_owner(
         self, tx: object, *, owner_id: str, source_repo_id: str,
         items: Sequence[tuple[SkillRef, str, str, SkillRef | None]], approval_id: str, now: datetime,
     ) -> tuple[SkillRevisionRow, ...]:
-        return promote_batch_to_owner_in_tx(
-            db_of(tx), owner_id=owner_id, source_repo_id=source_repo_id, items=items,
-            approval_id=approval_id, now_iso=utc_timestamp(now),
+        return _so.promote_batch_to_owner_in_tx(
+            db_of(tx), owner_id=owner_id, source_repo_id=source_repo_id,
+            items=items, approval_id=approval_id, now_iso=utc_timestamp(now),
         )
 
-    def tx_insert_variant_merge(self, tx: object, rec: SkillVariantMergeRecord) -> None:
-        insert_variant_merge_sql(db_of(tx), rec)
+    def tx_insert_variant_merge(self, tx: object, rec: _sp.SkillVariantMergeRecord) -> None:
+        _sm.insert_variant_merge_sql(db_of(tx), rec)
 
-    def tx_approve_variant_merge_status(self, tx: object, *, proposal_id: str, approval_id: str, now: datetime) -> None:
+    def tx_approve_variant_merge_status(
+        self, tx: object, *, proposal_id: str, approval_id: str, now: datetime, status: str = "approved"
+    ) -> None:
+        if status not in {"approved", "rejected"}:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid merge status")
         cur = db_of(tx).execute(
-            "UPDATE skill_variant_merges SET status = 'approved', approval_id = ?, updated_at = ? "
+            "UPDATE skill_variant_merges SET status = ?, approval_id = ?, updated_at = ? "
             "WHERE proposal_id = ? AND status = 'pending_review'",
-            (approval_id, utc_timestamp(now), proposal_id),
+            (status, approval_id, utc_timestamp(now), proposal_id),
         )
         if cur.rowcount != 1:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
 
-    def tx_upsert_default_proposal(self, tx: object, rec: SkillDefaultProposalRecord) -> None:
-        conn, params = db_of(tx), default_proposal_params(rec)
-        cur = conn.execute(
-            "SELECT owner_id, group_id, current_default_variant, current_default_skill_id, "
-            "current_default_revision_epoch, current_default_revision, current_default_digest, candidate_variant, "
-            "candidate_skill_id, candidate_revision_epoch, candidate_revision, candidate_digest, "
-            "candidate_closure_digests_json, proposal_digest, status, approval_id "
-            "FROM skill_default_proposals WHERE proposal_id = ?", (rec.proposal_id,),
-        ).fetchone()
-        if cur is not None and (tuple(cur[:14]) != (*params[1:14], params[21]) or (
-            str(cur[14]) == "approved" and (rec.status != "approved" or str(cur[15] or "") != str(params[23] or ""))
-        )):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_conflict")
-        conn.execute(
-            f"INSERT INTO skill_default_proposals ({DEFAULT_PROP_COLS}) VALUES ({', '.join('?' * 26)}) "
-            "ON CONFLICT(proposal_id) DO UPDATE SET status = CASE WHEN skill_default_proposals.status = 'approved' "
-            "THEN 'approved' ELSE excluded.status END, approval_id = excluded.approval_id, "
-            "updated_at = excluded.updated_at", params,
-        )
+    def tx_upsert_default_proposal(self, tx: object, rec: _sp.SkillDefaultProposalRecord) -> None:
+        _sps.upsert_default_proposal_sql(db_of(tx), rec)
+
+    def tx_record_default_rejection(self, tx: object, *, rec: _sp.SkillDefaultProposalRecord) -> None:
+        _sps.record_default_rejection_sql(db_of(tx), rec=rec)
 
     def tx_transition_variant_dormancy(
         self, tx: object, *, owner_id: str, group_id: str, variant_key: str, from_status: str, to_status: str,
         last_activity_at: str, marked_dormant_at: str | None, recovered_at: str | None,
         recovered_by: str | None, now: datetime,
     ) -> tuple[SkillRef, ...]:
-        return transition_variant_dormancy_in_tx(
+        return _so.transition_variant_dormancy_in_tx(
             db_of(tx), owner_id=owner_id, group_id=group_id, variant_key=variant_key, from_status=from_status,
             to_status=to_status, last_activity_at=last_activity_at, marked_dormant_at=marked_dormant_at,
             recovered_at=recovered_at, recovered_by=recovered_by, now_iso=utc_timestamp(now),
         )
 
-    def is_promotion_grant_committed_in_store(self, grant: SkillPromotionGrantRecord) -> bool:
+    def is_promotion_grant_committed_in_store(self, grant: _sp.SkillPromotionGrantRecord) -> bool:
         """Return True iff the durable ``SkillStore`` effect for ``grant`` actually committed."""
-        def _chk(c: sqlite3.Connection) -> bool:
-            if grant.source_repo_id == "__variant_merge__":
-                return has_table(c, "skill_variant_merges") and has_table(c, "skill_revisions") and c.execute(
-                    "SELECT 1 FROM skill_variant_merges AS m JOIN skill_revisions AS r "
-                    "ON r.skill_id = m.new_skill_id AND r.owner_id = m.owner_id AND r.family_id = m.group_id "
-                    "AND r.variant_key = m.new_variant_id AND r.digest = m.merged_ref_digest "
-                    "WHERE m.owner_id = ? AND m.status = 'approved' AND m.approval_id = ? "
-                    "AND m.proposal_digest = ? AND r.scope = 'owner' "
-                    "AND r.status NOT IN ('pending_approval', 'rejected') LIMIT 1",
-                    (grant.owner_id, grant.approval_id, grant.manifest_digest),
-                ).fetchone() is not None
-            if grant.source_repo_id == "__default_switch__":
-                return has_table(c, "skill_default_proposals") and c.execute(
-                    "SELECT 1 FROM skill_default_proposals WHERE owner_id = ? AND status = 'approved' "
-                    "AND approval_id = ? AND proposal_digest = ? LIMIT 1",
-                    (grant.owner_id, grant.approval_id, grant.manifest_digest),
-                ).fetchone() is not None
-            return bool(grant.items) and has_table(c, "skill_revisions") and all(
-                c.execute(
-                    "SELECT 1 FROM skill_revisions WHERE skill_id = ? AND revision_epoch = ? AND revision = ? "
-                    "AND digest = ? AND owner_id = ? AND scope = 'owner' "
-                    "AND status NOT IN ('pending_approval', 'rejected') AND activated_approval_id = ? LIMIT 1",
-                    (it.skill_id, it.revision_epoch, it.revision, it.head_digest, grant.owner_id, grant.approval_id),
-                ).fetchone() is not None for it in grant.items
-            )
-        return self._with_read_conn(_chk)
+        return self._with_read_conn(lambda c: _sps.is_promotion_grant_committed_sql(c, grant))

@@ -26,7 +26,12 @@ from superbrain.application._skill_promotion_variants import (
     utc_iso,
 )
 from superbrain.application.privacy import PrivacyFilter
-from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, ApprovalMessage
+from superbrain.core._kernel_approval import (
+    RISK_POLICY_VERSION,
+    ApprovalAction,
+    ApprovalChannel,
+    ApprovalMessage,
+)
 from superbrain.core._kernel_skills import SkillRef, SkillScope, SkillStatus
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -60,6 +65,8 @@ def evaluate_default_switch_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
 ) -> DefaultSwitchEvaluation:
     """Evaluate section 19 ReadAck/diversity/rate gates for ``candidate_variant`` without mutating state."""
+    if proposal_id is not None and (not proposal_id.strip() or proposal_id.startswith("__owner__:")):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     eff_cfg = config or DefaultThresholdConfig()
     eff_policy = store_policy or DefaultThresholdConfig()
     heads = {
@@ -151,10 +158,9 @@ def evaluate_default_switch_op(
         )[:12]
         base_pid = f"def-{owner_id}-{group_id}-{candidate_variant}-{auto_tag}"
         resolved_proposal_id = base_pid
-        reader = getattr(skills, "read_default_proposal", None)
         idx = 0
-        while callable(reader):
-            prev = reader(resolved_proposal_id)
+        while True:
+            prev = skills.read_default_proposal(resolved_proposal_id, owner_id=owner_id)
             if prev is None or getattr(prev, "status", None) != "approved":
                 break
             idx += 1
@@ -208,6 +214,15 @@ def apply_default_switch_op(
     require_owner_cli(actor, proposal.owner_id)
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+    existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
+    if (
+        existing is not None
+        and existing.proposal_digest == proposal.proposal_digest()
+        and existing.status == "rejected"
+    ) or skills.is_default_proposal_rejected(
+        owner_id=proposal.owner_id, proposal_digest=proposal.proposal_digest()
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_rejected")
     eff_policy = store_policy or DefaultThresholdConfig()
     if not proposal.threshold_config.is_stricter_or_equal_to(eff_policy):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "threshold_policy_changed")
@@ -359,3 +374,91 @@ def apply_default_switch_op(
         raise
     policy.end_skill_promotion_grant(grant.grant_id, status="committed")
     return proposal.candidate_variant
+
+
+def reject_default_switch_op(
+    store: StoreCasTxPort, skills: VariantStorePort, policy: PolicyVariantAuthorityPort, *,
+    actor: Principal, proposal: DefaultSwitchProposal, expected_digest: str, approval: ApprovalMessage,
+    signer_id: str, channel: ApprovalChannel = ApprovalChannel.SSH_KEY, signature: bytes | None = None,
+    ssh_verifier: SshApprovalVerifierPort | None = None, now: datetime, new_sign_count: int | None = None,
+    expected_subject_revision: int = 1, operator_proof: VerifiedOperatorPromotionProof | None = None,
+) -> None:
+    """Verify signed ``REJECT`` binding for ``proposal`` and persist durable rejected state."""
+    require_owner_cli(actor, proposal.owner_id)
+    if proposal.proposal_digest() != expected_digest:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_proposal_mismatch")
+    cand_rev = skills.read_revision_by_ref(proposal.candidate_ref)
+    if (
+        cand_rev is None
+        or cand_rev.owner_id != proposal.owner_id
+        or cand_rev.scope is not SkillScope.OWNER
+        or cand_rev.family_id != proposal.group_id
+        or cand_rev.variant_key != proposal.candidate_variant
+    ):
+        raise BrainError(ErrorCode.NOT_FOUND, "candidate_variant_not_found")
+    existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
+    if (
+        existing is not None
+        and existing.proposal_digest == expected_digest
+        and existing.status != "pending_review"
+    ) or skills.is_default_proposal_rejected(
+        owner_id=proposal.owner_id, proposal_digest=expected_digest
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_not_pending")
+    if approval.risk_policy_version != RISK_POLICY_VERSION:
+        raise BrainError(ErrorCode.UNSUPPORTED_VERSION, "risk_policy_version_mismatch")
+    if approval.subject_revision != expected_subject_revision:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "subject_revision_mismatch")
+    expected = build_default_switch_approval_message(
+        store.store_id, proposal, trust_generation=approval.trust_generation, nonce=approval.nonce,
+        expires_at=approval.expires_at, action=approval.action, risk_policy_version=approval.risk_policy_version,
+        subject_revision=approval.subject_revision,
+    )
+    if (
+        approval.action is not ApprovalAction.REJECT
+        or approval.store_id != store.store_id
+        or approval.owner_id != proposal.owner_id
+        or approval.subject_id != expected_digest
+        or sorted(approval.resource_digests, key=lambda d: d.name) != list(expected.resource_digests)
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_approval_mismatch")
+    verify_approval_signature(
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
+        ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+    )
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
+    grant = policy.consume_approval_and_open_skill_promotion_grant(
+        approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
+        source_repo_id="__default_switch__", target_scope="owner", grant_action="reject",
+        manifest_digest=expected_digest, expected_restore_epoch=live_epoch,
+        expected_subject_revision=expected_subject_revision, items=(), now=now,
+    )
+    now_iso = utc_iso(now)
+    rec = SkillDefaultProposalRecord(
+        proposal_id=proposal.proposal_id, owner_id=proposal.owner_id, group_id=proposal.group_id,
+        current_default_variant=proposal.current_default_variant, current_default_ref=proposal.current_default_ref,
+        candidate_variant=proposal.candidate_variant, candidate_ref=proposal.candidate_ref,
+        candidate_closure_digests_json=json.dumps([d.to_dict() for d in proposal.candidate_closure_digests]),
+        valid_read_ack_count=proposal.valid_read_ack_count, distinct_repos=proposal.distinct_repos,
+        distinct_tasks=proposal.distinct_tasks, candidate_succeeded_count=proposal.candidate_succeeded_count,
+        candidate_total_count=proposal.candidate_total_count,
+        default_succeeded_count=proposal.default_succeeded_count, default_total_count=proposal.default_total_count,
+        proposal_digest=expected_digest, status="rejected", approval_id=grant.approval_id,
+        created_at=now_iso, updated_at=now_iso,
+    )
+    committed = False
+    try:
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(), policy, grant_id=grant.grant_id, approval=approval,
+            signer_id=signer_id, channel=channel, signature=signature,
+            ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+        )
+        with store.transaction() as tx:
+            skills.tx_record_default_rejection(tx, rec=rec)
+        committed = True
+    except Exception:
+        if not committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
+        raise
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")

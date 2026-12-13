@@ -325,10 +325,11 @@ def read_owner_default_variant_sql(conn: sqlite3.Connection, *, owner_id: str, g
         return str(row[0])
     if _table_exists(conn, "skill_heads") and (heads := conn.execute(
         "SELECT h.variant_key FROM skill_heads AS h JOIN skill_revisions AS r ON r.skill_id = h.head_skill_id "
-        "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision "
+        "AND r.revision_epoch = h.head_revision_epoch AND r.revision = h.head_revision AND r.digest = h.head_digest "
         "WHERE h.family_id = ? AND h.scope = 'owner' AND h.repo_key = '' AND r.owner_id = ? "
-        "AND h.head_skill_id IS NOT NULL ORDER BY CASE WHEN h.variant_key = 'default' THEN 0 ELSE 1 END, "
-        "h.updated_at ASC, h.rowid ASC, h.variant_key ASC", (group_id, owner_id),
+        "AND h.head_skill_id IS NOT NULL AND (h.active_skill_id IS NOT NULL OR r.status IN ('active', 'dormant')) "
+        "ORDER BY h.rowid ASC, h.variant_key ASC",
+        (group_id, owner_id),
     ).fetchall()):
         return str(heads[0][0])
     return None
