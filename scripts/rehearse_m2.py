@@ -211,18 +211,14 @@ def _query_delivery_and_ack(
             if served is not None
             else None
         )
-        ack_ev = (
-            conn.execute(
-                "SELECT event_id, delivery_id, principal_id, repo_id, skill_id, revision_epoch, "
-                "revision, digest, level, served_receipt_id, detail_json "
-                "FROM skill_usage_events "
-                "WHERE delivery_id = ? AND skill_id = ? AND level = 'read_ack' AND served_receipt_id = ? "
-                "ORDER BY recorded_at ASC LIMIT 1",
-                (delivery_id, skill_id, served[0]),
-            ).fetchone()
-            if served is not None
-            else None
-        )
+        ack_evs = conn.execute(
+            "SELECT event_id, delivery_id, principal_id, repo_id, skill_id, revision_epoch, "
+            "revision, digest, level, served_receipt_id, detail_json "
+            "FROM skill_usage_events "
+            "WHERE delivery_id = ? AND skill_id = ? AND level = 'read_ack' "
+            "ORDER BY recorded_at ASC",
+            (delivery_id, skill_id),
+        ).fetchall()
         applied_evs = conn.execute(
             "SELECT event_id, delivery_id, principal_id, repo_id, skill_id, revision_epoch, "
             "revision, digest, level, served_receipt_id, detail_json "
@@ -238,13 +234,29 @@ def _query_delivery_and_ack(
             "FROM skill_usage WHERE delivery_id = ? AND skill_id = ?",
             (delivery_id, skill_id),
         ).fetchone()
-        ack_ev_detail = json.loads(ack_ev[10]) if ack_ev is not None else None
+        ack_ev_list = [
+            {
+                "event_id": r[0],
+                "delivery_id": r[1],
+                "principal_id": r[2],
+                "repo_id": r[3],
+                "skill_id": r[4],
+                "revision_epoch": r[5],
+                "revision": r[6],
+                "artifact_digest": r[7],
+                "level": r[8],
+                "served_receipt_id": r[9],
+                "detail": json.loads(r[10]),
+            }
+            for r in ack_evs
+        ]
+        first_ack_detail = ack_ev_list[0]["detail"] if ack_ev_list else None
         outcome_lookup_id: str | None = (
             str(usage[13])
             if usage is not None and usage[13]
             else (
-                str(ack_ev_detail["outcome_id"])
-                if isinstance(ack_ev_detail, Mapping) and ack_ev_detail.get("outcome_id")
+                str(first_ack_detail["outcome_id"])
+                if isinstance(first_ack_detail, Mapping) and first_ack_detail.get("outcome_id")
                 else None
             )
         )
@@ -294,23 +306,8 @@ def _query_delivery_and_ack(
             if ack
             else None
         ),
-        "ack_event": (
-            {
-                "event_id": ack_ev[0],
-                "delivery_id": ack_ev[1],
-                "principal_id": ack_ev[2],
-                "repo_id": ack_ev[3],
-                "skill_id": ack_ev[4],
-                "revision_epoch": ack_ev[5],
-                "revision": ack_ev[6],
-                "artifact_digest": ack_ev[7],
-                "level": ack_ev[8],
-                "served_receipt_id": ack_ev[9],
-                "detail": ack_ev_detail,
-            }
-            if ack_ev
-            else None
-        ),
+        "ack_event": ack_ev_list[0] if ack_ev_list else None,
+        "ack_events": ack_ev_list,
         "applied_events": [
             {
                 "event_id": r[0],
@@ -421,6 +418,7 @@ def verify_m2_read_ack(
     expected_principal_id: str,
     expected_skill_ref: SkillRef,
     expected_resource_digests: Sequence[tuple[str, str]] | None = None,
+    expected_owner_id: str | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify full Delivery + ServedReceipt + ReadAck + SkillRef + resource_digests + UsageRecord tuple."""
     errors: list[str] = []
@@ -510,53 +508,75 @@ def verify_m2_read_ack(
             elif ack_digs != tuple(sorted(expected_resource_digests)):
                 errors.append("ack_expected_resource_digests_mismatch")
 
-    ack_ev = ev.get("ack_event")
     ack_ev_oid: str | None = None
-    if not isinstance(ack_ev, Mapping):
-        errors.append("missing_ack_event")
+    ack_evs_list: list[Any]
+    if "ack_events" in ev:
+        raw_ack_evs = ev.get("ack_events")
+        if not isinstance(raw_ack_evs, list):
+            errors.append("ack_events_invalid")
+            ack_evs_list = []
+        else:
+            ack_evs_list = raw_ack_evs
+            if not ack_evs_list:
+                errors.append("missing_ack_event")
+            elif len(ack_evs_list) > 1:
+                errors.append(f"conflicting_ack_events_{len(ack_evs_list)}")
+            elif ev.get("ack_event") != ack_evs_list[0]:
+                errors.append("ack_event_projection_mismatch")
     else:
-        if not isinstance(ack_ev.get("event_id"), str) or not ack_ev.get("event_id"):
-            errors.append("ack_event_id_missing")
-        if ack_ev.get("delivery_id") != expected_delivery_id:
-            errors.append("ack_event_delivery_id_mismatch")
-        if ack_ev.get("principal_id") != expected_principal_id:
-            errors.append("ack_event_principal_id_mismatch")
-        if ack_ev.get("repo_id") != expected_repo_id:
-            errors.append("ack_event_repo_id_mismatch")
-        if ack_ev.get("skill_id") != expected_skill_ref.skill_id:
-            errors.append("ack_event_skill_id_mismatch")
+        single_ack_ev = ev.get("ack_event")
+        ack_evs_list = [single_ack_ev] if single_ack_ev is not None else []
+        if not ack_evs_list:
+            errors.append("missing_ack_event")
+
+    for idx, cur_ack_ev in enumerate(ack_evs_list):
+        pfx = "" if len(ack_evs_list) == 1 else f"idx_{idx}_"
+        if not isinstance(cur_ack_ev, Mapping):
+            errors.append(f"{pfx}missing_ack_event")
+            continue
+        if not isinstance(cur_ack_ev.get("event_id"), str) or not cur_ack_ev.get("event_id"):
+            errors.append(f"{pfx}ack_event_id_missing")
+        if cur_ack_ev.get("delivery_id") != expected_delivery_id:
+            errors.append(f"{pfx}ack_event_delivery_id_mismatch")
+        if cur_ack_ev.get("principal_id") != expected_principal_id:
+            errors.append(f"{pfx}ack_event_principal_id_mismatch")
+        if cur_ack_ev.get("repo_id") != expected_repo_id:
+            errors.append(f"{pfx}ack_event_repo_id_mismatch")
+        if cur_ack_ev.get("skill_id") != expected_skill_ref.skill_id:
+            errors.append(f"{pfx}ack_event_skill_id_mismatch")
         if (
-            type(ack_ev.get("revision_epoch")) is not int
-            or ack_ev.get("revision_epoch") != expected_skill_ref.revision_epoch
+            type(cur_ack_ev.get("revision_epoch")) is not int
+            or cur_ack_ev.get("revision_epoch") != expected_skill_ref.revision_epoch
         ):
-            errors.append("ack_event_revision_epoch_mismatch")
-        if type(ack_ev.get("revision")) is not int or ack_ev.get("revision") != expected_skill_ref.revision:
-            errors.append("ack_event_revision_mismatch")
-        if ack_ev.get("artifact_digest") != expected_skill_ref.digest:
-            errors.append("ack_event_artifact_digest_mismatch")
-        if ack_ev.get("level") != "read_ack":
-            errors.append("ack_event_level_mismatch")
-        if served_receipt_id is None or ack_ev.get("served_receipt_id") != served_receipt_id:
-            errors.append("ack_event_served_receipt_id_mismatch")
-        ack_det = ack_ev.get("detail")
+            errors.append(f"{pfx}ack_event_revision_epoch_mismatch")
+        if type(cur_ack_ev.get("revision")) is not int or cur_ack_ev.get("revision") != expected_skill_ref.revision:
+            errors.append(f"{pfx}ack_event_revision_mismatch")
+        if cur_ack_ev.get("artifact_digest") != expected_skill_ref.digest:
+            errors.append(f"{pfx}ack_event_artifact_digest_mismatch")
+        if cur_ack_ev.get("level") != "read_ack":
+            errors.append(f"{pfx}ack_event_level_mismatch")
+        if served_receipt_id is None or cur_ack_ev.get("served_receipt_id") != served_receipt_id:
+            errors.append(f"{pfx}ack_event_served_receipt_id_mismatch")
+        ack_det = cur_ack_ev.get("detail")
         if not isinstance(ack_det, Mapping):
-            errors.append("ack_event_detail_missing")
+            errors.append(f"{pfx}ack_event_detail_missing")
         else:
             if ack_det.get("read_mode") != "delivery":
-                errors.append("ack_event_read_mode_mismatch")
+                errors.append(f"{pfx}ack_event_read_mode_mismatch")
             if ack_id_val is None or ack_det.get("ack_id") != ack_id_val:
-                errors.append("ack_event_ack_id_mismatch")
+                errors.append(f"{pfx}ack_event_ack_id_mismatch")
             if served_receipt_id is None or ack_det.get("served_receipt_id") != served_receipt_id:
-                errors.append("ack_event_detail_served_receipt_id_mismatch")
+                errors.append(f"{pfx}ack_event_detail_served_receipt_id_mismatch")
             if ack_det.get("task_id") != expected_task_id:
-                errors.append("ack_event_task_id_mismatch")
+                errors.append(f"{pfx}ack_event_task_id_mismatch")
             raw_ack_oid = ack_det.get("outcome_id")
             if not isinstance(raw_ack_oid, str) or not raw_ack_oid:
-                errors.append("ack_event_outcome_id_missing")
-            else:
+                errors.append(f"{pfx}ack_event_outcome_id_missing")
+            elif len(ack_evs_list) == 1:
                 ack_ev_oid = raw_ack_oid
 
     raw_oid: str | None = None
+    usage_owner_id: str | None = None
     if not isinstance(usage, Mapping):
         errors.append("missing_usage_record")
     else:
@@ -571,6 +591,13 @@ def verify_m2_read_ack(
             errors.append("usage_repo_id_mismatch")
         if usage.get("principal_id") != expected_principal_id:
             errors.append("usage_principal_id_mismatch")
+        cand_owner = usage.get("owner_id")
+        if not isinstance(cand_owner, str) or not cand_owner:
+            errors.append("usage_owner_id_missing")
+        else:
+            usage_owner_id = cand_owner
+            if expected_owner_id is not None and usage_owner_id != expected_owner_id:
+                errors.append("usage_owner_id_mismatch")
         if usage.get("skill_id") != expected_skill_ref.skill_id:
             errors.append("usage_skill_id_mismatch")
         if (
@@ -638,6 +665,14 @@ def verify_m2_read_ack(
     else:
         if expected_rec_oid is None or outcome_rec.get("episode_id") != f"outcome:{expected_rec_oid}":
             errors.append("outcome_record_episode_id_mismatch")
+        rec_owner_id = outcome_rec.get("owner_id")
+        if not isinstance(rec_owner_id, str) or not rec_owner_id:
+            errors.append("outcome_record_owner_id_missing")
+        else:
+            if usage_owner_id is not None and rec_owner_id != usage_owner_id:
+                errors.append("outcome_record_owner_id_mismatch")
+            if expected_owner_id is not None and rec_owner_id != expected_owner_id:
+                errors.append("outcome_record_expected_owner_id_mismatch")
         if outcome_rec.get("repo_id") != expected_repo_id:
             errors.append("outcome_record_repo_id_mismatch")
         if outcome_rec.get("principal_id") != expected_principal_id:
@@ -1304,6 +1339,7 @@ def run_m2_rehearsal(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_x_ref,
                 expected_resource_digests=exp_x_res,
+                expected_owner_id="dan",
             )
             bx_ack_raw = cast(dict[str, Any] | None, bx_ev.get("read_ack"))
             bx_ack_json: JsonValue = (
@@ -1322,6 +1358,7 @@ def run_m2_rehearsal(
                 "served": cast(JsonValue, bx_ev.get("served")),
                 "read_ack": bx_ack_json,
                 "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
+                "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
                 "usage": cast(JsonValue, bx_ev.get("usage")),
                 "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
                 "claimed_applied": {
@@ -1332,6 +1369,9 @@ def run_m2_rehearsal(
                     "check_x_passed": chk_bx_ok,
                     "stdout": chk_bx_out,
                     "state_sha256": chk_bx_sha,
+                    "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
+                    "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
+                    "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
                 },
             }
         else:
@@ -1350,6 +1390,7 @@ def run_m2_rehearsal(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_x_ref,
                 expected_resource_digests=exp_x_res,
+                expected_owner_id="dan",
             )
             bx_ack_raw = cast(dict[str, Any] | None, bx_ev.get("read_ack"))
             bx_ack_json = (
@@ -1368,12 +1409,16 @@ def run_m2_rehearsal(
                 "served": cast(JsonValue, bx_ev.get("served")),
                 "read_ack": bx_ack_json,
                 "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
+                "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
                 "usage": cast(JsonValue, bx_ev.get("usage")),
                 "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
                 "claimed_applied": {"applied_refs": _extract_applied_refs(bx_ev)},
                 "observed_behavior": {
                     "check_x_passed": r_bx["check_passed"],
                     "state_sha256": r_bx["state_sha256"],
+                    "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
+                    "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
+                    "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
                 },
             }
 
@@ -1516,6 +1561,7 @@ def run_m2_rehearsal(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_owner_ref,
                 expected_resource_digests=exp_y_res,
+                expected_owner_id="dan",
             )
             by_ack_raw = cast(dict[str, Any] | None, by_ev.get("read_ack"))
             levels_y: dict[str, JsonValue] = {
@@ -1533,6 +1579,7 @@ def run_m2_rehearsal(
                             by_ev["usage"].get("level") if isinstance(by_ev.get("usage"), Mapping) else None,
                         ),
                         "ack_event": cast(JsonValue, by_ev.get("ack_event")),
+                        "applied_events": cast(JsonValue, by_ev.get("applied_events")),
                         "usage": cast(JsonValue, by_ev.get("usage")),
                         "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
                         "matched_exact_delivery": by_ok,
@@ -1548,7 +1595,14 @@ def run_m2_rehearsal(
                     "applied_refs": _extract_applied_refs(by_ev),
                     "agent_messages": by_run["parsed"]["agent_messages"][-1:],
                 },
-                "5_observed_behavior": {"check_y_passed": chk_y_ok, "stdout": chk_y_out, "state_sha256": chk_y_sha},
+                "5_observed_behavior": {
+                    "check_y_passed": chk_y_ok,
+                    "stdout": chk_y_out,
+                    "state_sha256": chk_y_sha,
+                    "ack_event": cast(JsonValue, by_ev.get("ack_event")),
+                    "applied_events": cast(JsonValue, by_ev.get("applied_events")),
+                    "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
+                },
             }
         else:
             r_by = _run_fixture_skill_roundtrip(
@@ -1568,6 +1622,7 @@ def run_m2_rehearsal(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_owner_ref,
                 expected_resource_digests=exp_y_res,
+                expected_owner_id="dan",
             )
             by_ack_raw = cast(dict[str, Any] | None, by_ev.get("read_ack"))
             levels_y = {
@@ -1585,6 +1640,7 @@ def run_m2_rehearsal(
                             by_ev["usage"].get("level") if isinstance(by_ev.get("usage"), Mapping) else None,
                         ),
                         "ack_event": cast(JsonValue, by_ev.get("ack_event")),
+                        "applied_events": cast(JsonValue, by_ev.get("applied_events")),
                         "usage": cast(JsonValue, by_ev.get("usage")),
                         "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
                         "matched_exact_delivery": by_ok,
@@ -1597,7 +1653,13 @@ def run_m2_rehearsal(
                     }
                 ),
                 "4_claimed_applied": {"applied_refs": _extract_applied_refs(by_ev)},
-                "5_observed_behavior": {"check_y_passed": r_by["check_passed"], "state_sha256": r_by["state_sha256"]},
+                "5_observed_behavior": {
+                    "check_y_passed": r_by["check_passed"],
+                    "state_sha256": r_by["state_sha256"],
+                    "ack_event": cast(JsonValue, by_ev.get("ack_event")),
+                    "applied_events": cast(JsonValue, by_ev.get("applied_events")),
+                    "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
+                },
             }
 
         # -----------------------------------------------------------------
@@ -2508,21 +2570,40 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
         )
         deadline = time.monotonic() + 10.0
         settled = False
+        db_session_ref: str | None = None
+        db_session_wire_id: str | None = None
+        db_window_digest: str | None = None
         while time.monotonic() < deadline:
             with contextlib.closing(sqlite3.connect(store_db)) as conn:
                 prow = conn.execute(
                     "SELECT reason FROM skill_review_pending WHERE task_id = ?", (tid,)
                 ).fetchone()
+                prow2 = conn.execute(
+                    "SELECT session_ref, source_window_digest, reason FROM skill_review_pending WHERE task_id = ?",
+                    (tid2,),
+                ).fetchone()
                 wcnt = int(
                     conn.execute(
-                        "SELECT COUNT(*) FROM skill_review_windows WHERE task_id = ?", (tid,)
+                        "SELECT COUNT(*) FROM skill_review_windows WHERE task_id IN (?, ?)", (tid, tid2)
                     ).fetchone()[0]
                 )
-                if prow is not None:
-                    settled = str(prow[0]) == "profile_unverified" and wcnt == 0
+                if prow is not None and prow2 is not None:
+                    settled = (
+                        str(prow[0]) == "profile_unverified"
+                        and str(prow2[2]) == "profile_unverified"
+                        and wcnt == 0
+                    )
+                    db_session_ref = str(prow2[0])
+                    db_session_wire_id = session_ref_wire_id(db_session_ref)
+                    db_window_digest = require_sha256_digest(str(prow2[1]))
                     break
             time.sleep(0.05)
-        assert settled
+        assert (
+            settled
+            and db_session_ref is not None
+            and db_session_wire_id is not None
+            and db_window_digest is not None
+        )
         with McpStdioClient(python_exe=python_exe, profile_path=prof2, cwd=repo_z2, repo_root=_REPO_ROOT) as mcp_fb:
             prep = mcp_fb.call_tool(
                 "prepare_task",
@@ -2539,12 +2620,20 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             assert "skill_review_pending" in codes
             seam = pdata.get("skill_review")
             assert isinstance(seam, dict) and seam.get("task_id") == tid2
+            assert seam.get("session_ref") == db_session_wire_id
+            assert seam.get("source_window_digest") == db_window_digest
+            assert seam.get("reason") == map_fallback_reason_to_wire("profile_unverified")[0]
             return {
                 "receipt_kind": "fixture",
                 "branch_taken": "skill_review_pending_fallback",
                 "pending_or_cancelled_reason": "profile_unverified",
+                "task_id": tid2,
+                "session_ref": db_session_ref,
+                "session_wire_id": db_session_wire_id,
+                "source_window_digest": db_window_digest,
                 "degraded_codes": codes,
                 "seam_present": "skill_review" in pdata,
+                "skill_review_seam": cast(JsonValue, seam),
             }
 
 
