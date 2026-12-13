@@ -847,7 +847,7 @@ def run_claude_kill_mid_task(
     python_exe: Path,
     repo_root: Path,
     prompt: str,
-    timeout_s: float = 60.0,
+    timeout_s: float = 90.0,
 ) -> dict[str, Any]:
     """Start real ``claude.EXE`` with MCP, wait until ``prepare_task`` completes, then kill mid-task."""
     cmd = _build_claude_mcp_cmd(
@@ -890,8 +890,14 @@ def run_claude_kill_mid_task(
     if not saw_prepare:
         if proc.poll() is None:
             proc.kill()
-        proc.wait(timeout=10)
-        raise RuntimeError("claude.EXE did not complete prepare_task while alive before timeout/exit")
+        rc_fail = proc.wait(timeout=10)
+        diag = _parse_claude_stream_json("\n".join(lines))
+        raise RuntimeError(
+            f"claude.EXE did not complete prepare_task while alive before timeout/exit "
+            f"(rc={rc_fail} events={len(lines)} "
+            f"tool_uses={[u.get('name') for u in diag.get('tool_uses', [])]} "
+            f"tool_results={diag.get('tool_results')})"
+        )
     rc = proc.wait(timeout=10)
     parsed_stream = _parse_claude_stream_json("\n".join(lines))
     claude_session_id = str(parsed_stream.get("session_id") or "").strip()
