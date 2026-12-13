@@ -389,5 +389,53 @@ Termination state (`saw_prepare`, `killed_while_alive`) must only transition aft
   - `m_unknown_tool_name_leaks`: **Killed (`rc=1`)**
 - **Live Native `--mode native` Status:** Per `#733`, live `--mode native` remains pending Step 5.3 OpenRouter credit/token-cap resolution (prior full live native dry-run passed on `9e80c21a`).
 
+---
+
+## Stage-2 Codex Remediation Round 3 Addendum (`#736`, `CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a`)
+
+### Finding Summary (`#736`)
+
+`scripts/_m2_helpers.py::_terminate_if_alive` could return `True` if CPython's `Popen.kill()` observed an already-exited child (Windows `TerminateProcess` `PermissionError` -> `GetExitCodeProcess`, or POSIX `send_signal` exit suppression), set `proc.returncode` silently without raising, and returned `None`.
+
+### 1. Invariant
+
+A kill-dispatch helper must verify after `proc.kill()` returns that `proc.returncode is None` so silent natural-exit detection inside CPython's `Popen.kill()` never reads as an active kill.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive`, `run_claude_kill_mid_task`):** Checked all `proc.kill()` / `proc.terminate()` callers in `_m2_helpers.py` and `rehearse_m2.py`. Added `if proc.returncode is not None: return False` immediately after `proc.kill()` inside `_terminate_if_alive(proc)`. Checked sibling callers `live_m2_daemon` (context-manager shutdown only; no `killed_while_alive` liveness claim) and `run_claude_mcp_task` / `run_codex_mcp_task` (`subprocess.run`), none of which claim live termination.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Live kill marks `saw_prepare=True` / `killed_while_alive=True` only when `_terminate_if_alive` confirms kill without prior child exit (`proc.returncode is None`). |
+| 2 | Restore, rollback and migration rewind state | not applicable | Subprocess kill helper only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged and backward-compatible. |
+| 4 | Every path to the same invariant | holds | Both `proc.stdout is None`, mid-task kill, and failure fallback cleanup share `_terminate_if_alive`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Closes the silent natural-exit race window inside `Popen.kill()` by rejecting `proc.returncode is not None` immediately after `proc.kill()`. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Ambiguous/silent `Popen.kill()` exit transitions fail closed (`_terminate_if_alive` -> `False` -> structured `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist (`"invalid_response"` fallback) remain intact. |
+| 9 | The world outside the daemon | fixed here | Explicitly accounts for Win32 `TerminateProcess` `PermissionError` -> `GetExitCodeProcess` and POSIX `send_signal` silent `returncode` assignment in CPython `subprocess.Popen.kill()`. |
+| 10 | Evidence and oracles | fixed here | Verified with both negative (`SilentExitedKillProc` setting `returncode=0` inside `kill()`) and positive (`LiveKilledProc` keeping `returncode=None` until `wait()`) controls, plus `m_silent_kill_returncode_ignored` (`7/7` killed mutants `rc=1`) and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | Appended `#736` addendum and exact `CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a` receipts. |
+
+### Verification Summary (`CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.05s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 115.85s (0:01:55)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`7/7` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies silent `Popen.kill()` exit (`SilentExitedKillProc`), positive live kill (`LiveKilledProc`), `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`: **All `7/7` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+
 
 
