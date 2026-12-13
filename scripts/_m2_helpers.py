@@ -593,11 +593,11 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
-            if evt_type == "assistant" and btype == "tool_use":
+            if btype == "tool_use":
                 tool_uses.append(
                     {"id": block.get("id"), "name": block.get("name"), "input": block.get("input")}
                 )
-            elif evt_type == "user" and btype == "tool_result":
+            elif btype == "tool_result":
                 tool_results.append(
                     {
                         "tool_use_id": block.get("tool_use_id"),
@@ -658,8 +658,18 @@ class ClaudePrepareKillTracker:
     """Track ``mcp__superbrain__prepare_task`` calls and arm kill only on valid ``tool_result``."""
 
     def __init__(self) -> None:
-        self.prepare_tool_use_ids: set[str] = set()
+        self.tool_names_by_id: dict[str, str] = {}
+        self.ambiguous_tool_use_ids: set[str] = set()
         self.saw_prepare: bool = False
+
+    @property
+    def prepare_tool_use_ids(self) -> set[str]:
+        """Return unambiguous ``tool_use_id``s currently bound to ``prepare_task``."""
+        return {
+            bid
+            for bid, name in self.tool_names_by_id.items()
+            if name == "mcp__superbrain__prepare_task" and bid not in self.ambiguous_tool_use_ids
+        }
 
     def observe_line(self, raw_line: str) -> bool:
         """Observe one ``stream-json`` line; return True only when safe to kill mid-task."""
@@ -669,18 +679,22 @@ class ClaudePrepareKillTracker:
         if parsed["type"] == "assistant":
             for block in parsed["tool_uses"]:
                 bid = block.get("id")
-                if (
-                    block.get("name") == "mcp__superbrain__prepare_task"
-                    and isinstance(bid, str)
-                    and bid
-                ):
-                    self.prepare_tool_use_ids.add(bid)
+                bname = block.get("name")
+                if not isinstance(bid, str) or not bid:
+                    continue
+                if not isinstance(bname, str) or not bname:
+                    self.ambiguous_tool_use_ids.add(bid)
+                elif bid in self.tool_names_by_id and self.tool_names_by_id[bid] != bname:
+                    self.ambiguous_tool_use_ids.add(bid)
+                else:
+                    self.tool_names_by_id[bid] = bname
         elif parsed["type"] == "user":
             for block in parsed["tool_results"]:
                 tuid = block.get("tool_use_id")
                 if (
                     isinstance(tuid, str)
-                    and tuid in self.prepare_tool_use_ids
+                    and tuid not in self.ambiguous_tool_use_ids
+                    and self.tool_names_by_id.get(tuid) == "mcp__superbrain__prepare_task"
                     and not block.get("is_error")
                     and _is_valid_prepare_task_tool_result(block.get("content"))
                 ):
@@ -871,7 +885,8 @@ def run_claude_kill_mid_task(
     saw_prepare = False
     killed_while_alive = False
     deadline = time.monotonic() + timeout_s
-    assert proc.stdout is not None
+    if proc.stdout is None:
+        raise RuntimeError("missing stdout pipe on claude.EXE subprocess")
     while time.monotonic() < deadline:
         line = proc.stdout.readline()
         if not line:
@@ -881,7 +896,9 @@ def run_claude_kill_mid_task(
             continue
         lines.append(line)
         if tracker.observe_line(line):
-            assert proc.poll() is None, "claude.EXE exited before mid-task kill could fire"
+            if proc.poll() is not None:
+                # Exited before mid-task kill could fire; fall through to structured failure path.
+                break
             saw_prepare = True
             killed_while_alive = True
             # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
@@ -892,11 +909,23 @@ def run_claude_kill_mid_task(
             proc.kill()
         rc_fail = proc.wait(timeout=10)
         diag = _parse_claude_stream_json("\n".join(lines))
+        raw_uses = cast(list[dict[str, Any]], diag.get("tool_uses", []))
+        raw_results = cast(list[dict[str, Any]], diag.get("tool_results", []))
+        repls = [
+            (str(work_dir), "<WORK_DIR>"),
+            (str(repo_dir), "<REPO_DIR>"),
+            (str(repo_root), "<REPO_ROOT>"),
+        ]
+        tool_names = sanitize_json(
+            sorted({str(u.get("name")) for u in raw_uses if isinstance(u.get("name"), str)}),
+            repls,
+        )
+        err_results = sum(1 for r in raw_results if r.get("is_error"))
         raise RuntimeError(
             f"claude.EXE did not complete prepare_task while alive before timeout/exit "
             f"(rc={rc_fail} events={len(lines)} "
-            f"tool_uses={[u.get('name') for u in diag.get('tool_uses', [])]} "
-            f"tool_results={diag.get('tool_results')})"
+            f"tool_use_count={len(raw_uses)} tool_names={tool_names} "
+            f"tool_result_count={len(raw_results)} tool_result_error_count={err_results})"
         )
     rc = proc.wait(timeout=10)
     parsed_stream = _parse_claude_stream_json("\n".join(lines))
