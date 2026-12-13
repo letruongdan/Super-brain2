@@ -10,6 +10,7 @@ import secrets
 import shutil
 import sys
 import threading
+import time
 import weakref
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
@@ -328,9 +329,11 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
         entries = list(stage_root.iterdir())
     except OSError:
         return
+    now_s = time.time()
     for entry in entries:
+        is_tmp = entry.name.startswith(".tmp-")
         if (
-            entry in _LIVE_O9_STAGE_DIRS or not entry.name.startswith("res-")
+            entry in _LIVE_O9_STAGE_DIRS or (not entry.name.startswith("res-") and not is_tmp)
             or is_reparse_or_symlink(entry) or not entry.is_dir()
         ):
             continue
@@ -341,6 +344,11 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                 pid_val = int(pid_file.read_text(encoding="utf-8").strip())
                 alive = pid_val != os.getpid() and _pid_is_alive(pid_val)
             except (OSError, ValueError):
+                alive = False
+        else:
+            try:
+                alive = (now_s - entry.lstat().st_mtime) < 60.0
+            except OSError:
                 alive = False
         if not alive:
             shutil.rmtree(entry, ignore_errors=True)
@@ -356,27 +364,29 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     """Create a private per-resolution staging directory inside ``stage_root``."""
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
-    cand = stage_root / f"res-{os.getpid()}-{secrets.token_hex(6)}"
+    suffix = f"{os.getpid()}-{secrets.token_hex(6)}"
+    tmp_cand, cand = stage_root / f".tmp-{suffix}", stage_root / f"res-{suffix}"
     with _STAGE_LOCK:
         _prune_stale_o9_stage_dirs_locked(stage_root)
         try:
-            cand.mkdir(parents=False, exist_ok=False)
+            tmp_cand.mkdir(parents=False, exist_ok=False)
         except OSError:
             return None
         try:
-            (cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
-            if not is_valid_non_symlink_dir(cand):
-                raise OSError("invalid stage dir")
+            (tmp_cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+            if not is_valid_non_symlink_dir(tmp_cand) or cand.exists():
+                raise OSError("invalid or colliding stage dir")
+            _LIVE_O9_STAGE_DIRS.add(cand)
+            os.replace(tmp_cand, cand)
         except OSError:
-            shutil.rmtree(cand, ignore_errors=True)
+            _LIVE_O9_STAGE_DIRS.discard(cand)
+            shutil.rmtree(tmp_cand, ignore_errors=True)
             return None
-        _LIVE_O9_STAGE_DIRS.add(cand)
     return cand
 
 
 def _match_profile_config_digest_iso(
     fp: ReviewProfileFingerprint,
-    *,
     command_argv: tuple[str, ...],
     exe_res: Path,
     exe_sha: str,
@@ -386,13 +396,9 @@ def _match_profile_config_digest_iso(
     for cand_iso in (True, False):
         try:
             dig = derive_profile_config_digest(
-                harness_id=fp.harness_id,
-                command_argv=command_argv,
-                executable_path=exe_res,
-                executable_sha256=exe_sha,
-                settings_bytes_list=settings_bytes_list,
-                mcp_config_bytes_list=mcp_bytes_list,
-                use_isolated_home_placeholders=cand_iso,
+                harness_id=fp.harness_id, command_argv=command_argv, executable_path=exe_res,
+                executable_sha256=exe_sha, settings_bytes_list=settings_bytes_list,
+                mcp_config_bytes_list=mcp_bytes_list, use_isolated_home_placeholders=cand_iso,
             )
         except BrainError:
             continue
@@ -463,21 +469,13 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
 
     if (
         _match_profile_config_digest_iso(
-            fp,
-            command_argv=tuple(digest_tokens),
-            exe_res=exe_res,
-            exe_sha=exe_sha,
-            settings_bytes_list=tuple(settings_bytes_list),
-            mcp_bytes_list=tuple(mcp_bytes_list),
+            fp, tuple(digest_tokens), exe_res, exe_sha, tuple(settings_bytes_list), tuple(mcp_bytes_list)
         )
         is None
     ):
         return None
     return O9PreparedRuntimeSpec(
-        exe_res=exe_res,
-        exe_sha=exe_sha,
-        tokens=tuple(tokens),
-        staged_items=tuple(staged_items),
+        exe_res=exe_res, exe_sha=exe_sha, tokens=tuple(tokens), staged_items=tuple(staged_items)
     )
 
 
@@ -536,22 +534,14 @@ def build_default_o9_profile_binding(
     except BrainError:
         return None
     use_iso = _match_profile_config_digest_iso(
-        fingerprint,
-        command_argv=fingerprint.command_argv,
-        exe_res=exe_res,
-        exe_sha=exe_sha,
-        settings_bytes_list=tuple(settings_bytes),
-        mcp_bytes_list=tuple(mcp_bytes),
+        fingerprint, fingerprint.command_argv, exe_res, exe_sha, tuple(settings_bytes), tuple(mcp_bytes)
     )
     if use_iso is None:
         return None
     try:
         return build_authorized_profile_binding(
-            fingerprint=fingerprint,
-            receipt=receipt,
-            expected_executable_sha256=exe_sha,
-            pinned_files=tuple(pinned_files),
-            isolate_scratch_home=use_iso,
+            fingerprint=fingerprint, receipt=receipt, expected_executable_sha256=exe_sha,
+            pinned_files=tuple(pinned_files), isolate_scratch_home=use_iso,
         )
     except BrainError:
         return None
@@ -581,19 +571,10 @@ def _format_runtime_review_prompt(harness_id: str, prompt_text: str) -> str:
 
 
 __all__ = [
-    "O9PreparedRuntimeSpec",
-    "REQUIRED_O9_PROBES",
-    "_format_runtime_review_prompt",
-    "_is_valid_win32_deadline_detail",
-    "_parse_utc_iso",
-    "attach_o9_stage_cleanup",
-    "build_default_o9_profile_binding",
-    "materialize_o9_runtime_command_argv",
-    "prepare_exclusive_o9_stage_dir",
-    "prune_stale_o9_stage_dirs",
-    "release_o9_stage_dir",
-    "resolve_o9_runtime_command_argv",
-    "resolve_pinned_receipt_executable",
-    "verify_o9_runtime_spec",
-    "verify_review_host_receipt",
+    "O9PreparedRuntimeSpec", "REQUIRED_O9_PROBES", "_format_runtime_review_prompt",
+    "_is_valid_win32_deadline_detail", "_parse_utc_iso", "attach_o9_stage_cleanup",
+    "build_default_o9_profile_binding", "materialize_o9_runtime_command_argv",
+    "prepare_exclusive_o9_stage_dir", "prune_stale_o9_stage_dirs", "release_o9_stage_dir",
+    "resolve_o9_runtime_command_argv", "resolve_pinned_receipt_executable",
+    "verify_o9_runtime_spec", "verify_review_host_receipt",
 ]

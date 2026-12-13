@@ -486,8 +486,11 @@ def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Pa
         os.close(fd)
 
 
-def validate_invocation_input_dir_scope(input_dir: Path, scratch_dir: Path) -> tuple[Path, Path] | None:
-    """Ensure ``input_dir`` is an existing non-symlink dir owned by ``scratch_dir.parent`` and disjoint."""
+def validate_invocation_input_dir_scope(
+    input_dir: Path,
+    scratch_dir: Path,
+) -> tuple[Path, Path, PhysicalObjectId, PhysicalObjectId] | None:
+    """Ensure ``input_dir`` is an existing non-symlink dir owned by ``scratch_dir.parent`` with physical IDs."""
     if not is_valid_non_symlink_dir(input_dir) or not is_valid_non_symlink_dir(scratch_dir):
         return None
     try:
@@ -504,7 +507,10 @@ def validate_invocation_input_dir_scope(input_dir: Path, scratch_dir: Path) -> t
         return None
     if resolved_in == run_root or not resolved_in.is_relative_to(run_root):
         return None
-    return resolved_in, resolved_sc
+    in_phys, sc_phys = dir_physical_identity(resolved_in), dir_physical_identity(resolved_sc)
+    if in_phys is None or sc_phys is None or in_phys == sc_phys:
+        return None
+    return resolved_in, resolved_sc, in_phys, sc_phys
 
 
 def dir_physical_identity(path: Path) -> PhysicalObjectId | None:
@@ -573,24 +579,11 @@ def load_cli_configs(
 
 
 __all__ = [
-    "MAX_BUDGET_TOKENS",
-    "allowed_authorized_env_keys",
-    "canonical_env_digest",
-    "check_env_mapping_against_recipient",
-    "check_mcp_config_bytes_and_path",
-    "check_settings_file_binding",
-    "cli_flag_values",
-    "dir_physical_identity",
-    "extract_codex_account_digest_bytes",
-    "extract_expected_claude_model",
-    "is_pinned_regular_file",
-    "load_cli_configs",
-    "lookup_case_insensitive",
-    "parse_positive_budget_tokens",
-    "resolve_pinned_file_and_bytes",
-    "strip_codex_home_override",
-    "validate_authorized_env_allowlist",
-    "validate_cli_value_flags",
-    "validate_invocation_input_dir_scope",
-    "verify_pinned_input_dir_identity",
+    "MAX_BUDGET_TOKENS", "allowed_authorized_env_keys", "canonical_env_digest",
+    "check_env_mapping_against_recipient", "check_mcp_config_bytes_and_path", "check_settings_file_binding",
+    "cli_flag_values", "dir_physical_identity", "extract_codex_account_digest_bytes",
+    "extract_expected_claude_model", "is_pinned_regular_file", "load_cli_configs",
+    "lookup_case_insensitive", "parse_positive_budget_tokens", "resolve_pinned_file_and_bytes",
+    "strip_codex_home_override", "validate_authorized_env_allowlist", "validate_cli_value_flags",
+    "validate_invocation_input_dir_scope", "verify_pinned_input_dir_identity",
 ]

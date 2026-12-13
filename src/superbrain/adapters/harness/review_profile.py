@@ -52,7 +52,6 @@ from superbrain.adapters.harness._profile_binding import derive_profile_config_d
 from superbrain.adapters.harness._profile_config_checks import (
     _DISALLOWED_AUTH_HOME_KEYS,
     cli_flag_values,
-    dir_physical_identity,
     extract_expected_claude_model,
     validate_authorized_env_allowlist,
     validate_invocation_input_dir_scope,
@@ -245,13 +244,10 @@ class GuardedReviewRunner:
             return _refusal_result("host_os_mismatch")
         if not is_win32_host():
             return _refusal_result("job_containment_unavailable", verdict)
-        scope_pair = validate_invocation_input_dir_scope(request.input_dir, request.scratch_dir)
-        if scope_pair is None:
+        scope_info = validate_invocation_input_dir_scope(request.input_dir, request.scratch_dir)
+        if scope_info is None:
             return _refusal_result("unsafe_input_dir", verdict)
-        scoped_input, scoped_scratch = scope_pair
-        scoped_in_phys, scoped_sc_phys = dir_physical_identity(scoped_input), dir_physical_identity(scoped_scratch)
-        if scoped_in_phys is None or scoped_sc_phys is None or scoped_in_phys == scoped_sc_phys:
-            return _refusal_result("unsafe_input_dir", verdict)
+        scoped_input, scoped_scratch, scoped_in_phys, scoped_sc_phys = scope_info
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
@@ -266,8 +262,6 @@ class GuardedReviewRunner:
             return _refusal_result(binding_err)
 
         with open_pinned_scratch_dir(scoped_scratch) as scratch_pin:
-            if not scratch_pin.acquire_run_lock():
-                return _refusal_result("scratch_dir_busy", verdict)
             pinned_scratch = scratch_pin.resolved_path
             if (
                 pinned_scratch != scoped_scratch
@@ -275,6 +269,8 @@ class GuardedReviewRunner:
                 or not scratch_pin.verify_path_matches(request.scratch_dir)
             ):
                 return _refusal_result("unsafe_output_path", verdict)
+            if not scratch_pin.acquire_run_lock():
+                return _refusal_result("scratch_dir_busy", verdict)
             with contextlib.ExitStack() as input_stack:
                 try:
                     pinned_input, input_phys = pin_non_symlink_dir_in_stack(

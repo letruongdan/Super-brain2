@@ -167,6 +167,32 @@ Audited `verify_o9_runtime_spec`, `materialize_o9_runtime_command_argv`, `prepar
 
 ---
 
+## Stage-2 Codex `#653` Remediation Summary
+
+### 1. Invariant
+Cross-process staging creation must write its ownership marker privately before publishing into the shared staging root (with missing-marker age grace in pruning), scope validation must capture physical directory identities directly alongside resolved paths and verify `scratch_pin` physical identity prior to acquiring the run lock, and `@contextmanager` failure yields must stay outside acquisition `except` blocks.
+
+### 2. Sibling Sweep
+Audited `prepare_exclusive_o9_stage_dir`, `_prune_stale_o9_stage_dirs_locked`, `validate_invocation_input_dir_scope`, `GuardedReviewRunner.run`, and `_pinned_exe_probe_handle`. Verified no external caller unpacks `validate_invocation_input_dir_scope` as a 2-tuple.
+
+### 3. Lens Table (`#653` Fixes)
+
+| Lens | Status | Reason |
+| --- | --- | --- |
+| 1. Crash between two durable steps | fixed here | Abandoned `.tmp-<pid>-<hex>` and unreferenced missing-marker `res-*` dirs older than `60s` are cleaned deterministically by `_prune_stale_o9_stage_dirs_locked`. |
+| 2. Restore, rollback and migration rewind state | holds | Staging dirs and directory handles carry no durable store state; policy/main-store restore behavior is unchanged. |
+| 3. Old binaries, old data, version fences | holds | Public `GuardedReviewRunner`, `ReviewRunRequest`, and `probe_installed_host_version` signatures remain unchanged; only internal `validate_invocation_input_dir_scope` gained physical ID tuple members. |
+| 4. Every path to the same invariant | fixed here | Both Win32 (`USE_WIN32_HANDLES`) and POSIX branches of `_pinned_exe_probe_handle` share the exact single outside-`except` `if not ok: yield False; return` pattern. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Private `.tmp-<pid>-<hex>` creation writes `.owner.pid` and registers `cand` in `_LIVE_O9_STAGE_DIRS` before atomic `os.replace(..., cand)`, with a `60s` grace window in `_prune_stale_o9_stage_dirs_locked` closing cross-process pruning races; `scratch_pin.physical_id` check runs before `acquire_run_lock()`. |
+| 6. Authority, identity and scope | fixed here | `validate_invocation_input_dir_scope` captures `(in_phys, sc_phys)` directly alongside `(resolved_in, resolved_sc)`, closing the swap gap before `open_pinned_scratch_dir`. |
+| 7. Fail closed at limits and on the unknown | fixed here | `_pinned_exe_probe_handle` sets `ok = False` on `BrainError`/`OSError` and closes handles cleanly before yielding `False` outside `except`. |
+| 8. What actually left, and to whom | holds | Isolated temp `.tmp-` staging never exposes unowned credential directories to other processes or children. |
+| 9. The world outside the daemon | fixed here | Eliminates both cross-process `.owner.pid` race in `_o9_profile` and scope-to-handle dir swap between `validate_invocation_input_dir_scope` and `open_pinned_scratch_dir`. |
+| 10. Evidence and oracles | fixed here | Verified via `A4_DIRECT_653_OK` (`.tmp-` and `<60s` missing-marker preservation, `>60s` pruning, 4-tuple physical IDs, missing-exe `False`), full dual-Python + combined A+B (`6b354a1b`) suites, and `3/3` core mutant kills (`rc=1`). |
+| 11. The document agrees with itself | fixed here | Verification receipts below updated to match the exact Round-4 post-final-edit test runs. |
+
+---
+
 ## Verification Receipts (Post Final `src/` Edits, Unified v8 Seal)
 
 - **v8 Oracle Seal Check (`test_lock.py check` vs `sp4-remediation-test-seal.json` / `sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`):** `{"ok": true, "files": 310}` before and after verification.
@@ -177,27 +203,22 @@ Audited `verify_o9_runtime_spec`, `materialize_o9_runtime_command_argv`, `prepar
   - `src/**/*.py` `> 600` LOC check -> `[]` (`max owned LOC = 599`)
 - **Dual-Python Suite Results on Stream A Branch:**
   - `tests/integration/test_sp4_review_host_profile.py`:
-    - Python `3.14.3`: **`126 passed in 137.74s`**
-    - Python `3.11.9`: **`126 passed in 228.70s`**
+    - Python `3.14.3`: **`126 passed in 129.41s`**
+    - Python `3.11.9`: **`126 passed in 217.31s`**
   - `tests/integration/test_sp4_review_input.py -k sp4_2_stage2_profile_resolver`:
-    - Python `3.14.3`: **`1 passed, 22 deselected in 2.24s`**
-    - Python `3.11.9`: **`1 passed, 22 deselected in 2.37s`**
+    - Python `3.14.3`: **`1 passed, 22 deselected in 1.86s`**
+    - Python `3.11.9`: **`1 passed, 22 deselected in 1.42s`**
   - `tests/integration/test_sp4_remed_a_o9_daemon.py -k "not test_f01_default_daemon_wiring_rejects_invalid_profiles_with_zero_spawns"`:
-    - Python `3.14.3`: **`6 passed, 6 deselected in 15.12s`**
-    - Python `3.11.9`: **`6 passed, 6 deselected in 12.08s`**
-  - *(Step 4 note: the 6 deselected `test_f01` negative cases verify `spawned is False` and `0` spawns and expect `"skill_review_pending"` at `L335`, implemented in Stream B `#584` `cfc7c781`.)*
-- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r3` combining Stream A `src/` with Stream B `cfc7c781` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 21.03s`** (`rc=0`)
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 17.73s`** (`rc=0`)
-- **Stage-2 `#621` & `#635` Direct Edge Checks (`ALL_CODEX_621_EDGE_CHECKS_OK`, `A3_DIRECT_635_OK`, `rc=0`):**
-  - Drifted `~/.claude/settings.json` -> `0` calls to `probe_installed_host_version` and `0` files under `review_run/_o9_profile`; concrete 0-flag argv with mismatched digest fails `verify_o9_runtime_spec`; split `--mcp-config path=with=eq.json` preserves `=`.
-  - Concurrent `prepare_exclusive_o9_stage_dir` + `prune_stale_o9_stage_dirs` across 8 threads -> 16 distinct active dirs, dead-PID pruning, `weakref.finalize` cleanup.
-  - `run_host_version_command` -> user-writable `PATH` stripped, case-variant duplicate env keys rejected (`None`), 2-arg probe spy with required `timeout_s` supported, body `OSError` propagates through `_pinned_exe_probe_handle` cleanly without `RuntimeError`.
-  - `verify_pinned_input_dir_identity` -> relative `-C .` resolves against `pinned_input` (NOT daemon CWD); `-C ..` rejected.
-  - `GuardedReviewRunner.run` -> truthy non-bool `"yes"` from `prelaunch_gate` rejected (`prelaunch_gate_blocked`, `0` spawns).
-- **Isolated Single-Fault Behavioral Mutants (`5/5` killed `rc=1`, `PYTHONDONTWRITEBYTECODE=1`):**
-  1. `m1_f01_drop_profile_binding` (`profile_binding=binding,` -> `profile_binding=None,`): killed (`rc=1`).
-  2. `m2_f02_ignore_executable_path` (`if executable_path is not None:` -> `if False and executable_path is not None:`): killed (`rc=1`).
-  3. `m3_f03_bypass_input_scope` (`if scope_pair is None:` -> `if False:`): killed (`rc=1`).
-  4. `m4_step1_truthy_gate` (`if gate_res is not True:` -> `if not gate_res:`): killed (`rc=1`).
-  5. `m5_635_skip_0flag_digest` (`if (` -> `if staged_items and (` in `verify_o9_runtime_spec`): killed (`rc=1`).
+    - Python `3.14.3`: **`6 passed, 6 deselected in 12.69s`**
+    - Python `3.11.9`: **`6 passed, 6 deselected in 12.24s`**
+  - *(Step 4 note: the 6 deselected `test_f01` negative cases verify `spawned is False` and `0` spawns and expect `"skill_review_pending"` at `L335`, implemented in Stream B `#584` `6b354a1b` `[done]`.)*
+- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r4` combining Stream A `src/` with Stream B `6b354a1b` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 17.25s`** (`rc=0`)
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 16.64s`** (`rc=0`)
+- **Stage-2 `#653` (`A4_DIRECT_653_OK`) & `#621`/`#635` Edge Checks (`rc=0`):**
+  - Private `.tmp-<pid>-<hex>` + `.owner.pid` staging before `os.replace(..., res-<pid>-<hex>)`, `<60s` missing-marker dirs preserved while `>60s` stale dirs pruned, 4-tuple physical ID capture inside `validate_invocation_input_dir_scope`, `scratch_pin.physical_id` checked before `acquire_run_lock()`, `_pinned_exe_probe_handle` returning `False` cleanly outside `except`.
+- **Isolated Single-Fault Behavioral Mutants (temp copies, `PYTHONDONTWRITEBYTECODE=1`):**
+  1. `m1_f01_drop_profile_binding` (`profile_binding=binding,` -> `profile_binding=None,`): killed (`rc=1`, Round-4).
+  2. `m2_f02_ignore_executable_path` (`if executable_path is not None:` -> `if False and executable_path is not None:`): killed (`rc=1`, Round-4).
+  3. `m3_f03_bypass_input_scope` (`if scope_info is None:` -> `if False:`): killed (`rc=1`, Round-4).
+  4. Earlier Round-2/3 kills (`m4_step1_truthy_gate`, `m5_635_skip_0flag_digest`): killed (`rc=1`).
