@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from superbrain.application._skill_review_commit_prep import prepare_candidate_commit_payload
@@ -160,8 +160,11 @@ def run_prepared_review_subprocess(
     prepared: PreparedReviewExecution,
 ) -> tuple[ReviewRunResult, bytes | None]:
     """Execute only the external ``ReviewRunnerPort`` call (thread-safe, zero SQLite access)."""
+    req_for_run = prepared.request
+    inner_err: list[str] = []
     if prepared.prelaunch_gate is not None:
-        gate_err = prepared.prelaunch_gate()
+        gate_fn = prepared.prelaunch_gate
+        gate_err = gate_fn()
         if gate_err is not None:
             return (
                 ReviewRunResult(
@@ -174,12 +177,33 @@ def run_prepared_review_subprocess(
                 ),
                 None,
             )
+        orig_req_gate = prepared.request.prelaunch_gate
+
+        def _inner_gate() -> bool:
+            if orig_req_gate is not None and orig_req_gate() is not True:
+                return False
+            err = gate_fn()
+            if err is not None:
+                inner_err.append(err)
+                return False
+            return True
+
+        req_for_run = replace(prepared.request, prelaunch_gate=_inner_gate)
     run_res = prepared.review_runner.run(
         receipt=prepared.live_send.host_receipt,
         current_fingerprint=prepared.live_send.current_fingerprint,
-        request=prepared.request,
+        request=req_for_run,
         now=prepared.now,
     )
+    if not run_res.spawned and run_res.fallback_reason == "prelaunch_gate_blocked" and inner_err:
+        return (
+            replace(
+                run_res,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, inner_err[-1]),
+                fallback_reason=inner_err[-1],
+            ),
+            None,
+        )
     raw_output: bytes | None = None
     if run_res.spawned and not run_res.timed_out and run_res.exit_code == 0:
         try:
