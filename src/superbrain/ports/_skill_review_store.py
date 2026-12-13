@@ -290,6 +290,25 @@ class SkillReviewStorePort(Protocol):
 
     def resolve_task_session_binding(self, *, task_id: str) -> TaskBindingInfo | None: ...
 
+    def read_session_activity_fence(self, session_ref: str) -> dict[str, JsonValue] | None: ...
+
+    def verify_launch_barrier(
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        task_id: str,
+        session_ref: str,
+        principal: Principal,
+        job_id: str,
+        attempt: int,
+        writer_epoch: int,
+        pinned_refs: tuple[ObjectRef, ...],
+        session_fence: dict[str, JsonValue] | None,
+        now: datetime,
+    ) -> str | None: ...
+
     def read_marker(self, task_id: str) -> SkillReviewMarkerRow | None: ...
 
     def verify_marker_intact(self, marker: SkillReviewMarkerRow) -> tuple[bool, JobState | None]: ...

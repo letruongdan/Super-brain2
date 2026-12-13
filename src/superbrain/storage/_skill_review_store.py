@@ -7,6 +7,7 @@ import json
 import sqlite3
 from datetime import datetime
 
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import InvocationState, JobState, ObjectRef, SkillRef
 from superbrain.ports._skill_review_store import (
     ExposedReviewEvent,
@@ -17,8 +18,16 @@ from superbrain.ports._skill_review_store import (
     canonical_event_order_key,
 )
 from superbrain.ports.continuity import RecipientProfile, SessionSegmentRecord, SessionState
+from superbrain.ports.kernel import KernelTx
 from superbrain.storage._sessions_sources import live_event_record
 from superbrain.storage._skill_restore import has_table
+from superbrain.storage._skill_review_fence import (
+    has_agent_submitted_skill_in_db as has_agent_submitted_skill_in_db,
+)
+from superbrain.storage._skill_review_fence import (
+    read_session_activity_fence_conn,
+    tx_verify_session_fence,
+)
 from superbrain.storage._skill_review_restore import MARKER_COLS
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.sqlite import open_readonly
@@ -142,6 +151,11 @@ def resolve_task_session_binding(store: Store, *, task_id: str) -> TaskBindingIn
         )
 
 
+def read_session_activity_fence(store: Store, session_ref: str) -> dict[str, JsonValue] | None:
+    with contextlib.closing(_ro_conn(store)) as conn:
+        return read_session_activity_fence_conn(conn, session_ref)
+
+
 def read_marker(store: Store, task_id: str) -> SkillReviewMarkerRow | None:
     with contextlib.closing(_ro_conn(store)) as conn:
         if not has_table(conn, "skill_review_markers"):
@@ -258,21 +272,12 @@ def read_window_by_job(store: Store, job_id: str) -> SkillReviewWindowRow | None
         return None if row is None else decode_window(tuple(row))
 
 
+# Submission predicate and DB query helper live in ``_skill_review_fence``.
+
+
 def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> bool:
     with contextlib.closing(_ro_conn(store)) as conn:
-        if not (has_table(conn, "skill_submission_outcomes") and has_table(conn, "episodes")):
-            return False
-        rows = conn.execute(
-            "SELECT s.payload_json FROM skill_submission_outcomes AS s "
-            "JOIN episodes AS e ON e.episode_id = s.episode_id "
-            "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
-            (task_id, owner_id),
-        ).fetchall()
-        for (raw_json,) in rows:
-            parsed = json.loads(str(raw_json))
-            if isinstance(parsed, dict) and parsed.get("status") == "stored" and parsed.get("skill_ref") is not None:
-                return True
-        return False
+        return has_agent_submitted_skill_in_db(conn, task_id=task_id, owner_id=owner_id)
 
 
 def read_provider_invocations_for_job(
@@ -473,7 +478,11 @@ COERCED_DISCARD_REASONS: frozenset[str] = frozenset(
 
 
 def tx_check_succeed_preconditions(
-    db: sqlite3.Connection, win: SkillReviewWindowRow, policy: PolicyStore | None
+    db: sqlite3.Connection,
+    win: SkillReviewWindowRow,
+    policy: PolicyStore | None,
+    *,
+    tx: KernelTx | None = None,
 ) -> str | None:
     """Re-verify §8.10:899 preconditions inside commit tx before writing a ``SUCCEEDED`` marker."""
     if has_table(db, "tasks"):
@@ -496,6 +505,8 @@ def tx_check_succeed_preconditions(
             return "binding_mismatch"
         if trow[4] is not None and str(trow[4]) != win.principal_id:
             return "binding_mismatch"
+    if not tx_verify_session_fence(db, job_id=win.job_id, session_ref=win.session_ref, tx=tx):
+        return "session_reopened"
     if has_table(db, "sessions"):
         srow = db.execute(
             "SELECT principal_id, state, repo_id, checkout_id FROM sessions WHERE session_ref = ?",
@@ -509,17 +520,8 @@ def tx_check_succeed_preconditions(
             return "binding_mismatch"
         if str(srow[1]) not in ("ended", "in_progress_unknown"):
             return "session_reopened"
-    if has_table(db, "skill_submission_outcomes") and has_table(db, "episodes"):
-        s_rows = db.execute(
-            "SELECT s.payload_json FROM skill_submission_outcomes AS s "
-            "JOIN episodes AS e ON e.episode_id = s.episode_id "
-            "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
-            (win.task_id, win.owner_id),
-        ).fetchall()
-        for (raw_json,) in s_rows:
-            parsed = json.loads(str(raw_json))
-            if isinstance(parsed, dict) and parsed.get("status") == "stored" and parsed.get("skill_ref") is not None:
-                return "agent_already_submitted_skill"
+    if has_agent_submitted_skill_in_db(db, task_id=win.task_id, owner_id=win.owner_id):
+        return "agent_already_submitted_skill"
     if policy is not None:
         rp = policy.snapshot().repo_policies.get(win.repo_id)
         if rp is None or rp.owner_id != win.owner_id or not rp.manual_submission_enabled:

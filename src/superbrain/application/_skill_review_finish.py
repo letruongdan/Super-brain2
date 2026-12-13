@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -45,7 +46,25 @@ from superbrain.ports._skill_review_store import (
     SkillReviewWindowRow,
 )
 from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort
-from superbrain.ports.skill_review import ReviewRunnerPort, ReviewRunRequest, ReviewRunResult
+from superbrain.ports.skill_review import (
+    ReviewProfileState,
+    ReviewProfileVerdict,
+    ReviewRunnerPort,
+    ReviewRunRequest,
+    ReviewRunResult,
+)
+
+DISCARD_PRELAUNCH_REASONS: frozenset[str] = frozenset(
+    {
+        "agent_already_submitted_skill",
+        "binding_mismatch",
+        "session_still_active",
+        "session_reopened",
+        "no_review_material",
+        "review_success_marker_set",
+        "skill_review_history_unknown",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -79,6 +98,7 @@ class PreparedReviewExecution:
     writer_epoch: int
     now: datetime
     stack: contextlib.ExitStack
+    prelaunch_gate: Callable[[], str | None] | None = None
 
 
 def finish_without_commit(
@@ -140,6 +160,20 @@ def run_prepared_review_subprocess(
     prepared: PreparedReviewExecution,
 ) -> tuple[ReviewRunResult, bytes | None]:
     """Execute only the external ``ReviewRunnerPort`` call (thread-safe, zero SQLite access)."""
+    if prepared.prelaunch_gate is not None:
+        gate_err = prepared.prelaunch_gate()
+        if gate_err is not None:
+            return (
+                ReviewRunResult(
+                    spawned=False,
+                    verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, gate_err),
+                    exit_code=None,
+                    timed_out=False,
+                    output_path=None,
+                    fallback_reason=gate_err,
+                ),
+                None,
+            )
     run_res = prepared.review_runner.run(
         receipt=prepared.live_send.host_receipt,
         current_fingerprint=prepared.live_send.current_fingerprint,
@@ -150,7 +184,7 @@ def run_prepared_review_subprocess(
     if run_res.spawned and not run_res.timed_out and run_res.exit_code == 0:
         try:
             raw_output = read_runner_output_bytes(prepared.review_runner, run_res)
-        except BrainError:
+        except (BrainError, OSError):
             raw_output = None
     return run_res, raw_output
 
@@ -207,11 +241,18 @@ def finalize_review_job_op(
     writer_epoch = prepared.writer_epoch
     try:
         if not run_res.spawned:
-            fb, _ = _build_post_run_fallback(prepared, run_res, review_store=review_store, policy=policy, now=now)
+            term_reason = run_res.fallback_reason or "profile_unverified"
+            is_discard = term_reason in DISCARD_PRELAUNCH_REASONS
+            fb = (
+                None
+                if is_discard
+                else _build_post_run_fallback(prepared, run_res, review_store=review_store, policy=policy, now=now)[0]
+            )
             return finish_without_commit(
                 review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-                job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="cancelled",
-                job_state=JobState.CANCELLED, terminal_reason=run_res.fallback_reason or "profile_unverified",
+                job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win,
+                window_status=("discarded" if is_discard else "cancelled"),
+                job_state=JobState.CANCELLED, terminal_reason=term_reason,
                 spawned=False, counted=False, cost_usd="unknown", fallback=fb, now=now,
             )
         if run_res.timed_out or run_res.exit_code != 0:

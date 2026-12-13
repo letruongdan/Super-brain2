@@ -359,7 +359,7 @@ def tx_finish_review_window(
         job_error = None
         result_ref = None
     elif job_state is JobState.SUCCEEDED:
-        precond_fail = tx_check_succeed_preconditions(db, win, policy)
+        precond_fail = tx_check_succeed_preconditions(db, win, policy, tx=tx)
         if precond_fail is not None:
             window_status = "discarded"
             job_state = JobState.CANCELLED

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from superbrain.application._skill_review_exec import (
@@ -171,7 +172,44 @@ class DaemonReviewWorker:
         if not isinstance(prep_res, PreparedReviewExecution):
             return False
 
-        def _worker(run_gen: int = gen_now, run_prep: PreparedReviewExecution = prep_res) -> None:
+        orig_gate = prep_res.prelaunch_gate
+
+        def _worker_gate(run_gen: int = gen_now) -> str | None:
+            with self._lock:
+                if run_gen != self._generation or self._stopping:
+                    return "worker_stopped_or_rebound"
+            err = orig_gate() if orig_gate is not None else None
+            if err is not None:
+                return err
+            with self._lock:
+                if run_gen != self._generation or self._stopping:
+                    return "worker_stopped_or_rebound"
+            return None
+
+        gated_prep = replace(prep_res, prelaunch_gate=_worker_gate)
+        with self._lock:
+            if gen_now != self._generation or self._stopping:
+                abort_now = True
+            else:
+                abort_now = False
+        if abort_now:
+            abort_res = ReviewRunResult(
+                spawned=False,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "worker_stopped_or_rebound"),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="profile_unverified",
+            )
+            try:
+                finish_daemon_review_worker_run(
+                    rt=rt, clock=clock, prepared=gated_prep, run_res=abort_res, raw_output=None
+                )
+            except BrainError:
+                gated_prep.stack.close()
+            return False
+
+        def _worker(run_gen: int = gen_now, run_prep: PreparedReviewExecution = gated_prep) -> None:
             try:
                 run_res, raw_out = run_prepared_review_subprocess(run_prep)
             except Exception:  # noqa: BLE001
@@ -191,7 +229,7 @@ class DaemonReviewWorker:
 
         worker_thr = threading.Thread(target=_worker, name="superbrain-skill-review", daemon=True)
         with self._lock:
-            self._pending = prep_res
+            self._pending = gated_prep
             self._thread = worker_thr
         worker_thr.start()
         return True

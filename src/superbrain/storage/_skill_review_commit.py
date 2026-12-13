@@ -125,7 +125,7 @@ def tx_commit_review_candidate(
         )
         return disc_win, None, ()
 
-    precond_fail = tx_check_succeed_preconditions(db, win, policy)
+    precond_fail = tx_check_succeed_preconditions(db, win, policy, tx=tx)
     if precond_fail is not None:
         disc_win = tx_finish_review_window(
             tx,

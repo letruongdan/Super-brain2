@@ -50,6 +50,14 @@ def _lock_scope_in_db(
     )
 
 
+def _add_configured_quota_scopes(
+    db: sqlite3.Connection, tables: set[str], scopes: set[tuple[str, str, str]], today_utc: str
+) -> None:
+    if "skill_review_quota_configs" in tables:
+        for o_id, r_id in db.execute("SELECT owner_id, repo_id FROM skill_review_quota_configs").fetchall():
+            scopes.add((str(o_id), str(r_id), today_utc))
+
+
 def _lock_staged_scopes(
     staged_policy_db: sqlite3.Connection,
     staged_tables: set[str],
@@ -64,11 +72,7 @@ def _lock_staged_scopes(
         "SELECT DISTINCT owner_id, repo_id, utc_day FROM skill_review_invocations"
     ).fetchall():
         scopes_to_lock.add((str(o_id), str(r_id), str(day)))
-    if "skill_review_quota_configs" in staged_tables:
-        for o_id, r_id in staged_policy_db.execute(
-            "SELECT owner_id, repo_id FROM skill_review_quota_configs"
-        ).fetchall():
-            scopes_to_lock.add((str(o_id), str(r_id), today_utc))
+    _add_configured_quota_scopes(staged_policy_db, staged_tables, scopes_to_lock, today_utc)
     if _RESTORE_CONFLICTS_TABLE in staged_tables:
         for o_id, r_id, day in staged_policy_db.execute(
             f"SELECT DISTINCT owner_id, repo_id, utc_day FROM {_RESTORE_CONFLICTS_TABLE}"
@@ -552,6 +556,7 @@ class SkillReviewPolicyRestoreStageHook:
                 scopes_to_lock.add((str(srow[4]), str(srow[5]), str(srow[6])))
         for lck in live_locks:
             scopes_to_lock.add((str(lck[0]), str(lck[1]), str(lck[2])))
+        _add_configured_quota_scopes(staged_policy_db, staged_tables, scopes_to_lock, today_utc)
         for o_id, r_id, day in sorted(scopes_to_lock):
             _lock_scope_in_db(
                 staged_policy_db,

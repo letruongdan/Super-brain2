@@ -128,6 +128,8 @@ def prepare_mcp_request_improvement(
         event_ids=event_ids,
         fingerprint=svc._current_fingerprint,
         receipt=svc._host_receipt,
+        source_refs=tuple(item.source_ref for item in exposed),
+        session_fence=svc._review_store.read_session_activity_fence(binding.session_ref),
     )
     pre_job_id = new_id()
     inv_id = slife.reserve_quota_for_window(
@@ -317,7 +319,13 @@ def query_prepare_task_seam(
         )
         if not readable_exposed and not readable_pending_refs:
             continue
-        if readable_exposed:
+        has_cancelled_pending = (
+            cand.slot is not None
+            and cand.slot.last_terminal_outcome == "cancelled"
+            and cand.pending_row is not None
+            and cand.pending_row.session_ref == cand.session_ref
+        )
+        if readable_exposed and not has_cancelled_pending:
             if cand.slot is not None and cand.slot.last_terminal_outcome is not None:
                 if (
                     cand.slot.last_window_no >= MAX_REVIEW_WINDOWS_PER_TASK

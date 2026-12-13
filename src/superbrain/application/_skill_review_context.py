@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
+import stat
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 from superbrain.application._skill_review_lifecycle import build_wire_seam
 from superbrain.core.errors import BrainError, ErrorCode
@@ -16,8 +21,10 @@ from superbrain.domain.improvement import (
     ReviewPolicyStoreView,
     ReviewSourceKind,
     SkillReviewFallback,
+    compute_review_window_digest,
 )
 from superbrain.domain.improvement.admission import map_fallback_reason_to_wire, utc_day_for
+from superbrain.domain.improvement.review_output import MAX_REVIEW_OUTPUT_BYTES, check_json_nesting_depth
 from superbrain.ports._skill_review_store import (
     ProvenanceCandidateRow,
     SkillReviewPolicyPort,
@@ -25,7 +32,8 @@ from superbrain.ports._skill_review_store import (
     SkillReviewWindowRow,
     TaskProvenanceSnapshot,
 )
-from superbrain.ports.continuity import RecipientProfile, SessionRecord
+from superbrain.ports.continuity import ExposureEvidence, RecipientProfile, SessionRecord
+from superbrain.ports.kernel import KernelStorePort, KernelTx
 from superbrain.ports.skill_review import (
     ReviewHostReceipt,
     ReviewProfileFingerprint,
@@ -143,6 +151,113 @@ def resolve_job_principal(
     )
 
 
+def extract_job_admission_pins(
+    kernel_store: KernelStorePort, win: SkillReviewWindowRow
+) -> tuple[bool, tuple[ObjectRef, ...] | None, dict[str, JsonValue] | None]:
+    """Decode and verify pinned ``event_refs`` & ``session_fence`` from admitted ``JobRecord.payload_digest``."""
+
+    def _read_payload(tx: KernelTx) -> bytes | None:
+        jrec = tx.read_job(win.job_id)
+        if jrec is None:
+            return None
+        return tx.read_held_blob(jrec.payload_digest, holder_id=jrec.job_id)
+
+    raw_bytes = kernel_store.transact(_read_payload)
+    if raw_bytes is None:
+        return False, None, None
+    try:
+        text = raw_bytes.decode("utf-8")
+        check_json_nesting_depth(text)
+        raw = json.loads(text)
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError, BrainError):
+        return False, None, None
+    if not isinstance(raw, dict):
+        return False, None, None
+    if (
+        raw.get("task_id") != win.task_id
+        or raw.get("session_ref") != win.session_ref
+        or raw.get("window_no") != win.window_no
+        or raw.get("source_window_digest") != win.source_window_digest
+    ):
+        return False, None, None
+    raw_refs = raw.get("event_refs")
+    if not isinstance(raw_refs, list) or not raw_refs:
+        return False, None, None
+    try:
+        pinned_refs = tuple(ObjectRef.from_dict(item) for item in raw_refs)
+        if tuple(r.id for r in pinned_refs) != win.event_refs:
+            return False, None, None
+        calc_dig = compute_review_window_digest(
+            task_id=win.task_id, session_ref=win.session_ref, source_refs=pinned_refs
+        )
+        if calc_dig != win.source_window_digest:
+            return False, None, None
+    except (BrainError, TypeError, ValueError):
+        return False, None, None
+    raw_fence = raw.get("session_fence")
+    if not isinstance(raw_fence, dict):
+        return False, None, None
+    return True, pinned_refs, raw_fence
+
+
+def filter_snapshot_to_pinned(
+    snap: TaskProvenanceSnapshot,
+    *,
+    pinned_refs: tuple[ObjectRef, ...] | None,
+    fallback_event_ids: tuple[str, ...] = (),
+) -> TaskProvenanceSnapshot:
+    """Restrict ``snap.candidates`` strictly to the window's pinned ``(event_ref, digest)`` snapshot."""
+    _ = fallback_event_ids
+    if pinned_refs is None:
+        return replace(snap, candidates=(), has_review_material=False)
+    pinned_keys = {(r.kind, r.id, r.revision, r.digest) for r in pinned_refs}
+    filtered = tuple(
+        c
+        for c in snap.candidates
+        if (c.source_ref.kind, c.source_ref.id, c.source_ref.revision, c.source_ref.digest) in pinned_keys
+    )
+    has_mat = any(
+        c.session_ref == snap.session_ref and c.declared_exposure is ExposureEvidence.SENT_TO_RECIPIENT
+        for c in filtered
+    )
+    return replace(snap, candidates=filtered, has_review_material=has_mat)
+
+
+def _evaluate_live_quota(
+    *,
+    win: SkillReviewWindowRow,
+    attempt: int,
+    policy: SkillReviewPolicyPort,
+    review_store: SkillReviewStorePort,
+    now: datetime,
+    require_live_reservation: bool = True,
+) -> tuple[bool, int]:
+    today = utc_day_for(now)
+    qstat = policy.read_skill_review_quota_status(
+        owner_id=win.owner_id, repo_id=win.repo_id, utc_day=today
+    )
+    dr_locked = policy.is_skill_serving_blocked_by_dr_lock(review_store.current_restore_epoch())
+    locked = qstat.locked or dr_locked
+    inv = policy.read_skill_review_invocation(win.job_id, attempt)
+    if inv is not None:
+        if (inv.owner_id, inv.repo_id, inv.task_id) != (win.owner_id, win.repo_id, win.task_id):
+            return locked, 0
+        if inv.state != "reserved" or not inv.counted:
+            return locked, 0
+        if inv.utc_day == today:
+            if not qstat.enabled or qstat.used_today > qstat.max_reviews_per_day:
+                return locked, 0
+            return locked, max(1, qstat.remaining)
+        old_q = policy.read_skill_review_quota_status(
+            owner_id=win.owner_id, repo_id=win.repo_id, utc_day=inv.utc_day
+        )
+        locked = locked or old_q.locked
+    elif require_live_reservation:
+        return locked, 0
+    eff_rem = qstat.remaining if qstat.enabled else 0
+    return locked, eff_rem
+
+
 def build_live_context(
     *,
     win: SkillReviewWindowRow,
@@ -156,10 +271,17 @@ def build_live_context(
     registered_observer_channels: frozenset[str],
     max_receipt_age_s: int,
     now: datetime,
+    attempt: int = 1,
+    require_live_reservation: bool = False,
     command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewLiveContext:
-    qstat = policy.read_skill_review_quota_status(
-        owner_id=win.owner_id, repo_id=win.repo_id, utc_day=utc_day_for(now)
+    acct_locked, quota_rem = _evaluate_live_quota(
+        win=win,
+        attempt=attempt,
+        policy=policy,
+        review_store=review_store,
+        now=now,
+        require_live_reservation=require_live_reservation,
     )
     return ReviewLiveContext(
         job_id=win.job_id,
@@ -183,8 +305,8 @@ def build_live_context(
         last_verified_model_call_seq=snap.last_verified_model_call_seq,
         last_verified_model_call_at=snap.last_verified_model_call_at,
         max_receipt_age_s=max_receipt_age_s,
-        accounting_locked=qstat.locked,
-        quota_remaining=qstat.remaining if qstat.enabled else 0,
+        accounting_locked=acct_locked,
+        quota_remaining=quota_rem,
         command_argv_matcher=command_argv_matcher,
     )
 
@@ -233,9 +355,39 @@ def unverified_profile_fingerprint() -> ReviewProfileFingerprint:
         harness_id="unknown",
         host_version="unknown",
         command_argv=("unknown",),
-        profile_config_digest="0" * 64,
+        profile_config_digest="sha256:" + ("0" * 64),
         recipient_profile=unknown_prof,
     )
+
+
+_REPARSE_POINT = 0x400
+
+
+def _open_regular_nofollow_ro(out_path: Path) -> bytes:
+    """Open ``out_path`` fail-closed without following symlinks/reparse points and read bounded bytes."""
+    for anc in (out_path, *out_path.parents):
+        try:
+            st_a = os.lstat(anc)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path") from exc
+        if stat.S_ISLNK(st_a.st_mode) or bool(getattr(st_a, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        lst = os.lstat(out_path)
+        if not stat.S_ISREG(lst.st_mode) or bool(getattr(lst, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+        fd = os.open(out_path, flags)
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path") from exc
+    with os.fdopen(fd, "rb") as fh:
+        fst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+        data = fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)
+    if len(data) > MAX_REVIEW_OUTPUT_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
+    return data
 
 
 def read_runner_output_bytes(runner: ReviewRunnerPort, run_res: ReviewRunResult) -> bytes:
@@ -244,10 +396,10 @@ def read_runner_output_bytes(runner: ReviewRunnerPort, run_res: ReviewRunResult)
         raw = read_verified(run_res)
         if not isinstance(raw, bytes):
             raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
+        if len(raw) > MAX_REVIEW_OUTPUT_BYTES:
+            raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
         return raw
     out_path = run_res.output_path
     if out_path is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
-    if out_path.is_symlink() or not out_path.is_file():
-        raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
-    return out_path.read_bytes()
+    return _open_regular_nofollow_ro(out_path)

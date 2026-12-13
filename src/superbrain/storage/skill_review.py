@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     InvocationState,
     JobErrorCode,
@@ -30,11 +31,13 @@ from superbrain.ports._skill_review_store import (
 from superbrain.ports.continuity import RecipientProfile
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage import _skill_review_commit as scommit
+from superbrain.storage import _skill_review_fence as sfence
 from superbrain.storage import _skill_review_provenance as sprov
 from superbrain.storage import _skill_review_seam as sseam
 from superbrain.storage import _skill_review_store as sstore
 from superbrain.storage import _skill_review_tx as stx
 from superbrain.storage._restore_epoch import read_restore_epoch
+from superbrain.storage.cas import blob_path
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
@@ -45,6 +48,9 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
     def __init__(self, store: Store, policy: PolicyStore) -> None:
         self._store = store
         self._policy = policy
+        self._data_root = store.root
+        self._schema_version_cached = store.schema_version
+        self._cas_dir_path = store.root.cas_dir
 
     @property
     def schema_version(self) -> int:
@@ -55,6 +61,43 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
 
     def resolve_task_session_binding(self, *, task_id: str) -> TaskBindingInfo | None:
         return sstore.resolve_task_session_binding(self._store, task_id=task_id)
+
+    def read_session_activity_fence(self, session_ref: str) -> dict[str, JsonValue] | None:
+        return sstore.read_session_activity_fence(self._store, session_ref)
+
+    def verify_launch_barrier(
+        self,
+        *,
+        owner_id: str,
+        repo_id: str,
+        checkout_id: str,
+        task_id: str,
+        session_ref: str,
+        principal: Principal,
+        job_id: str,
+        attempt: int,
+        writer_epoch: int,
+        pinned_refs: tuple[ObjectRef, ...],
+        session_fence: dict[str, JsonValue] | None,
+        now: datetime,
+    ) -> str | None:
+        return sfence.verify_worker_launch_barrier(
+            data_root=self._data_root,
+            schema_version=self._schema_version_cached,
+            cas_exists=lambda dig: blob_path(self._cas_dir_path, dig).is_file(),
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            task_id=task_id,
+            session_ref=session_ref,
+            principal=principal,
+            job_id=job_id,
+            attempt=attempt,
+            writer_epoch=writer_epoch,
+            pinned_refs=pinned_refs,
+            session_fence=session_fence,
+            now=now,
+        )
 
     def read_marker(self, task_id: str) -> SkillReviewMarkerRow | None:
         return sstore.read_marker(self._store, task_id)
