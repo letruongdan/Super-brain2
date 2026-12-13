@@ -710,7 +710,7 @@ def test_f13_owner_default_stable_across_head_updates_dormancy_and_restore_until
         assert ev.eligible and ev.proposal is not None
         nonce_d = rt.policy.issue_nonce(
             action=ApprovalAction.SKILL_PROMOTE, subject_id=ev.proposal.proposal_digest(),
-            risk_level=RiskLevel.HIGH,
+            risk_level=RiskLevel.LOW,
         )
         msg_d = build_default_switch_approval_message(
             rt.store.store_id, ev.proposal, trust_generation=nonce_d.trust_generation,
@@ -932,7 +932,7 @@ def test_f15_nested_posix_resource_paths_work_across_batch_merge_default_and_rej
         )
         nonce_b = rt.policy.issue_nonce(
             action=ApprovalAction.SKILL_PROMOTE, subject_id=manifest.manifest_digest(),
-            risk_level=RiskLevel.HIGH,
+            risk_level=RiskLevel.LOW,
         )
         msg_b = build_promotion_approval_message(
             manifest, trust_generation=nonce_b.trust_generation, nonce=nonce_b.nonce, expires_at=nonce_b.expires_at
