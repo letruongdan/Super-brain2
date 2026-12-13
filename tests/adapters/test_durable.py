@@ -1,5 +1,6 @@
 import errno
 import os
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable
@@ -593,15 +594,21 @@ def test_flush_file_of_a_missing_file_is_io_error(tmp_path: Path, publisher: Dur
 
 def test_durable_typechecks_across_platforms_and_preserves_windows_move_semantics(tmp_path: Path) -> None:
     """R04: ``durable.py`` type-checks cleanly on linux/darwin and preserves native Windows move/volume behavior."""
-    from mypy import api as mypy_api
-
     repo_root = Path(__file__).resolve().parents[2]
     config_file = repo_root / "pyproject.toml"
     durable_file = repo_root / "src" / "superbrain" / "adapters" / "os" / "durable.py"
 
     for target_platform in ("linux", "darwin"):
-        stdout, stderr, exit_status = mypy_api.run(
+        proc = subprocess.run(
             [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; from mypy import api; "
+                    "out, err, rc = api.run(sys.argv[1:]); "
+                    "sys.stdout.write(out); sys.stderr.write(err); "
+                    "raise SystemExit(rc)"
+                ),
                 "--config-file",
                 str(config_file),
                 "--platform",
@@ -609,11 +616,16 @@ def test_durable_typechecks_across_platforms_and_preserves_windows_move_semantic
                 "--follow-imports=silent",
                 "--no-incremental",
                 str(durable_file),
-            ]
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
-        assert exit_status == 0, (
-            f"mypy --platform {target_platform} failed on durable.py (rc={exit_status}):\n"
-            f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        assert proc.returncode == 0, (
+            f"mypy --platform {target_platform} failed on durable.py (rc={proc.returncode}):\n"
+            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
         )
 
     if sys.platform == "win32":

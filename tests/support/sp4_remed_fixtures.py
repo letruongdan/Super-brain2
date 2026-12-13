@@ -156,7 +156,7 @@ class TestHostCli {{
                     sb.Append("\\"");
                 }}
                 sb.Append("}}}}");
-                File.WriteAllText(leakPath, sb.ToString(), Encoding.UTF8);
+                File.WriteAllText(leakPath, sb.ToString(), new UTF8Encoding(false));
             }}
             string verOut = "{_cs_escape(version_output)}";
             if (!string.IsNullOrEmpty(verOut)) Console.WriteLine(verOut);
