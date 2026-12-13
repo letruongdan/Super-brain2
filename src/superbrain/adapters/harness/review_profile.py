@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import contextlib
 import os
 import threading
 import weakref
@@ -11,6 +11,7 @@ from collections.abc import Set as AbstractSet
 from datetime import datetime
 from pathlib import Path
 
+import superbrain.adapters.harness._profile_binding as _profile_binding
 from superbrain.adapters.harness._claude_stream import persist_claude_stream_output_under_pin
 from superbrain.adapters.harness._env_isolation import (
     _is_profile_bound_env_key,
@@ -20,6 +21,7 @@ from superbrain.adapters.harness._env_isolation import (
 from superbrain.adapters.harness._isolated_home_pin import (
     OwnedIsolatedHomeTree,
     cleanup_runner_isolated_home,
+    pin_non_symlink_dir_in_stack,
     prepare_runner_isolated_home,
 )
 from superbrain.adapters.harness._process_identity import (
@@ -52,8 +54,13 @@ from superbrain.adapters.harness._profile_config_checks import (
     cli_flag_values,
     extract_expected_claude_model,
     validate_authorized_env_allowlist,
+    validate_invocation_input_dir_scope,
+    verify_pinned_input_dir_identity,
 )
 from superbrain.adapters.harness._receipt_verify import REQUIRED_O9_PROBES as REQUIRED_O9_PROBES
+from superbrain.adapters.harness._receipt_verify import (
+    _format_runtime_review_prompt as _format_runtime_review_prompt,
+)
 from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt as verify_review_host_receipt
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink as is_reparse_or_symlink
@@ -65,6 +72,7 @@ from superbrain.adapters.os._o9_platform import (
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.ports.os import PhysicalObjectId
 from superbrain.ports.skill_review import (
     ReviewHostReceipt,
     ReviewProfileFingerprint,
@@ -75,28 +83,7 @@ from superbrain.ports.skill_review import (
 )
 
 SpawnCallable = Callable[..., tuple[int | None, bool, str, str]]
-
-_CLAUDE_REVIEW_SCHEMA_SUFFIX = (
-    "\n\nRespond ONLY with one valid raw JSON object (no markdown fences, no commentary, no extra top-level keys) "
-    'matching schema_version="skill_review_output_v1":\n'
-    '- Either {"schema_version":"skill_review_output_v1","outcome":"no_candidate","cost_usd":"0.01"}\n'
-    '- Or {"schema_version":"skill_review_output_v1","outcome":"candidate","candidate":{"kind":"draft",'
-    '"title":"<concise title>","when_to_use":"<when>","procedure":"<steps>","pitfalls":"<pitfalls>",'
-    '"verification":"<how to verify>","tags":["<tag>"],"adopt":false},"cost_usd":"0.01"}'
-)
-
-
-def _format_runtime_review_prompt(harness_id: str, prompt_text: str) -> str:
-    """Append strict ``skill_review_output_v1`` instructions for real headless ``claude-code`` spawns."""
-    if harness_id != "claude-code" or not prompt_text.lstrip().startswith("{"):
-        return prompt_text
-    try:
-        parsed = json.loads(prompt_text)
-    except ValueError:
-        return prompt_text
-    if isinstance(parsed, dict) and parsed.get("schema_version") == "skill_review_input_v1":
-        return prompt_text + _CLAUDE_REVIEW_SCHEMA_SUFFIX
-    return prompt_text
+_ORIG_PIN_FOR_SPAWN = pin_and_verify_profile_for_spawn
 
 
 def build_isolated_review_env(
@@ -257,6 +244,10 @@ class GuardedReviewRunner:
             return _refusal_result("host_os_mismatch")
         if not is_win32_host():
             return _refusal_result("job_containment_unavailable", verdict)
+        scope_info = validate_invocation_input_dir_scope(request.input_dir, request.scratch_dir)
+        if scope_info is None:
+            return _refusal_result("unsafe_input_dir", verdict)
+        scoped_input, scoped_scratch, scoped_in_phys, scoped_sc_phys = scope_info
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
@@ -270,53 +261,85 @@ class GuardedReviewRunner:
         if binding_err is not None:
             return _refusal_result(binding_err)
 
-        with open_pinned_scratch_dir(request.scratch_dir) as scratch_pin:
+        with open_pinned_scratch_dir(scoped_scratch) as scratch_pin:
+            pinned_scratch = scratch_pin.resolved_path
+            if (
+                pinned_scratch != scoped_scratch
+                or scratch_pin.physical_id != scoped_sc_phys
+                or not scratch_pin.verify_path_matches(request.scratch_dir)
+            ):
+                return _refusal_result("unsafe_output_path", verdict)
             if not scratch_pin.acquire_run_lock():
                 return _refusal_result("scratch_dir_busy", verdict)
-            pinned_scratch = scratch_pin.resolved_path
-            owned_iso: OwnedIsolatedHomeTree | None = None
-            scratch_iso_root: Path | None = None
-            scratch_iso_env: dict[str, str] | None = None
-            if use_iso:
+            with contextlib.ExitStack() as input_stack:
                 try:
-                    owned_iso = prepare_runner_isolated_home(
-                        pinned_scratch,
-                        harness_id=current_fingerprint.harness_id,
-                        account_digest=current_fingerprint.recipient_profile.account_digest,
-                        authorized_env=self._authorized_env,
+                    pinned_input, input_phys = pin_non_symlink_dir_in_stack(
+                        scoped_input, input_stack, expected_phys=scoped_in_phys, failure_reason="unsafe_input_dir"
                     )
-                    scratch_iso_root = owned_iso.root_path
-                    scratch_iso_env = owned_iso.env_map
-                except BrainError as exc:
-                    if exc.message == "pinned_config_cleanup_incomplete":
-                        raise
-                    reason = exc.message if exc.message == "recipient_env_mismatch" else "pinned_config_drifted"
-                    return _refusal_result(reason)
-            try:
-                return self._run_inside_pinned_scratch(
-                    scratch_pin=scratch_pin,
-                    pinned_scratch=pinned_scratch,
-                    owned_iso=owned_iso,
-                    scratch_iso_root=scratch_iso_root,
-                    scratch_iso_env=scratch_iso_env,
-                    verdict=verdict,
-                    receipt=receipt,
-                    current_fingerprint=current_fingerprint,
-                    request=request,
-                )
-            finally:
-                if owned_iso is not None:
+                    if (
+                        pinned_input != scoped_input
+                        or input_phys != scoped_in_phys
+                        or request.input_dir.resolve(strict=True) != pinned_input
+                        or not pinned_input.is_relative_to(pinned_scratch.parent)
+                    ):
+                        return _refusal_result("unsafe_input_dir", verdict)
+                except (BrainError, OSError):
+                    return _refusal_result("unsafe_input_dir", verdict)
+                if not verify_pinned_input_dir_identity(
+                    request.input_dir,
+                    pinned_input,
+                    input_phys,
+                    scratch_pin.physical_id,
+                    current_fingerprint.command_argv,
+                ):
+                    return _refusal_result("unsafe_input_dir", verdict)
+                owned_iso: OwnedIsolatedHomeTree | None = None
+                scratch_iso_root: Path | None = None
+                scratch_iso_env: dict[str, str] | None = None
+                if use_iso:
                     try:
-                        cleanup_runner_isolated_home(owned_iso)
-                    except BaseException:
-                        self._purge_verified_output_path(pinned_scratch / "review_output.json")
-                        raise
+                        owned_iso = prepare_runner_isolated_home(
+                            pinned_scratch,
+                            harness_id=current_fingerprint.harness_id,
+                            account_digest=current_fingerprint.recipient_profile.account_digest,
+                            authorized_env=self._authorized_env,
+                        )
+                        scratch_iso_root = owned_iso.root_path
+                        scratch_iso_env = owned_iso.env_map
+                    except BrainError as exc:
+                        if exc.message == "pinned_config_cleanup_incomplete":
+                            raise
+                        reason = exc.message if exc.message == "recipient_env_mismatch" else "pinned_config_drifted"
+                        return _refusal_result(reason)
+                try:
+                    return self._run_inside_pinned_scratch(
+                        scratch_pin=scratch_pin,
+                        pinned_scratch=pinned_scratch,
+                        pinned_input=pinned_input,
+                        input_phys=input_phys,
+                        owned_iso=owned_iso,
+                        scratch_iso_root=scratch_iso_root,
+                        scratch_iso_env=scratch_iso_env,
+                        verdict=verdict,
+                        receipt=receipt,
+                        current_fingerprint=current_fingerprint,
+                        request=request,
+                    )
+                finally:
+                    if owned_iso is not None:
+                        try:
+                            cleanup_runner_isolated_home(owned_iso)
+                        except BaseException:
+                            self._purge_verified_output_path(pinned_scratch / "review_output.json")
+                            raise
 
     def _run_inside_pinned_scratch(
         self,
         *,
         scratch_pin: PinnedScratchDir,
         pinned_scratch: Path,
+        pinned_input: Path,
+        input_phys: PhysicalObjectId,
         owned_iso: OwnedIsolatedHomeTree | None,
         scratch_iso_root: Path | None,
         scratch_iso_env: dict[str, str] | None,
@@ -337,14 +360,7 @@ class GuardedReviewRunner:
                 for auth_key, auth_val in self._authorized_env.items():
                     upper = auth_key.upper()
                     if upper in _DISALLOWED_AUTH_HOME_KEYS:
-                        return ReviewRunResult(
-                            spawned=False,
-                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "recipient_env_mismatch"),
-                            exit_code=None,
-                            timed_out=False,
-                            output_path=None,
-                            fallback_reason="recipient_env_mismatch",
-                        )
+                        return _refusal_result("recipient_env_mismatch")
                     if scratch_iso_env is not None and upper == "CODEX_HOME":
                         continue
                     assign_env_key_platform(isolated_env, auth_key, auth_val)
@@ -357,14 +373,7 @@ class GuardedReviewRunner:
             self._purge_verified_output_path(candidate_output)
             pre_purge = scratch_pin.purge_regular_child("review_output.json")
             if not scratch_pin.verify_path_matches(request.scratch_dir) or pre_purge == "unsafe":
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=verdict,
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason="unsafe_output_path",
-                )
+                return _refusal_result("unsafe_output_path", verdict)
 
             pre_spawn_bind_err = verify_runtime_executable_and_binding(
                 current_fingerprint=current_fingerprint,
@@ -376,14 +385,7 @@ class GuardedReviewRunner:
                 isolated_home_root=scratch_iso_root,
             )
             if pre_spawn_bind_err is not None:
-                return ReviewRunResult(
-                    spawned=False,
-                    verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, pre_spawn_bind_err),
-                    exit_code=None,
-                    timed_out=False,
-                    output_path=None,
-                    fallback_reason=pre_spawn_bind_err,
-                )
+                return _refusal_result(pre_spawn_bind_err)
 
             def _early(
                 reason: str, *, spawned: bool = False, timed_out: bool = False
@@ -399,13 +401,30 @@ class GuardedReviewRunner:
                 return res, None, False, ""
 
             def _invoke_spawn() -> tuple[ReviewRunResult | None, int | None, bool, str]:
+                stdin_prompt = (
+                    _format_runtime_review_prompt(current_fingerprint.harness_id, request.prompt_text)
+                    if self._custom_spawn_fn is None
+                    else request.prompt_text
+                )
+                if not verify_pinned_input_dir_identity(
+                    request.input_dir,
+                    pinned_input,
+                    input_phys,
+                    scratch_pin.physical_id,
+                    current_fingerprint.command_argv,
+                ):
+                    return _early("unsafe_input_dir")
+                if request.prelaunch_gate is not None:
+                    try:
+                        gate_res = request.prelaunch_gate()
+                    except BrainError:
+                        return _early("prelaunch_gate_blocked")
+                    if gate_res is not True:
+                        return _early("prelaunch_gate_blocked")
                 if self._custom_spawn_fn is None:
-                    stdin_prompt = _format_runtime_review_prompt(
-                        current_fingerprint.harness_id, request.prompt_text
-                    )
                     run_res = spawn_bounded_process_observed(
                         current_fingerprint.command_argv,
-                        cwd=request.input_dir,
+                        cwd=pinned_input,
                         env=isolated_env,
                         stdin_text=stdin_prompt,
                         deadline_s=request.deadline_s,
@@ -420,7 +439,7 @@ class GuardedReviewRunner:
                     return None, run_res.exit_code, run_res.timed_out, run_res.stdout
                 c_rc, c_to, c_out, _stderr = self._custom_spawn_fn(
                     current_fingerprint.command_argv,
-                    cwd=request.input_dir,
+                    cwd=pinned_input,
                     env=isolated_env,
                     stdin_text=request.prompt_text,
                     deadline_s=request.deadline_s,
@@ -432,15 +451,15 @@ class GuardedReviewRunner:
             if self._profile_binding is not None:
                 spawn_entered = False
                 extra_pins = tuple(
-                    p
-                    for p in (
-                        owned_iso.source_pinned_file if owned_iso is not None else None,
-                        owned_iso.staged_pinned_file if owned_iso is not None else None,
-                    )
-                    if p is not None
+                    p for p in ((owned_iso.source_pinned_file, owned_iso.staged_pinned_file) if owned_iso else ()) if p
                 )
                 try:
-                    with pin_and_verify_profile_for_spawn(
+                    pin_fn = (
+                        pin_and_verify_profile_for_spawn
+                        if pin_and_verify_profile_for_spawn is not _ORIG_PIN_FOR_SPAWN
+                        else _profile_binding.pin_and_verify_profile_for_spawn
+                    )
+                    with pin_fn(
                         self._profile_binding,
                         current_fingerprint,
                         authorized_env=self._authorized_env,
@@ -449,28 +468,20 @@ class GuardedReviewRunner:
                         expected_iso_root_phys=(owned_iso.root_physical_id if owned_iso is not None else None),
                         expected_iso_dir_phys=(dict(owned_iso.dir_physical_ids) if owned_iso is not None else None),
                         extra_pinned_files=extra_pins,
+                        expected_input_dir=(
+                            request.input_dir, pinned_input, input_phys, scratch_pin.physical_id
+                        ),
                     ):
                         spawn_entered = True
                         early_res, exit_code, timed_out, stdout_text = _invoke_spawn()
                 except BrainError as exc:
                     if not spawn_entered:
-                        allowed_reasons = {
-                            "profile_binding_mismatch",
-                            "unverified_profile_binding",
-                            "unpinned_executable",
-                            "executable_digest_mismatch",
-                            "pinned_config_drifted",
-                            "recipient_env_mismatch",
-                        }
-                        fail_reason = exc.message if exc.message in allowed_reasons else "executable_digest_mismatch"
-                        return ReviewRunResult(
-                            spawned=False,
-                            verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, fail_reason),
-                            exit_code=None,
-                            timed_out=False,
-                            output_path=None,
-                            fallback_reason=fail_reason,
-                        )
+                        allowed = frozenset({
+                            "profile_binding_mismatch", "unverified_profile_binding", "unpinned_executable",
+                            "executable_digest_mismatch", "pinned_config_drifted", "recipient_env_mismatch",
+                            "unsafe_input_dir",
+                        })
+                        return _refusal_result(exc.message if exc.message in allowed else "executable_digest_mismatch")
                     raise
             else:
                 early_res, exit_code, timed_out, stdout_text = _invoke_spawn()
@@ -563,25 +574,10 @@ class GuardedReviewRunner:
 
 
 __all__ = [
-    "REQUIRED_O9_PROBES",
-    "AuthorizedProfileBinding",
-    "BoundedProcessRunResult",
-    "GuardedReviewRunner",
-    "ProcessIdentity",
-    "ProcessTreeExitObservation",
-    "SpawnCallable",
-    "VerifiedReviewOutput",
-    "build_authorized_profile_binding",
-    "build_isolated_review_env",
-    "capture_process_identity",
-    "compute_executable_bound_config_digest",
-    "derive_profile_config_digest",
-    "is_process_identity_alive",
-    "observe_process_tree_exit",
-    "pin_readonly_files_for_launch",
-    "process_started_at_for_pid",
-    "read_verified_run_output",
-    "spawn_bounded_process",
-    "spawn_bounded_process_observed",
-    "verify_review_host_receipt",
+    "REQUIRED_O9_PROBES", "AuthorizedProfileBinding", "BoundedProcessRunResult", "GuardedReviewRunner",
+    "ProcessIdentity", "ProcessTreeExitObservation", "SpawnCallable", "VerifiedReviewOutput",
+    "build_authorized_profile_binding", "build_isolated_review_env", "capture_process_identity",
+    "compute_executable_bound_config_digest", "derive_profile_config_digest", "is_process_identity_alive",
+    "observe_process_tree_exit", "pin_readonly_files_for_launch", "process_started_at_for_pid",
+    "read_verified_run_output", "spawn_bounded_process", "spawn_bounded_process_observed", "verify_review_host_receipt",
 ]

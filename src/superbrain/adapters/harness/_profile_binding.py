@@ -6,6 +6,9 @@ import contextlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
+from superbrain.adapters.harness import _profile_config_checks as _pcc
+from superbrain.adapters.harness import _profile_digest as _pd
+from superbrain.adapters.harness import _profile_seal as _ps
 from superbrain.adapters.harness._env_isolation import (
     isolated_home_placeholder_mapping,
     reject_case_variant_duplicates,
@@ -23,53 +26,47 @@ from superbrain.adapters.harness._profile_config_checks import (
     check_env_mapping_against_recipient,
     check_settings_file_binding,
 )
-from superbrain.adapters.harness._profile_config_checks import canonical_env_digest as _canonical_env_digest
-from superbrain.adapters.harness._profile_config_checks import (
-    check_mcp_config_bytes_and_path as _check_mcp_config_bytes_and_path,
-)
-from superbrain.adapters.harness._profile_config_checks import cli_flag_values as _cli_flag_values
-from superbrain.adapters.harness._profile_config_checks import (
-    extract_codex_account_digest_bytes as _extract_codex_account_digest_bytes,
-)
-from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file as _is_pinned_regular_file
-from superbrain.adapters.harness._profile_config_checks import lookup_case_insensitive as _lookup_case_insensitive
-from superbrain.adapters.harness._profile_config_checks import (
-    resolve_pinned_file_and_bytes as _resolve_pinned_file_and_bytes,
-)
-from superbrain.adapters.harness._profile_config_checks import (
-    strip_codex_home_override as _strip_codex_home_override,
-)
-from superbrain.adapters.harness._profile_config_checks import (
-    validate_authorized_env_allowlist as _validate_authorized_env_allowlist,
-)
-from superbrain.adapters.harness._profile_config_checks import (
-    validate_cli_value_flags as _validate_cli_value_flags,
-)
-from superbrain.adapters.harness._profile_digest import (
-    derive_profile_config_digest as derive_profile_config_digest,
-)
-from superbrain.adapters.harness._profile_digest import validate_profile_config_base as _validate_profile_config_base
+from superbrain.adapters.harness._profile_digest import derive_profile_config_digest as derive_profile_config_digest
 from superbrain.adapters.harness._profile_seal import (
     AuthorizedProfileBinding as AuthorizedProfileBinding,
 )
-from superbrain.adapters.harness._profile_seal import VerifiedReviewOutput as VerifiedReviewOutput
-from superbrain.adapters.harness._profile_seal import _pin_and_validate_cli_configs, _seal_receipt_validated_binding
-from superbrain.adapters.harness._profile_seal import _resolve_placeholder_match as _resolve_placeholder_match_fn
+from superbrain.adapters.harness._profile_seal import (
+    VerifiedReviewOutput as VerifiedReviewOutput,
+)
+from superbrain.adapters.harness._profile_seal import (
+    _pin_and_validate_cli_configs,
+    _seal_receipt_validated_binding,
+)
 from superbrain.adapters.harness._profile_seal import (
     compute_executable_bound_config_digest as compute_executable_bound_config_digest,
 )
 from superbrain.adapters.harness._profile_seal import is_placeholder_argv_token as is_placeholder_argv_token
 from superbrain.adapters.harness._profile_seal import match_receipt_command_argv as match_receipt_command_argv
-from superbrain.adapters.harness._profile_seal import open_pinned_readonly_bytes as _open_pinned_readonly_bytes
 from superbrain.adapters.harness._profile_seal import pin_readonly_files_for_launch as pin_readonly_files_for_launch
 from superbrain.adapters.harness._profile_seal import read_verified_run_output as read_verified_run_output
-from superbrain.adapters.harness._profile_seal import verify_binding_seal as _verify_binding_seal
 from superbrain.adapters.os._o9_platform import assign_env_key_platform
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import PhysicalObjectId as PhysicalObjectId
 from superbrain.ports.skill_review import ReviewHostReceipt, ReviewProfileFingerprint
+
+_canonical_env_digest = _pcc.canonical_env_digest
+_check_mcp_config_bytes_and_path = _pcc.check_mcp_config_bytes_and_path
+_cli_flag_values = _pcc.cli_flag_values
+_extract_codex_account_digest_bytes = _pcc.extract_codex_account_digest_bytes
+_is_pinned_regular_file = _pcc.is_pinned_regular_file
+_load_cli_configs = _pcc.load_cli_configs
+_lookup_case_insensitive = _pcc.lookup_case_insensitive
+_resolve_pinned_file_and_bytes = _pcc.resolve_pinned_file_and_bytes
+_strip_codex_home_override = _pcc.strip_codex_home_override
+_validate_authorized_env_allowlist = _pcc.validate_authorized_env_allowlist
+_validate_cli_value_flags = _pcc.validate_cli_value_flags
+_verify_pinned_input_dir_identity = _pcc.verify_pinned_input_dir_identity
+_validate_profile_config_base = _pd.validate_profile_config_base
+_resolve_placeholder_match_fn = _ps._resolve_placeholder_match
+_open_pinned_readonly_bytes = _ps.open_pinned_readonly_bytes
+_verify_binding_seal = _ps.verify_binding_seal
 
 _check_settings_file_binding = check_settings_file_binding
 _check_env_mapping_against_recipient = check_env_mapping_against_recipient
@@ -186,23 +183,6 @@ def _verify_bound_config_digest(
     ):
         return "profile_binding_mismatch"
     return None
-
-
-def _load_cli_configs(
-    flags: tuple[str, ...],
-    loader: Callable[[Path], tuple[Path, bytes]],
-    validator: Callable[[Path, bytes], str | None],
-) -> tuple[bytes, ...]:
-    out: list[bytes] = []
-    for raw_arg in flags:
-        if not raw_arg.strip():
-            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
-        res_p, raw_b = loader(Path(raw_arg))
-        err = validator(res_p, raw_b)
-        if err is not None:
-            raise BrainError(ErrorCode.INVALID_INPUT, err)
-        out.append(raw_b)
-    return tuple(out)
 
 
 def _check_mcp_config_file(
@@ -469,8 +449,13 @@ def pin_and_verify_profile_for_spawn(
     expected_iso_root_phys: PhysicalObjectId | None = None,
     expected_iso_dir_phys: Mapping[Path, PhysicalObjectId] | None = None,
     extra_pinned_files: Sequence[tuple[Path, str]] = (),
+    expected_input_dir: tuple[Path, Path, PhysicalObjectId, PhysicalObjectId] | None = None,
 ) -> Iterator[None]:
     """Hold non-writable/non-deletable Win32 read handles on exe, pinned files, and CLI configs across launch."""
+    if expected_input_dir is not None and not _verify_pinned_input_dir_identity(
+        *expected_input_dir, current_fingerprint.command_argv
+    ):
+        raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_input_dir")
     if not _verify_binding_seal(profile_binding):
         raise BrainError(ErrorCode.INVALID_INPUT, "profile_binding_mismatch")
     if (
@@ -591,5 +576,8 @@ def pin_and_verify_profile_for_spawn(
             iso_recheck()
         if codex_recheck is not None:
             codex_recheck()
-
+        if expected_input_dir is not None and not _verify_pinned_input_dir_identity(
+            *expected_input_dir, current_fingerprint.command_argv
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_input_dir")
         yield
