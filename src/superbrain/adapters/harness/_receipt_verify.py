@@ -321,8 +321,7 @@ def attach_o9_stage_cleanup(owner: object, stage_dir: Path | None) -> None:
         weakref.finalize(owner, release_o9_stage_dir, stage_dir)
 
 
-def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
-    """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
+def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
     if not is_valid_non_symlink_dir(stage_root):
         return
     try:
@@ -330,11 +329,11 @@ def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
     except OSError:
         return
     for entry in entries:
-        if not entry.name.startswith("res-") or is_reparse_or_symlink(entry) or not entry.is_dir():
+        if (
+            entry in _LIVE_O9_STAGE_DIRS or not entry.name.startswith("res-")
+            or is_reparse_or_symlink(entry) or not entry.is_dir()
+        ):
             continue
-        with _STAGE_LOCK:
-            if entry in _LIVE_O9_STAGE_DIRS:
-                continue
         pid_file = entry / ".owner.pid"
         alive = False
         if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
@@ -347,22 +346,30 @@ def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
             shutil.rmtree(entry, ignore_errors=True)
 
 
+def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
+    """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
+    with _STAGE_LOCK:
+        _prune_stale_o9_stage_dirs_locked(stage_root)
+
+
 def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     """Create a private per-resolution staging directory inside ``stage_root``."""
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
-    prune_stale_o9_stage_dirs(stage_root)
     cand = stage_root / f"res-{os.getpid()}-{secrets.token_hex(6)}"
-    try:
-        cand.mkdir(parents=False, exist_ok=False)
-        (cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
-    except OSError:
-        shutil.rmtree(cand, ignore_errors=True)
-        return None
-    if not is_valid_non_symlink_dir(cand):
-        shutil.rmtree(cand, ignore_errors=True)
-        return None
     with _STAGE_LOCK:
+        _prune_stale_o9_stage_dirs_locked(stage_root)
+        try:
+            cand.mkdir(parents=False, exist_ok=False)
+        except OSError:
+            return None
+        try:
+            (cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+            if not is_valid_non_symlink_dir(cand):
+                raise OSError("invalid stage dir")
+        except OSError:
+            shutil.rmtree(cand, ignore_errors=True)
+            return None
         _LIVE_O9_STAGE_DIRS.add(cand)
     return cand
 
@@ -406,7 +413,6 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
     exe_sha = digest_bytes(exe_bytes)
     tokens = list(fp.command_argv)
     tokens[0] = str(exe_res)
-    has_cfg_or_placeholder = any(is_placeholder_argv_token(t) for t in fp.command_argv)
     staged_items: list[tuple[int, str, bytes, str]] = []
     settings_bytes_list: list[bytes] = []
     mcp_bytes_list: list[bytes] = []
@@ -423,14 +429,12 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
             staged_items.append((idx, "settings.json", s_bytes, prefix))
             settings_bytes_list.append(s_bytes)
             digest_tokens[idx] = f"{prefix}staged-settings.json"
-            has_cfg_or_placeholder = True
         elif tok == "<EMPTY_MCP_JSON>" or tok.startswith("--mcp-config=<EMPTY_MCP_JSON>"):
             m_bytes = b'{"mcpServers":{}}'
             prefix = "" if tok == "<EMPTY_MCP_JSON>" else "--mcp-config="
             staged_items.append((idx, "empty_mcp.json", m_bytes, prefix))
             mcp_bytes_list.append(m_bytes)
             digest_tokens[idx] = f"{prefix}staged-empty-mcp.json"
-            has_cfg_or_placeholder = True
         elif is_placeholder_argv_token(tok):
             resolved_p = _resolve_rooted_placeholder_path(tok)
             if resolved_p is None or not is_pinned_regular_file(resolved_p):
@@ -438,12 +442,11 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
             res_tok = str(resolved_p.resolve(strict=True))
             tokens[idx] = res_tok
             digest_tokens[idx] = res_tok
-            has_cfg_or_placeholder = True
         elif (prev == "--settings" or tok.startswith("--settings=")) or (
             prev == "--mcp-config" or tok.startswith("--mcp-config=")
         ):
             is_settings = prev == "--settings" or tok.startswith("--settings=")
-            raw_p = Path(tok if "=" not in tok else tok.split("=", 1)[1])
+            raw_p = Path(tok.split("=", 1)[1] if tok.startswith(("--settings=", "--mcp-config=")) else tok)
             try:
                 res_p, raw_b = resolve_pinned_file_and_bytes(raw_p, error_msg="invalid cli config")
             except BrainError:
@@ -456,10 +459,9 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
             if err is not None:
                 return None
             (settings_bytes_list if is_settings else mcp_bytes_list).append(raw_b)
-            has_cfg_or_placeholder = True
         idx += 1
 
-    if has_cfg_or_placeholder and (
+    if (
         _match_profile_config_digest_iso(
             fp,
             command_argv=tuple(digest_tokens),

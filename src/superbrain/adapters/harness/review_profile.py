@@ -52,6 +52,7 @@ from superbrain.adapters.harness._profile_binding import derive_profile_config_d
 from superbrain.adapters.harness._profile_config_checks import (
     _DISALLOWED_AUTH_HOME_KEYS,
     cli_flag_values,
+    dir_physical_identity,
     extract_expected_claude_model,
     validate_authorized_env_allowlist,
     validate_invocation_input_dir_scope,
@@ -248,6 +249,9 @@ class GuardedReviewRunner:
         if scope_pair is None:
             return _refusal_result("unsafe_input_dir", verdict)
         scoped_input, scoped_scratch = scope_pair
+        scoped_in_phys, scoped_sc_phys = dir_physical_identity(scoped_input), dir_physical_identity(scoped_scratch)
+        if scoped_in_phys is None or scoped_sc_phys is None or scoped_in_phys == scoped_sc_phys:
+            return _refusal_result("unsafe_input_dir", verdict)
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
@@ -265,15 +269,20 @@ class GuardedReviewRunner:
             if not scratch_pin.acquire_run_lock():
                 return _refusal_result("scratch_dir_busy", verdict)
             pinned_scratch = scratch_pin.resolved_path
-            if pinned_scratch != scoped_scratch or not scratch_pin.verify_path_matches(request.scratch_dir):
+            if (
+                pinned_scratch != scoped_scratch
+                or scratch_pin.physical_id != scoped_sc_phys
+                or not scratch_pin.verify_path_matches(request.scratch_dir)
+            ):
                 return _refusal_result("unsafe_output_path", verdict)
             with contextlib.ExitStack() as input_stack:
                 try:
                     pinned_input, input_phys = pin_non_symlink_dir_in_stack(
-                        scoped_input, input_stack, failure_reason="unsafe_input_dir"
+                        scoped_input, input_stack, expected_phys=scoped_in_phys, failure_reason="unsafe_input_dir"
                     )
                     if (
                         pinned_input != scoped_input
+                        or input_phys != scoped_in_phys
                         or request.input_dir.resolve(strict=True) != pinned_input
                         or not pinned_input.is_relative_to(pinned_scratch.parent)
                     ):
@@ -569,25 +578,10 @@ class GuardedReviewRunner:
 
 
 __all__ = [
-    "REQUIRED_O9_PROBES",
-    "AuthorizedProfileBinding",
-    "BoundedProcessRunResult",
-    "GuardedReviewRunner",
-    "ProcessIdentity",
-    "ProcessTreeExitObservation",
-    "SpawnCallable",
-    "VerifiedReviewOutput",
-    "build_authorized_profile_binding",
-    "build_isolated_review_env",
-    "capture_process_identity",
-    "compute_executable_bound_config_digest",
-    "derive_profile_config_digest",
-    "is_process_identity_alive",
-    "observe_process_tree_exit",
-    "pin_readonly_files_for_launch",
-    "process_started_at_for_pid",
-    "read_verified_run_output",
-    "spawn_bounded_process",
-    "spawn_bounded_process_observed",
-    "verify_review_host_receipt",
+    "REQUIRED_O9_PROBES", "AuthorizedProfileBinding", "BoundedProcessRunResult", "GuardedReviewRunner",
+    "ProcessIdentity", "ProcessTreeExitObservation", "SpawnCallable", "VerifiedReviewOutput",
+    "build_authorized_profile_binding", "build_isolated_review_env", "capture_process_identity",
+    "compute_executable_bound_config_digest", "derive_profile_config_digest", "is_process_identity_alive",
+    "observe_process_tree_exit", "pin_readonly_files_for_launch", "process_started_at_for_pid",
+    "read_verified_run_output", "spawn_bounded_process", "spawn_bounded_process_observed", "verify_review_host_receipt",
 ]

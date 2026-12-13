@@ -507,6 +507,15 @@ def validate_invocation_input_dir_scope(input_dir: Path, scratch_dir: Path) -> t
     return resolved_in, resolved_sc
 
 
+def dir_physical_identity(path: Path) -> PhysicalObjectId | None:
+    """Capture physical object identity for an existing non-symlink directory, or ``None``."""
+    try:
+        phys = win_stat_physical_id(path) if USE_WIN32_HANDLES else stat_physical_identity(path)
+    except (BrainError, OSError):
+        return None
+    return None if (phys is None or phys.is_link or not phys.is_dir) else phys
+
+
 def verify_pinned_input_dir_identity(
     raw_input_dir: Path,
     expected_resolved: Path,
@@ -520,12 +529,10 @@ def verify_pinned_input_dir_identity(
     try:
         if raw_input_dir.resolve(strict=True) != expected_resolved:
             return False
-        live_phys = (
-            win_stat_physical_id(raw_input_dir) if USE_WIN32_HANDLES else stat_physical_identity(raw_input_dir)
-        )
-    except (BrainError, OSError):
+    except OSError:
         return False
-    if live_phys is None or live_phys.is_link or not live_phys.is_dir or live_phys != expected_phys:
+    live_phys = dir_physical_identity(raw_input_dir)
+    if live_phys is None or live_phys != expected_phys:
         return False
     try:
         c_dirs = cli_flag_values(command_argv, ("-C",))
@@ -541,12 +548,9 @@ def verify_pinned_input_dir_identity(
         try:
             if c_path.resolve(strict=True) != expected_resolved:
                 return False
-            c_phys = (
-                win_stat_physical_id(c_path) if USE_WIN32_HANDLES else stat_physical_identity(c_path)
-            )
-        except (BrainError, OSError):
+        except OSError:
             return False
-        if c_phys is None or c_phys.is_link or not c_phys.is_dir or c_phys != expected_phys:
+        if dir_physical_identity(c_path) != expected_phys:
             return False
     return True
 
@@ -576,6 +580,7 @@ __all__ = [
     "check_mcp_config_bytes_and_path",
     "check_settings_file_binding",
     "cli_flag_values",
+    "dir_physical_identity",
     "extract_codex_account_digest_bytes",
     "extract_expected_claude_model",
     "is_pinned_regular_file",

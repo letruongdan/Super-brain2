@@ -204,52 +204,55 @@ def _pinned_exe_probe_handle(
         )
 
         if USE_WIN32_HANDLES:
+            handle: int | None = None
             try:
                 handle = win_open_pinned_readonly_file(resolved_exe)
-            except BrainError:
+                stat_id = win_stat_physical_id(resolved_exe)
+                handle_id = win_physical_id_or_raise(handle, resolved_exe)
+                ok = not (handle_id != stat_id or handle_id.is_link or handle_id.is_dir)
+                if ok and expected_sha256 is not None:
+                    ok = digest_bytes(win_read_handle_bytes(handle)) == expected_sha256
+            except (BrainError, OSError):
+                if handle is not None:
+                    win_close_handle(handle)
+                yield False
+                return
+            if not ok:
+                win_close_handle(handle)
                 yield False
                 return
             try:
-                stat_id = win_stat_physical_id(resolved_exe)
-                handle_id = win_physical_id_or_raise(handle, resolved_exe)
-                if handle_id != stat_id or handle_id.is_link or handle_id.is_dir:
-                    yield False
-                    return
-                if expected_sha256 is not None:
-                    raw = win_read_handle_bytes(handle)
-                    if digest_bytes(raw) != expected_sha256:
-                        yield False
-                        return
                 yield True
-            except (BrainError, OSError):
-                yield False
             finally:
                 win_close_handle(handle)
             return
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd: int | None = None
     try:
         fd = os.open(resolved_exe, flags)
+        st_fd = os.fstat(fd)
+        st_path = os.lstat(resolved_exe)
+        phys = stat_physical_identity(resolved_exe)
+        ok = (
+            stat.S_ISREG(st_fd.st_mode)
+            and (st_fd.st_dev, st_fd.st_ino) == (st_path.st_dev, st_path.st_ino)
+            and phys is not None
+            and not phys.is_link
+        )
+        if ok and expected_sha256 is not None:
+            with os.fdopen(os.dup(fd), "rb", closefd=True) as fh:
+                ok = digest_bytes(fh.read()) == expected_sha256
     except OSError:
+        if fd is not None:
+            os.close(fd)
+        yield False
+        return
+    if not ok:
+        os.close(fd)
         yield False
         return
     try:
-        st_fd = os.fstat(fd)
-        st_path = os.lstat(resolved_exe)
-        if not stat.S_ISREG(st_fd.st_mode) or (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
-            yield False
-            return
-        phys = stat_physical_identity(resolved_exe)
-        if phys is None or phys.is_link:
-            yield False
-            return
-        if expected_sha256 is not None:
-            with os.fdopen(os.dup(fd), "rb", closefd=True) as fh:
-                if digest_bytes(fh.read()) != expected_sha256:
-                    yield False
-                    return
         yield True
-    except OSError:
-        yield False
     finally:
         os.close(fd)
 

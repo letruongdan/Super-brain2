@@ -1,7 +1,7 @@
 # SP4 Remediation Stream A (F01-F03 + Step 1 Prelaunch Gate)
 
 Branch: `swarm-sp4-stream-a-1bebd25c`
-Base seal: unified v5 oracle reseal (`1c97f1db4605e9cd3574ae6affbefcc5daffb87f`, digest `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784`, 310 files).
+Base seal: unified v8 oracle reseal (`8149d27d888a380d597fab56b0906d46ae092ec2`, digest `sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`, 310 files; upgraded from v5 `1c97f1db4605e9cd3574ae6affbefcc5daffb87f` for `#636`/`#637`/`#639`).
 
 ## Scope & Modified Files
 
@@ -141,9 +141,35 @@ Audited `default_review_profile_resolver`, `verify_o9_runtime_spec`, `materializ
 
 ---
 
-## Verification Receipts (Post Final `src/` Edits)
+## Stage-2 Codex `#635` Remediation Summary
 
-- **v5 Oracle Seal Check (`test_lock.py check` vs `sp4-remediation-test-seal.v5.json` / `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784`):** `{"ok": true, "files": 310}` before and after verification.
+### 1. Invariant
+Every concrete or placeholder O9 profile must pass unconditional pre-probe executable/config digest verification (preserving `=` inside separate CLI flag values), serialize staging creation and pruning under one lock without deleting unacquired `FileExistsError` targets, keep `@contextmanager` error handlers strictly outside `yield True`, and preserve physical directory identities from scope admission through handle pinning.
+
+### 2. Sibling Sweep
+Audited `verify_o9_runtime_spec`, `materialize_o9_runtime_command_argv`, `prepare_exclusive_o9_stage_dir`, `prune_stale_o9_stage_dirs`, `_pinned_exe_probe_handle`, `dir_physical_identity`, `verify_pinned_input_dir_identity`, and `GuardedReviewRunner.run`. Verified `has_cfg_or_placeholder` removal enforces unconditional `_match_profile_config_digest_iso`, aligned `tests/integration/test_sp4_review_input.py:4972` in unified v8 seal `8149d27d888a380d597fab56b0906d46ae092ec2`, and confirmed no other caller constructs a concrete O9 receipt without `derive_profile_config_digest`.
+
+### 3. Lens Table (`#635` Fixes)
+
+| Lens | Status | Reason |
+| --- | --- | --- |
+| 1. Crash between two durable steps | holds | Serialized `prune` + `mkdir` + `.owner.pid` + `_LIVE_O9_STAGE_DIRS` registration under `_STAGE_LOCK`, ensuring crashes leave clean reclaimable dirs without orphan leaks. |
+| 2. Restore, rollback and migration rewind state | holds | Unconditional digest check on concrete 0-flag argv blocks stale/rewound receipt executables even when no config flags exist. |
+| 3. Old binaries, old data, version fences | fixed here | Updated legacy `test_sp4_review_input.py:4972` receipt fixture via joint-approved v8 reseal (`8149d27d888a380d597fab56b0906d46ae092ec2`) so all concrete receipts carry valid `derive_profile_config_digest`. |
+| 4. Every path to the same invariant | fixed here | Removed `has_cfg_or_placeholder` bypass in `verify_o9_runtime_spec` and unified physical identity checks (`dir_physical_identity`) across `GuardedReviewRunner.run` and `verify_pinned_input_dir_identity`. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Held `_STAGE_LOCK` continuously across `_prune_stale_o9_stage_dirs_locked`, `mkdir(exist_ok=False)`, `.owner.pid` write, and `_LIVE_O9_STAGE_DIRS.add`, preventing same-PID pruner races. |
+| 6. Authority, identity and scope | fixed here | Enforced unconditional pre-probe `derive_profile_config_digest` verification and physical identity continuity (`scoped_in_phys`, `scoped_sc_phys`) from scope check into pinned handles. |
+| 7. Fail closed at limits and on the unknown | fixed here | Fixed `_pinned_exe_probe_handle` so `except (BrainError, OSError)` guards acquisition only, letting body `OSError` propagate cleanly instead of raising `RuntimeError`; skipped deletion on `FileExistsError`. |
+| 8. What actually left, and to whom | fixed here | Split-form `--settings` / `--mcp-config` path extraction only strips `=` on `--settings=` / `--mcp-config=` tokens, keeping filenames containing `=` (e.g. `path=with=eq.json`) intact and verified before any probe. |
+| 9. The world outside the daemon | fixed here | Closed directory swap window between `validate_invocation_input_dir_scope` and `pin_non_symlink_dir_in_stack` via `dir_physical_identity` equality checks on both `scoped_input` and `scoped_scratch`. |
+| 10. Evidence and oracles | fixed here | Verified via `A3_DIRECT_635_OK` (0-flag digest rejection, `path=with=eq.json`, 8-thread concurrent staging/prune, body `OSError` propagation), `m5_635_skip_0flag_digest` mutant kill (`rc=1`), and v8 dual-Python + combined A+B suites. |
+| 11. The document agrees with itself | fixed here | Updated verification receipts and base seal metadata to reflect unified v8 (`8149d27d`) and `5/5` killed mutants accurately. |
+
+---
+
+## Verification Receipts (Post Final `src/` Edits, Unified v8 Seal)
+
+- **v8 Oracle Seal Check (`test_lock.py check` vs `sp4-remediation-test-seal.json` / `sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`):** `{"ok": true, "files": 310}` before and after verification.
 - **Static & Hygiene Gates:**
   - `ruff check src/` -> `All checks passed!`
   - `mypy --strict src/` -> `Success: no issues found in 361 source files`
@@ -151,26 +177,27 @@ Audited `default_review_profile_resolver`, `verify_o9_runtime_spec`, `materializ
   - `src/**/*.py` `> 600` LOC check -> `[]` (`max owned LOC = 599`)
 - **Dual-Python Suite Results on Stream A Branch:**
   - `tests/integration/test_sp4_review_host_profile.py`:
-    - Python `3.14.3`: **`126 passed in 170.84s`**
-    - Python `3.11.9`: **`126 passed in 200.59s`**
+    - Python `3.14.3`: **`126 passed in 137.74s`**
+    - Python `3.11.9`: **`126 passed in 228.70s`**
   - `tests/integration/test_sp4_review_input.py -k sp4_2_stage2_profile_resolver`:
-    - Python `3.14.3`: **`1 passed in 3.07s`**
-    - Python `3.11.9`: **`1 passed in 1.40s`**
+    - Python `3.14.3`: **`1 passed, 22 deselected in 2.24s`**
+    - Python `3.11.9`: **`1 passed, 22 deselected in 2.37s`**
   - `tests/integration/test_sp4_remed_a_o9_daemon.py -k "not test_f01_default_daemon_wiring_rejects_invalid_profiles_with_zero_spawns"`:
-    - Python `3.14.3`: **`6 passed, 6 deselected in 12.51s`**
-    - Python `3.11.9`: **`6 passed, 6 deselected in 11.46s`**
-  - *(Step 4 note: the 6 deselected `test_f01` negative cases verify `spawned is False` and `0` spawns and expect `"skill_review_pending"` at `L335`, implemented in Stream B `#584` `99f53261`.)*
-- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r2` combining Stream A `src/` with Stream B `99f53261` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 19.45s`** (`rc=0`)
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 17.13s`** (`rc=0`)
-- **Stage-2 `#621` Direct Edge Checks (`ALL_CODEX_621_EDGE_CHECKS_OK`, `rc=0`):**
-  - Drifted `~/.claude/settings.json` -> `0` calls to `probe_installed_host_version` and `0` files under `review_run/_o9_profile`.
-  - Concurrent `default_review_profile_resolver` calls -> distinct `res-*` directories, dead-PID orphan pruning, deterministic `weakref.finalize` directory cleanup.
-  - `run_host_version_command` -> user-writable `PATH` stripped from child env, case-variant duplicate env keys rejected (`None`), 2-arg probe spy with required `timeout_s` supported.
+    - Python `3.14.3`: **`6 passed, 6 deselected in 15.12s`**
+    - Python `3.11.9`: **`6 passed, 6 deselected in 12.08s`**
+  - *(Step 4 note: the 6 deselected `test_f01` negative cases verify `spawned is False` and `0` spawns and expect `"skill_review_pending"` at `L335`, implemented in Stream B `#584` `cfc7c781`.)*
+- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r3` combining Stream A `src/` with Stream B `cfc7c781` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 21.03s`** (`rc=0`)
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 17.73s`** (`rc=0`)
+- **Stage-2 `#621` & `#635` Direct Edge Checks (`ALL_CODEX_621_EDGE_CHECKS_OK`, `A3_DIRECT_635_OK`, `rc=0`):**
+  - Drifted `~/.claude/settings.json` -> `0` calls to `probe_installed_host_version` and `0` files under `review_run/_o9_profile`; concrete 0-flag argv with mismatched digest fails `verify_o9_runtime_spec`; split `--mcp-config path=with=eq.json` preserves `=`.
+  - Concurrent `prepare_exclusive_o9_stage_dir` + `prune_stale_o9_stage_dirs` across 8 threads -> 16 distinct active dirs, dead-PID pruning, `weakref.finalize` cleanup.
+  - `run_host_version_command` -> user-writable `PATH` stripped, case-variant duplicate env keys rejected (`None`), 2-arg probe spy with required `timeout_s` supported, body `OSError` propagates through `_pinned_exe_probe_handle` cleanly without `RuntimeError`.
   - `verify_pinned_input_dir_identity` -> relative `-C .` resolves against `pinned_input` (NOT daemon CWD); `-C ..` rejected.
   - `GuardedReviewRunner.run` -> truthy non-bool `"yes"` from `prelaunch_gate` rejected (`prelaunch_gate_blocked`, `0` spawns).
-- **Isolated Single-Fault Behavioral Mutants (`4/4` killed `rc=1`, `PYTHONDONTWRITEBYTECODE=1`):**
+- **Isolated Single-Fault Behavioral Mutants (`5/5` killed `rc=1`, `PYTHONDONTWRITEBYTECODE=1`):**
   1. `m1_f01_drop_profile_binding` (`profile_binding=binding,` -> `profile_binding=None,`): killed (`rc=1`).
   2. `m2_f02_ignore_executable_path` (`if executable_path is not None:` -> `if False and executable_path is not None:`): killed (`rc=1`).
   3. `m3_f03_bypass_input_scope` (`if scope_pair is None:` -> `if False:`): killed (`rc=1`).
   4. `m4_step1_truthy_gate` (`if gate_res is not True:` -> `if not gate_res:`): killed (`rc=1`).
+  5. `m5_635_skip_0flag_digest` (`if (` -> `if staged_items and (` in `verify_o9_runtime_spec`): killed (`rc=1`).
