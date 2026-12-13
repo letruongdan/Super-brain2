@@ -44,6 +44,7 @@ from superbrain.ports.skill_review import ReviewHostReceipt
 from superbrain.storage.backup import create_policy_backup
 from superbrain.storage.cas import HOLDERS_TABLE
 from superbrain.storage.idempotency import StagedKernelStore
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.restore import restore_policy
@@ -529,11 +530,17 @@ def test_f06_expired_or_revoked_event_holder_excluded_even_with_shared_digest(
         )
         ev_exp_digest = digest_bytes(canonical_json(shared_payload))
         with rt.store._immediate() as db:
-            db.execute(
+            holder_row = db.execute(
+                "SELECT cas_holder_id FROM capture_events WHERE event_id = ?", (ev_exp,)
+            ).fetchone()
+            assert holder_row is not None
+            exp_holder_id = str(holder_row[0])
+            cur_exp = db.execute(
                 f"UPDATE {HOLDERS_TABLE} SET retention_class = ?, expires_at = ? "
                 "WHERE holder_kind = 'event' AND holder_id = ?",
-                (RetentionClass.EVENT_PAYLOAD.value, "2026-12-01T00:00:00Z", ev_exp),
+                (RetentionClass.EVENT_PAYLOAD.value, "2026-12-01T00:00:00Z", exp_holder_id),
             )
+            assert cur_exp.rowcount == 1
             db.execute(
                 f"INSERT INTO {HOLDERS_TABLE} "
                 "(digest, holder_kind, holder_id, retention_class, expires_at) "
@@ -803,7 +810,17 @@ def test_f08_quota_rollover_midflight_reduction_restore_lock_and_retry(trusted_t
 
         clock.advance(dt.timedelta(days=1))
         jid2 = _admit_manual(rt, clock, cred, ws, tid2, rcpt)
-        svc.reserve_provider_invocation(job_id=jid2, attempt=1, task_id=tid2, owner_id="dan", repo_id=ws.repo_id)
+        rt.policy.reserve_skill_review_invocation(
+            invocation_id=new_id(),
+            job_id=jid2,
+            attempt=1,
+            task_id=tid2,
+            owner_id="dan",
+            repo_id=ws.repo_id,
+            utc_day=utc_day_for(clock.now()),
+            writer_epoch=rt.lease.epoch,
+            now=clock.now(),
+        )
         out2 = svc.execute_review_job(job_id=jid2)
         assert out2.window_status == "succeeded_draft" and runner.calls == 2
 
@@ -849,7 +866,15 @@ def test_f08_quota_rollover_midflight_reduction_restore_lock_and_retry(trusted_t
         sid = rt.store.store_id
         rt.close()
         with maintenance_lease(rt.root.root, rt.os_) as (_m_root, m_lease):
-            restore_policy(rt.root, m_lease, rt.os_, pol_bkp, store_id=sid, now=clock.now())
+            restore_policy(
+                rt.root,
+                m_lease,
+                rt.os_,
+                pol_bkp,
+                store_id=sid,
+                now=clock.now(),
+                migrations=KERNEL_POLICY_MIGRATIONS,
+            )
         rt = reopen_kernel_job_runtime(trusted_tmp / "q1" / "brain_data", sid, os_adapters(clock=clock))
         q_locked = rt.policy.read_skill_review_quota_status(
             owner_id="dan", repo_id=ws.repo_id, utc_day=utc_day_for(clock.now())
