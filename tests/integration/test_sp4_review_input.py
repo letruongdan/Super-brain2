@@ -4942,6 +4942,7 @@ def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare
 
     import superbrain.adapters.harness.host_version as hv_mod
     import superbrain.adapters.os.host_probe as hp_mod
+    from superbrain.adapters.harness.review_profile import derive_profile_config_digest
     from superbrain.adapters.os import os_adapters
     from superbrain.composition._daemon_handoff_factory import (
         default_review_profile_resolver,
@@ -4969,7 +4970,16 @@ def test_sp4_2_stage2_profile_resolver_authorizes_before_probe_and_skips_prepare
         monkeypatch.setattr(hv_mod, "probe_installed_host_version", _spy_probe)
         monkeypatch.setattr(hp_mod, "find_host_executable", lambda _name: fake_exe)
 
-        fp = make_fingerprint(command_argv=(str(fake_exe), "--restricted", "--tools", "", "-p"))
+        cmd_argv = (str(fake_exe), "--restricted", "--tools", "", "-p")
+        fp = make_fingerprint(
+            command_argv=cmd_argv,
+            profile_config_digest=derive_profile_config_digest(
+                harness_id="claude-code",
+                command_argv=cmd_argv,
+                executable_path=fake_exe,
+                executable_sha256=digest_bytes(b"fake-host"),
+            ),
+        )
         rcpt_path = rt.root.root / "review_host_receipt.json"
         allow_path = rt.root.root / "review_accepted_build_digests.json"
         allow_path.write_text(canonical_json([BUILD_DIGEST]).decode("utf-8"), encoding="utf-8")
