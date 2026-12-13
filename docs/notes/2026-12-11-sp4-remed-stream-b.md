@@ -234,3 +234,49 @@ Every successful review commit must atomically verify the admission-pinned sessi
   - `F08` (`_skill_review_context.py` bypass live `(job_id, attempt)` reservation check in `_evaluate_live_quota`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:767`, `0.98s`)
   - `F09` (`review_output.py` bypass `_check_json_nesting_depth` in `parse_review_output_v1`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F09: unbounded json.loads invoked before lexical nesting-depth pre-check`)
   - `F10` (`_skill_review_fence.py` force `tx_verify_session_fence` `return True`): **`rc=1` KILLED** (`AssertionError: F10: stale window committed after session reopened+reclosed`, `1.82s`)
+
+---
+
+## Step 4 A+B Convergence — `ReviewRunRequest.prelaunch_gate` Synchronized at Runner `Popen` Boundary
+
+- **Files Changed:** `src/superbrain/application/_skill_review_finish.py` (`run_prepared_review_subprocess`), `docs/notes/2026-12-11-sp4-remed-stream-b.md`
+
+### 1. Invariant
+Every prelaunch authorization, policy, epoch, receipt, or session barrier evaluated before runner dispatch must remain re-enforced right at child process spawn, preserving the exact failing barrier reason and zero child spawns if state drifts after staging starts.
+
+### 2. Sibling Sweep
+- **`src/superbrain/application/_skill_review_finish.py` (`run_prepared_review_subprocess`):** Preserves the fast-path `gate_fn()` pre-check before touching `prepared.review_runner.run(...)`, wraps `prepared.request.prelaunch_gate` inside `_inner_gate() -> bool` (`orig_req_gate` first if set, then `gate_fn()`, capturing concrete error strings into `inner_err`), passes `replace(prepared.request, prelaunch_gate=_inner_gate)`, and restores `(ReviewProfileVerdict(UNKNOWN, inner_err[-1]), fallback_reason=inner_err[-1])` whenever the runner returns `(spawned=False, fallback_reason="prelaunch_gate_blocked")`.
+- **`src/superbrain/application/_skill_review_exec.py` (`execute_review_job_op`) & `src/superbrain/composition/_daemon_review_worker.py` (`_worker_gate`):** Both sync and daemon paths execute through `run_prepared_review_subprocess(prepared)` so both callers inherit spawn-boundary re-enforcement uniformly without touching `_daemon_handoff_factory.py` or `review_profile.py`.
+- **`src/superbrain/adapters/harness/review_profile.py` (`GuardedReviewRunner._invoke_spawn`):** Already invokes `request.prelaunch_gate()` after staging input/scratch/isolated-home and input-dir identity verification right before `_custom_spawn_fn` / `spawn_bounded_process_observed` (`0` edits needed).
+
+### 3. Lens Table
+| Lens | Status | Notes |
+| --- | --- | --- |
+| 1. Crash between two durable steps | holds | Fast-path prelaunch error returns `spawned=False` before staging/runner work; pre-spawn drift blocks before `Popen` for clean pre-launch settlement release. |
+| 2. Restore, rollback and migration rewind state | holds | Epoch/flag/quota rewind occurring during runner staging triggers `_inner_gate` inside `_invoke_spawn` and aborts before spawn. |
+| 3. Old binaries, old data, version fences | holds | Reuses existing `ReviewRunRequest.prelaunch_gate: Callable[[], bool] | None` contract without changing request serialization or adapter protocols. |
+| 4. Every path to the same invariant | fixed here | Both `execute_review_job_op` and `_daemon_review_worker.py` dispatch via `run_prepared_review_subprocess`, closing the staging-to-`Popen` TOCTOU window on both paths. |
+| 5. Concurrency, shutdown and cutoffs | holds | Concurrent writer/policy/flag/session mutations mid-staging abort spawn inside `_invoke_spawn` right before `Popen`. |
+| 6. Authority, identity and scope | holds | Preserves any pre-existing `prepared.request.prelaunch_gate` check ahead of `prepared.prelaunch_gate` and forwards the exact failing gate error string. |
+| 7. Fail closed at limits and on the unknown | fixed here | Non-`None` `gate_fn()` error fails closed (`False` at runner -> `spawned=False`, concrete `inner_err[-1]` fallback reason). |
+| 8. What actually left, and to whom | holds | Zero subprocesses, env vars, or prompts reach `Popen` once `_inner_gate()` rejects. |
+| 9. The world outside the daemon | fixed here | Tested against real `GuardedReviewRunner` staging and `Popen` child-spawn boundary (`0` lines in `spawns.log`). |
+| 10. Evidence and oracles | fixed here | Verified on both Python `3.14.3` & `3.11.9` (`217 passed`), static gates, `F04` mutant kill, and isolated Step 4 pre-`Popen` drift test + mutant kill (`rc=0` -> `rc=1`). |
+| 11. The document agrees with itself | holds | Matches `GuardedReviewRunner._invoke_spawn` `prelaunch_gate` contract and Stream B `F04` synchronized launch-gate invariant. |
+
+---
+
+## Step 4 A+B Convergence Verification Receipts (Unified v8 Baseline)
+
+- **Test Seal Integrity (`test_lock.py check`, unified v8 manifest, `sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`, `310` files):** `{"ok": true}` before Py `3.14.3`, before & after Py `3.11.9`.
+- **Static & Size Gates (`Py 3.14.3` after final `src/` edit):**
+  - `ruff check src tests scripts`: `All checks passed!` (`rc=0`)
+  - `mypy --strict src`: `Success: no issues found in 363 source files` (`rc=0`)
+  - `lint-imports`: `Contracts: 2 kept, 0 broken.` (`363 files, 2627 dependencies`, `rc=0`)
+  - `src/**/*.py <= 600` LOC check: `LOC_BAD: []`
+- **Dual-Python Combined A+B Test Suite (`test_sp4_remed_a_o9_daemon.py`, `test_sp4_remed_b_review_flow.py`, `test_sp4_review_input.py`, `test_sp4_review_admission.py`, `test_sp4_review_commit_restore.py`, `test_sp4_review_host_profile.py`):**
+  - **Python `3.14.3`:** **`217 passed in 152.01s (0:02:32)`** (`rc=0`)
+  - **Python `3.11.9` (`uv run --locked --python 3.11`):** **`217 passed in 207.87s (0:03:27)`** (`rc=0`, `.venv` restored to `3.14.3` cleanly)
+- **Isolated Step 4 Pre-`Popen` Drift Test & Single-Fault Mutants (`PYTHONDONTWRITEBYTECODE=1` on TEMP copy):**
+  - Step 4 `Popen`-boundary drift (`_skill_review_finish.py` skip `replace(prepared.request, prelaunch_gate=_inner_gate)`): unmutated **`rc=0`** (`1 passed in 0.51s`, `0` spawns, `fallback_reason == "review_flag_disabled"`), mutated **`rc=1` KILLED** (`1 failed in 0.63s`).
+  - `F04` (`_skill_review_finish.py` bypass `prelaunch_gate`): **`rc=1` KILLED** (`AssertionError: F04 barrier (acl_revoke) leaked runner invocation: calls=1`).
