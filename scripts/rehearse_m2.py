@@ -211,6 +211,26 @@ def _query_delivery_and_ack(
             if served is not None
             else None
         )
+        ack_ev = (
+            conn.execute(
+                "SELECT event_id, delivery_id, principal_id, repo_id, skill_id, revision_epoch, "
+                "revision, digest, level, served_receipt_id, detail_json "
+                "FROM skill_usage_events "
+                "WHERE delivery_id = ? AND skill_id = ? AND level = 'read_ack' AND served_receipt_id = ? "
+                "ORDER BY recorded_at ASC LIMIT 1",
+                (delivery_id, skill_id, served[0]),
+            ).fetchone()
+            if served is not None
+            else None
+        )
+        applied_evs = conn.execute(
+            "SELECT event_id, delivery_id, principal_id, repo_id, skill_id, revision_epoch, "
+            "revision, digest, level, served_receipt_id, detail_json "
+            "FROM skill_usage_events "
+            "WHERE delivery_id = ? AND skill_id = ? AND level = 'declared_applied' "
+            "ORDER BY recorded_at ASC",
+            (delivery_id, skill_id),
+        ).fetchall()
         usage = conn.execute(
             "SELECT usage_id, delivery_id, principal_id, owner_id, repo_id, task_id, skill_id, "
             "revision_epoch, revision, digest, level, read_mode, served_receipt_id, outcome_id, "
@@ -218,12 +238,25 @@ def _query_delivery_and_ack(
             "FROM skill_usage WHERE delivery_id = ? AND skill_id = ?",
             (delivery_id, skill_id),
         ).fetchone()
-        outcome_evs = conn.execute(
-            "SELECT detail_json FROM skill_usage_events "
-            "WHERE delivery_id = ? AND skill_id = ? AND level = 'declared_applied' "
-            "ORDER BY recorded_at ASC",
-            (delivery_id, skill_id),
-        ).fetchall()
+        ack_ev_detail = json.loads(ack_ev[10]) if ack_ev is not None else None
+        outcome_lookup_id: str | None = (
+            str(usage[13])
+            if usage is not None and usage[13]
+            else (
+                str(ack_ev_detail["outcome_id"])
+                if isinstance(ack_ev_detail, Mapping) and ack_ev_detail.get("outcome_id")
+                else None
+            )
+        )
+        outcome_rec = (
+            conn.execute(
+                "SELECT episode_id, owner_id, repo_id, principal_id, payload_json "
+                "FROM skill_submission_outcomes WHERE episode_id = ?",
+                (f"outcome:{outcome_lookup_id}",),
+            ).fetchone()
+            if outcome_lookup_id is not None
+            else None
+        )
     return {
         "delivery": (
             {"delivery_id": deliv[0], "task_id": deliv[1], "repo_id": deliv[2], "principal_id": deliv[3]}
@@ -257,14 +290,43 @@ def _query_delivery_and_ack(
                 "revision_epoch": ack[5],
                 "revision": ack[6],
                 "resource_digests": json.loads(ack[7]),
-                "usage_level": usage[10] if usage else None,
-                "outcome_id": usage[13] if usage else None,
-                "artifact_digest": usage[9] if usage else None,
-                "applied_refs": [json.loads(r[0]) for r in outcome_evs],
             }
             if ack
             else None
         ),
+        "ack_event": (
+            {
+                "event_id": ack_ev[0],
+                "delivery_id": ack_ev[1],
+                "principal_id": ack_ev[2],
+                "repo_id": ack_ev[3],
+                "skill_id": ack_ev[4],
+                "revision_epoch": ack_ev[5],
+                "revision": ack_ev[6],
+                "artifact_digest": ack_ev[7],
+                "level": ack_ev[8],
+                "served_receipt_id": ack_ev[9],
+                "detail": ack_ev_detail,
+            }
+            if ack_ev
+            else None
+        ),
+        "applied_events": [
+            {
+                "event_id": r[0],
+                "delivery_id": r[1],
+                "principal_id": r[2],
+                "repo_id": r[3],
+                "skill_id": r[4],
+                "revision_epoch": r[5],
+                "revision": r[6],
+                "artifact_digest": r[7],
+                "level": r[8],
+                "served_receipt_id": r[9],
+                "detail": json.loads(r[10]),
+            }
+            for r in applied_evs
+        ],
         "usage": (
             {
                 "usage_id": usage[0],
@@ -286,7 +348,29 @@ def _query_delivery_and_ack(
             if usage
             else None
         ),
+        "outcome_record": (
+            {
+                "episode_id": outcome_rec[0],
+                "owner_id": outcome_rec[1],
+                "repo_id": outcome_rec[2],
+                "principal_id": outcome_rec[3],
+                "payload": json.loads(outcome_rec[4]),
+            }
+            if outcome_rec
+            else None
+        ),
     }
+
+
+def _extract_applied_refs(ev: Mapping[str, Any]) -> list[JsonValue]:
+    raw_evs = ev.get("applied_events")
+    if not isinstance(raw_evs, list):
+        return []
+    out: list[JsonValue] = []
+    for item in raw_evs:
+        if isinstance(item, Mapping) and "detail" in item:
+            out.append(cast(JsonValue, item["detail"]))
+    return out
 
 
 def _normalize_resource_digests(raw: object) -> tuple[tuple[str, str], ...] | None:
@@ -391,12 +475,15 @@ def verify_m2_read_ack(
 
     usage = ev.get("usage")
     ack = ev.get("read_ack")
+    ack_id_val: str | None = None
     if not isinstance(ack, Mapping):
         errors.append("missing_read_ack")
     else:
         raw_ack_id = ack.get("ack_id")
         if not isinstance(raw_ack_id, str) or not raw_ack_id or raw_ack_id == served_receipt_id:
             errors.append("ack_id_invalid")
+        else:
+            ack_id_val = raw_ack_id
         if served_receipt_id is None or ack.get("served_receipt_id") != served_receipt_id:
             errors.append("ack_served_receipt_id_mismatch")
         if ack.get("task_id") != expected_task_id:
@@ -412,8 +499,6 @@ def verify_m2_read_ack(
             errors.append("ack_revision_epoch_mismatch")
         if type(ack.get("revision")) is not int or ack.get("revision") != expected_skill_ref.revision:
             errors.append("ack_revision_mismatch")
-        if ack.get("artifact_digest") != expected_skill_ref.digest:
-            errors.append("ack_artifact_digest_mismatch")
         ack_digs = _normalize_resource_digests(ack.get("resource_digests"))
         if ack_digs is None or "SKILL.md" not in {n for n, _ in ack_digs}:
             errors.append("ack_resource_digests_invalid")
@@ -424,29 +509,54 @@ def verify_m2_read_ack(
                 errors.append("expected_resource_digests_missing")
             elif ack_digs != tuple(sorted(expected_resource_digests)):
                 errors.append("ack_expected_resource_digests_mismatch")
-        ack_oid = ack.get("outcome_id")
-        if not isinstance(ack_oid, str) or not ack_oid:
-            errors.append("ack_outcome_id_missing")
-        elif isinstance(usage, Mapping) and ack_oid != usage.get("outcome_id"):
-            errors.append("ack_outcome_id_mismatch")
-        if ack.get("usage_level") not in ("read_ack", "declared_applied", "observed_behavior"):
-            errors.append("ack_usage_level_invalid")
-        elif isinstance(usage, Mapping) and ack.get("usage_level") != usage.get("level"):
-            errors.append("ack_usage_level_mismatch")
-        applied = ack.get("applied_refs")
-        if not isinstance(applied, list) or not applied:
-            errors.append("ack_applied_refs_missing")
-        else:
-            for idx, app_item in enumerate(applied):
-                if (
-                    not isinstance(app_item, Mapping)
-                    or app_item.get("task_id") != expected_task_id
-                    or app_item.get("applied_read_source") != "delivery"
-                    or app_item.get("outcome") != "success"
-                    or (isinstance(usage, Mapping) and app_item.get("outcome_id") != usage.get("outcome_id"))
-                ):
-                    errors.append(f"ack_applied_ref_mismatch_{idx}")
 
+    ack_ev = ev.get("ack_event")
+    ack_ev_oid: str | None = None
+    if not isinstance(ack_ev, Mapping):
+        errors.append("missing_ack_event")
+    else:
+        if not isinstance(ack_ev.get("event_id"), str) or not ack_ev.get("event_id"):
+            errors.append("ack_event_id_missing")
+        if ack_ev.get("delivery_id") != expected_delivery_id:
+            errors.append("ack_event_delivery_id_mismatch")
+        if ack_ev.get("principal_id") != expected_principal_id:
+            errors.append("ack_event_principal_id_mismatch")
+        if ack_ev.get("repo_id") != expected_repo_id:
+            errors.append("ack_event_repo_id_mismatch")
+        if ack_ev.get("skill_id") != expected_skill_ref.skill_id:
+            errors.append("ack_event_skill_id_mismatch")
+        if (
+            type(ack_ev.get("revision_epoch")) is not int
+            or ack_ev.get("revision_epoch") != expected_skill_ref.revision_epoch
+        ):
+            errors.append("ack_event_revision_epoch_mismatch")
+        if type(ack_ev.get("revision")) is not int or ack_ev.get("revision") != expected_skill_ref.revision:
+            errors.append("ack_event_revision_mismatch")
+        if ack_ev.get("artifact_digest") != expected_skill_ref.digest:
+            errors.append("ack_event_artifact_digest_mismatch")
+        if ack_ev.get("level") != "read_ack":
+            errors.append("ack_event_level_mismatch")
+        if served_receipt_id is None or ack_ev.get("served_receipt_id") != served_receipt_id:
+            errors.append("ack_event_served_receipt_id_mismatch")
+        ack_det = ack_ev.get("detail")
+        if not isinstance(ack_det, Mapping):
+            errors.append("ack_event_detail_missing")
+        else:
+            if ack_det.get("read_mode") != "delivery":
+                errors.append("ack_event_read_mode_mismatch")
+            if ack_id_val is None or ack_det.get("ack_id") != ack_id_val:
+                errors.append("ack_event_ack_id_mismatch")
+            if served_receipt_id is None or ack_det.get("served_receipt_id") != served_receipt_id:
+                errors.append("ack_event_detail_served_receipt_id_mismatch")
+            if ack_det.get("task_id") != expected_task_id:
+                errors.append("ack_event_task_id_mismatch")
+            raw_ack_oid = ack_det.get("outcome_id")
+            if not isinstance(raw_ack_oid, str) or not raw_ack_oid:
+                errors.append("ack_event_outcome_id_missing")
+            else:
+                ack_ev_oid = raw_ack_oid
+
+    raw_oid: str | None = None
     if not isinstance(usage, Mapping):
         errors.append("missing_usage_record")
     else:
@@ -480,9 +590,67 @@ def verify_m2_read_ack(
             errors.append("usage_served_receipt_id_mismatch")
         if usage.get("local_file_excluded") != 0:
             errors.append("usage_local_file_excluded")
-        raw_oid = usage.get("outcome_id")
-        if not isinstance(raw_oid, str) or not raw_oid:
+        cand_oid = usage.get("outcome_id")
+        if not isinstance(cand_oid, str) or not cand_oid:
             errors.append("usage_outcome_id_missing")
+        else:
+            raw_oid = cand_oid
+            if ack_ev_oid is not None and raw_oid != ack_ev_oid:
+                errors.append("usage_ack_event_outcome_id_mismatch")
+
+    applied_evs = ev.get("applied_events")
+    if not isinstance(applied_evs, list) or not applied_evs:
+        errors.append("ack_applied_events_missing")
+    else:
+        expected_oid = raw_oid or ack_ev_oid
+        for idx, app_item in enumerate(applied_evs):
+            if not isinstance(app_item, Mapping):
+                errors.append(f"applied_event_invalid_{idx}")
+                continue
+            app_det = app_item.get("detail")
+            if (
+                not isinstance(app_item.get("event_id"), str)
+                or not app_item.get("event_id")
+                or app_item.get("delivery_id") != expected_delivery_id
+                or app_item.get("principal_id") != expected_principal_id
+                or app_item.get("repo_id") != expected_repo_id
+                or app_item.get("skill_id") != expected_skill_ref.skill_id
+                or type(app_item.get("revision_epoch")) is not int
+                or app_item.get("revision_epoch") != expected_skill_ref.revision_epoch
+                or type(app_item.get("revision")) is not int
+                or app_item.get("revision") != expected_skill_ref.revision
+                or app_item.get("artifact_digest") != expected_skill_ref.digest
+                or app_item.get("level") != "declared_applied"
+                or served_receipt_id is None
+                or app_item.get("served_receipt_id") != served_receipt_id
+                or not isinstance(app_det, Mapping)
+                or app_det.get("task_id") != expected_task_id
+                or app_det.get("applied_read_source") != "delivery"
+                or app_det.get("outcome") != "success"
+                or expected_oid is None
+                or app_det.get("outcome_id") != expected_oid
+            ):
+                errors.append(f"applied_event_mismatch_{idx}")
+
+    outcome_rec = ev.get("outcome_record")
+    expected_rec_oid = raw_oid or ack_ev_oid
+    if not isinstance(outcome_rec, Mapping):
+        errors.append("missing_outcome_record")
+    else:
+        if expected_rec_oid is None or outcome_rec.get("episode_id") != f"outcome:{expected_rec_oid}":
+            errors.append("outcome_record_episode_id_mismatch")
+        if outcome_rec.get("repo_id") != expected_repo_id:
+            errors.append("outcome_record_repo_id_mismatch")
+        if outcome_rec.get("principal_id") != expected_principal_id:
+            errors.append("outcome_record_principal_id_mismatch")
+        payload = outcome_rec.get("payload")
+        if (
+            not isinstance(payload, Mapping)
+            or expected_rec_oid is None
+            or payload.get("outcome_id") != expected_rec_oid
+            or payload.get("status") not in ("declared", "observed")
+        ):
+            errors.append("outcome_record_payload_mismatch")
     return len(errors) == 0, errors
 
 
@@ -1154,9 +1322,11 @@ def run_m2_rehearsal(
                 "delivery": cast(JsonValue, bx_ev.get("delivery")),
                 "served": cast(JsonValue, bx_ev.get("served")),
                 "read_ack": bx_ack_json,
+                "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
                 "usage": cast(JsonValue, bx_ev.get("usage")),
+                "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
                 "claimed_applied": {
-                    "applied_refs": (bx_ack_raw or {}).get("applied_refs", []),
+                    "applied_refs": _extract_applied_refs(bx_ev),
                     "agent_messages": bx_run["parsed"]["agent_messages"][-1:],
                 },
                 "observed_behavior": {
@@ -1198,8 +1368,10 @@ def run_m2_rehearsal(
                 "delivery": cast(JsonValue, bx_ev.get("delivery")),
                 "served": cast(JsonValue, bx_ev.get("served")),
                 "read_ack": bx_ack_json,
+                "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
                 "usage": cast(JsonValue, bx_ev.get("usage")),
-                "claimed_applied": {"applied_refs": (bx_ack_raw or {}).get("applied_refs", [])},
+                "outcome_record": cast(JsonValue, bx_ev.get("outcome_record")),
+                "claimed_applied": {"applied_refs": _extract_applied_refs(bx_ev)},
                 "observed_behavior": {
                     "check_x_passed": r_bx["check_passed"],
                     "state_sha256": r_bx["state_sha256"],
@@ -1357,7 +1529,13 @@ def run_m2_rehearsal(
                 "3_read_ack": (
                     {
                         **cast(dict[str, JsonValue], by_ack_raw),
+                        "usage_level": cast(
+                            JsonValue,
+                            by_ev["usage"].get("level") if isinstance(by_ev.get("usage"), Mapping) else None,
+                        ),
+                        "ack_event": cast(JsonValue, by_ev.get("ack_event")),
                         "usage": cast(JsonValue, by_ev.get("usage")),
+                        "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
                         "matched_exact_delivery": by_ok,
                         "verification_errors": cast(list[JsonValue], list(by_errs)),
                     }
@@ -1368,7 +1546,7 @@ def run_m2_rehearsal(
                     }
                 ),
                 "4_claimed_applied": {
-                    "applied_refs": (by_ack_raw or {}).get("applied_refs", []),
+                    "applied_refs": _extract_applied_refs(by_ev),
                     "agent_messages": by_run["parsed"]["agent_messages"][-1:],
                 },
                 "5_observed_behavior": {"check_y_passed": chk_y_ok, "stdout": chk_y_out, "state_sha256": chk_y_sha},
@@ -1403,7 +1581,13 @@ def run_m2_rehearsal(
                 "3_read_ack": (
                     {
                         **cast(dict[str, JsonValue], by_ack_raw),
+                        "usage_level": cast(
+                            JsonValue,
+                            by_ev["usage"].get("level") if isinstance(by_ev.get("usage"), Mapping) else None,
+                        ),
+                        "ack_event": cast(JsonValue, by_ev.get("ack_event")),
                         "usage": cast(JsonValue, by_ev.get("usage")),
+                        "outcome_record": cast(JsonValue, by_ev.get("outcome_record")),
                         "matched_exact_delivery": by_ok,
                         "verification_errors": cast(list[JsonValue], list(by_errs)),
                     }
@@ -1413,7 +1597,7 @@ def run_m2_rehearsal(
                         "verification_errors": cast(list[JsonValue], list(by_errs)),
                     }
                 ),
-                "4_claimed_applied": {"applied_refs": (by_ack_raw or {}).get("applied_refs", [])},
+                "4_claimed_applied": {"applied_refs": _extract_applied_refs(by_ev)},
                 "5_observed_behavior": {"check_y_passed": r_by["check_passed"], "state_sha256": r_by["state_sha256"]},
             }
 
@@ -1817,15 +2001,18 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
             return False
         if not isinstance(seam, Mapping) or seam.get("task_id") != task_id:
             return False
-        if not isinstance(exp_wire_sid, str) or not exp_wire_sid or seam.get("session_ref") != exp_wire_sid:
+        if not isinstance(exp_wire_sid, str) or not exp_wire_sid.strip() or seam.get("session_ref") != exp_wire_sid:
             return False
-        if isinstance(exp_sess_ref, str) and exp_sess_ref:
-            try:
-                if session_ref_wire_id(exp_sess_ref) != seam.get("session_ref"):
-                    return False
-            except BrainError:
+        if not isinstance(exp_sess_ref, str) or not exp_sess_ref.strip():
+            return False
+        try:
+            if session_ref_wire_id(exp_sess_ref) != exp_wire_sid or session_ref_wire_id(exp_sess_ref) != seam.get(
+                "session_ref"
+            ):
                 return False
-        if not isinstance(exp_win_dig, str):
+        except BrainError:
+            return False
+        if not isinstance(exp_win_dig, str) or not exp_win_dig.strip():
             return False
         try:
             norm_dig = require_sha256_digest(exp_win_dig)
@@ -2000,7 +2187,7 @@ def _execute_killed_session_review(
 
     def _verify_pending_fallback_seam(
         label: str, *, expected_pending_reason: str | None
-    ) -> tuple[list[JsonValue], dict[str, JsonValue]]:
+    ) -> tuple[list[JsonValue], dict[str, JsonValue], str]:
         with contextlib.closing(sqlite3.connect(store_db)) as conn:
             prow = conn.execute(
                 "SELECT session_ref, source_window_digest, reason FROM skill_review_pending WHERE task_id = ?",
@@ -2010,6 +2197,7 @@ def _execute_killed_session_review(
         assert str(prow[0]) == expected_session_ref, (
             f"{label} pending session_ref mismatch: {prow[0]} != {expected_session_ref}"
         )
+        db_window_digest = require_sha256_digest(str(prow[1]))
         if expected_pending_reason is not None:
             assert str(prow[2]) == expected_pending_reason
         expected_wire_reason, _ = map_fallback_reason_to_wire(str(prow[2]))
@@ -2039,13 +2227,13 @@ def _execute_killed_session_review(
         assert sr_seam.get("session_ref") == expected_session_wire_id, (
             f"{label} skill_review seam session_ref mismatch: {sr_seam} != {expected_session_wire_id}"
         )
-        assert sr_seam.get("source_window_digest") == str(prow[1]), (
-            f"{label} skill_review seam digest mismatch: {sr_seam}"
+        assert sr_seam.get("source_window_digest") == db_window_digest, (
+            f"{label} skill_review seam digest mismatch: {sr_seam} != {db_window_digest}"
         )
         assert sr_seam.get("reason") == expected_wire_reason, (
             f"{label} skill_review seam reason mismatch: {sr_seam}"
         )
-        return codes, cast(dict[str, JsonValue], sr_seam)
+        return codes, cast(dict[str, JsonValue], sr_seam), db_window_digest
 
     with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks):
         settled_win: tuple[str, str, str | None, str | None, int | None, int | None, str | None] | None = None
@@ -2122,10 +2310,9 @@ def _execute_killed_session_review(
                 verified_episode_linked = True
                 branch = "post_session_review_draft" if r_status == "succeeded_draft" else "post_session_review_patch"
             elif r_status == "cancelled":
-                fallback_codes, fallback_seam = _verify_pending_fallback_seam(
+                fallback_codes, fallback_seam, fallback_window_digest = _verify_pending_fallback_seam(
                     "cancelled", expected_pending_reason=None
                 )
-                fallback_window_digest = str(fallback_seam.get("source_window_digest") or "") or None
                 branch = "skill_review_pending_fallback"
             else:
                 raise AssertionError(
@@ -2137,10 +2324,9 @@ def _execute_killed_session_review(
             r_status = None
             r_reason = pending_reason
             r_skill_id = None
-            fallback_codes, fallback_seam = _verify_pending_fallback_seam(
+            fallback_codes, fallback_seam, fallback_window_digest = _verify_pending_fallback_seam(
                 f"pending({pending_reason})", expected_pending_reason=pending_reason
             )
-            fallback_window_digest = str(fallback_seam.get("source_window_digest") or "") or None
             branch = "skill_review_pending_fallback"
         return {
             **kill_meta,
