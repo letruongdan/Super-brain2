@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -257,13 +258,12 @@ class McpStdioClient:
         raise AssertionError("unreachable")
 
     def kill_abruptly(self) -> bool:
-        """Dispatch abrupt kill on live shim subprocess; return False if already exited."""
+        """Terminate live shim subprocess and reap it; return False if already exited."""
         if self._proc is None:
             return False
         killed = _terminate_if_alive(self._proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            self._proc.wait(timeout=5)
-        return killed
+        rc = self._proc.wait(timeout=5)
+        return killed and _killed_by_signal_or_win32(self._proc, rc)
 
     def close(self) -> None:
         if self._proc is not None:
@@ -273,9 +273,8 @@ class McpStdioClient:
             if self._proc.poll() is None:
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                     self._proc.wait(timeout=5)
-                if _terminate_if_alive(self._proc):
-                    with contextlib.suppress(subprocess.TimeoutExpired):
-                        self._proc.wait(timeout=5)
+                if _terminate_if_alive(self._proc) or self._proc.poll() is None:
+                    self._proc.wait(timeout=5)
             self._proc = None
 
 
@@ -871,21 +870,32 @@ _ALLOWED_CLAUDE_DIAG_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 def _terminate_if_alive(proc: subprocess.Popen[Any]) -> bool:
-    """Dispatch kill iff ``proc`` appears alive; return False on pre-exit or Win32/preset returncode."""
+    """Dispatch abrupt kill iff ``proc`` appears alive; return False if already exited."""
     if proc.poll() is not None:
         return False
+    sigkill = cast(int | None, getattr(signal, "SIGKILL", None))
     try:
-        proc.kill()
+        if os.name != "nt" and isinstance(proc, subprocess.Popen) and sigkill is not None:
+            # On POSIX, call os.kill directly so ProcessLookupError isn't masked by Popen.send_signal.
+            os.kill(proc.pid, sigkill)
+        else:
+            proc.kill()
     except ProcessLookupError:
         return False
     except OSError:
         if proc.poll() is not None:
             return False
         raise
-    # Win32 TerminateProcess may catch PermissionError -> GetExitCodeProcess and set returncode;
-    # POSIX send_signal may suppress ProcessLookupError while leaving returncode=None.
     if proc.returncode is not None:
         return False
+    return True
+
+
+def _killed_by_signal_or_win32(proc: subprocess.Popen[Any], rc: int) -> bool:
+    """Verify POSIX ``wait()`` observed ``-SIGKILL`` rather than a zombie natural exit."""
+    sigkill = cast(int | None, getattr(signal, "SIGKILL", None))
+    if os.name != "nt" and isinstance(proc, subprocess.Popen) and sigkill is not None:
+        return rc == -sigkill
     return True
 
 
@@ -920,11 +930,11 @@ def run_claude_kill_mid_task(
     tracker = ClaudePrepareKillTracker()
     saw_prepare = False
     killed_while_alive = False
+    reaped_rc: int | None = None
     deadline = time.monotonic() + timeout_s
     if proc.stdout is None:
         _terminate_if_alive(proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=10)
+        proc.wait(timeout=10)
         raise RuntimeError("missing stdout pipe on claude.EXE subprocess")
     while time.monotonic() < deadline:
         line = proc.stdout.readline()
@@ -937,12 +947,18 @@ def run_claude_kill_mid_task(
         if tracker.observe_line(line):
             # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
             if _terminate_if_alive(proc):
-                saw_prepare = True
-                killed_while_alive = True
+                rc_kill = proc.wait(timeout=10)
+                reaped_rc = rc_kill
+                if _killed_by_signal_or_win32(proc, rc_kill):
+                    saw_prepare = True
+                    killed_while_alive = True
             break
     if not saw_prepare:
-        _terminate_if_alive(proc)
-        rc_fail = proc.wait(timeout=10)
+        if reaped_rc is None:
+            _terminate_if_alive(proc)
+            rc_fail = proc.wait(timeout=10)
+        else:
+            rc_fail = reaped_rc
         diag = _parse_claude_stream_json("\n".join(lines))
         raw_uses = cast(list[dict[str, Any]], diag.get("tool_uses", []))
         raw_results = cast(list[dict[str, Any]], diag.get("tool_results", []))
@@ -967,7 +983,7 @@ def run_claude_kill_mid_task(
             f"unknown_tool_count={unknown_tool_count} "
             f"tool_result_count={len(raw_results)} tool_result_error_count={err_results})"
         )
-    rc = proc.wait(timeout=10)
+    rc = reaped_rc if reaped_rc is not None else proc.wait(timeout=10)
     parsed_stream = _parse_claude_stream_json("\n".join(lines))
     claude_session_id = str(parsed_stream.get("session_id") or "").strip()
     if not claude_session_id:
