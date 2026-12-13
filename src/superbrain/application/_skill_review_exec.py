@@ -186,7 +186,7 @@ def prepare_review_job_op(
         win=win, snap=snap, session_record=snap.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
-        attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
+        attempt=eff_lease.attempt, require_live_reservation=False, command_argv_matcher=command_argv_matcher,
     )
     prep = prepare_review_job(live=live_prep, candidates=candidates)
     if prep.job is None:
@@ -236,7 +236,7 @@ def prepare_review_job_op(
         win=win, snap=snap_send, session_record=snap_send.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
-        attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
+        attempt=eff_lease.attempt, require_live_reservation=False, command_argv_matcher=command_argv_matcher,
     )
     pre_gate = recheck_before_send(job=prep.job, live=live_send, fallback_candidates=send_cands)
     if not pre_gate.allowed_to_send:
@@ -310,7 +310,14 @@ def prepare_review_job_op(
         if rcpt_verdict.state is not ReviewProfileState.VERIFIED:
             return "profile_unverified"
         if threading.get_ident() != owner_thread_id:
-            return None
+            if pinned_refs is None:
+                return "binding_mismatch"
+            return review_store.verify_launch_barrier(
+                owner_id=win.owner_id, repo_id=win.repo_id, checkout_id=win.checkout_id,
+                task_id=win.task_id, session_ref=win.session_ref, principal=eff_principal,
+                job_id=win.job_id, attempt=eff_lease.attempt, writer_epoch=writer_epoch,
+                pinned_refs=pinned_refs, session_fence=session_fence, now=gate_now,
+            )
         if writer_epoch < review_store.current_restore_epoch():
             return "accounting_locked"
         if session_fence is not None and review_store.read_session_activity_fence(win.session_ref) != session_fence:
@@ -329,7 +336,8 @@ def prepare_review_job_op(
             win=win, snap=gate_snap, session_record=gate_snap.session_record, principal=eff_principal,
             policy=policy, review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
             registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s,
-            now=gate_now, attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
+            now=gate_now, attempt=eff_lease.attempt, require_live_reservation=True,
+            command_argv_matcher=command_argv_matcher,
         )
         gate_res = recheck_before_send(job=prep_job_obj, live=gate_live, fallback_candidates=gate_cands)
         if not gate_res.allowed_to_send:

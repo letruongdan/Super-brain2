@@ -178,7 +178,7 @@ class DaemonReviewWorker:
             with self._lock:
                 if run_gen != self._generation or self._stopping:
                     return "worker_stopped_or_rebound"
-            return orig_gate() if orig_gate is not None else None
+                return orig_gate() if orig_gate is not None else None
 
         gated_prep = replace(prep_res, prelaunch_gate=_worker_gate)
         with self._lock:

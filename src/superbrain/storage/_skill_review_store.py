@@ -22,6 +22,7 @@ from superbrain.ports.kernel import KernelTx
 from superbrain.storage._sessions_sources import live_event_record
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage._skill_review_fence import (
+    is_agent_skill_submission_payload,
     read_session_activity_fence_conn,
     tx_verify_session_fence,
 )
@@ -269,18 +270,7 @@ def read_window_by_job(store: Store, job_id: str) -> SkillReviewWindowRow | None
         return None if row is None else decode_window(tuple(row))
 
 
-def is_agent_skill_submission_payload(raw_json: object) -> bool:
-    """Canonical predicate for SP3 ``submit_episode`` skill creation (``stored`` / ``pending_approval``)."""
-    try:
-        parsed = json.loads(str(raw_json))
-    except ValueError:
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    status_val = parsed.get("skill_status")
-    if status_val is None:
-        status_val = parsed.get("status")
-    return status_val in ("stored", "pending_approval") and parsed.get("skill_ref") is not None
+# Canonical submission predicate lives in ``_skill_review_fence.is_agent_skill_submission_payload``.
 
 
 def has_agent_submitted_skill_in_db(db: sqlite3.Connection, *, task_id: str, owner_id: str) -> bool:

@@ -31,11 +31,12 @@ from superbrain.ports.continuity import (
 from superbrain.storage._sessions_sources import live_event_record
 from superbrain.storage._sessions_sql import parse_iso_utc
 from superbrain.storage._skill_restore import has_table
-from superbrain.storage._skill_review_fence import event_read_acl_ok
+from superbrain.storage._skill_review_fence import (
+    event_read_acl_ok,
+    event_source_expired_conn,
+    observed_handoff_blob_usable,
+)
 from superbrain.storage._skill_review_store import _ro_conn, has_agent_submitted_skill, read_marker
-from superbrain.storage.cas import HOLDERS_TABLE
-from superbrain.storage.kinds import RetentionClass
-from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
@@ -401,13 +402,14 @@ def load_task_provenance(
                 carries_internal_ref=False,
             )
             candidates.append(row_item)
-            backing_index[ev_id] = row_item
+            if ev_rec is not None:
+                backing_index[ev_id] = row_item
 
         # Derived OBSERVED_HANDOFF_ITEM projections from task_handoffs.observed_ref
         if has_table(conn, "task_handoffs"):
             hrow = conn.execute("SELECT observed_ref FROM task_handoffs WHERE task_id = ?", (task_id,)).fetchone()
             obs_ref = None if (hrow is None or hrow[0] is None) else str(hrow[0])
-            if obs_ref is not None and not policy.is_quarantined(obs_ref):
+            if obs_ref is not None and observed_handoff_blob_usable(conn, policy, obs_ref=obs_ref, now=now):
                 try:
                     obs_summary = json.loads(store.cas.read(obs_ref).decode("utf-8"))
                 except (BrainError, UnicodeDecodeError, ValueError, TypeError):
@@ -532,29 +534,8 @@ def load_task_provenance(
 
 def is_source_blob_expired(store: Store, *, source_ref: ObjectRef, now: datetime) -> bool:
     """Return True iff CAS blob or exact source holder for ``source_ref`` is missing/expired."""
-    if not store.cas.exists(source_ref.digest):
-        return True
-    cutoff = utc_timestamp(now)
     with contextlib.closing(_ro_conn(store)) as conn:
-        if not has_table(conn, HOLDERS_TABLE):
-            return False
-        if source_ref.kind == "event":
-            if not has_table(conn, "capture_events"):
-                return True
-            row = conn.execute(
-                f"SELECT 1 FROM capture_events AS e JOIN {HOLDERS_TABLE} AS h "
-                "ON h.digest = e.payload_digest AND h.holder_kind = 'event' AND h.holder_id = e.cas_holder_id "
-                "WHERE e.event_id = ? AND e.payload_digest = ? "
-                "AND (h.retention_class = ? OR h.expires_at IS NULL OR h.expires_at > ?) LIMIT 1",
-                (source_ref.id, source_ref.digest, RetentionClass.DURABLE.value, cutoff),
-            ).fetchone()
-            return row is None
-        row = conn.execute(
-            f"SELECT 1 FROM {HOLDERS_TABLE} WHERE digest = ? AND holder_kind = ? AND holder_id = ? "
-            "AND (retention_class = ? OR expires_at IS NULL OR expires_at > ?) LIMIT 1",
-            (source_ref.digest, source_ref.kind, source_ref.id, RetentionClass.DURABLE.value, cutoff),
-        ).fetchone()
-        return row is None
+        return event_source_expired_conn(conn, store.cas.exists, source_ref=source_ref, now=now)
 
 
 def has_source_read_acl(

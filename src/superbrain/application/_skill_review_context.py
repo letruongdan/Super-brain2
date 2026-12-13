@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -161,7 +163,7 @@ def extract_job_admission_pins(
 
     raw_bytes = kernel_store.transact(_read_payload)
     if raw_bytes is None:
-        return True, None, None
+        return False, None, None
     try:
         raw = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, TypeError):
@@ -175,47 +177,42 @@ def extract_job_admission_pins(
         or raw.get("source_window_digest") != win.source_window_digest
     ):
         return False, None, None
-    pinned_refs: tuple[ObjectRef, ...] | None = None
     raw_refs = raw.get("event_refs")
-    if isinstance(raw_refs, list) and raw_refs:
-        try:
-            pinned_refs = tuple(ObjectRef.from_dict(item) for item in raw_refs)
-            if tuple(r.id for r in pinned_refs) != win.event_refs:
-                return False, None, None
-            calc_dig = compute_review_window_digest(
-                task_id=win.task_id, session_ref=win.session_ref, source_refs=pinned_refs
-            )
-            if calc_dig != win.source_window_digest:
-                return False, None, None
-        except (BrainError, TypeError, ValueError):
+    if not isinstance(raw_refs, list) or not raw_refs:
+        return False, None, None
+    try:
+        pinned_refs = tuple(ObjectRef.from_dict(item) for item in raw_refs)
+        if tuple(r.id for r in pinned_refs) != win.event_refs:
             return False, None, None
+        calc_dig = compute_review_window_digest(
+            task_id=win.task_id, session_ref=win.session_ref, source_refs=pinned_refs
+        )
+        if calc_dig != win.source_window_digest:
+            return False, None, None
+    except (BrainError, TypeError, ValueError):
+        return False, None, None
     raw_fence = raw.get("session_fence")
-    session_fence: dict[str, JsonValue] | None = raw_fence if isinstance(raw_fence, dict) else None
-    return True, pinned_refs, session_fence
+    if not isinstance(raw_fence, dict):
+        return False, None, None
+    return True, pinned_refs, raw_fence
 
 
 def filter_snapshot_to_pinned(
     snap: TaskProvenanceSnapshot,
     *,
     pinned_refs: tuple[ObjectRef, ...] | None,
-    fallback_event_ids: tuple[str, ...],
+    fallback_event_ids: tuple[str, ...] = (),
 ) -> TaskProvenanceSnapshot:
     """Restrict ``snap.candidates`` strictly to the window's pinned ``(event_ref, digest)`` snapshot."""
-    if pinned_refs is not None:
-        pinned_keys = {(r.kind, r.id, r.revision, r.digest) for r in pinned_refs}
-        filtered = tuple(
-            c
-            for c in snap.candidates
-            if c.source_kind == "handoff_agent_patch"
-            or (c.source_ref.kind, c.source_ref.id, c.source_ref.revision, c.source_ref.digest) in pinned_keys
-        )
-    else:
-        allowed_ids = set(fallback_event_ids)
-        filtered = tuple(
-            c
-            for c in snap.candidates
-            if c.source_kind == "handoff_agent_patch" or c.source_ref.id in allowed_ids
-        )
+    _ = fallback_event_ids
+    if pinned_refs is None:
+        return replace(snap, candidates=(), has_review_material=False)
+    pinned_keys = {(r.kind, r.id, r.revision, r.digest) for r in pinned_refs}
+    filtered = tuple(
+        c
+        for c in snap.candidates
+        if (c.source_ref.kind, c.source_ref.id, c.source_ref.revision, c.source_ref.digest) in pinned_keys
+    )
     has_mat = any(
         c.session_ref == snap.session_ref and c.declared_exposure is ExposureEvidence.SENT_TO_RECIPIENT
         for c in filtered
@@ -230,6 +227,7 @@ def _evaluate_live_quota(
     policy: SkillReviewPolicyPort,
     review_store: SkillReviewStorePort,
     now: datetime,
+    require_live_reservation: bool = True,
 ) -> tuple[bool, int]:
     today = utc_day_for(now)
     qstat = policy.read_skill_review_quota_status(
@@ -249,6 +247,8 @@ def _evaluate_live_quota(
             owner_id=win.owner_id, repo_id=win.repo_id, utc_day=inv.utc_day
         )
         locked = locked or old_q.locked
+    elif require_live_reservation:
+        return locked, 0
     eff_rem = qstat.remaining if qstat.enabled else 0
     return locked, eff_rem
 
@@ -267,10 +267,16 @@ def build_live_context(
     max_receipt_age_s: int,
     now: datetime,
     attempt: int = 1,
+    require_live_reservation: bool = False,
     command_argv_matcher: Callable[[tuple[str, ...], tuple[str, ...]], bool] | None = None,
 ) -> ReviewLiveContext:
     acct_locked, quota_rem = _evaluate_live_quota(
-        win=win, attempt=attempt, policy=policy, review_store=review_store, now=now
+        win=win,
+        attempt=attempt,
+        policy=policy,
+        review_store=review_store,
+        now=now,
+        require_live_reservation=require_live_reservation,
     )
     return ReviewLiveContext(
         job_id=win.job_id,
@@ -355,12 +361,19 @@ def read_runner_output_bytes(runner: ReviewRunnerPort, run_res: ReviewRunResult)
         raw = read_verified(run_res)
         if not isinstance(raw, bytes):
             raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
+        if len(raw) > MAX_REVIEW_OUTPUT_BYTES:
+            raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
         return raw
     out_path = run_res.output_path
     if out_path is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
     if out_path.is_symlink() or not out_path.is_file():
         raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
-    if out_path.stat().st_size > MAX_REVIEW_OUTPUT_BYTES:
+    with out_path.open("rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+        data = fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)
+    if len(data) > MAX_REVIEW_OUTPUT_BYTES:
         raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
-    return out_path.read_bytes()
+    return data

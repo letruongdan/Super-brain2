@@ -1,39 +1,39 @@
-# SP4 Remediation Fix Notes — Stream B (`F04`–`F10`)
+# SP4 Remediation Fix Notes — Stream B (`F04`–`F10` & `#614` Round-2 Remediation)
 
-- **Branch / Baseline:** `swarm-sp4-stream-b-6c26a8d9` (branched from `9a6a49f5`, merged v3 `641efd3e`, v4 `44c2f3c6`, v5 `1c97f1db`, v6 `99a237a2`)
-- **Active Test Seal Manifest:** `C:/Users/letru/.gemini/antigravity/brain/c3b9a06f-88c1-428c-8aa7-b2fc16923deb/scratch/sp4-remediation-test-seal.json` (`sha256:4c29a9fb755f07c8f19be9e2a77d242dc52134740425463a2fad30e9213be11c`, `310` files; prior v5 run `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784`)
-- **Scope:** Review Admission, Launch Synchronization, Provenance & Commit (`F04`–`F10`), plus `#584` `query_prepare_task_seam` coordination fix for Stream A `F01`.
+- **Branch / Baseline:** `swarm-sp4-stream-b-6c26a8d9` (branched from `9a6a49f5`, merged v3 `641efd3e`, v4 `44c2f3c6`, v5 `1c97f1db`, v6 `99a237a2`, v7 `31badb50`)
+- **Active Test Seal Manifest:** `sp4-remediation-test-seal.json` (`sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files)
+- **Scope:** Review Admission, Launch Synchronization, Provenance & Commit (`F04`–`F10`), Stage-2 Codex `#614` remediation (`#614` items 1–7), plus `#584` `query_prepare_task_seam` coordination fix for Stream A `F01`.
 
 ---
 
 ## `F04` — Synchronized Pre-Launch Barrier & Non-Blocking Daemon Worker
 
-- **Files Changed:** `src/superbrain/application/_skill_review_exec.py`, `src/superbrain/application/_skill_review_finish.py`, `src/superbrain/composition/_daemon_review_worker.py`
+- **Files Changed:** `src/superbrain/application/_skill_review_exec.py`, `src/superbrain/application/_skill_review_finish.py`, `src/superbrain/composition/_daemon_review_worker.py`, `src/superbrain/ports/_skill_review_store.py`, `src/superbrain/storage/skill_review.py`, `src/superbrain/storage/_skill_review_fence.py`
 
 ### 1. Invariant
-No external review runner process may be spawned after staging I/O unless a single atomic pre-launch check of live ACL, feature flags, O9 receipt freshness, session state/fence, restore epoch, writer epoch, worker generation, and shutdown state succeeds inside the launch boundary without blocking owner-thread health or sibling handlers during subprocess execution.
+Both direct owner-thread execution and off-thread daemon worker launch paths must enforce live authority, feature flags, quota/DR lock, O9 receipt freshness, session fence, restore/writer epoch, and worker generation/shutdown state atomically inside the launch boundary without blocking owner-thread health or sibling handlers during subprocess execution.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/application/_skill_review_exec.py` (`prepare_review_job_op`, `_prelaunch_gate`):** Reads current clock time dynamically via `job_svc._clock.now()` so clock advances between `prepare` and launch cannot reuse expired O9 receipts; checks on-owner-thread identity (`threading.get_ident() == owner_thread_id`) before querying SQLite `Store`/`PolicyStore` (verifying live read ACLs, repo policy flags, quota/DR lock, O9 receipt TTL, session state + `session_fence`, and writer/restore epoch) and performs thread-safe receipt TTL verification on worker threads. On prelaunch failure, releases any reserved quota before returning.
-- **`src/superbrain/application/_skill_review_finish.py` (`run_prepared_review_subprocess`):** Invokes `prepared.prelaunch_gate()` immediately before `svc._review_runner.run(...)` and converts non-`None` failures into a clean `ReviewRunResult(spawned=False, ...)` with zero runner spawns.
-- **`src/superbrain/composition/_daemon_review_worker.py` (`DaemonReviewWorker.step`):** Captures active `epoch`, `generation`, and `stopping` state under `self._lock` before launching the runner thread; wraps `prelaunch_gate` in `_worker_gate` asserting matching generation and not stopping; updates `_running_future` / completion safely without stalling `get_health` (`<= 0.5s`) or sibling ticks.
-- **`src/superbrain/application/_skill_review_preflight.py` (`preflight_review`):** Checked; preserves admission-time blocking reason priority before same-window terminal cancellation lookup so `post_session_review_enabled=False` yields `pending_fallback`.
-- **`src/superbrain/composition/_daemon_handoff_factory.py`:** Checked untouched (owned by Stream A); delegates directly to `DaemonReviewWorker`.
+- **`src/superbrain/application/_skill_review_exec.py` (`prepare_review_job_op`, `_prelaunch_gate`):** Reads live clock time dynamically via `job_svc._clock.now()`. On owner thread, verifies `restore_epoch`, `session_fence`, pinned candidates, ACLs, flags, quota/DR lock (`require_live_reservation=True`), and receipt TTL. On off-thread worker execution, delegates to `review_store.verify_launch_barrier(...)` rather than skipping SQLite rechecks.
+- **`src/superbrain/storage/_skill_review_fence.py` & `storage/skill_review.py` (`verify_worker_launch_barrier`, `SkillReviewStoreAdapter.__init__` / `verify_launch_barrier`):** Caches immutable `DataRoot`, `schema_version`, and `cas_dir` paths at owner-thread construction (`__init__`) and opens short-lived read-only SQLite snapshots (`open_readonly`) on the worker thread to enforce `read_restore_epoch`, session state + `session_fence`, `policy_allows`, `repo_policy` (`manual_submission_enabled`, `post_session_review_enabled`), DR lock + quota lock + live `(job_id, attempt)` reservation (`state='reserved'`, `counted=1`), and exact-holder ACL/expiry across every pinned ref.
+- **`src/superbrain/application/_skill_review_finish.py` (`run_prepared_review_subprocess`):** Invokes `prepared.prelaunch_gate()` immediately before `svc._review_runner.run(...)` and converts barrier aborts into `ReviewRunResult(spawned=False, ...)` with zero runner spawns.
+- **`src/superbrain/composition/_daemon_review_worker.py` (`DaemonReviewWorker.step`, `_worker_gate`):** Holds `self._lock` across both generation/`_stopping` verification and fast local `orig_gate()` check (releasing before external `runner.run` subprocess execution) so shutdown/restore cannot race past the generation check before launch gating.
+- **`src/superbrain/application/_skill_review_preflight.py` & `composition/_daemon_handoff_factory.py`:** Checked untouched; preflight preserves blocking reason ordering and daemon handoff delegates cleanly.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Pre-launch gate failure releases live reservation before marking job cancelled, keeping `skill_review_invocations` consistent. |
-| 2. Restore, rollback and migration rewind state | fixed here | `_prelaunch_gate` re-reads live restore epoch and writer epoch immediately prior to spawn, aborting cleanly if restored mid-staging. |
-| 3. Old binaries, old data, version fences | not applicable | Barrier recheck operates purely on in-memory daemon generation/lock and existing v14/v11 SQLite schemas with no durable format changes. |
-| 4. Every path to the same invariant | fixed here | Both direct `execute_review_job` (owner thread) and daemon `DaemonReviewWorker.step` (off-thread + `_worker_gate`) enforce `prelaunch_gate` immediately before `runner.run`. |
-| 5. Concurrency, shutdown and cutoffs | fixed here | `DaemonReviewWorker` executes blocking `runner.run` off the owner thread while gating SQLite access to owner thread and cancelling cleanly on `_generation` / `_stopping` transitions. |
-| 6. Authority, identity and scope | fixed here | Re-verifies principal ACL (`has_source_read_acl` / `request_improvement`), policy flags, writer epoch, and receipt validity at the launch boundary rather than trusting admission-time checks. |
-| 7. Fail closed at limits and on the unknown | holds | Any stale receipt (`receipt_expire`), missing binding, or generation mismatch fails closed with `spawned=False` and `0` runner calls. |
-| 8. What actually left, and to whom | holds | Zero prompt bytes leave the process to the runner when any barrier mutation occurs post-staging. |
-| 9. The world outside the daemon | fixed here | Closes the TOCTOU window where external policy/ACL/clock/session changes occur after job enqueue or staging I/O before subprocess fork. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f04` (`get_health <= 0.5s` + all 6 barrier mutations `acl_revoke`, `flag_disable`, `receipt_expire`, `session_reopen`, `restore`, `shutdown`) and killed isolated mutant (`calls=1` on `acl_revoke`, `rc=1`). |
-| 11. The document agrees with itself | holds | Matches `PreparedReviewExecution.prelaunch_gate` contract across `_skill_review_exec.py` and `_skill_review_finish.py`. |
+| 1. Crash between two durable steps | holds | Pre-launch gate aborts release live reservation before marking job cancelled, keeping `skill_review_invocations` consistent. |
+| 2. Restore, rollback and migration rewind state | fixed here | Both owner-thread `_prelaunch_gate` and off-thread `verify_worker_launch_barrier` check `read_restore_epoch` + `writer_epoch` and DR lock immediately before launch. |
+| 3. Old binaries, old data, version fences | not applicable | Barrier recheck uses existing v14/v11 SQLite schema, `restore_epoch.json`, and in-memory daemon generation with no new durable wire schema. |
+| 4. Every path to the same invariant | fixed here | Direct `execute_review_job` and off-thread `DaemonReviewWorker` (`verify_launch_barrier`) enforce identical ACL, flag, quota/DR lock, receipt, epoch, and `session_fence` barriers. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | `_worker_gate` holds `self._lock` across generation/`_stopping` and fast local `orig_gate()`, while long `runner.run` runs unlocked off the owner loop (`get_health <= 0.5s`). |
+| 6. Authority, identity and scope | fixed here | Re-reads live `policy_allows`, `repo_policy`, `event_read_acl_ok`, and `writer_epoch` right before spawn on both owner and worker threads. |
+| 7. Fail closed at limits and on the unknown | fixed here | Missing `pinned_refs`, missing `session_fence`, missing reservation row, or `read_restore_epoch` error fails closed with `0` spawns. |
+| 8. What actually left, and to whom | holds | Zero prompt bytes leave the process when any barrier mutation occurs between staging and launch. |
+| 9. The world outside the daemon | fixed here | Closes TOCTOU windows on both direct and worker threads where external policy/ACL/clock/session state changes after staging I/O. |
+| 10. Evidence and oracles | fixed here | Verified via `test_f04` (health probe + all 6 barrier mutations) on Py `3.14.3` & `3.11.9` and killed isolated mutant (`calls=1`, `rc=1`). |
+| 11. The document agrees with itself | holds | Direct and daemon paths now satisfy identical launch-barrier semantics matching this note; `ReviewRunRequest.prelaunch_gate` converges at Step 4. |
 
 ---
 
@@ -42,29 +42,29 @@ No external review runner process may be spawned after staging I/O unless a sing
 - **Files Changed:** `src/superbrain/application/_skill_review_lifecycle.py`, `src/superbrain/application/_skill_review_context.py`, `src/superbrain/application/_skill_review_exec.py`, `src/superbrain/application/_skill_review_mcp.py`, `src/superbrain/application/skill_review.py`
 
 ### 1. Invariant
-Every admitted review window must execute solely over the immutable `(event_ref, digest)` item set pinned at admission (never pulling later valid events into W1 on first try or retry), rechecking live per-item permission before launch and opening W2 strictly after a discarded W1 with qualifying delta signal.
+Every admitted review window must execute solely over the immutable `(event_ref, digest)` snapshot pinned at admission, failing closed when the job blob or pins are missing/corrupt and opening W2 strictly after a discarded W1 with qualifying delta signal.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/application/_skill_review_lifecycle.py` (`build_review_job_spec`):** Records pinned `event_refs` (`ObjectRef` tuples of `id` + `digest`) and `session_fence` directly in the admitted job spec payload.
-- **`src/superbrain/application/_skill_review_context.py` (`extract_job_admission_pins`, `filter_snapshot_to_pinned`, `prepare_review_context`):** Reads the job's CAS payload via `tx.read_held_blob(jrec.payload_digest, holder_id=jrec.job_id)`, verifies live read ACL/expiry per pinned ref (`pins_ok`), and filters `TaskProvenanceSnapshot.candidates` strictly to `(item_id, content_digest)` (and derived handoffs backed by those pinned events) so late valid events committed post-admission cannot enter W1.
-- **`src/superbrain/application/_skill_review_exec.py` (`prepare_review_job_op`):** Enforces `pins_ok` and fails closed if any pinned candidate became inaccessible.
-- **`src/superbrain/application/_skill_review_preflight.py` (`preflight_review`):** Already enforces `slot.last_terminal_outcome == "discarded"` + delta `has_w2_qualifying_signal(delta_events)` for W2 while restoring `evaluate_blocking_reason` precedence for post-cancelled retries (`test_sp4_2_runtime_pre_send_and_retry_reverification_and_case88_89`).
-- **`src/superbrain/application/_skill_review_mcp.py` (`query_prepare_task_seam`):** Preserves unified window identity and surfaces `skill_review_pending` when a cancelled window has a recorded pending fallback (`has_cancelled_pending`, resolving `#584`).
+- **`src/superbrain/application/_skill_review_lifecycle.py` (`build_review_job_spec`):** Records pinned `event_refs` and `session_fence` in the admitted `skill_review_job_v1` CAS payload.
+- **`src/superbrain/application/_skill_review_context.py` (`extract_job_admission_pins`, `filter_snapshot_to_pinned`):** Fails closed (`False, None, None`) whenever `raw_bytes is None`, `event_refs` is missing/empty/non-list, `ObjectRef` IDs mismatch `win.event_refs`, `source_window_digest` mismatches, or `session_fence` is missing/non-dict (eliminating ID-only fallback). `filter_snapshot_to_pinned` rejects everything when `pinned_refs is None` and admits candidates strictly matching `(kind, id, revision, digest)` in `pinned_refs` (removing `handoff_agent_patch` exemption).
+- **`src/superbrain/application/_skill_review_exec.py` (`prepare_review_job_op`):** Aborts fail-closed (`binding_mismatch`) whenever `not pins_ok`.
+- **`src/superbrain/application/_skill_review_preflight.py` (`preflight_review`):** Preserves W1 `discarded` + delta `has_w2_qualifying_signal` gating for W2 while keeping `evaluate_blocking_reason` fallback semantics on retries.
+- **`src/superbrain/application/_skill_review_mcp.py` (`query_prepare_task_seam`):** Preserves `#584` `has_cancelled_pending` seam fix for Stream A `F01`.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Job spec containing `event_refs` is persisted atomically in CAS held by `job_id` inside `tx_admit_review_window`. |
-| 2. Restore, rollback and migration rewind state | holds | Window slots, pins (`payload_digest`), and W1/W2 sequence numbers remain tied to durable kernel job records across restarts. |
-| 3. Old binaries, old data, version fences | holds | `extract_job_admission_pins` handles optional `event_refs` cleanly and falls back to stored `window_event_refs` only when absent on legacy payloads. |
-| 4. Every path to the same invariant | fixed here | Both initial execution and same-window retries read the same pinned `event_refs` from the job payload and check `query_prepare_task_seam` consistently. |
-| 5. Concurrency, shutdown and cutoffs | holds | Concurrent late `record_session_event` calls after W1 admission cannot alter W1's execution input. |
-| 6. Authority, identity and scope | fixed here | Each pinned item undergoes fresh live read-ACL + holder verification (`has_source_read_acl` & `is_source_blob_expired`) at execution time. |
-| 7. Fail closed at limits and on the unknown | holds | Missing job payload blob or unreadable CAS holder sets `pins_ok=False` and aborts launch. |
-| 8. What actually left, and to whom | fixed here | Guarantees `runner.prompts` on W1 contains zero post-admission events (`LATE_MARKER_BETA`), which can only be sent in W2 after W1 is `discarded`. |
-| 9. The world outside the daemon | not applicable | Window event pinning and terminal W2 gating inspect SQLite store state (`capture_events`, `skill_review_slots`) rather than external filesystem/harness state. |
+| 1. Crash between two durable steps | holds | Job spec with `event_refs` and `session_fence` is committed atomically inside `tx_admit_review_window`. |
+| 2. Restore, rollback and migration rewind state | fixed here | Missing held job CAS blobs after partial/stale restore fail closed (`pins_ok=False`) rather than falling back to ID matching. |
+| 3. Old binaries, old data, version fences | fixed here | Requires explicit non-empty `event_refs` and dict `session_fence` in `skill_review_job_v1` payloads. |
+| 4. Every path to the same invariant | fixed here | Both initial execution and same-window retries filter exclusively against the pinned `(kind, id, revision, digest)` tuple set. |
+| 5. Concurrency, shutdown and cutoffs | holds | Concurrent late `record_session_event` calls or post-admission agent patches cannot enter an admitted W1 window. |
+| 6. Authority, identity and scope | fixed here | Removes unpinned `handoff_agent_patch` pass-through; every candidate must match pinned `(kind, id, revision, digest)` and pass live ACL. |
+| 7. Fail closed at limits and on the unknown | fixed here | Missing job record, missing CAS payload (`raw_bytes is None`), or empty/malformed `event_refs` fails closed with `candidates=()`. |
+| 8. What actually left, and to whom | fixed here | Guarantees `runner.prompts` on W1 excludes late events (`LATE_MARKER_BETA`) and unpinned items; W2 opens only after `discarded` W1. |
+| 9. The world outside the daemon | not applicable | Window event pins and terminal W2 gating inspect committed SQLite store rows (`capture_events`, `skill_review_slots`) rather than external host files. |
 | 10. Evidence and oracles | fixed here | Verified via `test_f05` + `test_sp4_review_admission.py` + `test_sp4_review_input.py` and killed `F05` mutant bypassing `filter_snapshot_to_pinned` (`rc=1`, `LATE_MARKER_BETA` leaked). |
-| 11. The document agrees with itself | holds | `window_no`, `source_window_digest`, `prepare_task` seam, and terminal outcomes agree across W1 and W2. |
+| 11. The document agrees with itself | fixed here | Removes all legacy fallback language; missing blob/pins fail closed consistently across code and fix notes. |
 
 ---
 
@@ -73,114 +73,119 @@ Every admitted review window must execute solely over the immutable `(event_ref,
 - **Files Changed:** `src/superbrain/storage/_skill_review_fence.py`, `src/superbrain/storage/_skill_review_provenance.py`
 
 ### 1. Invariant
-Every Event provenance read, expiry check, tombstone check, and read-ACL verification must bind strictly to the exact `capture_events` row and its `cas_holder_id` (`holder_kind='event'`) plus policy quarantine and session ownership, never inferring validity from another holder sharing the same CAS content digest.
+Every provenance read—across direct events, derived `task_handoffs.observed_ref` items, expiry checks, tombstones, and read ACLs—must require live authority, quarantine absence, and an unexpired non-tombstoned holder bound to the exact source row, failing closed whenever holder or event metadata is missing or mismatched.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/storage/_skill_review_provenance.py` (`load_task_provenance`, `is_source_blob_expired`, `has_source_read_acl`):** Replaced raw `store.cas.read(p_dig)` with `live_event_record(...)` so Event hydration uses the canonical Event read contract; checked `not policy.is_quarantined(obs_ref)` before reading `task_handoffs.observed_ref` and validated backing event integrity; updated `is_source_blob_expired` for `source_ref.kind == "event"` to `JOIN capture_events AS e` with `cas_holders` on `(h.digest = e.payload_digest AND h.holder_kind = 'event' AND h.holder_id = e.cas_holder_id AND e.event_id = ? AND e.payload_digest = ?)` instead of digest-only matching.
-- **`src/superbrain/storage/_skill_review_fence.py` (`event_read_acl_ok`):** Enforces `not policy.is_quarantined(source_ref.digest)`, `policy.allows(...)`, exact `(event_id, payload_digest)` lookup in `capture_events` returning `cas_holder_id`, `not is_tombstoned(conn, entity_kind="event", entity_id=holder_id)`, and `lookup_session_binding`.
+- **`src/superbrain/storage/_skill_review_fence.py` (`_select_event_rows`, `event_read_acl_ok`, `event_source_expired_conn`, `observed_handoff_blob_usable`):**
+  - `_select_event_rows` binds `capture_events` + `session_task_events` on `(event_id, producer_stream, sequence)` whenever `task_id` / `session_ref` are supplied.
+  - `event_read_acl_ok` fails closed when `source_ref.kind != "event"`, `capture_events` is absent, 0 rows match, or ANY matching row fails owner/repo/checkout/principal/tombstone/session-binding parity.
+  - `event_source_expired_conn` fails closed (`True`) when CAS blob or `HOLDERS_TABLE` is absent, 0 matching rows exist, or ANY matching `capture_events` row lacks an active unexpired `holder_kind='event'` row on `cas_holder_id`.
+  - `observed_handoff_blob_usable` verifies `task_handoffs.observed_ref` against `policy.is_quarantined`, `HOLDERS_TABLE` presence/expiry, and `policy.is_tombstoned` (failing closed if any `'event'` holder is expired/tombstoned or no live non-tombstoned holder exists).
+- **`src/superbrain/storage/_skill_review_provenance.py` (`load_task_provenance`, `is_source_blob_expired`, `has_source_read_acl`):** Populates `backing_index` strictly when `live_event_record(...)` returns a live `ev_rec` (not when `ev_rec is None`), gates `observed_ref` with `observed_handoff_blob_usable`, and delegates `is_source_blob_expired` / `has_source_read_acl` cleanly to `_skill_review_fence.py`.
 - **`src/superbrain/storage/_sessions_sources.py` (`live_event_record`):** Checked; already enforces exact `cas_holder_id`, `cas_holders` expiry, and tombstones.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | `capture_events.cas_holder_id` and `cas_holders` are committed together in `commit_staged_batch`. |
-| 2. Restore, rollback and migration rewind state | holds | Tombstones and policy quarantines survive store reads and prevent revoked events from being resurrected via backup digests. |
-| 3. Old binaries, old data, version fences | holds | Uses existing `capture_events.cas_holder_id` and `cas_holders` columns present across SP4 v14 schema. |
-| 4. Every path to the same invariant | fixed here | Both admission (`list_eligible_exposed_events` -> `has_source_read_acl` + `is_source_blob_expired`) and execution hydration (`load_task_provenance` -> `live_event_record`, plus derived `task_handoffs.observed_ref`) enforce exact `cas_holder_id` and quarantine checks. |
-| 5. Concurrency, shutdown and cutoffs | holds | Read-only SQLite checks use deterministic snapshots at execution/admission cutoff `now`. |
-| 6. Authority, identity and scope | fixed here | Eliminates cross-entity digest spoofing where an unrelated `evidence` or sibling `event` DURABLE holder keeps an expired or tombstoned `event` alive. |
-| 7. Fail closed at limits and on the unknown | holds | Missing `capture_events` row, missing `cas_holders` row, or expired cutoff returns expired/denied (`True`/`False`). |
-| 8. What actually left, and to whom | fixed here | Ensures expired/revoked event payloads (`SHARED_EXPIRED_ITEM`) are excluded even when an active `DURABLE` holder shares the digest. |
-| 9. The world outside the daemon | not applicable | CAS holder expiration and ACL checks inspect SQLite `cas_holders` / `capture_events` / `policy.db` tables only. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f06` (`ACTIVE_VALID_ITEM` sent, `SHARED_EXPIRED_ITEM` excluded) and killed `F06` digest-only `is_source_blob_expired` mutant (`rc=1` on expired event with shared `DURABLE` holder). |
-| 11. The document agrees with itself | holds | Matches `_sessions_sources.live_event_record` contract and SP2 retention/tombstone rules. |
+| 1. Crash between two durable steps | holds | `capture_events.cas_holder_id` and `cas_holders` are written atomically inside `commit_staged_batch`. |
+| 2. Restore, rollback and migration rewind state | holds | Tombstones and quarantines block revoked events and derived handoffs across backup restores. |
+| 3. Old binaries, old data, version fences | fixed here | Fails closed if `HOLDERS_TABLE` or `capture_events` schema metadata is absent rather than treating missing holder tables as valid. |
+| 4. Every path to the same invariant | fixed here | Direct hydration (`live_event_record`), derived handoffs (`observed_handoff_blob_usable` + live `backing_index`), preflight (`is_source_blob_expired` / `has_source_read_acl`), and worker launch barrier all enforce exact holder/ACL/expiry. |
+| 5. Concurrency, shutdown and cutoffs | holds | Read-only SQLite evaluations use deterministic cutoff `now`. |
+| 6. Authority, identity and scope | fixed here | Binds `(task_id, session_ref, producer_stream, sequence)` when scoped and rejects whenever any matching source row is expired, tombstoned, quarantined, or unauthorized. |
+| 7. Fail closed at limits and on the unknown | fixed here | Missing `HOLDERS_TABLE`, missing `capture_events`, unindexed `ev_rec=None` backing event, or non-`event` refs fail closed (`expired=True` / `acl=False`). |
+| 8. What actually left, and to whom | fixed here | Excludes expired/revoked `SHARED_EXPIRED_ITEM` and expired/tombstoned `observed_ref` summaries even when unrelated `DURABLE` holders share the CAS digest. |
+| 9. The world outside the daemon | not applicable | CAS holder expiration, quarantine, and ACL verification query SQLite `cas_holders`, `capture_events`, and `policy.db` tables only. |
+| 10. Evidence and oracles | fixed here | Verified via `test_f06` (`ACTIVE_VALID_ITEM` sent, `SHARED_EXPIRED_ITEM` excluded) + `test_sp4_review_input.py:test_sp4_2_stage2_observed_handoff_bound_fail_closed` and killed `F06` digest-only mutant (`rc=1`). |
+| 11. The document agrees with itself | holds | Aligns `_sessions_sources.live_event_record`, `_skill_review_provenance.py`, and `_skill_review_fence.py`. |
 
 ---
 
 ## `F07` — Shared Canonical `submit_episode` Predicate
 
-- **Files Changed:** `src/superbrain/storage/_skill_review_store.py`, `src/superbrain/storage/_skill_review_tx.py`, `src/superbrain/storage/_skill_review_commit.py`
+- **Files Changed:** `src/superbrain/storage/_skill_review_fence.py`, `src/superbrain/storage/_skill_review_store.py`, `src/superbrain/storage/_skill_review_tx.py`, `src/superbrain/storage/_skill_review_commit.py`
 
 ### 1. Invariant
-Admission preflight, pre-launch execution, fallback generation, and atomic commit verification must evaluate the exact same canonical predicate over committed `submit_episode` payloads so no duplicate review skill is ever drafted or committed after an agent has already stored or queued (`pending_approval`) a skill for the task.
+Admission preflight, pre-launch execution, fallback generation, and atomic commit verification must evaluate one canonical fail-closed predicate over committed `submit_episode` history so corrupt/over-nested rows never masquerade as absence of a submitted skill and duplicate review skills cannot draft or commit once an agent skill exists or awaits approval.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/storage/_skill_review_store.py` (`is_agent_skill_submission_payload`, `has_agent_submitted_skill_in_db`, `has_agent_submitted_skill`):** Defined a single helper `is_agent_skill_submission_payload` recognizing SP3 wire format (`skill_status in ("stored", "pending_approval")` with non-`None` `skill_ref`, fallback `status` only when `skill_status` is `None`), excluding `pin_changed`, `not_stored_policy`, and no-skill submissions. Reused by both `has_agent_submitted_skill` (admission/preflight/execution snapshot) and `has_agent_submitted_skill_in_db` (atomic commit tx).
-- **`src/superbrain/storage/_skill_review_tx.py` & `src/superbrain/storage/_skill_review_commit.py` (`tx_check_succeed_preconditions`):** Both call `has_agent_submitted_skill_in_db(db, task_id=task_id, owner_id=owner_id)` inside the write transaction before committing `skill_revisions` / `skill_review_markers`, preventing concurrent races between MCP `submit_episode` and background review completion.
+- **`src/superbrain/storage/_skill_review_fence.py` (`exceed_json_depth`, `is_agent_skill_submission_payload`):** Enforces iterative `exceed_json_depth(text, max_depth=32)` before calling `json.loads`; returns `True` (fail closed = blocks review/commit) on over-nested payloads, `ValueError`/`TypeError`/`RecursionError`, or non-`dict` JSON values; returns `True` when `skill_status` (or fallback `status` when `skill_status is None`) is in `("stored", "pending_approval")` with `skill_ref is not None`, and `False` only for valid parsed dict non-submission controls (`pin_changed`, `not_stored_policy`, no-skill).
+- **`src/superbrain/storage/_skill_review_store.py`, `_skill_review_tx.py`, `_skill_review_commit.py`:** `has_agent_submitted_skill` (admission/preflight/hydration) and `has_agent_submitted_skill_in_db` (called inside `tx_check_succeed_preconditions` across both candidate and no-candidate commit paths) share `is_agent_skill_submission_payload`.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Committed `episodes` (`kind='submit_episode'`) are atomically committed and checked inside the review commit transaction. |
-| 2. Restore, rollback and migration rewind state | holds | Evaluation inspects committed `episodes` / `agent_skills` tables in `brain.db` consistent with restored checkpoints. |
-| 3. Old binaries, old data, version fences | fixed here | Preserves backward compatibility for legacy test payloads using `"status": "stored"` when `"skill_status"` is absent while supporting SP3 `"skill_status"`. |
-| 4. Every path to the same invariant | fixed here | Preflight (`has_agent_submitted_skill`), provenance snapshot (`agent_submitted_skill`), and commit (`tx_check_succeed_preconditions` -> `has_agent_submitted_skill_in_db`) share `is_agent_skill_submission_payload`. |
-| 5. Concurrency, shutdown and cutoffs | fixed here | Concurrent `submit_episode` completion before review commit is caught inside `tx_check_succeed_preconditions`, preventing duplicate draft creation. |
-| 6. Authority, identity and scope | holds | Query binds strictly to `(task_id, owner_id)` and refuses unrelated owners or negative/pin-only controls. |
-| 7. Fail closed at limits and on the unknown | holds | Malformed or unparseable JSON episode payloads safely return `False` without crashing transaction commit checks; valid `stored`/`pending_approval` with `skill_ref` block review. |
-| 8. What actually left, and to whom | holds | Blocks duplicate post-submission review prompts from executing once an agent skill already exists or awaits approval. |
-| 9. The world outside the daemon | not applicable | Predicate reads committed SQLite `episodes` rows written through kernel MCP handlers rather than external workspace files. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f07` across `stored`, `pending_approval`, `pin_changed`, `not_stored_policy`, and no-skill controls, and killed `F07` legacy-only mutant (`rc=1` at `test_sp4_remed_b_review_flow.py:622`). |
-| 11. The document agrees with itself | holds | Aligns preflight, provenance hydration, fallback reason `agent_already_submitted_skill`, and atomic commit preconditions. |
+| 1. Crash between two durable steps | holds | Committed `episodes` and `skill_submission_outcomes` are checked atomically inside the commit write tx. |
+| 2. Restore, rollback and migration rewind state | holds | Evaluates committed `episodes` / `skill_submission_outcomes` in `brain.db` consistent with restored checkpoints. |
+| 3. Old binaries, old data, version fences | holds | Supports legacy `"status": "stored"` when `"skill_status"` is absent alongside SP3 `"skill_status"`. |
+| 4. Every path to the same invariant | fixed here | Preflight, provenance snapshot, and both commit paths (`_skill_review_tx.py` and `_skill_review_commit.py`) call `is_agent_skill_submission_payload`. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Concurrent `submit_episode` commit before review commit is caught inside `tx_check_succeed_preconditions`. |
+| 6. Authority, identity and scope | holds | Query scopes strictly to `(task_id, owner_id)` and excludes system worker principal `'system:worker:skill-review'`. |
+| 7. Fail closed at limits and on the unknown | fixed here | Over-nested (>32), corrupt JSON, and non-`dict` submission rows fail closed (`True`, refusing review/commit) before hitting C-level `RecursionError`. |
+| 8. What actually left, and to whom | holds | Blocks duplicate post-submission review prompts from running or committing when a valid or corrupt submission row exists. |
+| 9. The world outside the daemon | not applicable | Evaluates committed SQLite `skill_submission_outcomes` / `episodes` rows only. |
+| 10. Evidence and oracles | fixed here | Verified via `test_f07` (`stored`, `pending_approval`, `pin_changed`, `not_stored_policy`, no-skill), direct corrupt/deep-JSON assertions, and killed `F07` mutant (`rc=1` at line 622). |
+| 11. The document agrees with itself | holds | Matches `agent_already_submitted_skill` contract across admission, fallback, commit, and fix notes. |
 
 ---
 
 ## `F08` — Live Quota, Existing `(job_id, attempt)` Reservation & Policy Restore Lock
 
-- **Files Changed:** `src/superbrain/application/_skill_review_context.py`, `src/superbrain/storage/_policy_skill_review_restore.py`
+- **Files Changed:** `src/superbrain/application/_skill_review_context.py`, `src/superbrain/application/_skill_review_exec.py`, `src/superbrain/storage/_skill_review_fence.py`, `src/superbrain/storage/_policy_skill_review_restore.py`
 
 ### 1. Invariant
-Pre-launch quota evaluation for a job's live `(job_id, attempt)` reservation must check live `enabled` and `used_today <= max_reviews_per_day` (without self-blocking when `cap=1` on the already-counted reservation), fail closed when no live reservation exists or quota was reduced/disabled/DR-locked, and lock configured policy quota scopes across `restore_policy`.
+Pre-launch gating and launch execution must require a live counted `reserved` invocation for exact `(job_id, attempt)` alongside live `enabled`/`max_reviews_per_day`/DR-lock parity (failing closed when reservation is missing, released, disabled, reduced below `used_today`, or locked), and `restore_policy` must lock configured quota scopes across `today_utc`.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/application/_skill_review_context.py` (`_evaluate_live_quota`):** Distinguishes jobs already holding an active live `(job_id, attempt)` reservation from fresh/released retries (`inv is None` or `inv.state != "reserved"` or `not inv.counted` fails closed with `0` remaining); for same-day live reservations verifies `qstat.enabled` and `qstat.used_today <= qstat.max_reviews_per_day` (allowing the 1st reserved invocation when `max_reviews_per_day=1` while blocking mid-flight disablement/reduction); for prior-day live reservations checks old-day lock absence and live `remaining > 0` for UTC rollover.
-- **`src/superbrain/storage/_policy_skill_review_restore.py` (`_add_configured_quota_scopes`, `_lock_staged_scopes`, `SkillReviewPolicyRestoreStageHook.on_stage_policy`):** Extracted shared `_add_configured_quota_scopes` so BOTH live-missing/corrupt paths and normal live-present `restore_policy` carry-forward lock every configured `(owner_id, repo_id, today_utc)` in `skill_review_quota_configs` into `skill_review_accounting_locks`, even when backup and live invocations are identical.
-- **`src/superbrain/storage/_policy_skill_review.py` (`reserve_skill_review_invocation`):** Checked; already enforces exact `(job_id, attempt)` reservation, `used_today > max_reviews_per_day`, and cross-day rollover checks.
+- **`src/superbrain/application/_skill_review_context.py` (`_evaluate_live_quota`, `build_live_context`):** Defaults `_evaluate_live_quota(..., require_live_reservation: bool = True)` to fail closed `(locked, 0)` when `inv is None` or `inv.state != "reserved"` or `not inv.counted`; pre-reservation calls before `reserve_provider_invocation_and_quota` explicitly pass `require_live_reservation=False` (so fresh `attempt=1` jobs reserve once and retries with released/settled `inv` fail closed), while `_prelaunch_gate` calls `build_live_context(..., require_live_reservation=True)` (mandatory live reservation at spawn!).
+- **`src/superbrain/storage/_skill_review_fence.py` (`verify_worker_launch_barrier`):** Worker-thread launch barrier ALSO enforces `irow is not None and inv.state == "reserved" and inv.counted` + live `enabled`/`used_today <= max_reviews_per_day`/DR-lock checks.
+- **`src/superbrain/storage/_policy_skill_review_restore.py` (`_add_configured_quota_scopes`, `_lock_staged_scopes`, `on_stage_policy`):** Locks every configured `(owner_id, repo_id, today_utc)` in `skill_review_quota_configs` on both live-present carry-forward and missing/corrupt restore paths.
+- **`src/superbrain/storage/_policy_skill_review.py` (`reserve_skill_review_invocation`):** Checked; enforces exact `(job_id, attempt)`, `used_today > max_reviews_per_day`, and rollover checks.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Crash during reserved window preserves `(job_id, attempt)` `reserved` row cleanly in `policy.db` and converts to `outcome_unknown` on restore. |
-| 2. Restore, rollback and migration rewind state | fixed here | `on_stage_policy` now locks all configured `skill_review_quota_configs` scopes for `today_utc` unconditionally on `restore_policy`, preventing un-reconciled post-restore spend even on same-state backup restores. |
-| 3. Old binaries, old data, version fences | holds | Restore hook cleanly skips if `skill_review_quota_configs` or v11 review tables are absent. |
-| 4. Every path to the same invariant | fixed here | Admission (`reserve_skill_review_invocation`), pre-launch staging (`_evaluate_live_quota`), prelaunch barrier (`_prelaunch_gate`), and `restore_policy` share identical `(enabled, max_reviews_per_day, locked, live reservation)` rules. |
-| 5. Concurrency, shutdown and cutoffs | holds | `reserve_skill_review_invocation` and `_lock_scope_in_db` mutate inside `policy.db` `BEGIN IMMEDIATE` transactions. |
-| 6. Authority, identity and scope | holds | Reservations and accounting locks are keyed by full `(owner_id, repo_id, utc_day)` and `(job_id, attempt, task_id)`. |
-| 7. Fail closed at limits and on the unknown | fixed here | Disabling quota, reducing cap below `used_today`, missing/released reservation (`counted=False`), or active DR lock fails closed before spawn (`spawned=False, window_status="cancelled"`). |
-| 8. What actually left, and to whom | holds | Prevents unbudgeted runner invocations from spawning when quota or DR lock disallows spend. |
-| 9. The world outside the daemon | not applicable | Quota configs, reservations, and restore locks live purely inside SQLite `policy.db`. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f08` (cap=1 first run, exhaustion, UTC rollover, mid-flight disable, released-reservation retry, post-restore lock) + `test_policy_accounting.py`, and killed `F08` mutant (`rc=1` at `test_sp4_remed_b_review_flow.py:767`). |
-| 11. The document agrees with itself | holds | `max_reviews_per_day=1` admission, pre-launch execution check, and `restore_policy` lock semantics match `_policy_restore.py`. |
+| 1. Crash between two durable steps | holds | Crash during `reserved` converts cleanly to `outcome_unknown` on restore. |
+| 2. Restore, rollback and migration rewind state | fixed here | `on_stage_policy` locks all configured `skill_review_quota_configs` scopes on `today_utc` on every `restore_policy` run. |
+| 3. Old binaries, old data, version fences | holds | Skips gracefully if `skill_review_quota_configs` / v11 tables do not exist in older policy snapshots. |
+| 4. Every path to the same invariant | fixed here | Direct `_prelaunch_gate`, worker `verify_worker_launch_barrier`, and direct `_evaluate_live_quota` require live `(job_id, attempt)` reservation (`inv is None` -> `0`). |
+| 5. Concurrency, shutdown and cutoffs | holds | Reservations and accounting locks execute inside `BEGIN IMMEDIATE` `policy.db` transactions. |
+| 6. Authority, identity and scope | holds | Keyed strictly by `(owner_id, repo_id, utc_day)` and `(job_id, attempt, task_id)`. |
+| 7. Fail closed at limits and on the unknown | fixed here | Missing `inv` at launch (`require_live_reservation=True`), released reservation (`counted=False`), disabled config, reduced cap, or DR lock aborts launch (`0` spawns). |
+| 8. What actually left, and to whom | holds | Blocks unbudgeted runner invocations from spawning. |
+| 9. The world outside the daemon | not applicable | Quota state and reservations reside exclusively inside SQLite `policy.db`. |
+| 10. Evidence and oracles | fixed here | Verified via `test_f08` + `test_policy_accounting.py` on Py `3.14.3` & `3.11.9` and killed `F08` mutant (`rc=1` at line 767). |
+| 11. The document agrees with itself | holds | Admission reservation, `_evaluate_live_quota`, worker barrier, and `restore_policy` locking share one consistent contract. |
 
 ---
 
-## `F09` — Settlement Parity & Bounded Iterative JSON Nesting Pre-Check
+## `F09` — Settlement Parity & Bounded File/JSON Ingestion
 
 - **Files Changed:** `src/superbrain/domain/improvement/review_output.py`, `src/superbrain/application/_skill_review_context.py`, `src/superbrain/application/_skill_review_finish.py`
 
 ### 1. Invariant
-Pre-launch aborts must release quota (`counted=0, spawned=False`) while post-launch read/parse failures retain `counted=1, cost_usd="unknown"` idempotently across reconciliation and restart, and every untrusted JSON parser boundary must enforce its maximum nesting depth via an iterative lexical pre-check before invoking `json.loads`.
+Pre-launch aborts must release quota (`counted=0, spawned=False`) while post-launch read/parse failures retain `counted=1, cost_usd="unknown"` idempotently across reconciliation and restart, and every untrusted runner output read and JSON parser boundary must enforce byte and lexical nesting bounds atomically without TOCTOU windows or C-recursive `json.loads`.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/domain/improvement/review_output.py` (`MAX_REVIEW_OUTPUT_DEPTH = 32`, `_check_json_nesting_depth`, `parse_review_output_v1`):** Added iterative lexical bracket/brace depth scanner `_check_json_nesting_depth` tracking JSON string literals and backslash escapes cleanly, raising `BrainError(ErrorCode.INVALID_INPUT, ...)` before `json.loads` when depth exceeds `MAX_REVIEW_OUTPUT_DEPTH` regardless of `sys.getrecursionlimit()`.
-- **`src/superbrain/application/_skill_review_context.py` (`read_runner_output_bytes`):** Rejects symlink/missing files and `stat().st_size > MAX_REVIEW_OUTPUT_BYTES` prior to reading bytes into memory.
-- **`src/superbrain/application/_skill_review_finish.py` (`finalize_review_job_op`):** Uses `DISCARD_PRELAUNCH_REASONS` when `not run_res.spawned` (releasing quota reservation cleanly) while post-launch `read_error`/`parse_error` preserves `counted=1, spawned=True, cost_usd="unknown"`.
-- **`src/superbrain/core/_json_parse.py` & `scripts/gate.py`:** Checked cleanly (`F19` owned by Stream E `5876d58d`, untouched in Stream B; note `test_f09:L924` tests `core._json_parse.parse_json` alongside `parse_review_output_v1` and converges in Step 4 merge).
+- **`src/superbrain/application/_skill_review_context.py` (`read_runner_output_bytes`):** Rejects symlinks/non-files, opens `"rb"` once, verifies `stat.S_ISREG(os.fstat(fh.fileno()).st_mode)`, and performs bounded `fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)` rejecting `len(data) > MAX_REVIEW_OUTPUT_BYTES` (closing the `stat` -> `read_bytes` TOCTOU window, and bounding `read_verified` too).
+- **`src/superbrain/domain/improvement/review_output.py` (`MAX_REVIEW_OUTPUT_DEPTH = 32`, `_check_json_nesting_depth`, `parse_review_output_v1`):** Iterative lexical depth pre-check before `json.loads` safe at elevated `sys.getrecursionlimit()`.
+- **`src/superbrain/application/_skill_review_finish.py` (`finalize_review_job_op`):** Preserves `DISCARD_PRELAUNCH_REASONS` quota release (`counted=0`) vs post-launch `counted=1, cost_usd="unknown"` settlement parity.
+- **`src/superbrain/core/_json_parse.py` & `scripts/gate.py`:** Checked untouched (`F19` owned by Stream E `5876d58d`, converges in Step 4 merge).
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Post-launch settlement sets `counted=1, cost_usd='unknown'` before clearing window terminal state so `reconcile_skill_review_for_runtime` preserves `used_today=1` without double-counting. |
-| 2. Restore, rollback and migration rewind state | holds | Settled `cost_usd='unknown', counted=1` rows survive policy carry-forward and cannot rewind to uncounted. |
-| 3. Old binaries, old data, version fences | holds | Adds pure domain validation before `json.loads` with unchanged `skill_review_output_v1` wire schema. |
-| 4. Every path to the same invariant | fixed here | Both `read_runner_output_bytes` (size/symlink bound) and `parse_review_output_v1` (`_check_json_nesting_depth` prior to `json.loads`) protect review output ingestion uniformly (and Stream E `5876d58d` covers `core/_json_parse.py` for wire payloads). |
-| 5. Concurrency, shutdown and cutoffs | holds | Pre-launch cancellation (`not run_res.spawned`) releases quota once; post-launch read/parse errors never re-charge quota on retry or reconciliation. |
-| 6. Authority, identity and scope | holds | Reads verified output file paths only (`not is_symlink() and is_file()`). |
-| 7. Fail closed at limits and on the unknown | fixed here | Depth > 32, oversized byte counts (> `MAX_REVIEW_OUTPUT_BYTES`), and post-launch read errors fail closed as `INVALID_INPUT` / `counted=1, cost_usd='unknown'` before touching `json.loads`. |
-| 8. What actually left, and to whom | holds | Malformed/hostile output never drafts a skill revision or leaks into `episodes`. |
-| 9. The world outside the daemon | fixed here | Treats external runner output files as hostile untrusted input (bounded stat size + lexical depth before C-recursive `json.loads`). |
-| 10. Evidence and oracles | fixed here | Verified Stream B surface directly (`F09_STREAM_B_DIRECT_OK` + `test_f09` lines 892-921/927-946 logic) and killed `F09` mutant bypassing `_check_json_nesting_depth` (`rc=1`, `json.loads` invoked); `test_f09:L924` (`core/_json_parse.parse_json`) awaits Step 4 merge with Stream E `5876d58d`. |
-| 11. The document agrees with itself | holds | Matches `F19` bounded-JSON policy across Stream B and Stream E notes. |
+| 1. Crash between two durable steps | holds | Post-launch settlement commits `counted=1, cost_usd='unknown'` once and survives `reconcile_skill_review_for_runtime`. |
+| 2. Restore, rollback and migration rewind state | holds | `outcome_unknown` and `cost_usd='unknown', counted=1` rows carry forward cleanly on restore. |
+| 3. Old binaries, old data, version fences | holds | Wire `skill_review_output_v1` format unchanged; domain/reader checks validate bounds before decode. |
+| 4. Every path to the same invariant | fixed here | Both `read_runner_output_bytes` (`read_verified` and file handle `fh.read(limit + 1)`) and `parse_review_output_v1` enforce byte & depth bounds. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Single open handle `os.fstat` + bounded `fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)` closes concurrent file-growth/swap races between stat and read. |
+| 6. Authority, identity and scope | fixed here | Rejects symlinks and non-regular files (`stat.S_ISREG`) via descriptor `fstat`. |
+| 7. Fail closed at limits and on the unknown | fixed here | `len > MAX_REVIEW_OUTPUT_BYTES` (`read` boundary), depth `> 32`, and post-launch read errors fail closed as `INVALID_INPUT` / `counted=1, cost_usd='unknown'`. |
+| 8. What actually left, and to whom | holds | Hostile/oversized/malformed output never drafts skills or leaks raw payload text into error envelopes. |
+| 9. The world outside the daemon | fixed here | Treats external runner output files as hostile untrusted files susceptible to growth/replacement during read. |
+| 10. Evidence and oracles | fixed here | Verified Stream B direct/parity (`DIRECT_EDGE_AND_F09_PARITY_OK`) + killed `F09` mutant (`rc=1`, `json.loads` invoked); `test_f09:L924` (`core._json_parse.parse_json`) awaits Step 4 merge with Stream E `5876d58d`. |
+| 11. The document agrees with itself | holds | Matches `F19` bounded-JSON policy and settlement parity across Stream B and Stream E. |
 
 ---
 
@@ -189,54 +194,52 @@ Pre-launch aborts must release quota (`counted=0, spawned=False`) while post-lau
 - **Files Changed:** `src/superbrain/ports/_skill_review_store.py`, `src/superbrain/storage/skill_review.py`, `src/superbrain/storage/_skill_review_fence.py`, `src/superbrain/storage/_skill_review_store.py`, `src/superbrain/storage/_skill_review_tx.py`, `src/superbrain/storage/_skill_review_commit.py`, `src/superbrain/application/_skill_review_lifecycle.py`, `src/superbrain/application/_skill_review_context.py`
 
 ### 1. Invariant
-Every admitted review window must capture a durable session lifecycle/activity fence `(ended_at, lifecycle_count, lifecycle_max_rowid, unknown_ckpt_count)` at admission and reject stale commits inside the atomic write transaction (as well as pre-launch and restore paths) whenever the session was reopened, resumed, or re-closed after admission.
+Every admitted review window must bind a durable session activity fence at admission and reject execution or atomic commit fail-closed whenever the job record, held job blob, or pinned `session_fence` is missing, unreadable, malformed, or mismatched against live session lifecycle state.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/storage/_skill_review_fence.py` (`read_session_activity_fence_conn`, `tx_verify_session_fence`):** Reads session lifecycle activity across `sessions.ended_at`, `capture_events` lifecycle kinds (`session_start`, `session_resumed`, `session_end`), and unknown checkpoints without fencing on `last_event_at` (preserving `F05` late `tool_post` events); `tx_verify_session_fence` reads the admitted job's CAS payload via `tx.read_held_blob(jrec.payload_digest, holder_id=job_id)` inside the active kernel transaction and compares its `session_fence` against live SQLite state.
-- **`src/superbrain/ports/_skill_review_store.py` & `src/superbrain/storage/skill_review.py` (`read_session_activity_fence`):** Exposes typed fence lookup on `SkillReviewStorePort` / `SkillReviewStoreAdapter` for admission and pre-launch checks.
-- **`src/superbrain/application/_skill_review_lifecycle.py` (`build_review_job_spec`) & `_skill_review_context.py` (`extract_job_admission_pins`):** Captures `session_fence` at admission and verifies live parity before runner staging/launch.
-- **`src/superbrain/storage/_skill_review_tx.py` & `src/superbrain/storage/_skill_review_commit.py` (`tx_check_succeed_preconditions`):** Enforces `tx_verify_session_fence(db, job_id=job_id, session_ref=session_ref, tx=tx)` atomically inside the write transaction before creating any `skill_revisions` or `skill_review_markers` row.
+- **`src/superbrain/storage/_skill_review_fence.py` (`read_session_activity_fence_conn`, `tx_verify_session_fence`):** `tx_verify_session_fence` fails closed (`return False`) whenever `tx is None`, `jrec is None`, `raw_bytes is None`, UTF-8/depth/JSON parse fails, payload is non-`dict`, or `payload.get("session_fence")` is not a `dict`; otherwise requires exact equality with live `read_session_activity_fence_conn(db, session_ref)`.
+- **`src/superbrain/storage/_skill_review_tx.py` & `src/superbrain/storage/_skill_review_commit.py` (`tx_check_succeed_preconditions`):** Both candidate and no-candidate commit transactions invoke `tx_check_succeed_preconditions(..., tx=tx)` -> `tx_verify_session_fence(...)`, blocking stale window/marker commits when sessions reopen/resume/re-close.
+- **`src/superbrain/application/_skill_review_context.py` (`extract_job_admission_pins`) & `_skill_review_exec.py` (`prepare_review_job_op`, `_prelaunch_gate`):** Enforces `isinstance(raw_fence, dict)` (`pins_ok=False` otherwise) and verifies live fence parity at prepare, pre-send, owner prelaunch gate, and worker prelaunch barrier.
 
 ### 3. Lens Table
 | Lens | Status | Notes |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | Admission `session_fence` is committed atomically in the CAS job payload; post-commit checks run in the single commit write transaction. |
-| 2. Restore, rollback and migration rewind state | holds | Restored/reopened sessions increment lifecycle events or alter `ended_at`, causing stale restored windows to fail the atomic fence check. |
-| 3. Old binaries, old data, version fences | fixed here | `tx_verify_session_fence` verifies `session_fence` when present in `skill_review_job_v1` job payloads without breaking pre-remediation fixtures that omit `session_fence`. |
-| 4. Every path to the same invariant | fixed here | Enforced across admission snapshot (`build_review_job_spec`), pre-launch gate (`extract_job_admission_pins` + `_prelaunch_gate`), and atomic commit (`tx_check_succeed_preconditions` in both `_skill_review_tx.py` and `_skill_review_commit.py`). |
-| 5. Concurrency, shutdown and cutoffs | fixed here | Closes the race where session reopen + re-close happens during an in-flight external runner call (`_reopen_and_reclose` hook in `test_f10`) before draft commit. |
-| 6. Authority, identity and scope | holds | Verifies the exact `session_ref` bound to `job_id` in `capture_events` / `sessions`. |
-| 7. Fail closed at limits and on the unknown | holds | Missing job payload digest, unknown checkpoint transitions, or mismatched fence dictionary rejects commit (`window_status='discarded', result_ref=None`). |
-| 8. What actually left, and to whom | holds | Even when an in-flight runner already finished, stale output cannot be committed into durable skill memory (`skill_revisions` = `0`, `read_marker` = `None`). |
-| 9. The world outside the daemon | not applicable | Session lifecycle transitions are recorded strictly via `SessionStore` SQLite events inside `brain.db`. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f10` (unchanged session commits `succeeded_draft`, reopen+reclose discards with `0` `skill_revisions` and `None` marker) and killed `F10` bypass mutant (`rc=1`, `succeeded_draft` on reopened session). |
-| 11. The document agrees with itself | holds | Matches `F04` (`session_reopen` barrier) and `F05` (late non-lifecycle `tool_post` excluded from W1 without breaking fence). |
+| 1. Crash between two durable steps | fixed here | Missing job/CAS blob (`jrec is None` or `raw_bytes is None`) fails closed inside `tx_verify_session_fence` (`False`). |
+| 2. Restore, rollback and migration rewind state | fixed here | Rewound/reopened sessions mismatch pinned `session_fence` or fail missing-fence check fail-closed at commit. |
+| 3. Old binaries, old data, version fences | fixed here | Requires explicit `dict` `session_fence` on `skill_review_job_v1` payloads cleanly across admission, launch, and commit. |
+| 4. Every path to the same invariant | fixed here | Enforced across admission (`build_review_job_spec`), pre-send, owner & worker prelaunch gates, and both commit transactions (`_skill_review_tx.py`, `_skill_review_commit.py`). |
+| 5. Concurrency, shutdown and cutoffs | fixed here | Blocks commits if session is reopened and re-closed concurrently during external runner execution (`test_f10`). |
+| 6. Authority, identity and scope | holds | Verifies fence against `jrec.job_id` CAS payload and exact `session_ref`. |
+| 7. Fail closed at limits and on the unknown | fixed here | `tx is None`, `jrec is None`, `raw_bytes is None`, deep/corrupt payload, and null/absent `session_fence` all return `False` (never `True`). |
+| 8. What actually left, and to whom | holds | Prevents stale in-flight outputs from creating `skill_revisions` or `skill_review_markers` rows. |
+| 9. The world outside the daemon | not applicable | Session lifecycle events live inside SQLite `sessions` / `capture_events` / `session_checkpoints` tables only. |
+| 10. Evidence and oracles | fixed here | Verified via `test_f10`, direct `tx_verify_session_fence(..., tx=None)` assertion, `76` legacy SP4 tests, and killed `F10` mutant (`rc=1` at line 996). |
+| 11. The document agrees with itself | fixed here | Eliminates contradiction between missing-payload fail-closed guarantee and `tx_verify_session_fence` return values. |
 
 ---
 
 ## Verification Receipts
 
-- **Test Seal Integrity (`test_lock.py check`):**
-  - Pre & Post Py `3.11.9` (`v5`, `sp4-remediation-test-seal.v5.json`, `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784`, `310` files): `{"ok": true}`
-  - Pre & Post Py `3.14.3` + Mutants (`v6`, `sp4-remediation-test-seal.json`, `sha256:4c29a9fb755f07c8f19be9e2a77d242dc52134740425463a2fad30e9213be11c`, `310` files): `{"ok": true}`
+- **Test Seal Integrity (`test_lock.py check`, v7 `sp4-remediation-test-seal.json`, `sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files):**
+  - Pre & Post Py `3.14.3` static + suites (`task-608`), post mutants (`task-620`), and Pre & Post Py `3.11.9` (`task-624`): `{"ok": true}`
 - **Static & Size Gates (`Py 3.14.3` post final `src/` edit):**
   - `ruff check src tests scripts`: `All checks passed!` (`rc=0`)
   - `mypy --strict src`: `Success: no issues found in 362 source files` (`rc=0`)
-  - `lint-imports`: `Contracts: 2 kept, 0 broken.` (`362 files, 2597 dependencies`, `rc=0`)
+  - `lint-imports`: `Contracts: 2 kept, 0 broken.` (`362 files, 2605 dependencies`, `rc=0`)
   - `src/**/*.py <= 600` LOC check: `OVER 600 LOC: []` (`_policy_skill_review_restore.py` = `599` LOC)
-- **Test Suites (after final `src/` edit):**
-  - **Python `3.14.3` (v6):**
-    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 25.67s`** (`test_f04`, `test_f05`, `test_f06`, `test_f07`, `test_f08`, `test_f10`)
-    - Direct Stream B `F09` check (`parse_review_output_v1` bounded lexical depth with `json.loads` forbidden + oversized payload + pre-launch release & post-launch unknown settlement parity): **`F09_STREAM_B_DIRECT_OK` + `F09_SETTLEMENT_PARITY_OK`** (`rc=0`; `test_f09:L924` `core._json_parse.parse_json` belongs to Stream E `5876d58d`, to be re-run in full after Step 4 convergence)
-    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 79.30s`**
-  - **Python `3.11.9` (v5, post final `src/` edit; v6 modified only `test_sp4_remed_c_promotion.py`):**
-    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 21.90s`**
-    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 104.48s`**
+- **Dual-Python Test Parity (after final `src/` edit under v7):**
+  - **Python `3.14.3`:**
+    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 20.54s`** (`test_f04`, `test_f05`, `test_f06`, `test_f07`, `test_f08`, `test_f10`)
+    - Direct `#614` + `F09` verification (`parse_review_output_v1` bounded lexical depth with `json.loads` forbidden, `is_agent_skill_submission_payload` deep/malformed/non-dict fail-closed, `tx_verify_session_fence(tx=None)` fail-closed, `F09` pre-launch release & post-launch unknown settlement parity): **`DIRECT_EDGE_AND_F09_PARITY_OK`** (`rc=0`; `test_f09:L924` `core._json_parse.parse_json` belongs to Stream E `5876d58d`, to be re-run in full after Step 4 convergence)
+    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 118.79s`**
+  - **Python `3.11.9` (`uv run --locked --python 3.11`):**
+    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 25.53s`**
+    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 97.74s`**
 - **Isolated Single-Fault Behavioral Mutants (`run_mutants_b.py` on isolated temp copies, `PYTHONDONTWRITEBYTECODE=1`, `7/7` killed):**
   - `F04` (`_skill_review_finish.py` bypass `prelaunch_gate`): **`rc=1` KILLED** (`AssertionError: F04 barrier (acl_revoke) leaked runner invocation: calls=1`)
   - `F05` (`_skill_review_context.py` bypass `filter_snapshot_to_pinned`): **`rc=1` KILLED** (`AssertionError: F05: post-admission late event leaked into pinned W1 outbound payload`)
-  - `F06` (`_skill_review_provenance.py` digest-only `is_source_blob_expired`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F06: digest-only match kept expired event alive`)
-  - `F07` (`_skill_review_store.py` ignore `skill_status` in `is_agent_skill_submission_payload`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:622`)
+  - `F06` (`_skill_review_fence.py` digest-only `event_source_expired_conn`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F06: digest-only match kept expired event alive`)
+  - `F07` (`_skill_review_fence.py` ignore `skill_status` in `is_agent_skill_submission_payload`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:622`)
   - `F08` (`_skill_review_context.py` bypass live `(job_id, attempt)` reservation check in `_evaluate_live_quota`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:767`)
   - `F09` (`review_output.py` bypass `_check_json_nesting_depth` in `parse_review_output_v1`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F09: unbounded json.loads invoked before lexical nesting-depth pre-check`)
   - `F10` (`_skill_review_fence.py` force `tx_verify_session_fence` `return True`): **`rc=1` KILLED** (`AssertionError: F10: stale window committed after session reopened+reclosed`)
