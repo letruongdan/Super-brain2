@@ -223,3 +223,419 @@ Every M2 delivery-and-acknowledgment gate must verify the complete correlated tu
   - `M5` (`m5_f18_ack_events_limit1` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (conflicting second `read_ack` row masked by `LIMIT 1`).
   - `M6` (`m6_f18_ack_events_singleton_fallback` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (omitted `ack_events` fallback).
   - `M7` (`m7_f18_skip_usage_epoch` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (`test_f18`).
+
+---
+
+## Step 5 Addendum (`#728` — Criterion 5a Mid-Task Kill Driver & Idempotent MCP Retry, `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`)
+
+### Finding Summary (`#728`)
+
+During live Step 5 Windows native M2 execution on `sp4_review_promotion`, `run_claude_kill_mid_task` in `scripts/_m2_helpers.py` armed `saw_prepare` by substring matching `"mcp__superbrain__prepare_task" in line` and `'"tool_result"' in line`. Because Claude Code `stream-json` emits `"tools": [..., "mcp__superbrain__prepare_task", ...]` in line 1 (`type="system"`, `subtype="init"`), calling `Read` on `state.json` before `prepare_task` fired the mid-task kill prematurely on an unrelated `Read` `tool_result` with `prepare_task` never invoked. Separately, under Windows native load, idempotent `McpStdioClient.call_tool` invocations in `rehearse_m2.py` could receive transient `deadline_exceeded` followed immediately by `in_progress` while the loopback reservation remained active.
+
+### 1. Invariant
+
+A live mid-task kill signal must only fire after observing an authenticated, non-error JSON `tool_result` correlated by `tool_use_id` to an issued `prepare_task` `tool_use` with a positive payload identifier, and any automated retry of an IPC/MCP tool call must require a non-empty caller-supplied idempotency key and limit retries strictly to transient in-flight/deadline codes.
+
+### 2. Sibling Sweep
+
+- **All Claude/Codex host parsers & drivers (`scripts/_m2_helpers.py`):** Checked `run_claude_kill_mid_task`, `_parse_claude_stream_json`, `run_claude_mcp_task`, and `run_codex_mcp_task`. Extracted shared `_extract_claude_stream_event_fields`, `_iter_tool_result_payload_dicts`, `_is_valid_prepare_task_tool_result`, `ClaudePrepareKillTracker`, and `_build_claude_mcp_cmd` so `_parse_claude_stream_json` and `run_claude_kill_mid_task` decode `stream-json` identically; `run_codex_mcp_task` and `_parse_codex_jsonl` parse `item.completed` (`type="mcp_tool_call"`) directly without substring matching and turned out fine.
+- **All Criterion 5a & fallback MCP callers (`scripts/rehearse_m2.py`):** Checked Criterion 5a prompt in `run_m2_rehearsal` (hardened to require `prepare_task` strictly before `Read` + wait) and `_execute_killed_session_review` (`assert p_fb["ok"] is True, p_fb` added so failed `prepare_task` raises immediately instead of proceeding to an unrelated `get_artifact` error). Checked `McpStdioClient.call_tool` retry gating across all `rehearse_m2.py` callers: retries (`0.5s, 1.0s, 2.0s, 4.0s`) trigger only when `idempotency_key` is a non-empty `str` and `error.code in {"deadline_exceeded", "in_progress"}`; non-idempotent calls (`backoffs_s = ()`) and non-transient error codes fail closed after attempt 1.
+- **Daemon/src isolation:** Verified `src/` and `tests/` were not modified; `.verification/task9-seal.json` (`334` files) differs solely on `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py`, requiring `[reseal-authorized]` review sign-off.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Mid-task kill executes only after `assert proc.poll() is None` following structured `tool_use_id` + `delivery_id` correlation; if `prepare_task` never succeeds, helper cleans up the process and raises structured diagnostics (`rc`, `events`, `tool_uses`, `tool_results`). |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness driver (`_m2_helpers.py` / `rehearse_m2.py`) does not store persistent state or touch migrations/restore epochs (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_parse_claude_stream_json` preserves its exact return dictionary shape (`session_id`, `tool_uses`, `tool_results`, `final_result`); `ClaudePrepareKillTracker` uses schema-tolerant text/JSON extraction (`delivery_id` top-level or `data.delivery_id`). |
+| 4 | Every path to the same invariant | fixed here | Unified `stream-json` line extraction in `_extract_claude_stream_event_fields` across both `_parse_claude_stream_json` and `ClaudePrepareKillTracker`; enforced strict `idempotency_key` + transient-code gating uniformly in `McpStdioClient.call_tool`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Widened `run_claude_kill_mid_task` bounded wait (`timeout_s=90.0`) and `run_claude_mcp_task` (`timeout_s=180.0`) while guaranteeing `proc.kill()` + `proc.wait(timeout=10)` on both success and failure/timeout exit paths. |
+| 6 | Authority, identity and scope | holds | `_is_valid_prepare_task_tool_result` rejects `is_error=True`, `ok=False`, non-null `error`, missing `delivery_id`, or unlinked `tool_use_id`s; `McpStdioClient` refuses retries unless an explicit non-empty `idempotency_key` is present. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Unrecognized JSON lines, banner `"init"` tools, non-`prepare_task` tool calls (`Read`), and unparseable `tool_result` payloads return `False`; bounded retry exits fail-closed after 4 backoffs with original `parsed` error intact. |
+| 8 | What actually left, and to whom | holds | Receipts retain only sanitized `pre_kill_tool_uses` and stream metadata (`captured_events_count`, `claude_session_id`, `task_id`); failure diagnostics record event counts and tool names/IDs without private local paths or secrets. |
+| 9 | The world outside the daemon | fixed here | Accounted for real `claude.EXE` Windows stream buffering, tool-ordering variance (hardened Criterion 5a prompt), and transient daemon loopback deadline contention (`DEADLINE_EXCEEDED` -> `IN_PROGRESS`) under real subprocess load. |
+| 10 | Evidence and oracles | fixed here | Verified against real live Windows native M2 dry-run (`passed=true`, `saw_prepare_before_kill=true`, `killed_while_alive=true`, `criterion5_verified=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`), dual-Python `19 passed`, synthetic stream-json + retry controls, and `3/3` killed behavioral mutants (`rc=1`). |
+| 11 | The document agrees with itself | fixed here | Updated ledger notes match committed driver behavior at `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c` verbatim (`skill_review_pending_fallback` branch semantics, timeouts, and seal status). |
+
+### Verification Summary (`CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`)
+
+- **Test Seal (`v9` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Task 9 Seal Scope (`.verification/task9-seal.json`, `334` files):** Differs solely on Stream D-owned `scripts/_m2_helpers.py` (`sha256:458c9defcbe6f... -> sha256:cae79829b0dac...`) and `scripts/rehearse_m2.py` (`sha256:53bc4a03096d7... -> sha256:818ed99eb872c...`); `[reseal-authorized]` requested on review pass.
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Live Windows Native M2 Dry-Run (`rehearse_m2.py --mode native --owner-approved`, `CODE_SHA` `9e80c21a2f0dac5466c86a265043cc2ad0296a3c`):**
+  - `passed=true`, `receipt_kind="native"`, `live_layer2_verified=true`, `used_default_daemon_config=true`
+  - `read_ack_verified={"repo_x": true, "repo_y": true}`
+  - `criterion5_verified=true`: `saw_prepare_before_kill=true`, `killed_while_alive=true`, `captured_events_count=11`, `pre_kill_tool_uses=[mcp__superbrain__prepare_task]`, `branch_taken="skill_review_pending_fallback"`, `window_status=null`, `0` secret/private-path leaks.
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.93s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 118.44s (0:01:58)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`3/3` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: `ClaudePrepareKillTracker` fires solely at valid `prepare_task` `tool_result` (ignores `system/init` tools banner, `Read` `tool_result`, and `ok=False` `prepare_task` `tool_result`); `McpStdioClient.call_tool` retries transient `deadline_exceeded`/`in_progress` only when `idempotency_key` is non-empty.
+  - `m_substring_init_plus_read`: **Killed (`rc=1`)**
+  - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
+  - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
+
+---
+
+## Stage-2 Codex Remediation Addendum (`#731`, `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`)
+
+### Findings Summary (`#731`)
+
+1. **`ClaudePrepareKillTracker.observe_line` ID collision (`scripts/_m2_helpers.py`):** `prepare_tool_use_ids` only added IDs and would remain armed if a `tool_use_id` were reused across `mcp__superbrain__prepare_task` and another tool such as `Read`.
+2. **`run_claude_kill_mid_task` runtime liveness guard (`scripts/_m2_helpers.py`):** Used `assert proc.poll() is None`, which `python -O` strips, instead of an explicit runtime check routing premature process exit through the structured failure path.
+3. **`_extract_claude_stream_event_fields` / `_parse_claude_stream_json` parity (`scripts/_m2_helpers.py`):** Filtered `tool_use` / `tool_result` extraction by `evt_type` in `_extract_claude_stream_event_fields`, narrowing events returned by `_parse_claude_stream_json` relative to pre-refactor callers.
+4. **Failure diagnostic redaction (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`):** Emitted raw `p_fb` and raw `tool_results`/`tool_uses` lists on failure instead of sanitized allowlisted metadata.
+
+### 1. Invariant
+
+Kill-eligibility checks (`assistant` `tool_use` -> `user` non-error `tool_result`) must enforce unambiguous `tool_use_id -> tool_name` identity, runtime non-asserted liveness checks, and allowlisted/sanitized failure summaries without altering the event set parsed for existing callers.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Checked `_extract_claude_stream_event_fields`, `_parse_claude_stream_json`, `ClaudePrepareKillTracker`, `run_claude_kill_mid_task`, `run_claude_mcp_task`, and `_parse_codex_jsonl`. Updated `_extract_claude_stream_event_fields` to collect `tool_use`/`tool_result` blocks unconditionally across event types; updated `ClaudePrepareKillTracker` to track `tool_names_by_id` + `ambiguous_tool_use_ids` (disqualifying ID reuse in either collision order) and keep `evt_type == "assistant"` / `"user"` enforcement solely in `observe_line`. Replaced both `assert proc.stdout is not None` and `assert proc.poll() is None` with runtime checks (`proc.poll() is not None` breaks into the structured failure path without setting `saw_prepare=True`), and replaced raw `tool_uses`/`tool_results` failure text with `sanitize_json`-scrubbed allowlisted counts and `tool_names`. `_parse_codex_jsonl` and `run_claude_mcp_task` already inspect parsed tool results without `assert` liveness guards or unredacted payload dumps.
+- **`scripts/rehearse_m2.py`:** Updated `_execute_killed_session_review` fallback guard (`if p_fb.get("ok") is not True:`) to emit `sanitize_json(p_fb.get("error") if "error" in p_fb else {"ok": p_fb.get("ok")}, [(repo_x, "<REPO_X>"), (data_root, "<DATA_ROOT>")])` via explicit `raise AssertionError(...)` (safe under `python -O`). Checked remaining `rehearse_m2.py` assertions in Criterion 5 (`lines 2123-2131`, `2261-2295`); none dump raw MCP secrets/paths beyond structural field mismatches.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Runtime `if proc.poll() is not None: break` ensures an exited subprocess falls into the structured `if not saw_prepare:` cleanup path cleanly even under `python -O`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness driver fix only; zero store migrations, snapshots, or `src/` files touched. |
+| 3 | Old binaries, old data, version fences | fixed here | `_extract_claude_stream_event_fields` unconditionally emits `tool_use` and `tool_result` blocks across all event types, restoring full pre-refactor parity for `_parse_claude_stream_json` callers while keeping `ClaudePrepareKillTracker` strict on `"assistant"` / `"user"`. |
+| 4 | Every path to the same invariant | fixed here | Both `prepare_task -> Read` and `Read -> prepare_task` ID reuse directions add the colliding `tool_use_id` to `ambiguous_tool_use_ids` in `ClaudePrepareKillTracker`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Eliminated `assert proc.poll() is None` and `assert proc.stdout is not None` so cutoff/exit races always execute deterministic process wait/kill cleanup under any optimization flags. |
+| 6 | Authority, identity and scope | fixed here | `tool_use_id` now binds `tool_use_id -> tool_name` and permanently disqualifies ambiguous/reused/untyped IDs before allowing `saw_prepare = True`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Missing/non-string tool names on an ID mark that ID ambiguous; unparseable `tool_result` payloads or non-`assistant`/`user` events never arm kill (`False`). |
+| 8 | What actually left, and to whom | fixed here | `run_claude_kill_mid_task` failure diagnostics emit only `rc`, `events`, `tool_use_count`, sanitized `tool_names`, `tool_result_count`, and `tool_result_error_count` (no raw `tool_use_id` or `tool_results` content); `rehearse_m2.py` fallback failure emits `sanitize_json(error)` rather than raw `p_fb`. |
+| 9 | The world outside the daemon | holds | Runtime liveness checks (`proc.poll()`) and `sanitize_json` path replacements handle arbitrary host exits and workspace paths cleanly; live OpenRouter re-run currently hits external API credit exhaustion (`402`). |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`: `v9` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, synthetic controls covering both collision orders + non-assistant preservation + runtime exited-proc redaction + `4/4` killed mutants (`rc=1`), and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | `#731` addendum updates Lens 3, 8, and 11 statements and records exact `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d` results and external OpenRouter `402` dry-run blocker honestly. |
+
+### Verification Summary (`CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (verified before & after).
+- **Task 9 Seal Scope (`.verification/task9-seal.json`, `334` files):** Differs solely on `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py` (exact current SHA-256 digests recorded in submission).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.29s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 118.45s (0:01:58)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`4/4` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies bi-directional `tool_use_id` collision rejection, non-`assistant` preservation in `_parse_claude_stream_json`, already-exited process failure routing + absence of raw `tool_use_id`/payload in diagnostic text, and `McpStdioClient` idempotent retry gating.
+  - `m_substring_init_plus_read`: **Killed (`rc=1`)**
+  - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
+  - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
+  - `m_id_collision_allows_reuse`: **Killed (`rc=1`)**
+- **Live Native `--mode native --owner-approved` Status at `b6471949`:**
+  - **Blocked on external OpenRouter API credit limit (`402`):** `probe_o9_hosts.py` passed (`rcpt-sp4-o9-claude-openrouter-c3196174`), then `rehearse_m2.py` Criterion 1 failed with `API Error: 402 This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 123823`. Both `probe_o9_hosts.py` and `load_openrouter_settings_env` copy `CLAUDE_CODE_MAX_OUTPUT_TOKENS=524288` (`128000` requested) from user `~/.claude/settings.json`; a subsequent direct `claude.EXE` call with `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` succeeded (`rc=0`), confirming the block is strictly remaining OpenRouter key credits `< 128000` (prior pre-`#731` live Windows dry-run at `9e80c21a` passed cleanly).
+
+---
+
+## Stage-2 Codex Remediation Round 2 Addendum (`#734`, `CODE_SHA` `930af9dd601a88fa5208bc5b06a5818cb8463b27`)
+
+### Findings Summary (`#734`)
+
+1. **`run_claude_kill_mid_task` kill outcome & cleanup (`scripts/_m2_helpers.py`):** `saw_prepare` and `killed_while_alive` were assigned before `proc.kill()`, and `proc.stdout is None` raised before terminating/reaping `proc`.
+2. **Allowlisted failure diagnostics & fix-note function reference (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`, `docs/notes/2026-12-11-sp4-remed-stream-d.md`):** `run_claude_kill_mid_task` serialized raw stream tool names rather than allowlisted tool names + `unknown_tool_count`; `_execute_killed_session_review` emitted `sanitize_json(p_fb)` payloads rather than `ErrorCode`-allowlisted error codes (`"invalid_response"` fallback); and `#731` notes named inner closure `_verify_pending_fallback_seam` instead of `_execute_killed_session_review`.
+
+### 1. Invariant
+
+Termination state (`saw_prepare`, `killed_while_alive`) must only transition after an actual live `proc.kill()` dispatch with guaranteed cleanup on every error path, and failure diagnostics must emit strictly allowlisted codes/tool names with counts for unrecognized values.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Added `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` (`{"Bash", "Read", "Edit", "Write", "mcp__superbrain__prepare_task", "mcp__superbrain__record_outcome", "mcp__superbrain__get_artifact"}`) and shared `_terminate_if_alive(proc)` helper (`poll() is not None` -> `False`; `try: proc.kill()` catching `ProcessLookupError` and `OSError` when `poll() is not None` -> `False`). Used `_terminate_if_alive` across all three exit points of `run_claude_kill_mid_task` (`proc.stdout is None`, post-`observe_line` kill setting `saw_prepare`/`killed_while_alive` strictly iff `_terminate_if_alive(proc)` returns `True`, and `if not saw_prepare:` fallback cleanup). Emits only allowlisted `tool_names` + `unknown_tool_count` on failure. Checked sibling `run_claude_mcp_task` and `run_codex_mcp_task`: both use bounded synchronous `subprocess.run(...)` (`proc.returncode`, `stderr_tail`) with no `kill`-liveness boolean or stream tool-name enumeration.
+- **`scripts/rehearse_m2.py`:** Updated `_execute_killed_session_review` fallback guard (`if p_fb.get("ok") is not True:`) to allowlist `err_obj.get("code")` strictly against `{e.value for e in ErrorCode}` (falling back to static `"invalid_response"`) in `AssertionError(f"{label} prepare_task fallback probe failed: error_code={err_code}")`. Checked `#731` and `#728` sections in `docs/notes/2026-12-11-sp4-remed-stream-d.md` and replaced `_verify_pending_fallback_seam` with `_execute_killed_session_review`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | `_terminate_if_alive` prevents false `saw_prepare=True` / `killed_while_alive=True` when pre-kill `poll()` sees exit, `kill()` raises `ProcessLookupError` / exit-race `OSError`, or Win32/pre-set `proc.returncode` is populated (POSIX `send_signal` suppression with `returncode=None` is not claimed; see `#736`/`#738`). |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness driver & docs fix only; no store migrations or snapshots (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` keep exact pre-refactor event extraction and schema. |
+| 4 | Every path to the same invariant | fixed here | Shared `_terminate_if_alive` enforces uniform live-kill & cleanup across `proc.stdout is None`, mid-task kill, and timeout/failure exit paths. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `proc.stdout is None` now terminates and waits (`timeout=10`) on `proc` before raising; pre-kill `poll()` exits, `ProcessLookupError` / exit-race `OSError`, and Win32/pre-set `proc.returncode` exits return `False` cleanly to structured failure (POSIX `send_signal` suppression leaving `returncode=None` is outside Win32 scope; see `#736`/`#738`). |
+| 6 | Authority, identity and scope | holds | `ClaudePrepareKillTracker` continues strict bi-directional `tool_use_id -> tool_name` tracking with `ambiguous_tool_use_ids` disqualification. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Non-allowlisted stream tool names never appear in failure messages (`unknown_tool_count` only); non-`ErrorCode` / malformed fallback probe failures collapse to static `error_code="invalid_response"`. |
+| 8 | What actually left, and to whom | fixed here | Failure diagnostics emit strictly allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `{e.value for e in ErrorCode}` codes (`"invalid_response"` fallback); zero raw stream strings or MCP payloads leave. |
+| 9 | The world outside the daemon | fixed here | Explicitly handles POSIX `ProcessLookupError` and Windows `OSError` when a subprocess dies concurrently between `poll()` and `kill()`. |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `930af9dd601a88fa5208bc5b06a5818cb8463b27`: `v9` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, synthetic controls (`RaceKillProc` exit race, `NoStdoutProc` cleanup, `RogueToolName_secret` redaction) + `6/6` killed mutants (`rc=1`), and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | Corrected `_verify_pending_fallback_seam` references to `_execute_killed_session_review`, aligned Lens 8 to strict allowlisting, and kept exact `CODE_SHA` `930af9dd601a88fa5208bc5b06a5818cb8463b27` receipts. |
+
+### Verification Summary (`CODE_SHA` `930af9dd601a88fa5208bc5b06a5818cb8463b27`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 146.81s (0:02:26)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 144.50s (0:02:24)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`6/6` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: tests bi-directional `tool_use_id` collisions, non-`assistant` event preservation, `RaceKillProc` (`poll()` -> `ProcessLookupError` on `kill()`), `NoStdoutProc` (`kill()`/`wait()` cleanup), unknown tool name redaction (`unknown_tool_count=1`), and `McpStdioClient` idempotent retry gating.
+  - `m_substring_init_plus_read`: **Killed (`rc=1`)**
+  - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
+  - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
+  - `m_id_collision_allows_reuse`: **Killed (`rc=1`)**
+  - `m_optimistic_saw_prepare_before_kill`: **Killed (`rc=1`)**
+  - `m_unknown_tool_name_leaks`: **Killed (`rc=1`)**
+- **Live Native `--mode native` Status:** Per `#733`, live `--mode native` remains pending Step 5.3 OpenRouter credit/token-cap resolution (prior full live native dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 3 Addendum (`#736` & `#738`, `CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a`)
+
+### Finding Summary (`#736` & `#738`)
+
+`scripts/_m2_helpers.py::_terminate_if_alive` could return `True` on Windows (`win32`) if CPython's `Popen.kill()` (`_winapi.TerminateProcess`) caught `PermissionError` on an already-exited child, called `GetExitCodeProcess`, set `proc.returncode`, and returned `None` silently without raising. Conversely, on POSIX, `CPython Popen.send_signal()` calls `self.poll()` first and suppresses `ProcessLookupError` from `os.kill()` without setting `self.returncode`, so a post-`kill()` `proc.returncode is not None` check covers Windows `TerminateProcess` / pre-set `returncode` cases and does not claim cross-platform POSIX exit detection when `kill()` returns normally with `returncode is None` (`rehearse_m2.py` live native host execution targets Win32 `claude.EXE`).
+
+### 1. Invariant
+
+A kill-dispatch helper and its fix notes must state the exact platform scope proved: checking `proc.returncode is not None` immediately after `proc.kill()` rejects silent natural-exit detection when `Popen.kill()` populates `returncode` (as on Win32 `TerminateProcess` `PermissionError` -> `GetExitCodeProcess`), without claiming POSIX `send_signal` race detection when `proc.returncode` remains `None`.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive`, `run_claude_kill_mid_task`):** Added `if proc.returncode is not None: return False` immediately after `proc.kill()` inside `_terminate_if_alive(proc)`. Checked all sibling `.kill()` / `.terminate()` callers across `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py`: `McpStdioClient.kill_abruptly()` (`line 261`, Criterion 2 shim abrupt kill), `McpStdioClient.close()` (`line 273`, teardown fallback), `live_m2_daemon` (`line 1079-1080`, `stop_evt.set()` + `thr.join`), and `run_claude_mcp_task` / `run_codex_mcp_task` (`subprocess.run`) — none assert or emit a `killed_while_alive` claim.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Live kill marks `saw_prepare=True` / `killed_while_alive=True` only when `_terminate_if_alive` returns `True` (pre-kill `poll() is None`, no exception, `proc.returncode is None`). |
+| 2 | Restore, rollback and migration rewind state | not applicable | Subprocess kill helper & docs fix only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged and backward-compatible. |
+| 4 | Every path to the same invariant | holds | `proc.stdout is None`, mid-task kill, and failure fallback cleanup share `_terminate_if_alive`; sibling `McpStdioClient.kill_abruptly`/`close` do not return `killed_while_alive` proofs. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Closes the Win32 `TerminateProcess` silent-exit race (`PermissionError` -> `GetExitCodeProcess` setting `proc.returncode`) by checking `proc.returncode is not None` immediately after `proc.kill()`; POSIX `send_signal` with `returncode=None` remains out of scope for this Win32 native harness. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Whenever `Popen.kill()` populates `proc.returncode` (or raises `ProcessLookupError` / exit-race `OSError`), `_terminate_if_alive` returns `False` and `run_claude_kill_mid_task` fails closed via structured `RuntimeError`. |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist (`"invalid_response"` fallback) remain intact. |
+| 9 | The world outside the daemon | fixed here | Accurately distinguishes Win32 `TerminateProcess` (`PermissionError` -> `GetExitCodeProcess` setting `proc.returncode`, covered by `proc.returncode is not None`) from POSIX `send_signal` (`ProcessLookupError` suppressed with `proc.returncode` remaining `None`, not claimed here; live native rehearsal runs on Win32). |
+| 10 | Evidence and oracles | fixed here | Verified with negative (`SilentExitedKillProc` setting `returncode=0` inside `kill()`) and positive (`LiveKilledProc` keeping `returncode=None` until `wait()`) controls, plus `m_silent_kill_returncode_ignored` (`7/7` killed mutants `rc=1`) and dual-Python `19 passed` on Win32. |
+| 11 | The document agrees with itself | fixed here | Updated `#736`/`#738` addendum to state the exact Win32 vs POSIX `Popen.kill()` boundary, full sibling `kill()` sweep, and `CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a` receipts. |
+
+### Verification Summary (`CODE_SHA` `98bf61b5bb130702743880a0b651423ff028928a`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.05s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 115.85s (0:01:55)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`7/7` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies silent `Popen.kill()` exit (`SilentExitedKillProc`), positive live kill (`LiveKilledProc`), `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`: **All `7/7` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 4 Addendum (`#740`, `CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e`)
+
+### Findings Summary (`#740`)
+
+1. **Doc/docstring cross-platform accuracy (`docs/notes/2026-12-11-sp4-remed-stream-d.md:360,364`, `scripts/_m2_helpers.py`):** Earlier `#734` Lens table rows (`360`, `364`) still overclaimed that exits between `poll()` and `kill()` always fail closed cross-platform, and `_terminate_if_alive`'s docstring (`"Kill proc only if alive; return True iff kill was dispatched before process exit."`) omitted the POSIX `send_signal` `ProcessLookupError`-suppression caveat.
+2. **Sibling `kill_abruptly()` dispatch verification (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`):** `McpStdioClient.kill_abruptly()` returned `None`, and both Criterion 2 (`rehearse_m2.py:1700`) and Criterion 5 (`rehearse_m2.py:1860-1861`) called `kill_abruptly()` without verifying kill dispatch (Criterion 5 hardcoded `killed_mid_task=True`).
+
+### 1. Invariant
+
+Every rehearsal path that relies on abrupt process termination must inspect the verified boolean outcome of `_terminate_if_alive`, and every doc/docstring describing `_terminate_if_alive` must match the platform outcomes it can actually observe.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Generalized `_terminate_if_alive(proc: subprocess.Popen[Any]) -> bool` and updated its docstring to state explicitly (`"Dispatch kill iff proc appears alive; return False on pre-exit or Win32/preset returncode"` with comment detailing Win32 `TerminateProcess` vs POSIX `send_signal`). Updated `McpStdioClient.kill_abruptly()` to call `_terminate_if_alive(self._proc)`, reap with `wait(timeout=5)`, and return `bool` (`False` when `_proc is None` or already exited). Updated `McpStdioClient.close()` fallback kill path to reuse `_terminate_if_alive(self._proc)`.
+- **`scripts/rehearse_m2.py`:** Updated Criterion 2 (`line 1700`: raises `RuntimeError` if `not mcp_d.kill_abruptly()`) and Criterion 5 fixture kill control (`lines 1860-1861`: captures `killed_abruptly = mcp_k.kill_abruptly()`, raises `RuntimeError` if `not killed_abruptly`, and sets `kill_meta = {"killed_mid_task": killed_abruptly, "saw_prepare_before_kill": True}`). Checked all `.kill()` / `.terminate()` occurrences across `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py` (`261`, `273`, `874`, `1700`, `1860`): zero remaining unguarded callers.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Narrowed earlier `#734` Lens 1 and Lens 5 rows (`360`, `364`) to align consistently with `#736`/`#738`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Criterion 2 (`mcp_d.kill_abruptly()`) and Criterion 5 (`mcp_k.kill_abruptly()`) fail fast if the shim exited before abrupt kill dispatch instead of claiming `killed_mid_task=True`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness kill helper & docs fix only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | fixed here | Unified `McpStdioClient.kill_abruptly`, `McpStdioClient.close`, and `run_claude_kill_mid_task` onto shared `_terminate_if_alive(proc: Popen[Any])`, and gated both Criterion 2 (`1700`) and Criterion 5 (`1860-1861`). |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Both `kill_abruptly()` and `close()` use `_terminate_if_alive` + bounded `wait(timeout=5)`, avoiding `Popen.kill()` exceptions or unverified termination claims. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `kill_abruptly()` returns `False` on `self._proc is None` or already-exited shim (Win32/`pre-set` `returncode` / `ProcessLookupError`; POSIX `send_signal` & `wait()` signal check closed in `#742` below); callers raise `RuntimeError` rather than silently succeeding or setting `killed_mid_task=True`. |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | Docstring and comment in `_terminate_if_alive` state Win32 `TerminateProcess` vs POSIX `send_signal` semantics explicitly without cross-platform overclaim. |
+| 10 | Evidence and oracles | fixed here | Verified with negative (`ExitedShimProc` -> `kill_abruptly() is False`), positive (`LiveShimProc` -> `True` + `killed` + `waited`), `m_kill_abruptly_returns_true_unconditionally` (`8/8` killed mutants `rc=1`), and dual-Python `19 passed` exercising live fixture Criterion 2 & Criterion 5 `kill_abruptly()` paths. |
+| 11 | The document agrees with itself | fixed here | Aligned lines `360` and `364` with `#736`/`#738` and recorded exact `CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e` receipts. |
+
+### Verification Summary (`CODE_SHA` `2e1a4ba2d3e5758ed926568d6de0bce023aeef5e`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.25s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 117.42s (0:01:57)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`8/8` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `McpStdioClient.kill_abruptly()` negative/positive cases (`ExitedShimProc` / `LiveShimProc`), `SilentExitedKillProc`, `LiveKilledProc`, `ProcessLookupError` race, `NoStdoutProc` cleanup, ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`: **All `8/8` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 5 Addendum (`#742`, `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`)
+
+### Findings Summary (`#742`)
+
+1. **`kill_abruptly()` / `close()` `TimeoutExpired` suppression (`scripts/_m2_helpers.py:264,276`):** Both `kill_abruptly()` and `close()` suppressed `subprocess.TimeoutExpired` on `wait(timeout=5)` (and `close()` cleared `self._proc = None` afterward), risking false `killed_mid_task=True` / Criterion 2 verification while the process remained alive and preventing cleanup retries.
+2. **POSIX `send_signal()` / zombie exit race (`scripts/_m2_helpers.py`, `docs/notes/2026-12-11-sp4-remed-stream-d.md`):** On POSIX (`os.name != "nt"`), `Popen.kill()` calls `Popen.send_signal()`, which suppresses `ProcessLookupError` without setting `returncode`, allowing natural exits between `poll()` and `kill()` to pass `_terminate_if_alive()` and `kill_abruptly()` unnoticed.
+
+### 1. Invariant
+
+Process-death verification must propagate reap timeouts without clearing process state, and abrupt termination must reject natural exits on both Win32 (`TerminateProcess` exit/return-code detection) and POSIX (`os.kill(..., SIGKILL)` + post-`wait()` `-SIGKILL` check).
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive`, `_killed_by_signal_or_win32`, `kill_abruptly`, `close`, `run_claude_kill_mid_task`):**
+  - `_terminate_if_alive(proc)`: when `os.name != "nt"` and `isinstance(proc, subprocess.Popen)` with `signal.SIGKILL`, invokes `os.kill(proc.pid, sigkill)` directly so missing/reaped processes raise `ProcessLookupError` instead of being suppressed by `Popen.send_signal()`.
+  - Added `_killed_by_signal_or_win32(proc, rc)` verifying `rc == -sigkill` after `wait()` on POSIX `subprocess.Popen` instances (closing the natural-exit-into-zombie window on POSIX too).
+  - Removed `contextlib.suppress(subprocess.TimeoutExpired)` from `kill_abruptly()`, `close()` (escalation/reap path; `self._proc` remains non-`None` if `wait(timeout=5)` raises so callers can retry), and `run_claude_kill_mid_task`'s `proc.stdout is None` path (`wait(timeout=10)`).
+  - Updated `run_claude_kill_mid_task` to reap once (`rc_kill = proc.wait(timeout=10)`) inside the kill branch and gate `saw_prepare`/`killed_while_alive` on `_killed_by_signal_or_win32(proc, rc_kill)` as well.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Aligned `#740` Lens 7 row to point to the `#742` POSIX closure here.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `kill_abruptly()` and `run_claude_kill_mid_task` verify both kill dispatch and post-`wait()` exit status before reporting killed state. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness subprocess kill & reap logic only; no persistent store, snapshot, or migration (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | fixed here | Both `McpStdioClient.kill_abruptly` (Criterion 2 & Criterion 5 fixture) and `run_claude_kill_mid_task` (native) share `_terminate_if_alive` + `_killed_by_signal_or_win32` + non-suppressed `wait()`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Removed `suppress(TimeoutExpired)` in `kill_abruptly()`, `close()`, and `proc.stdout is None`; `close()` keeps `self._proc` intact on `TimeoutExpired` so callers can retry cleanup. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Reap timeouts raise `TimeoutExpired`; on single-owner rehearsal children (assuming no external reaper/PID reuse or competing `SIGKILL`), Win32 `TerminateProcess` pre-exit and POSIX `os.kill(SIGKILL)` `ProcessLookupError` or non-`-SIGKILL` zombie natural exit fail closed (`False` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | On Win32 uses handle-backed `TerminateProcess` (`PermissionError` -> `GetExitCodeProcess` -> `proc.returncode`); on POSIX uses `os.kill(pid, SIGKILL)` + post-`wait()` `-SIGKILL` check on single-owner rehearsal children (assuming no competing external `SIGKILL` or out-of-band reaper + PID reuse). |
+| 10 | Evidence and oracles | fixed here | Verified with timeout/retry controls (`TimeoutKillShimProc`, `CloseTimeoutProc`), mocked POSIX single-owner controls (`FakePosixPopen` `ProcessLookupError`, zombie `rc=0`, live `rc=-9`), `10/10` killed mutants (`rc=1`), and dual-Python `19 passed` on Win32 at `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`. |
+| 11 | The document agrees with itself | fixed here | Cross-referenced `#742` POSIX closure from `#740` Lens 7 row and recorded exact `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5` receipts. |
+
+### Verification Summary (`CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 119.69s (0:01:59)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 120.66s (0:02:00)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `TimeoutKillShimProc`, `CloseTimeoutProc` (retains `_proc` on timeout, succeeds on retry), POSIX `FakePosixPopen` (`ProcessLookupError`, zombie `rc=0`, `SIGKILL` `rc=-9`), `ExitedShimProc`, `LiveShimProc`, `SilentExitedKillProc`, `LiveKilledProc`, `RaceKillProc`, `NoStdoutProc`, bi-directional ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
+  - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`, `m_kill_abruptly_suppresses_timeout`, `m_close_clears_proc_on_timeout`: **All `10/10` Killed (`rc=1`)**.
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 6 Addendum (`#744`, `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`)
+
+### Finding Summary (`#744`)
+
+`#742` docstring/addendum claims around POSIX `os.kill(proc.pid, SIGKILL)` + `rc == -SIGKILL` overstated attribution by omitting the single-owner assumption (an external competing `SIGKILL` before dispatch still yields `-SIGKILL`, and an out-of-band reaper + PID reuse could signal a recycled PID).
+
+### 1. Invariant
+
+Kill-verification docstrings and fix notes must state the exact platform boundary and external-actor assumptions: natural exits and natural-exit zombies are rejected on single-owner rehearsal children, assuming no competing external `SIGKILL` or out-of-band reaper + PID reuse.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`kill_abruptly`, `_terminate_if_alive`, `_killed_by_signal_or_win32`):** Tightened docstrings and inline POSIX comment (`lines 261, 873, 879-880, 896`) to specify the single-owner assumption (no competing reaper/PID reuse or external `SIGKILL`). Checked `close()` and `run_claude_kill_mid_task`: neither claims attribution immunity against external competing `SIGKILL` or out-of-band reapers.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Aligned `#742` Lens 7, Lens 9, and Lens 10 rows to state single-owner POSIX boundary and mocked POSIX vs live Win32 oracle scope accurately.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Single-owner `kill_abruptly()` and `run_claude_kill_mid_task()` verify dispatch and non-natural exit before marking killed state. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Docstrings and fix notes only (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | holds | `_terminate_if_alive` and `_killed_by_signal_or_win32` govern `kill_abruptly`, `close`, and `run_claude_kill_mid_task` consistently. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Explicitly states the single-owner reaping assumption (no out-of-band reaper + PID reuse) alongside non-suppressed `TimeoutExpired`. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | holds | Pre-exit, reap timeout, and natural/zombie non-`-SIGKILL` exits all fail closed (`False` / `TimeoutExpired` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted diagnostic tool names/counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | Docstrings, comments, and `#742`/`#744` notes clearly qualify POSIX `os.kill(pid, SIGKILL)` + `-SIGKILL` as rejecting natural exits/zombies assuming no competing external `SIGKILL` or out-of-band reaper. |
+| 10 | Evidence and oracles | fixed here | Distinguishes live Win32 dual-Python `19 passed` from mocked POSIX `FakePosixPopen` (`ProcessLookupError`, zombie `rc=0`, `SIGKILL` `rc=-9`) and `10/10` killed mutants (`rc=1`) at `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`. |
+| 11 | The document agrees with itself | fixed here | Harmonized `#742` Lens rows, `_m2_helpers.py` docstrings, and `#744` receipts at `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`. |
+
+### Verification Summary (`CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.53s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 116.72s (0:01:56)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 7 Addendum (`#746`, `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`)
+
+### Finding Summary (`#746`)
+
+`scripts/_m2_helpers.py:873` (`_terminate_if_alive` docstring) said `iff alive`, whereas even on a single-owner child, a POSIX child can exit after `poll()` and `os.kill()` can succeed against the resulting zombie (distinguished post-`wait()` by `_killed_by_signal_or_win32`).
+
+### 1. Invariant
+
+Kill-dispatch helpers and their docstrings must report only kill dispatch (`"appears alive"`) rather than asserting POSIX liveness proof before post-`wait()` signal verification.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive` at line 873):** Changed docstring to `"""Dispatch kill when child appears alive (dispatch outcome only; POSIX zombies need post-wait check)."""`. Checked sibling docstrings (`kill_abruptly` at line 261, `_killed_by_signal_or_win32` at line 896, `run_claude_kill_mid_task` at line 903): none claim `_terminate_if_alive` alone proves POSIX liveness before `wait()`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | `kill_abruptly()` and `run_claude_kill_mid_task()` still gate on both `_terminate_if_alive()` and post-`wait()` `_killed_by_signal_or_win32()`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Docstring & notes update only (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | holds | `_terminate_if_alive` + `_killed_by_signal_or_win32` remain paired across `kill_abruptly()` and `run_claude_kill_mid_task()`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `_terminate_if_alive` docstring now accurately describes dispatch when the child appears alive vs post-`wait()` POSIX zombie check. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | holds | Pre-exit, reap timeout, and non-`-SIGKILL` POSIX zombie exits fail closed (`False` / `TimeoutExpired` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted diagnostic tool names/counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | holds | Single-owner Win32 vs POSIX boundary descriptions match code and comments. |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`: `v9` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + `10/10` killed mutants (`rc=1`), and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | Aligned `_terminate_if_alive` docstring (`line 873`) with `#742`/`#744` notes and `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b` receipts. |
+
+### Verification Summary (`CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 120.51s (0:02:00)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 115.15s (0:01:55)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+
+
+
+
+
+
+

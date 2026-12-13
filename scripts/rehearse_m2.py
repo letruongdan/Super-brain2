@@ -1697,7 +1697,8 @@ def run_m2_rehearsal(
             )
             assert gd["ok"] is True, gd
             disc_receipt_id = str(gd["data"]["served_receipt_id"])
-            mcp_d.kill_abruptly()
+            if not mcp_d.kill_abruptly():
+                raise RuntimeError("Criterion 2 disconnect shim exited before abrupt kill could dispatch")
         counts_after_disc = _query_db_counts(store_db)
         disc_ev = _query_delivery_and_ack(
             store_db, delivery_id=str(pd_data["delivery_id"]), skill_id=s_owner_ref.skill_id
@@ -1829,10 +1830,12 @@ def run_m2_rehearsal(
                 python_exe=python_exe,
                 repo_root=_REPO_ROOT,
                 prompt=(
-                    "Call `prepare_task` with schema_version='2.0', mode='work', "
-                    "description='Investigate atomic state repair', "
-                    "idempotency_key='idem-m2-claude-kill-0001'. "
-                    "After prepare_task succeeds, use Read on state.json and wait."
+                    "Execute these steps in strict order:\n"
+                    "1. FIRST (before calling `Read` on `state.json` or any other tool), call "
+                    "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
+                    "mode='work', description='Investigate atomic state repair', "
+                    "idempotency_key='idem-m2-claude-kill-0001'.\n"
+                    "2. ONLY AFTER `prepare_task` returns its `tool_result`, call `Read` on `state.json` and wait."
                 ),
             )
             kill_meta = dict(k_run)
@@ -1855,8 +1858,10 @@ def run_m2_rehearsal(
                 )
                 assert pk["ok"] is True
                 kill_task_id = str(pk["data"]["task_id"])
-                mcp_k.kill_abruptly()
-            kill_meta = {"killed_mid_task": True, "saw_prepare_before_kill": True}
+                killed_abruptly = mcp_k.kill_abruptly()
+            if not killed_abruptly:
+                raise RuntimeError("fixture Criterion 5 shim exited before abrupt kill could dispatch")
+            kill_meta = {"killed_mid_task": killed_abruptly, "saw_prepare_before_kill": True}
 
     kill_result = _execute_killed_session_review(
         data_root=data_root,
@@ -2276,7 +2281,12 @@ def _execute_killed_session_review(
                     "idempotency_key": "idem-m2-fb-chk-0001",
                 },
             )
-            assert p_fb["ok"] is True
+            if p_fb.get("ok") is not True:
+                err_obj = p_fb.get("error")
+                raw_code = err_obj.get("code") if isinstance(err_obj, Mapping) else None
+                valid_codes = {e.value for e in ErrorCode}
+                err_code = raw_code if isinstance(raw_code, str) and raw_code in valid_codes else "invalid_response"
+                raise AssertionError(f"{label} prepare_task fallback probe failed: error_code={err_code}")
             pdata_fb = cast(dict[str, Any], p_fb["data"])
             codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata_fb.get("degraded_codes", []))]
             sr_seam = pdata_fb.get("skill_review")
