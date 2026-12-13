@@ -279,3 +279,60 @@ A live mid-task kill signal must only fire after observing an authenticated, non
   - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
   - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
 
+---
+
+## Stage-2 Codex Remediation Addendum (`#731`, `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`)
+
+### Findings Summary (`#731`)
+
+1. **`ClaudePrepareKillTracker.observe_line` ID collision (`scripts/_m2_helpers.py`):** `prepare_tool_use_ids` only added IDs and would remain armed if a `tool_use_id` were reused across `mcp__superbrain__prepare_task` and another tool such as `Read`.
+2. **`run_claude_kill_mid_task` runtime liveness guard (`scripts/_m2_helpers.py`):** Used `assert proc.poll() is None`, which `python -O` strips, instead of an explicit runtime check routing premature process exit through the structured failure path.
+3. **`_extract_claude_stream_event_fields` / `_parse_claude_stream_json` parity (`scripts/_m2_helpers.py`):** Filtered `tool_use` / `tool_result` extraction by `evt_type` in `_extract_claude_stream_event_fields`, narrowing events returned by `_parse_claude_stream_json` relative to pre-refactor callers.
+4. **Failure diagnostic redaction (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`):** Emitted raw `p_fb` and raw `tool_results`/`tool_uses` lists on failure instead of sanitized allowlisted metadata.
+
+### 1. Invariant
+
+Kill-eligibility checks (`assistant` `tool_use` -> `user` non-error `tool_result`) must enforce unambiguous `tool_use_id -> tool_name` identity, runtime non-asserted liveness checks, and allowlisted/sanitized failure summaries without altering the event set parsed for existing callers.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Checked `_extract_claude_stream_event_fields`, `_parse_claude_stream_json`, `ClaudePrepareKillTracker`, `run_claude_kill_mid_task`, `run_claude_mcp_task`, and `_parse_codex_jsonl`. Updated `_extract_claude_stream_event_fields` to collect `tool_use`/`tool_result` blocks unconditionally across event types; updated `ClaudePrepareKillTracker` to track `tool_names_by_id` + `ambiguous_tool_use_ids` (disqualifying ID reuse in either collision order) and keep `evt_type == "assistant"` / `"user"` enforcement solely in `observe_line`. Replaced both `assert proc.stdout is not None` and `assert proc.poll() is None` with runtime checks (`proc.poll() is not None` breaks into the structured failure path without setting `saw_prepare=True`), and replaced raw `tool_uses`/`tool_results` failure text with `sanitize_json`-scrubbed allowlisted counts and `tool_names`. `_parse_codex_jsonl` and `run_claude_mcp_task` already inspect parsed tool results without `assert` liveness guards or unredacted payload dumps.
+- **`scripts/rehearse_m2.py`:** Updated `_verify_pending_fallback_seam` failure guard (`if p_fb.get("ok") is not True:`) to emit `sanitize_json(p_fb.get("error") if "error" in p_fb else {"ok": p_fb.get("ok")}, [(repo_x, "<REPO_X>"), (data_root, "<DATA_ROOT>")])` via explicit `raise AssertionError(...)` (safe under `python -O`). Checked remaining `rehearse_m2.py` assertions in Criterion 5 (`lines 2123-2131`, `2261-2295`); none dump raw MCP secrets/paths beyond structural field mismatches.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Runtime `if proc.poll() is not None: break` ensures an exited subprocess falls into the structured `if not saw_prepare:` cleanup path cleanly even under `python -O`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Harness driver fix only; zero store migrations, snapshots, or `src/` files touched. |
+| 3 | Old binaries, old data, version fences | fixed here | `_extract_claude_stream_event_fields` unconditionally emits `tool_use` and `tool_result` blocks across all event types, restoring full pre-refactor parity for `_parse_claude_stream_json` callers while keeping `ClaudePrepareKillTracker` strict on `"assistant"` / `"user"`. |
+| 4 | Every path to the same invariant | fixed here | Both `prepare_task -> Read` and `Read -> prepare_task` ID reuse directions add the colliding `tool_use_id` to `ambiguous_tool_use_ids` in `ClaudePrepareKillTracker`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Eliminated `assert proc.poll() is None` and `assert proc.stdout is not None` so cutoff/exit races always execute deterministic process wait/kill cleanup under any optimization flags. |
+| 6 | Authority, identity and scope | fixed here | `tool_use_id` now binds `tool_use_id -> tool_name` and permanently disqualifies ambiguous/reused/untyped IDs before allowing `saw_prepare = True`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Missing/non-string tool names on an ID mark that ID ambiguous; unparseable `tool_result` payloads or non-`assistant`/`user` events never arm kill (`False`). |
+| 8 | What actually left, and to whom | fixed here | `run_claude_kill_mid_task` failure diagnostics emit only `rc`, `events`, `tool_use_count`, sanitized `tool_names`, `tool_result_count`, and `tool_result_error_count` (no raw `tool_use_id` or `tool_results` content); `rehearse_m2.py` fallback failure emits `sanitize_json(error)` rather than raw `p_fb`. |
+| 9 | The world outside the daemon | holds | Runtime liveness checks (`proc.poll()`) and `sanitize_json` path replacements handle arbitrary host exits and workspace paths cleanly; live OpenRouter re-run currently hits external API credit exhaustion (`402`). |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`: `v9` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, synthetic controls covering both collision orders + non-assistant preservation + runtime exited-proc redaction + `4/4` killed mutants (`rc=1`), and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | `#731` addendum updates Lens 3, 8, and 11 statements and records exact `CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d` results and external OpenRouter `402` dry-run blocker honestly. |
+
+### Verification Summary (`CODE_SHA` `b6471949c6dc1c5b523bfc96174a04901aa5d63d`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (verified before & after).
+- **Task 9 Seal Scope (`.verification/task9-seal.json`, `334` files):** Differs solely on `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py` (exact current SHA-256 digests recorded in submission).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.29s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 118.45s (0:01:58)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`4/4` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies bi-directional `tool_use_id` collision rejection, non-`assistant` preservation in `_parse_claude_stream_json`, already-exited process failure routing + absence of raw `tool_use_id`/payload in diagnostic text, and `McpStdioClient` idempotent retry gating.
+  - `m_substring_init_plus_read`: **Killed (`rc=1`)**
+  - `m_skip_delivery_id_ok_payload_check`: **Killed (`rc=1`)**
+  - `m_retry_without_idempotency_key`: **Killed (`rc=1`)**
+  - `m_id_collision_allows_reuse`: **Killed (`rc=1`)**
+- **Live Native `--mode native --owner-approved` Status at `b6471949`:**
+  - **Blocked on external OpenRouter API credit limit (`402`):** `probe_o9_hosts.py` passed (`rcpt-sp4-o9-claude-openrouter-c3196174`), then `rehearse_m2.py` Criterion 1 failed with `API Error: 402 This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 123823`. Both `probe_o9_hosts.py` and `load_openrouter_settings_env` copy `CLAUDE_CODE_MAX_OUTPUT_TOKENS=524288` (`128000` requested) from user `~/.claude/settings.json`; a subsequent direct `claude.EXE` call with `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` succeeded (`rc=0`), confirming the block is strictly remaining OpenRouter key credits `< 128000` (prior pre-`#731` live Windows dry-run at `9e80c21a` passed cleanly).
+
+
