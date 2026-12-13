@@ -15,6 +15,7 @@ import scripts.rehearse_m2 as rehearse_m2
 from superbrain.adapters.os import os_adapters
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
+from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
 from superbrain.ports.skill_review import (
     O9ProbeKind,
     O9ProbeObservation,
@@ -33,7 +34,7 @@ def _setup_native_context_inputs(
     base_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    observer_channel_id: str = "observer.test.win32",
+    observer_channel_id: str = DEFAULT_OBSERVER_CHANNEL_ID,
     observed_offset_s: int = 0,
     receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
     auth_token: str = "sk-or-v1-remed-m2-native-0001",
