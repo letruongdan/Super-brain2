@@ -2,12 +2,12 @@
 
 - **Finding:** `F19` (P1 · Restoring Standard Windows Python `3.11.9` Full Gate + Seal Readiness)
 - **Owner:** `sp4-stream-e`
-- **Baseline:** `sp4_review_promotion` at `5187987ebe24dedd12d1af2e5c3e7c9682d6f832` (ledger `b9dc1e27`, sealed RED `9a6a49f5`, v1 seal `sha256:b95cf6581b5184b3efc7c9e5501613019d59e534ce1c881098e97130446b8b6b`)
+- **Baseline:** `sp4_review_promotion` at `5187987ebe24dedd12d1af2e5c3e7c9682d6f832` (ledger `b9dc1e27`, sealed RED `9a6a49f5`, v5 reseal `1c97f1db4605e9cd3574ae6affbefcc5daffb87f`, v5 seal `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784`)
 - **Owned / Edited Files:**
   - `src/superbrain/core/_json_parse.py` (`json_nesting_depth_exceeded`, pre-`json.loads` depth cap in `parse_json`)
   - `src/superbrain/adapters/harness/_strict_json.py` (pre-`json.loads` depth cap in `strict_json_loads`)
   - `scripts/gate.py` (`_loads_bounded_json` across preflight and `aggregate_partition_receipts`)
-  - Sealed test update requested via `[seal-update-request]`: `tests/adapters/test_durable.py` (`mypy.api.run` subprocess isolation)
+  - Joint-approved sealed test update (`#574`–`#576`, `#588`–`#590`): `tests/adapters/test_durable.py` (`mypy.api.run` subprocess isolation)
 
 ---
 
@@ -47,13 +47,13 @@ No test or runner step may mutate process-global interpreter limits (`sys.setrec
 - **Baseline RED (`5187987` / `9a6a49f5`):**
   - `mypy/main.py:88` permanently bumps `sys.setrecursionlimit(16384)` (`before: 1000 -> after: 16384`), causing `json.loads` on deep JSON in `test_gate_receipt.py:4757` and `test_sp4_review_input.py:4549` to overflow Windows Py `3.11.9`'s 2 MB C stack (`rc=-1073741571` / `0xC00000FD`), while passing isolated at `1000` (`4 passed in 1.48s`) and on Py `3.14.3` (`3 passed in 8.45s`).
   - Both `tests/architecture/test_gate_receipt.py` and `tests/adapters/test_durable.py` reside in the same CI `partition 2/6` (`shard 1` at `shards=4`, `shard 0` at `shards=1,2`), surviving CI only when `test_gate_receipt.py` runs earlier by weight.
-- **Static & Suite Checks (after final edits, `sp4-remediation-test-seal.v1.json` `sha256:b95cf658...` `ok: true` before & after):**
-  - `ruff check src/superbrain/core/_json_parse.py src/superbrain/adapters/harness/_strict_json.py scripts/gate.py` -> `All checks passed!` (`rc=0`)
-  - `mypy --strict src/superbrain/core/_json_parse.py src/superbrain/adapters/harness/_strict_json.py scripts/gate.py` -> `Success: no issues found in 3 source files` (`rc=0`)
+- **Static & Suite Checks (after v5 merge `1c97f1db`, v5 seal `sha256:b95680e71dfb488db5c4e1a230013182c63b8e5d8c340dca541c1069f00db784` `ok: true` before & after):**
+  - `ruff check src tests scripts` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict src tests scripts` -> `Success: no issues found in 674 source files` (`rc=0`)
   - `lint-imports` -> `Contracts: 2 kept, 0 broken.` (`361 files, 2583 dependencies`)
-  - `tests/architecture/test_gate_receipt.py` + `test_gate_time_budget.py` + `test_t9_ci_seal.py` + `test_imports.py` + `tests/contract/test_mcp_v2_schema.py` + `test_s2_r12_bounded_json_recursion_surrogates_and_dup_keys`:
-    - Python `3.14.3`: **`270 passed in 49.96s`** (`rc=0`)
-    - Python `3.11.9`: **`270 passed in 49.89s`** (`rc=0`)
+  - `tests/adapters/test_durable.py` + `tests/architecture/test_sp4_remed_e_gate_f19.py` + `tests/architecture/test_gate_receipt.py` + `test_gate_time_budget.py` + `test_t9_ci_seal.py` + `test_imports.py` + `tests/contract/test_mcp_v2_schema.py` + `test_s2_r12_bounded_json_recursion_surrogates_and_dup_keys` + `test_sp4_2_stage2_json_depth_and_duplicate_keys_fail_closed` (single-process sequential!):
+    - Python `3.14.3`: **`337 passed, 2 skipped in 87.66s`** (`rc=0`)
+    - Python `3.11.9`: **`337 passed, 2 skipped in 109.86s`** (`rc=0`)
 - **Isolated `test_durable.py` Subprocess Probe + Mutants (`$env:TEMP\sp4-e-probe\`):**
   - Probe (`test_durable.py` + `test_sp4_remed_e_gate_f19.py`): Py `3.14.3` `66 passed, 2 skipped in 12.65s`; Py `3.11.9` `66 passed, 2 skipped in 13.34s`; `ruff` + `mypy --strict src tests/adapters/test_durable.py` `rc=0`.
   - Mutant 1 (restore in-process `mypy.api.run`): killed `rc=1` by `test_sp4_remed_e_gate_f19.py` on Py `3.11.9`.
