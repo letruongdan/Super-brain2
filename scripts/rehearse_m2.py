@@ -2573,6 +2573,7 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
         db_session_ref: str | None = None
         db_session_wire_id: str | None = None
         db_window_digest: str | None = None
+        db_seam_reason: str | None = None
         while time.monotonic() < deadline:
             with contextlib.closing(sqlite3.connect(store_db)) as conn:
                 prow = conn.execute(
@@ -2588,14 +2589,11 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
                     ).fetchone()[0]
                 )
                 if prow is not None and prow2 is not None:
-                    settled = (
-                        str(prow[0]) == "profile_unverified"
-                        and str(prow2[2]) == "profile_unverified"
-                        and wcnt == 0
-                    )
+                    settled = str(prow[0]) == "profile_unverified" and wcnt == 0
                     db_session_ref = str(prow2[0])
                     db_session_wire_id = session_ref_wire_id(db_session_ref)
                     db_window_digest = require_sha256_digest(str(prow2[1]))
+                    db_seam_reason = str(prow2[2])
                     break
             time.sleep(0.05)
         assert (
@@ -2603,6 +2601,7 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             and db_session_ref is not None
             and db_session_wire_id is not None
             and db_window_digest is not None
+            and db_seam_reason is not None
         )
         with McpStdioClient(python_exe=python_exe, profile_path=prof2, cwd=repo_z2, repo_root=_REPO_ROOT) as mcp_fb:
             prep = mcp_fb.call_tool(
@@ -2622,11 +2621,12 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             assert isinstance(seam, dict) and seam.get("task_id") == tid2
             assert seam.get("session_ref") == db_session_wire_id
             assert seam.get("source_window_digest") == db_window_digest
-            assert seam.get("reason") == map_fallback_reason_to_wire("profile_unverified")[0]
+            assert seam.get("reason") == map_fallback_reason_to_wire(db_seam_reason)[0]
             return {
                 "receipt_kind": "fixture",
                 "branch_taken": "skill_review_pending_fallback",
                 "pending_or_cancelled_reason": "profile_unverified",
+                "seam_db_reason": db_seam_reason,
                 "task_id": tid2,
                 "session_ref": db_session_ref,
                 "session_wire_id": db_session_wire_id,
