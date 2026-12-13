@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import math
 import os
 import secrets
+import shutil
 import sys
+import threading
+import weakref
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -175,12 +180,10 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
         return False
     if target_path.exists():
-        if not is_pinned_regular_file(target_path):
-            return False
         try:
-            if target_path.read_bytes() == payload:
-                return True
-        except OSError:
+            _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
+            return cur == payload
+        except BrainError:
             return False
     tmp_path = target_path.parent / f".{target_path.name}.{secrets.token_hex(6)}.tmp"
     try:
@@ -195,20 +198,20 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
         finally:
             os.close(fd)
         os.replace(tmp_path, target_path)
-    except OSError:
+        _, verified_bytes = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
+        return digest_bytes(verified_bytes) == digest_bytes(payload)
+    except (BrainError, OSError):
         with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
         return False
-    return is_pinned_regular_file(target_path) and digest_bytes(target_path.read_bytes()) == digest_bytes(payload)
 
 
 def _build_openrouter_claude_settings_bytes(fp: ReviewProfileFingerprint) -> bytes | None:
     settings_path = Path.home() / ".claude" / "settings.json"
-    if not is_pinned_regular_file(settings_path):
-        return None
     try:
-        parsed = strict_json_loads(settings_path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        _, raw_bytes = resolve_pinned_file_and_bytes(settings_path, error_msg="invalid settings.json")
+        parsed = strict_json_loads(raw_bytes.decode("utf-8"))
+    except (BrainError, OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(parsed, Mapping) or not isinstance(parsed.get("env"), Mapping):
         return None
@@ -237,16 +240,14 @@ def _resolve_rooted_placeholder_path(token: str) -> Path | None:
     try:
         if token == "<REPO_VENV_PYTHON>":
             return Path(sys.executable)
-        if token.startswith("<REPO_ROOT>/"):
-            rel = token[len("<REPO_ROOT>/") :]
-            repo_root = Path(__file__).resolve().parents[4]
-            cand = (repo_root / rel).resolve()
-            return cand if cand.is_relative_to(repo_root.resolve()) else None
-        if token.startswith("<USER_HOME>/"):
-            rel = token[len("<USER_HOME>/") :]
-            home_dir = Path.home().resolve()
-            cand = (home_dir / rel).resolve()
-            return cand if cand.is_relative_to(home_dir) else None
+        roots = (
+            ("<REPO_ROOT>/", Path(__file__).resolve().parents[4]),
+            ("<USER_HOME>/", Path.home().resolve()),
+        )
+        for prefix, base in roots:
+            if token.startswith(prefix):
+                cand = (base / token[len(prefix) :]).resolve()
+                return cand if cand.is_relative_to(base.resolve()) else None
     except (OSError, RuntimeError):
         return None
     return None
@@ -270,96 +271,244 @@ def resolve_pinned_receipt_executable(command_argv: tuple[str, ...]) -> Path | N
     return exe_res if is_pinned_regular_file(exe_res) else None
 
 
-def resolve_o9_runtime_command_argv(
+@dataclass(frozen=True)
+class O9PreparedRuntimeSpec:
+    """In-memory digest-verified O9 runtime specification ready for probe and isolated staging."""
+
+    exe_res: Path
+    exe_sha: str
+    tokens: tuple[str, ...]
+    staged_items: tuple[tuple[int, str, bytes, str], ...]
+
+
+_STAGE_LOCK = threading.Lock()
+_LIVE_O9_STAGE_DIRS: set[Path] = set()
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = k32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 5
+        try:
+            code = ctypes.c_ulong(0)
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def release_o9_stage_dir(stage_dir: Path) -> None:
+    """Deterministically remove a per-resolution O9 staging directory and unregister it."""
+    with _STAGE_LOCK:
+        _LIVE_O9_STAGE_DIRS.discard(stage_dir)
+    if stage_dir.exists() and not is_reparse_or_symlink(stage_dir):
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def attach_o9_stage_cleanup(owner: object, stage_dir: Path | None) -> None:
+    """Bind deterministic cleanup of ``stage_dir`` to ``owner`` lifetime."""
+    if stage_dir is not None:
+        weakref.finalize(owner, release_o9_stage_dir, stage_dir)
+
+
+def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
+    """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
+    if not is_valid_non_symlink_dir(stage_root):
+        return
+    try:
+        entries = list(stage_root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith("res-") or is_reparse_or_symlink(entry) or not entry.is_dir():
+            continue
+        with _STAGE_LOCK:
+            if entry in _LIVE_O9_STAGE_DIRS:
+                continue
+        pid_file = entry / ".owner.pid"
+        alive = False
+        if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
+            try:
+                pid_val = int(pid_file.read_text(encoding="utf-8").strip())
+                alive = pid_val != os.getpid() and _pid_is_alive(pid_val)
+            except (OSError, ValueError):
+                alive = False
+        if not alive:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
+    """Create a private per-resolution staging directory inside ``stage_root``."""
+    if not _ensure_non_symlink_stage_dir(stage_root):
+        return None
+    prune_stale_o9_stage_dirs(stage_root)
+    cand = stage_root / f"res-{os.getpid()}-{secrets.token_hex(6)}"
+    try:
+        cand.mkdir(parents=False, exist_ok=False)
+        (cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        shutil.rmtree(cand, ignore_errors=True)
+        return None
+    if not is_valid_non_symlink_dir(cand):
+        shutil.rmtree(cand, ignore_errors=True)
+        return None
+    with _STAGE_LOCK:
+        _LIVE_O9_STAGE_DIRS.add(cand)
+    return cand
+
+
+def _match_profile_config_digest_iso(
     fp: ReviewProfileFingerprint,
     *,
-    stage_dir: Path,
-) -> tuple[str, ...] | None:
-    """Materialize concrete O9 runtime argv and validate config digest/recipient binding."""
-    exe_res = resolve_pinned_receipt_executable(fp.command_argv)
-    if exe_res is None:
+    command_argv: tuple[str, ...],
+    exe_res: Path,
+    exe_sha: str,
+    settings_bytes_list: tuple[bytes, ...],
+    mcp_bytes_list: tuple[bytes, ...],
+) -> bool | None:
+    for cand_iso in (True, False):
+        try:
+            dig = derive_profile_config_digest(
+                harness_id=fp.harness_id,
+                command_argv=command_argv,
+                executable_path=exe_res,
+                executable_sha256=exe_sha,
+                settings_bytes_list=settings_bytes_list,
+                mcp_config_bytes_list=mcp_bytes_list,
+                use_isolated_home_placeholders=cand_iso,
+            )
+        except BrainError:
+            continue
+        if dig == fp.profile_config_digest:
+            return cand_iso
+    return None
+
+
+def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpec | None:
+    """Verify O9 executable, source config, and digest before probing or writing any staging files."""
+    exe_path = resolve_pinned_receipt_executable(fp.command_argv)
+    if exe_path is None:
         return None
+    try:
+        exe_res, exe_bytes = resolve_pinned_file_and_bytes(exe_path, error_msg="invalid receipt executable")
+    except BrainError:
+        return None
+    exe_sha = digest_bytes(exe_bytes)
     tokens = list(fp.command_argv)
     tokens[0] = str(exe_res)
     has_cfg_or_placeholder = any(is_placeholder_argv_token(t) for t in fp.command_argv)
+    staged_items: list[tuple[int, str, bytes, str]] = []
     settings_bytes_list: list[bytes] = []
     mcp_bytes_list: list[bytes] = []
+    digest_tokens = list(tokens)
     idx = 1
     while idx < len(tokens):
         tok = tokens[idx]
         prev = tokens[idx - 1]
         if tok == "<ISOLATED_SETTINGS_JSON>" or tok.startswith("--settings=<ISOLATED_SETTINGS_JSON>"):
             s_bytes = _build_openrouter_claude_settings_bytes(fp)
-            s_path = stage_dir / "settings.json"
-            if s_bytes is None or not _stage_pinned_regular_file(s_path, s_bytes):
+            if s_bytes is None:
                 return None
-            tokens[idx] = str(s_path) if tok == "<ISOLATED_SETTINGS_JSON>" else f"--settings={s_path}"
+            prefix = "" if tok == "<ISOLATED_SETTINGS_JSON>" else "--settings="
+            staged_items.append((idx, "settings.json", s_bytes, prefix))
             settings_bytes_list.append(s_bytes)
+            digest_tokens[idx] = f"{prefix}staged-settings.json"
             has_cfg_or_placeholder = True
         elif tok == "<EMPTY_MCP_JSON>" or tok.startswith("--mcp-config=<EMPTY_MCP_JSON>"):
             m_bytes = b'{"mcpServers":{}}'
-            m_path = stage_dir / "empty_mcp.json"
-            if not _stage_pinned_regular_file(m_path, m_bytes):
-                return None
-            tokens[idx] = str(m_path) if tok == "<EMPTY_MCP_JSON>" else f"--mcp-config={m_path}"
+            prefix = "" if tok == "<EMPTY_MCP_JSON>" else "--mcp-config="
+            staged_items.append((idx, "empty_mcp.json", m_bytes, prefix))
             mcp_bytes_list.append(m_bytes)
+            digest_tokens[idx] = f"{prefix}staged-empty-mcp.json"
             has_cfg_or_placeholder = True
         elif is_placeholder_argv_token(tok):
             resolved_p = _resolve_rooted_placeholder_path(tok)
             if resolved_p is None or not is_pinned_regular_file(resolved_p):
                 return None
-            tokens[idx] = str(resolved_p.resolve(strict=True))
+            res_tok = str(resolved_p.resolve(strict=True))
+            tokens[idx] = res_tok
+            digest_tokens[idx] = res_tok
             has_cfg_or_placeholder = True
-        elif prev == "--settings" or tok.startswith("--settings="):
-            raw_p = Path(tok if prev == "--settings" else tok.split("=", 1)[1])
+        elif (prev == "--settings" or tok.startswith("--settings=")) or (
+            prev == "--mcp-config" or tok.startswith("--mcp-config=")
+        ):
+            is_settings = prev == "--settings" or tok.startswith("--settings=")
+            raw_p = Path(tok if "=" not in tok else tok.split("=", 1)[1])
             try:
-                _, raw_b = resolve_pinned_file_and_bytes(raw_p, error_msg="invalid --settings")
+                res_p, raw_b = resolve_pinned_file_and_bytes(raw_p, error_msg="invalid cli config")
             except BrainError:
                 return None
-            if check_settings_file_binding(raw_p, fp, raw_bytes=raw_b) is not None:
+            err = (
+                check_settings_file_binding(res_p, fp, raw_bytes=raw_b)
+                if is_settings
+                else check_mcp_config_bytes_and_path(res_p, None, raw_bytes=raw_b)
+            )
+            if err is not None:
                 return None
-            settings_bytes_list.append(raw_b)
-            has_cfg_or_placeholder = True
-        elif prev == "--mcp-config" or tok.startswith("--mcp-config="):
-            raw_p = Path(tok if prev == "--mcp-config" else tok.split("=", 1)[1])
-            try:
-                _, raw_b = resolve_pinned_file_and_bytes(raw_p, error_msg="invalid --mcp-config")
-            except BrainError:
-                return None
-            if check_mcp_config_bytes_and_path(raw_p, None, raw_bytes=raw_b) is not None:
-                return None
-            mcp_bytes_list.append(raw_b)
+            (settings_bytes_list if is_settings else mcp_bytes_list).append(raw_b)
             has_cfg_or_placeholder = True
         idx += 1
 
-    concrete_argv = tuple(tokens)
-    if not match_receipt_command_argv(fp.command_argv, concrete_argv):
+    if has_cfg_or_placeholder and (
+        _match_profile_config_digest_iso(
+            fp,
+            command_argv=tuple(digest_tokens),
+            exe_res=exe_res,
+            exe_sha=exe_sha,
+            settings_bytes_list=tuple(settings_bytes_list),
+            mcp_bytes_list=tuple(mcp_bytes_list),
+        )
+        is None
+    ):
         return None
-    if has_cfg_or_placeholder:
-        try:
-            exe_sha = digest_bytes(exe_res.read_bytes())
-        except OSError:
+    return O9PreparedRuntimeSpec(
+        exe_res=exe_res,
+        exe_sha=exe_sha,
+        tokens=tuple(tokens),
+        staged_items=tuple(staged_items),
+    )
+
+
+def materialize_o9_runtime_command_argv(
+    fp: ReviewProfileFingerprint,
+    spec: O9PreparedRuntimeSpec,
+    *,
+    stage_dir: Path | None,
+) -> tuple[str, ...] | None:
+    """Stage isolated O9 config files inside ``stage_dir`` for a pre-verified ``O9PreparedRuntimeSpec``."""
+    tokens = list(spec.tokens)
+    if spec.staged_items:
+        if stage_dir is None:
             return None
-        matched_digest = False
-        for use_iso in (True, False):
-            try:
-                cand_dig = derive_profile_config_digest(
-                    harness_id=fp.harness_id,
-                    command_argv=concrete_argv,
-                    executable_path=exe_res,
-                    executable_sha256=exe_sha,
-                    settings_bytes_list=tuple(settings_bytes_list),
-                    mcp_config_bytes_list=tuple(mcp_bytes_list),
-                    use_isolated_home_placeholders=use_iso,
-                )
-            except BrainError:
-                continue
-            if cand_dig == fp.profile_config_digest:
-                matched_digest = True
-                break
-        if not matched_digest:
-            return None
-    return concrete_argv
+        for idx, filename, payload, prefix in spec.staged_items:
+            target = stage_dir / filename
+            if not _stage_pinned_regular_file(target, payload):
+                return None
+            tokens[idx] = f"{prefix}{target}"
+    concrete_argv = tuple(tokens)
+    return concrete_argv if match_receipt_command_argv(fp.command_argv, concrete_argv) else None
+
+
+def resolve_o9_runtime_command_argv(
+    fp: ReviewProfileFingerprint,
+    *,
+    stage_dir: Path,
+) -> tuple[str, ...] | None:
+    """Verify O9 config digest first, then materialize concrete runtime argv inside ``stage_dir``."""
+    spec = verify_o9_runtime_spec(fp)
+    if spec is None:
+        return None
+    return materialize_o9_runtime_command_argv(fp, spec, stage_dir=stage_dir)
 
 
 def build_default_o9_profile_binding(
@@ -369,42 +518,29 @@ def build_default_o9_profile_binding(
     """Construct a sealed ``AuthorizedProfileBinding`` for concrete O9 daemon execution, or ``None``."""
     if not fingerprint.command_argv or any(is_placeholder_argv_token(t) for t in fingerprint.command_argv):
         return None
-    exe_path = Path(fingerprint.command_argv[0])
-    if not is_pinned_regular_file(exe_path):
-        return None
     try:
-        exe_res = exe_path.resolve(strict=True)
-        exe_sha = digest_bytes(exe_res.read_bytes())
+        exe_res, exe_raw = resolve_pinned_file_and_bytes(
+            Path(fingerprint.command_argv[0]), error_msg="invalid executable"
+        )
+        exe_sha = digest_bytes(exe_raw)
         pinned_files: list[tuple[Path, str]] = [(exe_res, exe_sha)]
         settings_bytes: list[bytes] = []
         mcp_bytes: list[bytes] = []
-        for s_arg in cli_flag_values(fingerprint.command_argv, ("--settings",)):
-            s_res, s_raw = resolve_pinned_file_and_bytes(Path(s_arg), error_msg="invalid --settings")
-            pinned_files.append((s_res, digest_bytes(s_raw)))
-            settings_bytes.append(s_raw)
-        for m_arg in cli_flag_values(fingerprint.command_argv, ("--mcp-config",)):
-            m_res, m_raw = resolve_pinned_file_and_bytes(Path(m_arg), error_msg="invalid --mcp-config")
-            pinned_files.append((m_res, digest_bytes(m_raw)))
-            mcp_bytes.append(m_raw)
-    except (BrainError, OSError):
+        for flag, dest in (("--settings", settings_bytes), ("--mcp-config", mcp_bytes)):
+            for arg in cli_flag_values(fingerprint.command_argv, (flag,)):
+                cfg_res, cfg_raw = resolve_pinned_file_and_bytes(Path(arg), error_msg=f"invalid {flag}")
+                pinned_files.append((cfg_res, digest_bytes(cfg_raw)))
+                dest.append(cfg_raw)
+    except BrainError:
         return None
-    use_iso: bool | None = None
-    for cand_iso in (True, False):
-        try:
-            dig = derive_profile_config_digest(
-                harness_id=fingerprint.harness_id,
-                command_argv=fingerprint.command_argv,
-                executable_path=exe_res,
-                executable_sha256=exe_sha,
-                settings_bytes_list=tuple(settings_bytes),
-                mcp_config_bytes_list=tuple(mcp_bytes),
-                use_isolated_home_placeholders=cand_iso,
-            )
-        except BrainError:
-            continue
-        if dig == fingerprint.profile_config_digest:
-            use_iso = cand_iso
-            break
+    use_iso = _match_profile_config_digest_iso(
+        fingerprint,
+        command_argv=fingerprint.command_argv,
+        exe_res=exe_res,
+        exe_sha=exe_sha,
+        settings_bytes_list=tuple(settings_bytes),
+        mcp_bytes_list=tuple(mcp_bytes),
+    )
     if use_iso is None:
         return None
     try:
@@ -443,12 +579,19 @@ def _format_runtime_review_prompt(harness_id: str, prompt_text: str) -> str:
 
 
 __all__ = [
+    "O9PreparedRuntimeSpec",
     "REQUIRED_O9_PROBES",
     "_format_runtime_review_prompt",
     "_is_valid_win32_deadline_detail",
     "_parse_utc_iso",
+    "attach_o9_stage_cleanup",
     "build_default_o9_profile_binding",
+    "materialize_o9_runtime_command_argv",
+    "prepare_exclusive_o9_stage_dir",
+    "prune_stale_o9_stage_dirs",
+    "release_o9_stage_dir",
     "resolve_o9_runtime_command_argv",
     "resolve_pinned_receipt_executable",
+    "verify_o9_runtime_spec",
     "verify_review_host_receipt",
 ]

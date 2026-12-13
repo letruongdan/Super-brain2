@@ -110,11 +110,14 @@ def default_review_profile_resolver(
     probe_host_version: bool = True,
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None:
-    """Resolve verified native O9 host receipt & concrete runtime fingerprint, failing closed before probing."""
+    """Resolve verified native O9 host receipt & concrete runtime fingerprint, verifying digests before probing."""
     from superbrain.adapters.harness import host_version as host_version_mod
     from superbrain.adapters.harness._receipt_verify import (
-        resolve_o9_runtime_command_argv,
-        resolve_pinned_receipt_executable,
+        attach_o9_stage_cleanup,
+        materialize_o9_runtime_command_argv,
+        prepare_exclusive_o9_stage_dir,
+        release_o9_stage_dir,
+        verify_o9_runtime_spec,
         verify_review_host_receipt,
     )
     from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
@@ -159,34 +162,44 @@ def default_review_profile_resolver(
     live_os = current_platform_name()
     if live_os != rcpt.fingerprint.os_name or harness_id not in ("claude-code", "codex"):
         return None
-    exe_resolved = resolve_pinned_receipt_executable(rcpt.fingerprint.command_argv)
-    if exe_resolved is None:
+    spec = verify_o9_runtime_spec(rcpt.fingerprint)
+    if spec is None:
         return None
+
     if probe_host_version:
         probe_fn = host_version_mod.probe_installed_host_version
         params = inspect.signature(probe_fn).parameters
-        accepts_exe = "executable_path" in params or any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-        )
-        live_ver = probe_fn(harness_id, executable_path=exe_resolved) if accepts_exe else probe_fn(harness_id)
+        has_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kw: dict[str, object] = {}
+        if has_varkw or "executable_path" in params:
+            kw["executable_path"] = spec.exe_res
+        if has_varkw or "expected_sha256" in params:
+            kw["expected_sha256"] = spec.exe_sha
+        if has_varkw or "timeout_s" in params:
+            kw["timeout_s"] = 2.0
+        live_ver = probe_fn(harness_id, **kw)  # type: ignore[arg-type]
         if not live_ver or live_ver != rcpt.fingerprint.host_version:
             return None
     else:
         live_ver = rcpt.fingerprint.host_version
 
-    review_run_root = rt.root.root / "review_run"
-    if not is_valid_non_symlink_dir(rt.root.root) or is_reparse_or_symlink(review_run_root):
-        return None
-    try:
-        review_run_root.mkdir(parents=False, exist_ok=True)
-    except OSError:
-        return None
-    if not is_valid_non_symlink_dir(review_run_root):
-        return None
-    concrete_argv = resolve_o9_runtime_command_argv(
-        rcpt.fingerprint, stage_dir=review_run_root / "_o9_profile"
-    )
+    stage_subdir: Path | None = None
+    if spec.staged_items:
+        review_run_root = rt.root.root / "review_run"
+        if not is_valid_non_symlink_dir(rt.root.root) or is_reparse_or_symlink(review_run_root):
+            return None
+        try:
+            review_run_root.mkdir(parents=False, exist_ok=True)
+        except OSError:
+            return None
+        stage_subdir = prepare_exclusive_o9_stage_dir(review_run_root / "_o9_profile")
+        if stage_subdir is None:
+            return None
+
+    concrete_argv = materialize_o9_runtime_command_argv(rcpt.fingerprint, spec, stage_dir=stage_subdir)
     if concrete_argv is None:
+        if stage_subdir is not None:
+            release_o9_stage_dir(stage_subdir)
         return None
     live_fp = ReviewProfileFingerprint(
         os_name=live_os,
@@ -196,6 +209,7 @@ def default_review_profile_resolver(
         profile_config_digest=rcpt.fingerprint.profile_config_digest,
         recipient_profile=rcpt.fingerprint.recipient_profile,
     )
+    attach_o9_stage_cleanup(live_fp, stage_subdir)
     return rcpt, live_fp
 
 

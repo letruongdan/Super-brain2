@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import re
@@ -9,9 +10,17 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
+from superbrain.adapters.os._o9_platform import (
+    lookup_platform_env_value,
+    reject_win32_case_duplicate_keys,
+)
+from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core._kernel_base import OPAQUE_ID_RE
+from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError
 
 __all__ = [
     "find_host_executable",
@@ -28,14 +37,13 @@ _WIN32_RUNTIME_KEYS = (
     "SYSTEMROOT",
     "WINDIR",
     "COMSPEC",
-    "PATH",
     "PATHEXT",
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
     "OS",
     "SYSTEMDRIVE",
 )
-_POSIX_RUNTIME_KEYS = ("PATH", "LANG", "LC_ALL")
+_POSIX_RUNTIME_KEYS = ("LANG", "LC_ALL")
 
 
 def _is_link_or_non_regular(path: Path) -> bool:
@@ -81,21 +89,28 @@ def _is_pinned_regular_exe(path: Path) -> bool:
     return os.access(path, os.X_OK)
 
 
-def _lookup_env_ci(key: str) -> str | None:
-    if sys.platform != "win32":
-        return os.environ.get(key)
-    upper = key.upper()
-    matches = [v for k, v in os.environ.items() if k.upper() == upper]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _build_isolated_probe_env(probe_home: Path, probe_scratch: Path) -> dict[str, str]:
-    env: dict[str, str] = {}
-    runtime_keys = _WIN32_RUNTIME_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_KEYS
-    for key in runtime_keys:
-        val = _lookup_env_ci(key)
-        if val is not None and "\x00" not in val:
-            env[key] = val
+def _build_isolated_probe_env(probe_home: Path, probe_scratch: Path) -> dict[str, str] | None:
+    try:
+        reject_win32_case_duplicate_keys(os.environ)
+        env: dict[str, str] = {}
+        runtime_keys = _WIN32_RUNTIME_KEYS if sys.platform == "win32" else _POSIX_RUNTIME_KEYS
+        for key in runtime_keys:
+            val = lookup_platform_env_value(os.environ, key)
+            if val is not None and "\x00" not in val:
+                env[key] = val
+    except BrainError:
+        return None
+    if sys.platform == "win32":
+        sys_root_raw = env.get("SYSTEMROOT") or env.get("WINDIR")
+        path_dirs: list[str] = []
+        if sys_root_raw:
+            sys_root = Path(sys_root_raw)
+            for cand in (sys_root / "System32", sys_root):
+                if _is_non_symlink_dir_tree(cand):
+                    path_dirs.append(str(cand))
+        env["PATH"] = os.pathsep.join(path_dirs)
+    else:
+        env["PATH"] = "/usr/bin:/bin"
     home_subdirs = {
         "HOME": probe_home,
         "USERPROFILE": probe_home,
@@ -173,8 +188,79 @@ def probe_windows_codex_appx_version() -> str | None:
     return None
 
 
-def run_host_version_command(exe: Path, *, timeout_s: float = 2.0) -> str | None:
-    """Run ``<exe> --version`` in an isolated env/data-root/cwd with OS window-suppression flags."""
+@contextlib.contextmanager
+def _pinned_exe_probe_handle(
+    resolved_exe: Path,
+    expected_sha256: str | None,
+) -> Iterator[bool]:
+    if sys.platform == "win32":
+        from superbrain.adapters.harness._scratch_win32 import (
+            USE_WIN32_HANDLES,
+            win_close_handle,
+            win_open_pinned_readonly_file,
+            win_physical_id_or_raise,
+            win_read_handle_bytes,
+            win_stat_physical_id,
+        )
+
+        if USE_WIN32_HANDLES:
+            try:
+                handle = win_open_pinned_readonly_file(resolved_exe)
+            except BrainError:
+                yield False
+                return
+            try:
+                stat_id = win_stat_physical_id(resolved_exe)
+                handle_id = win_physical_id_or_raise(handle, resolved_exe)
+                if handle_id != stat_id or handle_id.is_link or handle_id.is_dir:
+                    yield False
+                    return
+                if expected_sha256 is not None:
+                    raw = win_read_handle_bytes(handle)
+                    if digest_bytes(raw) != expected_sha256:
+                        yield False
+                        return
+                yield True
+            except (BrainError, OSError):
+                yield False
+            finally:
+                win_close_handle(handle)
+            return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(resolved_exe, flags)
+    except OSError:
+        yield False
+        return
+    try:
+        st_fd = os.fstat(fd)
+        st_path = os.lstat(resolved_exe)
+        if not stat.S_ISREG(st_fd.st_mode) or (st_fd.st_dev, st_fd.st_ino) != (st_path.st_dev, st_path.st_ino):
+            yield False
+            return
+        phys = stat_physical_identity(resolved_exe)
+        if phys is None or phys.is_link:
+            yield False
+            return
+        if expected_sha256 is not None:
+            with os.fdopen(os.dup(fd), "rb", closefd=True) as fh:
+                if digest_bytes(fh.read()) != expected_sha256:
+                    yield False
+                    return
+        yield True
+    except OSError:
+        yield False
+    finally:
+        os.close(fd)
+
+
+def run_host_version_command(
+    exe: Path,
+    *,
+    timeout_s: float = 2.0,
+    expected_sha256: str | None = None,
+) -> str | None:
+    """Run ``<exe> --version`` in an isolated env/data-root/cwd with pinned exe lock and OS window flags."""
     if isinstance(timeout_s, bool) or not math.isfinite(timeout_s) or timeout_s <= 0:
         return None
     if not _is_pinned_regular_exe(exe):
@@ -187,34 +273,39 @@ def run_host_version_command(exe: Path, *, timeout_s: float = 2.0) -> str | None
         return None
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        with tempfile.TemporaryDirectory(prefix="sp4-ver-probe-") as tmp_dir:
-            probe_root = Path(tmp_dir)
-            if not _is_non_symlink_dir_tree(probe_root):
+        with _pinned_exe_probe_handle(resolved_exe, expected_sha256) as pinned_ok:
+            if not pinned_ok:
                 return None
-            probe_root_res = probe_root.resolve(strict=True)
-            if not _is_non_symlink_dir_tree(probe_root_res):
-                return None
-            probe_cwd = probe_root_res / "cwd"
-            probe_scratch = probe_root_res / "scratch"
-            probe_home = probe_root_res / "home"
-            probe_cwd.mkdir(parents=False, exist_ok=False)
-            probe_scratch.mkdir(parents=False, exist_ok=False)
-            probe_home.mkdir(parents=False, exist_ok=False)
-            isolated_env = _build_isolated_probe_env(probe_home, probe_scratch)
-            proc = subprocess.run(
-                [str(resolved_exe), "--version"],
-                cwd=str(probe_cwd),
-                env=isolated_env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
-                check=False,
-                shell=False,
-                creationflags=flags,
-            )
+            with tempfile.TemporaryDirectory(prefix="sp4-ver-probe-") as tmp_dir:
+                probe_root = Path(tmp_dir)
+                if not _is_non_symlink_dir_tree(probe_root):
+                    return None
+                probe_root_res = probe_root.resolve(strict=True)
+                if not _is_non_symlink_dir_tree(probe_root_res):
+                    return None
+                probe_cwd = probe_root_res / "cwd"
+                probe_scratch = probe_root_res / "scratch"
+                probe_home = probe_root_res / "home"
+                probe_cwd.mkdir(parents=False, exist_ok=False)
+                probe_scratch.mkdir(parents=False, exist_ok=False)
+                probe_home.mkdir(parents=False, exist_ok=False)
+                isolated_env = _build_isolated_probe_env(probe_home, probe_scratch)
+                if isolated_env is None:
+                    return None
+                proc = subprocess.run(
+                    [str(resolved_exe), "--version"],
+                    cwd=str(probe_cwd),
+                    env=isolated_env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout_s,
+                    check=False,
+                    shell=False,
+                    creationflags=flags,
+                )
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:

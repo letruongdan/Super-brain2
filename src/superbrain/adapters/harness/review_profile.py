@@ -244,8 +244,10 @@ class GuardedReviewRunner:
             return _refusal_result("host_os_mismatch")
         if not is_win32_host():
             return _refusal_result("job_containment_unavailable", verdict)
-        if validate_invocation_input_dir_scope(request.input_dir, request.scratch_dir) is None:
+        scope_pair = validate_invocation_input_dir_scope(request.input_dir, request.scratch_dir)
+        if scope_pair is None:
             return _refusal_result("unsafe_input_dir", verdict)
+        scoped_input, scoped_scratch = scope_pair
 
         use_iso = bool(self._profile_binding is not None and self._profile_binding.isolate_scratch_home)
         binding_err = verify_runtime_executable_and_binding(
@@ -259,16 +261,24 @@ class GuardedReviewRunner:
         if binding_err is not None:
             return _refusal_result(binding_err)
 
-        with open_pinned_scratch_dir(request.scratch_dir) as scratch_pin:
+        with open_pinned_scratch_dir(scoped_scratch) as scratch_pin:
             if not scratch_pin.acquire_run_lock():
                 return _refusal_result("scratch_dir_busy", verdict)
             pinned_scratch = scratch_pin.resolved_path
+            if pinned_scratch != scoped_scratch or not scratch_pin.verify_path_matches(request.scratch_dir):
+                return _refusal_result("unsafe_output_path", verdict)
             with contextlib.ExitStack() as input_stack:
                 try:
                     pinned_input, input_phys = pin_non_symlink_dir_in_stack(
-                        request.input_dir, input_stack, failure_reason="unsafe_input_dir"
+                        scoped_input, input_stack, failure_reason="unsafe_input_dir"
                     )
-                except BrainError:
+                    if (
+                        pinned_input != scoped_input
+                        or request.input_dir.resolve(strict=True) != pinned_input
+                        or not pinned_input.is_relative_to(pinned_scratch.parent)
+                    ):
+                        return _refusal_result("unsafe_input_dir", verdict)
+                except (BrainError, OSError):
                     return _refusal_result("unsafe_input_dir", verdict)
                 if not verify_pinned_input_dir_identity(
                     request.input_dir,
@@ -386,6 +396,11 @@ class GuardedReviewRunner:
                 return res, None, False, ""
 
             def _invoke_spawn() -> tuple[ReviewRunResult | None, int | None, bool, str]:
+                stdin_prompt = (
+                    _format_runtime_review_prompt(current_fingerprint.harness_id, request.prompt_text)
+                    if self._custom_spawn_fn is None
+                    else request.prompt_text
+                )
                 if not verify_pinned_input_dir_identity(
                     request.input_dir,
                     pinned_input,
@@ -396,15 +411,12 @@ class GuardedReviewRunner:
                     return _early("unsafe_input_dir")
                 if request.prelaunch_gate is not None:
                     try:
-                        gate_ok = bool(request.prelaunch_gate())
+                        gate_res = request.prelaunch_gate()
                     except BrainError:
                         return _early("prelaunch_gate_blocked")
-                    if not gate_ok:
+                    if gate_res is not True:
                         return _early("prelaunch_gate_blocked")
                 if self._custom_spawn_fn is None:
-                    stdin_prompt = _format_runtime_review_prompt(
-                        current_fingerprint.harness_id, request.prompt_text
-                    )
                     run_res = spawn_bounded_process_observed(
                         current_fingerprint.command_argv,
                         cwd=pinned_input,
@@ -434,12 +446,7 @@ class GuardedReviewRunner:
             if self._profile_binding is not None:
                 spawn_entered = False
                 extra_pins = tuple(
-                    p
-                    for p in (
-                        owned_iso.source_pinned_file if owned_iso is not None else None,
-                        owned_iso.staged_pinned_file if owned_iso is not None else None,
-                    )
-                    if p is not None
+                    p for p in ((owned_iso.source_pinned_file, owned_iso.staged_pinned_file) if owned_iso else ()) if p
                 )
                 try:
                     pin_fn = (
@@ -464,17 +471,12 @@ class GuardedReviewRunner:
                         early_res, exit_code, timed_out, stdout_text = _invoke_spawn()
                 except BrainError as exc:
                     if not spawn_entered:
-                        allowed_reasons = {
-                            "profile_binding_mismatch",
-                            "unverified_profile_binding",
-                            "unpinned_executable",
-                            "executable_digest_mismatch",
-                            "pinned_config_drifted",
-                            "recipient_env_mismatch",
+                        allowed = frozenset({
+                            "profile_binding_mismatch", "unverified_profile_binding", "unpinned_executable",
+                            "executable_digest_mismatch", "pinned_config_drifted", "recipient_env_mismatch",
                             "unsafe_input_dir",
-                        }
-                        fail_reason = exc.message if exc.message in allowed_reasons else "executable_digest_mismatch"
-                        return _refusal_result(fail_reason)
+                        })
+                        return _refusal_result(exc.message if exc.message in allowed else "executable_digest_mismatch")
                     raise
             else:
                 early_res, exit_code, timed_out, stdout_text = _invoke_spawn()

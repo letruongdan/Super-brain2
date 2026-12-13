@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -11,7 +13,14 @@ from superbrain.adapters.harness._scratch_pin import (
     is_valid_non_symlink_dir,
     strict_json_loads,
 )
-from superbrain.adapters.harness._scratch_win32 import USE_WIN32_HANDLES, win_stat_physical_id
+from superbrain.adapters.harness._scratch_win32 import (
+    USE_WIN32_HANDLES,
+    win_close_handle,
+    win_open_pinned_readonly_file,
+    win_physical_id_or_raise,
+    win_read_handle_bytes,
+    win_stat_physical_id,
+)
 from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -442,16 +451,39 @@ def extract_expected_claude_model(
 
 
 def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Path, bytes]:
-    """Resolve a pinned regular non-symlink file and read its raw bytes, raising ``BrainError`` on error."""
+    """Resolve a pinned regular non-symlink file and read bytes via pinned handle without path-swap TOCTOU."""
     if not is_pinned_regular_file(raw_path):
         raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
     try:
         resolved = raw_path.resolve(strict=True)
-        if not is_pinned_regular_file(resolved):
-            raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
-        return resolved, resolved.read_bytes()
     except OSError as exc:
         raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
+    if not is_pinned_regular_file(resolved):
+        raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
+    if USE_WIN32_HANDLES:
+        handle = win_open_pinned_readonly_file(resolved)
+        try:
+            if win_physical_id_or_raise(handle, resolved) != win_stat_physical_id(resolved):
+                raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
+            return resolved, win_read_handle_bytes(handle)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
+        finally:
+            win_close_handle(handle)
+    try:
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
+    try:
+        st_fd, st_p = os.fstat(fd), os.lstat(resolved)
+        if not stat.S_ISREG(st_fd.st_mode) or (st_fd.st_dev, st_fd.st_ino) != (st_p.st_dev, st_p.st_ino):
+            raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
+        with os.fdopen(os.dup(fd), "rb", closefd=True) as fh:
+            return resolved, fh.read()
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
+    finally:
+        os.close(fd)
 
 
 def validate_invocation_input_dir_scope(input_dir: Path, scratch_dir: Path) -> tuple[Path, Path] | None:
@@ -500,13 +532,21 @@ def verify_pinned_input_dir_identity(
     except BrainError:
         return False
     for raw_c in c_dirs:
-        c_path = Path(raw_c)
+        if "\x00" in raw_c or not raw_c.strip():
+            return False
+        raw_c_path = Path(raw_c)
+        c_path = raw_c_path if raw_c_path.is_absolute() else (expected_resolved / raw_c_path)
         if not is_valid_non_symlink_dir(c_path):
             return False
         try:
             if c_path.resolve(strict=True) != expected_resolved:
                 return False
-        except OSError:
+            c_phys = (
+                win_stat_physical_id(c_path) if USE_WIN32_HANDLES else stat_physical_identity(c_path)
+            )
+        except (BrainError, OSError):
+            return False
+        if c_phys is None or c_phys.is_link or not c_phys.is_dir or c_phys != expected_phys:
             return False
     return True
 

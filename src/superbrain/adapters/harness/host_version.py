@@ -46,6 +46,7 @@ def probe_installed_host_version(
     *,
     timeout_s: float = 2.0,
     executable_path: Path | None = None,
+    expected_sha256: str | None = None,
 ) -> str | None:
     """Inspect the active local ``harness_id`` version fail-closed; bind strictly when ``executable_path`` is given."""
     if harness_id not in ("claude-code", "codex"):
@@ -53,7 +54,7 @@ def probe_installed_host_version(
     if executable_path is not None:
         if not is_pinned_regular_file(executable_path):
             return None
-        stdout = run_host_version_command(executable_path, timeout_s=timeout_s)
+        stdout = run_host_version_command(executable_path, timeout_s=timeout_s, expected_sha256=expected_sha256)
         if stdout is None:
             return None
         return _parse_version_line(stdout)
