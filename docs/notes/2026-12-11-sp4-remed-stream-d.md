@@ -1,7 +1,7 @@
 # SP4 Remediation · Stream D (`F16`–`F18`) Fix Notes & Evidence
 
 - **Scope:** Fixture Phase (`scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`, `docs/notes/sp4-5-m2-receipts/fixture-m2-receipt.json`). Live `--mode native` execution is reserved for Step 5 after Streams A/B/C/E converge.
-- **Verified Code SHA (`CODE_SHA`):** `61e578d5480a1a6ac1aeec95ab912a9f88c48306` (`fixture-m2-receipt.json` records this exact `code_sha` with zero subsequent code edits).
+- **Verified Code SHA (`CODE_SHA`):** `18b523362f5b09f51c7341aef887bebf430a7e54` (`fixture-m2-receipt.json` records this exact `code_sha` with zero subsequent code edits).
 - **Oracle Seal:** Merged v7 reseal (`31badb5087458b86492da3da1728ce4a813ff244`, manifest `<SEAL_DIR>/sp4-remediation-test-seal.json`, digest `sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files); `test_lock.py check` verified `ok: true` before and after verification.
 - **MCP Delivery Gap (`bug-proof-testing`):** No `ensemble_super_brain` MCP tool was attached in this worker harness; applied the full local skill (`<SKILL_ROOT>/bug-proof-testing/SKILL.md`) and repo remediation ledger (`docs/notes/2026-12-10-sp4-remediation-ledger.md`).
 
@@ -32,7 +32,7 @@ A native verification context or gate receipt must verify all host, observer-cha
 | 8 | What actually left, and to whom | holds | All M2 receipt outputs pass through `sanitize_json`/`redact_text`; regenerated `fixture-m2-receipt.json` verified 0 secret/private-path leaks. |
 | 9 | The world outside the daemon | holds | Pins resolved `claude.EXE`, `settings_file`, and `empty_mcp_file` SHA-256 digests in `AuthorizedProfileBinding` and probes live host binaries (`claude-code`, `codex`). |
 | 10 | Evidence and oracles | fixed here | Positive native context twin + negative unregistered-observer, expired-TTL, unset-allowlist, and unapproved-build twins + fixture separation check all pass; `M1` self-auth `build_digest` mutant killed (`rc=1`). |
-| 11 | The document agrees with itself | holds | `fixture-m2-receipt.json` records `code_sha == 61e578d5480a1a6ac1aeec95ab912a9f88c48306`, `receipt_kind="fixture"`, `receipt_kind_for_gate="fixture"`, and `live_layer2_verified=false`. |
+| 11 | The document agrees with itself | holds | `fixture-m2-receipt.json` records `code_sha == 18b523362f5b09f51c7341aef887bebf430a7e54`, `receipt_kind="fixture"`, `receipt_kind_for_gate="fixture"`, and `live_layer2_verified=false`. |
 
 ---
 
@@ -42,8 +42,8 @@ A native verification context or gate receipt must verify all host, observer-cha
 An M2 Criterion 5 killed-session acceptance check must accept only a durable draft/patch committed for the killed session's exact task (matching `branch_taken`/`window_status` and linked `skill_revisions`/`episodes` rows) or an MCP-delivered `skill_review_pending` fallback bound to that exact task, session, source window digest, and reason, failing closed on `succeeded_no_candidate`, empty/synthetic native session IDs, unlinked/discarded runs, and fixture capture in native mode.
 
 ### 2. Sibling Sweep
-- `scripts/rehearse_m2.py:_execute_killed_session_review`: previously accepted `succeeded_no_candidate`, skipped `skill_revisions`/`episodes` verification, and checked only `"skill_review_pending" in degraded_codes`. Fixed to fail closed on `succeeded_no_candidate`/discarded/`served_only`, verify `skill_revisions` + `episodes` linkage for `succeeded_draft`/`succeeded_patch`, verify `skill_review_pending` SQLite row + MCP `prepare_task` `skill_review` seam (`task_id`, `session_ref`, `source_window_digest`, `reason`), and record `session_ref`, `session_wire_id`, `source_window_digest`, `verified_revision_linked`, and `verified_episode_linked` in `kill_result`.
-- `scripts/rehearse_m2.py:evaluate_m2_criterion5_result`: enforces exact `(branch_taken, window_status)` pairing (`post_session_review_draft` <-> `succeeded_draft`, `post_session_review_patch` <-> `succeeded_patch`), non-empty `raw_session_id` (and matching `claude_session_id` + non-`RAW-M2-KILL-` + `live_killed_host_stream_bound_by_driver` in native mode), `verified_revision_linked` + `verified_episode_linked`, and full `skill_review_seam` binding (`task_id`, `session_ref`, `source_window_digest`, `reason`).
+- `scripts/rehearse_m2.py:_execute_killed_session_review`: previously accepted `succeeded_no_candidate`, skipped `skill_revisions`/`episodes` verification, and checked only `"skill_review_pending" in degraded_codes`. Fixed to fail closed on `succeeded_no_candidate`/discarded/`served_only`, verify `skill_revisions` + `episodes` linkage for `succeeded_draft`/`succeeded_patch`, verify `skill_review_pending` SQLite row + MCP `prepare_task` `skill_review` seam (`task_id`, `session_ref`, `source_window_digest`, `reason`), derive `source_window_digest` directly from SQLite `skill_review_pending` (never copying from `fallback_seam`), and record `session_ref`, `session_wire_id`, `source_window_digest`, `verified_revision_linked`, and `verified_episode_linked` in `kill_result`.
+- `scripts/rehearse_m2.py:evaluate_m2_criterion5_result`: enforces exact `(branch_taken, window_status)` pairing (`post_session_review_draft` <-> `succeeded_draft`, `post_session_review_patch` <-> `succeeded_patch`), non-empty `raw_session_id` (and matching `claude_session_id` + non-`RAW-M2-KILL-` + `live_killed_host_stream_bound_by_driver` in native mode), `verified_revision_linked` + `verified_episode_linked`, and unconditional pending-fallback `session_ref`/`session_wire_id`/`source_window_digest` binding (`session_ref_wire_id(session_ref) == session_wire_id == seam.session_ref` and `seam.source_window_digest == source_window_digest`).
 - `scripts/rehearse_m2.py:_run_fixture_pending_fallback_control`: strengthened to verify `pdata["skill_review"]["task_id"] == tid2` on the fallback MCP response.
 - `src/superbrain/application/_skill_review_finish.py` & `src/superbrain/storage/_skill_review_commit.py`: checked (untouched); `succeeded_no_candidate` remains a valid §19 runtime outcome while M2 Criterion 5 fails closed on it.
 
@@ -71,9 +71,9 @@ An M2 Criterion 5 killed-session acceptance check must accept only a durable dra
 Every M2 delivery-and-acknowledgment gate must verify the complete correlated tuple `(Delivery, ServedReceipt, ReadAck, task_id, principal_id, full SkillRef, authoritative resource manifest, UsageRecord, outcome_id, and every applied_ref)` across every rehearsal workspace and keep agent claims strictly disjoint from independently observed check outcomes.
 
 ### 2. Sibling Sweep
-- `scripts/rehearse_m2.py:_query_delivery_and_ack`: added `artifact_send_attempt.revision_epoch`, `artifact_read_ack.artifact_id`, `artifact_read_ack.revision_epoch`, full `skill_usage` projection, and all `declared_applied` `skill_usage_events` rows (`ORDER BY recorded_at ASC`, no `LIMIT 1` hiding foreign rows) while preserving the `(store_db, *, delivery_id, skill_id)` signature and 2-call order (X then Y).
-- `scripts/rehearse_m2.py:verify_m2_read_ack`: verifies every field across `delivery`, `served`, `read_ack`, `usage`, and mandatory `expected_resource_digests` (`_query_expected_skill_resources`, failing closed when `expected_resource_digests` is `None`/empty, when `"SKILL.md"` is absent, when `ack.artifact_digest != expected_skill_ref.digest`, when `ack.outcome_id != usage.outcome_id`, when `ack.usage_level != usage.level`, or when any item in `applied_refs` fails `task_id`/`applied_read_source`/`outcome`/`outcome_id`).
-- `scripts/rehearse_m2.py:run_m2_rehearsal` (`step1b_summary` for X & `levels_y` for Y): enforces `verify_m2_read_ack` on BOTH Repo X (`bx_ev`) and Repo Y (`by_ev`) before `passed=True`, and separates `claimed_applied` (`applied_refs` / `agent_messages`, zero `check_*_passed` keys) from `observed_behavior` (`check_*_passed` / `stdout` / `state_sha256`, zero `applied_refs` keys) on both X and Y.
+- `scripts/rehearse_m2.py:_query_delivery_and_ack`: projects each durable store table strictly from its own columns without copying `skill_usage` fields into `read_ack`: `delivery` (`skill_deliveries`), `served` (`artifact_send_attempt`), `read_ack` (`artifact_read_ack` only), `ack_event` (`skill_usage_events` where `level='read_ack'`), `applied_events` (all `skill_usage_events` where `level='declared_applied'`, `ORDER BY recorded_at ASC`), `usage` (`skill_usage`), and `outcome_record` (`skill_submission_outcomes` by `episode_id = 'outcome:' || outcome_id`).
+- `scripts/rehearse_m2.py:verify_m2_read_ack`: cross-verifies every independent projection (`delivery`, `served`, `read_ack`, `ack_event`, `applied_events`, `usage`, `outcome_record`) and mandatory `expected_resource_digests` (`_query_expected_skill_resources`, failing closed when `None`/empty or `"SKILL.md"` missing), checking `ack_event.detail.ack_id == read_ack.ack_id`, `ack_event.detail.outcome_id == usage.outcome_id == applied_events[i].detail.outcome_id == outcome_record.payload.outcome_id`, `outcome_record.payload.status in ('declared', 'observed')`, and `applied_events[i].served_receipt_id in (None, served_receipt_id)`.
+- `scripts/rehearse_m2.py:run_m2_rehearsal` (`step1b_summary` for X & `levels_y` for Y): enforces `verify_m2_read_ack` on BOTH Repo X (`bx_ev`) and Repo Y (`by_ev`) before `passed=True`, preserves `levels_y["3_read_ack"]["usage_level"]` from `usage.level`, and separates `claimed_applied` (`_extract_applied_refs` / `agent_messages`, zero `check_*_passed` keys) from `observed_behavior` (`check_*_passed` / `stdout` / `state_sha256`, zero `applied_refs` keys) on both X and Y.
 - `scripts/rehearse_m2.py` Criterion 2 (`2_disconnect_after_serve`) & Criterion 3 (`3_local_file_same_digest_control`): checked; Criterion 2 asserts `read_ack is None` (`valid_read_ack=False`) and Criterion 3 asserts `counts_after == counts_before`.
 
 ### 3. Eleven-Lens Check
@@ -90,7 +90,7 @@ Every M2 delivery-and-acknowledgment gate must verify the complete correlated tu
 | 8 | What actually left, and to whom | fixed here | Strictly isolates `4_claimed_applied` / `claimed_applied` (agent claims) from `5_observed_behavior` / `observed_behavior` (independent `check_x.py`/`check_y.py` execution), with 0 private paths in fix notes/receipts. |
 | 9 | The world outside the daemon | holds | Independent subprocess `check_x.py` / `check_y.py` reads `state.json` on disk rather than trusting MCP `record_outcome` claims. |
 | 10 | Evidence and oracles | fixed here | Positive control + all 10 single-field X/Y corruption twins pass in `test_sp4_remed_d_m2.py`; adjacent edge checks pass; `M3` `usage.revision_epoch` mutant killed (`rc=1`). |
-| 11 | The document agrees with itself | holds | `fixture-m2-receipt.json` (`code_sha=61e578d5480a1a6ac1aeec95ab912a9f88c48306`) records `read_ack_verified: {"repo_x": true, "repo_y": true}` with complete `served.revision_epoch` and disjoint `claimed_applied`/`observed_behavior` blocks on X and Y. |
+| 11 | The document agrees with itself | holds | `fixture-m2-receipt.json` (`code_sha=18b523362f5b09f51c7341aef887bebf430a7e54`) records `read_ack_verified: {"repo_x": true, "repo_y": true}` with independent `read_ack`, `ack_event`, `usage`, and `outcome_record` projections and disjoint `claimed_applied`/`observed_behavior` blocks on X and Y. |
 
 ---
 
@@ -116,18 +116,42 @@ Every M2 delivery-and-acknowledgment gate must verify the complete correlated tu
 
 ---
 
-## Verification Summary (`CODE_SHA` `61e578d5480a1a6ac1aeec95ab912a9f88c48306`, v7 Seal)
+## Fix Note for Stage-2 `#625` Remediation (Round 3 · `CODE_SHA` `18b523362f5b09f51c7341aef887bebf430a7e54`)
+
+1. **Invariant:** Verifiers must never synthesize, copy, or selectively optionalize the fields they cross-check against authoritative store rows or MCP seams; pending-fallback Criterion 5 must unconditionally bind `(session_ref, session_wire_id, source_window_digest)` from DB-independent provenance, and ReadAck verification must independently project and cross-check every underlying table (`artifact_read_ack`, `skill_usage_events`, `skill_usage`, `skill_submission_outcomes`).
+2. **Sibling Sweep:** Audited `scripts/rehearse_m2.py` (`evaluate_m2_criterion5_result`, `_execute_killed_session_review`, `_query_delivery_and_ack`, `_extract_applied_refs`, `verify_m2_read_ack`, `run_m2_rehearsal` Repo X/Y summary builders) plus `_run_fixture_pending_fallback_control` (`already binds session_ref/session_wire_id/source_window_digest cleanly`) and `src/superbrain/storage/_skill_usage_store.py` (confirmed `level='declared_applied'` `skill_usage_events` rows persist `served_receipt_id=None` while `level='read_ack'` and `skill_usage` persist `served_receipt_id`).
+3. **Lens Table:**
+
+| # | Lens | Status | Reason / Evidence |
+|---|---|---|---|
+| 1 | Crash between two durable steps | fixed here | `_query_delivery_and_ack` and `verify_m2_read_ack` now independently detect a crash/omission across any of `artifact_read_ack`, `skill_usage_events` (`read_ack` and `declared_applied`), `skill_usage`, or `skill_submission_outcomes` (`missing_ack_event`, `ack_applied_events_missing`, `missing_outcome_record`). |
+| 2 | Restore, rollback and migration rewind state | holds | Verifies `revision_epoch` and `revision` independently on `served`, `read_ack`, `ack_event`, every `applied_events` item, and `usage`. |
+| 3 | Old binaries, old data, version fences | holds | `levels_y["3_read_ack"]["usage_level"]` stays populated directly from `usage.level` (without polluting `read_ack`) so existing `test_sp4_m2_rehearsal.py` contracts remain compatible alongside `ack_event` and `outcome_record`. |
+| 4 | Every path to the same invariant | fixed here | Both Repo X (`step1b_summary`) and Repo Y (`levels_y`) in both fixture and native paths share `_query_delivery_and_ack`, `_extract_applied_refs`, and `verify_m2_read_ack`; pending Criterion 5 enforces unconditional `session_ref` and DB-derived `source_window_digest`. |
+| 5 | Concurrency, shutdown and cutoffs | holds | `skill_usage_events` queries filter deterministically by `(delivery_id, skill_id, level)` (`ORDER BY recorded_at ASC`) under `contextlib.closing(sqlite3.connect(store_db))`. |
+| 6 | Authority, identity and scope | fixed here | `evaluate_m2_criterion5_result` rejects missing/empty/whitespace `session_ref` or mismatched `session_ref_wire_id(session_ref)` in `skill_review_pending_fallback`; `verify_m2_read_ack` validates `principal_id`, `repo_id`, `delivery_id`, `task_id`, `ack_id`, and `outcome_id` independently on `ack_event`, `applied_events`, `usage`, and `outcome_record`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Rejects `None`/empty `session_ref`, `None`/`""` `source_window_digest`, missing `ack_event`, empty `applied_events`, foreign `served_receipt_id` on `applied_events` (allowing only `None` or exact `served_receipt_id`), and missing/corrupt `outcome_record`. |
+| 8 | What actually left, and to whom | holds | Separates `claimed_applied` (`_extract_applied_refs`) from `observed_behavior` cleanly with zero `read_ack` cross-pollution and zero secret/private-path leaks. |
+| 9 | The world outside the daemon | fixed here | `_execute_killed_session_review` sets `kill_result["source_window_digest"]` directly from SQLite `skill_review_pending` rather than copying `fallback_seam["source_window_digest"]`, keeping MCP seam output and DB state genuinely independent. |
+| 10 | Evidence and oracles | fixed here | Re-verified on `CODE_SHA` `18b523362f5b09f51c7341aef887bebf430a7e54`: `5/5` isolated behavioral mutants killed (`rc=1`, including `M3` empty `session_ref` bypass and `M4` `outcome_record` skip), dual-Python `19 passed`, and regenerated `fixture-m2-receipt.json` (`passed=true`). |
+| 11 | The document agrees with itself | fixed here | Updated `CODE_SHA`, sibling sweeps, and Round-3 verification receipts so fix notes and `fixture-m2-receipt.json` agree verbatim (`18b523362f5b09f51c7341aef887bebf430a7e54`). |
+
+---
+
+## Verification Summary (`CODE_SHA` `18b523362f5b09f51c7341aef887bebf430a7e54`, v7 Seal)
 
 - **Test Seal (`v7`):** `test_lock.py check` on `31badb5087458b86492da3da1728ce4a813ff244` (`sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files) -> `{"ok": true}` (before & after).
 - **Static Checks:**
-  - `ruff check src tests scripts` -> `All checks passed!` (`rc=0`)
-  - `mypy --strict src tests/integration/test_sp4_remed_d_m2.py tests/integration/test_sp4_m2_rehearsal.py scripts/rehearse_m2.py scripts/_m2_helpers.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `ruff check scripts/rehearse_m2.py scripts/_m2_helpers.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent scripts/rehearse_m2.py scripts/_m2_helpers.py` -> `Success: no issues found in 2 source files` (`rc=0`)
   - `lint-imports` -> `Contracts: 2 kept, 0 broken.` (`361` files, `2582` dependencies, `rc=0`)
 - **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
-  - Python `3.14.3`: **`19 passed in 255.65s`** (`rc=0`)
-  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 265.55s`** (`rc=0`)
-- **Fixture Receipt Regeneration (`CODE_SHA` `61e578d5480a1a6ac1aeec95ab912a9f88c48306`):** `scripts/rehearse_m2.py --mode fixture --output docs/notes/sp4-5-m2-receipts/fixture-m2-receipt.json` -> `code_sha="61e578d5480a1a6ac1aeec95ab912a9f88c48306"`, `passed=true`, `receipt_kind="fixture"`, `o9_review_profile.receipt_kind_for_gate="fixture"`, `live_layer2_verified=false`, `x_served_epoch=0`, `y_served_epoch=0`, `0` secret/private-path leaks (`10109` bytes).
-- **Isolated Single-Fault Behavioral Mutants (temp copy, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `M1` (`F16` restore self-authorization `{rcpt.build_digest}` in `scripts/_m2_helpers.py`): **Killed (`rc=1`)** (`Failed: DID NOT RAISE any of (BrainError, RuntimeError, ValueError)`).
-  - `M2` (`F17` accept `succeeded_no_candidate` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (`passed` returned `True` instead of `False`).
-  - `M3` (`F18` skip `usage.revision_epoch` check in `verify_m2_read_ack`): **Killed (`rc=1`)** (`passed` returned `True` instead of `False`).
+  - Python `3.14.3`: **`19 passed in 196.46s (0:03:16)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 213.05s (0:03:33)`** (`rc=0`)
+- **Fixture Receipt Regeneration (`CODE_SHA` `18b523362f5b09f51c7341aef887bebf430a7e54`):** `scripts/rehearse_m2.py --mode fixture --output docs/notes/sp4-5-m2-receipts/fixture-m2-receipt.json` -> `code_sha="18b523362f5b09f51c7341aef887bebf430a7e54"`, `passed=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `receipt_kind="fixture"`, `o9_review_profile.receipt_kind_for_gate="fixture"`, `live_layer2_verified=false`, `0` secret/private-path leaks.
+- **Isolated Single-Fault Behavioral Mutants (temp copy + `sys.modules` preload assertion, `5/5` killed `rc=1`):**
+  - `M1` (`m1_f16_self_auth_build_digest` in `scripts/_m2_helpers.py`): **Killed (`rc=1`)** (`test_f16`).
+  - `M2` (`m2_f17_accept_no_candidate` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (`test_f17`).
+  - `M3` (`m3_f17_pending_session_ref_bypass` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (empty `session_ref` on `skill_review_pending_fallback`).
+  - `M4` (`m4_f18_skip_outcome_record` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (missing `outcome_record` in `verify_m2_read_ack`).
+  - `M5` (`m5_f18_skip_usage_epoch` in `scripts/rehearse_m2.py`): **Killed (`rc=1`)** (`test_f18`).
