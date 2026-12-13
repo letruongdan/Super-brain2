@@ -251,28 +251,58 @@ Every skill promotion closure resource name across batch manifest parsing, resou
 
 ---
 
+## Stage-2 `#691` Remediations Addendum (3-Part 11-Lens Note)
+
+### 1. Invariants Closed (`#691` Items 1–2 + Fix Note Clarification)
+- **Fail-Closed Non-Blank `proposal_id` Validation (`#691-1`):** Every default-switch evaluation, construction, persistence, and lookup entry point must fail closed on explicit empty or whitespace-only `proposal_id` (`INVALID_INPUT` on evaluation/mutation; `None` on DB lookup). (`__owner__:<len>:<owner_id>:<proposal_id>` is the sole owner-scoped primary-key encoding; `A::p` was never shipped in `5187987`.)
+- **Exact Digest Scoping on Conflict Guards (`#691-2`):** Rejection conflict guards and `skill_default_proposals` row updates must scope strictly to the exact `(owner_id, proposal_digest)` being acted upon so a terminal row for digest `D2` under the same `proposal_id` does not falsely block marker-only rejection of digest `D1`.
+
+### 2. Sibling Sweep (`#691`)
+- **Non-Blank `proposal_id` & Reserved Prefix (`src/superbrain/domain/skills/_promotion_thresholds.py`, `application/_skill_promotion_defaults.py`, `storage/_skill_promotion_sql.py`):** Updated `DefaultSwitchProposal.__post_init__`, `evaluate_default_switch_op`, `upsert_default_proposal_sql`, and `record_default_rejection_sql` to enforce `proposal_id.strip()` and reject `proposal_id.startswith("__owner__:")`; updated `read_default_prop_in_db` to return `None` when `not proposal_id.strip()` or `proposal_id.startswith("__owner__:")`.
+- **Digest-Scoped Conflict & Rejection Guards (`src/superbrain/storage/_skill_promotion_sql.py`, `application/_skill_promotion_defaults.py`):** Updated `record_default_rejection_sql` (`existing.proposal_digest == rec.proposal_digest and existing.status != "pending_review"`), `reject_default_switch_op` (`existing.proposal_digest == expected_digest and existing.status != "pending_review"`), and `apply_default_switch_op` (`existing.proposal_digest == proposal.proposal_digest() and existing.status == "rejected"`). Checked `prepare_promotion_view_op` (`holds`, already digest-scoped).
+
+### 3. Lens Table (`#691`)
+
+| # | Lens | Status | Notes |
+|---|---|---|---|
+| 1 | Crash between two durable steps | `holds` | `record_default_rejection_sql` inserts `applied_intents` markers and updates `skill_default_proposals` only when `existing.proposal_digest == rec.proposal_digest`. |
+| 2 | Restore, rollback and migration rewind state | `holds` | Legacy bare rows resolve via `(proposal_id, owner_id)`; `__owner__:<len>:<owner_id>:<proposal_id>` is the sole owner-scoped PK encoding with zero schema change. |
+| 3 | Old binaries, old data, version fences | `holds` | No schema or wire changes; explicit `None` in `evaluate_default_switch_op` continues auto-generating deterministic `proposal_id` while explicit `""`/`"   "` fails closed. |
+| 4 | Every path to the same invariant | `fixed here` | Enforced `.strip()` + `__owner__:` across `DefaultSwitchProposal`, `evaluate_default_switch_op`, `upsert_default_proposal_sql`, `record_default_rejection_sql`, and `read_default_prop_in_db`; scoped conflict guards to exact `proposal_digest` across `record_default_rejection_sql`, `reject_default_switch_op`, and `apply_default_switch_op`. |
+| 5 | Concurrency, shutdown and cutoffs | `holds` | Single-writer SQLite transaction protects `record_default_rejection_sql` and `upsert_default_proposal_sql`. |
+| 6 | Authority, identity and scope | `fixed here` | `__owner__:` remains sole reserved owner-isolation key; terminal status of `D2` cannot mask or hijack `D1` rejection. |
+| 7 | Fail closed at limits and on the unknown | `fixed here` | Explicit `""` and whitespace-only `proposal_id` fail closed (`INVALID_INPUT` / `None`). |
+| 8 | What actually left, and to whom | `holds` | `read_default_prop_in_db("")` returns `None` without matching stray rows. |
+| 9 | The world outside the daemon | `not applicable` | Pure string/SQL validation inside daemon boundaries. |
+| 10 | Evidence and oracles | `fixed here` | Verified by `VERIFY_664_EDGES_OK`, `VERIFY_681_EDGES_OK` (including explicit `""`/`"   "` evaluation & lookup + rejecting `D1` with `approved` `D2` under same `proposal_id`), dual-Python `562 passed` suites, and `16/16` killed behavioral mutants (`M1`–`M16`, `rc=1`, controls `rc=0`). |
+| 11 | The document agrees with itself | `fixed here` | Clarified `__owner__:` is the sole owner-scoped encoding (`A::p` never shipped in `5187987`) and refreshed Round-5 v8 verification receipts below. |
+
+---
+
 ## Verification Receipts
 
 - **RED Baseline (untouched `9a6a49f5`):** `test_sp4_remed_c_promotion.py` failed all 5 remediation tests (`F11`–`F15`).
 - **Seal Verification (`test_lock.py check` against v8 manifest `sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`, `310` files):**
   - Pre-suite & post-suite: `{"ok": true, "manifest_digest": "sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094", "files": 310}`.
   - Ledger `docs/notes/2026-12-10-sp4-remediation-ledger.md`, `tests/`, `pyproject.toml`, `.verification/task9-seal.json`, and `graphify-out/` unedited by Stream C.
-- **Static & Hygiene Gates (`Py 3.14.3`):**
+- **Static & Hygiene Gates (`Py 3.14.3`, post final `#691` `src/` edit):**
   - `uv run ruff check src/` -> `All checks passed!` (`rc=0`)
   - `uv run mypy --strict src/` -> `Success: no issues found in 362 source files` (`rc=0`)
   - `uv run lint-imports` -> `Contracts: 2 kept, 0 broken.` (`362` files, `rc=0`)
   - Max LOC check across all `src/**/*.py` -> `OVER 600: []` (`rc=0`)
-- **Python `3.14.3` GREEN Suites (v8 seal, post final `src/` edit):**
+- **Python `3.14.3` GREEN Suites (v8 seal, post final `#691` `src/` edit):**
   - Edge probes + `test_sp4_remed_c_promotion`: `CONTROL: rc=0`, `CONTROL_EDGES: rc=0` (`VERIFY_664_EDGES_OK`), `CONTROL_EDGES681: rc=0` (`VERIFY_681_EDGES_OK`)
-  - Full 10-file Stream C regression & operator matrix (`test_sp4_remed_c_promotion.py` + `test_sp4_skill_promotion.py` + `test_sp3_skill_delivery.py` + `test_sp3_skill_submission.py` + `test_sp3_skill_usage.py` + `test_sp3_skill_restore.py` + `test_sp3_skill_contract.py` + `test_review_apply_cli_and_operator.py` + `test_i3_2_operator_cli_regressions.py` + `test_sp4_review_input.py`): **`623 passed, 1 skipped in 807.48s (0:13:27)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`; 1 host non-CI symlink skip at `test_sp3_skill_restore.py`)
-- **Python `3.11.9` GREEN Suites (`sp4-c-venv311`, v8 seal, post final `src/` edit):**
-  - `VERIFY_664_EDGES_OK` + `VERIFY_681_EDGES_OK` + Full 10-file Stream C matrix: **`623 passed, 1 skipped in 784.29s (0:13:04)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`)
-- **Isolated Single-Fault Behavioral Mutants (temp repo copy, `PYTHONDONTWRITEBYTECODE=1`, all 3 controls `rc=0`):** `14/14` killed (`rc=1`):
-  - `M1_F11_skip_dormant_warning` (`_handoff_render.py`): `rc=1` (`AssertionError: 'pinned_variant_dormant'`, `1.61s`)
-  - `M2_F12_ignore_proposed_scripted` (`_skill_promotion_variants.py`): `rc=1` (`BrainError: invalid_input: unactivated_scripted_resource`, `1.06s`)
-  - `M3_F13_order_by_updated_at` (`storage/_skill_models.py`): `rc=1` (`AssertionError: 'var-b' != 'var-a'`, `0.77s`)
-  - `M4_F14_double_insert_result` (`application/skill_promotion.py`): `rc=1` (`sqlite3.IntegrityError: UNIQUE constraint failed: skill_get_results.result_id`, `1.04s`)
-  - `M5_F15_bypass_relpath_validation` (`domain/skills/promotion.py`): `rc=1` (`Failed: DID NOT RAISE BrainError`, `0.45s`)
+  - `test_sp4_remed_c_promotion.py` + `test_sp4_skill_promotion.py`: **`562 passed in 677.51s (0:11:17)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`)
+  - (Round-4 prior full 10-file regression & operator matrix on `1d878341`: `623 passed, 1 skipped in 807.48s`)
+- **Python `3.11.9` GREEN Suites (`sp4-c-venv311`, v8 seal, post final `#691` `src/` edit):**
+  - `VERIFY_664_EDGES_OK` + `VERIFY_681_EDGES_OK` + `test_sp4_remed_c_promotion.py` + `test_sp4_skill_promotion.py`: **`562 passed in 679.49s (0:11:19)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`)
+  - (Round-4 prior full 10-file regression & operator matrix on `1d878341`: `623 passed, 1 skipped in 784.29s`)
+- **Isolated Single-Fault Behavioral Mutants (temp repo copy, `PYTHONDONTWRITEBYTECODE=1`, all 3 controls `rc=0`):** `16/16` killed (`rc=1`):
+  - `M1_F11_skip_dormant_warning` (`_handoff_render.py`): `rc=1` (`AssertionError: 'pinned_variant_dormant'`, `1.65s`)
+  - `M2_F12_ignore_proposed_scripted` (`_skill_promotion_variants.py`): `rc=1` (`BrainError: invalid_input: unactivated_scripted_resource`, `1.10s`)
+  - `M3_F13_order_by_updated_at` (`storage/_skill_models.py`): `rc=1` (`AssertionError: 'var-b' != 'var-a'`, `0.81s`)
+  - `M4_F14_double_insert_result` (`application/skill_promotion.py`): `rc=1` (`sqlite3.IntegrityError: UNIQUE constraint failed: skill_get_results.result_id`, `1.07s`)
+  - `M5_F15_bypass_relpath_validation` (`domain/skills/promotion.py`): `rc=1` (`Failed: DID NOT RAISE BrainError`, `0.48s`)
   - `M6_664_F13_dormant_drops_default` (`storage/_skill_models.py`): `rc=1` (`AssertionError` on cleared active pointer + dormant initial default)
   - `M7_664_F15_allow_dup_operator_digest` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: duplicate resource digest in manifest should fail`)
   - `M8_681_1_skip_tx_claim_batch_approve` (`application/_skill_promotion_batch.py`): `rc=1` (`AssertionError` on post-approve status & mutual exclusion)
@@ -282,3 +312,5 @@ Every skill promotion closure resource name across batch manifest parsing, resou
   - `M12_687_1_use_double_colon_key` (`storage/_skill_promotion_sql.py`): `rc=1` (`BrainError: revision_conflict: default_proposal_conflict` on pre-occupied `dave::p`)
   - `M13_687_2_check_row_before_rejection_marker` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: D1 expected 'rejected', got 'pending_review'`)
   - `M14_687_3_skip_missing_rev_low` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: missing revision expected risk_level=='high', got 'low'`)
+  - `M15_691_1_allow_empty_eval_proposal_id` (`application/_skill_promotion_defaults.py`): `rc=1` (`AssertionError: evaluate_default_switch_op('') must fail with INVALID_INPUT`)
+  - `M16_691_2_reject_conflict_ignores_digest` (`storage/_skill_promotion_sql.py`): `rc=1` (`BrainError: revision_conflict: default_proposal_not_pending`)

@@ -65,7 +65,7 @@ def evaluate_default_switch_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
 ) -> DefaultSwitchEvaluation:
     """Evaluate section 19 ReadAck/diversity/rate gates for ``candidate_variant`` without mutating state."""
-    if proposal_id is not None and proposal_id.startswith("__owner__:"):
+    if proposal_id is not None and (not proposal_id.strip() or proposal_id.startswith("__owner__:")):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     eff_cfg = config or DefaultThresholdConfig()
     eff_policy = store_policy or DefaultThresholdConfig()
@@ -215,7 +215,11 @@ def apply_default_switch_op(
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
     existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
-    if (existing is not None and existing.status == "rejected") or skills.is_default_proposal_rejected(
+    if (
+        existing is not None
+        and existing.proposal_digest == proposal.proposal_digest()
+        and existing.status == "rejected"
+    ) or skills.is_default_proposal_rejected(
         owner_id=proposal.owner_id, proposal_digest=proposal.proposal_digest()
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_rejected")
@@ -393,7 +397,11 @@ def reject_default_switch_op(
     ):
         raise BrainError(ErrorCode.NOT_FOUND, "candidate_variant_not_found")
     existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
-    if (existing is not None and existing.status != "pending_review") or skills.is_default_proposal_rejected(
+    if (
+        existing is not None
+        and existing.proposal_digest == expected_digest
+        and existing.status != "pending_review"
+    ) or skills.is_default_proposal_rejected(
         owner_id=proposal.owner_id, proposal_digest=expected_digest
     ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_not_pending")

@@ -31,7 +31,7 @@ def read_default_prop_in_db(
     c: sqlite3.Connection, proposal_id: str, owner_id: str | None = None
 ) -> _sp.SkillDefaultProposalRecord | None:
     """Read ``skill_default_proposals`` row optionally scoped to ``owner_id``."""
-    if proposal_id.startswith("__owner__:") or not has_table(c, "skill_default_proposals"):
+    if not proposal_id.strip() or proposal_id.startswith("__owner__:") or not has_table(c, "skill_default_proposals"):
         return None
     if owner_id is None:
         r = c.execute(
@@ -92,7 +92,7 @@ def claim_batch_decision_sql(
 
 def upsert_default_proposal_sql(conn: sqlite3.Connection, rec: _sp.SkillDefaultProposalRecord) -> None:
     """Insert or update an owner-scoped default-switch proposal row without cross-owner collision."""
-    if not rec.proposal_id or rec.proposal_id.startswith("__owner__:"):
+    if not rec.proposal_id.strip() or rec.proposal_id.startswith("__owner__:"):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     if rec.status != "rejected" and conn.execute(
         "SELECT 1 FROM applied_intents WHERE intent_id = ? LIMIT 1",
@@ -129,13 +129,15 @@ def upsert_default_proposal_sql(conn: sqlite3.Connection, rec: _sp.SkillDefaultP
 
 def record_default_rejection_sql(conn: sqlite3.Connection, *, rec: _sp.SkillDefaultProposalRecord) -> None:
     """Record owner-scoped default rejection without reserving a fresh global ``proposal_id`` row."""
-    if not rec.proposal_id or rec.proposal_id.startswith("__owner__:"):
+    if not rec.proposal_id.strip() or rec.proposal_id.startswith("__owner__:"):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     rkey = f"skill_promote_default_reject:{rec.owner_id}:{rec.proposal_digest}"
     existing = read_default_prop_in_db(conn, rec.proposal_id, rec.owner_id)
-    if (existing is not None and existing.status != "pending_review") or conn.execute(
-        "SELECT 1 FROM applied_intents WHERE intent_id = ? LIMIT 1", (rkey,)
-    ).fetchone() is not None:
+    if (
+        existing is not None
+        and existing.proposal_digest == rec.proposal_digest
+        and existing.status != "pending_review"
+    ) or conn.execute("SELECT 1 FROM applied_intents WHERE intent_id = ? LIMIT 1", (rkey,)).fetchone() is not None:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_not_pending")
     gkey = f"skill_promote_default_reject_grant:{rec.owner_id}:{rec.proposal_digest}:{rec.approval_id}"
     for key, ign in ((rkey, False), (gkey, True)):

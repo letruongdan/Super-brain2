@@ -88,7 +88,11 @@ class DefaultSwitchProposal:
     threshold_config: DefaultThresholdConfig
 
     def __post_init__(self) -> None:
-        if not isinstance(self.proposal_id, str) or not self.proposal_id or self.proposal_id.startswith("__owner__:"):
+        if (
+            not isinstance(self.proposal_id, str)
+            or not self.proposal_id.strip()
+            or self.proposal_id.startswith("__owner__:")
+        ):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
 
     @property
