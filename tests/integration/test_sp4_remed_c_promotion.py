@@ -238,7 +238,8 @@ def _record_ack_delivery(
     )
     assert g_res["ok"] is True and g_res["data"]["status"] == "ok", g_res
     receipt_id = str(g_res["data"]["served_receipt_id"])
-    res_digs = cast(list[dict[str, str]], g_res["data"].get("resource_digests", []))
+    bridge.finalize_send_attempt(bridge.build_send_completion(receipt_id))
+    res_digs = cast(list[dict[str, str]], g_res["data"]["resources"])
     res_digs_wire: list[JsonValue] = [{"name": str(it["name"]), "digest": str(it["digest"])} for it in res_digs]
     out_res = dispatch_mcp(
         bridge,
@@ -250,7 +251,15 @@ def _record_ack_delivery(
             "workspace_id": ws.repo_id,
             "delivery_id": did,
             "outcome": "success",
-            "applied_refs": [{"kind": "skill", **ref.to_dict()}],
+            "applied_refs": [
+                {
+                    "kind": "skill",
+                    "id": ref.skill_id,
+                    "revision_epoch": ref.revision_epoch,
+                    "revision": ref.revision,
+                    "digest": ref.digest,
+                }
+            ],
             "read_acks": [
                 {
                     "served_receipt_id": receipt_id,
@@ -876,6 +885,7 @@ def test_f14_mcp_get_artifact_serves_pinned_dormant_once_and_denies_unpinned_rev
                 "kind": "skill",
                 "workspace_id": ws_y.repo_id,
                 "task_id": str(prep_y["data"]["task_id"]),
+                "delivery_id": str(prep_y["data"]["delivery_id"]),
                 "skill_ref": ref_a.to_dict(),
                 "level": "L1",
             },
