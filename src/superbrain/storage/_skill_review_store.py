@@ -22,7 +22,9 @@ from superbrain.ports.kernel import KernelTx
 from superbrain.storage._sessions_sources import live_event_record
 from superbrain.storage._skill_restore import has_table
 from superbrain.storage._skill_review_fence import (
-    is_agent_skill_submission_payload,
+    has_agent_submitted_skill_in_db as has_agent_submitted_skill_in_db,
+)
+from superbrain.storage._skill_review_fence import (
     read_session_activity_fence_conn,
     tx_verify_session_fence,
 )
@@ -270,20 +272,7 @@ def read_window_by_job(store: Store, job_id: str) -> SkillReviewWindowRow | None
         return None if row is None else decode_window(tuple(row))
 
 
-# Canonical submission predicate lives in ``_skill_review_fence.is_agent_skill_submission_payload``.
-
-
-def has_agent_submitted_skill_in_db(db: sqlite3.Connection, *, task_id: str, owner_id: str) -> bool:
-    """Shared DB check across admission, pre-send, fallback, and commit."""
-    if not (has_table(db, "skill_submission_outcomes") and has_table(db, "episodes")):
-        return False
-    rows = db.execute(
-        "SELECT s.payload_json FROM skill_submission_outcomes AS s "
-        "JOIN episodes AS e ON e.episode_id = s.episode_id "
-        "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
-        (task_id, owner_id),
-    ).fetchall()
-    return any(is_agent_skill_submission_payload(raw_json) for (raw_json,) in rows)
+# Submission predicate and DB query helper live in ``_skill_review_fence``.
 
 
 def has_agent_submitted_skill(store: Store, *, task_id: str, owner_id: str) -> bool:
@@ -516,6 +505,8 @@ def tx_check_succeed_preconditions(
             return "binding_mismatch"
         if trow[4] is not None and str(trow[4]) != win.principal_id:
             return "binding_mismatch"
+    if not tx_verify_session_fence(db, job_id=win.job_id, session_ref=win.session_ref, tx=tx):
+        return "session_reopened"
     if has_table(db, "sessions"):
         srow = db.execute(
             "SELECT principal_id, state, repo_id, checkout_id FROM sessions WHERE session_ref = ?",
@@ -528,8 +519,6 @@ def tx_check_succeed_preconditions(
         ):
             return "binding_mismatch"
         if str(srow[1]) not in ("ended", "in_progress_unknown"):
-            return "session_reopened"
-        if not tx_verify_session_fence(db, job_id=win.job_id, session_ref=win.session_ref, tx=tx):
             return "session_reopened"
     if has_agent_submitted_skill_in_db(db, task_id=win.task_id, owner_id=win.owner_id):
         return "agent_already_submitted_skill"

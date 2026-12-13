@@ -8,6 +8,7 @@ import stat
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 from superbrain.application._skill_review_lifecycle import build_wire_seam
 from superbrain.core.errors import BrainError, ErrorCode
@@ -23,7 +24,7 @@ from superbrain.domain.improvement import (
     compute_review_window_digest,
 )
 from superbrain.domain.improvement.admission import map_fallback_reason_to_wire, utc_day_for
-from superbrain.domain.improvement.review_output import MAX_REVIEW_OUTPUT_BYTES
+from superbrain.domain.improvement.review_output import MAX_REVIEW_OUTPUT_BYTES, check_json_nesting_depth
 from superbrain.ports._skill_review_store import (
     ProvenanceCandidateRow,
     SkillReviewPolicyPort,
@@ -165,8 +166,10 @@ def extract_job_admission_pins(
     if raw_bytes is None:
         return False, None, None
     try:
-        raw = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, TypeError):
+        text = raw_bytes.decode("utf-8")
+        check_json_nesting_depth(text)
+        raw = json.loads(text)
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError, BrainError):
         return False, None, None
     if not isinstance(raw, dict):
         return False, None, None
@@ -237,6 +240,8 @@ def _evaluate_live_quota(
     locked = qstat.locked or dr_locked
     inv = policy.read_skill_review_invocation(win.job_id, attempt)
     if inv is not None:
+        if (inv.owner_id, inv.repo_id, inv.task_id) != (win.owner_id, win.repo_id, win.task_id):
+            return locked, 0
         if inv.state != "reserved" or not inv.counted:
             return locked, 0
         if inv.utc_day == today:
@@ -355,6 +360,36 @@ def unverified_profile_fingerprint() -> ReviewProfileFingerprint:
     )
 
 
+_REPARSE_POINT = 0x400
+
+
+def _open_regular_nofollow_ro(out_path: Path) -> bytes:
+    """Open ``out_path`` fail-closed without following symlinks/reparse points and read bounded bytes."""
+    for anc in (out_path, *out_path.parents):
+        try:
+            st_a = os.lstat(anc)
+        except OSError as exc:
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path") from exc
+        if stat.S_ISLNK(st_a.st_mode) or bool(getattr(st_a, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        lst = os.lstat(out_path)
+        if not stat.S_ISREG(lst.st_mode) or bool(getattr(lst, "st_file_attributes", 0) & _REPARSE_POINT):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+        fd = os.open(out_path, flags)
+    except OSError as exc:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path") from exc
+    with os.fdopen(fd, "rb") as fh:
+        fst = os.fstat(fh.fileno())
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
+        data = fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)
+    if len(data) > MAX_REVIEW_OUTPUT_BYTES:
+        raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
+    return data
+
+
 def read_runner_output_bytes(runner: ReviewRunnerPort, run_res: ReviewRunResult) -> bytes:
     read_verified = getattr(runner, "read_verified_output", None)
     if callable(read_verified):
@@ -367,13 +402,4 @@ def read_runner_output_bytes(runner: ReviewRunnerPort, run_res: ReviewRunResult)
     out_path = run_res.output_path
     if out_path is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "parse_error")
-    if out_path.is_symlink() or not out_path.is_file():
-        raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
-    with out_path.open("rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unsafe_output_path")
-        data = fh.read(MAX_REVIEW_OUTPUT_BYTES + 1)
-    if len(data) > MAX_REVIEW_OUTPUT_BYTES:
-        raise BrainError(ErrorCode.INVALID_INPUT, "oversized_output")
-    return data
+    return _open_regular_nofollow_ro(out_path)

@@ -59,6 +59,7 @@ __all__ = [
     "MAX_REVIEW_OUTPUT_BYTES",
     "REVIEW_OUTPUT_VERSION",
     "ParsedReviewOutput",
+    "check_json_nesting_depth",
     "parse_review_output_v1",
 ]
 
@@ -120,7 +121,7 @@ def _require_no_adopt(candidate: Mapping[str, JsonValue]) -> dict[str, JsonValue
     return cleaned
 
 
-def _check_json_nesting_depth(text: str, *, max_depth: int = MAX_REVIEW_OUTPUT_DEPTH) -> None:
+def check_json_nesting_depth(text: str, *, max_depth: int = MAX_REVIEW_OUTPUT_DEPTH) -> None:
     """Iteratively verify lexical JSON nesting depth <= ``max_depth`` before ``json.loads``."""
     depth = 0
     in_string = False
@@ -141,6 +142,9 @@ def _check_json_nesting_depth(text: str, *, max_depth: int = MAX_REVIEW_OUTPUT_D
                 raise _parse_error("review output JSON nesting depth exceeded")
         elif ch in "}]" and depth > 0:
             depth -= 1
+
+
+_check_json_nesting_depth = check_json_nesting_depth
 
 
 def parse_review_output_v1(raw_bytes: bytes) -> ParsedReviewOutput:

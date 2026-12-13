@@ -409,7 +409,9 @@ def load_task_provenance(
         if has_table(conn, "task_handoffs"):
             hrow = conn.execute("SELECT observed_ref FROM task_handoffs WHERE task_id = ?", (task_id,)).fetchone()
             obs_ref = None if (hrow is None or hrow[0] is None) else str(hrow[0])
-            if obs_ref is not None and observed_handoff_blob_usable(conn, policy, obs_ref=obs_ref, now=now):
+            if obs_ref is not None and observed_handoff_blob_usable(
+                conn, policy, store.cas.exists, obs_ref=obs_ref, now=now
+            ):
                 try:
                     obs_summary = json.loads(store.cas.read(obs_ref).decode("utf-8"))
                 except (BrainError, UnicodeDecodeError, ValueError, TypeError):

@@ -66,10 +66,49 @@ def is_agent_skill_submission_payload(raw_json: object) -> bool:
         return True
     if not isinstance(parsed, dict):
         return True
-    status_val = parsed.get("skill_status")
-    if status_val is None:
-        status_val = parsed.get("status")
-    return status_val in ("stored", "pending_approval") and parsed.get("skill_ref") is not None
+    skill_status = parsed.get("skill_status")
+    legacy_status = parsed.get("status")
+    if skill_status is not None and not isinstance(skill_status, str):
+        return True
+    if legacy_status is not None and not isinstance(legacy_status, str):
+        return True
+    if skill_status in ("stored", "pending_approval") or legacy_status in ("stored", "pending_approval"):
+        return True
+    if skill_status is None and legacy_status is None:
+        return True
+    if skill_status in ("pin_changed", "not_stored_policy"):
+        return False
+    if legacy_status is not None and skill_status is None:
+        return False
+    return True
+
+
+def has_agent_submitted_skill_in_db(db: sqlite3.Connection, *, task_id: str, owner_id: str) -> bool:
+    """Shared DB check across admission, pre-send, fallback, commit, and worker barrier."""
+    if not (has_table(db, "skill_submission_outcomes") and has_table(db, "episodes")):
+        return False
+    rows = db.execute(
+        "SELECT s.payload_json FROM skill_submission_outcomes AS s "
+        "JOIN episodes AS e ON e.episode_id = s.episode_id "
+        "WHERE e.task_id = ? AND s.owner_id = ? AND s.principal_id != 'system:worker:skill-review'",
+        (task_id, owner_id),
+    ).fetchall()
+    return any(is_agent_skill_submission_payload(raw_json) for (raw_json,) in rows)
+
+
+def has_terminal_review_marker_in_db(db: sqlite3.Connection, *, task_id: str) -> str | None:
+    """Return blocking reason iff ``skill_review_markers`` already holds a terminal or history-unknown marker."""
+    if not has_table(db, "skill_review_markers"):
+        return None
+    row = db.execute("SELECT marker_kind FROM skill_review_markers WHERE task_id = ?", (task_id,)).fetchone()
+    if row is None:
+        return None
+    kind = str(row[0])
+    if kind == "history_unknown":
+        return "skill_review_history_unknown"
+    if kind in ("succeeded_draft", "succeeded_patch", "succeeded_no_candidate"):
+        return "review_success_marker_set"
+    return None
 
 
 def read_session_activity_fence_conn(db: sqlite3.Connection, session_ref: str) -> dict[str, JsonValue] | None:
@@ -293,28 +332,30 @@ def event_source_expired_conn(
 
 
 def observed_handoff_blob_usable(
-    conn: sqlite3.Connection, policy: PolicyStore, *, obs_ref: str, now: datetime
+    conn: sqlite3.Connection,
+    policy: PolicyStore,
+    cas_exists: Callable[[str], bool],
+    *,
+    obs_ref: str,
+    now: datetime,
 ) -> bool:
-    """Verify ``task_handoffs.observed_ref`` is neither quarantined, tombstoned, nor expired."""
-    if policy.is_quarantined(obs_ref) or not has_table(conn, HOLDERS_TABLE):
+    """Verify ``task_handoffs.observed_ref`` has live, non-tombstoned ``event`` holder(s) and is not quarantined."""
+    if not cas_exists(obs_ref) or policy.is_quarantined(obs_ref) or not has_table(conn, HOLDERS_TABLE):
         return False
     rows = conn.execute(
-        f"SELECT holder_kind, holder_id, retention_class, expires_at FROM {HOLDERS_TABLE} WHERE digest = ?",
+        f"SELECT holder_id, retention_class, expires_at FROM {HOLDERS_TABLE} "
+        "WHERE digest = ? AND holder_kind = 'event'",
         (obs_ref,),
     ).fetchall()
     if not rows:
         return False
     cutoff = utc_timestamp(now)
-    has_live = False
-    for h_kind, h_id, ret_cls, exp_at in rows:
-        hk, hid = str(h_kind), str(h_id)
+    for h_id, ret_cls, exp_at in rows:
+        hid = str(h_id)
         unexpired = str(ret_cls) == RetentionClass.DURABLE.value or exp_at is None or str(exp_at) > cutoff
-        tomb = policy.is_tombstoned(hk, hid)
-        if hk == "event" and (not unexpired or tomb):
+        if not unexpired or policy.is_tombstoned("event", hid):
             return False
-        if unexpired and not tomb:
-            has_live = True
-    return has_live
+    return True
 
 
 def verify_worker_launch_barrier(
@@ -355,6 +396,11 @@ def verify_worker_launch_barrier(
             return "session_reopened"
         if session_fence is None or read_session_activity_fence_conn(sconn, session_ref) != session_fence:
             return "session_reopened"
+        marker_err = has_terminal_review_marker_in_db(sconn, task_id=task_id)
+        if marker_err is not None:
+            return marker_err
+        if has_agent_submitted_skill_in_db(sconn, task_id=task_id, owner_id=owner_id):
+            return "agent_already_submitted_skill"
         if not _allows_req(pconn, principal, Scope(repo_id, checkout_id)):
             return "blocked_by_policy"
         rp_row = pconn.execute(
@@ -377,6 +423,8 @@ def verify_worker_launch_barrier(
         if irow is None:
             return "quota_exhausted"
         inv = _decode_invocation(tuple(irow))
+        if (inv.owner_id, inv.repo_id, inv.task_id) != (owner_id, repo_id, task_id):
+            return "quota_exhausted"
         if inv.state != "reserved" or not inv.counted:
             return "quota_exhausted"
         if inv.utc_day == today and (not qstat.enabled or qstat.used_today > qstat.max_reviews_per_day):
@@ -405,6 +453,8 @@ __all__ = [
     "event_read_acl_ok",
     "event_source_expired_conn",
     "exceed_json_depth",
+    "has_agent_submitted_skill_in_db",
+    "has_terminal_review_marker_in_db",
     "is_agent_skill_submission_payload",
     "observed_handoff_blob_usable",
     "read_session_activity_fence_conn",
