@@ -2278,7 +2278,7 @@ def _execute_killed_session_review(
                     "idempotency_key": "idem-m2-fb-chk-0001",
                 },
             )
-            assert p_fb["ok"] is True
+            assert p_fb["ok"] is True, p_fb
             pdata_fb = cast(dict[str, Any], p_fb["data"])
             codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata_fb.get("degraded_codes", []))]
             sr_seam = pdata_fb.get("skill_review")

@@ -249,7 +249,7 @@ class McpStdioClient:
                 attempt < len(backoffs_s)
                 and parsed.get("ok") is False
                 and isinstance(err_obj, Mapping)
-                and err_obj.get("code") == ErrorCode.DEADLINE_EXCEEDED.value
+                and err_obj.get("code") in (ErrorCode.DEADLINE_EXCEEDED.value, ErrorCode.IN_PROGRESS.value)
             ):
                 time.sleep(backoffs_s[attempt])
                 continue
