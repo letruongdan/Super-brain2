@@ -405,29 +405,44 @@ def _copy_cas_tree(src_cas: Path, dst_cas: Path) -> None:
                         os.chmod(dst_blob, 0o600)
 
 
-def _checkpoint_closed_template_dbs(root: DataRoot) -> None:
-    new_sid = new_id()
-    perms = os_adapters().permissions
+class _SecureFilePort(Protocol):
+    def secure_file(self, path: Path) -> None: ...
+
+
+def _rotate_store_identity_and_checkpoint(
+    root: DataRoot,
+    perms: _SecureFilePort,
+    *,
+    rotate_ids: bool,
+    checkpoint: bool,
+) -> str | None:
+    """Assign a fresh ``store_id`` and ``request_digest_key`` on closed DBs and/or checkpoint WAL."""
+    new_sid = new_id() if rotate_ids else None
     for db_p in (root.policy_db, root.store_db):
         conn = sqlite3.connect(db_p, timeout=5.0)
         try:
-            cur = conn.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (new_sid,))
-            assert cur.rowcount == 1
-            if db_p == root.policy_db:
-                has_digest_key = (
-                    conn.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_digest_key'"
-                    ).fetchone()
-                    is not None
-                )
-                if has_digest_key:
-                    cur_k = conn.execute(
-                        "UPDATE request_digest_key SET id = ?, key_bytes = ?",
-                        (new_id(), os.urandom(32)),
+            if not checkpoint:
+                conn.execute("PRAGMA synchronous = OFF")
+            if new_sid is not None:
+                cur = conn.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (new_sid,))
+                assert cur.rowcount == 1
+                if db_p == root.policy_db:
+                    has_digest_key = (
+                        conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_digest_key'"
+                        ).fetchone()
+                        is not None
                     )
-                    assert cur_k.rowcount == 1
-            conn.commit()
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    if has_digest_key:
+                        cur_k = conn.execute(
+                            "UPDATE request_digest_key SET id = ?, key_bytes = ?",
+                            (new_id(), os.urandom(32)),
+                        )
+                        assert cur_k.rowcount == 1
+                conn.commit()
+            if checkpoint:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("PRAGMA journal_mode = DELETE")
         finally:
             conn.close()
         assert not os.path.lexists(str(db_p) + "-wal")
@@ -435,6 +450,11 @@ def _checkpoint_closed_template_dbs(root: DataRoot) -> None:
         perms.secure_file(db_p)
     if os.path.lexists(root.restore_epoch_path):
         perms.secure_file(root.restore_epoch_path)
+    return new_sid
+
+
+def _checkpoint_closed_template_dbs(root: DataRoot) -> None:
+    _rotate_store_identity_and_checkpoint(root, os_adapters().permissions, rotate_ids=False, checkpoint=True)
 
 
 def _with_now_ctx(clock: FakeClock, now: datetime, fn: Callable[[], _T_NOW]) -> _T_NOW:
@@ -592,12 +612,12 @@ class RuntimePromotionStore:
         try:
             secure_subdirectories(data_root, lease, adapters)
             shutil.copyfile(tpl_root.policy_db, data_root.policy_db)
-            adapters.permissions.secure_file(data_root.policy_db)
             shutil.copyfile(tpl_root.store_db, data_root.store_db)
-            adapters.permissions.secure_file(data_root.store_db)
             if os.path.lexists(tpl_root.restore_epoch_path):
                 shutil.copyfile(tpl_root.restore_epoch_path, data_root.restore_epoch_path)
-                adapters.permissions.secure_file(data_root.restore_epoch_path)
+            _rotate_store_identity_and_checkpoint(
+                data_root, adapters.permissions, rotate_ids=True, checkpoint=False
+            )
             _copy_cas_tree(tpl_root.cas_dir, data_root.cas_dir)
             policy = PolicyStore.open(data_root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
             store = Store.open(
@@ -1867,6 +1887,8 @@ class RuntimePromotionStore:
         pins = self.repo_pins
         checked_skills: set[SkillRef] = set()
         now_iso = iso_utc(self.now)
+        restore_epoch = self.restore_epoch
+        trust_generation = self.trust_generation
         with self.rt.store.transaction() as txn:
             for principal, repo_id, rec, event_id, task_id, observed_at, read_ack_id in specs:
                 require_opaque_id(task_id, label="task_id")
@@ -1908,8 +1930,8 @@ class RuntimePromotionStore:
                         repo_id,
                         principal.principal_id,
                         now_iso,
-                        self.restore_epoch,
-                        self.trust_generation,
+                        restore_epoch,
+                        trust_generation,
                     ),
                 )
                 txn.db.execute(

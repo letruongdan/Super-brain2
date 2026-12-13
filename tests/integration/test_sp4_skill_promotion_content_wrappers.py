@@ -328,7 +328,7 @@ def test_project_content_gate_allows_markdown_and_html_clean_blocks(
     snippet: bytes,
 ) -> None:
     """Round-12/13 positive twins: each block/HTML structural case passes every promotion gate independently."""
-    _run_clean_content_through_gate(gate, snippet, case_id)
+    _run_clean_content_through_gate(gate, snippet, case_id, use_batch_ack_seed=True)
     assert check_project_content((SkillResource("SKILL.md", snippet),)) == ()
 
 

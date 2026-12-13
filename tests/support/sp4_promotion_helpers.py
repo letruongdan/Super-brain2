@@ -438,6 +438,8 @@ def _run_clean_content_through_gate(
     gate: Literal["batch", "merge", "default_switch"],
     body: bytes,
     suffix: str,
+    *,
+    use_batch_ack_seed: bool = False,
 ) -> None:
     """Verify clean skill resources commit successfully through the requested gate."""
     if gate == "batch":
@@ -506,20 +508,35 @@ def _run_clean_content_through_gate(
     p_c2 = d_store.registered_principals["p-cand-2"]
     d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-1", "grp-def", d_cand.ref))
     d_store.set_pin(SkillPinRecord(d_refs.owner_id, "repo-cand-2", "grp-def", d_cand.ref))
-    d_store.seed_admitted_delivery_acks_batch(
-        [
-            (
+    if use_batch_ack_seed:
+        d_store.seed_admitted_delivery_acks_batch(
+            [
+                (
+                    p_c1 if idx % 2 == 0 else p_c2,
+                    "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
+                    d_cand,
+                    f"u-clean-{suffix}-{idx}",
+                    f"task-clean-{suffix}-{idx}",
+                    d_store.now,
+                    f"ack-clean-{suffix}-{idx}",
+                )
+                for idx in range(DEFAULT_MIN_READ_ACKS)
+            ]
+        )
+    else:
+        for idx in range(DEFAULT_MIN_READ_ACKS):
+            _record_delivery_usage(
+                d_store,
                 p_c1 if idx % 2 == 0 else p_c2,
                 "repo-cand-1" if idx % 2 == 0 else "repo-cand-2",
                 d_cand,
-                f"u-clean-{suffix}-{idx}",
-                f"task-clean-{suffix}-{idx}",
-                d_store.now,
-                f"ack-clean-{suffix}-{idx}",
+                event_id=f"u-clean-{suffix}-{idx}",
+                task_id=f"task-clean-{suffix}-{idx}",
+                observed_at=d_store.now,
+                has_read_ack=True,
+                task_succeeded=True,
+                read_ack_id=f"ack-clean-{suffix}-{idx}",
             )
-            for idx in range(DEFAULT_MIN_READ_ACKS)
-        ]
-    )
     d_ev = d_store.evaluate_default_switch(
         d_refs.owner_id, "grp-def", f"var-{suffix}", config=DefaultThresholdConfig()
     )
