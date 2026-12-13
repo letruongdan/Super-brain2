@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -25,6 +26,7 @@ from scripts._m2_helpers import (
     live_m2_daemon,
     load_openrouter_settings_env,
     operator_approve_skill_promote,
+    resolve_independent_accepted_build_digests,
     run_claude_kill_mid_task,
     run_claude_mcp_task,
     run_codex_mcp_task,
@@ -216,12 +218,12 @@ def _query_delivery_and_ack(
             "FROM skill_usage WHERE delivery_id = ? AND skill_id = ?",
             (delivery_id, skill_id),
         ).fetchone()
-        outcome_ev = conn.execute(
+        outcome_evs = conn.execute(
             "SELECT detail_json FROM skill_usage_events "
             "WHERE delivery_id = ? AND skill_id = ? AND level = 'declared_applied' "
-            "ORDER BY recorded_at DESC LIMIT 1",
+            "ORDER BY recorded_at ASC",
             (delivery_id, skill_id),
-        ).fetchone()
+        ).fetchall()
     return {
         "delivery": (
             {"delivery_id": deliv[0], "task_id": deliv[1], "repo_id": deliv[2], "principal_id": deliv[3]}
@@ -258,7 +260,7 @@ def _query_delivery_and_ack(
                 "usage_level": usage[10] if usage else None,
                 "outcome_id": usage[13] if usage else None,
                 "artifact_digest": usage[9] if usage else None,
-                "applied_refs": [json.loads(outcome_ev[0])] if outcome_ev else [],
+                "applied_refs": [json.loads(r[0]) for r in outcome_evs],
             }
             if ack
             else None
@@ -384,9 +386,10 @@ def verify_m2_read_ack(
         if served.get("attempt_state") != "served_only":
             errors.append("served_attempt_state_mismatch")
         served_digs = _normalize_resource_digests(served.get("resource_digests"))
-        if served_digs is None:
+        if served_digs is None or "SKILL.md" not in {n for n, _ in served_digs}:
             errors.append("served_resource_digests_invalid")
 
+    usage = ev.get("usage")
     ack = ev.get("read_ack")
     if not isinstance(ack, Mapping):
         errors.append("missing_read_ack")
@@ -409,23 +412,41 @@ def verify_m2_read_ack(
             errors.append("ack_revision_epoch_mismatch")
         if type(ack.get("revision")) is not int or ack.get("revision") != expected_skill_ref.revision:
             errors.append("ack_revision_mismatch")
+        if ack.get("artifact_digest") != expected_skill_ref.digest:
+            errors.append("ack_artifact_digest_mismatch")
         ack_digs = _normalize_resource_digests(ack.get("resource_digests"))
-        if ack_digs is None:
+        if ack_digs is None or "SKILL.md" not in {n for n, _ in ack_digs}:
             errors.append("ack_resource_digests_invalid")
         else:
             if served_digs is not None and ack_digs != served_digs:
                 errors.append("ack_resource_digests_mismatch")
-            if expected_resource_digests is not None and ack_digs != tuple(sorted(expected_resource_digests)):
+            if not expected_resource_digests:
+                errors.append("expected_resource_digests_missing")
+            elif ack_digs != tuple(sorted(expected_resource_digests)):
                 errors.append("ack_expected_resource_digests_mismatch")
+        ack_oid = ack.get("outcome_id")
+        if not isinstance(ack_oid, str) or not ack_oid:
+            errors.append("ack_outcome_id_missing")
+        elif isinstance(usage, Mapping) and ack_oid != usage.get("outcome_id"):
+            errors.append("ack_outcome_id_mismatch")
+        if ack.get("usage_level") not in ("read_ack", "declared_applied", "observed_behavior"):
+            errors.append("ack_usage_level_invalid")
+        elif isinstance(usage, Mapping) and ack.get("usage_level") != usage.get("level"):
+            errors.append("ack_usage_level_mismatch")
         applied = ack.get("applied_refs")
         if not isinstance(applied, list) or not applied:
             errors.append("ack_applied_refs_missing")
         else:
-            first_app = applied[0]
-            if not isinstance(first_app, Mapping) or first_app.get("task_id") != expected_task_id:
-                errors.append("ack_applied_ref_task_mismatch")
+            for idx, app_item in enumerate(applied):
+                if (
+                    not isinstance(app_item, Mapping)
+                    or app_item.get("task_id") != expected_task_id
+                    or app_item.get("applied_read_source") != "delivery"
+                    or app_item.get("outcome") != "success"
+                    or (isinstance(usage, Mapping) and app_item.get("outcome_id") != usage.get("outcome_id"))
+                ):
+                    errors.append(f"ack_applied_ref_mismatch_{idx}")
 
-    usage = ev.get("usage")
     if not isinstance(usage, Mapping):
         errors.append("missing_usage_record")
     else:
@@ -498,9 +519,9 @@ def _make_fixture_driver_o9_receipt(
     now: dt.datetime,
     build_digest: str,
     *,
-    receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
+    receipt_kind: ReviewReceiptKind = ReviewReceiptKind.FIXTURE,
 ) -> ReviewHostReceipt:
-    """Build synthetic O9 receipt for ``--mode fixture`` (uses ``NATIVE`` only when testing positive review gate)."""
+    """Build deterministic fixture-only O9 receipt for ``--mode fixture`` controls."""
     fp = ReviewProfileFingerprint(
         os_name="win32" if sys.platform == "win32" else sys.platform,
         harness_id="claude-code",
@@ -525,6 +546,32 @@ def _make_fixture_driver_o9_receipt(
         probes=probes,
         observed_at=now.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
+
+
+def _make_fixture_draft_sim_hooks(
+    *,
+    is_native: bool,
+    now: dt.datetime,
+    build_digest: str,
+    host_versions: Mapping[str, str],
+    review_runner: _FixtureReviewRunner,
+) -> tuple[ReviewHostReceipt, DaemonTestHooks]:
+    """Construct fixture-only in-memory hooks so ``_FixtureReviewRunner`` exercises the draft-commit seam.
+
+    Production ``verify_review_profile_receipt`` (``allow_fixture=False``) intentionally rejects
+    ``ReviewReceiptKind.FIXTURE``; this helper is strictly gated to ``--mode fixture`` and
+    never emits ``receipt_kind_for_gate='native'`` or writes a receipt to disk.
+    """
+    assert not is_native, "fixture draft simulation hooks must never run in native mode"
+    assert isinstance(review_runner, _FixtureReviewRunner)
+    sim_rcpt = _make_fixture_driver_o9_receipt(now, build_digest, receipt_kind=ReviewReceiptKind.NATIVE)
+    hooks = DaemonTestHooks(
+        host_version_resolver=lambda hid: host_versions.get(hid),
+        review_profile_resolver=lambda _rt: (sim_rcpt, sim_rcpt.fingerprint),
+        review_runner=review_runner,
+        accepted_build_digests=frozenset({sim_rcpt.build_digest}),
+    )
+    return sim_rcpt, hooks
 
 
 def _git_head_sha() -> str:
@@ -737,6 +784,7 @@ def run_m2_rehearsal(
     *,
     mode: Literal["fixture", "native"],
     output_path: Path | None = None,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> dict[str, JsonValue]:
     """Execute full SP4-5 M2 2-host rehearsal in ``fixture`` or live Windows ``native`` mode."""
     if mode == "native" and sys.platform != "win32":
@@ -777,9 +825,18 @@ def run_m2_rehearsal(
     ssh_key = generate_ssh_operator_key(ssh_dir, "dan", os_)
 
     # Build O9 review context
+    eff_native_builds: frozenset[str] = frozenset()
+    hooks: DaemonTestHooks | None = None
     if is_native:
+        eff_native_builds = resolve_independent_accepted_build_digests(
+            repo_root=_REPO_ROOT, accepted_build_digests=accepted_build_digests
+        )
         rcpt, _fp, _real_runner, o9_meta = build_native_o9_review_context(
-            work_dir=work_dir, repo_root=_REPO_ROOT, clock=clock, os_=os_
+            work_dir=work_dir,
+            repo_root=_REPO_ROOT,
+            clock=clock,
+            os_=os_,
+            accepted_build_digests=eff_native_builds,
         )
         codex_ver = probe_installed_host_version("codex")
         if not codex_ver:
@@ -787,13 +844,14 @@ def run_m2_rehearsal(
         host_versions: dict[str, str] = {"claude-code": o9_meta["host_version"], "codex": codex_ver}
     else:
         build_dig = digest_bytes(b"m2-fixture-build")
-        rcpt = _make_fixture_driver_o9_receipt(clock.now(), build_dig, receipt_kind=ReviewReceiptKind.NATIVE)
-        fp = rcpt.fingerprint
+        fixture_public_rcpt = _make_fixture_driver_o9_receipt(
+            clock.now(), build_dig, receipt_kind=ReviewReceiptKind.FIXTURE
+        )
         o9_meta = {
-            "receipt_id": rcpt.receipt_id,
-            "build_digest": rcpt.build_digest,
-            "observer_channel_id": rcpt.observer_channel_id,
-            "host_version": fp.host_version,
+            "receipt_id": fixture_public_rcpt.receipt_id,
+            "build_digest": fixture_public_rcpt.build_digest,
+            "observer_channel_id": fixture_public_rcpt.observer_channel_id,
+            "host_version": fixture_public_rcpt.fingerprint.host_version,
             "model": "fixture-review-runner",
             "receipt_kind_for_gate": "fixture",
         }
@@ -815,8 +873,15 @@ def run_m2_rehearsal(
             }
         )
         host_versions = {"claude-code": "2.1.337", "codex": "0.174.0"}
+        rcpt, hooks = _make_fixture_draft_sim_hooks(
+            is_native=is_native,
+            now=clock.now(),
+            build_digest=build_dig,
+            host_versions=host_versions,
+            review_runner=review_runner,
+        )
 
-    l2_verified_all = True
+    l2_verified_targets: dict[tuple[str, str], bool] = {}
     rt = open_kernel_job_runtime(data_root, os_, role=f"m2-{mode}")
     try:
         cred_claude = seed_principal_and_credential(
@@ -879,7 +944,7 @@ def run_m2_rehearsal(
                     receipt=l2_rcpt,
                 )
                 assert l2_st is Layer2State.VERIFIED
-                l2_verified_all = l2_verified_all and (l2_st is Layer2State.VERIFIED)
+                l2_verified_targets[(chk.name, hid)] = l2_st is Layer2State.VERIFIED
 
         rt.store.reconcile_policy()
         store_id = rt.store.store_id
@@ -888,7 +953,7 @@ def run_m2_rehearsal(
             rcpt_dest.write_bytes(canonical_json(rcpt.to_dict()))
             os_.permissions.secure_file(rcpt_dest)
             builds_dest = data_root / "review_accepted_build_digests.json"
-            builds_dest.write_bytes(canonical_json([rcpt.build_digest]))
+            builds_dest.write_bytes(canonical_json(sorted(eff_native_builds)))
             os_.permissions.secure_file(builds_dest)
         tls = create_store_tls(
             store_id,
@@ -908,17 +973,6 @@ def run_m2_rehearsal(
         cfg = DaemonConfig(1, data_root, store_id, tls.cert_path, tls.key_path)
     finally:
         rt.close()
-
-    hooks: DaemonTestHooks | None = (
-        None
-        if is_native
-        else DaemonTestHooks(
-            host_version_resolver=lambda hid: host_versions.get(hid),
-            review_profile_resolver=lambda _rt: (rcpt, fp),
-            review_runner=review_runner,
-            accepted_build_digests=frozenset({rcpt.build_digest}),
-        )
-    )
 
     with live_m2_daemon(cfg=cfg, adapters=os_, clock=clock, mono=mono, hooks=hooks) as ready:
         store_db = DataRoot.at(data_root).store_db
@@ -1591,14 +1645,19 @@ def run_m2_rehearsal(
     usage_rows_json: list[JsonValue] = [{str(k): cast(JsonValue, v) for k, v in r.items()} for r in usage_rows]
 
     c5_ok = evaluate_m2_criterion5_result(kill_result, is_native=is_native)
+    live_l2_ok = bool(is_native and len(l2_verified_targets) == 4 and all(l2_verified_targets.values()))
     native_gate_ok = (
         not is_native
         or (
             o9_meta.get("receipt_kind_for_gate") == "native"
-            and not is_synthetic_or_fixture_receipt_label(o9_meta.get("receipt_id"))
+            and not any(
+                is_synthetic_or_fixture_receipt_label(o9_meta.get(k))
+                for k in ("receipt_id", "observer_channel_id", "build_digest", "model")
+            )
             and o9_meta.get("observer_channel_id") == DEFAULT_OBSERVER_CHANNEL_ID
+            and rcpt.build_digest in eff_native_builds
             and hooks is None
-            and l2_verified_all
+            and live_l2_ok
             and rcpt.receipt_kind is ReviewReceiptKind.NATIVE
         )
     )
@@ -1609,7 +1668,7 @@ def run_m2_rehearsal(
         "receipt_kind": "native" if is_native else "fixture",
         "code_sha": _git_head_sha(),
         "used_default_daemon_config": hooks is None,
-        "live_layer2_verified": l2_verified_all,
+        "live_layer2_verified": live_l2_ok,
         "o9_review_profile": o9_meta_json,
         "host_versions": host_versions_json,
         "claim_scope": _CLAIM_SCOPE,
@@ -1690,11 +1749,26 @@ def run_m2_rehearsal(
     return sanitized
 
 
+_VALID_SKILL_REVIEW_SEAM_REASONS: frozenset[str] = frozenset(
+    {
+        "blocked_by_policy",
+        "flag_disabled",
+        "profile_unverified",
+        "no_valid_recipient",
+        "quota_exhausted",
+        "accounting_locked",
+    }
+)
+
+
 def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_native: bool) -> bool:
-    """Validate strict §15/§19 M2 Criterion 5 acceptance (draft/patch OR task-bound skill_review_pending)."""
+    """Validate strict §15/§19 M2 Criterion 5 acceptance (draft/patch OR task/session/window-bound pending)."""
     if kill_result.get("killed_mid_task") is not True:
         return False
     if kill_result.get("session_liveness_after_kill") != SessionState.IN_PROGRESS_UNKNOWN.value:
+        return False
+    raw_sid = kill_result.get("raw_session_id")
+    if not isinstance(raw_sid, str) or not raw_sid.strip():
         return False
     prov = kill_result.get("capture_provenance")
     if is_native:
@@ -1702,7 +1776,10 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
             return False
         if kill_result.get("killed_while_alive") is not True or kill_result.get("saw_prepare_before_kill") is not True:
             return False
-        if str(kill_result.get("raw_session_id") or "").startswith("RAW-M2-KILL-"):
+        if raw_sid.startswith("RAW-M2-KILL-"):
+            return False
+        claude_sid = kill_result.get("claude_session_id")
+        if not isinstance(claude_sid, str) or not claude_sid.strip() or claude_sid != raw_sid:
             return False
     elif prov not in ("fixture_driver_seeded_session", "live_killed_host_stream_bound_by_driver"):
         return False
@@ -1710,22 +1787,57 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
     branch = kill_result.get("branch_taken")
     w_status = kill_result.get("window_status")
     r_skill = kill_result.get("result_skill_id")
+    r_job = kill_result.get("review_job_id")
     task_id = kill_result.get("task_id")
     if not isinstance(task_id, str) or not task_id:
         return False
-    if branch in ("post_session_review_draft", "post_session_review_patch"):
+    expected_status_by_branch = {
+        "post_session_review_draft": "succeeded_draft",
+        "post_session_review_patch": "succeeded_patch",
+    }
+    if branch in expected_status_by_branch:
         return (
-            w_status in ("succeeded_draft", "succeeded_patch")
+            w_status == expected_status_by_branch[str(branch)]
             and isinstance(r_skill, str)
             and bool(r_skill)
+            and isinstance(r_job, str)
+            and bool(r_job)
+            and kill_result.get("verified_revision_linked") is True
+            and kill_result.get("verified_episode_linked") is True
         )
     if branch == "skill_review_pending_fallback":
         codes = kill_result.get("degraded_codes")
         seam = kill_result.get("skill_review_seam")
+        exp_wire_sid = kill_result.get("session_wire_id")
+        exp_sess_ref = kill_result.get("session_ref")
+        exp_win_dig = kill_result.get("source_window_digest")
         if not isinstance(codes, list) or "skill_review_pending" not in codes:
             return False
         if not isinstance(seam, Mapping) or seam.get("task_id") != task_id:
             return False
+        if not isinstance(exp_wire_sid, str) or not exp_wire_sid or seam.get("session_ref") != exp_wire_sid:
+            return False
+        if isinstance(exp_sess_ref, str) and exp_sess_ref:
+            try:
+                if session_ref_wire_id(exp_sess_ref) != seam.get("session_ref"):
+                    return False
+            except BrainError:
+                return False
+        if not isinstance(exp_win_dig, str):
+            return False
+        try:
+            norm_dig = require_sha256_digest(exp_win_dig)
+        except BrainError:
+            return False
+        if seam.get("source_window_digest") != norm_dig:
+            return False
+        seam_reason = seam.get("reason")
+        if not isinstance(seam_reason, str) or seam_reason not in _VALID_SKILL_REVIEW_SEAM_REASONS:
+            return False
+        term_reason = kill_result.get("terminal_reason")
+        if isinstance(term_reason, str) and term_reason:
+            if seam_reason != map_fallback_reason_to_wire(term_reason)[0]:
+                return False
         return w_status in (None, "cancelled")
     return False
 
@@ -1970,6 +2082,9 @@ def _execute_killed_session_review(
         )
         fallback_codes: list[JsonValue] = []
         fallback_seam: dict[str, JsonValue] | None = None
+        fallback_window_digest: str | None = None
+        verified_revision_linked = False
+        verified_episode_linked = False
         r_jid: str | None
         r_status: str | None
         r_reason: str | None
@@ -2001,11 +2116,14 @@ def _execute_killed_session_review(
                 assert ep_chk is not None, (
                     f"Criterion 5 {r_status} missing linked review episode for task={kill_task_id}"
                 )
+                verified_revision_linked = True
+                verified_episode_linked = True
                 branch = "post_session_review_draft" if r_status == "succeeded_draft" else "post_session_review_patch"
             elif r_status == "cancelled":
                 fallback_codes, fallback_seam = _verify_pending_fallback_seam(
                     "cancelled", expected_pending_reason=None
                 )
+                fallback_window_digest = str(fallback_seam.get("source_window_digest") or "") or None
                 branch = "skill_review_pending_fallback"
             else:
                 raise AssertionError(
@@ -2020,17 +2138,23 @@ def _execute_killed_session_review(
             fallback_codes, fallback_seam = _verify_pending_fallback_seam(
                 f"pending({pending_reason})", expected_pending_reason=pending_reason
             )
+            fallback_window_digest = str(fallback_seam.get("source_window_digest") or "") or None
             branch = "skill_review_pending_fallback"
         return {
             **kill_meta,
             "task_id": kill_task_id,
             "raw_session_id": raw_session_id,
+            "session_ref": expected_session_ref,
+            "session_wire_id": expected_session_wire_id,
+            "source_window_digest": fallback_window_digest,
             "capture_provenance": capture_provenance,
             "session_liveness_after_kill": sess_after.state.value,
             "review_job_id": r_jid,
             "window_status": r_status,
             "terminal_reason": r_reason,
             "result_skill_id": r_skill_id,
+            "verified_revision_linked": verified_revision_linked,
+            "verified_episode_linked": verified_episode_linked,
             "branch_taken": branch,
             "degraded_codes": fallback_codes,
             "skill_review_seam": fallback_seam,

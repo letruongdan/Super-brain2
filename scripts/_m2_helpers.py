@@ -373,11 +373,44 @@ def load_openrouter_settings_env() -> dict[str, str]:
 
 
 def is_synthetic_or_fixture_receipt_label(value: object) -> bool:
-    """Return True if a receipt id or gate label carries synthetic/fixture provenance."""
+    """Return True if a receipt id, channel, digest, or gate label carries synthetic/fixture provenance."""
     if not isinstance(value, str):
         return False
     low = value.strip().lower()
     return "fixture" in low or "synthetic" in low
+
+
+def resolve_independent_accepted_build_digests(
+    *,
+    repo_root: Path,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> frozenset[str]:
+    """Resolve trusted O9 ``build_digest`` allowlist from explicit arg, env, or pinned repo allowlist."""
+    if accepted_build_digests is not None:
+        out = {require_sha256_digest(d) for d in accepted_build_digests}
+        if not out:
+            raise RuntimeError("accepted_build_digests allowlist must not be empty")
+        return frozenset(out)
+    env_digs = os.environ.get("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", "").strip()
+    if env_digs:
+        out = {require_sha256_digest(tok.strip()) for tok in env_digs.split(",") if tok.strip()}
+        if not out:
+            raise RuntimeError("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS is empty")
+        return frozenset(out)
+    allow_path = repo_root / "review_accepted_build_digests.json"
+    if allow_path.exists() and not allow_path.is_symlink() and allow_path.is_file():
+        raw_allow = strict_json_loads(allow_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_allow, list) or not all(isinstance(x, str) for x in raw_allow):
+            raise RuntimeError("review_accepted_build_digests.json must be a JSON list of sha256 strings")
+        out = {require_sha256_digest(x) for x in raw_allow}
+        if not out:
+            raise RuntimeError("review_accepted_build_digests.json must not be empty")
+        return frozenset(out)
+    raise RuntimeError(
+        "independent accepted_build_digests allowlist required "
+        "(pass accepted_build_digests, set SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS, "
+        "or provide review_accepted_build_digests.json)"
+    )
 
 
 def build_native_o9_review_context(
@@ -398,15 +431,18 @@ def build_native_o9_review_context(
     rcpt = ReviewHostReceipt.from_dict(cast(Mapping[str, JsonValue], raw_obj))
     if rcpt.receipt_kind is not ReviewReceiptKind.NATIVE:
         raise RuntimeError("O9 claude-code receipt must be native")
-    if is_synthetic_or_fixture_receipt_label(rcpt.receipt_id):
+    if (
+        is_synthetic_or_fixture_receipt_label(rcpt.receipt_id)
+        or is_synthetic_or_fixture_receipt_label(rcpt.observer_channel_id)
+        or is_synthetic_or_fixture_receipt_label(rcpt.build_digest)
+    ):
         raise RuntimeError("O9 native context rejects fixture-synthesized receipt")
     if rcpt.observer_channel_id != DEFAULT_OBSERVER_CHANNEL_ID:
         raise RuntimeError(f"O9 native receipt observer channel unregistered: {rcpt.observer_channel_id}")
     require_sha256_digest(rcpt.build_digest)
-    eff_builds = (
-        frozenset(accepted_build_digests)
-        if accepted_build_digests is not None
-        else frozenset({rcpt.build_digest})
+    eff_builds = resolve_independent_accepted_build_digests(
+        repo_root=repo_root,
+        accepted_build_digests=accepted_build_digests,
     )
     if rcpt.build_digest not in eff_builds:
         raise RuntimeError(f"O9 native receipt build_digest untrusted: {rcpt.build_digest}")
