@@ -87,6 +87,10 @@ class DefaultSwitchProposal:
     default_total_count: int
     threshold_config: DefaultThresholdConfig
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.proposal_id, str) or not self.proposal_id or self.proposal_id.startswith("__owner__:"):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
+
     @property
     def candidate_success_rate(self) -> float:
         return (self.candidate_succeeded_count / self.candidate_total_count) if self.candidate_total_count > 0 else 0.0

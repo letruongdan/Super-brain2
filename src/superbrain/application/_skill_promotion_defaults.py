@@ -65,6 +65,8 @@ def evaluate_default_switch_op(
     restrictions: SourceRestrictionsCheckPort | None = None,
 ) -> DefaultSwitchEvaluation:
     """Evaluate section 19 ReadAck/diversity/rate gates for ``candidate_variant`` without mutating state."""
+    if proposal_id is not None and proposal_id.startswith("__owner__:"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     eff_cfg = config or DefaultThresholdConfig()
     eff_policy = store_policy or DefaultThresholdConfig()
     heads = {

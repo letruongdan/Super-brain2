@@ -23,18 +23,22 @@ _SDP_SEL = (
 )
 
 
+def _owner_scoped_pid(owner_id: str, proposal_id: str) -> str:
+    return f"__owner__:{len(owner_id)}:{owner_id}:{proposal_id}"
+
+
 def read_default_prop_in_db(
     c: sqlite3.Connection, proposal_id: str, owner_id: str | None = None
 ) -> _sp.SkillDefaultProposalRecord | None:
     """Read ``skill_default_proposals`` row optionally scoped to ``owner_id``."""
-    if not has_table(c, "skill_default_proposals"):
+    if proposal_id.startswith("__owner__:") or not has_table(c, "skill_default_proposals"):
         return None
     if owner_id is None:
         r = c.execute(
             f"SELECT {_sm.DEFAULT_PROP_COLS} FROM skill_default_proposals WHERE proposal_id = ?", (proposal_id,)
         ).fetchone()
         return None if r is None else _sm.decode_default_proposal_row(tuple(r))
-    for cand_pid in (proposal_id, f"{owner_id}::{proposal_id}"):
+    for cand_pid in (_owner_scoped_pid(owner_id, proposal_id), proposal_id):
         r = c.execute(
             f"SELECT {_sm.DEFAULT_PROP_COLS} FROM skill_default_proposals WHERE proposal_id = ? AND owner_id = ?",
             (cand_pid, owner_id),
@@ -88,16 +92,23 @@ def claim_batch_decision_sql(
 
 def upsert_default_proposal_sql(conn: sqlite3.Connection, rec: _sp.SkillDefaultProposalRecord) -> None:
     """Insert or update an owner-scoped default-switch proposal row without cross-owner collision."""
+    if not rec.proposal_id or rec.proposal_id.startswith("__owner__:"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     if rec.status != "rejected" and conn.execute(
         "SELECT 1 FROM applied_intents WHERE intent_id = ? LIMIT 1",
         (f"skill_promote_default_reject:{rec.owner_id}:{rec.proposal_digest}",),
     ).fetchone() is not None:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_conflict")
-    db_pid = rec.proposal_id
-    cur = conn.execute(_SDP_SEL, (db_pid,)).fetchone()
-    if cur is not None and str(cur[0]) != rec.owner_id:
-        db_pid = f"{rec.owner_id}::{rec.proposal_id}"
-        cur = conn.execute(_SDP_SEL, (db_pid,)).fetchone()
+    scoped_pid = _owner_scoped_pid(rec.owner_id, rec.proposal_id)
+    cur_scoped = conn.execute(_SDP_SEL, (scoped_pid,)).fetchone()
+    if cur_scoped is not None:
+        db_pid, cur = scoped_pid, cur_scoped
+    else:
+        cur_bare = conn.execute(_SDP_SEL, (rec.proposal_id,)).fetchone()
+        if cur_bare is not None and str(cur_bare[0]) != rec.owner_id:
+            db_pid, cur = scoped_pid, None
+        else:
+            db_pid, cur = rec.proposal_id, cur_bare
     params = _sm.default_proposal_params(replace(rec, proposal_id=db_pid))
     if cur is not None and (
         tuple(cur[:14]) != (*params[1:14], params[21])
@@ -118,6 +129,8 @@ def upsert_default_proposal_sql(conn: sqlite3.Connection, rec: _sp.SkillDefaultP
 
 def record_default_rejection_sql(conn: sqlite3.Connection, *, rec: _sp.SkillDefaultProposalRecord) -> None:
     """Record owner-scoped default rejection without reserving a fresh global ``proposal_id`` row."""
+    if not rec.proposal_id or rec.proposal_id.startswith("__owner__:"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid proposal_id")
     rkey = f"skill_promote_default_reject:{rec.owner_id}:{rec.proposal_digest}"
     existing = read_default_prop_in_db(conn, rec.proposal_id, rec.owner_id)
     if (existing is not None and existing.status != "pending_review") or conn.execute(
@@ -128,7 +141,7 @@ def record_default_rejection_sql(conn: sqlite3.Connection, *, rec: _sp.SkillDefa
     for key, ign in ((rkey, False), (gkey, True)):
         suf = " ON CONFLICT (intent_id) DO NOTHING" if ign else ""
         conn.execute(f"{_APPLIED_INTENT_INS}{suf}", (key,))
-    if existing is not None:
+    if existing is not None and existing.proposal_digest == rec.proposal_digest:
         upsert_default_proposal_sql(conn, rec)
 
 

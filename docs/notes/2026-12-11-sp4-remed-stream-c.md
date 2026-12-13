@@ -3,6 +3,7 @@
 - **Branch:** `swarm-sp4-stream-c-7eab64a5` (based on `9a6a49f5`, merged v8 oracle reseal `8149d27d888a380d597fab56b0906d46ae092ec2`)
 - **Oracle Seal Manifest:** `sp4-remediation-test-seal.json` (`sha256:b8e1fbffc7b96d0e73fc5ac13b97dddbdb41d122c901f906275f3f3273df0094`, `310` files)
 - **Owned Implementation Surface (`src/`):**
+  - `src/superbrain/domain/skills/_promotion_thresholds.py`
   - `src/superbrain/domain/skills/promotion.py`
   - `src/superbrain/application/_approvals_actions.py`
   - `src/superbrain/application/_approvals_types.py`
@@ -208,7 +209,7 @@ Every skill promotion closure resource name across batch manifest parsing, resou
 | # | Lens | Status | Notes |
 |---|---|---|---|
 | 1 | Crash between two durable steps | `fixed here` | `tx_claim_batch_promotion_decision` executes inside the same `store.transaction()` as `tx_promote_batch_to_owner` (or batch rejection); `record_default_rejection_sql` writes `skill_promote_default_reject` + `skill_promote_default_reject_grant` into `applied_intents`; `reject_batch_promotion_op` passes `source_repo_id="__batch_reject__"` so `is_promotion_grant_committed_sql` settles open reject grants cleanly on crash recovery. |
-| 2 | Restore, rollback and migration rewind state | `holds` | Uses existing `applied_intents` and `skill_default_proposals` tables (scoped via `f"{owner_id}::{proposal_id}"` fallback PK when bare `proposal_id` is held by another owner) with zero schema bump and full backward compatibility. |
+| 2 | Restore, rollback and migration rewind state | `holds` | Uses existing `applied_intents` and `skill_default_proposals` tables (scoped via reserved length-prefixed `__owner__:<len>:<owner_id>:<proposal_id>` PK when bare `proposal_id` is held by another owner) with zero schema bump and full backward compatibility. |
 | 3 | Old binaries, old data, version fences | `holds` | `read_default_proposal(proposal_id, *, owner_id=None)` preserves 1-arg compatibility while scoping all operator/application callers; legacy `skill_default_proposals` `status='rejected'` rows continue matching in `is_default_proposal_rejected` and `is_promotion_grant_committed_sql`. |
 | 4 | Every path to the same invariant | `fixed here` | Closed `approve -> reject`, `reject -> approve`, and concurrent double-commit across `OperatorService` challenge/commit, direct `commit_batch_promotion_op`/`reject_batch_promotion_op`, and `claim_batch_decision_sql`; enforced `owner_id` scoping across `evaluate_default_switch_op`, `apply_default_switch_op`, `reject_default_switch_op`, `prepare_promotion_view_op`, and `upsert_default_proposal_sql`. |
 | 5 | Concurrency, shutdown and cutoffs | `fixed here` | `claim_batch_decision_sql` checks `(dkey, app_key, rej_key)` and inserts `skill_promote_decision:<owner>:<digest>` without `ON CONFLICT DO NOTHING` inside SQLite write transactions, guaranteeing single-winner exclusivity under concurrent approve/reject races. |
@@ -218,6 +219,35 @@ Every skill promotion closure resource name across batch manifest parsing, resou
 | 9 | The world outside the daemon | `not applicable` | All `#681` checks operate strictly on signed wire manifests/proposals, policy grants, and daemon SQLite stores. |
 | 10 | Evidence and oracles | `fixed here` | Verified by `VERIFY_664_EDGES_OK`, `VERIFY_681_EDGES_OK` (covering all 4 `#681` invariants + live `__batch_reject__` crash recovery), dual-Python `600 passed, 1 skipped` matrices under v8 seal, and `11/11` killed behavioral mutants (`M1`–`M11`, `rc=1`, control `rc=0`). |
 | 11 | The document agrees with itself | `fixed here` | Fixed `F13` Lens 1 statement (`#681-5`), updated header/surface list (`v8` manifest, `_skill_promotion_defaults.py`, `_skill_promotion_sql.py`), and refreshed v8 verification receipts below. |
+
+---
+
+## Stage-2 `#687` Remediations Addendum (3-Part 11-Lens Note)
+
+### 1. Invariants Closed (`#687` Items 1–3)
+- **Injective Owner-Scoped Default Proposal Namespace (`#687-1`):** Two distinct logical `(owner_id, proposal_id)` pairs must map to disjoint storage identities that cannot collide with each other or with any caller-supplied literal `proposal_id` (`__owner__:<len>:<owner_id>:<proposal_id>`, rejecting caller `proposal_id` starting with `"__owner__:"`).
+- **Exact Digest Decision Visibility (`#687-2`):** A challenge view must report the terminal decision for the exact proposal digest being presented without allowing a different digest's `pending_review` (or other) row under the same `proposal_id` to mask a durable rejection marker.
+- **Fail-Closed Risk Classification on Unavailable Evidence (`#687-3`):** A `RiskLevel.LOW` promotion challenge requires verified revision metadata and readable content for every referenced skill and declared resource; missing revisions, content read errors, or missing declared resource blobs fail closed conservatively as `RiskLevel.HIGH`.
+
+### 2. Sibling Sweep (`#687`)
+- **Domain, SQL & Default Ops (`src/superbrain/domain/skills/_promotion_thresholds.py`, `storage/_skill_promotion_sql.py`, `application/_skill_promotion_defaults.py`):** Added `DefaultSwitchProposal.__post_init__` + `evaluate_default_switch_op` + `upsert_default_proposal_sql` + `record_default_rejection_sql` guards rejecting empty or `"__owner__:"`-prefixed `proposal_id`s (`ErrorCode.INVALID_INPUT`); updated `_owner_scoped_pid`, `read_default_prop_in_db`, and `upsert_default_proposal_sql` to check `_owner_scoped_pid(owner_id, proposal_id)` before bare `proposal_id` fallback while skipping `"__owner__:"`-prefixed lookups. Verified `read_default_proposal(pid)` 1-arg backward compatibility on bare legacy rows (`holds`).
+- **Operator View & Risk Classification (`src/superbrain/application/_skill_promotion_operator.py`):** Updated `prepare_promotion_view_op` for `skill_promote.default.` to check `skills.is_default_proposal_rejected(owner_id=owner_id, proposal_digest=expected_dig)` BEFORE `skills.read_default_proposal`, and apply `existing_def.status` only when `existing_def.proposal_digest == expected_dig`. Checked sibling `skill_promote.batch.` (`read_batch_promotion_decision` keys strictly on `(owner_id, manifest_digest)`) and `skill_promote.merge.` (`proposal_digest` bound to unique `skill_variant_merges.proposal_id`) (`holds`). Updated `_promotion_risk_resources` to fail closed (`(RiskResource("c6", executable=True),)`) on `rev is None`, `read_revision_content` `BrainError`, or any `m.relpath not in res_bytes`.
+
+### 3. Lens Table (`#687`)
+
+| # | Lens | Status | Notes |
+|---|---|---|---|
+| 1 | Crash between two durable steps | `holds` | `_owner_scoped_pid` lookup checks scoped PK first, preventing crash/retry from misrouting an already-scoped owner row to bare fallback; `record_default_rejection_sql` updates `skill_default_proposals` only when `existing.proposal_digest == rec.proposal_digest`. |
+| 2 | Restore, rollback and migration rewind state | `holds` | Bare legacy rows continue resolving cleanly via `(proposal_id, owner_id)` and 1-arg `read_default_proposal(pid)`; newly colliding owners receive disjoint `__owner__:<len>:<owner_id>:<proposal_id>` keys with zero schema bump. |
+| 3 | Old binaries, old data, version fences | `holds` | Length-prefixed encoding handles arbitrary characters (including `:`) in `owner_id` without ambiguity while maintaining full compatibility with existing rows. |
+| 4 | Every path to the same invariant | `fixed here` | Enforced `"__owner__:"` reservation at `DefaultSwitchProposal.__post_init__`, `evaluate_default_switch_op`, `upsert_default_proposal_sql`, `record_default_rejection_sql`, and `read_default_prop_in_db`; closed rejection-masking on `prepare_promotion_view_op` + `record_default_rejection_sql`; closed `LOW` fallthrough in `_promotion_risk_resources` across missing revision, CAS read error, and missing declared resource blob. |
+| 5 | Concurrency, shutdown and cutoffs | `holds` | Atomic SQLite transactions serialize `_owner_scoped_pid` upsert checks and marker updates cleanly. |
+| 6 | Authority, identity and scope | `fixed here` | No owner can reserve `"A::p"`, `"__owner__:..."`, or share a primary key with another owner; missing/unreadable resources never downgrade to `RiskLevel.LOW`. |
+| 7 | Fail closed at limits and on the unknown | `fixed here` | Caller `"__owner__:"` `proposal_id` raises `INVALID_INPUT` (and `read_default_prop_in_db` returns `None`); unreadable/missing revisions or resources classify conservatively as `RiskLevel.HIGH`. |
+| 8 | What actually left, and to whom | `holds` | `prepare_promotion_view_op` reveals status only for matching `(owner_id, proposal_digest)` and never exposes a `LOW` challenge without verified closure evidence. |
+| 9 | The world outside the daemon | `not applicable` | All `#687` guards validate domain proposals, SQL keys, and CAS revision/resource reads inside daemon boundaries. |
+| 10 | Evidence and oracles | `fixed here` | Verified by `VERIFY_664_EDGES_OK`, `VERIFY_681_EDGES_OK` (covering `#687-1` `A::p` & `p` isolation + `__owner__:` rejection, `#687-2` `D1` marker vs `D2` `pending_review`, `#687-3` missing rev + quarantined CAS + dropped declared resource -> `high`), dual-Python `623 passed, 1 skipped` matrices under v8 seal, and `14/14` killed behavioral mutants (`M1`–`M14`, `rc=1`, controls `rc=0`). |
+| 11 | The document agrees with itself | `fixed here` | Updated `#681` Lens 2 reference to `_owner_scoped_pid`, added `_promotion_thresholds.py` to Owned Implementation Surface, and refreshed Round-4 v8 verification receipts below. |
 
 ---
 
@@ -233,19 +263,22 @@ Every skill promotion closure resource name across batch manifest parsing, resou
   - `uv run lint-imports` -> `Contracts: 2 kept, 0 broken.` (`362` files, `rc=0`)
   - Max LOC check across all `src/**/*.py` -> `OVER 600: []` (`rc=0`)
 - **Python `3.14.3` GREEN Suites (v8 seal, post final `src/` edit):**
-  - Edge probes: `VERIFY_664_EDGES_OK` (`verify_664_edges.py`) + `VERIFY_681_EDGES_OK` (`verify_681_edges.py`) (`rc=0`)
-  - Full 601-test Stream C regression matrix (`test_sp4_remed_c_promotion.py` + `test_sp4_skill_promotion.py` + `test_sp3_skill_delivery.py` + `test_sp3_skill_submission.py` + `test_sp3_skill_usage.py` + `test_sp3_skill_restore.py` + `test_sp3_skill_contract.py` + `test_review_apply_cli_and_operator.py` + `test_i3_2_operator_cli_regressions.py`): **`600 passed, 1 skipped in 794.80s (0:13:14)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`; 1 host non-CI symlink skip at `test_sp3_skill_restore.py`)
+  - Edge probes + `test_sp4_remed_c_promotion`: `CONTROL: rc=0`, `CONTROL_EDGES: rc=0` (`VERIFY_664_EDGES_OK`), `CONTROL_EDGES681: rc=0` (`VERIFY_681_EDGES_OK`)
+  - Full 10-file Stream C regression & operator matrix (`test_sp4_remed_c_promotion.py` + `test_sp4_skill_promotion.py` + `test_sp3_skill_delivery.py` + `test_sp3_skill_submission.py` + `test_sp3_skill_usage.py` + `test_sp3_skill_restore.py` + `test_sp3_skill_contract.py` + `test_review_apply_cli_and_operator.py` + `test_i3_2_operator_cli_regressions.py` + `test_sp4_review_input.py`): **`623 passed, 1 skipped in 807.48s (0:13:27)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`; 1 host non-CI symlink skip at `test_sp3_skill_restore.py`)
 - **Python `3.11.9` GREEN Suites (`sp4-c-venv311`, v8 seal, post final `src/` edit):**
-  - `VERIFY_664_EDGES_OK` + `VERIFY_681_EDGES_OK` + Full 601-test Stream C regression matrix: **`600 passed, 1 skipped in 800.53s (0:13:20)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`)
-- **Isolated Single-Fault Behavioral Mutants (temp repo copy, `PYTHONDONTWRITEBYTECODE=1`, control `rc=0`):** `11/11` killed (`rc=1`):
-  - `M1_F11_skip_dormant_warning` (`_handoff_render.py`): `rc=1` (`AssertionError: 'pinned_variant_dormant'`, `1.64s`)
-  - `M2_F12_ignore_proposed_scripted` (`_skill_promotion_variants.py`): `rc=1` (`BrainError: invalid_input: unactivated_scripted_resource`, `1.15s`)
-  - `M3_F13_order_by_updated_at` (`storage/_skill_models.py`): `rc=1` (`AssertionError: 'var-b' != 'var-a'`, `0.79s`)
+  - `VERIFY_664_EDGES_OK` + `VERIFY_681_EDGES_OK` + Full 10-file Stream C matrix: **`623 passed, 1 skipped in 784.29s (0:13:04)`** (`rc=0`, pre/post `test_lock.py check` verified `ok: true`)
+- **Isolated Single-Fault Behavioral Mutants (temp repo copy, `PYTHONDONTWRITEBYTECODE=1`, all 3 controls `rc=0`):** `14/14` killed (`rc=1`):
+  - `M1_F11_skip_dormant_warning` (`_handoff_render.py`): `rc=1` (`AssertionError: 'pinned_variant_dormant'`, `1.61s`)
+  - `M2_F12_ignore_proposed_scripted` (`_skill_promotion_variants.py`): `rc=1` (`BrainError: invalid_input: unactivated_scripted_resource`, `1.06s`)
+  - `M3_F13_order_by_updated_at` (`storage/_skill_models.py`): `rc=1` (`AssertionError: 'var-b' != 'var-a'`, `0.77s`)
   - `M4_F14_double_insert_result` (`application/skill_promotion.py`): `rc=1` (`sqlite3.IntegrityError: UNIQUE constraint failed: skill_get_results.result_id`, `1.04s`)
-  - `M5_F15_bypass_relpath_validation` (`domain/skills/promotion.py`): `rc=1` (`Failed: DID NOT RAISE BrainError`, `0.48s`)
+  - `M5_F15_bypass_relpath_validation` (`domain/skills/promotion.py`): `rc=1` (`Failed: DID NOT RAISE BrainError`, `0.45s`)
   - `M6_664_F13_dormant_drops_default` (`storage/_skill_models.py`): `rc=1` (`AssertionError` on cleared active pointer + dormant initial default)
   - `M7_664_F15_allow_dup_operator_digest` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: duplicate resource digest in manifest should fail`)
   - `M8_681_1_skip_tx_claim_batch_approve` (`application/_skill_promotion_batch.py`): `rc=1` (`AssertionError` on post-approve status & mutual exclusion)
   - `M9_681_2_default_reject_skips_owner_check` (`application/_skill_promotion_defaults.py`): `rc=1` (`AssertionError: owner A rejecting owner B candidate_ref must fail`)
   - `M10_681_3_batch_reject_uses_caller_repo_id` (`application/_skill_promotion_batch.py`): `rc=1` (`AssertionError: expected '__batch_reject__'` in `skill_promotion_grants`)
   - `M11_681_4_hardcode_batch_view_high` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: plain C6 batch view expected risk_level=='low'`)
+  - `M12_687_1_use_double_colon_key` (`storage/_skill_promotion_sql.py`): `rc=1` (`BrainError: revision_conflict: default_proposal_conflict` on pre-occupied `dave::p`)
+  - `M13_687_2_check_row_before_rejection_marker` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: D1 expected 'rejected', got 'pending_review'`)
+  - `M14_687_3_skip_missing_rev_low` (`application/_skill_promotion_operator.py`): `rc=1` (`AssertionError: missing revision expected risk_level=='high', got 'low'`)

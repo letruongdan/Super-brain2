@@ -257,20 +257,20 @@ def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue
 
 
 def _promotion_risk_resources(skills: PromotionOperatorDepsPort, refs: Sequence[SkillRef]) -> tuple[RiskResource, ...]:
-    now = datetime.now(UTC)
+    now, hi = datetime.now(UTC), (RiskResource("c6", executable=True),)
     for ref in refs:
         rev = skills.read_revision_by_ref(ref)
-        if rev is None:
-            continue
-        if rev.high_risk or any(m.executable for m in rev.resources):
-            return (RiskResource("c6", executable=True),)
+        if rev is None or rev.high_risk or any(m.executable for m in rev.resources):
+            return hi
         try:
             md_bytes, res_bytes = skills.read_revision_content(ref, now=now, include_resources=True)
         except BrainError:
-            continue
-        res_in = tuple((m.relpath, res_bytes[m.relpath], m.executable) for m in rev.resources if m.relpath in res_bytes)
+            return hi
+        if any(m.relpath not in res_bytes for m in rev.resources):
+            return hi
+        res_in = tuple((m.relpath, res_bytes[m.relpath], m.executable) for m in rev.resources)
         if any(assess_promotion_risk(md_bytes.decode("utf-8", errors="replace"), res_in)):
-            return (RiskResource("c6", executable=True),)
+            return hi
     return (RiskResource("c6"),)
 
 
@@ -312,13 +312,15 @@ def prepare_promotion_view_op(
             store_id, prop, trust_generation=1, nonce="challenge-placeholder", expires_at=_PLACEHOLDER_EXPIRY
         )
         d_risk = classify_proposal_risk(_promotion_risk_resources(skills, (prop.candidate_ref,))).value
-        existing_def = skills.read_default_proposal(prop.proposal_id, owner_id=owner_id)
-        if existing_def is not None:
-            d_status = existing_def.status
-        elif skills.is_default_proposal_rejected(owner_id=owner_id, proposal_digest=expected_dig):
+        if skills.is_default_proposal_rejected(owner_id=owner_id, proposal_digest=expected_dig):
             d_status = "rejected"
         else:
-            d_status = "pending_review"
+            existing_def = skills.read_default_proposal(prop.proposal_id, owner_id=owner_id)
+            d_status = (
+                existing_def.status
+                if existing_def is not None and existing_def.proposal_digest == expected_dig
+                else "pending_review"
+            )
         return {
             "proposal_id": proposal_ref, "kind": "skill_promote_default", "owner_id": owner_id, "status": d_status,
             "subject_id": sample.subject_id, "subject_revision": 1, "risk_level": d_risk,
