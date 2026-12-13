@@ -551,6 +551,126 @@ def build_native_o9_review_context(
     return rcpt, live_fp, runner, meta
 
 
+def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
+    """Parse one Claude ``stream-json`` NDJSON line into structured event fields."""
+    raw_s = raw_line.strip()
+    if not raw_s:
+        return None
+    try:
+        evt = json.loads(raw_s)
+    except ValueError:
+        return None
+    if not isinstance(evt, dict):
+        return None
+    evt_type = evt.get("type")
+    session_id = evt["session_id"] if isinstance(evt.get("session_id"), str) else ""
+    final_result = (
+        evt["result"] if evt_type == "result" and isinstance(evt.get("result"), str) else None
+    )
+    tool_uses: list[dict[str, Any]] = []
+    tool_results: list[dict[str, Any]] = []
+    msg = evt.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+        for block in msg["content"]:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if evt_type == "assistant" and btype == "tool_use":
+                tool_uses.append(
+                    {"id": block.get("id"), "name": block.get("name"), "input": block.get("input")}
+                )
+            elif evt_type == "user" and btype == "tool_result":
+                tool_results.append(
+                    {
+                        "tool_use_id": block.get("tool_use_id"),
+                        "is_error": bool(block.get("is_error")),
+                        "content": block.get("content"),
+                    }
+                )
+    return {
+        "type": evt_type,
+        "session_id": session_id,
+        "final_result": final_result,
+        "tool_uses": tool_uses,
+        "tool_results": tool_results,
+    }
+
+
+def _iter_tool_result_payload_dicts(raw_content: Any) -> list[dict[str, Any]]:
+    """Decode JSON payload dicts from Claude MCP ``tool_result`` content blocks."""
+    out: list[dict[str, Any]] = []
+    if isinstance(raw_content, dict):
+        out.append(raw_content)
+    elif isinstance(raw_content, str):
+        stripped = raw_content.strip()
+        if stripped:
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                out.append(parsed)
+    elif isinstance(raw_content, list):
+        for item in raw_content:
+            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str):
+                out.extend(_iter_tool_result_payload_dicts(item["text"]))
+    return out
+
+
+def _is_valid_prepare_task_tool_result(raw_content: Any) -> bool:
+    """Return True iff ``tool_result`` content proves non-error ``prepare_task`` with ``delivery_id``."""
+    payloads = _iter_tool_result_payload_dicts(raw_content)
+    if not payloads:
+        return False
+    has_delivery_id = False
+    for payload in payloads:
+        if payload.get("ok") is False or payload.get("error") is not None:
+            return False
+        deliv = payload.get("delivery_id")
+        if not isinstance(deliv, str) or not deliv.strip():
+            data = payload.get("data")
+            if isinstance(data, dict):
+                deliv = data.get("delivery_id")
+        if isinstance(deliv, str) and deliv.strip():
+            has_delivery_id = True
+    return has_delivery_id
+
+
+class ClaudePrepareKillTracker:
+    """Track ``mcp__superbrain__prepare_task`` calls and arm kill only on valid ``tool_result``."""
+
+    def __init__(self) -> None:
+        self.prepare_tool_use_ids: set[str] = set()
+        self.saw_prepare: bool = False
+
+    def observe_line(self, raw_line: str) -> bool:
+        """Observe one ``stream-json`` line; return True only when safe to kill mid-task."""
+        parsed = _extract_claude_stream_event_fields(raw_line)
+        if parsed is None:
+            return False
+        if parsed["type"] == "assistant":
+            for block in parsed["tool_uses"]:
+                bid = block.get("id")
+                if (
+                    block.get("name") == "mcp__superbrain__prepare_task"
+                    and isinstance(bid, str)
+                    and bid
+                ):
+                    self.prepare_tool_use_ids.add(bid)
+        elif parsed["type"] == "user":
+            for block in parsed["tool_results"]:
+                tuid = block.get("tool_use_id")
+                if (
+                    isinstance(tuid, str)
+                    and tuid in self.prepare_tool_use_ids
+                    and not block.get("is_error")
+                    and _is_valid_prepare_task_tool_result(block.get("content"))
+                ):
+                    self.saw_prepare = True
+                    return True
+        return False
+
+
 def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
     """Extract tool calls, tool results, and final assistant result from Claude stream-json."""
     tool_uses: list[dict[str, Any]] = []
@@ -558,32 +678,19 @@ def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
     final_result = ""
     session_id = ""
     for raw in stdout_text.splitlines():
-        raw_s = raw.strip()
-        if not raw_s:
+        parsed = _extract_claude_stream_event_fields(raw)
+        if parsed is None:
             continue
-        try:
-            evt = json.loads(raw_s)
-        except ValueError:
-            continue
-        if not isinstance(evt, dict):
-            continue
-        if isinstance(evt.get("session_id"), str) and not session_id:
-            session_id = evt["session_id"]
-        if evt.get("type") == "result" and isinstance(evt.get("result"), str):
-            final_result = evt["result"]
-        msg = evt.get("message")
-        if isinstance(msg, dict) and isinstance(msg.get("content"), list):
-            for block in msg["content"]:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") == "tool_use":
-                    tool_uses.append(
-                        {"name": block.get("name"), "input": block.get("input")}
-                    )
-                elif block.get("type") == "tool_result":
-                    tool_results.append(
-                        {"tool_use_id": block.get("tool_use_id"), "is_error": bool(block.get("is_error"))}
-                    )
+        if parsed["session_id"] and not session_id:
+            session_id = str(parsed["session_id"])
+        if parsed["final_result"] is not None:
+            final_result = str(parsed["final_result"])
+        for tu in parsed["tool_uses"]:
+            tool_uses.append({"name": tu.get("name"), "input": tu.get("input")})
+        for tr in parsed["tool_results"]:
+            tool_results.append(
+                {"tool_use_id": tr.get("tool_use_id"), "is_error": bool(tr.get("is_error"))}
+            )
     return {
         "session_id": session_id,
         "tool_uses": tool_uses,
@@ -625,21 +732,20 @@ def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
     return {"thread_id": thread_id, "mcp_calls": mcp_calls, "agent_messages": agent_messages}
 
 
-def run_claude_mcp_task(
+def _build_claude_mcp_cmd(
     *,
     work_dir: Path,
-    repo_dir: Path,
+    prefix: str,
     profile_path: Path,
     python_exe: Path,
     repo_root: Path,
     prompt: str,
-    timeout_s: float = 120.0,
-) -> dict[str, Any]:
-    """Execute real ``claude.EXE`` (OpenRouter) connected to ``shim_entry`` on ``repo_dir``."""
+) -> list[str]:
+    """Create isolated Claude Code OpenRouter settings + MCP config and command argv."""
     claude_exe = find_host_executable("claude")
     if claude_exe is None:
         raise RuntimeError("claude executable unavailable")
-    cfg_dir = work_dir / f"claude_run_{uuid.uuid4().hex[:8]}"
+    cfg_dir = work_dir / f"{prefix}_{uuid.uuid4().hex[:8]}"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     or_env = load_openrouter_settings_env()
     settings_path = cfg_dir / "settings.json"
@@ -658,7 +764,7 @@ def run_claude_mcp_task(
             }
         )
     )
-    cmd = [
+    return [
         str(claude_exe),
         "--settings",
         str(settings_path),
@@ -677,6 +783,27 @@ def run_claude_mcp_task(
         "-p",
         prompt,
     ]
+
+
+def run_claude_mcp_task(
+    *,
+    work_dir: Path,
+    repo_dir: Path,
+    profile_path: Path,
+    python_exe: Path,
+    repo_root: Path,
+    prompt: str,
+    timeout_s: float = 120.0,
+) -> dict[str, Any]:
+    """Execute real ``claude.EXE`` (OpenRouter) connected to ``shim_entry`` on ``repo_dir``."""
+    cmd = _build_claude_mcp_cmd(
+        work_dir=work_dir,
+        prefix="claude_run",
+        profile_path=profile_path,
+        python_exe=python_exe,
+        repo_root=repo_root,
+        prompt=prompt,
+    )
     proc = subprocess.run(
         cmd,
         cwd=str(repo_dir),
@@ -705,47 +832,14 @@ def run_claude_kill_mid_task(
     timeout_s: float = 60.0,
 ) -> dict[str, Any]:
     """Start real ``claude.EXE`` with MCP, wait until ``prepare_task`` completes, then kill mid-task."""
-    claude_exe = find_host_executable("claude")
-    if claude_exe is None:
-        raise RuntimeError("claude executable unavailable")
-    cfg_dir = work_dir / f"claude_kill_{uuid.uuid4().hex[:8]}"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    or_env = load_openrouter_settings_env()
-    settings_path = cfg_dir / "settings.json"
-    settings_path.write_bytes(canonical_json({"env": or_env}))
-    mcp_cfg = cfg_dir / "mcp.json"
-    mcp_cfg.write_bytes(
-        canonical_json(
-            {
-                "mcpServers": {
-                    "superbrain": {
-                        "command": str(python_exe),
-                        "args": ["-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
-                        "env": {"PYTHONPATH": str(repo_root / "src")},
-                    }
-                }
-            }
-        )
+    cmd = _build_claude_mcp_cmd(
+        work_dir=work_dir,
+        prefix="claude_kill",
+        profile_path=profile_path,
+        python_exe=python_exe,
+        repo_root=repo_root,
+        prompt=prompt,
     )
-    cmd = [
-        str(claude_exe),
-        "--settings",
-        str(settings_path),
-        "--strict-mcp-config",
-        "--mcp-config",
-        str(mcp_cfg),
-        "--disable-slash-commands",
-        "--no-session-persistence",
-        "--permission-mode",
-        "bypassPermissions",
-        "--tools",
-        "Bash,Read,Edit,Write",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "-p",
-        prompt,
-    ]
     proc = subprocess.Popen(
         cmd,
         cwd=str(repo_dir),
@@ -755,7 +849,7 @@ def run_claude_kill_mid_task(
         text=True,
     )
     lines: list[str] = []
-    saw_tool_use = False
+    tracker = ClaudePrepareKillTracker()
     saw_prepare = False
     killed_while_alive = False
     deadline = time.monotonic() + timeout_s
@@ -768,9 +862,7 @@ def run_claude_kill_mid_task(
             time.sleep(0.05)
             continue
         lines.append(line)
-        if "mcp__superbrain__prepare_task" in line:
-            saw_tool_use = True
-        if saw_tool_use and '"tool_result"' in line:
+        if tracker.observe_line(line):
             assert proc.poll() is None, "claude.EXE exited before mid-task kill could fire"
             saw_prepare = True
             killed_while_alive = True

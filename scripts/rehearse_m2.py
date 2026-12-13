@@ -1829,10 +1829,12 @@ def run_m2_rehearsal(
                 python_exe=python_exe,
                 repo_root=_REPO_ROOT,
                 prompt=(
-                    "Call `prepare_task` with schema_version='2.0', mode='work', "
-                    "description='Investigate atomic state repair', "
-                    "idempotency_key='idem-m2-claude-kill-0001'. "
-                    "After prepare_task succeeds, use Read on state.json and wait."
+                    "Execute these steps in strict order:\n"
+                    "1. FIRST (before calling `Read` on `state.json` or any other tool), call "
+                    "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
+                    "mode='work', description='Investigate atomic state repair', "
+                    "idempotency_key='idem-m2-claude-kill-0001'.\n"
+                    "2. ONLY AFTER `prepare_task` returns its `tool_result`, call `Read` on `state.json` and wait."
                 ),
             )
             kill_meta = dict(k_run)
