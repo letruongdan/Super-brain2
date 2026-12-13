@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import cast
 
 from superbrain.core.errors import BrainError, ErrorCode
@@ -13,6 +14,39 @@ MAX_WIRE_BODY_BYTES = 1_048_576
 MAX_WIRE_TEXT_BYTES = 65_536
 MAX_WIRE_ARRAY_LEN = 1_024
 MAX_WIRE_DEPTH = 32
+
+_OUTSIDE_JSON_TOKEN_RE = re.compile(r'["{}\[\]]')
+_STRING_JSON_TOKEN_RE = re.compile(r'\\.|"', re.DOTALL)
+
+
+def json_nesting_depth_exceeded(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -> bool:
+    """Return True when raw JSON text nests ``{`` or ``[`` deeper than ``max_depth`` outside string literals."""
+    if max_depth < 0:
+        raise ValueError("max_depth must be non-negative")
+    pos = 0
+    depth = 0
+    length = len(text)
+    while pos < length:
+        match = _OUTSIDE_JSON_TOKEN_RE.search(text, pos)
+        if match is None:
+            return False
+        token = match.group(0)
+        pos = match.end()
+        if token == '"':
+            while True:
+                str_match = _STRING_JSON_TOKEN_RE.search(text, pos)
+                if str_match is None:
+                    return False
+                pos = str_match.end()
+                if str_match.group(0) == '"':
+                    break
+        elif token in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif depth > 0:
+            depth -= 1
+    return False
 
 
 def _encode_wire_str(value: str, *, max_bytes: int = MAX_WIRE_TEXT_BYTES) -> bytes:
@@ -125,6 +159,9 @@ def parse_json(raw: bytes) -> JsonValue:
 
     def reject_nonfinite(_token: str) -> float:
         raise BrainError(ErrorCode.INVALID_INPUT, "non-finite number")
+
+    if json_nesting_depth_exceeded(text, max_depth=MAX_WIRE_DEPTH):
+        raise BrainError(ErrorCode.INVALID_INPUT, "nesting depth exceeded")
 
     try:
         parsed: JsonValue = json.loads(

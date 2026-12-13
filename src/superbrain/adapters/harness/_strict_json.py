@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 import math
 
+from superbrain.core._json_parse import json_nesting_depth_exceeded
+
+_MAX_STRICT_JSON_DEPTH = 64
+
 
 def _reject_dup_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     obj: dict[str, object] = {}
@@ -43,6 +47,8 @@ def strict_json_loads(raw_text: str) -> object:
         raw_text.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise ValueError("lone surrogate in raw JSON input") from exc
+    if json_nesting_depth_exceeded(raw_text, max_depth=_MAX_STRICT_JSON_DEPTH):
+        raise ValueError("JSON nesting limit exceeded")
     try:
         parsed = json.loads(
             raw_text,
