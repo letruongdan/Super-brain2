@@ -6,6 +6,7 @@ import base64
 import json
 import sqlite3
 import struct
+import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -17,7 +18,6 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from superbrain.application._skill_promotion_eval import (
     SourceRestrictionsCheckPort,
-    count_verified_project_read_acks,
 )
 from superbrain.core._kernel_approval import (
     ApprovalChannel,
@@ -27,6 +27,7 @@ from superbrain.core._kernel_approval import (
     SignerRecord,
     assurance_for,
 )
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import (
@@ -51,9 +52,12 @@ from superbrain.ports.policy import IntentKind
 from superbrain.storage._policy_skills_schema import apply_policy_v9, insert_skill_revocation
 from superbrain.storage._skill_models import (
     MERGE_COLS,
+    REV_COLS,
+    decode_revision_row,
     decode_variant_merge_row,
 )
 from superbrain.storage._skill_restore import has_table
+from superbrain.storage.cas import HOLDERS_TABLE, blob_path
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -514,14 +518,23 @@ class LiveMergeProposalsProxy:
         self._rt = rt
         self._now = now_fn
 
-    def _all(self) -> dict[str, VariantMergeProposal]:
-        conn = sqlite3.connect(self._rt.store.root.store_db)
+    def _all(self, conn: sqlite3.Connection | None = None) -> dict[str, VariantMergeProposal]:
+        own_conn = conn is None
+        db: sqlite3.Connection | None = conn
+        if db is None:
+            st = self._rt.store
+            if not st.closed and not st.in_transaction and st._owner == threading.get_ident():
+                db = st._db
+                own_conn = False
+            else:
+                db = sqlite3.connect(st.root.store_db)
         try:
-            if not has_table(conn, "skill_variant_merges"):
+            if not has_table(db, "skill_variant_merges"):
                 return {}
-            rows = conn.execute(f"SELECT {MERGE_COLS} FROM skill_variant_merges").fetchall()
+            rows = db.execute(f"SELECT {MERGE_COLS} FROM skill_variant_merges").fetchall()
         finally:
-            conn.close()
+            if own_conn:
+                db.close()
         out: dict[str, VariantMergeProposal] = {}
         for r in rows:
             rec = decode_variant_merge_row(tuple(r))
@@ -649,77 +662,176 @@ class LiveSkillsProxy:
         self._meta = meta_by_ref
         self._add_cb = add_cb
 
-    def _all(self) -> dict[SkillRef, SkillVersionRecord]:
-        promoted_refs = self._rt.policy.list_committed_promoted_skill_refs()
-        out: dict[SkillRef, SkillVersionRecord] = {}
-        conn = sqlite3.connect(self._rt.store.root.store_db)
+    def _all(
+        self,
+        conn: sqlite3.Connection | None = None,
+        *,
+        p_conn: sqlite3.Connection | None = None,
+    ) -> dict[SkillRef, SkillVersionRecord]:
+        own_p = p_conn is None
+        pdb: sqlite3.Connection | None = p_conn
+        if pdb is None:
+            pol = self._rt.policy
+            if not pol.closed and pol._owner == threading.get_ident() and not pol._db.in_transaction:
+                pdb = pol._db
+                own_p = False
+            else:
+                pdb = sqlite3.connect(pol.root.policy_db)
         try:
-            for ref in self._skills.list_all_refs():
-                row = self._skills.read_revision_by_ref(ref)
-                if row is None:
-                    continue
-                res_list: list[PromotionSkillResource] = []
-                try:
-                    if self._rt.store.cas.blob_intact(row.l1_ref):
-                        md = self._rt.store.cas.read_held(
-                            row.l1_ref, holder_kind="event", holder_id=row.l1_holder_id, now=self._now()
-                        )
-                        res_list.append(PromotionSkillResource("SKILL.md", bytes(md)))
-                    for m in row.resources:
-                        if self._rt.store.cas.blob_intact(m.digest):
-                            raw = self._rt.store.cas.read_held(
-                                m.digest, holder_kind="event", holder_id=m.holder_id, now=self._now()
-                            )
-                            res_list.append(PromotionSkillResource(m.relpath, bytes(raw), executable=m.executable))
-                except BrainError:
-                    pass
-                if ref in self._meta:
-                    src_repo, lin, ev_ids, p_refs, ack_cnt, src_lbl = self._meta[ref]
-                else:
-                    ev_lin, _ = self._skills.read_skill_evidence_lineage(ref)
-                    sk_lin, _ = self._skills.skill_lineage_sources(ref)
-                    lin = frozenset((x.source.kind, x.source.id) for x in (*ev_lin, *sk_lin))
-                    ev_ids = tuple(sorted(x.source.id for x in ev_lin if x.source.kind == "evidence"))
-                    src_repo = row.repo_key
-                    p_refs = (row.base_ref,) if row.base_ref is not None else ()
-                    ack_cnt, src_lbl = 0, row.source.value
-                if ack_cnt == 0 and row.scope is SkillScope.PROJECT and row.repo_key:
-                    ack_cnt = count_verified_project_read_acks(
-                        self._skills, owner_id=row.owner_id, ref=ref, repo_id=row.repo_key
-                    )
-                res_tuple = tuple(sorted(res_list, key=lambda r: r.name))
-                if row.high_risk:
-                    res_tuple = tuple(
-                        PromotionSkillResource(
-                            r.name,
-                            r.content,
-                            executable=(
-                                True
-                                if r.name == "SKILL.md" and not any(x.executable for x in res_tuple)
-                                else r.executable
-                            ),
-                            command_reference=r.command_reference,
-                        )
-                        for r in res_tuple
-                    )
-                out[ref] = SkillVersionRecord(
-                    ref=row.ref,
-                    owner_id=row.owner_id,
-                    source_repo_id=src_repo,
-                    group_id=row.family_id,
-                    variant_id=row.variant_key,
-                    scope=row.scope,
-                    status=row.status,
-                    resources=res_tuple,
-                    lineage=lin,
-                    evidence_ids=ev_ids,
-                    parent_refs=p_refs,
-                    reuse_read_ack_count=ack_cnt,
-                    source_label=src_lbl,
-                    _promoted_flag=(ref in promoted_refs),
+            p_tables = {
+                str(r[0])
+                for r in pdb.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
+            if "skill_promotion_grants" in p_tables and "skill_promotion_grant_items" in p_tables:
+                promoted_rows = pdb.execute(
+                    "SELECT i.skill_id, i.revision_epoch, i.revision, i.head_digest "
+                    "FROM skill_promotion_grants AS g "
+                    "JOIN skill_promotion_grant_items AS i ON i.grant_id = g.grant_id "
+                    "WHERE g.status = 'committed' AND g.grant_action = 'skill_promote' "
+                    "AND g.source_repo_id NOT IN ('', '__variant_merge__', '__default_switch__')"
+                ).fetchall()
+                promoted_refs = frozenset(
+                    SkillRef(str(r[0]), int(r[1]), int(r[2]), str(r[3])) for r in promoted_rows
                 )
+            else:
+                promoted_refs = frozenset()
+            tombstoned_events = (
+                {
+                    str(r[0])
+                    for r in pdb.execute(
+                        "SELECT holder_id FROM tombstones WHERE holder_kind = 'event'"
+                    ).fetchall()
+                }
+                if "tombstones" in p_tables
+                else set()
+            )
+            quarantined_digests = (
+                {str(r[0]) for r in pdb.execute("SELECT digest FROM quarantine").fetchall()}
+                if "quarantine" in p_tables
+                else set()
+            )
         finally:
-            conn.close()
+            if own_p:
+                pdb.close()
+        out: dict[SkillRef, SkillVersionRecord] = {}
+        now_dt = self._now()
+        now_iso = utc_timestamp(now_dt)
+        cas = self._rt.store.cas
+        blob_cache: dict[str, bytes | None] = {}
+
+        def _read_held_cached(digest: str, holder_id: str, holders: set[tuple[str, str]]) -> bytes | None:
+            if (holder_id, digest) not in holders:
+                return None
+            if holder_id in tombstoned_events or digest in quarantined_digests:
+                return None
+            if digest not in blob_cache:
+                try:
+                    raw = blob_path(cas._cas_dir, digest).read_bytes()
+                    blob_cache[digest] = raw if digest_bytes(raw) == digest else None
+                except (BrainError, OSError):
+                    blob_cache[digest] = None
+            return blob_cache[digest]
+
+        own_conn = conn is None
+        db: sqlite3.Connection | None = conn
+        if db is None:
+            st = self._rt.store
+            if not st.closed and not st.in_transaction and st._owner == threading.get_ident():
+                db = st._db
+                own_conn = False
+            else:
+                db = sqlite3.connect(st.root.store_db)
+        try:
+            tables = {
+                str(r[0])
+                for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            }
+            if "skill_revisions" not in tables:
+                return out
+            rev_rows = [
+                decode_revision_row(tuple(r))
+                for r in db.execute(
+                    f"SELECT {REV_COLS} FROM skill_revisions ORDER BY skill_id, revision_epoch, revision, digest"
+                ).fetchall()
+            ]
+            active_holders: set[tuple[str, str]] = set()
+            if HOLDERS_TABLE in tables:
+                for hid, dig, exp in db.execute(
+                    f"SELECT holder_id, digest, expires_at FROM {HOLDERS_TABLE} WHERE holder_kind = 'event'"
+                ).fetchall():
+                    if exp is None or str(exp) > now_iso:
+                        active_holders.add((str(hid), str(dig)))
+            proj_ack_counts: dict[tuple[str, str, int, int, str, str], int] = {}
+            if "skill_usage" in tables:
+                for oid, sid, ep, rev_n, dig, rid, cnt in db.execute(
+                    "SELECT owner_id, skill_id, revision_epoch, revision, digest, repo_id, COUNT(*) "
+                    "FROM skill_usage WHERE level = 'read_ack' AND read_mode = 'delivery' AND local_file_excluded = 0 "
+                    "GROUP BY owner_id, skill_id, revision_epoch, revision, digest, repo_id"
+                ).fetchall():
+                    proj_ack_counts[(str(oid), str(sid), int(ep), int(rev_n), str(dig), str(rid))] = int(cnt)
+        finally:
+            if own_conn:
+                db.close()
+
+        for row in rev_rows:
+            ref = row.ref
+            res_list: list[PromotionSkillResource] = []
+            try:
+                md = _read_held_cached(row.l1_ref, row.l1_holder_id, active_holders)
+                if md is not None:
+                    res_list.append(PromotionSkillResource("SKILL.md", bytes(md)))
+                for m in row.resources:
+                    raw = _read_held_cached(m.digest, m.holder_id, active_holders)
+                    if raw is not None:
+                        res_list.append(PromotionSkillResource(m.relpath, bytes(raw), executable=m.executable))
+            except BrainError:
+                pass
+            if ref in self._meta:
+                src_repo, lin, ev_ids, p_refs, ack_cnt, src_lbl = self._meta[ref]
+            else:
+                ev_lin, _ = self._skills.read_skill_evidence_lineage(ref)
+                sk_lin, _ = self._skills.skill_lineage_sources(ref)
+                lin = frozenset((x.source.kind, x.source.id) for x in (*ev_lin, *sk_lin))
+                ev_ids = tuple(sorted(x.source.id for x in ev_lin if x.source.kind == "evidence"))
+                src_repo = row.repo_key
+                p_refs = (row.base_ref,) if row.base_ref is not None else ()
+                ack_cnt, src_lbl = 0, row.source.value
+            if ack_cnt == 0 and row.scope is SkillScope.PROJECT and row.repo_key:
+                ack_cnt = proj_ack_counts.get(
+                    (row.owner_id, ref.skill_id, ref.revision_epoch, ref.revision, ref.digest, row.repo_key),
+                    0,
+                )
+            res_tuple = tuple(sorted(res_list, key=lambda r: r.name))
+            if row.high_risk:
+                res_tuple = tuple(
+                    PromotionSkillResource(
+                        r.name,
+                        r.content,
+                        executable=(
+                            True
+                            if r.name == "SKILL.md" and not any(x.executable for x in res_tuple)
+                            else r.executable
+                        ),
+                        command_reference=r.command_reference,
+                    )
+                    for r in res_tuple
+                )
+            out[ref] = SkillVersionRecord(
+                ref=row.ref,
+                owner_id=row.owner_id,
+                source_repo_id=src_repo,
+                group_id=row.family_id,
+                variant_id=row.variant_key,
+                scope=row.scope,
+                status=row.status,
+                resources=res_tuple,
+                lineage=lin,
+                evidence_ids=ev_ids,
+                parent_refs=p_refs,
+                reuse_read_ack_count=ack_cnt,
+                source_label=src_lbl,
+                _promoted_flag=(ref in promoted_refs),
+            )
         return out
 
     def __getitem__(self, ref: SkillRef) -> SkillVersionRecord:
