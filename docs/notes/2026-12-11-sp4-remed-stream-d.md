@@ -518,10 +518,10 @@ Process-death verification must propagate reap timeouts without clearing process
 | 4 | Every path to the same invariant | fixed here | Both `McpStdioClient.kill_abruptly` (Criterion 2 & Criterion 5 fixture) and `run_claude_kill_mid_task` (native) share `_terminate_if_alive` + `_killed_by_signal_or_win32` + non-suppressed `wait()`. |
 | 5 | Concurrency, shutdown and cutoffs | fixed here | Removed `suppress(TimeoutExpired)` in `kill_abruptly()`, `close()`, and `proc.stdout is None`; `close()` keeps `self._proc` intact on `TimeoutExpired` so callers can retry cleanup. |
 | 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
-| 7 | Fail closed at limits and on the unknown | fixed here | Reap timeouts raise `TimeoutExpired`; Win32 `TerminateProcess` pre-exit and POSIX `os.kill(SIGKILL)` `ProcessLookupError` or non-`-SIGKILL` zombie exit all fail closed (`False` / `RuntimeError`). |
+| 7 | Fail closed at limits and on the unknown | fixed here | Reap timeouts raise `TimeoutExpired`; on single-owner rehearsal children (assuming no external reaper/PID reuse or competing `SIGKILL`), Win32 `TerminateProcess` pre-exit and POSIX `os.kill(SIGKILL)` `ProcessLookupError` or non-`-SIGKILL` zombie natural exit fail closed (`False` / `RuntimeError`). |
 | 8 | What actually left, and to whom | holds | Allowlisted `_ALLOWED_CLAUDE_DIAG_TOOL_NAMES` + counts and `ErrorCode` allowlist remain intact. |
-| 9 | The world outside the daemon | fixed here | Explicitly handles both Win32 (`TerminateProcess` `PermissionError` -> `GetExitCodeProcess` -> `proc.returncode`) and POSIX (`os.kill(pid, SIGKILL)` + `rc == -SIGKILL` check after `wait()`). |
-| 10 | Evidence and oracles | fixed here | Verified with timeout/retry controls (`TimeoutKillShimProc`, `CloseTimeoutProc`), POSIX controls (`FakePosixPopen` `ProcessLookupError`, zombie `rc=0`, live `rc=-9`), `10/10` killed mutants (`rc=1`), and dual-Python `19 passed` on `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`. |
+| 9 | The world outside the daemon | fixed here | On Win32 uses handle-backed `TerminateProcess` (`PermissionError` -> `GetExitCodeProcess` -> `proc.returncode`); on POSIX uses `os.kill(pid, SIGKILL)` + post-`wait()` `-SIGKILL` check on single-owner rehearsal children (assuming no competing external `SIGKILL` or out-of-band reaper + PID reuse). |
+| 10 | Evidence and oracles | fixed here | Verified with timeout/retry controls (`TimeoutKillShimProc`, `CloseTimeoutProc`), mocked POSIX single-owner controls (`FakePosixPopen` `ProcessLookupError`, zombie `rc=0`, live `rc=-9`), `10/10` killed mutants (`rc=1`), and dual-Python `19 passed` on Win32 at `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`. |
 | 11 | The document agrees with itself | fixed here | Cross-referenced `#742` POSIX closure from `#740` Lens 7 row and recorded exact `CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5` receipts. |
 
 ### Verification Summary (`CODE_SHA` `198e5251302b746dc2f978428ebb9c3bc16fbca5`)
@@ -538,6 +538,54 @@ Process-death verification must propagate reap timeouts without clearing process
   - `SYNTH_STREAM_AND_RETRY_CONTROL_OK`: verifies `TimeoutKillShimProc`, `CloseTimeoutProc` (retains `_proc` on timeout, succeeds on retry), POSIX `FakePosixPopen` (`ProcessLookupError`, zombie `rc=0`, `SIGKILL` `rc=-9`), `ExitedShimProc`, `LiveShimProc`, `SilentExitedKillProc`, `LiveKilledProc`, `RaceKillProc`, `NoStdoutProc`, bi-directional ID collisions, unknown tool redaction, and `McpStdioClient` retry gating.
   - `m_substring_init_plus_read`, `m_skip_delivery_id_ok_payload_check`, `m_retry_without_idempotency_key`, `m_id_collision_allows_reuse`, `m_optimistic_saw_prepare_before_kill`, `m_unknown_tool_name_leaks`, `m_silent_kill_returncode_ignored`, `m_kill_abruptly_returns_true_unconditionally`, `m_kill_abruptly_suppresses_timeout`, `m_close_clears_proc_on_timeout`: **All `10/10` Killed (`rc=1`)**.
 - **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+---
+
+## Stage-2 Codex Remediation Round 6 Addendum (`#744`, `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`)
+
+### Finding Summary (`#744`)
+
+`#742` docstring/addendum claims around POSIX `os.kill(proc.pid, SIGKILL)` + `rc == -SIGKILL` overstated attribution by omitting the single-owner assumption (an external competing `SIGKILL` before dispatch still yields `-SIGKILL`, and an out-of-band reaper + PID reuse could signal a recycled PID).
+
+### 1. Invariant
+
+Kill-verification docstrings and fix notes must state the exact platform boundary and external-actor assumptions: natural exits and natural-exit zombies are rejected on single-owner rehearsal children, assuming no competing external `SIGKILL` or out-of-band reaper + PID reuse.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`kill_abruptly`, `_terminate_if_alive`, `_killed_by_signal_or_win32`):** Tightened docstrings and inline POSIX comment (`lines 261, 873, 879-880, 896`) to specify the single-owner assumption (no competing reaper/PID reuse or external `SIGKILL`). Checked `close()` and `run_claude_kill_mid_task`: neither claims attribution immunity against external competing `SIGKILL` or out-of-band reapers.
+- **`docs/notes/2026-12-11-sp4-remed-stream-d.md`:** Aligned `#742` Lens 7, Lens 9, and Lens 10 rows to state single-owner POSIX boundary and mocked POSIX vs live Win32 oracle scope accurately.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Single-owner `kill_abruptly()` and `run_claude_kill_mid_task()` verify dispatch and non-natural exit before marking killed state. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Docstrings and fix notes only (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | holds | `_terminate_if_alive` and `_killed_by_signal_or_win32` govern `kill_abruptly`, `close`, and `run_claude_kill_mid_task` consistently. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Explicitly states the single-owner reaping assumption (no out-of-band reaper + PID reuse) alongside non-suppressed `TimeoutExpired`. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | holds | Pre-exit, reap timeout, and natural/zombie non-`-SIGKILL` exits all fail closed (`False` / `TimeoutExpired` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted diagnostic tool names/counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | fixed here | Docstrings, comments, and `#742`/`#744` notes clearly qualify POSIX `os.kill(pid, SIGKILL)` + `-SIGKILL` as rejecting natural exits/zombies assuming no competing external `SIGKILL` or out-of-band reaper. |
+| 10 | Evidence and oracles | fixed here | Distinguishes live Win32 dual-Python `19 passed` from mocked POSIX `FakePosixPopen` (`ProcessLookupError`, zombie `rc=0`, `SIGKILL` `rc=-9`) and `10/10` killed mutants (`rc=1`) at `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`. |
+| 11 | The document agrees with itself | fixed here | Harmonized `#742` Lens rows, `_m2_helpers.py` docstrings, and `#744` receipts at `CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`. |
+
+### Verification Summary (`CODE_SHA` `9ef1388fb83be8a1d9590938cebd96aa5f9f2fca`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 118.53s (0:01:58)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 116.72s (0:01:56)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
 
 
 
