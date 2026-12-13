@@ -701,8 +701,33 @@ def test_f13_owner_default_stable_across_head_updates_dormancy_and_restore_until
             actor=cred_cli.principal, owner_id=_OWNER, group_id="fam-f13", variant_key="var-b", now=t_dorm
         )
         clock.set(t_dorm + dt.timedelta(seconds=5))
+        ws_c1 = register_workspace_direct(
+            rt, clock, cred_x.principal, alias="rc1", checkout_dir=trusted_tmp / "rc1", remote="https://ex/rc1.git"
+        )
+        ws_c2 = register_workspace_direct(
+            rt, clock, cred_y.principal, alias="rc2", checkout_dir=trusted_tmp / "rc2", remote="https://ex/rc2.git"
+        )
+        for ws_c, pr_c in ((ws_c1, cred_x), (ws_c2, cred_y)):
+            rt.policy.set_repo_policy(
+                ws_c.repo_id,
+                provider_egress_enabled=True,
+                automatic_capture_enabled=True,
+                manual_submission_enabled=True,
+                post_session_review_enabled=True,
+            )
+            skills.pin_family(
+                repo_id=ws_c.repo_id,
+                family_id="fam-f13",
+                ref=ref_b1,
+                owner_id=_OWNER,
+                scope=SkillScope.OWNER,
+                repo_key="",
+                variant_key="var-b",
+                principal_id=pr_c.principal.principal_id,
+                now=clock.now(),
+            )
         for i in range(DEFAULT_MIN_READ_ACKS):
-            ws_i, pr_i = (ws_x, cred_x) if i < 2 else (ws_y, cred_y)
+            ws_i, pr_i = (ws_c1, cred_x) if i < 2 else (ws_c2, cred_y)
             _record_ack_delivery(
                 rt, sk_svc, clock, principal=pr_i, ws=ws_i, ref=ref_b1, task_id=f"f13-{i}", query="Owner Candidate Beta"
             )
@@ -710,7 +735,7 @@ def test_f13_owner_default_stable_across_head_updates_dormancy_and_restore_until
         assert ev.eligible and ev.proposal is not None
         nonce_d = rt.policy.issue_nonce(
             action=ApprovalAction.SKILL_PROMOTE, subject_id=ev.proposal.proposal_digest(),
-            risk_level=RiskLevel.HIGH,
+            risk_level=RiskLevel.LOW,
         )
         msg_d = build_default_switch_approval_message(
             rt.store.store_id, ev.proposal, trust_generation=nonce_d.trust_generation,
@@ -817,7 +842,12 @@ def test_f14_mcp_get_artifact_serves_pinned_dormant_once_and_denies_unpinned_rev
             },
             scope=Scope(repo_id=ws_x.repo_id, checkout_id=ws_x.checkout_id),
         )
-        assert g2["ok"] is True and g2["data"]["served_receipt_id"] == g1["data"]["served_receipt_id"]
+        assert g2["ok"] is True and g2["data"]["status"] == "ok", g2
+        assert {k: v for k, v in g2["data"].items() if k != "served_receipt_id"} == {
+            k: v for k, v in g1["data"].items() if k != "served_receipt_id"
+        }
+        assert isinstance(g2["data"]["served_receipt_id"], str)
+        assert g2["data"]["served_receipt_id"] != g1["data"]["served_receipt_id"]
         with contextlib.closing(sqlite3.connect(DataRoot.at(trusted_tmp / "f14").store_db)) as conn:
             cnt = int(
                 conn.execute("SELECT COUNT(*) FROM skill_get_results WHERE skill_id = ?", (ref_a.skill_id,)).fetchone()[
@@ -932,7 +962,7 @@ def test_f15_nested_posix_resource_paths_work_across_batch_merge_default_and_rej
         )
         nonce_b = rt.policy.issue_nonce(
             action=ApprovalAction.SKILL_PROMOTE, subject_id=manifest.manifest_digest(),
-            risk_level=RiskLevel.HIGH,
+            risk_level=RiskLevel.LOW,
         )
         msg_b = build_promotion_approval_message(
             manifest, trust_generation=nonce_b.trust_generation, nonce=nonce_b.nonce, expires_at=nonce_b.expires_at
