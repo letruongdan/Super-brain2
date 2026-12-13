@@ -878,6 +878,9 @@ def _terminate_if_alive(proc: subprocess.Popen[str]) -> bool:
         if proc.poll() is not None:
             return False
         raise
+    # CPython Popen.kill() may silently set proc.returncode if the child exited before kill ran.
+    if proc.returncode is not None:
+        return False
     return True
 
 
