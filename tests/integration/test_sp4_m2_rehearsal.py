@@ -119,7 +119,7 @@ def test_rehearse_m2_fixture_all_criteria_and_redaction(trusted_tmp: Path) -> No
     assert c5["capture_provenance"] == "fixture_driver_seeded_session"
     assert str(c5["raw_session_id"]).startswith("RAW-M2-KILL-")
     o9_prof = cast(dict[str, Any], receipt["o9_review_profile"])
-    assert o9_prof["receipt_kind_for_gate"] == "synthetic_native_for_fixture_control"
+    assert o9_prof["receipt_kind_for_gate"] == "fixture"
 
     alt = cast(dict[str, Any], receipt["fixture_alternate_review_branch"])
     assert alt["receipt_kind"] == "fixture"
