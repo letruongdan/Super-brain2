@@ -870,7 +870,7 @@ _ALLOWED_CLAUDE_DIAG_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 def _terminate_if_alive(proc: subprocess.Popen[Any]) -> bool:
-    """Dispatch abrupt kill on single-owner child iff alive (assumes no external reaper/SIGKILL)."""
+    """Dispatch kill when child appears alive (dispatch outcome only; POSIX zombies need post-wait check)."""
     if proc.poll() is not None:
         return False
     sigkill = cast(int | None, getattr(signal, "SIGKILL", None))
