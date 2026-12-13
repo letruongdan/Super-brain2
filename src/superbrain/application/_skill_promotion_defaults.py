@@ -156,10 +156,9 @@ def evaluate_default_switch_op(
         )[:12]
         base_pid = f"def-{owner_id}-{group_id}-{candidate_variant}-{auto_tag}"
         resolved_proposal_id = base_pid
-        reader = getattr(skills, "read_default_proposal", None)
         idx = 0
-        while callable(reader):
-            prev = reader(resolved_proposal_id)
+        while True:
+            prev = skills.read_default_proposal(resolved_proposal_id, owner_id=owner_id)
             if prev is None or getattr(prev, "status", None) != "approved":
                 break
             idx += 1
@@ -213,7 +212,7 @@ def apply_default_switch_op(
     require_owner_cli(actor, proposal.owner_id)
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-    existing = skills.read_default_proposal(proposal.proposal_id)
+    existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
     if (existing is not None and existing.status == "rejected") or skills.is_default_proposal_rejected(
         owner_id=proposal.owner_id, proposal_digest=proposal.proposal_digest()
     ):
@@ -382,7 +381,16 @@ def reject_default_switch_op(
     require_owner_cli(actor, proposal.owner_id)
     if proposal.proposal_digest() != expected_digest:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "default_switch_proposal_mismatch")
-    existing = skills.read_default_proposal(proposal.proposal_id)
+    cand_rev = skills.read_revision_by_ref(proposal.candidate_ref)
+    if (
+        cand_rev is None
+        or cand_rev.owner_id != proposal.owner_id
+        or cand_rev.scope is not SkillScope.OWNER
+        or cand_rev.family_id != proposal.group_id
+        or cand_rev.variant_key != proposal.candidate_variant
+    ):
+        raise BrainError(ErrorCode.NOT_FOUND, "candidate_variant_not_found")
+    existing = skills.read_default_proposal(proposal.proposal_id, owner_id=proposal.owner_id)
     if (existing is not None and existing.status != "pending_review") or skills.is_default_proposal_rejected(
         owner_id=proposal.owner_id, proposal_digest=expected_digest
     ):
@@ -437,7 +445,7 @@ def reject_default_switch_op(
             ssh_verifier=ssh_verifier, operator_proof=operator_proof,
         )
         with store.transaction() as tx:
-            skills.tx_upsert_default_proposal(tx, rec)
+            skills.tx_record_default_rejection(tx, rec=rec)
         committed = True
     except Exception:
         if not committed:

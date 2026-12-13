@@ -16,6 +16,7 @@ from superbrain.ports import skills as _sp
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage import _skill_models as _sm
 from superbrain.storage import _skill_ops as _so
+from superbrain.storage import _skill_promotion_sql as _sps
 from superbrain.storage._skill_delivery_store import SkillCandidateRow
 from superbrain.storage._skill_models import SkillRevisionRow, db_of
 from superbrain.storage._skill_restore import PIN_LOSS_COLS, SkillPinLossRecord, decode_pin_loss, has_table
@@ -457,11 +458,10 @@ class SkillPromotionStoreMixin:
             (owner_id,), _sm.decode_dormant_state_row,
         )
 
-    def read_default_proposal(self, proposal_id: str) -> _sp.SkillDefaultProposalRecord | None:
-        return self._fetch_one_decoded(
-            "skill_default_proposals", _sm.DEFAULT_PROP_COLS, "proposal_id = ?", (proposal_id,),
-            _sm.decode_default_proposal_row,
-        )
+    def read_default_proposal(
+        self, proposal_id: str, *, owner_id: str | None = None
+    ) -> _sp.SkillDefaultProposalRecord | None:
+        return self._with_read_conn(lambda c: _sps.read_default_prop_in_db(c, proposal_id, owner_id))
 
     def read_private_evidence(
         self, *, owner_id: str, repo_id: str, evidence_id: str
@@ -481,29 +481,28 @@ class SkillPromotionStoreMixin:
             and c.execute(f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", params).fetchone() is not None
         )
 
-    def is_batch_promotion_rejected(self, *, owner_id: str, manifest_digest: str) -> bool:
-        return self._row_exists(
-            "applied_intents", "intent_id = ?", (f"skill_promote_reject:{owner_id}:{manifest_digest}",)
+    def read_batch_promotion_decision(self, *, owner_id: str, manifest_digest: str) -> str | None:
+        return self._with_read_conn(
+            lambda c: _sps.read_batch_decision_in_db(c, owner_id=owner_id, manifest_digest=manifest_digest)
         )
+
+    def is_batch_promotion_rejected(self, *, owner_id: str, manifest_digest: str) -> bool:
+        return self.read_batch_promotion_decision(owner_id=owner_id, manifest_digest=manifest_digest) == "rejected"
 
     def is_default_proposal_rejected(self, *, owner_id: str, proposal_digest: str) -> bool:
         return self._row_exists(
+            "applied_intents", "intent_id = ?", (f"skill_promote_default_reject:{owner_id}:{proposal_digest}",)
+        ) or self._row_exists(
             "skill_default_proposals", "owner_id = ? AND proposal_digest = ? AND status = 'rejected'",
             (owner_id, proposal_digest),
         )
 
-    def tx_record_batch_promotion_rejection(
-        self, tx: object, *, owner_id: str, manifest_digest: str, approval_id: str
+    def tx_claim_batch_promotion_decision(
+        self, tx: object, *, owner_id: str, manifest_digest: str, decision: str, approval_id: str
     ) -> None:
-        conn, key = db_of(tx), f"skill_promote_reject:{owner_id}:{manifest_digest}"
-        if conn.execute("SELECT 1 FROM applied_intents WHERE intent_id = ? LIMIT 1", (key,)).fetchone() is not None:
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_already_rejected")
-        for intent_id in (key, f"skill_promote_reject_grant:{owner_id}:{manifest_digest}:{approval_id}"):
-            conn.execute(
-                "INSERT INTO applied_intents (intent_id, applied_sequence) "
-                "SELECT ?, COALESCE(MAX(sequence), 0) FROM ledger WHERE true ON CONFLICT (intent_id) DO NOTHING",
-                (intent_id,),
-            )
+        _sps.claim_batch_decision_sql(
+            db_of(tx), owner_id=owner_id, manifest_digest=manifest_digest, decision=decision, approval_id=approval_id
+        )
 
     def tx_promote_batch_to_owner(
         self, tx: object, *, owner_id: str, source_repo_id: str,
@@ -531,25 +530,10 @@ class SkillPromotionStoreMixin:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
 
     def tx_upsert_default_proposal(self, tx: object, rec: _sp.SkillDefaultProposalRecord) -> None:
-        conn, params = db_of(tx), _sm.default_proposal_params(rec)
-        cur = conn.execute(
-            "SELECT owner_id, group_id, current_default_variant, current_default_skill_id, "
-            "current_default_revision_epoch, current_default_revision, current_default_digest, candidate_variant, "
-            "candidate_skill_id, candidate_revision_epoch, candidate_revision, candidate_digest, "
-            "candidate_closure_digests_json, proposal_digest, status, approval_id "
-            "FROM skill_default_proposals WHERE proposal_id = ?", (rec.proposal_id,),
-        ).fetchone()
-        if cur is not None and (tuple(cur[:14]) != (*params[1:14], params[21]) or (
-            str(cur[14]) in {"approved", "rejected"}
-            and (rec.status != str(cur[14]) or str(cur[15] or "") != str(params[23] or ""))
-        )):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "default_proposal_conflict")
-        conn.execute(
-            f"INSERT INTO skill_default_proposals ({_sm.DEFAULT_PROP_COLS}) VALUES ({', '.join('?' * 26)}) "
-            "ON CONFLICT(proposal_id) DO UPDATE SET status = CASE WHEN skill_default_proposals.status "
-            "IN ('approved', 'rejected') THEN skill_default_proposals.status ELSE excluded.status END, "
-            "approval_id = excluded.approval_id, updated_at = excluded.updated_at", params,
-        )
+        _sps.upsert_default_proposal_sql(db_of(tx), rec)
+
+    def tx_record_default_rejection(self, tx: object, *, rec: _sp.SkillDefaultProposalRecord) -> None:
+        _sps.record_default_rejection_sql(db_of(tx), rec=rec)
 
     def tx_transition_variant_dormancy(
         self, tx: object, *, owner_id: str, group_id: str, variant_key: str, from_status: str, to_status: str,
@@ -564,37 +548,4 @@ class SkillPromotionStoreMixin:
 
     def is_promotion_grant_committed_in_store(self, grant: _sp.SkillPromotionGrantRecord) -> bool:
         """Return True iff the durable ``SkillStore`` effect for ``grant`` actually committed."""
-        if grant.source_repo_id == "__variant_merge__" and grant.grant_action == "reject":
-            return self._row_exists(
-                "skill_variant_merges",
-                "owner_id = ? AND status = 'rejected' AND approval_id = ? AND proposal_digest = ?",
-                (grant.owner_id, grant.approval_id, grant.manifest_digest),
-            )
-        if grant.source_repo_id == "__default_switch__":
-            st = "rejected" if grant.grant_action == "reject" else "approved"
-            return self._row_exists(
-                "skill_default_proposals", "owner_id = ? AND status = ? AND approval_id = ? AND proposal_digest = ?",
-                (grant.owner_id, st, grant.approval_id, grant.manifest_digest),
-            )
-        if grant.grant_action == "reject":
-            return self._row_exists(
-                "applied_intents", "intent_id = ?",
-                (f"skill_promote_reject_grant:{grant.owner_id}:{grant.manifest_digest}:{grant.approval_id}",),
-            )
-        def _chk(c: sqlite3.Connection) -> bool:
-            if grant.source_repo_id == "__variant_merge__":
-                return has_table(c, "skill_variant_merges") and has_table(c, "skill_revisions") and c.execute(
-                    "SELECT 1 FROM skill_variant_merges AS m JOIN skill_revisions AS r ON r.skill_id = m.new_skill_id "
-                    "AND r.revision_epoch = ? AND r.revision = ? AND r.owner_id = m.owner_id "
-                    "AND r.family_id = m.group_id AND r.variant_key = m.new_variant_id "
-                    "AND r.digest = m.merged_ref_digest WHERE m.owner_id = ? AND m.status = 'approved' "
-                    "AND m.approval_id = ? AND m.proposal_digest = ? AND r.scope = 'owner' LIMIT 1",
-                    (grant.restore_epoch, 1, grant.owner_id, grant.approval_id, grant.manifest_digest),
-                ).fetchone() is not None
-            return bool(grant.items) and has_table(c, "skill_revisions") and all(c.execute(
-                "SELECT 1 FROM skill_revisions WHERE skill_id = ? AND revision_epoch = ? "
-                "AND revision = ? AND digest = ? AND owner_id = ? AND scope = 'owner' "
-                "AND status NOT IN ('pending_approval', 'rejected') AND activated_approval_id = ? LIMIT 1",
-                (it.skill_id, it.revision_epoch, it.revision, it.head_digest, grant.owner_id, grant.approval_id),
-            ).fetchone() is not None for it in grant.items)
-        return self._with_read_conn(_chk)
+        return self._with_read_conn(lambda c: _sps.is_promotion_grant_committed_sql(c, grant))

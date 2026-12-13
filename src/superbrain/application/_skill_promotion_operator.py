@@ -21,6 +21,7 @@ from superbrain.application._skill_promotion_eval import (
     PromotionStoreReadPort,
     SourceRestrictionsCheckPort,
     VerifiedOperatorPromotionProof,
+    assess_promotion_risk,
     has_restricted_skill_lineage,
 )
 from superbrain.application._skill_promotion_variants import (
@@ -44,7 +45,8 @@ from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
     ApprovalChannel,
     ApprovalMessage,
-    RiskLevel,
+    RiskResource,
+    classify_proposal_risk,
 )
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core._kernel_skills import SkillRef, SkillStatus
@@ -192,13 +194,13 @@ def manifest_from_payload(store_id: str, owner_id: str, payload: Mapping[str, Js
                 closure_resource_digests=_parse_resource_digests(raw.get("closure_resource_digests")),
             )
         )
+    src_repo = _require_str(payload, "source_repo_id")
+    if src_repo.startswith("__"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid source_repo_id")
     return CanonicalPromotionManifest(
         schema_version=_require_non_bool_int(payload.get("schema_version", 1), label="schema_version"),
-        store_id=resolved_store_id,
-        owner_id=owner_id,
-        source_repo_id=_require_str(payload, "source_repo_id"),
-        target_scope="owner",
-        items=tuple(items),
+        store_id=resolved_store_id, owner_id=owner_id, source_repo_id=src_repo,
+        target_scope="owner", items=tuple(items),
     )
 
 
@@ -254,20 +256,32 @@ def default_proposal_from_payload(owner_id: str, payload: Mapping[str, JsonValue
     )
 
 
+def _promotion_risk_resources(skills: PromotionOperatorDepsPort, refs: Sequence[SkillRef]) -> tuple[RiskResource, ...]:
+    now = datetime.now(UTC)
+    for ref in refs:
+        rev = skills.read_revision_by_ref(ref)
+        if rev is None:
+            continue
+        if rev.high_risk or any(m.executable for m in rev.resources):
+            return (RiskResource("c6", executable=True),)
+        try:
+            md_bytes, res_bytes = skills.read_revision_content(ref, now=now, include_resources=True)
+        except BrainError:
+            continue
+        res_in = tuple((m.relpath, res_bytes[m.relpath], m.executable) for m in rev.resources if m.relpath in res_bytes)
+        if any(assess_promotion_risk(md_bytes.decode("utf-8", errors="replace"), res_in)):
+            return (RiskResource("c6", executable=True),)
+    return (RiskResource("c6"),)
+
+
 def prepare_promotion_view_op(
-    store_id: str,
-    skills: PromotionOperatorDepsPort,
-    *,
-    proposal_ref: str,
-    owner_id: str,
+    store_id: str, skills: PromotionOperatorDepsPort, *, proposal_ref: str, owner_id: str,
     payload: Mapping[str, JsonValue] | None = None,
 ) -> dict[str, JsonValue] | None:
     if proposal_ref.startswith("skill_promote.merge."):
         pid = proposal_ref[len("skill_promote.merge.") :]
         row = skills.read_variant_merge(pid)
-        if row is None or row.owner_id != owner_id:
-            return None
-        return merge_proposal_view(store_id, row)
+        return None if row is None or row.owner_id != owner_id else merge_proposal_view(store_id, row)
     if proposal_ref.startswith("skill_promote.batch."):
         expected_dig = proposal_ref[len("skill_promote.batch.") :]
         if payload is None:
@@ -275,21 +289,16 @@ def prepare_promotion_view_op(
         manifest = manifest_from_payload(store_id, owner_id, payload)
         if manifest.manifest_digest() != expected_dig:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "manifest_digest mismatch for proposal_id")
+        risk_res = _promotion_risk_resources(skills, [it.skill_ref for it in manifest.items])
         sample = build_promotion_approval_message(
-            manifest, trust_generation=1, nonce="challenge-placeholder", expires_at=_PLACEHOLDER_EXPIRY
+            manifest, trust_generation=1, nonce="challenge-placeholder",
+            expires_at=_PLACEHOLDER_EXPIRY, risk_resources=risk_res,
         )
-        b_status = (
-            "rejected" if skills.is_batch_promotion_rejected(owner_id=owner_id, manifest_digest=expected_dig)
-            else "pending_review"
-        )
+        dec = skills.read_batch_promotion_decision(owner_id=owner_id, manifest_digest=expected_dig)
+        b_status = "committed" if dec == "approved" else "rejected" if dec == "rejected" else "pending_review"
         return {
-            "proposal_id": proposal_ref,
-            "kind": "skill_promote_batch",
-            "owner_id": owner_id,
-            "status": b_status,
-            "subject_id": sample.subject_id,
-            "subject_revision": 1,
-            "risk_level": RiskLevel.HIGH.value,
+            "proposal_id": proposal_ref, "kind": "skill_promote_batch", "owner_id": owner_id, "status": b_status,
+            "subject_id": sample.subject_id, "subject_revision": 1, "risk_level": sample.risk_level.value,
             "resource_digests": [{"name": d.name, "digest": d.digest} for d in sample.resource_digests],
         }
     if proposal_ref.startswith("skill_promote.default."):
@@ -302,21 +311,17 @@ def prepare_promotion_view_op(
         sample = build_default_switch_approval_message(
             store_id, prop, trust_generation=1, nonce="challenge-placeholder", expires_at=_PLACEHOLDER_EXPIRY
         )
-        existing_def = skills.read_default_proposal(prop.proposal_id)
-        if existing_def is not None and existing_def.owner_id == owner_id:
+        d_risk = classify_proposal_risk(_promotion_risk_resources(skills, (prop.candidate_ref,))).value
+        existing_def = skills.read_default_proposal(prop.proposal_id, owner_id=owner_id)
+        if existing_def is not None:
             d_status = existing_def.status
         elif skills.is_default_proposal_rejected(owner_id=owner_id, proposal_digest=expected_dig):
             d_status = "rejected"
         else:
             d_status = "pending_review"
         return {
-            "proposal_id": proposal_ref,
-            "kind": "skill_promote_default",
-            "owner_id": owner_id,
-            "status": d_status,
-            "subject_id": sample.subject_id,
-            "subject_revision": 1,
-            "risk_level": RiskLevel.HIGH.value,
+            "proposal_id": proposal_ref, "kind": "skill_promote_default", "owner_id": owner_id, "status": d_status,
+            "subject_id": sample.subject_id, "subject_revision": 1, "risk_level": d_risk,
             "resource_digests": [{"name": d.name, "digest": d.digest} for d in sample.resource_digests],
         }
     return None

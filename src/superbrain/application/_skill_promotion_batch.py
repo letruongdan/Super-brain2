@@ -68,9 +68,10 @@ class SkillBatchStorePort(PromotionStoreReadPort, Protocol):
         approval_id: str,
         now: datetime,
     ) -> tuple[SkillRevisionLike, ...]: ...
+    def read_batch_promotion_decision(self, *, owner_id: str, manifest_digest: str) -> str | None: ...
     def is_batch_promotion_rejected(self, *, owner_id: str, manifest_digest: str) -> bool: ...
-    def tx_record_batch_promotion_rejection(
-        self, tx: object, *, owner_id: str, manifest_digest: str, approval_id: str
+    def tx_claim_batch_promotion_decision(
+        self, tx: object, *, owner_id: str, manifest_digest: str, decision: str, approval_id: str
     ) -> None: ...
     def is_promotion_grant_committed_in_store(self, grant: SkillPromotionGrantRecord) -> bool: ...
 
@@ -158,10 +159,17 @@ def _validate_batch_preconditions(
     restrictions: SourceRestrictionsCheckPort | None,
     expected_subject_revision: int = 1,
 ) -> tuple[list[tuple[SkillRef, str, str, SkillRef | None]], list[SkillPromotionGrantItemRecord]]:
+    if manifest.source_repo_id.startswith("__"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid source_repo_id")
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-    if skills.is_batch_promotion_rejected(owner_id=manifest.owner_id, manifest_digest=manifest.manifest_digest()):
+    decision = skills.read_batch_promotion_decision(
+        owner_id=manifest.owner_id, manifest_digest=manifest.manifest_digest()
+    )
+    if decision == "rejected":
         raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_rejected")
+    if decision == "approved":
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_already_approved")
     src_owner, _auto, manual_enabled = policy.repo_policy_flags(manifest.source_repo_id)
     if src_owner != manifest.owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "source_repo_id does not belong to owner")
@@ -330,6 +338,10 @@ def commit_batch_promotion_op(
         )
         crashpoint("skill.activate.after_policy_before_head_commit")
         with store.transaction() as tx:
+            skills.tx_claim_batch_promotion_decision(
+                tx, owner_id=manifest.owner_id, manifest_digest=manifest.manifest_digest(),
+                decision="approved", approval_id=grant.approval_id,
+            )
             promoted_rows = skills.tx_promote_batch_to_owner(
                 tx,
                 owner_id=manifest.owner_id,
@@ -358,14 +370,19 @@ def reject_batch_promotion_op(
     """Verify signed ``REJECT`` binding for ``manifest`` and record durable terminal rejection."""
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != manifest.owner_id:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
+    if manifest.source_repo_id.startswith("__"):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid source_repo_id")
     if approval.action is not ApprovalAction.REJECT:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
     if approval.owner_id != manifest.owner_id:
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "approval owner mismatch")
     if manifest.manifest_digest() != expected_digest:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "manifest_digest_mismatch")
-    if skills.is_batch_promotion_rejected(owner_id=manifest.owner_id, manifest_digest=expected_digest):
+    decision = skills.read_batch_promotion_decision(owner_id=manifest.owner_id, manifest_digest=expected_digest)
+    if decision == "rejected":
         raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_already_rejected")
+    if decision == "approved":
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "batch_promotion_already_approved")
     _check_manifest_binding(
         manifest, store_id=store.store_id, approval=approval, expected_subject_revision=expected_subject_revision
     )
@@ -385,7 +402,7 @@ def reject_batch_promotion_op(
     )
     grant = policy.consume_approval_and_open_skill_promotion_grant(
         approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
-        source_repo_id=manifest.source_repo_id, target_scope="owner", grant_action="reject",
+        source_repo_id="__batch_reject__", target_scope="owner", grant_action="reject",
         manifest_digest=expected_digest, expected_restore_epoch=live_epoch,
         expected_subject_revision=expected_subject_revision, items=grant_items, now=now,
     )
@@ -397,8 +414,9 @@ def reject_batch_promotion_op(
             ssh_verifier=ssh_verifier, operator_proof=operator_proof,
         )
         with store.transaction() as tx:
-            skills.tx_record_batch_promotion_rejection(
-                tx, owner_id=manifest.owner_id, manifest_digest=expected_digest, approval_id=grant.approval_id
+            skills.tx_claim_batch_promotion_decision(
+                tx, owner_id=manifest.owner_id, manifest_digest=expected_digest,
+                decision="rejected", approval_id=grant.approval_id,
             )
         committed = True
     except Exception:
