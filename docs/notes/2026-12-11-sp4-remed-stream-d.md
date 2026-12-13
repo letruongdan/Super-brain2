@@ -586,6 +586,53 @@ Kill-verification docstrings and fix notes must state the exact platform boundar
   - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
 - **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
 
+---
+
+## Stage-2 Codex Remediation Round 7 Addendum (`#746`, `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`)
+
+### Finding Summary (`#746`)
+
+`scripts/_m2_helpers.py:873` (`_terminate_if_alive` docstring) said `iff alive`, whereas even on a single-owner child, a POSIX child can exit after `poll()` and `os.kill()` can succeed against the resulting zombie (distinguished post-`wait()` by `_killed_by_signal_or_win32`).
+
+### 1. Invariant
+
+Kill-dispatch helpers and their docstrings must report only kill dispatch (`"appears alive"`) rather than asserting POSIX liveness proof before post-`wait()` signal verification.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py` (`_terminate_if_alive` at line 873):** Changed docstring to `"""Dispatch kill when child appears alive (dispatch outcome only; POSIX zombies need post-wait check)."""`. Checked sibling docstrings (`kill_abruptly` at line 261, `_killed_by_signal_or_win32` at line 896, `run_claude_kill_mid_task` at line 903): none claim `_terminate_if_alive` alone proves POSIX liveness before `wait()`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | `kill_abruptly()` and `run_claude_kill_mid_task()` still gate on both `_terminate_if_alive()` and post-`wait()` `_killed_by_signal_or_win32()`. |
+| 2 | Restore, rollback and migration rewind state | not applicable | Docstring & notes update only (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | `_extract_claude_stream_event_fields` and `_parse_claude_stream_json` remain unchanged. |
+| 4 | Every path to the same invariant | holds | `_terminate_if_alive` + `_killed_by_signal_or_win32` remain paired across `kill_abruptly()` and `run_claude_kill_mid_task()`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `_terminate_if_alive` docstring now accurately describes dispatch when the child appears alive vs post-`wait()` POSIX zombie check. |
+| 6 | Authority, identity and scope | holds | Unchanged bi-directional `tool_use_id -> tool_name` tracking in `ClaudePrepareKillTracker`. |
+| 7 | Fail closed at limits and on the unknown | holds | Pre-exit, reap timeout, and non-`-SIGKILL` POSIX zombie exits fail closed (`False` / `TimeoutExpired` / `RuntimeError`). |
+| 8 | What actually left, and to whom | holds | Allowlisted diagnostic tool names/counts and `ErrorCode` allowlist remain intact. |
+| 9 | The world outside the daemon | holds | Single-owner Win32 vs POSIX boundary descriptions match code and comments. |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`: `v9` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + `10/10` killed mutants (`rc=1`), and dual-Python `19 passed`. |
+| 11 | The document agrees with itself | fixed here | Aligned `_terminate_if_alive` docstring (`line 873`) with `#742`/`#744` notes and `CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b` receipts. |
+
+### Verification Summary (`CODE_SHA` `81f27d5d0cc7b17a582031b8d5c65db2aec5b39b`)
+
+- **Test Seal (`v9` Scratch Seal, `314` files):** `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `Success: no issues found in 365 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`19 passed in 120.51s (0:02:00)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`19 passed in 115.15s (0:01:55)`** (`rc=0`)
+- **Synthetic Controls & Behavioral Mutants (`10/10` killed `rc=1`):**
+  - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
+- **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
+
+
 
 
 
