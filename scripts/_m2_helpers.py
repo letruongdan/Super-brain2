@@ -853,6 +853,34 @@ def run_claude_mcp_task(
     }
 
 
+_ALLOWED_CLAUDE_DIAG_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "Bash",
+        "Read",
+        "Edit",
+        "Write",
+        "mcp__superbrain__prepare_task",
+        "mcp__superbrain__record_outcome",
+        "mcp__superbrain__get_artifact",
+    }
+)
+
+
+def _terminate_if_alive(proc: subprocess.Popen[str]) -> bool:
+    """Kill ``proc`` only if alive; return True iff kill was dispatched before process exit."""
+    if proc.poll() is not None:
+        return False
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return False
+    except OSError:
+        if proc.poll() is not None:
+            return False
+        raise
+    return True
+
+
 def run_claude_kill_mid_task(
     *,
     work_dir: Path,
@@ -886,6 +914,9 @@ def run_claude_kill_mid_task(
     killed_while_alive = False
     deadline = time.monotonic() + timeout_s
     if proc.stdout is None:
+        _terminate_if_alive(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=10)
         raise RuntimeError("missing stdout pipe on claude.EXE subprocess")
     while time.monotonic() < deadline:
         line = proc.stdout.readline()
@@ -896,35 +927,36 @@ def run_claude_kill_mid_task(
             continue
         lines.append(line)
         if tracker.observe_line(line):
-            if proc.poll() is not None:
-                # Exited before mid-task kill could fire; fall through to structured failure path.
-                break
-            saw_prepare = True
-            killed_while_alive = True
             # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
-            proc.kill()
+            if _terminate_if_alive(proc):
+                saw_prepare = True
+                killed_while_alive = True
             break
     if not saw_prepare:
-        if proc.poll() is None:
-            proc.kill()
+        _terminate_if_alive(proc)
         rc_fail = proc.wait(timeout=10)
         diag = _parse_claude_stream_json("\n".join(lines))
         raw_uses = cast(list[dict[str, Any]], diag.get("tool_uses", []))
         raw_results = cast(list[dict[str, Any]], diag.get("tool_results", []))
-        repls = [
-            (str(work_dir), "<WORK_DIR>"),
-            (str(repo_dir), "<REPO_DIR>"),
-            (str(repo_root), "<REPO_ROOT>"),
-        ]
-        tool_names = sanitize_json(
-            sorted({str(u.get("name")) for u in raw_uses if isinstance(u.get("name"), str)}),
-            repls,
+        allowed_tool_names = sorted(
+            {
+                name
+                for u in raw_uses
+                for name in (u.get("name"),)
+                if isinstance(name, str) and name in _ALLOWED_CLAUDE_DIAG_TOOL_NAMES
+            }
+        )
+        unknown_tool_count = sum(
+            1
+            for u in raw_uses
+            if not (isinstance(u.get("name"), str) and u.get("name") in _ALLOWED_CLAUDE_DIAG_TOOL_NAMES)
         )
         err_results = sum(1 for r in raw_results if r.get("is_error"))
         raise RuntimeError(
             f"claude.EXE did not complete prepare_task while alive before timeout/exit "
             f"(rc={rc_fail} events={len(lines)} "
-            f"tool_use_count={len(raw_uses)} tool_names={tool_names} "
+            f"tool_use_count={len(raw_uses)} tool_names={allowed_tool_names} "
+            f"unknown_tool_count={unknown_tool_count} "
             f"tool_result_count={len(raw_results)} tool_result_error_count={err_results})"
         )
     rc = proc.wait(timeout=10)

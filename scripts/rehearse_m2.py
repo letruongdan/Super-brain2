@@ -2279,11 +2279,11 @@ def _execute_killed_session_review(
                 },
             )
             if p_fb.get("ok") is not True:
-                err_meta = sanitize_json(
-                    p_fb.get("error") if "error" in p_fb else {"ok": p_fb.get("ok")},
-                    [(str(repo_x), "<REPO_X>"), (str(data_root), "<DATA_ROOT>")],
-                )
-                raise AssertionError(f"{label} prepare_task fallback probe failed: {err_meta}")
+                err_obj = p_fb.get("error")
+                raw_code = err_obj.get("code") if isinstance(err_obj, Mapping) else None
+                valid_codes = {e.value for e in ErrorCode}
+                err_code = raw_code if isinstance(raw_code, str) and raw_code in valid_codes else "invalid_response"
+                raise AssertionError(f"{label} prepare_task fallback probe failed: error_code={err_code}")
             pdata_fb = cast(dict[str, Any], p_fb["data"])
             codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata_fb.get("degraded_codes", []))]
             sr_seam = pdata_fb.get("skill_review")
