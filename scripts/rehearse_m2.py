@@ -1697,7 +1697,8 @@ def run_m2_rehearsal(
             )
             assert gd["ok"] is True, gd
             disc_receipt_id = str(gd["data"]["served_receipt_id"])
-            mcp_d.kill_abruptly()
+            if not mcp_d.kill_abruptly():
+                raise RuntimeError("Criterion 2 disconnect shim exited before abrupt kill could dispatch")
         counts_after_disc = _query_db_counts(store_db)
         disc_ev = _query_delivery_and_ack(
             store_db, delivery_id=str(pd_data["delivery_id"]), skill_id=s_owner_ref.skill_id
@@ -1857,8 +1858,10 @@ def run_m2_rehearsal(
                 )
                 assert pk["ok"] is True
                 kill_task_id = str(pk["data"]["task_id"])
-                mcp_k.kill_abruptly()
-            kill_meta = {"killed_mid_task": True, "saw_prepare_before_kill": True}
+                killed_abruptly = mcp_k.kill_abruptly()
+            if not killed_abruptly:
+                raise RuntimeError("fixture Criterion 5 shim exited before abrupt kill could dispatch")
+            kill_meta = {"killed_mid_task": killed_abruptly, "saw_prepare_before_kill": True}
 
     kill_result = _execute_killed_session_review(
         data_root=data_root,

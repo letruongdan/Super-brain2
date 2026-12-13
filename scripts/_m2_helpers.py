@@ -256,10 +256,14 @@ class McpStdioClient:
             return parsed
         raise AssertionError("unreachable")
 
-    def kill_abruptly(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.kill()
+    def kill_abruptly(self) -> bool:
+        """Dispatch abrupt kill on live shim subprocess; return False if already exited."""
+        if self._proc is None:
+            return False
+        killed = _terminate_if_alive(self._proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
             self._proc.wait(timeout=5)
+        return killed
 
     def close(self) -> None:
         if self._proc is not None:
@@ -269,9 +273,9 @@ class McpStdioClient:
             if self._proc.poll() is None:
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                     self._proc.wait(timeout=5)
-                if self._proc.poll() is None:
-                    self._proc.kill()
-                    self._proc.wait(timeout=5)
+                if _terminate_if_alive(self._proc):
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        self._proc.wait(timeout=5)
             self._proc = None
 
 
@@ -866,8 +870,8 @@ _ALLOWED_CLAUDE_DIAG_TOOL_NAMES: frozenset[str] = frozenset(
 )
 
 
-def _terminate_if_alive(proc: subprocess.Popen[str]) -> bool:
-    """Kill ``proc`` only if alive; return True iff kill was dispatched before process exit."""
+def _terminate_if_alive(proc: subprocess.Popen[Any]) -> bool:
+    """Dispatch kill iff ``proc`` appears alive; return False on pre-exit or Win32/preset returncode."""
     if proc.poll() is not None:
         return False
     try:
@@ -878,7 +882,8 @@ def _terminate_if_alive(proc: subprocess.Popen[str]) -> bool:
         if proc.poll() is not None:
             return False
         raise
-    # CPython Popen.kill() may silently set proc.returncode if the child exited before kill ran.
+    # Win32 TerminateProcess may catch PermissionError -> GetExitCodeProcess and set returncode;
+    # POSIX send_signal may suppress ProcessLookupError while leaving returncode=None.
     if proc.returncode is not None:
         return False
     return True
