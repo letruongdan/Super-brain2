@@ -554,7 +554,7 @@ def _make_fixture_draft_sim_hooks(
     now: dt.datetime,
     build_digest: str,
     host_versions: Mapping[str, str],
-    review_runner: _FixtureReviewRunner,
+    review_runner: Any,
 ) -> tuple[ReviewHostReceipt, DaemonTestHooks]:
     """Construct fixture-only in-memory hooks so ``_FixtureReviewRunner`` exercises the draft-commit seam.
 
@@ -563,7 +563,9 @@ def _make_fixture_draft_sim_hooks(
     never emits ``receipt_kind_for_gate='native'`` or writes a receipt to disk.
     """
     assert not is_native, "fixture draft simulation hooks must never run in native mode"
-    assert isinstance(review_runner, _FixtureReviewRunner)
+    assert callable(getattr(review_runner, "run", None)) and callable(
+        getattr(review_runner, "read_verified_output", None)
+    )
     sim_rcpt = _make_fixture_driver_o9_receipt(now, build_digest, receipt_kind=ReviewReceiptKind.NATIVE)
     hooks = DaemonTestHooks(
         host_version_resolver=lambda hid: host_versions.get(hid),
