@@ -36,6 +36,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.client_profile import CLIENT_PROFILE_VERSION
+from superbrain.core.errors import ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     DaemonConfig,
@@ -226,17 +227,33 @@ class McpStdioClient:
         return cast(dict[str, Any], json.loads(line.decode("utf-8")))
 
     def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> dict[str, Any]:
-        res = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
-        if "result" not in res:
-            raise RuntimeError(f"MCP tools/call error: {res}")
-        result = res["result"]
-        sc = result.get("structuredContent")
-        if isinstance(sc, dict):
-            return cast(dict[str, Any], sc)
-        content = result.get("content", [])
-        if content and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
-            return cast(dict[str, Any], json.loads(content[0]["text"]))
-        return cast(dict[str, Any], result)
+        idem = arguments.get("idempotency_key")
+        max_attempts = 3 if isinstance(idem, str) and bool(idem) else 1
+        for attempt in range(max_attempts):
+            res = self._request("tools/call", {"name": name, "arguments": dict(arguments)})
+            if "result" not in res:
+                raise RuntimeError(f"MCP tools/call error: {res}")
+            result = res["result"]
+            sc = result.get("structuredContent")
+            if isinstance(sc, dict):
+                parsed = cast(dict[str, Any], sc)
+            else:
+                content = result.get("content", [])
+                if content and isinstance(content[0], dict) and isinstance(content[0].get("text"), str):
+                    parsed = cast(dict[str, Any], json.loads(content[0]["text"]))
+                else:
+                    parsed = cast(dict[str, Any], result)
+            err_obj = parsed.get("error")
+            if (
+                attempt + 1 < max_attempts
+                and parsed.get("ok") is False
+                and isinstance(err_obj, Mapping)
+                and err_obj.get("code") == ErrorCode.DEADLINE_EXCEEDED.value
+            ):
+                time.sleep(0.25)
+                continue
+            return parsed
+        raise AssertionError("unreachable")
 
     def kill_abruptly(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
