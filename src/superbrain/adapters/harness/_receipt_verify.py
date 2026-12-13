@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import math
 import os
 import secrets
@@ -36,6 +35,7 @@ from superbrain.adapters.harness._profile_config_checks import (
     resolve_pinned_file_and_bytes,
 )
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir, strict_json_loads
+from superbrain.adapters.os.host_probe import pid_is_alive_os
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.ports.skill_review import (
@@ -286,28 +286,6 @@ _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
 
 
-def _pid_is_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if pid == os.getpid():
-        return True
-    if sys.platform == "win32":
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        handle = k32.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return ctypes.get_last_error() == 5
-        try:
-            code = ctypes.c_ulong(0)
-            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            k32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
 def release_o9_stage_dir(stage_dir: Path) -> None:
     """Deterministically remove a per-resolution O9 staging directory and unregister it."""
     with _STAGE_LOCK:
@@ -348,7 +326,7 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
         if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
             try:
                 pid_val = int(pid_file.read_text(encoding="utf-8").strip())
-                alive = pid_val != os.getpid() and _pid_is_alive(pid_val)
+                alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
             except (OSError, ValueError):
                 alive = False
         elif not is_tmp:
