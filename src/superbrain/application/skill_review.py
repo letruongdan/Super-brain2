@@ -238,6 +238,8 @@ class SkillReviewService:
             event_ids=event_ids,
             fingerprint=self._current_fingerprint,
             receipt=self._host_receipt,
+            source_refs=tuple(item.source_ref for item in exposed),
+            session_fence=self._review_store.read_session_activity_fence(binding.session_ref),
         )
         pre_job_id = new_id()
         try:

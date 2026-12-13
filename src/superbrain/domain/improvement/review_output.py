@@ -21,6 +21,7 @@ from superbrain.domain.skills.model import (
 from superbrain.ports.skills import SkillDraft, SkillPatch
 
 MAX_REVIEW_OUTPUT_BYTES = 128 * 1024
+MAX_REVIEW_OUTPUT_DEPTH = 32
 
 _TOP_LEVEL_KEYS: frozenset[str] = frozenset({"schema_version", "outcome", "candidate", "cost_usd"})
 _DRAFT_KEYS: frozenset[str] = frozenset({
@@ -119,6 +120,29 @@ def _require_no_adopt(candidate: Mapping[str, JsonValue]) -> dict[str, JsonValue
     return cleaned
 
 
+def _check_json_nesting_depth(text: str, *, max_depth: int = MAX_REVIEW_OUTPUT_DEPTH) -> None:
+    """Iteratively verify lexical JSON nesting depth <= ``max_depth`` before ``json.loads``."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                raise _parse_error("review output JSON nesting depth exceeded")
+        elif ch in "}]" and depth > 0:
+            depth -= 1
+
+
 def parse_review_output_v1(raw_bytes: bytes) -> ParsedReviewOutput:
     """Parse strict ``skill_review_output_v1`` UTF-8 JSON (max 1 draft|patch or ``no_candidate``)."""
     if not isinstance(raw_bytes, bytes) or not raw_bytes or len(raw_bytes) > MAX_REVIEW_OUTPUT_BYTES:
@@ -127,6 +151,7 @@ def parse_review_output_v1(raw_bytes: bytes) -> ParsedReviewOutput:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise _parse_error("invalid UTF-8 review output") from exc
+    _check_json_nesting_depth(text)
     try:
         parsed = json.loads(
             text,

@@ -15,7 +15,6 @@ from superbrain.core.kernel import (
     LineageRef,
     ObjectRef,
     Principal,
-    Scope,
 )
 from superbrain.ports._skill_review_store import (
     ProvenanceCandidateRow,
@@ -29,8 +28,10 @@ from superbrain.ports.continuity import (
     SessionSegmentRecord,
     SessionState,
 )
+from superbrain.storage._sessions_sources import live_event_record
 from superbrain.storage._sessions_sql import parse_iso_utc
 from superbrain.storage._skill_restore import has_table
+from superbrain.storage._skill_review_fence import event_read_acl_ok
 from superbrain.storage._skill_review_store import _ro_conn, has_agent_submitted_skill, read_marker
 from superbrain.storage.cas import HOLDERS_TABLE
 from superbrain.storage.kinds import RetentionClass
@@ -329,13 +330,17 @@ def load_task_provenance(
             ev_repo, ev_chk = str(raw[11]), str(raw[12])
             ste_dig = str(raw[14])
 
-            content_obj: JsonValue
-            try:
-                raw_blob = store.cas.read(p_dig)
-                loaded_json = json.loads(raw_blob.decode("utf-8"))
-                content_obj = loaded_json if isinstance(loaded_json, (dict, list, str, int, float, bool)) else {}
-            except (BrainError, UnicodeDecodeError, ValueError, TypeError):
-                content_obj = {"_unavailable": ev_id}
+            ev_rec = live_event_record(
+                store,
+                policy,
+                task_id=task_id,
+                producer_stream=str(raw[0]),
+                sequence=seq,
+                event_id=ev_id,
+                payload_digest=p_dig,
+                now=now,
+            )
+            content_obj: JsonValue = ev_rec.payload if ev_rec is not None else {"_unavailable": ev_id}
 
             src_ref = ObjectRef(kind="event", id=ev_id, revision=1, digest=ste_dig)
             ex_entries = exp_map.get(ev_id, [])
@@ -402,7 +407,7 @@ def load_task_provenance(
         if has_table(conn, "task_handoffs"):
             hrow = conn.execute("SELECT observed_ref FROM task_handoffs WHERE task_id = ?", (task_id,)).fetchone()
             obs_ref = None if (hrow is None or hrow[0] is None) else str(hrow[0])
-            if obs_ref is not None:
+            if obs_ref is not None and not policy.is_quarantined(obs_ref):
                 try:
                     obs_summary = json.loads(store.cas.read(obs_ref).decode("utf-8"))
                 except (BrainError, UnicodeDecodeError, ValueError, TypeError):
@@ -526,23 +531,30 @@ def load_task_provenance(
 
 
 def is_source_blob_expired(store: Store, *, source_ref: ObjectRef, now: datetime) -> bool:
-    """Return True iff CAS blob or all active CAS holders for ``source_ref.digest`` have expired."""
+    """Return True iff CAS blob or exact source holder for ``source_ref`` is missing/expired."""
     if not store.cas.exists(source_ref.digest):
         return True
     cutoff = utc_timestamp(now)
     with contextlib.closing(_ro_conn(store)) as conn:
         if not has_table(conn, HOLDERS_TABLE):
             return False
-        rows = conn.execute(
-            f"SELECT retention_class, expires_at FROM {HOLDERS_TABLE} WHERE digest = ?",
-            (source_ref.digest,),
-        ).fetchall()
-    if not rows:
-        return True
-    for r_cls, exp_at in rows:
-        if str(r_cls) == RetentionClass.DURABLE.value or exp_at is None or str(exp_at) > cutoff:
-            return False
-    return True
+        if source_ref.kind == "event":
+            if not has_table(conn, "capture_events"):
+                return True
+            row = conn.execute(
+                f"SELECT 1 FROM capture_events AS e JOIN {HOLDERS_TABLE} AS h "
+                "ON h.digest = e.payload_digest AND h.holder_kind = 'event' AND h.holder_id = e.cas_holder_id "
+                "WHERE e.event_id = ? AND e.payload_digest = ? "
+                "AND (h.retention_class = ? OR h.expires_at IS NULL OR h.expires_at > ?) LIMIT 1",
+                (source_ref.id, source_ref.digest, RetentionClass.DURABLE.value, cutoff),
+            ).fetchone()
+            return row is None
+        row = conn.execute(
+            f"SELECT 1 FROM {HOLDERS_TABLE} WHERE digest = ? AND holder_kind = ? AND holder_id = ? "
+            "AND (retention_class = ? OR expires_at IS NULL OR expires_at > ?) LIMIT 1",
+            (source_ref.digest, source_ref.kind, source_ref.id, RetentionClass.DURABLE.value, cutoff),
+        ).fetchone()
+        return row is None
 
 
 def has_source_read_acl(
@@ -555,23 +567,14 @@ def has_source_read_acl(
     checkout_id: str | None,
     source_ref: ObjectRef,
 ) -> bool:
-    """Check fresh live principal authorization and source repo/checkout/principal ownership."""
-    if principal.owner_id != owner_id:
-        return False
-    if not policy.allows(principal, Scope(repo_id, checkout_id), action="request_improvement"):
-        return False
-    if source_ref.kind == "event":
-        with contextlib.closing(_ro_conn(store)) as conn:
-            if has_table(conn, "capture_events"):
-                rows = conn.execute(
-                    "SELECT repo_id, checkout_id, principal_id FROM capture_events WHERE event_id = ?",
-                    (source_ref.id,),
-                ).fetchall()
-                if not rows or not any(
-                    str(r[0]) == repo_id
-                    and (checkout_id is None or str(r[1]) == checkout_id)
-                    and str(r[2]) == principal.principal_id
-                    for r in rows
-                ):
-                    return False
-    return True
+    """Check fresh live principal authorization, quarantine/tombstone, and source ownership."""
+    with contextlib.closing(_ro_conn(store)) as conn:
+        return event_read_acl_ok(
+            conn,
+            policy,
+            principal,
+            owner_id=owner_id,
+            repo_id=repo_id,
+            checkout_id=checkout_id,
+            source_ref=source_ref,
+        )

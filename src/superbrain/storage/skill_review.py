@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     InvocationState,
     JobErrorCode,
@@ -55,6 +56,9 @@ class SkillReviewStoreAdapter(SkillReviewStorePort):
 
     def resolve_task_session_binding(self, *, task_id: str) -> TaskBindingInfo | None:
         return sstore.resolve_task_session_binding(self._store, task_id=task_id)
+
+    def read_session_activity_fence(self, session_ref: str) -> dict[str, JsonValue] | None:
+        return sstore.read_session_activity_fence(self._store, session_ref)
 
     def read_marker(self, task_id: str) -> SkillReviewMarkerRow | None:
         return sstore.read_marker(self._store, task_id)

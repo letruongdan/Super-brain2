@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
+import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -12,9 +13,14 @@ from typing import TYPE_CHECKING
 
 from superbrain.application._skill_review_context import (
     build_live_context,
+    extract_job_admission_pins,
+    filter_snapshot_to_pinned,
     resolve_job_principal,
     to_review_candidate_item,
     unverified_profile_fingerprint,
+)
+from superbrain.application._skill_review_finish import (
+    DISCARD_PRELAUNCH_REASONS as _DISCARD_GATE_REASONS,
 )
 from superbrain.application._skill_review_finish import (
     PreparedReviewExecution as PreparedReviewExecution,
@@ -47,6 +53,7 @@ from superbrain.domain.improvement import (
     SkillReviewFallback,
     prepare_review_job,
     recheck_before_send,
+    verify_review_profile_receipt,
 )
 from superbrain.ports._skill_ports import SkillStorePort
 from superbrain.ports._skill_review_store import (
@@ -57,6 +64,7 @@ from superbrain.ports.kernel import KernelBlobStagePort, KernelStorePort, Kernel
 from superbrain.ports.skill_review import (
     ReviewHostReceipt,
     ReviewProfileFingerprint,
+    ReviewProfileState,
     ReviewRunnerPort,
     ReviewRunRequest,
     ReviewRunResult,
@@ -66,16 +74,6 @@ if TYPE_CHECKING:
     from superbrain.application.skill_review import SkillReviewService
 
 DEFAULT_REVIEW_DEADLINE_S = 60.0
-_DISCARD_GATE_REASONS: frozenset[str] = frozenset(
-    {
-        "agent_already_submitted_skill",
-        "binding_mismatch",
-        "session_still_active",
-        "no_review_material",
-        "review_success_marker_set",
-        "skill_review_history_unknown",
-    }
-)
 
 
 def _lease_or_start_review_job(
@@ -155,20 +153,31 @@ def prepare_review_job_op(
     if win.status not in ("queued", "leased", "running"):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "skill review window already terminal")
 
-    snap = review_store.load_task_provenance(
+    pins_ok, pinned_refs, session_fence = extract_job_admission_pins(kernel_store, win)
+    raw_snap = review_store.load_task_provenance(
         task_id=win.task_id, session_ref=win.session_ref, owner_id=win.owner_id,
         repo_id=win.repo_id, checkout_id=win.checkout_id, now=now,
+    )
+    snap = filter_snapshot_to_pinned(
+        raw_snap, pinned_refs=pinned_refs, fallback_event_ids=win.event_refs
     )
     eff_principal = resolve_job_principal(policy, snap, principal)
     eff_lease = _lease_or_start_review_job(
         kernel_store=kernel_store, job_svc=job_svc, writer_epoch=writer_epoch, job_id=job_id, expected_lease=lease
     )
     eff_fp = current_fingerprint if current_fingerprint is not None else unverified_profile_fingerprint()
-    if snap.session_record is None:
+    if not pins_ok or snap.session_record is None:
         return _finish_without_commit(
             review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
             job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="discarded",
             job_state=JobState.CANCELLED, terminal_reason="binding_mismatch", spawned=False, counted=False,
+            cost_usd="unknown", fallback=None, now=now,
+        )
+    if session_fence is not None and review_store.read_session_activity_fence(win.session_ref) != session_fence:
+        return _finish_without_commit(
+            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
+            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="discarded",
+            job_state=JobState.CANCELLED, terminal_reason="session_reopened", spawned=False, counted=False,
             cost_usd="unknown", fallback=None, now=now,
         )
 
@@ -177,7 +186,7 @@ def prepare_review_job_op(
         win=win, snap=snap, session_record=snap.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
-        command_argv_matcher=command_argv_matcher,
+        attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
     )
     prep = prepare_review_job(live=live_prep, candidates=candidates)
     if prep.job is None:
@@ -201,9 +210,12 @@ def prepare_review_job_op(
             cost_usd="unknown", fallback=fb_norunner, now=now,
         )
 
-    snap_send = review_store.load_task_provenance(
+    raw_snap_send = review_store.load_task_provenance(
         task_id=win.task_id, session_ref=win.session_ref, owner_id=win.owner_id,
         repo_id=win.repo_id, checkout_id=win.checkout_id, now=now,
+    )
+    snap_send = filter_snapshot_to_pinned(
+        raw_snap_send, pinned_refs=pinned_refs, fallback_event_ids=win.event_refs
     )
     if snap_send.session_record is None:
         return _finish_without_commit(
@@ -212,12 +224,19 @@ def prepare_review_job_op(
             job_state=JobState.CANCELLED, terminal_reason="binding_mismatch", spawned=False, counted=False,
             cost_usd="unknown", fallback=None, now=now,
         )
+    if session_fence is not None and review_store.read_session_activity_fence(win.session_ref) != session_fence:
+        return _finish_without_commit(
+            review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
+            job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="discarded",
+            job_state=JobState.CANCELLED, terminal_reason="session_reopened", spawned=False, counted=False,
+            cost_usd="unknown", fallback=None, now=now,
+        )
     send_cands = tuple(to_review_candidate_item(r) for r in snap_send.candidates)
     live_send = build_live_context(
         win=win, snap=snap_send, session_record=snap_send.session_record, principal=eff_principal, policy=policy,
         review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
         registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s, now=now,
-        command_argv_matcher=command_argv_matcher,
+        attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
     )
     pre_gate = recheck_before_send(job=prep.job, live=live_send, fallback_candidates=send_cands)
     if not pre_gate.allowed_to_send:
@@ -269,11 +288,58 @@ def prepare_review_job_op(
         )
     except BaseException:
         stack.close()
+        with contextlib.suppress(BrainError):
+            _finish_without_commit(
+                review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
+                job_svc=job_svc, writer_epoch=writer_epoch, lease=eff_lease, win=win, window_status="cancelled",
+                job_state=JobState.CANCELLED, terminal_reason="staging_failed", spawned=False, counted=False,
+                cost_usd="unknown", fallback=None, now=now,
+            )
         raise
+
+    owner_thread_id = threading.get_ident()
+    live_clock = getattr(job_svc, "_clock", None)
+    prep_job_obj = prep.job
+
+    def _prelaunch_gate() -> str | None:
+        gate_now = live_clock.now() if live_clock is not None else now
+        rcpt_verdict = verify_review_profile_receipt(
+            host_receipt, current_fingerprint=eff_fp, registered_observer_channels=registered_observer_channels,
+            now=gate_now, max_age_s=max_receipt_age_s, command_argv_matcher=command_argv_matcher,
+        )
+        if rcpt_verdict.state is not ReviewProfileState.VERIFIED:
+            return "profile_unverified"
+        if threading.get_ident() != owner_thread_id:
+            return None
+        if writer_epoch < review_store.current_restore_epoch():
+            return "accounting_locked"
+        if session_fence is not None and review_store.read_session_activity_fence(win.session_ref) != session_fence:
+            return "session_reopened"
+        gate_raw = review_store.load_task_provenance(
+            task_id=win.task_id, session_ref=win.session_ref, owner_id=win.owner_id,
+            repo_id=win.repo_id, checkout_id=win.checkout_id, now=gate_now,
+        )
+        gate_snap = filter_snapshot_to_pinned(
+            gate_raw, pinned_refs=pinned_refs, fallback_event_ids=win.event_refs
+        )
+        if gate_snap.session_record is None:
+            return "binding_mismatch"
+        gate_cands = tuple(to_review_candidate_item(r) for r in gate_snap.candidates)
+        gate_live = build_live_context(
+            win=win, snap=gate_snap, session_record=gate_snap.session_record, principal=eff_principal,
+            policy=policy, review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,
+            registered_observer_channels=registered_observer_channels, max_receipt_age_s=max_receipt_age_s,
+            now=gate_now, attempt=eff_lease.attempt, command_argv_matcher=command_argv_matcher,
+        )
+        gate_res = recheck_before_send(job=prep_job_obj, live=gate_live, fallback_candidates=gate_cands)
+        if not gate_res.allowed_to_send:
+            return gate_res.blocked_reason or "source_unavailable"
+        return None
+
     return PreparedReviewExecution(
         win=win, lease=eff_lease, prep_job=prep.job, live_send=live_send, send_cands=send_cands,
         review_runner=review_runner, request=req, skill_store=skill_store, privacy_filter=privacy_filter,
-        writer_epoch=writer_epoch, now=now, stack=stack,
+        writer_epoch=writer_epoch, now=now, stack=stack, prelaunch_gate=_prelaunch_gate,
     )
 
 
@@ -315,10 +381,12 @@ def execute_review_job_op(
     if isinstance(prep, ReviewJobExecutionOutcome):
         return prep
     run_res, raw_output = run_prepared_review_subprocess(prep)
+    live_clock = getattr(job_svc, "_clock", None)
+    fin_now = live_clock.now() if live_clock is not None else now
     return finalize_review_job_op(
         prep, run_res, raw_output,
         review_store=review_store, policy=policy, kernel_store=kernel_store, blob_stager=blob_stager,
-        job_svc=job_svc, now=now,
+        job_svc=job_svc, now=fin_now,
     )
 
 

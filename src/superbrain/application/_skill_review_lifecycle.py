@@ -73,6 +73,8 @@ def build_review_job_spec(
     event_ids: tuple[str, ...],
     fingerprint: ReviewProfileFingerprint,
     receipt: ReviewHostReceipt,
+    source_refs: tuple[ObjectRef, ...] = (),
+    session_fence: dict[str, JsonValue] | None = None,
 ) -> tuple[JobSpec, bytes, str]:
     payload_obj: dict[str, JsonValue] = {
         "schema": "skill_review_job_v1",
@@ -81,6 +83,8 @@ def build_review_job_spec(
         "window_no": window_no,
         "source_window_digest": source_window_digest,
         "event_ids": list(event_ids),
+        "event_refs": [ref.to_dict() for ref in source_refs],
+        "session_fence": session_fence,
         "fingerprint_digest": fingerprint.compute_digest(),
         "receipt_digest": receipt.receipt_digest,
     }
