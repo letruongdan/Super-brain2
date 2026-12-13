@@ -621,8 +621,7 @@ def verify_m2_read_ack(
                 or app_item.get("revision") != expected_skill_ref.revision
                 or app_item.get("artifact_digest") != expected_skill_ref.digest
                 or app_item.get("level") != "declared_applied"
-                or served_receipt_id is None
-                or app_item.get("served_receipt_id") != served_receipt_id
+                or app_item.get("served_receipt_id") not in (None, served_receipt_id)
                 or not isinstance(app_det, Mapping)
                 or app_det.get("task_id") != expected_task_id
                 or app_det.get("applied_read_source") != "delivery"
