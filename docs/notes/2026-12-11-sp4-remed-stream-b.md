@@ -103,7 +103,7 @@ Every direct event provenance read, expiry check, tombstone check, and read ACL 
 Admission preflight, pre-launch execution (owner & daemon worker), fallback generation, and atomic commit verification must evaluate one canonical fail-closed predicate over committed `submit_episode` history so corrupt, ambiguous, missing-`skill_ref`, or over-nested submission rows fail closed wherever evaluated.
 
 ### 2. Sibling Sweep
-- **`src/superbrain/storage/_skill_review_fence.py` (`is_agent_skill_submission_payload`, `has_agent_submitted_skill_in_db`):** Enforces `exceed_json_depth` (`<= 32`) before `json.loads`; returns `True` (fail closed) on parse/recursion/non-dict error, explicit `"skill_status": null` or non-str `skill_status`, `skill_status in ("stored", "pending_approval")` (even without `skill_ref`), unrecognized `skill_status`, or any legacy-only `status` outside explicit `_NON_SUBMISSION_SKILL_STATUSES` (`frozenset({"pin_changed", "not_stored_policy", "pin_only"})`); returns `False` only on recognized non-submission outcomes without conflicting legacy `status`. Shared across preflight, provenance hydration, both commit transactions (`_skill_review_tx.py`, `_skill_review_commit.py`), AND `verify_worker_launch_barrier` (`F04`).
+- **`src/superbrain/storage/_skill_review_fence.py` (`is_agent_skill_submission_payload`, `has_agent_submitted_skill_in_db`):** Enforces `exceed_json_depth` (`<= 32`) before `json.loads`; separates `_CANONICAL_NON_SUBMISSION_SKILL_STATUSES = frozenset({"pin_changed", "not_stored_policy"})` from `_LEGACY_NON_SUBMISSION_STATUSES = frozenset({"pin_only", "pin_changed", "not_stored_policy"})`; returns `True` (fail closed) on parse/recursion/non-dict error, explicit `"status": null` / non-str `"status"` / unrecognized `"status"`, explicit `"skill_status": null` / non-str `"skill_status"` / unrecognized `"skill_status"` (including `{"skill_status": "pin_only"}`), or missing both status fields; returns `False` only when every present status field satisfies its exact format contract (`{"skill_status": "pin_changed"|"not_stored_policy"}` or legacy `{"status": "pin_only"|"pin_changed"|"not_stored_policy"}`). Shared across preflight, provenance hydration, both commit transactions (`_skill_review_tx.py`, `_skill_review_commit.py`), AND `verify_worker_launch_barrier` (`F04`).
 
 ### 3. Lens Table
 | Lens | Status | Notes |
@@ -114,10 +114,10 @@ Admission preflight, pre-launch execution (owner & daemon worker), fallback gene
 | 4. Every path to the same invariant | fixed here | Preflight, provenance, owner prelaunch gate, worker `verify_worker_launch_barrier`, and both commit transactions share `has_agent_submitted_skill_in_db`. |
 | 5. Concurrency, shutdown and cutoffs | holds | Concurrent `submit_episode` commits during runner execution are blocked inside `tx_check_succeed_preconditions` and `verify_worker_launch_barrier`. |
 | 6. Authority, identity and scope | holds | Scoped strictly to `(task_id, owner_id)` excluding `'system:worker:skill-review'`. |
-| 7. Fail closed at limits and on the unknown | fixed here | `{"skill_status": null, "status": "pin_changed"}`, `{"skill_status": "stored"}` without `skill_ref`, unknown legacy `"status"` strings, depth > 32, and malformed JSON all return `True` (`blocked`). |
+| 7. Fail closed at limits and on the unknown | fixed here | `{"skill_status": "pin_only"}`, `{"skill_status": "pin_changed", "status": null}`, `{"skill_status": null, "status": "pin_changed"}`, `{"skill_status": "stored"}` without `skill_ref`, unknown legacy `"status"` strings, depth > 32, and malformed JSON all return `True` (`blocked`). |
 | 8. What actually left, and to whom | holds | Blocks duplicate review runs or commits when an agent skill exists or submission state is corrupt. |
 | 9. The world outside the daemon | not applicable | Evaluates SQLite `skill_submission_outcomes` / `episodes` rows only. |
-| 10. Evidence and oracles | fixed here | Verified via `test_f07`, direct `#627` edge assertions (`{"skill_status": "stored"}`, `{"skill_status": 123, "status": "stored"}`, depth > 32), and killed `F07` mutant (`rc=1` at line 622). |
+| 10. Evidence and oracles | fixed here | Verified via `test_f07`, direct `#645` edge assertions (`{"skill_status": "pin_only"} -> True`, `{"status": "pin_only"} -> False`, `{"skill_status": "pin_changed", "status": null} -> True`, depth > 32), and killed `F07` mutant (`rc=1` at line 622). |
 | 11. The document agrees with itself | holds | Matches `agent_already_submitted_skill` across all callers. |
 
 ---
@@ -211,26 +211,26 @@ Every successful review commit must atomically verify the admission-pinned sessi
 
 ## Verification Receipts
 
-- **Test Seal Integrity (`test_lock.py check`, v7 `sp4-remediation-test-seal.json`, `sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files):**
-  - Pre & Post Py `3.14.3` suites (`task-717`), post mutants + Pre & Post Py `3.11.9` (`task-723`): `{"ok": true}`
+- **Test Seal Integrity (`test_lock.py check`, `sp4-remediation-test-seal.v7.json`, `sha256:5fdb410f398c63d0a7ccd68fd2b02294f260e655a0c9bd8fb02186cf1da30046`, `310` files):**
+  - Pre & Post Py `3.14.3` static/suites, mutants, and Py `3.11.9` suites (`task-757`): `{"ok": true}`
 - **Static & Size Gates (`Py 3.14.3` post final `src/` edit):**
   - `ruff check src tests scripts`: `All checks passed!` (`rc=0`)
   - `mypy --strict src`: `Success: no issues found in 362 source files` (`rc=0`)
   - `lint-imports`: `Contracts: 2 kept, 0 broken.` (`362 files, 2605 dependencies`, `rc=0`)
   - `src/**/*.py <= 600` LOC check: `OVER 600 LOC: []` (`_policy_skill_review_restore.py` = `599` LOC)
-- **Dual-Python Test Parity (after final `src/` edit under v7):**
+- **Dual-Python Test Parity (after final `src/` edit under v7, `task-757`):**
   - **Python `3.14.3`:**
-    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 13.39s`** (`test_f04`, `test_f05`, `test_f06`, `test_f07`, `test_f08`, `test_f10`)
-    - Direct `#633` + `F09` verification (`F07_633_EDGE_OK` + `DIRECT_627_EDGE_AND_F09_PARITY_OK`: `parse_review_output_v1` bounded lexical depth with `json.loads` forbidden, `is_agent_skill_submission_payload` explicit-`null`/unknown-legacy/missing-`skill_ref`/deep/corrupt fail-closed, `tx_check_succeed_preconditions` missing-`sessions` fail-closed, `observed_handoff_blob_usable` `'evidence'`-only holder rejection, `F09` pre-launch release & post-launch unknown settlement parity): `rc=0` (`test_f09:L924` `core._json_parse.parse_json` converges with Stream E `4add530c` in Step 4)
-    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 71.55s`**
+    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 15.67s`** (`test_f04`, `test_f05`, `test_f06`, `test_f07`, `test_f08`, `test_f10`)
+    - Direct `#645` + `#627` + `F09` verification (`F07_645_EDGE_OK` + `DIRECT_627_EDGE_AND_F09_PARITY_OK`: `parse_review_output_v1` bounded lexical depth with `json.loads` forbidden, `is_agent_skill_submission_payload` explicit-`null`/pin-only-format/unknown-legacy/missing-`skill_ref`/deep/corrupt fail-closed, `tx_check_succeed_preconditions` missing-`sessions` fail-closed, `observed_handoff_blob_usable` `'evidence'`-only holder rejection, `F09` pre-launch release & post-launch unknown settlement parity): `rc=0` (`test_f09:L924` `core._json_parse.parse_json` converges with Stream E `4add530c` in Step 4)
+    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 63.56s`**
   - **Python `3.11.9` (`uv run --locked --python 3.11`):**
-    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 14.94s`**
-    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 78.18s`**
-- **Isolated Single-Fault Behavioral Mutants (`run_mutants_b.py` on isolated temp copies, `PYTHONDONTWRITEBYTECODE=1`, `7/7` killed):**
-  - `F04` (`_skill_review_finish.py` bypass `prelaunch_gate`): **`rc=1` KILLED** (`AssertionError: F04 barrier (acl_revoke) leaked runner invocation: calls=1`, `3.75s`)
-  - `F05` (`_skill_review_context.py` bypass `filter_snapshot_to_pinned`): **`rc=1` KILLED** (`AssertionError: F05: post-admission late event leaked into pinned W1 outbound payload`, `1.49s`)
-  - `F06` (`_skill_review_fence.py` digest-only `event_source_expired_conn`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F06: digest-only match kept expired event alive`, `0.85s`)
-  - `F07` (`_skill_review_fence.py` legacy-only `is_agent_skill_submission_payload`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:622`, `1.21s`)
-  - `F08` (`_skill_review_context.py` bypass live `(job_id, attempt)` reservation check in `_evaluate_live_quota`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:767`, `2.31s`)
+    - `pytest tests/integration/test_sp4_remed_b_review_flow.py -k "not test_f09" -q --tb=short`: **`6 passed, 1 deselected in 14.67s`**
+    - `pytest tests/integration/test_sp4_review_admission.py tests/integration/test_sp4_review_input.py tests/integration/test_sp4_review_commit_restore.py tests/storage/test_policy_accounting.py -q --tb=short`: **`76 passed in 72.71s`**
+- **Isolated Single-Fault Behavioral Mutants (`run_mutants_b.py` on isolated temp copies, `PYTHONDONTWRITEBYTECODE=1`, `7/7` killed, `task-757`):**
+  - `F04` (`_skill_review_finish.py` bypass `prelaunch_gate`): **`rc=1` KILLED** (`AssertionError: F04 barrier (acl_revoke) leaked runner invocation: calls=1`, `3.54s`)
+  - `F05` (`_skill_review_context.py` bypass `filter_snapshot_to_pinned`): **`rc=1` KILLED** (`AssertionError: F05: post-admission late event leaked into pinned W1 outbound payload`, `1.18s`)
+  - `F06` (`_skill_review_fence.py` digest-only `event_source_expired_conn`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F06: digest-only match kept expired event alive`, `0.69s`)
+  - `F07` (`_skill_review_fence.py` legacy-only `is_agent_skill_submission_payload`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:622`, `1.02s`)
+  - `F08` (`_skill_review_context.py` bypass live `(job_id, attempt)` reservation check in `_evaluate_live_quota`): **`rc=1` KILLED** (`AssertionError` at `test_sp4_remed_b_review_flow.py:767`, `0.98s`)
   - `F09` (`review_output.py` bypass `_check_json_nesting_depth` in `parse_review_output_v1`): unmutated **`rc=0`**, mutated **`rc=1` KILLED** (`AssertionError: F09: unbounded json.loads invoked before lexical nesting-depth pre-check`)
-  - `F10` (`_skill_review_fence.py` force `tx_verify_session_fence` `return True`): **`rc=1` KILLED** (`AssertionError: F10: stale window committed after session reopened+reclosed`, `2.20s`)
+  - `F10` (`_skill_review_fence.py` force `tx_verify_session_fence` `return True`): **`rc=1` KILLED** (`AssertionError: F10: stale window committed after session reopened+reclosed`, `1.82s`)

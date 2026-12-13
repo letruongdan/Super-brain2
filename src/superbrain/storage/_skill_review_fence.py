@@ -55,7 +55,8 @@ def exceed_json_depth(text: str, *, max_depth: int = _MAX_STORAGE_JSON_DEPTH) ->
     return False
 
 
-_NON_SUBMISSION_SKILL_STATUSES: frozenset[str] = frozenset({"pin_changed", "not_stored_policy", "pin_only"})
+_CANONICAL_NON_SUBMISSION_SKILL_STATUSES: frozenset[str] = frozenset({"pin_changed", "not_stored_policy"})
+_LEGACY_NON_SUBMISSION_STATUSES: frozenset[str] = frozenset({"pin_only", "pin_changed", "not_stored_policy"})
 
 
 def is_agent_skill_submission_payload(raw_json: object) -> bool:
@@ -69,22 +70,16 @@ def is_agent_skill_submission_payload(raw_json: object) -> bool:
         return True
     if not isinstance(parsed, dict):
         return True
+    if "status" in parsed:
+        legacy_status = parsed["status"]
+        if not isinstance(legacy_status, str) or legacy_status not in _LEGACY_NON_SUBMISSION_STATUSES:
+            return True
     if "skill_status" in parsed:
         skill_status = parsed["skill_status"]
         if not isinstance(skill_status, str):
             return True
-        if skill_status in ("stored", "pending_approval"):
-            return True
-        if skill_status in _NON_SUBMISSION_SKILL_STATUSES:
-            legacy_status = parsed.get("status")
-            if legacy_status is None:
-                return False
-            return not (isinstance(legacy_status, str) and legacy_status in _NON_SUBMISSION_SKILL_STATUSES)
-        return True
-    legacy_status = parsed.get("status")
-    if isinstance(legacy_status, str) and legacy_status in _NON_SUBMISSION_SKILL_STATUSES:
-        return False
-    return True
+        return skill_status not in _CANONICAL_NON_SUBMISSION_SKILL_STATUSES
+    return "status" not in parsed
 
 
 def has_agent_submitted_skill_in_db(db: sqlite3.Connection, *, task_id: str, owner_id: str) -> bool:
