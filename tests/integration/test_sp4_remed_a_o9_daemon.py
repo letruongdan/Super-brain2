@@ -226,7 +226,7 @@ def test_f01_default_daemon_wiring_spawns_once_for_valid_openrouter_profile(
         assert outcome is not None
         assert outcome.job_id == job_id
         assert outcome.spawned is True, f"expected real spawn without injected runner, got {outcome}"
-        assert outcome.reason_code == "no_candidate"
+        assert outcome.window_status == "succeeded_no_candidate"
         assert _count_lines(spawn_log) == 1
     finally:
         rt.close()
@@ -244,7 +244,7 @@ def test_f01_default_daemon_wiring_spawns_once_for_valid_openrouter_profile(
         assert svc is not None
         outcome2 = svc.execute_review_job(job_id=job_id2)
         assert outcome2.spawned is True, f"build_default_skill_review_service failed to wire O9: {outcome2}"
-        assert outcome2.reason_code == "no_candidate"
+        assert outcome2.window_status == "succeeded_no_candidate"
         assert _count_lines(spawn_log2) == 1
     finally:
         rt2.close()
@@ -736,7 +736,13 @@ def test_f03_guarded_runner_and_execute_op_enforce_input_dir_ownership(
             ),
             now=clock.now(),
         )
-        domain_fn = make_default_handoff_domain_factory(rt=rt, clock=clock, writer_epoch=rt.lease.epoch)
+        domain_fn = make_default_handoff_domain_factory(
+            rt=rt,
+            clock=clock,
+            writer_epoch=rt.lease.epoch,
+            host_receipt=op_rcpt,
+            current_fingerprint=op_fp,
+        )
         assert domain_fn is not None
         domain = domain_fn()
         assert domain is not None

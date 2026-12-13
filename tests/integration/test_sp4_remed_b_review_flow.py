@@ -44,6 +44,7 @@ from superbrain.ports.skill_review import ReviewHostReceipt
 from superbrain.storage.backup import create_policy_backup
 from superbrain.storage.cas import HOLDERS_TABLE
 from superbrain.storage.idempotency import StagedKernelStore
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.restore import restore_policy
@@ -865,7 +866,15 @@ def test_f08_quota_rollover_midflight_reduction_restore_lock_and_retry(trusted_t
         sid = rt.store.store_id
         rt.close()
         with maintenance_lease(rt.root.root, rt.os_) as (_m_root, m_lease):
-            restore_policy(rt.root, m_lease, rt.os_, pol_bkp, store_id=sid, now=clock.now())
+            restore_policy(
+                rt.root,
+                m_lease,
+                rt.os_,
+                pol_bkp,
+                store_id=sid,
+                now=clock.now(),
+                migrations=KERNEL_POLICY_MIGRATIONS,
+            )
         rt = reopen_kernel_job_runtime(trusted_tmp / "q1" / "brain_data", sid, os_adapters(clock=clock))
         q_locked = rt.policy.read_skill_review_quota_status(
             owner_id="dan", repo_id=ws.repo_id, utc_day=utc_day_for(clock.now())
