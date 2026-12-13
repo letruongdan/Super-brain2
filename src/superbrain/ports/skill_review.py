@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -315,6 +315,7 @@ class ReviewRunRequest:
     deadline_s: float
     allowed_env_keys: tuple[str, ...] = ()
     extra_env: Mapping[str, str] | None = None
+    prelaunch_gate: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_dir, Path) or not isinstance(self.scratch_dir, Path):
@@ -332,6 +333,8 @@ class ReviewRunRequest:
             isinstance(k, str) for k in self.allowed_env_keys
         ):
             raise _invalid("invalid allowed_env_keys")
+        if self.prelaunch_gate is not None and not callable(self.prelaunch_gate):
+            raise _invalid("prelaunch_gate must be callable")
 
 
 @dataclass(frozen=True)

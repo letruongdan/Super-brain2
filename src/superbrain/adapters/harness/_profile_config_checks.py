@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates, validate_clean_codex_home_dir
@@ -11,9 +11,12 @@ from superbrain.adapters.harness._scratch_pin import (
     is_valid_non_symlink_dir,
     strict_json_loads,
 )
+from superbrain.adapters.harness._scratch_win32 import USE_WIN32_HANDLES, win_stat_physical_id
+from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.os import PhysicalObjectId
 from superbrain.ports.skill_review import ReviewProfileFingerprint
 
 _SHARED_HOME_ENV_KEYS = frozenset(
@@ -451,6 +454,80 @@ def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Pa
         raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
 
 
+def validate_invocation_input_dir_scope(input_dir: Path, scratch_dir: Path) -> tuple[Path, Path] | None:
+    """Ensure ``input_dir`` is an existing non-symlink dir owned by ``scratch_dir.parent`` and disjoint."""
+    if not is_valid_non_symlink_dir(input_dir) or not is_valid_non_symlink_dir(scratch_dir):
+        return None
+    try:
+        resolved_in = input_dir.resolve(strict=True)
+        resolved_sc = scratch_dir.resolve(strict=True)
+    except OSError:
+        return None
+    if not is_valid_non_symlink_dir(resolved_in) or not is_valid_non_symlink_dir(resolved_sc):
+        return None
+    run_root = resolved_sc.parent
+    if str(run_root) == run_root.anchor:
+        return None
+    if resolved_in == resolved_sc or resolved_in.is_relative_to(resolved_sc) or resolved_sc.is_relative_to(resolved_in):
+        return None
+    if resolved_in == run_root or not resolved_in.is_relative_to(run_root):
+        return None
+    return resolved_in, resolved_sc
+
+
+def verify_pinned_input_dir_identity(
+    raw_input_dir: Path,
+    expected_resolved: Path,
+    expected_phys: PhysicalObjectId,
+    scratch_phys: PhysicalObjectId,
+    command_argv: tuple[str, ...],
+) -> bool:
+    """Re-verify ``raw_input_dir`` non-symlink physical identity, disjointness, and ``-C`` agreement."""
+    if expected_phys == scratch_phys or not is_valid_non_symlink_dir(raw_input_dir):
+        return False
+    try:
+        if raw_input_dir.resolve(strict=True) != expected_resolved:
+            return False
+        live_phys = (
+            win_stat_physical_id(raw_input_dir) if USE_WIN32_HANDLES else stat_physical_identity(raw_input_dir)
+        )
+    except (BrainError, OSError):
+        return False
+    if live_phys is None or live_phys.is_link or not live_phys.is_dir or live_phys != expected_phys:
+        return False
+    try:
+        c_dirs = cli_flag_values(command_argv, ("-C",))
+    except BrainError:
+        return False
+    for raw_c in c_dirs:
+        c_path = Path(raw_c)
+        if not is_valid_non_symlink_dir(c_path):
+            return False
+        try:
+            if c_path.resolve(strict=True) != expected_resolved:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def load_cli_configs(
+    flags: tuple[str, ...],
+    loader: Callable[[Path], tuple[Path, bytes]],
+    validator: Callable[[Path, bytes], str | None],
+) -> tuple[bytes, ...]:
+    out: list[bytes] = []
+    for raw_arg in flags:
+        if not raw_arg.strip():
+            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
+        res_p, raw_b = loader(Path(raw_arg))
+        err = validator(res_p, raw_b)
+        if err is not None:
+            raise BrainError(ErrorCode.INVALID_INPUT, err)
+        out.append(raw_b)
+    return tuple(out)
+
+
 __all__ = [
     "MAX_BUDGET_TOKENS",
     "allowed_authorized_env_keys",
@@ -462,10 +539,13 @@ __all__ = [
     "extract_codex_account_digest_bytes",
     "extract_expected_claude_model",
     "is_pinned_regular_file",
+    "load_cli_configs",
     "lookup_case_insensitive",
     "parse_positive_budget_tokens",
     "resolve_pinned_file_and_bytes",
     "strip_codex_home_override",
     "validate_authorized_env_allowlist",
     "validate_cli_value_flags",
+    "validate_invocation_input_dir_scope",
+    "verify_pinned_input_dir_identity",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from collections.abc import Callable, Mapping
@@ -82,6 +83,26 @@ def resolve_accepted_build_digests(
     return frozenset(out)
 
 
+def _unverified_profile_fingerprint() -> ReviewProfileFingerprint:
+    from superbrain.ports.continuity import RecipientProfile
+    from superbrain.ports.skill_review import ReviewProfileFingerprint
+
+    unknown_prof = RecipientProfile(
+        harness_id="unknown",
+        provider_endpoint_digest="unknown",
+        model_config_digest="unknown",
+        account_digest="unknown",
+    )
+    return ReviewProfileFingerprint(
+        os_name="unknown",
+        harness_id="unknown",
+        host_version="unknown",
+        command_argv=("unknown",),
+        profile_config_digest="sha256:" + ("0" * 64),
+        recipient_profile=unknown_prof,
+    )
+
+
 def default_review_profile_resolver(
     rt: Runtime,
     *,
@@ -89,13 +110,16 @@ def default_review_profile_resolver(
     probe_host_version: bool = True,
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None:
-    """Resolve verified native O9 host receipt & fingerprint, failing closed before host probing."""
-    from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file
-    from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt
+    """Resolve verified native O9 host receipt & concrete runtime fingerprint, failing closed before probing."""
+    from superbrain.adapters.harness import host_version as host_version_mod
+    from superbrain.adapters.harness._receipt_verify import (
+        resolve_o9_runtime_command_argv,
+        resolve_pinned_receipt_executable,
+        verify_review_host_receipt,
+    )
+    from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
     from superbrain.adapters.harness._strict_json import strict_json_loads
-    from superbrain.adapters.harness.host_version import probe_installed_host_version
     from superbrain.adapters.os._o9_platform import current_platform_name
-    from superbrain.adapters.os.host_probe import find_host_executable
     from superbrain.core.errors import BrainError
     from superbrain.core.jsonvalue import JsonValue
     from superbrain.ports.skill_review import (
@@ -133,27 +157,42 @@ def default_review_profile_resolver(
 
     harness_id = rcpt.fingerprint.harness_id
     live_os = current_platform_name()
-    if live_os != rcpt.fingerprint.os_name:
+    if live_os != rcpt.fingerprint.os_name or harness_id not in ("claude-code", "codex"):
         return None
-    cmd0 = rcpt.fingerprint.command_argv[0] if rcpt.fingerprint.command_argv else ""
-    if cmd0 and not cmd0.startswith("<") and Path(cmd0).is_absolute():
-        if not is_pinned_regular_file(Path(cmd0)):
-            return None
-    else:
-        exe_lookup = "claude" if harness_id == "claude-code" else harness_id
-        if find_host_executable(exe_lookup) is None:
-            return None
+    exe_resolved = resolve_pinned_receipt_executable(rcpt.fingerprint.command_argv)
+    if exe_resolved is None:
+        return None
     if probe_host_version:
-        live_ver = probe_installed_host_version(harness_id)
+        probe_fn = host_version_mod.probe_installed_host_version
+        params = inspect.signature(probe_fn).parameters
+        accepts_exe = "executable_path" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        live_ver = probe_fn(harness_id, executable_path=exe_resolved) if accepts_exe else probe_fn(harness_id)
         if not live_ver or live_ver != rcpt.fingerprint.host_version:
             return None
     else:
         live_ver = rcpt.fingerprint.host_version
+
+    review_run_root = rt.root.root / "review_run"
+    if not is_valid_non_symlink_dir(rt.root.root) or is_reparse_or_symlink(review_run_root):
+        return None
+    try:
+        review_run_root.mkdir(parents=False, exist_ok=True)
+    except OSError:
+        return None
+    if not is_valid_non_symlink_dir(review_run_root):
+        return None
+    concrete_argv = resolve_o9_runtime_command_argv(
+        rcpt.fingerprint, stage_dir=review_run_root / "_o9_profile"
+    )
+    if concrete_argv is None:
+        return None
     live_fp = ReviewProfileFingerprint(
         os_name=live_os,
         harness_id=harness_id,
         host_version=live_ver,
-        command_argv=rcpt.fingerprint.command_argv,
+        command_argv=concrete_argv,
         profile_config_digest=rcpt.fingerprint.profile_config_digest,
         recipient_profile=rcpt.fingerprint.recipient_profile,
     )
@@ -176,13 +215,28 @@ def build_default_skill_review_service(
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return None
     from superbrain.adapters.harness._profile_seal import match_receipt_command_argv
+    from superbrain.adapters.harness._receipt_verify import build_default_o9_profile_binding
     from superbrain.adapters.harness.review_profile import GuardedReviewRunner
     from superbrain.application.skill_review import SkillReviewService
     from superbrain.storage.skills import SkillStore
 
     resolved_rcpt, resolved_fp = host_receipt, current_fingerprint
-    if (resolved_rcpt is None or resolved_fp is None) and profile_resolver is not None:
-        resolved = profile_resolver(rt)
+    if (resolved_rcpt is None and resolved_fp is None) or (
+        (resolved_rcpt is None or resolved_fp is None) and profile_resolver is not None
+    ):
+        eff_resolver = (
+            profile_resolver
+            if profile_resolver is not None
+            else (
+                lambda r: default_review_profile_resolver(
+                    r,
+                    now=clock.now(),
+                    probe_host_version=True,
+                    accepted_build_digests=accepted_build_digests,
+                )
+            )
+        )
+        resolved = eff_resolver(rt)
         if resolved is not None:
             resolved_rcpt, resolved_fp = resolved
 
@@ -197,14 +251,20 @@ def build_default_skill_review_service(
     )
     eff_builds = resolve_accepted_build_digests(rt, accepted_build_digests=accepted_build_digests)
     eff_skill_store = skill_store if skill_store is not None else SkillStore(rt.store, rt.policy)
-    eff_runner = (
-        review_runner
-        if review_runner is not None
-        else GuardedReviewRunner(
+    if review_runner is not None:
+        eff_runner: ReviewRunnerPort = review_runner
+    else:
+        binding = (
+            build_default_o9_profile_binding(resolved_rcpt, resolved_fp)
+            if resolved_rcpt is not None and resolved_fp is not None
+            else None
+        )
+        eff_runner = GuardedReviewRunner(
             registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
             accepted_build_digests=eff_builds,
+            profile_binding=binding,
         )
-    )
+    eff_fp = resolved_fp if resolved_fp is not None else _unverified_profile_fingerprint()
     return SkillReviewService(
         review_store=SkillReviewStoreAdapter(rt.store, rt.policy),
         policy=rt.policy,
@@ -214,7 +274,7 @@ def build_default_skill_review_service(
         clock=clock,
         writer_epoch=writer_epoch,
         host_receipt=resolved_rcpt,
-        current_fingerprint=resolved_fp,
+        current_fingerprint=eff_fp,
         skill_store=eff_skill_store,
         review_runner=eff_runner,
         review_workspace_root=rt.root.root / "review_run",

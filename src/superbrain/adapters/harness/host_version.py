@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from pathlib import Path
 
+from superbrain.adapters.harness._profile_config_checks import is_pinned_regular_file
 from superbrain.adapters.os.host_probe import (
     find_host_executable,
     probe_windows_codex_appx_version,
@@ -39,10 +41,22 @@ def _parse_version_line(output: str) -> str | None:
     return None
 
 
-def probe_installed_host_version(harness_id: str, *, timeout_s: float = 2.0) -> str | None:
-    """Inspect the active local ``harness_id`` version fail-closed; return ``None`` if unverifiable."""
+def probe_installed_host_version(
+    harness_id: str,
+    *,
+    timeout_s: float = 2.0,
+    executable_path: Path | None = None,
+) -> str | None:
+    """Inspect the active local ``harness_id`` version fail-closed; bind strictly when ``executable_path`` is given."""
     if harness_id not in ("claude-code", "codex"):
         return None
+    if executable_path is not None:
+        if not is_pinned_regular_file(executable_path):
+            return None
+        stdout = run_host_version_command(executable_path, timeout_s=timeout_s)
+        if stdout is None:
+            return None
+        return _parse_version_line(stdout)
     exe_name = "claude" if harness_id == "claude-code" else "codex"
     exe = find_host_executable(exe_name)
     if exe is None:
