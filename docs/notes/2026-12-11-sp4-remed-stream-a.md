@@ -235,7 +235,7 @@ OS-specific FFI/platform probes (`ctypes`, `sys.platform`) and Win32 handle prim
 
 ### 2. Sibling Sweep
 - Audited `src/superbrain/adapters/os/host_probe.py` and `src/superbrain/adapters/harness/_receipt_verify.py` alongside `tests/architecture/test_remediation_i2_os01.py`, `tests/architecture/test_imports.py`, and `lint-imports` (`2 kept, 0 broken`).
-- Relocated OS process-liveness probing into `pid_is_alive_os(pid: int) -> bool` inside `src/superbrain/adapters/os/host_probe.py` (preserving `pid <= 0` / `pid == os.getpid()` short-circuits, Win32 `OpenProcess`/`GetExitCodeProcess` + `ERROR_ACCESS_DENIED == 5` handling, and POSIX `os.kill(pid, 0)` + `PermissionError` handling); updated `src/superbrain/adapters/harness/_receipt_verify.py` (`_prune_stale_o9_stage_dirs_locked`) to import and call `pid_is_alive_os`, removing `ctypes` and `_pid_is_alive`.
+- Relocated OS process-liveness probing into `pid_is_alive_os(pid: int) -> bool` inside `src/superbrain/adapters/os/host_probe.py` (preserving `pid <= 0` / `pid == os.getpid()` short-circuits and Win32 `OpenProcess`/`GetExitCodeProcess` + `ERROR_ACCESS_DENIED == 5` handling, while hardening POSIX `os.kill(pid, 0)` so `PermissionError` fails closed as `True` instead of returning `False`); updated `src/superbrain/adapters/harness/_receipt_verify.py` (`_prune_stale_o9_stage_dirs_locked`) to import and call `pid_is_alive_os`, removing `ctypes` and `_pid_is_alive`.
 - Switched `_pinned_exe_probe_handle` in `src/superbrain/adapters/os/host_probe.py` to import Win32 handle helpers directly from `superbrain.adapters.os._o9_scratch_win32` instead of `superbrain.adapters.harness._scratch_win32`, breaking the `adapters.os -> adapters.harness -> adapters.os` cycle.
 - Checked all sibling Stream A modules (`_scratch_win32.py`, `_scratch_pin.py`, `_profile_binding.py`, `_profile_seal.py`, `_profile_config_checks.py`, `_process_identity.py`, `host_version.py`, `review_profile.py`, `_o9_*.py`) via full `tests/architecture/` on both Python `3.14.3` and Python `3.11.9`; `sys.executable` in `_receipt_verify.py` is explicitly permitted by `I2-OS-01`, and zero remaining `adapters.harness` OS leaks or `adapters.os -> adapters.harness` imports exist.
 
@@ -243,17 +243,17 @@ OS-specific FFI/platform probes (`ctypes`, `sys.platform`) and Win32 handle prim
 
 | Lens | Status | Reason |
 | --- | --- | --- |
-| 1. Crash between two durable steps | holds | `pid_is_alive_os` preserves exact `.owner.pid` liveness semantics during `_prune_stale_o9_stage_dirs_locked` without altering staging durability. |
+| 1. Crash between two durable steps | fixed here | `pid_is_alive_os` preserves Win32 `.owner.pid` liveness semantics and hardens POSIX `os.kill(pid, 0)` so `PermissionError` fails closed (`True`) instead of returning `False` during `_prune_stale_o9_stage_dirs_locked`. |
 | 2. Restore, rollback and migration rewind state | holds | Pure boundary move across `adapters.os` and `adapters.harness`; no policy/store/receipt schema or restore transitions changed. |
 | 3. Old binaries, old data, version fences | holds | `_pinned_exe_probe_handle` imports the same Win32 handle primitives from `_o9_scratch_win32` that `_scratch_win32` re-exported; external interfaces unchanged. |
 | 4. Every path to the same invariant | fixed here | Consolidated OS `ctypes`/platform probing (`pid_is_alive_os`) and Win32 handle imports (`_o9_scratch_win32`) into `adapters.os`, leaving `adapters.harness` free of `ctypes` and `sys.platform`. |
-| 5. Concurrency, shutdown and cutoffs | holds | `_prune_stale_o9_stage_dirs_locked` retains `_STAGE_LOCK` serialization and conservative `ERROR_ACCESS_DENIED == 5` / `PermissionError` liveness fallback for live foreign PIDs. |
+| 5. Concurrency, shutdown and cutoffs | fixed here | `_prune_stale_o9_stage_dirs_locked` retains `_STAGE_LOCK` serialization and conservative Win32 `ERROR_ACCESS_DENIED == 5` fallback, while hardening POSIX `PermissionError` to fail closed (`True`) for live foreign PIDs. |
 | 6. Authority, identity and scope | holds | `_pinned_exe_probe_handle` continues pinning the executable with read-only handles and physical ID checks from `_o9_scratch_win32`. |
 | 7. Fail closed at limits and on the unknown | holds | `pid_is_alive_os` returns `True` on `pid == os.getpid()`, Win32 `ERROR_ACCESS_DENIED` (`5`), and POSIX `PermissionError`, and `False` on `pid <= 0` or terminated/invalid PIDs. |
 | 8. What actually left, and to whom | holds | No new env/data/logging surface added; `host_probe.py` isolated probe env and credential scrubbing are untouched. |
-| 9. The world outside the daemon | holds | Real Win32 `OpenProcess`/`GetExitCodeProcess` and POSIX `os.kill(pid, 0)` behavior against foreign OS processes is preserved verbatim. |
+| 9. The world outside the daemon | fixed here | Preserves Win32 `OpenProcess`/`GetExitCodeProcess` (`ERROR_ACCESS_DENIED == 5` -> `True`) and hardens POSIX `os.kill(pid, 0)` so `PermissionError` fails closed (`True`) rather than treating un-signalable foreign OS processes as dead. |
 | 10. Evidence and oracles | fixed here | Verified via `tests/architecture/` (`394 passed, 4 skipped`), `test_sp4_remed_a_o9_daemon.py` + `test_sp4_review_host_profile.py` (`138 passed`) on both Python `3.14.3` and Python `3.11.9`, plus `pid_is_alive_os` isolated mutant kill (`CONTROL rc=0`, `MUTANT_PID_ALIVE rc=1`). |
-| 11. The document agrees with itself | fixed here | Appended exact `#721` Step 5.2 receipts matching `.verification/task9-seal.json`, `v9` scratch seal, static gates, dual-Python runs, and `pid_is_alive_os` mutant check. |
+| 11. The document agrees with itself | fixed here | Updated `#721` Sibling Sweep and Lenses 1/5/9 (`#724`) so they accurately state POSIX `PermissionError` now fails closed (`True`) instead of claiming verbatim preservation, matching exact `#721` receipts. |
 
 ### Verification Receipts (Post `#721` Final `src/` Edits, Merged `sp4_review_promotion` `701afb5e`)
 
