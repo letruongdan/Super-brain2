@@ -509,25 +509,19 @@ def verify_m2_read_ack(
                 errors.append("ack_expected_resource_digests_mismatch")
 
     ack_ev_oid: str | None = None
+    raw_ack_evs = ev.get("ack_events")
     ack_evs_list: list[Any]
-    if "ack_events" in ev:
-        raw_ack_evs = ev.get("ack_events")
-        if not isinstance(raw_ack_evs, list):
-            errors.append("ack_events_invalid")
-            ack_evs_list = []
-        else:
-            ack_evs_list = raw_ack_evs
-            if not ack_evs_list:
-                errors.append("missing_ack_event")
-            elif len(ack_evs_list) > 1:
-                errors.append(f"conflicting_ack_events_{len(ack_evs_list)}")
-            elif ev.get("ack_event") != ack_evs_list[0]:
-                errors.append("ack_event_projection_mismatch")
+    if not isinstance(raw_ack_evs, list):
+        errors.append("ack_events_missing_or_invalid")
+        ack_evs_list = []
     else:
-        single_ack_ev = ev.get("ack_event")
-        ack_evs_list = [single_ack_ev] if single_ack_ev is not None else []
+        ack_evs_list = raw_ack_evs
         if not ack_evs_list:
             errors.append("missing_ack_event")
+        elif len(ack_evs_list) != 1:
+            errors.append(f"conflicting_ack_events_{len(ack_evs_list)}")
+        elif ev.get("ack_event") != ack_evs_list[0]:
+            errors.append("ack_event_projection_mismatch")
 
     for idx, cur_ack_ev in enumerate(ack_evs_list):
         pfx = "" if len(ack_evs_list) == 1 else f"idx_{idx}_"
