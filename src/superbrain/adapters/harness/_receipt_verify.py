@@ -337,6 +337,12 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
             or is_reparse_or_symlink(entry) or not entry.is_dir()
         ):
             continue
+        if is_tmp:
+            try:
+                if (now_s - entry.lstat().st_mtime) < 60.0:
+                    continue
+            except OSError:
+                continue
         pid_file = entry / ".owner.pid"
         alive = False
         if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
@@ -345,7 +351,7 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                 alive = pid_val != os.getpid() and _pid_is_alive(pid_val)
             except (OSError, ValueError):
                 alive = False
-        else:
+        elif not is_tmp:
             try:
                 alive = (now_s - entry.lstat().st_mtime) < 60.0
             except OSError:

@@ -203,22 +203,23 @@ Audited `prepare_exclusive_o9_stage_dir`, `_prune_stale_o9_stage_dirs_locked`, `
   - `src/**/*.py` `> 600` LOC check -> `[]` (`max owned LOC = 599`)
 - **Dual-Python Suite Results on Stream A Branch:**
   - `tests/integration/test_sp4_review_host_profile.py`:
-    - Python `3.14.3`: **`126 passed in 129.41s`**
-    - Python `3.11.9`: **`126 passed in 217.31s`**
+    - Python `3.14.3`: **`126 passed in 118.08s`**
+    - Python `3.11.9`: **`126 passed in 169.84s`**
   - `tests/integration/test_sp4_review_input.py -k sp4_2_stage2_profile_resolver`:
-    - Python `3.14.3`: **`1 passed, 22 deselected in 1.86s`**
-    - Python `3.11.9`: **`1 passed, 22 deselected in 1.42s`**
+    - Python `3.14.3`: **`1 passed, 22 deselected in 2.58s`**
+    - Python `3.11.9`: **`1 passed, 22 deselected in 2.01s`**
   - `tests/integration/test_sp4_remed_a_o9_daemon.py -k "not test_f01_default_daemon_wiring_rejects_invalid_profiles_with_zero_spawns"`:
-    - Python `3.14.3`: **`6 passed, 6 deselected in 12.69s`**
-    - Python `3.11.9`: **`6 passed, 6 deselected in 12.24s`**
+    - Python `3.14.3`: **`6 passed, 6 deselected in 12.08s`**
+    - Python `3.11.9`: **`6 passed, 6 deselected in 8.84s`**
   - *(Step 4 note: the 6 deselected `test_f01` negative cases verify `spawned is False` and `0` spawns and expect `"skill_review_pending"` at `L335`, implemented in Stream B `#584` `6b354a1b` `[done]`.)*
-- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r4` combining Stream A `src/` with Stream B `6b354a1b` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 17.25s`** (`rc=0`)
-  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 16.64s`** (`rc=0`)
-- **Stage-2 `#653` (`A4_DIRECT_653_OK`) & `#621`/`#635` Edge Checks (`rc=0`):**
-  - Private `.tmp-<pid>-<hex>` + `.owner.pid` staging before `os.replace(..., res-<pid>-<hex>)`, `<60s` missing-marker dirs preserved while `>60s` stale dirs pruned, 4-tuple physical ID capture inside `validate_invocation_input_dir_scope`, `scratch_pin.physical_id` checked before `acquire_run_lock()`, `_pinned_exe_probe_handle` returning `False` cleanly outside `except`.
-- **Isolated Single-Fault Behavioral Mutants (temp copies, `PYTHONDONTWRITEBYTECODE=1`):**
-  1. `m1_f01_drop_profile_binding` (`profile_binding=binding,` -> `profile_binding=None,`): killed (`rc=1`, Round-4).
-  2. `m2_f02_ignore_executable_path` (`if executable_path is not None:` -> `if False and executable_path is not None:`): killed (`rc=1`, Round-4).
-  3. `m3_f03_bypass_input_scope` (`if scope_info is None:` -> `if False:`): killed (`rc=1`, Round-4).
-  4. Earlier Round-2/3 kills (`m4_step1_truthy_gate`, `m5_635_skip_0flag_digest`): killed (`rc=1`).
+- **Combined A + B Verification (isolated `$TEMP/sp4-a-ab-verify-r5` combining Stream A `src/` with Stream B `6b354a1b` `src/`, `PYTHONDONTWRITEBYTECODE=1`):**
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.14.3`: **`12 passed in 15.22s`** (`rc=0`)
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` Python `3.11.9`: **`12 passed in 12.36s`** (`rc=0`)
+- **Stage-2 `#662` (`A5_DIRECT_662_OK`) & `#653` (`A4_DIRECT_653_OK`) Edge Checks (`rc=0`):**
+  - `_prune_stale_o9_stage_dirs_locked` checks `.tmp-*` `<60s` age grace BEFORE touching `.owner.pid`, preserving young `.tmp-*` dirs with absent, empty, or invalid/unreadable `.owner.pid` while pruning abandoned `>=60s` `.tmp-*` dirs; private `.tmp-<pid>-<hex>` + `.owner.pid` staged before atomic `os.replace(..., res-<pid>-<hex>)`, 4-tuple physical ID capture inside `validate_invocation_input_dir_scope`, `scratch_pin.physical_id` checked before `acquire_run_lock()`, `_pinned_exe_probe_handle` returning `False` cleanly outside `except`.
+- **Isolated Single-Fault Behavioral Mutants (`5/5` killed `rc=1` in Round-5, `PYTHONDONTWRITEBYTECODE=1`):**
+  1. `m1_f01_drop_profile_binding` (`profile_binding=binding,` -> `profile_binding=None,`): killed (`rc=1`).
+  2. `m2_f02_ignore_executable_path` (`if executable_path is not None:` -> `if False and executable_path is not None:`): killed (`rc=1`).
+  3. `m3_f03_bypass_input_scope` (`if scope_info is None:` -> `if False:`): killed (`rc=1`).
+  4. `m4_step1_truthy_gate` (`if gate_res is not True:` -> `if not gate_res:`): killed (`rc=1`).
+  5. `m5_662_tmp_empty_pid_prune` (`if is_tmp:` -> `if False and is_tmp:`): killed (`rc=1`).
