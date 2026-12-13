@@ -223,3 +223,53 @@ Audited `prepare_exclusive_o9_stage_dir`, `_prune_stale_o9_stage_dirs_locked`, `
   3. `m3_f03_bypass_input_scope` (`if scope_info is None:` -> `if False:`): killed (`rc=1`).
   4. `m4_step1_truthy_gate` (`if gate_res is not True:` -> `if not gate_res:`): killed (`rc=1`).
   5. `m5_662_tmp_empty_pid_prune` (`if is_tmp:` -> `if False and is_tmp:`): killed (`rc=1`).
+
+---
+
+## Step 5.2 `#721` Architecture Boundary Fix (`I2-OS-01` & Package Acyclicity)
+
+Merged `sp4_review_promotion` (`701afb5e8e6e0962a3af042bb47a75ec2a31f0da`) into `swarm-sp4-stream-a-1bebd25c` and relocated OS-level process/handle logic out of `adapters.harness` and reverse imports out of `adapters.os`.
+
+### 1. Invariant
+OS-specific FFI/platform probes (`ctypes`, `sys.platform`) and Win32 handle primitives must live exclusively inside `adapters.os`, with `adapters.harness` depending strictly downward on `adapters.os` and zero reverse `adapters.os -> adapters.harness` imports.
+
+### 2. Sibling Sweep
+- Audited `src/superbrain/adapters/os/host_probe.py` and `src/superbrain/adapters/harness/_receipt_verify.py` alongside `tests/architecture/test_remediation_i2_os01.py`, `tests/architecture/test_imports.py`, and `lint-imports` (`2 kept, 0 broken`).
+- Relocated OS process-liveness probing into `pid_is_alive_os(pid: int) -> bool` inside `src/superbrain/adapters/os/host_probe.py` (preserving `pid <= 0` / `pid == os.getpid()` short-circuits, Win32 `OpenProcess`/`GetExitCodeProcess` + `ERROR_ACCESS_DENIED == 5` handling, and POSIX `os.kill(pid, 0)` + `PermissionError` handling); updated `src/superbrain/adapters/harness/_receipt_verify.py` (`_prune_stale_o9_stage_dirs_locked`) to import and call `pid_is_alive_os`, removing `ctypes` and `_pid_is_alive`.
+- Switched `_pinned_exe_probe_handle` in `src/superbrain/adapters/os/host_probe.py` to import Win32 handle helpers directly from `superbrain.adapters.os._o9_scratch_win32` instead of `superbrain.adapters.harness._scratch_win32`, breaking the `adapters.os -> adapters.harness -> adapters.os` cycle.
+- Checked all sibling Stream A modules (`_scratch_win32.py`, `_scratch_pin.py`, `_profile_binding.py`, `_profile_seal.py`, `_profile_config_checks.py`, `_process_identity.py`, `host_version.py`, `review_profile.py`, `_o9_*.py`) via full `tests/architecture/` on both Python `3.14.3` and Python `3.11.9`; `sys.executable` in `_receipt_verify.py` is explicitly permitted by `I2-OS-01`, and zero remaining `adapters.harness` OS leaks or `adapters.os -> adapters.harness` imports exist.
+
+### 3. Lens Table (`#721` Fixes)
+
+| Lens | Status | Reason |
+| --- | --- | --- |
+| 1. Crash between two durable steps | holds | `pid_is_alive_os` preserves exact `.owner.pid` liveness semantics during `_prune_stale_o9_stage_dirs_locked` without altering staging durability. |
+| 2. Restore, rollback and migration rewind state | holds | Pure boundary move across `adapters.os` and `adapters.harness`; no policy/store/receipt schema or restore transitions changed. |
+| 3. Old binaries, old data, version fences | holds | `_pinned_exe_probe_handle` imports the same Win32 handle primitives from `_o9_scratch_win32` that `_scratch_win32` re-exported; external interfaces unchanged. |
+| 4. Every path to the same invariant | fixed here | Consolidated OS `ctypes`/platform probing (`pid_is_alive_os`) and Win32 handle imports (`_o9_scratch_win32`) into `adapters.os`, leaving `adapters.harness` free of `ctypes` and `sys.platform`. |
+| 5. Concurrency, shutdown and cutoffs | holds | `_prune_stale_o9_stage_dirs_locked` retains `_STAGE_LOCK` serialization and conservative `ERROR_ACCESS_DENIED == 5` / `PermissionError` liveness fallback for live foreign PIDs. |
+| 6. Authority, identity and scope | holds | `_pinned_exe_probe_handle` continues pinning the executable with read-only handles and physical ID checks from `_o9_scratch_win32`. |
+| 7. Fail closed at limits and on the unknown | holds | `pid_is_alive_os` returns `True` on `pid == os.getpid()`, Win32 `ERROR_ACCESS_DENIED` (`5`), and POSIX `PermissionError`, and `False` on `pid <= 0` or terminated/invalid PIDs. |
+| 8. What actually left, and to whom | holds | No new env/data/logging surface added; `host_probe.py` isolated probe env and credential scrubbing are untouched. |
+| 9. The world outside the daemon | holds | Real Win32 `OpenProcess`/`GetExitCodeProcess` and POSIX `os.kill(pid, 0)` behavior against foreign OS processes is preserved verbatim. |
+| 10. Evidence and oracles | fixed here | Verified via `tests/architecture/` (`394 passed, 4 skipped`), `test_sp4_remed_a_o9_daemon.py` + `test_sp4_review_host_profile.py` (`138 passed`) on both Python `3.14.3` and Python `3.11.9`, plus `pid_is_alive_os` isolated mutant kill (`CONTROL rc=0`, `MUTANT_PID_ALIVE rc=1`). |
+| 11. The document agrees with itself | fixed here | Appended exact `#721` Step 5.2 receipts matching `.verification/task9-seal.json`, `v9` scratch seal, static gates, dual-Python runs, and `pid_is_alive_os` mutant check. |
+
+### Verification Receipts (Post `#721` Final `src/` Edits, Merged `sp4_review_promotion` `701afb5e`)
+
+- **Seals (`test_lock.py check`):**
+  - `.verification/task9-seal.json` (`sha256:2e84ef85877a36b7e1345e719309471f119a60374d9603d7f2509e5821e89a44`): `{"ok": true, "files": 334}`
+  - `sp4-remediation-test-seal.json` (`v9`, `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e`): `{"ok": true, "files": 314}`
+- **Static & Hygiene Gates:**
+  - `ruff check src tests scripts` -> `All checks passed!`
+  - `mypy --strict src` -> `Success: no issues found in 363 source files`
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies. Contracts: 2 kept, 0 broken.`
+  - `src/**/*.py > 600` LOC -> `[]`
+- **Dual-Python Architecture & Stream A/B Suites:**
+  - `tests/architecture/` Python `3.14.3`: **`394 passed, 4 skipped in 50.45s`**
+  - `tests/architecture/` Python `3.11.9`: **`394 passed, 4 skipped in 46.73s`**
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` + `tests/integration/test_sp4_review_host_profile.py` Python `3.14.3`: **`138 passed in 109.93s`**
+  - `tests/integration/test_sp4_remed_a_o9_daemon.py` + `tests/integration/test_sp4_review_host_profile.py` Python `3.11.9`: **`138 passed in 179.75s`**
+- **Isolated `pid_is_alive_os` Behavioral Mutant (`PYTHONDONTWRITEBYTECODE=1`):**
+  - Control (real spawned child PID `res-<pid>-live` + young `.tmp-<pid>-y` preserved under `prune_stale_o9_stage_dirs`): **`CONTROL rc= 0`**
+  - Mutant (`pid_is_alive_os` returning `False`): **`MUTANT_PID_ALIVE rc= 1`** (`ARCH_AND_PID_ALIVE_MUTANT_OK`)

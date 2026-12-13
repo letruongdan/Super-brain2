@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import math
 import os
 import re
@@ -24,6 +25,7 @@ from superbrain.core.errors import BrainError
 
 __all__ = [
     "find_host_executable",
+    "pid_is_alive_os",
     "probe_windows_codex_appx_version",
     "run_host_version_command",
 ]
@@ -194,7 +196,7 @@ def _pinned_exe_probe_handle(
     expected_sha256: str | None,
 ) -> Iterator[bool]:
     if sys.platform == "win32":
-        from superbrain.adapters.harness._scratch_win32 import (
+        from superbrain.adapters.os._o9_scratch_win32 import (
             USE_WIN32_HANDLES,
             win_close_handle,
             win_open_pinned_readonly_file,
@@ -314,3 +316,28 @@ def run_host_version_command(
     if proc.returncode != 0:
         return None
     return proc.stdout
+
+
+def pid_is_alive_os(pid: int) -> bool:
+    """Return True if OS process ``pid`` is still active (fail-closed conservative on access denial)."""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = k32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 5
+        try:
+            code = ctypes.c_ulong(0)
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
