@@ -39,6 +39,7 @@ from superbrain.domain.skills.promotion import (
     CanonicalPromotionManifest,
     build_promotion_approval_message,
     skill_ref_digest,
+    validate_promotion_resource_name,
 )
 from superbrain.ports.approval import SshApprovalVerifierPort
 from superbrain.ports.skills import SkillPromotionGrantItemRecord, SkillPromotionGrantRecord
@@ -118,6 +119,13 @@ def _check_manifest_binding(
     sorted_items = tuple(sorted(manifest.items, key=lambda i: i.sort_key()))
     if manifest.items != sorted_items:
         raise BrainError(ErrorCode.INVALID_INPUT, "manifest items not in canonical order")
+    for item in manifest.items:
+        seen_names: set[str] = set()
+        for res_dig in item.closure_resource_digests:
+            name = validate_promotion_resource_name(res_dig.name)
+            if name in seen_names:
+                raise BrainError(ErrorCode.INVALID_INPUT, "duplicate resource name")
+            seen_names.add(name)
     expected_msg = build_promotion_approval_message(
         manifest,
         trust_generation=approval.trust_generation,

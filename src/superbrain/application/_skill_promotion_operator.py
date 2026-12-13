@@ -21,12 +21,15 @@ from superbrain.application._skill_promotion_eval import (
     SourceRestrictionsCheckPort,
     VerifiedOperatorPromotionProof,
     has_restricted_skill_lineage,
+    verify_approval_signature,
+    verify_restore_epoch_parity,
 )
 from superbrain.application._skill_promotion_variants import (
     PolicyVariantAuthorityPort,
     StoreCasTxPort,
     VariantStorePort,
     approve_variant_merge_op,
+    reject_variant_merge_op,
     resources_from_json,
 )
 from superbrain.application._skills_delivery import (
@@ -40,6 +43,7 @@ from superbrain.application._skills_delivery_tx import encode_artifact_resource,
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
+    ApprovalAction,
     ApprovalChannel,
     ApprovalMessage,
     RiskLevel,
@@ -49,7 +53,7 @@ from superbrain.core._kernel_skills import SkillRef, SkillStatus
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Principal
+from superbrain.core.kernel import ObjectRef, Principal, StoredResult
 from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.selection.local import harness_capabilities_for
 from superbrain.domain.skills.eligibility import is_readable_in_scope
@@ -64,6 +68,7 @@ from superbrain.domain.skills.promotion import (
     build_variant_merge_approval_message,
     compute_skill_closure_digests,
     lineage_to_json,
+    validate_promotion_resource_name,
 )
 from superbrain.ports._skill_ports import SkillPolicyPort, SkillRevisionView, SkillStorePort
 from superbrain.ports.approval import SshApprovalVerifierPort
@@ -114,7 +119,7 @@ def merge_proposal_view(store_id: str, row: SkillVariantMergeRecord) -> dict[str
         "status": row.status,
         "subject_id": sample.subject_id,
         "subject_revision": 1,
-        "risk_level": RiskLevel.HIGH.value,
+        "risk_level": sample.risk_level.value,
         "group_id": row.group_id,
         "new_skill_id": row.new_skill_id,
         "new_variant_id": row.new_variant_id,
@@ -139,7 +144,11 @@ def _parse_resource_digests(raw: JsonValue) -> tuple[ResourceDigest, ...]:
     for item in raw:
         if not isinstance(item, Mapping):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource_digest entry")
-        out.append(ResourceDigest(name=str(item["name"]), digest=str(item["digest"])))
+        name = validate_promotion_resource_name(item.get("name"))
+        dig = item.get("digest")
+        if not isinstance(dig, str) or not dig:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid resource_digest entry")
+        out.append(ResourceDigest(name=name, digest=dig))
     return tuple(out)
 
 
@@ -301,32 +310,25 @@ def prepare_promotion_view_op(
 
 
 def commit_operator_promotion_op(
-    store: StoreTxRunnerPort,
-    skills: PromotionOperatorDepsPort,
-    policy: PolicyBatchAuthorityPort,
-    *,
-    proposal_ref: str,
-    owner_id: str,
-    actor: Principal,
-    approval: ApprovalMessage,
-    signer_id: str,
-    channel: ApprovalChannel,
-    payload: Mapping[str, JsonValue],
-    now: datetime,
-    privacy: PrivacyFilter,
-    restrictions: SourceRestrictionsCheckPort | None,
-    default_threshold_policy: DefaultThresholdConfig,
-    new_sign_count: int | None = None,
-    ssh_verifier: SshApprovalVerifierPort | None = None,
-    verified_proof: object | None = None,
+    store: StoreTxRunnerPort, skills: PromotionOperatorDepsPort, policy: PolicyBatchAuthorityPort, *,
+    proposal_ref: str, owner_id: str, actor: Principal, approval: ApprovalMessage, signer_id: str,
+    channel: ApprovalChannel, payload: Mapping[str, JsonValue], now: datetime, privacy: PrivacyFilter,
+    restrictions: SourceRestrictionsCheckPort | None, default_threshold_policy: DefaultThresholdConfig,
+    new_sign_count: int | None = None, ssh_verifier: SshApprovalVerifierPort | None = None,
+    verified_proof: object | None = None, reject: bool = False,
 ) -> dict[str, JsonValue]:
     if actor.harness_id != CLI_HARNESS_ID or actor.owner_id != owner_id:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "only owner CLI principal may commit promotions")
     if verified_proof is not None and type(verified_proof) is not VerifiedOperatorPromotionProof:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "invalid_approval_signature: forged operator proof")
     op_proof = verified_proof if type(verified_proof) is VerifiedOperatorPromotionProof else None
-    cas_store = cast(StoreCasTxPort, store)
-    var_policy = cast(PolicyVariantAuthorityPort, policy)
+    cas_store, var_policy = cast(StoreCasTxPort, store), cast(PolicyVariantAuthorityPort, policy)
+    if reject:
+        return _commit_operator_reject(
+            cas_store, skills, var_policy, policy, proposal_ref=proposal_ref, owner_id=owner_id, actor=actor,
+            approval=approval, signer_id=signer_id, channel=channel, payload=payload, now=now,
+            new_sign_count=new_sign_count, ssh_verifier=ssh_verifier, op_proof=op_proof,
+        )
     if proposal_ref.startswith("skill_promote.merge."):
         pid = proposal_ref[len("skill_promote.merge.") :]
         rev = approve_variant_merge_op(
@@ -342,14 +344,8 @@ def commit_operator_promotion_op(
             channel=channel, signature=None, ssh_verifier=ssh_verifier, now=now, privacy=privacy,
             restrictions=restrictions, new_sign_count=new_sign_count, operator_proof=op_proof,
         )
-        return {
-            "proposal": {
-                "proposal_id": proposal_ref,
-                "status": "committed",
-                "grant_id": grant.grant_id,
-                "promoted_refs": [r.to_dict() for r in promoted_refs],
-            }
-        }
+        return {"proposal": {"proposal_id": proposal_ref, "status": "committed", "grant_id": grant.grant_id,
+                             "promoted_refs": [r.to_dict() for r in promoted_refs]}}
     if proposal_ref.startswith("skill_promote.default."):
         prop = default_proposal_from_payload(owner_id, payload)
         new_def = apply_default_switch_op(
@@ -360,6 +356,42 @@ def commit_operator_promotion_op(
         )
         return {"proposal": {"proposal_id": proposal_ref, "status": "approved", "default_variant": new_def}}
     raise BrainError(ErrorCode.NOT_FOUND, "unknown promotion proposal")
+
+
+def _commit_operator_reject(
+    cas_store: StoreCasTxPort, skills: PromotionOperatorDepsPort, var_policy: PolicyVariantAuthorityPort,
+    policy: PolicyBatchAuthorityPort, *, proposal_ref: str, owner_id: str, actor: Principal,
+    approval: ApprovalMessage, signer_id: str, channel: ApprovalChannel, payload: Mapping[str, JsonValue],
+    now: datetime, new_sign_count: int | None, ssh_verifier: SshApprovalVerifierPort | None,
+    op_proof: VerifiedOperatorPromotionProof | None,
+) -> dict[str, JsonValue]:
+    if proposal_ref.startswith("skill_promote.merge."):
+        reject_variant_merge_op(
+            cas_store, skills, var_policy, actor=actor, proposal_id=proposal_ref[len("skill_promote.merge.") :],
+            approval=approval, signer_id=signer_id, channel=channel, signature=None, ssh_verifier=ssh_verifier,
+            now=now, new_sign_count=new_sign_count, operator_proof=op_proof,
+        )
+        return {"proposal": {"proposal_id": proposal_ref, "status": "rejected"}}
+    view = prepare_promotion_view_op(
+        cas_store.store_id, skills, proposal_ref=proposal_ref, owner_id=owner_id, payload=payload
+    )
+    if view is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "unknown promotion proposal")
+    if approval.action is not ApprovalAction.REJECT or approval.subject_id != str(view["subject_id"]):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
+    verify_approval_signature(
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=None,
+        ssh_verifier=ssh_verifier, operator_proof=op_proof,
+    )
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
+    grant = policy.consume_approval_and_open_skill_promotion_grant(
+        approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
+        source_repo_id="__reject__", target_scope="owner", grant_action="reject",
+        manifest_digest=approval.subject_id, expected_restore_epoch=live_epoch, items=(), now=now,
+    )
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")
+    return {"proposal": {"proposal_id": proposal_ref, "status": "rejected"}}
 
 
 def is_pinned_dormant_eligible(
@@ -497,15 +529,10 @@ def record_work_delivery_with_dormant_pins(
 
 
 def render_pinned_dormant_artifact_ok(
-    *,
-    skills: SkillStorePort,
-    policy: SkillPolicyPort,
-    clock: Clock,
-    result_id: str,
-    principal: Principal,
+    *, skills: SkillStorePort, policy: SkillPolicyPort, clock: Clock, result_id: str, principal: Principal,
 ) -> dict[str, JsonValue] | None:
     rec = skills.read_skill_get_result(result_id, owner_id=principal.owner_id)
-    if rec is None or rec.principal_id != principal.principal_id or rec.read_mode != "delivery":
+    if rec is None or rec.principal_id != principal.principal_id or rec.read_mode != "delivery" or rec.status != "ok":
         return None
     if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
         return None
@@ -537,3 +564,34 @@ def render_pinned_dormant_artifact_ok(
     if rec.delivery_id is not None:
         out["delivery_id"] = rec.delivery_id
     return out
+
+
+def dormant_pin_degraded_codes(
+    *, skills: SkillStorePort, policy: SkillPolicyPort, delivery_id: str, owner_id: str, repo_id: str
+) -> tuple[str, ...]:
+    """Return ``('pinned_variant_dormant',)`` if delivered or repo-pinned skills include a dormant pin."""
+    def _live_dormant(rev: SkillRevisionView | None) -> bool:
+        return (
+            rev is not None and rev.owner_id == owner_id and rev.status is SkillStatus.DORMANT
+            and not (_rev_revoked(rev, policy) or _rev_quarantined(rev, policy))
+        )
+
+    if any(_live_dormant(r) for r in skills.read_delivered_skill_items(delivery_id, owner_id=owner_id)):
+        return ("pinned_variant_dormant",)
+    pinned = (skills.read_revision_by_ref(ref) for ref in skills.list_pins_for_repo(repo_id=repo_id).values())
+    return ("pinned_variant_dormant",) if any(_live_dormant(r) for r in pinned) else ()
+
+
+def apply_pinned_dormant_get_artifact(
+    *, skills: SkillStorePort, tx: KernelTx, result_id: str, task_id: str, delivery_id: str,
+    owner_id: str, repo_id: str, principal_id: str, ref: SkillRef, level: str, now: datetime,
+) -> StoredResult:
+    skills.tx_record_skill_get_result(
+        tx, result_id=result_id, task_id=task_id, delivery_id=delivery_id, owner_id=owner_id,
+        repo_id=repo_id, principal_id=principal_id, ref=ref, level=level, read_mode="delivery",
+        status="ok", reason=None, now=now,
+    )
+    return StoredResult(
+        result_id=result_id, assignment_id=None,
+        refs=(ObjectRef(kind="skill_artifact_result", id=result_id, revision=ref.revision, digest=ref.digest),),
+    )

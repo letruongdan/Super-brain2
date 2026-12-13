@@ -77,7 +77,7 @@ class VariantStorePort(PromotionStoreReadPort, Protocol):
     def list_dormant_states(self, owner_id: str) -> tuple[SkillDormantStateRecord, ...]: ...
     def tx_insert_variant_merge(self, tx: object, rec: SkillVariantMergeRecord) -> None: ...
     def tx_approve_variant_merge_status(
-        self, tx: object, *, proposal_id: str, approval_id: str, now: datetime
+        self, tx: object, *, proposal_id: str, approval_id: str, now: datetime, status: str = "approved"
     ) -> None: ...
     def tx_upsert_default_proposal(self, tx: object, rec: SkillDefaultProposalRecord) -> None: ...
     def tx_transition_variant_dormancy(
@@ -205,20 +205,41 @@ def parse_iso_utc(raw: str) -> datetime:
     return datetime.fromisoformat(raw.replace("Z", "+00:00"))
 
 
-def _resources_to_json(resources: Sequence[PromotionSkillResource]) -> str:
+def _resources_to_json(
+    resources: Sequence[PromotionSkillResource], *, proposed_scripted: bool | None = None
+) -> str:
     import base64
 
-    return json.dumps(
-        [
-            {
-                "name": r.name,
-                "content_b64": base64.b64encode(r.content).decode("ascii"),
-                "executable": r.executable,
-                "command_reference": r.command_reference,
-            }
-            for r in resources
-        ]
+    return json.dumps([
+        {
+            "name": r.name,
+            "content_b64": base64.b64encode(r.content).decode("ascii"),
+            "executable": r.executable,
+            "command_reference": r.command_reference,
+            **({"proposed_scripted": proposed_scripted} if idx == 0 and proposed_scripted is not None else {}),
+        }
+        for idx, r in enumerate(resources)
+    ])
+
+
+def _proposed_scripted_flag(raw: str) -> bool | None:
+    items = json.loads(raw)
+    if isinstance(items, list):
+        for it in items:
+            if isinstance(it, dict) and "proposed_scripted" in it:
+                return bool(it["proposed_scripted"])
+    return None
+
+
+def _assess_merged_scripted(merged_res: Sequence[PromotionSkillResource]) -> tuple[bool, bool, bool]:
+    skill_md_res = next(r for r in merged_res if r.name == "SKILL.md")
+    other_res = [r for r in merged_res if r.name != "SKILL.md"]
+    hi_risk, ind_cmd, any_exec = assess_promotion_risk(
+        skill_md_res.content.decode("utf-8", errors="replace"),
+        tuple((r.name, r.content, r.executable) for r in other_res),
     )
+    any_flag = any(r.executable or r.command_reference for r in merged_res)
+    return hi_risk or any_flag, ind_cmd or any(r.command_reference for r in merged_res), any_exec or any_flag
 
 
 def resources_from_json(raw: str) -> tuple[PromotionSkillResource, ...]:
@@ -313,6 +334,7 @@ def propose_variant_merge_op(
     merged_digest = compute_skill_version_digest(new_skill_id, norm_res)
     if policy.is_quarantined(merged_digest) or any(policy.is_quarantined(digest_bytes(r.content)) for r in norm_res):
         raise BrainError(ErrorCode.QUARANTINED, "merged_output_quarantined")
+    _hi_m, _ind_m, proposed_scripted = _assess_merged_scripted(norm_res)
     prop = VariantMergeProposal(
         proposal_id=proposal_id,
         owner_id=owner_id,
@@ -342,7 +364,7 @@ def propose_variant_merge_op(
         diff_vs_a=prop.diff_vs_a,
         diff_vs_b=prop.diff_vs_b,
         merged_lineage_json=json.dumps(lineage_to_json(merged_lineage)),
-        merged_resources_json=_resources_to_json(norm_res),
+        merged_resources_json=_resources_to_json(norm_res, proposed_scripted=proposed_scripted),
         proposal_digest=prop.proposal_digest(),
         status="pending_review",
         approval_id=None,
@@ -352,6 +374,70 @@ def propose_variant_merge_op(
     with store.transaction() as tx:
         skills.tx_insert_variant_merge(tx, rec)
     return prop
+
+
+def _load_pending_merge_row(
+    skills: VariantStorePort,
+    policy: PolicyVariantAuthorityPort,
+    *,
+    actor: Principal,
+    proposal_id: str,
+) -> tuple[SkillVariantMergeRecord, tuple[PromotionSkillResource, ...], VariantMergeProposal]:
+    row = skills.read_variant_merge(proposal_id)
+    if row is None:
+        raise BrainError(ErrorCode.NOT_FOUND, "merge proposal not found")
+    require_owner_cli(actor, row.owner_id)
+    if row.new_variant_id == "default":
+        raise BrainError(ErrorCode.INVALID_INPUT, "merge_target_variant_reserved_default")
+    if row.status != "pending_review":
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
+    if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
+        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
+    merged_res = _resources_from_json(row.merged_resources_json)
+    expected_closure = tuple(
+        ResourceDigest(name=str(it["name"]), digest=str(it["digest"]))
+        for it in json.loads(row.closure_resource_digests_json)
+    )
+    if (
+        compute_skill_closure_digests(merged_res) != expected_closure
+        or compute_skill_version_digest(row.new_skill_id, merged_res) != row.merged_ref_digest
+    ):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_closure_mismatch")
+    lineage_raw = json.loads(row.merged_lineage_json)
+    prop = VariantMergeProposal(
+        proposal_id=row.proposal_id, owner_id=row.owner_id, group_id=row.group_id,
+        source_variant_a=row.source_a_ref, source_variant_b=row.source_b_ref,
+        new_skill_id=row.new_skill_id, new_variant_id=row.new_variant_id,
+        merged_resources=merged_res, merged_ref_digest=row.merged_ref_digest,
+        closure_resource_digests=expected_closure, diff_vs_a=row.diff_vs_a, diff_vs_b=row.diff_vs_b,
+        merged_lineage=frozenset((str(it["kind"]), str(it["id"])) for it in lineage_raw),
+        status="pending_review",
+    )
+    return row, merged_res, prop
+
+
+def _verify_merge_approval_binding(
+    store: StoreCasTxPort,
+    row: SkillVariantMergeRecord,
+    prop: VariantMergeProposal,
+    approval: ApprovalMessage,
+    *,
+    expected_action: ApprovalAction,
+) -> None:
+    expected = build_variant_merge_approval_message(
+        store.store_id, prop, trust_generation=approval.trust_generation, nonce=approval.nonce,
+        expires_at=approval.expires_at, action=approval.action,
+        risk_policy_version=approval.risk_policy_version, subject_revision=approval.subject_revision,
+    )
+    if approval.action is not expected_action:
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
+    if (
+        approval.store_id != store.store_id
+        or approval.owner_id != row.owner_id
+        or approval.subject_id != prop.proposal_digest()
+        or sorted(approval.resource_digests, key=lambda d: d.name) != list(expected.resource_digests)
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_approval_binding_mismatch")
 
 
 def approve_variant_merge_op(
@@ -374,26 +460,7 @@ def approve_variant_merge_op(
     operator_proof: VerifiedOperatorPromotionProof | None = None,
 ) -> SkillRevisionLike:
     """Approve merge proposal and create merged owner revision atomically without shifting pins/default."""
-    row = skills.read_variant_merge(proposal_id)
-    if row is None:
-        raise BrainError(ErrorCode.NOT_FOUND, "merge proposal not found")
-    require_owner_cli(actor, row.owner_id)
-    if row.new_variant_id == "default":
-        raise BrainError(ErrorCode.INVALID_INPUT, "merge_target_variant_reserved_default")
-    if row.status != "pending_review":
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_proposal_not_pending")
-    if policy.is_skill_serving_blocked_by_dr_lock(skills.current_restore_epoch()):
-        raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
-    merged_res = _resources_from_json(row.merged_resources_json)
-    expected_closure = tuple(
-        ResourceDigest(name=str(it["name"]), digest=str(it["digest"]))
-        for it in json.loads(row.closure_resource_digests_json)
-    )
-    if (
-        compute_skill_closure_digests(merged_res) != expected_closure
-        or compute_skill_version_digest(row.new_skill_id, merged_res) != row.merged_ref_digest
-    ):
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "merged_closure_mismatch")
+    row, merged_res, prop = _load_pending_merge_row(skills, policy, actor=actor, proposal_id=proposal_id)
     if policy.is_quarantined(row.merged_ref_digest) or any(
         policy.is_quarantined(digest_bytes(r.content)) for r in merged_res
     ):
@@ -417,86 +484,33 @@ def approve_variant_merge_op(
             skills, policy, owner_id=row.owner_id, group_id=row.group_id, ref=src_ref,
             now=now, privacy=privacy, forbidden=forbidden, restrictions=restrictions,
         )
-    lineage_raw = json.loads(row.merged_lineage_json)
-    prop = VariantMergeProposal(
-        proposal_id=row.proposal_id,
-        owner_id=row.owner_id,
-        group_id=row.group_id,
-        source_variant_a=row.source_a_ref,
-        source_variant_b=row.source_b_ref,
-        new_skill_id=row.new_skill_id,
-        new_variant_id=row.new_variant_id,
-        merged_resources=merged_res,
-        merged_ref_digest=row.merged_ref_digest,
-        closure_resource_digests=compute_skill_closure_digests(merged_res),
-        diff_vs_a=row.diff_vs_a,
-        diff_vs_b=row.diff_vs_b,
-        merged_lineage=frozenset((str(it["kind"]), str(it["id"])) for it in lineage_raw),
-        status="pending_review",
-    )
-    expected = build_variant_merge_approval_message(
-        store.store_id,
-        prop,
-        trust_generation=approval.trust_generation,
-        nonce=approval.nonce,
-        expires_at=approval.expires_at,
-        action=approval.action,
-        risk_policy_version=approval.risk_policy_version,
-        subject_revision=approval.subject_revision,
-    )
-    if approval.action is not ApprovalAction.SKILL_PROMOTE:
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "approval_action_mismatch")
-    if (
-        approval.store_id != store.store_id
-        or approval.owner_id != row.owner_id
-        or approval.subject_id != prop.proposal_digest()
-        or sorted(approval.resource_digests, key=lambda d: d.name) != list(expected.resource_digests)
-    ):
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "merge_approval_binding_mismatch")
-
-    skill_md_res = next(r for r in merged_res if r.name == "SKILL.md")
-    other_res = [r for r in merged_res if r.name != "SKILL.md"]
-    hi_risk, ind_cmd, _ = assess_promotion_risk(
-        skill_md_res.content.decode("utf-8", errors="replace"),
-        tuple((r.name, r.content, r.executable) for r in other_res),
-    )
-    check_scripted_risk_agreement(approval, merged_res, scripted=hi_risk)
+    _verify_merge_approval_binding(store, row, prop, approval, expected_action=ApprovalAction.SKILL_PROMOTE)
+    hi_risk, ind_cmd, is_scripted = _assess_merged_scripted(merged_res)
+    if is_scripted and _proposed_scripted_flag(row.merged_resources_json) is not True:
+        check_scripted_risk_agreement(approval, merged_res, scripted=hi_risk)
     verify_approval_signature(
         policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
         ssh_verifier=ssh_verifier, operator_proof=operator_proof,
     )
     live_epoch = skills.current_restore_epoch()
     verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
-    cas = store.cas
-    cas.put(skill_md_res.content)
+    skill_md_res = next(r for r in merged_res if r.name == "SKILL.md")
+    other_res = [r for r in merged_res if r.name != "SKILL.md"]
+    store.cas.put(skill_md_res.content)
     for res in other_res:
-        cas.put(res.content)
+        store.cas.put(res.content)
     grant = policy.consume_approval_and_open_skill_promotion_grant(
-        approval=approval,
-        signer_id=signer_id,
-        channel=channel,
-        new_sign_count=new_sign_count,
-        source_repo_id="__variant_merge__",
-        target_scope="owner",
-        grant_action="skill_promote",
-        manifest_digest=prop.proposal_digest(),
-        expected_restore_epoch=live_epoch,
-        expected_subject_revision=expected_subject_revision,
-        items=(),
-        now=now,
+        approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
+        source_repo_id="__variant_merge__", target_scope="owner", grant_action="skill_promote",
+        manifest_digest=prop.proposal_digest(), expected_restore_epoch=live_epoch,
+        expected_subject_revision=expected_subject_revision, items=(), now=now,
     )
     store_committed = False
     try:
         verify_open_promotion_grant_before_commit(
-            skills.current_restore_epoch(),
-            policy,
-            grant_id=grant.grant_id,
-            approval=approval,
-            signer_id=signer_id,
-            channel=channel,
-            signature=signature,
-            ssh_verifier=ssh_verifier,
-            operator_proof=operator_proof,
+            skills.current_restore_epoch(), policy, grant_id=grant.grant_id, approval=approval,
+            signer_id=signer_id, channel=channel, signature=signature,
+            ssh_verifier=ssh_verifier, operator_proof=operator_proof,
         )
         crashpoint("skill.activate.after_policy_before_head_commit")
         res_inputs = tuple(
@@ -505,28 +519,14 @@ def approve_variant_merge_op(
         )
         with store.transaction() as tx:
             created_ref = skills.tx_create_revision(
-                tx,
-                skill_id=row.new_skill_id,
-                family_id=row.group_id,
-                variant_key=row.new_variant_id,
-                owner_id=row.owner_id,
-                scope=SkillScope.OWNER,
-                repo_key="",
-                source=SkillSource.AGENT_REPORTED,
-                status=SkillStatus.ACTIVE,
+                tx, skill_id=row.new_skill_id, family_id=row.group_id, variant_key=row.new_variant_id,
+                owner_id=row.owner_id, scope=SkillScope.OWNER, repo_key="", source=SkillSource.AGENT_REPORTED,
+                status=SkillStatus.PENDING_APPROVAL if is_scripted else SkillStatus.ACTIVE,
                 title=row.new_skill_id,
                 l0_summary=f"Merged {row.source_a_ref.skill_id} and {row.source_b_ref.skill_id}",
-                skill_md_bytes=skill_md_res.content,
-                resources=res_inputs,
-                tags=(),
-                capabilities=(),
-                closure_digest=prop.merged_ref_digest,
-                base_ref=None,
-                high_risk=hi_risk,
-                indirect_command=ind_cmd,
-                principal_id=actor.principal_id,
-                now=now,
-                fixed_revision=1,
+                skill_md_bytes=skill_md_res.content, resources=res_inputs, tags=(), capabilities=(),
+                closure_digest=prop.merged_ref_digest, base_ref=None, high_risk=hi_risk, indirect_command=ind_cmd,
+                principal_id=actor.principal_id, now=now, fixed_revision=1,
             )
             skills.tx_approve_variant_merge_status(tx, proposal_id=proposal_id, approval_id=grant.approval_id, now=now)
         store_committed = True
@@ -539,3 +539,44 @@ def approve_variant_merge_op(
     rev = skills.read_revision_by_ref(created_ref)
     assert rev is not None
     return rev
+
+
+def reject_variant_merge_op(
+    store: StoreCasTxPort, skills: VariantStorePort, policy: PolicyVariantAuthorityPort, *,
+    actor: Principal, proposal_id: str, approval: ApprovalMessage, signer_id: str,
+    channel: ApprovalChannel = ApprovalChannel.SSH_KEY, signature: bytes | None = None,
+    ssh_verifier: SshApprovalVerifierPort | None = None, now: datetime, new_sign_count: int | None = None,
+    expected_subject_revision: int = 1, operator_proof: VerifiedOperatorPromotionProof | None = None,
+) -> None:
+    """Reject a pending variant merge proposal atomically via signed ``REJECT`` approval."""
+    row, _merged_res, prop = _load_pending_merge_row(skills, policy, actor=actor, proposal_id=proposal_id)
+    _verify_merge_approval_binding(store, row, prop, approval, expected_action=ApprovalAction.REJECT)
+    verify_approval_signature(
+        policy, approval=approval, signer_id=signer_id, channel=channel, signature=signature,
+        ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+    )
+    live_epoch = skills.current_restore_epoch()
+    verify_restore_epoch_parity(live_epoch, policy.live_restore_epoch())
+    grant = policy.consume_approval_and_open_skill_promotion_grant(
+        approval=approval, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count,
+        source_repo_id="__variant_merge__", target_scope="owner", grant_action="reject",
+        manifest_digest=prop.proposal_digest(), expected_restore_epoch=live_epoch,
+        expected_subject_revision=expected_subject_revision, items=(), now=now,
+    )
+    committed = False
+    try:
+        verify_open_promotion_grant_before_commit(
+            skills.current_restore_epoch(), policy, grant_id=grant.grant_id, approval=approval,
+            signer_id=signer_id, channel=channel, signature=signature,
+            ssh_verifier=ssh_verifier, operator_proof=operator_proof,
+        )
+        with store.transaction() as tx:
+            skills.tx_approve_variant_merge_status(
+                tx, proposal_id=proposal_id, approval_id=grant.approval_id, now=now, status="rejected"
+            )
+        committed = True
+    except Exception:
+        if not committed:
+            abort_uncommitted_promotion_grant(policy, grant.grant_id)
+        raise
+    policy.end_skill_promotion_grant(grant.grant_id, status="committed")

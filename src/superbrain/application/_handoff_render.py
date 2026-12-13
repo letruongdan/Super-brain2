@@ -203,6 +203,11 @@ def _render_delivery(
             degraded_codes.append("skill_revocation_history_unknown")
     else:
         skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
+        extra_fn = getattr(self._skills, "delivery_degraded_codes", None)
+        if callable(extra_fn):
+            for code in extra_fn(delivery_id, owner_id=principal.owner_id, repo_id=rec.repo_id):
+                if code not in degraded_codes:
+                    degraded_codes.append(code)
     if continuity_items:
         effective_budget = (
             rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
