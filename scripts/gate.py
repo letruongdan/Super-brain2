@@ -43,9 +43,17 @@ from superbrain.adapters.os.environment import OsEnvironmentProbe as OsEnvironme
 from superbrain.adapters.os.environment import PathFacts as PathFacts
 from superbrain.adapters.os.paths import default_data_root
 from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
+from superbrain.core._json_parse import MAX_WIRE_DEPTH, json_nesting_depth_exceeded
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.core.jsonvalue import JsonValue
+
+
+def _loads_bounded_json(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -> object:
+    """Reject over-nested JSON lexically before invoking ``json.loads``."""
+    if json_nesting_depth_exceeded(text, max_depth=max_depth):
+        raise RecursionError(f"JSON nesting depth exceeds {max_depth}")
+    return json.loads(text)
 
 REQUIRED_PHASES = ("ruff", "mypy", "lint-imports", "pytest")
 TERMINAL_OUTCOMES = {"passed", "failed", "error", "skipped", "xfailed", "xpassed"}
@@ -1582,8 +1590,11 @@ def run_gate(
                     )
                     if not failed_to_run("interpreter preflight", code, error, output):
                         try:
-                            interpreter = InterpreterInfo(**json.loads(output.strip().splitlines()[-1]))
-                        except (ValueError, TypeError, IndexError):
+                            parsed_info = _loads_bounded_json(output.strip().splitlines()[-1])
+                            if not isinstance(parsed_info, dict):
+                                raise ValueError("preflight output is not a JSON object")
+                            interpreter = InterpreterInfo(**parsed_info)
+                        except (ValueError, TypeError, IndexError, RecursionError):
                             extra.append("interpreter preflight output was not understood")
                             log.append(output)
 
@@ -2593,7 +2604,7 @@ def aggregate_partition_receipts(
             assert workers_root_pin is not None
             try:
                 r_rel_parts = r_path.relative_to(workers_dir).parts
-                raw_obj = json.loads(
+                raw_obj = _loads_bounded_json(
                     workers_root_pin.read_rel_bytes(r_rel_parts, logical_path=r_path).decode("utf-8")
                 )
             except (OSError, RuntimeError, ValueError, RecursionError) as err:
@@ -2779,7 +2790,7 @@ def aggregate_partition_receipts(
                 reasons.append(f"{w_prefix}: missing collected-full.json")
             elif "collected-full.json" in verified_artifacts:
                 try:
-                    w_full = json.loads(verified_artifacts["collected-full.json"].decode("utf-8"))
+                    w_full = _loads_bounded_json(verified_artifacts["collected-full.json"].decode("utf-8"))
                 except (OSError, ValueError, RecursionError) as err:
                     reasons.append(f"{w_prefix}: invalid collected-full.json: {err}")
                 else:
@@ -2809,7 +2820,7 @@ def aggregate_partition_receipts(
                 reasons.append(f"{w_prefix}: missing collected-partition.json")
             elif "collected-partition.json" in verified_artifacts:
                 try:
-                    raw_part_ids = json.loads(verified_artifacts["collected-partition.json"].decode("utf-8"))
+                    raw_part_ids = _loads_bounded_json(verified_artifacts["collected-partition.json"].decode("utf-8"))
                 except (OSError, ValueError, RecursionError) as err:
                     reasons.append(f"{w_prefix}: invalid collected-partition.json: {err}")
                 else:
