@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1796864115.1682892,
-    "seen": 1797147794.4145672,
-    "ast_hash": "ee3ab96e24fe23b48be1657b353f4ea6",
+    "mtime": 1797184642.8703396,
+    "seen": 1797187007.5521736,
+    "ast_hash": "32ff77f7c64b91086362d7d884518cb5",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -300,9 +300,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/adapters/os/host_probe.py": {
-    "mtime": 1797130284.552865,
-    "seen": 1797147794.4147196,
-    "ast_hash": "5af6ad1a492f94a103ab7805ec92869e",
+    "mtime": 1797186963.15806,
+    "seen": 1797187007.552286,
+    "ast_hash": "b3e30c6bb25f167fd689fa7437d05a51",
     "semantic_hash": ""
   },
   "src/superbrain/adapters/os/locks.py": {
@@ -4374,9 +4374,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/adapters/harness/_receipt_verify.py": {
-    "mtime": 1797130284.5504189,
-    "seen": 1797147794.4146612,
-    "ast_hash": "696a02ed2d7ab5d2eb28423fba7af171",
+    "mtime": 1797186963.15806,
+    "seen": 1797187007.5522442,
+    "ast_hash": "703dbd1b04eb48be74e3fd73ec89b06c",
     "semantic_hash": ""
   },
   "src/superbrain/adapters/harness/_scratch_pin.py": {
@@ -4866,15 +4866,15 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-10-sp4-remediation-ledger.md": {
-    "mtime": 1796952880.538897,
-    "seen": 1797147794.4160538,
-    "ast_hash": "90385af37a8efac9e1f530ebae47eaf5",
+    "mtime": 1797186982.1068,
+    "seen": 1797187007.553326,
+    "ast_hash": "822b4f480ae5fa2a444b020a279530ca",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-11-sp4-remed-stream-a.md": {
-    "mtime": 1797130284.549415,
-    "seen": 1797147794.4160554,
-    "ast_hash": "48760ec0a21a3d28af5981b780214b03",
+    "mtime": 1797186963.15806,
+    "seen": 1797187007.5533273,
+    "ast_hash": "a4f6a7304b032b83e956939b5428f08f",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-11-sp4-remed-stream-b.md": {
