@@ -13,15 +13,19 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from superbrain.adapters.harness._profile_binding import build_authorized_profile_binding
 from superbrain.adapters.harness._profile_digest import derive_profile_config_digest
+from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt
+from superbrain.adapters.harness._strict_json import strict_json_loads
 from superbrain.adapters.harness.host_version import probe_installed_host_version
 from superbrain.adapters.harness.review_profile import GuardedReviewRunner
 from superbrain.adapters.os import find_ssh_keygen
+from superbrain.adapters.os._o9_platform import current_platform_name
 from superbrain.adapters.os.host_probe import find_host_executable
 from superbrain.composition._operator_client import OperatorEndpointClient
 from superbrain.core._kernel_approval import (
@@ -33,13 +37,24 @@ from superbrain.core._kernel_approval import (
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.client_profile import CLIENT_PROFILE_VERSION
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import DaemonConfig, Principal, Ready, Scope, WorkspaceBinding
-from superbrain.domain.improvement.admission import DEFAULT_OBSERVER_CHANNEL_ID
+from superbrain.core.kernel import (
+    DaemonConfig,
+    Principal,
+    Ready,
+    Scope,
+    WorkspaceBinding,
+    require_sha256_digest,
+)
+from superbrain.domain.improvement.admission import (
+    DEFAULT_OBSERVER_CHANNEL_ID,
+    DEFAULT_RECEIPT_MAX_AGE_S,
+)
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.skill_review import (
     ReviewHostReceipt,
     ReviewProfileFingerprint,
+    ReviewProfileState,
     ReviewReceiptKind,
 )
 from superbrain.storage.runtime import Runtime
@@ -357,25 +372,92 @@ def load_openrouter_settings_env() -> dict[str, str]:
     return out
 
 
+def is_synthetic_or_fixture_receipt_label(value: object) -> bool:
+    """Return True if a receipt id, channel, digest, or gate label carries synthetic/fixture provenance."""
+    if not isinstance(value, str):
+        return False
+    low = value.strip().lower()
+    return "fixture" in low or "synthetic" in low
+
+
+def resolve_independent_accepted_build_digests(
+    *,
+    repo_root: Path,
+    accepted_build_digests: AbstractSet[str] | None = None,
+) -> frozenset[str]:
+    """Resolve trusted O9 ``build_digest`` allowlist from explicit arg, env, or pinned repo allowlist."""
+    if accepted_build_digests is not None:
+        out = {require_sha256_digest(d) for d in accepted_build_digests}
+        if not out:
+            raise RuntimeError("accepted_build_digests allowlist must not be empty")
+        return frozenset(out)
+    env_digs = os.environ.get("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", "").strip()
+    if env_digs:
+        out = {require_sha256_digest(tok.strip()) for tok in env_digs.split(",") if tok.strip()}
+        if not out:
+            raise RuntimeError("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS is empty")
+        return frozenset(out)
+    allow_path = repo_root / "review_accepted_build_digests.json"
+    if allow_path.exists() and not allow_path.is_symlink() and allow_path.is_file():
+        raw_allow = strict_json_loads(allow_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_allow, list) or not all(isinstance(x, str) for x in raw_allow):
+            raise RuntimeError("review_accepted_build_digests.json must be a JSON list of sha256 strings")
+        out = {require_sha256_digest(x) for x in raw_allow}
+        if not out:
+            raise RuntimeError("review_accepted_build_digests.json must not be empty")
+        return frozenset(out)
+    raise RuntimeError(
+        "independent accepted_build_digests allowlist required "
+        "(pass accepted_build_digests, set SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS, "
+        "or provide review_accepted_build_digests.json)"
+    )
+
+
 def build_native_o9_review_context(
     *,
     work_dir: Path,
     repo_root: Path,
     clock: Clock,
     os_: OsAdapters,
+    accepted_build_digests: AbstractSet[str] | None = None,
 ) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint, GuardedReviewRunner, dict[str, str]]:
-    """Load real O9 ``claude-code`` OpenRouter receipt and construct pinned ``GuardedReviewRunner``."""
+    """Load and verify real O9 ``claude-code`` native receipt and construct pinned ``GuardedReviewRunner``."""
     rcpt_path = repo_root / _OPENROUTER_RECEIPT_REL
-    rcpt = ReviewHostReceipt.from_dict(json.loads(rcpt_path.read_text(encoding="utf-8")))
+    if not rcpt_path.exists() or rcpt_path.is_symlink() or not rcpt_path.is_file():
+        raise RuntimeError("O9 claude-code native receipt file missing or unsafe")
+    raw_obj = strict_json_loads(rcpt_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_obj, Mapping):
+        raise RuntimeError("O9 claude-code receipt must be a JSON object")
+    rcpt = ReviewHostReceipt.from_dict(cast(Mapping[str, JsonValue], raw_obj))
     if rcpt.receipt_kind is not ReviewReceiptKind.NATIVE:
         raise RuntimeError("O9 claude-code receipt must be native")
+    if (
+        is_synthetic_or_fixture_receipt_label(rcpt.receipt_id)
+        or is_synthetic_or_fixture_receipt_label(rcpt.observer_channel_id)
+        or is_synthetic_or_fixture_receipt_label(rcpt.build_digest)
+    ):
+        raise RuntimeError("O9 native context rejects fixture-synthesized receipt")
+    if rcpt.observer_channel_id != DEFAULT_OBSERVER_CHANNEL_ID:
+        raise RuntimeError(f"O9 native receipt observer channel unregistered: {rcpt.observer_channel_id}")
+    require_sha256_digest(rcpt.build_digest)
+    eff_builds = resolve_independent_accepted_build_digests(
+        repo_root=repo_root,
+        accepted_build_digests=accepted_build_digests,
+    )
+    if rcpt.build_digest not in eff_builds:
+        raise RuntimeError(f"O9 native receipt build_digest untrusted: {rcpt.build_digest}")
+    if rcpt.fingerprint.harness_id != "claude-code":
+        raise RuntimeError(f"O9 native receipt harness mismatch: {rcpt.fingerprint.harness_id}")
+    live_os = current_platform_name()
+    if rcpt.fingerprint.os_name != live_os:
+        raise RuntimeError(f"O9 native receipt os mismatch: {rcpt.fingerprint.os_name} != {live_os}")
     claude_exe = find_host_executable("claude")
     if claude_exe is None:
         raise RuntimeError("claude executable not found")
     claude_res = claude_exe.resolve(strict=True)
     claude_sha = digest_bytes(claude_res.read_bytes())
     live_ver = probe_installed_host_version("claude-code")
-    if live_ver != rcpt.fingerprint.host_version:
+    if not live_ver or live_ver != rcpt.fingerprint.host_version:
         raise RuntimeError(f"claude host version drift: receipt={rcpt.fingerprint.host_version} live={live_ver}")
 
     o9_cfg_dir = work_dir / "o9_review_cfg"
@@ -427,13 +509,24 @@ def build_native_o9_review_context(
         raise RuntimeError("O9 profile_config_digest mismatch against ~/.claude/settings.json")
 
     live_fp = ReviewProfileFingerprint(
-        os_name=rcpt.fingerprint.os_name,
+        os_name=live_os,
         harness_id="claude-code",
         host_version=live_ver,
         command_argv=concrete_argv,
         profile_config_digest=cfg_digest,
         recipient_profile=rcpt.fingerprint.recipient_profile,
     )
+    verdict = verify_review_host_receipt(
+        rcpt,
+        current_fingerprint=live_fp,
+        registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+        accepted_build_digests=eff_builds,
+        allow_fixture=False,
+        now=clock.now(),
+        max_age_s=DEFAULT_RECEIPT_MAX_AGE_S,
+    )
+    if verdict.state is not ReviewProfileState.VERIFIED:
+        raise RuntimeError(f"O9 native receipt verification failed: {verdict.reason}")
     binding = build_authorized_profile_binding(
         fingerprint=live_fp,
         receipt=rcpt,
@@ -443,16 +536,18 @@ def build_native_o9_review_context(
     )
     runner = GuardedReviewRunner(
         registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
-        accepted_build_digests=frozenset({rcpt.build_digest}),
+        accepted_build_digests=eff_builds,
         profile_binding=binding,
+        max_age_s=DEFAULT_RECEIPT_MAX_AGE_S,
     )
     meta = {
         "receipt_id": rcpt.receipt_id,
         "build_digest": rcpt.build_digest,
+        "observer_channel_id": rcpt.observer_channel_id,
         "host_version": live_ver,
         "model": or_env["ANTHROPIC_MODEL"],
+        "receipt_kind_for_gate": "native",
     }
-    _ = clock.now()
     return rcpt, live_fp, runner, meta
 
 
@@ -764,7 +859,7 @@ def live_m2_daemon(
     adapters: OsAdapters,
     clock: Clock,
     mono: Any,
-    hooks: Any,
+    hooks: Any = None,
 ) -> Iterator[Ready]:
     """Run ``daemon_entry.serve`` on a background thread and stop cleanly on exit."""
     import superbrain.composition.daemon_entry as daemon_entry
