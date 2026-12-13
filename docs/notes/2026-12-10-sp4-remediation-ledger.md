@@ -53,9 +53,20 @@ Before Streams A (`F01–F03`) and B (`F04–F10`) modify runtime wiring:
 
 ## Sealed Test Manifests (Retained Outside Implementer Edit Scope)
 
-- Seal tool: `C:/Users/letru/.agents/skills/bug-proof-testing/scripts/test_lock.py`
+- Seal tool: `C:/Users/letru/.agents/skills/bug-proof-testing/scripts/test_lock.py` and `.verification/test_lock.py`
 - Manifest output path (outside repo inputs): `C:/Users/letru/.gemini/antigravity/brain/c3b9a06f-88c1-428c-8aa7-b2fc16923deb/scratch/sp4-remediation-test-seal.json`
-- Retained digest (`sp4-reviewer` `#546`): `sha256:b95cf6581b5184b3efc7c9e5501613019d59e534ce1c881098e97130446b8b6b` (`310` files, `selectors: ["pyproject.toml", "tests"]`)
+- Retained `v1` baseline digest (`sp4-reviewer` `#546`): `sha256:b95cf6581b5184b3efc7c9e5501613019d59e534ce1c881098e97130446b8b6b` (`310` files, `selectors: ["pyproject.toml", "tests"]`)
+- Current `v9` Step 4 converged digest (`sp4-reviewer` `#718`, jointly authorized with `@sp4-codex` `#717` & `@sp4-test-author` `#710`/`#714`): `sha256:c8cb2fe3bb9d1a1672719311ca441367c08a3f96be18018da572b937d6d6cb2e` (`314` files, `selectors: ["pyproject.toml", "tests"]`; `v1`–`v8` history preserved in `sp4-remediation-test-seal.history.json`)
+- Updated `.verification/task9-seal.json` digest (`$sp4ApprovedSealDigest`, `@sp4-reviewer` `#720`, jointly authorized `#716`/`#717`): `sha256:2e84ef85877a36b7e1345e719309471f119a60374d9603d7f2509e5821e89a44` (`334` files: `312` preserved selectors with updated `tests/adapters/test_durable.py`, `scripts/gate.py`, `tests/integration/test_sp4_skill_promotion.py`, `tests/support/sp4_promotion_fixtures.py` + `22` added SP4 `tests/`/`scripts/` selectors).
+
+## Step 5 · Pre-Gate Local Threshold Record (`2026-12-14`, Before Official Gate Runs)
+
+Recorded prior to running official Step 5 sequential local Windows full gates per [`2026-11-10-super-brain2-parallel-development.md`](../superpowers/plans/2026-11-10-super-brain2-parallel-development.md#ngân-sách-full-gate) §Ngân sách full gate #2 and [`2026-12-10-sp4-whole-review-remediation.md`](../superpowers/plans/2026-12-10-sp4-whole-review-remediation.md) §5:
+
+- **Scope:** Local Windows non-partitioned full acceptance gate (`--python 3.11` and `--python 3.14` sequentially on this 12-CPU workstation). Hosted CI (`--partition 0/6..5/6`) retains the strict `300.0s` default (`TEST_JOB_BUDGET_S = 300.0`, CI 6-partition projection max `~236s << 300s`).
+- **Measured Basis (`docs/notes/2026-12-11-sp4-remed-stream-e.md` §3):** `sp4-6-junit-py314.xml` (`5,212` tests) + `#710` split promotion measurements (`151.15s` Py `3.14.3` / `150.96s` Py `3.11.9`) + `5,311` total tests (`5,279` parallel + `32` serial = `116.951s` serial phase; `PREPHASES_314 = 26.41s` warm / `~74s` cold). Default `--shards 4` projects `~697.3s` warm (`> 600.0s` ceiling), whereas `--shards 8` projects `~420.7s` warm / `~468.3s` cold (`<= 600.0s`).
+- **Temporary Local Threshold:** `--shards 8 --time-budget-s 600` (within `MAX_TEST_JOB_BUDGET_S = 600.0`; zero oracle weakening, zero added skips/xfails, zero relaxed per-test deadlines).
+- **Return Target (`SP5` backlog):** Restore local unpartitioned full gate below `300.0s` by optimizing the `32` serial tests (`116.951s`) and SP4 host-profile suite (`test_sp4_review_host_profile.py`).
 
 ---
 
