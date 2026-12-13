@@ -258,7 +258,7 @@ class McpStdioClient:
         raise AssertionError("unreachable")
 
     def kill_abruptly(self) -> bool:
-        """Terminate live shim subprocess and reap it; return False if already exited."""
+        """Terminate single-owner shim subprocess and reap it; return False on natural exit."""
         if self._proc is None:
             return False
         killed = _terminate_if_alive(self._proc)
@@ -870,13 +870,14 @@ _ALLOWED_CLAUDE_DIAG_TOOL_NAMES: frozenset[str] = frozenset(
 
 
 def _terminate_if_alive(proc: subprocess.Popen[Any]) -> bool:
-    """Dispatch abrupt kill iff ``proc`` appears alive; return False if already exited."""
+    """Dispatch abrupt kill on single-owner child iff alive (assumes no external reaper/SIGKILL)."""
     if proc.poll() is not None:
         return False
     sigkill = cast(int | None, getattr(signal, "SIGKILL", None))
     try:
         if os.name != "nt" and isinstance(proc, subprocess.Popen) and sigkill is not None:
-            # On POSIX, call os.kill directly so ProcessLookupError isn't masked by Popen.send_signal.
+            # On POSIX, call os.kill directly so ProcessLookupError isn't masked by Popen.send_signal;
+            # assumes single-owner reaping (no competing reaper/PID reuse or external SIGKILL).
             os.kill(proc.pid, sigkill)
         else:
             proc.kill()
@@ -892,7 +893,7 @@ def _terminate_if_alive(proc: subprocess.Popen[Any]) -> bool:
 
 
 def _killed_by_signal_or_win32(proc: subprocess.Popen[Any], rc: int) -> bool:
-    """Verify POSIX ``wait()`` observed ``-SIGKILL`` rather than a zombie natural exit."""
+    """Reject POSIX natural zombie exit (``rc != -SIGKILL``); assumes no competing external SIGKILL."""
     sigkill = cast(int | None, getattr(signal, "SIGKILL", None))
     if os.name != "nt" and isinstance(proc, subprocess.Popen) and sigkill is not None:
         return rc == -sigkill
