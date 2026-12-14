@@ -14933,6 +14933,12 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
     assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
     assert captured_sw is not None and (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
 
+    # Aging swapped tmp_cand (>120s mtime, no .owner.pid) and calling prune_stale_o9_stage_dirs must preserve it.
+    old_ts = time.time() - 300.0
+    os.utime(captured_sw, (old_ts, old_ts))
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_sw)
+    assert (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
+
 
 def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
     tmp_path: Path,
@@ -15003,14 +15009,15 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
     finally:
         real_rmtree(unreg, ignore_errors=True)
 
-    # (4) release_o9_stage_dir must NOT delete registered stage dir after physical identity swap.
+    # (4) release_o9_stage_dir must NOT delete registered stage dir after physical identity swap,
+    #     and subsequent prune_stale_o9_stage_dirs (even aged >120s) must preserve the foreign directory.
     stage_root_sw = tmp_path / "rel_sw"
     cand_sw = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
     assert cand_sw is not None and cand_sw.is_dir()
     moved_sw = tmp_path / "moved_sw_stage"
     shutil.move(str(cand_sw), str(moved_sw))
     cand_sw.mkdir()
-    (cand_sw / "foreign.txt").write_bytes(b"FOREIGN_SW")
+    (cand_sw / "foreign.txt").write_bytes(b"do-not-delete")
     sw_rmtree_calls: list[Path] = []
 
     def _spy_sw_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
@@ -15023,10 +15030,68 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
     try:
         assert cand_sw not in rv_mod._LIVE_O9_STAGE_DIRS
         assert cand_sw not in sw_rmtree_calls
-        assert (cand_sw / "foreign.txt").read_bytes() == b"FOREIGN_SW"
+        assert (cand_sw / "foreign.txt").read_bytes() == b"do-not-delete"
+        old_sw_ts = time.time() - 300.0
+        os.utime(cand_sw, (old_sw_ts, old_sw_ts))
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_sw)
+        assert (cand_sw / "foreign.txt").read_bytes() == b"do-not-delete"
     finally:
         real_rmtree(cand_sw, ignore_errors=True)
         real_rmtree(moved_sw, ignore_errors=True)
+
+
+def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3G RED oracle (Codex F1): release, stale prune, and failed prepare clean without shutil.rmtree."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+
+    real_rmtree = shutil.rmtree
+    rmtree_calls: list[Path] = []
+
+    def _spy_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+        rmtree_calls.append(Path(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _spy_rmtree)
+
+    # 1. Positive prepare -> stage regular file -> release_o9_stage_dir deletes stage dir + file with 0 rmtree calls.
+    rel_root = tmp_path / "no_rmtree_rel"
+    cand = rv_mod.prepare_exclusive_o9_stage_dir(rel_root)
+    assert cand is not None and cand.is_dir()
+    staged_file = cand / "staged.json"
+    assert rv_mod._stage_pinned_regular_file(staged_file, b'{"ok": true}\n') is True
+    assert staged_file.is_file()
+    rv_mod.release_o9_stage_dir(cand)
+    assert not cand.exists() and not staged_file.exists()
+    assert rmtree_calls == [], f"release_o9_stage_dir invoked shutil.rmtree: {rmtree_calls}"
+
+    # 2. prune_stale_o9_stage_dirs on aged (>120s) unowned stage dir with .owner.pid + staged file uses 0 rmtree calls.
+    stale_root = tmp_path / "no_rmtree_stale"
+    stale_root.mkdir()
+    stale_dir = stale_root / "res-999999-deadbeef0001"
+    stale_dir.mkdir()
+    (stale_dir / ".owner.pid").write_text("999999", encoding="utf-8")
+    (stale_dir / "staged.json").write_bytes(b'{"stale": true}\n')
+    old_ts = time.time() - 300.0
+    os.utime(stale_dir, (old_ts, old_ts))
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stale_root)
+    assert not stale_dir.exists()
+    assert rmtree_calls == [], f"prune_stale_o9_stage_dirs invoked shutil.rmtree: {rmtree_calls}"
+
+    # 3. Failed prepare_exclusive_o9_stage_dir (KeyboardInterrupt during retry sleep) cleans tmp_cand with 0 rmtree.
+    ki_root = tmp_path / "no_rmtree_ki"
+    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(_make_busy_perm_error(32, "busy")))
+    monkeypatch.setattr(time, "sleep", lambda _sec: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(ki_root)
+    assert list(ki_root.glob(".tmp-*")) == []
+    assert rmtree_calls == [], f"failed prepare_exclusive_o9_stage_dir invoked shutil.rmtree: {rmtree_calls}"
 
 
 
