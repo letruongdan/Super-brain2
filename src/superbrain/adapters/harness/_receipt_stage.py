@@ -32,7 +32,7 @@ _PROTECTED_FOREIGN_STAGE_PATHS: set[str] = set()
 
 
 def _norm_stage_path(path: Path) -> str:
-    return os.path.normcase(os.path.abspath(str(path)))
+    return os.path.abspath(str(path))
 
 
 def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
@@ -52,7 +52,7 @@ def _is_valid_entry_basename(entry_name: str) -> bool:
 
 
 def _entry_name_hash(entry_name: str) -> str:
-    return digest_bytes(os.fsencode(os.path.normcase(entry_name))).removeprefix("sha256:")[:32]
+    return digest_bytes(os.fsencode(entry_name)).removeprefix("sha256:")[:32]
 
 
 def _foreign_marker_name(entry_name: str) -> str:
@@ -313,22 +313,29 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             )
                             try:
                                 lines = pid_bytes.decode("utf-8").splitlines()
-                                if len(lines) != 4:
+                                if len(lines) != 5:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
-                                raw_pid = lines[0].strip()
-                                bound_dir_token = lines[1].strip()
-                                bound_root_token = lines[2].strip()
-                                bound_name_hash = lines[3].strip()
+                                (
+                                    raw_pid,
+                                    bound_dir_token,
+                                    bound_root_token,
+                                    bound_tmp_hash,
+                                    bound_res_hash,
+                                ) = (line.strip() for line in lines)
+                                expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
                                 if (
                                     not raw_pid.isascii()
                                     or not raw_pid.isdigit()
                                     or len(raw_pid) > 10
                                     or not (1 <= (pid_val := int(raw_pid)) <= _MAX_OWNER_PID)
+                                    or not bound_tmp_hash
+                                    or not bound_res_hash
+                                    or bound_tmp_hash == bound_res_hash
                                     or bound_dir_token != entry_pin.physical_id.token()
                                     or bound_root_token != root_pin.physical_id.token()
-                                    or bound_name_hash != _entry_name_hash(entry.name)
+                                    or expected_name_hash != _entry_name_hash(entry.name)
                                 ):
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
@@ -380,8 +387,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     """Create a private per-resolution staging directory inside ``stage_root``."""
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
-    suffix = f"{os.getpid()}-{secrets.token_hex(6)}"
-    tmp_cand, cand = stage_root / f".tmp-{suffix}", stage_root / f"res-{suffix}"
+    pid = os.getpid()
+    tmp_cand = stage_root / f".tmp-{pid}-{secrets.token_hex(6)}"
+    cand = stage_root / f"res-{pid}-{secrets.token_hex(6)}"
     with _STAGE_LOCK:
         _prune_stale_o9_stage_dirs_locked(stage_root)
         if _is_protected_foreign_stage_path_locked(tmp_cand) or _is_protected_foreign_stage_path_locked(cand):
@@ -404,7 +412,10 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     raise OSError("unverified temp stage dir before owner write")
                 tmp_pin.create_exclusive_regular_child(
                     ".owner.pid",
-                    f"{os.getpid()}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode(),
+                    (
+                        f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n"
+                        f"{_entry_name_hash(tmp_cand.name)}\n{_entry_name_hash(cand.name)}\n"
+                    ).encode(),
                 )
 
             def _before_stage_dir_replace() -> bool:
