@@ -6,7 +6,9 @@ import argparse
 import contextlib
 import datetime as dt
 import json
+import ntpath
 import os
+import posixpath
 import re
 import sqlite3
 import subprocess
@@ -1669,8 +1671,11 @@ def _unwrap_shell_command(body: str) -> str | None:
     if lead is None:
         return body
     raw_exe, rest = lead
-    exe_name = re.split(r"[/\\]", raw_exe)[-1].lower()
-    shell_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+    if os.name == "nt":
+        exe_name = ntpath.basename(raw_exe).lower()
+        shell_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+    else:
+        shell_stem = posixpath.basename(raw_exe)
     if shell_stem not in _ALL_SHELL_WRAPPERS:
         return body
 
@@ -1731,7 +1736,7 @@ def _unwrap_shell_command(body: str) -> str | None:
         flag = flag_raw.lower()
         if flag == "/c":
             inner = after.strip()
-            if _is_single_outer_quoted(inner):
+            if inner.startswith('"') and _is_single_outer_quoted(inner):
                 inner = inner[1:-1].strip()
             return inner
         if flag in _CMD_NOARG_FLAGS:
@@ -1741,11 +1746,18 @@ def _unwrap_shell_command(body: str) -> str | None:
     return None
 
 
+def _has_control_or_newline(text: str) -> bool:
+    """Return True if ``text`` contains CR, LF, DEL, or ASCII control chars other than horizontal tab."""
+    return any(ch in ("\r", "\n") or (ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in text)
+
+
 def _has_disallowed_shell_syntax(text: str) -> bool:
     """Return True if ``text`` contains shell metacharacters, control chars, or unbalanced quotes."""
+    if _has_control_or_newline(text):
+        return True
     quote: str | None = None
     for ch in text:
-        if ch in _SHELL_METACHARACTERS or (ord(ch) < 32 and ch != "\t") or ord(ch) == 127:
+        if ch in _SHELL_METACHARACTERS:
             return True
         if quote is not None:
             if ch == quote:
@@ -1758,7 +1770,7 @@ def _has_disallowed_shell_syntax(text: str) -> bool:
 def _command_invokes_graphify(command: str) -> bool:
     """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
     raw = command.strip()
-    if not raw:
+    if not raw or _has_control_or_newline(raw):
         return False
     body = _unwrap_shell_command(raw)
     if body is None or not body or not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
