@@ -306,6 +306,15 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
+                        pub_state, _ = entry_pin.inspect_regular_child_identity(".published", entry / ".published")
+                        if is_tmp and pub_state != "missing":
+                            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                return
+                            continue
+                        if not is_tmp and pub_state == "unsafe":
+                            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                return
+                            continue
                         pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
                         if pid_state == "valid":
                             _, pid_bytes = entry_pin.read_regular_child_verified(
@@ -313,26 +322,39 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             )
                             try:
                                 lines = pid_bytes.decode("utf-8").splitlines()
-                                if len(lines) != 5:
+                                if len(lines) == 5:
+                                    (
+                                        raw_pid,
+                                        bound_dir_token,
+                                        bound_root_token,
+                                        bound_tmp_hash,
+                                        bound_res_hash,
+                                    ) = (line.strip() for line in lines)
+                                    expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
+                                    invalid_name_hash = (
+                                        not bound_tmp_hash
+                                        or not bound_res_hash
+                                        or bound_tmp_hash == bound_res_hash
+                                    )
+                                elif len(lines) == 4:
+                                    if is_tmp:
+                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                            return
+                                        continue
+                                    raw_pid, bound_dir_token, bound_root_token, expected_name_hash = (
+                                        line.strip() for line in lines
+                                    )
+                                    invalid_name_hash = not expected_name_hash
+                                else:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
-                                (
-                                    raw_pid,
-                                    bound_dir_token,
-                                    bound_root_token,
-                                    bound_tmp_hash,
-                                    bound_res_hash,
-                                ) = (line.strip() for line in lines)
-                                expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
                                 if (
-                                    not raw_pid.isascii()
+                                    invalid_name_hash
+                                    or not raw_pid.isascii()
                                     or not raw_pid.isdigit()
                                     or len(raw_pid) > 10
                                     or not (1 <= (pid_val := int(raw_pid)) <= _MAX_OWNER_PID)
-                                    or not bound_tmp_hash
-                                    or not bound_res_hash
-                                    or bound_tmp_hash == bound_res_hash
                                     or bound_dir_token != entry_pin.physical_id.token()
                                     or bound_root_token != root_pin.physical_id.token()
                                     or expected_name_hash != _entry_name_hash(entry.name)
@@ -452,5 +474,23 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
             _record_foreign_stage_path_locked(cand)
             return None
+        try:
+            with open_pinned_scratch_dir(cand) as cand_pin:
+                if cand_pin.physical_id != tmp_phys or not cand_pin.verify_path_matches(cand):
+                    raise OSError("unverified published stage dir before marker")
+                cand_pin.create_exclusive_regular_child(".published", b"1\n")
+        except BaseException as exc:
+            _LIVE_O9_STAGE_DIRS.discard(cand)
+            _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            if (
+                is_reparse_or_symlink(cand)
+                or not is_valid_non_symlink_dir(cand)
+                or _safe_stat_dir_phys(cand) != tmp_phys
+                or not _delete_pinned_stage_dir(cand, tmp_phys)
+            ):
+                _record_foreign_stage_path_locked(cand)
+            if isinstance(exc, (BrainError, OSError)):
+                return None
+            raise
         _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
     return cand
