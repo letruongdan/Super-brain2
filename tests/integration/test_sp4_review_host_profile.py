@@ -14795,11 +14795,15 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
         assert decoy_b is not None and decoy_b.exists()
         assert decoy_b.read_bytes() == b"FOREIGN_DIR_FILE_B"
 
-    # (ii) Successful os.replace must NOT subsequently unlink tmp_path.
+    # (ii) Successful os.replace must NOT subsequently unlink tmp_path or call delete_regular_child.
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
     monkeypatch.undo()
     unlinked_paths: list[Path] = []
+    delete_child_calls: list[str] = []
     real_path_unlink = Path.unlink
     real_os_unlink = os.unlink
+    real_delete_child = PinnedScratchDir.delete_regular_child
 
     def _spy_path_unlink(self: Path, missing_ok: bool = False) -> None:
         unlinked_paths.append(self)
@@ -14809,13 +14813,24 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
         unlinked_paths.append(Path(path))
         real_os_unlink(path, *args, **kwargs)
 
+    def _spy_delete_child(
+        self: PinnedScratchDir,
+        name: str,
+        *,
+        expected_physical_id: Any = None,
+    ) -> None:
+        delete_child_calls.append(name)
+        real_delete_child(self, name, expected_physical_id=expected_physical_id)
+
     monkeypatch.setattr(Path, "unlink", _spy_path_unlink)
     monkeypatch.setattr(os, "unlink", _spy_os_unlink)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _spy_delete_child)
     stage_ok = tmp_path / "stage_no_unlink"
     target_ok = stage_ok / "settings.json"
     assert rv_mod._stage_pinned_regular_file(target_ok, b"OK_PAYLOAD") is True
     assert target_ok.read_bytes() == b"OK_PAYLOAD"
     assert unlinked_paths == [], f"unexpected unlink after successful replace: {unlinked_paths}"
+    assert delete_child_calls == [], f"unexpected delete_regular_child after replace: {delete_child_calls}"
 
     # (iii) KeyboardInterrupt during retry sleep cleans matching tmp_path, preserves swapped foreign file, & propagates.
     monkeypatch.undo()
@@ -14917,6 +14932,101 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
     assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
     assert captured_sw is not None and (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
+
+
+def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3D RED oracle (Codex F1): unverified tmp_cand/unregistered/swapped stage dirs must never be rmtreed."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.ports.os import PhysicalObjectId
+
+    real_rmtree = shutil.rmtree
+    real_safe_stat = rs_mod._safe_stat_dir_phys
+
+    # (1) prepare_exclusive_o9_stage_dir must NEVER call shutil.rmtree(tmp_cand) when identity is None or is_link.
+    for fake_kind in ("none", "link"):
+        rmtree_calls: list[Path] = []
+        stage_root = tmp_path / f"prep_{fake_kind}"
+
+        def _spy_rmtree(
+            path: Any,
+            *args: Any,
+            _calls: list[Path] = rmtree_calls,
+            **kwargs: Any,
+        ) -> None:
+            _calls.append(Path(path))
+            real_rmtree(path, *args, **kwargs)
+
+        def _fake_stat_tmp(p: Path, *, _kind: str = fake_kind) -> PhysicalObjectId | None:
+            if p.name.startswith(".tmp-"):
+                if _kind == "none":
+                    return None
+                return PhysicalObjectId(volume_id="v", object_id="o", is_link=True, is_dir=True)
+            return real_safe_stat(p)
+
+        monkeypatch.setattr(shutil, "rmtree", _spy_rmtree)
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _fake_stat_tmp)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root) is None
+        assert rmtree_calls == [], f"prepare_exclusive_o9_stage_dir called rmtree on unverified {fake_kind}"
+        monkeypatch.undo()
+        real_rmtree(stage_root, ignore_errors=True)
+
+    # (2) release_o9_stage_dir: positive control deletes owned matching dir cleanly.
+    stage_root_ok = tmp_path / "rel_ok"
+    cand_ok = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_ok)
+    assert cand_ok is not None and cand_ok.is_dir()
+    rv_mod.release_o9_stage_dir(cand_ok)
+    assert not cand_ok.exists()
+    assert cand_ok not in rv_mod._LIVE_O9_STAGE_DIRS
+
+    # (3) release_o9_stage_dir must NEVER call shutil.rmtree on an unregistered dir.
+    unreg = tmp_path / "unregistered_stage_dir"
+    unreg.mkdir()
+    (unreg / "keep.txt").write_bytes(b"KEEP_UNREG")
+    unreg_rmtree_calls: list[Path] = []
+
+    def _spy_unreg_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+        unreg_rmtree_calls.append(Path(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _spy_unreg_rmtree)
+    rv_mod.release_o9_stage_dir(unreg)
+    monkeypatch.undo()
+    try:
+        assert unreg not in unreg_rmtree_calls
+        assert (unreg / "keep.txt").read_bytes() == b"KEEP_UNREG"
+    finally:
+        real_rmtree(unreg, ignore_errors=True)
+
+    # (4) release_o9_stage_dir must NOT delete registered stage dir after physical identity swap.
+    stage_root_sw = tmp_path / "rel_sw"
+    cand_sw = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
+    assert cand_sw is not None and cand_sw.is_dir()
+    moved_sw = tmp_path / "moved_sw_stage"
+    shutil.move(str(cand_sw), str(moved_sw))
+    cand_sw.mkdir()
+    (cand_sw / "foreign.txt").write_bytes(b"FOREIGN_SW")
+    sw_rmtree_calls: list[Path] = []
+
+    def _spy_sw_rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+        sw_rmtree_calls.append(Path(path))
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _spy_sw_rmtree)
+    rv_mod.release_o9_stage_dir(cand_sw)
+    monkeypatch.undo()
+    try:
+        assert cand_sw not in rv_mod._LIVE_O9_STAGE_DIRS
+        assert cand_sw not in sw_rmtree_calls
+        assert (cand_sw / "foreign.txt").read_bytes() == b"FOREIGN_SW"
+    finally:
+        real_rmtree(cand_sw, ignore_errors=True)
+        real_rmtree(moved_sw, ignore_errors=True)
 
 
 

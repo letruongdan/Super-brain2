@@ -153,7 +153,7 @@ def cleanup_runtime_promotion_stores() -> None:
     for st in list(_OPEN_STORES):
         try:
             st.close()
-        except (OSError, BrainError, sqlite3.Error, RuntimeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - teardown retains failed store and collects every close error
             errors.append(exc)
     open_roots = {st.root_dir for st in _OPEN_STORES}
     for path in list(_CREATED_DIRS):
@@ -162,7 +162,7 @@ def cleanup_runtime_promotion_stores() -> None:
         try:
             if path.exists():
                 shutil.rmtree(path)
-        except (OSError, RuntimeError) as exc:
+        except Exception as exc:  # noqa: BLE001 - teardown retains failed dir and collects every rmtree error
             errors.append(exc)
         else:
             if path in _CREATED_DIRS:

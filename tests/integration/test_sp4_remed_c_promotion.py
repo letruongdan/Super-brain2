@@ -1021,20 +1021,20 @@ def test_promotion_store_cleanup_prevents_fd_accumulation(monkeypatch: pytest.Mo
     finally:
         sp4_fix.cleanup_runtime_promotion_stores()
 
-    # (b) Failing rt.close() must keep failing store & root registered, close siblings, and surface RuntimeError.
-    s_ok, _ = sp4_fix.build_repo_xy_batch_dataset()
+    # (b) Failing rt.close() FIRST must still close sibling s_ok SECOND, keep failing store/root, & raise.
     s_fail, _ = sp4_fix.build_repo_xy_batch_dataset()
-    ok_root = s_ok.root_dir
+    s_ok, _ = sp4_fix.build_repo_xy_batch_dataset()
     fail_root = s_fail.root_dir
+    ok_root = s_ok.root_dir
 
     def _close_failing_rt(rt_self: Any) -> None:
         if rt_self is s_fail.rt:
-            raise OSError("simulated close fail")
+            raise ValueError("simulated unexpected close error")
         real_rt_close(rt_self)
 
     real_rt_close = type(s_fail.rt).close
     monkeypatch.setattr(type(s_fail.rt), "close", _close_failing_rt)
-    with pytest.raises(RuntimeError, match="simulated close fail"):
+    with pytest.raises(RuntimeError, match="simulated unexpected close error"):
         sp4_fix.cleanup_runtime_promotion_stores()
 
     assert s_ok.rt.store.closed and s_ok not in sp4_fix._OPEN_STORES and not ok_root.exists()
@@ -1045,6 +1045,34 @@ def test_promotion_store_cleanup_prevents_fd_accumulation(monkeypatch: pytest.Mo
     sp4_fix.cleanup_runtime_promotion_stores()
     assert s_fail.rt.store.closed and sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
     assert not fail_root.exists()
+
+    # Failing rmtree() FIRST must still remove sibling dir_ok SECOND, retain dir_fail in _CREATED_DIRS, & raise.
+    import shutil
+
+    d_fail_st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    d_ok_st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    dir_fail = d_fail_st.root_dir
+    dir_ok = d_ok_st.root_dir
+    real_rmtree = shutil.rmtree
+
+    def _rmtree_fail_first(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == dir_fail:
+            raise PermissionError("simulated rmtree locked")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(sp4_fix.shutil, "rmtree", _rmtree_fail_first)
+    with pytest.raises(RuntimeError, match="simulated rmtree locked"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+
+    assert d_fail_st.rt.store.closed and d_ok_st.rt.store.closed
+    assert sp4_fix._OPEN_STORES == []
+    assert dir_fail in sp4_fix._CREATED_DIRS and dir_fail.exists()
+    assert dir_ok not in sp4_fix._CREATED_DIRS and not dir_ok.exists()
+
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
+    assert not dir_fail.exists()
 
     # (c) Verify root conftest autouse teardown invokes cleanup_runtime_promotion_stores() after test completion.
     marker = getattr(root_conftest._cleanup_sp4_promotion_stores, "_fixture_function_marker", None)
