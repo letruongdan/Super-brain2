@@ -1700,8 +1700,7 @@ def _unwrap_cmd_c_quotes(inner: str, *, saw_s: bool) -> str | None:
         return None
     if not saw_s and len(quotes) == 2 and quotes[0] == 0:
         between = s[1 : quotes[1]]
-        after = s[quotes[1] + 1 :].strip(" ")
-        if " " in between and after:
+        if " " in between:
             return None
     last_q = quotes[-1]
     return (s[1:last_q] + s[last_q + 1 :]).strip(" ")
