@@ -1619,7 +1619,7 @@ _SHELL_WRAPPER_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _GRAPHIFY_CLI_SEGMENT_RE = re.compile(
-    r'^\s*(?:&\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*'
+    r'^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*'
     r'(?:uv\s+run(?:\s+--offline)?\s+)?'
     r'(?:["\'](?:[^"\']*[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?["\']\s+-m\s+graphify|'
     r'(?:[^\s;&|]+[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?\s+-m\s+graphify|'
@@ -1628,8 +1628,42 @@ _GRAPHIFY_CLI_SEGMENT_RE = re.compile(
 )
 
 
+def _has_unquoted_shell_control(text: str) -> bool:
+    """Return True if ``text`` contains unquoted chaining/pipe/redirect/subshell/comment tokens or unbalanced quotes."""
+    quote: str | None = None
+    escaped = False
+    n = len(text)
+    for idx, ch in enumerate(text):
+        if escaped:
+            escaped = False
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = None
+            elif ch == "$" and idx + 1 < n and text[idx + 1] == "(":
+                return True
+            elif ch == "`":
+                return True
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch in (";", "|", "&", "<", ">", "`", "\r", "\n", "(", ")"):
+            return True
+        elif ch == "$" and idx + 1 < n and text[idx + 1] == "(":
+            return True
+        elif ch == "#" and (idx == 0 or text[idx - 1].isspace()):
+            return True
+    return quote is not None
+
+
 def _command_invokes_graphify(command: str) -> bool:
-    """Return True iff shell ``command`` runs an actual ``graphify (query|path|explain|update)`` invocation."""
+    """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
     body = command.strip()
     if not body:
         return False
@@ -1638,15 +1672,14 @@ def _command_invokes_graphify(command: str) -> bool:
         inner = wrapped.group(1).strip()
         if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
             inner = inner[1:-1]
-        body = inner
-    for seg in re.split(r"(?:&&|\|\||;|\r?\n)", body):
-        if _GRAPHIFY_CLI_SEGMENT_RE.match(seg):
-            return True
-    return False
+        body = re.sub(r"^\s*&\s+", "", inner, count=1).strip()
+    if not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
+        return False
+    return not _has_unquoted_shell_control(body)
 
 
 def _transcript_ran_graphify(res: Any) -> bool:
-    """Return True iff host run succeeded and recorded a zero-exit ``graphify`` CLI invocation."""
+    """Return True iff host run succeeded and recorded an explicit non-error single ``graphify`` CLI invocation."""
     if not isinstance(res, Mapping) or res.get("returncode") != 0:
         return False
     parsed = res.get("parsed")
@@ -1675,7 +1708,7 @@ def _transcript_ran_graphify(res: Any) -> bool:
         if (
             isinstance(ce, Mapping)
             and ce.get("exit_code") == 0
-            and ce.get("status") in (None, "completed")
+            and ce.get("status") == "completed"
             and _command_invokes_graphify(str(ce.get("command", "")))
         ):
             return True

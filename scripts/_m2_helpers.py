@@ -607,7 +607,7 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
                 tool_results.append(
                     {
                         "tool_use_id": block.get("tool_use_id"),
-                        "is_error": bool(block.get("is_error")),
+                        "is_error": block.get("is_error"),
                         "content": block.get("content"),
                     }
                 )
@@ -727,7 +727,7 @@ def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
             tool_uses.append({"id": tu.get("id"), "name": tu.get("name"), "input": tu.get("input")})
         for tr in parsed["tool_results"]:
             tool_results.append(
-                {"tool_use_id": tr.get("tool_use_id"), "is_error": bool(tr.get("is_error"))}
+                {"tool_use_id": tr.get("tool_use_id"), "is_error": tr.get("is_error")}
             )
     return {
         "session_id": session_id,
