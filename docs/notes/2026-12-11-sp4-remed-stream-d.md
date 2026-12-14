@@ -1640,27 +1640,27 @@ Remediates the sole Important finding observed on `6c53cb8d` (`@sp4-codex` `#827
 
 ---
 
-### Stage-2 Codex `#831` / `#833` Docs-Only Attribution Addendum (2026-12-14)
+### Stage-2 Codex `#831` / `#833` / `#835` Docs-Only Attribution Addendum (2026-12-14)
 
-Remediates the docs-only Important findings observed on `e1f6331b` (`@sp4-codex` `#831`) and `787e0126` (`@sp4-codex` `#833`); `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` is unchanged (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+Remediates the docs-only Important findings observed on `e1f6331b` (`@sp4-codex` `#831`), `787e0126` (`@sp4-codex` `#833`), and `ad82f9c7` (`@sp4-codex` `#835`); `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` is unchanged (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
-1. **Invariant.** Each remediation record must distinguish the revision where a finding was observed from the subsequent code revision where the fix was verified.
-2. **Sibling sweep.** Audited ALL Stage-2 and F16-reopen addendum headers (`#760`–`#833`) in `docs/notes/2026-12-11-sp4-remed-stream-d.md` via `rg -n` and `git log --oneline -n 65`:
+1. **Invariant.** Each remediation record must cite evidence spanning every finding-observed and fix revision claimed in the audit and distinguish observed revisions from verified fix revisions.
+2. **Sibling sweep.** Audited ALL Stage-2 and F16-reopen addendum headers (`#760`–`#835`) in `docs/notes/2026-12-11-sp4-remed-stream-d.md` via `rg -n`, `git log --oneline -n 65`, and swarm board posts (`#760`–`#835`, including `#800` explicitly citing `HEAD=a1519bc5` for `#797`/`#800`):
    - Updated `#789`–`#827` (`#789`: `39bc2234` -> `064b6b55`, `#793`: `9f7c83ea` -> `aced3fd8`, `#797`/`#800`: both on `a1519bc5` -> `59a7980e`, `#803`: `7518ef9b` -> `7bc62a0c`, `#807`: `625b4488` -> `40fa7a02`, `#813`: `c973abbc` -> `acedb53e`, `#819`: `dcd28ac8` -> `e1e0fc9d`, `#827`: `6c53cb8d` -> `d650a6e5`).
    - Updated `#760`–`#786` per `#833` (`#760`: `7295c084` -> `034d7b7f`, `#763`: `2b97638a` -> `6b3eec1f`, `#765`: `9a49af98` -> `4b087504`, `#767`: `d178d13c` -> `20182460`, `#769`: `382bf202` -> `de2c673f`, `#771`: `fa6dd24c` -> `757ef11e`, `#773`: `0af1c1d9` -> `006e4f97`, `#778`: `2bcaf4ee` -> `3f8d68ab`, `#786`: `bb2a557a` -> `19189ea4`).
-   - Recorded `#831` (`e1f6331b` -> docs-only) and `#833` (`787e0126` -> docs-only; `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` unchanged).
+   - Recorded `#831` (`e1f6331b`), `#833` (`787e0126`), and `#835` (`ad82f9c7`) docs-only attributions (`CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` unchanged).
 3. **Lens table.**
    - Lens 1 (Crash between two durable steps): `not applicable` — markdown documentation edit only.
    - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — docs-only audit trail.
    - Lens 3 (Old binaries, old data, version fences): `not applicable` — docs-only edit.
-   - Lens 4 (Every path to the same invariant): `fixed here` — fixed `#827`, `#789`–`#819`, and `#760`–`#786` F16 reopen addendum headers consistently (`#831` & `#833`).
+   - Lens 4 (Every path to the same invariant): `fixed here` — fixed `#827`, `#789`–`#819`, `#760`–`#786`, and Lens 10 evidence scope consistently (`#831`, `#833`, `#835`).
    - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — documentation only.
    - Lens 6 (Authority, identity and scope): `holds` — code commit `d650a6e57718c9770723abbdbd32a2dfebc72ead` and protected trees remain untouched (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` empty).
    - Lens 7 (Fail closed at limits and on the unknown): `not applicable` — documentation only.
-   - Lens 8 (What actually left, and to whom): `holds` — leak scan confirms `0` user/local paths in added lines.
+   - Lens 8 (What actually left, and to whom): `holds` — full-file leak scan confirms `0` user/local paths.
    - Lens 9 (The world outside the daemon): `not applicable` — documentation only.
-   - Lens 10 (Evidence and oracles): `fixed here` — verified every observed SHA vs fixed `CODE_SHA` against `git log --oneline -n 20`, plus `v10` LF seal (`{"ok": true}`) and empty `git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/`.
-   - Lens 11 (The document agrees with itself): `fixed here` — all addendum headers and verification sections agree unambiguously on finding-observed SHA vs fixed `CODE_SHA`.
+   - Lens 10 (Evidence and oracles): `fixed here` — verified every observed SHA vs fixed `CODE_SHA` across `#760`–`#835` using `git log --oneline -n 65` AND swarm board posts (`#760`–`#835`, including `#800` explicitly recording `HEAD=a1519bc5` for `#797`/`#800`), plus `v10` LF seal (`{"ok": true}`) and empty `git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/`.
+   - Lens 11 (The document agrees with itself): `fixed here` — sibling sweep and Lens 10 both cite `git log --oneline -n 65` + board posts `#760`–`#835`, and all addendum headers agree on observed SHA vs fixed `CODE_SHA`.
 
 
 
