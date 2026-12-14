@@ -1179,7 +1179,7 @@ def _resolve_repo_relative_path(
     field_name: str,
     os_: Any | None = None,
 ) -> tuple[Path, Path]:
-    """Validate ``repo_dir`` and ``rel_path``, ensuring no intermediate symlink/reparse escape."""
+    """Validate ``repo_dir`` and ``rel_path``, ensuring no symlink, reparse, or hardlink escape."""
     if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
         raise ValueError(f"repository directory missing, non-directory, or link/reparse: {field_name}")
     resolved_repo = repo_dir.resolve(strict=True)
@@ -1189,33 +1189,65 @@ def _resolve_repo_relative_path(
         cur = cur / part
         if _is_symlink_or_reparse(cur, os_=os_):
             raise ValueError(f"{field_name} traverses symlink or reparse directory")
+        if cur.exists():
+            if not cur.is_dir():
+                raise ValueError(f"{field_name} parent component is not a directory")
+            resolved_cur = cur.resolve(strict=True)
+            if resolved_cur != resolved_repo and not resolved_cur.is_relative_to(resolved_repo):
+                raise ValueError(f"{field_name} escapes repository root")
     target = resolved_repo / rel
     if _is_symlink_or_reparse(target, os_=os_):
         raise ValueError(f"{field_name} target must not be a symlink or reparse point")
-    resolved_parent = target.parent.resolve(strict=True)
+    if target.exists():
+        try:
+            st = target.lstat()
+        except OSError as exc:
+            raise ValueError(f"{field_name} target stat failed") from exc
+        if st.st_nlink > 1:
+            raise ValueError(f"{field_name} target must not be hard-linked (st_nlink={st.st_nlink})")
+    resolved_parent = target.parent.resolve(strict=False)
     if resolved_parent != resolved_repo and not resolved_parent.is_relative_to(resolved_repo):
         raise ValueError(f"{field_name} escapes repository root")
     return resolved_repo, target
 
 
+def _clean_git_env() -> dict[str, str]:
+    """Build sanitized env stripping inherited ``GIT_*`` overrides that could redirect git."""
+    keep_git_vars = {"GIT_EXEC_PATH", "GIT_PYTHON_GIT_EXECUTABLE"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("GIT_") or k.upper() in keep_git_vars
+    }
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
 def _git_output(repo_dir: Path, *args: str) -> str:
-    """Run ``git -C <repo_dir>`` cleanly and return stdout without trailing whitespace."""
+    """Run ``git -C <repo_dir>`` cleanly with stripped ``GIT_*`` env and return stdout."""
     res = subprocess.run(
         ["git", "-C", str(repo_dir), *args],
         check=True,
         capture_output=True,
         text=True,
+        env=_clean_git_env(),
     )
     return res.stdout.rstrip("\r\n")
 
 
 def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
-    """Compute independent repository ground truth from git, pyproject.toml, and uv.lock."""
+    """Compute independent repository ground truth from non-shallow git, pyproject.toml, and uv.lock."""
     if _git_output(resolved_repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
         raise ValueError("directory is not a git work tree")
     toplevel = Path(_git_output(resolved_repo, "rev-parse", "--show-toplevel").strip()).resolve(strict=True)
     if toplevel != resolved_repo:
         raise ValueError("repo_dir must be exact git repository root (not a subdirectory)")
+    if _git_output(resolved_repo, "rev-parse", "--is-shallow-repository").strip() != "false":
+        raise ValueError("git repository must not be a shallow clone")
+    raw_git_dir = Path(_git_output(resolved_repo, "rev-parse", "--git-dir").strip())
+    git_dir_path = raw_git_dir if raw_git_dir.is_absolute() else (resolved_repo / raw_git_dir)
+    if (git_dir_path / "shallow").exists():
+        raise ValueError("git repository contains shallow boundary file")
     head_sha = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
     if not _REAL_HEX40_RE.fullmatch(head_sha):
         raise ValueError(f"invalid git HEAD sha: {head_sha!r}")
@@ -1229,10 +1261,9 @@ def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
 
     pyproject_path = resolved_repo / "pyproject.toml"
     uv_lock_path = resolved_repo / "uv.lock"
-    if not pyproject_path.is_file() or _is_symlink_or_reparse(pyproject_path):
-        raise ValueError("pyproject.toml missing or unsafe")
-    if not uv_lock_path.is_file() or _is_symlink_or_reparse(uv_lock_path):
-        raise ValueError("uv.lock missing or unsafe")
+    for req_p, req_lbl in ((pyproject_path, "pyproject.toml"), (uv_lock_path, "uv.lock")):
+        if not req_p.is_file() or _is_symlink_or_reparse(req_p) or req_p.lstat().st_nlink > 1:
+            raise ValueError(f"{req_lbl} missing, link/reparse, or hard-linked")
 
     parsed_toml = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     project_tbl = parsed_toml.get("project")
@@ -1263,6 +1294,31 @@ def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
     }
 
 
+def _check_clean_git_tree_strict(resolved_repo: Path, *, role: str) -> None:
+    """Enforce clean status (ignoring showUntrackedFiles=no) and absence of skip-worktree/assume-unchanged."""
+    porcelain = _git_output(
+        resolved_repo,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "status.showUntrackedFiles=all",
+        "-c",
+        "status.ignoreSubmodules=none",
+        "-c",
+        "core.excludesfile=",
+        "status",
+        "--porcelain=v1",
+        "-uall",
+    )
+    if porcelain.strip():
+        raise ValueError(f"{role} must have a clean git working tree")
+    for line in _git_output(resolved_repo, "ls-files", "-v").splitlines():
+        if line and not line.startswith("H "):
+            raise ValueError(f"{role} has hidden git index flag (e.g. skip-worktree or assume-unchanged)")
+
+
 def _inspect_real_git_checkout(
     repo_dir: Path,
     *,
@@ -1285,11 +1341,9 @@ def _inspect_real_git_checkout(
 
     try:
         truth = _compute_repo_ground_truth(resolved_repo)
-        porcelain = _git_output(resolved_repo, "status", "--porcelain")
+        _check_clean_git_tree_strict(resolved_repo, role=role)
     except subprocess.CalledProcessError as exc:
         raise ValueError(f"{role} git inspection failed (rc={exc.returncode})") from exc
-    if porcelain.strip():
-        raise ValueError(f"{role} must have a clean git working tree")
 
     if int(truth["tracked_src_py_count"]) < 1:
         raise ValueError(f"{role} must track at least one Python file under src/")
@@ -1446,8 +1500,9 @@ def verify_real_task_artifact(
     repo_dir: Path,
     *,
     artifact_rel_path: str,
+    expected_truth: Mapping[str, Any] | None = None,
 ) -> dict[str, JsonValue]:
-    """Verify agent-written task artifact JSON against independent repo ground truth; never raise."""
+    """Verify agent-written task artifact JSON against repo ground truth and optional baseline; never raise."""
     errors: list[JsonValue] = []
     observed: dict[str, JsonValue] = {}
     art_sha: JsonValue = None
@@ -1456,10 +1511,21 @@ def verify_real_task_artifact(
             repo_dir, artifact_rel_path, field_name="artifact_rel_path"
         )
         truth = _compute_repo_ground_truth(resolved_repo)
+        if expected_truth is not None:
+            for key in ("project_name", "requires_python", "uv_lock_sha256", "git_head"):
+                if str(truth[key]) != str(expected_truth.get(key, "")):
+                    errors.append(f"checkout baseline drift for {key}")
+            exp_base_cnt = expected_truth.get("tracked_src_py_count")
+            if (
+                isinstance(exp_base_cnt, bool)
+                or not isinstance(exp_base_cnt, int)
+                or int(truth["tracked_src_py_count"]) != exp_base_cnt
+            ):
+                errors.append("checkout baseline drift for tracked_src_py_count")
         if not art_path.exists() or _is_symlink_or_reparse(art_path) or not art_path.is_file():
             return {
                 "ok": False,
-                "errors": ["artifact missing, non-regular, or symlink/reparse"],
+                "errors": errors + ["artifact missing, non-regular, or symlink/reparse"],
                 "observed_fields": observed,
                 "artifact_sha256": art_sha,
             }
@@ -1469,19 +1535,21 @@ def verify_real_task_artifact(
         if not isinstance(parsed, Mapping):
             return {
                 "ok": False,
-                "errors": ["artifact JSON root must be an object"],
+                "errors": errors + ["artifact JSON root must be an object"],
                 "observed_fields": observed,
                 "artifact_sha256": art_sha,
             }
+        ref_truth: Mapping[str, Any] = expected_truth if expected_truth is not None else truth
         for key in ("project_name", "requires_python", "uv_lock_sha256", "git_head"):
             got_val = parsed.get(key)
-            exp_val = str(truth[key])
+            exp_val = str(ref_truth.get(key, ""))
             if not isinstance(got_val, str) or got_val.strip() != exp_val:
                 errors.append(f"field mismatch or invalid type for {key}")
             else:
                 observed[key] = got_val.strip()
         got_cnt = parsed.get("tracked_src_py_count")
-        exp_cnt = int(truth["tracked_src_py_count"])
+        raw_exp_cnt = ref_truth.get("tracked_src_py_count")
+        exp_cnt = int(raw_exp_cnt) if isinstance(raw_exp_cnt, int) and not isinstance(raw_exp_cnt, bool) else -1
         if isinstance(got_cnt, bool) or not isinstance(got_cnt, int) or got_cnt != exp_cnt:
             errors.append("field mismatch or invalid type for tracked_src_py_count")
         else:
