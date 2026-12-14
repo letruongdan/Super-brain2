@@ -1617,6 +1617,7 @@ _PWSH_SHELLS = frozenset({"pwsh", "powershell"})
 _POSIX_SHELLS = frozenset({"bash", "sh"})
 _CMD_SHELLS = frozenset({"cmd"})
 _ALL_SHELL_WRAPPERS = _PWSH_SHELLS | _POSIX_SHELLS | _CMD_SHELLS
+_POSIX_ALLOWED_WRAPPERS = frozenset({"bash", "sh", "pwsh"})
 _POSIX_NOARG_FLAGS = frozenset({"-l", "-i", "-e", "-u", "-x", "-f", "-p", "--login", "--noprofile", "--norc"})
 _PWSH_NOARG_FLAGS = frozenset({"-nologo", "-noprofile", "-noninteractive", "-sta", "-mta", "-nop", "-noni", "-nol"})
 _PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestricted", "default", "restricted"})
@@ -1665,18 +1666,25 @@ def _is_single_outer_quoted(text: str) -> bool:
     return all(text[idx] != outer for idx in range(1, len(text) - 1))
 
 
-def _unwrap_shell_command(body: str) -> str | None:
+def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str | None:
     """Unwrap one strict recognized shell wrapper to its executed command, or return None on invalid wrapper flags."""
+    if _has_control_or_newline(body):
+        return None
     lead = _split_leading_token(body)
     if lead is None:
         return body
     raw_exe, rest = lead
-    if os.name == "nt":
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if win:
         exe_name = ntpath.basename(raw_exe).lower()
         shell_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+        allowed_shells = _ALL_SHELL_WRAPPERS
     else:
+        if "\\" in raw_exe:
+            return None
         shell_stem = posixpath.basename(raw_exe)
-    if shell_stem not in _ALL_SHELL_WRAPPERS:
+        allowed_shells = _POSIX_ALLOWED_WRAPPERS
+    if shell_stem not in allowed_shells:
         return body
 
     if shell_stem in _POSIX_SHELLS:
@@ -1747,8 +1755,8 @@ def _unwrap_shell_command(body: str) -> str | None:
 
 
 def _has_control_or_newline(text: str) -> bool:
-    """Return True if ``text`` contains CR, LF, DEL, or ASCII control chars other than horizontal tab."""
-    return any(ch in ("\r", "\n") or (ord(ch) < 32 and ch != "\t") or ord(ch) == 127 for ch in text)
+    """Return True if ``text`` contains any ASCII control char (< 32 or DEL 127), including CR, LF, TAB, and NUL."""
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def _has_disallowed_shell_syntax(text: str) -> bool:
@@ -1769,8 +1777,10 @@ def _has_disallowed_shell_syntax(text: str) -> bool:
 
 def _command_invokes_graphify(command: str) -> bool:
     """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
+    if not command or _has_control_or_newline(command):
+        return False
     raw = command.strip()
-    if not raw or _has_control_or_newline(raw):
+    if not raw:
         return False
     body = _unwrap_shell_command(raw)
     if body is None or not body or not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
