@@ -15,6 +15,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from bisect import bisect_left
 
 if __name__ == "__main__":
@@ -570,9 +571,7 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
     try:
         active_pin = _ACTIVE_PARENT_PIN.get()
         use_active = active_pin is not None and active_pin.verify_path_matches(out_path.parent)
-        pin_ctx = contextlib.nullcontext(active_pin) if use_active else open_pinned_scratch_dir(
-            out_path.parent, allow_owner_delete=True
-        )
+        pin_ctx = contextlib.nullcontext(active_pin) if use_active else open_pinned_scratch_dir(out_path.parent)
         with pin_ctx as parent_pin:
             assert parent_pin is not None
             if (
@@ -585,18 +584,28 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
             tmp_name = f".{out_path.name}.{uuid.uuid4().hex[:8]}.tmp"
             tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
             try:
-                if (
-                    not parent_pin.verify_path_matches(out_path.parent)
-                    or _is_reparse_or_symlink_stdlib(parent_pin.resolved_path / out_path.name)
-                ):
-                    raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
-                _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
-                closers = _PRE_COMMIT_CLOSE_BACKUP.get()
-                if closers is not None:
-                    close_fn = closers.pop(out_path, closers.pop(parent_pin.resolved_path / out_path.name, None))
-                    if close_fn is not None:
-                        close_fn()
-                os.replace(tmp_path, parent_pin.resolved_path / out_path.name)
+                delays = (0.02, 0.05, 0.1, 0.2, 0.4)
+                dest_path = parent_pin.resolved_path / out_path.name
+                for attempt in range(len(delays) + 1):
+                    if (
+                        not parent_pin.verify_path_matches(out_path.parent)
+                        or _is_reparse_or_symlink_stdlib(dest_path)
+                    ):
+                        raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
+                    _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
+                    if attempt == 0:
+                        closers = _PRE_COMMIT_CLOSE_BACKUP.get()
+                        if closers is not None:
+                            close_fn = closers.pop(out_path, closers.pop(dest_path, None))
+                            if close_fn is not None:
+                                close_fn()
+                    try:
+                        os.replace(tmp_path, dest_path)
+                        break
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(delays):
+                            raise
+                        time.sleep(delays[attempt])
             except BaseException:
                 parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
                 raise
@@ -2803,7 +2812,7 @@ def main() -> int:
             rollback_clean = True
             try:
                 with (
-                    open_pinned_scratch_dir(out_dir, allow_owner_delete=True) as out_pin,
+                    open_pinned_scratch_dir(out_dir) as out_pin,
                     contextlib.ExitStack() as backup_ro_handles,
                 ):
                     if not out_pin.verify_path_matches(out_dir):

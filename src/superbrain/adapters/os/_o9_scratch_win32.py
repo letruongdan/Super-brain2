@@ -266,7 +266,7 @@ if sys.platform == "win32":
             create_disposition=NT_FILE_CREATE,
             create_options=NT_OPEN_NOFOLLOW_REG_OPTS,
             file_attributes=FILE_ATTRIBUTE_NORMAL,
-            share_access=FILE_SHARE_READ_ONLY,
+            share_access=0,
         )
         if status != 0 or not child_h:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
@@ -363,7 +363,11 @@ else:
         raise RuntimeError("win32 only")
 
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
-        return stat_physical_identity(path)
+        del handle
+        phys = stat_physical_identity(path)
+        if phys is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"cannot stat physical identity for {path}")
+        return phys
 
     def win_open_pinned_readonly_file(resolved: Path) -> int:
         raise RuntimeError("win32 only")
