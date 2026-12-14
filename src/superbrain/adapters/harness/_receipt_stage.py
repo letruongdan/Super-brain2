@@ -306,12 +306,13 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
+                        prepub_state, _ = entry_pin.inspect_regular_child_identity(".prepublish", entry / ".prepublish")
                         pub_state, _ = entry_pin.inspect_regular_child_identity(".published", entry / ".published")
-                        if is_tmp and pub_state != "missing":
+                        if is_tmp and (prepub_state != "valid" or pub_state != "missing"):
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
-                        if not is_tmp and pub_state == "unsafe":
+                        if not is_tmp and (prepub_state != "missing" or pub_state == "unsafe"):
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
@@ -439,6 +440,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                         f"{_entry_name_hash(tmp_cand.name)}\n{_entry_name_hash(cand.name)}\n"
                     ).encode(),
                 )
+                tmp_pin.create_exclusive_regular_child(".prepublish", b"1\n")
 
             def _before_stage_dir_replace() -> bool:
                 if (
@@ -450,6 +452,19 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     or is_reparse_or_symlink(cand)
                 ):
                     raise OSError("invalid or colliding stage dir")
+                with open_pinned_scratch_dir(tmp_cand) as prepub_pin:
+                    if prepub_pin.physical_id != tmp_phys or not prepub_pin.verify_path_matches(tmp_cand):
+                        raise OSError("unverified temp stage dir before prepublish clear")
+                    prepub_state, prepub_cid = prepub_pin.inspect_regular_child_identity(
+                        ".prepublish", tmp_cand / ".prepublish"
+                    )
+                    if prepub_state == "missing":
+                        pass
+                    elif prepub_state == "valid" and prepub_cid is not None:
+                        if not prepub_pin.delete_regular_child(".prepublish", expected_physical_id=prepub_cid):
+                            raise OSError("failed to clear prepublish marker")
+                    else:
+                        raise OSError("unsafe prepublish marker")
                 return True
 
             _LIVE_O9_STAGE_DIRS.add(cand)
