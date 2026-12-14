@@ -265,7 +265,7 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
         return
     try:
         with open_pinned_scratch_dir(stage_root) as root_pin:
-            if not root_pin.verify_path_matches(stage_root):
+            if not root_pin.verify_path_matches(stage_root) or not root_pin.acquire_run_lock():
                 return
             try:
                 entries = list(stage_root.iterdir())
@@ -305,11 +305,22 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                         pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
                         if pid_state == "valid":
                             _, pid_bytes = entry_pin.read_regular_child_verified(
-                                ".owner.pid", entry / ".owner.pid", max_bytes=64
+                                ".owner.pid", entry / ".owner.pid", max_bytes=256
                             )
                             try:
-                                raw_pid = pid_bytes.decode("utf-8").strip()
-                                if not raw_pid.isascii() or not raw_pid.isdigit() or (pid_val := int(raw_pid)) <= 0:
+                                lines = pid_bytes.decode("utf-8").splitlines()
+                                if len(lines) != 2:
+                                    if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                        return
+                                    continue
+                                raw_pid = lines[0].strip()
+                                bound_token = lines[1].strip()
+                                if (
+                                    not raw_pid.isascii()
+                                    or not raw_pid.isdigit()
+                                    or (pid_val := int(raw_pid)) <= 0
+                                    or bound_token != entry_pin.physical_id.token()
+                                ):
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
@@ -377,7 +388,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             with open_pinned_scratch_dir(tmp_cand) as tmp_pin:
                 if tmp_pin.physical_id != tmp_phys or not tmp_pin.verify_path_matches(tmp_cand):
                     raise OSError("unverified temp stage dir before owner write")
-                tmp_pin.create_exclusive_regular_child(".owner.pid", str(os.getpid()).encode("utf-8"))
+                tmp_pin.create_exclusive_regular_child(
+                    ".owner.pid", f"{os.getpid()}\n{tmp_phys.token()}\n".encode()
+                )
 
             def _before_stage_dir_replace() -> bool:
                 if (
