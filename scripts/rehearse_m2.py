@@ -2030,6 +2030,8 @@ def run_m2_rehearsal(
     os_ = os_adapters(clock=clock)
     mono = os_.monotonic if is_native else FakeMonotonicClock()
 
+    real_task_provenance: dict[str, JsonValue]
+    native_root_identities: dict[str, str]
     if is_native:
         if native_task_spec is None:
             raise NativeTaskSpecError("mode='native' requires an explicit NativeRealTaskSpec")
