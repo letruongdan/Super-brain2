@@ -1296,4 +1296,68 @@ Remediates the sole Important finding from `@sp4-codex` `#793` (`CODE_SHA=aced3f
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m03s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `aced3fd8fc8f0f6c1c45b45d898cb585668951b3`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`, `git_tree=020046aee4460b25aacf34bc4df8c3544122e1c7`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+### Stage-2 Codex `#797` / `#800` Remediation Addendum (2026-12-14)
+
+Remediates the two Important findings from `@sp4-codex` `#797` and refinements `#800` (`CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`).
+
+#### Finding 1 (`#797`): Platform-accurate wrapper executable basename, separator, and case semantics (`scripts/rehearse_m2.py`)
+1. **Invariant.** Executable identity during shell-wrapper unwrapping must apply the target platform's path separators, case sensitivity, `.exe` rules, and allowed-shell set rather than collapsing POSIX paths to Windows rules.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_unwrap_shell_command`, `_POSIX_ALLOWED_WRAPPERS`): **fixed here** — parameterized `is_windows: bool | None = None` (default `os.name == "nt"`). On Windows (`win=True`), uses `ntpath.basename(raw_exe).lower()`, optional `.exe` strip, and `_ALL_SHELL_WRAPPERS`; on POSIX (`win=False`), rejects any `\` in `raw_exe` fail-closed (`None`), extracts basename with `posixpath.basename(raw_exe)` preserving exact case, and restricts wrappers strictly to `{"bash", "sh", "pwsh"}` (never `.exe`, never `cmd`, never `Bash`).
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py`: checked remaining path/basename uses; no other shell-wrapper executable resolver exists (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — pure string parser.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store/revision state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript verification only.
+   - Lens 4 (Every path to the same invariant): `holds` — both Claude `Bash` and Codex `command_executions` invoke `_command_invokes_graphify` -> `_unwrap_shell_command`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous predicate.
+   - Lens 6 (Authority, identity and scope): `fixed here` — POSIX `'/tmp/not\bash'`, `/bin/Bash`, `/bin/BASH`, `/bin/bash.exe`, and `cmd` all fail closed instead of inheriting `bash`/`cmd` wrapper trust.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — backslash in POSIX wrapper path or unrecognized case/extension fails closed.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local transcript check only.
+   - Lens 9 (The world outside the daemon): `fixed here` — matches real Windows (`ntpath`, case-insensitive `.exe`) vs POSIX (`posixpath`, case-sensitive, literal `\`) loader semantics.
+   - Lens 10 (Evidence and oracles): `fixed here` — verified both `is_windows=False` and patched `os.name="posix"` accept `/bin/bash` and `/usr/bin/pwsh` while rejecting `'/tmp/not\bash'`, `Bash`, `BASH`, `bash.exe`, and `cmd`; killed isolated mutant `mutant2i_posix_backslash_or_case_exe` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and stream-d notes match `ntpath`/`posixpath` platform separation.
+
+#### Finding 2 (`#797`): Upfront control-character/newline rejection and `cmd.exe` double-quote-only unwrapping (`scripts/rehearse_m2.py`)
+1. **Invariant.** Command-evidence validation must reject control characters and line terminators before tokenizing shell switches, and unwrapping must never strip quotes a shell treats as literal characters.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_has_control_or_newline`, `_unwrap_shell_command`, `_command_invokes_graphify`, `_has_disallowed_shell_syntax`): **fixed here** — `_has_control_or_newline` rejects all ASCII control characters `ord(ch) < 32 or ord(ch) == 127` (`\r`, `\n`, `\t`, `\v`, `\f`, `\x00`) upfront at the top of BOTH `_command_invokes_graphify` and `_unwrap_shell_command` before `_split_leading_token`; `cmd` unwrapping checks `inner.startswith('"') and _is_single_outer_quoted(inner)` so single quotes `'...'` are never stripped on `cmd.exe`.
+   - `scripts/rehearse_m2.py` (`_POSIX_SHELLS`, `_PWSH_SHELLS`): both respect their shell's quote types (`'` / `"`), checked (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — pure validator.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no state persisted.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — stateless parser.
+   - Lens 4 (Every path to the same invariant): `fixed here` — control chars rejected at entry to both `_command_invokes_graphify` and `_unwrap_shell_command`, across both Claude and Codex transcript records.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous helper.
+   - Lens 6 (Authority, identity and scope): `holds` — newlines/tabs cannot smuggle an unused argument after a newline-terminated shell command.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — any `ord(ch) < 32` or `ord(ch) == 127` or `cmd /c '...'` fails closed immediately.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — `cmd.exe` treats single quotes literally (`cmd.exe /c 'graphify query x'` fails) and shell commands end at `\r`/`\n`.
+   - Lens 10 (Evidence and oracles): `fixed here` — verified `bash -c\n'...'`, `bash -c\t'...'`, `bash -c\x00'...'`, `pwsh -Command\r\n"..."`, and `cmd.exe /c 'graphify query x'` fail across both Claude and Codex paths while `cmd.exe /c "graphify query x"` and `cmd.exe /c graphify query x` pass; killed `mutant2j_cmd_single_quote_or_raw_newline` & `mutant2k_unwrap_allow_tab_control` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes consistently state zero control-char tolerance and `cmd` `"`-only unwrapping.
+
+#### Verification Receipts on Final Code Commit (`CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `59a7980e8742824e1380973b1ba34adb5be7c95e`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:094b0251632720859f038876f0d745d88620e0634d64ee526c4a789a4f87c88a`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 168.70s (0:02:48)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 163.74s (0:02:43)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 149.64s (0:02:29)`** (`rc=0`)
+- **Isolated `#769`–`#800` Live Call-Site Probe & Single-Fault Mutants (`18/18` killed `rc=1`, `8m44s`):**
+  - Unmodified Criterion 4 call-site: `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a273ed-bb04-72b6-8fcf-2565830a1217/delivery_id=01a273ed-bb0e-7ebe-a80b-95317af7898c`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#797`/`#800`): passes `cmd.exe /d /s /c "graphify query 'check_x'"`, POSIX `/bin/bash`, `/usr/bin/pwsh`; rejects `bash -c\t'...'`, `bash -c\x00'...'`, `pwsh -Command\r\n"..."`, `cmd.exe /c 'graphify query x'` (both transcript paths), POSIX `'/tmp/not\bash'`, `/bin/BASH`, `/bin/Bash`, `/bin/bash.exe`, and POSIX `cmd`.
+  - All `18/18` mutants killed (`rc=1`), including `#797`/`#800` mutants `mutant2i_posix_backslash_or_case_exe`, `mutant2j_cmd_single_quote_or_raw_newline`, and `mutant2k_unwrap_allow_tab_control`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `3m54s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `59a7980e8742824e1380973b1ba34adb5be7c95e`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=59a7980e8742824e1380973b1ba34adb5be7c95e`, `git_tree=75af77554331afba04884f5387ddfbac102b7f57`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
 
