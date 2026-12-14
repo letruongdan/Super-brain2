@@ -871,6 +871,72 @@ Native M2 execution must cryptographically bind Criterion 4 to a fresh `--epheme
 - **Live Windows Real-Checkout Native M2 Dry-Run (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
   - `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=20182460100da8c3693401dd58cdbdc0a2d0c4c6`, `git_tree=981b10d6ff68235a098f06152739831dc5460be`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#769`, `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`)
+
+### Findings Summary (`#769` F1-F5)
+
+1. **F1 (Criterion 4 Can Credit Failed Tool Calls):** `get_matches` and `out_matches` in `scripts/rehearse_m2.py` checked tool suffixes and `arguments` while ignoring `server`, `status`, `error`, `isError`/`is_error`, and tool result payloads (`ok`, `served_receipt_id`, `resources`).
+2. **F2 (Cleanup Can Destroy Intervening Edits):** `verify_pre_cleanup_checkout_state` ran only once before mutation loops, while per-retry operations did not re-verify `HEAD` / `HEAD^{tree}` or written-bootstrap-file SHA-256 digests (`expected_written_hashes`).
+3. **F3 (Journal Finalization Can Erase Recovery Mappings):** `fallback_journal_doc` returned only on normal exit from `_apply_native_bootstrap_with_journal`, and readable incomplete disk journals (`{"entries": []}`) replaced non-empty fallback recovery mappings instead of merging.
+4. **F4 (Ignored Python Sources Inside Submodules Unchecked):** `_check_submodule_cleanliness` checked submodule `git status` and `ls-files -v` but omitted `_find_ignored_harness_paths` inside initialized submodules.
+5. **F5 (Raw `RuntimeError` Traceback on Py 3.11 Symlink Loop):** On Python 3.11, `Path.resolve(strict=True)` raises `RuntimeError` on cyclic symlinks, which was absent from `NativeTaskSpecError` catch blocks in `scripts/_m2_helpers.py` and `scripts/rehearse_m2.py`.
+
+### 1. Invariant
+
+Native M2 validation, Criterion 4 invocation binding, per-retry checkout cleanup, recovery journal persistence, and submodule hygiene checks must fail closed on external edits, incomplete/failed tool calls, ignored submodule sources, and Python 3.11 cyclic-symlink `RuntimeError`s without discarding recovery mappings or emitting raw tracebacks.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Updated `_parse_codex_jsonl()` to capture `status` and updated `extract_codex_mcp_tool_payload()` to return `None` when `error is not None`, `status not in (None, "completed")`, or `isError`/`is_error` is `True`.
+  - Added `verify_repo_baseline_pinned()` re-checking root physical identity, `HEAD`, and `HEAD^{tree}` before every cleanup mutation, raising `NativeTaskSpecError` on drift or resolution failure.
+  - Updated `_check_submodule_cleanliness()` to recursively execute `_find_ignored_harness_paths(sub_dir, extra_paths=extra_harness_paths)` on every initialized `160000` gitlink submodule, and threaded `extra_harness_paths` from `_check_clean_git_tree_strict()`, `verify_pre_cleanup_checkout_state()`, and `verify_real_task_artifact()`.
+  - Added `RuntimeError` to every `Path.resolve` / stat / checkout inspection handler across `stat_root_identity_token()`, `_resolve_repo_relative_path()`, `_compute_repo_ground_truth()`, `_check_clean_git_tree_strict()`, `verify_repo_baseline_pinned()`, `verify_pre_cleanup_checkout_state()`, `_inspect_real_git_checkout()`, and `validate_native_real_task_spec()`.
+- **`scripts/rehearse_m2.py`:**
+  - Extracted `_verify_criterion4_vu_mcp_calls()` requiring `server == "superbrain"`, exact tool names (`prepare_task`, `get_artifact`, `record_outcome`), `error is None`, `status in (None, "completed")`, non-error `ok is True` payloads (`data.served_receipt_id == served_rid` and non-empty `data.resources` on `get_artifact`), and matching `SkillRef` `revision` + `digest` in `get_artifact` and `applied_refs`.
+  - Updated `_unlink_pinned_repo_artifact()` (both cleanup and all 9 mid-run `_unlink_pinned_for` calls) plus `_restore_target()` and `_prune_dir()` inside `_cleanup_native_repo_files()` to invoke `verify_repo_baseline_pinned()` inside every `_retry_fs_op` iteration, and added `expected_written_hashes` digest verification in `_restore_target()` so intervening external edits to bootstrap targets fail cleanup safely instead of being overwritten or unlinked (preserving legitimate host updates to `graphify-out/cache/last_query_stamp`).
+  - Added caller-owned `journal_state` and `written_hashes` updated before every directory/file mutation in `_apply_native_bootstrap_with_journal()`, and extracted `_merge_journal_recovery_state()` in `_cleanup_native_repo_files()` to union non-empty `repo_baselines`, `created_dirs`, `task_artifacts`, and `entries` across `fallback_journal_doc` and disk JSON.
+  - Added `RuntimeError` to `run_m2_rehearsal()`'s native checkout validation handler (outside the `sys.platform != "win32"` guard) so Python 3.11 symlink loops surface as sanitized `NativeTaskSpecError`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `_apply_native_bootstrap_with_journal` syncs `journal_state` (`repo_baselines`, `created_dirs`, `task_artifacts`, `entries`) before `_atomic_write_bytes` and before every file/directory write, and records `written_hashes` before `write_bytes`. |
+| 2 | Restore, rollback and migration rewind state | fixed here | `_merge_journal_recovery_state` unions non-empty mappings across `fallback_journal_doc` and on-disk JSON so incomplete (`entries: []`) or truncated disk journals never erase rollback records. |
+| 3 | Old binaries, old data, version fences | holds | New optional parameters on `_unlink_pinned_repo_artifact`, `_apply_native_bootstrap_with_journal`, and `_cleanup_native_repo_files` keep defaults backward-compatible; receipt schema `sp4-5-m2-receipt-v1` is unchanged. |
+| 4 | Every path to the same invariant | fixed here | Submodule cleanliness runs `_find_ignored_harness_paths` recursively across parent and nested submodules; `_unlink_pinned_for` pins `HEAD`/`HEAD^{tree}`/`root_identity` across all mid-run and cleanup unlink sites. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Per-retry `verify_repo_baseline_pinned` and `expected_written_hashes` checks inside `_retry_fs_op` detect concurrent commits, branch switches, or external bootstrap edits before mutating any file or directory. |
+| 6 | Authority, identity and scope | fixed here | `_verify_criterion4_vu_mcp_calls` binds `vu_run` solely to `server == "superbrain"` completed `ok: True` MCP tool calls matching `vu_task`, `vu_deliv`, `s_var_ref` `(skill_id, revision, digest)`, and `served_rid`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `extract_codex_mcp_tool_payload` returns `None` on `error`, non-`completed` `status`, or `isError`/`is_error`; cyclic-symlink `RuntimeError` (Py 3.11) converts to `NativeTaskSpecError` across all checkout resolution/validation callers. |
+| 8 | What actually left, and to whom | holds | All `NativeTaskSpecError` rejections exit `2` in `main()` with sanitized `reason=NativeTaskSpecError`, and live native E2E + docs notes preserve `0` secret/private-path leaks. |
+| 9 | The world outside the daemon | fixed here | `graphify-out/cache/last_query_stamp` remains excluded from `expected_written_hashes` edit-blocking (while still pinned to root/repo baseline) so legitimate host query stamps still restore/unlink cleanly. |
+| 10 | Evidence and oracles | fixed here | Verified on committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`: `v10` LF seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, `#769` behavioral guards + `5/5` killed mutants (`rc=1`), `23 passed` across Py `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `python -O`. |
+| 11 | The document agrees with itself | fixed here | Appended `#769` F1-F5 addendum and verification receipts matched directly to committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361` and the 3 `.verification/task9-seal.json` file digests. |
+
+### Verification Summary (`CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3f97814e` -> `{"ok": true}` (before & after).
+- **Changed `.verification/task9-seal.json` Files (strictly `3/334`):**
+  - `scripts/_m2_helpers.py`: `sha256:876097f02edef7275545772962592c81c97a8b387a5a659743df48e5672d891f`
+  - `scripts/rehearse_m2.py`: `sha256:4d77a4fabf886381169c29a48df6e680839d43a10236a832c61befe712bb843b`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 137.05s (0:02:17)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 137.58s (0:02:17)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 135.12s (0:02:15)`** (`rc=0`)
+- **Isolated `#769` Behavioral Guards & Single-Fault Mutants (`5/5` killed `rc=1`):**
+  - `ALL #769 GUARDS PASSED`: covers `vu_run` MCP `server`/`error`/`status`/`isError`/`get_artifact`+`record_outcome` payload verification, per-retry baseline drift & external `.mcp.json` edit preservation (plus host `graphify` stamp tolerance), partial-apply `journal_state` & incomplete disk journal merging, ignored `.py` under initialized submodule `src/`, and Py 3.11 `RuntimeError` symlink-loop `NativeTaskSpecError` wrapping.
+  - `mutant1_vu_skip_server_check`, `mutant2_cleanup_skip_written_hash`, `mutant3_journal_overwrite_with_disk`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`: **All `5/5` Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
+  - Verified on committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=de2c673f9dded2e64e2758f82c2eb0cbf2d71361`, `git_tree=0523ac9e33dbdde167c4edade40d3d5544328917`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
 
 
 
