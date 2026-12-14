@@ -623,7 +623,7 @@ def verify_m2_read_ack(
             errors.append("usage_read_mode_mismatch")
         if served_receipt_id is None or usage.get("served_receipt_id") != served_receipt_id:
             errors.append("usage_served_receipt_id_mismatch")
-        if usage.get("local_file_excluded") != 0:
+        if not _is_zero_int(usage.get("local_file_excluded")):
             errors.append("usage_local_file_excluded")
         cand_oid = usage.get("outcome_id")
         if not isinstance(cand_oid, str) or not cand_oid:
@@ -1612,7 +1612,7 @@ def _wait_for_latest_delivery(
 
 
 _SHELL_WRAPPER_RE = re.compile(
-    r'^\s*(?:"[^"]*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"|'
+    r'^\s*(?P<exe>"[^"]*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"|'
     r'(?:[^\s/\\]+[/\\])*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?)\s+'
     r'(?:(?:-[A-Za-z-]+(?:\s+[^\s-][^\s]*)?|/[A-Za-z]+)\s+)*'
     r'(?:-Command|-c|-lc|/c)\s+(.+?)\s*$',
@@ -1626,39 +1626,25 @@ _GRAPHIFY_CLI_SEGMENT_RE = re.compile(
     r'["\'](?:[^"\']*[/\\])?graphify(?:\.exe)?["\']|'
     r'(?:[^\s;&|]+[/\\])?graphify(?:\.exe)?)\s+(?:query|path|explain|update)(?:\s|$)'
 )
+_SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^")
 
 
-def _has_unquoted_shell_control(text: str) -> bool:
-    """Return True if ``text`` contains unquoted chaining/pipe/redirect/subshell/comment tokens or unbalanced quotes."""
+def _is_zero_int(val: Any) -> bool:
+    """Return True iff ``val`` is an explicit integer zero (rejecting ``bool``, ``float``, and ``str``)."""
+    return isinstance(val, int) and not isinstance(val, bool) and val == 0
+
+
+def _has_disallowed_shell_syntax(text: str) -> bool:
+    """Return True if ``text`` contains shell metacharacters, control chars, or unbalanced quotes."""
     quote: str | None = None
-    escaped = False
-    n = len(text)
-    for idx, ch in enumerate(text):
-        if escaped:
-            escaped = False
-            continue
-        if quote == '"':
-            if ch == "\\":
-                escaped = True
-            elif ch == '"':
+    for ch in text:
+        if ch in _SHELL_METACHARACTERS or (ord(ch) < 32 and ch != "\t") or ord(ch) == 127:
+            return True
+        if quote is not None:
+            if ch == quote:
                 quote = None
-            elif ch == "$" and idx + 1 < n and text[idx + 1] == "(":
-                return True
-            elif ch == "`":
-                return True
-            continue
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            continue
-        if ch in ('"', "'"):
+        elif ch in ('"', "'"):
             quote = ch
-        elif ch in (";", "|", "&", "<", ">", "`", "\r", "\n", "(", ")"):
-            return True
-        elif ch == "$" and idx + 1 < n and text[idx + 1] == "(":
-            return True
-        elif ch == "#" and (idx == 0 or text[idx - 1].isspace()):
-            return True
     return quote is not None
 
 
@@ -1669,18 +1655,21 @@ def _command_invokes_graphify(command: str) -> bool:
         return False
     wrapped = _SHELL_WRAPPER_RE.match(body)
     if wrapped is not None:
-        inner = wrapped.group(1).strip()
+        inner = wrapped.group(2).strip()
         if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
             inner = inner[1:-1]
-        body = re.sub(r"^\s*&\s+", "", inner, count=1).strip()
+        exe_lower = wrapped.group("exe").lower()
+        if "pwsh" in exe_lower or "powershell" in exe_lower:
+            inner = re.sub(r"^\s*&\s+", "", inner, count=1).strip()
+        body = inner
     if not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
         return False
-    return not _has_unquoted_shell_control(body)
+    return not _has_disallowed_shell_syntax(body)
 
 
 def _transcript_ran_graphify(res: Any) -> bool:
     """Return True iff host run succeeded and recorded an explicit non-error single ``graphify`` CLI invocation."""
-    if not isinstance(res, Mapping) or res.get("returncode") != 0:
+    if not isinstance(res, Mapping) or not _is_zero_int(res.get("returncode")):
         return False
     parsed = res.get("parsed")
     if not isinstance(parsed, Mapping):
@@ -1707,7 +1696,7 @@ def _transcript_ran_graphify(res: Any) -> bool:
     for ce in cast(list[Any], parsed.get("command_executions") or []):
         if (
             isinstance(ce, Mapping)
-            and ce.get("exit_code") == 0
+            and _is_zero_int(ce.get("exit_code"))
             and ce.get("status") == "completed"
             and _command_invokes_graphify(str(ce.get("command", "")))
         ):
