@@ -25,7 +25,6 @@ from superbrain.ports.os import PhysicalObjectId
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 _MAX_OWNER_PID = 0x7FFF_FFFF
 _HEX_DIGITS = frozenset("0123456789abcdef")
-_HEX_BYTE_VALS = frozenset(b"0123456789abcdef")
 _STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
 _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
@@ -59,10 +58,6 @@ def _entry_name_hash(entry_name: str) -> str:
 
 def _is_valid_sha256_digest(value: str) -> bool:
     return len(value) == 71 and value.startswith("sha256:") and all(ch in _HEX_DIGITS for ch in value[7:])
-
-
-def _is_valid_prepub_nonce(data: bytes) -> bool:
-    return len(data) == 32 and all(b in _HEX_BYTE_VALS for b in data)
 
 
 def _foreign_marker_name(entry_name: str) -> str:
@@ -285,10 +280,8 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                 entries = list(stage_root.iterdir())
             except OSError:
                 return
-            now_s = time.time()
             for entry in entries:
-                is_tmp = entry.name.startswith(".tmp-")
-                if not entry.name.startswith("res-") and not is_tmp:
+                if not entry.name.startswith("res-"):
                     continue
                 if entry in _LIVE_O9_STAGE_DIRS or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin):
                     continue
@@ -303,12 +296,6 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                         return
                     continue
-                if is_tmp:
-                    try:
-                        if (now_s - entry.lstat().st_mtime) < 60.0:
-                            continue
-                    except OSError:
-                        continue
                 owned_dead = False
                 try:
                     with open_pinned_scratch_dir(entry) as entry_pin:
@@ -316,15 +303,9 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
-                        prepub_state, prepub_cid = entry_pin.inspect_regular_child_identity(
-                            ".prepublish", entry / ".prepublish"
-                        )
+                        prepub_state, _ = entry_pin.inspect_regular_child_identity(".prepublish", entry / ".prepublish")
                         pub_state, _ = entry_pin.inspect_regular_child_identity(".published", entry / ".published")
-                        if is_tmp and (prepub_state != "valid" or prepub_cid is None or pub_state != "missing"):
-                            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                                return
-                            continue
-                        if not is_tmp and (prepub_state != "missing" or pub_state == "unsafe"):
+                        if prepub_state != "missing" or pub_state == "unsafe":
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
@@ -344,17 +325,13 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                                         bound_res_hash,
                                         bound_prepub_hash,
                                     ) = (line.strip() for line in lines)
-                                    expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
+                                    expected_name_hash = bound_res_hash
                                     invalid_name_hash = (
                                         not bound_tmp_hash
                                         or not bound_res_hash
                                         or bound_tmp_hash == bound_res_hash
                                         or not _is_valid_sha256_digest(bound_prepub_hash)
                                     )
-                                elif is_tmp:
-                                    if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                                        return
-                                    continue
                                 elif len(lines) == 5:
                                     (
                                         raw_pid,
@@ -369,13 +346,11 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                                         or not bound_res_hash
                                         or bound_tmp_hash == bound_res_hash
                                     )
-                                    bound_prepub_hash = ""
                                 elif len(lines) == 4:
                                     raw_pid, bound_dir_token, bound_root_token, expected_name_hash = (
                                         line.strip() for line in lines
                                     )
                                     invalid_name_hash = not expected_name_hash
-                                    bound_prepub_hash = ""
                                 else:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
@@ -393,23 +368,6 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
-                                if is_tmp:
-                                    try:
-                                        prepub_rphys, prepub_bytes = entry_pin.read_regular_child_verified(
-                                            ".prepublish", entry / ".prepublish", max_bytes=128
-                                        )
-                                    except (BrainError, OSError, ValueError):
-                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                                            return
-                                        continue
-                                    if (
-                                        prepub_rphys != prepub_cid
-                                        or not _is_valid_prepub_nonce(prepub_bytes)
-                                        or digest_bytes(prepub_bytes) != bound_prepub_hash
-                                    ):
-                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                                            return
-                                        continue
                                 try:
                                     owned_dead = not (pid_val != os.getpid() and pid_is_alive_os(pid_val))
                                 except (OverflowError, ValueError, OSError):
@@ -475,8 +433,6 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
         if tmp_phys is None or tmp_phys.is_link or not tmp_phys.is_dir or not is_valid_non_symlink_dir(tmp_cand):
             _record_foreign_stage_path_locked(tmp_cand)
             return None
-        prepub_nonce = secrets.token_hex(16).encode("ascii")
-        prepub_hash = digest_bytes(prepub_nonce)
         replaced = False
         try:
             with open_pinned_scratch_dir(tmp_cand) as tmp_pin:
@@ -484,13 +440,8 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     raise OSError("unverified temp stage dir before owner write")
                 tmp_pin.create_exclusive_regular_child(
                     ".owner.pid",
-                    (
-                        f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n"
-                        f"{_entry_name_hash(tmp_cand.name)}\n{_entry_name_hash(cand.name)}\n"
-                        f"{prepub_hash}\n"
-                    ).encode(),
+                    f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode(),
                 )
-                tmp_pin.create_exclusive_regular_child(".prepublish", prepub_nonce)
 
             def _before_stage_dir_replace() -> bool:
                 if (
@@ -502,19 +453,6 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     or is_reparse_or_symlink(cand)
                 ):
                     raise OSError("invalid or colliding stage dir")
-                with open_pinned_scratch_dir(tmp_cand) as prepub_pin:
-                    if prepub_pin.physical_id != tmp_phys or not prepub_pin.verify_path_matches(tmp_cand):
-                        raise OSError("unverified temp stage dir before prepublish clear")
-                    prepub_state, prepub_cid = prepub_pin.inspect_regular_child_identity(
-                        ".prepublish", tmp_cand / ".prepublish"
-                    )
-                    if prepub_state == "missing":
-                        pass
-                    elif prepub_state == "valid" and prepub_cid is not None:
-                        if not prepub_pin.delete_regular_child(".prepublish", expected_physical_id=prepub_cid):
-                            raise OSError("failed to clear prepublish marker")
-                    else:
-                        raise OSError("unsafe prepublish marker")
                 return True
 
             _LIVE_O9_STAGE_DIRS.add(cand)
@@ -539,23 +477,5 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
             _record_foreign_stage_path_locked(cand)
             return None
-        try:
-            with open_pinned_scratch_dir(cand) as cand_pin:
-                if cand_pin.physical_id != tmp_phys or not cand_pin.verify_path_matches(cand):
-                    raise OSError("unverified published stage dir before marker")
-                cand_pin.create_exclusive_regular_child(".published", b"1\n")
-        except BaseException as exc:
-            _LIVE_O9_STAGE_DIRS.discard(cand)
-            _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-            if (
-                is_reparse_or_symlink(cand)
-                or not is_valid_non_symlink_dir(cand)
-                or _safe_stat_dir_phys(cand) != tmp_phys
-                or not _delete_pinned_stage_dir(cand, tmp_phys)
-            ):
-                _record_foreign_stage_path_locked(cand)
-            if isinstance(exc, (BrainError, OSError)):
-                return None
-            raise
         _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
     return cand
