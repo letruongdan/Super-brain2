@@ -16102,21 +16102,29 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     stage_root_orphan = tmp_path / "stage_tmp_orphan"
     stage_root_orphan.mkdir()
     orphan_tmp: Path | None = None
+    real_delete_child = PinnedScratchDir.delete_regular_child
 
-    def _capture_tmp_abort(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_tmp_abort(
+        self: PinnedScratchDir,
+        name: str,
+        *,
+        expected_physical_id: PhysicalObjectId | None = None,
+    ) -> bool:
         nonlocal orphan_tmp
-        del dst
-        orphan_tmp = Path(src)
-        raise KeyboardInterrupt("simulated SIGKILL after .owner.pid")
+        if name == ".prepublish":
+            orphan_tmp = self.resolved_path
+            raise KeyboardInterrupt("simulated SIGKILL before publish")
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
 
     monkeypatch.setattr(os, "getpid", lambda: 999949)
-    monkeypatch.setattr(os, "replace", _capture_tmp_abort)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _capture_tmp_abort)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_orphan)
     monkeypatch.undo()
     assert orphan_tmp is not None and orphan_tmp.is_dir() and orphan_tmp.name.startswith(".tmp-")
     assert (orphan_tmp / ".owner.pid").is_file()
+    assert (orphan_tmp / ".prepublish").is_file()
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
     rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
     rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -16245,11 +16253,12 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Step 3Y RED oracle (#969): published stage moved back to captured .tmp-* & legacy 4-line res-* cleanup."""
+    """Step 3Y/3AB RED oracle (#969/#983): .prepublish gate, markerless 5-line, interrupted publish, & legacy 4-line."""
     import shutil
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
     from superbrain.adapters.os.physical_fs import stat_physical_identity
     from superbrain.ports.os import PhysicalObjectId
 
@@ -16257,6 +16266,8 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     old_ts = time.time() - 360.0
     real_replace = os.replace
     real_getpid = os.getpid
+    real_delete_child = PinnedScratchDir.delete_regular_child
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
     sub_code = (
         "import sys\n"
         "from pathlib import Path\n"
@@ -16286,6 +16297,60 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
         os.utime(cand, (old_ts, old_ts))
         return cand
 
+    def _seed_5line_stage(
+        root: Path,
+        name: str,
+        pid_str: str,
+        *,
+        extra_file: tuple[str, bytes] | None = None,
+        prepublish: bool = False,
+    ) -> Path:
+        d = root / name
+        d.mkdir()
+        root_phys = stat_physical_identity(root)
+        phys = stat_physical_identity(d)
+        assert root_phys is not None and phys is not None
+        if name.startswith(".tmp-"):
+            tmp_hash = _hash_exact_name(name)
+            res_hash = _hash_exact_name(f"res-{name.removeprefix('.tmp-')}")
+        else:
+            res_hash = _hash_exact_name(name)
+            tmp_hash = _hash_exact_name(f".tmp-{name.removeprefix('res-')}")
+        (d / ".owner.pid").write_text(
+            f"{pid_str}\n{phys.token()}\n{root_phys.token()}\n{tmp_hash}\n{res_hash}\n",
+            encoding="utf-8",
+        )
+        if prepublish:
+            (d / ".prepublish").write_bytes(b"1\n")
+        if extra_file is not None:
+            (d / extra_file[0]).write_bytes(extra_file[1])
+        os.utime(d, (old_ts, old_ts))
+        return d
+
+    # 0. Markerless 5-line 2af9b457 records (NO .prepublish, NO .published): res-* pruned, .tmp-* guarded.
+    stage_root_prev5 = tmp_path / "stage_prev5_markerless"
+    stage_root_prev5.mkdir()
+    prev5_res = _seed_5line_stage(stage_root_prev5, "res-999920-prev5ok", "999920")
+    prev5_tmp = _seed_5line_stage(
+        stage_root_prev5,
+        ".tmp-999921-prev5tmp",
+        "999921",
+        extra_file=("keep_prev5_tmp.txt", b"keep-prev5-tmp"),
+    )
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_prev5 = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_prev5)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_prev5.returncode == 0, f"prev5 subprocess failed rc={proc_prev5.returncode}\n{proc_prev5.stderr}"
+    assert not prev5_res.exists()
+    assert (prev5_tmp / "keep_prev5_tmp.txt").read_bytes() == b"keep-prev5-tmp"
+    assert (stage_root_prev5 / rs_mod._foreign_marker_name(prev5_tmp.name)).is_file()
+
     # A. Published stage moved back to its EXACT captured original .tmp-* path.
     stage_root_roundtrip = tmp_path / "stage_roundtrip_tmp"
     stage_root_roundtrip.mkdir()
@@ -16310,20 +16375,28 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
 
     orphan_rt: Path | None = None
 
-    def _capture_orphan_abort(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_orphan_abort(
+        self: PinnedScratchDir,
+        name: str,
+        *,
+        expected_physical_id: PhysicalObjectId | None = None,
+    ) -> bool:
         nonlocal orphan_rt
-        del dst
-        orphan_rt = Path(src)
-        raise KeyboardInterrupt("simulated SIGKILL before publish")
+        if name == ".prepublish":
+            orphan_rt = self.resolved_path
+            raise KeyboardInterrupt("simulated SIGKILL before publish")
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
 
     monkeypatch.setattr(os, "getpid", lambda: 999934)
     monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    monkeypatch.setattr(os, "replace", _capture_orphan_abort)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _capture_orphan_abort)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
     monkeypatch.undo()
     assert orphan_rt is not None and orphan_rt.is_dir() and orphan_rt.name.startswith(".tmp-")
+    assert (orphan_rt / ".owner.pid").is_file()
+    assert (orphan_rt / ".prepublish").is_file()
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
     rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
     os.utime(orphan_rt, (old_ts, old_ts))
@@ -16343,6 +16416,131 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     assert not stale_pub_rt.exists()
     assert (captured_tmp / "keep_roundtrip.txt").read_bytes() == b"keep-published-moved-back-to-tmp"
     assert (stage_root_roundtrip / rs_mod._foreign_marker_name(captured_tmp.name)).is_file()
+
+    # A2. Interrupted after os.replace(tmp_cand, cand) and BEFORE .published creation.
+    stage_root_int = tmp_path / "stage_interrupted_pub"
+    stage_root_int.mkdir()
+    captured_int_tmp: Path | None = None
+    interrupted_cand: Path | None = None
+
+    def _capture_int_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_int_tmp
+        captured_int_tmp = Path(src)
+        real_replace(src, dst)
+
+    def _capture_before_published(
+        self: PinnedScratchDir, name: str, data: bytes
+    ) -> tuple[Path, PhysicalObjectId]:
+        nonlocal interrupted_cand
+        if name == ".published":
+            interrupted_cand = self.resolved_path
+            raise KeyboardInterrupt("simulated SIGKILL before .published")
+        return real_create_child(self, name, data)
+
+    def _run_interrupted_publish(pid_int: int) -> tuple[Path, Path]:
+        nonlocal captured_int_tmp, interrupted_cand
+        captured_int_tmp = None
+        interrupted_cand = None
+        monkeypatch.setattr(os, "getpid", lambda: pid_int)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        monkeypatch.setattr(os, "replace", _capture_int_replace)
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _capture_before_published)
+        monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root_int)
+        monkeypatch.undo()
+        assert captured_int_tmp is not None and interrupted_cand is not None and interrupted_cand.is_dir()
+        assert not (interrupted_cand / ".prepublish").exists()
+        assert not (interrupted_cand / ".published").exists()
+        return captured_int_tmp, interrupted_cand
+
+    _, interrupted_res = _run_interrupted_publish(999922)
+    os.utime(interrupted_res, (old_ts, old_ts))
+    cap_tmp_int, cap_cand_int = _run_interrupted_publish(999923)
+    (cap_cand_int / "keep_int_tmp.txt").write_bytes(b"keep-interrupted-tmp")
+    shutil.move(str(cap_cand_int), str(cap_tmp_int))
+    os.utime(cap_tmp_int, (old_ts, old_ts))
+    rs_mod._LIVE_O9_STAGE_DIRS.clear()
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+
+    proc_int = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_int)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_int.returncode == 0, (
+        f"interrupted publish subprocess failed rc={proc_int.returncode}\n{proc_int.stderr}"
+    )
+    assert not interrupted_res.exists()
+    assert (cap_tmp_int / "keep_int_tmp.txt").read_bytes() == b"keep-interrupted-tmp"
+    assert (stage_root_int / rs_mod._foreign_marker_name(cap_tmp_int.name)).is_file()
+
+    # A3. Published .tmp-* with BOTH .published AND forged .prepublish (keeps m_no_published_marker_check killed).
+    stage_root_both = tmp_path / "stage_both_markers"
+    stage_root_both.mkdir()
+    captured_tmp2: Path | None = None
+
+    def _capture_and_replace2(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_tmp2
+        captured_tmp2 = Path(src)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "getpid", lambda: 999925)
+    monkeypatch.setattr(os, "replace", _capture_and_replace2)
+    published_cand2 = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_both)
+    monkeypatch.undo()
+    assert published_cand2 is not None and published_cand2.is_dir()
+    assert captured_tmp2 is not None and captured_tmp2.name.startswith(".tmp-")
+    assert (published_cand2 / ".published").is_file()
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(published_cand2)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(published_cand2, None)
+    (published_cand2 / ".prepublish").write_bytes(b"1\n")
+    (published_cand2 / "keep_both_markers.txt").write_bytes(b"keep-both-markers")
+    shutil.move(str(published_cand2), str(captured_tmp2))
+    os.utime(captured_tmp2, (old_ts, old_ts))
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_both = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_both)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_both.returncode == 0, f"both-markers subprocess failed rc={proc_both.returncode}\n{proc_both.stderr}"
+    assert (captured_tmp2 / "keep_both_markers.txt").read_bytes() == b"keep-both-markers"
+    assert (stage_root_both / rs_mod._foreign_marker_name(captured_tmp2.name)).is_file()
+
+    # A4. Unpublished res-* containing .prepublish (.tmp-* orphan moved to res-*).
+    stage_root_prepub_res = tmp_path / "stage_prepub_at_res"
+    stage_root_prepub_res.mkdir()
+    prepub_at_res = _seed_5line_stage(
+        stage_root_prepub_res,
+        "res-999924-prepubres",
+        "999924",
+        extra_file=("keep_prepub_at_res.txt", b"keep-prepub-at-res"),
+        prepublish=True,
+    )
+    prepub_ctrl = _prepare_dead_stage(stage_root_prepub_res, 999926)
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_prepub_res = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_prepub_res)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_prepub_res.returncode == 0, (
+        f"prepub-at-res subprocess failed rc={proc_prepub_res.returncode}\n{proc_prepub_res.stderr}"
+    )
+    assert not prepub_ctrl.exists()
+    assert (prepub_at_res / "keep_prepub_at_res.txt").read_bytes() == b"keep-prepub-at-res"
+    assert (stage_root_prepub_res / rs_mod._foreign_marker_name(prepub_at_res.name)).is_file()
 
     # B. Backward-compatible 4-line published .owner.pid records.
     stage_root_legacy4 = tmp_path / "stage_legacy4"
