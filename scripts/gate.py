@@ -678,6 +678,7 @@ def _order_bucket_for_io_stagger(shard_idx: int, group: list[str]) -> list[str]:
 
 TIMING_CONTRACT_PARALLEL_MAX = "parallel_max_per_worker_bounded_300s"
 _PARTITION_SPEC = re.compile(r"^([0-9]+)/([0-9]+)$")
+_PARTITION_SHARDS = 4
 
 
 def parse_partition(spec: str) -> tuple[int, int]:
@@ -710,7 +711,7 @@ def partition_files(collected_ids: Sequence[str], partition: tuple[int, int]) ->
     max2 = [0] * count
     ser_sums = [0] * count
     has_wheel = [False] * count
-    shards = max(1, default_pytest_shards())
+    shards = _PARTITION_SHARDS
 
     def score(idx: int, add_par: int, add_ser: int, add_wheel: bool) -> tuple[float, float, float, int]:
         setup_ms = _WHEEL_SETUP_COST_MS if (has_wheel[idx] or add_wheel) else 0
