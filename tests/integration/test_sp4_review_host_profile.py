@@ -15514,6 +15514,7 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc) is None
     monkeypatch.undo()
     assert captured_unc is not None and captured_unc.is_dir()
+    assert (stage_root_unc / rs_mod._foreign_marker_name(captured_unc.name)).is_file()
     unc_root_phys = stat_physical_identity(stage_root_unc)
     unc_phys = stat_physical_identity(captured_unc)
     assert unc_root_phys is not None and unc_phys is not None
@@ -15523,6 +15524,7 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         f"999988\n{unc_phys.token()}\n{unc_root_phys.token()}\n{unc_tmp_hash}\n{unc_res_hash}\n",
         encoding="utf-8",
     )
+    (captured_unc / ".prepublish").write_bytes(b"1\n")
     (captured_unc / "uncertain.txt").write_bytes(b"KEEP_UNCERTAIN")
     os.utime(captured_unc, (old_ts, old_ts))
     rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
