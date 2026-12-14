@@ -989,3 +989,29 @@ def test_f15_nested_posix_resource_paths_work_across_batch_merge_default_and_rej
         )
     finally:
         rt.close()
+
+
+_TRACKED_CLEANUP_STORES: list[Any] = []
+
+
+@pytest.mark.parametrize("phase", ("seed", "verify_cleaned"))
+def test_promotion_store_cleanup_prevents_fd_accumulation(phase: str) -> None:
+    """Verify conftest autouse teardown closes RuntimePromotionStore instances between tests."""
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    if phase == "seed":
+        _TRACKED_CLEANUP_STORES.clear()
+        s1, _ = sp4_fix.build_repo_xy_batch_dataset()
+        s2, _ = sp4_fix.build_repo_xy_batch_dataset()
+        _TRACKED_CLEANUP_STORES.extend((s1, s2))
+        assert s1 in sp4_fix._OPEN_STORES and s2 in sp4_fix._OPEN_STORES
+        assert not s1.rt.store.closed and not s2.rt.store.closed
+        return
+
+    assert len(_TRACKED_CLEANUP_STORES) == 2
+    for st in _TRACKED_CLEANUP_STORES:
+        assert st.rt.store.closed and st.rt.policy.closed
+        assert not st.root_dir.exists()
+    assert sp4_fix._OPEN_STORES == []
+    assert sp4_fix._CREATED_DIRS == []
+    _TRACKED_CLEANUP_STORES.clear()

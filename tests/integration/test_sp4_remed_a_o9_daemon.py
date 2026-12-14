@@ -213,6 +213,10 @@ def _seed_admitted_review_job(
     return rt, clock, cred, ws, job_id, spawn_log, wrong_spawn_log, rcpt
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
 def test_f01_default_daemon_wiring_spawns_once_for_valid_openrouter_profile(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -250,6 +254,10 @@ def test_f01_default_daemon_wiring_spawns_once_for_valid_openrouter_profile(
         rt2.close()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
 @pytest.mark.parametrize(
     "case",
     [
@@ -339,6 +347,10 @@ def test_f01_default_daemon_wiring_rejects_invalid_profiles_with_zero_spawns(
         rt.close()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
 def test_f02_side_by_side_executables_probe_pinned_exe_and_isolate_env_and_cwd(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -402,6 +414,10 @@ def test_f02_side_by_side_executables_probe_pinned_exe_and_isolate_env_and_cwd(
         rt.close()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
 @pytest.mark.parametrize("bad_case", ["version_mismatch", "missing_probe_evidence", "unparseable_version"])
 def test_f02_rejects_mismatched_version_or_missing_probe_evidence(
     trusted_tmp: Path,
@@ -540,6 +556,10 @@ def _make_direct_runner_and_fp(
     return runner, live_rcpt, live_fp
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
 def test_f03_guarded_runner_and_execute_op_enforce_input_dir_ownership(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,

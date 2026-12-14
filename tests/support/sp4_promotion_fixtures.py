@@ -8,6 +8,7 @@ policy, delivery, usage, merge, default-switch & dormant operations drive real `
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import shutil
@@ -138,18 +139,31 @@ from tests.support.inc2_transport import make_trusted_test_dir
 
 SP4_PROMOTION_SCOPE: Literal["runtime"] = "runtime"
 _OPEN_STORES: list[RuntimePromotionStore] = []
+_MODULE_STORES: list[RuntimePromotionStore] = []
 _CREATED_DIRS: list[Path] = []
 _DATASET_TEMPLATE_LOCK = threading.RLock()
 _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
 
 
-@atexit.register
-def _cleanup_runtime_stores() -> None:
+def cleanup_runtime_promotion_stores() -> None:
+    """Close per-test ``RuntimePromotionStore`` instances and delete their temp roots."""
     for st in list(_OPEN_STORES):
-        st.close()
+        with contextlib.suppress(Exception):
+            st.close()
+    _OPEN_STORES.clear()
     for path in list(_CREATED_DIRS):
         shutil.rmtree(path, ignore_errors=True)
+    _CREATED_DIRS.clear()
+
+
+@atexit.register
+def _cleanup_runtime_stores() -> None:
+    cleanup_runtime_promotion_stores()
+    for st in list(_MODULE_STORES):
+        with contextlib.suppress(Exception):
+            st.close()
+    _MODULE_STORES.clear()
 
 
 def check_project_content(
@@ -694,7 +708,22 @@ class RuntimePromotionStore:
             receipt_seq=self._receipt_seq,
         )
 
+    def retain_across_tests(self) -> None:
+        """Move store out of per-test ``cleanup_runtime_promotion_stores`` tracking for module fixtures."""
+        if self in _OPEN_STORES:
+            _OPEN_STORES.remove(self)
+        if self.root_dir in _CREATED_DIRS:
+            _CREATED_DIRS.remove(self.root_dir)
+        if self not in _MODULE_STORES:
+            _MODULE_STORES.append(self)
+
     def close(self) -> None:
+        if self in _OPEN_STORES:
+            _OPEN_STORES.remove(self)
+        if self in _MODULE_STORES:
+            _MODULE_STORES.remove(self)
+        if self.root_dir in _CREATED_DIRS:
+            _CREATED_DIRS.remove(self.root_dir)
         if not self._closed:
             self._closed = True
             self.rt.close()
@@ -2654,6 +2683,7 @@ __all__ = [
     "build_repo_xy_batch_dataset",
     "build_variant_merge_approval_message",
     "check_project_content",
+    "cleanup_runtime_promotion_stores",
     "clone_cached_promotion_dataset",
     "compute_skill_closure_digests",
     "compute_skill_version_digest",
