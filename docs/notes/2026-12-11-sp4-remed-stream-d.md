@@ -687,6 +687,68 @@ Native M2 execution must fail closed before seeding or directory creation unless
 - **Live Windows Real-Checkout Native M2 Dry-Run (`rehearse_m2 --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
   - O9 `claude-openrouter` verified `7/7` (`rcpt-sp4-o9-claude-openrouter-9b69e537`); M2 receipt `passed=true`, `receipt_kind="native"`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true` (`os_pid=15452`, `saw_prepare_before_kill=true`, `killed_while_alive=true`, `captured_events_count=21`, `branch_taken="skill_review_pending_fallback"`), `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`), `0` private-path/secret leaks.
 
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#763`, `CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`)
+
+### Findings Summary (`#763` F1-F5)
+
+1. **F1 (Criterion 4 Variant Self-Write Shortcut):** `_exercise_real_repo_variant_roundtrip` self-wrote expected `spec.artifact_rel_path` ground-truth JSON in native mode instead of executing the real Codex host against `s_var_ref`.
+2. **F2 (Mid-Run Baseline Drift & `python -O` Stripped `assert`s):** `verify_real_task_artifact` verified against live checkout truth without comparing against baseline `expected_truth`, and acceptance checks in `scripts/rehearse_m2.py` used bare `assert` statements stripped by `python -O`.
+3. **F3 (Bootstrap Cleanup, Journal, Retries, & Hardlink Safety):** Native bootstrap/artifact cleanup lacked pinned path/hardlink checks (`st_nlink <= 1`), durable rollback journal/backups, transient `OSError` retries, strict post-cleanup verification, and non-suppressed cleanup errors.
+4. **F4 (Git Env Spoofing, Shallow Clones, & Hidden Index Flags):** `_git_output` inherited caller `GIT_*` overrides, shallow clones were not rejected, and `git status` alone missed `--skip-worktree`, `--assume-unchanged`, and `status.showUntrackedFiles=no` bypasses.
+5. **F5 (CLI Uncaught Spec/Checkout Exceptions):** `main()` called `validate_native_real_task_spec` outside its `try ... except` guard, raising raw tracebacks instead of returning exit code `2` with sanitized stderr.
+
+### 1. Invariant
+
+Native M2 validation, agent execution, artifact verification, and checkout cleanup must enforce pinned non-hardlinked paths, clean non-shallow unspoofed git state, baseline-locked real-host verification that survives `python -O`, and non-suppressed journaled restoration with fail-closed sanitized CLI errors.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Added `_clean_git_env()` (strips inherited `GIT_*` overrides other than `GIT_EXEC_PATH`/`GIT_PYTHON_GIT_EXECUTABLE` and sets `GIT_TERMINAL_PROMPT=0` while preserving Windows system `core.autocrlf`) used by `_git_output()`.
+  - Hardened `_resolve_repo_relative_path()` and `_compute_repo_ground_truth()` (`pyproject.toml`, `uv.lock`) to check intermediate directory components, reject non-directory parents, reject hardlinks (`st_nlink > 1`), and reject shallow clones (`--is-shallow-repository != "false"` or `<git-dir>/shallow` present).
+  - Added `_check_clean_git_tree_strict()` running `git -c core.fsmonitor=false -c core.untrackedCache=false -c status.showUntrackedFiles=all -c status.ignoreSubmodules=none -c core.excludesfile= status --porcelain=v1 -uall` and `git ls-files -v` (every line must start with `"H "`, catching `--skip-worktree` `'S'` and `--assume-unchanged` `'h'`).
+  - Added optional `expected_truth: Mapping[str, Any] | None = None` baseline-drift validation to `verify_real_task_artifact()`.
+- **`scripts/rehearse_m2.py`:**
+  - Added `_require()`, `_unlink_pinned_repo_artifact()`, `_retry_fs_op()`, `_apply_native_bootstrap_with_journal()` (persists `work_dir/native_bootstrap_journal.json` + `work_dir/bootstrap_backups/` and snapshots existing `graphify-out/cache/last_query_stamp` cleanly when present), `_cleanup_native_repo_files()` (verifies pinned paths/links, retries transient `OSError`, never suppresses restore errors, verifies clean git trees via `_check_clean_git_tree_strict`, raises `RuntimeError` on dirty/failed restore), and `_deliveries_count_for_principal()`.
+  - Removed `_exercise_real_repo_variant_roundtrip`; converted Criteria 1a/1b/1e/2/3/4/5 and fallback acceptance `assert` checks to `_require(...)` (keeping runtime enforcement intact under `python -O`); updated native Criterion 4 to invoke real `run_codex_mcp_task` with `s_var_ref` against `repo_y`, verify `verify_real_task_artifact(..., expected_truth=exp_truth_y)`, and verify `verify_m2_read_ack` + delivery increments.
+  - Updated Criterion 3 local-control Codex prompt cleanly for `repo-local-control/check_ctrl.py` vs real-checkout `SKILL.md` control; added `bootstrap_cleanup_verified` to native gate & receipt; wrapped `main()` native spec loading/validation in `try ... except (OSError, ValueError, BrainError, subprocess.SubprocessError)` returning exit code `2` with `error=invalid_native_task_spec reason={type(exc).__name__}`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `_apply_native_bootstrap_with_journal` writes durable `bootstrap_backups/` + `native_bootstrap_journal.json` before modifying target files, and `finally:` runs `_cleanup_native_repo_files` raising `RuntimeError` if cleanup leaves dirty state or fails. |
+| 2 | Restore, rollback and migration rewind state | fixed here | Pre-existing tracked/bootstrap files (including `graphify-out/cache/last_query_stamp` when present) are restored byte-for-byte from `backups` and newly created bootstrap files/dirs are unlinked/pruned cleanly in reverse order, verified by `_check_clean_git_tree_strict`. |
+| 3 | Old binaries, old data, version fences | holds | Additive `bootstrap_cleanup_verified` receipt field preserves existing `sp4-5-m2-receipt-v1` schema keys and fixture provenance controls (`allow_fixture` boundary untouched). |
+| 4 | Every path to the same invariant | fixed here | Native Criteria 1a, 1b, 1e, and 4 all invoke real host runners (`run_claude_mcp_task` / `run_codex_mcp_task`), unlink stale artifacts before runs, pass `expected_truth` to `verify_real_task_artifact`, and enforce acceptance invariants via `_require` (active under `python -O`). |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `_retry_fs_op` retries bounded transient `OSError`s (`PermissionError`/sharing locks) during cleanup instead of suppressing errors, and `cleanup_native_fn` runs idempotently once across normal return and exception teardown. |
+| 6 | Authority, identity and scope | fixed here | `_resolve_repo_relative_path` validates every existing parent directory and target (`_is_symlink_or_reparse`, `is_dir()`, `st_nlink <= 1`, `is_relative_to`), and Criterion 4 binds delivery counts to `cred_codex_y.principal.principal_id`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Shallow clones, hardlinked targets, `GIT_*` overrides, `--skip-worktree`/`--assume-unchanged`/`showUntrackedFiles=no` dirtiness, baseline drift (`expected_truth`), `python -O` runs, and invalid CLI specs all fail closed (`ValueError` / `ok=False` / `RuntimeError` / CLI exit `2`). |
+| 8 | What actually left, and to whom | fixed here | CLI `main()` invalid-spec errors print only sanitized `error=invalid_native_task_spec reason={type(exc).__name__}`, and native receipts/docs scrub paths with `0` private-path or secret leaks. |
+| 9 | The world outside the daemon | fixed here | Preserves system/repo `core.autocrlf` while stripping inherited `GIT_*` env overrides and passing explicit `-c` flags (`core.fsmonitor=false`, `core.untrackedCache=false`, `status.showUntrackedFiles=all`, `status.ignoreSubmodules=none`, `core.excludesfile=`) + `git ls-files -v`. |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`: `v10` seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, `#763` behavioral guards + `6/6` killed mutants (`rc=1`), `23 passed` across Python `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` dry-run under `python -O` (`passed=true`, `bootstrap_cleanup_verified=true`, both clones strictly clean after E2E). |
+| 11 | The document agrees with itself | fixed here | Added `#763` F1-F5 addendum and exact verification receipts tied to `CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac` with `.verification/task9-seal.json` diff strictly limited to `scripts/_m2_helpers.py`, `scripts/rehearse_m2.py`, and `tests/integration/test_sp4_remed_d_m2.py`. |
+
+### Verification Summary (`CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `Success: no issues found in 366 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 180 files, 1176 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 142.48s (0:02:22)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 136.14s (0:02:16)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 134.36s (0:02:14)`** (`rc=0`)
+- **Isolated `#763` Behavioral Guards & Single-Fault Mutants (`6/6` killed `rc=1`):**
+  - `ALL_763_BEHAVIORAL_GUARDS_PASSED=True`: verifies `verify_real_task_artifact(..., expected_truth=...)` baseline drift rejection, `python -O` `_require` enforcement, journaled bootstrap + byte-exact restore + `RuntimeError` on dirty cleanup, hardlink rejection (`st_nlink > 1`), `--skip-worktree`, `--assume-unchanged`, `status.showUntrackedFiles=no`, `GIT_DIR` env override stripping, shallow clone rejection, and sanitized CLI exit code `2`.
+  - `M1_verify_artifact_field_check_bypass`, `M2_root_commits_disjoint_bypass`, `M3_expected_truth_drift_bypass`, `M4_ls_files_v_hidden_flag_bypass`, `M5_native_require_spec_bypass`, `M6_require_noop_under_O`: **All `6/6` Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 Dry-Run (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
+  - Verified on exact code bytes of `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`: `passed=true`, `receipt_kind="native"`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean via `git status --porcelain=v1 -uall` & `git ls-files -v` post-run (`0` leaks).
+
+
 
 
 
