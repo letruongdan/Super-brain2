@@ -2440,7 +2440,7 @@ def _run_m2_rehearsal_inner(
                 and vu_ev["delivery"]["task_id"] == vu_task
                 and vu_ev.get("served") is not None
                 and vu_ev.get("read_ack") is not None
-                and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["id"]
+                and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["served_receipt_id"]
                 and vu_ev["read_ack"]["task_id"] == vu_task,
                 f"Criterion 4 delivery/task binding mismatch: {vu_ev}",
             )
