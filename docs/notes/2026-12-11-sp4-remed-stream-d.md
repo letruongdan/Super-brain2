@@ -1359,5 +1359,69 @@ Remediates the two Important findings from `@sp4-codex` `#797` and refinements `
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `3m54s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `59a7980e8742824e1380973b1ba34adb5be7c95e`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=59a7980e8742824e1380973b1ba34adb5be7c95e`, `git_tree=75af77554331afba04884f5387ddfbac102b7f57`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+### Stage-2 Codex `#803` Remediation Addendum (2026-12-14)
+
+Remediates the two Important findings from `@sp4-codex` `#803` (`CODE_SHA=7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`).
+
+#### Finding 1 (`#803`): Strict `cmd.exe` double-quote-only launcher grammar (`scripts/rehearse_m2.py`)
+1. **Invariant.** Both wrapper unwrapping and the final launcher matcher must enforce the executing shell's quoting rules rather than accepting single-quoted executables on shells that treat single quotes as literal characters.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_build_graphify_cli_re`, `_GRAPHIFY_CLI_SEGMENT_RE`, `_GRAPHIFY_CLI_CMD_RE`, `_unwrap_shell_command`): **fixed here** — parameterized shared `_build_graphify_cli_re(allow_single_quote_launcher=..., allow_env_prefix=...)`; `cmd` `/c` validation runs `_GRAPHIFY_CLI_CMD_RE` (`allow_single_quote_launcher=False, allow_env_prefix=False`), rejecting `'graphify'`, `'graphify.exe'`, `'python' -m graphify`, `'python.exe' -m graphify`, and `FOO=1` prefixes both directly and after `/s /c "..."` unwrapping, while permitting `cmd.exe /c "graphify query 'check_x'"` (literal single-quoted query arg).
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py`: checked remaining `_unwrap_shell_command` branches (`_POSIX_SHELLS`, `_PWSH_SHELLS`); both shells treat `'...'` as real quoting (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless command predicate.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store/revision state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript check only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — both Claude `Bash` and Codex `command_executions` route through `_command_invokes_graphify` -> `_unwrap_shell_command` -> `_GRAPHIFY_CLI_CMD_RE`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous matcher.
+   - Lens 6 (Authority, identity and scope): `fixed here` — single-quoted launcher names (`'graphify'`, `'graphify.exe'`, `'python'`) and `FOO=1` prefixes cannot masquerade as valid `cmd.exe` invocations.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — any invalid `cmd` launcher fails `_GRAPHIFY_CLI_CMD_RE` -> returns `None` -> `False`.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local transcript validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — aligns with Windows `cmd.exe` quoting (only `"` quotes executables; `'` is literal).
+   - Lens 10 (Evidence and oracles): `fixed here` — positive controls (`cmd.exe /d /s /c "graphify query 'check_x'"`, `"python -m graphify query check_x"`, `"C:\...\graphify.exe" query check_x`) pass while `'graphify'`, `'graphify.exe'`, `'python'`, `"'graphify' ..."`, `"'python.exe' ..."`, and `FOO=1` fail across both transcript paths; killed `mutant2l_cmd_single_quote_launcher` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes reflect shell-accurate `cmd.exe` launcher quoting.
+
+#### Finding 2 (`#803`): Reject all non-ASCII whitespace and enforce exact ASCII spaces (`scripts/rehearse_m2.py`)
+1. **Invariant.** Command tokenization and matching must recognize only exact ASCII space (`' '`) as an unquoted word separator and fail closed on any control character or non-ASCII whitespace character.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_has_control_or_newline`, `_split_leading_token`, `_unwrap_shell_command`, `_command_invokes_graphify`, `_build_graphify_cli_re`): **fixed here** — `_has_control_or_newline` rejects `ord(ch) < 32 or ord(ch) == 127 or (ch.isspace() and ch != " ")` (`\u00a0`, `\u0085`, `\u2028`, `\t`, `\r`, `\n`, `\x00`) upfront in both `_command_invokes_graphify` and `_unwrap_shell_command`; `_split_leading_token` and `.strip(" ")` use literal `" "` instead of `.strip()`/`.isspace()`/`.split(None)`; `_build_graphify_cli_re` uses literal `" "` and `re.ASCII`.
+   - `scripts/_m2_helpers.py`: checked for command tokenizers; none exist (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless string predicate.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no state persisted.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript check only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — Python `.strip()`, `.lstrip()`, `.split(None)`, `.isspace()`, and regex `\s` eliminated in favor of explicit `' '` + `re.ASCII` + upfront rejection across both Claude and Codex paths.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous helper.
+   - Lens 6 (Authority, identity and scope): `holds` — non-ASCII whitespace cannot create mismatched token boundaries between validator and shell.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — `\u00a0`, `\u0085`, `\u2028`, `\t`, `\x00` fail closed everywhere in raw command or quoted args.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — POSIX/Windows shells treat `\u00a0`/`\u0085`/`\u2028` as literal bytes/characters rather than argument delimiters.
+   - Lens 10 (Evidence and oracles): `fixed here` — rejects `bash -c\u00a0'...'`, `bash -c\u0085'...'`, `bash -c\u2028'...'`, `graphify\u00a0query x`, `graphify query\u2028x`, `graphify query "x\ty"`, `graphify query "x\u00a0y"`; killed `mutant2k_unwrap_allow_tab_or_unicode_space` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes consistently enforce ASCII space (`' '`) token separation.
+
+#### Verification Receipts on Final Code Commit (`CODE_SHA=7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:f93fe0caf78323d10fe9c33a39930999065513496c5c43f746629cb4d51de77f`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 176.40s (0:02:56)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 140.77s (0:02:20)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 136.95s (0:02:16)`** (`rc=0`)
+- **Isolated `#769`–`#803` Live Call-Site Probe & Single-Fault Mutants (`19/19` killed `rc=1`, `7m15s`):**
+  - Unmodified Criterion 4 call-site: `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a27409-6968-75dd-87ed-88abe0d51557/delivery_id=01a27409-6970-7870-bae3-d8f914a5c8c2`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#803`): passes `cmd.exe /d /s /c "graphify query 'check_x'"`, `"python -m graphify query check_x"`, `"C:\...\graphify.exe" query check_x`; rejects `cmd.exe /c 'graphify' query x`, `'graphify.exe'`, `'python' -m graphify`, `cmd.exe /d /s /c "'graphify' query x"`, `cmd.exe /c FOO=1 graphify query x`, `bash -c\u00a0'...'`, `\u0085`, `\u2028`, `graphify\u00a0query x`, `graphify query "x\ty"`, `graphify query "x\u00a0y"`.
+  - All `19/19` mutants killed (`rc=1`), including `#803` mutants `mutant2k_unwrap_allow_tab_or_unicode_space` and `mutant2l_cmd_single_quote_launcher`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m29s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`, `git_tree=49c92abfed0773559705354a5d91e493e82441ca`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
 
 
