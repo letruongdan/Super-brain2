@@ -1123,6 +1123,68 @@ Cleanup may attribute `graphify-out/cache/last_query_stamp` updates to the rehea
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
   - Verified on committed `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=3f8d68ab3927a83882b5b537fbf42cda90045555`, `git_tree=701142d3a3960a25fb969e7b1bd6b12d12690db1`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#786`, `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`)
+
+> **Commit Note:** All code changes, tests, genuine live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+
+### Findings Summary (`#786` F2)
+
+1. **F2 (`scripts/rehearse_m2.py` — `_command_invokes_graphify` / `_transcript_ran_graphify` Chained/Masked Shell Commands & Missing `is_error`):** `_command_invokes_graphify` split commands on shell separators (allowing `false && graphify query example; true` and `graphify query x; true`), `_parse_claude_stream_json` coerced missing/`None` `is_error` via `bool(...)`, and Codex `status in (None, "completed")` permitted absent `status`.
+
+### 1. Invariant
+
+`last_query_stamp` adoption requires a single direct `graphify (query|path|explain|update)` command (after at most one outer shell wrapper) with zero unquoted chaining/control operators and explicit non-error status (`is_error is False` for Claude, `exit_code == 0` and `status == "completed"` for Codex), under the documented single-writer checkout boundary during `[t_start, t_end]`.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Updated `_extract_claude_stream_event_fields()` (`tool_results`) and `_parse_claude_stream_json()` (`tool_results`) to preserve `block.get("is_error")` verbatim instead of coercing missing/`None` to `False` via `bool(...)`. Checked all sibling callers (`_ArmKillOnPrepareStream`: `not block.get("is_error")`, `run_claude_kill_mid_task`: `r.get("is_error")`) — both preserve exact semantics.
+- **`scripts/rehearse_m2.py`:**
+  - Added `_has_unquoted_shell_control()` tracking single/double quotes and backslash escapes to reject any unquoted `;`, `|`, `&`, `<`, `>`, `` ` ``, `\r`, `\n`, `(`, `)`, `$(` (including `$()`/`\`` inside double quotes), unquoted `#` comments, or unbalanced quotes, while still allowing quoted punctuation inside query strings.
+  - Updated `_command_invokes_graphify()` to strip at most one outer shell wrapper (`pwsh`/`powershell`/`cmd`/`bash`/`sh`), remove at most one leading PowerShell `& `, match `_GRAPHIFY_CLI_SEGMENT_RE` against the whole body without splitting on separators, and reject when `_has_unquoted_shell_control(body)` is True.
+  - Tightened `_transcript_ran_graphify()` to enforce `tr.get("is_error") is False` (Claude) and `ce.get("exit_code") == 0 and ce.get("status") == "completed"` (Codex).
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Aborted/masked commands fail `_transcript_ran_graphify`, leaving pre-step `written_hashes` intact. |
+| 2 | Restore, rollback and migration rewind state | holds | Only clean pre-existing/absent stamps updated by verified single-command zero-exit `graphify` CLI runs are restored; external edits/deletions still fail cleanup safely. |
+| 3 | Old binaries, old data, version fences | fixed here | Rejected absent `status=None` on Codex `command_execution` and missing/`None` `is_error` on Claude `tool_result` (no legacy `None` coercion). |
+| 4 | Every path to the same invariant | fixed here | Both Claude (`_extract_claude_stream_event_fields` -> `_parse_claude_stream_json` -> `tr.get("is_error") is False`) and Codex (`ce.get("exit_code") == 0 and ce.get("status") == "completed"`) share `_command_invokes_graphify` / `_has_unquoted_shell_control`. |
+| 5 | Concurrency, shutdown and cutoffs | holds | Documented single-writer OS checkout boundary holds during `[t_start - 2.0, t_end + 2.0]` host subprocess window; unquoted background `&` and subshells are rejected. |
+| 6 | Authority, identity and scope | fixed here | Eliminates masked conditional/sequential command spoofing (`false && graphify ...; true`, `graphify ...; true`, `graphify ... | cat`, inline `#` comments, unclosed quotes). |
+| 7 | Fail closed at limits and on the unknown | fixed here | Missing/`None` `is_error`, missing/`None` `status`, unbalanced quotes, and unquoted shell operators all return `False` from `_transcript_ran_graphify`. |
+| 8 | What actually left, and to whom | holds | Native M2 receipts and docs addendum preserve `0` private-path or secret leaks. |
+| 9 | The world outside the daemon | fixed here | Supports Windows `powershell`/`pwsh -NoLogo -NoProfile -NonInteractive -Command "& '...\graphify.exe' query '...'"` and quoted query punctuation while failing closed on nested wrappers or chained shell commands. |
+| 10 | Evidence and oracles | fixed here | Verified on committed `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`: `v10` seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, Test `2f` covering all `#786` variants + `11/11` killed mutants (`rc=1`), `23 passed` across Py `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `python -O`. |
+| 11 | The document agrees with itself | fixed here | Added `#786` addendum matched directly to committed `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`, exact live Criterion 4 call-site line `scripts/rehearse_m2.py:3141`, and exact `.verification/task9-seal.json` file digests. |
+
+### Verification Summary (`CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3f97814e` -> `{"ok": true}` (before & after).
+- **Changed `.verification/task9-seal.json` Files (strictly `3/334`):**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:7cfdc3830c60f399a6e784dd13bcd76c74ea19fd89fb2bbffc9f1fe88f958d5a`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 146.39s (0:02:26)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 142.26s (0:02:22)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 132.94s (0:02:12)`** (`rc=0`)
+- **Isolated `#769`/`#771`/`#773`/`#778`/`#786` Live Call-Site Probe & Single-Fault Mutants (`11/11` killed `rc=1`):**
+  - Unmodified Criterion 4 call-site (`test_finding1_live_callsite_through_rehearse_inner`, `scripts/rehearse_m2.py:3141` `vu_ok, vu_errs = _verify_criterion4_vu_invocation_and_receipts(...)`): bound `vu_calls` reaches Criterion 5 (`REACHED_C5_AFTER_C4`), while empty `vu_calls=[]` with valid DB rows fails with `AssertionError: Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a27387-dd30-7d51-890e-0caf126b0954/delivery_id=01a27387-dd39-73fe-b65e-e6f6cbeea0a5`.
+  - `mutant1b_live_callsite_skip_verify_criterion4` (skipping `_verify_criterion4_vu_invocation_and_receipts` at `scripts/rehearse_m2.py:3141`): **Killed (`rc=1`)** in `test_finding1_live_callsite_through_rehearse_inner` (`MUTANT1B_STDERR_TAIL`: `raise AssertionError( | f"Bypassed live Criterion 4 call site to Criterion 5 ({exc})" | ) from exc | AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#786`): proves quoted separators inside query string (`True`), rejects missing/`None` `is_error` in `_parse_claude_stream_json`, rejects absent/`"failed"` Codex `status`, rejects `false && graphify query example; true`, `graphify query x; true`, `graphify query x | cat`, `graphify query x # inline comment`, and `graphify query $(whoami)`.
+  - Remaining `10/10` mutants (`mutant1_vu_skip_server_check`, `mutant2_cleanup_skip_written_hash`, `mutant2b_cleanup_missing_recreate`, `mutant2c_artifact_skip_ownership_unlink`, `mutant2d_graphify_echo_or_failed_cmd_adopted`, `mutant3_journal_overwrite_with_disk`, `mutant3b_journal_unhashable_malformed_crash`, `mutant3c_fallback_absent_overridden`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`): **All Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
+  - Verified on committed `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=19189ea42df578192c8114056b67b32f649866a7`, `git_tree=65867f27b01fb59e87a8792e88fdfa9e2c096173`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
 
 
 
