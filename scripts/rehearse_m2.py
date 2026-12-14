@@ -1126,6 +1126,15 @@ def _merge_journal_recovery_state(
                 return False
         return True
 
+    def _is_complete_entry(rec: Mapping[str, JsonValue]) -> bool:
+        if rec.get("pre_existed") is False:
+            return rec.get("orig_sha256") is None and rec.get("backup_rel") is None
+        return (
+            rec.get("pre_existed") is True
+            and isinstance(rec.get("orig_sha256"), str)
+            and isinstance(rec.get("backup_rel"), str)
+        )
+
     def _merge_records(field: str, *, prefer_backup: bool = False) -> list[JsonValue]:
         by_key: dict[tuple[int, str], dict[str, JsonValue]] = {}
         order: list[tuple[int, str]] = []
@@ -1151,16 +1160,8 @@ def _merge_journal_recovery_state(
                 if rec_key not in by_key:
                     by_key[rec_key] = rec
                     order.append(rec_key)
-                elif prefer_backup:
-                    cur = by_key[rec_key]
-                    cur_complete = isinstance(cur.get("orig_sha256"), str) and (
-                        cur.get("pre_existed") is not True or isinstance(cur.get("backup_rel"), str)
-                    )
-                    new_complete = isinstance(rec.get("orig_sha256"), str) and (
-                        rec.get("pre_existed") is not True or isinstance(rec.get("backup_rel"), str)
-                    )
-                    if not cur_complete and new_complete:
-                        by_key[rec_key] = rec
+                elif prefer_backup and not _is_complete_entry(by_key[rec_key]) and _is_complete_entry(rec):
+                    by_key[rec_key] = rec
         return [by_key[k] for k in order]
 
     merged: dict[str, JsonValue] = {
@@ -1970,10 +1971,31 @@ def _run_m2_rehearsal_inner(
         )
 
     def _record_artifact_ownership(rdir: Path, art_rel: str, art_res: Mapping[str, Any]) -> None:
-        if owned_artifact_digests is not None and isinstance(art_res.get("artifact_sha256"), str):
+        if (
+            owned_artifact_digests is not None
+            and art_res.get("ok") is True
+            and isinstance(art_res.get("artifact_sha256"), str)
+        ):
             owned_artifact_digests[(rdir, art_rel)] = str(art_res["artifact_sha256"])
 
+    def _transcript_ran_graphify(res: Any) -> bool:
+        if not isinstance(res, Mapping) or res.get("returncode") != 0:
+            return False
+        parsed = res.get("parsed")
+        if not isinstance(parsed, Mapping):
+            return False
+        for tu in cast(list[Any], parsed.get("tool_uses") or []):
+            if isinstance(tu, Mapping) and tu.get("name") == "Bash":
+                inp = tu.get("input")
+                if isinstance(inp, Mapping) and "graphify" in str(inp.get("command", "")):
+                    return True
+        for ce in cast(list[Any], parsed.get("command_executions") or []):
+            if isinstance(ce, Mapping) and "graphify" in str(ce.get("command", "")):
+                return True
+        return False
+
     def _run_host_artifact_step(rdir: Path, role: str, art_rel: str | None, fn: Any) -> Any:
+        _ = art_rel
         stamp_rel = "graphify-out/cache/last_query_stamp"
         stamp_key = (rdir, stamp_rel)
         rid = (expected_root_identities or {}).get(role)
@@ -1988,43 +2010,26 @@ def _run_m2_rehearsal_inner(
                     stamp_pre_clean = not sp.exists()
                 elif sp.exists() and sp.is_file():
                     stamp_pre_clean = digest_bytes(sp.read_bytes()) == exp_s
-        try:
-            try:
-                res = fn()
-            except BaseException:
-                if art_rel is not None and owned_artifact_digests is not None:
-                    with contextlib.suppress(OSError, ValueError):
-                        _, cand = _resolve_repo_relative_path(
-                            rdir, art_rel, field_name="artifact_rel_path", os_=os_, expected_root_identity=rid
-                        )
-                        if cand.exists() and cand.is_file():
-                            owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
-                raise
-            if (
-                art_rel is not None
-                and owned_artifact_digests is not None
-                and isinstance(res, Mapping)
-                and res.get("returncode", 0) != 0
-            ):
-                with contextlib.suppress(OSError, ValueError):
-                    _, cand = _resolve_repo_relative_path(
-                        rdir, art_rel, field_name="artifact_rel_path", os_=os_, expected_root_identity=rid
-                    )
-                    if cand.exists() and cand.is_file():
-                        owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
-            return res
-        finally:
-            if stamp_pre_clean and written_hashes is not None:
-                with contextlib.suppress(OSError, ValueError, UnicodeDecodeError):
-                    _, sp_after = _resolve_repo_relative_path(
-                        rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
-                    )
-                    if sp_after.exists() and sp_after.is_file():
-                        raw_stamp = sp_after.read_bytes()
-                        if len(raw_stamp) <= 64:
-                            parsed_ts = float(raw_stamp.decode("ascii").strip())
-                            if 0.0 < parsed_ts < 1e12:
-                                written_hashes[stamp_key] = digest_bytes(raw_stamp)
+        t_start = time.time()
+        res = fn()
+        t_end = time.time()
+        if (
+            stamp_pre_clean
+            and written_hashes is not None
+            and (rdir / "graphify-out" / "graph.json").exists()
+            and _transcript_ran_graphify(res)
+        ):
+            with contextlib.suppress(OSError, ValueError, UnicodeDecodeError):
+                _, sp_after = _resolve_repo_relative_path(
+                    rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
+                )
+                if sp_after.exists() and sp_after.is_file():
+                    raw_stamp = sp_after.read_bytes()
+                    if len(raw_stamp) <= 64:
+                        parsed_ts = float(raw_stamp.decode("ascii").strip())
+                        if t_start - 2.0 <= parsed_ts <= t_end + 2.0:
+                            written_hashes[stamp_key] = digest_bytes(raw_stamp)
+        return res
 
     c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
     x_dig = compute_harness_config_digest("codex", repo_x, os_)

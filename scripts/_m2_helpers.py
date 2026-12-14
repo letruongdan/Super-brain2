@@ -740,6 +740,7 @@ def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
 def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
     """Extract MCP tool calls, command executions, and final message from Codex --json."""
     mcp_calls: list[dict[str, Any]] = []
+    command_executions: list[dict[str, Any]] = []
     agent_messages: list[str] = []
     thread_id = ""
     for raw in stdout_text.splitlines():
@@ -767,9 +768,22 @@ def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
                         "error": item.get("error"),
                     }
                 )
+            elif item.get("type") == "command_execution":
+                command_executions.append(
+                    {
+                        "command": item.get("command"),
+                        "status": item.get("status"),
+                        "exit_code": item.get("exit_code"),
+                    }
+                )
             elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                 agent_messages.append(item["text"])
-    return {"thread_id": thread_id, "mcp_calls": mcp_calls, "agent_messages": agent_messages}
+    return {
+        "thread_id": thread_id,
+        "mcp_calls": mcp_calls,
+        "command_executions": command_executions,
+        "agent_messages": agent_messages,
+    }
 
 
 def extract_codex_mcp_tool_payload(call: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -844,6 +858,8 @@ def _build_claude_mcp_cmd(
         str(claude_exe),
         "--settings",
         str(settings_path),
+        "--setting-sources",
+        "local",
         "--strict-mcp-config",
         "--mcp-config",
         str(mcp_cfg),
