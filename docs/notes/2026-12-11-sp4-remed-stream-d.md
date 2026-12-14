@@ -1251,3 +1251,49 @@ Remediates the two Important findings from `@sp4-codex` `#789` (`CODE_SHA=064b6b
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `3m53s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `064b6b55a8fb1f07ef46f8d258e2f78445706b13`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=064b6b55a8fb1f07ef46f8d258e2f78445706b13`, `git_tree=ab310bb0174c8aa5bbe2b5916cad105477901668`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+### Stage-2 Codex `#793` Remediation Addendum (2026-12-14)
+
+Remediates the sole Important finding from `@sp4-codex` `#793` (`CODE_SHA=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`).
+
+#### Finding 1 (`#793`): Strict shell-wrapper parsing by exact executable stem and single command switch (`scripts/rehearse_m2.py`)
+1. **Invariant.** Wrapper command unwrapping must identify a shell strictly by its executable stem and advance strictly through known non-command flags up to the first command switch, enforcing that shell's exact script-argument semantics rather than arbitrary prefix matching or path substring checks.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_unwrap_shell_command`, `_split_leading_token`, `_is_single_outer_quoted`, `_command_invokes_graphify`): **fixed here** — replaced `_SHELL_WRAPPER_RE` and `"pwsh" in exe_lower` substring check with deterministic token/flag parsing keyed on exact `shell_stem` (`{"pwsh", "powershell"}`, `{"bash", "sh"}`, `{"cmd"}`). Unrecognized wrappers return `body` unchanged; POSIX (`bash`/`sh`) accepts only `_POSIX_NOARG_FLAGS` up to the first `-c`/`-lc`/combined-single-letter-ending-in-`c` switch and requires a single outer-quoted script (`_is_single_outer_quoted`); PowerShell (`pwsh`/`powershell`) accepts only `_PWSH_NOARG_FLAGS` / `-ExecutionPolicy <policy>` up to the first `-Command`/`-c` switch and is the only wrapper stripping leading `& `; `cmd` accepts only `_CMD_NOARG_FLAGS` up to the first `/c` switch.
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py`: searched all occurrences of `pwsh|powershell|bash|cmd` via `rg -n`; no other shell-wrapper unwrapper exists (`_build_claude_mcp_cmd`, `_run_codex`, and `AUTHORITY_ASK_COMMANDS` use direct argv lists or probe fixture constants) (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless command-string parser.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store/revision state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — harness transcript validation only.
+   - Lens 4 (Every path to the same invariant): `holds` — both Claude `Bash` `tool_uses` and Codex `command_executions` invoke `_command_invokes_graphify` -> `_unwrap_shell_command`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `holds` — simplified away the regex wrapper pattern (`_SHELL_WRAPPER_RE`) after repeated regex findings in favor of an explicit flag/stem state machine.
+   - Lens 6 (Authority, identity and scope): `fixed here` — executable identity checked by exact stem (`exe_name.removesuffix(".exe")`), never parent-directory or executable-prefix substrings (`"/tmp/pwsh/bash"`, `"not-bash.exe"`).
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — unknown flags, repeated switches (`bash -c true -c ...`, `pwsh -Command true -Command ...`, `cmd /c true /c ...`), and unquoted or multi-token `bash -c` scripts (`bash -c 'graphify' query x`, `bash -c 'graphify query x' 'y'`) all fail closed (`None` -> `False`).
+   - Lens 8 (What actually left, and to whom): `not applicable` — local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — honors POSIX `sh`/`bash -c <script> [$0 ...]` single-script-argument rules, PowerShell `&` call operator / single outer-quoted `-Command`, and `cmd.exe /c` switch behavior without conflating them.
+   - Lens 10 (Evidence and oracles): `fixed here` — positive controls (`"/tmp/pwsh/bash" -lc 'graphify query "check_x"'`, `cmd.exe /d /s /c "graphify query 'check_x'"`, `pwsh -NoProfile -ExecutionPolicy Bypass -Command "& 'graphify.exe' query 'check_x'"`) pass while all `#793` adversarial wrappers fail; killed `15/15` isolated mutants (`mutant2g_pwsh_parent_dir_bypass` & `mutant2h_bash_single_quoted_script_bypass`, `rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docs/notes and docstrings reflect exact executable-stem wrapper unwrapping across `scripts/rehearse_m2.py`.
+
+#### Verification Receipts on Final Code Commit (`CODE_SHA=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `aced3fd8fc8f0f6c1c45b45d898cb585668951b3`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:cc7d5e93c1ba08bedfe46921b8cdc3639b7b5719fd920cb8f9cb99df08bb33fd`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 178.06s (0:02:58)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 181.84s (0:03:01)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 171.64s (0:02:51)`** (`rc=0`)
+- **Isolated `#769`–`#793` Live Call-Site Probe & Single-Fault Mutants (`15/15` killed `rc=1`, `6m15s`):**
+  - Unmodified Criterion 4 call-site: `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a273ba-8184-71f0-a3be-e7f6504d12a2/delivery_id=01a273ba-818c-7eb3-80d0-b9b013ec9b62`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#793`): positive controls (`"/tmp/pwsh/bash" -lc 'graphify query "check_x"'`, `cmd.exe /d /s /c "graphify query 'check_x'"`, `pwsh -NoProfile -ExecutionPolicy Bypass -Command "& 'graphify.exe' query 'check_x'"`) pass; rejects `bash -c true -c 'graphify query x'`, `bash -c 'true' -c 'graphify query x'`, `bash -c 'graphify' query x`, `bash -c 'graphify query' 'x'`, `bash -c 'graphify query x' 'y'`, `bash -c "graphify query" "x"`, `pwsh -Command true -Command "graphify query x"`, `pwsh -NoProfile -Command "graphify" query x`, `cmd.exe /c true /c "graphify query x"`, `"/tmp/pwsh/bash" -c "& graphify query x"`, `"not-bash.exe" -c 'graphify query x'`.
+  - All `15/15` mutants killed (`rc=1`), including `#793` mutants `mutant2g_pwsh_parent_dir_bypass` and `mutant2h_bash_single_quoted_script_bypass`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m03s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `aced3fd8fc8f0f6c1c45b45d898cb585668951b3`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`, `git_tree=020046aee4460b25aacf34bc4df8c3544122e1c7`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
