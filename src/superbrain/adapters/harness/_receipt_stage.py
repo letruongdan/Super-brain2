@@ -24,6 +24,8 @@ from superbrain.ports.os import PhysicalObjectId
 
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 _MAX_OWNER_PID = 0x7FFF_FFFF
+_HEX_DIGITS = frozenset("0123456789abcdef")
+_HEX_BYTE_VALS = frozenset(b"0123456789abcdef")
 _STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
 _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
@@ -53,6 +55,14 @@ def _is_valid_entry_basename(entry_name: str) -> bool:
 
 def _entry_name_hash(entry_name: str) -> str:
     return digest_bytes(os.fsencode(entry_name)).removeprefix("sha256:")[:32]
+
+
+def _is_valid_sha256_digest(value: str) -> bool:
+    return len(value) == 71 and value.startswith("sha256:") and all(ch in _HEX_DIGITS for ch in value[7:])
+
+
+def _is_valid_prepub_nonce(data: bytes) -> bool:
+    return len(data) == 32 and all(b in _HEX_BYTE_VALS for b in data)
 
 
 def _foreign_marker_name(entry_name: str) -> str:
@@ -306,9 +316,11 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
-                        prepub_state, _ = entry_pin.inspect_regular_child_identity(".prepublish", entry / ".prepublish")
+                        prepub_state, prepub_cid = entry_pin.inspect_regular_child_identity(
+                            ".prepublish", entry / ".prepublish"
+                        )
                         pub_state, _ = entry_pin.inspect_regular_child_identity(".published", entry / ".published")
-                        if is_tmp and (prepub_state != "valid" or pub_state != "missing"):
+                        if is_tmp and (prepub_state != "valid" or prepub_cid is None or pub_state != "missing"):
                             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                 return
                             continue
@@ -323,7 +335,27 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                             )
                             try:
                                 lines = pid_bytes.decode("utf-8").splitlines()
-                                if len(lines) == 5:
+                                if len(lines) == 6:
+                                    (
+                                        raw_pid,
+                                        bound_dir_token,
+                                        bound_root_token,
+                                        bound_tmp_hash,
+                                        bound_res_hash,
+                                        bound_prepub_hash,
+                                    ) = (line.strip() for line in lines)
+                                    expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
+                                    invalid_name_hash = (
+                                        not bound_tmp_hash
+                                        or not bound_res_hash
+                                        or bound_tmp_hash == bound_res_hash
+                                        or not _is_valid_sha256_digest(bound_prepub_hash)
+                                    )
+                                elif is_tmp:
+                                    if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                        return
+                                    continue
+                                elif len(lines) == 5:
                                     (
                                         raw_pid,
                                         bound_dir_token,
@@ -331,21 +363,19 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                                         bound_tmp_hash,
                                         bound_res_hash,
                                     ) = (line.strip() for line in lines)
-                                    expected_name_hash = bound_tmp_hash if is_tmp else bound_res_hash
+                                    expected_name_hash = bound_res_hash
                                     invalid_name_hash = (
                                         not bound_tmp_hash
                                         or not bound_res_hash
                                         or bound_tmp_hash == bound_res_hash
                                     )
+                                    bound_prepub_hash = ""
                                 elif len(lines) == 4:
-                                    if is_tmp:
-                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                                            return
-                                        continue
                                     raw_pid, bound_dir_token, bound_root_token, expected_name_hash = (
                                         line.strip() for line in lines
                                     )
                                     invalid_name_hash = not expected_name_hash
+                                    bound_prepub_hash = ""
                                 else:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
@@ -363,6 +393,23 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
+                                if is_tmp:
+                                    try:
+                                        prepub_rphys, prepub_bytes = entry_pin.read_regular_child_verified(
+                                            ".prepublish", entry / ".prepublish", max_bytes=128
+                                        )
+                                    except (BrainError, OSError, ValueError):
+                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                            return
+                                        continue
+                                    if (
+                                        prepub_rphys != prepub_cid
+                                        or not _is_valid_prepub_nonce(prepub_bytes)
+                                        or digest_bytes(prepub_bytes) != bound_prepub_hash
+                                    ):
+                                        if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                            return
+                                        continue
                                 try:
                                     owned_dead = not (pid_val != os.getpid() and pid_is_alive_os(pid_val))
                                 except (OverflowError, ValueError, OSError):
@@ -428,6 +475,8 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
         if tmp_phys is None or tmp_phys.is_link or not tmp_phys.is_dir or not is_valid_non_symlink_dir(tmp_cand):
             _record_foreign_stage_path_locked(tmp_cand)
             return None
+        prepub_nonce = secrets.token_hex(16).encode("ascii")
+        prepub_hash = digest_bytes(prepub_nonce)
         replaced = False
         try:
             with open_pinned_scratch_dir(tmp_cand) as tmp_pin:
@@ -438,9 +487,10 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     (
                         f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n"
                         f"{_entry_name_hash(tmp_cand.name)}\n{_entry_name_hash(cand.name)}\n"
+                        f"{prepub_hash}\n"
                     ).encode(),
                 )
-                tmp_pin.create_exclusive_regular_child(".prepublish", b"1\n")
+                tmp_pin.create_exclusive_regular_child(".prepublish", prepub_nonce)
 
             def _before_stage_dir_replace() -> bool:
                 if (
