@@ -809,6 +809,69 @@ Native M2 execution must cryptographically bind Criterion 4 variant use to varia
 - **Live Windows Real-Checkout Native M2 Dry-Run (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
   - `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=4b08750478da96fc0b77b957a6448ba9983442fb`, `git_tree=7507dbf770b1f8bd421d88b626b7390bd20382fa`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+## Stage-2 Codex `#767` Findings 1-6 Addendum (`CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`)
+
+### Findings Summary (`#767`)
+
+1. **Finding 1 (`Criterion 4` direct invocation binding & non-authoring marker):** `var_prompt` previously contained `variant_marker`, and DB-only delivery selection did not verify `vu_run` itself issued `prepare_task`, `get_artifact`, and `record_outcome` for that `delivery_id`/`task_id`.
+2. **Finding 2/3 (`Pre-cleanup baseline/root pinning before disk mutation`):** `_cleanup_native_repo_files` previously mutated paths before checking `HEAD`/`HEAD^{tree}`, and per-retry path checks did not pin physical root directory identity via `stat_physical_identity`.
+3. **Finding 2/3 (`-z` porcelain & rename source/destination checks):** `verify_real_task_artifact` previously split porcelain text on ` -> ` keeping only destination and missed non-ASCII / quoted filenames or staged renames from tracked files into allowed outputs.
+4. **Finding 3 (`Journal failure preservation & initially absent graphify stamp`):** Corrupted-journal fallback previously started from `{}` (losing backup mappings) and did not record `graphify-out/cache/last_query_stamp` intent when initially absent.
+5. **Finding 4 (`Ignored subdirectories under src/ & submodules`):** `status --ignored=matching` could collapse an ignored `src/` directory into `dir/`, and hidden index flags inside submodules escaped checks.
+6. **Finding 5 (`Complete second-pass NativeTaskSpecError wrapping`):** `_compute_repo_ground_truth`, `_inspect_real_git_checkout`, `load_native_real_task_spec`, and `run_m2_rehearsal` needed complete exception translation (`TOMLDecodeError`, `UnicodeDecodeError`, `OSError`, `CalledProcessError`) into `NativeTaskSpecError`.
+
+### 1. Invariant
+
+Native M2 execution must cryptographically bind Criterion 4 to a fresh `--ephemeral` apply invocation reading a marker added after authoring, validate physical root identity and baseline `HEAD`/`HEAD^{tree}` BEFORE mutating or cleaning checkouts, reject NUL-parsed renames, ignored subtrees, and submodule flags fail-closed, preserve complete journal intent across errors, and translate every checkout/spec failure into `NativeTaskSpecError`.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Updated `_parse_codex_jsonl` to capture `result` on `mcp_tool_call` items and added `extract_codex_mcp_tool_payload`.
+  - Fixed `_stat_phys_id` (`os_.physical.stat_physical_identity` with fallback adapter) used by both `_is_symlink_or_reparse` and `stat_root_identity_token`; added `expected_root_identity` checks to `_resolve_repo_relative_path`, `_inspect_real_git_checkout`, and `_check_clean_git_tree_strict`.
+  - Added `_git_output_bytes`, `_parse_porcelain_z` (NUL-delimited, preserves both `path1` and `path2` on renames/copies), `_check_submodule_cleanliness` (`160000` gitlinks recursive check), and `verify_pre_cleanup_checkout_state`; updated `_find_ignored_harness_paths` to use `git ls-files -z -o -i --exclude-standard` so files beneath ignored `src/` subdirectories are enumerated individually; updated `verify_real_task_artifact` to reject any `R`/`C` porcelain entry and check both paths.
+  - Wrapped `_compute_repo_ground_truth` (`TOMLDecodeError`/`UnicodeDecodeError`/`OSError`/`CalledProcessError`), `_inspect_real_git_checkout`, `_check_clean_git_tree_strict`, and `load_native_real_task_spec` cleanly in `NativeTaskSpecError`.
+- **`scripts/rehearse_m2.py`:**
+  - Updated `_unlink_pinned_repo_artifact`, `_resolve_repo_dir_for_prune`, `_apply_native_bootstrap_with_journal`, and `_cleanup_native_repo_files`: `_apply_native_bootstrap_with_journal` records `graphify-out/cache/last_query_stamp` intent (`pre_existed: True/False`) for both repos, returns `(allowed_temp_rels, last_journal_doc)`, and revalidates `expected_root_identity` per write retry; `_cleanup_native_repo_files` runs `verify_pre_cleanup_checkout_state` BEFORE mutating either repo (skipping mutation on drifted/blocked repos), passes `expected_root_identity` per retry, and seeds journal updates from `fallback_journal_doc` if the journal file is unreadable/corrupt.
+  - Updated Criterion 4 (`var_prompt` omits `variant_marker`; driver applies server-side `skill_patch` to embed `variant_marker` post-authoring; `vu_run` runs `--ephemeral` without `variant_marker` or schema keys and is verified directly via `vu_run["parsed"]["mcp_calls"]` `prepare_task` result -> `vu_task`/`vu_deliv`, `get_artifact` -> `id`/`skill_id` + rev, and `record_outcome` -> `vu_deliv`/`vu_task`/`served_receipt_id`).
+  - Wrapped `run_m2_rehearsal` native validation block in `NativeTaskSpecError`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `_apply_native_bootstrap_with_journal` records `graphify-out/cache/last_query_stamp` even when `pre_existed=False`, persists every step atomically, and `_cleanup_native_repo_files` restores from `fallback_journal_doc` if the on-disk journal was corrupted or half-written. |
+| 2 | Restore, rollback and migration rewind state | fixed here | `_cleanup_native_repo_files` checks `verify_pre_cleanup_checkout_state` (root physical identity, `HEAD`, `HEAD^{tree}`, authorized owned paths) BEFORE unlinking or overwriting any file on disk. |
+| 3 | Old binaries, old data, version fences | holds | Additive `"result"` in `_parse_codex_jsonl` and `expected_root_identity` defaults preserve existing callers and fixture parity (`23 passed`). |
+| 4 | Every path to the same invariant | fixed here | `extract_codex_mcp_tool_payload`, `_parse_porcelain_z`, `_find_ignored_harness_paths` (`ls-files -z -o -i`), `_check_submodule_cleanliness`, and `NativeTaskSpecError` wrapping cover admission, artifact verification, and post-cleanup uniformly. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | `_unlink_pinned_repo_artifact`, `_apply_native_bootstrap_with_journal`, and `_cleanup_native_repo_files` re-pin physical root identity (`stat_root_identity_token`), ancestors, and leaf on every `_retry_fs_op` iteration. |
+| 6 | Authority, identity and scope | fixed here | `var_prompt` never contains `variant_marker` (added via post-authoring `skill_patch`), and `vu_run`'s own JSONL `mcp_calls` trace is verified against `vu_task`, `vu_deliv`, `s_var_ref`, and `served_receipt_id`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Staged renames (`R`/`C`), NUL-quoted/` -> ` names, ignored `src/` subdirs, dirty submodules, root directory swaps, branch switches before cleanup, corrupted journals, and `TOMLDecodeError`/`UnicodeDecodeError` all fail closed (`NativeTaskSpecError` / `ok=False` / `RuntimeError`). |
+| 8 | What actually left, and to whom | fixed here | All second-pass ground-truth/checkout errors normalize to `NativeTaskSpecError` caught in `main()` emitting sanitized `error=invalid_native_task_spec reason=NativeTaskSpecError` (`exit 2`, `0` path leaks). |
+| 9 | The world outside the daemon | fixed here | `_stat_phys_id` binds `os_.physical.stat_physical_identity` (fixing earlier `os_.fs` no-op check) on Win32 volume/object IDs, and `git -z` handles arbitrary OS filename encodings without shell/C-escape mangling. |
+| 10 | Evidence and oracles | fixed here | Verified on `CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`: `v10` seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, `#767` behavioral guards + `6/6` killed mutants (`rc=1`), `23 passed` across Python `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `-O` (`passed=true`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, both clones clean). |
+| 11 | The document agrees with itself | fixed here | Recorded `#767` Findings 1-6 addendum and exact verification receipts tied to `CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`. |
+
+### Verification Summary (`CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `Success: no issues found in 366 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 180 files, 1176 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 137.42s (0:02:17)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 137.58s (0:02:17)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 140.10s (0:02:20)`** (`rc=0`)
+- **Isolated `#767` Behavioral Guards & Single-Fault Mutants (`6/6` killed `rc=1`):**
+  - `ALL_767_BEHAVIORAL_GUARDS_PASSED=True`: verifies `extract_codex_mcp_tool_payload`, staged rename rejection & NUL-parsed non-ASCII/` -> ` handling, ignored `src/` subdir `.py` rejection, corrupted journal `fallback_journal_doc` + absent `graphify` stamp removal, pre-cleanup drift refusal without file mutation, root directory swap rejection (`expected_root_identity`), and invalid UTF-8/TOML `NativeTaskSpecError` translation.
+  - `M767_1_rename_source_side_bypass`, `M767_2_pre_cleanup_identity_bypass`, `M767_3_root_identity_swap_bypass`, `M767_4_corrupt_journal_fallback_bypass`, `M767_5_ignored_src_subtree_bypass`, `M767_6_toml_decode_raw_traceback_bypass`: **All `6/6` Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 Dry-Run (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
+  - `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=20182460100da8c3693401dd58cdbdc0a2d0c4c6`, `git_tree=981b10d6ff68235a098f06152739831dc5460be`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
 
 
 
