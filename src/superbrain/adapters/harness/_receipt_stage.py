@@ -40,19 +40,77 @@ def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
         return None
 
 
-def _record_foreign_stage_path_locked(target_dir: Path) -> None:
-    if target_dir.exists() or is_reparse_or_symlink(target_dir):
-        _PROTECTED_FOREIGN_STAGE_PATHS.add(_norm_stage_path(target_dir))
+def _foreign_marker_name(entry_name: str) -> str:
+    return f".foreign-{digest_bytes(os.path.normcase(entry_name).encode('utf-8')).removeprefix('sha256:')[:32]}.guard"
 
 
-def _is_protected_foreign_stage_path_locked(entry: Path) -> bool:
+def _persist_foreign_marker_locked(
+    stage_root: Path,
+    entry_name: str,
+    *,
+    root_pin: PinnedScratchDir | None = None,
+) -> None:
+    if not entry_name or entry_name in {".", ".."} or "/" in entry_name or "\\" in entry_name:
+        return
+    marker_name = _foreign_marker_name(entry_name)
+    marker_path = stage_root / marker_name
+    try:
+        if root_pin is not None:
+            if not root_pin.verify_path_matches(stage_root):
+                return
+            state, _ = root_pin.inspect_regular_child_identity(marker_name, marker_path)
+            if state == "missing":
+                root_pin.create_exclusive_regular_child(marker_name, b"protected\n")
+            return
+        if not is_valid_non_symlink_dir(stage_root):
+            return
+        with open_pinned_scratch_dir(stage_root) as opened_pin:
+            if not opened_pin.verify_path_matches(stage_root):
+                return
+            state, _ = opened_pin.inspect_regular_child_identity(marker_name, marker_path)
+            if state == "missing":
+                opened_pin.create_exclusive_regular_child(marker_name, b"protected\n")
+    except (BrainError, OSError):
+        return
+
+
+def _record_foreign_stage_path_locked(
+    target_dir: Path,
+    *,
+    root_pin: PinnedScratchDir | None = None,
+) -> None:
+    _PROTECTED_FOREIGN_STAGE_PATHS.add(_norm_stage_path(target_dir))
+    _persist_foreign_marker_locked(target_dir.parent, target_dir.name, root_pin=root_pin)
+
+
+def _is_protected_foreign_stage_path_locked(
+    entry: Path,
+    *,
+    root_pin: PinnedScratchDir | None = None,
+) -> bool:
     key = _norm_stage_path(entry)
-    if key not in _PROTECTED_FOREIGN_STAGE_PATHS:
-        return False
-    if not entry.exists() and not is_reparse_or_symlink(entry):
-        _PROTECTED_FOREIGN_STAGE_PATHS.discard(key)
-        return False
-    return True
+    if key in _PROTECTED_FOREIGN_STAGE_PATHS:
+        return True
+    marker_name = _foreign_marker_name(entry.name)
+    marker_path = entry.parent / marker_name
+    try:
+        if root_pin is not None:
+            if not root_pin.verify_path_matches(entry.parent):
+                return True
+            state, _ = root_pin.inspect_regular_child_identity(marker_name, marker_path)
+        else:
+            if not is_valid_non_symlink_dir(entry.parent):
+                return True
+            with open_pinned_scratch_dir(entry.parent) as opened_pin:
+                if not opened_pin.verify_path_matches(entry.parent):
+                    return True
+                state, _ = opened_pin.inspect_regular_child_identity(marker_name, marker_path)
+    except (BrainError, OSError):
+        return True
+    if state != "missing":
+        _PROTECTED_FOREIGN_STAGE_PATHS.add(key)
+        return True
+    return False
 
 
 def _delete_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
@@ -186,62 +244,76 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
     if not is_valid_non_symlink_dir(stage_root):
         return
     try:
-        entries = list(stage_root.iterdir())
-    except OSError:
-        return
-    now_s = time.time()
-    for entry in entries:
-        is_tmp = entry.name.startswith(".tmp-")
-        if (
-            entry in _LIVE_O9_STAGE_DIRS
-            or _is_protected_foreign_stage_path_locked(entry)
-            or (not entry.name.startswith("res-") and not is_tmp)
-            or is_reparse_or_symlink(entry)
-            or not entry.is_dir()
-        ):
-            continue
-        entry_phys = _safe_stat_dir_phys(entry)
-        if entry_phys is None or entry_phys.is_link or not entry_phys.is_dir:
-            continue
-        if is_tmp:
+        with open_pinned_scratch_dir(stage_root) as root_pin:
+            if not root_pin.verify_path_matches(stage_root):
+                return
             try:
-                if (now_s - entry.lstat().st_mtime) < 60.0:
-                    continue
+                entries = list(stage_root.iterdir())
             except OSError:
-                continue
-        alive = False
-        try:
-            with open_pinned_scratch_dir(entry) as entry_pin:
-                if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
+                return
+            now_s = time.time()
+            for entry in entries:
+                is_tmp = entry.name.startswith(".tmp-")
+                if not entry.name.startswith("res-") and not is_tmp:
                     continue
-                pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
-                if pid_state == "valid":
-                    _, pid_bytes = entry_pin.read_regular_child_verified(
-                        ".owner.pid", entry / ".owner.pid", max_bytes=64
-                    )
-                    try:
-                        pid_val = int(pid_bytes.decode("utf-8").strip())
-                        alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
-                    except (UnicodeDecodeError, ValueError):
-                        alive = False
-                elif pid_state == "unsafe":
+                if entry in _LIVE_O9_STAGE_DIRS or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin):
                     continue
-                elif not is_tmp:
+                if is_reparse_or_symlink(entry):
+                    _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+                    continue
+                if not entry.is_dir():
+                    continue
+                entry_phys = _safe_stat_dir_phys(entry)
+                if entry_phys is None or entry_phys.is_link or not entry_phys.is_dir:
+                    _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+                    continue
+                if is_tmp:
                     try:
-                        alive = (now_s - entry.lstat().st_mtime) < 60.0
+                        if (now_s - entry.lstat().st_mtime) < 60.0:
+                            continue
                     except OSError:
-                        alive = False
-        except (BrainError, OSError):
-            continue
-        if (
-            not alive
-            and entry not in _LIVE_O9_STAGE_DIRS
-            and not _is_protected_foreign_stage_path_locked(entry)
-            and is_valid_non_symlink_dir(entry)
-            and _safe_stat_dir_phys(entry) == entry_phys
-        ):
-            if not _delete_pinned_stage_dir(entry, entry_phys):
-                _record_foreign_stage_path_locked(entry)
+                        continue
+                alive = False
+                try:
+                    with open_pinned_scratch_dir(entry) as entry_pin:
+                        if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
+                            _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+                            continue
+                        pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
+                        if pid_state == "valid":
+                            _, pid_bytes = entry_pin.read_regular_child_verified(
+                                ".owner.pid", entry / ".owner.pid", max_bytes=64
+                            )
+                            try:
+                                pid_val = int(pid_bytes.decode("utf-8").strip())
+                                alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
+                            except (UnicodeDecodeError, ValueError):
+                                alive = False
+                        elif pid_state == "unsafe":
+                            _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+                            continue
+                        elif not is_tmp:
+                            try:
+                                alive = (now_s - entry.lstat().st_mtime) < 60.0
+                            except OSError:
+                                alive = False
+                except (BrainError, OSError):
+                    _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+                    continue
+                if (
+                    alive
+                    or entry in _LIVE_O9_STAGE_DIRS
+                    or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
+                ):
+                    continue
+                if (
+                    not is_valid_non_symlink_dir(entry)
+                    or _safe_stat_dir_phys(entry) != entry_phys
+                    or not _delete_pinned_stage_dir(entry, entry_phys)
+                ):
+                    _record_foreign_stage_path_locked(entry, root_pin=root_pin)
+    except (BrainError, OSError):
+        return
 
 
 def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
@@ -258,6 +330,8 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     tmp_cand, cand = stage_root / f".tmp-{suffix}", stage_root / f"res-{suffix}"
     with _STAGE_LOCK:
         _prune_stale_o9_stage_dirs_locked(stage_root)
+        if _is_protected_foreign_stage_path_locked(tmp_cand) or _is_protected_foreign_stage_path_locked(cand):
+            return None
         root_phys = _safe_stat_dir_phys(stage_root)
         if root_phys is None or root_phys.is_link or not root_phys.is_dir:
             return None
