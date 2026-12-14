@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
@@ -25,17 +26,23 @@ from tests.support.sp4_promotion_helpers import (
 
 
 @pytest.fixture(scope="module")
-def _deploy_merge_negative_fixture() -> tuple[
-    RuntimePromotionStore,
-    DatasetRefs,
-    SkillVersionRecord,
-    SkillVersionRecord,
-    PromotionStateSnapshot,
+def _deploy_merge_negative_fixture() -> Iterator[
+    tuple[
+        RuntimePromotionStore,
+        DatasetRefs,
+        SkillVersionRecord,
+        SkillVersionRecord,
+        PromotionStateSnapshot,
+    ]
 ]:
     m_store, m_refs, var_a, var_b = _setup_deploy_merge_fixture()
+    m_store.retain_across_tests()
     rp_m = {m_refs.repo_x: m_refs.principal_x, m_refs.repo_y: m_refs.principal_y}
     before_m = m_store.capture_state(repo_principals=rp_m)
-    return m_store, m_refs, var_a, var_b, before_m
+    try:
+        yield m_store, m_refs, var_a, var_b, before_m
+    finally:
+        m_store.close()
 
 
 @pytest.mark.parametrize(

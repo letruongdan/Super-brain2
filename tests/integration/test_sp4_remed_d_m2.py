@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -111,6 +112,7 @@ def _setup_native_context_inputs(
     return clock, os_, work_dir, rcpt_custom, fake_repo
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="M2 native O9 observer test uses Win32 csc.exe compiled host")
 def test_f16_m2_native_observer_config_separation_and_fixture_controls(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -375,10 +377,14 @@ def test_f16_native_cli_and_api_fail_closed_without_real_task_spec(
 
     # Even with a valid native O9 context stubbed, run_m2_rehearsal(..., mode="native") MUST reject missing spec.
     api_base = trusted_tmp / "f16_api_missing_spec"
-    clock, os_, api_work, _rcpt, repo_root = _setup_native_context_inputs(api_base, monkeypatch)
-    monkeypatch.setattr(m2_helpers, "_REPO_ROOT", repo_root, raising=False)
-    monkeypatch.setattr(rehearse_m2, "_REPO_ROOT", repo_root, raising=False)
-    _ = clock, os_
+    if sys.platform == "win32":
+        clock, os_, api_work, _rcpt, repo_root = _setup_native_context_inputs(api_base, monkeypatch)
+        monkeypatch.setattr(m2_helpers, "_REPO_ROOT", repo_root, raising=False)
+        monkeypatch.setattr(rehearse_m2, "_REPO_ROOT", repo_root, raising=False)
+        _ = clock, os_
+    else:
+        api_work = api_base / "m2_work"
+        monkeypatch.setenv("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", digest_bytes(b"m2-native-build"))
     assert "native_task_spec" in inspect.signature(rehearse_m2.run_m2_rehearsal).parameters
     with pytest.raises((ValueError, RuntimeError)):
         cast(Any, rehearse_m2.run_m2_rehearsal)(api_work, mode="native", native_task_spec=None)

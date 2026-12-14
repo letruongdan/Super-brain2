@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -1372,9 +1372,15 @@ def test_non_win32_refuses_before_popen(
     monkeypatch.setattr(subprocess, "run", fail_if_run_called)
     monkeypatch.setattr(subprocess, "check_output", fail_if_check_output_called)
     monkeypatch.setattr(sys, "platform", fake_os)
+    _resolved_py = Path(sys.executable).resolve()
+    exe_bin = str(
+        _resolved_py
+        if not _resolved_py.is_symlink() and _resolved_py.is_file()
+        else _real_fake_exe(tmp_path, "python")
+    )
 
     observed_res = review_profile.spawn_bounded_process_observed(
-        (sys.executable, "-c", "print('should-not-run')"),
+        (exe_bin, "-c", "print('should-not-run')"),
         cwd=input_dir,
         env={"PATH": os.environ.get("PATH", "")},
         stdin_text="",
@@ -1389,7 +1395,7 @@ def test_non_win32_refuses_before_popen(
     assert observed_res.cleanup_observation.detail_code == "job_containment_unavailable"
 
     legacy_res = spawn_bounded_process(
-        (sys.executable, "-c", "print('should-not-run')"),
+        (exe_bin, "-c", "print('should-not-run')"),
         cwd=input_dir,
         env={"PATH": os.environ.get("PATH", "")},
         stdin_text="",
@@ -1404,7 +1410,7 @@ def test_non_win32_refuses_before_popen(
             os_name=fake_os,
             harness_id="claude-code",
             host_version="2.1.337",
-            command_argv=(sys.executable, "-c", "pass"),
+            command_argv=(exe_bin, "-c", "pass"),
             profile_config_digest=_CONFIG_DIGEST,
             recipient_profile=_verified_recipient(),
         )
@@ -1949,6 +1955,8 @@ def test_pre_job_fault_kills_and_reaps_suspended_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F6: any fault or interrupt after Popen and before job assignment must kill and reap the suspended process."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 Job Object containment only verified on win32; non-win32 fails closed before Popen")
     import superbrain.adapters.harness._process_tree as proc_tree_mod
 
     input_dir = tmp_path / "input"
@@ -1962,7 +1970,7 @@ def test_pre_job_fault_kills_and_reaps_suspended_process(
     spawned: list[tuple[int, str]] = []
 
     def tracking_popen_via_pid(*args: object, **kwargs: object) -> object:
-        proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+        proc = cast(Any, real_popen)(*args, **kwargs)
         ident = review_profile.capture_process_identity(proc.pid)
         assert ident is not None
         pair = (ident.pid, ident.started_at)
@@ -3309,6 +3317,8 @@ def test_win32_job_close_once_and_no_leak_on_faults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F3 (#48): Win32 Job handle CloseHandle is called exactly once on win32_close_job faults and assignment edges."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 Job Object handle ownership only verified on win32; non-win32 fails closed before Popen")
     import ctypes
 
     import superbrain.adapters.harness._process_tree as proc_tree_mod
@@ -3599,6 +3609,8 @@ def test_scratch_ancestor_junction_and_pin_protection_win32(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F5 (#48, #91): Ancestor junctions fail closed; open scratch pin blocks swap and detects physical-ID drift."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 ancestor junction and physical scratch pin exclusion only run on win32")
     import _winapi
 
     input_dir = tmp_path / "input"
@@ -3685,10 +3697,13 @@ def test_snapshot_process_parents_fails_closed_without_no_more_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """M1 (#48): Toolhelp32 enumeration failures without ERROR_NO_MORE_FILES must yield None / unverifiable."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 Toolhelp32 snapshot check only verified on win32")
     import ctypes
 
     import superbrain.adapters.harness._process_identity as proc_ident_mod
 
+    set_last_error = ctypes.set_last_error
     real_k32 = proc_ident_mod._win32_kernel32()
 
     class _AttrFn:
@@ -3720,14 +3735,14 @@ def test_snapshot_process_parents_fails_closed_without_no_more_files(
         def _first(self, snap: object, entry_ptr: object) -> int:
             del snap, entry_ptr
             if self._first_ok:
-                ctypes.set_last_error(0)
+                set_last_error(0)
                 return 1
-            ctypes.set_last_error(self._err_code)
+            set_last_error(self._err_code)
             return 0
 
         def _next(self, snap: object, entry_ptr: object) -> int:
             del snap, entry_ptr
-            ctypes.set_last_error(self._err_code)
+            set_last_error(self._err_code)
             return 0
 
         def _close(self, h: object) -> int:
@@ -3736,7 +3751,7 @@ def test_snapshot_process_parents_fails_closed_without_no_more_files(
 
         def _open(self, access: int, inherit: bool, pid: int) -> int:
             del access, inherit, pid
-            ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED
+            set_last_error(5)  # ERROR_ACCESS_DENIED
             return 0
 
     real_windll = ctypes.WinDLL
@@ -4379,6 +4394,8 @@ def test_scratch_physical_dir_pin_catches_swap_restore_and_zero_ino(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F4 (#74 S2-4): Swap+restore to new directory, pre-spawn swap, and zero st_ino fail closed."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 physical scratch directory handle pinning only verified on win32")
     import _winapi
 
     input_dir = tmp_path / "input"
@@ -4689,6 +4706,8 @@ def test_teardown_exception_isolation_closes_remaining_handles_and_pipes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F7 (#74 S2-4): Exceptions in one teardown step never leak remaining handles, child, or stdin."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 handle and job teardown isolation only runs on win32")
     import ctypes
     from ctypes import wintypes
 
@@ -5637,6 +5656,8 @@ def test_r5_f6_win32_resume_rejects_higher_suspend_count_and_cutoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F6 (#91): win32_resume_process must require prev==1 before cutoff and recheck deadline after OpenThread."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 ResumeThread suspend count and OpenThread cutoff only execute on win32")
     import ctypes
 
     import superbrain.adapters.harness._win32_job as win_job_mod
@@ -6477,6 +6498,8 @@ def test_s2_r6_f2_dirty_build_digest_fail_closed_allowlist_and_m1_partial_resume
         probe_o9_hosts._git_build_digest(dirty_repo)
 
     # 3. M1: Cutoff firing AFTER thread 1 resumed (prev==1) reports any_resumed=True -> (False, True)
+    if sys.platform != "win32":
+        return
     ticks = iter([100.0, 100.1, 100.2, 100.3, 100.6, 100.7])
     monkeypatch.setattr(win_job_mod, "time", SimpleNamespace(monotonic=lambda: next(ticks)), raising=False)
     monkeypatch.setattr(sys, "platform", "win32")
@@ -6769,7 +6792,7 @@ def test_s2_r7_f3_standalone_spawn_rejects_case_dup_and_conflicting_temp_vars(
         {"PATH": "", "TMP": str(scratch_dir), "TMPDIR": str(other_dir)},
         {"PATH": "", "TMP": str(scratch_dir), "TEMP": "relative/scratch"},
     ]
-    if hasattr(sys, "getwindowsversion"):
+    if sys.platform == "win32" and hasattr(sys, "getwindowsversion"):
         import _winapi
 
         junc_temp = tmp_path / "junc_temp"
@@ -8891,6 +8914,8 @@ def test_s2_r11_c1b_probe_runner_isolated_home_and_codex_auth_parity(
     assert cfg_a != cfg_no_iso
 
     # Probe receipts for both claude-openrouter and codex must bind canonical isolated_home_env dirs
+    if sys.platform != "win32":
+        return
     fake_home = tmp_path / "home_r11"
     (fake_home / ".claude").mkdir(parents=True)
     (fake_home / ".codex").mkdir(parents=True)
@@ -13033,11 +13058,17 @@ def test_s2_r16_m7_m8_m10_rollback_error_pre_neutralize_and_json_digits(
         sys.set_int_max_str_digits(old_limit)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 junction out_dir/replace containment only runs on win32",
+)
 def test_s2_r17_f1_out_dir_junction_and_history_after_replace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#270 #1: Missing out_dir under junction fails closed; pre-replace failure leaves untouched target intact."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 junction out_dir/replace containment only runs on win32")
     import _winapi
 
     def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
@@ -13156,6 +13187,8 @@ def test_s2_r17_f2_probe_temp_tree_preserves_unrecorded_files_across_teardown(
     assert foreign_f.exists() and foreign_f.read_text(encoding="utf-8") == "FOREIGN_KEEP"
 
     # (b) End-to-end _probe_claude_openrouter preserves foreign review_output.json even AFTER final tmp_tree.cleanup()
+    if sys.platform != "win32":
+        return
     exe_c = _real_fake_exe(tmp_path, "claude")
     probe_home = tmp_path / "r17_f2_home"
     (probe_home / ".claude").mkdir(parents=True)
@@ -13627,11 +13660,17 @@ def test_s2_r18_m2_prepare_out_dir_mid_creation_cleanup(
     assert not (ws / "lvl1").exists()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 O9 runner & junction cleanup failure tests require win32",
+)
 def test_s2_r19_f1_cleanup_failure_surfaces_across_runner_and_probe(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#285 #1: GuardedReviewRunner and _pinned_probe_launch_iso surface cleanup/auth failure across all paths."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 O9 runner & junction cleanup failure tests require win32")
     import contextlib
 
     import superbrain.adapters.harness._isolated_home_pin as ih_mod
@@ -13997,11 +14036,17 @@ def test_s2_r19_f2_receipt_batch_post_replace_inspect_and_inplace_edit(
     assert fix_p3.read_text(encoding="utf-8") == "EXTERNAL_AFTER_WRITE\n"
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Win32 _probe_fixture scratch pinning requires win32",
+)
 def test_s2_r19_f3_temp_tree_records_verified_ids_without_reopen_and_ignores_malformed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#285 #3: _ProbeTempTree records exact PhysicalObjectIds without re-opening and skips malformed hang_tree_pids."""
+    if sys.platform != "win32":
+        pytest.skip("Win32 _probe_fixture scratch pinning requires win32")
     import superbrain.adapters.harness._scratch_pin as sp_mod
 
     # Malformed 1-PID hang_tree_pids.json must NOT be recorded or deleted during _probe_fixture cleanup
@@ -14372,6 +14417,270 @@ def test_s2_r21_f1_clean_import_no_pyc_self_sabotage_and_fixture_guard(tmp_path:
         probe_o9_hosts._PRE_IMPORT_SHAS.update(snap_pre_shas)
         probe_o9_hosts._PRE_IMPORT_PYC_SHAS.clear()
         probe_o9_hosts._PRE_IMPORT_PYC_SHAS.update(snap_pre_pyc)
+
+
+def test_stat_physical_identity_and_win32_kernel32_non_win32_safety(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 2 RED oracle: stat_physical_identity survives non-win32 import + win32 mock; win32_kernel32 fails closed."""
+    import ctypes
+
+    import superbrain.adapters.harness._process_identity as proc_ident_mod
+    import superbrain.adapters.os._o9_process_identity as o9_proc_ident_mod
+    from superbrain.adapters.os import physical_fs
+
+    sample = tmp_path / "phys_sample.txt"
+    sample.write_bytes(b"physical-identity-check\n")
+    missing = tmp_path / "phys_missing.txt"
+
+    # 1. Real-OS positive twin: on win32 uses genuine Win32 volume IDs; absent returns None.
+    phys = physical_fs.stat_physical_identity(sample)
+    assert phys is not None
+    assert phys.is_link is False
+    assert phys.is_dir is False
+    if sys.platform == "win32":
+        assert phys.volume_id.startswith("winvol:")
+        k32 = o9_proc_ident_mod.win32_kernel32()
+        assert hasattr(k32, "OpenProcess")
+    assert physical_fs.stat_physical_identity(missing) is None
+
+    # 2. win32_kernel32() and _win32_kernel32() MUST fail closed on non-win32 with BrainError(CAPABILITY_UNAVAILABLE).
+    for non_win in ("linux", "darwin"):
+        monkeypatch.setattr(sys, "platform", non_win)
+        with pytest.raises(BrainError) as exc_direct:
+            o9_proc_ident_mod.win32_kernel32()
+        assert exc_direct.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+
+        with pytest.raises(BrainError) as exc_wrapper:
+            proc_ident_mod._win32_kernel32()
+        assert exc_wrapper.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delattr(ctypes, "WinDLL", raising=False)
+    with pytest.raises(BrainError) as exc_no_windll:
+        o9_proc_ident_mod.win32_kernel32()
+    assert exc_no_windll.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+    monkeypatch.undo()
+
+    # 3. Simulated non-win32 module import followed by monkeypatching sys.platform="win32":
+    #    must never raise NameError: name '_win_stat_physical' is not defined.
+    probe_code = (
+        "import importlib.util, json, sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.os.physical_fs as _p\n"
+        "assert _p.__file__ is not None\n"
+        "sys.platform = 'linux'\n"
+        "spec = importlib.util.spec_from_file_location('_phys_posix_probe', _p.__file__)\n"
+        "assert spec is not None and spec.loader is not None\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules[spec.name] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "sys.platform = 'win32'\n"
+        "got = mod.stat_physical_identity(Path(sys.argv[1]))\n"
+        "miss = mod.stat_physical_identity(Path(sys.argv[2]))\n"
+        "print(json.dumps({'ok': got is not None and not got.is_link and not got.is_dir, 'miss': miss is None}))\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code, str(sample), str(missing)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"stat_physical_identity failed under non-win32 import + win32 platform mock: "
+        f"rc={proc.returncode}\nstderr={proc.stderr}"
+    )
+    payload = json.loads(proc.stdout.strip())
+    assert payload == {"ok": True, "miss": True}
+
+
+def _make_busy_perm_error(winerror: int, msg: str) -> PermissionError:
+    if sys.platform == "win32":
+        return PermissionError(13, msg, None, winerror)
+    err = PermissionError(13, msg)
+    cast(Any, err).winerror = winerror
+    return err
+
+
+def _make_non_busy_oserror(msg: str, *, errno_val: int = 5, winerror: int | None = None) -> OSError:
+    if sys.platform == "win32" and winerror is not None:
+        return OSError(errno_val, msg, None, winerror)
+    err = OSError(errno_val, msg)
+    if winerror is not None:
+        cast(Any, err).winerror = winerror
+    return err
+
+
+def test_atomic_write_bytes_retries_transient_winerror_32_and_5_and_rejects_non_busy_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 2 RED oracle: _atomic_write_bytes retries transient WinError 32/5 with invariant recheck, never non-busy."""
+    from superbrain.adapters.os import physical_fs
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda sec: sleeps.append(float(sec)))
+    real_replace = os.replace
+
+    # 1. Transient WinError 32 (sharing violation) twice -> succeeds on attempt 3 with zero leftover .tmp.
+    dest32 = tmp_path / "rcpt_winerror_32.json"
+    dest32.write_bytes(b'{"v": 0}')
+    calls32 = 0
+
+    def _replace_win32_twice(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls32
+        calls32 += 1
+        if calls32 <= 2:
+            raise _make_busy_perm_error(32, "sharing violation")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _replace_win32_twice)
+    phys32 = probe_o9_hosts._atomic_write_bytes(dest32, b'{"v": 32}')
+    assert calls32 == 3
+    assert len(sleeps) >= 2 and all(0.0 < s < 1.0 for s in sleeps)
+    assert dest32.read_bytes() == b'{"v": 32}'
+    assert phys32 == physical_fs.stat_physical_identity(dest32)
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+    # 2. Transient WinError 5 (access denied) twice -> succeeds on attempt 3 with zero leftover .tmp.
+    sleeps.clear()
+    dest5 = tmp_path / "rcpt_winerror_5.json"
+    dest5.write_bytes(b'{"v": 0}')
+    calls5 = 0
+
+    def _replace_win5_twice(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls5
+        calls5 += 1
+        if calls5 <= 2:
+            raise _make_busy_perm_error(5, "access denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _replace_win5_twice)
+    phys5 = probe_o9_hosts._atomic_write_bytes(dest5, b'{"v": 5}')
+    assert calls5 == 3
+    assert len(sleeps) >= 2 and all(0.0 < s < 1.0 for s in sleeps)
+    assert dest5.read_bytes() == b'{"v": 5}'
+    assert phys5 == physical_fs.stat_physical_identity(dest5)
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+    # 3. Non-busy OSError (simulated EIO and WinError 183) MUST NOT retry: attempt 1 raises, 0 sleeps, 0 .tmp.
+    for non_busy in (
+        _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None),
+        _make_non_busy_oserror("already exists", errno_val=17, winerror=183),
+    ):
+        sleeps.clear()
+        dest_nb = tmp_path / "rcpt_non_busy.json"
+        dest_nb.write_bytes(b'{"v": "intact"}')
+        calls_nb = 0
+
+        def _fail_non_busy(
+            src: str | os.PathLike[str],
+            dst: str | os.PathLike[str],
+            *,
+            _exc: OSError = non_busy,
+        ) -> None:
+            nonlocal calls_nb
+            del src, dst
+            calls_nb += 1
+            raise _exc
+
+        monkeypatch.setattr(os, "replace", _fail_non_busy)
+        with pytest.raises(OSError):
+            probe_o9_hosts._atomic_write_bytes(dest_nb, b'{"v": "should-not-land"}')
+        assert calls_nb == 1
+        assert sleeps == []
+        assert dest_nb.read_bytes() == b'{"v": "intact"}'
+        assert list(tmp_path.glob(".*.tmp")) == []
+
+    # 4. Invariant re-verification across retries: junction swap after attempt 1 WinError 32 aborts before attempt 2.
+    if sys.platform == "win32":
+        import _winapi
+
+        sleeps.clear()
+        junc_stage = tmp_path / "junc_retry_stage"
+        junc_stage.mkdir()
+        decoy_dir = tmp_path / "decoy_retry_target"
+        decoy_dir.mkdir()
+        dest_junc = junc_stage / "rcpt_junc.json"
+        calls_j = 0
+
+        def _swap_junction_on_busy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+            nonlocal calls_j
+            calls_j += 1
+            if calls_j == 1:
+                _winapi.CreateJunction(str(decoy_dir), str(dest_junc))
+                raise _make_busy_perm_error(32, "sharing violation before swap")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _swap_junction_on_busy)
+        with pytest.raises(OSError):
+            probe_o9_hosts._atomic_write_bytes(dest_junc, b'{"v": "junc"}')
+        assert calls_j == 1, f"expected invariant recheck to abort before attempt 2 os.replace, got {calls_j}"
+        assert probe_o9_hosts._is_reparse_or_symlink_stdlib(dest_junc)
+        assert list(junc_stage.glob(".*.tmp")) == []
+
+
+def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejects_non_busy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 2 RED oracle (sibling): _receipt_verify._stage_pinned_regular_file retries transient WinError 32/5 only."""
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda sec: sleeps.append(float(sec)))
+    real_replace = os.replace
+
+    for winerr in (32, 5):
+        sleeps.clear()
+        stage_dir = tmp_path / f"stage_{winerr}"
+        target = stage_dir / "settings.json"
+        payload = b'{"env": {"OK": "1"}}\n'
+        calls = 0
+
+        def _busy_twice(
+            src: str | os.PathLike[str],
+            dst: str | os.PathLike[str],
+            *,
+            _winerr: int = winerr,
+        ) -> None:
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise _make_busy_perm_error(_winerr, f"busy-{_winerr}")
+            real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", _busy_twice)
+        assert rv_mod._stage_pinned_regular_file(target, payload) is True
+        assert calls == 3
+        assert len(sleeps) >= 2 and all(0.0 < s < 1.0 for s in sleeps)
+        assert target.read_bytes() == payload
+        assert list(stage_dir.glob(".*.tmp")) == []
+
+    # Non-busy OSError must not retry
+    sleeps.clear()
+    stage_nb = tmp_path / "stage_nb"
+    target_nb = stage_nb / "settings.json"
+    calls_nb = 0
+
+    def _fail_once(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls_nb
+        del src, dst
+        calls_nb += 1
+        raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
+
+    monkeypatch.setattr(os, "replace", _fail_once)
+    assert rv_mod._stage_pinned_regular_file(target_nb, b"{}") is False
+    assert calls_nb == 1
+    assert sleeps == []
+    assert not target_nb.exists()
+    assert list(stage_nb.glob(".*.tmp")) == []
+
 
 
 
