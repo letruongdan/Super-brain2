@@ -1624,14 +1624,27 @@ _PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestr
 _CMD_NOARG_FLAGS = frozenset(
     {"/d", "/a", "/u", "/q", "/s", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off"}
 )
-_GRAPHIFY_CLI_SEGMENT_RE = re.compile(
-    r'^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*'
-    r'(?:uv\s+run(?:\s+--offline)?\s+)?'
-    r'(?:["\'](?:[^"\']*[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?["\']\s+-m\s+graphify|'
-    r'(?:[^\s;&|]+[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?\s+-m\s+graphify|'
-    r'["\'](?:[^"\']*[/\\])?graphify(?:\.exe)?["\']|'
-    r'(?:[^\s;&|]+[/\\])?graphify(?:\.exe)?)\s+(?:query|path|explain|update)(?:\s|$)'
-)
+def _build_graphify_cli_re(*, allow_single_quote_launcher: bool, allow_env_prefix: bool) -> re.Pattern[str]:
+    """Compile launcher pattern enforcing ASCII space boundaries and shell-appropriate launcher quoting."""
+    env_pat = r"(?:[A-Za-z_][A-Za-z0-9_]*=[^ ;&|]+ +)*" if allow_env_prefix else ""
+    py_suf = r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?"
+    gr_suf = r"graphify(?:\.exe)?"
+    quotes = ('"', "'") if allow_single_quote_launcher else ('"',)
+    alts: list[str] = [
+        rf"(?:[^ ;&|'\"]+[/\\])?{py_suf} +-m +graphify",
+        rf"(?:[^ ;&|'\"]+[/\\])?{gr_suf}",
+    ]
+    for q in quotes:
+        alts.append(rf"{q}(?:[^{q}]*[/\\])?{py_suf}{q} +-m +graphify")
+        alts.append(rf"{q}(?:[^{q}]*[/\\])?{gr_suf}{q}")
+    return re.compile(
+        rf"^ *{env_pat}(?:uv +run(?: +--offline)? +)?(?:{'|'.join(alts)}) +(?:query|path|explain|update)(?: |$)",
+        re.ASCII,
+    )
+
+
+_GRAPHIFY_CLI_SEGMENT_RE = _build_graphify_cli_re(allow_single_quote_launcher=True, allow_env_prefix=True)
+_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(allow_single_quote_launcher=False, allow_env_prefix=False)
 _SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^")
 
 
@@ -1641,8 +1654,8 @@ def _is_zero_int(val: Any) -> bool:
 
 
 def _split_leading_token(text: str) -> tuple[str, str] | None:
-    """Split ``text`` into ``(unquoted_first_token, remainder)``, or return None if quote boundaries are invalid."""
-    s = text.lstrip()
+    """Split ``text`` into ``(unquoted_first_token, remainder)`` on ASCII space only, or None if invalid."""
+    s = text.lstrip(" ")
     if not s:
         return None
     if s[0] in ('"', "'"):
@@ -1651,11 +1664,11 @@ def _split_leading_token(text: str) -> tuple[str, str] | None:
         if end < 1:
             return None
         rest = s[end + 1 :]
-        if rest and not rest[0].isspace():
+        if rest and rest[0] != " ":
             return None
-        return s[1:end], rest.lstrip()
-    parts = s.split(None, 1)
-    return parts[0], (parts[1].lstrip() if len(parts) > 1 else "")
+        return s[1:end], rest.lstrip(" ")
+    parts = s.split(" ", 1)
+    return parts[0], (parts[1].lstrip(" ") if len(parts) > 1 else "")
 
 
 def _is_single_outer_quoted(text: str) -> bool:
@@ -1700,10 +1713,10 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
                 and flag.endswith("c")
                 and all(ch in "lieuxfp" for ch in flag[1:-1])
             ):
-                inner = after.strip()
+                inner = after.strip(" ")
                 if not _is_single_outer_quoted(inner):
                     return None
-                return inner[1:-1].strip()
+                return inner[1:-1].strip(" ")
             if flag in _POSIX_NOARG_FLAGS:
                 rest = after
                 continue
@@ -1718,12 +1731,12 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
             flag_raw, after = step
             flag = flag_raw.lower()
             if flag in ("-command", "-c"):
-                inner = after.strip()
+                inner = after.strip(" ")
                 if inner and inner[0] in ("'", '"'):
                     if not _is_single_outer_quoted(inner):
                         return None
-                    inner = inner[1:-1].strip()
-                return re.sub(r"^\s*&\s+", "", inner, count=1).strip()
+                    inner = inner[1:-1].strip(" ")
+                return re.sub(r"^ *& +", "", inner, count=1).strip(" ")
             if flag in _PWSH_NOARG_FLAGS:
                 rest = after
                 continue
@@ -1743,9 +1756,11 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
         flag_raw, after = step
         flag = flag_raw.lower()
         if flag == "/c":
-            inner = after.strip()
+            inner = after.strip(" ")
             if inner.startswith('"') and _is_single_outer_quoted(inner):
-                inner = inner[1:-1].strip()
+                inner = inner[1:-1].strip(" ")
+            if not _GRAPHIFY_CLI_CMD_RE.match(inner):
+                return None
             return inner
         if flag in _CMD_NOARG_FLAGS:
             rest = after
@@ -1755,8 +1770,8 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
 
 
 def _has_control_or_newline(text: str) -> bool:
-    """Return True if ``text`` contains any ASCII control char (< 32 or DEL 127), including CR, LF, TAB, and NUL."""
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    """Return True if ``text`` contains any ASCII control char (< 32, DEL 127) or non-ASCII whitespace."""
+    return any(ord(ch) < 32 or ord(ch) == 127 or (ch.isspace() and ch != " ") for ch in text)
 
 
 def _has_disallowed_shell_syntax(text: str) -> bool:
@@ -1779,7 +1794,7 @@ def _command_invokes_graphify(command: str) -> bool:
     """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
     if not command or _has_control_or_newline(command):
         return False
-    raw = command.strip()
+    raw = command.strip(" ")
     if not raw:
         return False
     body = _unwrap_shell_command(raw)
