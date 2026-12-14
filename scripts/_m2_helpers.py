@@ -9,9 +9,11 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import threading
 import time
+import tomllib
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -37,7 +39,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.client_profile import CLIENT_PROFILE_VERSION
-from superbrain.core.errors import ErrorCode
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     DaemonConfig,
@@ -1102,6 +1104,396 @@ def live_m2_daemon(
         thr.join(timeout=10.0)
         if exits != [0]:
             raise RuntimeError(f"daemon exited uncleanly: {exits}")
+
+
+_REAL_HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+_SYNTHETIC_CHECK_MARKERS: tuple[str, ...] = ("check_x.py", "check_y.py")
+
+
+@dataclass(frozen=True)
+class NativeRealTaskSpec:
+    """Owner-approved specification binding two real git checkouts and tasks for native M2."""
+
+    repo_x_dir: Path
+    repo_y_dir: Path
+    repo_x_label: str = "Super-brain2"
+    repo_y_label: str = "shared-agent-brain"
+    task_x_description: str = (
+        "Inspect pyproject.toml, uv.lock, git HEAD, and tracked src Python modules, "
+        "and record ground-truth repo metadata."
+    )
+    task_y_description: str = (
+        "Inspect pyproject.toml, uv.lock, git HEAD, and tracked src Python modules, "
+        "and record ground-truth repo metadata."
+    )
+    artifact_rel_path: str = ".m2_task_report.json"
+    kill_read_target_rel_path: str = "pyproject.toml"
+
+
+def _is_symlink_or_reparse(path: Path, os_: Any | None = None) -> bool:
+    """Return True if ``path`` is a symlink, Win32 reparse point, or link reported by ``os_.fs``."""
+    if path.is_symlink():
+        return True
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if isinstance(attrs, int) and bool(reparse_flag and (attrs & reparse_flag)):
+        return True
+    if os_ is not None and hasattr(os_, "fs") and hasattr(os_.fs, "stat_physical_identity"):
+        try:
+            phys = os_.fs.stat_physical_identity(path)
+        except OSError:
+            return True
+        if phys is not None and bool(getattr(phys, "is_link", False)):
+            return True
+    return False
+
+
+def _validate_safe_rel_path(rel_path: str, *, field_name: str) -> Path:
+    """Validate a clean relative path under a repository without traversal or drive prefixes."""
+    if not isinstance(rel_path, str) or not rel_path.strip() or "\x00" in rel_path:
+        raise ValueError(f"{field_name} must be a non-empty relative path string")
+    if rel_path != rel_path.strip():
+        raise ValueError(f"{field_name} must not have leading or trailing whitespace")
+    if ":" in rel_path or rel_path.startswith(("/", "\\")):
+        raise ValueError(f"{field_name} must be strictly relative without drive or root prefix")
+    norm = rel_path.replace("\\", "/")
+    parts = [p for p in norm.split("/")]
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise ValueError(f"{field_name} contains unsafe path traversal or empty segments")
+    rel = Path(*parts)
+    if rel.is_absolute():
+        raise ValueError(f"{field_name} must be relative")
+    return rel
+
+
+def _resolve_repo_relative_path(
+    repo_dir: Path,
+    rel_path: str,
+    *,
+    field_name: str,
+    os_: Any | None = None,
+) -> tuple[Path, Path]:
+    """Validate ``repo_dir`` and ``rel_path``, ensuring no intermediate symlink/reparse escape."""
+    if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
+        raise ValueError(f"repository directory missing, non-directory, or link/reparse: {field_name}")
+    resolved_repo = repo_dir.resolve(strict=True)
+    rel = _validate_safe_rel_path(rel_path, field_name=field_name)
+    cur = resolved_repo
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if _is_symlink_or_reparse(cur, os_=os_):
+            raise ValueError(f"{field_name} traverses symlink or reparse directory")
+    target = resolved_repo / rel
+    if _is_symlink_or_reparse(target, os_=os_):
+        raise ValueError(f"{field_name} target must not be a symlink or reparse point")
+    resolved_parent = target.parent.resolve(strict=True)
+    if resolved_parent != resolved_repo and not resolved_parent.is_relative_to(resolved_repo):
+        raise ValueError(f"{field_name} escapes repository root")
+    return resolved_repo, target
+
+
+def _git_output(repo_dir: Path, *args: str) -> str:
+    """Run ``git -C <repo_dir>`` cleanly and return stdout without trailing whitespace."""
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.rstrip("\r\n")
+
+
+def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
+    """Compute independent repository ground truth from git, pyproject.toml, and uv.lock."""
+    if _git_output(resolved_repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
+        raise ValueError("directory is not a git work tree")
+    toplevel = Path(_git_output(resolved_repo, "rev-parse", "--show-toplevel").strip()).resolve(strict=True)
+    if toplevel != resolved_repo:
+        raise ValueError("repo_dir must be exact git repository root (not a subdirectory)")
+    head_sha = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
+    if not _REAL_HEX40_RE.fullmatch(head_sha):
+        raise ValueError(f"invalid git HEAD sha: {head_sha!r}")
+    roots = [
+        ln.strip()
+        for ln in _git_output(resolved_repo, "rev-list", "--max-parents=0", "HEAD").splitlines()
+        if ln.strip()
+    ]
+    if not roots or not all(_REAL_HEX40_RE.fullmatch(r) for r in roots):
+        raise ValueError("git repository has missing or invalid root commits")
+
+    pyproject_path = resolved_repo / "pyproject.toml"
+    uv_lock_path = resolved_repo / "uv.lock"
+    if not pyproject_path.is_file() or _is_symlink_or_reparse(pyproject_path):
+        raise ValueError("pyproject.toml missing or unsafe")
+    if not uv_lock_path.is_file() or _is_symlink_or_reparse(uv_lock_path):
+        raise ValueError("uv.lock missing or unsafe")
+
+    parsed_toml = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    project_tbl = parsed_toml.get("project")
+    if not isinstance(project_tbl, Mapping):
+        raise ValueError("pyproject.toml missing [project] table")
+    proj_name = project_tbl.get("name")
+    req_py = project_tbl.get("requires-python")
+    if not isinstance(proj_name, str) or not proj_name.strip():
+        raise ValueError("pyproject.toml missing non-empty [project].name")
+    if not isinstance(req_py, str) or not req_py.strip():
+        raise ValueError("pyproject.toml missing non-empty [project].requires-python")
+
+    tracked_src = sorted(
+        {
+            ln.strip()
+            for ln in _git_output(resolved_repo, "ls-files", "--", "src/*.py", "src/**/*.py").splitlines()
+            if ln.strip()
+        }
+    )
+    return {
+        "resolved_repo": resolved_repo,
+        "git_head": head_sha,
+        "root_commits": roots,
+        "project_name": proj_name.strip(),
+        "requires_python": req_py.strip(),
+        "uv_lock_sha256": digest_bytes(uv_lock_path.read_bytes()),
+        "tracked_src_py_count": len(tracked_src),
+    }
+
+
+def _inspect_real_git_checkout(
+    repo_dir: Path,
+    *,
+    role: str,
+    resolved_work: Path,
+    artifact_rel_path: str,
+    kill_read_target_rel_path: str,
+    os_: Any,
+) -> dict[str, Any]:
+    """Validate one real external git checkout against all F16 safety and provenance checks."""
+    if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
+        raise ValueError(f"{role} must be an existing non-symlink directory")
+    resolved_repo = repo_dir.resolve(strict=True)
+    if (
+        resolved_repo == resolved_work
+        or resolved_repo.is_relative_to(resolved_work)
+        or resolved_work.is_relative_to(resolved_repo)
+    ):
+        raise ValueError(f"{role} must reside strictly outside work_dir without overlap")
+
+    try:
+        truth = _compute_repo_ground_truth(resolved_repo)
+        porcelain = _git_output(resolved_repo, "status", "--porcelain")
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"{role} git inspection failed (rc={exc.returncode})") from exc
+    if porcelain.strip():
+        raise ValueError(f"{role} must have a clean git working tree")
+
+    if int(truth["tracked_src_py_count"]) < 1:
+        raise ValueError(f"{role} must track at least one Python file under src/")
+
+    for marker in _SYNTHETIC_CHECK_MARKERS:
+        if (resolved_repo / marker).exists() or _is_symlink_or_reparse(resolved_repo / marker, os_=os_):
+            raise ValueError(f"{role} contains synthetic marker {marker} on disk")
+        tracked_marker = _git_output(resolved_repo, "ls-files", "--", marker).strip()
+        if tracked_marker:
+            raise ValueError(f"{role} tracks synthetic marker {marker} in git index")
+
+    for req_tracked in ("pyproject.toml", "uv.lock"):
+        if not _git_output(resolved_repo, "ls-files", "--", req_tracked).strip():
+            raise ValueError(f"{role} must track {req_tracked} in git")
+
+    _, art_target = _resolve_repo_relative_path(
+        resolved_repo, artifact_rel_path, field_name="artifact_rel_path", os_=os_
+    )
+    if art_target.exists() or _git_output(resolved_repo, "ls-files", "--", artifact_rel_path).strip():
+        raise ValueError(f"{role} artifact_rel_path must not pre-exist or be git-tracked before task run")
+
+    _, kill_target = _resolve_repo_relative_path(
+        resolved_repo, kill_read_target_rel_path, field_name="kill_read_target_rel_path", os_=os_
+    )
+    if not kill_target.is_file():
+        raise ValueError(f"{role} kill_read_target_rel_path does not exist as a regular file")
+    if not _git_output(resolved_repo, "ls-files", "--", kill_read_target_rel_path).strip():
+        raise ValueError(f"{role} kill_read_target_rel_path must be git-tracked")
+    return truth
+
+
+def load_native_real_task_spec(
+    spec_path: Path,
+    *,
+    repo_x_override: Path | None = None,
+    repo_y_override: Path | None = None,
+) -> NativeRealTaskSpec:
+    """Load and type-validate a ``NativeRealTaskSpec`` JSON file with optional CLI path overrides."""
+    if not spec_path.exists() or _is_symlink_or_reparse(spec_path) or not spec_path.is_file():
+        raise ValueError("task-spec file missing, non-regular, or symlink/reparse")
+    raw = strict_json_loads(spec_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping):
+        raise ValueError("task-spec root must be a JSON object")
+
+    def _req_str(key: str, default: str | None = None) -> str:
+        if key in raw:
+            val = raw[key]
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(f"task-spec {key} must be a non-empty string")
+            return val.strip()
+        if default is not None:
+            return default
+        raise ValueError(f"task-spec missing required string {key}")
+
+    rx = repo_x_override if repo_x_override is not None else Path(_req_str("repo_x_dir"))
+    ry = repo_y_override if repo_y_override is not None else Path(_req_str("repo_y_dir"))
+    defaults = NativeRealTaskSpec(repo_x_dir=rx, repo_y_dir=ry)
+    return NativeRealTaskSpec(
+        repo_x_dir=rx,
+        repo_y_dir=ry,
+        repo_x_label=_req_str("repo_x_label", defaults.repo_x_label),
+        repo_y_label=_req_str("repo_y_label", defaults.repo_y_label),
+        task_x_description=_req_str("task_x_description", defaults.task_x_description),
+        task_y_description=_req_str("task_y_description", defaults.task_y_description),
+        artifact_rel_path=_req_str("artifact_rel_path", defaults.artifact_rel_path),
+        kill_read_target_rel_path=_req_str("kill_read_target_rel_path", defaults.kill_read_target_rel_path),
+    )
+
+
+def validate_native_real_task_spec(
+    spec: NativeRealTaskSpec,
+    *,
+    work_dir: Path,
+    os_: Any,
+) -> dict[str, JsonValue]:
+    """Validate distinct, clean, external real git checkouts and return sanitized provenance."""
+    for fname, fval in (
+        ("repo_x_label", spec.repo_x_label),
+        ("repo_y_label", spec.repo_y_label),
+        ("task_x_description", spec.task_x_description),
+        ("task_y_description", spec.task_y_description),
+    ):
+        if not isinstance(fval, str) or not fval.strip():
+            raise ValueError(f"{fname} must be a non-empty string")
+    _validate_safe_rel_path(spec.artifact_rel_path, field_name="artifact_rel_path")
+    _validate_safe_rel_path(spec.kill_read_target_rel_path, field_name="kill_read_target_rel_path")
+
+    if work_dir.exists() and _is_symlink_or_reparse(work_dir, os_=os_):
+        raise ValueError("work_dir must not be a symlink or reparse point")
+    resolved_work = work_dir.resolve(strict=False)
+
+    tx = _inspect_real_git_checkout(
+        spec.repo_x_dir,
+        role="repo_x_dir",
+        resolved_work=resolved_work,
+        artifact_rel_path=spec.artifact_rel_path,
+        kill_read_target_rel_path=spec.kill_read_target_rel_path,
+        os_=os_,
+    )
+    ty = _inspect_real_git_checkout(
+        spec.repo_y_dir,
+        role="repo_y_dir",
+        resolved_work=resolved_work,
+        artifact_rel_path=spec.artifact_rel_path,
+        kill_read_target_rel_path=spec.kill_read_target_rel_path,
+        os_=os_,
+    )
+
+    rx_res = cast(Path, tx["resolved_repo"])
+    ry_res = cast(Path, ty["resolved_repo"])
+    if rx_res == ry_res or rx_res.is_relative_to(ry_res) or ry_res.is_relative_to(rx_res):
+        raise ValueError("repo_x_dir and repo_y_dir must be non-overlapping distinct checkouts")
+    if not set(cast(list[str], tx["root_commits"])).isdisjoint(set(cast(list[str], ty["root_commits"]))):
+        raise ValueError("repo_x_dir and repo_y_dir must have distinct git root commits")
+    if tx["project_name"] == ty["project_name"]:
+        raise ValueError("repo_x_dir and repo_y_dir must have distinct [project].name values")
+
+    provenance: dict[str, JsonValue] = {
+        "repo_origin_kind": "real_git_checkout",
+        "synthetic_repos_seeded": False,
+        "artifact_rel_path": spec.artifact_rel_path,
+        "kill_read_target_rel_path": spec.kill_read_target_rel_path,
+        "repo_x": {
+            "label": spec.repo_x_label.strip(),
+            "git_head": str(tx["git_head"]),
+            "root_commit": str(cast(list[str], tx["root_commits"])[0]),
+            "project_name": str(tx["project_name"]),
+            "requires_python": str(tx["requires_python"]),
+            "uv_lock_sha256": str(tx["uv_lock_sha256"]),
+            "tracked_src_py_count": int(tx["tracked_src_py_count"]),
+        },
+        "repo_y": {
+            "label": spec.repo_y_label.strip(),
+            "git_head": str(ty["git_head"]),
+            "root_commit": str(cast(list[str], ty["root_commits"])[0]),
+            "project_name": str(ty["project_name"]),
+            "requires_python": str(ty["requires_python"]),
+            "uv_lock_sha256": str(ty["uv_lock_sha256"]),
+            "tracked_src_py_count": int(ty["tracked_src_py_count"]),
+        },
+    }
+    redact_pairs = [
+        (str(Path.home()), "<USER_HOME>"),
+        (str(work_dir), "<WORK_DIR>"),
+        (str(spec.repo_x_dir), "<REPO_X>"),
+        (str(spec.repo_y_dir), "<REPO_Y>"),
+        (str(rx_res), "<REPO_X>"),
+        (str(ry_res), "<REPO_Y>"),
+    ]
+    return cast(dict[str, JsonValue], sanitize_json(provenance, redact_pairs))
+
+
+def verify_real_task_artifact(
+    repo_dir: Path,
+    *,
+    artifact_rel_path: str,
+) -> dict[str, JsonValue]:
+    """Verify agent-written task artifact JSON against independent repo ground truth; never raise."""
+    errors: list[JsonValue] = []
+    observed: dict[str, JsonValue] = {}
+    art_sha: JsonValue = None
+    try:
+        resolved_repo, art_path = _resolve_repo_relative_path(
+            repo_dir, artifact_rel_path, field_name="artifact_rel_path"
+        )
+        truth = _compute_repo_ground_truth(resolved_repo)
+        if not art_path.exists() or _is_symlink_or_reparse(art_path) or not art_path.is_file():
+            return {
+                "ok": False,
+                "errors": ["artifact missing, non-regular, or symlink/reparse"],
+                "observed_fields": observed,
+                "artifact_sha256": art_sha,
+            }
+        art_bytes = art_path.read_bytes()
+        art_sha = digest_bytes(art_bytes)
+        parsed = strict_json_loads(art_bytes.decode("utf-8"))
+        if not isinstance(parsed, Mapping):
+            return {
+                "ok": False,
+                "errors": ["artifact JSON root must be an object"],
+                "observed_fields": observed,
+                "artifact_sha256": art_sha,
+            }
+        for key in ("project_name", "requires_python", "uv_lock_sha256", "git_head"):
+            got_val = parsed.get(key)
+            exp_val = str(truth[key])
+            if not isinstance(got_val, str) or got_val.strip() != exp_val:
+                errors.append(f"field mismatch or invalid type for {key}")
+            else:
+                observed[key] = got_val.strip()
+        got_cnt = parsed.get("tracked_src_py_count")
+        exp_cnt = int(truth["tracked_src_py_count"])
+        if isinstance(got_cnt, bool) or not isinstance(got_cnt, int) or got_cnt != exp_cnt:
+            errors.append("field mismatch or invalid type for tracked_src_py_count")
+        else:
+            observed["tracked_src_py_count"] = got_cnt
+    except (OSError, ValueError, BrainError, UnicodeDecodeError, RecursionError, subprocess.CalledProcessError) as exc:
+        errors.append(f"artifact verification error: {type(exc).__name__}")
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "observed_fields": observed,
+        "artifact_sha256": art_sha,
+    }
 
 
 def dummy_runtime_type_anchor(_rt: Runtime, _prin: Principal, _scope: Scope) -> None:

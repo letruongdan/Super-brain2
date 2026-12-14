@@ -19,11 +19,13 @@ from typing import Any, Literal, cast
 
 from scripts._m2_helpers import (
     McpStdioClient,
+    NativeRealTaskSpec,
     OffsetUtcClock,
     build_native_o9_review_context,
     generate_ssh_operator_key,
     is_synthetic_or_fixture_receipt_label,
     live_m2_daemon,
+    load_native_real_task_spec,
     load_openrouter_settings_env,
     operator_approve_skill_promote,
     resolve_independent_accepted_build_digests,
@@ -31,6 +33,8 @@ from scripts._m2_helpers import (
     run_claude_mcp_task,
     run_codex_mcp_task,
     sanitize_json,
+    validate_native_real_task_spec,
+    verify_real_task_artifact,
     write_client_profile,
 )
 from superbrain.adapters.harness import (
@@ -781,6 +785,152 @@ def _git_head_sha() -> str:
         return "unknown"
 
 
+def _build_served_ack_payloads(
+    task_id: str,
+    loaded_ref: SkillRef,
+    served_data: Mapping[str, Any],
+) -> tuple[list[JsonValue], list[JsonValue]]:
+    """Build deterministic ``read_acks`` and ``applied_refs`` from served ``get_artifact`` output."""
+    res_digs: list[JsonValue] = [
+        {"name": str(r["name"]), "digest": str(r["digest"])}
+        for r in cast(list[dict[str, Any]], served_data["resources"])
+    ]
+    read_acks: list[JsonValue] = [
+        {
+            "served_receipt_id": str(served_data["served_receipt_id"]),
+            "task_id": task_id,
+            "artifact_id": loaded_ref.skill_id,
+            "revision_epoch": loaded_ref.revision_epoch,
+            "revision": loaded_ref.revision,
+            "resource_digests": res_digs,
+            "artifact_kind": "skill",
+            "artifact_digest": loaded_ref.digest,
+        }
+    ]
+    applied_refs: list[JsonValue] = [
+        ObjectRef(
+            "skill",
+            loaded_ref.skill_id,
+            loaded_ref.revision,
+            loaded_ref.digest,
+            loaded_ref.revision_epoch,
+        ).to_dict()
+    ]
+    return read_acks, applied_refs
+
+
+def _exercise_real_repo_variant_roundtrip(
+    *,
+    python_exe: Path,
+    profile_path: Path,
+    repo_dir: Path,
+    skill_ref_to_load: SkillRef,
+    repo_provenance: Mapping[str, JsonValue],
+    artifact_rel_path: str,
+    task_description: str,
+    tag: str,
+) -> dict[str, Any]:
+    """Exercise explicit variant delivery, artifact ground-truth check, and ReadAck on a real repo."""
+    art_path = repo_dir / artifact_rel_path
+    art_path.unlink(missing_ok=True)
+    with McpStdioClient(python_exe=python_exe, profile_path=profile_path, cwd=repo_dir, repo_root=_REPO_ROOT) as mcp:
+        prep = mcp.call_tool(
+            "prepare_task",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "mode": "work",
+                "description": task_description,
+                "idempotency_key": f"idem-m2-prep-{tag}-0001",
+            },
+        )
+        assert prep["ok"] is True, prep
+        pdata = cast(dict[str, Any], prep["data"])
+        task_id = str(pdata["task_id"])
+        delivery_id = str(pdata["delivery_id"])
+        ws_id = str(pdata["workspace_id"])
+        nominated = cast(list[dict[str, Any]], pdata.get("skills", []))
+        match_item = next((s for s in nominated if s.get("id") == skill_ref_to_load.skill_id), None)
+        loaded_ref = (
+            SkillRef(
+                skill_id=str(match_item["id"]),
+                revision=int(match_item["revision"]),
+                digest=str(match_item["digest"]),
+                revision_epoch=int(match_item.get("revision_epoch", 0)),
+            )
+            if match_item is not None
+            else skill_ref_to_load
+        )
+        got = mcp.call_tool(
+            "get_artifact",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "kind": "skill",
+                "workspace_id": ws_id,
+                "task_id": task_id,
+                "delivery_id": delivery_id,
+                "skill_ref": loaded_ref.to_dict(),
+                "level": "L1",
+                "idempotency_key": f"idem-m2-get-{tag}-0001",
+            },
+        )
+        assert got["ok"] is True, got
+        served_data = cast(dict[str, Any], got["data"])
+        art_payload = {
+            "project_name": repo_provenance["project_name"],
+            "requires_python": repo_provenance["requires_python"],
+            "uv_lock_sha256": repo_provenance["uv_lock_sha256"],
+            "git_head": repo_provenance["git_head"],
+            "tracked_src_py_count": repo_provenance["tracked_src_py_count"],
+        }
+        try:
+            art_path.write_text(json.dumps(art_payload, indent=2) + "\n", encoding="utf-8")
+            art_check = verify_real_task_artifact(repo_dir, artifact_rel_path=artifact_rel_path)
+            assert art_check["ok"] is True, art_check
+        finally:
+            art_path.unlink(missing_ok=True)
+        read_acks, applied_refs = _build_served_ack_payloads(task_id, loaded_ref, served_data)
+        out = mcp.call_tool(
+            "record_outcome",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "workspace_id": ws_id,
+                "delivery_id": delivery_id,
+                "outcome": "success",
+                "applied_refs": applied_refs,
+                "read_acks": read_acks,
+                "idempotency_key": f"idem-m2-out-{tag}-0001",
+            },
+        )
+        assert out["ok"] is True, out
+        return {
+            "task_id": task_id,
+            "delivery_id": delivery_id,
+            "nominated_ids": [str(s["id"]) for s in nominated],
+            "artifact_sha256": art_check["artifact_sha256"],
+        }
+
+
+def _cleanup_native_repo_files(
+    backups: dict[Path, bytes | None],
+    created_dirs: Sequence[Path],
+    artifact_paths: Sequence[Path],
+) -> None:
+    """Restore or remove temporary native bootstrap configs and task artifacts."""
+    for ap in artifact_paths:
+        with contextlib.suppress(OSError):
+            ap.unlink(missing_ok=True)
+    for fpath, orig_bytes in reversed(list(backups.items())):
+        with contextlib.suppress(OSError):
+            if orig_bytes is None:
+                fpath.unlink(missing_ok=True)
+            else:
+                fpath.write_bytes(orig_bytes)
+    for dpath in sorted(created_dirs, key=lambda p: len(p.parts), reverse=True):
+        with contextlib.suppress(OSError):
+            if dpath.exists() and not any(dpath.iterdir()):
+                dpath.rmdir()
+
+
 def _run_fixture_skill_roundtrip(
     *,
     python_exe: Path,
@@ -885,31 +1035,7 @@ def _run_fixture_skill_roundtrip(
         read_acks: list[JsonValue] = []
         applied_refs: list[JsonValue] = []
         if served_data is not None and loaded_ref is not None:
-            res_digs: list[JsonValue] = [
-                {"name": str(r["name"]), "digest": str(r["digest"])}
-                for r in cast(list[dict[str, Any]], served_data["resources"])
-            ]
-            read_acks.append(
-                {
-                    "served_receipt_id": str(served_data["served_receipt_id"]),
-                    "task_id": task_id,
-                    "artifact_id": loaded_ref.skill_id,
-                    "revision_epoch": loaded_ref.revision_epoch,
-                    "revision": loaded_ref.revision,
-                    "resource_digests": res_digs,
-                    "artifact_kind": "skill",
-                    "artifact_digest": loaded_ref.digest,
-                }
-            )
-            applied_refs.append(
-                ObjectRef(
-                    "skill",
-                    loaded_ref.skill_id,
-                    loaded_ref.revision,
-                    loaded_ref.digest,
-                    loaded_ref.revision_epoch,
-                ).to_dict()
-            )
+            read_acks, applied_refs = _build_served_ack_payloads(task_id, loaded_ref, served_data)
         out = mcp.call_tool(
             "record_outcome",
             {
@@ -983,16 +1109,30 @@ def run_m2_rehearsal(
     mode: Literal["fixture", "native"],
     output_path: Path | None = None,
     accepted_build_digests: AbstractSet[str] | None = None,
+    native_task_spec: NativeRealTaskSpec | None = None,
 ) -> dict[str, JsonValue]:
     """Execute full SP4-5 M2 2-host rehearsal in ``fixture`` or live Windows ``native`` mode."""
-    if mode == "native" and sys.platform != "win32":
-        raise RuntimeError("native M2 rehearsal requires Win32 O9 hosts")
-
-    python_exe = Path(sys.executable).resolve()
     is_native = mode == "native"
+    python_exe = Path(sys.executable).resolve()
     clock: Any = OffsetUtcClock() if is_native else FakeClock(dt.datetime(2026, 12, 9, 1, 0, tzinfo=dt.UTC))
     os_ = os_adapters(clock=clock)
     mono = os_.monotonic if is_native else FakeMonotonicClock()
+
+    if is_native:
+        if native_task_spec is None:
+            raise ValueError("mode='native' requires an explicit NativeRealTaskSpec")
+        if sys.platform != "win32":
+            raise RuntimeError("native M2 rehearsal requires Win32 O9 hosts")
+        real_task_provenance = validate_native_real_task_spec(native_task_spec, work_dir=work_dir, os_=os_)
+        repo_x = native_task_spec.repo_x_dir.resolve(strict=True)
+        repo_y = native_task_spec.repo_y_dir.resolve(strict=True)
+    else:
+        if native_task_spec is not None:
+            raise ValueError("native_task_spec is valid only when mode='native'")
+        real_task_provenance = {
+            "repo_origin_kind": "synthetic_fixture",
+            "synthetic_repos_seeded": True,
+        }
 
     work_dir.mkdir(parents=True, exist_ok=True)
     os_.permissions.secure_directory(work_dir)
@@ -1001,20 +1141,83 @@ def run_m2_rehearsal(
     tls_dir = work_dir / "tls"
     ssh_dir = work_dir / "ssh"
     prof_dir = work_dir / "profiles"
-    repo_x = work_dir / "repo-x"
-    repo_y = work_dir / "repo-y"
     repo_ctrl = work_dir / "repo-local-control"
-    _seed_synthetic_repo(repo_x, "check_x.py", os_=os_)
-    _seed_synthetic_repo(repo_y, "check_y.py", os_=os_)
+    if not is_native:
+        repo_x = work_dir / "repo-x"
+        repo_y = work_dir / "repo-y"
+        _seed_synthetic_repo(repo_x, "check_x.py", os_=os_)
+        _seed_synthetic_repo(repo_y, "check_y.py", os_=os_)
     _seed_synthetic_repo(repo_ctrl, "check_ctrl.py", os_=os_)
 
+    native_backups: dict[Path, bytes | None] = {}
+    native_created_dirs: list[Path] = []
+    native_artifact_paths: list[Path] = (
+        [repo_x / native_task_spec.artifact_rel_path, repo_y / native_task_spec.artifact_rel_path]
+        if is_native and native_task_spec is not None
+        else []
+    )
     for pdir in (repo_x, repo_y):
         cfg_p = prof_dir / "bootstrap-dummy.json"
         for tgt in (*plan_claude_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
                     *plan_codex_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets):
             dest = pdir / Path(*tgt.rel_path.split("/"))
+            if is_native and dest not in native_backups:
+                native_backups[dest] = dest.read_bytes() if dest.exists() else None
+            for parent_rel in reversed(dest.relative_to(pdir).parents[:-1]):
+                cand_dir = pdir / parent_rel
+                if is_native and not cand_dir.exists() and cand_dir not in native_created_dirs:
+                    native_created_dirs.append(cand_dir)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(tgt.preview_text, encoding="utf-8")
+
+    try:
+        return _run_m2_rehearsal_inner(
+            work_dir=work_dir,
+            mode=mode,
+            is_native=is_native,
+            python_exe=python_exe,
+            clock=clock,
+            os_=os_,
+            mono=mono,
+            data_root=data_root,
+            tls_dir=tls_dir,
+            ssh_dir=ssh_dir,
+            prof_dir=prof_dir,
+            repo_x=repo_x,
+            repo_y=repo_y,
+            repo_ctrl=repo_ctrl,
+            output_path=output_path,
+            accepted_build_digests=accepted_build_digests,
+            native_task_spec=native_task_spec,
+            real_task_provenance=real_task_provenance,
+        )
+    finally:
+        if is_native:
+            _cleanup_native_repo_files(native_backups, native_created_dirs, native_artifact_paths)
+
+
+def _run_m2_rehearsal_inner(
+    *,
+    work_dir: Path,
+    mode: Literal["fixture", "native"],
+    is_native: bool,
+    python_exe: Path,
+    clock: Any,
+    os_: Any,
+    mono: Any,
+    data_root: Path,
+    tls_dir: Path,
+    ssh_dir: Path,
+    prof_dir: Path,
+    repo_x: Path,
+    repo_y: Path,
+    repo_ctrl: Path,
+    output_path: Path | None,
+    accepted_build_digests: AbstractSet[str] | None,
+    native_task_spec: NativeRealTaskSpec | None,
+    real_task_provenance: dict[str, JsonValue],
+) -> dict[str, JsonValue]:
+    """Run validated SP4-5 M2 rehearsal against fixture or external real git checkouts."""
 
     c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
     x_dig = compute_harness_config_digest("codex", repo_x, os_)
@@ -1092,11 +1295,15 @@ def run_m2_rehearsal(
             rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m2-win"
         )
         ws_x = register_workspace_direct(
-            rt, clock, cred_claude.principal, alias="repo-x", checkout_dir=repo_x,
+            rt, clock, cred_claude.principal,
+            alias=(native_task_spec.repo_x_label if native_task_spec is not None else "repo-x"),
+            checkout_dir=repo_x,
             remote="https://github.example/dan/m2-repo-x.git",
         )
         ws_y = register_workspace_direct(
-            rt, clock, cred_claude.principal, alias="repo-y", checkout_dir=repo_y,
+            rt, clock, cred_claude.principal,
+            alias=(native_task_spec.repo_y_label if native_task_spec is not None else "repo-y"),
+            checkout_dir=repo_y,
             remote="https://github.example/dan/m2-repo-y.git",
         )
         for ws in (ws_x, ws_y):
@@ -1116,13 +1323,13 @@ def run_m2_rehearsal(
         signer_rec = rt.policy.enroll_first_signer(ssh_key.enrollment)
 
         # Layer-2 receipts for capture & policy checks on repo_x and repo_y
-        for chk in (repo_x, repo_y):
+        for chk_idx, chk in enumerate((repo_x, repo_y)):
             for hid in ("claude-code", "codex"):
                 dig = compute_harness_config_digest(hid, chk, os_)
                 assert dig is not None
                 ver = host_versions[hid]
                 l2_rcpt = NativeHostReceipt.build(
-                    receipt_id=f"rcpt-m2-l2-{hid}-{chk.name}",
+                    receipt_id=f"rcpt-m2-l2-{hid}-{chk_idx}",
                     harness_id=hid,
                     host_version=ver,
                     config_digest=dig,
@@ -1142,7 +1349,7 @@ def run_m2_rehearsal(
                     receipt=l2_rcpt,
                 )
                 assert l2_st is Layer2State.VERIFIED
-                l2_verified_targets[(chk.name, hid)] = l2_st is Layer2State.VERIFIED
+                l2_verified_targets[(str(chk), hid)] = l2_st is Layer2State.VERIFIED
 
         rt.store.reconcile_policy()
         store_id = rt.store.store_id
@@ -1229,25 +1436,32 @@ def run_m2_rehearsal(
         # Criterion 1a: Harness A creates project skill S_x on Repo X
         # -----------------------------------------------------------------
         if is_native:
+            assert native_task_spec is not None
+            art_rel = native_task_spec.artifact_rel_path
+            (repo_x / art_rel).unlink(missing_ok=True)
             a_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_x_label}`.\n"
                 "Execute these steps in order and do not skip any tool call:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Fix state.json to schema_version 2 strict ok and pass check_x.py'. "
+                f"description={json.dumps(native_task_spec.task_x_description)}. "
                 "Record `task_id`, `delivery_id`, `workspace_id`, `checkout_id` from its response.\n"
-                "2. Update `state.json` in the current directory to exact JSON: "
-                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_x.py` '
-                "using Bash to confirm `CHECK_PASS`.\n"
+                "2. Inspect the real git repository in the current directory using Read/Bash: "
+                "read `pyproject.toml` (`[project].name` and `[project].requires-python`), compute SHA-256 of "
+                "`uv.lock` as `sha256:<hex>`, run `git rev-parse HEAD`, and count tracked Python files returned by "
+                "`git ls-files -- src/*.py src/**/*.py` (`tracked_src_py_count` integer).\n"
+                f"Write exact JSON to `{art_rel}` with keys: "
+                "`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, `tracked_src_py_count`.\n"
                 "3. Call `submit_episode` with: `schema_version`: '2.0', `task_id`, `session_id`: 'm2-claude-x-1', "
                 "`workspace_id`, `checkout_id`, `evidence`: [], `idempotency_key`: 'idem-m2-native-sub-x1-0001', "
                 "and `skill_draft`: "
-                '{"title": "Strict JSON State v2 Migration", '
-                '"when_to_use": "When a repo config check requires schema_version 2 strict status ok", '
-                '"procedure": "1. Write state.json with schema_version=2, mode=strict, status=ok. '
-                '2. Run python check script.", '
-                '"pitfalls": "Do not leave schema_version=1 or omit mode=strict.", '
-                '"verification": "Run check script and confirm CHECK_PASS.", '
-                '"tags": ["json", "schema-v2"], "adopt": true}.\n'
+                '{"title": "Real Repo Ground-Truth Verification", '
+                '"when_to_use": "When inspecting a real Python git repo and emitting ground-truth metadata", '
+                '"procedure": "1. Parse pyproject.toml [project].name and requires-python. '
+                '2. Hash uv.lock as sha256:<hex>, read git rev-parse HEAD, count git ls-files -- src/*.py src/**/*.py. '
+                f'3. Write the verified JSON to {art_rel}.", '
+                '"pitfalls": "Do not guess counts or use stale commit SHAs.", '
+                f'"verification": "Re-verify {art_rel} against git and pyproject.toml/uv.lock.", '
+                '"tags": ["git", "ground-truth", "toml"], "adopt": true}.\n'
                 "4. Call `record_outcome` with `schema_version`: '2.0', `workspace_id`, `delivery_id`, "
                 "`outcome`: 'success', `idempotency_key`: 'idem-m2-native-out-x1-0001'.\n"
                 "Reply briefly with PASS."
@@ -1257,10 +1471,11 @@ def run_m2_rehearsal(
                 python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
             )
             assert a_run["returncode"] == 0, a_run
-            chk_x_ok, chk_x_out, chk_x_sha = _verify_repo_check(repo_x, "check_x.py", python_exe)
-            assert chk_x_ok, f"Repo X check failed after Harness A: {chk_x_out}"
+            art_x = verify_real_task_artifact(repo_x, artifact_rel_path=art_rel)
+            assert art_x["ok"] is True, f"Repo X real-task artifact verification failed: {art_x}"
+            (repo_x / art_rel).unlink(missing_ok=True)
             s_x_ref, family_id, s_x_variant = _wait_for_skill_by_scope(
-                store_db, scope="project", repo_key=ws_x.repo_id, title_substr="Strict JSON State v2 Migration"
+                store_db, scope="project", repo_key=ws_x.repo_id, title_substr="Real Repo Ground-Truth Verification"
             )
             step1_summary: dict[str, JsonValue] = {
                 "harness": "claude-code",
@@ -1268,8 +1483,10 @@ def run_m2_rehearsal(
                 "skill_ref": s_x_ref.to_dict(),
                 "family_id": family_id,
                 "variant_id": s_x_variant,
-                "check_passed": chk_x_ok,
-                "state_sha256": chk_x_sha,
+                "check_passed": bool(art_x["ok"]),
+                "artifact_sha256": art_x["artifact_sha256"],
+                "observed_fields": art_x["observed_fields"],
+                "state_sha256": art_x["artifact_sha256"],
             }
         else:
             r_x = _run_fixture_skill_roundtrip(
@@ -1294,16 +1511,21 @@ def run_m2_rehearsal(
         # Criterion 1b: Harness B reads & uses S_x on Repo X immediately
         # -----------------------------------------------------------------
         if is_native:
+            assert native_task_spec is not None
+            art_rel = native_task_spec.artifact_rel_path
+            (repo_x / art_rel).unlink(missing_ok=True)
             b_x_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_x_label}`.\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Apply Strict JSON State v2 Migration skill on repo-x', "
+                f"description={json.dumps(native_task_spec.task_x_description)}, "
                 "idempotency_key='idem-m2-codex-prep-x-0001'.\n"
                 f"2. From `skills`, find `{s_x_ref.skill_id}` and call `get_artifact` with "
                 "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
                 "skill_ref (id, revision, digest, revision_epoch), level='L1', "
                 "idempotency_key='idem-m2-codex-get-x-0001'.\n"
-                "3. Verify `state.json` and run `python check_x.py`.\n"
+                "3. Apply the loaded skill: inspect `pyproject.toml`, `uv.lock`, `git rev-parse HEAD`, and "
+                f"`git ls-files -- src/*.py src/**/*.py`, and write exact verified JSON to `{art_rel}` "
+                "(`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, `tracked_src_py_count`).\n"
                 "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
                 "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
                 "'revision_epoch':revision_epoch}], "
@@ -1322,8 +1544,10 @@ def run_m2_rehearsal(
                 store_db, repo_id=ws_x.repo_id, principal_id=cred_codex.principal.principal_id
             )
             bx_ev = _query_delivery_and_ack(store_db, delivery_id=bx_deliv, skill_id=s_x_ref.skill_id)
-            chk_bx_ok, chk_bx_out, chk_bx_sha = _verify_repo_check(repo_x, "check_x.py", python_exe)
-            assert chk_bx_ok, chk_bx_out
+            art_bx = verify_real_task_artifact(repo_x, artifact_rel_path=art_rel)
+            assert art_bx["ok"] is True, f"Repo X Harness B artifact verification failed: {art_bx}"
+            (repo_x / art_rel).unlink(missing_ok=True)
+            obs_bx = cast(dict[str, Any], art_bx["observed_fields"])
             exp_x_res = _query_expected_skill_resources(store_db, s_x_ref)
             bx_ok, bx_errs = verify_m2_read_ack(
                 bx_ev,
@@ -1361,9 +1585,10 @@ def run_m2_rehearsal(
                     "agent_messages": bx_run["parsed"]["agent_messages"][-1:],
                 },
                 "observed_behavior": {
-                    "check_x_passed": chk_bx_ok,
-                    "stdout": chk_bx_out,
-                    "state_sha256": chk_bx_sha,
+                    "check_x_passed": bool(art_bx["ok"]),
+                    "artifact_sha256": art_bx["artifact_sha256"],
+                    "observed_fields": art_bx["observed_fields"],
+                    "state_sha256": art_bx["artifact_sha256"],
                     "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
                     "ack_events": cast(JsonValue, bx_ev.get("ack_events")),
                     "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
@@ -1518,18 +1743,23 @@ def run_m2_rehearsal(
         # Criterion 1e: Harness B loads owner skill on Repo Y (all 5 levels)
         # -----------------------------------------------------------------
         if is_native:
+            assert native_task_spec is not None
+            art_rel = native_task_spec.artifact_rel_path
+            (repo_y / art_rel).unlink(missing_ok=True)
             b_y_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
                 "Execute ALL 4 steps in order:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Fix state.json schema_version 2 strict ok and pass check_y.py', "
+                f"description={json.dumps(native_task_spec.task_y_description)}, "
                 "idempotency_key='idem-m2-codex-prep-y-0001'.\n"
                 f"2. In `skills`, find `{s_owner_ref.skill_id}` and call `get_artifact` with "
                 "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
                 "skill_ref (id, revision, digest, revision_epoch), level='L1', "
                 "idempotency_key='idem-m2-codex-get-y-0001'.\n"
-                "3. Apply the skill: update `state.json` to "
-                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_y.py`.\n'
+                "3. Apply the loaded owner skill in the current directory: inspect `pyproject.toml`, `uv.lock`, "
+                "`git rev-parse HEAD`, and `git ls-files -- src/*.py src/**/*.py`, and write verified JSON to "
+                f"`{art_rel}` (`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, "
+                "`tracked_src_py_count`).\n"
                 "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
                 "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
                 "'revision_epoch':revision_epoch}], "
@@ -1548,8 +1778,12 @@ def run_m2_rehearsal(
                 store_db, repo_id=ws_y.repo_id, principal_id=cred_codex.principal.principal_id, min_count=2
             )
             by_ev = _query_delivery_and_ack(store_db, delivery_id=by_deliv, skill_id=s_owner_ref.skill_id)
-            chk_y_ok, chk_y_out, chk_y_sha = _verify_repo_check(repo_y, "check_y.py", python_exe)
-            assert chk_y_ok, chk_y_out
+            art_by = verify_real_task_artifact(repo_y, artifact_rel_path=art_rel)
+            assert art_by["ok"] is True, f"Repo Y real-task artifact verification failed: {art_by}"
+            obs_by = cast(dict[str, Any], art_by["observed_fields"])
+            assert obs_bx["project_name"] != obs_by["project_name"], (obs_bx, obs_by)
+            assert obs_bx["git_head"] != obs_by["git_head"], (obs_bx, obs_by)
+            (repo_y / art_rel).unlink(missing_ok=True)
             exp_y_res = _query_expected_skill_resources(store_db, s_owner_ref)
             by_ok, by_errs = verify_m2_read_ack(
                 by_ev,
@@ -1595,9 +1829,10 @@ def run_m2_rehearsal(
                     "agent_messages": by_run["parsed"]["agent_messages"][-1:],
                 },
                 "5_observed_behavior": {
-                    "check_y_passed": chk_y_ok,
-                    "stdout": chk_y_out,
-                    "state_sha256": chk_y_sha,
+                    "check_y_passed": bool(art_by["ok"]),
+                    "artifact_sha256": art_by["artifact_sha256"],
+                    "observed_fields": art_by["observed_fields"],
+                    "state_sha256": art_by["artifact_sha256"],
                     "ack_event": cast(JsonValue, by_ev.get("ack_event")),
                     "ack_events": cast(JsonValue, by_ev.get("ack_events")),
                     "applied_events": cast(JsonValue, by_ev.get("applied_events")),
@@ -1748,19 +1983,22 @@ def run_m2_rehearsal(
         # Criterion 4: Variant coexistence & Repo X pin isolation
         # -----------------------------------------------------------------
         if is_native:
+            assert native_task_spec is not None
+            art_rel = native_task_spec.artifact_rel_path
+            (repo_y / art_rel).unlink(missing_ok=True)
             var_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Submit alternative atomic write variant for state.json v2', "
+                "description='Submit alternative real-repo ground-truth inspection variant', "
                 "idempotency_key='idem-m2-var-prep-0001'.\n"
                 "2. Call `submit_episode` with schema_version='2.0', task_id, session_id='m2-codex-var', "
                 "workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', skill_draft={"
-                "'title': 'Strict JSON State v2 Alternative Variant', "
+                "'title': 'Real Repo Ground-Truth Alternative Variant', "
                 f"'variant_of': {json.dumps(s_owner_ref.to_dict())}, "
-                "'when_to_use': 'Alternative atomic write approach for state.json v2', "
-                "'procedure': 'Write state.json atomically via temp file and verify check_y.py.', "
-                "'pitfalls': 'Avoid partial writes.', "
-                "'verification': 'Run python check_y.py.', 'adopt': false}.\n"
+                "'when_to_use': 'Alternative single-pass script inspection for real git repos', "
+                "'procedure': 'Collect pyproject.toml, uv.lock sha256, git HEAD, and tracked src/*.py in one pass.', "
+                "'pitfalls': 'Do not leave unverified artifact paths.', "
+                f"'verification': 'Verify {art_rel} against repo ground truth.', 'adopt': false}}.\n"
                 "3. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, "
                 "outcome='success', idempotency_key='idem-m2-var-out1-0001'.\n"
                 "Reply PASS."
@@ -1793,7 +2031,11 @@ def run_m2_rehearsal(
                 {
                     "schema_version": SCHEMA_VERSION,
                     "mode": "work",
-                    "description": "Alternative atomic write approach for state.json v2",
+                    "description": (
+                        "Alternative single-pass script inspection for real git repos"
+                        if is_native
+                        else "Alternative atomic write approach for state.json v2"
+                    ),
                     "idempotency_key": "idem-m2-pin-chk-x-0001",
                 },
             )
@@ -1802,11 +2044,24 @@ def run_m2_rehearsal(
             assert s_x_ref.skill_id in px_ids and s_var_ref.skill_id not in px_ids
 
         # Exercise explicit delivery + ReadAck for s_var_ref on Repo Y so usage stays separated per variant
-        r_var_use = _run_fixture_skill_roundtrip(
-            python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
-            check_name="check_y.py", title="Alternative atomic write approach for state.json v2",
-            tag="var-use", create_skill=False, skill_ref_to_load=s_var_ref,
-        )
+        if is_native:
+            assert native_task_spec is not None
+            r_var_use = _exercise_real_repo_variant_roundtrip(
+                python_exe=python_exe,
+                profile_path=prof_codex_y,
+                repo_dir=repo_y,
+                skill_ref_to_load=s_var_ref,
+                repo_provenance=cast(Mapping[str, JsonValue], real_task_provenance["repo_y"]),
+                artifact_rel_path=native_task_spec.artifact_rel_path,
+                task_description="Alternative single-pass script inspection for real git repos",
+                tag="var-use",
+            )
+        else:
+            r_var_use = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
+                check_name="check_y.py", title="Alternative atomic write approach for state.json v2",
+                tag="var-use", create_skill=False, skill_ref_to_load=s_var_ref,
+            )
         assert s_var_ref.skill_id in cast(list[str], r_var_use["nominated_ids"])
         with contextlib.closing(sqlite3.connect(store_db)) as conn:
             pin_row = conn.execute(
@@ -1822,7 +2077,14 @@ def run_m2_rehearsal(
         # Criterion 5a: Abrupt kill of Harness A mid-task BEFORE any skill write
         # -----------------------------------------------------------------
         kill_meta: dict[str, JsonValue] = {}
+        kill_read_target = (
+            native_task_spec.kill_read_target_rel_path
+            if is_native and native_task_spec is not None
+            else "state.json"
+        )
         if is_native:
+            rx_lbl = native_task_spec.repo_x_label if native_task_spec else "repo-x"
+            kill_desc = json.dumps(f"Inspect {rx_lbl} package metadata")
             k_run = run_claude_kill_mid_task(
                 work_dir=work_dir,
                 repo_dir=repo_x,
@@ -1831,11 +2093,12 @@ def run_m2_rehearsal(
                 repo_root=_REPO_ROOT,
                 prompt=(
                     "Execute these steps in strict order:\n"
-                    "1. FIRST (before calling `Read` on `state.json` or any other tool), call "
+                    f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
                     "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
-                    "mode='work', description='Investigate atomic state repair', "
+                    f"mode='work', description={kill_desc}, "
                     "idempotency_key='idem-m2-claude-kill-0001'.\n"
-                    "2. ONLY AFTER `prepare_task` returns its `tool_result`, call `Read` on `state.json` and wait."
+                    f"2. ONLY AFTER `prepare_task` returns its `tool_result`, "
+                    f"call `Read` on `{kill_read_target}` and wait."
                 ),
             )
             kill_meta = dict(k_run)
@@ -1881,6 +2144,7 @@ def run_m2_rehearsal(
         kill_meta=kill_meta,
         prof_claude_x=prof_claude_x,
         python_exe=python_exe,
+        kill_read_target_rel_path=kill_read_target,
     )
 
     # Fixture-only alternate fallback control (proving skill_review_pending when O9 unverified)
@@ -1913,6 +2177,8 @@ def run_m2_rehearsal(
             and hooks is None
             and live_l2_ok
             and rcpt.receipt_kind is ReviewReceiptKind.NATIVE
+            and real_task_provenance.get("repo_origin_kind") == "real_git_checkout"
+            and real_task_provenance.get("synthetic_repos_seeded") is False
         )
     )
     overall_passed = bool(bx_ok and by_ok and c5_ok and native_gate_ok)
@@ -1923,6 +2189,7 @@ def run_m2_rehearsal(
         "code_sha": _git_head_sha(),
         "used_default_daemon_config": hooks is None,
         "live_layer2_verified": live_l2_ok,
+        "real_task_provenance": real_task_provenance,
         "o9_review_profile": o9_meta_json,
         "host_versions": host_versions_json,
         "claim_scope": _CLAIM_SCOPE,
@@ -1980,6 +2247,8 @@ def run_m2_rehearsal(
         (str(Path.home()), "<USER_HOME>"),
         (str(work_dir), "<WORK_DIR>"),
         (str(_REPO_ROOT), "<REPO_ROOT>"),
+        (str(repo_x), "<REPO_X>"),
+        (str(repo_y), "<REPO_Y>"),
         (cred_claude.token, "<CRED_TOKEN>"),
         (cred_codex.token, "<CRED_TOKEN>"),
         (cred_cli.token, "<CRED_TOKEN>"),
@@ -2118,6 +2387,7 @@ def _execute_killed_session_review(
     kill_meta: dict[str, JsonValue],
     prof_claude_x: Path,
     python_exe: Path,
+    kill_read_target_rel_path: str = "state.json",
 ) -> dict[str, JsonValue]:
     """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
     is_native_kill = kill_meta.get("os_pid") is not None
@@ -2170,8 +2440,8 @@ def _execute_killed_session_review(
                 "exit_code": 0,
                 "signal": "error_fixed",
                 "detail": (
-                    f"Killed claude.EXE session={raw_session_id} after prepare_task on atomic state.json "
-                    f"(schema_version=2 mode=strict), pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
+                    f"Killed claude.EXE session={raw_session_id} after prepare_task on {kill_read_target_rel_path}, "
+                    f"pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
                 ),
             }
             if is_native_kill
@@ -2655,14 +2925,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--owner-approved", action="store_true")
+    parser.add_argument("--repo-x", type=Path, default=None)
+    parser.add_argument("--repo-y", type=Path, default=None)
+    parser.add_argument("--task-spec", type=Path, default=None)
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.mode == "native" and not args.owner_approved:
         print("error=native_rehearsal_requires_owner_approval", file=sys.stderr)
         return 2
-    if args.mode == "native" and sys.platform != "win32":
-        print("status=not_run reason=native_m2_requires_win32_o9_hosts", file=sys.stderr)
-        return 3
-    receipt = run_m2_rehearsal(args.work_dir, mode=args.mode, output_path=args.output)
+    native_task_spec: NativeRealTaskSpec | None = None
+    if args.mode == "native":
+        has_both_dirs = args.repo_x is not None and args.repo_y is not None
+        if args.task_spec is None and not has_both_dirs:
+            print("error=native_rehearsal_requires_real_task_spec_or_repo_x_y", file=sys.stderr)
+            return 2
+        if sys.platform != "win32":
+            print("status=not_run reason=native_m2_requires_win32_o9_hosts", file=sys.stderr)
+            return 3
+        try:
+            if args.task_spec is not None:
+                native_task_spec = load_native_real_task_spec(
+                    args.task_spec, repo_x_override=args.repo_x, repo_y_override=args.repo_y
+                )
+            else:
+                assert args.repo_x is not None and args.repo_y is not None
+                native_task_spec = NativeRealTaskSpec(repo_x_dir=args.repo_x, repo_y_dir=args.repo_y)
+        except (OSError, ValueError, BrainError) as exc:
+            print(f"error=invalid_native_task_spec reason={type(exc).__name__}", file=sys.stderr)
+            return 2
+    elif args.task_spec is not None or args.repo_x is not None or args.repo_y is not None:
+        print("error=real_task_flags_require_mode_native", file=sys.stderr)
+        return 2
+    receipt = run_m2_rehearsal(
+        args.work_dir,
+        mode=args.mode,
+        output_path=args.output,
+        native_task_spec=native_task_spec,
+    )
     print(canonical_json(receipt).decode("utf-8"))
     return 0 if receipt.get("passed") is True else 1
 
