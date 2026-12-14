@@ -15049,6 +15049,7 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
 
     real_rmtree = shutil.rmtree
     rmtree_calls: list[Path] = []
@@ -15075,7 +15076,9 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     stale_root.mkdir()
     stale_dir = stale_root / "res-999999-deadbeef0001"
     stale_dir.mkdir()
-    (stale_dir / ".owner.pid").write_text("999999", encoding="utf-8")
+    stale_phys = stat_physical_identity(stale_dir)
+    assert stale_phys is not None
+    (stale_dir / ".owner.pid").write_text(f"999999\n{stale_phys.token()}\n", encoding="utf-8")
     (stale_dir / "staged.json").write_bytes(b'{"stale": true}\n')
     old_ts = time.time() - 300.0
     os.utime(stale_dir, (old_ts, old_ts))
@@ -15103,6 +15106,7 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
     from superbrain.ports.os import PhysicalObjectId
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -15111,7 +15115,9 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
     def _seed_aged_owned_stale(root: Path, name: str, pid_str: str) -> Path:
         d = root / name
         d.mkdir()
-        (d / ".owner.pid").write_text(pid_str, encoding="utf-8")
+        phys = stat_physical_identity(d)
+        assert phys is not None
+        (d / ".owner.pid").write_text(f"{pid_str}\n{phys.token()}\n", encoding="utf-8")
         os.utime(d, (old_ts, old_ts))
         return d
 
@@ -15255,12 +15261,14 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Step 3M RED oracle (Codex #919): dead-PID ownership, foreign .owner.pid, uncertain prepare, & POSIX names."""
+    """Step 3M/3P RED oracle (#919/#931): physical-bound dead-PID ownership, sibling abort, prepare, & POSIX names."""
     import shutil
+    from collections.abc import Iterator
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
     from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
     from superbrain.ports.os import PhysicalObjectId
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -15271,25 +15279,41 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         name: str,
         *,
         pid_text: str | None = None,
+        bind_token: bool = True,
         extra_file: tuple[str, bytes] | None = None,
     ) -> Path:
         d = root / name
         d.mkdir()
         if pid_text is not None:
-            (d / ".owner.pid").write_text(pid_text, encoding="utf-8")
+            content = pid_text
+            if bind_token:
+                phys = stat_physical_identity(d)
+                assert phys is not None
+                content = f"{pid_text}\n{phys.token()}\n"
+            (d / ".owner.pid").write_text(content, encoding="utf-8")
         if extra_file is not None:
             (d / extra_file[0]).write_bytes(extra_file[1])
         os.utime(d, (old_ts, old_ts))
         return d
 
-    # Subcase 1: Positive dead-PID ownership required + fail-closed marker write.
+    # Subcase 1: Positive dead-PID ownership required + deterministic sibling abort on marker-write OSError.
     stage_root_1 = tmp_path / "stage_pid_req"
     stage_root_1.mkdir()
     no_pid = _seed_aged(stage_root_1, "res-999980-bbbb0001", extra_file=("keep.txt", b"no-pid"))
     bad_pid = _seed_aged(
-        stage_root_1, "res-999981-bbbb0002", pid_text="not-a-pid", extra_file=("keep.txt", b"bad-pid")
+        stage_root_1,
+        "res-999981-bbbb0002",
+        pid_text="not-a-pid",
+        bind_token=False,
+        extra_file=("keep.txt", b"bad-pid"),
     )
-    zero_pid = _seed_aged(stage_root_1, "res-999982-bbbb0003", pid_text="0", extra_file=("keep.txt", b"zero-pid"))
+    zero_pid = _seed_aged(
+        stage_root_1,
+        "res-999982-bbbb0003",
+        pid_text="0",
+        bind_token=False,
+        extra_file=("keep.txt", b"zero-pid"),
+    )
     tmp_no_pid = _seed_aged(stage_root_1, ".tmp-999983-bbbb0004", extra_file=("keep.txt", b"tmp-no-pid"))
     owned_dead = _seed_aged(stage_root_1, "res-999984-bbbb0005", pid_text="999984")
 
@@ -15301,15 +15325,21 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     assert (zero_pid / "keep.txt").read_bytes() == b"zero-pid"
     assert (tmp_no_pid / "keep.txt").read_bytes() == b"tmp-no-pid"
 
-    # Fail-closed marker write on read-only / failing create_exclusive_regular_child.
+    # Fail-closed marker write on read-only / failing create_exclusive_regular_child aborts BEFORE deleting sibling.
     monkeypatch.undo()
     stage_root_fail = tmp_path / "stage_marker_fail"
     stage_root_fail.mkdir()
     fail_swap = _seed_aged(stage_root_fail, "res-999984-fail0001", pid_text="999984")
-    _seed_aged(stage_root_fail, "res-999984-fail0002", pid_text="999984")
+    eligible_sibling = _seed_aged(stage_root_fail, "res-999984-fail0002", pid_text="999984")
     moved_fail = tmp_path / "moved_fail_marker"
     real_safe_stat = rs_mod._safe_stat_dir_phys
+    real_iterdir = Path.iterdir
     lookups_fail = 0
+
+    def _iterdir_fail_ordered(self: Path) -> Iterator[Path]:
+        if self == stage_root_fail:
+            return iter((fail_swap, eligible_sibling))
+        return real_iterdir(self)
 
     def _stat_swap_fail_marker(path: Path) -> PhysicalObjectId | None:
         nonlocal lookups_fail
@@ -15329,11 +15359,14 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         del self, name, payload
         raise OSError("read-only")
 
+    monkeypatch.setattr(Path, "iterdir", _iterdir_fail_ordered)
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_fail_marker)
     monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
     rv_mod.prune_stale_o9_stage_dirs(stage_root_fail)
     assert (fail_swap / "keep.txt").read_bytes() == b"keep-fail-marker"
+    assert eligible_sibling.is_dir()
+    assert list(stage_root_fail.glob(".foreign-*.guard")) == []
 
     # Subcase 2: Swapped foreign dir WITH dead .owner.pid preserved across passes & fresh subprocess.
     monkeypatch.undo()
@@ -15453,7 +15486,9 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc) is None
     monkeypatch.undo()
     assert captured_unc is not None and captured_unc.is_dir()
-    (captured_unc / ".owner.pid").write_text("999988", encoding="utf-8")
+    unc_phys = stat_physical_identity(captured_unc)
+    assert unc_phys is not None
+    (captured_unc / ".owner.pid").write_text(f"999988\n{unc_phys.token()}\n", encoding="utf-8")
     (captured_unc / "uncertain.txt").write_bytes(b"KEEP_UNCERTAIN")
     os.utime(captured_unc, (old_ts, old_ts))
     rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -15463,7 +15498,7 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     assert not owned_unc_ok.exists()
     assert (captured_unc / "uncertain.txt").read_bytes() == b"KEEP_UNCERTAIN"
 
-    # Subcase 4: POSIX surrogate-escaped basename & POSIX '\' basename.
+    # Subcase 4: Real POSIX surrogate-escaped and backslash entries sent directly through prune_stale_o9_stage_dirs.
     monkeypatch.undo()
     stage_root_posix = tmp_path / "stage_posix_names"
     stage_root_posix.mkdir()
@@ -15472,11 +15507,259 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     assert marker.startswith(".foreign-") and marker.endswith(".guard")
     assert rs_mod._is_protected_foreign_stage_path_locked(stage_root_posix / surrogate_name) is False
 
-    monkeypatch.setattr(rs_mod, "_STAGE_NAME_SEPS", ("/",), raising=False)
-    rs_mod._persist_foreign_marker_locked(stage_root_posix, "res-999\\back")
-    assert (stage_root_posix / rs_mod._foreign_marker_name("res-999\\back")).is_file()
+    owned_posix_ok = _seed_aged(stage_root_posix, "res-999960-posix01", pid_text="999960")
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     if sys.platform != "win32":
-        assert rs_mod._is_protected_foreign_stage_path_locked(stage_root_posix / "res-999\\back") is True
+        bs_dir = stage_root_posix / "res-999\\back"
+        bs_dir.mkdir()
+        (bs_dir / ".owner.pid").write_bytes((owned_posix_ok / ".owner.pid").read_bytes())
+        (bs_dir / "keep_bs.txt").write_bytes(b"keep-bs")
+        os.utime(bs_dir, (old_ts, old_ts))
+        surr_path = Path(os.fsdecode(os.fsencode(str(stage_root_posix)) + b"/res-999-\xff"))
+        surr_created = False
+        try:
+            surr_path.mkdir()
+            (surr_path / ".owner.pid").write_bytes((owned_posix_ok / ".owner.pid").read_bytes())
+            (surr_path / "keep_surr.txt").write_bytes(b"keep-surr")
+            os.utime(surr_path, (old_ts, old_ts))
+            surr_created = True
+        except OSError:
+            def _iterdir_posix_fallback(self: Path) -> Iterator[Path]:
+                if self == stage_root_posix:
+                    return iter([stage_root_posix / surrogate_name, *real_iterdir(self)])
+                return real_iterdir(self)
+
+            monkeypatch.setattr(Path, "iterdir", _iterdir_posix_fallback)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix)
+        assert not owned_posix_ok.exists()
+        assert (bs_dir / "keep_bs.txt").read_bytes() == b"keep-bs"
+        if surr_created:
+            assert (surr_path / "keep_surr.txt").read_bytes() == b"keep-surr"
+    else:
+        def _iterdir_posix_win32(self: Path) -> Iterator[Path]:
+            if self == stage_root_posix:
+                return iter([stage_root_posix / surrogate_name, *real_iterdir(self)])
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", _iterdir_posix_win32)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix)
+        assert not owned_posix_ok.exists()
+        monkeypatch.setattr(Path, "iterdir", real_iterdir)
+        monkeypatch.setattr(rs_mod, "_STAGE_NAME_SEPS", ("/",), raising=False)
+        assert rs_mod._persist_foreign_marker_locked(stage_root_posix, "res-999\\back") is True
+        assert (stage_root_posix / rs_mod._foreign_marker_name("res-999\\back")).is_file()
+
+
+def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3P RED oracle (#931): line-2 physical binding, cross-process run lock pause, and uncertain prepare fail."""
+    import shutil
+    from collections.abc import Iterator
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+    real_safe_stat = rs_mod._safe_stat_dir_phys
+    real_iterdir = Path.iterdir
+    sub_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+        "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+        "for arg in sys.argv[1:]:\n"
+        "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
+    )
+    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+
+    def _seed_aged(
+        root: Path,
+        name: str,
+        *,
+        pid_text: str | None = None,
+        bind_token: bool = True,
+        extra_file: tuple[str, bytes] | None = None,
+    ) -> Path:
+        d = root / name
+        d.mkdir()
+        if pid_text is not None:
+            content = pid_text
+            if bind_token:
+                phys = stat_physical_identity(d)
+                assert phys is not None
+                content = f"{pid_text}\n{phys.token()}\n"
+            (d / ".owner.pid").write_text(content, encoding="utf-8")
+        if extra_file is not None:
+            (d / extra_file[0]).write_bytes(extra_file[1])
+        os.utime(d, (old_ts, old_ts))
+        return d
+
+    # 1. Single-line .owner.pid & verbatim copied-token .owner.pid refusal (zero .foreign-*.guard markers required).
+    stage_root_s1 = tmp_path / "stage_phys_single"
+    stage_root_s1.mkdir()
+    single_line = _seed_aged(
+        stage_root_s1,
+        "res-999980-s10001",
+        pid_text="999980\n",
+        bind_token=False,
+        extra_file=("keep_single.txt", b"keep-single-line"),
+    )
+    owned_s1 = _seed_aged(stage_root_s1, "res-999984-s10002", pid_text="999984")
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_s1)
+    assert not owned_s1.exists()
+    assert (single_line / "keep_single.txt").read_bytes() == b"keep-single-line"
+
+    orig_parent = tmp_path / "orig_src"
+    orig_parent.mkdir()
+    orig_dir = _seed_aged(orig_parent, "res-999981-orig01", pid_text="999981")
+    copied_owner_bytes = (orig_dir / ".owner.pid").read_bytes()
+
+    stage_root_copied = tmp_path / "stage_copied_token"
+    stage_root_copied.mkdir()
+    copied_foreign = stage_root_copied / "res-999981-copy01"
+    copied_foreign.mkdir()
+    (copied_foreign / ".owner.pid").write_bytes(copied_owner_bytes)
+    (copied_foreign / "keep_copied.txt").write_bytes(b"keep-copied-token")
+    os.utime(copied_foreign, (old_ts, old_ts))
+
+    def _fail_create_child(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        del self, name, payload
+        raise OSError("read-only")
+
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_copied)
+    monkeypatch.undo()
+    assert list(stage_root_copied.glob(".foreign-*.guard")) == []
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    owned_fresh_ctrl = _seed_aged(stage_root_copied, "res-999982-ctrl01", pid_text="999982")
+    proc_copied = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_copied)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_copied.returncode == 0, (
+        f"copied-token subprocess failed rc={proc_copied.returncode}\n{proc_copied.stderr}"
+    )
+    assert not owned_fresh_ctrl.exists()
+    assert (copied_foreign / "keep_copied.txt").read_bytes() == b"keep-copied-token"
+
+    # 2. Pause before guard publication: Process B respects Process A run lock, then prunes after guard lands.
+    stage_root_conc = tmp_path / "stage_conc_pause"
+    stage_root_conc.mkdir()
+    conc_swap = _seed_aged(stage_root_conc, "res-999970-conc0001", pid_text="999970")
+    conc_eligible = _seed_aged(stage_root_conc, "res-999971-conc0002", pid_text="999971")
+    moved_conc = tmp_path / "moved_conc"
+    lookups_conc = 0
+    proc_b1_ran = False
+    real_persist = rs_mod._persist_foreign_marker_locked
+
+    def _iterdir_conc_ordered(self: Path) -> Iterator[Path]:
+        if self == stage_root_conc:
+            return iter((conc_swap, conc_eligible))
+        return real_iterdir(self)
+
+    def _stat_swap_conc(path: Path) -> PhysicalObjectId | None:
+        nonlocal lookups_conc
+        if path == conc_swap:
+            lookups_conc += 1
+            if lookups_conc == 2:
+                shutil.move(str(conc_swap), str(moved_conc))
+                _seed_aged(
+                    stage_root_conc,
+                    conc_swap.name,
+                    pid_text="999970",
+                    extra_file=("conc_foreign.txt", b"keep-during-pause"),
+                )
+        return real_safe_stat(path)
+
+    def _persist_with_concurrent_proc_b(
+        stage_root: Path,
+        entry_name: str,
+        *,
+        root_pin: PinnedScratchDir | None = None,
+    ) -> bool:
+        nonlocal proc_b1_ran
+        if stage_root == stage_root_conc and entry_name == conc_swap.name and not proc_b1_ran:
+            proc_b1_ran = True
+            assert list(stage_root_conc.glob(".foreign-*.guard")) == []
+            proc_b1 = subprocess.run(
+                [sys.executable, "-c", sub_code, str(stage_root_conc)],
+                env=sub_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert proc_b1.returncode == 0, f"concurrent Process B #1 failed rc={proc_b1.returncode}\n{proc_b1.stderr}"
+            assert (conc_swap / "conc_foreign.txt").read_bytes() == b"keep-during-pause"
+            assert conc_eligible.is_dir()
+        return real_persist(stage_root, entry_name, root_pin=root_pin)
+
+    monkeypatch.setattr(Path, "iterdir", _iterdir_conc_ordered)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_conc)
+    monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", _persist_with_concurrent_proc_b)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_conc)
+    assert proc_b1_ran is True
+    monkeypatch.undo()
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    conc_after_ctrl = _seed_aged(stage_root_conc, "res-999972-conc0003", pid_text="999972")
+    proc_b2 = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_conc)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_b2.returncode == 0, f"Process B #2 failed rc={proc_b2.returncode}\n{proc_b2.stderr}"
+    assert not conc_eligible.exists()
+    assert not conc_after_ctrl.exists()
+    assert (conc_swap / "conc_foreign.txt").read_bytes() == b"keep-during-pause"
+
+    # 3. Uncertain prepare (L373) with failed marker write -> fresh-subprocess prune preserves dir & prunes ctrl.
+    stage_root_unc_fail = tmp_path / "stage_unc_marker_fail"
+    captured_unc_fail: Path | None = None
+
+    def _stat_uncertain_fail(path: Path) -> PhysicalObjectId | None:
+        nonlocal captured_unc_fail
+        if path.name.startswith(".tmp-"):
+            captured_unc_fail = path
+            return None
+        return real_safe_stat(path)
+
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_uncertain_fail)
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
+    assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc_fail) is None
+    monkeypatch.undo()
+    assert list(stage_root_unc_fail.glob(".foreign-*.guard")) == []
+    assert captured_unc_fail is not None and captured_unc_fail.is_dir()
+    (captured_unc_fail / "unc_fail.txt").write_bytes(b"KEEP_UNC_NO_MARKER")
+    os.utime(captured_unc_fail, (old_ts, old_ts))
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    owned_unc_fail_ok = _seed_aged(stage_root_unc_fail, "res-999973-uncfail01", pid_text="999973")
+    proc_unc = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_unc_fail)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_unc.returncode == 0, f"uncertain prepare subprocess failed rc={proc_unc.returncode}\n{proc_unc.stderr}"
+    assert not owned_unc_fail_ok.exists()
+    assert (captured_unc_fail / "unc_fail.txt").read_bytes() == b"KEEP_UNC_NO_MARKER"
 
 
 
