@@ -999,6 +999,69 @@ Every cleanup mutation must preserve external edits, deletions, and pre-existing
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
   - Verified on committed `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=757ef11edd4a18ce2f9985db93db67fa0654dd30`, `git_tree=33e45deabfad81d425ad9ee06b49541601a3ea90`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#773`, `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`)
+
+> **Commit Note:** All code changes, tests, live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+
+### Findings Summary (`#773` F1-F3)
+
+1. **F2 (Cleanup Can Delete/Overwrite External Edits in `_run_host_artifact_step`):** `_run_host_artifact_step` adopted artifacts on host exception/nonzero exit and adopted any numeric `last_query_stamp` edit in `finally:` without proving the host executed `graphify`.
+2. **F3 (Disk Recovery Data Can Override Known Absent Baseline):** `_merge_journal_recovery_state` treated `pre_existed=False, orig_sha256=None` as incomplete, letting a conflicting disk entry with a string `orig_sha256`/`backup_rel` overwrite fallback's absent record.
+3. **F1 (Live Criterion 4 Call-Site Mutation Evidence):** Notes needed verification and exact call-site location + failing assertion when `_verify_criterion4_vu_invocation_and_receipts` is bypassed at the live caller in `scripts/rehearse_m2.py` while DB delivery and `ReadAck` rows remain valid.
+
+### 1. Invariant
+
+Cleanup may record ownership only from succeeded, schema-verified outputs or verified host `graphify` tool calls; fallback records (including `pre_existed=False`) remain authoritative over conflicting disk records; and live Criterion 4 acceptance must fail closed at its production caller when `vu_run`'s transcript is unbound despite valid DB state.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Updated `_build_claude_mcp_cmd()` to pass `--setting-sources local` so user-level `~/.claude/settings.json` hooks/plugins cannot run or touch `graphify-out/cache/last_query_stamp` inside M2 host tasks.
+  - Updated `_parse_codex_jsonl()` to extract `"command_executions"` (`command`, `status`, `exit_code`) alongside `mcp_calls` and `agent_messages`.
+- **`scripts/rehearse_m2.py`:**
+  - Removed blind `except BaseException:` and `returncode != 0` artifact capture from `_run_host_artifact_step()`; updated `_record_artifact_ownership()` to record `owned_artifact_digests` ONLY after `verify_real_task_artifact` confirms `art_res.get("ok") is True`.
+  - Replaced `finally:` stamp adoption in `_run_host_artifact_step()` with `_transcript_ran_graphify(res)` + normal `returncode == 0` return + `(rdir / "graphify-out" / "graph.json").exists()` + `t_start - 2.0 <= parsed_ts <= t_end + 2.0` wall-clock window check.
+  - Updated `_merge_journal_recovery_state()` with `_is_complete_entry(rec)` treating `pre_existed is False` (`orig_sha256 is None and backup_rel is None`) as complete, so fallback records always win over conflicting disk entries.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Host step aborts/exceptions no longer adopt arbitrary artifacts or timestamps in `finally:`; `_merge_journal_recovery_state` preserves fallback `pre_existed=False` records across partial-apply crashes. |
+| 2 | Restore, rollback and migration rewind state | fixed here | `_is_complete_entry` treats `pre_existed=False, orig_sha256=None, backup_rel=None` as authoritative, preventing conflicting disk entries from fabricating backups over absent baselines. |
+| 3 | Old binaries, old data, version fences | holds | `_parse_codex_jsonl` adds `"command_executions"` while preserving existing `"thread_id"`, `"mcp_calls"`, and `"agent_messages"` keys. |
+| 4 | Every path to the same invariant | fixed here | Both Claude (`tool_uses` `Bash`) and Codex (`command_executions`) host steps route through `_run_host_artifact_step` / `_transcript_ran_graphify`, and `--setting-sources local` blocks external user plugins across Claude steps. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | External timestamp writes or artifacts created during failed/non-graphify host steps are never adopted, so cleanup leaves external edits untouched and fails closed. |
+| 6 | Authority, identity and scope | fixed here | Verified live end-to-end Criterion 4 call site (`_run_m2_rehearsal_inner`, `scripts/rehearse_m2.py:3050`, `vu_ok, vu_errs = _verify_criterion4_vu_invocation_and_receipts(...)`) against real daemon/DB + `McpStdioClient`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | With valid DB delivery + `ReadAck` + artifact rows and empty `vu_calls=[]`, live Criterion 4 caller fails closed with `AssertionError: Criterion 4 vu_run did not itself return ok prepare_task for task_id=<id>/delivery_id=<id>`, whereas mutating line `3050` lets Criterion 4 silently pass (`mutant1b_live_callsite_skip_verify_criterion4`, `rc=1`). |
+| 8 | What actually left, and to whom | holds | Receipts and docs notes preserve `0` private-path or secret leaks. |
+| 9 | The world outside the daemon | fixed here | `--setting-sources local` isolates `claude.EXE` from user `~/.claude/settings.json` hooks/plugins; only genuine host-transcript `graphify` runs within `[t_start - 2.0, t_end + 2.0]` update `written_hashes`. |
+| 10 | Evidence and oracles | fixed here | Verified on committed `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`: `v10` seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, `10/10` killed mutants (`rc=1`), `23 passed` across Py `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `python -O`. |
+| 11 | The document agrees with itself | fixed here | Recorded exact live call-site line (`scripts/rehearse_m2.py:3050`), failing assertion text, `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d` vs docs-only `HEAD`, and updated file hashes. |
+
+### Verification Summary (`CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3f97814e` -> `{"ok": true}` (before & after).
+- **Changed `.verification/task9-seal.json` Files (strictly `3/334`):**
+  - `scripts/_m2_helpers.py`: `sha256:29e0f33ad7079de5a9d5631af0aa8f93d3a220d3cd7589261d34cddb354ffbdc`
+  - `scripts/rehearse_m2.py`: `sha256:7c525f5bed7389a79567cda48eea876c7185bab89002324f0c5acda384dca42f`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 144.50s (0:02:24)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 139.55s (0:02:19)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 136.98s (0:02:16)`** (`rc=0`)
+- **Isolated `#769`/`#771`/`#773` Live Call-Site Probe & Single-Fault Mutants (`10/10` killed `rc=1`):**
+  - Live Criterion 4 call-site test (`_run_m2_rehearsal_inner` against real `live_m2_daemon`, `brain.db`, and `McpStdioClient` at `scripts/rehearse_m2.py:3050`): passes Criterion 4 (`REACHED_C5_AFTER_C4`) with bound `vu_calls`, and fails with `AssertionError: Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a27342-8f06-79ca-9d31-16bbd9a03b15/delivery_id=01a27342-8f0e-74d1-b879-36172859be70` when `vu_calls=[]` despite valid DB rows; mutating line `3050` to skip `_verify_criterion4_vu_invocation_and_receipts(...)` (`mutant1b_live_callsite_skip_verify_criterion4`) bypasses Criterion 4 and is **Killed (`rc=1`)**.
+  - `mutant1_vu_skip_server_check`, `mutant1b_live_callsite_skip_verify_criterion4`, `mutant2_cleanup_skip_written_hash`, `mutant2b_cleanup_missing_recreate`, `mutant2c_artifact_skip_ownership_unlink`, `mutant3_journal_overwrite_with_disk`, `mutant3b_journal_unhashable_malformed_crash`, `mutant3c_fallback_absent_overridden`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`: **All `10/10` Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
+  - Verified on committed `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=006e4f97e965156e1d2f231031472e165ef94e2d`, `git_tree=41164281d427098d159545daaf596961b818a05a`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
 
 
 
