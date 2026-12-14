@@ -583,12 +583,14 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
             _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
             tmp_name = f".{out_path.name}.{uuid.uuid4().hex[:8]}.tmp"
             tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
+            replaced = False
             try:
                 delays = (0.02, 0.05, 0.1, 0.2, 0.4)
                 dest_path = parent_pin.resolved_path / out_path.name
                 for attempt in range(len(delays) + 1):
                     if (
                         not parent_pin.verify_path_matches(out_path.parent)
+                        or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
                         or _is_reparse_or_symlink_stdlib(dest_path)
                     ):
                         raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
@@ -601,13 +603,15 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                                 close_fn()
                     try:
                         os.replace(tmp_path, dest_path)
+                        replaced = True
                         break
                     except OSError as exc:
                         if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(delays):
                             raise
                         time.sleep(delays[attempt])
             except BaseException:
-                parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+                if not replaced:
+                    parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
                 raise
             ledger = _CREATED_FILE_LEDGER.get()
             if ledger is not None:
