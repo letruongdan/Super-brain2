@@ -991,27 +991,73 @@ def test_f15_nested_posix_resource_paths_work_across_batch_merge_default_and_rej
         rt.close()
 
 
-_TRACKED_CLEANUP_STORES: list[Any] = []
-
-
-@pytest.mark.parametrize("phase", ("seed", "verify_cleaned"))
-def test_promotion_store_cleanup_prevents_fd_accumulation(phase: str) -> None:
-    """Verify conftest autouse teardown closes RuntimePromotionStore instances between tests."""
+def test_promotion_store_cleanup_prevents_fd_accumulation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify per-test cleanup closes stores, keeps templates, surfaces close errors, and runs via conftest."""
+    import tests.conftest as root_conftest
     import tests.support.sp4_promotion_fixtures as sp4_fix
 
-    if phase == "seed":
-        _TRACKED_CLEANUP_STORES.clear()
-        s1, _ = sp4_fix.build_repo_xy_batch_dataset()
-        s2, _ = sp4_fix.build_repo_xy_batch_dataset()
-        _TRACKED_CLEANUP_STORES.extend((s1, s2))
-        assert s1 in sp4_fix._OPEN_STORES and s2 in sp4_fix._OPEN_STORES
-        assert not s1.rt.store.closed and not s2.rt.store.closed
-        return
+    # (a) cleanup_runtime_promotion_stores() closes per-test stores & removes per-test dirs while preserving templates.
+    s1, _ = sp4_fix.build_repo_xy_batch_dataset()
+    s2, _ = sp4_fix.build_repo_xy_batch_dataset()
+    assert s1 in sp4_fix._OPEN_STORES and s2 in sp4_fix._OPEN_STORES
+    assert not s1.rt.store.closed and not s2.rt.store.closed
+    assert len(sp4_fix._TEMPLATE_DIRS) >= 1
+    tpl_dirs_before = list(sp4_fix._TEMPLATE_DIRS)
+    assert all(p not in sp4_fix._CREATED_DIRS for p in tpl_dirs_before)
 
-    assert len(_TRACKED_CLEANUP_STORES) == 2
-    for st in _TRACKED_CLEANUP_STORES:
-        assert st.rt.store.closed and st.rt.policy.closed
-        assert not st.root_dir.exists()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert s1.rt.store.closed and s1.rt.policy.closed
+    assert s2.rt.store.closed and s2.rt.policy.closed
+    assert not s1.root_dir.exists() and not s2.root_dir.exists()
     assert sp4_fix._OPEN_STORES == []
     assert sp4_fix._CREATED_DIRS == []
-    _TRACKED_CLEANUP_STORES.clear()
+    assert all(p.is_dir() for p in tpl_dirs_before)
+
+    # Cached template directory was preserved so repeat dataset creation reuses the cached template cleanly.
+    s_reuse, _ = sp4_fix.build_repo_xy_batch_dataset()
+    try:
+        assert list(sp4_fix._TEMPLATE_DIRS) == tpl_dirs_before
+        assert not s_reuse.rt.store.closed
+    finally:
+        sp4_fix.cleanup_runtime_promotion_stores()
+
+    # (b) Failing rt.close() must keep failing store & root registered, close siblings, and surface RuntimeError.
+    s_ok, _ = sp4_fix.build_repo_xy_batch_dataset()
+    s_fail, _ = sp4_fix.build_repo_xy_batch_dataset()
+    ok_root = s_ok.root_dir
+    fail_root = s_fail.root_dir
+
+    def _close_failing_rt(rt_self: Any) -> None:
+        if rt_self is s_fail.rt:
+            raise OSError("simulated close fail")
+        real_rt_close(rt_self)
+
+    real_rt_close = type(s_fail.rt).close
+    monkeypatch.setattr(type(s_fail.rt), "close", _close_failing_rt)
+    with pytest.raises(RuntimeError, match="simulated close fail"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+
+    assert s_ok.rt.store.closed and s_ok not in sp4_fix._OPEN_STORES and not ok_root.exists()
+    assert not s_fail._closed and s_fail in sp4_fix._OPEN_STORES
+    assert fail_root in sp4_fix._CREATED_DIRS and fail_root.exists()
+
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert s_fail.rt.store.closed and sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
+    assert not fail_root.exists()
+
+    # (c) Verify root conftest autouse teardown invokes cleanup_runtime_promotion_stores() after test completion.
+    marker = getattr(root_conftest._cleanup_sp4_promotion_stores, "_fixture_function_marker", None)
+    assert marker is not None and marker.autouse is True
+    s_auto, _ = sp4_fix.build_repo_xy_batch_dataset()
+    auto_root = s_auto.root_dir
+    assert s_auto in sp4_fix._OPEN_STORES and auto_root.exists()
+
+    raw_teardown = getattr(root_conftest._cleanup_sp4_promotion_stores, "__wrapped__", None)
+    assert callable(raw_teardown)
+    gen = raw_teardown()
+    next(gen)
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert s_auto.rt.store.closed and not auto_root.exists()
+    assert sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []

@@ -356,6 +356,7 @@ def _make_real_git_repo(
 def test_f16_native_cli_and_api_fail_closed_without_real_task_spec(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """F16 reopen: native CLI and run_m2_rehearsal fail closed BEFORE seeding synthetic repos."""
     seed_calls: list[Path] = []
@@ -371,7 +372,9 @@ def test_f16_native_cli_and_api_fail_closed_without_real_task_spec(
         cli_rc = rehearse_m2.main(["--mode", "native", "--owner-approved", "--work-dir", str(cli_work)])
     except SystemExit as exc:
         cli_rc = exc.code if isinstance(exc.code, int) else 1
+    cli_err = capsys.readouterr().err
     assert cli_rc == 2
+    assert "error=native_rehearsal_requires_real_task_spec_or_repo_x_y" in cli_err
     assert seed_calls == []
     assert not (cli_work / "repo-x").exists() and not (cli_work / "repo-y").exists()
 
@@ -386,7 +389,7 @@ def test_f16_native_cli_and_api_fail_closed_without_real_task_spec(
         api_work = api_base / "m2_work"
         monkeypatch.setenv("SUPERBRAIN_REVIEW_ACCEPTED_BUILD_DIGESTS", digest_bytes(b"m2-native-build"))
     assert "native_task_spec" in inspect.signature(rehearse_m2.run_m2_rehearsal).parameters
-    with pytest.raises((ValueError, RuntimeError)):
+    with pytest.raises(m2_helpers.NativeTaskSpecError, match="requires an explicit NativeRealTaskSpec"):
         cast(Any, rehearse_m2.run_m2_rehearsal)(api_work, mode="native", native_task_spec=None)
     assert seed_calls == []
     assert not (api_work / "repo-x").exists() and not (api_work / "repo-y").exists()
