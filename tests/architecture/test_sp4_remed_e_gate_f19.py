@@ -14,6 +14,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+import scripts.gate as gate
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DURABLE_TEST = "tests/adapters/test_durable.py"
 _DURABLE_SELECTOR = "test_durable_typechecks_across_platforms_and_preserves_windows_move_semantics"
@@ -88,3 +92,53 @@ def test_durable_typecheck_does_not_leak_recursion_limit_into_deep_json(tmp_path
         f"test_durable leaked sys.getrecursionlimit(): {marker_data['before']} -> {marker_data['after']}"
     )
     assert marker_data["rc2"] == 0, f"gate_receipt deep-JSON test failed rc2={marker_data['rc2']}\n{proc.stdout}"
+
+
+def test_partition_files_is_independent_of_worker_cpu_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Step 3A RED oracle (Codex Finding #2): partition_files must not depend on os.cpu_count()."""
+    from collections.abc import Callable
+
+    def _fixed_cpu(n: int) -> Callable[[], int]:
+        return lambda: n
+
+    four_file_ids = [
+        "tests/integration/test_i4_r3_remediation.py::t1",
+        "tests/storage/test_sp3_skill_restore.py::t1",
+        "tests/integration/test_sp4_skill_promotion_content_gate.py::t1",
+        "tests/integration/test_sp3_skill_submission.py::t1",
+    ]
+    all_expected_files = sorted(node.split("::", 1)[0] for node in four_file_ids)
+    for count in (2, 4, 6):
+        assignments_by_cpu: dict[int, list[list[str]]] = {}
+        for cpus in (2, 4, 16):
+            monkeypatch.setattr(os, "cpu_count", _fixed_cpu(cpus))
+            buckets = [gate.partition_files(four_file_ids, (i, count)) for i in range(count)]
+            flattened = [item for bucket in buckets for item in bucket]
+            assert len(flattened) == len(all_expected_files)
+            assert sorted(flattened) == all_expected_files
+            assignments_by_cpu[cpus] = buckets
+        assert assignments_by_cpu[2] == assignments_by_cpu[4] == assignments_by_cpu[16], (
+            f"partition_files(count={count}) varied with os.cpu_count(): {assignments_by_cpu}"
+        )
+
+    # Also verify larger mixed parallel+serial inventory stays invariant across os.cpu_count().
+    mixed_ids = [
+        *four_file_ids,
+        "tests/integration/test_sp2_5_production_wiring.py::test_serial_case",
+        "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_serial_case",
+        "tests/integration/test_apply_backup_mode.py::t1",
+        "tests/integration/test_sp4_remed_d_m2.py::t1",
+        "tests/integration/test_sp4_review_host_profile.py::t1",
+    ]
+    mixed_expected = sorted({node.split("::", 1)[0] for node in mixed_ids})
+    for count in (2, 6):
+        mixed_by_cpu: dict[int, list[list[str]]] = {}
+        for cpus in (2, 4, 16):
+            monkeypatch.setattr(os, "cpu_count", _fixed_cpu(cpus))
+            buckets = [gate.partition_files(mixed_ids, (i, count)) for i in range(count)]
+            flattened = [item for bucket in buckets for item in bucket]
+            assert sorted(flattened) == mixed_expected
+            mixed_by_cpu[cpus] = buckets
+        assert mixed_by_cpu[2] == mixed_by_cpu[4] == mixed_by_cpu[16], (
+            f"mixed partition_files(count={count}) varied with os.cpu_count(): {mixed_by_cpu}"
+        )

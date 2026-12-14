@@ -141,6 +141,7 @@ SP4_PROMOTION_SCOPE: Literal["runtime"] = "runtime"
 _OPEN_STORES: list[RuntimePromotionStore] = []
 _MODULE_STORES: list[RuntimePromotionStore] = []
 _CREATED_DIRS: list[Path] = []
+_TEMPLATE_DIRS: list[Path] = []
 _DATASET_TEMPLATE_LOCK = threading.RLock()
 _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
@@ -148,22 +149,45 @@ _T_DS = TypeVar("_T_DS")
 
 def cleanup_runtime_promotion_stores() -> None:
     """Close per-test ``RuntimePromotionStore`` instances and delete their temp roots."""
+    errors: list[BaseException] = []
     for st in list(_OPEN_STORES):
-        with contextlib.suppress(Exception):
+        try:
             st.close()
-    _OPEN_STORES.clear()
+        except (OSError, BrainError, sqlite3.Error, RuntimeError) as exc:
+            errors.append(exc)
+    open_roots = {st.root_dir for st in _OPEN_STORES}
     for path in list(_CREATED_DIRS):
-        shutil.rmtree(path, ignore_errors=True)
-    _CREATED_DIRS.clear()
+        if path in open_roots:
+            continue
+        try:
+            if path.exists():
+                shutil.rmtree(path)
+        except (OSError, RuntimeError) as exc:
+            errors.append(exc)
+        else:
+            if path in _CREATED_DIRS:
+                _CREATED_DIRS.remove(path)
+    if errors:
+        if len(errors) == 1:
+            raise RuntimeError(f"cleanup_runtime_promotion_stores failed: {errors[0]}") from errors[0]
+        raise RuntimeError(
+            "cleanup_runtime_promotion_stores failed for "
+            f"{len(errors)} item(s): " + "; ".join(str(err) for err in errors)
+        ) from errors[0]
 
 
 @atexit.register
 def _cleanup_runtime_stores() -> None:
-    cleanup_runtime_promotion_stores()
+    with contextlib.suppress(Exception):
+        cleanup_runtime_promotion_stores()
     for st in list(_MODULE_STORES):
         with contextlib.suppress(Exception):
             st.close()
-    _MODULE_STORES.clear()
+    for path in list(_TEMPLATE_DIRS):
+        with contextlib.suppress(Exception):
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+    _TEMPLATE_DIRS.clear()
 
 
 def check_project_content(
@@ -718,16 +742,17 @@ class RuntimePromotionStore:
             _MODULE_STORES.append(self)
 
     def close(self) -> None:
+        if not self._closed:
+            self.rt.close()
+            self._closed = True
         if self in _OPEN_STORES:
             _OPEN_STORES.remove(self)
         if self in _MODULE_STORES:
             _MODULE_STORES.remove(self)
+        if self.root_dir.exists():
+            shutil.rmtree(self.root_dir)
         if self.root_dir in _CREATED_DIRS:
             _CREATED_DIRS.remove(self.root_dir)
-        if not self._closed:
-            self._closed = True
-            self.rt.close()
-            shutil.rmtree(self.root_dir, ignore_errors=True)
 
     @property
     def now(self) -> datetime:
@@ -2463,6 +2488,10 @@ def clone_cached_promotion_dataset(
             seed_store._closed = True
             if seed_store in _OPEN_STORES:
                 _OPEN_STORES.remove(seed_store)
+            if seed_store.root_dir in _CREATED_DIRS:
+                _CREATED_DIRS.remove(seed_store.root_dir)
+            if seed_store.root_dir not in _TEMPLATE_DIRS:
+                _TEMPLATE_DIRS.append(seed_store.root_dir)
             _checkpoint_closed_template_dbs(seed_root)
             tpl = _PromotionDatasetTemplate(
                 tpl_dir=tpl_dir,

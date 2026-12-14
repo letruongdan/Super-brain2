@@ -14682,6 +14682,243 @@ def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejec
     assert list(stage_nb.glob(".*.tmp")) == []
 
 
+def test_atomic_write_bytes_aborts_when_tmp_path_swapped_during_retry_sleep(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3A RED oracle (Codex Finding #1): _atomic_write_bytes must verify tmp_phys before retry and cleanup."""
+    real_replace = os.replace
+    dest = tmp_path / "rcpt_swap_src.json"
+    dest.write_bytes(b'{"v": "original"}')
+    foreign_src = tmp_path / "foreign_source_tmp"
+    foreign_src.write_bytes(b'{"foreign": true}')
+    captured_src: Path | None = None
+    calls = 0
+
+    def _replace_busy_once(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls, captured_src
+        calls += 1
+        captured_src = Path(src)
+        if calls == 1:
+            raise _make_busy_perm_error(32, "sharing violation")
+        real_replace(src, dst)
+
+    def _swap_src_during_sleep(sec: float) -> None:
+        del sec
+        assert captured_src is not None
+        real_replace(foreign_src, captured_src)
+
+    monkeypatch.setattr(os, "replace", _replace_busy_once)
+    monkeypatch.setattr(time, "sleep", _swap_src_during_sleep)
+    with pytest.raises(OSError):
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    assert calls == 1, f"expected abort before attempt 2 os.replace after tmp_path swap, got {calls}"
+    assert dest.read_bytes() == b'{"v": "original"}'
+    assert captured_src is not None and captured_src.exists()
+    assert captured_src.read_bytes() == b'{"foreign": true}'
+
+
+def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3A RED oracle (Codex Finding #1): _stage_pinned_regular_file identity pinning, no-unlink, & KI cleanup."""
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+
+    real_replace = os.replace
+
+    # (i-a) Swapping tmp_path during retry sleep aborts cleanly without renaming or unlinking foreign file.
+    stage_a = tmp_path / "stage_swap_src"
+    target_a = stage_a / "settings.json"
+    foreign_a = tmp_path / "foreign_stage_a"
+    foreign_a.write_bytes(b"FOREIGN_TMP_A")
+    captured_a: Path | None = None
+    calls_a = 0
+
+    def _replace_a(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls_a, captured_a
+        calls_a += 1
+        captured_a = Path(src)
+        if calls_a == 1:
+            raise _make_busy_perm_error(32, "sharing violation")
+        real_replace(src, dst)
+
+    def _sleep_swap_a(sec: float) -> None:
+        del sec
+        assert captured_a is not None
+        real_replace(foreign_a, captured_a)
+
+    monkeypatch.setattr(os, "replace", _replace_a)
+    monkeypatch.setattr(time, "sleep", _sleep_swap_a)
+    assert rv_mod._stage_pinned_regular_file(target_a, b"EXPECTED_A") is False
+    assert calls_a == 1, f"expected abort before attempt 2 os.replace on tmp swap, got {calls_a}"
+    assert not target_a.exists()
+    assert captured_a is not None and captured_a.exists()
+    assert captured_a.read_bytes() == b"FOREIGN_TMP_A"
+
+    # (i-b) Swapping parent dir during retry sleep aborts cleanly without renaming or unlinking foreign file.
+    stage_b = tmp_path / "stage_swap_parent"
+    target_b = stage_b / "settings.json"
+    moved_b = tmp_path / "moved_stage_parent"
+    captured_b: Path | None = None
+    decoy_b: Path | None = None
+    calls_b = 0
+    rename_blocked_by_pin = False
+
+    def _replace_b(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal calls_b, captured_b
+        calls_b += 1
+        captured_b = Path(src)
+        if calls_b == 1:
+            raise _make_busy_perm_error(32, "sharing violation")
+        real_replace(src, dst)
+
+    def _sleep_swap_parent_b(sec: float) -> None:
+        nonlocal decoy_b, rename_blocked_by_pin
+        del sec
+        assert captured_b is not None
+        try:
+            stage_b.rename(moved_b)
+        except PermissionError:
+            rename_blocked_by_pin = True
+            raise
+        stage_b.mkdir()
+        decoy_b = stage_b / captured_b.name
+        decoy_b.write_bytes(b"FOREIGN_DIR_FILE_B")
+
+    monkeypatch.setattr(os, "replace", _replace_b)
+    monkeypatch.setattr(time, "sleep", _sleep_swap_parent_b)
+    assert rv_mod._stage_pinned_regular_file(target_b, b"EXPECTED_B") is False
+    assert not target_b.exists()
+    if not rename_blocked_by_pin:
+        assert calls_b == 1, f"expected abort before attempt 2 os.replace on parent swap, got {calls_b}"
+        assert decoy_b is not None and decoy_b.exists()
+        assert decoy_b.read_bytes() == b"FOREIGN_DIR_FILE_B"
+
+    # (ii) Successful os.replace must NOT subsequently unlink tmp_path.
+    monkeypatch.undo()
+    unlinked_paths: list[Path] = []
+    real_path_unlink = Path.unlink
+    real_os_unlink = os.unlink
+
+    def _spy_path_unlink(self: Path, missing_ok: bool = False) -> None:
+        unlinked_paths.append(self)
+        real_path_unlink(self, missing_ok=missing_ok)
+
+    def _spy_os_unlink(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
+        unlinked_paths.append(Path(path))
+        real_os_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _spy_path_unlink)
+    monkeypatch.setattr(os, "unlink", _spy_os_unlink)
+    stage_ok = tmp_path / "stage_no_unlink"
+    target_ok = stage_ok / "settings.json"
+    assert rv_mod._stage_pinned_regular_file(target_ok, b"OK_PAYLOAD") is True
+    assert target_ok.read_bytes() == b"OK_PAYLOAD"
+    assert unlinked_paths == [], f"unexpected unlink after successful replace: {unlinked_paths}"
+
+    # (iii) KeyboardInterrupt during retry sleep cleans matching tmp_path, preserves swapped foreign file, & propagates.
+    monkeypatch.undo()
+    stage_ki = tmp_path / "stage_ki"
+    target_ki = stage_ki / "settings.json"
+
+    def _replace_ki(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        del src, dst
+        raise _make_busy_perm_error(32, "sharing violation")
+
+    def _sleep_ki(sec: float) -> None:
+        del sec
+        raise KeyboardInterrupt("simulated ctrl-c")
+
+    monkeypatch.setattr(os, "replace", _replace_ki)
+    monkeypatch.setattr(time, "sleep", _sleep_ki)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod._stage_pinned_regular_file(target_ki, b"KI_PAYLOAD")
+    assert list(stage_ki.glob(".*.tmp")) == []
+
+    stage_ki_swap = tmp_path / "stage_ki_swap"
+    target_ki_swap = stage_ki_swap / "settings.json"
+    foreign_ki = tmp_path / "foreign_ki_tmp"
+    foreign_ki.write_bytes(b"FOREIGN_KI")
+    captured_ki: Path | None = None
+
+    def _replace_ki_capture(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_ki
+        del dst
+        captured_ki = Path(src)
+        raise _make_busy_perm_error(32, "sharing violation")
+
+    def _sleep_swap_then_ki(sec: float) -> None:
+        del sec
+        assert captured_ki is not None
+        real_replace(foreign_ki, captured_ki)
+        raise KeyboardInterrupt("simulated ctrl-c after swap")
+
+    monkeypatch.setattr(os, "replace", _replace_ki_capture)
+    monkeypatch.setattr(time, "sleep", _sleep_swap_then_ki)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod._stage_pinned_regular_file(target_ki_swap, b"KI_SWAP_PAYLOAD")
+    assert captured_ki is not None and captured_ki.exists()
+    assert captured_ki.read_bytes() == b"FOREIGN_KI"
+
+
+def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard_interrupt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3A RED oracle (Codex Finding #1): KeyboardInterrupt clears _LIVE_O9_STAGE_DIRS and matching tmp_cand."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+
+    live_before = set(rv_mod._LIVE_O9_STAGE_DIRS)
+    stage_root = tmp_path / "o9_stage_ki"
+    captured_tmp_cand: Path | None = None
+
+    def _replace_dir_busy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_tmp_cand
+        del dst
+        captured_tmp_cand = Path(src)
+        raise _make_busy_perm_error(32, "sharing violation")
+
+    def _sleep_dir_ki(sec: float) -> None:
+        del sec
+        raise KeyboardInterrupt("simulated interrupt during stage dir retry")
+
+    monkeypatch.setattr(os, "replace", _replace_dir_busy)
+    monkeypatch.setattr(time, "sleep", _sleep_dir_ki)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(stage_root)
+    assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
+    assert list(stage_root.glob(".tmp-*")) == []
+
+    # Swapped tmp_cand directory with distinct PhysicalObjectId must NOT be deleted on KeyboardInterrupt.
+    stage_root_sw = tmp_path / "o9_stage_ki_swapped"
+    captured_sw: Path | None = None
+    moved_orig = tmp_path / "moved_orig_tmp_cand"
+
+    def _replace_dir_sw(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_sw
+        del dst
+        captured_sw = Path(src)
+        raise _make_busy_perm_error(32, "sharing violation")
+
+    def _sleep_swap_dir_ki(sec: float) -> None:
+        del sec
+        assert captured_sw is not None
+        shutil.move(str(captured_sw), str(moved_orig))
+        captured_sw.mkdir()
+        (captured_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
+        raise KeyboardInterrupt("simulated interrupt after tmp_cand swap")
+
+    monkeypatch.setattr(os, "replace", _replace_dir_sw)
+    monkeypatch.setattr(time, "sleep", _sleep_swap_dir_ki)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
+    assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
+    assert captured_sw is not None and (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
+
+
 
 
 
