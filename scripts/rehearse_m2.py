@@ -1674,9 +1674,6 @@ def _run_m2_rehearsal_inner(
         cred_codex = seed_principal_and_credential(
             rt.policy, owner_id="dan", harness_id="codex", machine_id="m2-win"
         )
-        cred_codex_var = seed_principal_and_credential(
-            rt.policy, owner_id="dan", harness_id="codex", machine_id="m2-win-var"
-        )
         cred_cli = seed_principal_and_credential(
             rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m2-win"
         )
@@ -1695,9 +1692,6 @@ def _run_m2_rehearsal_inner(
         for ws in (ws_x, ws_y):
             seed_repo_grant(
                 rt.policy, principal_id=cred_codex.principal.principal_id, repo_id=ws.repo_id, owner_id="dan"
-            )
-            seed_repo_grant(
-                rt.policy, principal_id=cred_codex_var.principal.principal_id, repo_id=ws.repo_id, owner_id="dan"
             )
             rt.policy.set_repo_policy(
                 ws.repo_id,
@@ -1797,17 +1791,6 @@ def _run_m2_rehearsal_inner(
             profile_path=prof_dir / "codex_y.json",
             cred_path=prof_dir / "codex_y.cred",
             cred=cred_codex,
-            cfg=cfg,
-            tls_ca_path=tls.ca_cert_path,
-            leaf_cert_sha256=ready.leaf_cert_sha256,
-            ws=ws_y,
-            checkout_dir=repo_y,
-            os_=os_,
-        )
-        prof_codex_var = write_client_profile(
-            profile_path=prof_dir / "codex_var.json",
-            cred_path=prof_dir / "codex_var.cred",
-            cred=cred_codex_var,
             cfg=cfg,
             tls_ca_path=tls.ca_cert_path,
             leaf_cert_sha256=ready.leaf_cert_sha256,
@@ -2568,9 +2551,8 @@ def _run_m2_rehearsal_inner(
             art_rel = native_task_spec.artifact_rel_path
             _unlink_pinned_repo_artifact(repo_y, artifact_rel_path=art_rel, os_=os_)
             before_vu_ids = _deliveries_ids_for_principal(
-                store_db, repo_id=ws_y.repo_id, principal_id=cred_codex_var.principal.principal_id
+                store_db, repo_id=ws_y.repo_id, principal_id=cred_codex.principal.principal_id
             )
-            _require(not before_vu_ids, "dedicated variant principal must start with zero deliveries")
             vu_desc = f"Alternative tagged script inspection for real git repos [{new_id()[:8]}]"
             vu_prompt = (
                 f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
@@ -2596,14 +2578,14 @@ def _run_m2_rehearsal_inner(
                 "Reply PASS."
             )
             vu_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_var, python_exe=python_exe,
+                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
                 repo_root=_REPO_ROOT, prompt=vu_prompt,
             )
             _require(vu_run["returncode"] == 0, f"Criterion 4 variant apply failed: rc={vu_run['returncode']}")
             vu_deliv, vu_task = _wait_for_unique_new_delivery(
                 store_db,
                 repo_id=ws_y.repo_id,
-                principal_id=cred_codex_var.principal.principal_id,
+                principal_id=cred_codex.principal.principal_id,
                 previous_ids=before_vu_ids,
             )
             vu_calls = cast(list[dict[str, Any]], vu_run.get("parsed", {}).get("mcp_calls", []))
@@ -2638,26 +2620,37 @@ def _run_m2_rehearsal_inner(
                 bool(get_matches),
                 f"Criterion 4 vu_run did not itself call get_artifact for {s_var_ref.skill_id} r{s_var_ref.revision}",
             )
-            out_matches = [
-                c
-                for c in vu_calls
-                if str(c.get("tool", "")).endswith("record_outcome")
-                and isinstance(c.get("arguments"), Mapping)
-                and c["arguments"].get("delivery_id") == vu_deliv
-            ]
-            _require(bool(out_matches), "Criterion 4 vu_run did not itself call record_outcome for vu_deliv")
             vu_ev = _query_delivery_and_ack(store_db, delivery_id=vu_deliv, skill_id=s_var_ref.skill_id)
             _require(
                 vu_ev.get("delivery") is not None
                 and vu_ev["delivery"]["delivery_id"] == vu_deliv
                 and vu_ev["delivery"]["task_id"] == vu_task
-                and vu_ev["delivery"]["principal_id"] == cred_codex_var.principal.principal_id
+                and vu_ev["delivery"]["principal_id"] == cred_codex.principal.principal_id
                 and vu_ev.get("served") is not None
                 and vu_ev.get("read_ack") is not None
                 and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["served_receipt_id"]
                 and vu_ev["read_ack"]["task_id"] == vu_task,
                 f"Criterion 4 delivery/task binding mismatch: {vu_ev}",
             )
+            served_rid = str(vu_ev["served"]["served_receipt_id"])
+            out_matches = [
+                c
+                for c in vu_calls
+                if str(c.get("tool", "")).endswith("record_outcome")
+                and isinstance(c.get("arguments"), Mapping)
+                and c["arguments"].get("delivery_id") == vu_deliv
+                and any(
+                    isinstance(ar, Mapping) and ar.get("id") == s_var_ref.skill_id
+                    for ar in cast(list[Any], c["arguments"].get("applied_refs") or [])
+                )
+                and any(
+                    isinstance(ra, Mapping)
+                    and ra.get("task_id") == vu_task
+                    and ra.get("served_receipt_id") == served_rid
+                    for ra in cast(list[Any], c["arguments"].get("read_acks") or [])
+                )
+            ]
+            _require(bool(out_matches), "Criterion 4 vu_run did not itself call record_outcome for vu_deliv/vu_task")
             art_vu = verify_real_task_artifact(
                 repo_y,
                 artifact_rel_path=art_rel,
@@ -2673,7 +2666,7 @@ def _run_m2_rehearsal_inner(
                 expected_delivery_id=vu_deliv,
                 expected_task_id=vu_task,
                 expected_repo_id=ws_y.repo_id,
-                expected_principal_id=cred_codex_var.principal.principal_id,
+                expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_var_ref,
                 expected_resource_digests=exp_vu_res,
                 expected_owner_id="dan",
@@ -2890,7 +2883,6 @@ def _run_m2_rehearsal_inner(
         (str(repo_y), "<REPO_Y>"),
         (cred_claude.token, "<CRED_TOKEN>"),
         (cred_codex.token, "<CRED_TOKEN>"),
-        (cred_codex_var.token, "<CRED_TOKEN>"),
         (cred_cli.token, "<CRED_TOKEN>"),
     ]
     for env_key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
