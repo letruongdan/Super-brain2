@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import secrets
-import shutil
 import threading
 import time
 import weakref
@@ -27,6 +26,53 @@ _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
 _LIVE_O9_STAGE_DIR_IDS: dict[Path, PhysicalObjectId] = {}
+_PROTECTED_FOREIGN_STAGE_PATHS: set[str] = set()
+
+
+def _norm_stage_path(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
+    try:
+        return stat_physical_identity(path)
+    except BrainError:
+        return None
+
+
+def _record_foreign_stage_path_locked(target_dir: Path) -> None:
+    if target_dir.exists() or is_reparse_or_symlink(target_dir):
+        _PROTECTED_FOREIGN_STAGE_PATHS.add(_norm_stage_path(target_dir))
+
+
+def _is_protected_foreign_stage_path_locked(entry: Path) -> bool:
+    key = _norm_stage_path(entry)
+    if key not in _PROTECTED_FOREIGN_STAGE_PATHS:
+        return False
+    if not entry.exists() and not is_reparse_or_symlink(entry):
+        _PROTECTED_FOREIGN_STAGE_PATHS.discard(key)
+        return False
+    return True
+
+
+def _delete_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
+    """Delete ``target_dir`` and its regular child files strictly through handle-pinned primitives."""
+    if expected_phys.is_link or not expected_phys.is_dir:
+        return False
+    if is_reparse_or_symlink(target_dir) or not is_valid_non_symlink_dir(target_dir):
+        return False
+    try:
+        with open_pinned_scratch_dir(target_dir, allow_owner_delete=True) as dir_pin:
+            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(target_dir):
+                return False
+            with os.scandir(dir_pin.resolved_path) as it:
+                child_names = [entry.name for entry in it]
+            for child_name in child_names:
+                if dir_pin.purge_regular_child(child_name) == "unsafe":
+                    return False
+            return dir_pin.delete_empty_pinned_dir(target_dir, expected_physical_id=expected_phys)
+    except (BrainError, OSError):
+        return False
 
 
 def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
@@ -114,26 +160,20 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
         return False
 
 
-def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
-    try:
-        return stat_physical_identity(path)
-    except BrainError:
-        return None
-
-
 def release_o9_stage_dir(stage_dir: Path) -> None:
     """Deterministically remove a per-resolution O9 staging directory only when registered and ID-verified."""
     with _STAGE_LOCK:
         expected_phys = _LIVE_O9_STAGE_DIR_IDS.pop(stage_dir, None)
         _LIVE_O9_STAGE_DIRS.discard(stage_dir)
-    if (
-        expected_phys is not None
-        and stage_dir.exists()
-        and not is_reparse_or_symlink(stage_dir)
-        and is_valid_non_symlink_dir(stage_dir)
-        and _safe_stat_dir_phys(stage_dir) == expected_phys
-    ):
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        if expected_phys is None:
+            return
+        if (
+            is_reparse_or_symlink(stage_dir)
+            or not is_valid_non_symlink_dir(stage_dir)
+            or _safe_stat_dir_phys(stage_dir) != expected_phys
+            or not _delete_pinned_stage_dir(stage_dir, expected_phys)
+        ):
+            _record_foreign_stage_path_locked(stage_dir)
 
 
 def attach_o9_stage_cleanup(owner: object, stage_dir: Path | None) -> None:
@@ -154,6 +194,7 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
         is_tmp = entry.name.startswith(".tmp-")
         if (
             entry in _LIVE_O9_STAGE_DIRS
+            or _is_protected_foreign_stage_path_locked(entry)
             or (not entry.name.startswith("res-") and not is_tmp)
             or is_reparse_or_symlink(entry)
             or not entry.is_dir()
@@ -195,10 +236,12 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
         if (
             not alive
             and entry not in _LIVE_O9_STAGE_DIRS
+            and not _is_protected_foreign_stage_path_locked(entry)
             and is_valid_non_symlink_dir(entry)
             and _safe_stat_dir_phys(entry) == entry_phys
         ):
-            shutil.rmtree(entry, ignore_errors=True)
+            if not _delete_pinned_stage_dir(entry, entry_phys):
+                _record_foreign_stage_path_locked(entry)
 
 
 def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
@@ -251,13 +294,20 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             if not replaced:
                 _LIVE_O9_STAGE_DIRS.discard(cand)
                 _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-                if _safe_stat_dir_phys(tmp_cand) == tmp_phys and is_valid_non_symlink_dir(tmp_cand):
-                    shutil.rmtree(tmp_cand, ignore_errors=True)
+                if (
+                    is_reparse_or_symlink(tmp_cand)
+                    or not is_valid_non_symlink_dir(tmp_cand)
+                    or _safe_stat_dir_phys(tmp_cand) != tmp_phys
+                    or not _delete_pinned_stage_dir(tmp_cand, tmp_phys)
+                ):
+                    _record_foreign_stage_path_locked(tmp_cand)
             if isinstance(exc, (BrainError, OSError)):
                 return None
             raise
         if not replaced or _safe_stat_dir_phys(cand) != tmp_phys or not is_valid_non_symlink_dir(cand):
             _LIVE_O9_STAGE_DIRS.discard(cand)
             _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            _record_foreign_stage_path_locked(cand)
             return None
+        _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
     return cand
