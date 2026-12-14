@@ -1624,17 +1624,16 @@ _PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestr
 _CMD_NOARG_FLAGS = frozenset(
     {"/d", "/a", "/u", "/q", "/s", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off"}
 )
-def _build_graphify_cli_re(*, allow_single_quote_launcher: bool, allow_env_prefix: bool) -> re.Pattern[str]:
+def _build_graphify_cli_re(*, launcher_quotes: tuple[str, ...], allow_env_prefix: bool) -> re.Pattern[str]:
     """Compile launcher pattern enforcing ASCII space boundaries and shell-appropriate launcher quoting."""
     env_pat = r"(?:[A-Za-z_][A-Za-z0-9_]*=[^ ;&|]+ +)*" if allow_env_prefix else ""
     py_suf = r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?"
     gr_suf = r"graphify(?:\.exe)?"
-    quotes = ('"', "'") if allow_single_quote_launcher else ('"',)
     alts: list[str] = [
         rf"(?:[^ ;&|'\"]+[/\\])?{py_suf} +-m +graphify",
         rf"(?:[^ ;&|'\"]+[/\\])?{gr_suf}",
     ]
-    for q in quotes:
+    for q in launcher_quotes:
         alts.append(rf"{q}(?:[^{q}]*[/\\])?{py_suf}{q} +-m +graphify")
         alts.append(rf"{q}(?:[^{q}]*[/\\])?{gr_suf}{q}")
     return re.compile(
@@ -1643,8 +1642,10 @@ def _build_graphify_cli_re(*, allow_single_quote_launcher: bool, allow_env_prefi
     )
 
 
-_GRAPHIFY_CLI_SEGMENT_RE = _build_graphify_cli_re(allow_single_quote_launcher=True, allow_env_prefix=True)
-_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(allow_single_quote_launcher=False, allow_env_prefix=False)
+_GRAPHIFY_CLI_SEGMENT_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=True)
+_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(launcher_quotes=('"',), allow_env_prefix=False)
+_GRAPHIFY_CLI_PWSH_UNQUOTED_RE = _build_graphify_cli_re(launcher_quotes=(), allow_env_prefix=False)
+_GRAPHIFY_CLI_PWSH_AMP_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=False)
 _SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^")
 
 
@@ -1677,6 +1678,23 @@ def _is_single_outer_quoted(text: str) -> bool:
         return False
     outer = text[0]
     return all(text[idx] != outer for idx in range(1, len(text) - 1))
+
+
+def _unwrap_cmd_c_quotes(inner: str, *, saw_s: bool) -> str | None:
+    """Apply Windows cmd.exe ``/c`` and ``/s`` command-line quote stripping rules accurately."""
+    s = inner.strip(" ")
+    if not s.startswith('"'):
+        return s
+    quotes = [idx for idx, ch in enumerate(s) if ch == '"']
+    if not saw_s and len(quotes) == 2 and quotes[0] == 0:
+        between = s[1 : quotes[1]]
+        after = s[quotes[1] + 1 :].strip(" ")
+        if " " in between and after and not any(ch in "&<>()@^|" for ch in between):
+            return s
+    last_q = quotes[-1]
+    if last_q == 0:
+        return None
+    return (s[1:last_q] + s[last_q + 1 :]).strip(" ")
 
 
 def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str | None:
@@ -1736,7 +1754,13 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
                     if not _is_single_outer_quoted(inner):
                         return None
                     inner = inner[1:-1].strip(" ")
-                return re.sub(r"^ *& +", "", inner, count=1).strip(" ")
+                had_amp = bool(re.match(r"^ *& +", inner))
+                if had_amp:
+                    inner = re.sub(r"^ *& +", "", inner, count=1).strip(" ")
+                pwsh_re = _GRAPHIFY_CLI_PWSH_AMP_RE if had_amp else _GRAPHIFY_CLI_PWSH_UNQUOTED_RE
+                if not pwsh_re.match(inner):
+                    return None
+                return inner
             if flag in _PWSH_NOARG_FLAGS:
                 rest = after
                 continue
@@ -1749,6 +1773,7 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
             return None
         return None
 
+    saw_s = False
     while rest:
         step = _split_leading_token(rest)
         if step is None:
@@ -1756,13 +1781,13 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
         flag_raw, after = step
         flag = flag_raw.lower()
         if flag == "/c":
-            inner = after.strip(" ")
-            if inner.startswith('"') and _is_single_outer_quoted(inner):
-                inner = inner[1:-1].strip(" ")
-            if not _GRAPHIFY_CLI_CMD_RE.match(inner):
+            inner_cmd = _unwrap_cmd_c_quotes(after, saw_s=saw_s)
+            if inner_cmd is None or not _GRAPHIFY_CLI_CMD_RE.match(inner_cmd):
                 return None
-            return inner
+            return inner_cmd
         if flag in _CMD_NOARG_FLAGS:
+            if flag == "/s":
+                saw_s = True
             rest = after
             continue
         return None
