@@ -692,17 +692,24 @@ def parse_partition(spec: str) -> tuple[int, int]:
     return index, count
 
 
-def partition_files(collected_ids: Sequence[str], partition: tuple[int, int]) -> list[str]:
+def partition_files(
+    collected_ids: Sequence[str],
+    partition: tuple[int, int],
+    *,
+    shards: int = _PARTITION_SHARDS,
+) -> list[str]:
     """Deterministically partition whole test files across ``count`` buckets balancing parallel and serial tail."""
     index, count = partition
     if count < 1 or index < 0 or index >= count:
         raise ValueError(f"invalid partition {partition!r}")
+    if isinstance(shards, bool) or shards < 1:
+        raise ValueError(f"invalid shards {shards!r}")
     counts = Counter(node.split("::", 1)[0] for node in collected_ids)
     if not counts:
         return []
     if count == 1:
         return sorted(counts)
-    parallel_ids, serial_ids = split_serial(collected_ids)
+    parallel_ids, serial_ids = split_serial(collected_ids) if shards > 1 else (list(collected_ids), [])
     par_counts = Counter(node.split("::", 1)[0] for node in parallel_ids)
     ser_counts = Counter(node.split("::", 1)[0] for node in serial_ids)
     buckets: list[list[str]] = [[] for _ in range(count)]
@@ -711,7 +718,6 @@ def partition_files(collected_ids: Sequence[str], partition: tuple[int, int]) ->
     max2 = [0] * count
     ser_sums = [0] * count
     has_wheel = [False] * count
-    shards = _PARTITION_SHARDS
 
     def score(idx: int, add_par: int, add_ser: int, add_wheel: bool) -> tuple[float, float, float, int]:
         setup_ms = _WHEEL_SETUP_COST_MS if (has_wheel[idx] or add_wheel) else 0
@@ -1420,7 +1426,7 @@ def run_gate(
     python: str,
     *,
     evidence_dir: Path | None = None,
-    shards: int = PYTEST_SHARDS,
+    shards: int | None = None,
     partition: tuple[int, int] | None = None,
     time_budget_s: float = TEST_JOB_BUDGET_S,
 ) -> tuple[dict[str, JsonValue], str]:
@@ -1434,6 +1440,8 @@ def run_gate(
     go into a new attempt dir under it, outside the worktree; only failing to create that dir raises
     (``EvidenceDirError``). Every other failure becomes a reason in a refused receipt.
     """
+    if shards is not None and (isinstance(shards, bool) or shards < 1):
+        raise ValueError(f"invalid shards {shards!r}")
     began = time.monotonic()
     attempt_dir: Path | None = None
     if evidence_dir is not None:
@@ -1706,16 +1714,18 @@ def run_gate(
                     "lint-imports": _uv(worktree, python, "lint-imports"),
                     "pytest": _uv(worktree, python, "pytest", f"--junitxml={junit}", "-q", "-rfEX"),
                 }
+                effective_shards = max(1, default_pytest_shards()) if shards is None else shards
+                partition_shards = _PARTITION_SHARDS if shards is None else shards
                 selected_files = []
                 target_ids = list(collected)
                 if partition is not None:
-                    selected_files = partition_files(collected, partition)
+                    selected_files = partition_files(collected, partition, shards=partition_shards)
                     selected_set = set(selected_files)
                     target_ids = [nid for nid in collected if nid.split("::", 1)[0] in selected_set]
                     ev.write("collected-full.json", canonical_json(sorted(collected)))
                     ev.write("collected-partition.json", canonical_json(sorted(target_ids)))
-                parallel_ids, serial_ids = split_serial(target_ids) if shards > 1 else (target_ids, [])
-                groups = shard_files(parallel_ids, shards)
+                parallel_ids, serial_ids = split_serial(target_ids) if effective_shards > 1 else (target_ids, [])
+                groups = shard_files(parallel_ids, effective_shards)
                 for name in REQUIRED_PHASES:
                     cap = PHASE_TIMEOUTS_S[name]
                     timeout = bounded(f"phase {name}", max(cap, time_budget_s) if name == "pytest" else cap)
@@ -3106,7 +3116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the default gate and write a receipt.")
     parser.add_argument("--python", required=True, help="Python version to run the gate with, e.g. 3.14")
     parser.add_argument("--evidence-dir", help="absolute directory; each run writes a new attempt dir under it")
-    parser.add_argument("--shards", type=int, default=PYTEST_SHARDS, help="maximum parallel pytest processes")
+    parser.add_argument("--shards", type=int, default=None, help="maximum parallel pytest processes")
     parser.add_argument("--partition", help="optional worker partition '<index>/<count>'")
     parser.add_argument(
         "--time-budget-s",
@@ -3117,7 +3127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--windows-m1-hosted", action="store_true",
                         help="Windows M1 hosted full inventory; record duration up to the CI job watchdog")
     args = parser.parse_args(argv_list)
-    if args.shards < 1:
+    if args.shards is not None and args.shards < 1:
         print("gate refused: --shards must be at least 1", file=sys.stderr)
         return 2
     time_budget_s = TEST_JOB_BUDGET_S
