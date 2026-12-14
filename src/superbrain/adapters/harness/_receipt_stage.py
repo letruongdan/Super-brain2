@@ -23,6 +23,7 @@ from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
+_MAX_OWNER_PID = 0x7FFF_FFFF
 _STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
 _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
@@ -50,9 +51,12 @@ def _is_valid_entry_basename(entry_name: str) -> bool:
     )
 
 
+def _entry_name_hash(entry_name: str) -> str:
+    return digest_bytes(os.fsencode(os.path.normcase(entry_name))).removeprefix("sha256:")[:32]
+
+
 def _foreign_marker_name(entry_name: str) -> str:
-    raw = os.fsencode(os.path.normcase(entry_name))
-    return f".foreign-{digest_bytes(raw).removeprefix('sha256:')[:32]}.guard"
+    return f".foreign-{_entry_name_hash(entry_name)}.guard"
 
 
 def _persist_foreign_marker_locked(
@@ -305,26 +309,36 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                         pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
                         if pid_state == "valid":
                             _, pid_bytes = entry_pin.read_regular_child_verified(
-                                ".owner.pid", entry / ".owner.pid", max_bytes=256
+                                ".owner.pid", entry / ".owner.pid", max_bytes=512
                             )
                             try:
                                 lines = pid_bytes.decode("utf-8").splitlines()
-                                if len(lines) != 2:
+                                if len(lines) != 4:
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
                                 raw_pid = lines[0].strip()
-                                bound_token = lines[1].strip()
+                                bound_dir_token = lines[1].strip()
+                                bound_root_token = lines[2].strip()
+                                bound_name_hash = lines[3].strip()
                                 if (
                                     not raw_pid.isascii()
                                     or not raw_pid.isdigit()
-                                    or (pid_val := int(raw_pid)) <= 0
-                                    or bound_token != entry_pin.physical_id.token()
+                                    or len(raw_pid) > 10
+                                    or not (1 <= (pid_val := int(raw_pid)) <= _MAX_OWNER_PID)
+                                    or bound_dir_token != entry_pin.physical_id.token()
+                                    or bound_root_token != root_pin.physical_id.token()
+                                    or bound_name_hash != _entry_name_hash(entry.name)
                                 ):
                                     if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                         return
                                     continue
-                                owned_dead = not (pid_val != os.getpid() and pid_is_alive_os(pid_val))
+                                try:
+                                    owned_dead = not (pid_val != os.getpid() and pid_is_alive_os(pid_val))
+                                except (OverflowError, ValueError, OSError):
+                                    if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                                        return
+                                    continue
                             except (UnicodeDecodeError, ValueError):
                                 if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                                     return
@@ -389,7 +403,8 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                 if tmp_pin.physical_id != tmp_phys or not tmp_pin.verify_path_matches(tmp_cand):
                     raise OSError("unverified temp stage dir before owner write")
                 tmp_pin.create_exclusive_regular_child(
-                    ".owner.pid", f"{os.getpid()}\n{tmp_phys.token()}\n".encode()
+                    ".owner.pid",
+                    f"{os.getpid()}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode(),
                 )
 
             def _before_stage_dir_replace() -> bool:
