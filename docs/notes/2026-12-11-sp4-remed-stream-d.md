@@ -632,6 +632,62 @@ Kill-dispatch helpers and their docstrings must report only kill dispatch (`"app
   - `SYNTH_STREAM_AND_RETRY_CONTROL_OK` + all `10/10` killed mutants (`rc=1`).
 - **Live Native `--mode native` Status:** Pending Step 5.3 OpenRouter credit/token-cap resolution per `#733` (prior live dry-run passed on `9e80c21a`).
 
+---
+
+## F16 Reopen Addendum: Real Git Checkouts & Ground-Truth Task Artifacts (`#760`, `CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae`)
+
+### Finding Summary (`#755` / `#760`)
+
+`scripts/rehearse_m2.py --mode native` previously called `_seed_synthetic_repo` on `work_dir/repo-x` and `work_dir/repo-y` with `check_x.py` / `check_y.py` and `state.json`, instead of requiring two distinct, clean external real git checkouts (`NativeRealTaskSpec`), validating them before creating `work_dir` artifacts, verifying real repo ground-truth task outputs (`verify_real_task_artifact`), and marking `real_task_provenance` across native (`real_git_checkout`) and fixture (`synthetic_fixture`) receipts.
+
+### 1. Invariant
+
+Native M2 execution must fail closed before seeding or directory creation unless supplied two distinct, clean, non-symlink external real git checkouts with valid ground-truth metadata, verify agent task outputs strictly against independent repository ground truth without synthetic `check_x.py`/`state.json` shortcuts, and record sanitized provenance distinguishing real checkouts from synthetic fixtures.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:** Added `NativeRealTaskSpec`, `load_native_real_task_spec`, `validate_native_real_task_spec`, `verify_real_task_artifact`, and shared helpers (`_is_symlink_or_reparse`, `_validate_safe_rel_path`, `_resolve_repo_relative_path`, `_git_output`, `_compute_repo_ground_truth`, `_inspect_real_git_checkout`). Reused `os_.fs.stat_physical_identity`, `strict_json_loads`, `canonical_json`, `digest_bytes`, and `sanitize_json`. Checked every sibling path validator: both `validate_native_real_task_spec` and `verify_real_task_artifact` share `_resolve_repo_relative_path` (rejecting traversal `../`, drive prefixes, leading slashes, NUL bytes, intermediate symlink/reparse dirs, and symlink/reparse targets).
+- **`scripts/rehearse_m2.py`:**
+  - `main()`: requires `--owner-approved` AND (`--task-spec` or both `--repo-x` and `--repo-y`) for `--mode native`, returning exit code `2` before creating any `work_dir` directories or invoking `_seed_synthetic_repo`; rejects real-checkout CLI flags under `--mode fixture`.
+  - `run_m2_rehearsal(..., native_task_spec=...)` & `_run_m2_rehearsal_inner(...)`: validates `native_task_spec` via `validate_native_real_task_spec` BEFORE `work_dir.mkdir` or `_seed_synthetic_repo`, never seeds `repo_x` or `repo_y` in native mode (`repo-local-control` keeps synthetic local control only), snapshots/restores temporary harness bootstrap files and removes `spec.artifact_rel_path` in `finally:` via `_cleanup_native_repo_files`, keys `l2_verified_targets` by `(str(chk), hid)` and `l2_rcpt` IDs by index so distinct real repos with matching leaf names never collide, and updates `native_gate_ok` + `redact_pairs` for `repo_x`/`repo_y`.
+  - Native Criteria 1a/1b/1e/4/5a & `_execute_killed_session_review`: prompts instruct real inspection of `pyproject.toml`, `uv.lock`, `git rev-parse HEAD`, and `git ls-files -- src/*.py src/**/*.py` writing `spec.artifact_rel_path`; unlinks stale artifacts between 1a -> 1b -> 1e -> 4; asserts `verify_real_task_artifact` `ok is True` and `obs_bx["project_name"] != obs_by["project_name"]` / `obs_bx["git_head"] != obs_by["git_head"]`; exercises Criterion 4 variant via real `repo_y` through `_exercise_real_repo_variant_roundtrip` (`_build_served_ack_payloads` shared with `_run_fixture_skill_roundtrip`, zero `state.json`/`check_y.py` dependency); targets `spec.kill_read_target_rel_path` in Criterion 5a and `_execute_killed_session_review`; records `real_task_provenance` in both native and fixture receipts.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | Pre-existing bootstrap configs in real checkouts are snapshotted before write and restored/cleaned along with `spec.artifact_rel_path` inside `finally:` via `_cleanup_native_repo_files`, while artifact files are unlinked before Criterion 1a, 1b, 1e, and 4 so stale files cannot satisfy later runs. |
+| 2 | Restore, rollback and migration rewind state | not applicable | M2 validation and harness orchestration only; no durable schema migration or restore epoch code touched (`src/` untouched). |
+| 3 | Old binaries, old data, version fences | holds | Fixture receipts retain all existing schema fields while explicitly emitting `real_task_provenance` (`repo_origin_kind="synthetic_fixture"`, `synthetic_repos_seeded=True`). |
+| 4 | Every path to the same invariant | fixed here | CLI (`main`), programmatic API (`run_m2_rehearsal`), `load_native_real_task_spec`, `validate_native_real_task_spec`, and `verify_real_task_artifact` enforce identical fail-closed spec/traversal/git checks; `_build_served_ack_payloads` and `_resolve_repo_relative_path` eliminate duplicate paths. |
+| 5 | Concurrency, shutdown and cutoffs | holds | `try ... finally` in `run_m2_rehearsal` guarantees bootstrap/artifact cleanup on exceptions; `git` calls run synchronously per validation step with `check=True`. |
+| 6 | Authority, identity and scope | fixed here | Rejects repos inside or overlapping `work_dir`, overlapping each other, sharing root commits (`git rev-list --max-parents=0 HEAD`), matching `[project].name`, subdirectory roots (`--show-toplevel != resolved_repo`), dirty trees, or synthetic `check_x.py`/`check_y.py` markers; native `native_gate_ok` requires `real_git_checkout` + `synthetic_repos_seeded is False`. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `verify_real_task_artifact` never raises on traversal, malformed/duplicate-key JSON, missing files, symlinks/reparse points, missing keys, or `bool` passed as `tracked_src_py_count`, returning `ok=False` with `errors`; CLI/API exit `2` / raise `ValueError` before seeding when spec is missing or invalid. |
+| 8 | What actually left, and to whom | fixed here | `validate_native_real_task_spec` omits raw paths and scrubs provenance through `sanitize_json(..., redact_pairs)` (zero `C:\Users` / `C:/Users` leaks); `rehearse_m2` adds `repo_x` and `repo_y` to `redact_pairs`; CLI invalid-spec stderr prints only exception type (`reason={type(exc).__name__}`). |
+| 9 | The world outside the daemon | fixed here | Checks `is_symlink()`, Win32 `FILE_ATTRIBUTE_REPARSE_POINT`, and `os_.fs.stat_physical_identity` on `work_dir`, repo roots, `pyproject.toml`, `uv.lock`, intermediate parents, and target artifact/kill files; verifies `git` clean index and independent `tomllib` / SHA-256 / `git` ground truth. |
+| 10 | Evidence and oracles | fixed here | Verified against `v10` LF seal (`sha256:5d6b2f9c...` `ok: true`), dual-Python `23 passed` (`3.14.3` & `3.11.9`, covering all 4 new F16 tests + positive/negative twins), `5/5` killed F16 behavioral mutants (`rc=1`), and live Windows `--mode native --owner-approved` dry-run on clones of `super-brain2` (`363` src `.py`) + `shared-agent-brain` (`73` src `.py`). |
+| 11 | The document agrees with itself | fixed here | Appended exact `#760` F16 reopen notes and verification receipts matching `CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae` verbatim; committed `docs/notes/sp4-0-receipts/` and `docs/notes/sp4-5-m2-receipts/` remain untouched until Step 5 final promotion. |
+
+### Verification Summary (`CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e` -> `{"ok": true}` (before & after).
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict --follow-imports=silent src scripts/_m2_helpers.py scripts/rehearse_m2.py tests/integration/test_sp4_remed_d_m2.py` -> `Success: no issues found in 366 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 135.74s (0:02:15)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 132.46s (0:02:12)`** (`rc=0`)
+- **Isolated F16 Behavioral Mutants (`5/5` killed `rc=1`):**
+  - `m1_f16_native_missing_spec_bypass` (CLI bypass without `--repo-x`/`--repo-y`/`--task-spec`): **Killed (`rc=1`)**
+  - `m2_f16_dirty_checkout_bypass`: **Killed (`rc=1`)**
+  - `m3_f16_artifact_count_bool_or_skip_bypass`: **Killed (`rc=1`)**
+  - `m4_f16_synthetic_check_marker_bypass`: **Killed (`rc=1`)**
+  - `m5_f16_same_root_commit_bypass` (distinct `[project].name` fork sharing root commit): **Killed (`rc=1`)**
+- **Live Windows Real-Checkout Native M2 Dry-Run (`rehearse_m2 --mode native --owner-approved`, temp clones of `super-brain2` & `shared-agent-brain`):**
+  - O9 `claude-openrouter` verified `7/7` (`rcpt-sp4-o9-claude-openrouter-9b69e537`); M2 receipt `passed=true`, `receipt_kind="native"`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true` (`os_pid=15452`, `saw_prepare_before_kill=true`, `killed_while_alive=true`, `captured_events_count=21`, `branch_taken="skill_review_pending_fallback"`), `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`), `0` private-path/secret leaks.
+
+
 
 
 
