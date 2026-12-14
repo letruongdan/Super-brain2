@@ -1062,6 +1062,67 @@ Cleanup may record ownership only from succeeded, schema-verified outputs or ver
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
   - Verified on committed `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=006e4f97e965156e1d2f231031472e165ef94e2d`, `git_tree=41164281d427098d159545daaf596961b818a05a`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#778`, `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`)
+
+> **Commit Note:** All code changes, tests, genuine live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+
+### Findings Summary (`#778` F1-F2)
+
+1. **F2 (`scripts/rehearse_m2.py` — `_transcript_ran_graphify` / `last_query_stamp` ownership):** `_transcript_ran_graphify` matched any `"graphify"` substring (`echo graphify`, `grep graphify`) and ignored command exit status (`exit_code` / `is_error`), and the single-writer boundary for `last_query_stamp` during the host subprocess window needed explicit statement.
+2. **F1 (Stage-2 mutation evidence for `mutant1b_live_callsite_skip_verify_criterion4`):** Notes needed the exact failing test name and assertion/traceback line from `mutant1b` showing the unbound invocation bypassing Criterion 4 to Criterion 5 while DB delivery/`ReadAck` rows are valid.
+
+### 1. Invariant
+
+Cleanup may attribute `graphify-out/cache/last_query_stamp` updates to the rehearsal only from an actual zero-exit `graphify (query|path|explain|update)` CLI invocation under a single-writer checkout boundary during `[t_start, t_end]`, and `mutant1b` evidence must prove failure at the bypassed live Criterion 4 call site reaching Criterion 5.
+
+### 2. Sibling Sweep
+
+- **`scripts/_m2_helpers.py`:**
+  - Updated `_parse_claude_stream_json()` to forward `"id": tu.get("id")` on every parsed `tool_uses` entry so Claude `Bash` calls join accurately to their `tool_results` by `tool_use_id`.
+- **`scripts/rehearse_m2.py`:**
+  - Extracted `_command_invokes_graphify()` and promoted `_transcript_ran_graphify()` to module scope (`_SHELL_WRAPPER_RE` + `_GRAPHIFY_CLI_SEGMENT_RE`), supporting real Windows `pwsh`/`powershell`/`cmd`/`bash` wrappers, quoted paths, PowerShell `&`, and `VAR=val` prefixes while rejecting `echo`/`grep`/`#` substrings and requiring `is_error is False` + matching `tool_result` (Claude) or `exit_code == 0` + `status in (None, "completed")` (Codex).
+  - Updated native `a_prompt` and `b_x_prompt` on `repo_x` to instruct `"Do not run graphify"` so clean repo inspection avoids touching `last_query_stamp`.
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | holds | Nonzero/aborted host steps never satisfy `_transcript_ran_graphify`, preserving pre-step `written_hashes` cleanly. |
+| 2 | Restore, rollback and migration rewind state | holds | Only clean pre-existing/absent stamps updated by verified zero-exit `graphify` CLI runs are restored; external edits or deletions fail cleanup safely. |
+| 3 | Old binaries, old data, version fences | holds | `_parse_claude_stream_json` adds `"id"` without altering existing keys; `_transcript_ran_graphify` accepts legacy absent-`status` completed records only when `exit_code == 0`. |
+| 4 | Every path to the same invariant | fixed here | Both Claude (`Bash` + `tool_use_id`/`is_error=False`) and Codex (`command_executions` `exit_code == 0` + `status in (None, "completed")`) enforce `_command_invokes_graphify`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | Explicit single-writer OS checkout boundary: `last_query_stamp` adoption across `[t_start - 2.0, t_end + 2.0]` assumes no concurrent external writer editing `last_query_stamp` inside that host subprocess window. |
+| 6 | Authority, identity and scope | fixed here | Substrings (`echo graphify`, `grep graphify`, comments) and failed commands (`is_error=True`, missing `tool_result`, `exit_code != 0`, `status="failed"`) are rejected; attribution explicitly bounded by single-writer host execution window. |
+| 7 | Fail closed at limits and on the unknown | fixed here | Unwrapped/malformed shell commands, missing `tool_use_id` / `tool_result`, and unknown non-zero exit codes all return `False` from `_transcript_ran_graphify`. |
+| 8 | What actually left, and to whom | holds | Receipts and addendum retain `0` private-path or secret leaks. |
+| 9 | The world outside the daemon | fixed here | Handled real Windows `pwsh`/`powershell`/`cmd` shell wrappers + `--setting-sources local`, instructed `a_prompt`/`b_x_prompt` not to run `graphify`, and stated single-writer checkout boundary explicitly. |
+| 10 | Evidence and oracles | fixed here | Fixed `run_mutant_checks()` to copy `docs/notes/sp4-0-receipts` into the mutant tempdir so `mutant1b_live_callsite_skip_verify_criterion4` runs through O9 + Criteria 1-3 + bypassed Criterion 4 (`scripts/rehearse_m2.py:3108`), proving `test_finding1_live_callsite_through_rehearse_inner` fails specifically with `AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)` (`11/11` mutants killed `rc=1`). |
+| 11 | The document agrees with itself | fixed here | Documented single-writer boundary across Lenses 5/6/9/11, quoted exact `mutant1b` test + assertion (`scripts/rehearse_m2.py:3108`), and separated `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555` from docs-only `HEAD`. |
+
+### Verification Summary (`CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3f97814e` -> `{"ok": true}` (before & after).
+- **Changed `.verification/task9-seal.json` Files (strictly `3/334`):**
+  - `scripts/_m2_helpers.py`: `sha256:446d450d4da592d9286e519ae837aec93df749e81c158ea9aca627cce678f66b`
+  - `scripts/rehearse_m2.py`: `sha256:11fe5700c17a426a33413cfc9d805af9979ece2e70f2447866127276aad842a2`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 180.27s (0:03:00)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 172.47s (0:02:52)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 166.39s (0:02:46)`** (`rc=0`)
+- **Isolated `#769`/`#771`/`#773`/`#778` Live Call-Site Probe & Single-Fault Mutants (`11/11` killed `rc=1`):**
+  - Unmodified Criterion 4 call-site (`test_finding1_live_callsite_through_rehearse_inner`, `scripts/rehearse_m2.py:3108` `vu_ok, vu_errs = _verify_criterion4_vu_invocation_and_receipts(...)`): bound `vu_calls` reaches Criterion 5 (`REACHED_C5_AFTER_C4`), while empty `vu_calls=[]` with valid DB rows fails with `AssertionError: Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a2736f-f578-7c2f-86f5-cbcca79ace28/delivery_id=01a2736f-f581-733f-8770-e44a7e0fee8b`.
+  - `mutant1b_live_callsite_skip_verify_criterion4` (skipping `_verify_criterion4_vu_invocation_and_receipts` at `scripts/rehearse_m2.py:3108`): **Killed (`rc=1`)** in `test_finding1_live_callsite_through_rehearse_inner` (`MUTANT1B_STDERR_TAIL`: `raise AssertionError( | f"Bypassed live Criterion 4 call site to Criterion 5 ({exc})" | ) from exc | AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Remaining `10/10` mutants (`mutant1_vu_skip_server_check`, `mutant2_cleanup_skip_written_hash`, `mutant2b_cleanup_missing_recreate`, `mutant2c_artifact_skip_ownership_unlink`, `mutant2d_graphify_echo_or_failed_cmd_adopted`, `mutant3_journal_overwrite_with_disk`, `mutant3b_journal_unhashable_malformed_crash`, `mutant3c_fallback_absent_overridden`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`): **All Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
+  - Verified on committed `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=3f8d68ab3927a83882b5b537fbf42cda90045555`, `git_tree=701142d3a3960a25fb969e7b1bd6b12d12690db1`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
 
 
 
