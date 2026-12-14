@@ -991,7 +991,10 @@ def test_f15_nested_posix_resource_paths_work_across_batch_merge_default_and_rej
         rt.close()
 
 
-def test_promotion_store_cleanup_prevents_fd_accumulation(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promotion_store_cleanup_prevents_fd_accumulation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify per-test cleanup closes stores, keeps templates, surfaces close errors, and runs via conftest."""
     import tests.conftest as root_conftest
     import tests.support.sp4_promotion_fixtures as sp4_fix
@@ -1073,6 +1076,89 @@ def test_promotion_store_cleanup_prevents_fd_accumulation(monkeypatch: pytest.Mo
     sp4_fix.cleanup_runtime_promotion_stores()
     assert sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
     assert not dir_fail.exists()
+
+    # Plain-dir loop sibling continuation (no owning store): plain_fail FIRST (ValueError) -> plain_ok SECOND removed.
+    plain_fail = tmp_path / "plain_fail"
+    plain_ok = tmp_path / "plain_ok"
+    plain_fail.mkdir()
+    plain_ok.mkdir()
+    sp4_fix._CREATED_DIRS.extend((plain_fail, plain_ok))
+
+    def _rmtree_plain_fail(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == plain_fail:
+            raise ValueError("simulated dir value error")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_plain_fail)
+    with pytest.raises(RuntimeError, match="simulated dir value error"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert plain_fail in sp4_fix._CREATED_DIRS and plain_fail.exists()
+    assert plain_ok not in sp4_fix._CREATED_DIRS and not plain_ok.exists()
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._CREATED_DIRS == [] and not plain_fail.exists()
+
+    # Multiple plain-dir failures + healthy sibling: both failures retained & surfaced, healthy sibling removed.
+    plain_fail_a = tmp_path / "plain_fail_a"
+    plain_fail_b = tmp_path / "plain_fail_b"
+    plain_ok_m = tmp_path / "plain_ok_m"
+    plain_fail_a.mkdir()
+    plain_fail_b.mkdir()
+    plain_ok_m.mkdir()
+    sp4_fix._CREATED_DIRS.extend((plain_fail_a, plain_fail_b, plain_ok_m))
+
+    def _rmtree_multi_fail(path: Any, *args: Any, **kwargs: Any) -> None:
+        p = Path(path)
+        if p == plain_fail_a:
+            raise ValueError("dir err a")
+        if p == plain_fail_b:
+            raise PermissionError("dir err b")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_multi_fail)
+    with pytest.raises(RuntimeError) as exc_multi:
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert "dir err a" in str(exc_multi.value) and "dir err b" in str(exc_multi.value)
+    assert plain_fail_a in sp4_fix._CREATED_DIRS and plain_fail_a.exists()
+    assert plain_fail_b in sp4_fix._CREATED_DIRS and plain_fail_b.exists()
+    assert plain_ok_m not in sp4_fix._CREATED_DIRS and not plain_ok_m.exists()
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._CREATED_DIRS == []
+
+    # Combined store-close failure + plain-dir failure + healthy siblings across both loops.
+    s_combo_fail, _ = sp4_fix.build_repo_xy_batch_dataset()
+    s_combo_ok, _ = sp4_fix.build_repo_xy_batch_dataset()
+    combo_dir_fail = tmp_path / "combo_dir_fail"
+    combo_dir_ok = tmp_path / "combo_dir_ok"
+    combo_dir_fail.mkdir()
+    combo_dir_ok.mkdir()
+    sp4_fix._CREATED_DIRS.extend((combo_dir_fail, combo_dir_ok))
+
+    def _combo_close_fail(rt_self: Any) -> None:
+        if rt_self is s_combo_fail.rt:
+            raise ValueError("combo close err")
+        real_rt_close(rt_self)
+
+    def _combo_rmtree_fail(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == combo_dir_fail:
+            raise PermissionError("combo dir err")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(s_combo_fail.rt), "close", _combo_close_fail)
+    monkeypatch.setattr(shutil, "rmtree", _combo_rmtree_fail)
+    with pytest.raises(RuntimeError) as exc_combo:
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert "combo close err" in str(exc_combo.value) and "combo dir err" in str(exc_combo.value)
+    assert s_combo_ok.rt.store.closed and s_combo_ok not in sp4_fix._OPEN_STORES
+    assert not s_combo_fail._closed and s_combo_fail in sp4_fix._OPEN_STORES
+    assert s_combo_fail.root_dir in sp4_fix._CREATED_DIRS and s_combo_fail.root_dir.exists()
+    assert combo_dir_fail in sp4_fix._CREATED_DIRS and combo_dir_fail.exists()
+    assert combo_dir_ok not in sp4_fix._CREATED_DIRS and not combo_dir_ok.exists()
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
+    assert not combo_dir_fail.exists()
 
     # (c) Verify root conftest autouse teardown invokes cleanup_runtime_promotion_stores() after test completion.
     marker = getattr(root_conftest._cleanup_sp4_promotion_stores, "_fixture_function_marker", None)
