@@ -2319,7 +2319,7 @@ def _run_m2_rehearsal_inner(
                     "variant_of": s_owner_ref.to_dict(),
                     "when_to_use": "Alternative tagged script inspection for real git repos",
                     "procedure": (
-                        "1. Parse pyproject.toml [project].name (project_name) and [project].requires-python "
+                        "1. Parse pyproject.toml [project].name (project_name) and requires-python "
                         "(requires_python). 2. Hash uv.lock as sha256:<hex> (uv_lock_sha256), read git rev-parse "
                         "HEAD (git_head), and count git ls-files -- src/*.py src/**/*.py "
                         "(tracked_src_py_count integer). "
