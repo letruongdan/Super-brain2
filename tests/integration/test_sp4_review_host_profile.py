@@ -15094,6 +15094,163 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     assert rmtree_calls == [], f"failed prepare_exclusive_o9_stage_dir invoked shutil.rmtree: {rmtree_calls}"
 
 
+def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and_restarts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3J RED oracle (Codex F1): prune mismatch recording + durable foreign-path markers across restarts."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.ports.os import PhysicalObjectId
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+
+    def _seed_aged_owned_stale(root: Path, name: str, pid_str: str) -> Path:
+        d = root / name
+        d.mkdir()
+        (d / ".owner.pid").write_text(pid_str, encoding="utf-8")
+        os.utime(d, (old_ts, old_ts))
+        return d
+
+    # Case A: Prune final-stat swap -> two-pass prune + temp disappearance/reappearance + cleared memory.
+    stage_root_a = tmp_path / "stage_a"
+    stage_root_a.mkdir()
+    stale_swap = _seed_aged_owned_stale(stage_root_a, "res-999991-aaaa0001", "999991")
+    stale_ok = _seed_aged_owned_stale(stage_root_a, "res-999992-aaaa0002", "999992")
+    moved_a = tmp_path / "moved_a"
+    temp_away_a = tmp_path / "temp_away_a"
+
+    real_safe_stat = rs_mod._safe_stat_dir_phys
+    lookups_a = 0
+
+    def _stat_swap_on_second(path: Path) -> PhysicalObjectId | None:
+        nonlocal lookups_a
+        if path == stale_swap:
+            lookups_a += 1
+            if lookups_a == 2:
+                shutil.move(str(stale_swap), str(moved_a))
+                stale_swap.mkdir()
+                (stale_swap / "foreign_final.txt").write_bytes(b"keep-final-stat")
+                os.utime(stale_swap, (old_ts, old_ts))
+        return real_safe_stat(path)
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_on_second)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_a)
+    assert not stale_ok.exists()
+    assert (stale_swap / "foreign_final.txt").read_bytes() == b"keep-final-stat"
+
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", real_safe_stat)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_a)
+    assert (stale_swap / "foreign_final.txt").read_bytes() == b"keep-final-stat"
+
+    shutil.move(str(stale_swap), str(temp_away_a))
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_a)
+    shutil.move(str(temp_away_a), str(stale_swap))
+    os.utime(stale_swap, (old_ts, old_ts))
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_a)
+    assert (stale_swap / "foreign_final.txt").read_bytes() == b"keep-final-stat"
+
+    # Case B: Prune pinned-open swap -> two-pass + cleared-memory prune.
+    monkeypatch.undo()
+    stage_root_b = tmp_path / "stage_b"
+    stage_root_b.mkdir()
+    stale_open_swap = _seed_aged_owned_stale(stage_root_b, "res-999993-aaaa0003", "999993")
+    moved_b = tmp_path / "moved_b"
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+
+    real_open_pin = open_pinned_scratch_dir
+    open_swapped = False
+
+    def _open_swap_once(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal open_swapped
+        if path == stale_open_swap and not open_swapped:
+            open_swapped = True
+            shutil.move(str(stale_open_swap), str(moved_b))
+            stale_open_swap.mkdir()
+            (stale_open_swap / "foreign_open.txt").write_bytes(b"keep-open-swap")
+            os.utime(stale_open_swap, (old_ts, old_ts))
+        return real_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_swap_once)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_b)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", real_open_pin)
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    stale_ok2 = _seed_aged_owned_stale(stage_root_b, "res-999994-aaaa0004", "999994")
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_b)
+    assert not stale_ok2.exists()
+    assert (stale_open_swap / "foreign_open.txt").read_bytes() == b"keep-open-swap"
+
+    # Case C: Fresh-subprocess prune after release_o9_stage_dir swap AND failed prepare_exclusive_o9_stage_dir swap.
+    monkeypatch.undo()
+    stage_root_rel = tmp_path / "stage_rel_sub"
+    cand_sw = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_rel)
+    assert cand_sw is not None and cand_sw.is_dir()
+    moved_rel = tmp_path / "moved_rel_sub"
+    shutil.move(str(cand_sw), str(moved_rel))
+    cand_sw.mkdir()
+    (cand_sw / "foreign.txt").write_bytes(b"do-not-delete")
+    os.utime(cand_sw, (old_ts, old_ts))
+    rv_mod.release_o9_stage_dir(cand_sw)
+    owned_rel_stale = _seed_aged_owned_stale(stage_root_rel, "res-999995-aaaa0005", "999995")
+
+    stage_root_prep = tmp_path / "stage_prep_sub"
+    captured_sw: Path | None = None
+    moved_prep = tmp_path / "moved_prep_sub"
+
+    def _replace_prep_busy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_sw
+        del dst
+        captured_sw = Path(src)
+        raise _make_busy_perm_error(32, "sharing violation")
+
+    def _sleep_prep_swap_ki(sec: float) -> None:
+        del sec
+        assert captured_sw is not None
+        shutil.move(str(captured_sw), str(moved_prep))
+        captured_sw.mkdir()
+        (captured_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
+        os.utime(captured_sw, (old_ts, old_ts))
+        raise KeyboardInterrupt("simulated ctrl-c after tmp_cand swap")
+
+    monkeypatch.setattr(os, "replace", _replace_prep_busy)
+    monkeypatch.setattr(time, "sleep", _sleep_prep_swap_ki)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_prep)
+    monkeypatch.undo()
+    assert captured_sw is not None
+    owned_prep_stale = _seed_aged_owned_stale(stage_root_prep, "res-999996-aaaa0006", "999996")
+
+    sub_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+        "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+        "rv_mod.prune_stale_o9_stage_dirs(Path(sys.argv[1]))\n"
+        "rv_mod.prune_stale_o9_stage_dirs(Path(sys.argv[2]))\n"
+    )
+    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+    proc = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_rel), str(stage_root_prep)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"fresh subprocess prune failed rc={proc.returncode}\nstderr={proc.stderr}"
+    assert not owned_rel_stale.exists()
+    assert not owned_prep_stale.exists()
+    assert (cand_sw / "foreign.txt").read_bytes() == b"do-not-delete"
+    assert (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
+
+
 
 
 
