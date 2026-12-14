@@ -634,7 +634,7 @@ Kill-dispatch helpers and their docstrings must report only kill dispatch (`"app
 
 ---
 
-## F16 Reopen Addendum: Real Git Checkouts & Ground-Truth Task Artifacts (`#760`, `CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae`)
+## F16 Reopen Addendum: Real Git Checkouts & Ground-Truth Task Artifacts (`#760`, observed on `7295c084`, fixed on `CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae`)
 
 ### Finding Summary (`#755` / `#760`)
 
@@ -689,7 +689,7 @@ Native M2 execution must fail closed before seeding or directory creation unless
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#763`, `CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#763`, observed on `2b97638a`, fixed on `CODE_SHA` `6b3eec1fb6dd7295a3cfbcc3633fb7bb325b38ac`)
 
 ### Findings Summary (`#763` F1-F5)
 
@@ -750,7 +750,7 @@ Native M2 validation, agent execution, artifact verification, and checkout clean
 
 ---
 
-## Stage-2 Codex `#765` Findings 1-6 Addendum (`CODE_SHA` `4b08750478da96fc0b77b957a6448ba9983442fb`)
+## Stage-2 Codex `#765` Findings 1-6 Addendum (observed on `9a49af98`, fixed on `CODE_SHA` `4b08750478da96fc0b77b957a6448ba9983442fb`)
 
 ### Findings Summary (`#765`)
 
@@ -811,7 +811,7 @@ Native M2 execution must cryptographically bind Criterion 4 variant use to varia
 
 ---
 
-## Stage-2 Codex `#767` Findings 1-6 Addendum (`CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`)
+## Stage-2 Codex `#767` Findings 1-6 Addendum (observed on `d178d13c`, fixed on `CODE_SHA` `20182460100da8c3693401dd58cdbdc0a2d0c4c6`)
 
 ### Findings Summary (`#767`)
 
@@ -873,7 +873,7 @@ Native M2 execution must cryptographically bind Criterion 4 to a fresh `--epheme
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#769`, `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#769`, observed on `382bf202`, fixed on `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`)
 
 ### Findings Summary (`#769` F1-F5)
 
@@ -939,7 +939,7 @@ Native M2 validation, Criterion 4 invocation binding, per-retry checkout cleanup
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#771`, `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#771`, observed on `fa6dd24c`, fixed on `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`)
 
 > **Commit Note:** All code changes, tests, mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
@@ -1001,7 +1001,7 @@ Every cleanup mutation must preserve external edits, deletions, and pre-existing
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#773`, `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#773`, observed on `0af1c1d9`, fixed on `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`)
 
 > **Commit Note:** All code changes, tests, live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `006e4f97e965156e1d2f231031472e165ef94e2d`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
@@ -1064,7 +1064,7 @@ Cleanup may record ownership only from succeeded, schema-verified outputs or ver
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#778`, `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#778`, observed on `2bcaf4ee`, fixed on `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`)
 
 > **Commit Note:** All code changes, tests, genuine live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `3f8d68ab3927a83882b5b537fbf42cda90045555`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
@@ -1125,7 +1125,7 @@ Cleanup may attribute `graphify-out/cache/last_query_stamp` updates to the rehea
 
 ---
 
-## Stage-2 Codex F16 Reopen Remediation Addendum (`#786`, `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`)
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#786`, observed on `bb2a557a`, fixed on `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`)
 
 > **Commit Note:** All code changes, tests, genuine live call-site mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
@@ -1300,7 +1300,7 @@ Remediates the sole Important finding observed on `9f7c83ea` (`@sp4-codex` `#793
 
 ### Stage-2 Codex `#797` / `#800` Remediation Addendum (2026-12-14)
 
-Remediates the two Important findings observed on `a1519bc5` (`@sp4-codex` `#797`) with refinements `#800`; fixed and verified on `CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`.
+Remediates the two Important findings observed on `a1519bc5` (`@sp4-codex` `#797`), plus `@coordinator` revival & refinements `#800` issued against the same `a1519bc5` baseline (`eb4358ec` intermediate code commit superseded prior to resubmission); fixed and verified on `CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`.
 
 #### Finding 1 (`#797`): Platform-accurate wrapper executable basename, separator, and case semantics (`scripts/rehearse_m2.py`)
 1. **Invariant.** Executable identity during shell-wrapper unwrapping must apply the target platform's path separators, case sensitivity, `.exe` rules, and allowed-shell set rather than collapsing POSIX paths to Windows rules.
@@ -1640,17 +1640,20 @@ Remediates the sole Important finding observed on `6c53cb8d` (`@sp4-codex` `#827
 
 ---
 
-### Stage-2 Codex `#831` Docs-Only Attribution Addendum (2026-12-14)
+### Stage-2 Codex `#831` / `#833` Docs-Only Attribution Addendum (2026-12-14)
 
-Remediates the sole docs-only Important finding observed on `e1f6331b` (`@sp4-codex` `#831`); `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` is unchanged (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+Remediates the docs-only Important findings observed on `e1f6331b` (`@sp4-codex` `#831`) and `787e0126` (`@sp4-codex` `#833`); `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` is unchanged (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
 
 1. **Invariant.** Each remediation record must distinguish the revision where a finding was observed from the subsequent code revision where the fix was verified.
-2. **Sibling sweep.** Audited all Stage-2 addendum headers in `docs/notes/2026-12-11-sp4-remed-stream-d.md` via `rg -n` and `git log --oneline -n 20`: updated all 8 sibling headers (`#789` on `39bc2234` -> `064b6b55`, `#793` on `9f7c83ea` -> `aced3fd8`, `#797`/`#800` on `a1519bc5` -> `59a7980e`, `#803` on `7518ef9b` -> `7bc62a0c`, `#807` on `625b4488` -> `40fa7a02`, `#813` on `c973abbc` -> `acedb53e`, `#819` on `dcd28ac8` -> `e1e0fc9d`, `#827` on `6c53cb8d` -> `d650a6e5`); `#786` (`19189ea4`) already includes an explicit `Commit Note` distinguishing code commit vs docs commit (**holds**).
+2. **Sibling sweep.** Audited ALL Stage-2 and F16-reopen addendum headers (`#760`–`#833`) in `docs/notes/2026-12-11-sp4-remed-stream-d.md` via `rg -n` and `git log --oneline -n 65`:
+   - Updated `#789`–`#827` (`#789`: `39bc2234` -> `064b6b55`, `#793`: `9f7c83ea` -> `aced3fd8`, `#797`/`#800`: both on `a1519bc5` -> `59a7980e`, `#803`: `7518ef9b` -> `7bc62a0c`, `#807`: `625b4488` -> `40fa7a02`, `#813`: `c973abbc` -> `acedb53e`, `#819`: `dcd28ac8` -> `e1e0fc9d`, `#827`: `6c53cb8d` -> `d650a6e5`).
+   - Updated `#760`–`#786` per `#833` (`#760`: `7295c084` -> `034d7b7f`, `#763`: `2b97638a` -> `6b3eec1f`, `#765`: `9a49af98` -> `4b087504`, `#767`: `d178d13c` -> `20182460`, `#769`: `382bf202` -> `de2c673f`, `#771`: `fa6dd24c` -> `757ef11e`, `#773`: `0af1c1d9` -> `006e4f97`, `#778`: `2bcaf4ee` -> `3f8d68ab`, `#786`: `bb2a557a` -> `19189ea4`).
+   - Recorded `#831` (`e1f6331b` -> docs-only) and `#833` (`787e0126` -> docs-only; `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` unchanged).
 3. **Lens table.**
    - Lens 1 (Crash between two durable steps): `not applicable` — markdown documentation edit only.
    - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — docs-only audit trail.
    - Lens 3 (Old binaries, old data, version fences): `not applicable` — docs-only edit.
-   - Lens 4 (Every path to the same invariant): `fixed here` — fixed `#827` and all 7 sibling `#789`–`#819` addendum headers consistently.
+   - Lens 4 (Every path to the same invariant): `fixed here` — fixed `#827`, `#789`–`#819`, and `#760`–`#786` F16 reopen addendum headers consistently (`#831` & `#833`).
    - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — documentation only.
    - Lens 6 (Authority, identity and scope): `holds` — code commit `d650a6e57718c9770723abbdbd32a2dfebc72ead` and protected trees remain untouched (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` empty).
    - Lens 7 (Fail closed at limits and on the unknown): `not applicable` — documentation only.
