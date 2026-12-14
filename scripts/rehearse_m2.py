@@ -1624,8 +1624,13 @@ _PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestr
 _CMD_NOARG_FLAGS = frozenset(
     {"/d", "/a", "/u", "/q", "/s", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off"}
 )
-def _build_graphify_cli_re(*, launcher_quotes: tuple[str, ...], allow_env_prefix: bool) -> re.Pattern[str]:
-    """Compile launcher pattern enforcing ASCII space boundaries and shell-appropriate launcher quoting."""
+def _build_graphify_cli_re(
+    *,
+    launcher_quotes: tuple[str, ...],
+    allow_env_prefix: bool,
+    allow_spaced_quoted_launcher: bool = True,
+) -> re.Pattern[str]:
+    """Compile launcher pattern enforcing ASCII space boundaries, non-UNC paths, and shell-appropriate quoting."""
     env_pat = r"(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.:@/\\~+-]+ +)*" if allow_env_prefix else ""
     py_suf = r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?"
     gr_suf = r"graphify(?:\.exe)?"
@@ -1634,16 +1639,20 @@ def _build_graphify_cli_re(*, launcher_quotes: tuple[str, ...], allow_env_prefix
         rf"(?:[A-Za-z0-9_.:@/\\~+-]+[/\\])?{gr_suf}",
     ]
     for q in launcher_quotes:
-        alts.append(rf"{q}(?:[^{q}]*[/\\])?{py_suf}{q} +-m +graphify")
-        alts.append(rf"{q}(?:[^{q}]*[/\\])?{gr_suf}{q}")
+        q_chars = rf"[^{q}]*" if allow_spaced_quoted_launcher else r"[A-Za-z0-9_.:@/\\~+-]+"
+        alts.append(rf"{q}(?:{q_chars}[/\\])?{py_suf}{q} +-m +graphify")
+        alts.append(rf"{q}(?:{q_chars}[/\\])?{gr_suf}{q}")
     return re.compile(
-        rf"^ *{env_pat}(?:uv +run(?: +--offline)? +)?(?:{'|'.join(alts)}) +(?:query|path|explain|update)(?: |$)",
+        rf"^ *{env_pat}(?:uv +run(?: +--offline)? +)?"
+        rf"(?!['\"]?[/\\]{{2}})(?:{'|'.join(alts)}) +(?:query|path|explain|update)(?: |$)",
         re.ASCII,
     )
 
 
 _GRAPHIFY_CLI_SEGMENT_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=True)
-_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(launcher_quotes=('"',), allow_env_prefix=False)
+_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(
+    launcher_quotes=('"',), allow_env_prefix=False, allow_spaced_quoted_launcher=False
+)
 _GRAPHIFY_CLI_PWSH_UNQUOTED_RE = _build_graphify_cli_re(launcher_quotes=(), allow_env_prefix=False)
 _GRAPHIFY_CLI_PWSH_AMP_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=False)
 _SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u2039\u203a\u00ab\u00bb")
@@ -1681,33 +1690,20 @@ def _is_single_outer_quoted(text: str) -> bool:
     return all(text[idx] != outer for idx in range(1, len(text) - 1))
 
 
-def _is_existing_file(path_str: str) -> bool:
-    """Return True iff ``path_str`` names an existing regular file without raising."""
-    try:
-        return bool(path_str) and Path(path_str).is_file()
-    except OSError:
-        return False
-
-
 def _unwrap_cmd_c_quotes(inner: str, *, saw_s: bool) -> str | None:
-    """Apply Windows cmd.exe ``/c`` and ``/s`` command-line quote stripping rules accurately."""
+    """Apply Windows cmd.exe ``/c`` and ``/s`` quote stripping statically (fail closed on spaced Rule-1 launchers)."""
     s = inner.strip(" ")
     if not s.startswith('"'):
         return s
     quotes = [idx for idx, ch in enumerate(s) if ch == '"']
+    if len(quotes) < 2:
+        return None
     if not saw_s and len(quotes) == 2 and quotes[0] == 0:
         between = s[1 : quotes[1]]
         after = s[quotes[1] + 1 :].strip(" ")
-        if (
-            " " in between
-            and after
-            and not any(ch in "&<>()@^|" for ch in between)
-            and _is_existing_file(between)
-        ):
-            return s
+        if " " in between and after:
+            return None
     last_q = quotes[-1]
-    if last_q == 0:
-        return None
     return (s[1:last_q] + s[last_q + 1 :]).strip(" ")
 
 
@@ -1719,6 +1715,8 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
     if lead is None:
         return body
     raw_exe, rest = lead
+    if raw_exe.startswith(("\\\\", "//", "/\\", "\\/")):
+        return None
     win = (os.name == "nt") if is_windows is None else is_windows
     if win:
         exe_name = ntpath.basename(raw_exe).lower()
@@ -1798,14 +1796,6 @@ def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str |
             inner_cmd = _unwrap_cmd_c_quotes(after, saw_s=saw_s)
             if inner_cmd is None or not _GRAPHIFY_CLI_CMD_RE.match(inner_cmd):
                 return None
-            trimmed_cmd = inner_cmd.lstrip(" ")
-            if trimmed_cmd.startswith('"'):
-                q_end = trimmed_cmd.find('"', 1)
-                if q_end < 1:
-                    return None
-                quoted_launcher = trimmed_cmd[1:q_end]
-                if " " in quoted_launcher and not _is_existing_file(quoted_launcher):
-                    return None
             return inner_cmd
         if flag in _CMD_NOARG_FLAGS:
             if flag == "/s":
