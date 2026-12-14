@@ -30,6 +30,7 @@ from superbrain.adapters.harness.review_profile import GuardedReviewRunner
 from superbrain.adapters.os import find_ssh_keygen
 from superbrain.adapters.os._o9_platform import current_platform_name
 from superbrain.adapters.os.host_probe import find_host_executable
+from superbrain.adapters.os.physical_fs import stat_physical_identity as _fallback_stat_physical_identity
 from superbrain.composition._operator_client import OperatorEndpointClient
 from superbrain.core._kernel_approval import (
     APPROVAL_NAMESPACE,
@@ -761,12 +762,42 @@ def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
                         "server": item.get("server"),
                         "tool": item.get("tool"),
                         "arguments": item.get("arguments"),
+                        "result": item.get("result"),
                         "error": item.get("error"),
                     }
                 )
             elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                 agent_messages.append(item["text"])
     return {"thread_id": thread_id, "mcp_calls": mcp_calls, "agent_messages": agent_messages}
+
+
+def extract_codex_mcp_tool_payload(call: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract parsed JSON payload from a Codex ``mcp_tool_call`` result."""
+    res = call.get("result")
+    if isinstance(res, Mapping):
+        if "ok" in res:
+            return dict(res)
+        sc = res.get("structured_content")
+        if isinstance(sc, Mapping):
+            return dict(sc)
+        content = res.get("content")
+        if isinstance(content, list):
+            for chunk in content:
+                if isinstance(chunk, Mapping) and isinstance(chunk.get("text"), str):
+                    try:
+                        loaded = json.loads(chunk["text"])
+                    except ValueError:
+                        continue
+                    if isinstance(loaded, Mapping):
+                        return dict(loaded)
+    if isinstance(res, str):
+        try:
+            loaded = json.loads(res)
+        except ValueError:
+            return None
+        if isinstance(loaded, Mapping):
+            return dict(loaded)
+    return None
 
 
 def _build_claude_mcp_cmd(
@@ -1134,8 +1165,16 @@ class NativeRealTaskSpec:
     kill_read_target_rel_path: str = "pyproject.toml"
 
 
+def _stat_phys_id(path: Path, os_: Any | None = None) -> Any:
+    """Resolve physical object identity via ``os_.physical`` (or fallback adapter)."""
+    phys_port = getattr(os_, "physical", None) or getattr(os_, "fs", None)
+    if phys_port is not None and hasattr(phys_port, "stat_physical_identity"):
+        return phys_port.stat_physical_identity(path)
+    return _fallback_stat_physical_identity(path)
+
+
 def _is_symlink_or_reparse(path: Path, os_: Any | None = None) -> bool:
-    """Return True if ``path`` is a symlink, Win32 reparse point, or link reported by ``os_.fs``."""
+    """Return True if ``path`` is a symlink, Win32 reparse point, or link reported by physical stat."""
     if path.is_symlink():
         return True
     try:
@@ -1148,13 +1187,12 @@ def _is_symlink_or_reparse(path: Path, os_: Any | None = None) -> bool:
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     if isinstance(attrs, int) and bool(reparse_flag and (attrs & reparse_flag)):
         return True
-    if os_ is not None and hasattr(os_, "fs") and hasattr(os_.fs, "stat_physical_identity"):
-        try:
-            phys = os_.fs.stat_physical_identity(path)
-        except OSError:
-            return True
-        if phys is not None and bool(getattr(phys, "is_link", False)):
-            return True
+    try:
+        phys = _stat_phys_id(path, os_)
+    except OSError:
+        return True
+    if phys is not None and bool(getattr(phys, "is_link", False)):
+        return True
     return False
 
 
@@ -1176,17 +1214,37 @@ def _validate_safe_rel_path(rel_path: str, *, field_name: str) -> Path:
     return rel
 
 
+def stat_root_identity_token(repo_dir: Path, os_: Any) -> str:
+    """Return non-following physical directory identity token for ``repo_dir``."""
+    if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
+        raise NativeTaskSpecError("repository root missing, non-directory, or link/reparse")
+    try:
+        phys = _stat_phys_id(repo_dir, os_)
+    except OSError as exc:
+        raise NativeTaskSpecError("repository root physical stat failed") from exc
+    if phys is None or bool(getattr(phys, "is_link", False)) or not bool(getattr(phys, "is_dir", False)):
+        raise NativeTaskSpecError("repository root invalid physical identity")
+    return str(phys.token())
+
+
 def _resolve_repo_relative_path(
     repo_dir: Path,
     rel_path: str,
     *,
     field_name: str,
     os_: Any | None = None,
+    expected_root_identity: str | None = None,
 ) -> tuple[Path, Path]:
-    """Validate ``repo_dir`` and ``rel_path``, ensuring no symlink, reparse, or hardlink escape."""
+    """Validate ``repo_dir`` and ``rel_path``, ensuring no root swap, symlink, reparse, or hardlink escape."""
     if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
         raise NativeTaskSpecError(f"repository directory missing, non-directory, or link/reparse: {field_name}")
+    if expected_root_identity is not None and os_ is not None:
+        if stat_root_identity_token(repo_dir, os_) != expected_root_identity:
+            raise NativeTaskSpecError(f"repository root physical identity changed: {field_name}")
     resolved_repo = repo_dir.resolve(strict=True)
+    if expected_root_identity is not None and os_ is not None:
+        if stat_root_identity_token(resolved_repo, os_) != expected_root_identity:
+            raise NativeTaskSpecError(f"resolved repository root physical identity mismatch: {field_name}")
     rel = _validate_safe_rel_path(rel_path, field_name=field_name)
     cur = resolved_repo
     for part in rel.parts[:-1]:
@@ -1239,6 +1297,44 @@ def _git_output(repo_dir: Path, *args: str) -> str:
     return res.stdout.rstrip("\r\n")
 
 
+def _git_output_bytes(repo_dir: Path, *args: str) -> bytes:
+    """Run ``git -C <repo_dir>`` cleanly with stripped ``GIT_*`` env and return raw bytes."""
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        env=_clean_git_env(),
+    )
+    return res.stdout
+
+
+def _parse_porcelain_z(raw: bytes) -> list[tuple[str, str, str | None]]:
+    """Parse ``git status --porcelain=v1 -z`` records preserving both paths on rename/copy."""
+    if not raw:
+        return []
+    tokens = raw.split(b"\x00")
+    entries: list[tuple[str, str, str | None]] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        idx += 1
+        if not tok:
+            continue
+        rec = tok.decode("utf-8", errors="strict")
+        if len(rec) < 4 or rec[2] != " ":
+            raise NativeTaskSpecError("malformed git status -z porcelain record")
+        xy = rec[:2]
+        path1 = rec[3:].replace("\\", "/")
+        path2: str | None = None
+        if "R" in xy or "C" in xy:
+            if idx >= len(tokens) or not tokens[idx]:
+                raise NativeTaskSpecError("missing source path in git status -z rename/copy record")
+            path2 = tokens[idx].decode("utf-8", errors="strict").replace("\\", "/")
+            idx += 1
+        entries.append((xy, path1, path2))
+    return entries
+
+
 _HARNESS_RELEVANT_BASE_PATHS: tuple[str, ...] = (
     ".mcp.json",
     "CLAUDE.md",
@@ -1254,55 +1350,62 @@ _HARNESS_RELEVANT_BASE_PATHS: tuple[str, ...] = (
 
 def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
     """Compute independent repository ground truth from non-shallow git, pyproject.toml, and uv.lock."""
-    if _git_output(resolved_repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
-        raise NativeTaskSpecError("directory is not a git work tree")
-    toplevel = Path(_git_output(resolved_repo, "rev-parse", "--show-toplevel").strip()).resolve(strict=True)
-    if toplevel != resolved_repo:
-        raise NativeTaskSpecError("repo_dir must be exact git repository root (not a subdirectory)")
-    if _git_output(resolved_repo, "rev-parse", "--is-shallow-repository").strip() != "false":
-        raise NativeTaskSpecError("git repository must not be a shallow clone")
-    raw_git_dir = Path(_git_output(resolved_repo, "rev-parse", "--git-dir").strip())
-    git_dir_path = raw_git_dir if raw_git_dir.is_absolute() else (resolved_repo / raw_git_dir)
-    if (git_dir_path / "shallow").exists():
-        raise NativeTaskSpecError("git repository contains shallow boundary file")
-    head_sha = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
-    if not _REAL_HEX40_RE.fullmatch(head_sha):
-        raise NativeTaskSpecError(f"invalid git HEAD sha: {head_sha!r}")
-    tree_sha = _git_output(resolved_repo, "rev-parse", "HEAD^{tree}").strip()
-    if not _REAL_HEX40_RE.fullmatch(tree_sha):
-        raise NativeTaskSpecError(f"invalid git HEAD tree sha: {tree_sha!r}")
-    roots = [
-        ln.strip()
-        for ln in _git_output(resolved_repo, "rev-list", "--max-parents=0", "HEAD").splitlines()
-        if ln.strip()
-    ]
-    if not roots or not all(_REAL_HEX40_RE.fullmatch(r) for r in roots):
-        raise NativeTaskSpecError("git repository has missing or invalid root commits")
-
-    pyproject_path = resolved_repo / "pyproject.toml"
-    uv_lock_path = resolved_repo / "uv.lock"
-    for req_p, req_lbl in ((pyproject_path, "pyproject.toml"), (uv_lock_path, "uv.lock")):
-        if not req_p.is_file() or _is_symlink_or_reparse(req_p) or req_p.lstat().st_nlink > 1:
-            raise NativeTaskSpecError(f"{req_lbl} missing, link/reparse, or hard-linked")
-
-    parsed_toml = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    project_tbl = parsed_toml.get("project")
-    if not isinstance(project_tbl, Mapping):
-        raise NativeTaskSpecError("pyproject.toml missing [project] table")
-    proj_name = project_tbl.get("name")
-    req_py = project_tbl.get("requires-python")
-    if not isinstance(proj_name, str) or not proj_name.strip():
-        raise NativeTaskSpecError("pyproject.toml missing non-empty [project].name")
-    if not isinstance(req_py, str) or not req_py.strip():
-        raise NativeTaskSpecError("pyproject.toml missing non-empty [project].requires-python")
-
-    tracked_src = sorted(
-        {
+    try:
+        if _git_output(resolved_repo, "rev-parse", "--is-inside-work-tree").strip() != "true":
+            raise NativeTaskSpecError("directory is not a git work tree")
+        toplevel = Path(_git_output(resolved_repo, "rev-parse", "--show-toplevel").strip()).resolve(strict=True)
+        if toplevel != resolved_repo:
+            raise NativeTaskSpecError("repo_dir must be exact git repository root (not a subdirectory)")
+        if _git_output(resolved_repo, "rev-parse", "--is-shallow-repository").strip() != "false":
+            raise NativeTaskSpecError("git repository must not be a shallow clone")
+        raw_git_dir = Path(_git_output(resolved_repo, "rev-parse", "--git-dir").strip())
+        git_dir_path = raw_git_dir if raw_git_dir.is_absolute() else (resolved_repo / raw_git_dir)
+        if (git_dir_path / "shallow").exists():
+            raise NativeTaskSpecError("git repository contains shallow boundary file")
+        head_sha = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
+        if not _REAL_HEX40_RE.fullmatch(head_sha):
+            raise NativeTaskSpecError(f"invalid git HEAD sha: {head_sha!r}")
+        tree_sha = _git_output(resolved_repo, "rev-parse", "HEAD^{tree}").strip()
+        if not _REAL_HEX40_RE.fullmatch(tree_sha):
+            raise NativeTaskSpecError(f"invalid git HEAD tree sha: {tree_sha!r}")
+        roots = [
             ln.strip()
-            for ln in _git_output(resolved_repo, "ls-files", "--", "src/*.py", "src/**/*.py").splitlines()
+            for ln in _git_output(resolved_repo, "rev-list", "--max-parents=0", "HEAD").splitlines()
             if ln.strip()
-        }
-    )
+        ]
+        if not roots or not all(_REAL_HEX40_RE.fullmatch(r) for r in roots):
+            raise NativeTaskSpecError("git repository has missing or invalid root commits")
+
+        pyproject_path = resolved_repo / "pyproject.toml"
+        uv_lock_path = resolved_repo / "uv.lock"
+        for req_p, req_lbl in ((pyproject_path, "pyproject.toml"), (uv_lock_path, "uv.lock")):
+            if not req_p.is_file() or _is_symlink_or_reparse(req_p) or req_p.lstat().st_nlink > 1:
+                raise NativeTaskSpecError(f"{req_lbl} missing, link/reparse, or hard-linked")
+
+        parsed_toml = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        project_tbl = parsed_toml.get("project")
+        if not isinstance(project_tbl, Mapping):
+            raise NativeTaskSpecError("pyproject.toml missing [project] table")
+        proj_name = project_tbl.get("name")
+        req_py = project_tbl.get("requires-python")
+        if not isinstance(proj_name, str) or not proj_name.strip():
+            raise NativeTaskSpecError("pyproject.toml missing non-empty [project].name")
+        if not isinstance(req_py, str) or not req_py.strip():
+            raise NativeTaskSpecError("pyproject.toml missing non-empty [project].requires-python")
+
+        raw_src = _git_output_bytes(resolved_repo, "ls-files", "-z", "--", "src/*.py", "src/**/*.py")
+        tracked_src = sorted(
+            {
+                tok.decode("utf-8", errors="strict")
+                for tok in raw_src.split(b"\x00")
+                if tok
+            }
+        )
+        uv_lock_sha = digest_bytes(uv_lock_path.read_bytes())
+    except NativeTaskSpecError:
+        raise
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, ValueError, subprocess.CalledProcessError) as exc:
+        raise NativeTaskSpecError(f"ground truth computation failed: {type(exc).__name__}") from exc
     return {
         "resolved_repo": resolved_repo,
         "git_head": head_sha,
@@ -1310,7 +1413,7 @@ def _compute_repo_ground_truth(resolved_repo: Path) -> dict[str, Any]:
         "root_commits": roots,
         "project_name": proj_name.strip(),
         "requires_python": req_py.strip(),
-        "uv_lock_sha256": digest_bytes(uv_lock_path.read_bytes()),
+        "uv_lock_sha256": uv_lock_sha,
         "tracked_src_py_count": len(tracked_src),
     }
 
@@ -1321,7 +1424,7 @@ def _find_ignored_harness_paths(
     extra_paths: Sequence[str] = (),
     exclude_paths: AbstractSet[str] = frozenset(),
 ) -> list[str]:
-    """Detect untracked ignored/excluded files at harness-relevant paths or Python sources under ``src/``."""
+    """Detect untracked ignored/excluded files at harness paths or Python files even under ignored dirs."""
     check_paths = [
         p
         for p in dict.fromkeys([*_HARNESS_RELEVANT_BASE_PATHS, *extra_paths])
@@ -1329,54 +1432,88 @@ def _find_ignored_harness_paths(
     ]
     hits: list[str] = []
     if check_paths:
-        ign_out = _git_output(
+        ign_raw = _git_output_bytes(
             resolved_repo,
             "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-            "-c",
-            "status.ignoreSubmodules=none",
-            "-c",
             "core.excludesfile=",
-            "status",
-            "--porcelain=v1",
-            "-uall",
-            "--ignored=matching",
-            "--ignore-submodules=none",
+            "ls-files",
+            "-z",
+            "-o",
+            "-i",
+            "--exclude-standard",
             "--",
             *check_paths,
         )
-        for ln in ign_out.splitlines():
-            if ln.startswith("!! "):
-                rel = ln[3:].strip().replace("\\", "/")
-                if rel not in exclude_paths:
-                    hits.append(rel)
+        for tok in ign_raw.split(b"\x00"):
+            if not tok:
+                continue
+            rel = tok.decode("utf-8", errors="strict").replace("\\", "/")
+            if rel not in exclude_paths:
+                hits.append(rel)
     if (resolved_repo / "src").exists():
-        src_ign = _git_output(
+        src_ign_raw = _git_output_bytes(
             resolved_repo,
             "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-            "-c",
-            "status.ignoreSubmodules=none",
-            "-c",
             "core.excludesfile=",
-            "status",
-            "--porcelain=v1",
-            "-uall",
-            "--ignored=matching",
-            "--ignore-submodules=none",
+            "ls-files",
+            "-z",
+            "-o",
+            "-i",
+            "--exclude-standard",
             "--",
             "src",
         )
-        for ln in src_ign.splitlines():
-            if ln.startswith("!! "):
-                rel = ln[3:].strip().replace("\\", "/")
-                if rel.endswith(".py") and "__pycache__/" not in f"/{rel}/" and rel not in exclude_paths:
-                    hits.append(rel)
+        for tok in src_ign_raw.split(b"\x00"):
+            if not tok:
+                continue
+            rel = tok.decode("utf-8", errors="strict").replace("\\", "/")
+            if rel.endswith(".py") and "/__pycache__/" not in f"/{rel}/" and rel not in exclude_paths:
+                hits.append(rel)
     return hits
+
+
+def _check_submodule_cleanliness(resolved_repo: Path, *, role: str) -> None:
+    """Check initialized gitlink submodules for dirty trees or hidden index flags."""
+    stage_raw = _git_output_bytes(resolved_repo, "ls-files", "-z", "--stage")
+    for tok in stage_raw.split(b"\x00"):
+        if not tok:
+            continue
+        rec = tok.decode("utf-8", errors="strict")
+        if rec.startswith("160000 "):
+            parts = rec.split("\t", 1)
+            if len(parts) != 2:
+                continue
+            sub_dir = resolved_repo / parts[1]
+            if not sub_dir.exists() or not (sub_dir / ".git").exists():
+                continue
+            sub_entries = _parse_porcelain_z(
+                _git_output_bytes(
+                    sub_dir,
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.untrackedCache=false",
+                    "-c",
+                    "status.showUntrackedFiles=all",
+                    "-c",
+                    "status.ignoreSubmodules=none",
+                    "-c",
+                    "diff.ignoreSubmodules=none",
+                    "-c",
+                    "core.excludesfile=",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "-uall",
+                    "--ignore-submodules=none",
+                )
+            )
+            if sub_entries:
+                raise NativeTaskSpecError(f"{role} has dirty submodule")
+            for lv in _git_output(sub_dir, "ls-files", "-v").splitlines():
+                if lv and not lv.startswith("H "):
+                    raise NativeTaskSpecError(f"{role} has hidden index flag in submodule")
+            _check_submodule_cleanliness(sub_dir, role=role)
 
 
 def _check_clean_git_tree_strict(
@@ -1386,49 +1523,127 @@ def _check_clean_git_tree_strict(
     extra_harness_paths: Sequence[str] = (),
     expected_head: str | None = None,
     expected_tree: str | None = None,
+    expected_root_identity: str | None = None,
+    os_: Any | None = None,
 ) -> None:
-    """Enforce clean status, zero hidden index/exclude flags, and optional baseline HEAD/tree equality."""
-    porcelain = _git_output(
-        resolved_repo,
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.untrackedCache=false",
-        "-c",
-        "status.showUntrackedFiles=all",
-        "-c",
-        "status.ignoreSubmodules=none",
-        "-c",
-        "diff.ignoreSubmodules=none",
-        "-c",
-        "core.excludesfile=",
-        "status",
-        "--porcelain=v1",
-        "-uall",
-        "--ignore-submodules=none",
-    )
-    if porcelain.strip():
-        raise NativeTaskSpecError(f"{role} must have a clean git working tree")
-    for line in _git_output(resolved_repo, "ls-files", "-v").splitlines():
-        if line and not line.startswith("H "):
-            raise NativeTaskSpecError(f"{role} has hidden git index flag (e.g. skip-worktree or assume-unchanged)")
-    ignored_hits = _find_ignored_harness_paths(resolved_repo, extra_paths=extra_harness_paths)
-    if ignored_hits:
-        raise NativeTaskSpecError(f"{role} has ignored/excluded files at harness-relevant paths")
-    if expected_head is not None:
-        cur_head = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
-        if cur_head != expected_head:
-            raise NativeTaskSpecError(f"{role} git HEAD drifted from approved baseline")
-        diff_names = _git_output(
-            resolved_repo, "-c", "diff.ignoreSubmodules=none", "diff", "--name-only", "--ignore-submodules=none",
-            expected_head,
+    """Enforce clean status, root identity, zero hidden flags/ignores, and baseline HEAD/tree equality."""
+    try:
+        if expected_root_identity is not None and os_ is not None:
+            if stat_root_identity_token(resolved_repo, os_) != expected_root_identity:
+                raise NativeTaskSpecError(f"{role} physical root identity drifted")
+        porcelain_entries = _parse_porcelain_z(
+            _git_output_bytes(
+                resolved_repo,
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "status.showUntrackedFiles=all",
+                "-c",
+                "status.ignoreSubmodules=none",
+                "-c",
+                "diff.ignoreSubmodules=none",
+                "-c",
+                "core.excludesfile=",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "-uall",
+                "--ignore-submodules=none",
+            )
         )
-        if diff_names.strip():
-            raise NativeTaskSpecError(f"{role} checkout differs from baseline commit")
-    if expected_tree is not None:
-        cur_tree = _git_output(resolved_repo, "rev-parse", "HEAD^{tree}").strip()
-        if cur_tree != expected_tree:
-            raise NativeTaskSpecError(f"{role} git tree drifted from approved baseline")
+        if porcelain_entries:
+            raise NativeTaskSpecError(f"{role} must have a clean git working tree")
+        for line in _git_output(resolved_repo, "ls-files", "-v").splitlines():
+            if line and not line.startswith("H "):
+                raise NativeTaskSpecError(f"{role} has hidden git index flag (e.g. skip-worktree or assume-unchanged)")
+        _check_submodule_cleanliness(resolved_repo, role=role)
+        ignored_hits = _find_ignored_harness_paths(resolved_repo, extra_paths=extra_harness_paths)
+        if ignored_hits:
+            raise NativeTaskSpecError(f"{role} has ignored/excluded files at harness-relevant paths")
+        if expected_head is not None:
+            cur_head = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
+            if cur_head != expected_head:
+                raise NativeTaskSpecError(f"{role} git HEAD drifted from approved baseline")
+            diff_raw = _git_output_bytes(
+                resolved_repo, "-c", "diff.ignoreSubmodules=none", "diff", "--name-only", "-z",
+                "--ignore-submodules=none", expected_head,
+            )
+            if diff_raw:
+                raise NativeTaskSpecError(f"{role} checkout differs from baseline commit")
+        if expected_tree is not None:
+            cur_tree = _git_output(resolved_repo, "rev-parse", "HEAD^{tree}").strip()
+            if cur_tree != expected_tree:
+                raise NativeTaskSpecError(f"{role} git tree drifted from approved baseline")
+    except NativeTaskSpecError:
+        raise
+    except (OSError, UnicodeDecodeError, ValueError, subprocess.CalledProcessError) as exc:
+        raise NativeTaskSpecError(f"{role} git tree verification failed: {type(exc).__name__}") from exc
+
+
+def verify_pre_cleanup_checkout_state(
+    repo_dir: Path,
+    *,
+    role: str,
+    expected_head: str,
+    expected_tree: str,
+    expected_root_identity: str | None,
+    os_: Any,
+    allowed_rels: AbstractSet[str],
+) -> None:
+    """Verify physical root, baseline HEAD/tree, and that only run-owned paths changed BEFORE mutating disk."""
+    if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
+        raise NativeTaskSpecError(f"{role} missing or symlink/reparse before cleanup")
+    if expected_root_identity is not None and stat_root_identity_token(repo_dir, os_) != expected_root_identity:
+        raise NativeTaskSpecError(f"{role} root physical identity changed before cleanup")
+    resolved_repo = repo_dir.resolve(strict=True)
+    if expected_root_identity is not None and stat_root_identity_token(resolved_repo, os_) != expected_root_identity:
+        raise NativeTaskSpecError(f"{role} resolved root physical identity changed before cleanup")
+    cur_head = _git_output(resolved_repo, "rev-parse", "HEAD").strip()
+    if cur_head != expected_head:
+        raise NativeTaskSpecError(f"{role} git HEAD drifted before cleanup")
+    cur_tree = _git_output(resolved_repo, "rev-parse", "HEAD^{tree}").strip()
+    if cur_tree != expected_tree:
+        raise NativeTaskSpecError(f"{role} git tree drifted before cleanup")
+    porcelain_entries = _parse_porcelain_z(
+        _git_output_bytes(
+            resolved_repo,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "status.showUntrackedFiles=all",
+            "-c",
+            "status.ignoreSubmodules=none",
+            "-c",
+            "diff.ignoreSubmodules=none",
+            "-c",
+            "core.excludesfile=",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-uall",
+            "--ignore-submodules=none",
+        )
+    )
+    for xy, p1, p2 in porcelain_entries:
+        if "R" in xy or "C" in xy:
+            raise NativeTaskSpecError(f"{role} unauthorized rename/copy before cleanup: {p1}")
+        if p1 not in allowed_rels or (p2 is not None and p2 not in allowed_rels):
+            raise NativeTaskSpecError(f"{role} unauthorized dirty path before cleanup: {p1}")
+    for lv in _git_output(resolved_repo, "ls-files", "-v").splitlines():
+        if lv and not lv.startswith("H "):
+            raise NativeTaskSpecError(f"{role} hidden git index flag before cleanup")
+    _check_submodule_cleanliness(resolved_repo, role=role)
+    ign_hits = _find_ignored_harness_paths(
+        resolved_repo,
+        extra_paths=tuple(allowed_rels),
+        exclude_paths=frozenset(allowed_rels),
+    )
+    if ign_hits:
+        raise NativeTaskSpecError(f"{role} ignored/excluded dirty path before cleanup")
 
 
 def _inspect_real_git_checkout(
@@ -1452,42 +1667,48 @@ def _inspect_real_git_checkout(
         raise NativeTaskSpecError(f"{role} must reside strictly outside work_dir without overlap")
 
     try:
+        root_identity = stat_root_identity_token(resolved_repo, os_)
         truth = _compute_repo_ground_truth(resolved_repo)
         _check_clean_git_tree_strict(
             resolved_repo,
             role=role,
             extra_harness_paths=(artifact_rel_path, kill_read_target_rel_path),
+            expected_root_identity=root_identity,
+            os_=os_,
         )
-    except subprocess.CalledProcessError as exc:
-        raise NativeTaskSpecError(f"{role} git inspection failed (rc={exc.returncode})") from exc
+        if int(truth["tracked_src_py_count"]) < 1:
+            raise NativeTaskSpecError(f"{role} must track at least one Python file under src/")
 
-    if int(truth["tracked_src_py_count"]) < 1:
-        raise NativeTaskSpecError(f"{role} must track at least one Python file under src/")
+        for marker in _SYNTHETIC_CHECK_MARKERS:
+            if (resolved_repo / marker).exists() or _is_symlink_or_reparse(resolved_repo / marker, os_=os_):
+                raise NativeTaskSpecError(f"{role} contains synthetic marker {marker} on disk")
+            tracked_marker = _git_output(resolved_repo, "ls-files", "--", marker).strip()
+            if tracked_marker:
+                raise NativeTaskSpecError(f"{role} tracks synthetic marker {marker} in git index")
 
-    for marker in _SYNTHETIC_CHECK_MARKERS:
-        if (resolved_repo / marker).exists() or _is_symlink_or_reparse(resolved_repo / marker, os_=os_):
-            raise NativeTaskSpecError(f"{role} contains synthetic marker {marker} on disk")
-        tracked_marker = _git_output(resolved_repo, "ls-files", "--", marker).strip()
-        if tracked_marker:
-            raise NativeTaskSpecError(f"{role} tracks synthetic marker {marker} in git index")
+        for req_tracked in ("pyproject.toml", "uv.lock"):
+            if not _git_output(resolved_repo, "ls-files", "--", req_tracked).strip():
+                raise NativeTaskSpecError(f"{role} must track {req_tracked} in git")
 
-    for req_tracked in ("pyproject.toml", "uv.lock"):
-        if not _git_output(resolved_repo, "ls-files", "--", req_tracked).strip():
-            raise NativeTaskSpecError(f"{role} must track {req_tracked} in git")
+        _, art_target = _resolve_repo_relative_path(
+            resolved_repo, artifact_rel_path, field_name="artifact_rel_path", os_=os_,
+            expected_root_identity=root_identity,
+        )
+        if art_target.exists() or _git_output(resolved_repo, "ls-files", "--", artifact_rel_path).strip():
+            raise NativeTaskSpecError(f"{role} artifact_rel_path must not pre-exist or be git-tracked before task run")
 
-    _, art_target = _resolve_repo_relative_path(
-        resolved_repo, artifact_rel_path, field_name="artifact_rel_path", os_=os_
-    )
-    if art_target.exists() or _git_output(resolved_repo, "ls-files", "--", artifact_rel_path).strip():
-        raise NativeTaskSpecError(f"{role} artifact_rel_path must not pre-exist or be git-tracked before task run")
-
-    _, kill_target = _resolve_repo_relative_path(
-        resolved_repo, kill_read_target_rel_path, field_name="kill_read_target_rel_path", os_=os_
-    )
-    if not kill_target.is_file():
-        raise NativeTaskSpecError(f"{role} kill_read_target_rel_path does not exist as a regular file")
-    if not _git_output(resolved_repo, "ls-files", "--", kill_read_target_rel_path).strip():
-        raise NativeTaskSpecError(f"{role} kill_read_target_rel_path must be git-tracked")
+        _, kill_target = _resolve_repo_relative_path(
+            resolved_repo, kill_read_target_rel_path, field_name="kill_read_target_rel_path", os_=os_,
+            expected_root_identity=root_identity,
+        )
+        if not kill_target.is_file():
+            raise NativeTaskSpecError(f"{role} kill_read_target_rel_path does not exist as a regular file")
+        if not _git_output(resolved_repo, "ls-files", "--", kill_read_target_rel_path).strip():
+            raise NativeTaskSpecError(f"{role} kill_read_target_rel_path must be git-tracked")
+    except NativeTaskSpecError:
+        raise
+    except (OSError, UnicodeDecodeError, ValueError, subprocess.CalledProcessError) as exc:
+        raise NativeTaskSpecError(f"{role} checkout validation failed: {type(exc).__name__}") from exc
     return truth
 
 
@@ -1498,9 +1719,14 @@ def load_native_real_task_spec(
     repo_y_override: Path | None = None,
 ) -> NativeRealTaskSpec:
     """Load and type-validate a ``NativeRealTaskSpec`` JSON file with optional CLI path overrides."""
-    if not spec_path.exists() or _is_symlink_or_reparse(spec_path) or not spec_path.is_file():
-        raise NativeTaskSpecError("task-spec file missing, non-regular, or symlink/reparse")
-    raw = strict_json_loads(spec_path.read_text(encoding="utf-8"))
+    try:
+        if not spec_path.exists() or _is_symlink_or_reparse(spec_path) or not spec_path.is_file():
+            raise NativeTaskSpecError("task-spec file missing, non-regular, or symlink/reparse")
+        raw = strict_json_loads(spec_path.read_text(encoding="utf-8"))
+    except NativeTaskSpecError:
+        raise
+    except (OSError, UnicodeDecodeError, BrainError, ValueError, RecursionError) as exc:
+        raise NativeTaskSpecError(f"failed to load task-spec: {type(exc).__name__}") from exc
     if not isinstance(raw, Mapping):
         raise NativeTaskSpecError("task-spec root must be a JSON object")
 
@@ -1646,37 +1872,41 @@ def verify_real_task_artifact(
                 errors.append("checkout baseline drift for tracked_src_py_count")
             norm_art_rel = artifact_rel_path.replace("\\", "/")
             allowed_rels = {norm_art_rel, *(r.replace("\\", "/") for r in allowed_modified_rels)}
-            porcelain = _git_output(
-                resolved_repo,
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.untrackedCache=false",
-                "-c",
-                "status.showUntrackedFiles=all",
-                "-c",
-                "status.ignoreSubmodules=none",
-                "-c",
-                "diff.ignoreSubmodules=none",
-                "-c",
-                "core.excludesfile=",
-                "status",
-                "--porcelain=v1",
-                "-uall",
-                "--ignore-submodules=none",
+            porcelain_entries = _parse_porcelain_z(
+                _git_output_bytes(
+                    resolved_repo,
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.untrackedCache=false",
+                    "-c",
+                    "status.showUntrackedFiles=all",
+                    "-c",
+                    "status.ignoreSubmodules=none",
+                    "-c",
+                    "diff.ignoreSubmodules=none",
+                    "-c",
+                    "core.excludesfile=",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "-uall",
+                    "--ignore-submodules=none",
+                )
             )
-            for ln in porcelain.splitlines():
-                if not ln.strip():
+            for xy, p1, p2 in porcelain_entries:
+                if "R" in xy or "C" in xy:
+                    errors.append(f"checkout contains unauthorized rename/copy: {p1}")
                     continue
-                rel_item = ln[3:].strip().replace("\\", "/")
-                if " -> " in rel_item:
-                    rel_item = rel_item.split(" -> ", 1)[-1].strip()
-                if rel_item not in allowed_rels:
-                    errors.append(f"checkout dirty outside allowed task outputs: {rel_item}")
+                if p1 not in allowed_rels:
+                    errors.append(f"checkout dirty outside allowed task outputs: {p1}")
+                if p2 is not None and p2 not in allowed_rels:
+                    errors.append(f"checkout dirty outside allowed task outputs: {p2}")
             for lv in _git_output(resolved_repo, "ls-files", "-v").splitlines():
                 if lv and not lv.startswith("H "):
                     errors.append("checkout has hidden git index flag")
                     break
+            _check_submodule_cleanliness(resolved_repo, role="verify_checkout")
             ign_hits = _find_ignored_harness_paths(
                 resolved_repo,
                 extra_paths=(norm_art_rel,),
