@@ -231,7 +231,7 @@ def persist_claude_stream_output_under_pin(
     expected_sha = digest_bytes(payload_bytes)
     created_phys: PhysicalObjectId | None = None
     try:
-        fd = os.open(candidate_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(candidate_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         try:
             created_phys = physical_id_from_open_fd(fd, candidate_output)
             _write_all_bytes(fd, payload_bytes)

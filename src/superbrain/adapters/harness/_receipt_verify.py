@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -175,6 +175,21 @@ def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
     except OSError:
         return False
     return is_valid_non_symlink_dir(stage_dir)
+_WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
+
+
+def _replace_with_win32_busy_retry(src: Path, dst: Path, *, before_attempt: Callable[[], bool]) -> None:
+    """Call ``os.replace(src, dst)`` with bounded WinError 32/5 retries and pre-attempt checks."""
+    for attempt in range(len(_WIN32_BUSY_RETRY_DELAYS) + 1):
+        if not before_attempt():
+            return
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(_WIN32_BUSY_RETRY_DELAYS):
+                raise
+            time.sleep(_WIN32_BUSY_RETRY_DELAYS[attempt])
 
 
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
@@ -188,7 +203,7 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
             return False
     tmp_path = target_path.parent / f".{target_path.name}.{secrets.token_hex(6)}.tmp"
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         try:
             view, written = memoryview(payload), 0
             while written < len(view):
@@ -198,7 +213,18 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
                 written += n
         finally:
             os.close(fd)
-        os.replace(tmp_path, target_path)
+        def _before_stage_replace() -> bool:
+            if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
+                raise OSError("unsafe staging target before atomic replace")
+            if target_path.exists():
+                _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
+                if cur == payload:
+                    return False
+                raise OSError("staged file already exists with mismatched payload")
+            return True
+        _replace_with_win32_busy_retry(tmp_path, target_path, before_attempt=_before_stage_replace)
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         _, verified_bytes = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
         return digest_bytes(verified_bytes) == digest_bytes(payload)
     except (BrainError, OSError):
@@ -358,10 +384,13 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             return None
         try:
             (tmp_cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
-            if not is_valid_non_symlink_dir(tmp_cand) or cand.exists():
-                raise OSError("invalid or colliding stage dir")
+            def _before_stage_dir_replace() -> bool:
+                if not is_valid_non_symlink_dir(stage_root) or not is_valid_non_symlink_dir(tmp_cand) or cand.exists():
+                    raise OSError("invalid or colliding stage dir")
+                return True
+
             _LIVE_O9_STAGE_DIRS.add(cand)
-            os.replace(tmp_cand, cand)
+            _replace_with_win32_busy_retry(tmp_cand, cand, before_attempt=_before_stage_dir_replace)
         except OSError:
             _LIVE_O9_STAGE_DIRS.discard(cand)
             shutil.rmtree(tmp_cand, ignore_errors=True)

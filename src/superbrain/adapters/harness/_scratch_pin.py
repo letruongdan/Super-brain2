@@ -417,7 +417,7 @@ class PinnedScratchDir:
                     or child_path.resolve(strict=True) != self.resolved_path / name
                 ):
                     raise BrainError(ErrorCode.INVALID_INPUT, "verified output physical identity mismatch")
-                fd = win_open_osfhandle(child_h, os.O_RDONLY | os.O_BINARY)
+                fd = win_open_osfhandle(child_h, os.O_RDONLY | getattr(os, "O_BINARY", 0))
             except BaseException:
                 if fd is None:
                     win_close_handle(child_h)
@@ -471,7 +471,7 @@ class PinnedScratchDir:
             if status != 0 or not raw_h:
                 raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
             try:
-                fd = win_open_osfhandle(raw_h, os.O_RDWR | os.O_BINARY)
+                fd = win_open_osfhandle(raw_h, os.O_RDWR | getattr(os, "O_BINARY", 0))
             except OSError as exc:
                 win_close_handle(raw_h)
                 raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG) from exc

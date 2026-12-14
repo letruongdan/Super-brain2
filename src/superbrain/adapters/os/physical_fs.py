@@ -54,6 +54,8 @@ def _validate_append_timeout(timeout_s: float) -> int:
     return int(timeout_s * 1_000_000_000)
 
 
+_HAS_WIN32_STAT_PHYSICAL = sys.platform == "win32"
+
 if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
@@ -318,7 +320,7 @@ else:
 
 def stat_physical_identity(path: Path) -> PhysicalObjectId | None:
     """Return non-following ``PhysicalObjectId`` for ``path``, or ``None`` if absent."""
-    if sys.platform == "win32":
+    if _HAS_WIN32_STAT_PHYSICAL and sys.platform == "win32":
         return _win_stat_physical(path)
     try:
         st = os.lstat(path)
@@ -441,7 +443,7 @@ def atomic_append_no_follow(
     """Append ``data`` atomically as one un-interleaved record without following symlinks/reparse points."""
     timeout_ns = _validate_append_timeout(timeout_s)
     with _append_thread_lock(path):
-        if sys.platform == "win32":
+        if _HAS_WIN32_STAT_PHYSICAL and sys.platform == "win32":
             _win_atomic_append_no_follow(path, data, timeout_ns=timeout_ns)
             return
         _posix_atomic_append_no_follow(path, data, timeout_ns=timeout_ns)

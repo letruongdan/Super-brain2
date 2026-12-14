@@ -93,6 +93,8 @@ def started_at_to_floor_ticks(started_at: str) -> int | None:
 
 def win32_kernel32() -> Any:
     """Load and configure ``kernel32`` DLL bindings for process inspection and termination."""
+    if sys.platform != "win32":
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "Win32 kernel32 unavailable on this OS")
     import ctypes
     from ctypes import wintypes
 
