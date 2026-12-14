@@ -914,7 +914,7 @@ Native M2 validation, Criterion 4 invocation binding, per-retry checkout cleanup
 | 8 | What actually left, and to whom | holds | All `NativeTaskSpecError` rejections exit `2` in `main()` with sanitized `reason=NativeTaskSpecError`, and live native E2E + docs notes preserve `0` secret/private-path leaks. |
 | 9 | The world outside the daemon | fixed here | `graphify-out/cache/last_query_stamp` remains excluded from `expected_written_hashes` edit-blocking (while still pinned to root/repo baseline) so legitimate host query stamps still restore/unlink cleanly. |
 | 10 | Evidence and oracles | fixed here | Verified on committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`: `v10` LF seal `ok: true` before/after, `ruff`/`mypy --strict`/`lint-imports` clean, `#769` behavioral guards + `5/5` killed mutants (`rc=1`), `23 passed` across Py `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `python -O`. |
-| 11 | The document agrees with itself | fixed here | Appended `#769` F1-F5 addendum and verification receipts matched directly to committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361` and the 3 `.verification/task9-seal.json` file digests. |
+| 11 | The document agrees with itself | fixed here | Appended `#769` F1-F5 addendum and verification receipts matched directly to code commit `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361` (prior to docs-only commit `fa6dd24cda7e531f56824561abfa5ff0959f9d44`) and the 3 `.verification/task9-seal.json` file digests. |
 
 ### Verification Summary (`CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`)
 
@@ -936,6 +936,68 @@ Native M2 validation, Criterion 4 invocation binding, per-retry checkout cleanup
   - `mutant1_vu_skip_server_check`, `mutant2_cleanup_skip_written_hash`, `mutant3_journal_overwrite_with_disk`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`: **All `5/5` Killed (`rc=1`)**.
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
   - Verified on committed `CODE_SHA` `de2c673f9dded2e64e2758f82c2eb0cbf2d71361`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=de2c673f9dded2e64e2758f82c2eb0cbf2d71361`, `git_tree=0523ac9e33dbdde167c4edade40d3d5544328917`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+---
+
+## Stage-2 Codex F16 Reopen Remediation Addendum (`#771`, `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`)
+
+> **Commit Note:** All code changes, tests, mutant kills, and live native E2E runs below were executed on code commit `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`; the subsequent `HEAD` commit updates only `docs/notes/2026-12-11-sp4-remed-stream-d.md` (`git diff CODE_SHA..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+
+### Findings Summary (`#771` F1-F3)
+
+1. **F2 (Cleanup Can Still Discard Intervening Edits):** `_restore_target` skipped the digest check when a bootstrap target was deleted externally (`not cur_target.exists()`), blindly exempted `graphify-out/cache/last_query_stamp`, and `_unlink_pinned_repo_artifact` / `_cleanup_native_repo_files` unlinked task artifacts without checking run ownership (`expected_artifact_digests`).
+2. **F3 (Malformed Disk Records Can Prevent Journal Finalization):** `_merge_journal_recovery_state()` indexed directly by unchecked `repo_index` / `rel_path` JSON values, raising `TypeError` when disk records contained unhashable `list`/`dict` fields and preventing `fallback_journal_doc` persistence.
+3. **F1 (Criterion 4 Call-Site Evidence & `CODE_SHA` Note Clarity):** Prior Criterion 4 mutant only removed the server check rather than proving call-site `vu_run` binding rejection when DB rows are valid, and `#769` addendum needed explicit separation of code commit vs docs-only commit.
+
+### 1. Invariant
+
+Every cleanup mutation must preserve external edits, deletions, and pre-existing unowned artifacts (including `graphify-out/cache/last_query_stamp`), malformed recovery records must never block durable finalization of valid fallback mappings, and Criterion 4 acceptance must reject unbound/mismatched `vu_run` transcripts even when DB delivery/ReadAck rows are valid.
+
+### 2. Sibling Sweep
+
+- **`scripts/rehearse_m2.py`:**
+  - Updated `_unlink_pinned_repo_artifact()` with `expected_digest: str | None = None` and `enforce_ownership: bool = False`, failing closed (`NativeTaskSpecError`) on pre-existing unowned files (`expected_digest is None` with `enforce_ownership=True`), non-regular files, or digest mismatches; wired `native_owned_artifact_digests` through `run_m2_rehearsal()`, `_run_m2_rehearsal_inner()`, `_unlink_pinned_for()`, `_record_artifact_ownership()`, `_run_host_artifact_step()` (covering partial artifacts if a host step aborts), and `_cleanup_native_repo_files()`.
+  - Updated `_apply_native_bootstrap_with_journal()` to record `written_hashes[(repo_d, rel_p)]` *after* `write_bytes` succeeds and to snapshot initial `written_hashes[(pdir, "graphify-out/cache/last_query_stamp")] = orig_sha`. Removed the `last_query_stamp` exemption from `_restore_target()`, added explicit fail-closed checks when an expected bootstrap target was deleted (`not cur_target.exists()`) or modified outside a run, and updated `_run_host_artifact_step()` to snapshot `last_query_stamp` ONLY across host steps (`a_run`, `bx_run`, `by_run`, `var_run`, `vu_run`, `k_run`) when previously clean and formatted as a valid finite positive float epoch timestamp.
+  - Hardened `_merge_journal_recovery_state()` (`_collect_baselines`, `_is_valid_entry`, `_merge_records`) to strictly validate key/field types (`int` not `bool` in `(0, 1)`, non-empty `str`, optional entry types), quarantine malformed disk records in `"quarantined_records"` without `TypeError`, and prevent partial/conflicting disk records from downgrading complete `fallback_journal_doc` mappings.
+  - Extracted `_verify_criterion4_vu_invocation_and_receipts()` at the live Criterion 4 call site combining DB receipt lookup, delivery/task binding, `_verify_criterion4_vu_mcp_calls()`, and `verify_m2_read_ack()`.
+- **Sibling Check (`scripts/_m2_helpers.py`):** Already closed in `876097f02edef7275545772962592c81c97a8b387a5a659743df48e5672d891f` (unchanged in `#771`).
+
+### 3. Lens Table (All 11 Lenses Checked)
+
+| # | Lens | Status | Reason / Verification |
+| --- | --- | --- | --- |
+| 1 | Crash between two durable steps | fixed here | `written_hashes` records target digests only after `write_bytes` succeeds, `_run_host_artifact_step` captures partial host artifacts on abort, and `_merge_journal_recovery_state` preserves `fallback_journal_doc` even with malformed disk JSON. |
+| 2 | Restore, rollback and migration rewind state | fixed here | Missing/deleted pre-existing bootstrap targets raise `ValueError` instead of recreating deleted files; malformed/conflicting disk journal records are quarantined without downgrading valid fallback records. |
+| 3 | Old binaries, old data, version fences | holds | Additive optional fields (`expected_artifact_digests`, `enforce_ownership`, `quarantined_records`) preserve backward-compatible signatures and `sp4-5-m2-receipt-v1` schema. |
+| 4 | Every path to the same invariant | fixed here | All 9 `_unlink_pinned_for` sites and `_cleanup_native_repo_files` enforce run ownership (`native_owned_artifact_digests`), and all 6 native checkout host steps route through `_run_host_artifact_step`. |
+| 5 | Concurrency, shutdown and cutoffs | fixed here | External edits/deletions to `.mcp.json`, `graphify-out/cache/last_query_stamp`, or `.m2_task_report.json` fail cleanup/unlink safely without clobbering external changes. |
+| 6 | Authority, identity and scope | fixed here | Unowned files appearing at `artifact_rel_path` before first host write trigger `NativeTaskSpecError` (`enforce_ownership=True`, `expected_digest=None`); `_verify_criterion4_vu_invocation_and_receipts` proves call-site binding. |
+| 7 | Fail closed at limits and on the unknown | fixed here | `_is_valid_entry` rejects `bool`, `list`, `dict`, and invalid `repo_index`/`rel_path` in disk journals; `_restore_target` and `_unlink_pinned_repo_artifact` fail closed on non-file, missing, or digest-drifted targets. |
+| 8 | What actually left, and to whom | holds | Quarantined journal diagnostics and native M2 receipts retain `0` private-path or secret leaks. |
+| 9 | The world outside the daemon | fixed here | Host `graphify query` timestamp updates to `graphify-out/cache/last_query_stamp` during `run_claude_*` / `run_codex_*` steps are tracked and restored cleanly without blindly exempting external edits. |
+| 10 | Evidence and oracles | fixed here | Verified on committed `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`: `v10` seal `ok: true`, `ruff`/`mypy --strict`/`lint-imports` clean, `#769`/`#771` behavioral guards + `9/9` killed mutants (`rc=1`, including call-site valid-DB empty-transcript mutant `mutant1b`, missing-file mutant `mutant2b`, artifact-ownership mutant `mutant2c`, and unhashable-journal mutant `mutant3b`), `23 passed` across Py `3.14.3`, `3.14.3 -O`, and `3.11.9`, and live Windows `--mode native --owner-approved` E2E under `python -O`. |
+| 11 | The document agrees with itself | fixed here | Explicitly separates code commit `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30` from docs-only `HEAD` and records exact hashes for `#771`. |
+
+### Verification Summary (`CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`)
+
+- **Test Seal (`v10` Scratch Seal, `tests/` + `pyproject.toml`, `314` files):** `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3f97814e` -> `{"ok": true}` (before & after).
+- **Changed `.verification/task9-seal.json` Files (strictly `3/334`):**
+  - `scripts/_m2_helpers.py`: `sha256:876097f02edef7275545772962592c81c97a8b387a5a659743df48e5672d891f`
+  - `scripts/rehearse_m2.py`: `sha256:9144744a4a54109b02099e77992f647046589410dc69ea67bc4d16edbce670de`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 139.36s (0:02:19)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 137.73s (0:02:17)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 134.48s (0:02:14)`** (`rc=0`)
+- **Isolated `#769`/`#771` Behavioral Guards & Single-Fault Mutants (`9/9` killed `rc=1`):**
+  - `ALL #769/#771 GUARDS PASSED`: covers Criterion 4 call-site DB+transcript binding (`[]`, wrong `revision`, wrong `digest`, `server`/`error`/`status`/`isError`/`get_artifact`+`record_outcome` payloads), deleted pre-existing `.mcp.json` non-recreation, external `.mcp.json` and `last_query_stamp` edit preservation, pre-existing/modified task artifact ownership refusal (`enforce_ownership=True`), per-retry `HEAD`/`HEAD^{tree}` drift refusal, partial-apply `journal_state` & malformed/unhashable disk journal quarantine, ignored `.py` under initialized submodule `src/`, and Py 3.11 `RuntimeError` symlink-loop wrapping.
+  - `mutant1_vu_skip_server_check`, `mutant1b_vu_callsite_bypass_with_valid_db`, `mutant2_cleanup_skip_written_hash`, `mutant2b_cleanup_missing_recreate`, `mutant2c_artifact_skip_ownership_unlink`, `mutant3_journal_overwrite_with_disk`, `mutant3b_journal_unhashable_malformed_crash`, `mutant4_submodule_skip_ignored_py`, `mutant5_run_m2_leak_runtime_error`: **All `9/9` Killed (`rc=1`)**.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
+  - Verified on committed `CODE_SHA` `757ef11edd4a18ce2f9985db93db67fa0654dd30`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=757ef11edd4a18ce2f9985db93db67fa0654dd30`, `git_tree=33e45deabfad81d425ad9ee06b49541601a3ea90`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
 
 
