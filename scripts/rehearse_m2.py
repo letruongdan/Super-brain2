@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1610,6 +1611,73 @@ def _wait_for_latest_delivery(
     raise RuntimeError(f"timed out waiting for delivery on {repo_id}")
 
 
+_SHELL_WRAPPER_RE = re.compile(
+    r'^\s*(?:"[^"]*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"|'
+    r'(?:[^\s/\\]+[/\\])*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?)\s+'
+    r'(?:-NoProfile\s+)?(?:-Command|-c|-lc|/c)\s+(.+?)\s*$',
+    re.IGNORECASE | re.DOTALL,
+)
+_GRAPHIFY_CLI_SEGMENT_RE = re.compile(
+    r"^\s*(?:uv\s+run(?:\s+--offline)?\s+)?"
+    r"(?:(?:[^\s;&|]+[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?\s+-m\s+graphify|"
+    r"(?:[^\s;&|]+[/\\])?graphify(?:\.exe)?)\s+(?:query|path|explain|update)(?:\s|$)"
+)
+
+
+def _command_invokes_graphify(command: str) -> bool:
+    """Return True iff shell ``command`` runs an actual ``graphify (query|path|explain|update)`` invocation."""
+    body = command.strip()
+    if not body:
+        return False
+    wrapped = _SHELL_WRAPPER_RE.match(body)
+    if wrapped is not None:
+        inner = wrapped.group(1).strip()
+        if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
+            inner = inner[1:-1]
+        body = inner
+    for seg in re.split(r"(?:&&|\|\||;|\r?\n)", body):
+        if _GRAPHIFY_CLI_SEGMENT_RE.match(seg):
+            return True
+    return False
+
+
+def _transcript_ran_graphify(res: Any) -> bool:
+    """Return True iff host run succeeded and recorded a zero-exit ``graphify`` CLI invocation."""
+    if not isinstance(res, Mapping) or res.get("returncode") != 0:
+        return False
+    parsed = res.get("parsed")
+    if not isinstance(parsed, Mapping):
+        return False
+    ok_tool_ids: set[str] = set()
+    for tr in cast(list[Any], parsed.get("tool_results") or []):
+        if (
+            isinstance(tr, Mapping)
+            and isinstance(tr.get("tool_use_id"), str)
+            and tr["tool_use_id"]
+            and tr.get("is_error") is False
+        ):
+            ok_tool_ids.add(tr["tool_use_id"])
+    for tu in cast(list[Any], parsed.get("tool_uses") or []):
+        if (
+            isinstance(tu, Mapping)
+            and tu.get("name") == "Bash"
+            and isinstance(tu.get("id"), str)
+            and tu["id"] in ok_tool_ids
+        ):
+            inp = tu.get("input")
+            if isinstance(inp, Mapping) and _command_invokes_graphify(str(inp.get("command", ""))):
+                return True
+    for ce in cast(list[Any], parsed.get("command_executions") or []):
+        if (
+            isinstance(ce, Mapping)
+            and ce.get("exit_code") == 0
+            and ce.get("status") in (None, "completed")
+            and _command_invokes_graphify(str(ce.get("command", "")))
+        ):
+            return True
+    return False
+
+
 def _verify_criterion4_vu_mcp_calls(
     vu_calls: Sequence[Mapping[str, Any]],
     *,
@@ -1977,22 +2045,6 @@ def _run_m2_rehearsal_inner(
             and isinstance(art_res.get("artifact_sha256"), str)
         ):
             owned_artifact_digests[(rdir, art_rel)] = str(art_res["artifact_sha256"])
-
-    def _transcript_ran_graphify(res: Any) -> bool:
-        if not isinstance(res, Mapping) or res.get("returncode") != 0:
-            return False
-        parsed = res.get("parsed")
-        if not isinstance(parsed, Mapping):
-            return False
-        for tu in cast(list[Any], parsed.get("tool_uses") or []):
-            if isinstance(tu, Mapping) and tu.get("name") == "Bash":
-                inp = tu.get("input")
-                if isinstance(inp, Mapping) and "graphify" in str(inp.get("command", "")):
-                    return True
-        for ce in cast(list[Any], parsed.get("command_executions") or []):
-            if isinstance(ce, Mapping) and "graphify" in str(ce.get("command", "")):
-                return True
-        return False
 
     def _run_host_artifact_step(rdir: Path, role: str, art_rel: str | None, fn: Any) -> Any:
         _ = art_rel

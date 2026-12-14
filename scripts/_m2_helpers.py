@@ -724,7 +724,7 @@ def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
         if parsed["final_result"] is not None:
             final_result = str(parsed["final_result"])
         for tu in parsed["tool_uses"]:
-            tool_uses.append({"name": tu.get("name"), "input": tu.get("input")})
+            tool_uses.append({"id": tu.get("id"), "name": tu.get("name"), "input": tu.get("input")})
         for tr in parsed["tool_results"]:
             tool_results.append(
                 {"tool_use_id": tr.get("tool_use_id"), "is_error": bool(tr.get("is_error"))}
