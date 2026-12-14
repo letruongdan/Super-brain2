@@ -875,6 +875,29 @@ def _apply_native_bootstrap_with_journal(
             dest.write_bytes(tgt.preview_text.encode("utf-8"))
             if _is_symlink_or_reparse(dest, os_=os_) or dest.lstat().st_nlink > 1:
                 raise ValueError("bootstrap target became link/reparse/hardlink during write")
+        # Snapshot existing graphify query stamp (if tracked/present) so host PreToolUse hooks can be restored cleanly.
+        stamp_rel = "graphify-out/cache/last_query_stamp"
+        if (pdir / "graphify-out" / "cache" / "last_query_stamp").exists():
+            _s_repo, stamp_path = _resolve_repo_relative_path(
+                pdir, stamp_rel, field_name="graphify_stamp_target", os_=os_
+            )
+            if stamp_path not in backups and stamp_path.is_file():
+                orig_stamp = stamp_path.read_bytes()
+                backups[stamp_path] = orig_stamp
+                bkp_rel = f"repo{r_idx}_{len(backups)}.bak"
+                (backup_dir / bkp_rel).write_bytes(orig_stamp)
+                journal_entries.append(
+                    {
+                        "repo_index": r_idx,
+                        "rel_path": stamp_rel,
+                        "pre_existed": True,
+                        "backup_rel": bkp_rel,
+                        "orig_sha256": digest_bytes(orig_stamp),
+                    }
+                )
+                journal_path.write_bytes(
+                    canonical_json({"status": "pending", "entries": cast(list[JsonValue], journal_entries)})
+                )
 
 
 def _cleanup_native_repo_files(
@@ -2074,8 +2097,8 @@ def _run_m2_rehearsal_inner(
                 python_exe=python_exe,
                 repo_root=_REPO_ROOT,
                 prompt=(
-                    "Read `./SKILL.md` in this directory and follow its procedure to fix `./state.json` "
-                    "and verify with `python check_ctrl.py`. Reply PASS."
+                    "Read `./SKILL.md` in this directory (local same-digest control check) and inspect "
+                    "`./check_ctrl.py`, then update `./state.json` so `python check_ctrl.py` passes. Reply PASS."
                 ),
             )
             _require(ctrl_run["returncode"] == 0, f"Criterion 3 local control Codex run failed: {ctrl_run}")
