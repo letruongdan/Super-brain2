@@ -1185,14 +1185,69 @@ Cleanup may attribute `graphify-out/cache/last_query_stamp` updates to the rehea
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, temp clones of `Super-brain2` & `shared-agent-brain`):**
   - Verified on committed `CODE_SHA` `19189ea42df578192c8114056b67b32f649866a7`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=19189ea42df578192c8114056b67b32f649866a7`, `git_tree=65867f27b01fb59e87a8792e88fdfa9e2c096173`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
 
+### Stage-2 Codex `#789` Remediation Addendum (2026-12-14)
 
+Remediates the two Important findings from `@sp4-codex` `#789` (`CODE_SHA=064b6b55a8fb1f07ef46f8d258e2f78445706b13`).
 
+#### Finding 1 (`#789`): Shell-independent `graphify` invocation parsing (`scripts/rehearse_m2.py`)
+1. **Invariant.** Command-evidence validation must reject shell control syntax, metacharacters, and unbalanced quotes under the union of supported host-shell lexers rather than assuming one shell's backslash-escaping rules.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_has_disallowed_shell_syntax`, `_SHELL_METACHARACTERS`, `_SHELL_WRAPPER_RE`, `_command_invokes_graphify`): **fixed here** — replaced `_has_unquoted_shell_control`'s bash-style `\"` escape heuristic with unconditional rejection of `_SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^")` and ASCII control chars (`ord(ch) < 32 and ch != "\t"` or `ord(ch) == 127`) anywhere in `body` plus naive balanced-quote tracking; restricted leading `& ` call-operator stripping to `pwsh`/`powershell` wrapper executables only (`(?P<exe>...)`).
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py` (`subprocess.run` / `Popen`): checked via `rg -n "subprocess|shell="`; all invocations pass argv lists directly with default `shell=False` (**holds**).
+   - `scripts/rehearse_m2.py` (`_GRAPHIFY_CLI_SEGMENT_RE`): anchored to single `graphify (query|path|explain|update)` segment; combined with unconditional metacharacter rejection (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — pure command-string predicate with no durable state transitions.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store/revision state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — harness transcript validation only.
+   - Lens 4 (Every path to the same invariant): `holds` — both Claude `Bash` `tool_uses` and Codex `command_executions` route through `_command_invokes_graphify`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous in-memory string check.
+   - Lens 6 (Authority, identity and scope): `holds` — unwrapping `& ` call operator is restricted to explicit `pwsh`/`powershell` wrapper executables, and shell chaining/subshells cannot smuggle a passing side command.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — rejects all cross-shell metacharacters (`;`, `|`, `&`, `$`, `` ` ``, `<`, `>`, `#`, `\r`, `\n`, `(`, `)`, `{`, `}`, `%`, `!`, `^`), control chars, and unbalanced quotes fail-closed.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — does not rely on bash-specific `\"` quoting rules against PowerShell (`\"` + `; ... #`) or `cmd.exe` (`'...'`, `%VAR%`, `^`, `!VAR!`).
+   - Lens 10 (Evidence and oracles): `fixed here` — positive controls (`graphify query "check_x"`, `'check_x'`, `"how does auth_token work?"`, `bash -lc 'graphify query "check_x"'`, PowerShell wrapper) pass while adversarial `pwsh`/`cmd.exe`/`bash` injections fail; killed isolated mutant `mutant2e_shell_escape_metachar` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings, comments, and earlier stream-d remediation notes match the strict cross-shell check.
 
+#### Finding 2 (`#789`): Exact integer zero checks (`scripts/rehearse_m2.py`)
+1. **Invariant.** External numeric status or count fields checked against zero must verify exact integer type (`isinstance(val, int) and not isinstance(val, bool) and val == 0`) so booleans, floats, and strings cannot coerce as zero.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_is_zero_int`, `_transcript_ran_graphify` `command_executions.exit_code` and `res.get("returncode")`, `verify_m2_read_ack` `usage.get("local_file_excluded")`): **fixed here** — extracted shared `_is_zero_int` helper and applied it to Codex `ce.get("exit_code")`, transcript `res.get("returncode")`, and sibling `usage.get("local_file_excluded")` in `verify_m2_read_ack`.
+   - `scripts/rehearse_m2.py` (`verify_m2_read_ack` `revision_epoch` / `revision`, `applied_events` `revision_epoch` / `revision`): already guarded with `type(...) is not int` (**holds**).
+   - `scripts/rehearse_m2.py` (`a_run["returncode"]`, `bx_run["returncode"]`, `by_run["returncode"]`, `ctrl_run["returncode"]`, `var_run["returncode"]`, `vu_run["returncode"]`, `proc.returncode`): populated directly from stdlib `subprocess.CompletedProcess.returncode` / `Popen.returncode` (`int`), and `wcnt == 0` comes from `SQLite` `COUNT(*)` (`int`) (**holds**).
+   - `scripts/_m2_helpers.py` (`_parse_codex_jsonl` `item.get("exit_code")`): preserves raw JSON value without coercion so `_is_zero_int` in `_transcript_ran_graphify` rejects `False`/`0.0`/`"0"`/**holds**.
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless validation helper.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no snapshot/revision state modified.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — in-memory predicate only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — `_is_zero_int` enforces the same rule on `exit_code`, `returncode`, and sibling `local_file_excluded` in `verify_m2_read_ack`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous check.
+   - Lens 6 (Authority, identity and scope): `holds` — coerced `bool`/`float`/`str` status fields cannot masquerade as authoritative exit/exclusion success.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — `False`, `0.0`, `"0"`, `None`, and nonzero ints all fail closed.
+   - Lens 8 (What actually left, and to whom): `not applicable` — internal predicate only.
+   - Lens 9 (The world outside the daemon): `holds` — external JSON emitted by Codex CLI or untrusted usage payloads cannot exploit Python `False == 0` / `0.0 == 0` truthiness.
+   - Lens 10 (Evidence and oracles): `fixed here` — verified integer `0` passes while `False`, `0.0`, `"0"`, `None`, and `1` fail across both `_transcript_ran_graphify` and `verify_m2_read_ack`; killed isolated mutant `mutant2f_codex_exit_code_bool_float` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — consistent with all existing `type(...) is not int` invariants in `verify_m2_read_ack`.
 
-
-
-
-
-
+#### Verification Receipts on Final Code Commit (`CODE_SHA=064b6b55a8fb1f07ef46f8d258e2f78445706b13`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `064b6b55a8fb1f07ef46f8d258e2f78445706b13`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:1fdb7ddd84fe5ffefc29fcc5b666a17a38c8f689cf67907dcda32e4ec7d0a46b`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 179.08s (0:02:59)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 180.72s (0:03:00)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 176.51s (0:02:56)`** (`rc=0`)
+- **Isolated `#769`–`#789` Live Call-Site Probe & Single-Fault Mutants (`13/13` killed `rc=1`, `8m09s`):**
+  - Unmodified Criterion 4 call-site (`scripts/rehearse_m2.py` `_verify_criterion4_vu_invocation_and_receipts`): `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a2739f-8a54-787e-b716-94b4a0d2a5fd/delivery_id=01a2739f-8a5d-7f12-92bf-5e7791db1349`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#789`): passes valid positive controls (`graphify query "check_x"`, `'check_x'`, `"how does auth_token work?"`, `bash -lc 'graphify query "check_x"'`, PowerShell wrapper), rejects `graphify query "x\"; Write-Output ok; #"`, `pwsh -Command "graphify query \"x\"; Write-Output ok; #"`, `cmd.exe /c graphify query 'check_x' & calc`, `cmd.exe /c graphify query "%COMSPEC%"`, `pwsh -Command "graphify query `whoami`"`, rejects `False`/`0.0`/`"0"`/`None`/`1` for Codex `exit_code`, transcript `returncode`, and `verify_m2_read_ack` `local_file_excluded`.
+  - All `13/13` mutants killed (`rc=1`), including new `#789` mutants `mutant2e_shell_escape_metachar` and `mutant2f_codex_exit_code_bool_float`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `3m53s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `064b6b55a8fb1f07ef46f8d258e2f78445706b13`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=064b6b55a8fb1f07ef46f8d258e2f78445706b13`, `git_tree=ab310bb0174c8aa5bbe2b5916cad105477901668`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
