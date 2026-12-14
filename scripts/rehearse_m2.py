@@ -2313,23 +2313,33 @@ def _run_m2_rehearsal_inner(
             exp_truth_y = cast(Mapping[str, Any], real_task_provenance["repo_y"])
             art_rel = native_task_spec.artifact_rel_path
             _unlink_pinned_repo_artifact(repo_y, artifact_rel_path=art_rel, os_=os_)
+            var_draft_json = json.dumps(
+                {
+                    "title": "Real Repo Ground-Truth Alternative Variant",
+                    "variant_of": s_owner_ref.to_dict(),
+                    "when_to_use": "Alternative tagged script inspection for real git repos",
+                    "procedure": (
+                        "1. Parse pyproject.toml [project].name (project_name) and [project].requires-python "
+                        "(requires_python). 2. Hash uv.lock as sha256:<hex> (uv_lock_sha256), read git rev-parse "
+                        "HEAD (git_head), and count git ls-files -- src/*.py src/**/*.py "
+                        "(tracked_src_py_count integer). "
+                        f'3. Include exact key/value "variant_marker": "{variant_marker}" '
+                        f"in the JSON object written to {art_rel}."
+                    ),
+                    "pitfalls": "Do not omit variant_marker or leave unverified artifact paths.",
+                    "verification": f"Verify {art_rel} against repo ground truth and variant_marker.",
+                    "adopt": False,
+                }
+            )
             var_prompt = (
                 f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
+                "Execute ALL 3 MCP calls in order:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
                 "description='Submit alternative real-repo ground-truth inspection variant', "
                 "idempotency_key='idem-m2-var-prep-0001'.\n"
                 "2. Call `submit_episode` with schema_version='2.0', task_id, session_id='m2-codex-var', "
-                "workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', skill_draft={"
-                "'title': 'Real Repo Ground-Truth Alternative Variant', "
-                f"'variant_of': {json.dumps(s_owner_ref.to_dict())}, "
-                "'when_to_use': 'Alternative tagged script inspection for real git repos', "
-                "'procedure': 'Collect pyproject.toml [project].name (project_name) and [project].requires-python "
-                "(requires_python), uv.lock sha256:<hex> (uv_lock_sha256), git rev-parse HEAD (git_head), "
-                "count of git ls-files -- src/*.py src/**/*.py (tracked_src_py_count integer), AND include "
-                f"exact string field variant_marker={variant_marker!r} in the JSON written to {art_rel}.', "
-                "'pitfalls': 'Do not leave unverified artifact paths or omit variant_marker.', "
-                f"'verification': 'Verify {art_rel} against repo ground truth and variant_marker.', "
-                "'adopt': false}.\n"
+                f"workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', "
+                f"skill_draft={var_draft_json}.\n"
                 "3. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, "
                 "outcome='success', idempotency_key='idem-m2-var-out1-0001'.\n"
                 "Reply PASS."
