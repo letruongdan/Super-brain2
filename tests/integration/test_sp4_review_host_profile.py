@@ -16144,26 +16144,30 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     assert (case_dir / "keep_case_hash.txt").read_bytes() == b"keep-case-hash"
 
     if sys.platform != "win32":
+        stage_root_case_posix = tmp_path / "stage_case_posix"
+        stage_root_case_posix.mkdir()
         case_orig: Path | None = None
         for _ in range(32):
-            cand_case = _prepare_dead_stage(stage_root_case, 999947, extra_file=("keep_case.txt", b"keep-case-rename"))
+            cand_case = _prepare_dead_stage(
+                stage_root_case_posix, 999947, extra_file=("keep_case.txt", b"keep-case-rename")
+            )
             suffix_case = cand_case.name.removeprefix("res-")
             if any(ch in "abcdef" for ch in suffix_case):
                 case_orig = cand_case
                 break
-            rv_mod.release_o9_stage_dir(cand_case)
+            shutil.rmtree(cand_case)
         assert case_orig is not None
-        case_renamed = stage_root_case / ("res-" + case_orig.name.removeprefix("res-").swapcase())
+        case_renamed = stage_root_case_posix / ("res-" + case_orig.name.removeprefix("res-").swapcase())
         shutil.move(str(case_orig), str(case_renamed))
         os.utime(case_renamed, (old_ts, old_ts))
         monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
-        rv_mod.prune_stale_o9_stage_dirs(stage_root_case)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_case_posix)
         monkeypatch.undo()
-        assert list(stage_root_case.glob(".foreign-*.guard")) == []
+        assert list(stage_root_case_posix.glob(".foreign-*.guard")) == []
         rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-        case_posix_ctrl = _prepare_dead_stage(stage_root_case, 999946)
+        case_posix_ctrl = _prepare_dead_stage(stage_root_case_posix, 999946)
         proc_case = subprocess.run(
-            [sys.executable, "-c", sub_code, str(stage_root_case)],
+            [sys.executable, "-c", sub_code, str(stage_root_case_posix)],
             env=sub_env,
             capture_output=True,
             text=True,
@@ -16235,6 +16239,191 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     assert not oob_no_ovf_ctrl.exists()
     assert (oob_no_ovf / "keep_oob_no_ovf.txt").read_bytes() == b"keep-oob-no-ovf"
     assert (stage_root_oob_no_ovf / rs_mod._foreign_marker_name(oob_no_ovf.name)).is_file()
+
+
+def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_legacy_4line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3Y RED oracle (#969): published stage moved back to captured .tmp-* & legacy 4-line res-* cleanup."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+    real_replace = os.replace
+    real_getpid = os.getpid
+    sub_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+        "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+        "for arg in sys.argv[1:]:\n"
+        "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
+    )
+    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _prepare_dead_stage(root: Path, pid_int: int) -> Path:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: pid_int)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None and cand.is_dir()
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+        os.utime(cand, (old_ts, old_ts))
+        return cand
+
+    # A. Published stage moved back to its EXACT captured original .tmp-* path.
+    stage_root_roundtrip = tmp_path / "stage_roundtrip_tmp"
+    stage_root_roundtrip.mkdir()
+    captured_tmp: Path | None = None
+
+    def _capture_and_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal captured_tmp
+        captured_tmp = Path(src)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "getpid", lambda: 999935)
+    monkeypatch.setattr(os, "replace", _capture_and_replace)
+    published_cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
+    monkeypatch.undo()
+    assert published_cand is not None and published_cand.is_dir()
+    assert captured_tmp is not None and captured_tmp.name.startswith(".tmp-")
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(published_cand)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(published_cand, None)
+    (published_cand / "keep_roundtrip.txt").write_bytes(b"keep-published-moved-back-to-tmp")
+    shutil.move(str(published_cand), str(captured_tmp))
+    os.utime(captured_tmp, (old_ts, old_ts))
+
+    orphan_rt: Path | None = None
+
+    def _capture_orphan_abort(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal orphan_rt
+        del dst
+        orphan_rt = Path(src)
+        raise KeyboardInterrupt("simulated SIGKILL before publish")
+
+    monkeypatch.setattr(os, "getpid", lambda: 999934)
+    monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+    monkeypatch.setattr(os, "replace", _capture_orphan_abort)
+    monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
+    monkeypatch.undo()
+    assert orphan_rt is not None and orphan_rt.is_dir() and orphan_rt.name.startswith(".tmp-")
+    rs_mod._LIVE_O9_STAGE_DIRS.clear()
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
+    os.utime(orphan_rt, (old_ts, old_ts))
+
+    stale_pub_rt = _prepare_dead_stage(stage_root_roundtrip, 999936)
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_rt = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_roundtrip)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_rt.returncode == 0, f"roundtrip subprocess failed rc={proc_rt.returncode}\n{proc_rt.stderr}"
+    assert not orphan_rt.exists()
+    assert not stale_pub_rt.exists()
+    assert (captured_tmp / "keep_roundtrip.txt").read_bytes() == b"keep-published-moved-back-to-tmp"
+    assert (stage_root_roundtrip / rs_mod._foreign_marker_name(captured_tmp.name)).is_file()
+
+    # B. Backward-compatible 4-line published .owner.pid records.
+    stage_root_legacy4 = tmp_path / "stage_legacy4"
+    stage_root_legacy4.mkdir()
+    leg_other_root = tmp_path / "stage_legacy4_other"
+    leg_other_root.mkdir()
+
+    def _seed_legacy_4line(
+        root: Path,
+        name: str,
+        pid_str: str,
+        *,
+        extra_file: tuple[str, bytes] | None = None,
+        override_name: str | None = None,
+        override_dir_phys: PhysicalObjectId | None = None,
+    ) -> Path:
+        d = root / name
+        d.mkdir()
+        root_phys = stat_physical_identity(root)
+        dir_phys = override_dir_phys if override_dir_phys is not None else stat_physical_identity(d)
+        assert root_phys is not None and dir_phys is not None
+        bound_hash = _hash_exact_name(override_name if override_name is not None else name)
+        (d / ".owner.pid").write_text(
+            f"{pid_str}\n{dir_phys.token()}\n{root_phys.token()}\n{bound_hash}\n",
+            encoding="utf-8",
+        )
+        if extra_file is not None:
+            (d / extra_file[0]).write_bytes(extra_file[1])
+        os.utime(d, (old_ts, old_ts))
+        return d
+
+    legacy_live = _seed_legacy_4line(
+        stage_root_legacy4,
+        "res-999930-leglive",
+        "999930",
+        extra_file=("keep_live.txt", b"live-4line"),
+    )
+    leg_other = _seed_legacy_4line(leg_other_root, "res-999931-legother", "999931")
+    leg_other_phys = stat_physical_identity(leg_other)
+    assert leg_other_phys is not None
+    legacy_copied = _seed_legacy_4line(
+        stage_root_legacy4,
+        "res-999931-legcopy",
+        "999931",
+        extra_file=("keep_copy.txt", b"keep-4line-copy"),
+        override_dir_phys=leg_other_phys,
+    )
+    legacy_orig = _seed_legacy_4line(
+        stage_root_legacy4,
+        "res-999932-legorig",
+        "999932",
+        extra_file=("keep_ren.txt", b"keep-4line-ren"),
+    )
+    legacy_renamed = stage_root_legacy4 / "res-999932-legren"
+    shutil.move(str(legacy_orig), str(legacy_renamed))
+    os.utime(legacy_renamed, (old_ts, old_ts))
+    legacy_tmp = _seed_legacy_4line(
+        stage_root_legacy4,
+        ".tmp-999933-legtmp",
+        "999933",
+        extra_file=("keep_ltmp.txt", b"keep-4line-tmp"),
+        override_name="res-999933-legtmp",
+    )
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999930)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_legacy4)
+    assert legacy_live.is_dir() and (legacy_live / "keep_live.txt").read_bytes() == b"live-4line"
+    assert not (stage_root_legacy4 / rs_mod._foreign_marker_name(legacy_live.name)).exists()
+    assert (legacy_copied / "keep_copy.txt").read_bytes() == b"keep-4line-copy"
+    assert (stage_root_legacy4 / rs_mod._foreign_marker_name(legacy_copied.name)).is_file()
+    assert (legacy_renamed / "keep_ren.txt").read_bytes() == b"keep-4line-ren"
+    assert (stage_root_legacy4 / rs_mod._foreign_marker_name(legacy_renamed.name)).is_file()
+    assert (legacy_tmp / "keep_ltmp.txt").read_bytes() == b"keep-4line-tmp"
+    assert (stage_root_legacy4 / rs_mod._foreign_marker_name(legacy_tmp.name)).is_file()
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_legacy4)
+    assert not legacy_live.exists()
+    assert (legacy_copied / "keep_copy.txt").read_bytes() == b"keep-4line-copy"
+    assert (legacy_renamed / "keep_ren.txt").read_bytes() == b"keep-4line-ren"
+    assert (legacy_tmp / "keep_ltmp.txt").read_bytes() == b"keep-4line-tmp"
 
 
 
