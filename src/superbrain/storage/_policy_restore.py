@@ -261,20 +261,19 @@ def stage_policy_restore_effects(
                 generation=generation,
             )
             mark_restored_layer2_stale(staged_db)
+            for hook in stage_hooks:
+                hook.on_stage_policy(
+                    live_path,
+                    staged_db,
+                    manifest=manifest,
+                    now=now,
+                    trust_generation=generation,
+                )
             staged_db.execute("COMMIT")
         except BaseException:
             if staged_db.in_transaction:
                 staged_db.execute("ROLLBACK")
             raise
-
-        for hook in stage_hooks:
-            hook.on_stage_policy(
-                live_path,
-                staged_db,
-                manifest=manifest,
-                now=now,
-                trust_generation=generation,
-            )
     finally:
         staged_db.close()
 

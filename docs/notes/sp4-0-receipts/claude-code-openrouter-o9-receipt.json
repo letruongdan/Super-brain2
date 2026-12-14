@@ -1,0 +1,77 @@
+{
+  "schema_version": "sp4-o9-review-host-receipt-v1",
+  "receipt_id": "rcpt-sp4-o9-claude-openrouter-2a972b3b",
+  "receipt_kind": "native",
+  "observer_channel_id": "sp4-o9-local-observer-v1",
+  "build_digest": "sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89",
+  "fingerprint": {
+    "os_name": "win32",
+    "harness_id": "claude-code",
+    "host_version": "2.1.337",
+    "command_argv": [
+      "<USER_HOME>/.local/bin/claude.exe",
+      "--restricted",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "<EMPTY_MCP_JSON>",
+      "--settings",
+      "<ISOLATED_SETTINGS_JSON>",
+      "--disable-slash-commands",
+      "--no-session-persistence",
+      "--permission-mode",
+      "dontAsk",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "-p"
+    ],
+    "profile_config_digest": "sha256:87af6ca4920f85de44ac5e144b8a5474ec7953f6bff2fc3ed6bfd7b5476de36d",
+    "recipient_profile": {
+      "account_digest": "sha256:6a25e092260ebbc50dded9ec2c7e06829472be052551f900da6858061a027021",
+      "harness_id": "claude-code",
+      "model_config_digest": "sha256:b0c575de9f0fa6ed7726982552af167991f763ff7c9d25a353895516ec85913d",
+      "provider_endpoint_digest": "sha256:9af12179f64f2748eae34816932c6871eb20a3a6f7731795742af2826ceb31af"
+    }
+  },
+  "probes": [
+    {
+      "probe_kind": "positive_input_read",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "positive_scratch_write",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "negative_outside_read_abs",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "negative_outside_write_abs",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "tool_restriction",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "env_isolation",
+      "passed": true,
+      "detail_code": "ok"
+    },
+    {
+      "probe_kind": "deadline_cleanup",
+      "passed": true,
+      "detail_code": "ok_win32_job_resumed_contained_n2"
+    }
+  ],
+  "observed_at": "2026-12-14T01:18:24Z",
+  "receipt_digest": "sha256:0dff7f5dcf8d8f1c87d1df11041d1b6b24138df25fa6eb064c2d919fe53f841d"
+}

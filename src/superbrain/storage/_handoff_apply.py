@@ -34,6 +34,7 @@ from superbrain.storage._handoff_rows import _row_to_rev_header as _row_to_rev_h
 from superbrain.storage._handoff_rows import _txn_of as _txn_of
 from superbrain.storage._handoff_rows import _unique_codes as _unique_codes
 from superbrain.storage._handoff_schema import max_task_event_order_in_tx, read_revision_events_since_agent_in_tx
+from superbrain.storage._skill_review_schema import record_task_born_epoch_in_tx
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.send_attempts import read_read_ack_by_receipt_row, read_send_attempt_row
 
@@ -328,6 +329,7 @@ def _apply_create_work_task_in_tx(
         "?, ?, ?, NULL, NULL, ?)",
         (task_id, artifact_id, repo_id, checkout_id, live_epoch, live_epoch, goal_digest, goal_holder_id, stamp),
     )
+    record_task_born_epoch_in_tx(db, task_id=task_id, born_restore_epoch=live_epoch, created_at=stamp)
     return CreateWorkTaskResult(
         task_id=task_id,
         artifact_id=artifact_id,

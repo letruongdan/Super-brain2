@@ -83,6 +83,28 @@ class TargetWriteInput:
     base_precondition: TargetBasePrecondition | None = None
 
 
+_HARNESS_SKILL_DIRS: tuple[tuple[str, ...], ...] = (
+    ("skill_sync",),
+    (".claude", "skills"),
+    (".codex", "skills"),
+    (".agents", "skills"),
+    (".gemini", "skills"),
+    (".gemini", "antigravity", "skills"),
+    (".gemini", "config", "skills"),
+)
+
+
+def _check_harness_skill_path(root_path: Path, rel_path: str) -> None:
+    """Q25: reject (``UNSAFE_PATH``) any target inside ``skill_sync`` or a harness skill directory."""
+    parts = [p.casefold() for p in (*root_path.parts, *Path(rel_path.replace("\\", "/")).parts) if p and p != "."]
+    for forbidden in _HARNESS_SKILL_DIRS:
+        n = len(forbidden)
+        if any(tuple(parts[i : i + n]) == forbidden for i in range(len(parts) - n + 1)):
+            raise BrainError(
+                ErrorCode.UNSAFE_PATH, "workspace proposals cannot target skill_sync or harness skill directories"
+            )
+
+
 class ReviewApplyService:
     """Orchestrates proposals, server-enforced Q25/risk guards, and ApplyJournal apply/rollback."""
 
@@ -107,6 +129,7 @@ class ReviewApplyService:
         return canonical_utc(self._os.clock.now())
 
     def _check_q25(self, root_path: Path, rel_path: str) -> str:
+        _check_harness_skill_path(root_path, rel_path)
         home_str = str(self._home_dir) if self._home_dir is not None else None
         return assert_not_skill_or_internal_target(
             str(root_path),
@@ -127,8 +150,9 @@ class ReviewApplyService:
     ) -> ChangeProposal:
         require_opaque_id(owner_id)
         require_opaque_id(kind)
-        if kind.startswith("skill") or kind in {"skill_activate", "skill_promote", "skill_publish"}:
-            raise _invalid("skill mutations must go through skill_activate, not workspace proposals")
+        norm_kind = kind.strip().casefold()
+        if norm_kind.startswith("skill") or norm_kind in {"skill_activate", "skill_promote", "skill_publish"}:
+            raise _invalid("skill mutations must go through skill_activate/skill_promote, not workspace proposals")
         if not isinstance(reason, str) or not reason or "\x00" in reason or not resources or not targets:
             raise _invalid()
 
@@ -256,6 +280,17 @@ class ReviewApplyService:
                 digests[slice_key] = manifest.slice_digest
         return digests
 
+    def assert_proposal_targets_safe(self, prop: ChangeProposal) -> None:
+        norm_kind = prop.kind.strip().casefold()
+        if norm_kind.startswith("skill") or norm_kind in {"skill_activate", "skill_promote", "skill_publish"}:
+            raise _invalid("skill mutations must go through skill_activate/skill_promote, not workspace proposals")
+        for target in prop.targets:
+            _check_harness_skill_path(Path(target.target_root), target.normalized_rel_path)
+            _check_harness_skill_path(Path(target.target_root), target.rel_path)
+            assert_not_skill_or_internal_target(target.target_root, target.normalized_rel_path)
+            assert_not_skill_or_internal_target(target.target_root, target.rel_path)
+            self._check_q25(Path(target.target_root), target.normalized_rel_path)
+
     def _validate_proposal_approval(
         self,
         prop: ChangeProposal,
@@ -293,6 +328,7 @@ class ReviewApplyService:
         new_sign_count: int | None = None,
     ) -> ChangeProposal:
         prop = self._proposals.get_proposal(proposal_id)
+        self.assert_proposal_targets_safe(prop)
         if prop.status is not ProposalStatus.PENDING:
             raise _conflict()
         self._validate_proposal_approval(
@@ -315,6 +351,7 @@ class ReviewApplyService:
         new_sign_count: int | None = None,
     ) -> ChangeProposal:
         prop = self._proposals.get_proposal(proposal_id)
+        self.assert_proposal_targets_safe(prop)
         if prop.status is not ProposalStatus.PENDING:
             raise _conflict()
         self._validate_proposal_approval(
@@ -353,6 +390,7 @@ class ReviewApplyService:
         new_sign_count: int | None = None,
     ) -> ApplyJournal:
         prop = self._proposals.get_proposal(proposal_id)
+        self.assert_proposal_targets_safe(prop)
         if prop.status not in (ProposalStatus.PENDING, ProposalStatus.APPROVED):
             raise _conflict()
         self._validate_proposal_approval(

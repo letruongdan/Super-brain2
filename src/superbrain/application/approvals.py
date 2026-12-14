@@ -36,6 +36,9 @@ from superbrain.application._approvals_types import (
     SkillActivationOperatorPort as SkillActivationOperatorPort,
 )
 from superbrain.application._approvals_types import (
+    SkillPromotionOperatorPort as SkillPromotionOperatorPort,
+)
+from superbrain.application._approvals_types import (
     _b64 as _b64,
 )
 from superbrain.application.review_apply import ReviewApplyService
@@ -72,6 +75,7 @@ __all__ = [
     "PreparedOperatorCall",
     "RestoreHandler",
     "SkillActivationOperatorPort",
+    "SkillPromotionOperatorPort",
 ]
 
 _PROPOSAL_PATH_ACTIONS: dict[str, ApprovalAction] = {
@@ -111,6 +115,7 @@ class OperatorService:
         live_layer2_check: Callable[[], None] | None = None,
         doctor_handler: DoctorOperatorHandler | None = None,
         skill_activation: SkillActivationOperatorPort | None = None,
+        skill_promotion: SkillPromotionOperatorPort | None = None,
     ) -> None:
         self._policy = policy
         self._ssh_verifier = ssh_verifier
@@ -121,6 +126,8 @@ class OperatorService:
         self._live_layer2_check = live_layer2_check
         self._doctor_handler = doctor_handler
         self._skill_activation = skill_activation
+        self._skill_promotion = skill_promotion
+        self._verified_promotions: set[tuple[bytes, str, str]] = set()
 
     def rebind_authorities(
         self,
@@ -129,11 +136,14 @@ class OperatorService:
         *,
         live_layer2_check: Callable[[], None] | None = None,
         skill_activation: SkillActivationOperatorPort | None = None,
+        skill_promotion: SkillPromotionOperatorPort | None = None,
     ) -> None:
         """Update the live policy authority and review-apply service after an online restore."""
         self._policy = policy
         self._review_apply = review_apply
         self._skill_activation = skill_activation
+        self._skill_promotion = skill_promotion
+        self._verified_promotions.clear()
         if live_layer2_check is not None:
             self._live_layer2_check = live_layer2_check
 
@@ -183,7 +193,7 @@ class OperatorService:
         if path == "/v2/operator/proposal/list":
             if body:
                 raise _invalid()
-            if self._review_apply is None and self._skill_activation is None:
+            if self._review_apply is None and self._skill_activation is None and self._skill_promotion is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             items: list[JsonValue] = (
                 [_proposal_json(p) for p in self._review_apply.list_proposals() if p.owner_id == principal.owner_id]
@@ -195,16 +205,35 @@ class OperatorService:
                     skill_proposal_json(r)
                     for r in self._skill_activation.list_pending_proposals(owner_id=principal.owner_id)
                 )
+            if self._skill_promotion is not None:
+                items.extend(self._skill_promotion.list_pending_promotion_views(owner_id=principal.owner_id))
             return PreparedOperatorCall(immediate={"proposals": items})
         if path == "/v2/operator/proposal/show":
-            if set(body) != {"proposal_id"} or not isinstance(body.get("proposal_id"), str) or not body["proposal_id"]:
+            raw_pid = body.get("proposal_id")
+            if not isinstance(raw_pid, str) or not raw_pid:
                 raise _invalid()
-            pid = str(body["proposal_id"])
+            pid = raw_pid
+            allowed = {"proposal_id", "promotion"} if pid.startswith("skill_promote.") else {"proposal_id"}
+            if not set(body) <= allowed:
+                raise _invalid()
+            if pid.startswith("skill_promote."):
+                if self._skill_promotion is None:
+                    raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+                raw_promo = body.get("promotion")
+                if raw_promo is not None and not isinstance(raw_promo, Mapping):
+                    raise _invalid()
+                view = self._skill_promotion.find_promotion_proposal_view(
+                    pid, owner_id=principal.owner_id, payload=raw_promo
+                )
+                if view is None:
+                    raise BrainError(ErrorCode.NOT_FOUND, "not found")
+                return PreparedOperatorCall(immediate={"proposal": view})
             if pid.startswith("skill_activate."):
                 if self._skill_activation is None:
                     raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
                 rev = self._skill_activation.find_proposal_revision(pid, owner_id=principal.owner_id)
-                assert rev is not None
+                if rev is None:
+                    raise BrainError(ErrorCode.NOT_FOUND, "not found")
                 return PreparedOperatorCall(immediate={"proposal": skill_proposal_json(rev)})
             if self._review_apply is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
@@ -216,7 +245,7 @@ class OperatorService:
             if set(body) != {"proposal_id"} or not isinstance(body.get("proposal_id"), str) or not body["proposal_id"]:
                 raise _invalid()
             pid = str(body["proposal_id"])
-            if pid.startswith("skill_activate."):
+            if pid.startswith(("skill_activate.", "skill_promote.")):
                 raise BrainError(ErrorCode.REVISION_CONFLICT, "skill proposals do not use ApplyJournal")
             if self._review_apply is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
@@ -251,7 +280,12 @@ class OperatorService:
         if signer is None:
             raise _unauthenticated()
         if pending.channel is ApprovalChannel.PASSKEY_UV:
-            return self._verify_passkey(pending.message, pending.raw_approval, signer)
+            nsc = self._verify_passkey(pending.message, pending.raw_approval, signer)
+            if pending.promotion_ref is not None:
+                self._verified_promotions.add(
+                    (pending.message.canonical_bytes(), signer.signer_id, pending.channel.value)
+                )
+            return nsc
         verifier = self._ssh_verifier()
         if verifier is None:
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
@@ -278,6 +312,10 @@ class OperatorService:
             )
         if assurance is not assurance_for(pending.channel):
             raise _unauthenticated()
+        if pending.promotion_ref is not None:
+            self._verified_promotions.add(
+                (pending.message.canonical_bytes(), signer.signer_id, pending.channel.value)
+            )
         return None
 
     def commit_call(self, pending: PendingApprovalCall, *, new_sign_count: int | None) -> dict[str, JsonValue]:

@@ -257,9 +257,15 @@ class DaemonRestoreHandler(RestoreHandler):
                 config_merger=LazyConfigMerger(),
                 now_utc_fn=lambda: canonical_utc(self._clock.now()),
             )
-        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+        from superbrain.composition._daemon_handoff_factory import (
+            reconcile_skill_activations_for_runtime,
+            reconcile_skill_promotions_for_runtime,
+            reconcile_skill_review_for_runtime,
+        )
 
         reconcile_skill_activations_for_runtime(rt=new_rt, clock=self._clock)
+        reconcile_skill_promotions_for_runtime(rt=new_rt, clock=self._clock)
+        reconcile_skill_review_for_runtime(rt=new_rt, clock=self._clock)
         return job_service
 
     def _execute_store_restore(self, rt: Runtime, backup: Path, now_dt: datetime) -> dict[str, JsonValue]:
@@ -366,7 +372,12 @@ class DaemonRestoreHandler(RestoreHandler):
         from superbrain.composition._daemon_session import make_default_handoff_domain_factory
 
         self._composite_domain.rebind_fallback_factory(
-            make_default_handoff_domain_factory(rt=rt, clock=self._clock, writer_epoch=new_epoch)
+            make_default_handoff_domain_factory(
+                rt=rt,
+                clock=self._clock,
+                writer_epoch=new_epoch,
+                review_profile_resolver=self._session._hooks.review_profile_resolver,
+            )
         )
         new_ready: Ready | None = None
         if epoch_bumped:
@@ -412,7 +423,10 @@ class DaemonRestoreHandler(RestoreHandler):
         self._session.rebind_after_restore(rt=rt, job_store=job_store, job_service=job_service, ready=new_ready)
         svc = self._operator.service()
         if svc is not None:
-            from superbrain.composition._daemon_handoff_factory import build_default_skill_service
+            from superbrain.composition._daemon_handoff_factory import (
+                build_default_skill_promotion_service,
+                build_default_skill_service,
+            )
             from superbrain.composition._layer2_live import reconcile_live_layer2_all
 
             if self._seen_configured_layer2 is not None:
@@ -427,6 +441,7 @@ class DaemonRestoreHandler(RestoreHandler):
                     service_cls=self._review_apply_cls,
                 ),
                 skill_activation=build_default_skill_service(rt=rt, clock=self._clock),
+                skill_promotion=build_default_skill_promotion_service(rt=rt, clock=self._clock),
                 live_layer2_check=lambda: reconcile_live_layer2_all(
                     self._session.rt.policy,
                     store=self._session.rt.store,

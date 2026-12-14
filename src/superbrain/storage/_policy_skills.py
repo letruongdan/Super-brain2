@@ -27,6 +27,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.storage import _policy_approvals as approvals
+from superbrain.storage._policy_skill_promotion import PolicySkillPromotionMixin
 from superbrain.storage._policy_skills_schema import (
     POLICY_V9_TABLES,
     SkillActivationGrantRecord,
@@ -242,7 +243,7 @@ class SkillPolicyRestoreStageHook:
         _ = live_policy_db, staged_policy_db, manifest, now, trust_generation
 
 
-class PolicySkillMixin:
+class PolicySkillMixin(PolicySkillPromotionMixin):
     """``PolicyStore`` skill authority methods over policy v9 tables."""
 
     def revoke_skill(
@@ -271,13 +272,10 @@ class PolicySkillMixin:
     def is_skill_revoked(
         self: object, *, skill_id: str, revision_epoch: int, revision: int, digest: str
     ) -> bool:
-        return query_skill_revoked(
-            self._read(),  # type: ignore[attr-defined]
-            skill_id=skill_id,
-            revision_epoch=revision_epoch,
-            revision=revision,
-            digest=digest,
-        )
+        db = self._read()  # type: ignore[attr-defined]
+        if query_skill_revoked(db, skill_id=skill_id, revision_epoch=revision_epoch, revision=revision, digest=digest):
+            return True
+        return any(r.digest == digest for r in query_skill_revocations(db))
 
     def list_skill_revocations(self: object) -> tuple[SkillRevocationRecord, ...]:
         return query_skill_revocations(self._read())  # type: ignore[attr-defined]

@@ -9,6 +9,7 @@ from superbrain.application import _handoff_prepare, _handoff_render
 from superbrain.application.dispatch import KernelToolDomain, PreparedEffect
 from superbrain.application.lineage import resolve_binding
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.application.skill_review import SkillReviewService
 from superbrain.application.skills import SkillService
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -151,6 +152,7 @@ class HandoffKernelDomain(KernelToolDomain):
         send_attempts: KernelSendAttemptPort | None = None,
         privacy_filter: PrivacyFilter | None = None,
         skills: SkillService | None = None,
+        skill_review: SkillReviewService | None = None,
     ) -> None:
         self._handoffs = handoffs
         self._policy = policy
@@ -158,6 +160,7 @@ class HandoffKernelDomain(KernelToolDomain):
         self._send_attempts = send_attempts
         self._privacy = privacy_filter if privacy_filter is not None else PrivacyFilter()
         self._skills = skills
+        self._skill_review = skill_review
 
     def rebind(
         self,
@@ -166,6 +169,7 @@ class HandoffKernelDomain(KernelToolDomain):
         policy: KernelPolicyPort,
         send_attempts: KernelSendAttemptPort | None = None,
         skills: SkillService | None = None,
+        skill_review: SkillReviewService | None = None,
     ) -> None:
         """Point subsequent operations at restored store/policy adapters."""
         self._handoffs = handoffs
@@ -173,11 +177,21 @@ class HandoffKernelDomain(KernelToolDomain):
         self._send_attempts = send_attempts
         if skills is not None:
             self._skills = skills
+        if skill_review is not None:
+            self._skill_review = skill_review
 
     def supports_tool(self, tool: str, *, deep: bool = False) -> bool:
         # get_health(deep=true) belongs to the daemon doctor runner (SP1-I4), which also renders SP2-5 replays
         return (
-            tool in {"prepare_task", "search_knowledge", "get_artifact", "submit_episode", "record_outcome"}
+            tool
+            in {
+                "prepare_task",
+                "search_knowledge",
+                "get_artifact",
+                "submit_episode",
+                "record_outcome",
+                "request_improvement",
+            }
             and not deep
         )
 
@@ -259,6 +273,13 @@ class HandoffKernelDomain(KernelToolDomain):
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             blobs, apply_fn = self._skills.prepare_record_outcome(call, ctx, now=now)
             return PreparedEffect(blobs=blobs, apply=apply_fn)
+        if call.tool == "request_improvement":
+            job_kind = call.arguments.get("job_kind", "improvement")
+            if job_kind != "skill_review" or self._skill_review is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            return self._skill_review.prepare_mcp_request_improvement(
+                call, ctx, selected_scope=call.selected_scope, now=now
+            )
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
 
     def _prepare_work_task(self, call: Call, ctx: CallContext, *, now: datetime) -> PreparedEffect:
@@ -298,6 +319,12 @@ class HandoffKernelDomain(KernelToolDomain):
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             return self._skills.render_outcome_result(result.result_id, principal, selected_scope=selected_scope)
+        if kind == "improvement_result":
+            if self._skill_review is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            return self._skill_review.render_request_improvement(
+                result.result_id, principal, selected_scope=selected_scope
+            )
         raise BrainError(ErrorCode.INVALID_INPUT, f"unsupported stored ref kind: {kind}")
 
     def _render_delivery(

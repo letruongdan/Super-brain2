@@ -306,6 +306,8 @@ class SkillStorePort(Protocol):
 
     def list_pending_revisions(self, *, owner_id: str) -> tuple[SkillRevisionView, ...]: ...
 
+    def list_revisions_by_skill_id(self, skill_id: str, *, owner_id: str) -> tuple[SkillRevisionView, ...]: ...
+
     def read_revision_by_epoch_num(
         self, *, skill_id: str, revision_epoch: int, revision: int, owner_id: str
     ) -> SkillRevisionView | None: ...
@@ -481,3 +483,41 @@ class SkillStorePort(Protocol):
 
     @property
     def os_name(self) -> str: ...
+
+    def read_owner_default_variant(self, owner_id: str, group_id: str) -> str | None: ...
+
+    def list_dormant_states(self, owner_id: str) -> tuple[object, ...]: ...
+
+
+class PolicySkillPromotionPort(Protocol):
+    """Policy-store v11 authority boundary for SP4-4 atomic batch promotion grants & ACL checks."""
+
+    def consume_approval_and_open_skill_promotion_grant(
+        self,
+        *,
+        approval: object,
+        signer_id: str,
+        channel: object,
+        new_sign_count: int | None = None,
+        grant_id: str,
+        source_repo_id: str,
+        target_scope: str,
+        grant_action: str,
+        manifest_digest: str,
+        expected_restore_epoch: int,
+        items: Sequence[object],
+        now: datetime | None = None,
+    ) -> object: ...
+
+    def end_skill_promotion_grant(
+        self, grant_id: str, *, status: str, ended_at: str | None = None
+    ) -> object: ...
+
+    def read_skill_promotion_grant(self, grant_id: str) -> object | None: ...
+
+    def list_open_skill_promotion_grants(self) -> tuple[object, ...]: ...
+
+    def list_committed_promoted_skill_refs(self, owner_id: str | None = None) -> frozenset[SkillRef]: ...
+
+    def owner_forbidden_identifiers(self, owner_id: str) -> frozenset[str]: ...
+

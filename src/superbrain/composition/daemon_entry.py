@@ -178,9 +178,15 @@ def _open_owner_session(
                 config_merger=LazyConfigMerger(),
                 now_utc_fn=lambda: canonical_utc(resolved_clock.now()),
             )
-        from superbrain.composition._daemon_handoff_factory import reconcile_skill_activations_for_runtime
+        from superbrain.composition._daemon_handoff_factory import (
+            reconcile_skill_activations_for_runtime,
+            reconcile_skill_promotions_for_runtime,
+            reconcile_skill_review_for_runtime,
+        )
 
         reconcile_skill_activations_for_runtime(rt=rt, clock=resolved_clock)
+        reconcile_skill_promotions_for_runtime(rt=rt, clock=resolved_clock)
+        reconcile_skill_review_for_runtime(rt=rt, clock=resolved_clock)
 
         instance_id = new_id()
         auth_gate = AuthGate(rt.store.store_id, rt.lease.epoch, instance_id)
@@ -216,7 +222,10 @@ def _open_owner_session(
             job_service, domain,
             fallback_factory=(
                 make_default_handoff_domain_factory(
-                    rt=rt, clock=resolved_clock, writer_epoch=rt.lease.epoch,
+                    rt=rt,
+                    clock=resolved_clock,
+                    writer_epoch=rt.lease.epoch,
+                    review_profile_resolver=hooks.review_profile_resolver,
                 ) if domain is None else None
             ),
         )
@@ -340,11 +349,15 @@ def _open_owner_session(
             reply_meta=reply_meta,
             operator=operator,
             doctor_runner=doctor_runner,
+            notify_work=owner_wake,
         )
         session_box.append(session)
         owner_wake()
         if operator is not None:
-            from superbrain.composition._daemon_handoff_factory import build_default_skill_service
+            from superbrain.composition._daemon_handoff_factory import (
+                build_default_skill_promotion_service,
+                build_default_skill_service,
+            )
 
             review_apply = build_review_apply_service(
                 rt.store,
@@ -368,6 +381,7 @@ def _open_owner_session(
                     restore_handler=restore_handler,
                     doctor_handler=doctor_runner,
                     skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
+                    skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,
                     server_cert_path=verified_tls.cert_path,

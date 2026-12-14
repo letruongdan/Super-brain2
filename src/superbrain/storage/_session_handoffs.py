@@ -13,11 +13,13 @@ from superbrain.ports.continuity import (
 )
 from superbrain.storage import sessions as _m
 from superbrain.storage._handoff_schema import record_v8_revision_header_in_tx
+from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._sessions_sql import (
     TASK_SELECT_COLS,
     decode_handoff,
     require_ready,
 )
+from superbrain.storage._skill_review_schema import record_task_born_epoch_in_tx
 from superbrain.storage.ledger import utc_timestamp
 
 
@@ -69,6 +71,7 @@ def ensure_task_handoff(
             return rec
 
         art_id = artifact_id or new_id()
+        live_epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
         txn.db.execute(
             "INSERT INTO tasks ("
             "task_id, owner_id, repo_id, checkout_id, current_revision, current_revision_epoch, "
@@ -76,6 +79,7 @@ def ensure_task_handoff(
             ") VALUES (?, ?, ?, ?, 0, 0, 'in_progress', 'inferred', ?, ?, ?, ?)",
             (task_id, resolved_owner, repo_id, checkout_id, holder_principal, session_ref, stamp, stamp),
         )
+        record_task_born_epoch_in_tx(txn.db, task_id=task_id, born_restore_epoch=live_epoch, created_at=stamp)
         txn.db.execute(
             "INSERT INTO task_handoffs ("
             "task_id, artifact_id, repo_id, checkout_id, current_revision, current_revision_epoch, "
