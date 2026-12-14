@@ -1593,6 +1593,52 @@ Remediates both Important findings from `@sp4-codex` `#819` (`CODE_SHA=e1e0fc9d4
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m15s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `e1e0fc9d4b380cc59f89bf3e8af16499b9551c6b`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=e1e0fc9d4b380cc59f89bf3e8af16499b9551c6b`, `git_tree=22e83daf24c09f609a10f635dd2a361951de9f59`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+### Stage-2 Codex `#827` Remediation Addendum (2026-12-14)
+
+Remediates the sole Important finding from `@sp4-codex` `#827` (`CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead`).
+
+#### Finding 1 (`#827`): Reject spaced quoted `cmd /c` commands without explicit `/s` (`scripts/rehearse_m2.py`)
+1. **Invariant.** Transcript validation must reject any `cmd /c "..."` command whose quote preservation or launcher identity depends on host filesystem state, regardless of whether arguments follow the closing quote.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_unwrap_cmd_c_quotes`): **fixed here** — dropped `and after`, failing closed (`return None`) whenever `not saw_s`, `len(quotes) == 2`, `quotes[0] == 0`, and `" " in between`. Spaced quoted `cmd` bodies require explicit `/s /c "..."` (or unquoted `cmd /c graphify query x`).
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py`: checked POSIX (`_POSIX_SHELLS`, single-quoted/double-quoted script is always parsed by shell, never disk lookup), PowerShell (`_PWSH_SHELLS`), and `/s /c` (`_GRAPHIFY_CLI_CMD_RE` enforces `allow_spaced_quoted_launcher=False`) (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless command parser.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript check only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — applies across both Claude `Bash` and Codex `command_executions` for any fully quoted or argument-followed `cmd /c` body without `/s`.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous check.
+   - Lens 6 (Authority, identity and scope): `holds` — fully quoted `cmd /c "C:\Tools\graphify.exe query sample.exe"` cannot impersonate `graphify` when CMD would execute `"...\sample.exe"`.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — any spaced Rule-1 `cmd /c "..."` body without `/s` returns `None` -> `False`.
+   - Lens 8 (What actually left, and to whom): `not applicable` — zero disk/network probes; local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — eliminates reliance on whether a quoted spaced command string exists on disk under `cmd /?` Rule 1.
+   - Lens 10 (Evidence and oracles): `fixed here` — positive controls (`cmd.exe /c graphify query x`, `cmd.exe /d /s /c "graphify query 'check_x'"`, `cmd.exe /d /s /c "C:\Tools\graphify.exe query x"`, `cmd.exe /d /s /c "python -m graphify query check_x"`, `cmd.exe /c "C:\venv\Scripts\graphify.exe" query check_x`) pass; `cmd.exe /c "C:\Tools\graphify.exe query sample.exe"` (Claude & Codex), `cmd.exe /c "graphify query x"`, and `cmd.exe /c "python -m graphify query x"` fail; killed `24/24` isolated mutants (`mutant2q_cmd_c_without_s_spaced_body`, `rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes reflect explicit `/s /c` or unquoted `/c` requirements.
+
+#### Verification Receipts on Final Code Commit (`CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `d650a6e57718c9770723abbdbd32a2dfebc72ead`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:95408bffcc8864fd8730be6b3894a2c5d5d0ba2af02aa02946f3577dc21db6c7`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 140.26s (0:02:20)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 138.61s (0:02:18)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 137.12s (0:02:17)`** (`rc=0`)
+- **Isolated `#769`–`#827` Live Call-Site Probe & Single-Fault Mutants (`24/24` killed `rc=1`, `9m33s`):**
+  - Unmodified Criterion 4 call-site: `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a27486-10c7-7c16-b230-407d6170737f/delivery_id=01a27486-10cf-777b-ab8a-b284330fed67`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#827`): rejects `cmd.exe /c "C:\Tools\graphify.exe query sample.exe"` (Claude & Codex), `cmd.exe /c "graphify query x"`, and `cmd.exe /c "python -m graphify query x"` while preserving unquoted `cmd.exe /c graphify query x` and `/d /s /c "..."` controls.
+  - All `24/24` mutants killed (`rc=1`), including `#827` mutant `mutant2q_cmd_c_without_s_spaced_body`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m31s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `d650a6e57718c9770723abbdbd32a2dfebc72ead`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=d650a6e57718c9770723abbdbd32a2dfebc72ead`, `git_tree=42d9df514f38c80b86c2872f3af091ba55485734`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
 
 
 
