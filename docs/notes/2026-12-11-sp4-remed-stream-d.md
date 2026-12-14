@@ -1189,7 +1189,7 @@ Cleanup may attribute `graphify-out/cache/last_query_stamp` updates to the rehea
 
 ### Stage-2 Codex `#789` Remediation Addendum (2026-12-14)
 
-Remediates the two Important findings from `@sp4-codex` `#789` (`CODE_SHA=064b6b55a8fb1f07ef46f8d258e2f78445706b13`).
+Remediates the two Important findings observed on `39bc2234` (`@sp4-codex` `#789`); fixed and verified on `CODE_SHA=064b6b55a8fb1f07ef46f8d258e2f78445706b13`.
 
 #### Finding 1 (`#789`): Shell-independent `graphify` invocation parsing (`scripts/rehearse_m2.py`)
 1. **Invariant.** Command-evidence validation must reject shell control syntax, metacharacters, and unbalanced quotes under the union of supported host-shell lexers rather than assuming one shell's backslash-escaping rules.
@@ -1255,7 +1255,7 @@ Remediates the two Important findings from `@sp4-codex` `#789` (`CODE_SHA=064b6b
 
 ### Stage-2 Codex `#793` Remediation Addendum (2026-12-14)
 
-Remediates the sole Important finding from `@sp4-codex` `#793` (`CODE_SHA=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`).
+Remediates the sole Important finding observed on `9f7c83ea` (`@sp4-codex` `#793`); fixed and verified on `CODE_SHA=aced3fd8fc8f0f6c1c45b45d898cb585668951b3`.
 
 #### Finding 1 (`#793`): Strict shell-wrapper parsing by exact executable stem and single command switch (`scripts/rehearse_m2.py`)
 1. **Invariant.** Wrapper command unwrapping must identify a shell strictly by its executable stem and advance strictly through known non-command flags up to the first command switch, enforcing that shell's exact script-argument semantics rather than arbitrary prefix matching or path substring checks.
@@ -1300,7 +1300,7 @@ Remediates the sole Important finding from `@sp4-codex` `#793` (`CODE_SHA=aced3f
 
 ### Stage-2 Codex `#797` / `#800` Remediation Addendum (2026-12-14)
 
-Remediates the two Important findings from `@sp4-codex` `#797` and refinements `#800` (`CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`).
+Remediates the two Important findings observed on `a1519bc5` (`@sp4-codex` `#797`) with refinements `#800`; fixed and verified on `CODE_SHA=59a7980e8742824e1380973b1ba34adb5be7c95e`.
 
 #### Finding 1 (`#797`): Platform-accurate wrapper executable basename, separator, and case semantics (`scripts/rehearse_m2.py`)
 1. **Invariant.** Executable identity during shell-wrapper unwrapping must apply the target platform's path separators, case sensitivity, `.exe` rules, and allowed-shell set rather than collapsing POSIX paths to Windows rules.
@@ -1363,7 +1363,7 @@ Remediates the two Important findings from `@sp4-codex` `#797` and refinements `
 
 ### Stage-2 Codex `#803` Remediation Addendum (2026-12-14)
 
-Remediates the two Important findings from `@sp4-codex` `#803` (`CODE_SHA=7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`).
+Remediates the two Important findings observed on `7518ef9b` (`@sp4-codex` `#803`); fixed and verified on `CODE_SHA=7bc62a0ce40aa64161f9fdd5b3cf6447aeeadeca`.
 
 #### Finding 1 (`#803`): Strict `cmd.exe` double-quote-only launcher grammar (`scripts/rehearse_m2.py`)
 1. **Invariant.** Both wrapper unwrapping and the final launcher matcher must enforce the executing shell's quoting rules rather than accepting single-quoted executables on shells that treat single quotes as literal characters.
@@ -1426,7 +1426,7 @@ Remediates the two Important findings from `@sp4-codex` `#803` (`CODE_SHA=7bc62a
 
 ### Stage-2 Codex `#807` Remediation Addendum (2026-12-14)
 
-Remediates the two Important shell-quoting findings from `@sp4-codex` `#807` (`CODE_SHA=40fa7a029357b5c3d57753b6166af0b39d0caef3`).
+Remediates the two Important shell-quoting findings observed on `625b4488` (`@sp4-codex` `#807`); fixed and verified on `CODE_SHA=40fa7a029357b5c3d57753b6166af0b39d0caef3`.
 
 #### Finding 1 (`#807`): Exact `cmd.exe` `/c` and `/s` command-line quote stripping (`scripts/rehearse_m2.py`)
 1. **Invariant.** Command-line parsing for `cmd.exe` must track `/s` and apply Windows `cmd /?` quote-preservation vs first/last-quote-stripping rules before matching the launcher.
@@ -1489,7 +1489,7 @@ Remediates the two Important shell-quoting findings from `@sp4-codex` `#807` (`C
 
 ### Stage-2 Codex `#813` Remediation Addendum (2026-12-14)
 
-Remediates the two Important findings from `@sp4-codex` `#813` (`CODE_SHA=acedb53e02b7bb79c0ed8bdb972c0349dcb006da`).
+Remediates the two Important findings observed on `c973abbc` (`@sp4-codex` `#813`); fixed and verified on `CODE_SHA=acedb53e02b7bb79c0ed8bdb972c0349dcb006da`.
 
 #### Finding 1 (`#813`): Verify spaced quoted `cmd.exe` executables exist (`scripts/rehearse_m2.py`)
 1. **Invariant.** Command-line parsing for `cmd.exe` may preserve or credit a quoted executable path containing spaces only when that quoted string names an existing executable file on disk.
@@ -1552,7 +1552,7 @@ Remediates the two Important findings from `@sp4-codex` `#813` (`CODE_SHA=acedb5
 
 ### Stage-2 Codex `#819` Remediation Addendum (2026-12-14)
 
-Remediates both Important findings from `@sp4-codex` `#819` (`CODE_SHA=e1e0fc9d4b380cc59f89bf3e8af16499b9551c6b`).
+Remediates both Important findings observed on `dcd28ac8` (`@sp4-codex` `#819`); fixed and verified on `CODE_SHA=e1e0fc9d4b380cc59f89bf3e8af16499b9551c6b`.
 
 #### Finding 1 & Finding 2 (`#819`): Purely static command/launcher validation with zero filesystem I/O and UNC/device rejection (`scripts/rehearse_m2.py`)
 1. **Invariant.** Transcript command validation must remain purely static with zero filesystem or network probes, and must reject spaced quoted `cmd.exe` launchers and UNC/device launcher prefixes (`\\`, `//`, `/\`, `\/`) fail-closed.
@@ -1597,7 +1597,7 @@ Remediates both Important findings from `@sp4-codex` `#819` (`CODE_SHA=e1e0fc9d4
 
 ### Stage-2 Codex `#827` Remediation Addendum (2026-12-14)
 
-Remediates the sole Important finding from `@sp4-codex` `#827` (`CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead`).
+Remediates the sole Important finding observed on `6c53cb8d` (`@sp4-codex` `#827`); fixed and verified on `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead`.
 
 #### Finding 1 (`#827`): Reject spaced quoted `cmd /c` commands without explicit `/s` (`scripts/rehearse_m2.py`)
 1. **Invariant.** Transcript validation must reject any `cmd /c "..."` command whose quote preservation or launcher identity depends on host filesystem state, regardless of whether arguments follow the closing quote.
@@ -1637,6 +1637,28 @@ Remediates the sole Important finding from `@sp4-codex` `#827` (`CODE_SHA=d650a6
   - All `24/24` mutants killed (`rc=1`), including `#827` mutant `mutant2q_cmd_c_without_s_spaced_body`.
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m31s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `d650a6e57718c9770723abbdbd32a2dfebc72ead`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=d650a6e57718c9770723abbdbd32a2dfebc72ead`, `git_tree=42d9df514f38c80b86c2872f3af091ba55485734`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+---
+
+### Stage-2 Codex `#831` Docs-Only Attribution Addendum (2026-12-14)
+
+Remediates the sole docs-only Important finding observed on `e1f6331b` (`@sp4-codex` `#831`); `CODE_SHA=d650a6e57718c9770723abbdbd32a2dfebc72ead` is unchanged (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` is empty).
+
+1. **Invariant.** Each remediation record must distinguish the revision where a finding was observed from the subsequent code revision where the fix was verified.
+2. **Sibling sweep.** Audited all Stage-2 addendum headers in `docs/notes/2026-12-11-sp4-remed-stream-d.md` via `rg -n` and `git log --oneline -n 20`: updated all 8 sibling headers (`#789` on `39bc2234` -> `064b6b55`, `#793` on `9f7c83ea` -> `aced3fd8`, `#797`/`#800` on `a1519bc5` -> `59a7980e`, `#803` on `7518ef9b` -> `7bc62a0c`, `#807` on `625b4488` -> `40fa7a02`, `#813` on `c973abbc` -> `acedb53e`, `#819` on `dcd28ac8` -> `e1e0fc9d`, `#827` on `6c53cb8d` -> `d650a6e5`); `#786` (`19189ea4`) already includes an explicit `Commit Note` distinguishing code commit vs docs commit (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — markdown documentation edit only.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — docs-only audit trail.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — docs-only edit.
+   - Lens 4 (Every path to the same invariant): `fixed here` — fixed `#827` and all 7 sibling `#789`–`#819` addendum headers consistently.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — documentation only.
+   - Lens 6 (Authority, identity and scope): `holds` — code commit `d650a6e57718c9770723abbdbd32a2dfebc72ead` and protected trees remain untouched (`git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/` empty).
+   - Lens 7 (Fail closed at limits and on the unknown): `not applicable` — documentation only.
+   - Lens 8 (What actually left, and to whom): `holds` — leak scan confirms `0` user/local paths in added lines.
+   - Lens 9 (The world outside the daemon): `not applicable` — documentation only.
+   - Lens 10 (Evidence and oracles): `fixed here` — verified every observed SHA vs fixed `CODE_SHA` against `git log --oneline -n 20`, plus `v10` LF seal (`{"ok": true}`) and empty `git diff d650a6e5..HEAD -- src/ scripts/ tests/ pyproject.toml .verification/`.
+   - Lens 11 (The document agrees with itself): `fixed here` — all addendum headers and verification sections agree unambiguously on finding-observed SHA vs fixed `CODE_SHA`.
+
 
 
 
