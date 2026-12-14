@@ -15251,6 +15251,234 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
     assert (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
 
 
+def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_posix_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Step 3M RED oracle (Codex #919): dead-PID ownership, foreign .owner.pid, uncertain prepare, & POSIX names."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.ports.os import PhysicalObjectId
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+
+    def _seed_aged(
+        root: Path,
+        name: str,
+        *,
+        pid_text: str | None = None,
+        extra_file: tuple[str, bytes] | None = None,
+    ) -> Path:
+        d = root / name
+        d.mkdir()
+        if pid_text is not None:
+            (d / ".owner.pid").write_text(pid_text, encoding="utf-8")
+        if extra_file is not None:
+            (d / extra_file[0]).write_bytes(extra_file[1])
+        os.utime(d, (old_ts, old_ts))
+        return d
+
+    # Subcase 1: Positive dead-PID ownership required + fail-closed marker write.
+    stage_root_1 = tmp_path / "stage_pid_req"
+    stage_root_1.mkdir()
+    no_pid = _seed_aged(stage_root_1, "res-999980-bbbb0001", extra_file=("keep.txt", b"no-pid"))
+    bad_pid = _seed_aged(
+        stage_root_1, "res-999981-bbbb0002", pid_text="not-a-pid", extra_file=("keep.txt", b"bad-pid")
+    )
+    zero_pid = _seed_aged(stage_root_1, "res-999982-bbbb0003", pid_text="0", extra_file=("keep.txt", b"zero-pid"))
+    tmp_no_pid = _seed_aged(stage_root_1, ".tmp-999983-bbbb0004", extra_file=("keep.txt", b"tmp-no-pid"))
+    owned_dead = _seed_aged(stage_root_1, "res-999984-bbbb0005", pid_text="999984")
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_1)
+    assert not owned_dead.exists()
+    assert (no_pid / "keep.txt").read_bytes() == b"no-pid"
+    assert (bad_pid / "keep.txt").read_bytes() == b"bad-pid"
+    assert (zero_pid / "keep.txt").read_bytes() == b"zero-pid"
+    assert (tmp_no_pid / "keep.txt").read_bytes() == b"tmp-no-pid"
+
+    # Fail-closed marker write on read-only / failing create_exclusive_regular_child.
+    monkeypatch.undo()
+    stage_root_fail = tmp_path / "stage_marker_fail"
+    stage_root_fail.mkdir()
+    fail_swap = _seed_aged(stage_root_fail, "res-999984-fail0001", pid_text="999984")
+    _seed_aged(stage_root_fail, "res-999984-fail0002", pid_text="999984")
+    moved_fail = tmp_path / "moved_fail_marker"
+    real_safe_stat = rs_mod._safe_stat_dir_phys
+    lookups_fail = 0
+
+    def _stat_swap_fail_marker(path: Path) -> PhysicalObjectId | None:
+        nonlocal lookups_fail
+        if path == fail_swap:
+            lookups_fail += 1
+            if lookups_fail == 2:
+                shutil.move(str(fail_swap), str(moved_fail))
+                _seed_aged(
+                    stage_root_fail,
+                    fail_swap.name,
+                    pid_text="999984",
+                    extra_file=("keep.txt", b"keep-fail-marker"),
+                )
+        return real_safe_stat(path)
+
+    def _fail_create_child(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        del self, name, payload
+        raise OSError("read-only")
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_fail_marker)
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_fail)
+    assert (fail_swap / "keep.txt").read_bytes() == b"keep-fail-marker"
+
+    # Subcase 2: Swapped foreign dir WITH dead .owner.pid preserved across passes & fresh subprocess.
+    monkeypatch.undo()
+    stage_root_2a = tmp_path / "stage_pid_2a"
+    stage_root_2a.mkdir()
+    swap_2a = _seed_aged(stage_root_2a, "res-999985-cccc0001", pid_text="999985")
+    moved_2a = tmp_path / "moved_2a"
+    temp_away_2a = tmp_path / "temp_away_2a"
+    lookups_2a = 0
+
+    def _stat_swap_2a(path: Path) -> PhysicalObjectId | None:
+        nonlocal lookups_2a
+        if path == swap_2a:
+            lookups_2a += 1
+            if lookups_2a == 2:
+                shutil.move(str(swap_2a), str(moved_2a))
+                _seed_aged(
+                    stage_root_2a,
+                    swap_2a.name,
+                    pid_text="999985",
+                    extra_file=("foreign_pid.txt", b"keep-pid-final"),
+                )
+        return real_safe_stat(path)
+
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_2a)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", real_safe_stat)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+    shutil.move(str(swap_2a), str(temp_away_2a))
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+    shutil.move(str(temp_away_2a), str(swap_2a))
+    os.utime(swap_2a, (old_ts, old_ts))
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+
+    # Pinned-open swap WITH dead .owner.pid.
+    stage_root_2b = tmp_path / "stage_pid_2b"
+    stage_root_2b.mkdir()
+    swap_2b = _seed_aged(stage_root_2b, "res-999986-cccc0002", pid_text="999986")
+    moved_2b = tmp_path / "moved_2b"
+    swapped_2b = False
+
+    def _open_swap_2b(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal swapped_2b
+        if path == swap_2b and not swapped_2b:
+            swapped_2b = True
+            shutil.move(str(swap_2b), str(moved_2b))
+            _seed_aged(
+                stage_root_2b,
+                swap_2b.name,
+                pid_text="999986",
+                extra_file=("foreign_open_pid.txt", b"keep-pid-open"),
+            )
+        return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
+
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_swap_2b)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", open_pinned_scratch_dir)
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    owned_ctrl_b = _seed_aged(stage_root_2b, "res-999989-ctrl0002", pid_text="999989")
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+    assert not owned_ctrl_b.exists()
+    assert (swap_2b / "foreign_open_pid.txt").read_bytes() == b"keep-pid-open"
+
+    # release_o9_stage_dir swap WITH dead .owner.pid.
+    monkeypatch.undo()
+    stage_root_2c = tmp_path / "stage_pid_2c"
+    cand_sw_pid = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_2c)
+    assert cand_sw_pid is not None and cand_sw_pid.is_dir()
+    moved_2c = tmp_path / "moved_2c"
+    shutil.move(str(cand_sw_pid), str(moved_2c))
+    _seed_aged(
+        stage_root_2c,
+        cand_sw_pid.name,
+        pid_text="999987",
+        extra_file=("foreign_rel_pid.txt", b"keep-pid-rel"),
+    )
+    rv_mod.release_o9_stage_dir(cand_sw_pid)
+
+    owned_ctrl_a = _seed_aged(stage_root_2a, "res-999989-ctrl0001", pid_text="999989")
+    owned_ctrl_c = _seed_aged(stage_root_2c, "res-999989-ctrl0003", pid_text="999989")
+    sub_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+        "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+        "for arg in sys.argv[1:]:\n"
+        "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
+    )
+    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+    proc = subprocess.run(
+        [sys.executable, "-c", sub_code, str(stage_root_2a), str(stage_root_2c)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"fresh subprocess prune failed rc={proc.returncode}\nstderr={proc.stderr}"
+    assert not owned_ctrl_a.exists() and not owned_ctrl_c.exists()
+    assert (swap_2a / "foreign_pid.txt").read_bytes() == b"keep-pid-final"
+    assert (cand_sw_pid / "foreign_rel_pid.txt").read_bytes() == b"keep-pid-rel"
+
+    # Subcase 3: Prepare uncertain initial tmp_phys protection.
+    stage_root_unc = tmp_path / "stage_uncertain_prep"
+    captured_unc: Path | None = None
+
+    def _stat_uncertain_tmp(path: Path) -> PhysicalObjectId | None:
+        nonlocal captured_unc
+        if path.name.startswith(".tmp-"):
+            captured_unc = path
+            return None
+        return real_safe_stat(path)
+
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_uncertain_tmp)
+    assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc) is None
+    monkeypatch.undo()
+    assert captured_unc is not None and captured_unc.is_dir()
+    (captured_unc / ".owner.pid").write_text("999988", encoding="utf-8")
+    (captured_unc / "uncertain.txt").write_bytes(b"KEEP_UNCERTAIN")
+    os.utime(captured_unc, (old_ts, old_ts))
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    owned_unc_ok = _seed_aged(stage_root_unc, "res-999989-ctrl0004", pid_text="999989")
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_unc)
+    assert not owned_unc_ok.exists()
+    assert (captured_unc / "uncertain.txt").read_bytes() == b"KEEP_UNCERTAIN"
+
+    # Subcase 4: POSIX surrogate-escaped basename & POSIX '\' basename.
+    monkeypatch.undo()
+    stage_root_posix = tmp_path / "stage_posix_names"
+    stage_root_posix.mkdir()
+    surrogate_name = "res-999-\udcff"
+    marker = rs_mod._foreign_marker_name(surrogate_name)
+    assert marker.startswith(".foreign-") and marker.endswith(".guard")
+    assert rs_mod._is_protected_foreign_stage_path_locked(stage_root_posix / surrogate_name) is False
+
+    monkeypatch.setattr(rs_mod, "_STAGE_NAME_SEPS", ("/",), raising=False)
+    rs_mod._persist_foreign_marker_locked(stage_root_posix, "res-999\\back")
+    assert (stage_root_posix / rs_mod._foreign_marker_name("res-999\\back")).is_file()
+    if sys.platform != "win32":
+        assert rs_mod._is_protected_foreign_stage_path_locked(stage_root_posix / "res-999\\back") is True
+
+
 
 
 
