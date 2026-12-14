@@ -2613,7 +2613,10 @@ def _run_m2_rehearsal_inner(
                 and c["arguments"].get("delivery_id") == vu_deliv
                 and c["arguments"].get("task_id") == vu_task
                 and isinstance(c["arguments"].get("skill_ref"), Mapping)
-                and c["arguments"]["skill_ref"].get("id") == s_var_ref.skill_id
+                and (
+                    c["arguments"]["skill_ref"].get("id") == s_var_ref.skill_id
+                    or c["arguments"]["skill_ref"].get("skill_id") == s_var_ref.skill_id
+                )
                 and int(c["arguments"]["skill_ref"].get("revision", -1)) == s_var_ref.revision
             ]
             _require(
