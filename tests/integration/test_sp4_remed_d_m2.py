@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import inspect
+import json
+import os
 import sqlite3
+import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -304,3 +309,282 @@ def test_f18_read_ack_single_field_mismatch_fails_across_x_and_y(
     assert rep.get("passed") is False, (
         f"F18: ReadAck mismatch ({mismatch_kind}) was accepted as passed=True!"
     )
+
+
+def _git(repo_dir: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
+
+def _make_real_git_repo(
+    repo_dir: Path,
+    *,
+    project_name: str,
+    requires_python: str,
+    uv_lock_bytes: bytes,
+    src_relpaths: Sequence[str],
+    root_marker: str,
+) -> tuple[str, str, str]:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    (repo_dir / "pyproject.toml").write_text(
+        f'[project]\nname = "{project_name}"\nrequires-python = "{requires_python}"\n',
+        encoding="utf-8",
+    )
+    (repo_dir / "uv.lock").write_bytes(uv_lock_bytes)
+    (repo_dir / "README.md").write_text(f"# {project_name}\n{root_marker}\n", encoding="utf-8")
+    for rel in src_relpaths:
+        p = repo_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f'"""Module for {project_name}."""\nVALUE = "{root_marker}"\n', encoding="utf-8")
+    _git(repo_dir, "init")
+    _git(repo_dir, "config", "user.name", "M2 Oracle")
+    _git(repo_dir, "config", "user.email", "m2-oracle@example.invalid")
+    _git(repo_dir, "add", "-A")
+    _git(repo_dir, "commit", "--no-gpg-sign", "-m", f"init {project_name} {root_marker}")
+    head_sha = _git(repo_dir, "rev-parse", "HEAD")
+    root_sha = _git(repo_dir, "rev-list", "--max-parents=0", "HEAD").splitlines()[0]
+    return head_sha, root_sha, digest_bytes(uv_lock_bytes)
+
+
+def test_f16_native_cli_and_api_fail_closed_without_real_task_spec(
+    trusted_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F16 reopen: native CLI and run_m2_rehearsal fail closed BEFORE seeding synthetic repos."""
+    seed_calls: list[Path] = []
+    orig_seed = rehearse_m2._seed_synthetic_repo
+
+    def _spy_seed(repo_dir: Path, check_name: str, *, os_: Any) -> Path:
+        seed_calls.append(repo_dir)
+        return orig_seed(repo_dir, check_name, os_=os_)
+
+    monkeypatch.setattr(rehearse_m2, "_seed_synthetic_repo", _spy_seed)
+    cli_work = trusted_tmp / "f16_cli_missing_spec"
+    try:
+        cli_rc = rehearse_m2.main(["--mode", "native", "--owner-approved", "--work-dir", str(cli_work)])
+    except SystemExit as exc:
+        cli_rc = exc.code if isinstance(exc.code, int) else 1
+    assert cli_rc == 2
+    assert seed_calls == []
+    assert not (cli_work / "repo-x").exists() and not (cli_work / "repo-y").exists()
+
+    # Even with a valid native O9 context stubbed, run_m2_rehearsal(..., mode="native") MUST reject missing spec.
+    api_base = trusted_tmp / "f16_api_missing_spec"
+    clock, os_, api_work, _rcpt, repo_root = _setup_native_context_inputs(api_base, monkeypatch)
+    monkeypatch.setattr(m2_helpers, "_REPO_ROOT", repo_root, raising=False)
+    monkeypatch.setattr(rehearse_m2, "_REPO_ROOT", repo_root, raising=False)
+    _ = clock, os_
+    assert "native_task_spec" in inspect.signature(rehearse_m2.run_m2_rehearsal).parameters
+    with pytest.raises((ValueError, RuntimeError)):
+        cast(Any, rehearse_m2.run_m2_rehearsal)(api_work, mode="native", native_task_spec=None)
+    assert seed_calls == []
+    assert not (api_work / "repo-x").exists() and not (api_work / "repo-y").exists()
+
+
+def _chmod_tree_writable(root: Path) -> None:
+    for dirpath, _dirnames, filenames in os.walk(root):
+        dp = Path(dirpath)
+        with contextlib.suppress(OSError):
+            dp.chmod(0o700)
+        for fn in filenames:
+            with contextlib.suppress(OSError):
+                (dp / fn).chmod(0o600)
+
+
+@pytest.fixture
+def real_git_repo_factory(trusted_tmp: Path) -> Any:
+    created: list[Path] = []
+
+    def _create(repo_dir: Path, **kw: Any) -> tuple[str, str, str]:
+        created.append(repo_dir)
+        return _make_real_git_repo(repo_dir, **kw)
+
+    try:
+        yield _create
+    finally:
+        for repo in (*created, trusted_tmp / "clone_y"):
+            if repo.exists():
+                _chmod_tree_writable(repo)
+
+
+def test_f16_real_checkout_positive_validation_and_ground_truth_artifact(
+    trusted_tmp: Path, real_git_repo_factory: Any
+) -> None:
+    """F16 reopen positive twin: distinct clean git repos & accurate artifacts validate cleanly."""
+    work_dir = trusted_tmp / "m2_work_pos"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    repo_x, repo_y = trusted_tmp / "external" / "Super-brain2", trusted_tmp / "external" / "shared-agent-brain"
+    head_x, root_x, lock_x = real_git_repo_factory(
+        repo_x, project_name="Super-brain2", requires_python=">=3.14",
+        uv_lock_bytes=b"version = 1\n# super-brain2 lock\n",
+        src_relpaths=("src/superbrain/__init__.py", "src/superbrain/core.py"), root_marker="x-root",
+    )
+    head_y, root_y, lock_y = real_git_repo_factory(
+        repo_y, project_name="shared-agent-brain", requires_python=">=3.11",
+        uv_lock_bytes=b"version = 1\n# shared-agent-brain lock\n",
+        src_relpaths=("src/shared_brain/__init__.py",), root_marker="y-root",
+    )
+    assert head_x != head_y and root_x != root_y
+
+    m2_dyn = cast(Any, m2_helpers)
+    spec_cls = m2_dyn.NativeRealTaskSpec
+    load_fn, validate_fn, verify_fn = (
+        m2_dyn.load_native_real_task_spec,
+        m2_dyn.validate_native_real_task_spec,
+        m2_dyn.verify_real_task_artifact,
+    )
+    spec_file = trusted_tmp / "native_task_spec.json"
+    spec_file.write_text(
+        json.dumps({
+            "repo_x_dir": str(trusted_tmp / "placeholder_x"), "repo_y_dir": str(trusted_tmp / "placeholder_y"),
+            "repo_x_label": "Super-brain2", "repo_y_label": "shared-agent-brain",
+            "task_x_description": "Verify Super-brain2", "task_y_description": "Verify shared-agent-brain",
+            "artifact_rel_path": ".m2_task_report.json", "kill_read_target_rel_path": "pyproject.toml",
+        }),
+        encoding="utf-8",
+    )
+    spec = load_fn(spec_file, repo_x_override=repo_x, repo_y_override=repo_y)
+    assert spec.repo_x_dir == repo_x and spec.repo_y_dir == repo_y
+    assert isinstance(spec_cls(repo_x_dir=repo_x, repo_y_dir=repo_y), spec_cls)
+
+    prov = cast(dict[str, Any], validate_fn(spec, work_dir=work_dir, os_=os_adapters()))
+    assert prov["repo_origin_kind"] == "real_git_checkout" and prov["synthetic_repos_seeded"] is False
+    prov_text = canonical_json(prov).decode("utf-8")
+    assert "C:\\Users" not in prov_text and "C:/Users" not in prov_text
+    assert head_x in prov_text and head_y in prov_text and root_x in prov_text and root_y in prov_text
+
+    for rp, name, r_py, l_sha, h_sha, cnt in (
+        (repo_x, "Super-brain2", ">=3.14", lock_x, head_x, 2),
+        (repo_y, "shared-agent-brain", ">=3.11", lock_y, head_y, 1),
+    ):
+        (rp / ".m2_task_report.json").write_text(
+            json.dumps({
+                "project_name": name, "requires_python": r_py,
+                "uv_lock_sha256": l_sha, "git_head": h_sha, "tracked_src_py_count": cnt,
+            }),
+            encoding="utf-8",
+        )
+        res = cast(dict[str, Any], verify_fn(rp, artifact_rel_path=".m2_task_report.json"))
+        assert res["ok"] is True and res["errors"] == [] and str(res["artifact_sha256"]).startswith("sha256:")
+        obs = cast(dict[str, Any], res["observed_fields"])
+        assert (obs["project_name"], obs["requires_python"], obs["uv_lock_sha256"], obs["git_head"]) == (
+            name, r_py, l_sha, h_sha
+        )
+        assert obs["tracked_src_py_count"] == cnt
+
+
+def test_f16_real_checkout_and_artifact_negative_twins(
+    trusted_tmp: Path,
+    real_git_repo_factory: Any,
+) -> None:
+    """F16 reopen negative twins: invalid checkouts and tampered task artifacts fail closed."""
+    m2_dyn = cast(Any, m2_helpers)
+    spec_cls = m2_dyn.NativeRealTaskSpec
+    validate_fn = m2_dyn.validate_native_real_task_spec
+    verify_fn = m2_dyn.verify_real_task_artifact
+    os_ = os_adapters()
+
+    base_work = trusted_tmp / "m2_work_neg"
+    base_work.mkdir(parents=True, exist_ok=True)
+    good_x = trusted_tmp / "good_x"
+    good_y = trusted_tmp / "good_y"
+    head_x, _rx, lock_x = real_git_repo_factory(
+        good_x, project_name="Super-brain2", requires_python=">=3.14",
+        uv_lock_bytes=b"lock-x\n", src_relpaths=("src/superbrain/__init__.py",), root_marker="x",
+    )
+    real_git_repo_factory(
+        good_y, project_name="shared-agent-brain", requires_python=">=3.11",
+        uv_lock_bytes=b"lock-y\n", src_relpaths=("src/shared_brain/__init__.py",), root_marker="y",
+    )
+
+    # (a) non-git directory
+    non_git = trusted_tmp / "non_git_x"
+    non_git.mkdir(parents=True, exist_ok=True)
+    (non_git / "pyproject.toml").write_text('[project]\nname = "ng"\n', encoding="utf-8")
+    with pytest.raises((ValueError, BrainError, RuntimeError)):
+        validate_fn(spec_cls(repo_x_dir=non_git, repo_y_dir=good_y), work_dir=base_work, os_=os_)
+
+    # (b) repo placed inside work_dir
+    inside_x = base_work / "inside_x"
+    real_git_repo_factory(
+        inside_x, project_name="Inside-X", requires_python=">=3.14",
+        uv_lock_bytes=b"lock-in\n", src_relpaths=("src/in_x/__init__.py",), root_marker="inside",
+    )
+    with pytest.raises((ValueError, BrainError, RuntimeError)):
+        validate_fn(spec_cls(repo_x_dir=inside_x, repo_y_dir=good_y), work_dir=base_work, os_=os_)
+
+    # (c) shared root commit, (d) dirty git checkout, (e) synthetic check_x.py/check_y.py marker
+    clone_y = trusted_tmp / "clone_y"
+    subprocess.run(["git", "clone", str(good_x), str(clone_y)], check=True, capture_output=True)
+    with pytest.raises((ValueError, BrainError, RuntimeError)):
+        validate_fn(spec_cls(repo_x_dir=good_x, repo_y_dir=clone_y), work_dir=base_work, os_=os_)
+
+    dirty_x = trusted_tmp / "dirty_x"
+    real_git_repo_factory(
+        dirty_x, project_name="Dirty-X", requires_python=">=3.14",
+        uv_lock_bytes=b"lock-dx\n", src_relpaths=("src/dx/__init__.py",), root_marker="dirty",
+    )
+    (dirty_x / "untracked.tmp").write_text("dirty\n", encoding="utf-8")
+    with pytest.raises((ValueError, BrainError, RuntimeError)):
+        validate_fn(spec_cls(repo_x_dir=dirty_x, repo_y_dir=good_y), work_dir=base_work, os_=os_)
+
+    for syn_id, marker_rel in (("syn_x", "check_x.py"), ("syn_y", "check_y.py")):
+        syn_dir = trusted_tmp / syn_id
+        real_git_repo_factory(
+            syn_dir, project_name=syn_id, requires_python=">=3.14",
+            uv_lock_bytes=b"lock-syn\n", src_relpaths=("src/sx/__init__.py", marker_rel), root_marker=syn_id,
+        )
+        with pytest.raises((ValueError, BrainError, RuntimeError)):
+            validate_fn(spec_cls(repo_x_dir=syn_dir, repo_y_dir=good_y), work_dir=base_work, os_=os_)
+
+    # (f) traversal artifact_rel_path or untracked kill_read_target_rel_path
+    for kw in ({"artifact_rel_path": "../escape.json"}, {"kill_read_target_rel_path": "missing_untracked.toml"}):
+        with pytest.raises((ValueError, BrainError, RuntimeError)):
+            validate_fn(spec_cls(repo_x_dir=good_x, repo_y_dir=good_y, **kw), work_dir=base_work, os_=os_)
+
+    # (g) single-field tampering, traversal, malformed JSON, and optional symlink rejection in verify_real_task_artifact
+    valid_art = {
+        "project_name": "Super-brain2", "requires_python": ">=3.14",
+        "uv_lock_sha256": lock_x, "git_head": head_x, "tracked_src_py_count": 1,
+    }
+    for bad_field, bad_val in (
+        ("git_head", "0" * 40), ("uv_lock_sha256", digest_bytes(b"wrong-lock")),
+        ("tracked_src_py_count", 99), ("project_name", "wrong-project"), ("requires_python", ">=3.99"),
+    ):
+        tampered = {**valid_art, bad_field: bad_val}
+        (good_x / ".m2_task_report.json").write_text(json.dumps(tampered), encoding="utf-8")
+        v_bad = cast(dict[str, Any], verify_fn(good_x, artifact_rel_path=".m2_task_report.json"))
+        assert v_bad["ok"] is False and v_bad["errors"], f"F16: tampered {bad_field} accepted: {v_bad}"
+
+    v_trav = cast(dict[str, Any], verify_fn(good_x, artifact_rel_path="../escape.json"))
+    assert v_trav["ok"] is False and v_trav["errors"]
+    (good_x / ".m2_task_report.json").write_text("{not-json", encoding="utf-8")
+    v_mal = cast(dict[str, Any], verify_fn(good_x, artifact_rel_path=".m2_task_report.json"))
+    assert v_mal["ok"] is False and v_mal["errors"]
+
+    target_real = trusted_tmp / "outside_art.json"
+    target_real.write_text(json.dumps(valid_art), encoding="utf-8")
+    link_art = good_x / ".m2_symlink_report.json"
+    try:
+        os.symlink(target_real, link_art)
+    except OSError:
+        pass
+    else:
+        v_sym = cast(dict[str, Any], verify_fn(good_x, artifact_rel_path=".m2_symlink_report.json"))
+        assert v_sym["ok"] is False and v_sym["errors"]
+
+
+def test_f16_fixture_receipt_explicitly_marks_synthetic_origin(trusted_tmp: Path) -> None:
+    """F16 reopen: fixture rehearsal stays green while labeling synthetic repo origin explicitly."""
+    rep = rehearse_m2.run_m2_rehearsal(trusted_tmp / "f16_fix_prov", mode="fixture")
+    assert rep["passed"] is True
+    assert rep["receipt_kind"] == "fixture"
+    prov = rep.get("real_task_provenance")
+    assert isinstance(prov, dict), f"F16: fixture receipt missing real_task_provenance: {rep}"
+    assert prov.get("repo_origin_kind") == "synthetic_fixture"
+    assert prov.get("synthetic_repos_seeded") is True
