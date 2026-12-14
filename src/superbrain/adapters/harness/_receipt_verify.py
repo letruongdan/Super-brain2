@@ -2,16 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import math
-import os
-import secrets
-import shutil
 import sys
-import threading
-import time
-import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,8 +27,37 @@ from superbrain.adapters.harness._profile_config_checks import (
     is_pinned_regular_file,
     resolve_pinned_file_and_bytes,
 )
-from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir, strict_json_loads
-from superbrain.adapters.os.host_probe import pid_is_alive_os
+from superbrain.adapters.harness._receipt_stage import (
+    _LIVE_O9_STAGE_DIRS as _LIVE_O9_STAGE_DIRS,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    _STAGE_LOCK as _STAGE_LOCK,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    _prune_stale_o9_stage_dirs_locked as _prune_stale_o9_stage_dirs_locked,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    _replace_with_win32_busy_retry as _replace_with_win32_busy_retry,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    _stage_pinned_regular_file as _stage_pinned_regular_file,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    attach_o9_stage_cleanup as attach_o9_stage_cleanup,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    prepare_exclusive_o9_stage_dir as prepare_exclusive_o9_stage_dir,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    prune_stale_o9_stage_dirs as prune_stale_o9_stage_dirs,
+)
+from superbrain.adapters.harness._receipt_stage import (
+    release_o9_stage_dir as release_o9_stage_dir,
+)
+from superbrain.adapters.harness._scratch_pin import strict_json_loads
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.ports.skill_review import (
@@ -166,73 +188,6 @@ def verify_review_host_receipt(
     return ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified")
 
 
-def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
-    parent = stage_dir.parent
-    if not is_valid_non_symlink_dir(parent) or is_reparse_or_symlink(stage_dir):
-        return False
-    try:
-        stage_dir.mkdir(parents=False, exist_ok=True)
-    except OSError:
-        return False
-    return is_valid_non_symlink_dir(stage_dir)
-_WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
-
-
-def _replace_with_win32_busy_retry(src: Path, dst: Path, *, before_attempt: Callable[[], bool]) -> None:
-    """Call ``os.replace(src, dst)`` with bounded WinError 32/5 retries and pre-attempt checks."""
-    for attempt in range(len(_WIN32_BUSY_RETRY_DELAYS) + 1):
-        if not before_attempt():
-            return
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as exc:
-            if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(_WIN32_BUSY_RETRY_DELAYS):
-                raise
-            time.sleep(_WIN32_BUSY_RETRY_DELAYS[attempt])
-
-
-def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
-    if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
-        return False
-    if target_path.exists():
-        try:
-            _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-            return cur == payload
-        except BrainError:
-            return False
-    tmp_path = target_path.parent / f".{target_path.name}.{secrets.token_hex(6)}.tmp"
-    try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        try:
-            view, written = memoryview(payload), 0
-            while written < len(view):
-                n = os.write(fd, view[written:])
-                if n <= 0:
-                    raise OSError("short write")
-                written += n
-        finally:
-            os.close(fd)
-        def _before_stage_replace() -> bool:
-            if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
-                raise OSError("unsafe staging target before atomic replace")
-            if target_path.exists():
-                _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-                if cur == payload:
-                    return False
-                raise OSError("staged file already exists with mismatched payload")
-            return True
-        _replace_with_win32_busy_retry(tmp_path, target_path, before_attempt=_before_stage_replace)
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        _, verified_bytes = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-        return digest_bytes(verified_bytes) == digest_bytes(payload)
-    except (BrainError, OSError):
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
-        return False
-
-
 def _build_openrouter_claude_settings_bytes(fp: ReviewProfileFingerprint) -> bytes | None:
     settings_path = Path.home() / ".claude" / "settings.json"
     try:
@@ -306,96 +261,6 @@ class O9PreparedRuntimeSpec:
     exe_sha: str
     tokens: tuple[str, ...]
     staged_items: tuple[tuple[int, str, bytes, str], ...]
-
-
-_STAGE_LOCK = threading.Lock()
-_LIVE_O9_STAGE_DIRS: set[Path] = set()
-
-
-def release_o9_stage_dir(stage_dir: Path) -> None:
-    """Deterministically remove a per-resolution O9 staging directory and unregister it."""
-    with _STAGE_LOCK:
-        _LIVE_O9_STAGE_DIRS.discard(stage_dir)
-    if stage_dir.exists() and not is_reparse_or_symlink(stage_dir):
-        shutil.rmtree(stage_dir, ignore_errors=True)
-
-
-def attach_o9_stage_cleanup(owner: object, stage_dir: Path | None) -> None:
-    """Bind deterministic cleanup of ``stage_dir`` to ``owner`` lifetime."""
-    if stage_dir is not None:
-        weakref.finalize(owner, release_o9_stage_dir, stage_dir)
-
-
-def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
-    if not is_valid_non_symlink_dir(stage_root):
-        return
-    try:
-        entries = list(stage_root.iterdir())
-    except OSError:
-        return
-    now_s = time.time()
-    for entry in entries:
-        is_tmp = entry.name.startswith(".tmp-")
-        if (
-            entry in _LIVE_O9_STAGE_DIRS or (not entry.name.startswith("res-") and not is_tmp)
-            or is_reparse_or_symlink(entry) or not entry.is_dir()
-        ):
-            continue
-        if is_tmp:
-            try:
-                if (now_s - entry.lstat().st_mtime) < 60.0:
-                    continue
-            except OSError:
-                continue
-        pid_file = entry / ".owner.pid"
-        alive = False
-        if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
-            try:
-                pid_val = int(pid_file.read_text(encoding="utf-8").strip())
-                alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
-            except (OSError, ValueError):
-                alive = False
-        elif not is_tmp:
-            try:
-                alive = (now_s - entry.lstat().st_mtime) < 60.0
-            except OSError:
-                alive = False
-        if not alive:
-            shutil.rmtree(entry, ignore_errors=True)
-
-
-def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
-    """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
-    with _STAGE_LOCK:
-        _prune_stale_o9_stage_dirs_locked(stage_root)
-
-
-def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
-    """Create a private per-resolution staging directory inside ``stage_root``."""
-    if not _ensure_non_symlink_stage_dir(stage_root):
-        return None
-    suffix = f"{os.getpid()}-{secrets.token_hex(6)}"
-    tmp_cand, cand = stage_root / f".tmp-{suffix}", stage_root / f"res-{suffix}"
-    with _STAGE_LOCK:
-        _prune_stale_o9_stage_dirs_locked(stage_root)
-        try:
-            tmp_cand.mkdir(parents=False, exist_ok=False)
-        except OSError:
-            return None
-        try:
-            (tmp_cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
-            def _before_stage_dir_replace() -> bool:
-                if not is_valid_non_symlink_dir(stage_root) or not is_valid_non_symlink_dir(tmp_cand) or cand.exists():
-                    raise OSError("invalid or colliding stage dir")
-                return True
-
-            _LIVE_O9_STAGE_DIRS.add(cand)
-            _replace_with_win32_busy_retry(tmp_cand, cand, before_attempt=_before_stage_dir_replace)
-        except OSError:
-            _LIVE_O9_STAGE_DIRS.discard(cand)
-            shutil.rmtree(tmp_cand, ignore_errors=True)
-            return None
-    return cand
 
 
 def _match_profile_config_digest_iso(
