@@ -1912,6 +1912,7 @@ def run_m2_rehearsal(
             allowed_temp_rels_by_repo=allowed_temp_rels_by_repo,
             expected_root_identities=native_root_identities,
             owned_artifact_digests=native_owned_artifact_digests if is_native else None,
+            written_hashes=native_written_hashes if is_native else None,
         )
     except BaseException as exc:
         if is_native and not cleanup_done:
@@ -1949,6 +1950,7 @@ def _run_m2_rehearsal_inner(
     allowed_temp_rels_by_repo: Mapping[Path, Sequence[str]] | None = None,
     expected_root_identities: Mapping[str, str] | None = None,
     owned_artifact_digests: dict[tuple[Path, str], str] | None = None,
+    written_hashes: dict[tuple[Path, str], str | None] | None = None,
 ) -> dict[str, JsonValue]:
     """Run validated SP4-5 M2 rehearsal against fixture or external real git checkouts."""
 
@@ -1971,34 +1973,58 @@ def _run_m2_rehearsal_inner(
         if owned_artifact_digests is not None and isinstance(art_res.get("artifact_sha256"), str):
             owned_artifact_digests[(rdir, art_rel)] = str(art_res["artifact_sha256"])
 
-    def _run_host_artifact_step(rdir: Path, role: str, art_rel: str, fn: Any) -> Any:
+    def _run_host_artifact_step(rdir: Path, role: str, art_rel: str | None, fn: Any) -> Any:
+        stamp_rel = "graphify-out/cache/last_query_stamp"
+        stamp_key = (rdir, stamp_rel)
+        rid = (expected_root_identities or {}).get(role)
+        stamp_pre_clean = False
+        if written_hashes is not None and stamp_key in written_hashes:
+            with contextlib.suppress(OSError, ValueError):
+                _, sp = _resolve_repo_relative_path(
+                    rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
+                )
+                exp_s = written_hashes[stamp_key]
+                if exp_s is None:
+                    stamp_pre_clean = not sp.exists()
+                elif sp.exists() and sp.is_file():
+                    stamp_pre_clean = digest_bytes(sp.read_bytes()) == exp_s
         try:
-            res = fn()
-        except BaseException:
-            if owned_artifact_digests is not None:
+            try:
+                res = fn()
+            except BaseException:
+                if art_rel is not None and owned_artifact_digests is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        _, cand = _resolve_repo_relative_path(
+                            rdir, art_rel, field_name="artifact_rel_path", os_=os_, expected_root_identity=rid
+                        )
+                        if cand.exists() and cand.is_file():
+                            owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
+                raise
+            if (
+                art_rel is not None
+                and owned_artifact_digests is not None
+                and isinstance(res, Mapping)
+                and res.get("returncode", 0) != 0
+            ):
                 with contextlib.suppress(OSError, ValueError):
                     _, cand = _resolve_repo_relative_path(
-                        rdir,
-                        art_rel,
-                        field_name="artifact_rel_path",
-                        os_=os_,
-                        expected_root_identity=(expected_root_identities or {}).get(role),
+                        rdir, art_rel, field_name="artifact_rel_path", os_=os_, expected_root_identity=rid
                     )
                     if cand.exists() and cand.is_file():
                         owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
-            raise
-        if owned_artifact_digests is not None and isinstance(res, Mapping) and res.get("returncode", 0) != 0:
-            with contextlib.suppress(OSError, ValueError):
-                _, cand = _resolve_repo_relative_path(
-                    rdir,
-                    art_rel,
-                    field_name="artifact_rel_path",
-                    os_=os_,
-                    expected_root_identity=(expected_root_identities or {}).get(role),
-                )
-                if cand.exists() and cand.is_file():
-                    owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
-        return res
+            return res
+        finally:
+            if stamp_pre_clean and written_hashes is not None:
+                with contextlib.suppress(OSError, ValueError, UnicodeDecodeError):
+                    _, sp_after = _resolve_repo_relative_path(
+                        rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
+                    )
+                    if sp_after.exists() and sp_after.is_file():
+                        raw_stamp = sp_after.read_bytes()
+                        if len(raw_stamp) <= 64:
+                            parsed_ts = float(raw_stamp.decode("ascii").strip())
+                            if 0.0 < parsed_ts < 1e12:
+                                written_hashes[stamp_key] = digest_bytes(raw_stamp)
 
     c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
     x_dig = compute_harness_config_digest("codex", repo_x, os_)
@@ -2864,9 +2890,14 @@ def _run_m2_rehearsal_inner(
                 "outcome='success', idempotency_key='idem-m2-var-out1-0001'.\n"
                 "Reply PASS."
             )
-            var_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=var_prompt,
+            var_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                None,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=var_prompt,
+                ),
             )
             _require(var_run["returncode"] == 0, f"Criterion 4 variant creation failed: rc={var_run['returncode']}")
             s_var_ref_v1, var_fam, s_var_key = _wait_for_skill_by_scope(
@@ -3070,20 +3101,25 @@ def _run_m2_rehearsal_inner(
         if is_native:
             rx_lbl = native_task_spec.repo_x_label if native_task_spec else "repo-x"
             kill_desc = json.dumps(f"Inspect {rx_lbl} package metadata")
-            k_run = run_claude_kill_mid_task(
-                work_dir=work_dir,
-                repo_dir=repo_x,
-                profile_path=prof_claude_x,
-                python_exe=python_exe,
-                repo_root=_REPO_ROOT,
-                prompt=(
-                    "Execute these steps in strict order:\n"
-                    f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
-                    "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
-                    f"mode='work', description={kill_desc}, "
-                    "idempotency_key='idem-m2-claude-kill-0001'.\n"
-                    f"2. ONLY AFTER `prepare_task` returns its `tool_result`, "
-                    f"call `Read` on `{kill_read_target}` and wait."
+            k_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                None,
+                lambda: run_claude_kill_mid_task(
+                    work_dir=work_dir,
+                    repo_dir=repo_x,
+                    profile_path=prof_claude_x,
+                    python_exe=python_exe,
+                    repo_root=_REPO_ROOT,
+                    prompt=(
+                        "Execute these steps in strict order:\n"
+                        f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
+                        "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
+                        f"mode='work', description={kill_desc}, "
+                        "idempotency_key='idem-m2-claude-kill-0001'.\n"
+                        f"2. ONLY AFTER `prepare_task` returns its `tool_result`, "
+                        f"call `Read` on `{kill_read_target}` and wait."
+                    ),
                 ),
             )
             kill_meta = dict(k_run)
