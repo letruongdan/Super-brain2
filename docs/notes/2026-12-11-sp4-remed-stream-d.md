@@ -1485,6 +1485,70 @@ Remediates the two Important shell-quoting findings from `@sp4-codex` `#807` (`C
 - **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `4m59s`, `rc=0`):**
   - Verified on committed `CODE_SHA` `40fa7a029357b5c3d57753b6166af0b39d0caef3`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=40fa7a029357b5c3d57753b6166af0b39d0caef3`, `git_tree=3a56989ee5d60a684e6653ddf1508ee70ac45a89`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
 
+---
+
+### Stage-2 Codex `#813` Remediation Addendum (2026-12-14)
+
+Remediates the two Important findings from `@sp4-codex` `#813` (`CODE_SHA=acedb53e02b7bb79c0ed8bdb972c0349dcb006da`).
+
+#### Finding 1 (`#813`): Verify spaced quoted `cmd.exe` executables exist (`scripts/rehearse_m2.py`)
+1. **Invariant.** Command-line parsing for `cmd.exe` may preserve or credit a quoted executable path containing spaces only when that quoted string names an existing executable file on disk.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_is_existing_file`, `_unwrap_cmd_c_quotes`, `_unwrap_shell_command` `cmd` branch): **fixed here** — `_unwrap_cmd_c_quotes` requires `_is_existing_file(between)` before preserving quotes under `cmd /?` Rule 1 when `" " in between`, and after `/s /c` stripping the `cmd` branch also verifies `_is_existing_file(quoted_launcher)` whenever a double-quoted launcher contains `" "`.
+   - `scripts/_m2_helpers.py` & `scripts/rehearse_m2.py`: checked POSIX and PowerShell launcher rules (`cmd` is the only wrapper with `cmd /?` Rule 1 quote preservation) (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — stateless command validation.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no persisted state modified.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript check only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — enforces `_is_existing_file` across both `/d /c` Rule 1 and `/d /s /c "..."` outer-unwrapped `cmd` launchers for Claude and Codex transcripts.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous check.
+   - Lens 6 (Authority, identity and scope): `holds` — non-executable phrases like `"echo C:\Tools\graphify.exe"` cannot impersonate spaced executable binaries.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — `_is_existing_file` catches `OSError` and returns `False`, failing closed on invalid/nonexistent spaced executable strings.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local validation only.
+   - Lens 9 (The world outside the daemon): `fixed here` — matches Windows `cmd.exe /c` checking whether the spaced quoted string resolves to an actual file on disk before preserving quotes.
+   - Lens 10 (Evidence and oracles): `fixed here` — real temp spaced files (`Spaced Tools\graphify.exe` & `python.exe`) pass both `/c` and `/s /c ""...""`; `"echo C:\Tools\graphify.exe"` and `"echo C:\Tools\python.exe"` fail across both `/d /c` and `/d /s /c` and both transcript paths; killed `mutant2n_cmd_echo_spaced_exe` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes consistently document file-backed spaced-executable validation for `cmd.exe`.
+
+#### Finding 2 (`#813`): Reject Unicode smart quotes and restrict unquoted launcher charsets (`scripts/rehearse_m2.py`)
+1. **Invariant.** Launcher path matching and shell syntax validation must reject Unicode smart-quote delimiters and allow only ASCII-safe unquoted path characters so curly quotes cannot masquerade as unquoted paths.
+2. **Sibling sweep.**
+   - `scripts/rehearse_m2.py` (`_SMART_QUOTES`, `_SHELL_METACHARACTERS`, `_build_graphify_cli_re`): **fixed here** — added `_SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u2039\u203a\u00ab\u00bb")` into `_SHELL_METACHARACTERS` so `_has_disallowed_shell_syntax` rejects smart quotes everywhere, and tightened unquoted path character classes in `_build_graphify_cli_re` from `[^ ;&|'"]+` to `[A-Za-z0-9_.:@/\\~+-]+`.
+   - `scripts/_m2_helpers.py`: checked for shell-command regexes; none exist (**holds**).
+3. **Lens table.**
+   - Lens 1 (Crash between two durable steps): `not applicable` — pure regex/character check.
+   - Lens 2 (Restore, rollback and migration rewind state): `not applicable` — no store state touched.
+   - Lens 3 (Old binaries, old data, version fences): `not applicable` — transcript check only.
+   - Lens 4 (Every path to the same invariant): `fixed here` — covers all launcher variants (`graphify`, `graphify.exe`, `python -m graphify`, env prefixes) across `pwsh`, `powershell.exe`, `cmd`, `bash`, and direct runs in Claude and Codex transcripts.
+   - Lens 5 (Concurrency, shutdown and cutoffs): `not applicable` — synchronous check.
+   - Lens 6 (Authority, identity and scope): `holds` — smart-quoted strings cannot bypass `& `-required launcher validation on PowerShell.
+   - Lens 7 (Fail closed at limits and on the unknown): `fixed here` — fails closed on all curly/smart single/double quotes, primes, and guillemets plus non-ASCII unquoted launcher chars.
+   - Lens 8 (What actually left, and to whom): `not applicable` — local transcript check only.
+   - Lens 9 (The world outside the daemon): `fixed here` — reflects PowerShell treating Unicode smart quotes (`‘`, `’`, `“`, `”`) as string delimiters.
+   - Lens 10 (Evidence and oracles): `fixed here` — rejects `pwsh -Command "‘C:\Tools\graphify.exe query x"` (Claude & Codex), `pwsh -Command "“C:\Tools\graphify.exe” query x"`, `powershell.exe -Command "‘python’ -m graphify query x"`, and `graphify query ‘hello’`; killed `mutant2o_pwsh_smart_quote_launcher` (`rc=1`).
+   - Lens 11 (The document agrees with itself): `holds` — docstrings and notes consistently specify ASCII-safe unquoted launcher charsets and smart-quote rejection.
+
+#### Verification Receipts on Final Code Commit (`CODE_SHA=acedb53e02b7bb79c0ed8bdb972c0349dcb006da`)
+- **Test Seal (`v10` scratch manifest, `314` files, `sha256:5d6b2f9c8597f0e0d0f13004eacf3b9850288b46644438f0ed68d3bf3b97814e`):** `{"ok": true}` before and after all verification runs.
+- **Exact `.verification/task9-seal.json` Changed File Hashes on `acedb53e02b7bb79c0ed8bdb972c0349dcb006da`:**
+  - `scripts/_m2_helpers.py`: `sha256:9f882b99e26f9e794bc80bab121ad9e25ebc03e9f67f8233bb1721f054de8b9b`
+  - `scripts/rehearse_m2.py`: `sha256:edf88cfa47caa969b1dac2d22728375e6e24f9af66cbc4ee79aed4d36566e3ee`
+  - `tests/integration/test_sp4_remed_d_m2.py`: `sha256:502bddb94f0c050d9d265ba1ac0db639f6e94bddc272fa5939a92cddf249822a`
+- **Static Checks:**
+  - `uv run --offline ruff check scripts/_m2_helpers.py scripts/rehearse_m2.py` -> `All checks passed!` (`rc=0`)
+  - `uv run --offline mypy --strict scripts/_m2_helpers.py scripts/rehearse_m2.py` (`MYPYPATH=src`) -> `Success: no issues found in 2 source files` (`rc=0`)
+  - `uv run --offline lint-imports` -> `Analyzed 363 files, 2628 dependencies.` / `Contracts: 2 kept, 0 broken.` (`rc=0`)
+- **Dual-Python + `-O` Targeted Suites (`tests/integration/test_sp4_remed_d_m2.py` + `tests/integration/test_sp4_m2_rehearsal.py`):**
+  - Python `3.14.3`: **`23 passed in 143.13s (0:02:23)`** (`rc=0`)
+  - Python `3.14.3 -O`: **`23 passed, 1 warning in 152.10s (0:02:32)`** (`rc=0`)
+  - Python `3.11.9` (`PYTHONPYCACHEPREFIX` in temp): **`23 passed in 157.96s (0:02:37)`** (`rc=0`)
+- **Isolated `#769`–`#813` Live Call-Site Probe & Single-Fault Mutants (`22/22` killed `rc=1`, `8m01s`):**
+  - Unmodified Criterion 4 call-site: `LIVE_C4_FAIL_MSG=Criterion 4 vu_run did not itself return ok prepare_task for task_id=01a27444-c777-74ba-8ffc-d176eb21385d/delivery_id=01a27444-c782-705d-8884-e6bb8df7d73c`; `mutant1b_live_callsite_skip_verify_criterion4` killed (`AssertionError: Bypassed live Criterion 4 call site to Criterion 5 (REACHED_C5_AFTER_C4)`).
+  - Test `2f` (`#813`): real spaced temp executables pass `/c` & `/d /s /c ""...""`; rejects `"echo C:\Tools\graphify.exe"` & `"echo C:\Tools\python.exe"` on `/d /c` & `/d /s /c`, plus `pwsh`/`powershell.exe` smart-quote bypasses (`‘`, `“`, `”`) across Claude & Codex paths.
+  - All `22/22` mutants killed (`rc=1`), including `#813` mutants `mutant2n_cmd_echo_spaced_exe` and `mutant2o_pwsh_smart_quote_launcher`.
+- **Live Windows Real-Checkout Native M2 E2E (`python -O scripts/rehearse_m2.py --mode native --owner-approved`, `3m53s`, `rc=0`):**
+  - Verified on committed `CODE_SHA` `acedb53e02b7bb79c0ed8bdb972c0349dcb006da`: O9 `rcpt-sp4-o9-claude-openrouter-2a972b3b` (`build_digest=sha256:a265324a2aae0cb812569c9b090288095bcd87376584c1e9a79da081c65e3f89`), `passed=true`, `receipt_kind="native"`, `criterion4_variant_verified=true`, `bootstrap_cleanup_verified=true`, `live_layer2_verified=true`, `used_default_daemon_config=true`, `read_ack_verified={"repo_x": true, "repo_y": true}`, `criterion5_verified=true`, `real_task_provenance.repo_origin_kind="real_git_checkout"`, `synthetic_repos_seeded=false`, `repo_x` (`super-brain2`, `tracked_src_py_count=363`, `git_head=acedb53e02b7bb79c0ed8bdb972c0349dcb006da`, `git_tree=4c2aa00af8062070795cb914e38652757396ba60`), `repo_y` (`shared-agent-brain`, `tracked_src_py_count=73`, `git_head=6d2d364c5b9614eac18dec87e565434937913d3e`, `git_tree=ab33144953eb3fe2e9e2f7f3ceafed797556909d`), `--mode fixture` under `-O` (`fixture_passed=true`), and both cloned checkouts strictly clean post-run (`0` leaks).
+
+
 
 
 
