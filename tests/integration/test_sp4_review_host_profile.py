@@ -15690,6 +15690,20 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
     (copied_foreign / ".owner.pid").write_bytes(copied_owner_bytes)
     (copied_foreign / "keep_copied.txt").write_bytes(b"keep-copied-token")
     os.utime(copied_foreign, (old_ts, old_ts))
+    orig_dir_phys = stat_physical_identity(orig_dir)
+    copied_root_phys = stat_physical_identity(stage_root_copied)
+    assert orig_dir_phys is not None and copied_root_phys is not None
+    same_root_dir_mismatch = stage_root_copied / "res-999981-samecopy01"
+    same_root_dir_mismatch.mkdir()
+    same_root_name_hash = digest_bytes(
+        os.fsencode(os.path.normcase(same_root_dir_mismatch.name))
+    ).removeprefix("sha256:")[:32]
+    (same_root_dir_mismatch / ".owner.pid").write_text(
+        f"999981\n{orig_dir_phys.token()}\n{copied_root_phys.token()}\n{same_root_name_hash}\n",
+        encoding="utf-8",
+    )
+    (same_root_dir_mismatch / "keep_dir_mismatch.txt").write_bytes(b"keep-dir-token-mismatch")
+    os.utime(same_root_dir_mismatch, (old_ts, old_ts))
 
     def _fail_create_child(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
         del self, name, payload
@@ -15714,6 +15728,7 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
     )
     assert not owned_fresh_ctrl.exists()
     assert (copied_foreign / "keep_copied.txt").read_bytes() == b"keep-copied-token"
+    assert (same_root_dir_mismatch / "keep_dir_mismatch.txt").read_bytes() == b"keep-dir-token-mismatch"
 
     # 2. Pause before guard publication: Process B respects Process A run lock, then prunes after guard lands.
     stage_root_conc = tmp_path / "stage_conc_pause"
