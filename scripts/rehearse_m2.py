@@ -1614,13 +1614,17 @@ def _wait_for_latest_delivery(
 _SHELL_WRAPPER_RE = re.compile(
     r'^\s*(?:"[^"]*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"|'
     r'(?:[^\s/\\]+[/\\])*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?)\s+'
-    r'(?:-NoProfile\s+)?(?:-Command|-c|-lc|/c)\s+(.+?)\s*$',
+    r'(?:(?:-[A-Za-z-]+(?:\s+[^\s-][^\s]*)?|/[A-Za-z]+)\s+)*'
+    r'(?:-Command|-c|-lc|/c)\s+(.+?)\s*$',
     re.IGNORECASE | re.DOTALL,
 )
 _GRAPHIFY_CLI_SEGMENT_RE = re.compile(
-    r"^\s*(?:uv\s+run(?:\s+--offline)?\s+)?"
-    r"(?:(?:[^\s;&|]+[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?\s+-m\s+graphify|"
-    r"(?:[^\s;&|]+[/\\])?graphify(?:\.exe)?)\s+(?:query|path|explain|update)(?:\s|$)"
+    r'^\s*(?:&\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*'
+    r'(?:uv\s+run(?:\s+--offline)?\s+)?'
+    r'(?:["\'](?:[^"\']*[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?["\']\s+-m\s+graphify|'
+    r'(?:[^\s;&|]+[/\\])?python(?:\d+(?:\.\d+)*)?(?:\.exe)?\s+-m\s+graphify|'
+    r'["\'](?:[^"\']*[/\\])?graphify(?:\.exe)?["\']|'
+    r'(?:[^\s;&|]+[/\\])?graphify(?:\.exe)?)\s+(?:query|path|explain|update)(?:\s|$)'
 )
 
 
@@ -2313,7 +2317,8 @@ def _run_m2_rehearsal_inner(
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
                 f"description={json.dumps(native_task_spec.task_x_description)}. "
                 "Record `task_id`, `delivery_id`, `workspace_id`, `checkout_id` from its response.\n"
-                "2. Inspect the real git repository in the current directory using Read/Bash: "
+                "2. Do not run `graphify`; inspect the real git repository in the current directory directly "
+                "using Read/Bash: "
                 "read `pyproject.toml` (`[project].name` and `[project].requires-python`), compute SHA-256 of "
                 "`uv.lock` as `sha256:<hex>`, run `git rev-parse HEAD`, and count tracked Python files returned by "
                 "`git ls-files -- src/*.py src/**/*.py` (`tracked_src_py_count` integer).\n"
@@ -2404,7 +2409,8 @@ def _run_m2_rehearsal_inner(
                 "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
                 "skill_ref (id, revision, digest, revision_epoch), level='L1', "
                 "idempotency_key='idem-m2-codex-get-x-0001'.\n"
-                "3. Apply the loaded skill: inspect `pyproject.toml`, `uv.lock`, `git rev-parse HEAD`, and "
+                "3. Do not run `graphify`; apply the loaded skill directly: "
+                "inspect `pyproject.toml`, `uv.lock`, `git rev-parse HEAD`, and "
                 f"`git ls-files -- src/*.py src/**/*.py`, and write exact verified JSON to `{art_rel}` "
                 "(`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, `tracked_src_py_count`).\n"
                 "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
