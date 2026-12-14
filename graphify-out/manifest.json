@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1797184642.8703396,
-    "seen": 1797187007.5521736,
-    "ast_hash": "32ff77f7c64b91086362d7d884518cb5",
+    "mtime": 1797198046.5707366,
+    "seen": 1797252924.412845,
+    "ast_hash": "ac3918320bc2281dd48190457377e082",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -4290,21 +4290,21 @@
     "semantic_hash": ""
   },
   "docs/notes/sp4-0-receipts/claude-code-openrouter-o9-receipt.json": {
-    "mtime": 1797191093.0749662,
-    "seen": 1797197970.58859,
-    "ast_hash": "4fd31895f04b8de88ab0cc8e20875162",
+    "mtime": 1797211135.802057,
+    "seen": 1797252924.412866,
+    "ast_hash": "ac92e434692d885d02682d21961740d8",
     "semantic_hash": ""
   },
   "docs/notes/sp4-0-receipts/codex-cli-o9-receipt.json": {
-    "mtime": 1797191093.0759704,
-    "seen": 1797197970.5885916,
-    "ast_hash": "2e0819ae0fccbe51d7294a475d428b54",
+    "mtime": 1797211135.812303,
+    "seen": 1797252924.4128697,
+    "ast_hash": "6d5d04155a194f353e7e8c69d43e7688",
     "semantic_hash": ""
   },
   "docs/notes/sp4-0-receipts/fixture-o9-receipt.json": {
-    "mtime": 1797191093.0759704,
-    "seen": 1797197970.588593,
-    "ast_hash": "3360698520e57b6971ec6a7c18e9340c",
+    "mtime": 1797211135.7819612,
+    "seen": 1797252924.412873,
+    "ast_hash": "7ea4006cbd3f6cfbe059485362cbfcc2",
     "semantic_hash": ""
   },
   "scripts/probe_o9_hosts.py": {
@@ -4764,27 +4764,27 @@
     "semantic_hash": ""
   },
   "docs/notes/sp4-5-m2-receipts/fixture-m2-receipt.json": {
-    "mtime": 1797130118.416035,
-    "seen": 1797147794.414588,
-    "ast_hash": "c6539d04b372f55e15163a8a92930216",
+    "mtime": 1797211357.154453,
+    "seen": 1797252924.4128773,
+    "ast_hash": "066629161508108a999070e7f1d5cb78",
     "semantic_hash": ""
   },
   "docs/notes/sp4-5-m2-receipts/native-m2-receipt.json": {
-    "mtime": 1796821480.8381772,
-    "seen": 1796821543.5057228,
-    "ast_hash": "8d627994c139c3a572cff7fa16029edf",
+    "mtime": 1797211348.0327961,
+    "seen": 1797252924.4128811,
+    "ast_hash": "75fb71ec166f7914de490dfebcd430a4",
     "semantic_hash": ""
   },
   "scripts/_m2_helpers.py": {
-    "mtime": 1797197923.2623844,
-    "seen": 1797197970.5886085,
-    "ast_hash": "fb363de31e9e919b481c2060bcbfc0b1",
+    "mtime": 1797252860.6569002,
+    "seen": 1797252924.4129095,
+    "ast_hash": "936023646e68e17ee3a1b35f45a6e9bf",
     "semantic_hash": ""
   },
   "scripts/rehearse_m2.py": {
-    "mtime": 1797197923.2636852,
-    "seen": 1797197970.5886166,
-    "ast_hash": "0d2ea44ec91c10636e0060455f14aa35",
+    "mtime": 1797252860.6580522,
+    "seen": 1797252924.412931,
+    "ast_hash": "dbdacf6507b2e76e133d2acafd9be13f",
     "semantic_hash": ""
   },
   "src/superbrain/application/_skill_review_finish.py": {
@@ -4848,9 +4848,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_d_m2.py": {
-    "mtime": 1797123600.4292812,
-    "seen": 1797147794.4157174,
-    "ast_hash": "7eda1f5f7eeda69233fd454146a66f24",
+    "mtime": 1797215223.2233527,
+    "seen": 1797252924.4145453,
+    "ast_hash": "7eeb22cda5298e6321c80ae9bf5115f0",
     "semantic_hash": ""
   },
   "tests/support/sp4_remed_fixtures.py": {
@@ -4866,9 +4866,9 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-10-sp4-remediation-ledger.md": {
-    "mtime": 1797186982.1068,
-    "seen": 1797187007.553326,
-    "ast_hash": "822b4f480ae5fa2a444b020a279530ca",
+    "mtime": 1797211531.6939857,
+    "seen": 1797252924.415069,
+    "ast_hash": "7ff739c9fb90547e7137d849bdd4a05e",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-11-sp4-remed-stream-a.md": {
@@ -4890,9 +4890,9 @@
     "semantic_hash": ""
   },
   "docs/notes/2026-12-11-sp4-remed-stream-d.md": {
-    "mtime": 1797197923.261373,
-    "seen": 1797197970.5895119,
-    "ast_hash": "876f02a9d85b3322f3c5b82af26e7b14",
+    "mtime": 1797252860.6523347,
+    "seen": 1797252924.415082,
+    "ast_hash": "0af6763f0a5caaa3346092f0a1421c15",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-11-sp4-remed-stream-e.md": {
@@ -4923,6 +4923,12 @@
     "mtime": 1797184120.7725058,
     "seen": 1797184181.0428724,
     "ast_hash": "9f51f008f14c877e19118a5cc22c8358",
+    "semantic_hash": ""
+  },
+  "docs/notes/2026-12-14-sp4-6-reacceptance-signoff.md": {
+    "mtime": 1797211531.9606416,
+    "seen": 1797252924.4150887,
+    "ast_hash": "54136295f88a2cce53bc65cc754d5fe9",
     "semantic_hash": ""
   }
 }
