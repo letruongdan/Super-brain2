@@ -1611,12 +1611,15 @@ def _wait_for_latest_delivery(
     raise RuntimeError(f"timed out waiting for delivery on {repo_id}")
 
 
-_SHELL_WRAPPER_RE = re.compile(
-    r'^\s*(?P<exe>"[^"]*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?"|'
-    r'(?:[^\s/\\]+[/\\])*(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?)\s+'
-    r'(?:(?:-[A-Za-z-]+(?:\s+[^\s-][^\s]*)?|/[A-Za-z]+)\s+)*'
-    r'(?:-Command|-c|-lc|/c)\s+(.+?)\s*$',
-    re.IGNORECASE | re.DOTALL,
+_PWSH_SHELLS = frozenset({"pwsh", "powershell"})
+_POSIX_SHELLS = frozenset({"bash", "sh"})
+_CMD_SHELLS = frozenset({"cmd"})
+_ALL_SHELL_WRAPPERS = _PWSH_SHELLS | _POSIX_SHELLS | _CMD_SHELLS
+_POSIX_NOARG_FLAGS = frozenset({"-l", "-i", "-e", "-u", "-x", "-f", "-p", "--login", "--noprofile", "--norc"})
+_PWSH_NOARG_FLAGS = frozenset({"-nologo", "-noprofile", "-noninteractive", "-sta", "-mta", "-nop", "-noni", "-nol"})
+_PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestricted", "default", "restricted"})
+_CMD_NOARG_FLAGS = frozenset(
+    {"/d", "/a", "/u", "/q", "/s", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off"}
 )
 _GRAPHIFY_CLI_SEGMENT_RE = re.compile(
     r'^\s*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]+\s+)*'
@@ -1632,6 +1635,110 @@ _SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^")
 def _is_zero_int(val: Any) -> bool:
     """Return True iff ``val`` is an explicit integer zero (rejecting ``bool``, ``float``, and ``str``)."""
     return isinstance(val, int) and not isinstance(val, bool) and val == 0
+
+
+def _split_leading_token(text: str) -> tuple[str, str] | None:
+    """Split ``text`` into ``(unquoted_first_token, remainder)``, or return None if quote boundaries are invalid."""
+    s = text.lstrip()
+    if not s:
+        return None
+    if s[0] in ('"', "'"):
+        q = s[0]
+        end = s.find(q, 1)
+        if end < 1:
+            return None
+        rest = s[end + 1 :]
+        if rest and not rest[0].isspace():
+            return None
+        return s[1:end], rest.lstrip()
+    parts = s.split(None, 1)
+    return parts[0], (parts[1].lstrip() if len(parts) > 1 else "")
+
+
+def _is_single_outer_quoted(text: str) -> bool:
+    """Return True iff ``text`` has matching outer quotes with no same quote closing before the end."""
+    if len(text) < 2 or text[0] not in ("'", '"') or text[-1] != text[0]:
+        return False
+    outer = text[0]
+    return all(text[idx] != outer for idx in range(1, len(text) - 1))
+
+
+def _unwrap_shell_command(body: str) -> str | None:
+    """Unwrap one strict recognized shell wrapper to its executed command, or return None on invalid wrapper flags."""
+    lead = _split_leading_token(body)
+    if lead is None:
+        return body
+    raw_exe, rest = lead
+    exe_name = re.split(r"[/\\]", raw_exe)[-1].lower()
+    shell_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+    if shell_stem not in _ALL_SHELL_WRAPPERS:
+        return body
+
+    if shell_stem in _POSIX_SHELLS:
+        while rest:
+            step = _split_leading_token(rest)
+            if step is None:
+                return None
+            flag, after = step
+            if flag in ("-c", "-lc") or (
+                flag.startswith("-")
+                and not flag.startswith("--")
+                and len(flag) >= 2
+                and flag.endswith("c")
+                and all(ch in "lieuxfp" for ch in flag[1:-1])
+            ):
+                inner = after.strip()
+                if not _is_single_outer_quoted(inner):
+                    return None
+                return inner[1:-1].strip()
+            if flag in _POSIX_NOARG_FLAGS:
+                rest = after
+                continue
+            return None
+        return None
+
+    if shell_stem in _PWSH_SHELLS:
+        while rest:
+            step = _split_leading_token(rest)
+            if step is None:
+                return None
+            flag_raw, after = step
+            flag = flag_raw.lower()
+            if flag in ("-command", "-c"):
+                inner = after.strip()
+                if inner and inner[0] in ("'", '"'):
+                    if not _is_single_outer_quoted(inner):
+                        return None
+                    inner = inner[1:-1].strip()
+                return re.sub(r"^\s*&\s+", "", inner, count=1).strip()
+            if flag in _PWSH_NOARG_FLAGS:
+                rest = after
+                continue
+            if flag in ("-executionpolicy", "-ep"):
+                val_step = _split_leading_token(after)
+                if val_step is None or val_step[0].lower() not in _PWSH_EXEC_POLICIES:
+                    return None
+                rest = val_step[1]
+                continue
+            return None
+        return None
+
+    while rest:
+        step = _split_leading_token(rest)
+        if step is None:
+            return None
+        flag_raw, after = step
+        flag = flag_raw.lower()
+        if flag == "/c":
+            inner = after.strip()
+            if _is_single_outer_quoted(inner):
+                inner = inner[1:-1].strip()
+            return inner
+        if flag in _CMD_NOARG_FLAGS:
+            rest = after
+            continue
+        return None
+    return None
 
 
 def _has_disallowed_shell_syntax(text: str) -> bool:
@@ -1650,19 +1757,11 @@ def _has_disallowed_shell_syntax(text: str) -> bool:
 
 def _command_invokes_graphify(command: str) -> bool:
     """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
-    body = command.strip()
-    if not body:
+    raw = command.strip()
+    if not raw:
         return False
-    wrapped = _SHELL_WRAPPER_RE.match(body)
-    if wrapped is not None:
-        inner = wrapped.group(2).strip()
-        if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
-            inner = inner[1:-1]
-        exe_lower = wrapped.group("exe").lower()
-        if "pwsh" in exe_lower or "powershell" in exe_lower:
-            inner = re.sub(r"^\s*&\s+", "", inner, count=1).strip()
-        body = inner
-    if not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
+    body = _unwrap_shell_command(raw)
+    if body is None or not body or not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
         return False
     return not _has_disallowed_shell_syntax(body)
 
