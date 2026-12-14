@@ -11,8 +11,8 @@ import weakref
 from collections.abc import Callable
 from pathlib import Path
 
-from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
 from superbrain.adapters.harness._scratch_pin import (
+    PinnedScratchDir,
     is_reparse_or_symlink,
     is_valid_non_symlink_dir,
     open_pinned_scratch_dir,
@@ -26,6 +26,7 @@ from superbrain.ports.os import PhysicalObjectId
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 _STAGE_LOCK = threading.Lock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
+_LIVE_O9_STAGE_DIR_IDS: dict[Path, PhysicalObjectId] = {}
 
 
 def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
@@ -54,23 +55,30 @@ def _replace_with_win32_busy_retry(src: Path, dst: Path, *, before_attempt: Call
     return False
 
 
+def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path) -> bytes | None:
+    """Inspect and read an existing regular child inside ``parent_pin``; raise OSError if unsafe."""
+    state, cid = parent_pin.inspect_regular_child_identity(target_path.name, target_path)
+    if state == "missing":
+        return None
+    if state != "valid" or cid is None:
+        raise OSError("unsafe staged target")
+    r_phys, cur_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
+    if r_phys != cid:
+        raise OSError("staged target physical identity drifted")
+    return cur_bytes
+
+
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
         return False
-    if target_path.exists():
-        try:
-            _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-            return cur == payload
-        except BrainError:
-            return False
     tmp_name = f".{target_path.name}.{secrets.token_hex(6)}.tmp"
     try:
         with open_pinned_scratch_dir(target_path.parent) as parent_pin:
             if not parent_pin.verify_path_matches(target_path.parent) or is_reparse_or_symlink(target_path):
                 return False
-            if target_path.exists():
-                _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-                return cur == payload
+            cur_bytes = _read_existing_staged_child(parent_pin, target_path)
+            if cur_bytes is not None:
+                return cur_bytes == payload
             tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
             replaced = False
             skipped_valid = False
@@ -83,9 +91,9 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
                         or is_reparse_or_symlink(target_path)
                     ):
                         raise OSError("unsafe staging source or target before atomic replace")
-                    if target_path.exists():
-                        _, cur = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-                        if cur == payload:
+                    existing = _read_existing_staged_child(parent_pin, target_path)
+                    if existing is not None:
+                        if existing == payload:
                             skipped_valid = True
                             return False
                         raise OSError("staged file already exists with mismatched payload")
@@ -100,17 +108,31 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
                 raise
             if not replaced and skipped_valid:
                 parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-            _, verified_bytes = resolve_pinned_file_and_bytes(target_path, error_msg="invalid staged file")
-            return digest_bytes(verified_bytes) == digest_bytes(payload)
+            verified_bytes = _read_existing_staged_child(parent_pin, target_path)
+            return verified_bytes is not None and digest_bytes(verified_bytes) == digest_bytes(payload)
     except (BrainError, OSError):
         return False
 
 
+def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
+    try:
+        return stat_physical_identity(path)
+    except BrainError:
+        return None
+
+
 def release_o9_stage_dir(stage_dir: Path) -> None:
-    """Deterministically remove a per-resolution O9 staging directory and unregister it."""
+    """Deterministically remove a per-resolution O9 staging directory only when registered and ID-verified."""
     with _STAGE_LOCK:
+        expected_phys = _LIVE_O9_STAGE_DIR_IDS.pop(stage_dir, None)
         _LIVE_O9_STAGE_DIRS.discard(stage_dir)
-    if stage_dir.exists() and not is_reparse_or_symlink(stage_dir):
+    if (
+        expected_phys is not None
+        and stage_dir.exists()
+        and not is_reparse_or_symlink(stage_dir)
+        and is_valid_non_symlink_dir(stage_dir)
+        and _safe_stat_dir_phys(stage_dir) == expected_phys
+    ):
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
@@ -131,9 +153,14 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
     for entry in entries:
         is_tmp = entry.name.startswith(".tmp-")
         if (
-            entry in _LIVE_O9_STAGE_DIRS or (not entry.name.startswith("res-") and not is_tmp)
-            or is_reparse_or_symlink(entry) or not entry.is_dir()
+            entry in _LIVE_O9_STAGE_DIRS
+            or (not entry.name.startswith("res-") and not is_tmp)
+            or is_reparse_or_symlink(entry)
+            or not entry.is_dir()
         ):
+            continue
+        entry_phys = _safe_stat_dir_phys(entry)
+        if entry_phys is None or entry_phys.is_link or not entry_phys.is_dir:
             continue
         if is_tmp:
             try:
@@ -141,20 +168,36 @@ def _prune_stale_o9_stage_dirs_locked(stage_root: Path) -> None:
                     continue
             except OSError:
                 continue
-        pid_file = entry / ".owner.pid"
         alive = False
-        if pid_file.exists() and not is_reparse_or_symlink(pid_file) and pid_file.is_file():
-            try:
-                pid_val = int(pid_file.read_text(encoding="utf-8").strip())
-                alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
-            except (OSError, ValueError):
-                alive = False
-        elif not is_tmp:
-            try:
-                alive = (now_s - entry.lstat().st_mtime) < 60.0
-            except OSError:
-                alive = False
-        if not alive:
+        try:
+            with open_pinned_scratch_dir(entry) as entry_pin:
+                if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
+                    continue
+                pid_state, _ = entry_pin.inspect_regular_child_identity(".owner.pid", entry / ".owner.pid")
+                if pid_state == "valid":
+                    _, pid_bytes = entry_pin.read_regular_child_verified(
+                        ".owner.pid", entry / ".owner.pid", max_bytes=64
+                    )
+                    try:
+                        pid_val = int(pid_bytes.decode("utf-8").strip())
+                        alive = pid_val != os.getpid() and pid_is_alive_os(pid_val)
+                    except (UnicodeDecodeError, ValueError):
+                        alive = False
+                elif pid_state == "unsafe":
+                    continue
+                elif not is_tmp:
+                    try:
+                        alive = (now_s - entry.lstat().st_mtime) < 60.0
+                    except OSError:
+                        alive = False
+        except (BrainError, OSError):
+            continue
+        if (
+            not alive
+            and entry not in _LIVE_O9_STAGE_DIRS
+            and is_valid_non_symlink_dir(entry)
+            and _safe_stat_dir_phys(entry) == entry_phys
+        ):
             shutil.rmtree(entry, ignore_errors=True)
 
 
@@ -162,13 +205,6 @@ def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
     """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
     with _STAGE_LOCK:
         _prune_stale_o9_stage_dirs_locked(stage_root)
-
-
-def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
-    try:
-        return stat_physical_identity(path)
-    except BrainError:
-        return None
 
 
 def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
@@ -188,11 +224,13 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             return None
         tmp_phys = _safe_stat_dir_phys(tmp_cand)
         if tmp_phys is None or tmp_phys.is_link or not tmp_phys.is_dir or not is_valid_non_symlink_dir(tmp_cand):
-            shutil.rmtree(tmp_cand, ignore_errors=True)
             return None
         replaced = False
         try:
-            (tmp_cand / ".owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+            with open_pinned_scratch_dir(tmp_cand) as tmp_pin:
+                if tmp_pin.physical_id != tmp_phys or not tmp_pin.verify_path_matches(tmp_cand):
+                    raise OSError("unverified temp stage dir before owner write")
+                tmp_pin.create_exclusive_regular_child(".owner.pid", str(os.getpid()).encode("utf-8"))
 
             def _before_stage_dir_replace() -> bool:
                 if (
@@ -207,13 +245,19 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                 return True
 
             _LIVE_O9_STAGE_DIRS.add(cand)
+            _LIVE_O9_STAGE_DIR_IDS[cand] = tmp_phys
             replaced = _replace_with_win32_busy_retry(tmp_cand, cand, before_attempt=_before_stage_dir_replace)
         except BaseException as exc:
             if not replaced:
                 _LIVE_O9_STAGE_DIRS.discard(cand)
-                if _safe_stat_dir_phys(tmp_cand) == tmp_phys:
+                _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+                if _safe_stat_dir_phys(tmp_cand) == tmp_phys and is_valid_non_symlink_dir(tmp_cand):
                     shutil.rmtree(tmp_cand, ignore_errors=True)
             if isinstance(exc, (BrainError, OSError)):
                 return None
             raise
+        if not replaced or _safe_stat_dir_phys(cand) != tmp_phys or not is_valid_non_symlink_dir(cand):
+            _LIVE_O9_STAGE_DIRS.discard(cand)
+            _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            return None
     return cand
