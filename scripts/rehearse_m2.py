@@ -6,7 +6,10 @@ import argparse
 import contextlib
 import datetime as dt
 import json
+import ntpath
 import os
+import posixpath
+import re
 import sqlite3
 import subprocess
 import sys
@@ -19,11 +22,19 @@ from typing import Any, Literal, cast
 
 from scripts._m2_helpers import (
     McpStdioClient,
+    NativeRealTaskSpec,
+    NativeTaskSpecError,
     OffsetUtcClock,
+    _check_clean_git_tree_strict,
+    _is_symlink_or_reparse,
+    _resolve_repo_relative_path,
+    _validate_safe_rel_path,
     build_native_o9_review_context,
+    extract_codex_mcp_tool_payload,
     generate_ssh_operator_key,
     is_synthetic_or_fixture_receipt_label,
     live_m2_daemon,
+    load_native_real_task_spec,
     load_openrouter_settings_env,
     operator_approve_skill_promote,
     resolve_independent_accepted_build_digests,
@@ -31,6 +42,11 @@ from scripts._m2_helpers import (
     run_claude_mcp_task,
     run_codex_mcp_task,
     sanitize_json,
+    stat_root_identity_token,
+    validate_native_real_task_spec,
+    verify_pre_cleanup_checkout_state,
+    verify_real_task_artifact,
+    verify_repo_baseline_pinned,
     write_client_profile,
 )
 from superbrain.adapters.harness import (
@@ -609,7 +625,7 @@ def verify_m2_read_ack(
             errors.append("usage_read_mode_mismatch")
         if served_receipt_id is None or usage.get("served_receipt_id") != served_receipt_id:
             errors.append("usage_served_receipt_id_mismatch")
-        if usage.get("local_file_excluded") != 0:
+        if not _is_zero_int(usage.get("local_file_excluded")):
             errors.append("usage_local_file_excluded")
         cand_oid = usage.get("outcome_id")
         if not isinstance(cand_oid, str) or not cand_oid:
@@ -758,9 +774,11 @@ def _make_fixture_draft_sim_hooks(
     ``ReviewReceiptKind.FIXTURE``; this helper is strictly gated to ``--mode fixture`` and
     never emits ``receipt_kind_for_gate='native'`` or writes a receipt to disk.
     """
-    assert not is_native, "fixture draft simulation hooks must never run in native mode"
-    assert callable(getattr(review_runner, "run", None)) and callable(
-        getattr(review_runner, "read_verified_output", None)
+    _require(not is_native, "fixture draft simulation hooks must never run in native mode")
+    _require(
+        callable(getattr(review_runner, "run", None))
+        and callable(getattr(review_runner, "read_verified_output", None)),
+        "fixture review_runner must expose run and read_verified_output",
     )
     sim_rcpt = _make_fixture_driver_o9_receipt(now, build_digest, receipt_kind=ReviewReceiptKind.NATIVE)
     hooks = DaemonTestHooks(
@@ -779,6 +797,648 @@ def _git_head_sha() -> str:
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown"
+
+
+def _require(condition: bool, message: str = "M2 invariant failed") -> None:
+    """Enforce runtime invariants even under ``python -O`` while preserving AssertionError compatibility."""
+    if not condition:
+        raise AssertionError(message)
+
+
+def _unlink_pinned_repo_artifact(
+    repo_dir: Path,
+    *,
+    artifact_rel_path: str,
+    os_: Any,
+    role: str = "repo",
+    expected_head: str | None = None,
+    expected_tree: str | None = None,
+    expected_root_identity: str | None = None,
+    expected_digest: str | None = None,
+    enforce_ownership: bool = False,
+) -> None:
+    """Unlink ``artifact_rel_path`` only after re-validating baseline, root, ownership, and target on every retry."""
+    def _op() -> None:
+        if expected_head is not None or expected_tree is not None or expected_root_identity is not None:
+            verify_repo_baseline_pinned(
+                repo_dir,
+                role=role,
+                expected_head=expected_head,
+                expected_tree=expected_tree,
+                expected_root_identity=expected_root_identity,
+                os_=os_,
+            )
+        _, target = _resolve_repo_relative_path(
+            repo_dir,
+            artifact_rel_path,
+            field_name="artifact_rel_path",
+            os_=os_,
+            expected_root_identity=expected_root_identity,
+        )
+        if target.exists():
+            if not target.is_file():
+                raise NativeTaskSpecError(f"{role} non-file at artifact path {artifact_rel_path}")
+            if enforce_ownership:
+                if expected_digest is None:
+                    raise NativeTaskSpecError(f"{role} unexpected unowned file at {artifact_rel_path}")
+                if digest_bytes(target.read_bytes()) != expected_digest:
+                    raise NativeTaskSpecError(
+                        f"{role} artifact modified outside run before unlink: {artifact_rel_path}"
+                    )
+            target.unlink(missing_ok=True)
+
+    _retry_fs_op(_op)
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to a temp file in ``path.parent``, fsync, and atomically replace ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{new_id()[:8]}.tmp")
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _resolve_repo_dir_for_prune(
+    repo_dir: Path,
+    rel_dir: str,
+    *,
+    os_: Any,
+    expected_root_identity: str | None = None,
+) -> Path | None:
+    """Validate ``rel_dir`` inside ``repo_dir`` (pinned root, all components non-link/reparse, inside repo root)."""
+    if not repo_dir.exists() or not repo_dir.is_dir() or _is_symlink_or_reparse(repo_dir, os_=os_):
+        raise ValueError("repository directory missing, non-directory, or link/reparse: bootstrap_dir_prune")
+    if expected_root_identity is not None and stat_root_identity_token(repo_dir, os_) != expected_root_identity:
+        raise ValueError("repository root physical identity changed before dir prune")
+    resolved_repo = repo_dir.resolve(strict=True)
+    if expected_root_identity is not None and stat_root_identity_token(resolved_repo, os_) != expected_root_identity:
+        raise ValueError("resolved repository root physical identity mismatch before dir prune")
+    rel = _validate_safe_rel_path(rel_dir, field_name="bootstrap_dir_prune")
+    cur = resolved_repo
+    for part in rel.parts:
+        cur = cur / part
+        if _is_symlink_or_reparse(cur, os_=os_):
+            raise ValueError("bootstrap_dir_prune traverses symlink or reparse directory")
+        if not cur.exists():
+            return None
+        if not cur.is_dir():
+            raise ValueError("bootstrap_dir_prune target is not a directory")
+        resolved_cur = cur.resolve(strict=True)
+        if resolved_cur != resolved_repo and not resolved_cur.is_relative_to(resolved_repo):
+            raise ValueError("bootstrap_dir_prune escapes repository root")
+    return resolved_repo / rel
+
+
+def _retry_fs_op(fn: Any, *, attempts: int = 4) -> None:
+    """Retry transient Win32 sharing/permission errors briefly without suppressing failure."""
+    last_exc: OSError | None = None
+    for idx in range(attempts):
+        try:
+            fn()
+            return
+        except OSError as exc:
+            last_exc = exc
+            if idx + 1 < attempts:
+                time.sleep(0.05 * (idx + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _apply_native_bootstrap_with_journal(
+    *,
+    repo_x: Path,
+    repo_y: Path,
+    prof_dir: Path,
+    work_dir: Path,
+    os_: Any,
+    journal_path: Path,
+    backups: dict[tuple[Path, str], tuple[bytes | None, str | None]],
+    created_dirs: list[tuple[Path, str]],
+    repo_baselines: Mapping[str, Mapping[str, str]],
+    task_artifacts: Sequence[tuple[Path, str]],
+    expected_root_identities: Mapping[str, str] | None = None,
+    written_hashes: dict[tuple[Path, str], str | None] | None = None,
+    journal_state: dict[str, JsonValue] | None = None,
+) -> tuple[dict[Path, list[str]], dict[str, JsonValue]]:
+    """Write temporary harness configs into real checkouts with atomic journal + per-write revalidation."""
+    backup_dir = work_dir / "bootstrap_backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    journal_entries: list[dict[str, JsonValue]] = []
+    created_dir_records: list[dict[str, JsonValue]] = []
+    seen_created_dirs: set[tuple[Path, str]] = set(created_dirs)
+    allowed_temp_rels: dict[Path, list[str]] = {repo_x: [], repo_y: []}
+    cfg_p = prof_dir / "bootstrap-dummy.json"
+    role_for_repo: dict[Path, str] = {repo_x: "repo_x", repo_y: "repo_y"}
+
+    def _root_id_for(pdir: Path) -> str | None:
+        if expected_root_identities is None:
+            return None
+        return expected_root_identities.get(role_for_repo[pdir])
+
+    task_artifact_records: list[dict[str, JsonValue]] = [
+        {"repo_index": 0 if rdir == repo_x else 1, "rel_path": arel}
+        for rdir, arel in task_artifacts
+    ]
+
+    def _build_journal_doc(status: str, errors: list[str] | None = None) -> dict[str, JsonValue]:
+        doc: dict[str, JsonValue] = {
+            "status": status,
+            "repo_baselines": {
+                k: {str(bk): str(bv) for bk, bv in v.items()}
+                for k, v in repo_baselines.items()
+            },
+            "created_dirs": cast(list[JsonValue], list(created_dir_records)),
+            "task_artifacts": cast(list[JsonValue], list(task_artifact_records)),
+            "entries": cast(list[JsonValue], list(journal_entries)),
+        }
+        if errors is not None:
+            doc["error_count"] = len(errors)
+            doc["errors"] = cast(list[JsonValue], list(errors))
+        return doc
+
+    def _sync_journal_state(status: str = "pending") -> dict[str, JsonValue]:
+        doc = _build_journal_doc(status)
+        if journal_state is not None:
+            journal_state.clear()
+            journal_state.update(doc)
+        return doc
+
+    last_journal_doc = _sync_journal_state("pending")
+    planned_targets: list[tuple[int, Path, str, bytes]] = []
+    for r_idx, pdir in enumerate((repo_x, repo_y)):
+        root_id = _root_id_for(pdir)
+        for tgt in (
+            *plan_claude_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
+            *plan_codex_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
+        ):
+            _, dest = _resolve_repo_relative_path(
+                pdir, tgt.rel_path, field_name="bootstrap_target", os_=os_, expected_root_identity=root_id
+            )
+            planned_targets.append((r_idx, pdir, tgt.rel_path, tgt.preview_text.encode("utf-8")))
+            allowed_temp_rels[pdir].append(tgt.rel_path.replace("\\", "/"))
+            rel_obj = _validate_safe_rel_path(tgt.rel_path, field_name="bootstrap_target")
+            for parent_rel in reversed(rel_obj.parents[:-1]):
+                rel_dir_str = parent_rel.as_posix()
+                cand_dir = pdir / parent_rel
+                if _is_symlink_or_reparse(cand_dir, os_=os_):
+                    raise ValueError("bootstrap parent directory is a symlink or reparse point")
+                if not cand_dir.exists() and (pdir, rel_dir_str) not in seen_created_dirs:
+                    seen_created_dirs.add((pdir, rel_dir_str))
+                    created_dirs.append((pdir, rel_dir_str))
+                    created_dir_records.append({"repo_index": r_idx, "rel_path": rel_dir_str})
+                    last_journal_doc = _sync_journal_state("pending")
+
+    last_journal_doc = _sync_journal_state("pending")
+    # Persist initial recovery intent atomically BEFORE creating dirs or touching files.
+    _atomic_write_bytes(journal_path, canonical_json(last_journal_doc))
+
+    for r_idx, pdir, rel_path, payload_bytes in planned_targets:
+        root_id = _root_id_for(pdir)
+        key = (pdir, rel_path)
+        if key not in backups:
+            _, dest = _resolve_repo_relative_path(
+                pdir, rel_path, field_name="bootstrap_target", os_=os_, expected_root_identity=root_id
+            )
+            orig_bytes = dest.read_bytes() if dest.exists() else None
+            orig_sha = digest_bytes(orig_bytes) if orig_bytes is not None else None
+            backups[key] = (orig_bytes, orig_sha)
+            bkp_rel = f"repo{r_idx}_{len(backups)}.bak"
+            if orig_bytes is not None:
+                _atomic_write_bytes(backup_dir / bkp_rel, orig_bytes)
+            journal_entries.append(
+                {
+                    "repo_index": r_idx,
+                    "rel_path": rel_path,
+                    "pre_existed": orig_bytes is not None,
+                    "backup_rel": bkp_rel if orig_bytes is not None else None,
+                    "orig_sha256": orig_sha,
+                }
+            )
+            last_journal_doc = _sync_journal_state("pending")
+            _atomic_write_bytes(journal_path, canonical_json(last_journal_doc))
+
+        def _write_target(
+            repo_d: Path = pdir,
+            rel_p: str = rel_path,
+            raw: bytes = payload_bytes,
+            rid: str | None = root_id,
+        ) -> None:
+            resolved_repo, target = _resolve_repo_relative_path(
+                repo_d, rel_p, field_name="bootstrap_target", os_=os_, expected_root_identity=rid
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _, target_after = _resolve_repo_relative_path(
+                resolved_repo, rel_p, field_name="bootstrap_target", os_=os_, expected_root_identity=rid
+            )
+            target_after.write_bytes(raw)
+            _resolve_repo_relative_path(
+                resolved_repo, rel_p, field_name="bootstrap_target", os_=os_, expected_root_identity=rid
+            )
+            if written_hashes is not None:
+                written_hashes[(repo_d, rel_p)] = digest_bytes(raw)
+
+        _retry_fs_op(_write_target)
+
+    # Record graphify query stamp removal/restore intent for BOTH repos (even if initially absent).
+    stamp_rel = "graphify-out/cache/last_query_stamp"
+    for r_idx, pdir in enumerate((repo_x, repo_y)):
+        root_id = _root_id_for(pdir)
+        key = (pdir, stamp_rel)
+        if key not in backups:
+            _, stamp_path = _resolve_repo_relative_path(
+                pdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=root_id
+            )
+            orig_stamp = stamp_path.read_bytes() if stamp_path.exists() and stamp_path.is_file() else None
+            orig_sha = digest_bytes(orig_stamp) if orig_stamp is not None else None
+            backups[key] = (orig_stamp, orig_sha)
+            if written_hashes is not None:
+                written_hashes[(pdir, stamp_rel)] = orig_sha
+            if orig_stamp is not None or (pdir / "graphify-out" / "graph.json").exists():
+                allowed_temp_rels[pdir].append(stamp_rel)
+            bkp_rel = f"repo{r_idx}_{len(backups)}.bak"
+            if orig_stamp is not None:
+                _atomic_write_bytes(backup_dir / bkp_rel, orig_stamp)
+            journal_entries.append(
+                {
+                    "repo_index": r_idx,
+                    "rel_path": stamp_rel,
+                    "pre_existed": orig_stamp is not None,
+                    "backup_rel": bkp_rel if orig_stamp is not None else None,
+                    "orig_sha256": orig_sha,
+                }
+            )
+            last_journal_doc = _sync_journal_state("pending")
+            _atomic_write_bytes(journal_path, canonical_json(last_journal_doc))
+    return allowed_temp_rels, last_journal_doc
+
+
+def _merge_journal_recovery_state(
+    fallback_doc: Mapping[str, JsonValue] | None,
+    disk_doc: Mapping[str, JsonValue] | None,
+) -> dict[str, JsonValue]:
+    """Union valid recovery mappings across fallback and disk journals, quarantining malformed records."""
+    merged_baselines: dict[str, JsonValue] = {}
+    quarantined_records: list[JsonValue] = []
+
+    def _collect_baselines(src: Mapping[str, JsonValue] | None, *, is_disk: bool) -> None:
+        if not isinstance(src, Mapping) or "repo_baselines" not in src:
+            return
+        raw_bases = src.get("repo_baselines")
+        if not isinstance(raw_bases, Mapping):
+            if is_disk:
+                quarantined_records.append({"field": "repo_baselines", "raw": raw_bases})
+            return
+        for rk, rv in raw_bases.items():
+            if not isinstance(rk, str) or not isinstance(rv, Mapping):
+                if is_disk:
+                    quarantined_records.append({"field": "repo_baselines", "key": rk, "raw": rv})
+                continue
+            if not rv:
+                continue
+            if any(not isinstance(bk, str) or not isinstance(bv, str) for bk, bv in rv.items()):
+                if is_disk:
+                    quarantined_records.append({"field": "repo_baselines", "key": rk, "raw": rv})
+                continue
+            if rk not in merged_baselines:
+                merged_baselines[rk] = {str(bk): str(bv) for bk, bv in rv.items()}
+
+    _collect_baselines(fallback_doc, is_disk=False)
+    _collect_baselines(disk_doc, is_disk=True)
+
+    def _is_valid_entry(rec: Mapping[str, Any], *, field: str) -> bool:
+        idx = rec.get("repo_index")
+        rel = rec.get("rel_path")
+        if not (isinstance(idx, int) and not isinstance(idx, bool) and idx in (0, 1)):
+            return False
+        if not (isinstance(rel, str) and bool(rel)):
+            return False
+        if field == "entries":
+            if "pre_existed" in rec and not isinstance(rec["pre_existed"], bool):
+                return False
+            if "backup_rel" in rec and rec["backup_rel"] is not None and not isinstance(rec["backup_rel"], str):
+                return False
+            if "orig_sha256" in rec and rec["orig_sha256"] is not None and not isinstance(rec["orig_sha256"], str):
+                return False
+        return True
+
+    def _is_complete_entry(rec: Mapping[str, JsonValue]) -> bool:
+        if rec.get("pre_existed") is False:
+            return rec.get("orig_sha256") is None and rec.get("backup_rel") is None
+        return (
+            rec.get("pre_existed") is True
+            and isinstance(rec.get("orig_sha256"), str)
+            and isinstance(rec.get("backup_rel"), str)
+        )
+
+    def _merge_records(field: str, *, prefer_backup: bool = False) -> list[JsonValue]:
+        by_key: dict[tuple[int, str], dict[str, JsonValue]] = {}
+        order: list[tuple[int, str]] = []
+        for is_disk, src in ((False, fallback_doc), (True, disk_doc)):
+            if not isinstance(src, Mapping) or field not in src:
+                continue
+            raw_list = src.get(field)
+            if not isinstance(raw_list, list):
+                if is_disk:
+                    quarantined_records.append({"field": field, "raw": raw_list})
+                continue
+            for item in raw_list:
+                if (
+                    not isinstance(item, Mapping)
+                    or any(not isinstance(k, str) for k in item)
+                    or not _is_valid_entry(item, field=field)
+                ):
+                    if is_disk:
+                        quarantined_records.append({"field": field, "raw": item})
+                    continue
+                rec: dict[str, JsonValue] = {str(k): v for k, v in item.items()}
+                rec_key = (cast(int, rec["repo_index"]), cast(str, rec["rel_path"]))
+                if rec_key not in by_key:
+                    by_key[rec_key] = rec
+                    order.append(rec_key)
+                elif prefer_backup and not _is_complete_entry(by_key[rec_key]) and _is_complete_entry(rec):
+                    by_key[rec_key] = rec
+        return [by_key[k] for k in order]
+
+    merged: dict[str, JsonValue] = {
+        "repo_baselines": merged_baselines,
+        "created_dirs": _merge_records("created_dirs"),
+        "task_artifacts": _merge_records("task_artifacts"),
+        "entries": _merge_records("entries", prefer_backup=True),
+    }
+    if quarantined_records:
+        merged["quarantined_records"] = quarantined_records
+    return merged
+
+
+def _cleanup_native_repo_files(
+    *,
+    repo_x: Path,
+    repo_y: Path,
+    os_: Any,
+    journal_path: Path,
+    backups: dict[tuple[Path, str], tuple[bytes | None, str | None]],
+    created_dirs: Sequence[tuple[Path, str]],
+    artifact_rels: Sequence[tuple[Path, str]],
+    repo_baselines: Mapping[str, Mapping[str, str]] | None = None,
+    extra_harness_paths: Sequence[str] = (),
+    expected_root_identities: Mapping[str, str] | None = None,
+    fallback_journal_doc: Mapping[str, JsonValue] | None = None,
+    allowed_temp_rels_by_repo: Mapping[Path, Sequence[str]] | None = None,
+    expected_written_hashes: Mapping[tuple[Path, str], str | None] | None = None,
+    expected_artifact_digests: Mapping[tuple[Path, str], str] | None = None,
+) -> None:
+    """Validate approved baseline BEFORE mutating disk, then restore/remove via per-retry revalidation."""
+    errors: list[str] = []
+    role_for_repo: dict[Path, str] = {repo_x: "repo_x", repo_y: "repo_y"}
+    blocked_repos: set[Path] = set()
+
+    def _root_id_for(pdir: Path) -> str | None:
+        if expected_root_identities is None:
+            return None
+        return expected_root_identities.get(role_for_repo[pdir])
+
+    def _baseline_for(pdir: Path) -> tuple[str | None, str | None]:
+        base = repo_baselines.get(role_for_repo[pdir]) if repo_baselines is not None else None
+        exp_head = str(base["git_head"]) if base and "git_head" in base else None
+        exp_tree = str(base["git_tree"]) if base and "git_tree" in base else None
+        return exp_head, exp_tree
+
+    for role, rdir in (("repo_x", repo_x), ("repo_y", repo_y)):
+        base = repo_baselines.get(role) if repo_baselines is not None else None
+        if base and "git_head" in base and "git_tree" in base:
+            owned: set[str] = set((allowed_temp_rels_by_repo or {}).get(rdir, ()))
+            for rd, art_rel in artifact_rels:
+                if rd == rdir:
+                    owned.add(art_rel.replace("\\", "/"))
+            for (bd, br), _ in backups.items():
+                if bd == rdir:
+                    owned.add(br.replace("\\", "/"))
+            try:
+                verify_pre_cleanup_checkout_state(
+                    rdir,
+                    role=role,
+                    expected_head=str(base["git_head"]),
+                    expected_tree=str(base["git_tree"]),
+                    expected_root_identity=_root_id_for(rdir),
+                    os_=os_,
+                    allowed_rels=owned,
+                )
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                errors.append(f"{role} pre-cleanup identity/baseline check failed: {type(exc).__name__}")
+                blocked_repos.add(rdir)
+
+    for rdir, art_rel in artifact_rels:
+        if rdir in blocked_repos:
+            continue
+        exp_head, exp_tree = _baseline_for(rdir)
+        try:
+            _unlink_pinned_repo_artifact(
+                rdir,
+                artifact_rel_path=art_rel,
+                os_=os_,
+                role=role_for_repo[rdir],
+                expected_head=exp_head,
+                expected_tree=exp_tree,
+                expected_root_identity=_root_id_for(rdir),
+                expected_digest=(
+                    expected_artifact_digests.get((rdir, art_rel))
+                    if expected_artifact_digests is not None
+                    else None
+                ),
+                enforce_ownership=expected_artifact_digests is not None,
+            )
+        except (OSError, ValueError) as exc:
+            errors.append(f"artifact cleanup failed: {type(exc).__name__}")
+    for (rdir, rel_path), (orig_bytes, orig_sha) in reversed(list(backups.items())):
+        if rdir in blocked_repos:
+            continue
+        rid = _root_id_for(rdir)
+        exp_head, exp_tree = _baseline_for(rdir)
+        role_name = role_for_repo[rdir]
+        try:
+            def _restore_target(
+                repo_d: Path = rdir,
+                rel_p: str = rel_path,
+                b: bytes | None = orig_bytes,
+                exp_sha: str | None = orig_sha,
+                root_id: str | None = rid,
+                r_head: str | None = exp_head,
+                r_tree: str | None = exp_tree,
+                r_role: str = role_name,
+            ) -> None:
+                if r_head is not None or r_tree is not None or root_id is not None:
+                    verify_repo_baseline_pinned(
+                        repo_d,
+                        role=r_role,
+                        expected_head=r_head,
+                        expected_tree=r_tree,
+                        expected_root_identity=root_id,
+                        os_=os_,
+                    )
+                _, cur_target = _resolve_repo_relative_path(
+                    repo_d, rel_p, field_name="bootstrap_restore", os_=os_, expected_root_identity=root_id
+                )
+                if expected_written_hashes is not None:
+                    exp_state_sha = expected_written_hashes.get((repo_d, rel_p), exp_sha)
+                    if exp_state_sha is None:
+                        if cur_target.exists():
+                            raise ValueError(f"bootstrap target modified outside run: {rel_p}")
+                    else:
+                        if not cur_target.exists():
+                            raise ValueError(f"bootstrap target deleted outside run: {rel_p}")
+                        if not cur_target.is_file() or digest_bytes(cur_target.read_bytes()) != exp_state_sha:
+                            raise ValueError(f"bootstrap target modified outside run: {rel_p}")
+                if b is None:
+                    cur_target.unlink(missing_ok=True)
+                else:
+                    cur_target.write_bytes(b)
+                    _, post_target = _resolve_repo_relative_path(
+                        repo_d, rel_p, field_name="bootstrap_restore", os_=os_, expected_root_identity=root_id
+                    )
+                    if exp_sha is not None and digest_bytes(post_target.read_bytes()) != exp_sha:
+                        raise ValueError("restored file digest mismatch")
+
+            _retry_fs_op(_restore_target)
+        except (OSError, ValueError) as exc:
+            errors.append(f"bootstrap restore failed: {type(exc).__name__}")
+    for rdir, rel_dir in sorted(created_dirs, key=lambda item: len(Path(item[1]).parts), reverse=True):
+        if rdir in blocked_repos:
+            continue
+        rid = _root_id_for(rdir)
+        exp_head, exp_tree = _baseline_for(rdir)
+        role_name = role_for_repo[rdir]
+        try:
+            def _prune_dir(
+                repo_d: Path = rdir,
+                rel_d: str = rel_dir,
+                root_id: str | None = rid,
+                r_head: str | None = exp_head,
+                r_tree: str | None = exp_tree,
+                r_role: str = role_name,
+            ) -> None:
+                if r_head is not None or r_tree is not None or root_id is not None:
+                    verify_repo_baseline_pinned(
+                        repo_d,
+                        role=r_role,
+                        expected_head=r_head,
+                        expected_tree=r_tree,
+                        expected_root_identity=root_id,
+                        os_=os_,
+                    )
+                cur_dir = _resolve_repo_dir_for_prune(repo_d, rel_d, os_=os_, expected_root_identity=root_id)
+                if cur_dir is not None and not any(cur_dir.iterdir()):
+                    cur_dir.rmdir()
+
+            _retry_fs_op(_prune_dir)
+        except (OSError, ValueError) as exc:
+            errors.append(f"dir prune failed: {type(exc).__name__}")
+    for role, rdir in (("repo_x", repo_x), ("repo_y", repo_y)):
+        if rdir in blocked_repos:
+            continue
+        try:
+            base = repo_baselines.get(role) if repo_baselines is not None else None
+            _check_clean_git_tree_strict(
+                rdir.resolve(strict=True),
+                role=role,
+                extra_harness_paths=extra_harness_paths,
+                expected_head=str(base["git_head"]) if base and "git_head" in base else None,
+                expected_tree=str(base["git_tree"]) if base and "git_tree" in base else None,
+                expected_root_identity=_root_id_for(rdir),
+                os_=os_,
+            )
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            errors.append(f"{role} not clean after cleanup: {type(exc).__name__}")
+    if journal_path.parent.exists():
+        disk_doc: Mapping[str, JsonValue] | None = None
+        if journal_path.exists():
+            with contextlib.suppress(OSError, ValueError, json.JSONDecodeError):
+                loaded = json.loads(journal_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    disk_doc = loaded
+        preserved = _merge_journal_recovery_state(fallback_journal_doc, disk_doc)
+        preserved["status"] = "cleaned" if not errors else "cleanup_failed"
+        preserved["error_count"] = len(errors)
+        if errors:
+            preserved["errors"] = cast(list[JsonValue], errors)
+        _atomic_write_bytes(journal_path, canonical_json(preserved))
+    if errors:
+        raise RuntimeError(f"native checkout cleanup/restore failed ({len(errors)}): {errors[0]}")
+
+
+def _build_served_ack_payloads(
+    task_id: str,
+    loaded_ref: SkillRef,
+    served_data: Mapping[str, Any],
+) -> tuple[list[JsonValue], list[JsonValue]]:
+    """Build deterministic ``read_acks`` and ``applied_refs`` from served ``get_artifact`` output."""
+    res_digs: list[JsonValue] = [
+        {"name": str(r["name"]), "digest": str(r["digest"])}
+        for r in cast(list[dict[str, Any]], served_data["resources"])
+    ]
+    read_acks: list[JsonValue] = [
+        {
+            "served_receipt_id": str(served_data["served_receipt_id"]),
+            "task_id": task_id,
+            "artifact_id": loaded_ref.skill_id,
+            "revision_epoch": loaded_ref.revision_epoch,
+            "revision": loaded_ref.revision,
+            "resource_digests": res_digs,
+            "artifact_kind": "skill",
+            "artifact_digest": loaded_ref.digest,
+        }
+    ]
+    applied_refs: list[JsonValue] = [
+        ObjectRef(
+            "skill",
+            loaded_ref.skill_id,
+            loaded_ref.revision,
+            loaded_ref.digest,
+            loaded_ref.revision_epoch,
+        ).to_dict()
+    ]
+    return read_acks, applied_refs
+
+
+def _deliveries_ids_for_principal(store_db: Path, *, repo_id: str, principal_id: str) -> set[str]:
+    with contextlib.closing(sqlite3.connect(store_db)) as conn:
+        rows = conn.execute(
+            "SELECT delivery_id FROM skill_deliveries WHERE repo_id = ? AND principal_id = ?",
+            (repo_id, principal_id),
+        ).fetchall()
+    return {str(r[0]) for r in rows}
+
+
+def _wait_for_unique_new_delivery(
+    store_db: Path,
+    *,
+    repo_id: str,
+    principal_id: str,
+    previous_ids: AbstractSet[str],
+    timeout_s: float = 5.0,
+) -> tuple[str, str]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with contextlib.closing(sqlite3.connect(store_db)) as conn:
+            rows = conn.execute(
+                "SELECT delivery_id, task_id FROM skill_deliveries "
+                "WHERE repo_id = ? AND principal_id = ? ORDER BY rowid DESC",
+                (repo_id, principal_id),
+            ).fetchall()
+        new_rows = [(str(r[0]), str(r[1])) for r in rows if str(r[0]) not in previous_ids]
+        if len(new_rows) == 1:
+            return new_rows[0]
+        if len(new_rows) > 1:
+            raise AssertionError(f"expected single bound delivery on {repo_id}, saw {len(new_rows)}")
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for unique delivery on {repo_id}")
 
 
 def _run_fixture_skill_roundtrip(
@@ -803,7 +1463,7 @@ def _run_fixture_skill_roundtrip(
                 "idempotency_key": f"idem-m2-prep-{tag}-0001",
             },
         )
-        assert prep["ok"] is True, prep
+        _require(prep["ok"] is True, f"fixture prepare_task failed: {prep}")
         pdata = cast(dict[str, Any], prep["data"])
         task_id = str(pdata["task_id"])
         delivery_id = str(pdata["delivery_id"])
@@ -835,7 +1495,7 @@ def _run_fixture_skill_roundtrip(
                     "idempotency_key": f"idem-m2-get-{tag}-0001",
                 },
             )
-            assert got["ok"] is True, got
+            _require(got["ok"] is True, f"fixture get_artifact failed: {got}")
             served_data = cast(dict[str, Any], got["data"])
 
         # Perform actual deterministic file fix + verification in repo
@@ -843,7 +1503,7 @@ def _run_fixture_skill_roundtrip(
             '{"schema_version": 2, "mode": "strict", "status": "ok"}\n', encoding="utf-8"
         )
         chk_ok, chk_out, state_sha = _verify_repo_check(repo_dir, check_name, python_exe)
-        assert chk_ok, chk_out
+        _require(chk_ok, f"fixture repo check failed: {chk_out}")
 
         created_ref: SkillRef | None = None
         family_id: str | None = None
@@ -876,7 +1536,7 @@ def _run_fixture_skill_roundtrip(
                     "skill_draft": draft,
                 },
             )
-            assert sub["ok"] is True, sub
+            _require(sub["ok"] is True, f"fixture submit_episode failed: {sub}")
             sdata = cast(dict[str, Any], sub["data"])
             created_ref = SkillRef.from_dict(sdata["skill_ref"])
             family_id = str(sdata["family_id"])
@@ -885,31 +1545,7 @@ def _run_fixture_skill_roundtrip(
         read_acks: list[JsonValue] = []
         applied_refs: list[JsonValue] = []
         if served_data is not None and loaded_ref is not None:
-            res_digs: list[JsonValue] = [
-                {"name": str(r["name"]), "digest": str(r["digest"])}
-                for r in cast(list[dict[str, Any]], served_data["resources"])
-            ]
-            read_acks.append(
-                {
-                    "served_receipt_id": str(served_data["served_receipt_id"]),
-                    "task_id": task_id,
-                    "artifact_id": loaded_ref.skill_id,
-                    "revision_epoch": loaded_ref.revision_epoch,
-                    "revision": loaded_ref.revision,
-                    "resource_digests": res_digs,
-                    "artifact_kind": "skill",
-                    "artifact_digest": loaded_ref.digest,
-                }
-            )
-            applied_refs.append(
-                ObjectRef(
-                    "skill",
-                    loaded_ref.skill_id,
-                    loaded_ref.revision,
-                    loaded_ref.digest,
-                    loaded_ref.revision_epoch,
-                ).to_dict()
-            )
+            read_acks, applied_refs = _build_served_ack_payloads(task_id, loaded_ref, served_data)
         out = mcp.call_tool(
             "record_outcome",
             {
@@ -922,7 +1558,7 @@ def _run_fixture_skill_roundtrip(
                 "idempotency_key": f"idem-m2-out-{tag}-0001",
             },
         )
-        assert out["ok"] is True, out
+        _require(out["ok"] is True, f"fixture record_outcome failed: {out}")
         return {
             "task_id": task_id,
             "delivery_id": delivery_id,
@@ -977,22 +1613,448 @@ def _wait_for_latest_delivery(
     raise RuntimeError(f"timed out waiting for delivery on {repo_id}")
 
 
+_PWSH_SHELLS = frozenset({"pwsh", "powershell"})
+_POSIX_SHELLS = frozenset({"bash", "sh"})
+_CMD_SHELLS = frozenset({"cmd"})
+_ALL_SHELL_WRAPPERS = _PWSH_SHELLS | _POSIX_SHELLS | _CMD_SHELLS
+_POSIX_ALLOWED_WRAPPERS = frozenset({"bash", "sh", "pwsh"})
+_POSIX_NOARG_FLAGS = frozenset({"-l", "-i", "-e", "-u", "-x", "-f", "-p", "--login", "--noprofile", "--norc"})
+_PWSH_NOARG_FLAGS = frozenset({"-nologo", "-noprofile", "-noninteractive", "-sta", "-mta", "-nop", "-noni", "-nol"})
+_PWSH_EXEC_POLICIES = frozenset({"bypass", "remotesigned", "allsigned", "unrestricted", "default", "restricted"})
+_CMD_NOARG_FLAGS = frozenset(
+    {"/d", "/a", "/u", "/q", "/s", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off"}
+)
+def _build_graphify_cli_re(
+    *,
+    launcher_quotes: tuple[str, ...],
+    allow_env_prefix: bool,
+    allow_spaced_quoted_launcher: bool = True,
+) -> re.Pattern[str]:
+    """Compile launcher pattern enforcing ASCII space boundaries, non-UNC paths, and shell-appropriate quoting."""
+    env_pat = r"(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.:@/\\~+-]+ +)*" if allow_env_prefix else ""
+    py_suf = r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?"
+    gr_suf = r"graphify(?:\.exe)?"
+    alts: list[str] = [
+        rf"(?:[A-Za-z0-9_.:@/\\~+-]+[/\\])?{py_suf} +-m +graphify",
+        rf"(?:[A-Za-z0-9_.:@/\\~+-]+[/\\])?{gr_suf}",
+    ]
+    for q in launcher_quotes:
+        q_chars = rf"[^{q}]*" if allow_spaced_quoted_launcher else r"[A-Za-z0-9_.:@/\\~+-]+"
+        alts.append(rf"{q}(?:{q_chars}[/\\])?{py_suf}{q} +-m +graphify")
+        alts.append(rf"{q}(?:{q_chars}[/\\])?{gr_suf}{q}")
+    return re.compile(
+        rf"^ *{env_pat}(?:uv +run(?: +--offline)? +)?"
+        rf"(?!['\"]?[/\\]{{2}})(?:{'|'.join(alts)}) +(?:query|path|explain|update)(?: |$)",
+        re.ASCII,
+    )
+
+
+_GRAPHIFY_CLI_SEGMENT_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=True)
+_GRAPHIFY_CLI_CMD_RE = _build_graphify_cli_re(
+    launcher_quotes=('"',), allow_env_prefix=False, allow_spaced_quoted_launcher=False
+)
+_GRAPHIFY_CLI_PWSH_UNQUOTED_RE = _build_graphify_cli_re(launcher_quotes=(), allow_env_prefix=False)
+_GRAPHIFY_CLI_PWSH_AMP_RE = _build_graphify_cli_re(launcher_quotes=('"', "'"), allow_env_prefix=False)
+_SMART_QUOTES = frozenset("\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u2039\u203a\u00ab\u00bb")
+_SHELL_METACHARACTERS = frozenset(";|&$`<>#\r\n(){}%!^") | _SMART_QUOTES
+
+
+def _is_zero_int(val: Any) -> bool:
+    """Return True iff ``val`` is an explicit integer zero (rejecting ``bool``, ``float``, and ``str``)."""
+    return isinstance(val, int) and not isinstance(val, bool) and val == 0
+
+
+def _split_leading_token(text: str) -> tuple[str, str] | None:
+    """Split ``text`` into ``(unquoted_first_token, remainder)`` on ASCII space only, or None if invalid."""
+    s = text.lstrip(" ")
+    if not s:
+        return None
+    if s[0] in ('"', "'"):
+        q = s[0]
+        end = s.find(q, 1)
+        if end < 1:
+            return None
+        rest = s[end + 1 :]
+        if rest and rest[0] != " ":
+            return None
+        return s[1:end], rest.lstrip(" ")
+    parts = s.split(" ", 1)
+    return parts[0], (parts[1].lstrip(" ") if len(parts) > 1 else "")
+
+
+def _is_single_outer_quoted(text: str) -> bool:
+    """Return True iff ``text`` has matching outer quotes with no same quote closing before the end."""
+    if len(text) < 2 or text[0] not in ("'", '"') or text[-1] != text[0]:
+        return False
+    outer = text[0]
+    return all(text[idx] != outer for idx in range(1, len(text) - 1))
+
+
+def _unwrap_cmd_c_quotes(inner: str, *, saw_s: bool) -> str | None:
+    """Apply Windows cmd.exe ``/c`` and ``/s`` quote stripping statically (fail closed on spaced Rule-1 launchers)."""
+    s = inner.strip(" ")
+    if not s.startswith('"'):
+        return s
+    quotes = [idx for idx, ch in enumerate(s) if ch == '"']
+    if len(quotes) < 2:
+        return None
+    if not saw_s and len(quotes) == 2 and quotes[0] == 0:
+        between = s[1 : quotes[1]]
+        if " " in between:
+            return None
+    last_q = quotes[-1]
+    return (s[1:last_q] + s[last_q + 1 :]).strip(" ")
+
+
+def _unwrap_shell_command(body: str, *, is_windows: bool | None = None) -> str | None:
+    """Unwrap one strict recognized shell wrapper to its executed command, or return None on invalid wrapper flags."""
+    if _has_control_or_newline(body):
+        return None
+    lead = _split_leading_token(body)
+    if lead is None:
+        return body
+    raw_exe, rest = lead
+    if raw_exe.startswith(("\\\\", "//", "/\\", "\\/")):
+        return None
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if win:
+        exe_name = ntpath.basename(raw_exe).lower()
+        shell_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+        allowed_shells = _ALL_SHELL_WRAPPERS
+    else:
+        if "\\" in raw_exe:
+            return None
+        shell_stem = posixpath.basename(raw_exe)
+        allowed_shells = _POSIX_ALLOWED_WRAPPERS
+    if shell_stem not in allowed_shells:
+        return body
+
+    if shell_stem in _POSIX_SHELLS:
+        while rest:
+            step = _split_leading_token(rest)
+            if step is None:
+                return None
+            flag, after = step
+            if flag in ("-c", "-lc") or (
+                flag.startswith("-")
+                and not flag.startswith("--")
+                and len(flag) >= 2
+                and flag.endswith("c")
+                and all(ch in "lieuxfp" for ch in flag[1:-1])
+            ):
+                inner = after.strip(" ")
+                if not _is_single_outer_quoted(inner):
+                    return None
+                return inner[1:-1].strip(" ")
+            if flag in _POSIX_NOARG_FLAGS:
+                rest = after
+                continue
+            return None
+        return None
+
+    if shell_stem in _PWSH_SHELLS:
+        while rest:
+            step = _split_leading_token(rest)
+            if step is None:
+                return None
+            flag_raw, after = step
+            flag = flag_raw.lower()
+            if flag in ("-command", "-c"):
+                inner = after.strip(" ")
+                if inner and inner[0] in ("'", '"'):
+                    if not _is_single_outer_quoted(inner):
+                        return None
+                    inner = inner[1:-1].strip(" ")
+                had_amp = bool(re.match(r"^ *& +", inner))
+                if had_amp:
+                    inner = re.sub(r"^ *& +", "", inner, count=1).strip(" ")
+                pwsh_re = _GRAPHIFY_CLI_PWSH_AMP_RE if had_amp else _GRAPHIFY_CLI_PWSH_UNQUOTED_RE
+                if not pwsh_re.match(inner):
+                    return None
+                return inner
+            if flag in _PWSH_NOARG_FLAGS:
+                rest = after
+                continue
+            if flag in ("-executionpolicy", "-ep"):
+                val_step = _split_leading_token(after)
+                if val_step is None or val_step[0].lower() not in _PWSH_EXEC_POLICIES:
+                    return None
+                rest = val_step[1]
+                continue
+            return None
+        return None
+
+    saw_s = False
+    while rest:
+        step = _split_leading_token(rest)
+        if step is None:
+            return None
+        flag_raw, after = step
+        flag = flag_raw.lower()
+        if flag == "/c":
+            inner_cmd = _unwrap_cmd_c_quotes(after, saw_s=saw_s)
+            if inner_cmd is None or not _GRAPHIFY_CLI_CMD_RE.match(inner_cmd):
+                return None
+            return inner_cmd
+        if flag in _CMD_NOARG_FLAGS:
+            if flag == "/s":
+                saw_s = True
+            rest = after
+            continue
+        return None
+    return None
+
+
+def _has_control_or_newline(text: str) -> bool:
+    """Return True if ``text`` contains any ASCII control char (< 32, DEL 127) or non-ASCII whitespace."""
+    return any(ord(ch) < 32 or ord(ch) == 127 or (ch.isspace() and ch != " ") for ch in text)
+
+
+def _has_disallowed_shell_syntax(text: str) -> bool:
+    """Return True if ``text`` contains shell metacharacters, control chars, or unbalanced quotes."""
+    if _has_control_or_newline(text):
+        return True
+    quote: str | None = None
+    for ch in text:
+        if ch in _SHELL_METACHARACTERS:
+            return True
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+    return quote is not None
+
+
+def _command_invokes_graphify(command: str) -> bool:
+    """Return True iff ``command`` is a single direct unchained ``graphify (query|path|explain|update)`` call."""
+    if not command or _has_control_or_newline(command):
+        return False
+    raw = command.strip(" ")
+    if not raw:
+        return False
+    body = _unwrap_shell_command(raw)
+    if body is None or not body or not _GRAPHIFY_CLI_SEGMENT_RE.match(body):
+        return False
+    return not _has_disallowed_shell_syntax(body)
+
+
+def _transcript_ran_graphify(res: Any) -> bool:
+    """Return True iff host run succeeded and recorded an explicit non-error single ``graphify`` CLI invocation."""
+    if not isinstance(res, Mapping) or not _is_zero_int(res.get("returncode")):
+        return False
+    parsed = res.get("parsed")
+    if not isinstance(parsed, Mapping):
+        return False
+    ok_tool_ids: set[str] = set()
+    for tr in cast(list[Any], parsed.get("tool_results") or []):
+        if (
+            isinstance(tr, Mapping)
+            and isinstance(tr.get("tool_use_id"), str)
+            and tr["tool_use_id"]
+            and tr.get("is_error") is False
+        ):
+            ok_tool_ids.add(tr["tool_use_id"])
+    for tu in cast(list[Any], parsed.get("tool_uses") or []):
+        if (
+            isinstance(tu, Mapping)
+            and tu.get("name") == "Bash"
+            and isinstance(tu.get("id"), str)
+            and tu["id"] in ok_tool_ids
+        ):
+            inp = tu.get("input")
+            if isinstance(inp, Mapping) and _command_invokes_graphify(str(inp.get("command", ""))):
+                return True
+    for ce in cast(list[Any], parsed.get("command_executions") or []):
+        if (
+            isinstance(ce, Mapping)
+            and _is_zero_int(ce.get("exit_code"))
+            and ce.get("status") == "completed"
+            and _command_invokes_graphify(str(ce.get("command", "")))
+        ):
+            return True
+    return False
+
+
+def _verify_criterion4_vu_mcp_calls(
+    vu_calls: Sequence[Mapping[str, Any]],
+    *,
+    vu_task: str,
+    vu_deliv: str,
+    s_var_ref: SkillRef,
+    served_rid: str,
+) -> None:
+    """Verify Criterion 4 Codex session executed completed superbrain MCP calls matching exact delivery/task."""
+    prep_ok = False
+    get_ok = False
+    out_ok = False
+    for c in vu_calls:
+        if c.get("server") != "superbrain":
+            continue
+        if c.get("error") is not None:
+            continue
+        status = c.get("status")
+        if status is not None and status != "completed":
+            continue
+        payload = extract_codex_mcp_tool_payload(c)
+        if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+            continue
+        tool_name = c.get("tool")
+        if tool_name == "prepare_task":
+            pdata = payload.get("data")
+            if (
+                isinstance(pdata, Mapping)
+                and pdata.get("task_id") == vu_task
+                and pdata.get("delivery_id") == vu_deliv
+            ):
+                prep_ok = True
+        elif tool_name == "get_artifact":
+            args = c.get("arguments")
+            pdata = payload.get("data")
+            if not isinstance(args, Mapping) or not isinstance(pdata, Mapping):
+                continue
+            sr = args.get("skill_ref")
+            if not isinstance(sr, Mapping):
+                continue
+            rev = sr.get("revision")
+            if (
+                args.get("delivery_id") == vu_deliv
+                and args.get("task_id") == vu_task
+                and (sr.get("id") == s_var_ref.skill_id or sr.get("skill_id") == s_var_ref.skill_id)
+                and isinstance(rev, int)
+                and not isinstance(rev, bool)
+                and rev == s_var_ref.revision
+                and sr.get("digest") == s_var_ref.digest
+                and pdata.get("served_receipt_id") == served_rid
+                and isinstance(pdata.get("resources"), list)
+                and len(pdata["resources"]) > 0
+            ):
+                get_ok = True
+        elif tool_name == "record_outcome":
+            args = c.get("arguments")
+            if not isinstance(args, Mapping) or args.get("delivery_id") != vu_deliv:
+                continue
+            applied = args.get("applied_refs")
+            acks = args.get("read_acks")
+            if not isinstance(applied, list) or not isinstance(acks, list):
+                continue
+            has_applied = any(
+                isinstance(ar, Mapping)
+                and (ar.get("id") == s_var_ref.skill_id or ar.get("skill_id") == s_var_ref.skill_id)
+                and isinstance(ar.get("revision"), int)
+                and not isinstance(ar.get("revision"), bool)
+                and ar.get("revision") == s_var_ref.revision
+                and ar.get("digest") == s_var_ref.digest
+                for ar in applied
+            )
+            has_ack = any(
+                isinstance(ra, Mapping)
+                and ra.get("task_id") == vu_task
+                and ra.get("served_receipt_id") == served_rid
+                for ra in acks
+            )
+            if has_applied and has_ack:
+                out_ok = True
+    _require(
+        prep_ok,
+        f"Criterion 4 vu_run did not itself return ok prepare_task for task_id={vu_task}/delivery_id={vu_deliv}",
+    )
+    _require(
+        get_ok,
+        f"Criterion 4 vu_run did not itself complete get_artifact for {s_var_ref.skill_id} r{s_var_ref.revision}",
+    )
+    _require(
+        out_ok,
+        "Criterion 4 vu_run did not itself complete record_outcome for vu_deliv/vu_task",
+    )
+
+
+def _verify_criterion4_vu_invocation_and_receipts(
+    store_db: Path,
+    *,
+    vu_calls: Sequence[Mapping[str, Any]],
+    vu_deliv: str,
+    vu_task: str,
+    repo_id: str,
+    principal_id: str,
+    s_var_ref: SkillRef,
+) -> tuple[bool, list[str]]:
+    """Bind Criterion 4 DB delivery/served/ReadAck rows directly to ``vu_run`` MCP calls and verify full ReadAck."""
+    vu_ev = _query_delivery_and_ack(store_db, delivery_id=vu_deliv, skill_id=s_var_ref.skill_id)
+    _require(
+        vu_ev.get("delivery") is not None
+        and vu_ev["delivery"]["delivery_id"] == vu_deliv
+        and vu_ev["delivery"]["task_id"] == vu_task
+        and vu_ev["delivery"]["principal_id"] == principal_id
+        and vu_ev.get("served") is not None
+        and vu_ev.get("read_ack") is not None
+        and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["served_receipt_id"]
+        and vu_ev["read_ack"]["task_id"] == vu_task,
+        f"Criterion 4 delivery/task binding mismatch: {vu_ev}",
+    )
+    served_rid = str(vu_ev["served"]["served_receipt_id"])
+    _verify_criterion4_vu_mcp_calls(
+        vu_calls,
+        vu_task=vu_task,
+        vu_deliv=vu_deliv,
+        s_var_ref=s_var_ref,
+        served_rid=served_rid,
+    )
+    exp_vu_res = _query_expected_skill_resources(store_db, s_var_ref)
+    vu_ok, vu_errs = verify_m2_read_ack(
+        vu_ev,
+        expected_delivery_id=vu_deliv,
+        expected_task_id=vu_task,
+        expected_repo_id=repo_id,
+        expected_principal_id=principal_id,
+        expected_skill_ref=s_var_ref,
+        expected_resource_digests=exp_vu_res,
+        expected_owner_id="dan",
+    )
+    _require(vu_ok, f"Criterion 4 variant ReadAck failed: {vu_errs}")
+    return vu_ok, vu_errs
+
+
 def run_m2_rehearsal(
     work_dir: Path,
     *,
     mode: Literal["fixture", "native"],
     output_path: Path | None = None,
     accepted_build_digests: AbstractSet[str] | None = None,
+    native_task_spec: NativeRealTaskSpec | None = None,
 ) -> dict[str, JsonValue]:
     """Execute full SP4-5 M2 2-host rehearsal in ``fixture`` or live Windows ``native`` mode."""
-    if mode == "native" and sys.platform != "win32":
-        raise RuntimeError("native M2 rehearsal requires Win32 O9 hosts")
-
-    python_exe = Path(sys.executable).resolve()
     is_native = mode == "native"
+    python_exe = Path(sys.executable).resolve()
     clock: Any = OffsetUtcClock() if is_native else FakeClock(dt.datetime(2026, 12, 9, 1, 0, tzinfo=dt.UTC))
     os_ = os_adapters(clock=clock)
     mono = os_.monotonic if is_native else FakeMonotonicClock()
+
+    if is_native:
+        if native_task_spec is None:
+            raise NativeTaskSpecError("mode='native' requires an explicit NativeRealTaskSpec")
+        if sys.platform != "win32":
+            raise RuntimeError("native M2 rehearsal requires Win32 O9 hosts")
+        try:
+            real_task_provenance = validate_native_real_task_spec(native_task_spec, work_dir=work_dir, os_=os_)
+            repo_x = native_task_spec.repo_x_dir.resolve(strict=True)
+            repo_y = native_task_spec.repo_y_dir.resolve(strict=True)
+            native_root_identities = {
+                "repo_x": stat_root_identity_token(repo_x, os_),
+                "repo_y": stat_root_identity_token(repo_y, os_),
+            }
+        except NativeTaskSpecError:
+            raise
+        except (OSError, RuntimeError, ValueError, BrainError, subprocess.SubprocessError) as exc:
+            raise NativeTaskSpecError(f"native checkout validation failed: {type(exc).__name__}") from exc
+    else:
+        if native_task_spec is not None:
+            raise ValueError("native_task_spec is valid only when mode='native'")
+        real_task_provenance = {
+            "repo_origin_kind": "synthetic_fixture",
+            "synthetic_repos_seeded": True,
+        }
+        native_root_identities = {}
 
     work_dir.mkdir(parents=True, exist_ok=True)
     os_.permissions.secure_directory(work_dir)
@@ -1001,23 +2063,227 @@ def run_m2_rehearsal(
     tls_dir = work_dir / "tls"
     ssh_dir = work_dir / "ssh"
     prof_dir = work_dir / "profiles"
-    repo_x = work_dir / "repo-x"
-    repo_y = work_dir / "repo-y"
     repo_ctrl = work_dir / "repo-local-control"
-    _seed_synthetic_repo(repo_x, "check_x.py", os_=os_)
-    _seed_synthetic_repo(repo_y, "check_y.py", os_=os_)
+    if not is_native:
+        repo_x = work_dir / "repo-x"
+        repo_y = work_dir / "repo-y"
+        _seed_synthetic_repo(repo_x, "check_x.py", os_=os_)
+        _seed_synthetic_repo(repo_y, "check_y.py", os_=os_)
     _seed_synthetic_repo(repo_ctrl, "check_ctrl.py", os_=os_)
 
-    for pdir in (repo_x, repo_y):
-        cfg_p = prof_dir / "bootstrap-dummy.json"
-        for tgt in (*plan_claude_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
-                    *plan_codex_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets):
-            dest = pdir / Path(*tgt.rel_path.split("/"))
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(tgt.preview_text, encoding="utf-8")
+    native_journal_path = work_dir / "native_bootstrap_journal.json"
+    native_backups: dict[tuple[Path, str], tuple[bytes | None, str | None]] = {}
+    native_created_dirs: list[tuple[Path, str]] = []
+    native_artifact_rels: tuple[tuple[Path, str], ...] = (
+        ((repo_x, native_task_spec.artifact_rel_path), (repo_y, native_task_spec.artifact_rel_path))
+        if is_native and native_task_spec is not None
+        else ()
+    )
+    native_extra_harness_paths: tuple[str, ...] = (
+        (native_task_spec.artifact_rel_path, native_task_spec.kill_read_target_rel_path)
+        if is_native and native_task_spec is not None
+        else ()
+    )
+    native_repo_baselines: dict[str, dict[str, str]] = (
+        {
+            "repo_x": {
+                "git_head": str(cast(Mapping[str, Any], real_task_provenance["repo_x"])["git_head"]),
+                "git_tree": str(cast(Mapping[str, Any], real_task_provenance["repo_x"])["git_tree"]),
+            },
+            "repo_y": {
+                "git_head": str(cast(Mapping[str, Any], real_task_provenance["repo_y"])["git_head"]),
+                "git_tree": str(cast(Mapping[str, Any], real_task_provenance["repo_y"])["git_tree"]),
+            },
+        }
+        if is_native
+        else {}
+    )
+    cleanup_done = False
+
+    allowed_temp_rels_by_repo: dict[Path, list[str]] = {}
+    fallback_journal_doc: dict[str, JsonValue] = {}
+    native_written_hashes: dict[tuple[Path, str], str | None] = {}
+    native_owned_artifact_digests: dict[tuple[Path, str], str] = {}
+
+    def _run_cleanup_once() -> bool:
+        nonlocal cleanup_done
+        if cleanup_done or not is_native:
+            return True
+        cleanup_done = True
+        _cleanup_native_repo_files(
+            repo_x=repo_x,
+            repo_y=repo_y,
+            os_=os_,
+            journal_path=native_journal_path,
+            backups=native_backups,
+            created_dirs=native_created_dirs,
+            artifact_rels=native_artifact_rels,
+            repo_baselines=native_repo_baselines,
+            extra_harness_paths=native_extra_harness_paths,
+            expected_root_identities=native_root_identities,
+            fallback_journal_doc=fallback_journal_doc,
+            allowed_temp_rels_by_repo=allowed_temp_rels_by_repo,
+            expected_written_hashes=native_written_hashes,
+            expected_artifact_digests=native_owned_artifact_digests,
+        )
+        return True
+
+    try:
+        if is_native:
+            allowed_temp_rels_by_repo, returned_journal_doc = _apply_native_bootstrap_with_journal(
+                repo_x=repo_x,
+                repo_y=repo_y,
+                prof_dir=prof_dir,
+                work_dir=work_dir,
+                os_=os_,
+                journal_path=native_journal_path,
+                backups=native_backups,
+                created_dirs=native_created_dirs,
+                repo_baselines=native_repo_baselines,
+                task_artifacts=native_artifact_rels,
+                expected_root_identities=native_root_identities,
+                written_hashes=native_written_hashes,
+                journal_state=fallback_journal_doc,
+            )
+            fallback_journal_doc.clear()
+            fallback_journal_doc.update(returned_journal_doc)
+        else:
+            for pdir in (repo_x, repo_y):
+                cfg_p = prof_dir / "bootstrap-dummy.json"
+                for tgt in (*plan_claude_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets,
+                            *plan_codex_bootstrap(checkout_root=pdir, profile_path=cfg_p).targets):
+                    dest = pdir / Path(*tgt.rel_path.split("/"))
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(tgt.preview_text, encoding="utf-8")
+
+        return _run_m2_rehearsal_inner(
+            work_dir=work_dir,
+            mode=mode,
+            is_native=is_native,
+            python_exe=python_exe,
+            clock=clock,
+            os_=os_,
+            mono=mono,
+            data_root=data_root,
+            tls_dir=tls_dir,
+            ssh_dir=ssh_dir,
+            prof_dir=prof_dir,
+            repo_x=repo_x,
+            repo_y=repo_y,
+            repo_ctrl=repo_ctrl,
+            output_path=output_path,
+            accepted_build_digests=accepted_build_digests,
+            native_task_spec=native_task_spec,
+            real_task_provenance=real_task_provenance,
+            cleanup_native_fn=_run_cleanup_once,
+            allowed_temp_rels_by_repo=allowed_temp_rels_by_repo,
+            expected_root_identities=native_root_identities,
+            owned_artifact_digests=native_owned_artifact_digests if is_native else None,
+            written_hashes=native_written_hashes if is_native else None,
+        )
+    except BaseException as exc:
+        if is_native and not cleanup_done:
+            try:
+                _run_cleanup_once()
+            except RuntimeError as c_exc:
+                exc.add_note(str(c_exc))
+        raise
+    finally:
+        if is_native and not cleanup_done:
+            _run_cleanup_once()
+
+
+def _run_m2_rehearsal_inner(
+    *,
+    work_dir: Path,
+    mode: Literal["fixture", "native"],
+    is_native: bool,
+    python_exe: Path,
+    clock: Any,
+    os_: Any,
+    mono: Any,
+    data_root: Path,
+    tls_dir: Path,
+    ssh_dir: Path,
+    prof_dir: Path,
+    repo_x: Path,
+    repo_y: Path,
+    repo_ctrl: Path,
+    output_path: Path | None,
+    accepted_build_digests: AbstractSet[str] | None,
+    native_task_spec: NativeRealTaskSpec | None,
+    real_task_provenance: dict[str, JsonValue],
+    cleanup_native_fn: Any,
+    allowed_temp_rels_by_repo: Mapping[Path, Sequence[str]] | None = None,
+    expected_root_identities: Mapping[str, str] | None = None,
+    owned_artifact_digests: dict[tuple[Path, str], str] | None = None,
+    written_hashes: dict[tuple[Path, str], str | None] | None = None,
+) -> dict[str, JsonValue]:
+    """Run validated SP4-5 M2 rehearsal against fixture or external real git checkouts."""
+
+    def _unlink_pinned_for(rdir: Path, role: str, art_rel: str) -> None:
+        prov = cast(Mapping[str, Any], real_task_provenance.get(role, {}))
+        exp_dig = owned_artifact_digests.pop((rdir, art_rel), None) if owned_artifact_digests is not None else None
+        _unlink_pinned_repo_artifact(
+            rdir,
+            artifact_rel_path=art_rel,
+            os_=os_,
+            role=role,
+            expected_head=str(prov["git_head"]) if "git_head" in prov else None,
+            expected_tree=str(prov["git_tree"]) if "git_tree" in prov else None,
+            expected_root_identity=(expected_root_identities or {}).get(role),
+            expected_digest=exp_dig,
+            enforce_ownership=owned_artifact_digests is not None,
+        )
+
+    def _record_artifact_ownership(rdir: Path, art_rel: str, art_res: Mapping[str, Any]) -> None:
+        if (
+            owned_artifact_digests is not None
+            and art_res.get("ok") is True
+            and isinstance(art_res.get("artifact_sha256"), str)
+        ):
+            owned_artifact_digests[(rdir, art_rel)] = str(art_res["artifact_sha256"])
+
+    def _run_host_artifact_step(rdir: Path, role: str, art_rel: str | None, fn: Any) -> Any:
+        _ = art_rel
+        stamp_rel = "graphify-out/cache/last_query_stamp"
+        stamp_key = (rdir, stamp_rel)
+        rid = (expected_root_identities or {}).get(role)
+        stamp_pre_clean = False
+        if written_hashes is not None and stamp_key in written_hashes:
+            with contextlib.suppress(OSError, ValueError):
+                _, sp = _resolve_repo_relative_path(
+                    rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
+                )
+                exp_s = written_hashes[stamp_key]
+                if exp_s is None:
+                    stamp_pre_clean = not sp.exists()
+                elif sp.exists() and sp.is_file():
+                    stamp_pre_clean = digest_bytes(sp.read_bytes()) == exp_s
+        t_start = time.time()
+        res = fn()
+        t_end = time.time()
+        if (
+            stamp_pre_clean
+            and written_hashes is not None
+            and (rdir / "graphify-out" / "graph.json").exists()
+            and _transcript_ran_graphify(res)
+        ):
+            with contextlib.suppress(OSError, ValueError, UnicodeDecodeError):
+                _, sp_after = _resolve_repo_relative_path(
+                    rdir, stamp_rel, field_name="graphify_stamp_target", os_=os_, expected_root_identity=rid
+                )
+                if sp_after.exists() and sp_after.is_file():
+                    raw_stamp = sp_after.read_bytes()
+                    if len(raw_stamp) <= 64:
+                        parsed_ts = float(raw_stamp.decode("ascii").strip())
+                        if t_start - 2.0 <= parsed_ts <= t_end + 2.0:
+                            written_hashes[stamp_key] = digest_bytes(raw_stamp)
+        return res
 
     c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
     x_dig = compute_harness_config_digest("codex", repo_x, os_)
+    _require(c_dig is not None and x_dig is not None, "missing harness config digest on repo_x")
     assert c_dig is not None and x_dig is not None
 
     ssh_key = generate_ssh_operator_key(ssh_dir, "dan", os_)
@@ -1092,11 +2358,15 @@ def run_m2_rehearsal(
             rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m2-win"
         )
         ws_x = register_workspace_direct(
-            rt, clock, cred_claude.principal, alias="repo-x", checkout_dir=repo_x,
+            rt, clock, cred_claude.principal,
+            alias=(native_task_spec.repo_x_label if native_task_spec is not None else "repo-x"),
+            checkout_dir=repo_x,
             remote="https://github.example/dan/m2-repo-x.git",
         )
         ws_y = register_workspace_direct(
-            rt, clock, cred_claude.principal, alias="repo-y", checkout_dir=repo_y,
+            rt, clock, cred_claude.principal,
+            alias=(native_task_spec.repo_y_label if native_task_spec is not None else "repo-y"),
+            checkout_dir=repo_y,
             remote="https://github.example/dan/m2-repo-y.git",
         )
         for ws in (ws_x, ws_y):
@@ -1116,13 +2386,14 @@ def run_m2_rehearsal(
         signer_rec = rt.policy.enroll_first_signer(ssh_key.enrollment)
 
         # Layer-2 receipts for capture & policy checks on repo_x and repo_y
-        for chk in (repo_x, repo_y):
+        for chk_idx, chk in enumerate((repo_x, repo_y)):
             for hid in ("claude-code", "codex"):
                 dig = compute_harness_config_digest(hid, chk, os_)
-                assert dig is not None
+                if dig is None:
+                    raise AssertionError(f"missing harness config digest for {hid} on {chk}")
                 ver = host_versions[hid]
                 l2_rcpt = NativeHostReceipt.build(
-                    receipt_id=f"rcpt-m2-l2-{hid}-{chk.name}",
+                    receipt_id=f"rcpt-m2-l2-{hid}-{chk_idx}",
                     harness_id=hid,
                     host_version=ver,
                     config_digest=dig,
@@ -1141,8 +2412,8 @@ def run_m2_rehearsal(
                     os_=os_,
                     receipt=l2_rcpt,
                 )
-                assert l2_st is Layer2State.VERIFIED
-                l2_verified_targets[(chk.name, hid)] = l2_st is Layer2State.VERIFIED
+                _require(l2_st is Layer2State.VERIFIED, f"Layer-2 verification failed for {hid} on {chk}")
+                l2_verified_targets[(str(chk), hid)] = l2_st is Layer2State.VERIFIED
 
         rt.store.reconcile_policy()
         store_id = rt.store.store_id
@@ -1229,38 +2500,60 @@ def run_m2_rehearsal(
         # Criterion 1a: Harness A creates project skill S_x on Repo X
         # -----------------------------------------------------------------
         if is_native:
+            _require(native_task_spec is not None, "native mode requires native_task_spec")
+            assert native_task_spec is not None
+            exp_truth_x = cast(Mapping[str, Any], real_task_provenance["repo_x"])
+            art_rel = native_task_spec.artifact_rel_path
+            _unlink_pinned_for(repo_x, "repo_x", art_rel)
             a_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_x_label}`.\n"
                 "Execute these steps in order and do not skip any tool call:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Fix state.json to schema_version 2 strict ok and pass check_x.py'. "
+                f"description={json.dumps(native_task_spec.task_x_description)}. "
                 "Record `task_id`, `delivery_id`, `workspace_id`, `checkout_id` from its response.\n"
-                "2. Update `state.json` in the current directory to exact JSON: "
-                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_x.py` '
-                "using Bash to confirm `CHECK_PASS`.\n"
+                "2. Do not run `graphify`; inspect the real git repository in the current directory directly "
+                "using Read/Bash: "
+                "read `pyproject.toml` (`[project].name` and `[project].requires-python`), compute SHA-256 of "
+                "`uv.lock` as `sha256:<hex>`, run `git rev-parse HEAD`, and count tracked Python files returned by "
+                "`git ls-files -- src/*.py src/**/*.py` (`tracked_src_py_count` integer).\n"
+                f"Write exact JSON to `{art_rel}` with keys: "
+                "`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, `tracked_src_py_count`.\n"
                 "3. Call `submit_episode` with: `schema_version`: '2.0', `task_id`, `session_id`: 'm2-claude-x-1', "
                 "`workspace_id`, `checkout_id`, `evidence`: [], `idempotency_key`: 'idem-m2-native-sub-x1-0001', "
                 "and `skill_draft`: "
-                '{"title": "Strict JSON State v2 Migration", '
-                '"when_to_use": "When a repo config check requires schema_version 2 strict status ok", '
-                '"procedure": "1. Write state.json with schema_version=2, mode=strict, status=ok. '
-                '2. Run python check script.", '
-                '"pitfalls": "Do not leave schema_version=1 or omit mode=strict.", '
-                '"verification": "Run check script and confirm CHECK_PASS.", '
-                '"tags": ["json", "schema-v2"], "adopt": true}.\n'
+                '{"title": "Real Repo Ground-Truth Verification", '
+                '"when_to_use": "When inspecting a real Python git repo and emitting ground-truth metadata", '
+                '"procedure": "1. Parse pyproject.toml [project].name and requires-python. '
+                '2. Hash uv.lock as sha256:<hex>, read git rev-parse HEAD, count git ls-files -- src/*.py src/**/*.py. '
+                f'3. Write the verified JSON to {art_rel}.", '
+                '"pitfalls": "Do not guess counts or use stale commit SHAs.", '
+                f'"verification": "Re-verify {art_rel} against git and pyproject.toml/uv.lock.", '
+                '"tags": ["git", "ground-truth", "toml"], "adopt": true}.\n'
                 "4. Call `record_outcome` with `schema_version`: '2.0', `workspace_id`, `delivery_id`, "
                 "`outcome`: 'success', `idempotency_key`: 'idem-m2-native-out-x1-0001'.\n"
                 "Reply briefly with PASS."
             )
-            a_run = run_claude_mcp_task(
-                work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
-                python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+            a_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                art_rel,
+                lambda: run_claude_mcp_task(
+                    work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
+                    python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+                ),
             )
-            assert a_run["returncode"] == 0, a_run
-            chk_x_ok, chk_x_out, chk_x_sha = _verify_repo_check(repo_x, "check_x.py", python_exe)
-            assert chk_x_ok, f"Repo X check failed after Harness A: {chk_x_out}"
+            _require(a_run["returncode"] == 0, f"Harness A repo_x failed: rc={a_run['returncode']}")
+            art_x = verify_real_task_artifact(
+                repo_x,
+                artifact_rel_path=art_rel,
+                expected_truth=exp_truth_x,
+                allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_x, ()),
+            )
+            _record_artifact_ownership(repo_x, art_rel, art_x)
+            _require(art_x["ok"] is True, f"Repo X real-task artifact verification failed: {art_x}")
+            _unlink_pinned_for(repo_x, "repo_x", art_rel)
             s_x_ref, family_id, s_x_variant = _wait_for_skill_by_scope(
-                store_db, scope="project", repo_key=ws_x.repo_id, title_substr="Strict JSON State v2 Migration"
+                store_db, scope="project", repo_key=ws_x.repo_id, title_substr="Real Repo Ground-Truth Verification"
             )
             step1_summary: dict[str, JsonValue] = {
                 "harness": "claude-code",
@@ -1268,8 +2561,10 @@ def run_m2_rehearsal(
                 "skill_ref": s_x_ref.to_dict(),
                 "family_id": family_id,
                 "variant_id": s_x_variant,
-                "check_passed": chk_x_ok,
-                "state_sha256": chk_x_sha,
+                "check_passed": bool(art_x["ok"]),
+                "artifact_sha256": art_x["artifact_sha256"],
+                "observed_fields": art_x["observed_fields"],
+                "state_sha256": art_x["artifact_sha256"],
             }
         else:
             r_x = _run_fixture_skill_roundtrip(
@@ -1294,16 +2589,24 @@ def run_m2_rehearsal(
         # Criterion 1b: Harness B reads & uses S_x on Repo X immediately
         # -----------------------------------------------------------------
         if is_native:
+            _require(native_task_spec is not None, "native mode requires native_task_spec")
+            assert native_task_spec is not None
+            exp_truth_x = cast(Mapping[str, Any], real_task_provenance["repo_x"])
+            art_rel = native_task_spec.artifact_rel_path
+            _unlink_pinned_for(repo_x, "repo_x", art_rel)
             b_x_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-x.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_x_label}`.\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Apply Strict JSON State v2 Migration skill on repo-x', "
+                f"description={json.dumps(native_task_spec.task_x_description)}, "
                 "idempotency_key='idem-m2-codex-prep-x-0001'.\n"
                 f"2. From `skills`, find `{s_x_ref.skill_id}` and call `get_artifact` with "
                 "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
                 "skill_ref (id, revision, digest, revision_epoch), level='L1', "
                 "idempotency_key='idem-m2-codex-get-x-0001'.\n"
-                "3. Verify `state.json` and run `python check_x.py`.\n"
+                "3. Do not run `graphify`; apply the loaded skill directly: "
+                "inspect `pyproject.toml`, `uv.lock`, `git rev-parse HEAD`, and "
+                f"`git ls-files -- src/*.py src/**/*.py`, and write exact verified JSON to `{art_rel}` "
+                "(`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, `tracked_src_py_count`).\n"
                 "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
                 "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
                 "'revision_epoch':revision_epoch}], "
@@ -1313,17 +2616,30 @@ def run_m2_rehearsal(
                 "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-x-0001'.\n"
                 "Reply PASS."
             )
-            bx_run = run_codex_mcp_task(
-                repo_dir=repo_x, profile_path=prof_codex_x, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=b_x_prompt,
+            bx_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_x, profile_path=prof_codex_x, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=b_x_prompt,
+                ),
             )
-            assert bx_run["returncode"] == 0, bx_run
+            _require(bx_run["returncode"] == 0, f"Harness B repo_x failed: rc={bx_run['returncode']}")
             bx_deliv, bx_task = _wait_for_latest_delivery(
                 store_db, repo_id=ws_x.repo_id, principal_id=cred_codex.principal.principal_id
             )
             bx_ev = _query_delivery_and_ack(store_db, delivery_id=bx_deliv, skill_id=s_x_ref.skill_id)
-            chk_bx_ok, chk_bx_out, chk_bx_sha = _verify_repo_check(repo_x, "check_x.py", python_exe)
-            assert chk_bx_ok, chk_bx_out
+            art_bx = verify_real_task_artifact(
+                repo_x,
+                artifact_rel_path=art_rel,
+                expected_truth=exp_truth_x,
+                allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_x, ()),
+            )
+            _record_artifact_ownership(repo_x, art_rel, art_bx)
+            _require(art_bx["ok"] is True, f"Repo X Harness B artifact verification failed: {art_bx}")
+            _unlink_pinned_for(repo_x, "repo_x", art_rel)
+            obs_bx = cast(dict[str, Any], art_bx["observed_fields"])
             exp_x_res = _query_expected_skill_resources(store_db, s_x_ref)
             bx_ok, bx_errs = verify_m2_read_ack(
                 bx_ev,
@@ -1361,9 +2677,10 @@ def run_m2_rehearsal(
                     "agent_messages": bx_run["parsed"]["agent_messages"][-1:],
                 },
                 "observed_behavior": {
-                    "check_x_passed": chk_bx_ok,
-                    "stdout": chk_bx_out,
-                    "state_sha256": chk_bx_sha,
+                    "check_x_passed": bool(art_bx["ok"]),
+                    "artifact_sha256": art_bx["artifact_sha256"],
+                    "observed_fields": art_bx["observed_fields"],
+                    "state_sha256": art_bx["artifact_sha256"],
                     "ack_event": cast(JsonValue, bx_ev.get("ack_event")),
                     "ack_events": cast(JsonValue, bx_ev.get("ack_events")),
                     "applied_events": cast(JsonValue, bx_ev.get("applied_events")),
@@ -1435,10 +2752,13 @@ def run_m2_rehearsal(
                     "idempotency_key": "idem-m2-y-pre-prep-0001",
                 },
             )
-            assert py_pre["ok"] is True, py_pre
+            _require(py_pre["ok"] is True, f"Criterion 1c prepare_task failed: {py_pre}")
             py_data = cast(dict[str, Any], py_pre["data"])
             pre_nominated_ids = [str(s["id"]) for s in cast(list[dict[str, Any]], py_data.get("skills", []))]
-            assert s_x_ref.skill_id not in pre_nominated_ids
+            _require(
+                s_x_ref.skill_id not in pre_nominated_ids,
+                f"unpromoted skill {s_x_ref.skill_id} leaked into repo_y pre-promotion nomination",
+            )
             gy_pre = mcp_y.call_tool(
                 "get_artifact",
                 {
@@ -1451,7 +2771,10 @@ def run_m2_rehearsal(
                     "idempotency_key": "idem-m2-y-pre-get-0001",
                 },
             )
-            assert gy_pre["ok"] is False and gy_pre["error"]["code"] == ErrorCode.NOT_FOUND.value, gy_pre
+            _require(
+                gy_pre["ok"] is False and gy_pre["error"]["code"] == ErrorCode.NOT_FOUND.value,
+                f"expected NOT_FOUND before promotion on repo_y, got {gy_pre}",
+            )
 
         # -----------------------------------------------------------------
         # Criterion 1d: Real `skill_promote` approval via live OperatorService
@@ -1462,7 +2785,8 @@ def run_m2_rehearsal(
                 "WHERE skill_id = ? AND revision_epoch = ? AND revision = ?",
                 (s_x_ref.skill_id, s_x_ref.revision_epoch, s_x_ref.revision),
             ).fetchone()
-            assert rev_row is not None
+            if rev_row is None:
+                raise AssertionError(f"missing skill_revision row for {s_x_ref.skill_id}")
             l1_digest = str(rev_row[0])
             res_list = json.loads(str(rev_row[1]))
         closure_digests = [("SKILL.md", l1_digest)] + [
@@ -1511,25 +2835,32 @@ def run_m2_rehearsal(
             os_=os_,
         )
         promo_prop = cast(dict[str, Any], promo_out["proposal"])
-        assert promo_prop["status"] == "committed", promo_out
+        _require(promo_prop["status"] == "committed", f"promotion failed: {promo_out}")
         s_owner_ref = SkillRef.from_dict(cast(list[dict[str, Any]], promo_prop["promoted_refs"])[0])
 
         # -----------------------------------------------------------------
         # Criterion 1e: Harness B loads owner skill on Repo Y (all 5 levels)
         # -----------------------------------------------------------------
         if is_native:
+            _require(native_task_spec is not None, "native mode requires native_task_spec")
+            assert native_task_spec is not None
+            exp_truth_y = cast(Mapping[str, Any], real_task_provenance["repo_y"])
+            art_rel = native_task_spec.artifact_rel_path
+            _unlink_pinned_for(repo_y, "repo_y", art_rel)
             b_y_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
                 "Execute ALL 4 steps in order:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Fix state.json schema_version 2 strict ok and pass check_y.py', "
+                f"description={json.dumps(native_task_spec.task_y_description)}, "
                 "idempotency_key='idem-m2-codex-prep-y-0001'.\n"
                 f"2. In `skills`, find `{s_owner_ref.skill_id}` and call `get_artifact` with "
                 "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
                 "skill_ref (id, revision, digest, revision_epoch), level='L1', "
                 "idempotency_key='idem-m2-codex-get-y-0001'.\n"
-                "3. Apply the skill: update `state.json` to "
-                '`{"schema_version": 2, "mode": "strict", "status": "ok"}` and run `python check_y.py`.\n'
+                "3. Apply the loaded owner skill in the current directory: inspect `pyproject.toml`, `uv.lock`, "
+                "`git rev-parse HEAD`, and `git ls-files -- src/*.py src/**/*.py`, and write verified JSON to "
+                f"`{art_rel}` (`project_name`, `requires_python`, `uv_lock_sha256`, `git_head`, "
+                "`tracked_src_py_count`).\n"
                 "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
                 "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
                 "'revision_epoch':revision_epoch}], "
@@ -1539,17 +2870,38 @@ def run_m2_rehearsal(
                 "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-y-0001'.\n"
                 "Reply PASS."
             )
-            by_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=b_y_prompt,
+            by_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=b_y_prompt,
+                ),
             )
-            assert by_run["returncode"] == 0, by_run
+            _require(by_run["returncode"] == 0, f"Harness B repo_y failed: rc={by_run['returncode']}")
             by_deliv, by_task = _wait_for_latest_delivery(
                 store_db, repo_id=ws_y.repo_id, principal_id=cred_codex.principal.principal_id, min_count=2
             )
             by_ev = _query_delivery_and_ack(store_db, delivery_id=by_deliv, skill_id=s_owner_ref.skill_id)
-            chk_y_ok, chk_y_out, chk_y_sha = _verify_repo_check(repo_y, "check_y.py", python_exe)
-            assert chk_y_ok, chk_y_out
+            art_by = verify_real_task_artifact(
+                repo_y,
+                artifact_rel_path=art_rel,
+                expected_truth=exp_truth_y,
+                allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_y, ()),
+            )
+            _record_artifact_ownership(repo_y, art_rel, art_by)
+            _require(art_by["ok"] is True, f"Repo Y real-task artifact verification failed: {art_by}")
+            obs_by = cast(dict[str, Any], art_by["observed_fields"])
+            _require(
+                obs_bx["project_name"] != obs_by["project_name"],
+                f"Repo X and Repo Y project_name must differ: {obs_bx} vs {obs_by}",
+            )
+            _require(
+                obs_bx["git_head"] != obs_by["git_head"],
+                f"Repo X and Repo Y git_head must differ: {obs_bx} vs {obs_by}",
+            )
+            _unlink_pinned_for(repo_y, "repo_y", art_rel)
             exp_y_res = _query_expected_skill_resources(store_db, s_owner_ref)
             by_ok, by_errs = verify_m2_read_ack(
                 by_ev,
@@ -1595,9 +2947,10 @@ def run_m2_rehearsal(
                     "agent_messages": by_run["parsed"]["agent_messages"][-1:],
                 },
                 "5_observed_behavior": {
-                    "check_y_passed": chk_y_ok,
-                    "stdout": chk_y_out,
-                    "state_sha256": chk_y_sha,
+                    "check_y_passed": bool(art_by["ok"]),
+                    "artifact_sha256": art_by["artifact_sha256"],
+                    "observed_fields": art_by["observed_fields"],
+                    "state_sha256": art_by["artifact_sha256"],
                     "ack_event": cast(JsonValue, by_ev.get("ack_event")),
                     "ack_events": cast(JsonValue, by_ev.get("ack_events")),
                     "applied_events": cast(JsonValue, by_ev.get("applied_events")),
@@ -1680,7 +3033,7 @@ def run_m2_rehearsal(
                     "idempotency_key": "idem-m2-disc-prep-0001",
                 },
             )
-            assert pd["ok"] is True, pd
+            _require(pd["ok"] is True, f"Criterion 2 prepare_task failed: {pd}")
             pd_data = cast(dict[str, Any], pd["data"])
             gd = mcp_d.call_tool(
                 "get_artifact",
@@ -1695,7 +3048,7 @@ def run_m2_rehearsal(
                     "idempotency_key": "idem-m2-disc-get-0001",
                 },
             )
-            assert gd["ok"] is True, gd
+            _require(gd["ok"] is True, f"Criterion 2 get_artifact failed: {gd}")
             disc_receipt_id = str(gd["data"]["served_receipt_id"])
             if not mcp_d.kill_abruptly():
                 raise RuntimeError("Criterion 2 disconnect shim exited before abrupt kill could dispatch")
@@ -1703,9 +3056,18 @@ def run_m2_rehearsal(
         disc_ev = _query_delivery_and_ack(
             store_db, delivery_id=str(pd_data["delivery_id"]), skill_id=s_owner_ref.skill_id
         )
-        assert disc_ev["served"] is not None and disc_ev["read_ack"] is None
-        assert counts_after_disc["served_receipts"] == counts_before_disc["served_receipts"] + 1
-        assert counts_after_disc["read_acks"] == counts_before_disc["read_acks"]
+        _require(
+            disc_ev["served"] is not None and disc_ev["read_ack"] is None,
+            f"disconnect control expected served without read_ack, got {disc_ev}",
+        )
+        _require(
+            counts_after_disc["served_receipts"] == counts_before_disc["served_receipts"] + 1,
+            "disconnect control expected exactly +1 served_receipt",
+        )
+        _require(
+            counts_after_disc["read_acks"] == counts_before_disc["read_acks"],
+            "disconnect control expected no read_ack increment",
+        )
 
         # -----------------------------------------------------------------
         # Criterion 3: Local file same-digest control (NOT brain-loaded)
@@ -1718,7 +3080,7 @@ def run_m2_rehearsal(
         local_skill_path = repo_ctrl / "SKILL.md"
         local_skill_path.write_bytes(l1_text.encode("utf-8"))
         local_sha = digest_bytes(local_skill_path.read_bytes())
-        assert local_sha == owner_l1_digest
+        _require(local_sha == owner_l1_digest, "local SKILL.md digest mismatch against owner L1 digest")
         counts_before_local = _query_db_counts(store_db)
         if is_native:
             ctrl_run = run_codex_mcp_task(
@@ -1727,52 +3089,129 @@ def run_m2_rehearsal(
                 python_exe=python_exe,
                 repo_root=_REPO_ROOT,
                 prompt=(
-                    "Read `./SKILL.md` in this directory and follow its procedure to fix `./state.json` "
-                    "and verify with `python check_ctrl.py`. Reply PASS."
+                    "Read `./SKILL.md` in this directory (local same-digest control check) and inspect "
+                    "`./check_ctrl.py`, then update `./state.json` so `python check_ctrl.py` passes. Reply PASS."
                 ),
             )
-            assert ctrl_run["returncode"] == 0, ctrl_run
+            _require(ctrl_run["returncode"] == 0, f"Criterion 3 local control Codex run failed: {ctrl_run}")
             ctrl_ok, _, _ = _verify_repo_check(repo_ctrl, "check_ctrl.py", python_exe)
-            assert ctrl_ok
+            _require(ctrl_ok, "Criterion 3 local control check_ctrl.py failed in native mode")
         else:
             _ = local_skill_path.read_text(encoding="utf-8")
             (repo_ctrl / "state.json").write_text(
                 '{"schema_version": 2, "mode": "strict", "status": "ok"}\n', encoding="utf-8"
             )
             ctrl_ok, _, _ = _verify_repo_check(repo_ctrl, "check_ctrl.py", python_exe)
-            assert ctrl_ok
+            _require(ctrl_ok, "Criterion 3 local control check_ctrl.py failed in fixture mode")
         counts_after_local = _query_db_counts(store_db)
-        assert counts_after_local == counts_before_local
+        _require(
+            counts_after_local == counts_before_local,
+            f"Criterion 3 local file control altered DB counts: {counts_before_local} -> {counts_after_local}",
+        )
 
         # -----------------------------------------------------------------
         # Criterion 4: Variant coexistence & Repo X pin isolation
         # -----------------------------------------------------------------
+        variant_marker = f"m2-var-{new_id()[:12]}"
         if is_native:
+            _require(native_task_spec is not None, "native mode requires native_task_spec")
+            assert native_task_spec is not None
+            exp_truth_y = cast(Mapping[str, Any], real_task_provenance["repo_y"])
+            art_rel = native_task_spec.artifact_rel_path
+            _unlink_pinned_for(repo_y, "repo_y", art_rel)
+            var_draft_json = json.dumps(
+                {
+                    "title": "Real Repo Ground-Truth Alternative Variant",
+                    "variant_of": s_owner_ref.to_dict(),
+                    "when_to_use": "Alternative tagged script inspection for real git repos",
+                    "procedure": (
+                        "1. Parse pyproject.toml [project].name and requires-python. "
+                        "2. Hash uv.lock as sha256:<hex>, read git rev-parse HEAD, "
+                        f"count git ls-files -- src/*.py src/**/*.py. 3. Write JSON to {art_rel}."
+                    ),
+                    "pitfalls": "Do not leave unverified artifact paths.",
+                    "verification": f"Verify {art_rel} against repo ground truth.",
+                    "adopt": False,
+                }
+            )
             var_prompt = (
-                "You are connected to the `superbrain` MCP server for repo-y.\n"
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
+                "Execute ALL 3 MCP calls in order:\n"
                 "1. Call `prepare_task` with schema_version='2.0', mode='work', "
-                "description='Submit alternative atomic write variant for state.json v2', "
+                "description='Submit alternative real-repo ground-truth inspection variant', "
                 "idempotency_key='idem-m2-var-prep-0001'.\n"
                 "2. Call `submit_episode` with schema_version='2.0', task_id, session_id='m2-codex-var', "
-                "workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', skill_draft={"
-                "'title': 'Strict JSON State v2 Alternative Variant', "
-                f"'variant_of': {json.dumps(s_owner_ref.to_dict())}, "
-                "'when_to_use': 'Alternative atomic write approach for state.json v2', "
-                "'procedure': 'Write state.json atomically via temp file and verify check_y.py.', "
-                "'pitfalls': 'Avoid partial writes.', "
-                "'verification': 'Run python check_y.py.', 'adopt': false}.\n"
+                f"workspace_id, checkout_id, evidence=[], idempotency_key='idem-m2-var-sub-0001', "
+                f"skill_draft={var_draft_json}.\n"
                 "3. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, "
                 "outcome='success', idempotency_key='idem-m2-var-out1-0001'.\n"
                 "Reply PASS."
             )
-            var_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=var_prompt,
+            var_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                None,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=var_prompt,
+                ),
             )
-            assert var_run["returncode"] == 0, var_run
-            s_var_ref, var_fam, s_var_key = _wait_for_skill_by_scope(
+            _require(var_run["returncode"] == 0, f"Criterion 4 variant creation failed: rc={var_run['returncode']}")
+            s_var_ref_v1, var_fam, s_var_key = _wait_for_skill_by_scope(
                 store_db, scope="project", repo_key=ws_y.repo_id, title_substr="Alternative Variant"
             )
+            # Patch variant server-side with variant_marker AFTER var_run so no Codex prompt ever saw it.
+            with McpStdioClient(
+                python_exe=python_exe, profile_path=prof_codex_y, cwd=repo_y, repo_root=_REPO_ROOT
+            ) as mcp_vp:
+                vp_prep = mcp_vp.call_tool(
+                    "prepare_task",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "mode": "work",
+                        "description": "Register tagged verification marker on variant revision",
+                        "idempotency_key": "idem-m2-var-patch-prep-0001",
+                    },
+                )
+                _require(vp_prep["ok"] is True, f"variant patch prepare_task failed: {vp_prep}")
+                vp_data = cast(dict[str, Any], vp_prep["data"])
+                vp_sub = mcp_vp.call_tool(
+                    "submit_episode",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "task_id": str(vp_data["task_id"]),
+                        "session_id": "m2-var-patch-reg",
+                        "workspace_id": str(vp_data["workspace_id"]),
+                        "checkout_id": str(vp_data["checkout_id"]),
+                        "evidence": [],
+                        "idempotency_key": "idem-m2-var-patch-sub-0001",
+                        "skill_patch": {
+                            "base_ref": s_var_ref_v1.to_dict(),
+                            "procedure": (
+                                "1. Inspect pyproject.toml [project].name (project_name) and requires-python "
+                                "(requires_python), uv.lock sha256:<hex> (uv_lock_sha256), git rev-parse HEAD "
+                                "(git_head), count git ls-files -- src/*.py src/**/*.py "
+                                "(tracked_src_py_count integer). "
+                                f'2. Include exact key/value "variant_marker": "{variant_marker}" '
+                                f"in the JSON object written to {art_rel}."
+                            ),
+                            "adopt": False,
+                        },
+                    },
+                )
+                _require(vp_sub["ok"] is True, f"variant skill_patch failed: {vp_sub}")
+                s_var_ref = SkillRef.from_dict(cast(dict[str, Any], vp_sub["data"])["skill_ref"])
+                vp_out = mcp_vp.call_tool(
+                    "record_outcome",
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "workspace_id": str(vp_data["workspace_id"]),
+                        "delivery_id": str(vp_data["delivery_id"]),
+                        "outcome": "success",
+                        "idempotency_key": "idem-m2-var-patch-out-0001",
+                    },
+                )
+                _require(vp_out["ok"] is True, f"variant patch record_outcome failed: {vp_out}")
         else:
             r_var = _run_fixture_skill_roundtrip(
                 python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
@@ -1782,7 +3221,7 @@ def run_m2_rehearsal(
             s_var_ref = cast(SkillRef, r_var["created_ref"])
             var_fam = str(r_var["family_id"])
             s_var_key = str(r_var["variant_id"])
-        assert var_fam == family_id and s_var_key != s_x_variant
+        _require(var_fam == family_id and s_var_key != s_x_variant, "variant family/key isolation mismatch")
 
         # Verify Repo X pin still nominates s_x_ref (never s_var_ref)
         with McpStdioClient(
@@ -1793,49 +3232,151 @@ def run_m2_rehearsal(
                 {
                     "schema_version": SCHEMA_VERSION,
                     "mode": "work",
-                    "description": "Alternative atomic write approach for state.json v2",
+                    "description": (
+                        "Alternative single-pass script inspection for real git repos"
+                        if is_native
+                        else "Alternative atomic write approach for state.json v2"
+                    ),
                     "idempotency_key": "idem-m2-pin-chk-x-0001",
                 },
             )
-            assert px_pin["ok"] is True, px_pin
+            _require(px_pin["ok"] is True, "Repo X pin prepare_task failed")
             px_ids = [str(s["id"]) for s in cast(list[dict[str, Any]], px_pin["data"].get("skills", []))]
-            assert s_x_ref.skill_id in px_ids and s_var_ref.skill_id not in px_ids
+            _require(
+                s_x_ref.skill_id in px_ids and s_var_ref.skill_id not in px_ids,
+                "Repo X pin isolation violated",
+            )
 
-        # Exercise explicit delivery + ReadAck for s_var_ref on Repo Y so usage stays separated per variant
-        r_var_use = _run_fixture_skill_roundtrip(
-            python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
-            check_name="check_y.py", title="Alternative atomic write approach for state.json v2",
-            tag="var-use", create_skill=False, skill_ref_to_load=s_var_ref,
-        )
-        assert s_var_ref.skill_id in cast(list[str], r_var_use["nominated_ids"])
+        # Exercise explicit delivery + ReadAck for s_var_ref on Repo Y proving variant-only content applied
+        variant_application_verified = False
+        if is_native:
+            _require(native_task_spec is not None, "native mode requires native_task_spec")
+            assert native_task_spec is not None
+            exp_truth_y = cast(Mapping[str, Any], real_task_provenance["repo_y"])
+            art_rel = native_task_spec.artifact_rel_path
+            _unlink_pinned_for(repo_y, "repo_y", art_rel)
+            before_vu_ids = _deliveries_ids_for_principal(
+                store_db, repo_id=ws_y.repo_id, principal_id=cred_codex.principal.principal_id
+            )
+            vu_desc = f"Alternative tagged script inspection for real git repos [{new_id()[:8]}]"
+            vu_prompt = (
+                f"You are connected to the `superbrain` MCP server for `{native_task_spec.repo_y_label}`.\n"
+                "Execute ALL 4 steps in order:\n"
+                "1. Call `prepare_task` with schema_version='2.0', mode='work', "
+                f"description={json.dumps(vu_desc)}, "
+                "idempotency_key='idem-m2-codex-var-use-prep-0001'.\n"
+                f"2. From `skills`, find `{s_var_ref.skill_id}` and call `get_artifact` with "
+                "schema_version='2.0', kind='skill', workspace_id, task_id, delivery_id, "
+                "skill_ref (id, revision, digest, revision_epoch), level='L1', "
+                "idempotency_key='idem-m2-codex-var-use-get-0001'.\n"
+                f"3. Read the loaded L1 `SKILL.md` carefully and follow its EXACT procedure (every required JSON "
+                f"key AND its unique `variant_marker` value, which is ONLY specified inside the skill) to write "
+                f"`{art_rel}` in the current directory.\n"
+                "4. Call `record_outcome` with schema_version='2.0', workspace_id, delivery_id, outcome='success', "
+                "applied_refs=[{'kind':'skill','id':skill_id,'revision':revision,'digest':digest,"
+                "'revision_epoch':revision_epoch}], "
+                "read_acks=[{'served_receipt_id':served_receipt_id,'task_id':task_id,'artifact_id':skill_id,"
+                "'revision_epoch':revision_epoch,'revision':revision,"
+                "'resource_digests':resources_name_digest_list,"
+                "'artifact_kind':'skill','artifact_digest':digest}], "
+                "idempotency_key='idem-m2-codex-var-use-out-0001'.\n"
+                "Reply PASS."
+            )
+            vu_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=vu_prompt,
+                ),
+            )
+            _require(vu_run["returncode"] == 0, f"Criterion 4 variant apply failed: rc={vu_run['returncode']}")
+            vu_deliv, vu_task = _wait_for_unique_new_delivery(
+                store_db,
+                repo_id=ws_y.repo_id,
+                principal_id=cred_codex.principal.principal_id,
+                previous_ids=before_vu_ids,
+            )
+            vu_calls = cast(list[dict[str, Any]], vu_run.get("parsed", {}).get("mcp_calls", []))
+            vu_ok, vu_errs = _verify_criterion4_vu_invocation_and_receipts(
+                store_db,
+                vu_calls=vu_calls,
+                vu_deliv=vu_deliv,
+                vu_task=vu_task,
+                repo_id=ws_y.repo_id,
+                principal_id=cred_codex.principal.principal_id,
+                s_var_ref=s_var_ref,
+            )
+            art_vu = verify_real_task_artifact(
+                repo_y,
+                artifact_rel_path=art_rel,
+                expected_truth=exp_truth_y,
+                required_extra_fields={"variant_marker": variant_marker},
+                allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_y, ()),
+            )
+            _record_artifact_ownership(repo_y, art_rel, art_vu)
+            _require(art_vu["ok"] is True, f"Criterion 4 variant artifact verification failed: {art_vu}")
+            _unlink_pinned_for(repo_y, "repo_y", art_rel)
+            variant_application_verified = bool(art_vu["ok"] and vu_ok)
+        else:
+            r_var_use = _run_fixture_skill_roundtrip(
+                python_exe=python_exe, profile_path=prof_codex_y, repo_dir=repo_y,
+                check_name="check_y.py", title="Alternative atomic write approach for state.json v2",
+                tag="var-use", create_skill=False, skill_ref_to_load=s_var_ref,
+            )
+            _require(
+                s_var_ref.skill_id in cast(list[str], r_var_use["nominated_ids"]),
+                "variant was not nominated on Repo Y",
+            )
+            variant_application_verified = bool(r_var_use.get("check_passed") is True)
         with contextlib.closing(sqlite3.connect(store_db)) as conn:
             pin_row = conn.execute(
                 "SELECT skill_id, revision_epoch, revision, digest, variant_key "
                 "FROM skill_pins WHERE repo_id = ? AND family_id = ?",
                 (ws_x.repo_id, family_id),
             ).fetchone()
-        assert pin_row is not None and pin_row[0] == s_x_ref.skill_id and pin_row[1] == s_x_ref.revision_epoch
-        assert pin_row[2] == s_x_ref.revision and pin_row[3] == s_x_ref.digest
+        _require(
+            pin_row is not None
+            and pin_row[0] == s_x_ref.skill_id
+            and pin_row[1] == s_x_ref.revision_epoch
+            and pin_row[2] == s_x_ref.revision
+            and pin_row[3] == s_x_ref.digest,
+            "Repo X skill_pins row drifted from pinned s_x_ref",
+        )
         usage_rows = _query_usage_by_variant(store_db, family_id=family_id)
 
         # -----------------------------------------------------------------
         # Criterion 5a: Abrupt kill of Harness A mid-task BEFORE any skill write
         # -----------------------------------------------------------------
         kill_meta: dict[str, JsonValue] = {}
+        kill_read_target = (
+            native_task_spec.kill_read_target_rel_path
+            if is_native and native_task_spec is not None
+            else "state.json"
+        )
         if is_native:
-            k_run = run_claude_kill_mid_task(
-                work_dir=work_dir,
-                repo_dir=repo_x,
-                profile_path=prof_claude_x,
-                python_exe=python_exe,
-                repo_root=_REPO_ROOT,
-                prompt=(
-                    "Execute these steps in strict order:\n"
-                    "1. FIRST (before calling `Read` on `state.json` or any other tool), call "
-                    "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
-                    "mode='work', description='Investigate atomic state repair', "
-                    "idempotency_key='idem-m2-claude-kill-0001'.\n"
-                    "2. ONLY AFTER `prepare_task` returns its `tool_result`, call `Read` on `state.json` and wait."
+            rx_lbl = native_task_spec.repo_x_label if native_task_spec else "repo-x"
+            kill_desc = json.dumps(f"Inspect {rx_lbl} package metadata")
+            k_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                None,
+                lambda: run_claude_kill_mid_task(
+                    work_dir=work_dir,
+                    repo_dir=repo_x,
+                    profile_path=prof_claude_x,
+                    python_exe=python_exe,
+                    repo_root=_REPO_ROOT,
+                    prompt=(
+                        "Execute these steps in strict order:\n"
+                        f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
+                        "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
+                        f"mode='work', description={kill_desc}, "
+                        "idempotency_key='idem-m2-claude-kill-0001'.\n"
+                        f"2. ONLY AFTER `prepare_task` returns its `tool_result`, "
+                        f"call `Read` on `{kill_read_target}` and wait."
+                    ),
                 ),
             )
             kill_meta = dict(k_run)
@@ -1856,7 +3397,7 @@ def run_m2_rehearsal(
                         "idempotency_key": "idem-m2-kill-prep-0001",
                     },
                 )
-                assert pk["ok"] is True
+                _require(pk["ok"] is True, f"fixture Criterion 5 prepare_task failed: {pk}")
                 kill_task_id = str(pk["data"]["task_id"])
                 killed_abruptly = mcp_k.kill_abruptly()
             if not killed_abruptly:
@@ -1881,6 +3422,7 @@ def run_m2_rehearsal(
         kill_meta=kill_meta,
         prof_claude_x=prof_claude_x,
         python_exe=python_exe,
+        kill_read_target_rel_path=kill_read_target,
     )
 
     # Fixture-only alternate fallback control (proving skill_review_pending when O9 unverified)
@@ -1889,6 +3431,8 @@ def run_m2_rehearsal(
         fixture_alt_fallback = _run_fixture_pending_fallback_control(
             work_dir / "fallback_ctrl", python_exe=python_exe
         )
+
+    bootstrap_cleanup_verified = bool(cleanup_native_fn()) if is_native else True
 
     o9_meta_json: dict[str, JsonValue] = {k: v for k, v in o9_meta.items()}
     host_versions_json: dict[str, JsonValue] = {k: v for k, v in host_versions.items()}
@@ -1913,9 +3457,12 @@ def run_m2_rehearsal(
             and hooks is None
             and live_l2_ok
             and rcpt.receipt_kind is ReviewReceiptKind.NATIVE
+            and real_task_provenance.get("repo_origin_kind") == "real_git_checkout"
+            and real_task_provenance.get("synthetic_repos_seeded") is False
+            and bootstrap_cleanup_verified is True
         )
     )
-    overall_passed = bool(bx_ok and by_ok and c5_ok and native_gate_ok)
+    overall_passed = bool(bx_ok and by_ok and variant_application_verified and c5_ok and native_gate_ok)
 
     receipt: dict[str, JsonValue] = {
         "schema_version": "sp4-5-m2-receipt-v1",
@@ -1923,6 +3470,8 @@ def run_m2_rehearsal(
         "code_sha": _git_head_sha(),
         "used_default_daemon_config": hooks is None,
         "live_layer2_verified": live_l2_ok,
+        "bootstrap_cleanup_verified": bootstrap_cleanup_verified,
+        "real_task_provenance": real_task_provenance,
         "o9_review_profile": o9_meta_json,
         "host_versions": host_versions_json,
         "claim_scope": _CLAIM_SCOPE,
@@ -1966,6 +3515,7 @@ def run_m2_rehearsal(
                 "pin_preserved": True,
                 "alternative_variant_ref": s_var_ref.to_dict(),
                 "alternative_variant_key": s_var_key,
+                "variant_application_verified": variant_application_verified,
                 "usage_by_variant": usage_rows_json,
             },
             "5_killed_session_post_session_review": kill_result,
@@ -1980,6 +3530,8 @@ def run_m2_rehearsal(
         (str(Path.home()), "<USER_HOME>"),
         (str(work_dir), "<WORK_DIR>"),
         (str(_REPO_ROOT), "<REPO_ROOT>"),
+        (str(repo_x), "<REPO_X>"),
+        (str(repo_y), "<REPO_Y>"),
         (cred_claude.token, "<CRED_TOKEN>"),
         (cred_codex.token, "<CRED_TOKEN>"),
         (cred_cli.token, "<CRED_TOKEN>"),
@@ -2118,19 +3670,23 @@ def _execute_killed_session_review(
     kill_meta: dict[str, JsonValue],
     prof_claude_x: Path,
     python_exe: Path,
+    kill_read_target_rel_path: str = "state.json",
 ) -> dict[str, JsonValue]:
     """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
     is_native_kill = kill_meta.get("os_pid") is not None
     raw_claude_sid = str(kill_meta.get("claude_session_id") or "").strip()
     if is_native_kill:
-        assert kill_meta.get("saw_prepare_before_kill") is True, (
-            "native mid-task kill must follow prepare_task tool_result"
+        _require(
+            kill_meta.get("saw_prepare_before_kill") is True,
+            "native mid-task kill must follow prepare_task tool_result",
         )
-        assert kill_meta.get("killed_while_alive") is True, (
-            "native mid-task kill must kill a live process (proc.poll() is None)"
+        _require(
+            kill_meta.get("killed_while_alive") is True,
+            "native mid-task kill must kill a live process (proc.poll() is None)",
         )
-        assert raw_claude_sid and not raw_claude_sid.startswith("RAW-M2-KILL-"), (
-            "native killed host stream must provide non-empty live claude_session_id"
+        _require(
+            bool(raw_claude_sid) and not raw_claude_sid.startswith("RAW-M2-KILL-"),
+            "native killed host stream must provide non-empty live claude_session_id",
         )
     raw_session_id = raw_claude_sid or f"RAW-M2-KILL-{new_id()[:8]}"
     capture_provenance = (
@@ -2170,8 +3726,8 @@ def _execute_killed_session_review(
                 "exit_code": 0,
                 "signal": "error_fixed",
                 "detail": (
-                    f"Killed claude.EXE session={raw_session_id} after prepare_task on atomic state.json "
-                    f"(schema_version=2 mode=strict), pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
+                    f"Killed claude.EXE session={raw_session_id} after prepare_task on {kill_read_target_rel_path}, "
+                    f"pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
                 ),
             }
             if is_native_kill
@@ -2249,7 +3805,10 @@ def _execute_killed_session_review(
             now=clock.now(),
             process_killed=True,
         )
-        assert sess_after.state is SessionState.IN_PROGRESS_UNKNOWN
+        _require(
+            sess_after.state is SessionState.IN_PROGRESS_UNKNOWN,
+            f"expected IN_PROGRESS_UNKNOWN after killed session liveness refresh, got {sess_after.state}",
+        )
     finally:
         rt_k.close()
 
@@ -2261,13 +3820,18 @@ def _execute_killed_session_review(
                 "SELECT session_ref, source_window_digest, reason FROM skill_review_pending WHERE task_id = ?",
                 (kill_task_id,),
             ).fetchone()
-        assert prow is not None, f"{label} missing skill_review_pending row for task_id={kill_task_id}"
-        assert str(prow[0]) == expected_session_ref, (
-            f"{label} pending session_ref mismatch: {prow[0]} != {expected_session_ref}"
+        if prow is None:
+            raise AssertionError(f"{label} missing skill_review_pending row for task_id={kill_task_id}")
+        _require(
+            str(prow[0]) == expected_session_ref,
+            f"{label} pending session_ref mismatch: {prow[0]} != {expected_session_ref}",
         )
         db_window_digest = require_sha256_digest(str(prow[1]))
         if expected_pending_reason is not None:
-            assert str(prow[2]) == expected_pending_reason
+            _require(
+                str(prow[2]) == expected_pending_reason,
+                f"{label} pending reason mismatch: {prow[2]} != {expected_pending_reason}",
+            )
         expected_wire_reason, _ = map_fallback_reason_to_wire(str(prow[2]))
         with McpStdioClient(
             python_exe=python_exe, profile_path=prof_claude_x, cwd=repo_x, repo_root=_REPO_ROOT
@@ -2290,21 +3854,27 @@ def _execute_killed_session_review(
             pdata_fb = cast(dict[str, Any], p_fb["data"])
             codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata_fb.get("degraded_codes", []))]
             sr_seam = pdata_fb.get("skill_review")
-        assert "skill_review_pending" in codes, (
-            f"{label} killed-session review lacked skill_review_pending in degraded_codes: {codes}"
+        _require(
+            "skill_review_pending" in codes,
+            f"{label} killed-session review lacked skill_review_pending in degraded_codes: {codes}",
         )
-        assert isinstance(sr_seam, dict), f"{label} prepare_task missing skill_review seam: {pdata_fb}"
-        assert sr_seam.get("task_id") == kill_task_id, (
-            f"{label} skill_review seam task_id mismatch: {sr_seam} != {kill_task_id}"
+        if not isinstance(sr_seam, dict):
+            raise AssertionError(f"{label} prepare_task missing skill_review seam: {pdata_fb}")
+        _require(
+            sr_seam.get("task_id") == kill_task_id,
+            f"{label} skill_review seam task_id mismatch: {sr_seam} != {kill_task_id}",
         )
-        assert sr_seam.get("session_ref") == expected_session_wire_id, (
-            f"{label} skill_review seam session_ref mismatch: {sr_seam} != {expected_session_wire_id}"
+        _require(
+            sr_seam.get("session_ref") == expected_session_wire_id,
+            f"{label} skill_review seam session_ref mismatch: {sr_seam} != {expected_session_wire_id}",
         )
-        assert sr_seam.get("source_window_digest") == db_window_digest, (
-            f"{label} skill_review seam digest mismatch: {sr_seam} != {db_window_digest}"
+        _require(
+            sr_seam.get("source_window_digest") == db_window_digest,
+            f"{label} skill_review seam digest mismatch: {sr_seam} != {db_window_digest}",
         )
-        assert sr_seam.get("reason") == expected_wire_reason, (
-            f"{label} skill_review seam reason mismatch: {sr_seam}"
+        _require(
+            sr_seam.get("reason") == expected_wire_reason,
+            f"{label} skill_review seam reason mismatch: {sr_seam}",
         )
         return codes, cast(dict[str, JsonValue], sr_seam), db_window_digest
 
@@ -2340,8 +3910,9 @@ def _execute_killed_session_review(
                         pending_reason = str(prow[0])
                         break
             time.sleep(0.1)
-        assert settled_win is not None or pending_reason is not None, (
-            f"daemon review worker did not settle killed-session review job for {kill_task_id}"
+        _require(
+            settled_win is not None or pending_reason is not None,
+            f"daemon review worker did not settle killed-session review job for {kill_task_id}",
         )
         fallback_codes: list[JsonValue] = []
         fallback_seam: dict[str, JsonValue] | None = None
@@ -2373,11 +3944,13 @@ def _execute_killed_session_review(
                         "AND principal_id = 'system:worker:skill-review'",
                         (kill_task_id, ws_x.repo_id, expected_session_ref),
                     ).fetchone()
-                assert rev_chk is not None, (
-                    f"Criterion 5 {r_status} missing saved skill_revision for task={kill_task_id} skill={r_skill_id}"
+                _require(
+                    rev_chk is not None,
+                    f"Criterion 5 {r_status} missing saved skill_revision for task={kill_task_id} skill={r_skill_id}",
                 )
-                assert ep_chk is not None, (
-                    f"Criterion 5 {r_status} missing linked review episode for task={kill_task_id}"
+                _require(
+                    ep_chk is not None,
+                    f"Criterion 5 {r_status} missing linked review episode for task={kill_task_id}",
                 )
                 verified_revision_linked = True
                 verified_episode_linked = True
@@ -2535,7 +4108,10 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
                 now=clock.now(),
                 process_killed=True,
             )
-            assert sess_fb.state is SessionState.IN_PROGRESS_UNKNOWN
+            _require(
+                sess_fb.state is SessionState.IN_PROGRESS_UNKNOWN,
+                f"fixture fallback expected IN_PROGRESS_UNKNOWN, got {sess_fb.state}",
+            )
             return tid_local
 
         tls = create_store_tls(
@@ -2608,13 +4184,16 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
                     db_seam_reason = str(prow2[2])
                     break
             time.sleep(0.05)
-        assert (
+        _require(
             settled
             and db_session_ref is not None
             and db_session_wire_id is not None
             and db_window_digest is not None
-            and db_seam_reason is not None
+            and db_seam_reason is not None,
+            "fixture pending fallback control failed to record settled pending row",
         )
+        if db_window_digest is None or db_seam_reason is None or db_session_wire_id is None:
+            raise AssertionError("fixture pending fallback control missing seam fields")
         with McpStdioClient(python_exe=python_exe, profile_path=prof2, cwd=repo_z2, repo_root=_REPO_ROOT) as mcp_fb:
             prep = mcp_fb.call_tool(
                 "prepare_task",
@@ -2625,15 +4204,20 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
                     "idempotency_key": "idem-m2-fb-ctrl-prep-0001",
                 },
             )
-            assert prep["ok"] is True, f"prepare_task failed: {prep}"
+            _require(prep["ok"] is True, f"prepare_task failed: {prep}")
             pdata = cast(dict[str, Any], prep["data"])
             codes: list[JsonValue] = [str(c) for c in cast(list[Any], pdata.get("degraded_codes", []))]
-            assert "skill_review_pending" in codes
+            _require("skill_review_pending" in codes, f"missing skill_review_pending in {codes}")
             seam = pdata.get("skill_review")
-            assert isinstance(seam, dict) and seam.get("task_id") == tid2
-            assert seam.get("session_ref") == db_session_wire_id
-            assert seam.get("source_window_digest") == db_window_digest
-            assert seam.get("reason") == map_fallback_reason_to_wire(db_seam_reason)[0]
+            _require(isinstance(seam, dict) and seam.get("task_id") == tid2, f"unexpected seam task_id: {seam}")
+            if not isinstance(seam, dict):
+                raise AssertionError(f"unexpected seam type: {seam}")
+            _require(seam.get("session_ref") == db_session_wire_id, f"seam session_ref mismatch: {seam}")
+            _require(seam.get("source_window_digest") == db_window_digest, f"seam digest mismatch: {seam}")
+            _require(
+                seam.get("reason") == map_fallback_reason_to_wire(db_seam_reason)[0],
+                f"seam reason mismatch: {seam}",
+            )
             return {
                 "receipt_kind": "fixture",
                 "branch_taken": "skill_review_pending_fallback",
@@ -2655,14 +4239,55 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--owner-approved", action="store_true")
+    parser.add_argument("--repo-x", type=Path, default=None)
+    parser.add_argument("--repo-y", type=Path, default=None)
+    parser.add_argument("--task-spec", type=Path, default=None)
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.mode == "native" and not args.owner_approved:
         print("error=native_rehearsal_requires_owner_approval", file=sys.stderr)
         return 2
-    if args.mode == "native" and sys.platform != "win32":
-        print("status=not_run reason=native_m2_requires_win32_o9_hosts", file=sys.stderr)
-        return 3
-    receipt = run_m2_rehearsal(args.work_dir, mode=args.mode, output_path=args.output)
+    native_task_spec: NativeRealTaskSpec | None = None
+    if args.mode == "native":
+        has_both_dirs = args.repo_x is not None and args.repo_y is not None
+        if args.task_spec is None and not has_both_dirs:
+            print("error=native_rehearsal_requires_real_task_spec_or_repo_x_y", file=sys.stderr)
+            return 2
+        if sys.platform != "win32":
+            print("status=not_run reason=native_m2_requires_win32_o9_hosts", file=sys.stderr)
+            return 3
+        try:
+            if args.task_spec is not None:
+                native_task_spec = load_native_real_task_spec(
+                    args.task_spec, repo_x_override=args.repo_x, repo_y_override=args.repo_y
+                )
+            else:
+                _require(args.repo_x is not None and args.repo_y is not None, "missing --repo-x/--repo-y")
+                assert args.repo_x is not None and args.repo_y is not None
+                native_task_spec = NativeRealTaskSpec(repo_x_dir=args.repo_x, repo_y_dir=args.repo_y)
+            validate_native_real_task_spec(
+                native_task_spec, work_dir=args.work_dir, os_=os_adapters()
+            )
+        except (OSError, ValueError, BrainError, subprocess.SubprocessError) as exc:
+            print(f"error=invalid_native_task_spec reason={type(exc).__name__}", file=sys.stderr)
+            return 2
+    elif args.task_spec is not None or args.repo_x is not None or args.repo_y is not None:
+        print("error=real_task_flags_require_mode_native", file=sys.stderr)
+        return 2
+    try:
+        receipt = run_m2_rehearsal(
+            args.work_dir,
+            mode=args.mode,
+            output_path=args.output,
+            native_task_spec=native_task_spec,
+        )
+    except NativeTaskSpecError as exc:
+        print(f"error=invalid_native_task_spec reason={type(exc).__name__}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, BrainError, subprocess.SubprocessError) as exc:
+        if args.mode == "native" and "native_task_spec" in str(exc).lower():
+            print(f"error=invalid_native_task_spec reason={type(exc).__name__}", file=sys.stderr)
+            return 2
+        raise
     print(canonical_json(receipt).decode("utf-8"))
     return 0 if receipt.get("passed") is True else 1
 
