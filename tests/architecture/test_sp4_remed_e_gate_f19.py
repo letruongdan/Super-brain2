@@ -257,3 +257,25 @@ def test_partition_files_and_run_gate_explicit_shards_contracts(
     assert len(p_calls_omit) == 1
     assert p_calls_omit[0]["kw"].get("shards") in (None, 4)
     assert exec_omit == [2]
+
+    # 5. Discriminating shards=1 serial-split bypass oracle (kills m4a unconditional split_serial mutant):
+    #    sp2_5 has heavy weight 90,483 and serial weight 108,500; with shards=1 it has ser_cost=0 (placed AFTER
+    #    i4_r3=139,102 & sp4_promo=97,015 into bucket 1), whereas unconditional split_serial gives 90,483+108,500=
+    #    198,983 (sorting first into bucket 0 alone).
+    m4a_ids = [
+        "tests/integration/test_i4_r3_remediation.py::t1",
+        "tests/integration/test_sp4_skill_promotion.py::t1",
+        (
+            "tests/integration/test_sp2_5_production_wiring.py::"
+            "test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end"
+        ),
+        "tests/integration/test_sp2_5_production_wiring.py::test_par",
+    ]
+    b1_m4a = [cast(Any, gate.partition_files)(m4a_ids, (i, 2), shards=1) for i in range(2)]
+    assert b1_m4a == [
+        ["tests/integration/test_i4_r3_remediation.py"],
+        [
+            "tests/integration/test_sp2_5_production_wiring.py",
+            "tests/integration/test_sp4_skill_promotion.py",
+        ],
+    ], f"shards=1 did not bypass split_serial(collected_ids): got {b1_m4a}"
