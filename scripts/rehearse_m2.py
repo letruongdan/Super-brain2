@@ -811,8 +811,10 @@ def _unlink_pinned_repo_artifact(
     expected_head: str | None = None,
     expected_tree: str | None = None,
     expected_root_identity: str | None = None,
+    expected_digest: str | None = None,
+    enforce_ownership: bool = False,
 ) -> None:
-    """Unlink ``artifact_rel_path`` only after re-validating baseline, root, ancestors, and target on every retry."""
+    """Unlink ``artifact_rel_path`` only after re-validating baseline, root, ownership, and target on every retry."""
     def _op() -> None:
         if expected_head is not None or expected_tree is not None or expected_root_identity is not None:
             verify_repo_baseline_pinned(
@@ -831,6 +833,15 @@ def _unlink_pinned_repo_artifact(
             expected_root_identity=expected_root_identity,
         )
         if target.exists():
+            if not target.is_file():
+                raise NativeTaskSpecError(f"{role} non-file at artifact path {artifact_rel_path}")
+            if enforce_ownership:
+                if expected_digest is None:
+                    raise NativeTaskSpecError(f"{role} unexpected unowned file at {artifact_rel_path}")
+                if digest_bytes(target.read_bytes()) != expected_digest:
+                    raise NativeTaskSpecError(
+                        f"{role} artifact modified outside run before unlink: {artifact_rel_path}"
+                    )
             target.unlink(missing_ok=True)
 
     _retry_fs_op(_op)
@@ -911,7 +922,7 @@ def _apply_native_bootstrap_with_journal(
     repo_baselines: Mapping[str, Mapping[str, str]],
     task_artifacts: Sequence[tuple[Path, str]],
     expected_root_identities: Mapping[str, str] | None = None,
-    written_hashes: dict[tuple[Path, str], str] | None = None,
+    written_hashes: dict[tuple[Path, str], str | None] | None = None,
     journal_state: dict[str, JsonValue] | None = None,
 ) -> tuple[dict[Path, list[str]], dict[str, JsonValue]]:
     """Write temporary harness configs into real checkouts with atomic journal + per-write revalidation."""
@@ -1024,12 +1035,12 @@ def _apply_native_bootstrap_with_journal(
             _, target_after = _resolve_repo_relative_path(
                 resolved_repo, rel_p, field_name="bootstrap_target", os_=os_, expected_root_identity=rid
             )
-            if written_hashes is not None:
-                written_hashes[(repo_d, rel_p)] = digest_bytes(raw)
             target_after.write_bytes(raw)
             _resolve_repo_relative_path(
                 resolved_repo, rel_p, field_name="bootstrap_target", os_=os_, expected_root_identity=rid
             )
+            if written_hashes is not None:
+                written_hashes[(repo_d, rel_p)] = digest_bytes(raw)
 
         _retry_fs_op(_write_target)
 
@@ -1045,6 +1056,8 @@ def _apply_native_bootstrap_with_journal(
             orig_stamp = stamp_path.read_bytes() if stamp_path.exists() and stamp_path.is_file() else None
             orig_sha = digest_bytes(orig_stamp) if orig_stamp is not None else None
             backups[key] = (orig_stamp, orig_sha)
+            if written_hashes is not None:
+                written_hashes[(pdir, stamp_rel)] = orig_sha
             if orig_stamp is not None or (pdir / "graphify-out" / "graph.json").exists():
                 allowed_temp_rels[pdir].append(stamp_rel)
             bkp_rel = f"repo{r_idx}_{len(backups)}.bak"
@@ -1068,45 +1081,97 @@ def _merge_journal_recovery_state(
     fallback_doc: Mapping[str, JsonValue] | None,
     disk_doc: Mapping[str, JsonValue] | None,
 ) -> dict[str, JsonValue]:
-    """Union non-empty recovery mappings across in-memory fallback and on-disk journal state."""
+    """Union valid recovery mappings across fallback and disk journals, quarantining malformed records."""
     merged_baselines: dict[str, JsonValue] = {}
-    for src in (disk_doc, fallback_doc):
-        if isinstance(src, Mapping) and isinstance(src.get("repo_baselines"), Mapping):
-            for rk, rv in cast(Mapping[str, Any], src["repo_baselines"]).items():
-                if isinstance(rv, Mapping) and rv:
-                    merged_baselines[str(rk)] = {str(bk): str(bv) for bk, bv in rv.items()}
+    quarantined_records: list[JsonValue] = []
+
+    def _collect_baselines(src: Mapping[str, JsonValue] | None, *, is_disk: bool) -> None:
+        if not isinstance(src, Mapping) or "repo_baselines" not in src:
+            return
+        raw_bases = src.get("repo_baselines")
+        if not isinstance(raw_bases, Mapping):
+            if is_disk:
+                quarantined_records.append({"field": "repo_baselines", "raw": raw_bases})
+            return
+        for rk, rv in raw_bases.items():
+            if not isinstance(rk, str) or not isinstance(rv, Mapping):
+                if is_disk:
+                    quarantined_records.append({"field": "repo_baselines", "key": rk, "raw": rv})
+                continue
+            if not rv:
+                continue
+            if any(not isinstance(bk, str) or not isinstance(bv, str) for bk, bv in rv.items()):
+                if is_disk:
+                    quarantined_records.append({"field": "repo_baselines", "key": rk, "raw": rv})
+                continue
+            if rk not in merged_baselines:
+                merged_baselines[rk] = {str(bk): str(bv) for bk, bv in rv.items()}
+
+    _collect_baselines(fallback_doc, is_disk=False)
+    _collect_baselines(disk_doc, is_disk=True)
+
+    def _is_valid_entry(rec: Mapping[str, Any], *, field: str) -> bool:
+        idx = rec.get("repo_index")
+        rel = rec.get("rel_path")
+        if not (isinstance(idx, int) and not isinstance(idx, bool) and idx in (0, 1)):
+            return False
+        if not (isinstance(rel, str) and bool(rel)):
+            return False
+        if field == "entries":
+            if "pre_existed" in rec and not isinstance(rec["pre_existed"], bool):
+                return False
+            if "backup_rel" in rec and rec["backup_rel"] is not None and not isinstance(rec["backup_rel"], str):
+                return False
+            if "orig_sha256" in rec and rec["orig_sha256"] is not None and not isinstance(rec["orig_sha256"], str):
+                return False
+        return True
 
     def _merge_records(field: str, *, prefer_backup: bool = False) -> list[JsonValue]:
-        by_key: dict[tuple[Any, Any], dict[str, JsonValue]] = {}
-        order: list[tuple[Any, Any]] = []
-        for src in (fallback_doc, disk_doc):
-            if not isinstance(src, Mapping):
+        by_key: dict[tuple[int, str], dict[str, JsonValue]] = {}
+        order: list[tuple[int, str]] = []
+        for is_disk, src in ((False, fallback_doc), (True, disk_doc)):
+            if not isinstance(src, Mapping) or field not in src:
                 continue
             raw_list = src.get(field)
             if not isinstance(raw_list, list):
+                if is_disk:
+                    quarantined_records.append({"field": field, "raw": raw_list})
                 continue
             for item in raw_list:
-                if not isinstance(item, Mapping):
+                if (
+                    not isinstance(item, Mapping)
+                    or any(not isinstance(k, str) for k in item)
+                    or not _is_valid_entry(item, field=field)
+                ):
+                    if is_disk:
+                        quarantined_records.append({"field": field, "raw": item})
                     continue
                 rec: dict[str, JsonValue] = {str(k): v for k, v in item.items()}
-                rec_key = (rec.get("repo_index"), rec.get("rel_path"))
+                rec_key = (cast(int, rec["repo_index"]), cast(str, rec["rel_path"]))
                 if rec_key not in by_key:
                     by_key[rec_key] = rec
                     order.append(rec_key)
-                elif (
-                    prefer_backup
-                    and by_key[rec_key].get("orig_sha256") is None
-                    and rec.get("orig_sha256") is not None
-                ):
-                    by_key[rec_key] = rec
+                elif prefer_backup:
+                    cur = by_key[rec_key]
+                    cur_complete = isinstance(cur.get("orig_sha256"), str) and (
+                        cur.get("pre_existed") is not True or isinstance(cur.get("backup_rel"), str)
+                    )
+                    new_complete = isinstance(rec.get("orig_sha256"), str) and (
+                        rec.get("pre_existed") is not True or isinstance(rec.get("backup_rel"), str)
+                    )
+                    if not cur_complete and new_complete:
+                        by_key[rec_key] = rec
         return [by_key[k] for k in order]
 
-    return {
+    merged: dict[str, JsonValue] = {
         "repo_baselines": merged_baselines,
         "created_dirs": _merge_records("created_dirs"),
         "task_artifacts": _merge_records("task_artifacts"),
         "entries": _merge_records("entries", prefer_backup=True),
     }
+    if quarantined_records:
+        merged["quarantined_records"] = quarantined_records
+    return merged
 
 
 def _cleanup_native_repo_files(
@@ -1123,7 +1188,8 @@ def _cleanup_native_repo_files(
     expected_root_identities: Mapping[str, str] | None = None,
     fallback_journal_doc: Mapping[str, JsonValue] | None = None,
     allowed_temp_rels_by_repo: Mapping[Path, Sequence[str]] | None = None,
-    expected_written_hashes: Mapping[tuple[Path, str], str] | None = None,
+    expected_written_hashes: Mapping[tuple[Path, str], str | None] | None = None,
+    expected_artifact_digests: Mapping[tuple[Path, str], str] | None = None,
 ) -> None:
     """Validate approved baseline BEFORE mutating disk, then restore/remove via per-retry revalidation."""
     errors: list[str] = []
@@ -1178,6 +1244,12 @@ def _cleanup_native_repo_files(
                 expected_head=exp_head,
                 expected_tree=exp_tree,
                 expected_root_identity=_root_id_for(rdir),
+                expected_digest=(
+                    expected_artifact_digests.get((rdir, art_rel))
+                    if expected_artifact_digests is not None
+                    else None
+                ),
+                enforce_ownership=expected_artifact_digests is not None,
             )
         except (OSError, ValueError) as exc:
             errors.append(f"artifact cleanup failed: {type(exc).__name__}")
@@ -1210,16 +1282,16 @@ def _cleanup_native_repo_files(
                 _, cur_target = _resolve_repo_relative_path(
                     repo_d, rel_p, field_name="bootstrap_restore", os_=os_, expected_root_identity=root_id
                 )
-                if (
-                    rel_p != "graphify-out/cache/last_query_stamp"
-                    and expected_written_hashes is not None
-                    and (repo_d, rel_p) in expected_written_hashes
-                    and cur_target.exists()
-                ):
-                    cur_sha = digest_bytes(cur_target.read_bytes())
-                    exp_written = expected_written_hashes[(repo_d, rel_p)]
-                    if cur_sha != exp_written and (exp_sha is None or cur_sha != exp_sha):
-                        raise ValueError(f"bootstrap target modified outside run: {rel_p}")
+                if expected_written_hashes is not None:
+                    exp_state_sha = expected_written_hashes.get((repo_d, rel_p), exp_sha)
+                    if exp_state_sha is None:
+                        if cur_target.exists():
+                            raise ValueError(f"bootstrap target modified outside run: {rel_p}")
+                    else:
+                        if not cur_target.exists():
+                            raise ValueError(f"bootstrap target deleted outside run: {rel_p}")
+                        if not cur_target.is_file() or digest_bytes(cur_target.read_bytes()) != exp_state_sha:
+                            raise ValueError(f"bootstrap target modified outside run: {rel_p}")
                 if b is None:
                     cur_target.unlink(missing_ok=True)
                 else:
@@ -1630,6 +1702,52 @@ def _verify_criterion4_vu_mcp_calls(
     )
 
 
+def _verify_criterion4_vu_invocation_and_receipts(
+    store_db: Path,
+    *,
+    vu_calls: Sequence[Mapping[str, Any]],
+    vu_deliv: str,
+    vu_task: str,
+    repo_id: str,
+    principal_id: str,
+    s_var_ref: SkillRef,
+) -> tuple[bool, list[str]]:
+    """Bind Criterion 4 DB delivery/served/ReadAck rows directly to ``vu_run`` MCP calls and verify full ReadAck."""
+    vu_ev = _query_delivery_and_ack(store_db, delivery_id=vu_deliv, skill_id=s_var_ref.skill_id)
+    _require(
+        vu_ev.get("delivery") is not None
+        and vu_ev["delivery"]["delivery_id"] == vu_deliv
+        and vu_ev["delivery"]["task_id"] == vu_task
+        and vu_ev["delivery"]["principal_id"] == principal_id
+        and vu_ev.get("served") is not None
+        and vu_ev.get("read_ack") is not None
+        and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["served_receipt_id"]
+        and vu_ev["read_ack"]["task_id"] == vu_task,
+        f"Criterion 4 delivery/task binding mismatch: {vu_ev}",
+    )
+    served_rid = str(vu_ev["served"]["served_receipt_id"])
+    _verify_criterion4_vu_mcp_calls(
+        vu_calls,
+        vu_task=vu_task,
+        vu_deliv=vu_deliv,
+        s_var_ref=s_var_ref,
+        served_rid=served_rid,
+    )
+    exp_vu_res = _query_expected_skill_resources(store_db, s_var_ref)
+    vu_ok, vu_errs = verify_m2_read_ack(
+        vu_ev,
+        expected_delivery_id=vu_deliv,
+        expected_task_id=vu_task,
+        expected_repo_id=repo_id,
+        expected_principal_id=principal_id,
+        expected_skill_ref=s_var_ref,
+        expected_resource_digests=exp_vu_res,
+        expected_owner_id="dan",
+    )
+    _require(vu_ok, f"Criterion 4 variant ReadAck failed: {vu_errs}")
+    return vu_ok, vu_errs
+
+
 def run_m2_rehearsal(
     work_dir: Path,
     *,
@@ -1717,7 +1835,8 @@ def run_m2_rehearsal(
 
     allowed_temp_rels_by_repo: dict[Path, list[str]] = {}
     fallback_journal_doc: dict[str, JsonValue] = {}
-    native_written_hashes: dict[tuple[Path, str], str] = {}
+    native_written_hashes: dict[tuple[Path, str], str | None] = {}
+    native_owned_artifact_digests: dict[tuple[Path, str], str] = {}
 
     def _run_cleanup_once() -> bool:
         nonlocal cleanup_done
@@ -1738,6 +1857,7 @@ def run_m2_rehearsal(
             fallback_journal_doc=fallback_journal_doc,
             allowed_temp_rels_by_repo=allowed_temp_rels_by_repo,
             expected_written_hashes=native_written_hashes,
+            expected_artifact_digests=native_owned_artifact_digests,
         )
         return True
 
@@ -1791,6 +1911,7 @@ def run_m2_rehearsal(
             cleanup_native_fn=_run_cleanup_once,
             allowed_temp_rels_by_repo=allowed_temp_rels_by_repo,
             expected_root_identities=native_root_identities,
+            owned_artifact_digests=native_owned_artifact_digests if is_native else None,
         )
     except BaseException as exc:
         if is_native and not cleanup_done:
@@ -1827,11 +1948,13 @@ def _run_m2_rehearsal_inner(
     cleanup_native_fn: Any,
     allowed_temp_rels_by_repo: Mapping[Path, Sequence[str]] | None = None,
     expected_root_identities: Mapping[str, str] | None = None,
+    owned_artifact_digests: dict[tuple[Path, str], str] | None = None,
 ) -> dict[str, JsonValue]:
     """Run validated SP4-5 M2 rehearsal against fixture or external real git checkouts."""
 
     def _unlink_pinned_for(rdir: Path, role: str, art_rel: str) -> None:
         prov = cast(Mapping[str, Any], real_task_provenance.get(role, {}))
+        exp_dig = owned_artifact_digests.pop((rdir, art_rel), None) if owned_artifact_digests is not None else None
         _unlink_pinned_repo_artifact(
             rdir,
             artifact_rel_path=art_rel,
@@ -1840,7 +1963,42 @@ def _run_m2_rehearsal_inner(
             expected_head=str(prov["git_head"]) if "git_head" in prov else None,
             expected_tree=str(prov["git_tree"]) if "git_tree" in prov else None,
             expected_root_identity=(expected_root_identities or {}).get(role),
+            expected_digest=exp_dig,
+            enforce_ownership=owned_artifact_digests is not None,
         )
+
+    def _record_artifact_ownership(rdir: Path, art_rel: str, art_res: Mapping[str, Any]) -> None:
+        if owned_artifact_digests is not None and isinstance(art_res.get("artifact_sha256"), str):
+            owned_artifact_digests[(rdir, art_rel)] = str(art_res["artifact_sha256"])
+
+    def _run_host_artifact_step(rdir: Path, role: str, art_rel: str, fn: Any) -> Any:
+        try:
+            res = fn()
+        except BaseException:
+            if owned_artifact_digests is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    _, cand = _resolve_repo_relative_path(
+                        rdir,
+                        art_rel,
+                        field_name="artifact_rel_path",
+                        os_=os_,
+                        expected_root_identity=(expected_root_identities or {}).get(role),
+                    )
+                    if cand.exists() and cand.is_file():
+                        owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
+            raise
+        if owned_artifact_digests is not None and isinstance(res, Mapping) and res.get("returncode", 0) != 0:
+            with contextlib.suppress(OSError, ValueError):
+                _, cand = _resolve_repo_relative_path(
+                    rdir,
+                    art_rel,
+                    field_name="artifact_rel_path",
+                    os_=os_,
+                    expected_root_identity=(expected_root_identities or {}).get(role),
+                )
+                if cand.exists() and cand.is_file():
+                    owned_artifact_digests[(rdir, art_rel)] = digest_bytes(cand.read_bytes())
+        return res
 
     c_dig = compute_harness_config_digest("claude-code", repo_x, os_)
     x_dig = compute_harness_config_digest("codex", repo_x, os_)
@@ -2093,9 +2251,14 @@ def _run_m2_rehearsal_inner(
                 "`outcome`: 'success', `idempotency_key`: 'idem-m2-native-out-x1-0001'.\n"
                 "Reply briefly with PASS."
             )
-            a_run = run_claude_mcp_task(
-                work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
-                python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+            a_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                art_rel,
+                lambda: run_claude_mcp_task(
+                    work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
+                    python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+                ),
             )
             _require(a_run["returncode"] == 0, f"Harness A repo_x failed: rc={a_run['returncode']}")
             art_x = verify_real_task_artifact(
@@ -2104,6 +2267,7 @@ def _run_m2_rehearsal_inner(
                 expected_truth=exp_truth_x,
                 allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_x, ()),
             )
+            _record_artifact_ownership(repo_x, art_rel, art_x)
             _require(art_x["ok"] is True, f"Repo X real-task artifact verification failed: {art_x}")
             _unlink_pinned_for(repo_x, "repo_x", art_rel)
             s_x_ref, family_id, s_x_variant = _wait_for_skill_by_scope(
@@ -2169,9 +2333,14 @@ def _run_m2_rehearsal_inner(
                 "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-x-0001'.\n"
                 "Reply PASS."
             )
-            bx_run = run_codex_mcp_task(
-                repo_dir=repo_x, profile_path=prof_codex_x, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=b_x_prompt,
+            bx_run = _run_host_artifact_step(
+                repo_x,
+                "repo_x",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_x, profile_path=prof_codex_x, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=b_x_prompt,
+                ),
             )
             _require(bx_run["returncode"] == 0, f"Harness B repo_x failed: rc={bx_run['returncode']}")
             bx_deliv, bx_task = _wait_for_latest_delivery(
@@ -2184,6 +2353,7 @@ def _run_m2_rehearsal_inner(
                 expected_truth=exp_truth_x,
                 allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_x, ()),
             )
+            _record_artifact_ownership(repo_x, art_rel, art_bx)
             _require(art_bx["ok"] is True, f"Repo X Harness B artifact verification failed: {art_bx}")
             _unlink_pinned_for(repo_x, "repo_x", art_rel)
             obs_bx = cast(dict[str, Any], art_bx["observed_fields"])
@@ -2417,9 +2587,14 @@ def _run_m2_rehearsal_inner(
                 "'artifact_kind':'skill','artifact_digest':digest}], idempotency_key='idem-m2-codex-out-y-0001'.\n"
                 "Reply PASS."
             )
-            by_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=b_y_prompt,
+            by_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=b_y_prompt,
+                ),
             )
             _require(by_run["returncode"] == 0, f"Harness B repo_y failed: rc={by_run['returncode']}")
             by_deliv, by_task = _wait_for_latest_delivery(
@@ -2432,6 +2607,7 @@ def _run_m2_rehearsal_inner(
                 expected_truth=exp_truth_y,
                 allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_y, ()),
             )
+            _record_artifact_ownership(repo_y, art_rel, art_by)
             _require(art_by["ok"] is True, f"Repo Y real-task artifact verification failed: {art_by}")
             obs_by = cast(dict[str, Any], art_by["observed_fields"])
             _require(
@@ -2818,9 +2994,14 @@ def _run_m2_rehearsal_inner(
                 "idempotency_key='idem-m2-codex-var-use-out-0001'.\n"
                 "Reply PASS."
             )
-            vu_run = run_codex_mcp_task(
-                repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
-                repo_root=_REPO_ROOT, prompt=vu_prompt,
+            vu_run = _run_host_artifact_step(
+                repo_y,
+                "repo_y",
+                art_rel,
+                lambda: run_codex_mcp_task(
+                    repo_dir=repo_y, profile_path=prof_codex_y, python_exe=python_exe,
+                    repo_root=_REPO_ROOT, prompt=vu_prompt,
+                ),
             )
             _require(vu_run["returncode"] == 0, f"Criterion 4 variant apply failed: rc={vu_run['returncode']}")
             vu_deliv, vu_task = _wait_for_unique_new_delivery(
@@ -2830,25 +3011,14 @@ def _run_m2_rehearsal_inner(
                 previous_ids=before_vu_ids,
             )
             vu_calls = cast(list[dict[str, Any]], vu_run.get("parsed", {}).get("mcp_calls", []))
-            vu_ev = _query_delivery_and_ack(store_db, delivery_id=vu_deliv, skill_id=s_var_ref.skill_id)
-            _require(
-                vu_ev.get("delivery") is not None
-                and vu_ev["delivery"]["delivery_id"] == vu_deliv
-                and vu_ev["delivery"]["task_id"] == vu_task
-                and vu_ev["delivery"]["principal_id"] == cred_codex.principal.principal_id
-                and vu_ev.get("served") is not None
-                and vu_ev.get("read_ack") is not None
-                and vu_ev["read_ack"]["served_receipt_id"] == vu_ev["served"]["served_receipt_id"]
-                and vu_ev["read_ack"]["task_id"] == vu_task,
-                f"Criterion 4 delivery/task binding mismatch: {vu_ev}",
-            )
-            served_rid = str(vu_ev["served"]["served_receipt_id"])
-            _verify_criterion4_vu_mcp_calls(
-                vu_calls,
-                vu_task=vu_task,
+            vu_ok, vu_errs = _verify_criterion4_vu_invocation_and_receipts(
+                store_db,
+                vu_calls=vu_calls,
                 vu_deliv=vu_deliv,
+                vu_task=vu_task,
+                repo_id=ws_y.repo_id,
+                principal_id=cred_codex.principal.principal_id,
                 s_var_ref=s_var_ref,
-                served_rid=served_rid,
             )
             art_vu = verify_real_task_artifact(
                 repo_y,
@@ -2857,20 +3027,9 @@ def _run_m2_rehearsal_inner(
                 required_extra_fields={"variant_marker": variant_marker},
                 allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_y, ()),
             )
+            _record_artifact_ownership(repo_y, art_rel, art_vu)
             _require(art_vu["ok"] is True, f"Criterion 4 variant artifact verification failed: {art_vu}")
             _unlink_pinned_for(repo_y, "repo_y", art_rel)
-            exp_vu_res = _query_expected_skill_resources(store_db, s_var_ref)
-            vu_ok, vu_errs = verify_m2_read_ack(
-                vu_ev,
-                expected_delivery_id=vu_deliv,
-                expected_task_id=vu_task,
-                expected_repo_id=ws_y.repo_id,
-                expected_principal_id=cred_codex.principal.principal_id,
-                expected_skill_ref=s_var_ref,
-                expected_resource_digests=exp_vu_res,
-                expected_owner_id="dan",
-            )
-            _require(vu_ok, f"Criterion 4 variant ReadAck failed: {vu_errs}")
             variant_application_verified = bool(art_vu["ok"] and vu_ok)
         else:
             r_var_use = _run_fixture_skill_roundtrip(
