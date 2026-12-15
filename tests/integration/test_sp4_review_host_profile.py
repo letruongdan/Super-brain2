@@ -17505,6 +17505,260 @@ def test_o9_stage_prune_layer1_guards_kill_single_faults_on_allowlisted_settings
     assert not ctrl_7.exists()
 
 
+def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing #1051: prepare_exclusive_o9_stage_dir and _delete_pinned_stage_dir must block TOCTOU substitutions."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    old_ts = time.time() - 360.0
+    real_getpid = os.getpid
+    real_replace = os.replace
+    real_safe_stat = rs_mod._safe_stat_dir_phys
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    def _prepare_stage_with_files(root: Path, pid_int: int, files: dict[str, bytes]) -> tuple[Path, PhysicalObjectId]:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: pid_int)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None and cand.is_dir() and cand.name.startswith("res-")
+        for child_name, payload in files.items():
+            assert rv_mod._stage_pinned_regular_file(cand / child_name, payload) is True
+        phys = stat_physical_identity(cand)
+        assert phys is not None
+        return cand, phys
+
+    # F1a. Swap .tmp-* after creation and before first _safe_stat_dir_phys.
+    stage_root_1a = tmp_path / "stage_toctou_f1a"
+    stage_root_1a.mkdir()
+    moved_1a = tmp_path / "moved_toctou_f1a"
+    tmp_1a: Path | None = None
+    swapped_1a = False
+
+    def _stat_swap_1a(path: Path) -> PhysicalObjectId | None:
+        nonlocal swapped_1a, tmp_1a
+        if path.parent == stage_root_1a and path.name.startswith(".tmp-") and not swapped_1a:
+            swapped_1a = True
+            tmp_1a = path
+            shutil.move(str(path), str(moved_1a))
+            path.mkdir()
+            (path / "keep_sub_create.txt").write_bytes(b"keep-sub-create")
+        return real_safe_stat(path)
+
+    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_1a)
+    res_1a = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1a)
+    monkeypatch.undo()
+    assert swapped_1a is True and tmp_1a is not None
+    assert res_1a is None
+    assert list(stage_root_1a.glob(".stage-pub-*.owner")) == []
+    assert list(stage_root_1a.glob(".foreign-*.guard")) != []
+    assert (tmp_1a / "keep_sub_create.txt").read_bytes() == b"keep-sub-create"
+
+    # F1b. Source swap between final pre-replace check and os.replace.
+    stage_root_1b = tmp_path / "stage_toctou_f1b"
+    stage_root_1b.mkdir()
+    moved_1b = tmp_path / "moved_toctou_f1b"
+    dst_1b: Path | None = None
+    swapped_1b = False
+
+    def _replace_swap_1b(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        nonlocal swapped_1b, dst_1b
+        src_p = Path(src)
+        dst_p = Path(dst)
+        if src_p.parent == stage_root_1b and src_p.name.startswith(".tmp-") and not swapped_1b:
+            swapped_1b = True
+            dst_1b = dst_p
+            shutil.move(str(src_p), str(moved_1b))
+            src_p.mkdir()
+            (src_p / "keep_sub_replace.txt").write_bytes(b"keep-sub-replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _replace_swap_1b)
+    res_1b = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1b)
+    monkeypatch.undo()
+    assert swapped_1b is True and dst_1b is not None
+    assert res_1b is None
+    assert list(stage_root_1b.glob(".stage-pub-*.owner")) == []
+    assert _foreign_guard_path(stage_root_1b, dst_1b.name).is_file()
+    assert (dst_1b / "keep_sub_replace.txt").read_bytes() == b"keep-sub-replace"
+
+    # F1c. Rollback after marker creation fails when cand was substituted with allowlisted settings.json.
+    stage_root_1c = tmp_path / "stage_toctou_f1c"
+    stage_root_1c.mkdir()
+    moved_1c = tmp_path / "moved_toctou_f1c"
+    cand_1c: Path | None = None
+    swapped_1c = False
+
+    def _create_child_swap_1c(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        nonlocal swapped_1c, cand_1c
+        if name.startswith(".stage-pub-") and not swapped_1c:
+            swapped_1c = True
+            cand_name = next(p.name for p in stage_root_1c.iterdir() if p.is_dir() and p.name.startswith("res-"))
+            cand_1c = stage_root_1c / cand_name
+            shutil.move(str(cand_1c), str(moved_1c))
+            cand_1c.mkdir()
+            (cand_1c / "settings.json").write_bytes(b'{"foreign_rollback":true}')
+            raise OSError("simulated marker create failure after cand swap")
+        return real_create_child(self, name, payload)
+
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_child_swap_1c)
+    res_1c = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1c)
+    monkeypatch.undo()
+    assert swapped_1c is True and cand_1c is not None
+    assert res_1c is None
+    assert list(stage_root_1c.glob(".stage-pub-*.owner")) == []
+    assert _foreign_guard_path(stage_root_1c, cand_1c.name).is_file()
+    assert (cand_1c / "settings.json").read_bytes() == b'{"foreign_rollback":true}'
+
+    # F2a. Same-name regular-file replacement after Pass 1 preflight (prune path).
+    stage_root_2a = tmp_path / "stage_toctou_f2a"
+    stage_root_2a.mkdir()
+    dir_2a, phys_2a = _prepare_stage_with_files(stage_root_2a, 999801, {"settings.json": b'{"orig":true}'})
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_2a)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_2a, None)
+    os.utime(dir_2a, (old_ts, old_ts))
+    swap_src_2a = tmp_path / "swap_reg_2a.json"
+    swap_src_2a.write_bytes(b'{"swapped_reg":true}')
+    swapped_2a = False
+
+    def _inspect_swap_2a(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[str, PhysicalObjectId | None]:
+        nonlocal swapped_2a
+        res = real_inspect_child(self, name, path)
+        if self.physical_id == phys_2a and name == "settings.json" and not swapped_2a:
+            swapped_2a = True
+            os.replace(swap_src_2a, dir_2a / "settings.json")
+        return res
+
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2a)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+    monkeypatch.undo()
+    assert swapped_2a is True
+    assert (dir_2a / "settings.json").read_bytes() == b'{"swapped_reg":true}'
+    assert _pub_owner_path(stage_root_2a, dir_2a.name).is_file()
+    assert _foreign_guard_path(stage_root_2a, dir_2a.name).is_file()
+
+    # F2b. Second child (settings.json) replaced after preflight -> ZERO partial unlink (empty_mcp.json intact!).
+    stage_root_2b = tmp_path / "stage_toctou_f2b"
+    stage_root_2b.mkdir()
+    files_2b = {"empty_mcp.json": b'{"mcpServers":{}}', "settings.json": b'{"orig_second":true}'}
+    prune_2b, phys_prune_2b = _prepare_stage_with_files(stage_root_2b, 999802, files_2b)
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2b)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2b, None)
+    os.utime(prune_2b, (old_ts, old_ts))
+    rel_2b, phys_rel_2b = _prepare_stage_with_files(stage_root_2b, 999803, files_2b)
+    swap_src_2b_prune = tmp_path / "swap_reg_2b_prune.json"
+    swap_src_2b_prune.write_bytes(b'{"swapped_second":true}')
+    swap_src_2b_rel = tmp_path / "swap_reg_2b_rel.json"
+    swap_src_2b_rel.write_bytes(b'{"swapped_second":true}')
+    triggered_2b_prune = False
+    triggered_2b_rel = False
+
+    def _inspect_swap_2b(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[str, PhysicalObjectId | None]:
+        nonlocal triggered_2b_prune, triggered_2b_rel
+        res = real_inspect_child(self, name, path)
+        if name == "settings.json":
+            if self.physical_id == phys_prune_2b and not triggered_2b_prune:
+                triggered_2b_prune = True
+                os.replace(swap_src_2b_prune, prune_2b / "settings.json")
+            elif self.physical_id == phys_rel_2b and not triggered_2b_rel:
+                triggered_2b_rel = True
+                os.replace(swap_src_2b_rel, rel_2b / "settings.json")
+        return res
+
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2b)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999803)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+    assert triggered_2b_prune is True
+    assert (prune_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
+    assert (prune_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+    assert _pub_owner_path(stage_root_2b, prune_2b.name).is_file()
+    assert _foreign_guard_path(stage_root_2b, prune_2b.name).is_file()
+
+    rv_mod.release_o9_stage_dir(rel_2b)
+    monkeypatch.undo()
+    assert triggered_2b_rel is True
+    assert (rel_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
+    assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+
+    # F2c. Unexpected child inserted after initial os.scandir / preflight -> ZERO partial unlink!
+    stage_root_2c = tmp_path / "stage_toctou_f2c"
+    stage_root_2c.mkdir()
+    files_2c = {"settings.json": b'{"orig_unexp":true}'}
+    prune_2c, phys_prune_2c = _prepare_stage_with_files(stage_root_2c, 999804, files_2c)
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2c)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2c, None)
+    os.utime(prune_2c, (old_ts, old_ts))
+    rel_2c, phys_rel_2c = _prepare_stage_with_files(stage_root_2c, 999805, files_2c)
+    triggered_2c_prune = False
+    triggered_2c_rel = False
+
+    def _inspect_insert_2c(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[str, PhysicalObjectId | None]:
+        nonlocal triggered_2c_prune, triggered_2c_rel
+        res = real_inspect_child(self, name, path)
+        if name == "settings.json":
+            if self.physical_id == phys_prune_2c and not triggered_2c_prune:
+                triggered_2c_prune = True
+                (prune_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+            elif self.physical_id == phys_rel_2c and not triggered_2c_rel:
+                triggered_2c_rel = True
+                (rel_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+        return res
+
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_insert_2c)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999805)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2c)
+    assert triggered_2c_prune is True
+    assert (prune_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
+    assert (prune_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+    assert _pub_owner_path(stage_root_2c, prune_2c.name).is_file()
+    assert _foreign_guard_path(stage_root_2c, prune_2c.name).is_file()
+
+    rv_mod.release_o9_stage_dir(rel_2c)
+    monkeypatch.undo()
+    assert triggered_2c_rel is True
+    assert (rel_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
+    assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+
+
+
 
 
 
