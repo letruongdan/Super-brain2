@@ -37,12 +37,16 @@ def _norm_stage_path(path: Path) -> str:
     return os.path.abspath(str(path))
 
 
-def _canonical_stage_path(path: Path) -> Path:
+def _try_canonical_stage_path(path: Path) -> tuple[Path, bool]:
     abs_p = Path(os.path.abspath(str(path)))
     try:
-        return abs_p.parent.resolve(strict=True) / abs_p.name
+        return abs_p.parent.resolve(strict=True) / abs_p.name, True
     except OSError:
-        return abs_p
+        return abs_p, False
+
+
+def _canonical_stage_path(path: Path) -> Path:
+    return _try_canonical_stage_path(path)[0]
 
 
 class _OpenPinnedFn(Protocol):
@@ -249,41 +253,41 @@ def _inspect_stale_owner_entry_impl(
 
 def _release_posix_slot_files_impl(
     slot_info: tuple[Path, PhysicalObjectId, str],
-    staged_files: dict[str, PhysicalObjectId],
+    remaining: dict[str, PhysicalObjectId],
     *,
     allowed_names: frozenset[str],
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
 ) -> dict[str, PhysicalObjectId]:
-    """Unlink tracked POSIX flat files per-file under pinned root; return remaining undeleted entries."""
+    """Unlink tracked POSIX flat files in-place under pinned root; retain remaining entries across errors/KI."""
     stage_root, expected_root_phys, slot_name = slot_info
-    if not staged_files or is_reparse_or_symlink(stage_root) or not is_valid_non_symlink_dir(stage_root):
-        return dict(staged_files)
+    if not remaining or is_reparse_or_symlink(stage_root) or not is_valid_non_symlink_dir(stage_root):
+        return remaining
     prefix = f"{slot_name}-"
-    remaining: dict[str, PhysicalObjectId] = {}
     try:
         with open_pinned_fn(stage_root, allow_owner_delete=True) as root_pin:
             if root_pin.physical_id != expected_root_phys or not root_pin.verify_path_matches(stage_root):
-                return dict(staged_files)
-            for flat_name, created_phys in staged_files.items():
+                return remaining
+            for flat_name, created_phys in list(remaining.items()):
                 if not flat_name.startswith(prefix) or flat_name[len(prefix) :] not in allowed_names:
+                    remaining.pop(flat_name, None)
                     continue
                 child_path = stage_root / flat_name
                 try:
                     state, cur_cid = root_pin.inspect_regular_child_identity(flat_name, child_path)
-                    if state == "missing":
+                    if state == "missing" or (state == "valid" and cur_cid is not None and cur_cid != created_phys):
+                        remaining.pop(flat_name, None)
                         continue
-                    if state == "valid" and cur_cid is not None and cur_cid != created_phys:
+                    if bool(root_pin.delete_regular_child(flat_name, expected_physical_id=created_phys)):
+                        remaining.pop(flat_name, None)
                         continue
-                    deleted = bool(root_pin.delete_regular_child(flat_name, expected_physical_id=created_phys))
-                    if not deleted:
-                        state2, cur_cid2 = root_pin.inspect_regular_child_identity(flat_name, child_path)
-                        if state2 != "missing" and not (state2 == "valid" and cur_cid2 != created_phys):
-                            remaining[flat_name] = created_phys
+                    state2, cur_cid2 = root_pin.inspect_regular_child_identity(flat_name, child_path)
+                    if state2 == "missing" or (state2 == "valid" and cur_cid2 is not None and cur_cid2 != created_phys):
+                        remaining.pop(flat_name, None)
                 except (BrainError, OSError):
-                    remaining[flat_name] = created_phys
+                    continue
             return remaining
     except (BrainError, OSError):
-        return dict(staged_files)
+        return remaining
 
 
 def _unlink_pinned_child_if_matches_impl(
