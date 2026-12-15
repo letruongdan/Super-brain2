@@ -17994,7 +17994,8 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
             nonlocal late_injected_4b
             if target == dir_4b and not late_injected_4b:
                 late_injected_4b = True
-                (target / "late_foreign.txt").write_bytes(b"late-after-child-delete")
+                with pytest.raises(PermissionError):
+                    (target / "late_foreign.txt").write_bytes(b"late-after-child-delete")
             return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
 
         rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -18003,9 +18004,9 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
         rv_mod.prune_stale_o9_stage_dirs(stage_f4b)
         monkeypatch.undo()
         assert late_injected_4b is True
-        assert _foreign_guard_path(stage_f4b, dir_4b.name).is_file()
+        assert not dir_4b.exists()
         assert list(stage_f4b.glob(".stage-pub-*.owner")) == []
-        assert (dir_4b / "late_foreign.txt").read_bytes() == b"late-after-child-delete"
+        assert not _foreign_guard_path(stage_f4b, dir_4b.name).exists()
 
 
 def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_revoke(
@@ -18159,7 +18160,8 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
             expected_physical_id: PhysicalObjectId,
         ) -> bool:
             if target == dir_f5p:
-                (target / "late_foreign.txt").write_bytes(b"late-f5")
+                with pytest.raises(PermissionError):
+                    (target / "late_foreign.txt").write_bytes(b"late-f5")
             return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
 
         rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -18168,8 +18170,8 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
         monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
         rv_mod.prune_stale_o9_stage_dirs(stage_f5_prune)
         monkeypatch.undo()
+        assert not dir_f5p.exists()
         assert list(stage_f5_prune.glob(".stage-pub-*.owner")) == []
-        assert (dir_f5p / "late_foreign.txt").read_bytes() == b"late-f5"
 
         stage_f5_rel = tmp_path / "stage_1079_f5_release"
         stage_f5_rel.mkdir()
@@ -18184,7 +18186,8 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
             expected_physical_id: PhysicalObjectId,
         ) -> bool:
             if target == cand_f5r:
-                (target / "late_foreign.txt").write_bytes(b"late-f5")
+                with pytest.raises(PermissionError):
+                    (target / "late_foreign.txt").write_bytes(b"late-f5")
             return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
 
         rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -18192,8 +18195,8 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
         monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
         rv_mod.release_o9_stage_dir(cand_f5r)
         monkeypatch.undo()
+        assert not cand_f5r.exists()
         assert list(stage_f5_rel.glob(".stage-pub-*.owner")) == []
-        assert (cand_f5r / "late_foreign.txt").read_bytes() == b"late-f5"
 
 
 def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
@@ -20078,6 +20081,491 @@ def test_o9_stage_closes_1172_retry_ownership_path_drift_and_2pc_owner_preserve(
     assert upper_staged.is_file()
     shutil.rmtree(root_p2c, ignore_errors=True)
     shutil.rmtree(root_p1, ignore_errors=True)
+    monkeypatch.undo()
+
+
+def test_o9_stage_closes_1197_dacl_freeze_pub_retry_empty_mark_posix_handoff_alias_owner_and_exit_rb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1197: DACL freeze, surviving pub_owner retry, empty dir_pin rollback, POSIX handoff, alias, exit."""
+    import linecache
+    import secrets
+    import shutil
+    from types import FrameType
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    real_getpid = os.getpid
+    real_open_pin = PinnedScratchDir.__enter__
+    real_pin_exit = PinnedScratchDir.__exit__
+    real_win_close = sw_mod.win_close_handle
+    real_mark_del = o9w_mod.win_mark_delete_on_close
+    real_del_empty = PinnedScratchDir.delete_empty_pinned_dir
+    real_pin_empty = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    rollback_w32_reg = cast(Callable[..., None], vars(rs_mod)["_rollback_win32_registration_locked"])
+    rollback_px_reg = cast(Callable[..., None], vars(rs_mod)["_rollback_posix_registration_locked"])
+    pending_win32 = cast(
+        dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, bool]],
+        vars(rs_mod)["_PENDING_WIN32_CLEANUP"],
+    )
+    live_win32_leaves = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_WIN32_PARENT_LEAVES"])
+    live_posix_slots = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_POSIX_ROOT_SLOTS"])
+    rel_posix_slots = cast(set[object], vars(rs_mod)["_RELEASED_O9_POSIX_ROOT_SLOTS"])
+    alias_to_canon = cast(dict[str, Path], vars(rs_mod)["_STAGE_ALIAS_TO_CANON"])
+    canon_to_aliases = cast(dict[str, set[str]], vars(rs_mod)["_STAGE_CANON_TO_ALIASES"])
+    old_ts = time.time() - 360.0
+    del real_open_pin
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    if sys.platform == "win32":
+        # 1a (#1197-1). KeyboardInterrupt before close(pub_h) leaves marker intact; retry revokes and deletes.
+        root_1a = (tmp_path / "stage_1197_1a").resolve()
+        root_1a.mkdir()
+        dir_1a = rv_mod.prepare_exclusive_o9_stage_dir(root_1a)
+        assert dir_1a is not None
+        assert stage_rt(dir_1a, "settings.json", b'{"a":1}') == dir_1a / "settings.json"
+        pub_1a = _pub_owner_path(root_1a, dir_1a.name)
+        close_calls_1a = 0
+
+        def _ki_close_pub_1a(handle: int) -> None:
+            nonlocal close_calls_1a
+            close_calls_1a += 1
+            if close_calls_1a == 1:
+                raise KeyboardInterrupt("ctrl-c right before close pub_h")
+            real_win_close(handle)
+
+        monkeypatch.setattr(sw_mod, "win_close_handle", _ki_close_pub_1a)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_close_pub_1a)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.release_o9_stage_dir(dir_1a)
+        monkeypatch.undo()
+        assert close_calls_1a >= 1
+        assert pub_1a.is_file()
+        assert (dir_1a / "settings.json").is_file()
+        rv_mod.release_o9_stage_dir(dir_1a)
+        assert not dir_1a.exists()
+        assert list(root_1a.glob(".stage-pub-*.owner")) == []
+        assert not _foreign_guard_path(root_1a, dir_1a.name).exists()
+
+        # 1b (#1197-1). Pending pub_revoked=True while original marker still on disk still revokes & deletes.
+        root_1b = (tmp_path / "stage_1197_1b").resolve()
+        root_1b.mkdir()
+        dir_1b = rv_mod.prepare_exclusive_o9_stage_dir(root_1b)
+        assert dir_1b is not None
+        assert stage_rt(dir_1b, "settings.json", b'{"b":1}') == dir_1b / "settings.json"
+        mark_fail_1b = False
+
+        def _fail_first_mark_1b(handle: int) -> bool:
+            nonlocal mark_fail_1b
+            if not mark_fail_1b:
+                mark_fail_1b = True
+                return False
+            return real_mark_del(handle)
+
+        monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _fail_first_mark_1b)
+        monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _fail_first_mark_1b)
+        rv_mod.release_o9_stage_dir(dir_1b)
+        monkeypatch.undo()
+        assert mark_fail_1b is True and _pub_owner_path(root_1b, dir_1b.name).is_file()
+        for pk, pv in list(pending_win32.items()):
+            if pv[0] == dir_1b:
+                pending_win32[pk] = (pv[0], pv[1], pv[2], pv[3], True)
+        rv_mod.release_o9_stage_dir(dir_1b)
+        assert not dir_1b.exists()
+        assert list(root_1b.glob(".stage-pub-*.owner")) == []
+        assert not _foreign_guard_path(root_1b, dir_1b.name).exists()
+
+        # 2 (#1197-2). Empty-dir dir_pin._win_handle mark rolled back before close across release, prune, prepare.
+        def _run_1197_2_case(entry_mode: str, exc_kind: str, pid_num: int) -> None:
+            root_2 = (tmp_path / f"stage_1197_2_{entry_mode}_{exc_kind}").resolve()
+            root_2.mkdir()
+            cand_2: Path | None = None
+            if entry_mode == "release":
+                cand_2 = rv_mod.prepare_exclusive_o9_stage_dir(root_2)
+                assert cand_2 is not None
+            elif entry_mode == "prune":
+                prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+                monkeypatch.setattr(os, "getpid", lambda _p=pid_num: _p)
+                monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _r: None)
+                try:
+                    cand_2 = rv_mod.prepare_exclusive_o9_stage_dir(root_2)
+                finally:
+                    monkeypatch.setattr(os, "getpid", real_getpid)
+                    monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+                assert cand_2 is not None
+                rs_mod._LIVE_O9_STAGE_DIRS.discard(cand_2)
+                rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand_2, None)
+                os.utime(cand_2, (old_ts, old_ts))
+            marks_2 = 0
+
+            def _mark_dir_raise_2(handle: int, _kind: str = exc_kind) -> bool:
+                nonlocal marks_2
+                marks_2 += 1
+                ok = real_mark_del(handle)
+                if marks_2 == 2:
+                    assert ok is True
+                    if _kind == "oserr":
+                        raise OSError("oserr after dir_pin mark before return")
+                    raise KeyboardInterrupt("ki after dir_pin mark before return")
+                return ok
+
+            pin_after_pub_calls = 0
+
+            def _pin_fail_second_2(
+                root_pin: PinnedScratchDir,
+                stage_root: Path,
+                cand: Path,
+                tmp_phys: PhysicalObjectId,
+                sub_handle: int,
+            ) -> bool:
+                nonlocal pin_after_pub_calls, cand_2
+                pin_after_pub_calls += 1
+                if pin_after_pub_calls == 2:
+                    cand_2 = cand
+                    raise OSError("trigger prepare rollback with pub_cid")
+                return real_pin_empty(root_pin, stage_root, cand, tmp_phys, sub_handle)
+
+            monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _mark_dir_raise_2)
+            monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_dir_raise_2)
+            if entry_mode == "prepare":
+                monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_fail_second_2)
+            elif entry_mode == "prune":
+                rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+                monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+            if exc_kind == "ki":
+                with pytest.raises(KeyboardInterrupt):
+                    if entry_mode == "release":
+                        assert cand_2 is not None
+                        rv_mod.release_o9_stage_dir(cand_2)
+                    elif entry_mode == "prune":
+                        rv_mod.prune_stale_o9_stage_dirs(root_2)
+                    else:
+                        rv_mod.prepare_exclusive_o9_stage_dir(root_2)
+            else:
+                if entry_mode == "release":
+                    assert cand_2 is not None
+                    rv_mod.release_o9_stage_dir(cand_2)
+                elif entry_mode == "prune":
+                    rv_mod.prune_stale_o9_stage_dirs(root_2)
+                else:
+                    assert rv_mod.prepare_exclusive_o9_stage_dir(root_2) is None
+            monkeypatch.undo()
+            assert marks_2 == 2 and cand_2 is not None
+            assert cand_2.is_dir()
+            assert _pub_owner_path(root_2, cand_2.name).is_file()
+            restore_probe = cand_2 / "after_restore.txt"
+            restore_probe.write_bytes(b"ok")
+            restore_probe.unlink()
+            if entry_mode == "release":
+                rv_mod.release_o9_stage_dir(cand_2)
+            else:
+                if entry_mode == "prepare":
+                    os.utime(cand_2, (old_ts, old_ts))
+                    monkeypatch.setattr(os, "getpid", lambda: 999861)
+                monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+                rv_mod.prune_stale_o9_stage_dirs(root_2)
+                monkeypatch.undo()
+            assert not cand_2.exists()
+            assert list(root_2.glob(".stage-pub-*.owner")) == []
+
+        for idx_2, em in enumerate(("release", "prune", "prepare"), start=999865):
+            for ek in ("oserr", "ki"):
+                _run_1197_2_case(em, ek, idx_2)
+
+        # 3a (#1197-3). Win32 DACL freeze blocks late child writes at pub_h close AND first child close.
+        root_3a = (tmp_path / "stage_1197_3a").resolve()
+        root_3a.mkdir()
+        dir_3a = rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+        assert dir_3a is not None
+        assert stage_rt(dir_3a, "settings.json", b'{"dacl":1}') == dir_3a / "settings.json"
+        closes_3a = 0
+        probed_pub_3a = False
+        probed_child_3a = False
+
+        def _probe_dacl_at_closes(handle: int) -> None:
+            nonlocal closes_3a, probed_pub_3a, probed_child_3a
+            closes_3a += 1
+            if closes_3a == 1:
+                probed_pub_3a = True
+                with pytest.raises(PermissionError):
+                    (dir_3a / "late_at_pub_close.txt").write_bytes(b"late")
+            elif closes_3a == 2:
+                probed_child_3a = True
+                with pytest.raises(PermissionError):
+                    (dir_3a / "late_at_child_close.txt").write_bytes(b"late")
+            real_win_close(handle)
+
+        monkeypatch.setattr(sw_mod, "win_close_handle", _probe_dacl_at_closes)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _probe_dacl_at_closes)
+        rv_mod.release_o9_stage_dir(dir_3a)
+        monkeypatch.undo()
+        assert probed_pub_3a is True and probed_child_3a is True
+        assert not dir_3a.exists()
+        assert list(root_3a.glob(".stage-pub-*.owner")) == []
+
+        # 3b (#1197-3). Retry release (revoke_pub=False, marker already gone) still DACL-freezes during rmdir.
+        root_3b = (tmp_path / "stage_1197_3b").resolve()
+        root_3b.mkdir()
+        dir_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+        assert dir_3b is not None
+        assert stage_rt(dir_3b, "settings.json", b'{"dacl":2}') == dir_3b / "settings.json"
+        step_3b = "first_fail"
+        probed_retry_3b = False
+
+        def _fail_then_probe_3b(
+            self: PinnedScratchDir,
+            target: Path,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            nonlocal probed_retry_3b
+            if target == dir_3b:
+                if step_3b == "first_fail":
+                    raise OSError("transient empty rmdir failure after pub_h close")
+                probed_retry_3b = True
+                with pytest.raises(PermissionError):
+                    (dir_3b / "late_on_retry.txt").write_bytes(b"late")
+            return real_del_empty(self, target, expected_physical_id=expected_physical_id)
+
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _fail_then_probe_3b)
+        rv_mod.release_o9_stage_dir(dir_3b)
+        assert list(root_3b.glob(".stage-pub-*.owner")) == []
+        assert dir_3b.is_dir() and list(dir_3b.iterdir()) == []
+        step_3b = "retry_probe"
+        rv_mod.release_o9_stage_dir(dir_3b)
+        monkeypatch.undo()
+        assert probed_retry_3b is True and not dir_3b.exists()
+
+        # 5 (#1197-5 Win32). Occupied raw alias rejected on prepare & non-owner rollback leaves live alias intact.
+        real_base_5w = (tmp_path / "AliasBase_1197_5_W").resolve()
+        real_base_5w.mkdir()
+        alias_low_5w = tmp_path / "aliasbase_1197_5_w"
+        hex_5w = "11" * 16
+        monkeypatch.setattr(secrets, "token_hex", lambda n, _h=hex_5w: _h[: n * 2])
+        slot_5w = rv_mod.prepare_exclusive_o9_stage_dir(alias_low_5w)
+        assert slot_5w is not None
+        assert stage_rt(slot_5w, "settings.json", b'{"own":1}') == slot_5w / "settings.json"
+        backup_5w = (tmp_path / "Backup_1197_5_W").resolve()
+        shutil.move(str(real_base_5w), str(backup_5w))
+        new_low_5w = tmp_path / "aliasbase_1197_5_w"
+        new_low_5w.mkdir()
+        assert rv_mod.prepare_exclusive_o9_stage_dir(new_low_5w) is None
+        assert rv_mod.prepare_exclusive_o9_stage_dir(Path(str(alias_low_5w).swapcase())) is None
+        raw_key_5w = rs_ops._norm_stage_path(alias_low_5w / slot_5w.name)
+        assert alias_to_canon.get(raw_key_5w) == slot_5w
+        other_w = backup_5w / "res-0-fake"
+        backup_5w_phys = stat_physical_identity(backup_5w)
+        assert backup_5w_phys is not None
+        rollback_w32_reg(other_w, rs_ops._norm_stage_path(other_w), raw_key_5w, backup_5w_phys)
+        assert alias_to_canon.get(raw_key_5w) == slot_5w
+        monkeypatch.undo()
+        shutil.rmtree(new_low_5w, ignore_errors=True)
+        shutil.move(str(backup_5w), str(real_base_5w))
+        rv_mod.release_o9_stage_dir(slot_5w)
+        assert not slot_5w.exists()
+
+        # 6 (#1197-6 Win32). Interrupt during outer root_pin.__exit__ rolls back disk + all registries.
+        root_6w = (tmp_path / "stage_1197_6_win").resolve()
+        root_6w.mkdir()
+        exit_hit_6w = False
+
+        def _ki_root_exit_6w(self: PinnedScratchDir, *exc: object) -> None:
+            nonlocal exit_hit_6w
+            real_pin_exit(self, *exc)
+            if self.resolved_path == root_6w and not exit_hit_6w:
+                exit_hit_6w = True
+                raise KeyboardInterrupt("ctrl-c on root_pin.__exit__")
+
+        monkeypatch.setattr(PinnedScratchDir, "__exit__", _ki_root_exit_6w)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(root_6w)
+        monkeypatch.undo()
+        assert exit_hit_6w is True
+        assert list(root_6w.iterdir()) == []
+        assert [p for p in rs_mod._LIVE_O9_STAGE_DIRS if p.parent == root_6w] == []
+        assert [p for p in rs_mod._LIVE_O9_STAGE_DIR_IDS if p.parent == root_6w] == []
+        assert [p for p in rs_mod._LIVE_O9_STAGED_FILES if p.parent == root_6w] == []
+        assert [p for p in live_win32_leaves.values() if p.parent == root_6w] == []
+        assert [k for k in alias_to_canon if str(root_6w).casefold() in k.casefold()] == []
+        assert [k for k in canon_to_aliases if str(root_6w).casefold() in k.casefold()] == []
+
+    # Cross-OS POSIX sim for #1197-4, #1197-5, and #1197-6.
+    fd_seq = 9970
+    real_os_mkdir = os.mkdir
+
+    class _SimPosixPin1197:
+        def __init__(self, root: Path, physical_id: PhysicalObjectId, posix_fd: int) -> None:
+            self.root = root
+            self.resolved_path = root.resolve()
+            self.physical_id = physical_id
+            self._posix_fd = posix_fd
+
+        def verify_path_matches(self, path: Path) -> bool:
+            return path.resolve() == self.resolved_path
+
+        def acquire_run_lock(self) -> bool:
+            return True
+
+        def __enter__(self) -> _SimPosixPin1197:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            child = self.root / name
+            fd_out = os.open(child, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd_out, payload)
+            finally:
+                os.close(fd_out)
+            child_phys = stat_physical_identity(child)
+            assert child_phys is not None
+            return child, child_phys
+
+        def read_regular_child_verified(self, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+            assert path.parent.resolve() == self.resolved_path and path.name == name
+            child_phys = stat_physical_identity(path)
+            if child_phys is None or not path.is_file():
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output missing or unreadable")
+            return child_phys, path.read_bytes()
+
+        def inspect_regular_child_identity(self, name: str, path: Path) -> tuple[str, PhysicalObjectId | None]:
+            del name
+            if not path.exists():
+                return "missing", None
+            if path.is_symlink() or path.is_dir():
+                return "unsafe", None
+            return "valid", stat_physical_identity(path)
+
+        def delete_regular_child(self, name: str, *, expected_physical_id: PhysicalObjectId) -> bool:
+            child = self.root / name
+            child_phys = stat_physical_identity(child)
+            if child_phys != expected_physical_id:
+                return False
+            child.unlink()
+            return True
+
+        def list_child_names(self) -> list[str]:
+            return [p.name for p in self.root.iterdir()]
+
+        def delete_empty_pinned_dir(self, target: Path, *, expected_physical_id: PhysicalObjectId) -> bool:
+            del target, expected_physical_id
+            return False
+
+    def _open_pin_1197(path: Path, *, allow_owner_delete: bool = False) -> _SimPosixPin1197:
+        del allow_owner_delete
+        nonlocal fd_seq
+        resolved = path.resolve()
+        if not resolved.is_dir() or resolved.is_symlink():
+            raise OSError("unpinned")
+        phys = stat_physical_identity(resolved)
+        if phys is None:
+            raise OSError("no phys")
+        fd_seq += 1
+        return _SimPosixPin1197(resolved, phys, fd_seq)
+
+    monkeypatch.setattr(rs_mod, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_ops, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_1197)
+    monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _open_pin_1197, raising=False)
+
+    # 4 (#1197-4 POSIX). Interrupt right before _LIVE_O9_POSIX_ROOT_SLOTS.pop keeps empty & populated retries sound.
+    root_4p = (tmp_path / "stage_1197_4_posix").resolve()
+    real_os_mkdir(root_4p)
+    root_4p_phys = stat_physical_identity(root_4p)
+    assert root_4p_phys is not None
+    rs_file = rs_mod.__file__ or ""
+    for populated in (False, True):
+        slot_4p = rv_mod.prepare_exclusive_o9_stage_dir(root_4p)
+        assert slot_4p is not None
+        flat_4p: Path | None = None
+        if populated:
+            flat_4p = stage_rt(slot_4p, "settings.json", b'{"px":4}')
+            assert flat_4p is not None and flat_4p.is_file()
+        trace_hit = False
+        prev_trace = sys.gettrace()
+
+        def _trace_before_root_pop(frame: FrameType, event: str, arg: object) -> Any:
+            nonlocal trace_hit
+            del arg
+            if event == "line" and frame.f_code.co_filename == rs_file:
+                src_line = linecache.getline(rs_file, frame.f_lineno)
+                if "_LIVE_O9_POSIX_ROOT_SLOTS.pop(" in src_line and not trace_hit:
+                    trace_hit = True
+                    raise KeyboardInterrupt("ctrl-c before _LIVE_O9_POSIX_ROOT_SLOTS.pop")
+            return _trace_before_root_pop
+
+        sys.settrace(_trace_before_root_pop)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.release_o9_stage_dir(slot_4p)
+        finally:
+            sys.settrace(prev_trace)
+        assert trace_hit is True
+        rv_mod.release_o9_stage_dir(slot_4p)
+        if flat_4p is not None:
+            assert not flat_4p.exists()
+        assert (root_4p_phys, slot_4p.name) not in live_posix_slots
+        assert (root_4p_phys, slot_4p.name) in rel_posix_slots
+    shutil.rmtree(root_4p, ignore_errors=True)
+
+    # 5 (#1197-5 POSIX). Non-owner POSIX rollback leaves live raw alias binding untouched.
+    root_5p = (tmp_path / "AliasBase_1197_5_P").resolve()
+    real_os_mkdir(root_5p)
+    slot_5p = rv_mod.prepare_exclusive_o9_stage_dir(root_5p)
+    assert slot_5p is not None
+    slot_5p_key = rs_ops._norm_stage_path(slot_5p)
+    shared_alias_px = rs_ops._norm_stage_path(tmp_path / "raw_alias_1197_5_px" / slot_5p.name)
+    alias_to_canon[shared_alias_px] = slot_5p
+    canon_to_aliases.setdefault(slot_5p_key, set()).add(shared_alias_px)
+    other_px = tmp_path / "other_1197_5_px" / slot_5p.name
+    root_5p_phys = stat_physical_identity(root_5p)
+    assert root_5p_phys is not None
+    rollback_px_reg(other_px, rs_ops._norm_stage_path(other_px), shared_alias_px, root_5p_phys, slot_5p.name)
+    assert alias_to_canon.get(shared_alias_px) == slot_5p
+    rv_mod.release_o9_stage_dir(slot_5p)
+    shutil.rmtree(root_5p, ignore_errors=True)
+
+    # 6 (#1197-6 POSIX). Interrupt during outer root_pin.__exit__ rolls back all POSIX registries.
+    root_6p = (tmp_path / "stage_1197_6_posix").resolve()
+    real_os_mkdir(root_6p)
+    exit_hit_6p = False
+
+    def _ki_root_exit_6p(self: _SimPosixPin1197, *_exc: object) -> None:
+        nonlocal exit_hit_6p
+        if self.resolved_path == root_6p and not exit_hit_6p:
+            exit_hit_6p = True
+            raise KeyboardInterrupt("ctrl-c on posix root_pin.__exit__")
+
+    monkeypatch.setattr(_SimPosixPin1197, "__exit__", _ki_root_exit_6p)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(root_6p)
+    assert exit_hit_6p is True
+    assert [p for p in rs_mod._LIVE_O9_STAGE_DIRS if p.parent == root_6p] == []
+    assert [p for p in rs_mod._LIVE_O9_POSIX_SLOTS if p.parent == root_6p] == []
+    assert [p for p in rs_mod._LIVE_O9_STAGED_FILES if p.parent == root_6p] == []
+    assert [p for p in live_posix_slots.values() if p.parent == root_6p] == []
+    assert [k for k in alias_to_canon if str(root_6p) in k] == []
+    assert [k for k in canon_to_aliases if str(root_6p) in k] == []
+    shutil.rmtree(root_6p, ignore_errors=True)
     monkeypatch.undo()
 
 
