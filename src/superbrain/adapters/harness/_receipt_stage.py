@@ -7,10 +7,12 @@ import secrets
 import threading
 import weakref
 from pathlib import Path
+from typing import Any
 
 from superbrain.adapters.harness._receipt_stage_ops import (
     StageDeleteOutcome,
     _acquire_run_lock_with_retry,
+    _canonical_stage_path,
     _close_exclusive_stage_subdir_handle,
     _create_exclusive_stage_subdir,
     _delete_pinned_stage_dir_outcome_impl,
@@ -18,8 +20,10 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _inspect_stale_owner_entry_impl,
     _persist_foreign_marker_impl,
     _pin_empty_cand_matches_impl,
+    _release_posix_slot_files_impl,
     _revoke_pub_owner_impl,
     _stage_pinned_regular_file_impl,
+    _unlink_pinned_child_if_matches_impl,
     _verify_exclusive_stage_subdir_handle,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
@@ -64,8 +68,52 @@ _LIVE_O9_STAGE_DIRS: set[Path] = set()
 _LIVE_O9_STAGE_DIR_IDS: dict[Path, tuple[PhysicalObjectId, PhysicalObjectId, PhysicalObjectId]] = {}
 _LIVE_O9_POSIX_SLOTS: dict[Path, tuple[Path, PhysicalObjectId, str]] = {}
 _LIVE_O9_STAGED_FILES: dict[Path, dict[str, PhysicalObjectId]] = {}
+_PENDING_POSIX_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, str, dict[str, PhysicalObjectId]]] = {}
 _RELEASED_O9_STAGE_PATHS: set[str] = set()
 _PROTECTED_FOREIGN_STAGE_PATHS: set[str] = set()
+
+
+def _has_exact_live_path(paths: set[Path] | dict[Path, Any], canon_dir: Path) -> bool:
+    target = str(canon_dir)
+    return canon_dir in paths and any(str(p) == target for p in paths)
+
+
+def _cleanup_posix_slot_locked(
+    stage_key: str,
+    slot_info: tuple[Path, PhysicalObjectId, str] | None,
+    files_to_clean: dict[str, PhysicalObjectId],
+) -> None:
+    """Merge and unlink tracked/pending POSIX flat files under ``_STAGE_LOCK``, saving retries."""
+    pending = _PENDING_POSIX_CLEANUP.pop(stage_key, None)
+    merged: dict[str, PhysicalObjectId] = dict(pending[3]) if pending is not None else {}
+    merged.update(files_to_clean)
+    eff_slot = slot_info or ((pending[0], pending[1], pending[2]) if pending is not None else None)
+    if eff_slot is None or not merged:
+        return
+    remaining = _release_posix_slot_files_impl(
+        eff_slot, merged, allowed_names=_ALLOWED_STAGE_CHILD_NAMES, open_pinned_fn=open_pinned_scratch_dir
+    )
+    if remaining:
+        _PENDING_POSIX_CLEANUP[stage_key] = (*eff_slot, remaining)
+
+
+def _is_protected_or_live_entry_locked(entry: Path, entry_canon: Path, root_pin: PinnedScratchDir) -> bool:
+    return (
+        entry in _LIVE_O9_STAGE_DIRS
+        or entry_canon in _LIVE_O9_STAGE_DIRS
+        or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
+    )
+
+
+def _is_slot_unavailable_locked(cand: Path, cand_key: str, root_pin: PinnedScratchDir) -> bool:
+    return (
+        cand in _LIVE_O9_STAGE_DIRS
+        or cand in _LIVE_O9_POSIX_SLOTS
+        or cand in _LIVE_O9_STAGE_DIR_IDS
+        or cand_key in _RELEASED_O9_STAGE_PATHS
+        or cand_key in _PENDING_POSIX_CLEANUP
+        or _is_protected_foreign_stage_path_locked(cand, root_pin=root_pin)
+    )
 
 
 def _stage_registered_runtime_file_locked(
@@ -77,94 +125,98 @@ def _stage_registered_runtime_file_locked(
     expected_parent: Path,
     expected_parent_phys: PhysicalObjectId,
     track_name: str,
+    slot_info: tuple[Path, PhysicalObjectId, str] | None = None,
 ) -> Path | None:
     """Stage an allowlisted runtime file under ``_STAGE_LOCK`` with parent binding and release-overlap cleanup."""
     del filename
     existing_phys = _LIVE_O9_STAGED_FILES.get(stage_dir, {}).get(track_name)
+    created_in_call: PhysicalObjectId | None = None
 
     def _on_created(created_phys: PhysicalObjectId) -> None:
+        nonlocal created_in_call
+        created_in_call = created_phys
         _LIVE_O9_STAGED_FILES.setdefault(stage_dir, {})[track_name] = created_phys
 
     def _on_reclaimed() -> None:
+        nonlocal created_in_call
+        created_in_call = None
         tracked = _LIVE_O9_STAGED_FILES.get(stage_dir)
         if tracked is not None:
             tracked.pop(track_name, None)
 
-    ok, result_phys = _stage_pinned_regular_file_impl(
-        target,
-        payload,
-        expected_parent_phys=expected_parent_phys,
-        expected_existing_phys=existing_phys,
-        require_exclusive_new=(existing_phys is None),
-        on_created=_on_created,
-        on_reclaimed=_on_reclaimed,
-    )
-    if _norm_stage_path(stage_dir) in _RELEASED_O9_STAGE_PATHS:
-        _LIVE_O9_STAGED_FILES.pop(stage_dir, None)
-        if (
-            ok
-            and result_phys is not None
-            and not is_reparse_or_symlink(expected_parent)
-            and is_valid_non_symlink_dir(expected_parent)
-        ):
-            try:
-                with open_pinned_scratch_dir(expected_parent, allow_owner_delete=True) as p_pin:
-                    if p_pin.physical_id == expected_parent_phys and p_pin.verify_path_matches(expected_parent):
-                        p_pin.delete_regular_child(track_name, expected_physical_id=result_phys)
-            except (BrainError, OSError):
-                pass
+    stage_key = _norm_stage_path(stage_dir)
+    ok = False
+    result_phys: PhysicalObjectId | None = None
+    try:
+        ok, result_phys = _stage_pinned_regular_file_impl(
+            target,
+            payload,
+            expected_parent_phys=expected_parent_phys,
+            expected_existing_phys=existing_phys,
+            require_exclusive_new=(existing_phys is None),
+            on_created=_on_created,
+            on_reclaimed=_on_reclaimed,
+        )
+    finally:
+        if stage_key in _RELEASED_O9_STAGE_PATHS:
+            live_files = _LIVE_O9_STAGED_FILES.pop(stage_dir, None) or {}
+            pending_files: dict[str, PhysicalObjectId] = {}
+            del_phys = result_phys if ok and result_phys is not None else created_in_call
+            if del_phys is not None:
+                pending_files[track_name] = del_phys
+            for k, v in live_files.items():
+                pending_files.setdefault(k, v)
+            if not USE_WIN32_HANDLES:
+                _cleanup_posix_slot_locked(stage_key, slot_info, pending_files)
+            elif del_phys is not None:
+                _unlink_pinned_child_if_matches_impl(
+                    expected_parent, expected_parent_phys, track_name, del_phys,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                )
+    if stage_key in _RELEASED_O9_STAGE_PATHS:
         return None
     return target if ok else None
 
 
 def _stage_live_win32_file_locked(stage_dir: Path, filename: str, payload: bytes) -> Path | None:
-    if filename not in _ALLOWED_STAGE_CHILD_NAMES or stage_dir not in _LIVE_O9_STAGE_DIRS:
+    canon_dir = _canonical_stage_path(stage_dir)
+    if filename not in _ALLOWED_STAGE_CHILD_NAMES or not _has_exact_live_path(_LIVE_O9_STAGE_DIRS, canon_dir):
         return None
-    expected_root_phys, expected_cand_phys, _ = _LIVE_O9_STAGE_DIR_IDS[stage_dir]
-    if (
-        not is_valid_non_symlink_dir(stage_dir.parent)
-        or _safe_stat_dir_phys(stage_dir.parent) != expected_root_phys
-    ):
+    expected_root_phys, expected_cand_phys, _ = _LIVE_O9_STAGE_DIR_IDS[canon_dir]
+    if not is_valid_non_symlink_dir(canon_dir.parent) or _safe_stat_dir_phys(canon_dir.parent) != expected_root_phys:
         return None
     return _stage_registered_runtime_file_locked(
-        stage_dir,
-        filename,
-        payload,
-        target=stage_dir / filename,
-        expected_parent=stage_dir,
-        expected_parent_phys=expected_cand_phys,
-        track_name=filename,
+        canon_dir, filename, payload, target=canon_dir / filename, expected_parent=canon_dir,
+        expected_parent_phys=expected_cand_phys, track_name=filename,
     )
 
 
 def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Path | None:
     """Stage ``filename`` safely into a registered Win32 dir, POSIX flat slot, or ad-hoc stage dir."""
     with _STAGE_LOCK:
-        if filename not in _ALLOWED_STAGE_CHILD_NAMES or _norm_stage_path(stage_dir) in _RELEASED_O9_STAGE_PATHS:
-            return None
-        if not USE_WIN32_HANDLES and stage_dir in _LIVE_O9_POSIX_SLOTS:
-            if stage_dir not in _LIVE_O9_STAGE_DIRS:
-                return None
-            stage_root, expected_root_phys, slot_name = _LIVE_O9_POSIX_SLOTS[stage_dir]
-            track_name = f"{slot_name}-{filename}"
-            return _stage_registered_runtime_file_locked(
-                stage_dir,
-                filename,
-                payload,
-                target=stage_root / track_name,
-                expected_parent=stage_root,
-                expected_parent_phys=expected_root_phys,
-                track_name=track_name,
-            )
-        if USE_WIN32_HANDLES and stage_dir in _LIVE_O9_STAGE_DIR_IDS:
-            return _stage_live_win32_file_locked(stage_dir, filename, payload)
+        canon_dir = _canonical_stage_path(stage_dir)
+        canon_key = _norm_stage_path(canon_dir)
         if (
-            stage_dir in _LIVE_O9_POSIX_SLOTS
-            or stage_dir in _LIVE_O9_STAGE_DIR_IDS
-            or stage_dir in _LIVE_O9_STAGE_DIRS
+            filename not in _ALLOWED_STAGE_CHILD_NAMES
+            or canon_key in _RELEASED_O9_STAGE_PATHS
+            or canon_key in _PENDING_POSIX_CLEANUP
         ):
             return None
-        target = stage_dir / filename
+        if not USE_WIN32_HANDLES and _has_exact_live_path(_LIVE_O9_POSIX_SLOTS, canon_dir):
+            if not _has_exact_live_path(_LIVE_O9_STAGE_DIRS, canon_dir):
+                return None
+            slot_info = _LIVE_O9_POSIX_SLOTS[canon_dir]
+            stage_root, expected_root_phys, slot_name = slot_info
+            track_name = f"{slot_name}-{filename}"
+            return _stage_registered_runtime_file_locked(
+                canon_dir, filename, payload, target=stage_root / track_name, expected_parent=stage_root,
+                expected_parent_phys=expected_root_phys, track_name=track_name, slot_info=slot_info,
+            )
+        if USE_WIN32_HANDLES and _has_exact_live_path(_LIVE_O9_STAGE_DIR_IDS, canon_dir):
+            return _stage_live_win32_file_locked(canon_dir, filename, payload)
+        if canon_dir in _LIVE_O9_POSIX_SLOTS or canon_dir in _LIVE_O9_STAGE_DIR_IDS or canon_dir in _LIVE_O9_STAGE_DIRS:
+            return None
+        target = canon_dir / filename
         ok, _ = _stage_pinned_regular_file_impl(target, payload)
         return target if ok else None
 
@@ -172,14 +224,19 @@ def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Pat
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     """Stage ``target_path`` exclusively in-place under ``_STAGE_LOCK``, binding live stage identity."""
     with _STAGE_LOCK:
-        stage_dir = target_path.parent
-        if _norm_stage_path(stage_dir) in _RELEASED_O9_STAGE_PATHS or stage_dir in _LIVE_O9_POSIX_SLOTS:
+        canon_dir = _canonical_stage_path(target_path.parent)
+        canon_key = _norm_stage_path(canon_dir)
+        if (
+            canon_key in _RELEASED_O9_STAGE_PATHS
+            or canon_key in _PENDING_POSIX_CLEANUP
+            or canon_dir in _LIVE_O9_POSIX_SLOTS
+        ):
             return False
-        if USE_WIN32_HANDLES and stage_dir in _LIVE_O9_STAGE_DIR_IDS:
-            return _stage_live_win32_file_locked(stage_dir, target_path.name, payload) is not None
-        if stage_dir in _LIVE_O9_STAGE_DIR_IDS or stage_dir in _LIVE_O9_STAGE_DIRS:
+        if USE_WIN32_HANDLES and _has_exact_live_path(_LIVE_O9_STAGE_DIR_IDS, canon_dir):
+            return _stage_live_win32_file_locked(canon_dir, target_path.name, payload) is not None
+        if canon_dir in _LIVE_O9_STAGE_DIR_IDS or canon_dir in _LIVE_O9_STAGE_DIRS:
             return False
-        ok, _ = _stage_pinned_regular_file_impl(target_path, payload)
+        ok, _ = _stage_pinned_regular_file_impl(canon_dir / target_path.name, payload)
         return ok
 
 
@@ -196,24 +253,14 @@ def _persist_foreign_marker_locked(
     )
 
 
-def _record_foreign_stage_path_locked(
-    target_dir: Path,
-    *,
-    root_pin: PinnedScratchDir | None = None,
-) -> bool:
+def _record_foreign_stage_path_locked(target_dir: Path, *, root_pin: PinnedScratchDir | None = None) -> bool:
     _PROTECTED_FOREIGN_STAGE_PATHS.add(_norm_stage_path(target_dir))
     return _persist_foreign_marker_locked(target_dir.parent, target_dir.name, root_pin=root_pin)
 
 
-def _is_protected_foreign_stage_path_locked(
-    entry: Path,
-    *,
-    root_pin: PinnedScratchDir | None = None,
-) -> bool:
+def _is_protected_foreign_stage_path_locked(entry: Path, *, root_pin: PinnedScratchDir | None = None) -> bool:
     key = _norm_stage_path(entry)
-    if key in _PROTECTED_FOREIGN_STAGE_PATHS:
-        return True
-    if not _is_valid_entry_basename(entry.name, seps=_STAGE_NAME_SEPS):
+    if key in _PROTECTED_FOREIGN_STAGE_PATHS or not _is_valid_entry_basename(entry.name, seps=_STAGE_NAME_SEPS):
         return True
     state = _inspect_foreign_marker_state_impl(
         entry.parent, _foreign_marker_name(entry.name), root_pin=root_pin, open_pinned_fn=open_pinned_scratch_dir
@@ -229,9 +276,7 @@ def _is_protected_foreign_stage_path_locked(
 def _delete_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
     """Delete ``target_dir`` and allowlisted regular child files strictly through handle-pinned primitives."""
     return (
-        _delete_pinned_stage_dir_outcome_impl(
-            target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES
-        )
+        _delete_pinned_stage_dir_outcome_impl(target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES)
         == "deleted"
     )
 
@@ -243,32 +288,19 @@ def _delete_pinned_stage_dir_outcome(target_dir: Path, expected_phys: PhysicalOb
     """Delete ``target_dir`` and report ``deleted``, ``aborted_untouched``, or ``partial_failed``."""
     if _delete_pinned_stage_dir is not _DEFAULT_DELETE_PINNED_STAGE_DIR:
         return "deleted" if _delete_pinned_stage_dir(target_dir, expected_phys) else "aborted_untouched"
-    return _delete_pinned_stage_dir_outcome_impl(
-        target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES
-    )
+    return _delete_pinned_stage_dir_outcome_impl(target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES)
 
 
 def _revoke_pub_owner_locked(
-    root_pin: PinnedScratchDir,
-    entry: Path,
-    entry_phys: PhysicalObjectId,
-    pub_name: str,
-    pub_cid: PhysicalObjectId | None = None,
-    *,
-    allow_missing: bool = False,
+    root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str,
+    pub_cid: PhysicalObjectId | None = None, *, allow_missing: bool = False,
 ) -> bool:
     """Delete ``pub_name`` under ``root_pin`` strictly after verifying owner bytes; fail closed if missing."""
-    return _revoke_pub_owner_impl(
-        root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=allow_missing
-    )
+    return _revoke_pub_owner_impl(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=allow_missing)
 
 
 def _pin_empty_cand_matches_locked(
-    root_pin: PinnedScratchDir,
-    stage_root: Path,
-    cand: Path,
-    tmp_phys: PhysicalObjectId,
-    sub_handle: int,
+    root_pin: PinnedScratchDir, stage_root: Path, cand: Path, tmp_phys: PhysicalObjectId, sub_handle: int
 ) -> bool:
     return _pin_empty_cand_matches_impl(
         root_pin, stage_root, cand, tmp_phys, sub_handle, open_pinned_fn=open_pinned_scratch_dir
@@ -282,81 +314,52 @@ def _delete_empty_stage_dir_for_rollback(target_dir: Path, expected_phys: Physic
     return _delete_empty_pinned_stage_dir(target_dir, expected_phys)
 
 
-def _release_posix_slot_files_locked(
-    slot_info: tuple[Path, PhysicalObjectId, str],
-    staged_files: dict[str, PhysicalObjectId],
-) -> None:
-    """Unlink tracked POSIX flat files only when ``stage_root`` physical ID still matches; zero rmdir."""
-    stage_root, expected_root_phys, slot_name = slot_info
-    if not staged_files or is_reparse_or_symlink(stage_root) or not is_valid_non_symlink_dir(stage_root):
-        return
-    prefix = f"{slot_name}-"
-    try:
-        with open_pinned_scratch_dir(stage_root, allow_owner_delete=True) as root_pin:
-            if root_pin.physical_id != expected_root_phys or not root_pin.verify_path_matches(stage_root):
-                return
-            for flat_name, created_phys in staged_files.items():
-                if not flat_name.startswith(prefix):
-                    continue
-                if flat_name[len(prefix) :] not in _ALLOWED_STAGE_CHILD_NAMES:
-                    continue
-                root_pin.delete_regular_child(flat_name, expected_physical_id=created_phys)
-    except (BrainError, OSError):
-        return
-
-
 def release_o9_stage_dir(stage_dir: Path) -> None:
     """Deterministically remove a registered O9 staging dir/slot using OS-capability-exact cleanup."""
     with _STAGE_LOCK:
-        was_registered = (
-            stage_dir in _LIVE_O9_STAGE_DIRS
-            or stage_dir in _LIVE_O9_STAGE_DIR_IDS
-            or stage_dir in _LIVE_O9_POSIX_SLOTS
+        canon_dir = _canonical_stage_path(stage_dir)
+        canon_key = _norm_stage_path(canon_dir)
+        was_live = (
+            _has_exact_live_path(_LIVE_O9_STAGE_DIRS, canon_dir)
+            or _has_exact_live_path(_LIVE_O9_STAGE_DIR_IDS, canon_dir)
+            or _has_exact_live_path(_LIVE_O9_POSIX_SLOTS, canon_dir)
         )
-        entry_ids = _LIVE_O9_STAGE_DIR_IDS.pop(stage_dir, None)
-        slot_info = _LIVE_O9_POSIX_SLOTS.pop(stage_dir, None)
-        staged_files = _LIVE_O9_STAGED_FILES.pop(stage_dir, None)
-        _LIVE_O9_STAGE_DIRS.discard(stage_dir)
-        if was_registered:
-            _RELEASED_O9_STAGE_PATHS.add(_norm_stage_path(stage_dir))
+        if not was_live and canon_key not in _PENDING_POSIX_CLEANUP:
+            return
+        entry_ids = _LIVE_O9_STAGE_DIR_IDS.pop(canon_dir, None)
+        slot_info = _LIVE_O9_POSIX_SLOTS.pop(canon_dir, None)
+        staged_files = _LIVE_O9_STAGED_FILES.pop(canon_dir, None) or {}
+        _LIVE_O9_STAGE_DIRS.discard(canon_dir)
+        _RELEASED_O9_STAGE_PATHS.add(canon_key)
         if not USE_WIN32_HANDLES:
-            if slot_info is not None and staged_files:
-                _release_posix_slot_files_locked(slot_info, staged_files)
+            _cleanup_posix_slot_locked(canon_key, slot_info, staged_files)
             return
         if entry_ids is None:
             return
         _, expected_phys, expected_pub_cid = entry_ids
-        parent_dir = stage_dir.parent
-        pub_name = _pub_owner_marker_name(stage_dir.name)
+        parent_dir = canon_dir.parent
+        pub_name = _pub_owner_marker_name(canon_dir.name)
         if (
-            is_reparse_or_symlink(stage_dir)
-            or not is_valid_non_symlink_dir(stage_dir)
-            or _safe_stat_dir_phys(stage_dir) != expected_phys
+            is_reparse_or_symlink(canon_dir)
+            or not is_valid_non_symlink_dir(canon_dir)
+            or _safe_stat_dir_phys(canon_dir) != expected_phys
             or not is_valid_non_symlink_dir(parent_dir)
         ):
-            _record_foreign_stage_path_locked(stage_dir)
+            _record_foreign_stage_path_locked(canon_dir)
             return
         try:
             with open_pinned_scratch_dir(parent_dir) as root_pin:
                 if not root_pin.verify_path_matches(parent_dir):
-                    _record_foreign_stage_path_locked(stage_dir)
+                    _record_foreign_stage_path_locked(canon_dir)
                     return
                 revoked = _revoke_pub_owner_locked(
-                    root_pin,
-                    stage_dir,
-                    expected_phys,
-                    pub_name,
-                    expected_pub_cid,
-                    allow_missing=False,
+                    root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid, allow_missing=False
                 )
-                if not revoked:
-                    _record_foreign_stage_path_locked(stage_dir, root_pin=root_pin)
+                if not revoked or _delete_pinned_stage_dir_outcome(canon_dir, expected_phys) != "deleted":
+                    _record_foreign_stage_path_locked(canon_dir, root_pin=root_pin)
                     return
-                outcome = _delete_pinned_stage_dir_outcome(stage_dir, expected_phys)
-                if outcome != "deleted":
-                    _record_foreign_stage_path_locked(stage_dir, root_pin=root_pin)
         except (BrainError, OSError):
-            _record_foreign_stage_path_locked(stage_dir)
+            _record_foreign_stage_path_locked(canon_dir)
             return
 
 
@@ -378,7 +381,8 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
     for entry in entries:
         if not entry.name.startswith("res-"):
             continue
-        if entry in _LIVE_O9_STAGE_DIRS or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin):
+        entry_canon = _canonical_stage_path(entry)
+        if _is_protected_or_live_entry_locked(entry, entry_canon, root_pin):
             continue
         if is_reparse_or_symlink(entry):
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
@@ -393,38 +397,22 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             continue
         pub_name = _pub_owner_marker_name(entry.name)
         owner_info = _inspect_stale_owner_entry_impl(
-            root_pin, entry, entry_phys, pub_name, stage_root / pub_name, pid_is_alive_os, open_pinned_scratch_dir
+            root_pin, entry, entry_phys, pub_name, root_pin.resolved_path / pub_name,
+            pid_is_alive_os, open_pinned_scratch_dir, allowed_names=_ALLOWED_STAGE_CHILD_NAMES,
         )
         if owner_info is None:
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue
         owned_dead, pub_cid = owner_info
-        if (
-            not owned_dead
-            or pub_cid is None
-            or entry in _LIVE_O9_STAGE_DIRS
-            or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
-        ):
+        if not owned_dead or pub_cid is None or _is_protected_or_live_entry_locked(entry, entry_canon, root_pin):
             continue
         if not is_valid_non_symlink_dir(entry) or _safe_stat_dir_phys(entry) != entry_phys:
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue
-        revoked = _revoke_pub_owner_locked(
-            root_pin,
-            entry,
-            entry_phys,
-            pub_name,
-            pub_cid,
-            allow_missing=False,
-        )
-        if not revoked:
-            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                return
-            continue
-        outcome = _delete_pinned_stage_dir_outcome(entry, entry_phys)
-        if outcome != "deleted":
+        revoked = _revoke_pub_owner_locked(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=False)
+        if not revoked or _delete_pinned_stage_dir_outcome(entry, entry_phys) != "deleted":
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue
@@ -473,13 +461,9 @@ def _prepare_posix_slot_locked(stage_root: Path, root_pin: PinnedScratchDir, pid
     ):
         return None
     slot_name = f"res-{pid}-{secrets.token_hex(16)}"
-    cand = stage_root / slot_name
-    if (
-        _norm_stage_path(cand) in _RELEASED_O9_STAGE_PATHS
-        or _is_protected_foreign_stage_path_locked(cand, root_pin=root_pin)
-        or is_reparse_or_symlink(cand)
-        or cand.exists()
-    ):
+    cand = _canonical_stage_path(root_pin.resolved_path / slot_name)
+    cand_key = _norm_stage_path(cand)
+    if _is_slot_unavailable_locked(cand, cand_key, root_pin) or is_reparse_or_symlink(cand) or cand.exists():
         return None
     with os.scandir(root_pin.resolved_path) as it:
         prefix = f"{slot_name}-"
@@ -488,9 +472,9 @@ def _prepare_posix_slot_locked(stage_root: Path, root_pin: PinnedScratchDir, pid
     if not root_pin.verify_path_matches(stage_root):
         return None
     _LIVE_O9_STAGE_DIRS.add(cand)
-    _LIVE_O9_POSIX_SLOTS[cand] = (stage_root, root_phys, slot_name)
+    _LIVE_O9_POSIX_SLOTS[cand] = (root_pin.resolved_path, root_phys, slot_name)
     _LIVE_O9_STAGED_FILES[cand] = {}
-    _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
+    _PROTECTED_FOREIGN_STAGE_PATHS.discard(cand_key)
     return cand
 
 
@@ -514,11 +498,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     return None
                 if not USE_WIN32_HANDLES:
                     return _prepare_posix_slot_locked(stage_root, root_pin, pid)
-                cand = stage_root / f"res-{pid}-{secrets.token_hex(16)}"
-                if (
-                    _norm_stage_path(cand) in _RELEASED_O9_STAGE_PATHS
-                    or _is_protected_foreign_stage_path_locked(cand, root_pin=root_pin)
-                ):
+                cand = _canonical_stage_path(root_pin.resolved_path / f"res-{pid}-{secrets.token_hex(16)}")
+                cand_key = _norm_stage_path(cand)
+                if _is_slot_unavailable_locked(cand, cand_key, root_pin):
                     return None
                 sub_handle: int | None = None
 
