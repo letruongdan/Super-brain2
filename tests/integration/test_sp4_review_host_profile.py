@@ -14894,9 +14894,11 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
         monkeypatch.undo()
     else:
         cand_sw_p = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
-        assert cand_sw_p is not None
-        captured_sw = cand_sw_p
-        (cand_sw_p / "keep.txt").write_bytes(b"FOREIGN_DIR")
+        assert cand_sw_p is not None and not cand_sw_p.exists()
+        foreign_sw = stage_root_sw / f"res-{os.getpid()}-foreignkeep"
+        foreign_sw.mkdir()
+        captured_sw = foreign_sw
+        (foreign_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
     assert rv_mod._LIVE_O9_STAGE_DIRS == live_before or sys.platform != "win32"
     assert captured_sw is not None and (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
 
@@ -14934,45 +14936,39 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
             _calls.append(Path(path))
             real_rmtree(path, *args, **kwargs)
 
-        def _fake_stat_res(p: Path, *, _kind: str = fake_kind) -> PhysicalObjectId | None:
-            if p.name.startswith("res-"):
+        def _fake_stat_res(
+            p: Path, *, _kind: str = fake_kind, _root: Path = stage_root
+        ) -> PhysicalObjectId | None:
+            if p.name.startswith("res-") or (sys.platform != "win32" and p == _root):
                 if _kind == "none":
                     return None
                 return PhysicalObjectId(volume_id="v", object_id="o", is_link=True, is_dir=True)
             return real_safe_stat(p)
 
         monkeypatch.setattr(shutil, "rmtree", _spy_rmtree)
-        if sys.platform == "win32":
-            monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _fake_stat_res)
-        else:
-            real_stat = os.stat
-
-            def _unverified_posix_stat(
-                *a: Any,
-                _real: Any = real_stat,
-                **kw: Any,
-            ) -> os.stat_result:
-                if "res-" in str(a[0]):
-                    raise OSError("unverified")
-                return cast(os.stat_result, _real(*a, **kw))
-
-            monkeypatch.setattr(os, "stat", _unverified_posix_stat)
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _fake_stat_res)
         assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root) is None
         assert rmtree_calls == [], f"prepare_exclusive_o9_stage_dir called rmtree on unverified {fake_kind}"
         monkeypatch.undo()
         real_rmtree(stage_root, ignore_errors=True)
 
-    # (2) release_o9_stage_dir: on win32 deletes dir; on POSIX unlinks tracked files only without rmdir.
+    # (2) release_o9_stage_dir: on win32 deletes dir; on POSIX unlinks tracked flat files only without rmdir.
     stage_root_ok = tmp_path / "rel_ok"
     cand_ok = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_ok)
-    assert cand_ok is not None and cand_ok.is_dir()
-    assert rv_mod._stage_pinned_regular_file(cand_ok / "settings.json", b'{"rel": 1}\n') is True
-    rv_mod.release_o9_stage_dir(cand_ok)
+    assert cand_ok is not None
     if sys.platform == "win32":
+        assert cand_ok.is_dir()
+        assert rv_mod._stage_pinned_regular_file(cand_ok / "settings.json", b'{"rel": 1}\n') is True
+        rv_mod.release_o9_stage_dir(cand_ok)
         assert not cand_ok.exists()
     else:
-        assert not (cand_ok / "settings.json").exists()
-        assert cand_ok.is_dir()
+        assert not cand_ok.exists()
+        stage_rt_ok = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        staged_ok = stage_fn_ok = stage_rt_ok(cand_ok, "settings.json", b'{"rel": 1}\n')
+        assert stage_fn_ok is not None and staged_ok is not None and staged_ok.is_file()
+        rv_mod.release_o9_stage_dir(cand_ok)
+        assert not staged_ok.exists()
+        assert list(stage_root_ok.iterdir()) == []
     assert cand_ok not in rv_mod._LIVE_O9_STAGE_DIRS
 
     # (3) release_o9_stage_dir must NEVER call shutil.rmtree on an unregistered dir.
@@ -14998,9 +14994,10 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
     #     and subsequent prune_stale_o9_stage_dirs (even aged >120s) must preserve the foreign directory.
     stage_root_sw = tmp_path / "rel_sw"
     cand_sw = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
-    assert cand_sw is not None and cand_sw.is_dir()
+    assert cand_sw is not None
     moved_sw = tmp_path / "moved_sw_stage"
-    shutil.move(str(cand_sw), str(moved_sw))
+    if cand_sw.exists():
+        shutil.move(str(cand_sw), str(moved_sw))
     cand_sw.mkdir()
     (cand_sw / "foreign.txt").write_bytes(b"do-not-delete")
     sw_rmtree_calls: list[Path] = []
@@ -15047,10 +15044,10 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     # 1. Positive prepare -> stage regular file -> release_o9_stage_dir cleans with 0 rmtree calls.
     rel_root = tmp_path / "no_rmtree_rel"
     cand = rv_mod.prepare_exclusive_o9_stage_dir(rel_root)
-    assert cand is not None and cand.is_dir()
-    staged_file = cand / "settings.json"
-    assert rv_mod._stage_pinned_regular_file(staged_file, b'{"ok": true}\n') is True
-    assert staged_file.is_file()
+    assert cand is not None
+    stage_rt_nr = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    staged_file = stage_rt_nr(cand, "settings.json", b'{"ok": true}\n')
+    assert staged_file is not None and staged_file.is_file()
     rv_mod.release_o9_stage_dir(cand)
     assert not staged_file.exists()
     if sys.platform == "win32":
@@ -15064,18 +15061,25 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     monkeypatch.setattr(os, "getpid", lambda: 999999)
     stale_dir = rv_mod.prepare_exclusive_o9_stage_dir(stale_root)
     monkeypatch.setattr(os, "getpid", real_getpid)
-    assert stale_dir is not None and stale_dir.is_dir()
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(stale_dir)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(stale_dir, None)
-    assert rv_mod._stage_pinned_regular_file(stale_dir / "settings.json", b'{"stale": true}\n') is True
+    assert stale_dir is not None
     old_ts = time.time() - 300.0
-    os.utime(stale_dir, (old_ts, old_ts))
+    if sys.platform == "win32":
+        assert stale_dir.is_dir()
+        assert rv_mod._stage_pinned_regular_file(stale_dir / "settings.json", b'{"stale": true}\n') is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(stale_dir)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(stale_dir, None)
+        os.utime(stale_dir, (old_ts, old_ts))
+    else:
+        stale_flat = stage_rt_nr(stale_dir, "settings.json", b'{"stale": true}\n')
+        assert stale_flat is not None and stale_flat.is_file()
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(stale_dir)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(stale_dir, None)
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     rv_mod.prune_stale_o9_stage_dirs(stale_root)
     if sys.platform == "win32":
         assert not stale_dir.exists()
     else:
-        assert (stale_dir / "settings.json").is_file()
+        assert any(stale_root.glob(f"{stale_dir.name}-settings.json"))
     assert rmtree_calls == [], f"prune_stale_o9_stage_dirs invoked shutil.rmtree: {rmtree_calls}"
 
     # 3. Failed prepare_exclusive_o9_stage_dir (KeyboardInterrupt) cleans without shutil.rmtree.
@@ -15142,11 +15146,13 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
         stage_root_posix_fail.mkdir()
         p_dir = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_posix_fail)
         assert p_dir is not None and list(stage_root_posix_fail.glob(".stage-pub-*.owner")) == []
-        assert rv_mod._stage_pinned_regular_file(p_dir / "settings.json", b'{"posix": 1}\n') is True
+        stage_rt_pf = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        p_file = stage_rt_pf(p_dir, "settings.json", b'{"posix": 1}\n')
+        assert p_file is not None and p_file.is_file()
         rs_mod._LIVE_O9_STAGE_DIRS.discard(p_dir)
-        os.utime(p_dir, (old_ts, old_ts))
+        os.utime(p_file, (old_ts, old_ts))
         rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_fail)
-        assert (p_dir / "settings.json").is_file()
+        assert p_file.is_file()
         return
 
     # Case A: Prune final-stat swap -> two-pass prune + temp disappearance/reappearance + cleared memory.
@@ -15316,10 +15322,12 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         finally:
             monkeypatch.setattr(os, "getpid", real_getpid)
             monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
-        assert cand is not None and cand.is_dir()
-        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
-        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-        os.utime(cand, (old_ts, old_ts))
+        assert cand is not None
+        if sys.platform == "win32":
+            assert cand.is_dir()
+            rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+            rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            os.utime(cand, (old_ts, old_ts))
         return cand
 
     def _seed_aged(
@@ -15371,14 +15379,21 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     )
     tmp_no_pid = _seed_aged(stage_root_1, ".tmp-999983-bbbb0004", extra_file=("keep.txt", b"tmp-no-pid"))
     owned_dead = _prepare_owned_stale(stage_root_1, 999984)
-    assert rv_mod._stage_pinned_regular_file(owned_dead / "settings.json", b'{"s":1}\n') is True
+    if sys.platform == "win32":
+        assert rv_mod._stage_pinned_regular_file(owned_dead / "settings.json", b'{"s":1}\n') is True
+        owned_dead_file = owned_dead / "settings.json"
+    else:
+        stage_rt_pid = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        owned_dead_staged = stage_rt_pid(owned_dead, "settings.json", b'{"s":1}\n')
+        assert owned_dead_staged is not None and owned_dead_staged.is_file()
+        owned_dead_file = owned_dead_staged
 
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     rv_mod.prune_stale_o9_stage_dirs(stage_root_1)
     if sys.platform == "win32":
         assert not owned_dead.exists()
     else:
-        assert (owned_dead / "settings.json").is_file()
+        assert owned_dead_file.is_file()
     assert (no_pid / "keep.txt").read_bytes() == b"no-pid"
     assert (bad_pid / "keep.txt").read_bytes() == b"bad-pid"
     assert (zero_pid / "keep.txt").read_bytes() == b"zero-pid"
@@ -15576,6 +15591,9 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     monkeypatch.setattr(rs_mod, "_foreign_marker_name", _spy_foreign_marker_name)
     if sys.platform != "win32":
+        stage_rt_sur = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        owned_posix_file = stage_rt_sur(owned_posix_ok, "settings.json", b'{"s":1}\n')
+        assert owned_posix_file is not None and owned_posix_file.is_file()
         bs_dir = stage_root_posix / "res-999\\back"
         bs_dir.mkdir()
         (bs_dir / ".owner.pid").write_bytes(b"not-a-pid")
@@ -15608,9 +15626,7 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         assert (bs_dir / "keep_bs.txt").read_bytes() == b"keep-bs"
         if surr_created:
             assert (surr_path / "keep_surr.txt").read_bytes() == b"keep-surr"
-        else:
-            assert (owned_posix_ok / "keep_ok.txt").read_bytes() if (owned_posix_ok / "keep_ok.txt").exists() else True
-        assert owned_posix_ok.is_dir()
+        assert owned_posix_file.is_file()
     else:
         surrogate_entry = stage_root_posix / surrogate_name
 
@@ -15707,10 +15723,12 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
         finally:
             monkeypatch.setattr(os, "getpid", real_getpid)
             monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
-        assert cand is not None and cand.is_dir()
-        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
-        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-        os.utime(cand, (old_ts, old_ts))
+        assert cand is not None
+        if sys.platform == "win32":
+            assert cand.is_dir()
+            rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+            rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            os.utime(cand, (old_ts, old_ts))
         return cand
 
     def _seed_aged(
@@ -15746,9 +15764,11 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
         stage_root_posix_bind = tmp_path / "stage_posix_bind_fail_closed"
         stage_root_posix_bind.mkdir()
         p_bind = _prepare_owned_stale(stage_root_posix_bind, 999984)
-        assert rv_mod._stage_pinned_regular_file(p_bind / "settings.json", b'{"b": 1}\n') is True
+        stage_rt_bind = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        p_bind_file = stage_rt_bind(p_bind, "settings.json", b'{"b": 1}\n')
+        assert p_bind_file is not None and p_bind_file.is_file()
         rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_bind)
-        assert (p_bind / "settings.json").is_file()
+        assert p_bind_file.is_file()
         return
 
     # 1. Single-line .owner.pid & verbatim copied-token .owner.pid refusal (zero .foreign-*.guard markers required).
@@ -16020,11 +16040,13 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     if sys.platform != "win32":
         stage_root_posix_caps = tmp_path / "stage_posix_caps"
         stage_root_posix_caps.mkdir()
-        p_cap = _prepare_dead_stage(
-            stage_root_posix_caps, 999950, extra_file=("keep_posix_cap.txt", b"keep-posix-cap")
-        )
+        p_cap = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_posix_caps)
+        assert p_cap is not None
+        stage_rt_caps = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        p_cap_file = stage_rt_caps(p_cap, "settings.json", b'{"posix_cap": 1}\n')
+        assert p_cap_file is not None and p_cap_file.is_file()
         rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_caps)
-        assert (p_cap / "keep_posix_cap.txt").read_bytes() == b"keep-posix-cap"
+        assert p_cap_file.read_bytes() == b'{"posix_cap": 1}\n'
         assert list(stage_root_posix_caps.glob(".stage-pub-*.owner")) == []
         return
 
@@ -16356,10 +16378,12 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
         finally:
             monkeypatch.setattr(os, "getpid", real_getpid)
             monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
-        assert cand is not None and cand.is_dir()
-        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
-        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-        os.utime(cand, (old_ts, old_ts))
+        assert cand is not None
+        if sys.platform == "win32":
+            assert cand.is_dir()
+            rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+            rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+            os.utime(cand, (old_ts, old_ts))
         return cand
 
     def _seed_5line_stage(
@@ -16396,11 +16420,14 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     if sys.platform != "win32":
         stage_posix_legacy = tmp_path / "stage_posix_legacy"
         stage_posix_legacy.mkdir()
-        posix_res = _prepare_dead_stage(stage_posix_legacy, 999920)
+        posix_res = rv_mod.prepare_exclusive_o9_stage_dir(stage_posix_legacy)
+        assert posix_res is not None
         assert list(stage_posix_legacy.glob(".stage-pub-*.owner")) == []
-        assert rv_mod._stage_pinned_regular_file(posix_res / "settings.json", b'{"s": 1}\n') is True
+        stage_rt_leg = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        staged_leg = stage_rt_leg(posix_res, "settings.json", b'{"s": 1}\n')
+        assert staged_leg is not None and staged_leg.is_file()
         rv_mod.prune_stale_o9_stage_dirs(stage_posix_legacy)
-        assert (posix_res / "settings.json").is_file()
+        assert staged_leg.is_file()
         return
 
     stage_root_prev5 = tmp_path / "stage_prev5_markerless"
@@ -17144,15 +17171,19 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     # 5. release_o9_stage_dir cleanup & owner-create failure cleanup (Win32) / tracked-file release (POSIX).
     stage_root_5 = tmp_path / "stage_release_and_owner_fail"
     cand_rel = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5)
-    assert cand_rel is not None and cand_rel.is_dir()
-    assert rv_mod._stage_pinned_regular_file(cand_rel / "settings.json", b'{"rel": 1}\n') is True
+    assert cand_rel is not None
+    stage_rt_5 = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    staged_rel = stage_rt_5(cand_rel, "settings.json", b'{"rel": 1}\n')
+    assert staged_rel is not None and staged_rel.is_file()
     rel_owner_marker = stage_root_5 / f".stage-pub-{_hash_exact_name(cand_rel.name)}.owner"
     if sys.platform == "win32":
+        assert cand_rel.is_dir()
         assert rel_owner_marker.is_file()
     else:
+        assert not cand_rel.exists()
         assert not rel_owner_marker.exists()
     rv_mod.release_o9_stage_dir(cand_rel)
-    assert not (cand_rel / "settings.json").exists()
+    assert not staged_rel.exists()
     if sys.platform == "win32":
         assert not cand_rel.exists()
         assert not rel_owner_marker.exists()
@@ -17291,10 +17322,14 @@ def test_o9_stage_prune_layer1_guards_kill_single_faults_on_allowlisted_settings
     if sys.platform != "win32":
         stage_root_posix_l1 = tmp_path / "stage_posix_l1"
         stage_root_posix_l1.mkdir()
-        p_l1 = _prepare_settings_stage(stage_root_posix_l1, 999912, b'{"posix_l1": 1}\n')
+        p_l1 = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_posix_l1)
+        assert p_l1 is not None
+        stage_rt_l1 = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        p_l1_file = stage_rt_l1(p_l1, "settings.json", b'{"posix_l1": 1}\n')
+        assert p_l1_file is not None and p_l1_file.is_file()
         assert list(stage_root_posix_l1.glob(".stage-pub-*.owner")) == []
         rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_l1)
-        assert (p_l1 / "settings.json").read_bytes() == b'{"posix_l1": 1}\n'
+        assert p_l1_file.read_bytes() == b'{"posix_l1": 1}\n'
         return
 
     stage_root_1 = tmp_path / "stage_l1_tmp_prefix"
@@ -17596,15 +17631,15 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
         assert not _pub_owner_path(stage_root_2a, dir_2a.name).exists()
         assert _foreign_guard_path(stage_root_2a, dir_2a.name).is_file()
 
-    # F2b. Second child (settings.json) replaced -> ZERO partial unlink (Win32 prune+release; POSIX release).
-    stage_root_2b = tmp_path / "stage_toctou_f2b"
-    stage_root_2b.mkdir()
-    files_2b = {"empty_mcp.json": b'{"mcpServers":{}}', "settings.json": b'{"orig_second":true}'}
-    rel_2b, phys_rel_2b = _prepare_stage_with_files(stage_root_2b, 999803, files_2b)
-    swap_src_2b_rel = tmp_path / "swap_reg_2b_rel.json"
-    swap_src_2b_rel.write_bytes(b'{"swapped_second":true}')
-
+    # F2b & F2c: Win32 child-swap/unexpected-child protection; POSIX flat-slot tracked unlink only.
     if sys.platform == "win32":
+        stage_root_2b = tmp_path / "stage_toctou_f2b"
+        stage_root_2b.mkdir()
+        files_2b = {"empty_mcp.json": b'{"mcpServers":{}}', "settings.json": b'{"orig_second":true}'}
+        rel_2b, phys_rel_2b = _prepare_stage_with_files(stage_root_2b, 999803, files_2b)
+        swap_src_2b_rel = tmp_path / "swap_reg_2b_rel.json"
+        swap_src_2b_rel.write_bytes(b'{"swapped_second":true}')
+
         prune_2b, phys_prune_2b = _prepare_stage_with_files(stage_root_2b, 999802, files_2b)
         rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2b)
         rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2b, None)
@@ -17645,19 +17680,11 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
         assert triggered_2b_rel is True
         assert (rel_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
         assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
-    else:
-        os.replace(swap_src_2b_rel, rel_2b / "settings.json")
-        rv_mod.release_o9_stage_dir(rel_2b)
-        assert not (rel_2b / "empty_mcp.json").exists()
-        assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
 
-    # F2c. Unexpected child inserted after preflight -> ZERO partial unlink (Win32) & untouched on POSIX!
-    stage_root_2c = tmp_path / "stage_toctou_f2c"
-    stage_root_2c.mkdir()
-    files_2c = {"settings.json": b'{"orig_unexp":true}'}
-    rel_2c, phys_rel_2c = _prepare_stage_with_files(stage_root_2c, 999805, files_2c)
-
-    if sys.platform == "win32":
+        stage_root_2c = tmp_path / "stage_toctou_f2c"
+        stage_root_2c.mkdir()
+        files_2c = {"settings.json": b'{"orig_unexp":true}'}
+        rel_2c, phys_rel_2c = _prepare_stage_with_files(stage_root_2c, 999805, files_2c)
         prune_2c, phys_prune_2c = _prepare_stage_with_files(stage_root_2c, 999804, files_2c)
         rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2c)
         rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2c, None)
@@ -17697,10 +17724,22 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
         assert (rel_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
         assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
     else:
-        (rel_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
-        rv_mod.release_o9_stage_dir(rel_2c)
-        assert not (rel_2c / "settings.json").exists()
-        assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+        stage_rt_px = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        stage_root_2b = tmp_path / "stage_toctou_f2b_posix"
+        stage_root_2b.mkdir()
+        rel_2b = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_2b)
+        assert rel_2b is not None
+        p_empty = stage_rt_px(rel_2b, "empty_mcp.json", b'{"mcpServers":{}}')
+        p_set = stage_rt_px(rel_2b, "settings.json", b'{"orig_second":true}')
+        assert p_empty is not None and p_set is not None
+        (stage_root_2b / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+        swap_src_2b_rel = tmp_path / "swap_reg_2b_rel.json"
+        swap_src_2b_rel.write_bytes(b'{"swapped_second":true}')
+        os.replace(swap_src_2b_rel, p_set)
+        rv_mod.release_o9_stage_dir(rel_2b)
+        assert not p_empty.exists()
+        assert p_set.read_bytes() == b'{"swapped_second":true}'
+        assert (stage_root_2b / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
 
 
 def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
@@ -17789,8 +17828,23 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
         stage_f1_future.mkdir()
         future_ts = time.time() + 3600.0
         os.utime(stage_f1_future, (future_ts, future_ts))
+        mkdir_f1_posix: list[Path] = []
+        real_mkdir_f1 = os.mkdir
+
+        def _spy_mkdir_f1(
+            p: str | os.PathLike[str], mode: int = 0o777, *, dir_fd: int | None = None
+        ) -> None:
+            mkdir_f1_posix.append(Path(p))
+            if dir_fd is None:
+                real_mkdir_f1(p, mode)
+            else:
+                real_mkdir_f1(p, mode, dir_fd=dir_fd)
+
+        monkeypatch.setattr(os, "mkdir", _spy_mkdir_f1)
         cand_f1_posix = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_future)
-        assert cand_f1_posix is not None and cand_f1_posix.is_dir()
+        monkeypatch.undo()
+        assert cand_f1_posix is not None and not cand_f1_posix.exists()
+        assert mkdir_f1_posix == []
         assert list(stage_f1_future.glob(".stage-pub-*.owner")) == []
 
     # F2a. Zero-overwrite regular file collision during direct create_exclusive_regular_child.
@@ -18020,7 +18074,8 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
     stage_f1_direct = tmp_path / "stage_1079_f1_direct"
     stage_f1_direct.mkdir()
     cand_f1 = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_direct)
-    assert cand_f1 is not None and cand_f1.is_dir()
+    assert cand_f1 is not None
+    assert cand_f1.is_dir() if sys.platform == "win32" else not cand_f1.exists()
     assert list(stage_f1_direct.glob(".tmp-*")) == []
     assert re.fullmatch(r"res-\d+-[0-9a-f]{12,64}", cand_f1.name), cand_f1.name
 
@@ -18203,7 +18258,12 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
     assert not any(n.startswith(".tmp-") for n in mkdir_names)
 
     # Identical-payload physical-ID mismatch on _stage_pinned_regular_file -> False & does NOT unlink foreign.
-    target_drift = cand_direct / "settings.json"
+    if sys.platform == "win32":
+        drift_stage_dir = cand_direct
+    else:
+        drift_stage_dir = tmp_path / "stage_1092_drift"
+        drift_stage_dir.mkdir()
+    target_drift = drift_stage_dir / "settings.json"
     assert rv_mod._stage_pinned_regular_file(target_drift, b'{"same":1}') is True
     deletes_drift: list[str] = []
 
@@ -18223,13 +18283,13 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
     monkeypatch.undo()
     assert target_drift.read_bytes() == b'{"same":1}'
     assert deletes_drift == []
-    assert rv_mod._stage_pinned_regular_file(cand_direct / "empty_mcp.json", b'{"mcpServers":{}}') is True
-    assert list(cand_direct.glob(".*.tmp")) == []
+    assert rv_mod._stage_pinned_regular_file(drift_stage_dir / "empty_mcp.json", b'{"mcpServers":{}}') is True
+    assert list(drift_stage_dir.glob(".*.tmp")) == []
 
     # 2. Win32 Revoke-First before child deletion & OS-capability-exact origin proof (#1092-1 / #1092-3).
     if sys.platform == "win32":
-        live_ids = rs_mod._LIVE_O9_STAGE_DIR_IDS
-        assert isinstance(live_ids[cand_direct], tuple) and len(live_ids[cand_direct]) == 2
+        live_ids = cast(dict[Path, tuple[PhysicalObjectId, ...]], vars(rs_mod)["_LIVE_O9_STAGE_DIR_IDS"])
+        assert isinstance(live_ids[cand_direct], tuple) and len(live_ids[cand_direct]) == 3
         rv_mod.release_o9_stage_dir(cand_direct)
         assert not cand_direct.exists()
 
@@ -18454,17 +18514,24 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
         assert rb_del_called is False
         assert list(stage_rb_fail.glob(".foreign-*.guard")) != []
     else:
-        # POSIX (#1092-1): _LIVE_O9_STAGED_FILES tracking, non-rmdir release, swapped file kept, prune fail-closed.
+        # POSIX (#1092-1 & #1114-4): fresh flat-slot staging, tracked unlink only without rmdir, fail-closed prune.
+        stage_rt_native = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+        stage_native = tmp_path / "stage_1092_posix_native"
+        stage_native.mkdir()
+        cand_posix_rel = rv_mod.prepare_exclusive_o9_stage_dir(stage_native)
+        assert cand_posix_rel is not None and not cand_posix_rel.exists()
+        native_empty = stage_rt_native(cand_posix_rel, "empty_mcp.json", b'{"mcpServers":{}}')
+        native_settings = stage_rt_native(cand_posix_rel, "settings.json", b'{"tracked":1}')
+        assert native_empty is not None and native_settings is not None
         tracked_map = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_mod)["_LIVE_O9_STAGED_FILES"])
-        assert cand_direct in tracked_map
-        tracked_phys = stat_physical_identity(cand_direct / "empty_mcp.json")
+        assert cand_posix_rel in tracked_map
+        tracked_phys = stat_physical_identity(native_empty)
         assert tracked_phys is not None
-        assert tracked_map[cand_direct]["empty_mcp.json"] == tracked_phys
-        (cand_direct / "foreign.txt").write_bytes(b"keep-foreign")
+        assert tracked_map[cand_posix_rel][native_empty.name] == tracked_phys
+        (stage_native / "foreign.txt").write_bytes(b"keep-foreign")
         swap_src_p = tmp_path / "posix_swap.json"
         swap_src_p.write_bytes(b'{"replaced":true}')
-        assert rv_mod._stage_pinned_regular_file(cand_direct / "settings.json", b'{"tracked":1}') is True
-        os.replace(swap_src_p, cand_direct / "settings.json")
+        os.replace(swap_src_p, native_settings)
         rmdir_calls: list[Path] = []
         real_os_rmdir = os.rmdir
 
@@ -18473,27 +18540,30 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
             real_os_rmdir(p, *a, **kw)
 
         monkeypatch.setattr(os, "rmdir", _spy_rmdir_p)
-        rv_mod.release_o9_stage_dir(cand_direct)
+        rv_mod.release_o9_stage_dir(cand_posix_rel)
         monkeypatch.undo()
         assert rmdir_calls == []
-        assert not (cand_direct / "empty_mcp.json").exists()
-        assert (cand_direct / "settings.json").read_bytes() == b'{"replaced":true}'
-        assert (cand_direct / "foreign.txt").read_bytes() == b"keep-foreign"
+        assert not native_empty.exists()
+        assert native_settings.read_bytes() == b'{"replaced":true}'
+        assert (stage_native / "foreign.txt").read_bytes() == b"keep-foreign"
 
         # Prune on POSIX fails closed even when .stage-pub-*.owner is planted.
-        cand_root_phys = stat_physical_identity(stage_direct)
-        cand_dir_phys = stat_physical_identity(cand_direct)
-        assert cand_root_phys is not None and cand_dir_phys is not None
-        _pub_owner_path(stage_direct, cand_direct.name).write_text(
-            f"999999\n{cand_dir_phys.token()}\n{cand_root_phys.token()}\n{_hash_exact_name(cand_direct.name)}\n",
+        cand_root_phys = stat_physical_identity(stage_native)
+        fake_sub = stage_native / cand_posix_rel.name
+        fake_sub.mkdir()
+        fake_sub_phys = stat_physical_identity(fake_sub)
+        assert cand_root_phys is not None and fake_sub_phys is not None
+        _pub_owner_path(stage_native, fake_sub.name).write_text(
+            f"999999\n{fake_sub_phys.token()}\n{cand_root_phys.token()}\n{_hash_exact_name(fake_sub.name)}\n",
             encoding="utf-8",
         )
-        os.utime(cand_direct, (old_ts, old_ts))
-        rv_mod.prune_stale_o9_stage_dirs(stage_direct)
-        assert (cand_direct / "settings.json").read_bytes() == b'{"replaced":true}'
+        os.utime(fake_sub, (old_ts, old_ts))
+        rv_mod.prune_stale_o9_stage_dirs(stage_native)
+        assert native_settings.read_bytes() == b'{"replaced":true}'
 
-    # 3. Unconditional cross-OS POSIX simulation (#1092-1), exercises POSIX path even on Windows CI.
+    # 3. Unconditional cross-OS POSIX flat-slot simulation (#1092-1 / #1114-1), runs on Windows too.
     import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    from superbrain.core.errors import BrainError, ErrorCode
 
     fd_paths: dict[int, Path] = {}
     fd_seq = 9000
@@ -18532,7 +18602,8 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
         def read_regular_child_verified(self, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
             assert path.parent == self.root and path.name == name
             child_phys = stat_physical_identity(path)
-            assert child_phys is not None
+            if child_phys is None or not path.is_file():
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output missing or unreadable")
             return child_phys, path.read_bytes()
 
         def inspect_regular_child_identity(self, name: str, path: Path) -> tuple[str, PhysicalObjectId | None]:
@@ -18572,6 +18643,7 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
 
     real_os_mkdir = os.mkdir
     real_os_rmdir_sim = os.rmdir
+    mkdir_sim_calls: list[Path] = []
     rmdir_sim_calls: list[Path] = []
 
     def _sim_mkdir(
@@ -18580,6 +18652,7 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
         *,
         dir_fd: int | None = None,
     ) -> None:
+        mkdir_sim_calls.append(Path(path))
         if dir_fd is not None and dir_fd in fd_paths:
             real_os_mkdir(fd_paths[dir_fd] / Path(path), mode)
             return
@@ -18589,6 +18662,7 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
         rmdir_sim_calls.append(Path(path))
         real_os_rmdir_sim(path, *a, **kw)
 
+    stage_rt_sim = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
     stage_sim = tmp_path / "stage_1092_posix_sim"
     stage_sim.mkdir()
     future_sim = time.time() + 3600.0
@@ -18601,31 +18675,392 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
     monkeypatch.setattr(os, "mkdir", _sim_mkdir)
     monkeypatch.setattr(os, "rmdir", _sim_rmdir)
     cand_sim = rv_mod.prepare_exclusive_o9_stage_dir(stage_sim)
-    assert cand_sim is not None and cand_sim.is_dir() and cand_sim.name.startswith("res-")
+    assert cand_sim is not None and not cand_sim.exists() and cand_sim.name.startswith("res-")
+    assert mkdir_sim_calls == []
     assert list(stage_sim.glob(".tmp-*")) == []
     assert list(stage_sim.glob(".stage-pub-*.owner")) == []
-    assert rv_mod._stage_pinned_regular_file(cand_sim / "empty_mcp.json", b'{"mcpServers":{}}') is True
-    assert rv_mod._stage_pinned_regular_file(cand_sim / "settings.json", b'{"sim":1}') is True
-    sim_empty_phys = stat_physical_identity(cand_sim / "empty_mcp.json")
+    assert rv_mod._stage_pinned_regular_file(cand_sim / "settings.json", b'{"reject_direct":1}') is False
+    sim_empty = stage_rt_sim(cand_sim, "empty_mcp.json", b'{"mcpServers":{}}')
+    sim_set = stage_rt_sim(cand_sim, "settings.json", b'{"sim":1}')
+    assert sim_empty is not None and sim_empty == stage_sim / f"{cand_sim.name}-empty_mcp.json"
+    assert sim_set is not None and sim_set == stage_sim / f"{cand_sim.name}-settings.json"
+    sim_empty_phys = stat_physical_identity(sim_empty)
     assert sim_empty_phys is not None
-    assert tracked_sim[cand_sim]["empty_mcp.json"] == sim_empty_phys
-    (cand_sim / "foreign.txt").write_bytes(b"keep-foreign-sim")
+    assert tracked_sim[cand_sim][sim_empty.name] == sim_empty_phys
+    (stage_sim / "foreign.txt").write_bytes(b"keep-foreign-sim")
     swap_sim = tmp_path / "posix_sim_swap.json"
     swap_sim.write_bytes(b'{"replaced":true}')
-    os.replace(swap_sim, cand_sim / "settings.json")
+    os.replace(swap_sim, sim_set)
     rv_mod.release_o9_stage_dir(cand_sim)
     assert rmdir_sim_calls == []
-    assert not (cand_sim / "empty_mcp.json").exists()
-    assert (cand_sim / "settings.json").read_bytes() == b'{"replaced":true}'
-    assert (cand_sim / "foreign.txt").read_bytes() == b"keep-foreign-sim"
+    assert not sim_empty.exists()
+    assert sim_set.read_bytes() == b'{"replaced":true}'
+    assert (stage_sim / "foreign.txt").read_bytes() == b"keep-foreign-sim"
     sim_root_phys = stat_physical_identity(stage_sim)
-    sim_dir_phys = stat_physical_identity(cand_sim)
+    fake_sim_dir = stage_sim / cand_sim.name
+    fake_sim_dir.mkdir()
+    sim_dir_phys = stat_physical_identity(fake_sim_dir)
     assert sim_root_phys is not None and sim_dir_phys is not None
-    _pub_owner_path(stage_sim, cand_sim.name).write_text(
-        f"999999\n{sim_dir_phys.token()}\n{sim_root_phys.token()}\n{_hash_exact_name(cand_sim.name)}\n",
+    _pub_owner_path(stage_sim, fake_sim_dir.name).write_text(
+        f"999999\n{sim_dir_phys.token()}\n{sim_root_phys.token()}\n{_hash_exact_name(fake_sim_dir.name)}\n",
         encoding="utf-8",
     )
-    os.utime(cand_sim, (old_ts, old_ts))
+    os.utime(fake_sim_dir, (old_ts, old_ts))
     rv_mod.prune_stale_o9_stage_dirs(stage_sim)
     monkeypatch.undo()
-    assert (cand_sim / "settings.json").read_bytes() == b'{"replaced":true}'
+    assert sim_set.read_bytes() == b'{"replaced":true}'
+
+
+def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing #1114: parent/dir binding, flat POSIX slots, error/KI tracking, & release overlap."""
+    import shutil
+    import threading
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.core.errors import BrainError, ErrorCode
+    from superbrain.ports.os import PhysicalObjectId
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    posix_slots = cast(dict[Path, Any], vars(rs_mod)["_LIVE_O9_POSIX_SLOTS"])
+    released_paths = cast(set[str], vars(rs_mod)["_RELEASED_O9_STAGE_PATHS"])
+    staged_files = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_mod)["_LIVE_O9_STAGED_FILES"])
+    assert posix_slots is not None and released_paths is not None
+
+    # 1. #1114-1 Win32: cand swap (empty & byte-identical) & pre-existing byte-identical child rejected.
+    if sys.platform == "win32":
+        stage_w1 = tmp_path / "stage_1114_win"
+        stage_w1.mkdir()
+
+        cand_empty = rv_mod.prepare_exclusive_o9_stage_dir(stage_w1)
+        assert cand_empty is not None
+        shutil.move(str(cand_empty), str(tmp_path / "moved_w1_empty"))
+        cand_empty.mkdir()
+        assert stage_rt(cand_empty, "settings.json", b'{"w":1}') is None
+        assert rv_mod._stage_pinned_regular_file(cand_empty / "settings.json", b'{"w":1}') is False
+        assert not (cand_empty / "settings.json").exists()
+
+        cand_ident = rv_mod.prepare_exclusive_o9_stage_dir(stage_w1)
+        assert cand_ident is not None
+        shutil.move(str(cand_ident), str(tmp_path / "moved_w1_ident"))
+        cand_ident.mkdir()
+        (cand_ident / "settings.json").write_bytes(b'{"w":1}')
+        assert stage_rt(cand_ident, "settings.json", b'{"w":1}') is None
+        assert rv_mod._stage_pinned_regular_file(cand_ident / "settings.json", b'{"w":1}') is False
+        assert (cand_ident / "settings.json").read_bytes() == b'{"w":1}'
+
+        cand_pre = rv_mod.prepare_exclusive_o9_stage_dir(stage_w1)
+        assert cand_pre is not None
+        (cand_pre / "settings.json").write_bytes(b'{"w":1}')
+        assert stage_rt(cand_pre, "settings.json", b'{"w":1}') is None
+        assert rv_mod._stage_pinned_regular_file(cand_pre / "settings.json", b'{"w":1}') is False
+        assert (cand_pre / "settings.json").read_bytes() == b'{"w":1}'
+        rv_mod.release_o9_stage_dir(cand_pre)
+        assert not cand_pre.exists()
+
+        cand_ok = rv_mod.prepare_exclusive_o9_stage_dir(stage_w1)
+        assert cand_ok is not None
+        res_ok = stage_rt(cand_ok, "settings.json", b'{"ok":1}')
+        assert res_ok == cand_ok / "settings.json" and res_ok.is_file()
+        rv_mod.release_o9_stage_dir(cand_ok)
+        assert not cand_ok.exists()
+
+    # 2. #1114-1/#1114-2/#1114-3 Cross-OS POSIX flat-slot binding, error/KI tracking, & release overlap.
+    fd_paths: dict[int, Path] = {}
+    fd_seq = 9500
+    real_os_mkdir = os.mkdir
+    real_os_rmdir = os.rmdir
+
+    class _SimPosixPin:
+        def __init__(self, root: Path, physical_id: PhysicalObjectId, posix_fd: int) -> None:
+            self.root = root
+            self.resolved_path = root
+            self.physical_id = physical_id
+            self._posix_fd = posix_fd
+
+        def verify_path_matches(self, path: Path) -> bool:
+            return path == self.root
+
+        def acquire_run_lock(self) -> bool:
+            return True
+
+        def __enter__(self) -> _SimPosixPin:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            fd_paths.pop(self._posix_fd, None)
+
+        def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            child = self.root / name
+            fd_out = os.open(child, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd_out, payload)
+            finally:
+                os.close(fd_out)
+            child_phys = stat_physical_identity(child)
+            assert child_phys is not None
+            return child, child_phys
+
+        def read_regular_child_verified(self, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+            assert path.parent == self.root and path.name == name
+            child_phys = stat_physical_identity(path)
+            if child_phys is None or not path.is_file():
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output missing or unreadable")
+            return child_phys, path.read_bytes()
+
+        def inspect_regular_child_identity(self, name: str, path: Path) -> tuple[str, PhysicalObjectId | None]:
+            del name
+            if not path.exists():
+                return "missing", None
+            if path.is_symlink() or path.is_dir():
+                return "unsafe", None
+            return "valid", stat_physical_identity(path)
+
+        def delete_regular_child(self, name: str, *, expected_physical_id: PhysicalObjectId) -> bool:
+            child = self.root / name
+            child_phys = stat_physical_identity(child)
+            if child_phys != expected_physical_id:
+                return False
+            child.unlink()
+            return True
+
+        def list_child_names(self) -> list[str]:
+            return [p.name for p in self.root.iterdir()]
+
+        def delete_empty_pinned_dir(self, target: Path, *, expected_physical_id: PhysicalObjectId) -> bool:
+            del target, expected_physical_id
+            return False
+
+    def _open_sim_pin(path: Path, *, allow_owner_delete: bool = False) -> _SimPosixPin:
+        del allow_owner_delete
+        nonlocal fd_seq
+        if not path.is_dir() or path.is_symlink():
+            raise OSError("unpinned")
+        phys = stat_physical_identity(path)
+        if phys is None:
+            raise OSError("no phys")
+        fd_seq += 1
+        fd_paths[fd_seq] = path
+        return _SimPosixPin(path, phys, fd_seq)
+
+    mkdir_calls: list[Path] = []
+    rmdir_calls: list[Path] = []
+
+    def _sim_mkdir(p: str | os.PathLike[str], mode: int = 0o777, *, dir_fd: int | None = None) -> None:
+        mkdir_calls.append(Path(p))
+        if dir_fd is not None and dir_fd in fd_paths:
+            real_os_mkdir(fd_paths[dir_fd] / Path(p), mode)
+            return
+        real_os_mkdir(p, mode)
+
+    def _sim_rmdir(p: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
+        rmdir_calls.append(Path(p))
+        real_os_rmdir(p, *a, **kw)
+
+    monkeypatch.setattr(rs_mod, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_ops, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_sim_pin)
+    monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _open_sim_pin, raising=False)
+    monkeypatch.setattr(os, "mkdir", _sim_mkdir)
+    monkeypatch.setattr(os, "rmdir", _sim_rmdir)
+
+    # 2a. Root replacement during prepare -> None.
+    root_prep_swap = tmp_path / "stage_1114_prep_swap"
+    root_prep_swap.mkdir()
+    real_vpm = _SimPosixPin.verify_path_matches
+    vpm_count = 0
+
+    def _swap_during_prepare(self: _SimPosixPin, path: Path) -> bool:
+        nonlocal vpm_count
+        if path == root_prep_swap:
+            vpm_count += 1
+            if vpm_count == 2:
+                return False
+        return real_vpm(self, path)
+
+    monkeypatch.setattr(_SimPosixPin, "verify_path_matches", _swap_during_prepare)
+    assert rv_mod.prepare_exclusive_o9_stage_dir(root_prep_swap) is None
+    monkeypatch.setattr(_SimPosixPin, "verify_path_matches", real_vpm)
+    assert vpm_count == 2
+
+    # 2b. Root replacement between prepare & staging (empty + byte-identical) & pre-existing flat file -> None.
+    root_sw_e = tmp_path / "stage_1114_root_sw_empty"
+    root_sw_e.mkdir()
+    slot_e = rv_mod.prepare_exclusive_o9_stage_dir(root_sw_e)
+    assert slot_e is not None and not slot_e.exists()
+    shutil.move(str(root_sw_e), str(tmp_path / "moved_1114_root_e"))
+    root_sw_e.mkdir()
+    assert stage_rt(slot_e, "settings.json", b'{"px":1}') is None
+    assert not (root_sw_e / f"{slot_e.name}-settings.json").exists()
+
+    root_sw_i = tmp_path / "stage_1114_root_sw_ident"
+    root_sw_i.mkdir()
+    slot_i = rv_mod.prepare_exclusive_o9_stage_dir(root_sw_i)
+    assert slot_i is not None
+    shutil.move(str(root_sw_i), str(tmp_path / "moved_1114_root_i"))
+    root_sw_i.mkdir()
+    (root_sw_i / f"{slot_i.name}-settings.json").write_bytes(b'{"px":1}')
+    assert stage_rt(slot_i, "settings.json", b'{"px":1}') is None
+    assert (root_sw_i / f"{slot_i.name}-settings.json").read_bytes() == b'{"px":1}'
+    # Swapped root on release must ALSO preserve planted file!
+    rv_mod.release_o9_stage_dir(slot_i)
+    assert (root_sw_i / f"{slot_i.name}-settings.json").read_bytes() == b'{"px":1}'
+
+    root_pre = tmp_path / "stage_1114_pre_flat"
+    root_pre.mkdir()
+    slot_pre = rv_mod.prepare_exclusive_o9_stage_dir(root_pre)
+    assert slot_pre is not None
+    (root_pre / f"{slot_pre.name}-settings.json").write_bytes(b'{"px":1}')
+    assert stage_rt(slot_pre, "settings.json", b'{"px":1}') is None
+    assert (root_pre / f"{slot_pre.name}-settings.json").read_bytes() == b'{"px":1}'
+
+    # 2c. #1114-2 Error / KeyboardInterrupt / failed-delete cleanup & tracking.
+    root_err = tmp_path / "stage_1114_err"
+    root_err.mkdir()
+    real_read_sim = _SimPosixPin.read_regular_child_verified
+    real_del_sim = _SimPosixPin.delete_regular_child
+
+    for exc_obj in (OSError("read oserr"), BrainError(ErrorCode.IO_ERROR, "read brainerr")):
+        slot_ex = rv_mod.prepare_exclusive_o9_stage_dir(root_err)
+        assert slot_ex is not None
+        monkeypatch.setattr(
+            _SimPosixPin,
+            "read_regular_child_verified",
+            lambda _s, _n, _p, _e=exc_obj: (_ for _ in ()).throw(_e),
+        )
+        assert stage_rt(slot_ex, "settings.json", b'{"err":1}') is None
+        monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", real_read_sim)
+        assert not (root_err / f"{slot_ex.name}-settings.json").exists()
+        assert staged_files.get(slot_ex, {}) == {}
+        rv_mod.release_o9_stage_dir(slot_ex)
+
+    # Read error + foreign swap preserves foreign replacement.
+    slot_sw_err = rv_mod.prepare_exclusive_o9_stage_dir(root_err)
+    assert slot_sw_err is not None
+    swap_err_src = tmp_path / "swap_err_1114.json"
+    swap_err_src.write_bytes(b'{"foreign_swap":true}')
+
+    def _read_swap_and_fail(_s: _SimPosixPin, _n: str, p: Path) -> tuple[PhysicalObjectId, bytes]:
+        os.replace(swap_err_src, p)
+        raise OSError("boom after foreign swap")
+
+    monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", _read_swap_and_fail)
+    assert stage_rt(slot_sw_err, "settings.json", b'{"err":2}') is None
+    monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", real_read_sim)
+    assert (root_err / f"{slot_sw_err.name}-settings.json").read_bytes() == b'{"foreign_swap":true}'
+
+    # Read error / KI / digest mismatch + delete failure keeps created_phys tracked for release_o9_stage_dir!
+    for mode_label in ("oserr_del_fail", "ki_del_fail", "mismatch_del_fail"):
+        slot_m = rv_mod.prepare_exclusive_o9_stage_dir(root_err)
+        assert slot_m is not None
+        if mode_label == "oserr_del_fail":
+            monkeypatch.setattr(
+                _SimPosixPin, "read_regular_child_verified", lambda *_a: (_ for _ in ()).throw(OSError("boom"))
+            )
+        elif mode_label == "ki_del_fail":
+            monkeypatch.setattr(
+                _SimPosixPin,
+                "read_regular_child_verified",
+                lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+            )
+        else:
+            monkeypatch.setattr(
+                _SimPosixPin,
+                "read_regular_child_verified",
+                lambda _s, _n, p: (stat_physical_identity(p) or PhysicalObjectId("v", "o", False, False), b"TAMPER"),
+            )
+        monkeypatch.setattr(_SimPosixPin, "delete_regular_child", lambda *_a, **_kw: False)
+        if mode_label == "ki_del_fail":
+            with pytest.raises(KeyboardInterrupt):
+                stage_rt(slot_m, "settings.json", b'{"keep_tracked":1}')
+        else:
+            assert stage_rt(slot_m, "settings.json", b'{"keep_tracked":1}') is None
+        monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", real_read_sim)
+        monkeypatch.setattr(_SimPosixPin, "delete_regular_child", real_del_sim)
+        flat_m = root_err / f"{slot_m.name}-settings.json"
+        assert flat_m.is_file()
+        assert flat_m.name in staged_files.get(slot_m, {})
+        rv_mod.release_o9_stage_dir(slot_m)
+        assert not flat_m.exists()
+
+    # Positive KeyboardInterrupt cleans immediately and propagates.
+    slot_ki_ok = rv_mod.prepare_exclusive_o9_stage_dir(root_err)
+    assert slot_ki_ok is not None
+    monkeypatch.setattr(
+        _SimPosixPin, "read_regular_child_verified", lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+    )
+    with pytest.raises(KeyboardInterrupt):
+        stage_rt(slot_ki_ok, "settings.json", b'{"ki":1}')
+    monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", real_read_sim)
+    assert not (root_err / f"{slot_ki_ok.name}-settings.json").exists()
+
+    # 2d. #1114-3 Cross-thread overlap + same-thread reentrant release + post-release rejection.
+    root_ov = tmp_path / "stage_1114_overlap"
+    root_ov.mkdir()
+
+    # Cross-thread: Thread 1 paused in create_exclusive_regular_child while Thread 2 invokes release_o9_stage_dir.
+    slot_ct = rv_mod.prepare_exclusive_o9_stage_dir(root_ov)
+    assert slot_ct is not None
+    entered_create = threading.Event()
+    real_create_sim = _SimPosixPin.create_exclusive_regular_child
+
+    def _pause_create_ct(self: _SimPosixPin, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        entered_create.set()
+        time.sleep(0.05)
+        return real_create_sim(self, name, payload)
+
+    monkeypatch.setattr(_SimPosixPin, "create_exclusive_regular_child", _pause_create_ct)
+    t_rel = threading.Thread(target=rv_mod.release_o9_stage_dir, args=(slot_ct,))
+
+    def _stage_and_wait() -> None:
+        assert entered_create.wait(timeout=2.0)
+        t_rel.start()
+
+    t_kick = threading.Thread(target=_stage_and_wait)
+    t_kick.start()
+    stage_rt(slot_ct, "settings.json", b'{"ct":1}')
+    t_kick.join(timeout=5.0)
+    t_rel.join(timeout=5.0)
+    monkeypatch.setattr(_SimPosixPin, "create_exclusive_regular_child", real_create_sim)
+    assert not t_kick.is_alive() and not t_rel.is_alive()
+    assert not (root_ov / f"{slot_ct.name}-settings.json").exists()
+
+    # Same-thread reentrant release during create & during read -> 0 deadlock, 0 leaked files, returns None.
+    for hook_name in ("create_exclusive_regular_child", "read_regular_child_verified"):
+        slot_re = rv_mod.prepare_exclusive_o9_stage_dir(root_ov)
+        assert slot_re is not None
+        if hook_name == "create_exclusive_regular_child":
+
+            def _reentrant_on_create(
+                self: _SimPosixPin, name: str, payload: bytes, _s: Path = slot_re
+            ) -> tuple[Path, PhysicalObjectId]:
+                res = real_create_sim(self, name, payload)
+                rv_mod.release_o9_stage_dir(_s)
+                return res
+
+            monkeypatch.setattr(_SimPosixPin, "create_exclusive_regular_child", _reentrant_on_create)
+        else:
+
+            def _reentrant_on_read(
+                self: _SimPosixPin, name: str, path: Path, _s: Path = slot_re
+            ) -> tuple[PhysicalObjectId, bytes]:
+                rv_mod.release_o9_stage_dir(_s)
+                return real_read_sim(self, name, path)
+
+            monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", _reentrant_on_read)
+
+        assert stage_rt(slot_re, "settings.json", b'{"re":1}') is None
+        monkeypatch.setattr(_SimPosixPin, "create_exclusive_regular_child", real_create_sim)
+        monkeypatch.setattr(_SimPosixPin, "read_regular_child_verified", real_read_sim)
+        assert not (root_ov / f"{slot_re.name}-settings.json").exists()
+        assert stage_rt(slot_re, "settings.json", b'{"after":1}') is None
+        assert rv_mod._stage_pinned_regular_file(slot_re / "settings.json", b'{"after":1}') is False
+
+    monkeypatch.undo()
+    assert mkdir_calls == []
+    assert rmdir_calls == []
