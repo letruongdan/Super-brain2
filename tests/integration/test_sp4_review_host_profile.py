@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14625,6 +14625,60 @@ def test_atomic_write_bytes_retries_transient_winerror_32_and_5_and_rejects_non_
         assert list(junc_stage.glob(".*.tmp")) == []
 
 
+_STAGE_PUBLISH_UNWRAPPED: dict[int, object] = {}
+
+
+def _patch_stage_publish(
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[Path, Path, Callable[[], None]], None],
+) -> None:
+    """Intercept _receipt_stage_ops._publish_exclusive_path on Step 3AR+, or os.replace on baseline 09d65e8f."""
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+
+    cur_pub = getattr(rs_ops, "_publish_exclusive_path", None)
+    if cur_pub is not None:
+        raw_pub = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_pub), cur_pub)
+        real_pub = cast(Callable[..., None], raw_pub)
+
+        def _pub_wrapper(
+            parent_pin: object,
+            src: Path,
+            dst: Path,
+            *,
+            is_dir: bool = False,
+        ) -> None:
+            handler(src, dst, lambda: real_pub(parent_pin, src, dst, is_dir=is_dir))
+
+        _STAGE_PUBLISH_UNWRAPPED[id(_pub_wrapper)] = real_pub
+        monkeypatch.setattr(rs_ops, "_publish_exclusive_path", _pub_wrapper)
+        return
+
+    cur_replace = os.replace
+    real_replace = cast(
+        Callable[[str | os.PathLike[str], str | os.PathLike[str]], None],
+        _STAGE_PUBLISH_UNWRAPPED.get(id(cur_replace), cur_replace),
+    )
+
+    def _replace_wrapper(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        handler(Path(src), Path(dst), lambda: real_replace(src, dst))
+
+    _STAGE_PUBLISH_UNWRAPPED[id(_replace_wrapper)] = real_replace
+    monkeypatch.setattr(os, "replace", _replace_wrapper)
+
+
+def _stage_publish_restorer(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Return a restorer resetting whichever publish hook _patch_stage_publish patched."""
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+
+    cur_pub = getattr(rs_ops, "_publish_exclusive_path", None)
+    if cur_pub is not None:
+        real_pub = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_pub), cur_pub)
+        return lambda: monkeypatch.setattr(rs_ops, "_publish_exclusive_path", real_pub)
+    cur_replace = os.replace
+    real_replace = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_replace), cur_replace)
+    return lambda: monkeypatch.setattr(os, "replace", real_replace)
+
+
 def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejects_non_busy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -14634,7 +14688,6 @@ def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejec
 
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", lambda sec: sleeps.append(float(sec)))
-    real_replace = os.replace
 
     for winerr in (32, 5):
         sleeps.clear()
@@ -14644,18 +14697,20 @@ def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejec
         calls = 0
 
         def _busy_twice(
-            src: str | os.PathLike[str],
-            dst: str | os.PathLike[str],
+            src: Path,
+            dst: Path,
+            do_pub: Callable[[], None],
             *,
             _winerr: int = winerr,
         ) -> None:
+            del src, dst
             nonlocal calls
             calls += 1
             if calls <= 2:
                 raise _make_busy_perm_error(_winerr, f"busy-{_winerr}")
-            real_replace(src, dst)
+            do_pub()
 
-        monkeypatch.setattr(os, "replace", _busy_twice)
+        _patch_stage_publish(monkeypatch, _busy_twice)
         assert rv_mod._stage_pinned_regular_file(target, payload) is True
         assert calls == 3
         assert len(sleeps) >= 2 and all(0.0 < s < 1.0 for s in sleeps)
@@ -14668,13 +14723,13 @@ def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejec
     target_nb = stage_nb / "settings.json"
     calls_nb = 0
 
-    def _fail_once(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _fail_once(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal calls_nb
-        del src, dst
+        del src, dst, do_pub
         calls_nb += 1
         raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
 
-    monkeypatch.setattr(os, "replace", _fail_once)
+    _patch_stage_publish(monkeypatch, _fail_once)
     assert rv_mod._stage_pinned_regular_file(target_nb, b"{}") is False
     assert calls_nb == 1
     assert sleeps == []
@@ -14735,20 +14790,21 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     captured_a: Path | None = None
     calls_a = 0
 
-    def _replace_a(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_a(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal calls_a, captured_a
+        del dst
         calls_a += 1
-        captured_a = Path(src)
+        captured_a = src
         if calls_a == 1:
             raise _make_busy_perm_error(32, "sharing violation")
-        real_replace(src, dst)
+        do_pub()
 
     def _sleep_swap_a(sec: float) -> None:
         del sec
         assert captured_a is not None
         real_replace(foreign_a, captured_a)
 
-    monkeypatch.setattr(os, "replace", _replace_a)
+    _patch_stage_publish(monkeypatch, _replace_a)
     monkeypatch.setattr(time, "sleep", _sleep_swap_a)
     assert rv_mod._stage_pinned_regular_file(target_a, b"EXPECTED_A") is False
     assert calls_a == 1, f"expected abort before attempt 2 os.replace on tmp swap, got {calls_a}"
@@ -14765,13 +14821,14 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     calls_b = 0
     rename_blocked_by_pin = False
 
-    def _replace_b(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_b(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal calls_b, captured_b
+        del dst
         calls_b += 1
-        captured_b = Path(src)
+        captured_b = src
         if calls_b == 1:
             raise _make_busy_perm_error(32, "sharing violation")
-        real_replace(src, dst)
+        do_pub()
 
     def _sleep_swap_parent_b(sec: float) -> None:
         nonlocal decoy_b, rename_blocked_by_pin
@@ -14786,7 +14843,7 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
         decoy_b = stage_b / captured_b.name
         decoy_b.write_bytes(b"FOREIGN_DIR_FILE_B")
 
-    monkeypatch.setattr(os, "replace", _replace_b)
+    _patch_stage_publish(monkeypatch, _replace_b)
     monkeypatch.setattr(time, "sleep", _sleep_swap_parent_b)
     assert rv_mod._stage_pinned_regular_file(target_b, b"EXPECTED_B") is False
     assert not target_b.exists()
@@ -14837,15 +14894,15 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     stage_ki = tmp_path / "stage_ki"
     target_ki = stage_ki / "settings.json"
 
-    def _replace_ki(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        del src, dst
+    def _replace_ki(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+        del src, dst, do_pub
         raise _make_busy_perm_error(32, "sharing violation")
 
     def _sleep_ki(sec: float) -> None:
         del sec
         raise KeyboardInterrupt("simulated ctrl-c")
 
-    monkeypatch.setattr(os, "replace", _replace_ki)
+    _patch_stage_publish(monkeypatch, _replace_ki)
     monkeypatch.setattr(time, "sleep", _sleep_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod._stage_pinned_regular_file(target_ki, b"KI_PAYLOAD")
@@ -14857,10 +14914,10 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     foreign_ki.write_bytes(b"FOREIGN_KI")
     captured_ki: Path | None = None
 
-    def _replace_ki_capture(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_ki_capture(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_ki
-        del dst
-        captured_ki = Path(src)
+        del dst, do_pub
+        captured_ki = src
         raise _make_busy_perm_error(32, "sharing violation")
 
     def _sleep_swap_then_ki(sec: float) -> None:
@@ -14869,7 +14926,7 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
         real_replace(foreign_ki, captured_ki)
         raise KeyboardInterrupt("simulated ctrl-c after swap")
 
-    monkeypatch.setattr(os, "replace", _replace_ki_capture)
+    _patch_stage_publish(monkeypatch, _replace_ki_capture)
     monkeypatch.setattr(time, "sleep", _sleep_swap_then_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod._stage_pinned_regular_file(target_ki_swap, b"KI_SWAP_PAYLOAD")
@@ -14890,17 +14947,17 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
     stage_root = tmp_path / "o9_stage_ki"
     captured_tmp_cand: Path | None = None
 
-    def _replace_dir_busy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_dir_busy(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_tmp_cand
-        del dst
-        captured_tmp_cand = Path(src)
+        del dst, do_pub
+        captured_tmp_cand = src
         raise _make_busy_perm_error(32, "sharing violation")
 
     def _sleep_dir_ki(sec: float) -> None:
         del sec
         raise KeyboardInterrupt("simulated interrupt during stage dir retry")
 
-    monkeypatch.setattr(os, "replace", _replace_dir_busy)
+    _patch_stage_publish(monkeypatch, _replace_dir_busy)
     monkeypatch.setattr(time, "sleep", _sleep_dir_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root)
@@ -14912,10 +14969,10 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
     captured_sw: Path | None = None
     moved_orig = tmp_path / "moved_orig_tmp_cand"
 
-    def _replace_dir_sw(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_dir_sw(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_sw
-        del dst
-        captured_sw = Path(src)
+        del dst, do_pub
+        captured_sw = src
         raise _make_busy_perm_error(32, "sharing violation")
 
     def _sleep_swap_dir_ki(sec: float) -> None:
@@ -14926,7 +14983,7 @@ def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard
         (captured_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
         raise KeyboardInterrupt("simulated interrupt after tmp_cand swap")
 
-    monkeypatch.setattr(os, "replace", _replace_dir_sw)
+    _patch_stage_publish(monkeypatch, _replace_dir_sw)
     monkeypatch.setattr(time, "sleep", _sleep_swap_dir_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
@@ -15090,7 +15147,10 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
 
     # 3. Failed prepare_exclusive_o9_stage_dir (KeyboardInterrupt during retry sleep) cleans tmp_cand with 0 rmtree.
     ki_root = tmp_path / "no_rmtree_ki"
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(_make_busy_perm_error(32, "busy")))
+    _patch_stage_publish(
+        monkeypatch,
+        lambda _s, _d, _do_pub: (_ for _ in ()).throw(_make_busy_perm_error(32, "busy")),
+    )
     monkeypatch.setattr(time, "sleep", lambda _sec: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(ki_root)
@@ -15217,10 +15277,10 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
     captured_sw: Path | None = None
     moved_prep = tmp_path / "moved_prep_sub"
 
-    def _replace_prep_busy(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_prep_busy(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_sw
-        del dst
-        captured_sw = Path(src)
+        del dst, do_pub
+        captured_sw = src
         raise _make_busy_perm_error(32, "sharing violation")
 
     def _sleep_prep_swap_ki(sec: float) -> None:
@@ -15232,7 +15292,7 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
         os.utime(captured_sw, (old_ts, old_ts))
         raise KeyboardInterrupt("simulated ctrl-c after tmp_cand swap")
 
-    monkeypatch.setattr(os, "replace", _replace_prep_busy)
+    _patch_stage_publish(monkeypatch, _replace_prep_busy)
     monkeypatch.setattr(time, "sleep", _sleep_prep_swap_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_prep)
@@ -16139,16 +16199,16 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     stage_root_orphan = tmp_path / "stage_tmp_orphan"
     stage_root_orphan.mkdir()
     orphan_tmp: Path | None = None
-    real_replace = os.replace
+    restore_pub_orphan = _stage_publish_restorer(monkeypatch)
 
-    def _capture_tmp_abort(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_tmp_abort(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal orphan_tmp
-        del dst
-        orphan_tmp = Path(src)
+        del dst, do_pub
+        orphan_tmp = src
         raise KeyboardInterrupt("simulated SIGKILL before os.replace")
 
     monkeypatch.setattr(os, "getpid", lambda: 999949)
-    monkeypatch.setattr(os, "replace", _capture_tmp_abort)
+    _patch_stage_publish(monkeypatch, _capture_tmp_abort)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_orphan)
@@ -16167,10 +16227,13 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
 
     stage_root_inproc = tmp_path / "stage_inproc_abort"
     stage_root_inproc.mkdir()
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    _patch_stage_publish(
+        monkeypatch,
+        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc)
-    monkeypatch.setattr(os, "replace", real_replace)
+    restore_pub_orphan()
     assert list(stage_root_inproc.glob(".tmp-*")) == []
 
     # 3. Case-only rename & case-sensitive name hashing (no normcase).
@@ -16314,7 +16377,7 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    real_replace = os.replace
+    restore_pub_rt = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     sub_code = (
         "import sys\n"
@@ -16411,13 +16474,14 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     stage_root_roundtrip.mkdir()
     captured_tmp: Path | None = None
 
-    def _capture_and_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_and_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_tmp
-        captured_tmp = Path(src)
-        real_replace(src, dst)
+        del dst
+        captured_tmp = src
+        do_pub()
 
     monkeypatch.setattr(os, "getpid", lambda: 999935)
-    monkeypatch.setattr(os, "replace", _capture_and_replace)
+    _patch_stage_publish(monkeypatch, _capture_and_replace)
     published_cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
     monkeypatch.undo()
     assert published_cand is not None and published_cand.is_dir()
@@ -16430,15 +16494,15 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
 
     orphan_rt: Path | None = None
 
-    def _capture_orphan_abort(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_orphan_abort(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal orphan_rt
-        del dst
-        orphan_rt = Path(src)
+        del dst, do_pub
+        orphan_rt = src
         raise KeyboardInterrupt("simulated SIGKILL before os.replace")
 
     monkeypatch.setattr(os, "getpid", lambda: 999934)
     monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    monkeypatch.setattr(os, "replace", _capture_orphan_abort)
+    _patch_stage_publish(monkeypatch, _capture_orphan_abort)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     owners_before_rt_abort = set(stage_root_roundtrip.glob(".stage-pub-*.owner"))
     with pytest.raises(KeyboardInterrupt):
@@ -16469,10 +16533,13 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
 
     stage_root_inproc_rt = tmp_path / "stage_inproc_abort_rt"
     stage_root_inproc_rt.mkdir()
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    _patch_stage_publish(
+        monkeypatch,
+        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc_rt)
-    monkeypatch.setattr(os, "replace", real_replace)
+    restore_pub_rt()
     assert list(stage_root_inproc_rt.glob(".tmp-*")) == []
 
     # A2. Published stage without .published/.prepublish moved back to captured_int_tmp.
@@ -16480,17 +16547,18 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     stage_root_int.mkdir()
     captured_int_tmp: Path | None = None
 
-    def _capture_int_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_int_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_int_tmp
-        captured_int_tmp = Path(src)
-        real_replace(src, dst)
+        del dst
+        captured_int_tmp = src
+        do_pub()
 
     def _run_markerless_publish(pid_int: int) -> tuple[Path, Path]:
         nonlocal captured_int_tmp
         captured_int_tmp = None
         monkeypatch.setattr(os, "getpid", lambda: pid_int)
         monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-        monkeypatch.setattr(os, "replace", _capture_int_replace)
+        _patch_stage_publish(monkeypatch, _capture_int_replace)
         cand_pub = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_int)
         monkeypatch.undo()
         assert captured_int_tmp is not None and cand_pub is not None and cand_pub.is_dir()
@@ -16530,13 +16598,14 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     stage_root_both.mkdir()
     captured_tmp2: Path | None = None
 
-    def _capture_and_replace2(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _capture_and_replace2(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_tmp2
-        captured_tmp2 = Path(src)
-        real_replace(src, dst)
+        del dst
+        captured_tmp2 = src
+        do_pub()
 
     monkeypatch.setattr(os, "getpid", lambda: 999925)
-    monkeypatch.setattr(os, "replace", _capture_and_replace2)
+    _patch_stage_publish(monkeypatch, _capture_and_replace2)
     published_cand2 = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_both)
     monkeypatch.undo()
     assert published_cand2 is not None and published_cand2.is_dir()
@@ -16694,7 +16763,7 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    real_replace = os.replace
+    restore_pub_ctrl = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     sub_code = (
         "import sys\n"
@@ -16804,14 +16873,15 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
     def _prepare_and_capture(pid_int: int) -> tuple[Path, Path]:
         cap_tmp: Path | None = None
 
-        def _cap_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        def _cap_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
             nonlocal cap_tmp
-            cap_tmp = Path(src)
-            real_replace(src, dst)
+            del dst
+            cap_tmp = src
+            do_pub()
 
         monkeypatch.setattr(os, "getpid", lambda: pid_int)
         monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-        monkeypatch.setattr(os, "replace", _cap_replace)
+        _patch_stage_publish(monkeypatch, _cap_replace)
         cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_real_mv)
         monkeypatch.undo()
         assert cand is not None and cand.is_dir() and cap_tmp is not None and cap_tmp.name.startswith(".tmp-")
@@ -16896,14 +16966,14 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
     stage_root_sigkill.mkdir()
     sigkill_tmp: Path | None = None
 
-    def _cap_sigkill(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _cap_sigkill(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal sigkill_tmp
-        del dst
-        sigkill_tmp = Path(src)
+        del dst, do_pub
+        sigkill_tmp = src
         raise KeyboardInterrupt("simulated SIGKILL before os.replace")
 
     monkeypatch.setattr(os, "getpid", lambda: 999918)
-    monkeypatch.setattr(os, "replace", _cap_sigkill)
+    _patch_stage_publish(monkeypatch, _cap_sigkill)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sigkill)
@@ -16982,10 +17052,13 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
 
     stage_root_inproc_abort = tmp_path / "stage_inproc_abort_ctrl"
     stage_root_inproc_abort.mkdir()
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    _patch_stage_publish(
+        monkeypatch,
+        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc_abort)
-    monkeypatch.setattr(os, "replace", real_replace)
+    restore_pub_ctrl()
     assert list(stage_root_inproc_abort.glob(".tmp-*")) == []
 
 
@@ -17004,7 +17077,7 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    real_replace = os.replace
+    restore_pub_6 = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     real_create_child = PinnedScratchDir.create_exclusive_regular_child
     sub_code = (
@@ -17081,15 +17154,15 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     # 2. Pre-publication .tmp-* directory aborted before os.replace moved into res-* namespace.
     captured_prepub_tmp: Path | None = None
 
-    def _abort_before_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _abort_before_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal captured_prepub_tmp
-        del dst
-        captured_prepub_tmp = Path(src)
+        del dst, do_pub
+        captured_prepub_tmp = src
         raise KeyboardInterrupt("simulated SIGKILL before os.replace")
 
     monkeypatch.setattr(os, "getpid", lambda: 999904)
     monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    monkeypatch.setattr(os, "replace", _abort_before_replace)
+    _patch_stage_publish(monkeypatch, _abort_before_replace)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1)
@@ -17250,10 +17323,13 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     assert (coord_tmp / "settings.json").read_bytes() == b'{"tmp": true}\n'
 
     stage_root_6_inproc = tmp_path / "stage_tmp_inproc_abort"
-    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    _patch_stage_publish(
+        monkeypatch,
+        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_6_inproc)
-    monkeypatch.setattr(os, "replace", real_replace)
+    restore_pub_6()
     assert list(stage_root_6_inproc.glob(".tmp-*")) == []
 
 
@@ -17520,7 +17596,6 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
 
     old_ts = time.time() - 360.0
     real_getpid = os.getpid
-    real_replace = os.replace
     real_safe_stat = rs_mod._safe_stat_dir_phys
     real_create_child = PinnedScratchDir.create_exclusive_regular_child
     real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
@@ -17583,19 +17658,17 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
     dst_1b: Path | None = None
     swapped_1b = False
 
-    def _replace_swap_1b(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def _replace_swap_1b(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
         nonlocal swapped_1b, dst_1b
-        src_p = Path(src)
-        dst_p = Path(dst)
-        if src_p.parent == stage_root_1b and src_p.name.startswith(".tmp-") and not swapped_1b:
+        if src.parent == stage_root_1b and src.name.startswith(".tmp-") and not swapped_1b:
             swapped_1b = True
-            dst_1b = dst_p
-            shutil.move(str(src_p), str(moved_1b))
-            src_p.mkdir()
-            (src_p / "keep_sub_replace.txt").write_bytes(b"keep-sub-replace")
-        real_replace(src, dst)
+            dst_1b = dst
+            shutil.move(str(src), str(moved_1b))
+            src.mkdir()
+            (src / "keep_sub_replace.txt").write_bytes(b"keep-sub-replace")
+        do_pub()
 
-    monkeypatch.setattr(os, "replace", _replace_swap_1b)
+    _patch_stage_publish(monkeypatch, _replace_swap_1b)
     res_1b = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1b)
     monkeypatch.undo()
     assert swapped_1b is True and dst_1b is not None
@@ -17756,6 +17829,355 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
     assert triggered_2c_rel is True
     assert (rel_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
     assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+
+
+def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing #1065: create handle held through publish, non-overwrite, owner-revoke, and partial cleanup."""
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import (
+        PinnedScratchDir,
+        is_reparse_or_symlink,
+        open_pinned_scratch_dir,
+    )
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    old_ts = time.time() - 360.0
+    real_getpid = os.getpid
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
+    real_open_pin = open_pinned_scratch_dir
+    real_delete_child = PinnedScratchDir.delete_regular_child
+    real_delete_empty = PinnedScratchDir.delete_empty_pinned_dir
+    real_is_reparse = is_reparse_or_symlink
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    def _prepare_stage_with_files(root: Path, pid_int: int, files: dict[str, bytes]) -> Path:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: pid_int)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None and cand.is_dir() and cand.name.startswith("res-")
+        for child_name, payload in files.items():
+            assert rv_mod._stage_pinned_regular_file(cand / child_name, payload) is True
+        return cand
+
+    # F1. Create handle/fd remains open through publish; POSIX st_mtime_ns != st_ctime_ns rejects substitution.
+    create_win = getattr(rs_ops, "win_create_exclusive_subdir_handle", None)
+    create_posix = getattr(rs_ops, "posix_create_exclusive_subdir_fd", None)
+    if create_win is not None:
+        stage_f1_win = tmp_path / "stage_1065_f1_win"
+        stage_f1_win.mkdir()
+        typed_create_win = cast(Callable[[int, Path, str], tuple[int, PhysicalObjectId]], create_win)
+        real_win_close = sw_mod.win_close_handle
+        opened_handles: list[int] = []
+        closed_handles: list[int] = []
+        saw_pub_with_open_handle = False
+
+        def _spy_create_win(dir_handle: int, child_path: Path, name: str) -> tuple[int, PhysicalObjectId]:
+            h, phys = typed_create_win(dir_handle, child_path, name)
+            opened_handles.append(h)
+            return h, phys
+
+        def _spy_close_win(h: int) -> None:
+            closed_handles.append(h)
+            real_win_close(h)
+
+        def _pub_check_handle(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+            nonlocal saw_pub_with_open_handle
+            del src, dst
+            if opened_handles and opened_handles[-1] not in closed_handles:
+                saw_pub_with_open_handle = True
+            do_pub()
+
+        monkeypatch.setattr(rs_ops, "win_create_exclusive_subdir_handle", _spy_create_win)
+        monkeypatch.setattr(rs_ops, "win_close_handle", _spy_close_win)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_win)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_win)
+        _patch_stage_publish(monkeypatch, _pub_check_handle)
+        cand_f1_win = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_win)
+        monkeypatch.undo()
+        assert cand_f1_win is not None and opened_handles
+        assert saw_pub_with_open_handle is True
+        assert opened_handles[-1] in closed_handles
+    elif create_posix is not None:
+        stage_f1_posix = tmp_path / "stage_1065_f1_posix"
+        stage_f1_posix.mkdir()
+        typed_create_posix = cast(Callable[[int, Path], tuple[int, PhysicalObjectId]], create_posix)
+        real_os_close = os.close
+        opened_fds: list[int] = []
+        closed_fds: list[int] = []
+        saw_pub_with_open_fd = False
+
+        def _spy_create_posix(root_fd: int, tmp_cand: Path) -> tuple[int, PhysicalObjectId]:
+            fd, phys = typed_create_posix(root_fd, tmp_cand)
+            opened_fds.append(fd)
+            return fd, phys
+
+        def _spy_close_fd(fd: int) -> None:
+            closed_fds.append(fd)
+            real_os_close(fd)
+
+        def _pub_check_fd(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+            nonlocal saw_pub_with_open_fd
+            del src, dst
+            if opened_fds and opened_fds[-1] not in closed_fds:
+                saw_pub_with_open_fd = True
+            do_pub()
+
+        monkeypatch.setattr(rs_ops, "posix_create_exclusive_subdir_fd", _spy_create_posix)
+        monkeypatch.setattr(os, "close", _spy_close_fd)
+        _patch_stage_publish(monkeypatch, _pub_check_fd)
+        cand_f1_posix = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_posix)
+        monkeypatch.undo()
+        assert cand_f1_posix is not None and opened_fds
+        assert saw_pub_with_open_fd is True
+        assert opened_fds[-1] in closed_fds
+
+    if sys.platform != "win32":
+        stage_f1_mtime = tmp_path / "stage_1065_f1_mtime"
+        stage_f1_mtime.mkdir()
+        real_fstat = os.fstat
+        root_f1_phys = stat_physical_identity(stage_f1_mtime)
+        assert root_f1_phys is not None
+        fstat_tampered = False
+
+        def _fstat_drift_mtime(fd: int) -> os.stat_result:
+            nonlocal fstat_tampered
+            st = real_fstat(fd)
+            if f"dev:{st.st_dev}" == root_f1_phys.volume_id and f"ino:{st.st_ino}" != root_f1_phys.object_id:
+                fstat_tampered = True
+                fake_st = SimpleNamespace(
+                    st_mode=st.st_mode,
+                    st_ino=st.st_ino,
+                    st_dev=st.st_dev,
+                    st_nlink=st.st_nlink,
+                    st_uid=st.st_uid,
+                    st_mtime_ns=st.st_ctime_ns + 1,
+                    st_ctime_ns=st.st_ctime_ns,
+                )
+                return cast(os.stat_result, fake_st)
+            return st
+
+        monkeypatch.setattr(os, "fstat", _fstat_drift_mtime)
+        res_f1_mtime = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_mtime)
+        monkeypatch.undo()
+        assert fstat_tampered is True
+        assert res_f1_mtime is None
+        assert list(stage_f1_mtime.glob(".stage-pub-*.owner")) == []
+
+    # F2a. Zero-overwrite regular file collision on _stage_pinned_regular_file(settings_path, new_payload).
+    stage_f2_file = tmp_path / "stage_1065_f2_file"
+    stage_f2_file.mkdir()
+    settings_f2 = stage_f2_file / "settings.json"
+    f2_file_calls = 0
+    triggered_f2_file = False
+
+    def _inspect_collide_f2_file(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[str, PhysicalObjectId | None]:
+        nonlocal f2_file_calls, triggered_f2_file
+        res = real_inspect_child(self, name, path)
+        if name == "settings.json":
+            f2_file_calls += 1
+            if f2_file_calls == 2 and not triggered_f2_file:
+                triggered_f2_file = True
+                settings_f2.write_bytes(b'{"foreign":1}')
+        return res
+
+    def _pub_collide_f2_file(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+        nonlocal triggered_f2_file
+        del src
+        if dst.name == "settings.json" and not triggered_f2_file:
+            triggered_f2_file = True
+            settings_f2.write_bytes(b'{"foreign":1}')
+        do_pub()
+
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_collide_f2_file)
+    _patch_stage_publish(monkeypatch, _pub_collide_f2_file)
+    ok_f2_file = rv_mod._stage_pinned_regular_file(settings_f2, b'{"new":2}')
+    monkeypatch.undo()
+    assert triggered_f2_file is True
+    assert ok_f2_file is False
+    assert settings_f2.read_bytes() == b'{"foreign":1}'
+
+    # F2b. Zero-overwrite directory collision on prepare_exclusive_o9_stage_dir(root_dir).
+    stage_f2_dir = tmp_path / "stage_1065_f2_dir"
+    stage_f2_dir.mkdir()
+    triggered_f2_dir = False
+    collided_dir_f2: Path | None = None
+
+    def _is_reparse_collide_f2_dir(path: Path) -> bool:
+        nonlocal triggered_f2_dir, collided_dir_f2
+        res = real_is_reparse(path)
+        if path.parent == stage_f2_dir and path.name.startswith("res-") and not triggered_f2_dir and not path.exists():
+            triggered_f2_dir = True
+            collided_dir_f2 = path
+            path.mkdir()
+        return res
+
+    def _pub_collide_f2_dir(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+        nonlocal triggered_f2_dir, collided_dir_f2
+        del src
+        if dst.parent == stage_f2_dir and dst.name.startswith("res-") and not triggered_f2_dir:
+            triggered_f2_dir = True
+            collided_dir_f2 = dst
+            dst.mkdir(exist_ok=True)
+        do_pub()
+
+    monkeypatch.setattr(rs_mod, "is_reparse_or_symlink", _is_reparse_collide_f2_dir)
+    monkeypatch.setattr(rs_ops, "is_reparse_or_symlink", _is_reparse_collide_f2_dir)
+    _patch_stage_publish(monkeypatch, _pub_collide_f2_dir)
+    res_f2_dir = rv_mod.prepare_exclusive_o9_stage_dir(stage_f2_dir)
+    monkeypatch.undo()
+    assert triggered_f2_dir is True and collided_dir_f2 is not None
+    assert res_f2_dir is None
+    assert collided_dir_f2.is_dir()
+    assert list(stage_f2_dir.glob(".stage-pub-*.owner")) == []
+
+    # F3a. cand_pin2 OSError after .stage-pub-*.owner creation revokes marker and removes cand.
+    stage_f3a = tmp_path / "stage_1065_f3a"
+    stage_f3a.mkdir()
+    f3a_opens = 0
+    cand_f3a: Path | None = None
+
+    def _open_pin_fail_3a(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal f3a_opens, cand_f3a
+        if path.parent == stage_f3a and path.name.startswith("res-"):
+            f3a_opens += 1
+            cand_f3a = path
+            if f3a_opens == 2:
+                raise OSError("pin2 failed")
+        return real_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3a)
+    res_f3a = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3a)
+    monkeypatch.undo()
+    assert f3a_opens == 2 and cand_f3a is not None
+    assert res_f3a is None
+    assert list(stage_f3a.glob(".stage-pub-*.owner")) == []
+    assert not cand_f3a.exists()
+
+    # F3b. cand_pin2 OSError + marker revoke delete failure -> .foreign-*.guard recorded & cand preserved.
+    stage_f3b = tmp_path / "stage_1065_f3b"
+    stage_f3b.mkdir()
+    f3b_opens = 0
+    cand_f3b: Path | None = None
+    revoke_tried_3b = False
+
+    def _open_pin_fail_3b(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal f3b_opens, cand_f3b
+        if path.parent == stage_f3b and path.name.startswith("res-"):
+            f3b_opens += 1
+            cand_f3b = path
+            if f3b_opens == 2:
+                raise OSError("pin2 failed")
+        return real_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+    def _fail_revoke_3b(
+        self: PinnedScratchDir,
+        name: str,
+        *,
+        expected_physical_id: PhysicalObjectId,
+    ) -> bool:
+        nonlocal revoke_tried_3b
+        if name.startswith(".stage-pub-"):
+            revoke_tried_3b = True
+            return False
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
+
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3b)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_revoke_3b)
+    res_f3b = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3b)
+    monkeypatch.undo()
+    assert f3b_opens == 2 and cand_f3b is not None and revoke_tried_3b is True
+    assert res_f3b is None
+    assert _foreign_guard_path(stage_f3b, cand_f3b.name).is_file()
+    assert cand_f3b.is_dir()
+
+    # F4a. Win32 reversible delete-on-close rollback when 2nd child fails win_mark_delete_on_close.
+    if sys.platform == "win32":
+        stage_f4a = tmp_path / "stage_1065_f4a"
+        stage_f4a.mkdir()
+        dir_4a = _prepare_stage_with_files(
+            stage_f4a, 999811, {"empty_mcp.json": b'{"m":1}', "settings.json": b'{"s":1}'}
+        )
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_4a)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_4a, None)
+        os.utime(dir_4a, (old_ts, old_ts))
+        real_mark_del = o9w_mod.win_mark_delete_on_close
+        mark_calls_4a = 0
+
+        def _mark_fail_second(handle: int) -> bool:
+            nonlocal mark_calls_4a
+            mark_calls_4a += 1
+            if mark_calls_4a == 2:
+                return False
+            return real_mark_del(handle)
+
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_fail_second)
+        monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _mark_fail_second)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_f4a)
+        monkeypatch.undo()
+        assert mark_calls_4a == 2
+        assert (dir_4a / "empty_mcp.json").read_bytes() == b'{"m":1}'
+        assert (dir_4a / "settings.json").read_bytes() == b'{"s":1}'
+        assert _foreign_guard_path(stage_f4a, dir_4a.name).is_file()
+        assert _pub_owner_path(stage_f4a, dir_4a.name).is_file()
+
+    # F4b. Late unexpected file inside delete_empty_pinned_dir -> "partial_failed" records guard & revokes owner.
+    stage_f4b = tmp_path / "stage_1065_f4b"
+    stage_f4b.mkdir()
+    dir_4b = _prepare_stage_with_files(stage_f4b, 999812, {"settings.json": b'{"s":2}'})
+    rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_4b)
+    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_4b, None)
+    os.utime(dir_4b, (old_ts, old_ts))
+    late_injected_4b = False
+
+    def _inject_late_before_rmdir(
+        self: PinnedScratchDir,
+        target: Path,
+        *,
+        expected_physical_id: PhysicalObjectId,
+    ) -> bool:
+        nonlocal late_injected_4b
+        if target == dir_4b and not late_injected_4b:
+            late_injected_4b = True
+            (target / "late_foreign.txt").write_bytes(b"late-after-child-delete")
+        return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
+
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_before_rmdir)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_f4b)
+    monkeypatch.undo()
+    assert late_injected_4b is True
+    assert _foreign_guard_path(stage_f4b, dir_4b.name).is_file()
+    assert list(stage_f4b.glob(".stage-pub-*.owner")) == []
+    assert (dir_4b / "late_foreign.txt").read_bytes() == b"late-after-child-delete"
+
 
 
 
