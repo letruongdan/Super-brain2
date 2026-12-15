@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Literal
 
@@ -20,12 +22,78 @@ from superbrain.adapters.harness._scratch_win32 import (
     win_delete_verified_regular_children,
     win_physical_id_or_raise,
 )
+from superbrain.adapters.os.physical_fs import stat_physical_identity
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
 
+_MAX_OWNER_PID = 0x7FFF_FFFF
+_STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 StageDeleteOutcome = Literal["deleted", "aborted_untouched", "partial_failed"]
+
+
+def _norm_stage_path(path: Path) -> str:
+    return os.path.abspath(str(path))
+
+
+def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
+    try:
+        return stat_physical_identity(path)
+    except BrainError:
+        return None
+
+
+def _is_valid_entry_basename(
+    entry_name: str,
+    *,
+    seps: tuple[str, ...] = _STAGE_NAME_SEPS,
+) -> bool:
+    return (
+        bool(entry_name)
+        and entry_name not in {".", ".."}
+        and "\x00" not in entry_name
+        and not any(sep in entry_name for sep in seps)
+    )
+
+
+def _entry_name_hash(entry_name: str) -> str:
+    return digest_bytes(os.fsencode(entry_name)).removeprefix("sha256:")[:32]
+
+
+def _pub_owner_marker_name(entry_name: str) -> str:
+    return f".stage-pub-{_entry_name_hash(entry_name)}.owner"
+
+
+def _foreign_marker_name(entry_name: str) -> str:
+    return f".foreign-{_entry_name_hash(entry_name)}.guard"
+
+
+def _parse_valid_pub_owner_bytes(
+    raw_bytes: bytes,
+    *,
+    expected_dir_token: str,
+    expected_root_token: str,
+    expected_entry_name: str,
+) -> int | None:
+    try:
+        lines = raw_bytes.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None
+    if len(lines) != 4:
+        return None
+    raw_pid, bound_dir_token, bound_root_token, expected_name_hash = (line.strip() for line in lines)
+    if (
+        not raw_pid.isascii()
+        or not raw_pid.isdigit()
+        or len(raw_pid) > 10
+        or not (1 <= (pid_val := int(raw_pid)) <= _MAX_OWNER_PID)
+        or bound_dir_token != expected_dir_token
+        or bound_root_token != expected_root_token
+        or expected_name_hash != _entry_name_hash(expected_entry_name)
+    ):
+        return None
+    return pid_val
 
 
 def _acquire_run_lock_with_retry(root_pin: PinnedScratchDir) -> bool:
@@ -42,6 +110,8 @@ def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
     parent = stage_dir.parent
     if not is_valid_non_symlink_dir(parent) or is_reparse_or_symlink(stage_dir):
         return False
+    if is_valid_non_symlink_dir(stage_dir):
+        return True
     try:
         stage_dir.mkdir(parents=False, exist_ok=True)
     except OSError:
@@ -49,7 +119,104 @@ def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
     return is_valid_non_symlink_dir(stage_dir)
 
 
-def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path) -> bytes | None:
+def _persist_foreign_marker_impl(
+    stage_root: Path,
+    marker_name: str,
+    *,
+    root_pin: PinnedScratchDir | None = None,
+    open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
+) -> bool:
+    marker_path = stage_root / marker_name
+
+    def _ensure_marker(pin: PinnedScratchDir) -> bool:
+        if not pin.verify_path_matches(stage_root):
+            return False
+        state, _ = pin.inspect_regular_child_identity(marker_name, marker_path)
+        if state == "valid":
+            return True
+        if state == "unsafe":
+            return False
+        try:
+            pin.create_exclusive_regular_child(marker_name, b"protected\n")
+            return True
+        except (BrainError, OSError):
+            state2, _ = pin.inspect_regular_child_identity(marker_name, marker_path)
+            return state2 == "valid"
+
+    try:
+        if root_pin is not None:
+            return _ensure_marker(root_pin)
+        if not is_valid_non_symlink_dir(stage_root):
+            return False
+        with open_pinned_fn(stage_root) as opened_pin:
+            return _ensure_marker(opened_pin)
+    except (BrainError, OSError):
+        return False
+
+
+def _inspect_foreign_marker_state_impl(
+    parent_dir: Path,
+    marker_name: str,
+    *,
+    root_pin: PinnedScratchDir | None = None,
+    open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
+) -> str | None:
+    marker_path = parent_dir / marker_name
+    try:
+        if root_pin is not None:
+            if not root_pin.verify_path_matches(parent_dir):
+                return None
+            state, _ = root_pin.inspect_regular_child_identity(marker_name, marker_path)
+            return state
+        if not is_valid_non_symlink_dir(parent_dir):
+            return None
+        with open_pinned_fn(parent_dir) as opened_pin:
+            if not opened_pin.verify_path_matches(parent_dir):
+                return None
+            state, _ = opened_pin.inspect_regular_child_identity(marker_name, marker_path)
+            return state
+    except (BrainError, OSError):
+        return None
+
+
+def _inspect_stale_owner_entry_impl(
+    root_pin: PinnedScratchDir,
+    entry: Path,
+    entry_phys: PhysicalObjectId,
+    pub_name: str,
+    pub_path: Path,
+    pid_is_alive_fn: Callable[[int], bool],
+    open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
+) -> tuple[bool, PhysicalObjectId | None] | None:
+    """Validate ``entry`` owner PID & identity binding; return ``(owned_dead, pub_cid)`` or ``None`` if foreign."""
+    try:
+        with open_pinned_fn(entry) as entry_pin:
+            if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
+                return None
+            pub_state, pub_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
+            if pub_state != "valid" or pub_cid is None:
+                return None
+            pub_rphys, pub_bytes = root_pin.read_regular_child_verified(pub_name, pub_path, max_bytes=512)
+            if pub_rphys != pub_cid:
+                return None
+            pid_val = _parse_valid_pub_owner_bytes(
+                pub_bytes,
+                expected_dir_token=entry_pin.physical_id.token(),
+                expected_root_token=root_pin.physical_id.token(),
+                expected_entry_name=entry.name,
+            )
+            if pid_val is None:
+                return None
+            owned_dead = not (pid_val != os.getpid() and pid_is_alive_fn(pid_val))
+            return owned_dead, pub_cid
+    except (BrainError, OSError, OverflowError, ValueError):
+        return None
+
+
+def _read_existing_staged_child_info(
+    parent_pin: PinnedScratchDir,
+    target_path: Path,
+) -> tuple[PhysicalObjectId, bytes] | None:
     """Inspect and read an existing regular child inside ``parent_pin``; raise OSError if unsafe."""
     state, cid = parent_pin.inspect_regular_child_identity(target_path.name, target_path)
     if state == "missing":
@@ -59,28 +226,66 @@ def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path)
     r_phys, cur_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
     if r_phys != cid:
         raise OSError("staged target physical identity drifted")
-    return cur_bytes
+    return cid, cur_bytes
 
 
 def _stage_pinned_regular_file_impl(
     target_path: Path,
     payload: bytes,
+    *,
+    expected_parent_phys: PhysicalObjectId | None = None,
+    expected_existing_phys: PhysicalObjectId | None = None,
+    require_exclusive_new: bool = False,
+    on_created: Callable[[PhysicalObjectId], None] | None = None,
+    on_reclaimed: Callable[[], None] | None = None,
 ) -> tuple[bool, PhysicalObjectId | None]:
-    """Create ``target_path`` exclusively in-place (zero temp/rename) and verify physical ID + digest."""
-    if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
+    """Create ``target_path`` exclusively in-place, binding parent/child identity and reclaiming on errors."""
+    if expected_parent_phys is not None:
+        if not is_valid_non_symlink_dir(target_path.parent) or is_reparse_or_symlink(target_path):
+            return False, None
+    elif not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
         return False, None
     try:
         with open_pinned_scratch_dir(target_path.parent) as parent_pin:
             if not parent_pin.verify_path_matches(target_path.parent) or is_reparse_or_symlink(target_path):
                 return False, None
-            cur_bytes = _read_existing_staged_child(parent_pin, target_path)
-            if cur_bytes is not None:
-                return cur_bytes == payload, None
+            if expected_parent_phys is not None and parent_pin.physical_id != expected_parent_phys:
+                return False, None
+            existing_info = _read_existing_staged_child_info(parent_pin, target_path)
+            if existing_info is not None:
+                cid, cur_bytes = existing_info
+                if require_exclusive_new:
+                    return False, None
+                if expected_existing_phys is not None and cid != expected_existing_phys:
+                    return False, None
+                return (cur_bytes == payload), cid
             _, created_phys = parent_pin.create_exclusive_regular_child(target_path.name, payload)
-            r_phys, verified_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
-            if r_phys != created_phys or digest_bytes(verified_bytes) != digest_bytes(payload):
-                if r_phys == created_phys:
-                    parent_pin.delete_regular_child(target_path.name, expected_physical_id=created_phys)
+            if on_created is not None:
+                on_created(created_phys)
+
+            def _try_reclaim() -> None:
+                deleted = False
+                try:
+                    deleted = bool(
+                        parent_pin.delete_regular_child(target_path.name, expected_physical_id=created_phys)
+                    )
+                except (BrainError, OSError):
+                    deleted = False
+                if deleted and on_reclaimed is not None:
+                    on_reclaimed()
+
+            try:
+                r_phys, verified_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
+            except (BrainError, OSError):
+                _try_reclaim()
+                return False, None
+            except BaseException:
+                _try_reclaim()
+                raise
+            if r_phys != created_phys:
+                return False, None
+            if digest_bytes(verified_bytes) != digest_bytes(payload):
+                _try_reclaim()
                 return False, None
             return True, created_phys
     except (BrainError, OSError):
@@ -203,6 +408,64 @@ def _delete_pinned_stage_dir_outcome_impl(
             return "partial_failed" if child_identities else "aborted_untouched"
     except (BrainError, OSError):
         return "partial_failed" if children_deleted else "aborted_untouched"
+
+
+def _revoke_pub_owner_impl(
+    root_pin: PinnedScratchDir,
+    entry: Path,
+    entry_phys: PhysicalObjectId,
+    pub_name: str,
+    pub_cid: PhysicalObjectId | None = None,
+    *,
+    allow_missing: bool = False,
+) -> bool:
+    """Delete ``pub_name`` under ``root_pin`` strictly after verifying owner bytes; fail closed if missing."""
+    pub_path = root_pin.resolved_path / pub_name
+    try:
+        pub_state, cur_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
+        if pub_state == "missing":
+            return allow_missing and pub_cid is None
+        if pub_state != "valid" or cur_cid is None:
+            return False
+        if pub_cid is not None and cur_cid != pub_cid:
+            return False
+        pub_rphys, pub_bytes = root_pin.read_regular_child_verified(pub_name, pub_path, max_bytes=512)
+        if pub_rphys != cur_cid:
+            return False
+        if (
+            _parse_valid_pub_owner_bytes(
+                pub_bytes,
+                expected_dir_token=entry_phys.token(),
+                expected_root_token=root_pin.physical_id.token(),
+                expected_entry_name=entry.name,
+            )
+            is None
+        ):
+            return False
+        return bool(root_pin.delete_regular_child(pub_name, expected_physical_id=cur_cid))
+    except (BrainError, OSError):
+        return False
+
+
+def _pin_empty_cand_matches_impl(
+    root_pin: PinnedScratchDir,
+    stage_root: Path,
+    cand: Path,
+    cand_phys: PhysicalObjectId,
+    sub_handle: int,
+    open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
+) -> bool:
+    """Pin ``cand`` and verify empty contents, identity match, and open ``sub_handle`` continuity."""
+    with open_pinned_fn(cand) as cand_pin:
+        with os.scandir(cand_pin.resolved_path) as it:
+            has_entries = any(True for _ in it)
+        return (
+            cand_pin.physical_id == cand_phys
+            and cand_pin.verify_path_matches(cand)
+            and root_pin.verify_path_matches(stage_root)
+            and not has_entries
+            and _verify_exclusive_stage_subdir_handle(sub_handle, cand, cand_phys)
+        )
 
 
 def _delete_pinned_stage_dir_impl(
