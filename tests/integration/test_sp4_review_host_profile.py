@@ -18858,6 +18858,9 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
             return
         real_os_mkdir(p, mode)
 
+    def _mk_fixture(p: Path) -> None:
+        real_os_mkdir(p)
+
     def _sim_rmdir(p: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
         rmdir_calls.append(Path(p))
         real_os_rmdir(p, *a, **kw)
@@ -18871,7 +18874,7 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
 
     # 2a. Root replacement during prepare -> None.
     root_prep_swap = tmp_path / "stage_1114_prep_swap"
-    root_prep_swap.mkdir()
+    _mk_fixture(root_prep_swap)
     real_vpm = _SimPosixPin.verify_path_matches
     vpm_count = 0
 
@@ -18890,20 +18893,20 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
 
     # 2b. Root replacement between prepare & staging (empty + byte-identical) & pre-existing flat file -> None.
     root_sw_e = tmp_path / "stage_1114_root_sw_empty"
-    root_sw_e.mkdir()
+    _mk_fixture(root_sw_e)
     slot_e = rv_mod.prepare_exclusive_o9_stage_dir(root_sw_e)
     assert slot_e is not None and not slot_e.exists()
     shutil.move(str(root_sw_e), str(tmp_path / "moved_1114_root_e"))
-    root_sw_e.mkdir()
+    _mk_fixture(root_sw_e)
     assert stage_rt(slot_e, "settings.json", b'{"px":1}') is None
     assert not (root_sw_e / f"{slot_e.name}-settings.json").exists()
 
     root_sw_i = tmp_path / "stage_1114_root_sw_ident"
-    root_sw_i.mkdir()
+    _mk_fixture(root_sw_i)
     slot_i = rv_mod.prepare_exclusive_o9_stage_dir(root_sw_i)
     assert slot_i is not None
     shutil.move(str(root_sw_i), str(tmp_path / "moved_1114_root_i"))
-    root_sw_i.mkdir()
+    _mk_fixture(root_sw_i)
     (root_sw_i / f"{slot_i.name}-settings.json").write_bytes(b'{"px":1}')
     assert stage_rt(slot_i, "settings.json", b'{"px":1}') is None
     assert (root_sw_i / f"{slot_i.name}-settings.json").read_bytes() == b'{"px":1}'
@@ -18912,7 +18915,7 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
     assert (root_sw_i / f"{slot_i.name}-settings.json").read_bytes() == b'{"px":1}'
 
     root_pre = tmp_path / "stage_1114_pre_flat"
-    root_pre.mkdir()
+    _mk_fixture(root_pre)
     slot_pre = rv_mod.prepare_exclusive_o9_stage_dir(root_pre)
     assert slot_pre is not None
     (root_pre / f"{slot_pre.name}-settings.json").write_bytes(b'{"px":1}')
@@ -18921,7 +18924,7 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
 
     # 2c. #1114-2 Error / KeyboardInterrupt / failed-delete cleanup & tracking.
     root_err = tmp_path / "stage_1114_err"
-    root_err.mkdir()
+    _mk_fixture(root_err)
     real_read_sim = _SimPosixPin.read_regular_child_verified
     real_del_sim = _SimPosixPin.delete_regular_child
 
@@ -19001,7 +19004,7 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
 
     # 2d. #1114-3 Cross-thread overlap + same-thread reentrant release + post-release rejection.
     root_ov = tmp_path / "stage_1114_overlap"
-    root_ov.mkdir()
+    _mk_fixture(root_ov)
 
     # Cross-thread: Thread 1 paused in create_exclusive_regular_child while Thread 2 invokes release_o9_stage_dir.
     slot_ct = rv_mod.prepare_exclusive_o9_stage_dir(root_ov)
