@@ -17257,6 +17257,255 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     assert list(stage_root_6_inproc.glob(".tmp-*")) == []
 
 
+def test_o9_stage_prune_layer1_guards_kill_single_faults_on_allowlisted_settings_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Layer-1 ownership and guard checks must block deletion even when directories contain only settings.json."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+    real_getpid = os.getpid
+    sub_code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+        "live_pid = int(sys.argv[1])\n"
+        "rs_mod.pid_is_alive_os = (lambda p: p == live_pid) if live_pid > 0 else (lambda _p: False)\n"
+        "for arg in sys.argv[2:]:\n"
+        "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
+    )
+    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    def _prepare_settings_stage(root: Path, pid_int: int, settings_payload: bytes) -> Path:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: pid_int)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None and cand.is_dir() and cand.name.startswith("res-")
+        assert not (cand / ".owner.pid").exists()
+        assert rv_mod._stage_pinned_regular_file(cand / "settings.json", settings_payload) is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+        os.utime(cand, (old_ts, old_ts))
+        return cand
+
+    # 1. m_prune_allows_tmp_prefix: aged .tmp-* with ONLY settings.json + valid external .stage-pub-*.owner.
+    stage_root_1 = tmp_path / "stage_l1_tmp_prefix"
+    stage_root_1.mkdir()
+    root1_phys = stat_physical_identity(stage_root_1)
+    assert root1_phys is not None
+    tmp_entry = stage_root_1 / ".tmp-999911-tmpset"
+    tmp_entry.mkdir()
+    tmp_entry_phys = stat_physical_identity(tmp_entry)
+    assert tmp_entry_phys is not None
+    (tmp_entry / "settings.json").write_bytes(b'{"tmp": 1}\n')
+    _pub_owner_path(stage_root_1, tmp_entry.name).write_text(
+        f"999911\n{tmp_entry_phys.token()}\n{root1_phys.token()}\n{_hash_exact_name(tmp_entry.name)}\n",
+        encoding="utf-8",
+    )
+    os.utime(tmp_entry, (old_ts, old_ts))
+    ctrl_1 = _prepare_settings_stage(stage_root_1, 999912, b'{"ctrl": 1}\n')
+    ctrl_1_owner = _pub_owner_path(stage_root_1, ctrl_1.name)
+    assert ctrl_1_owner.is_file()
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_1 = subprocess.run(
+        [sys.executable, "-c", sub_code, "0", str(stage_root_1)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_1.returncode == 0, f"tmp prefix subprocess failed rc={proc_1.returncode}\n{proc_1.stderr}"
+    assert (tmp_entry / "settings.json").read_bytes() == b'{"tmp": 1}\n'
+    assert not ctrl_1.exists()
+    assert not ctrl_1_owner.exists()
+
+    # 2. m_no_pid_range_only: res-* with ONLY settings.json + pid=0x80000000 (pid_is_alive_os patched False).
+    stage_root_2 = tmp_path / "stage_l1_pid_range"
+    stage_root_2.mkdir()
+    root2_phys = stat_physical_identity(stage_root_2)
+    assert root2_phys is not None
+    pid_cap_dir = stage_root_2 / "res-999913-pidcap"
+    pid_cap_dir.mkdir()
+    pid_cap_phys = stat_physical_identity(pid_cap_dir)
+    assert pid_cap_phys is not None
+    (pid_cap_dir / "settings.json").write_bytes(b'{"pidcap": 1}\n')
+    _pub_owner_path(stage_root_2, pid_cap_dir.name).write_text(
+        f"{0x80000000}\n{pid_cap_phys.token()}\n{root2_phys.token()}\n{_hash_exact_name(pid_cap_dir.name)}\n",
+        encoding="utf-8",
+    )
+    os.utime(pid_cap_dir, (old_ts, old_ts))
+    ctrl_2 = _prepare_settings_stage(stage_root_2, 999914, b'{"ctrl": 2}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_2)
+    monkeypatch.undo()
+    assert (pid_cap_dir / "settings.json").read_bytes() == b'{"pidcap": 1}\n'
+    assert _foreign_guard_path(stage_root_2, pid_cap_dir.name).is_file()
+    assert not ctrl_2.exists()
+
+    # 3. m_no_root_token_check: res-* moved from another stage_root with copied .stage-pub-*.owner (stale root_phys).
+    stage_root_3_src = tmp_path / "stage_l1_root_src"
+    stage_root_3_dst = tmp_path / "stage_l1_root_dst"
+    stage_root_3_src.mkdir()
+    stage_root_3_dst.mkdir()
+    src_3 = _prepare_settings_stage(stage_root_3_src, 999915, b'{"moved_root": 1}\n')
+    src_3_owner_bytes = _pub_owner_path(stage_root_3_src, src_3.name).read_bytes()
+    moved_3 = stage_root_3_dst / src_3.name
+    shutil.move(str(src_3), str(moved_3))
+    _pub_owner_path(stage_root_3_dst, moved_3.name).write_bytes(src_3_owner_bytes)
+    os.utime(moved_3, (old_ts, old_ts))
+    ctrl_3 = _prepare_settings_stage(stage_root_3_dst, 999910, b'{"ctrl": 3}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_3 = subprocess.run(
+        [sys.executable, "-c", sub_code, "0", str(stage_root_3_dst)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_3.returncode == 0, f"root token subprocess failed rc={proc_3.returncode}\n{proc_3.stderr}"
+    assert (moved_3 / "settings.json").read_bytes() == b'{"moved_root": 1}\n'
+    assert _foreign_guard_path(stage_root_3_dst, moved_3.name).is_file()
+    assert not ctrl_3.exists()
+
+    # 4. m_no_name_hash_check: res-* renamed in same stage_root with .stage-pub-<new_hash>.owner carrying old_name_hash.
+    stage_root_4 = tmp_path / "stage_l1_name_hash"
+    stage_root_4.mkdir()
+    orig_4 = _prepare_settings_stage(stage_root_4, 999918, b'{"renamed": 1}\n')
+    orig_4_owner = _pub_owner_path(stage_root_4, orig_4.name)
+    orig_4_owner_bytes = orig_4_owner.read_bytes()
+    orig_4_owner.unlink()
+    renamed_4 = stage_root_4 / "res-999918-renamed"
+    shutil.move(str(orig_4), str(renamed_4))
+    _pub_owner_path(stage_root_4, renamed_4.name).write_bytes(orig_4_owner_bytes)
+    os.utime(renamed_4, (old_ts, old_ts))
+    ctrl_4 = _prepare_settings_stage(stage_root_4, 999919, b'{"ctrl": 4}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_4 = subprocess.run(
+        [sys.executable, "-c", sub_code, "0", str(stage_root_4)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_4.returncode == 0, f"name hash subprocess failed rc={proc_4.returncode}\n{proc_4.stderr}"
+    assert (renamed_4 / "settings.json").read_bytes() == b'{"renamed": 1}\n'
+    assert _foreign_guard_path(stage_root_4, renamed_4.name).is_file()
+    assert not ctrl_4.exists()
+
+    # 5. m_no_phys_token_check: res-* with ONLY settings.json + .stage-pub-*.owner carrying a decoy dir_phys token.
+    stage_root_5 = tmp_path / "stage_l1_phys_token"
+    stage_root_5.mkdir()
+    root5_phys = stat_physical_identity(stage_root_5)
+    assert root5_phys is not None
+    decoy_5 = stage_root_5 / "res-999920-decoy"
+    decoy_5.mkdir()
+    decoy5_phys = stat_physical_identity(decoy_5)
+    assert decoy5_phys is not None
+    badphys_5 = stage_root_5 / "res-999921-badphys"
+    badphys_5.mkdir()
+    (badphys_5 / "settings.json").write_bytes(b'{"badphys": 1}\n')
+    _pub_owner_path(stage_root_5, badphys_5.name).write_text(
+        f"999921\n{decoy5_phys.token()}\n{root5_phys.token()}\n{_hash_exact_name(badphys_5.name)}\n",
+        encoding="utf-8",
+    )
+    os.utime(badphys_5, (old_ts, old_ts))
+    ctrl_5 = _prepare_settings_stage(stage_root_5, 999922, b'{"ctrl": 5}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    proc_5 = subprocess.run(
+        [sys.executable, "-c", sub_code, "0", str(stage_root_5)],
+        env=sub_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc_5.returncode == 0, f"phys token subprocess failed rc={proc_5.returncode}\n{proc_5.stderr}"
+    assert (badphys_5 / "settings.json").read_bytes() == b'{"badphys": 1}\n'
+    assert _foreign_guard_path(stage_root_5, badphys_5.name).is_file()
+    assert not ctrl_5.exists()
+
+    # 6. m_prune_open_swap_no_record: open-swap during open_pinned_scratch_dir(entry), then valid owner for swapped dir.
+    stage_root_6 = tmp_path / "stage_l1_open_swap"
+    stage_root_6.mkdir()
+    root6_phys = stat_physical_identity(stage_root_6)
+    assert root6_phys is not None
+    swap_6 = _prepare_settings_stage(stage_root_6, 999916, b'{"swap_orig": 1}\n')
+    moved_6 = tmp_path / "moved_l1_swap_6"
+    swapped_6 = False
+
+    def _open_swap_6(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal swapped_6
+        if path == swap_6 and not swapped_6:
+            swapped_6 = True
+            shutil.move(str(swap_6), str(moved_6))
+            swap_6.mkdir()
+            (swap_6 / "settings.json").write_bytes(b'{"swap_foreign": 1}\n')
+            os.utime(swap_6, (old_ts, old_ts))
+        return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
+
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_swap_6)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_6)
+    monkeypatch.undo()
+    assert swapped_6 is True
+    assert _foreign_guard_path(stage_root_6, swap_6.name).is_file()
+    swap_6_new_phys = stat_physical_identity(swap_6)
+    assert swap_6_new_phys is not None
+    _pub_owner_path(stage_root_6, swap_6.name).write_text(
+        f"999916\n{swap_6_new_phys.token()}\n{root6_phys.token()}\n{_hash_exact_name(swap_6.name)}\n",
+        encoding="utf-8",
+    )
+    ctrl_6 = _prepare_settings_stage(stage_root_6, 999917, b'{"ctrl": 6}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_6)
+    monkeypatch.undo()
+    assert (swap_6 / "settings.json").read_bytes() == b'{"swap_foreign": 1}\n'
+    assert _foreign_guard_path(stage_root_6, swap_6.name).is_file()
+    assert not ctrl_6.exists()
+
+    # 7. m_evict_sweep: valid owned dead res-* with ONLY settings.json ALSO guarded by durable .foreign-*.guard.
+    stage_root_7 = tmp_path / "stage_l1_evict_sweep"
+    stage_root_7.mkdir()
+    guarded_7 = _prepare_settings_stage(stage_root_7, 999923, b'{"evict": 1}\n')
+    _foreign_guard_path(stage_root_7, guarded_7.name).write_text("guarded\n", encoding="utf-8")
+    ctrl_7 = _prepare_settings_stage(stage_root_7, 999924, b'{"ctrl": 7}\n')
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+    rv_mod.prune_stale_o9_stage_dirs(stage_root_7)
+    monkeypatch.undo()
+    assert (guarded_7 / "settings.json").read_bytes() == b'{"evict": 1}\n'
+    assert not ctrl_7.exists()
+
+
+
 
 
 
