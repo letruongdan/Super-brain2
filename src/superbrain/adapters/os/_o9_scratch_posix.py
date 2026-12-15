@@ -54,9 +54,10 @@ if sys.platform != "win32":
         raise OSError(err, os.strerror(err), src_name, None, dst_name)
 
     def posix_create_exclusive_subdir_fd(root_fd: int, tmp_cand: Path) -> tuple[int, PhysicalObjectId]:
-        """Atomically mkdir ``tmp_cand.name`` under ``root_fd``, verify identity/empty, and keep fd open."""
+        """Atomically mkdir ``tmp_cand.name`` under ``root_fd``, verify origin/empty, and keep fd open."""
         name = tmp_cand.name
         try:
+            root_st_before = os.fstat(root_fd)
             os.mkdir(name, 0o700, dir_fd=root_fd)
         except OSError as exc:
             raise BrainError(ErrorCode.INVALID_INPUT, f"cannot create exclusive subdir {name}: {exc}") from exc
@@ -67,8 +68,6 @@ if sys.platform != "win32":
             | getattr(os, "O_CLOEXEC", 0)
         )
         fd: int | None = None
-        verified_own_dir = False
-        st: os.stat_result | None = None
         try:
             fd = os.open(name, flags, dir_fd=root_fd)
             st = os.fstat(fd)
@@ -79,6 +78,9 @@ if sys.platform != "win32":
                 or st.st_uid != os.geteuid()
                 or st.st_nlink != 2
                 or st.st_ino <= 0
+                or st.st_dev != root_st_before.st_dev
+                or st.st_mtime_ns < root_st_before.st_mtime_ns
+                or st.st_ctime_ns < root_st_before.st_ctime_ns
                 or st.st_mtime_ns != st.st_ctime_ns
             ):
                 raise BrainError(ErrorCode.INVALID_INPUT, f"invalid exclusive subdir metadata for {name}")
@@ -90,7 +92,6 @@ if sys.platform != "win32":
                 is_link=False,
                 is_dir=True,
             )
-            verified_own_dir = True
             return fd, phys
         except BaseException as exc:
             if fd is not None:
@@ -98,23 +99,11 @@ if sys.platform != "win32":
                     os.close(fd)
                 except OSError:
                     pass
-            if not verified_own_dir and st is not None:
-                try:
-                    cur = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
-                    if cur.st_dev == st.st_dev and cur.st_ino == st.st_ino and stat.S_ISDIR(cur.st_mode):
-                        os.rmdir(name, dir_fd=root_fd)
-                except OSError:
-                    pass
-            elif not verified_own_dir:
-                try:
-                    os.rmdir(name, dir_fd=root_fd)
-                except OSError:
-                    pass
             if isinstance(exc, BrainError):
                 raise
             raise BrainError(ErrorCode.INVALID_INPUT, f"exclusive subdir open failed for {name}: {exc}") from exc
 
-    def posix_rename_dir_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
+    def posix_rename_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
         """Atomically rename ``src_name`` to ``dst_name`` inside ``parent_fd`` refusing any overwrite."""
         src_b = os.fsencode(src_name)
         dst_b = os.fsencode(dst_name)
@@ -148,28 +137,22 @@ if sys.platform != "win32":
             return
         raise OSError(errno.ENOSYS, f"non-overwrite rename unsupported on {sys.platform}")
 
-    def posix_link_file_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
-        """Publish regular file ``src_name`` -> ``dst_name`` inside ``parent_fd`` without overwriting."""
-        os.link(src_name, dst_name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
-        os.unlink(src_name, dir_fd=parent_fd)
-
 else:
 
     def posix_create_exclusive_subdir_fd(root_fd: int, tmp_cand: Path) -> tuple[int, PhysicalObjectId]:
         del root_fd, tmp_cand
         raise BrainError(ErrorCode.INVALID_INPUT, "posix_create_exclusive_subdir_fd unsupported on win32")
 
-    def posix_rename_dir_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
+    def posix_rename_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
         del parent_fd, src_name, dst_name
-        raise OSError(errno.ENOSYS, "posix_rename_dir_no_overwrite unsupported on win32")
+        raise OSError(errno.ENOSYS, "posix_rename_no_overwrite unsupported on win32")
 
-    def posix_link_file_no_overwrite(parent_fd: int, src_name: str, dst_name: str) -> None:
-        del parent_fd, src_name, dst_name
-        raise OSError(errno.ENOSYS, "posix_link_file_no_overwrite unsupported on win32")
+
+posix_rename_dir_no_overwrite = posix_rename_no_overwrite
 
 
 __all__ = [
     "posix_create_exclusive_subdir_fd",
-    "posix_link_file_no_overwrite",
     "posix_rename_dir_no_overwrite",
+    "posix_rename_no_overwrite",
 ]

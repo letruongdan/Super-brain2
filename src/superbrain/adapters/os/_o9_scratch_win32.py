@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from superbrain.adapters.os.physical_fs import stat_physical_identity, win_physical_id_from_handle
 from superbrain.core.errors import BrainError, ErrorCode
@@ -373,17 +373,28 @@ if sys.platform == "win32":
         resolved_dir: Path,
         expected_children: tuple[tuple[str, PhysicalObjectId], ...],
         allowed_names: frozenset[str],
-    ) -> bool:
+    ) -> Literal["deleted", "aborted_untouched", "partial_failed"]:
         """Open, identity-verify, re-enumerate, and delete allowlisted regular children atomically."""
         if not expected_children:
-            return True
+            return "deleted"
         opened_handles: list[int] = []
         marked_handles: list[int] = []
+
+        def _rollback_marks() -> bool:
+            all_cleared = True
+            for mh in marked_handles:
+                try:
+                    if not win_clear_delete_on_close(mh):
+                        all_cleared = False
+                except (BrainError, OSError, ctypes.ArgumentError, RuntimeError, TypeError, ValueError):
+                    all_cleared = False
+            return all_cleared
+
         try:
             expected_name_set: set[str] = set()
             for name, expected_phys in expected_children:
                 if name not in allowed_names:
-                    return False
+                    return "aborted_untouched"
                 expected_name_set.add(name)
                 status, ch = nt_open_relative(
                     dir_handle,
@@ -394,29 +405,27 @@ if sys.platform == "win32":
                     share_access=FILE_SHARE_PIN_DIR,
                 )
                 if status != 0 or not ch:
-                    return False
+                    return "aborted_untouched"
                 opened_handles.append(ch)
                 cid = win_physical_id_or_raise(ch, resolved_dir / name)
                 if cid.is_link or cid.is_dir or cid != expected_phys:
-                    return False
+                    return "aborted_untouched"
             try:
                 with os.scandir(resolved_dir) as it:
                     current_names = {entry.name for entry in it}
             except OSError:
-                return False
+                return "aborted_untouched"
             if current_names != expected_name_set:
-                return False
+                return "aborted_untouched"
             for ch in opened_handles:
                 if not win_mark_delete_on_close(ch):
-                    for mh in marked_handles:
-                        win_clear_delete_on_close(mh)
-                    return False
+                    all_cleared = _rollback_marks()
+                    return "aborted_untouched" if (not marked_handles or all_cleared) else "partial_failed"
                 marked_handles.append(ch)
-            return True
+            return "deleted"
         except (BrainError, OSError):
-            for mh in marked_handles:
-                win_clear_delete_on_close(mh)
-            return False
+            all_cleared = _rollback_marks()
+            return "aborted_untouched" if (not marked_handles or all_cleared) else "partial_failed"
         finally:
             for ch in opened_handles:
                 win_close_handle(ch)
@@ -510,9 +519,9 @@ else:
         resolved_dir: Path,
         expected_children: tuple[tuple[str, PhysicalObjectId], ...],
         allowed_names: frozenset[str],
-    ) -> bool:
+    ) -> Literal["deleted", "aborted_untouched", "partial_failed"]:
         del dir_handle, resolved_dir, expected_children, allowed_names
-        return False
+        return "aborted_untouched"
 
 
 __all__ = [

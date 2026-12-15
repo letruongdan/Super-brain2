@@ -17,6 +17,9 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _verify_exclusive_stage_subdir_handle,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
+    _delete_empty_pinned_stage_dir as _delete_empty_pinned_stage_dir,
+)
+from superbrain.adapters.harness._receipt_stage_ops import (
     _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
@@ -263,6 +266,13 @@ def _pin_empty_cand_matches_locked(
         )
 
 
+def _delete_empty_stage_dir_for_rollback(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
+    """Delete ``target_dir`` strictly empty during prepare rollback (honoring monkeypatched test hook)."""
+    if _delete_pinned_stage_dir is not _DEFAULT_DELETE_PINNED_STAGE_DIR:
+        return _delete_pinned_stage_dir(target_dir, expected_phys)
+    return _delete_empty_pinned_stage_dir(target_dir, expected_phys)
+
+
 def release_o9_stage_dir(stage_dir: Path) -> None:
     """Deterministically remove a per-resolution O9 staging directory only when registered and ID-verified."""
     with _STAGE_LOCK:
@@ -270,8 +280,6 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
         _LIVE_O9_STAGE_DIRS.discard(stage_dir)
         if expected_phys is None:
             return
-        parent_dir = stage_dir.parent
-        pub_name = _pub_owner_marker_name(stage_dir.name)
         if (
             is_reparse_or_symlink(stage_dir)
             or not is_valid_non_symlink_dir(stage_dir)
@@ -280,6 +288,8 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             _record_foreign_stage_path_locked(stage_dir)
             return
         outcome = _delete_pinned_stage_dir_outcome(stage_dir, expected_phys)
+        parent_dir = stage_dir.parent
+        pub_name = _pub_owner_marker_name(stage_dir.name)
         if not is_valid_non_symlink_dir(parent_dir):
             if outcome != "deleted":
                 _record_foreign_stage_path_locked(stage_dir)
@@ -290,12 +300,10 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
                     if outcome != "deleted":
                         _record_foreign_stage_path_locked(stage_dir)
                     return
+                if outcome != "aborted_untouched":
+                    _revoke_pub_owner_locked(root_pin, stage_dir, expected_phys, pub_name)
                 if outcome != "deleted":
                     _record_foreign_stage_path_locked(stage_dir, root_pin=root_pin)
-                    if outcome == "partial_failed":
-                        _revoke_pub_owner_locked(root_pin, stage_dir, expected_phys, pub_name)
-                    return
-                _revoke_pub_owner_locked(root_pin, stage_dir, expected_phys, pub_name)
         except (BrainError, OSError):
             if outcome != "deleted":
                 _record_foreign_stage_path_locked(stage_dir)
@@ -390,10 +398,10 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             continue
         outcome = _delete_pinned_stage_dir_outcome(entry, entry_phys)
         if outcome != "deleted":
-            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
-                return
             if outcome == "partial_failed":
                 _revoke_pub_owner_locked(root_pin, entry, entry_phys, pub_name, pub_cid)
+            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                return
             continue
         _revoke_pub_owner_locked(root_pin, entry, entry_phys, pub_name, pub_cid)
 
@@ -435,7 +443,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
     pid = os.getpid()
-    tmp_cand = stage_root / f".tmp-{pid}-{secrets.token_hex(6)}"
+    tmp_cand = stage_root / f".tmp-{pid}-{secrets.token_hex(16)}"
     cand = stage_root / f"res-{pid}-{secrets.token_hex(6)}"
     with _STAGE_LOCK:
         try:
@@ -524,7 +532,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                             is_reparse_or_symlink(tmp_cand)
                             or not is_valid_non_symlink_dir(tmp_cand)
                             or _safe_stat_dir_phys(tmp_cand) != tmp_phys
-                            or _delete_pinned_stage_dir_outcome(tmp_cand, tmp_phys) != "deleted"
+                            or not _delete_empty_stage_dir_for_rollback(tmp_cand, tmp_phys)
                         ):
                             _record_foreign_stage_path_locked(tmp_cand, root_pin=root_pin)
                     else:
@@ -539,7 +547,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                             and is_valid_non_symlink_dir(cand)
                             and _safe_stat_dir_phys(cand) == tmp_phys
                         ):
-                            if _delete_pinned_stage_dir_outcome(cand, tmp_phys) != "deleted":
+                            if not _delete_empty_stage_dir_for_rollback(cand, tmp_phys):
                                 _record_foreign_stage_path_locked(cand, root_pin=root_pin)
                         else:
                             _record_foreign_stage_path_locked(cand, root_pin=root_pin)
