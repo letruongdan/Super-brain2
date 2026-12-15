@@ -19185,18 +19185,29 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
         )
         assert verdict_ok.state is ReviewProfileState.VERIFIED
 
-    malformed_codes = (
-        "ok_win32_job_resumed_contained_n",
-        "ok_win32_job_resumed_contained_n0",
-        "ok_win32_job_resumed_contained_n000",
-        "ok_win32_job_resumed_contained_n\u00b2",
-        "ok_win32_job_resumed_contained_n\u0662",
-        "ok_win32_job_resumed_contained_n" + ("1" * 5000),
+    def _make_deadline_probe(code: str, *, opaque_valid: bool) -> O9ProbeObservation:
+        if opaque_valid:
+            return O9ProbeObservation(probe_kind=O9ProbeKind.DEADLINE_CLEANUP, passed=True, detail_code=code)
+        with pytest.raises(BrainError):
+            O9ProbeObservation(probe_kind=O9ProbeKind.DEADLINE_CLEANUP, passed=True, detail_code=code)
+        obs = object.__new__(O9ProbeObservation)
+        object.__setattr__(obs, "probe_kind", O9ProbeKind.DEADLINE_CLEANUP)
+        object.__setattr__(obs, "passed", True)
+        object.__setattr__(obs, "detail_code", code)
+        return obs
+
+    malformed_cases = (
+        ("ok_win32_job_resumed_contained_n", True),
+        ("ok_win32_job_resumed_contained_n0", True),
+        ("ok_win32_job_resumed_contained_n000", True),
+        ("ok_win32_job_resumed_contained_n\u00b2", False),
+        ("ok_win32_job_resumed_contained_n\u0662", False),
+        ("ok_win32_job_resumed_contained_n" + ("1" * 5000), False),
     )
-    for bad_code in malformed_codes:
+    for bad_code, opaque_valid in malformed_cases:
         assert rv_mod._is_valid_win32_deadline_detail(bad_code) is False
         bad_probes = tuple(
-            O9ProbeObservation(probe_kind=k, passed=True, detail_code=bad_code)
+            _make_deadline_probe(bad_code, opaque_valid=opaque_valid)
             if k is O9ProbeKind.DEADLINE_CLEANUP
             else O9ProbeObservation(probe_kind=k, passed=True, detail_code="ok")
             for k in REQUIRED_O9_PROBES
