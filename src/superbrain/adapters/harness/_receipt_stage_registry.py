@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
 from superbrain.adapters.harness._receipt_stage_ops import (
     _norm_stage_path,
+    _OpenPinnedFn,
+    _release_posix_slot_files_impl,
     _safe_stat_dir_phys,
     _try_canonical_stage_path,
 )
@@ -32,12 +35,50 @@ _LIVE_O9_POSIX_ROOT_SLOTS: dict[tuple[PhysicalObjectId, str], Path] = {}
 _RELEASED_O9_POSIX_ROOT_SLOTS: set[tuple[PhysicalObjectId, str]] = set()
 
 
+def _cleanup_posix_slot_locked(
+    stage_key: str,
+    slot_info: tuple[Path, PhysicalObjectId, str] | None,
+    files_to_clean: dict[str, PhysicalObjectId],
+    *,
+    allowed_names: frozenset[str],
+    open_pinned_fn: _OpenPinnedFn,
+) -> None:
+    """Merge and unlink tracked/pending POSIX flat files under ``_STAGE_LOCK``, saving retries across KI."""
+    pending = _PENDING_POSIX_CLEANUP.get(stage_key)
+    merged: dict[str, PhysicalObjectId] = dict(pending[3]) if pending is not None else {}
+    merged.update(files_to_clean)
+    eff_slot = slot_info or ((pending[0], pending[1], pending[2]) if pending is not None else None)
+    if eff_slot is None or not merged:
+        return
+    remaining = dict(merged)
+    _PENDING_POSIX_CLEANUP[stage_key] = (*eff_slot, remaining)
+    try:
+        _release_posix_slot_files_impl(eff_slot, remaining, allowed_names=allowed_names, open_pinned_fn=open_pinned_fn)
+    finally:
+        if remaining:
+            _PENDING_POSIX_CLEANUP[stage_key] = (*eff_slot, dict(remaining))
+        else:
+            _PENDING_POSIX_CLEANUP.pop(stage_key, None)
+
+
 def _has_exact_live_path(paths: set[Path] | dict[Path, Any], canon_dir: Path) -> bool:
     target = str(canon_dir)
     return canon_dir in paths and any(str(p) == target for p in paths)
 
 
+def _same_stage_owner(existing: Path | None, owner: Path) -> bool:
+    return existing is not None and str(existing) == str(owner)
+
+
 def _register_stage_aliases_locked(cand: Path, cand_key: str, raw_key: str, *, win32: bool) -> None:
+    for alias in (cand_key, raw_key):
+        existing = _STAGE_ALIAS_TO_CANON.get(alias)
+        if existing is not None and str(existing) != str(cand):
+            raise OSError("stage alias already bound to another stage dir")
+        if win32:
+            existing_cf = _STAGE_WIN32_ALIAS_CASEFOLD.get(alias.casefold())
+            if existing_cf is not None and str(existing_cf) != str(cand):
+                raise OSError("win32 casefold stage alias already bound to another stage dir")
     aliases = _STAGE_CANON_TO_ALIASES.setdefault(cand_key, set())
     for alias in (cand_key, raw_key):
         aliases.add(alias)
@@ -53,11 +94,22 @@ def _mark_released_aliases_locked(canon_key: str, *, win32: bool) -> None:
         _RELEASED_O9_WIN32_CASEFOLD.update(alias.casefold() for alias in aliases)
 
 
-def _rollback_aliases_locked(cand_key: str, raw_key: str, *, win32: bool) -> None:
-    aliases = _STAGE_CANON_TO_ALIASES.pop(cand_key, set()) | {cand_key, raw_key}
-    for alias in aliases:
-        _STAGE_ALIAS_TO_CANON.pop(alias, None)
-        if win32:
+def _rollback_aliases_locked(
+    cand_key: str,
+    raw_key: str,
+    *,
+    win32: bool,
+    owner_cand: Path | None = None,
+) -> None:
+    canon_owner = _STAGE_ALIAS_TO_CANON.get(cand_key)
+    own_canon = owner_cand is None or canon_owner is None or _same_stage_owner(canon_owner, owner_cand)
+    aliases = set(_STAGE_CANON_TO_ALIASES.pop(cand_key, set())) if own_canon else set()
+    for alias in aliases | {cand_key, raw_key}:
+        if owner_cand is None or _same_stage_owner(_STAGE_ALIAS_TO_CANON.get(alias), owner_cand):
+            _STAGE_ALIAS_TO_CANON.pop(alias, None)
+        if win32 and (
+            owner_cand is None or _same_stage_owner(_STAGE_WIN32_ALIAS_CASEFOLD.get(alias.casefold()), owner_cand)
+        ):
             _STAGE_WIN32_ALIAS_CASEFOLD.pop(alias.casefold(), None)
 
 
@@ -67,12 +119,17 @@ def _rollback_win32_registration_locked(
     raw_key: str,
     root_phys: PhysicalObjectId,
 ) -> None:
-    """Undo every Win32 in-memory registry write for an aborted prepare."""
-    _LIVE_O9_STAGE_DIRS.discard(cand)
-    _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-    _LIVE_O9_STAGED_FILES.pop(cand, None)
-    _LIVE_O9_WIN32_PARENT_LEAVES.pop((root_phys, cand.name.casefold()), None)
-    _rollback_aliases_locked(cand_key, raw_key, win32=True)
+    """Undo every Win32 in-memory registry write owned by ``cand`` for an aborted prepare."""
+    if _has_exact_live_path(_LIVE_O9_STAGE_DIRS, cand):
+        _LIVE_O9_STAGE_DIRS.discard(cand)
+    if _has_exact_live_path(_LIVE_O9_STAGE_DIR_IDS, cand):
+        _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+    if _has_exact_live_path(_LIVE_O9_STAGED_FILES, cand):
+        _LIVE_O9_STAGED_FILES.pop(cand, None)
+    leaf_key = (root_phys, cand.name.casefold())
+    if _same_stage_owner(_LIVE_O9_WIN32_PARENT_LEAVES.get(leaf_key), cand):
+        _LIVE_O9_WIN32_PARENT_LEAVES.pop(leaf_key, None)
+    _rollback_aliases_locked(cand_key, raw_key, win32=True, owner_cand=cand)
 
 
 def _rollback_posix_registration_locked(
@@ -82,12 +139,61 @@ def _rollback_posix_registration_locked(
     root_phys: PhysicalObjectId,
     slot_name: str,
 ) -> None:
-    """Undo every POSIX in-memory registry write for an aborted prepare."""
-    _LIVE_O9_STAGE_DIRS.discard(cand)
-    _LIVE_O9_POSIX_SLOTS.pop(cand, None)
-    _LIVE_O9_STAGED_FILES.pop(cand, None)
-    _LIVE_O9_POSIX_ROOT_SLOTS.pop((root_phys, slot_name), None)
-    _rollback_aliases_locked(cand_key, raw_key, win32=False)
+    """Undo every POSIX in-memory registry write owned by ``cand`` for an aborted prepare."""
+    if _has_exact_live_path(_LIVE_O9_STAGE_DIRS, cand):
+        _LIVE_O9_STAGE_DIRS.discard(cand)
+    if _has_exact_live_path(_LIVE_O9_POSIX_SLOTS, cand):
+        _LIVE_O9_POSIX_SLOTS.pop(cand, None)
+    if _has_exact_live_path(_LIVE_O9_STAGED_FILES, cand):
+        _LIVE_O9_STAGED_FILES.pop(cand, None)
+    slot_key = (root_phys, slot_name)
+    if _same_stage_owner(_LIVE_O9_POSIX_ROOT_SLOTS.get(slot_key), cand):
+        _LIVE_O9_POSIX_ROOT_SLOTS.pop(slot_key, None)
+    _rollback_aliases_locked(cand_key, raw_key, win32=False, owner_cand=cand)
+
+
+def _commit_win32_registration_locked(
+    cand: Path,
+    root_phys: PhysicalObjectId,
+    cand_phys: PhysicalObjectId,
+    pub_cid: PhysicalObjectId,
+    cand_key: str,
+    raw_key: str,
+    *,
+    reg_alias_fn: Callable[..., None] = _register_stage_aliases_locked,
+) -> None:
+    try:
+        _LIVE_O9_STAGE_DIRS.add(cand)
+        _LIVE_O9_STAGE_DIR_IDS[cand] = (root_phys, cand_phys, pub_cid)
+        _LIVE_O9_STAGED_FILES[cand] = {}
+        _LIVE_O9_WIN32_PARENT_LEAVES[(root_phys, cand.name.casefold())] = cand
+        reg_alias_fn(cand, cand_key, raw_key, win32=True)
+        _PROTECTED_FOREIGN_STAGE_PATHS.discard(cand_key)
+    except BaseException:
+        _rollback_win32_registration_locked(cand, cand_key, raw_key, root_phys)
+        raise
+
+
+def _commit_posix_registration_locked(
+    cand: Path,
+    cand_key: str,
+    raw_key: str,
+    root_dir: Path,
+    root_phys: PhysicalObjectId,
+    slot_name: str,
+    *,
+    reg_alias_fn: Callable[..., None] = _register_stage_aliases_locked,
+) -> None:
+    try:
+        _LIVE_O9_STAGE_DIRS.add(cand)
+        _LIVE_O9_POSIX_SLOTS[cand] = (root_dir, root_phys, slot_name)
+        _LIVE_O9_STAGED_FILES[cand] = {}
+        _LIVE_O9_POSIX_ROOT_SLOTS[(root_phys, slot_name)] = cand
+        reg_alias_fn(cand, cand_key, raw_key, win32=False)
+        _PROTECTED_FOREIGN_STAGE_PATHS.discard(cand_key)
+    except BaseException:
+        _rollback_posix_registration_locked(cand, cand_key, raw_key, root_phys, slot_name)
+        raise
 
 
 def _lookup_stage_dir_locked(

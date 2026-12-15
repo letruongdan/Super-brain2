@@ -160,7 +160,8 @@ if sys.platform == "win32":
 
     def win_open_pinned_dir_handle(resolved: Path, *, allow_owner_delete: bool = False) -> int:
         """Open a pinned non-symlink Win32 directory handle excluding delete sharing."""
-        access = _DIR_OPEN_ACCESS | (0x00010000 if allow_owner_delete else 0)
+        # Grant DELETE | READ_CONTROL | WRITE_DAC (0x00070000) when owner reclaim may freeze DACL.
+        access = _DIR_OPEN_ACCESS | (0x00070000 if allow_owner_delete else 0)
         raw_h = _CREATE_FILE_W(
             str(resolved),
             access,
