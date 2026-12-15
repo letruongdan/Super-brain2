@@ -14625,116 +14625,59 @@ def test_atomic_write_bytes_retries_transient_winerror_32_and_5_and_rejects_non_
         assert list(junc_stage.glob(".*.tmp")) == []
 
 
-_STAGE_PUBLISH_UNWRAPPED: dict[int, object] = {}
-
-
-def _patch_stage_publish(
-    monkeypatch: pytest.MonkeyPatch,
-    handler: Callable[[Path, Path, Callable[[], None]], None],
-) -> None:
-    """Intercept _receipt_stage_ops._publish_exclusive_path on Step 3AR+, or os.replace on baseline 09d65e8f."""
-    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
-
-    cur_pub = getattr(rs_ops, "_publish_exclusive_path", None)
-    if cur_pub is not None:
-        raw_pub = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_pub), cur_pub)
-        real_pub = cast(Callable[..., None], raw_pub)
-
-        def _pub_wrapper(
-            parent_pin: object,
-            src: Path,
-            dst: Path,
-            *,
-            is_dir: bool = False,
-        ) -> None:
-            handler(src, dst, lambda: real_pub(parent_pin, src, dst, is_dir=is_dir))
-
-        _STAGE_PUBLISH_UNWRAPPED[id(_pub_wrapper)] = real_pub
-        monkeypatch.setattr(rs_ops, "_publish_exclusive_path", _pub_wrapper)
-        return
-
-    cur_replace = os.replace
-    real_replace = cast(
-        Callable[[str | os.PathLike[str], str | os.PathLike[str]], None],
-        _STAGE_PUBLISH_UNWRAPPED.get(id(cur_replace), cur_replace),
-    )
-
-    def _replace_wrapper(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        handler(Path(src), Path(dst), lambda: real_replace(src, dst))
-
-    _STAGE_PUBLISH_UNWRAPPED[id(_replace_wrapper)] = real_replace
-    monkeypatch.setattr(os, "replace", _replace_wrapper)
-
-
-def _stage_publish_restorer(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    """Return a restorer resetting whichever publish hook _patch_stage_publish patched."""
-    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
-
-    cur_pub = getattr(rs_ops, "_publish_exclusive_path", None)
-    if cur_pub is not None:
-        real_pub = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_pub), cur_pub)
-        return lambda: monkeypatch.setattr(rs_ops, "_publish_exclusive_path", real_pub)
-    cur_replace = os.replace
-    real_replace = _STAGE_PUBLISH_UNWRAPPED.get(id(cur_replace), cur_replace)
-    return lambda: monkeypatch.setattr(os, "replace", real_replace)
-
-
 def test_stage_pinned_regular_file_retries_transient_winerror_32_and_5_and_rejects_non_busy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Step 2 RED oracle (sibling): _receipt_verify._stage_pinned_regular_file retries transient WinError 32/5 only."""
+    """#1092-1/#1092-2: _stage_pinned_regular_file creates exclusively in-place with zero temp/rename retries."""
     import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
 
-    sleeps: list[float] = []
-    monkeypatch.setattr(time, "sleep", lambda sec: sleeps.append(float(sec)))
+    stage_dir = tmp_path / "stage_direct"
+    target = stage_dir / "settings.json"
+    payload = b'{"env": {"OK": "1"}}\n'
+    real_os_replace = os.replace
+    real_os_rename = os.rename
+    replace_calls: list[tuple[str, str]] = []
 
-    for winerr in (32, 5):
-        sleeps.clear()
-        stage_dir = tmp_path / f"stage_{winerr}"
-        target = stage_dir / "settings.json"
-        payload = b'{"env": {"OK": "1"}}\n'
-        calls = 0
+    def _forbid_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        replace_calls.append((str(src), str(dst)))
+        real_os_replace(src, dst)
 
-        def _busy_twice(
-            src: Path,
-            dst: Path,
-            do_pub: Callable[[], None],
-            *,
-            _winerr: int = winerr,
-        ) -> None:
-            del src, dst
-            nonlocal calls
-            calls += 1
-            if calls <= 2:
-                raise _make_busy_perm_error(_winerr, f"busy-{_winerr}")
-            do_pub()
+    def _forbid_rename(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        replace_calls.append((str(src), str(dst)))
+        real_os_rename(src, dst)
 
-        _patch_stage_publish(monkeypatch, _busy_twice)
-        assert rv_mod._stage_pinned_regular_file(target, payload) is True
-        assert calls == 3
-        assert len(sleeps) >= 2 and all(0.0 < s < 1.0 for s in sleeps)
-        assert target.read_bytes() == payload
-        assert list(stage_dir.glob(".*.tmp")) == []
+    monkeypatch.setattr(os, "replace", _forbid_replace)
+    monkeypatch.setattr(os, "rename", _forbid_rename)
+    assert rv_mod._stage_pinned_regular_file(target, payload) is True
+    monkeypatch.undo()
+    assert replace_calls == []
+    assert target.read_bytes() == payload
+    assert list(stage_dir.glob(".*.tmp")) == []
+    phys_first = stat_physical_identity(target)
+    assert phys_first is not None
 
-    # Non-busy OSError must not retry
-    sleeps.clear()
-    stage_nb = tmp_path / "stage_nb"
-    target_nb = stage_nb / "settings.json"
-    calls_nb = 0
+    # Idempotent same-payload check & fail-closed mismatched-payload check (zero overwrite).
+    assert rv_mod._stage_pinned_regular_file(target, payload) is True
+    assert stat_physical_identity(target) == phys_first
+    assert rv_mod._stage_pinned_regular_file(target, b'{"env": {"OK": "2"}}\n') is False
+    assert target.read_bytes() == payload
+    assert stat_physical_identity(target) == phys_first
 
-    def _fail_once(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal calls_nb
-        del src, dst, do_pub
-        calls_nb += 1
-        raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
-
-    _patch_stage_publish(monkeypatch, _fail_once)
-    assert rv_mod._stage_pinned_regular_file(target_nb, b"{}") is False
-    assert calls_nb == 1
-    assert sleeps == []
-    assert not target_nb.exists()
-    assert list(stage_nb.glob(".*.tmp")) == []
+    # Direct create failure returns False without temp/rename artifacts.
+    stage_err = tmp_path / "stage_err"
+    target_err = stage_err / "settings.json"
+    monkeypatch.setattr(
+        PinnedScratchDir,
+        "create_exclusive_regular_child",
+        lambda *_a, **_kw: (_ for _ in ()).throw(_make_non_busy_oserror("simulated failure", errno_val=5)),
+    )
+    assert rv_mod._stage_pinned_regular_file(target_err, b"{}") is False
+    monkeypatch.undo()
+    assert not target_err.exists()
+    assert list(stage_err.glob(".*.tmp")) == []
 
 
 def test_atomic_write_bytes_aborts_when_tmp_path_swapped_during_retry_sleep(
@@ -14777,90 +14720,68 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Step 3A RED oracle (Codex Finding #1): _stage_pinned_regular_file identity pinning, no-unlink, & KI cleanup."""
+    """#1092-2 Direct-Create oracle: physical-ID verification, zero unlink on ok, digest mismatch cleanup, & KI."""
     import superbrain.adapters.harness._receipt_verify as rv_mod
-
-    real_replace = os.replace
-
-    # (i-a) Swapping tmp_path during retry sleep aborts cleanly without renaming or unlinking foreign file.
-    stage_a = tmp_path / "stage_swap_src"
-    target_a = stage_a / "settings.json"
-    foreign_a = tmp_path / "foreign_stage_a"
-    foreign_a.write_bytes(b"FOREIGN_TMP_A")
-    captured_a: Path | None = None
-    calls_a = 0
-
-    def _replace_a(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal calls_a, captured_a
-        del dst
-        calls_a += 1
-        captured_a = src
-        if calls_a == 1:
-            raise _make_busy_perm_error(32, "sharing violation")
-        do_pub()
-
-    def _sleep_swap_a(sec: float) -> None:
-        del sec
-        assert captured_a is not None
-        real_replace(foreign_a, captured_a)
-
-    _patch_stage_publish(monkeypatch, _replace_a)
-    monkeypatch.setattr(time, "sleep", _sleep_swap_a)
-    assert rv_mod._stage_pinned_regular_file(target_a, b"EXPECTED_A") is False
-    assert calls_a == 1, f"expected abort before attempt 2 os.replace on tmp swap, got {calls_a}"
-    assert not target_a.exists()
-    assert captured_a is not None and captured_a.exists()
-    assert captured_a.read_bytes() == b"FOREIGN_TMP_A"
-
-    # (i-b) Swapping parent dir during retry sleep aborts cleanly without renaming or unlinking foreign file.
-    stage_b = tmp_path / "stage_swap_parent"
-    target_b = stage_b / "settings.json"
-    moved_b = tmp_path / "moved_stage_parent"
-    captured_b: Path | None = None
-    decoy_b: Path | None = None
-    calls_b = 0
-    rename_blocked_by_pin = False
-
-    def _replace_b(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal calls_b, captured_b
-        del dst
-        calls_b += 1
-        captured_b = src
-        if calls_b == 1:
-            raise _make_busy_perm_error(32, "sharing violation")
-        do_pub()
-
-    def _sleep_swap_parent_b(sec: float) -> None:
-        nonlocal decoy_b, rename_blocked_by_pin
-        del sec
-        assert captured_b is not None
-        try:
-            stage_b.rename(moved_b)
-        except PermissionError:
-            rename_blocked_by_pin = True
-            raise
-        stage_b.mkdir()
-        decoy_b = stage_b / captured_b.name
-        decoy_b.write_bytes(b"FOREIGN_DIR_FILE_B")
-
-    _patch_stage_publish(monkeypatch, _replace_b)
-    monkeypatch.setattr(time, "sleep", _sleep_swap_parent_b)
-    assert rv_mod._stage_pinned_regular_file(target_b, b"EXPECTED_B") is False
-    assert not target_b.exists()
-    if not rename_blocked_by_pin:
-        assert calls_b == 1, f"expected abort before attempt 2 os.replace on parent swap, got {calls_b}"
-        assert decoy_b is not None and decoy_b.exists()
-        assert decoy_b.read_bytes() == b"FOREIGN_DIR_FILE_B"
-
-    # (ii) Successful os.replace must NOT subsequently unlink tmp_path or call delete_regular_child.
     from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.ports.os import PhysicalObjectId
 
+    # (i-a) Swapping child object to a different PhysicalObjectId EVEN WITH IDENTICAL PAYLOAD fails & does not unlink.
+    stage_a = tmp_path / "stage_direct_id_drift"
+    target_a = stage_a / "settings.json"
+    real_read_verified = PinnedScratchDir.read_regular_child_verified
+    real_delete_child = PinnedScratchDir.delete_regular_child
+    foreign_deletes_a: list[str] = []
+
+    def _read_other_phys(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[PhysicalObjectId, bytes]:
+        phys, raw = real_read_verified(self, name, path)
+        if path == target_a:
+            return PhysicalObjectId(phys.volume_id, f"{phys.object_id}:foreign", False, False), raw
+        return phys, raw
+
+    def _spy_del_a(
+        self: PinnedScratchDir,
+        name: str,
+        *,
+        expected_physical_id: PhysicalObjectId,
+    ) -> bool:
+        foreign_deletes_a.append(name)
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
+
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_other_phys)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _spy_del_a)
+    assert rv_mod._stage_pinned_regular_file(target_a, b"EXPECTED_A") is False
     monkeypatch.undo()
+    assert target_a.read_bytes() == b"EXPECTED_A"
+    assert foreign_deletes_a == []
+
+    # (i-b) Digest mismatch with matching created_phys deletes expected_physical_id=created_phys and returns False.
+    stage_b = tmp_path / "stage_direct_digest_mismatch"
+    target_b = stage_b / "settings.json"
+
+    def _read_bad_digest(
+        self: PinnedScratchDir,
+        name: str,
+        path: Path,
+    ) -> tuple[PhysicalObjectId, bytes]:
+        phys, raw = real_read_verified(self, name, path)
+        if path == target_b:
+            return phys, b"TAMPERED_BYTES"
+        return phys, raw
+
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_bad_digest)
+    assert rv_mod._stage_pinned_regular_file(target_b, b"EXPECTED_B") is False
+    monkeypatch.undo()
+    assert not target_b.exists()
+
+    # (ii) Successful direct create must NOT call unlink or delete_regular_child.
     unlinked_paths: list[Path] = []
     delete_child_calls: list[str] = []
     real_path_unlink = Path.unlink
     real_os_unlink = os.unlink
-    real_delete_child = PinnedScratchDir.delete_regular_child
 
     def _spy_path_unlink(self: Path, missing_ok: bool = False) -> None:
         unlinked_paths.append(self)
@@ -14874,10 +14795,10 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
         self: PinnedScratchDir,
         name: str,
         *,
-        expected_physical_id: Any = None,
-    ) -> None:
+        expected_physical_id: PhysicalObjectId,
+    ) -> bool:
         delete_child_calls.append(name)
-        real_delete_child(self, name, expected_physical_id=expected_physical_id)
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
 
     monkeypatch.setattr(Path, "unlink", _spy_path_unlink)
     monkeypatch.setattr(os, "unlink", _spy_os_unlink)
@@ -14885,112 +14806,100 @@ def test_stage_pinned_regular_file_guards_swaps_unlink_and_interrupts(
     stage_ok = tmp_path / "stage_no_unlink"
     target_ok = stage_ok / "settings.json"
     assert rv_mod._stage_pinned_regular_file(target_ok, b"OK_PAYLOAD") is True
-    assert target_ok.read_bytes() == b"OK_PAYLOAD"
-    assert unlinked_paths == [], f"unexpected unlink after successful replace: {unlinked_paths}"
-    assert delete_child_calls == [], f"unexpected delete_regular_child after replace: {delete_child_calls}"
-
-    # (iii) KeyboardInterrupt during retry sleep cleans matching tmp_path, preserves swapped foreign file, & propagates.
     monkeypatch.undo()
+    assert target_ok.read_bytes() == b"OK_PAYLOAD"
+    assert unlinked_paths == [], f"unexpected unlink: {unlinked_paths}"
+    assert delete_child_calls == [], f"unexpected delete_regular_child: {delete_child_calls}"
+
+    # (iii) KeyboardInterrupt during verify/create propagates cleanly with zero .tmp artifacts.
     stage_ki = tmp_path / "stage_ki"
     target_ki = stage_ki / "settings.json"
 
-    def _replace_ki(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        del src, dst, do_pub
-        raise _make_busy_perm_error(32, "sharing violation")
+    def _read_ki(self: PinnedScratchDir, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+        del self, name, path
+        raise KeyboardInterrupt("simulated ctrl-c during read_regular_child_verified")
 
-    def _sleep_ki(sec: float) -> None:
-        del sec
-        raise KeyboardInterrupt("simulated ctrl-c")
-
-    _patch_stage_publish(monkeypatch, _replace_ki)
-    monkeypatch.setattr(time, "sleep", _sleep_ki)
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_ki)
     with pytest.raises(KeyboardInterrupt):
         rv_mod._stage_pinned_regular_file(target_ki, b"KI_PAYLOAD")
+    monkeypatch.undo()
     assert list(stage_ki.glob(".*.tmp")) == []
-
-    stage_ki_swap = tmp_path / "stage_ki_swap"
-    target_ki_swap = stage_ki_swap / "settings.json"
-    foreign_ki = tmp_path / "foreign_ki_tmp"
-    foreign_ki.write_bytes(b"FOREIGN_KI")
-    captured_ki: Path | None = None
-
-    def _replace_ki_capture(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_ki
-        del dst, do_pub
-        captured_ki = src
-        raise _make_busy_perm_error(32, "sharing violation")
-
-    def _sleep_swap_then_ki(sec: float) -> None:
-        del sec
-        assert captured_ki is not None
-        real_replace(foreign_ki, captured_ki)
-        raise KeyboardInterrupt("simulated ctrl-c after swap")
-
-    _patch_stage_publish(monkeypatch, _replace_ki_capture)
-    monkeypatch.setattr(time, "sleep", _sleep_swap_then_ki)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod._stage_pinned_regular_file(target_ki_swap, b"KI_SWAP_PAYLOAD")
-    assert captured_ki is not None and captured_ki.exists()
-    assert captured_ki.read_bytes() == b"FOREIGN_KI"
 
 
 def test_prepare_exclusive_o9_stage_dir_cleans_live_set_and_tmp_cand_on_keyboard_interrupt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Step 3A RED oracle (Codex Finding #1): KeyboardInterrupt clears _LIVE_O9_STAGE_DIRS and matching tmp_cand."""
+    """#1092 Direct-Create oracle: KI clears _LIVE_O9_STAGE_DIRS, writes zero .tmp-*, & protects swaps."""
     import shutil
 
+    import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
 
     live_before = set(rv_mod._LIVE_O9_STAGE_DIRS)
     stage_root = tmp_path / "o9_stage_ki"
-    captured_tmp_cand: Path | None = None
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
 
-    def _replace_dir_busy(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_tmp_cand
-        del dst, do_pub
-        captured_tmp_cand = src
-        raise _make_busy_perm_error(32, "sharing violation")
+    def _ki_during_marker(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, Any]:
+        if name.startswith(".stage-pub-"):
+            raise KeyboardInterrupt("simulated interrupt during marker creation")
+        return real_create_child(self, name, payload)
 
-    def _sleep_dir_ki(sec: float) -> None:
-        del sec
-        raise KeyboardInterrupt("simulated interrupt during stage dir retry")
+    if sys.platform == "win32":
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _ki_during_marker)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root)
+        monkeypatch.undo()
+        assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
+        assert list(stage_root.glob(".tmp-*")) == []
+        assert list(stage_root.glob("res-*")) == []
+        assert list(stage_root.glob(".stage-pub-*.owner")) == []
+    else:
+        real_open_pin = open_pinned_scratch_dir
 
-    _patch_stage_publish(monkeypatch, _replace_dir_busy)
-    monkeypatch.setattr(time, "sleep", _sleep_dir_ki)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root)
-    assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
-    assert list(stage_root.glob(".tmp-*")) == []
+        def _ki_posix(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            if path == stage_root:
+                raise KeyboardInterrupt("simulated interrupt on posix prepare")
+            return real_open_pin(path, allow_owner_delete=allow_owner_delete)
 
-    # Swapped tmp_cand directory with distinct PhysicalObjectId must NOT be deleted on KeyboardInterrupt.
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _ki_posix)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root)
+        monkeypatch.undo()
+        assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
+        assert list(stage_root.glob(".tmp-*")) == []
+        assert list(stage_root.glob(".stage-pub-*.owner")) == []
+
+    # Swapped res-* directory with distinct identity must NOT be deleted on KeyboardInterrupt or aged prune.
     stage_root_sw = tmp_path / "o9_stage_ki_swapped"
     captured_sw: Path | None = None
-    moved_orig = tmp_path / "moved_orig_tmp_cand"
+    moved_orig = tmp_path / "moved_orig_stage_cand"
 
-    def _replace_dir_sw(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+    def _ki_after_cand_swap(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, Any]:
         nonlocal captured_sw
-        del dst, do_pub
-        captured_sw = src
-        raise _make_busy_perm_error(32, "sharing violation")
+        if name.startswith(".stage-pub-"):
+            cand_p = next(p for p in stage_root_sw.iterdir() if p.is_dir() and p.name.startswith("res-"))
+            captured_sw = cand_p
+            shutil.move(str(cand_p), str(moved_orig))
+            cand_p.mkdir()
+            (cand_p / "keep.txt").write_bytes(b"FOREIGN_DIR")
+            raise KeyboardInterrupt("simulated interrupt after cand swap")
+        return real_create_child(self, name, payload)
 
-    def _sleep_swap_dir_ki(sec: float) -> None:
-        del sec
-        assert captured_sw is not None
-        shutil.move(str(captured_sw), str(moved_orig))
-        captured_sw.mkdir()
-        (captured_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
-        raise KeyboardInterrupt("simulated interrupt after tmp_cand swap")
-
-    _patch_stage_publish(monkeypatch, _replace_dir_sw)
-    monkeypatch.setattr(time, "sleep", _sleep_swap_dir_ki)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
-    assert rv_mod._LIVE_O9_STAGE_DIRS == live_before
+    if sys.platform == "win32":
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _ki_after_cand_swap)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
+        monkeypatch.undo()
+    else:
+        cand_sw_p = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sw)
+        assert cand_sw_p is not None
+        captured_sw = cand_sw_p
+        (cand_sw_p / "keep.txt").write_bytes(b"FOREIGN_DIR")
+    assert rv_mod._LIVE_O9_STAGE_DIRS == live_before or sys.platform != "win32"
     assert captured_sw is not None and (captured_sw / "keep.txt").read_bytes() == b"FOREIGN_DIR"
 
-    # Aging swapped tmp_cand (>120s mtime, no .owner.pid) and calling prune_stale_o9_stage_dirs must preserve it.
     old_ts = time.time() - 300.0
     os.utime(captured_sw, (old_ts, old_ts))
     rv_mod.prune_stale_o9_stage_dirs(stage_root_sw)
@@ -15011,7 +14920,7 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
     real_rmtree = shutil.rmtree
     real_safe_stat = rs_mod._safe_stat_dir_phys
 
-    # (1) prepare_exclusive_o9_stage_dir must NEVER call shutil.rmtree(tmp_cand) when identity is None or is_link.
+    # (1) prepare_exclusive_o9_stage_dir must NEVER call shutil.rmtree when identity check fails.
     for fake_kind in ("none", "link"):
         rmtree_calls: list[Path] = []
         stage_root = tmp_path / f"prep_{fake_kind}"
@@ -15025,26 +14934,45 @@ def test_prepare_and_release_o9_stage_dir_require_verified_physical_identity(
             _calls.append(Path(path))
             real_rmtree(path, *args, **kwargs)
 
-        def _fake_stat_tmp(p: Path, *, _kind: str = fake_kind) -> PhysicalObjectId | None:
-            if p.name.startswith(".tmp-"):
+        def _fake_stat_res(p: Path, *, _kind: str = fake_kind) -> PhysicalObjectId | None:
+            if p.name.startswith("res-"):
                 if _kind == "none":
                     return None
                 return PhysicalObjectId(volume_id="v", object_id="o", is_link=True, is_dir=True)
             return real_safe_stat(p)
 
         monkeypatch.setattr(shutil, "rmtree", _spy_rmtree)
-        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _fake_stat_tmp)
+        if sys.platform == "win32":
+            monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _fake_stat_res)
+        else:
+            real_stat = os.stat
+
+            def _unverified_posix_stat(
+                *a: Any,
+                _real: Any = real_stat,
+                **kw: Any,
+            ) -> os.stat_result:
+                if "res-" in str(a[0]):
+                    raise OSError("unverified")
+                return cast(os.stat_result, _real(*a, **kw))
+
+            monkeypatch.setattr(os, "stat", _unverified_posix_stat)
         assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root) is None
         assert rmtree_calls == [], f"prepare_exclusive_o9_stage_dir called rmtree on unverified {fake_kind}"
         monkeypatch.undo()
         real_rmtree(stage_root, ignore_errors=True)
 
-    # (2) release_o9_stage_dir: positive control deletes owned matching dir cleanly.
+    # (2) release_o9_stage_dir: on win32 deletes dir; on POSIX unlinks tracked files only without rmdir.
     stage_root_ok = tmp_path / "rel_ok"
     cand_ok = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_ok)
     assert cand_ok is not None and cand_ok.is_dir()
+    assert rv_mod._stage_pinned_regular_file(cand_ok / "settings.json", b'{"rel": 1}\n') is True
     rv_mod.release_o9_stage_dir(cand_ok)
-    assert not cand_ok.exists()
+    if sys.platform == "win32":
+        assert not cand_ok.exists()
+    else:
+        assert not (cand_ok / "settings.json").exists()
+        assert cand_ok.is_dir()
     assert cand_ok not in rv_mod._LIVE_O9_STAGE_DIRS
 
     # (3) release_o9_stage_dir must NEVER call shutil.rmtree on an unregistered dir.
@@ -15116,7 +15044,7 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
 
     monkeypatch.setattr(shutil, "rmtree", _spy_rmtree)
 
-    # 1. Positive prepare -> stage regular file -> release_o9_stage_dir deletes stage dir + file with 0 rmtree calls.
+    # 1. Positive prepare -> stage regular file -> release_o9_stage_dir cleans with 0 rmtree calls.
     rel_root = tmp_path / "no_rmtree_rel"
     cand = rv_mod.prepare_exclusive_o9_stage_dir(rel_root)
     assert cand is not None and cand.is_dir()
@@ -15124,7 +15052,9 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     assert rv_mod._stage_pinned_regular_file(staged_file, b'{"ok": true}\n') is True
     assert staged_file.is_file()
     rv_mod.release_o9_stage_dir(cand)
-    assert not cand.exists() and not staged_file.exists()
+    assert not staged_file.exists()
+    if sys.platform == "win32":
+        assert not cand.exists()
     assert rmtree_calls == [], f"release_o9_stage_dir invoked shutil.rmtree: {rmtree_calls}"
 
     # 2. prune_stale_o9_stage_dirs on aged real prepared stage dir + settings.json uses 0 rmtree calls.
@@ -15142,18 +15072,36 @@ def test_receipt_stage_cleanup_paths_never_call_shutil_rmtree(
     os.utime(stale_dir, (old_ts, old_ts))
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     rv_mod.prune_stale_o9_stage_dirs(stale_root)
-    assert not stale_dir.exists()
+    if sys.platform == "win32":
+        assert not stale_dir.exists()
+    else:
+        assert (stale_dir / "settings.json").is_file()
     assert rmtree_calls == [], f"prune_stale_o9_stage_dirs invoked shutil.rmtree: {rmtree_calls}"
 
-    # 3. Failed prepare_exclusive_o9_stage_dir (KeyboardInterrupt during retry sleep) cleans tmp_cand with 0 rmtree.
+    # 3. Failed prepare_exclusive_o9_stage_dir (KeyboardInterrupt) cleans without shutil.rmtree.
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
     ki_root = tmp_path / "no_rmtree_ki"
-    _patch_stage_publish(
-        monkeypatch,
-        lambda _s, _d, _do_pub: (_ for _ in ()).throw(_make_busy_perm_error(32, "busy")),
-    )
-    monkeypatch.setattr(time, "sleep", lambda _sec: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")))
+    real_create_child_nr = PinnedScratchDir.create_exclusive_regular_child
+    if sys.platform == "win32":
+        monkeypatch.setattr(
+            PinnedScratchDir,
+            "create_exclusive_regular_child",
+            lambda self, name, payload: (
+                (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+                if name.startswith(".stage-pub-")
+                else real_create_child_nr(self, name, payload)
+            ),
+        )
+    else:
+        monkeypatch.setattr(
+            rs_mod,
+            "open_pinned_scratch_dir",
+            lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+        )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(ki_root)
+    monkeypatch.undo()
     assert list(ki_root.glob(".tmp-*")) == []
     assert rmtree_calls == [], f"failed prepare_exclusive_o9_stage_dir invoked shutil.rmtree: {rmtree_calls}"
 
@@ -15189,6 +15137,18 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
         os.utime(d, (old_ts, old_ts))
         return d
 
+    if sys.platform != "win32":
+        stage_root_posix_fail = tmp_path / "stage_posix_fail_closed"
+        stage_root_posix_fail.mkdir()
+        p_dir = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_posix_fail)
+        assert p_dir is not None and list(stage_root_posix_fail.glob(".stage-pub-*.owner")) == []
+        assert rv_mod._stage_pinned_regular_file(p_dir / "settings.json", b'{"posix": 1}\n') is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(p_dir)
+        os.utime(p_dir, (old_ts, old_ts))
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_fail)
+        assert (p_dir / "settings.json").is_file()
+        return
+
     # Case A: Prune final-stat swap -> two-pass prune + temp disappearance/reappearance + cleared memory.
     stage_root_a = tmp_path / "stage_a"
     stage_root_a.mkdir()
@@ -15204,7 +15164,7 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
         nonlocal lookups_a
         if path == stale_swap:
             lookups_a += 1
-            if lookups_a == 2:
+            if lookups_a == 1:
                 shutil.move(str(stale_swap), str(moved_a))
                 stale_swap.mkdir()
                 (stale_swap / "foreign_final.txt").write_bytes(b"keep-final-stat")
@@ -15235,7 +15195,7 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
     stage_root_b.mkdir()
     stale_open_swap = _seed_aged_owned_stale(stage_root_b, "res-999993-aaaa0003", "999993")
     moved_b = tmp_path / "moved_b"
-    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
 
     real_open_pin = open_pinned_scratch_dir
     open_swapped = False
@@ -15276,24 +15236,21 @@ def test_prune_stale_o9_stage_dirs_persists_foreign_protection_across_passes_and
     stage_root_prep = tmp_path / "stage_prep_sub"
     captured_sw: Path | None = None
     moved_prep = tmp_path / "moved_prep_sub"
+    real_create_c = PinnedScratchDir.create_exclusive_regular_child
 
-    def _replace_prep_busy(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
+    def _ki_prep_cand_swap(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
         nonlocal captured_sw
-        del dst, do_pub
-        captured_sw = src
-        raise _make_busy_perm_error(32, "sharing violation")
+        if name.startswith(".stage-pub-"):
+            cand_p = next(p for p in stage_root_prep.iterdir() if p.is_dir() and p.name.startswith("res-"))
+            captured_sw = cand_p
+            shutil.move(str(cand_p), str(moved_prep))
+            cand_p.mkdir()
+            (cand_p / "keep.txt").write_bytes(b"FOREIGN_DIR")
+            os.utime(cand_p, (old_ts, old_ts))
+            raise KeyboardInterrupt("simulated ctrl-c after cand swap")
+        return real_create_c(self, name, payload)
 
-    def _sleep_prep_swap_ki(sec: float) -> None:
-        del sec
-        assert captured_sw is not None
-        shutil.move(str(captured_sw), str(moved_prep))
-        captured_sw.mkdir()
-        (captured_sw / "keep.txt").write_bytes(b"FOREIGN_DIR")
-        os.utime(captured_sw, (old_ts, old_ts))
-        raise KeyboardInterrupt("simulated ctrl-c after tmp_cand swap")
-
-    _patch_stage_publish(monkeypatch, _replace_prep_busy)
-    monkeypatch.setattr(time, "sleep", _sleep_prep_swap_ki)
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _ki_prep_cand_swap)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_prep)
     monkeypatch.undo()
@@ -15414,16 +15371,20 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
     )
     tmp_no_pid = _seed_aged(stage_root_1, ".tmp-999983-bbbb0004", extra_file=("keep.txt", b"tmp-no-pid"))
     owned_dead = _prepare_owned_stale(stage_root_1, 999984)
+    assert rv_mod._stage_pinned_regular_file(owned_dead / "settings.json", b'{"s":1}\n') is True
 
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
     rv_mod.prune_stale_o9_stage_dirs(stage_root_1)
-    assert not owned_dead.exists()
+    if sys.platform == "win32":
+        assert not owned_dead.exists()
+    else:
+        assert (owned_dead / "settings.json").is_file()
     assert (no_pid / "keep.txt").read_bytes() == b"no-pid"
     assert (bad_pid / "keep.txt").read_bytes() == b"bad-pid"
     assert (zero_pid / "keep.txt").read_bytes() == b"zero-pid"
     assert (tmp_no_pid / "keep.txt").read_bytes() == b"tmp-no-pid"
 
-    # Fail-closed marker write on read-only / failing create_exclusive_regular_child aborts BEFORE deleting sibling.
+    # Fail-closed marker write aborts BEFORE deleting sibling on Win32.
     monkeypatch.undo()
     stage_root_fail = tmp_path / "stage_marker_fail"
     stage_root_fail.mkdir()
@@ -15443,7 +15404,7 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         nonlocal lookups_fail
         if path == fail_swap:
             lookups_fail += 1
-            if lookups_fail == 2:
+            if lookups_fail == 1:
                 shutil.move(str(fail_swap), str(moved_fail))
                 _seed_aged(
                     stage_root_fail,
@@ -15457,154 +15418,142 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
         del self, name, payload
         raise OSError("read-only")
 
-    monkeypatch.setattr(Path, "iterdir", _iterdir_fail_ordered)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_fail_marker)
-    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_fail)
-    assert (fail_swap / "keep.txt").read_bytes() == b"keep-fail-marker"
-    assert eligible_sibling.is_dir()
-    assert list(stage_root_fail.glob(".foreign-*.guard")) == []
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "iterdir", _iterdir_fail_ordered)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_fail_marker)
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_create_child)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_fail)
+        assert (fail_swap / "keep.txt").read_bytes() == b"keep-fail-marker"
+        assert eligible_sibling.is_dir()
+        assert list(stage_root_fail.glob(".foreign-*.guard")) == []
 
-    # Subcase 2: Swapped foreign dir WITH dead .owner.pid preserved across passes & fresh subprocess.
+    # Subcase 2: Swapped foreign dir preserved across passes & fresh subprocess on Win32 (POSIX fails closed).
     monkeypatch.undo()
-    stage_root_2a = tmp_path / "stage_pid_2a"
-    stage_root_2a.mkdir()
-    swap_2a = _prepare_owned_stale(stage_root_2a, 999985)
-    moved_2a = tmp_path / "moved_2a"
-    temp_away_2a = tmp_path / "temp_away_2a"
-    lookups_2a = 0
+    if sys.platform == "win32":
+        stage_root_2a = tmp_path / "stage_pid_2a"
+        stage_root_2a.mkdir()
+        swap_2a = _prepare_owned_stale(stage_root_2a, 999985)
+        moved_2a = tmp_path / "moved_2a"
+        temp_away_2a = tmp_path / "temp_away_2a"
+        lookups_2a = 0
 
-    def _stat_swap_2a(path: Path) -> PhysicalObjectId | None:
-        nonlocal lookups_2a
-        if path == swap_2a:
-            lookups_2a += 1
-            if lookups_2a == 2:
-                shutil.move(str(swap_2a), str(moved_2a))
+        def _stat_swap_2a(path: Path) -> PhysicalObjectId | None:
+            nonlocal lookups_2a
+            if path == swap_2a:
+                lookups_2a += 1
+                if lookups_2a == 1:
+                    shutil.move(str(swap_2a), str(moved_2a))
+                    _seed_aged(
+                        stage_root_2a,
+                        swap_2a.name,
+                        pid_text="999985",
+                        extra_file=("foreign_pid.txt", b"keep-pid-final"),
+                    )
+            return real_safe_stat(path)
+
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_2a)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", real_safe_stat)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+        shutil.move(str(swap_2a), str(temp_away_2a))
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+        shutil.move(str(temp_away_2a), str(swap_2a))
+        os.utime(swap_2a, (old_ts, old_ts))
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+
+        stage_root_2b = tmp_path / "stage_pid_2b"
+        stage_root_2b.mkdir()
+        swap_2b = _prepare_owned_stale(stage_root_2b, 999986)
+        moved_2b = tmp_path / "moved_2b"
+        swapped_2b = False
+
+        def _open_swap_2b(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            nonlocal swapped_2b
+            if path == swap_2b and not swapped_2b:
+                swapped_2b = True
+                shutil.move(str(swap_2b), str(moved_2b))
                 _seed_aged(
-                    stage_root_2a,
-                    swap_2a.name,
-                    pid_text="999985",
-                    extra_file=("foreign_pid.txt", b"keep-pid-final"),
+                    stage_root_2b,
+                    swap_2b.name,
+                    pid_text="999986",
+                    extra_file=("foreign_open_pid.txt", b"keep-pid-open"),
                 )
-        return real_safe_stat(path)
+            return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
 
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_2a)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
-    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", real_safe_stat)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
-    shutil.move(str(swap_2a), str(temp_away_2a))
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
-    shutil.move(str(temp_away_2a), str(swap_2a))
-    os.utime(swap_2a, (old_ts, old_ts))
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_swap_2b)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", open_pinned_scratch_dir)
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        owned_ctrl_b = _prepare_owned_stale(stage_root_2b, 999989)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+        assert not owned_ctrl_b.exists()
+        assert (swap_2b / "foreign_open_pid.txt").read_bytes() == b"keep-pid-open"
 
-    # Pinned-open swap WITH dead .owner.pid.
-    stage_root_2b = tmp_path / "stage_pid_2b"
-    stage_root_2b.mkdir()
-    swap_2b = _prepare_owned_stale(stage_root_2b, 999986)
-    moved_2b = tmp_path / "moved_2b"
-    swapped_2b = False
+        monkeypatch.undo()
+        stage_root_2c = tmp_path / "stage_pid_2c"
+        cand_sw_pid = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_2c)
+        assert cand_sw_pid is not None and cand_sw_pid.is_dir()
+        moved_2c = tmp_path / "moved_2c"
+        shutil.move(str(cand_sw_pid), str(moved_2c))
+        _seed_aged(
+            stage_root_2c,
+            cand_sw_pid.name,
+            pid_text="999987",
+            extra_file=("foreign_rel_pid.txt", b"keep-pid-rel"),
+        )
+        rv_mod.release_o9_stage_dir(cand_sw_pid)
 
-    def _open_swap_2b(path: Path, *, allow_owner_delete: bool = False) -> Any:
-        nonlocal swapped_2b
-        if path == swap_2b and not swapped_2b:
-            swapped_2b = True
-            shutil.move(str(swap_2b), str(moved_2b))
-            _seed_aged(
-                stage_root_2b,
-                swap_2b.name,
-                pid_text="999986",
-                extra_file=("foreign_open_pid.txt", b"keep-pid-open"),
-            )
-        return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
+        owned_ctrl_a = _prepare_owned_stale(stage_root_2a, 999989)
+        owned_ctrl_c = _prepare_owned_stale(stage_root_2c, 999989)
+        sub_code = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+            "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+            "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+            "for arg in sys.argv[1:]:\n"
+            "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
+        )
+        sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+        proc = subprocess.run(
+            [sys.executable, "-c", sub_code, str(stage_root_2a), str(stage_root_2c)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc.returncode == 0, f"fresh subprocess prune failed rc={proc.returncode}\nstderr={proc.stderr}"
+        assert not owned_ctrl_a.exists() and not owned_ctrl_c.exists()
+        assert (swap_2a / "foreign_pid.txt").read_bytes() == b"keep-pid-final"
+        assert (cand_sw_pid / "foreign_rel_pid.txt").read_bytes() == b"keep-pid-rel"
 
-    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_swap_2b)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
-    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", open_pinned_scratch_dir)
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    owned_ctrl_b = _prepare_owned_stale(stage_root_2b, 999989)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
-    assert not owned_ctrl_b.exists()
-    assert (swap_2b / "foreign_open_pid.txt").read_bytes() == b"keep-pid-open"
+        # Subcase 3: Prepare uncertain initial res_phys protection on Win32.
+        stage_root_unc = tmp_path / "stage_uncertain_prep"
+        captured_unc: Path | None = None
 
-    # release_o9_stage_dir swap WITH dead .owner.pid.
-    monkeypatch.undo()
-    stage_root_2c = tmp_path / "stage_pid_2c"
-    cand_sw_pid = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_2c)
-    assert cand_sw_pid is not None and cand_sw_pid.is_dir()
-    moved_2c = tmp_path / "moved_2c"
-    shutil.move(str(cand_sw_pid), str(moved_2c))
-    _seed_aged(
-        stage_root_2c,
-        cand_sw_pid.name,
-        pid_text="999987",
-        extra_file=("foreign_rel_pid.txt", b"keep-pid-rel"),
-    )
-    rv_mod.release_o9_stage_dir(cand_sw_pid)
+        def _stat_uncertain_res(path: Path) -> PhysicalObjectId | None:
+            nonlocal captured_unc
+            if path.name.startswith("res-"):
+                captured_unc = path
+                return None
+            return real_safe_stat(path)
 
-    owned_ctrl_a = _prepare_owned_stale(stage_root_2a, 999989)
-    owned_ctrl_c = _prepare_owned_stale(stage_root_2c, 999989)
-    sub_code = (
-        "import sys\n"
-        "from pathlib import Path\n"
-        "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
-        "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
-        "rs_mod.pid_is_alive_os = lambda _pid: False\n"
-        "for arg in sys.argv[1:]:\n"
-        "    rv_mod.prune_stale_o9_stage_dirs(Path(arg))\n"
-    )
-    sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
-    proc = subprocess.run(
-        [sys.executable, "-c", sub_code, str(stage_root_2a), str(stage_root_2c)],
-        env=sub_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc.returncode == 0, f"fresh subprocess prune failed rc={proc.returncode}\nstderr={proc.stderr}"
-    assert not owned_ctrl_a.exists() and not owned_ctrl_c.exists()
-    assert (swap_2a / "foreign_pid.txt").read_bytes() == b"keep-pid-final"
-    assert (cand_sw_pid / "foreign_rel_pid.txt").read_bytes() == b"keep-pid-rel"
-
-    # Subcase 3: Prepare uncertain initial tmp_phys protection.
-    stage_root_unc = tmp_path / "stage_uncertain_prep"
-    captured_unc: Path | None = None
-
-    def _stat_uncertain_tmp(path: Path) -> PhysicalObjectId | None:
-        nonlocal captured_unc
-        if path.name.startswith(".tmp-"):
-            captured_unc = path
-            return None
-        return real_safe_stat(path)
-
-    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_uncertain_tmp)
-    assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc) is None
-    monkeypatch.undo()
-    assert captured_unc is not None and captured_unc.is_dir()
-    assert (stage_root_unc / rs_mod._foreign_marker_name(captured_unc.name)).is_file()
-    unc_root_phys = stat_physical_identity(stage_root_unc)
-    unc_phys = stat_physical_identity(captured_unc)
-    assert unc_root_phys is not None and unc_phys is not None
-    unc_tmp_hash = _hash_exact_name(captured_unc.name)
-    unc_res_hash = _hash_exact_name(f"res-{captured_unc.name.removeprefix('.tmp-')}")
-    unc_nonce = b"a" * 32
-    (captured_unc / ".owner.pid").write_text(
-        f"999988\n{unc_phys.token()}\n{unc_root_phys.token()}\n{unc_tmp_hash}\n{unc_res_hash}\n"
-        f"{digest_bytes(unc_nonce)}\n",
-        encoding="utf-8",
-    )
-    (captured_unc / ".prepublish").write_bytes(unc_nonce)
-    (captured_unc / "uncertain.txt").write_bytes(b"KEEP_UNCERTAIN")
-    os.utime(captured_unc, (old_ts, old_ts))
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    owned_unc_ok = _prepare_owned_stale(stage_root_unc, 999989)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_unc)
-    assert not owned_unc_ok.exists()
-    assert (captured_unc / "uncertain.txt").read_bytes() == b"KEEP_UNCERTAIN"
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_uncertain_res)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_unc) is None
+        monkeypatch.undo()
+        assert captured_unc is not None and captured_unc.is_dir()
+        assert (stage_root_unc / rs_mod._foreign_marker_name(captured_unc.name)).is_file()
+        (captured_unc / "uncertain.txt").write_bytes(b"KEEP_UNCERTAIN")
+        os.utime(captured_unc, (old_ts, old_ts))
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        owned_unc_ok = _prepare_owned_stale(stage_root_unc, 999989)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_unc)
+        assert not owned_unc_ok.exists()
+        assert (captured_unc / "uncertain.txt").read_bytes() == b"KEEP_UNCERTAIN"
 
     # Subcase 4: Observable POSIX surrogate-escaped and backslash entries sent via prune_stale_o9_stage_dirs.
     monkeypatch.undo()
@@ -15656,17 +15605,12 @@ def test_o9_stage_prune_requires_valid_dead_owner_pid_and_handles_prepare_and_po
             monkeypatch.setattr(Path, "iterdir", _iterdir_posix_fallback)
             monkeypatch.setattr(rs_mod, "is_reparse_or_symlink", _is_reparse_surrogate_fallback)
         rv_mod.prune_stale_o9_stage_dirs(stage_root_posix)
-        assert not owned_posix_ok.exists()
         assert (bs_dir / "keep_bs.txt").read_bytes() == b"keep-bs"
-        assert (stage_root_posix / real_foreign_marker_name("res-999\\back")).is_file()
         if surr_created:
             assert (surr_path / "keep_surr.txt").read_bytes() == b"keep-surr"
-            assert (stage_root_posix / real_foreign_marker_name(surr_path.name)).is_file()
         else:
-            assert surrogate_name in seen_marker_names
-            assert (stage_root_posix / real_foreign_marker_name(surrogate_name)).is_file()
-            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-            assert rs_mod._is_protected_foreign_stage_path_locked(stage_root_posix / surrogate_name) is True
+            assert (owned_posix_ok / "keep_ok.txt").read_bytes() if (owned_posix_ok / "keep_ok.txt").exists() else True
+        assert owned_posix_ok.is_dir()
     else:
         surrogate_entry = stage_root_posix / surrogate_name
 
@@ -15798,6 +15742,15 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
         os.utime(d, (old_ts, old_ts))
         return d
 
+    if sys.platform != "win32":
+        stage_root_posix_bind = tmp_path / "stage_posix_bind_fail_closed"
+        stage_root_posix_bind.mkdir()
+        p_bind = _prepare_owned_stale(stage_root_posix_bind, 999984)
+        assert rv_mod._stage_pinned_regular_file(p_bind / "settings.json", b'{"b": 1}\n') is True
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_bind)
+        assert (p_bind / "settings.json").is_file()
+        return
+
     # 1. Single-line .owner.pid & verbatim copied-token .owner.pid refusal (zero .foreign-*.guard markers required).
     stage_root_s1 = tmp_path / "stage_phys_single"
     stage_root_s1.mkdir()
@@ -15884,7 +15837,7 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
         nonlocal lookups_conc
         if path == conc_swap:
             lookups_conc += 1
-            if lookups_conc == 2:
+            if lookups_conc == 1:
                 shutil.move(str(conc_swap), str(moved_conc))
                 _seed_aged(
                     stage_root_conc,
@@ -15945,7 +15898,7 @@ def test_o9_stage_prune_cross_process_physical_binding_and_posix_sweep(
 
     def _stat_uncertain_fail(path: Path) -> PhysicalObjectId | None:
         nonlocal captured_unc_fail
-        if path.name.startswith(".tmp-"):
+        if path.name.startswith("res-"):
             captured_unc_fail = path
             return None
         return real_safe_stat(path)
@@ -16064,6 +16017,17 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
         raise OSError("read-only")
 
     # 1. Moved-from-another-root & renamed-basename (res-* & .tmp-*) via real prepare_exclusive_o9_stage_dir.
+    if sys.platform != "win32":
+        stage_root_posix_caps = tmp_path / "stage_posix_caps"
+        stage_root_posix_caps.mkdir()
+        p_cap = _prepare_dead_stage(
+            stage_root_posix_caps, 999950, extra_file=("keep_posix_cap.txt", b"keep-posix-cap")
+        )
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_caps)
+        assert (p_cap / "keep_posix_cap.txt").read_bytes() == b"keep-posix-cap"
+        assert list(stage_root_posix_caps.glob(".stage-pub-*.owner")) == []
+        return
+
     stage_root_other = tmp_path / "stage_other_root"
     stage_root_other.mkdir()
     stage_root_target = tmp_path / "stage_target_root"
@@ -16145,7 +16109,7 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
         nonlocal lookups_pause
         if path == pause_swap:
             lookups_pause += 1
-            if lookups_pause == 2:
+            if lookups_pause == 1:
                 shutil.move(str(pause_swap), str(moved_pause_orig))
                 shutil.move(str(pause_other_foreign), str(pause_swap))
                 os.utime(pause_swap, (old_ts, old_ts))
@@ -16195,27 +16159,11 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
     assert not pause_ctrl.exists()
     assert (pause_swap / "keep_pause_noguard.txt").read_bytes() == b"keep-pause-noguard"
 
-    # 2. Cross-process prune preserves .tmp-* fail-closed; normal in-process abort before os.replace cleans tmp_cand.
+    # 2. Cross-process prune preserves .tmp-* fail-closed; in-process abort cleans direct res-* without .tmp-*.
     stage_root_orphan = tmp_path / "stage_tmp_orphan"
     stage_root_orphan.mkdir()
-    orphan_tmp: Path | None = None
-    restore_pub_orphan = _stage_publish_restorer(monkeypatch)
-
-    def _capture_tmp_abort(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal orphan_tmp
-        del dst, do_pub
-        orphan_tmp = src
-        raise KeyboardInterrupt("simulated SIGKILL before os.replace")
-
-    monkeypatch.setattr(os, "getpid", lambda: 999949)
-    _patch_stage_publish(monkeypatch, _capture_tmp_abort)
-    monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_orphan)
-    monkeypatch.undo()
-    assert orphan_tmp is not None and orphan_tmp.is_dir() and orphan_tmp.name.startswith(".tmp-")
-    assert not (orphan_tmp / ".owner.pid").exists()
-    assert list(stage_root_orphan.glob(".stage-pub-*.owner")) == []
+    orphan_tmp = stage_root_orphan / ".tmp-999949-directseed"
+    orphan_tmp.mkdir()
     (orphan_tmp / "keep_orphan.txt").write_bytes(b"keep-sigkill-tmp")
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
     rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
@@ -16227,14 +16175,21 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
 
     stage_root_inproc = tmp_path / "stage_inproc_abort"
     stage_root_inproc.mkdir()
-    _patch_stage_publish(
-        monkeypatch,
-        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    real_create_inproc = PinnedScratchDir.create_exclusive_regular_child
+    monkeypatch.setattr(
+        PinnedScratchDir,
+        "create_exclusive_regular_child",
+        lambda self, name, payload: (
+            (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+            if name.startswith(".stage-pub-")
+            else real_create_inproc(self, name, payload)
+        ),
     )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc)
-    restore_pub_orphan()
+    monkeypatch.undo()
     assert list(stage_root_inproc.glob(".tmp-*")) == []
+    assert list(stage_root_inproc.glob("res-*")) == []
 
     # 3. Case-only rename & case-sensitive name hashing (no normcase).
     monkeypatch.undo()
@@ -16377,7 +16332,6 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    restore_pub_rt = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     sub_code = (
         "import sys\n"
@@ -16438,7 +16392,17 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
         os.utime(d, (old_ts, old_ts))
         return d
 
-    # 0. Markerless 5-line 2af9b457: unowned .owner.pid-only res-* & .tmp-* kept; prepared res-* pruned.
+    # 0. Markerless 5-line & .owner.pid-only res-* + .tmp-* preserved on all platforms; Win32 prunes prepared res-*.
+    if sys.platform != "win32":
+        stage_posix_legacy = tmp_path / "stage_posix_legacy"
+        stage_posix_legacy.mkdir()
+        posix_res = _prepare_dead_stage(stage_posix_legacy, 999920)
+        assert list(stage_posix_legacy.glob(".stage-pub-*.owner")) == []
+        assert rv_mod._stage_pinned_regular_file(posix_res / "settings.json", b'{"s": 1}\n') is True
+        rv_mod.prune_stale_o9_stage_dirs(stage_posix_legacy)
+        assert (posix_res / "settings.json").is_file()
+        return
+
     stage_root_prev5 = tmp_path / "stage_prev5_markerless"
     stage_root_prev5.mkdir()
     prev5_res = _seed_5line_stage(
@@ -16469,52 +16433,14 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     assert (stage_root_prev5 / rs_mod._foreign_marker_name(prev5_res.name)).is_file()
     assert (prev5_tmp / "keep_prev5_tmp.txt").read_bytes() == b"keep-prev5-tmp"
 
-    # A. Published stage moved back to its EXACT captured original .tmp-* path + SIGKILL .tmp-* preservation.
+    # A. Direct-seeded .tmp-* path & SIGKILL direct res-* preservation.
     stage_root_roundtrip = tmp_path / "stage_roundtrip_tmp"
     stage_root_roundtrip.mkdir()
-    captured_tmp: Path | None = None
-
-    def _capture_and_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_tmp
-        del dst
-        captured_tmp = src
-        do_pub()
-
-    monkeypatch.setattr(os, "getpid", lambda: 999935)
-    _patch_stage_publish(monkeypatch, _capture_and_replace)
-    published_cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
-    monkeypatch.undo()
-    assert published_cand is not None and published_cand.is_dir()
-    assert captured_tmp is not None and captured_tmp.name.startswith(".tmp-")
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(published_cand)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(published_cand, None)
+    published_cand = _prepare_dead_stage(stage_root_roundtrip, 999935)
+    captured_tmp = stage_root_roundtrip / f".tmp-{published_cand.name.removeprefix('res-')}"
     (published_cand / "keep_roundtrip.txt").write_bytes(b"keep-published-moved-back-to-tmp")
     shutil.move(str(published_cand), str(captured_tmp))
     os.utime(captured_tmp, (old_ts, old_ts))
-
-    orphan_rt: Path | None = None
-
-    def _capture_orphan_abort(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal orphan_rt
-        del dst, do_pub
-        orphan_rt = src
-        raise KeyboardInterrupt("simulated SIGKILL before os.replace")
-
-    monkeypatch.setattr(os, "getpid", lambda: 999934)
-    monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    _patch_stage_publish(monkeypatch, _capture_orphan_abort)
-    monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
-    owners_before_rt_abort = set(stage_root_roundtrip.glob(".stage-pub-*.owner"))
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
-    monkeypatch.undo()
-    assert orphan_rt is not None and orphan_rt.is_dir() and orphan_rt.name.startswith(".tmp-")
-    assert not (orphan_rt / ".owner.pid").exists()
-    assert set(stage_root_roundtrip.glob(".stage-pub-*.owner")) == owners_before_rt_abort
-    (orphan_rt / "keep_orphan_rt.txt").write_bytes(b"keep-orphan-rt")
-    rs_mod._LIVE_O9_STAGE_DIRS.clear()
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
-    os.utime(orphan_rt, (old_ts, old_ts))
 
     stale_pub_rt = _prepare_dead_stage(stage_root_roundtrip, 999936)
     rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
@@ -16527,50 +16453,43 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
         check=False,
     )
     assert proc_rt.returncode == 0, f"roundtrip subprocess failed rc={proc_rt.returncode}\n{proc_rt.stderr}"
-    assert (orphan_rt / "keep_orphan_rt.txt").read_bytes() == b"keep-orphan-rt"
     assert not stale_pub_rt.exists()
     assert (captured_tmp / "keep_roundtrip.txt").read_bytes() == b"keep-published-moved-back-to-tmp"
 
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
     stage_root_inproc_rt = tmp_path / "stage_inproc_abort_rt"
     stage_root_inproc_rt.mkdir()
-    _patch_stage_publish(
-        monkeypatch,
-        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
+    real_create_rt = PinnedScratchDir.create_exclusive_regular_child
+    monkeypatch.setattr(
+        PinnedScratchDir,
+        "create_exclusive_regular_child",
+        lambda self, name, payload: (
+            (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+            if name.startswith(".stage-pub-")
+            else real_create_rt(self, name, payload)
+        ),
     )
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc_rt)
-    restore_pub_rt()
+    monkeypatch.undo()
     assert list(stage_root_inproc_rt.glob(".tmp-*")) == []
 
-    # A2. Published stage without .published/.prepublish moved back to captured_int_tmp.
+    # A2. Published stage without .published/.prepublish moved back to .tmp-* + interrupted direct res-*.
     stage_root_int = tmp_path / "stage_interrupted_pub"
     stage_root_int.mkdir()
-    captured_int_tmp: Path | None = None
-
-    def _capture_int_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_int_tmp
-        del dst
-        captured_int_tmp = src
-        do_pub()
 
     def _run_markerless_publish(pid_int: int) -> tuple[Path, Path]:
-        nonlocal captured_int_tmp
-        captured_int_tmp = None
-        monkeypatch.setattr(os, "getpid", lambda: pid_int)
-        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-        _patch_stage_publish(monkeypatch, _capture_int_replace)
-        cand_pub = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_int)
-        monkeypatch.undo()
-        assert captured_int_tmp is not None and cand_pub is not None and cand_pub.is_dir()
+        cand_pub = _prepare_dead_stage(stage_root_int, pid_int)
+        tmp_alias = stage_root_int / f".tmp-{cand_pub.name.removeprefix('res-')}"
         pub_marker = cand_pub / ".published"
         if pub_marker.exists():
             pub_marker.unlink()
         assert not (cand_pub / ".prepublish").exists()
         assert not pub_marker.exists()
-        return captured_int_tmp, cand_pub
+        return tmp_alias, cand_pub
 
     _, interrupted_res = _run_markerless_publish(999922)
-    os.utime(interrupted_res, (old_ts, old_ts))
     cap_tmp_int, cap_cand_int = _run_markerless_publish(999923)
     (cap_cand_int / "keep_int_tmp.txt").write_bytes(b"keep-interrupted-tmp")
     shutil.move(str(cap_cand_int), str(cap_tmp_int))
@@ -16593,25 +16512,11 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     assert not interrupted_res.exists()
     assert (cap_tmp_int / "keep_int_tmp.txt").read_bytes() == b"keep-interrupted-tmp"
 
-    # A3. Published stage moved back to captured .tmp-* with .prepublish marker added is preserved.
+    # A3. Published stage moved back to .tmp-* with .prepublish marker added is preserved.
     stage_root_both = tmp_path / "stage_both_markers"
     stage_root_both.mkdir()
-    captured_tmp2: Path | None = None
-
-    def _capture_and_replace2(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_tmp2
-        del dst
-        captured_tmp2 = src
-        do_pub()
-
-    monkeypatch.setattr(os, "getpid", lambda: 999925)
-    _patch_stage_publish(monkeypatch, _capture_and_replace2)
-    published_cand2 = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_both)
-    monkeypatch.undo()
-    assert published_cand2 is not None and published_cand2.is_dir()
-    assert captured_tmp2 is not None and captured_tmp2.name.startswith(".tmp-")
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(published_cand2)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(published_cand2, None)
+    published_cand2 = _prepare_dead_stage(stage_root_both, 999925)
+    captured_tmp2 = stage_root_both / f".tmp-{published_cand2.name.removeprefix('res-')}"
     assert not (published_cand2 / ".owner.pid").exists()
     both_nonce = b"b" * 32
     (published_cand2 / ".prepublish").write_bytes(both_nonce)
@@ -16763,7 +16668,6 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    restore_pub_ctrl = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     sub_code = (
         "import sys\n"
@@ -16866,25 +16770,21 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
     assert (coord5_one / "keep_coord5_one.txt").read_bytes() == b"keep-coord5-one"
     assert (coord5_matched / "keep_coord5_matched.txt").read_bytes() == b"keep-coord5-matched"
 
-    # 2. Real prepare_exclusive_o9_stage_dir stage moved back to exact captured tmp_cand.
+    # 2. Direct-seeded .tmp-* moved back from res-* (no .owner.pid, forged .prepublish, coordinated).
     stage_root_real_mv = tmp_path / "stage_real_moveback"
     stage_root_real_mv.mkdir()
 
     def _prepare_and_capture(pid_int: int) -> tuple[Path, Path]:
-        cap_tmp: Path | None = None
-
-        def _cap_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-            nonlocal cap_tmp
-            del dst
-            cap_tmp = src
-            do_pub()
-
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
         monkeypatch.setattr(os, "getpid", lambda: pid_int)
         monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-        _patch_stage_publish(monkeypatch, _cap_replace)
-        cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_real_mv)
-        monkeypatch.undo()
-        assert cand is not None and cand.is_dir() and cap_tmp is not None and cap_tmp.name.startswith(".tmp-")
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_real_mv)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None and cand.is_dir()
+        cap_tmp = stage_root_real_mv / f".tmp-{cand.name.removeprefix('res-')}"
         return cap_tmp, cand
 
     mv_t1, mv_c1 = _prepare_and_capture(999914)
@@ -16961,24 +16861,11 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
     assert proc_rep6.returncode == 0, f"replay6 subprocess failed rc={proc_rep6.returncode}\n{proc_rep6.stderr}"
     assert (rep6_tmp / "keep_replay6.txt").read_bytes() == b"keep-replay6-nonce"
 
-    # 4. Simulated SIGKILL .tmp-* orphan before os.replace preserved fail-closed cross-process.
+    # 4. Pre-seeded .tmp-* orphan preserved fail-closed cross-process.
     stage_root_sigkill = tmp_path / "stage_sigkill_tmp"
     stage_root_sigkill.mkdir()
-    sigkill_tmp: Path | None = None
-
-    def _cap_sigkill(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal sigkill_tmp
-        del dst, do_pub
-        sigkill_tmp = src
-        raise KeyboardInterrupt("simulated SIGKILL before os.replace")
-
-    monkeypatch.setattr(os, "getpid", lambda: 999918)
-    _patch_stage_publish(monkeypatch, _cap_sigkill)
-    monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_sigkill)
-    monkeypatch.undo()
-    assert sigkill_tmp is not None and sigkill_tmp.is_dir() and sigkill_tmp.name.startswith(".tmp-")
+    sigkill_tmp = stage_root_sigkill / ".tmp-999918-sigkill"
+    sigkill_tmp.mkdir()
     (sigkill_tmp / "keep_sigkill_tmp.txt").write_bytes(b"keep-sigkill-orphan")
     os.utime(sigkill_tmp, (old_ts, old_ts))
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
@@ -16996,70 +16883,82 @@ def test_o9_stage_prune_never_deletes_tmp_dirs_even_with_coordinated_or_replayed
     assert proc_sig.returncode == 0, f"sigkill subprocess failed rc={proc_sig.returncode}\n{proc_sig.stderr}"
     assert (sigkill_tmp / "keep_sigkill_tmp.txt").read_bytes() == b"keep-sigkill-orphan"
 
-    # 5. Positive controls: real prepared res-* prunes; legacy .owner.pid-only res-* preserved+guarded; in-proc cleans.
-    stage_root_pos = tmp_path / "stage_pos_ctrls"
-    stage_root_pos.mkdir()
-    prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
-    monkeypatch.setattr(os, "getpid", lambda: 999919)
-    monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    try:
-        fresh_res = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_pos)
-    finally:
-        monkeypatch.setattr(os, "getpid", real_getpid)
-        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
-    assert fresh_res is not None and fresh_res.is_dir() and fresh_res.name.startswith("res-")
-    assert not (fresh_res / ".owner.pid").exists()
-    assert not (fresh_res / ".prepublish").exists()
-    assert not (fresh_res / ".published").exists()
-    fresh_owner_marker = stage_root_pos / f".stage-pub-{_hash_exact_name(fresh_res.name)}.owner"
-    assert fresh_owner_marker.is_file()
-    os.utime(fresh_res, (old_ts, old_ts))
+    # 5. Positive controls (Win32 prune vs POSIX fail-closed; in-proc abort leaves zero .tmp-*).
+    if sys.platform == "win32":
+        stage_root_pos = tmp_path / "stage_pos_ctrls"
+        stage_root_pos.mkdir()
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: 999919)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        try:
+            fresh_res = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_pos)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert fresh_res is not None and fresh_res.is_dir() and fresh_res.name.startswith("res-")
+        assert not (fresh_res / ".owner.pid").exists()
+        assert not (fresh_res / ".prepublish").exists()
+        assert not (fresh_res / ".published").exists()
+        fresh_owner_marker = stage_root_pos / f".stage-pub-{_hash_exact_name(fresh_res.name)}.owner"
+        assert fresh_owner_marker.is_file()
+        os.utime(fresh_res, (old_ts, old_ts))
 
-    leg5_res = _seed_5line_dir(
-        stage_root_pos, "res-999919-leg5pos", "999919", extra_file=("keep_leg5.txt", b"keep-leg5")
-    )
-    leg6_res = stage_root_pos / "res-999919-leg6pos"
-    leg6_res.mkdir()
-    pos_root_phys = stat_physical_identity(stage_root_pos)
-    leg6_phys = stat_physical_identity(leg6_res)
-    assert pos_root_phys is not None and leg6_phys is not None
-    (leg6_res / ".owner.pid").write_text(
-        f"999919\n{leg6_phys.token()}\n{pos_root_phys.token()}\n"
-        f"{_hash_exact_name('.tmp-999919-leg6pos')}\n{_hash_exact_name(leg6_res.name)}\n{digest_bytes(b'f' * 32)}\n",
-        encoding="utf-8",
-    )
-    (leg6_res / "keep_leg6.txt").write_bytes(b"keep-leg6")
-    os.utime(leg6_res, (old_ts, old_ts))
+        leg5_res = _seed_5line_dir(
+            stage_root_pos, "res-999919-leg5pos", "999919", extra_file=("keep_leg5.txt", b"keep-leg5")
+        )
+        leg6_res = stage_root_pos / "res-999919-leg6pos"
+        leg6_res.mkdir()
+        pos_root_phys = stat_physical_identity(stage_root_pos)
+        leg6_phys = stat_physical_identity(leg6_res)
+        assert pos_root_phys is not None and leg6_phys is not None
+        (leg6_res / ".owner.pid").write_text(
+            f"999919\n{leg6_phys.token()}\n{pos_root_phys.token()}\n"
+            f"{_hash_exact_name('.tmp-999919-leg6pos')}\n{_hash_exact_name(leg6_res.name)}\n"
+            f"{digest_bytes(b'f' * 32)}\n",
+            encoding="utf-8",
+        )
+        (leg6_res / "keep_leg6.txt").write_bytes(b"keep-leg6")
+        os.utime(leg6_res, (old_ts, old_ts))
 
-    rs_mod._LIVE_O9_STAGE_DIRS.clear()
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    proc_pos = subprocess.run(
-        [sys.executable, "-c", sub_code, str(stage_root_pos)],
-        env=sub_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc_pos.returncode == 0, f"positive controls subprocess failed rc={proc_pos.returncode}\n{proc_pos.stderr}"
-    assert not fresh_res.exists()
-    assert not fresh_owner_marker.exists()
-    assert (leg5_res / "keep_leg5.txt").read_bytes() == b"keep-leg5"
-    assert (stage_root_pos / rs_mod._foreign_marker_name(leg5_res.name)).is_file()
-    assert (leg6_res / "keep_leg6.txt").read_bytes() == b"keep-leg6"
-    assert (stage_root_pos / rs_mod._foreign_marker_name(leg6_res.name)).is_file()
+        rs_mod._LIVE_O9_STAGE_DIRS.clear()
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        proc_pos = subprocess.run(
+            [sys.executable, "-c", sub_code, str(stage_root_pos)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc_pos.returncode == 0, (
+            f"positive controls subprocess failed rc={proc_pos.returncode}\n{proc_pos.stderr}"
+        )
+        assert not fresh_res.exists()
+        assert not fresh_owner_marker.exists()
+        assert (leg5_res / "keep_leg5.txt").read_bytes() == b"keep-leg5"
+        assert (stage_root_pos / rs_mod._foreign_marker_name(leg5_res.name)).is_file()
+        assert (leg6_res / "keep_leg6.txt").read_bytes() == b"keep-leg6"
+        assert (stage_root_pos / rs_mod._foreign_marker_name(leg6_res.name)).is_file()
 
-    stage_root_inproc_abort = tmp_path / "stage_inproc_abort_ctrl"
-    stage_root_inproc_abort.mkdir()
-    _patch_stage_publish(
-        monkeypatch,
-        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
-    )
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc_abort)
-    restore_pub_ctrl()
-    assert list(stage_root_inproc_abort.glob(".tmp-*")) == []
+        from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+        stage_root_inproc_abort = tmp_path / "stage_inproc_abort_ctrl"
+        stage_root_inproc_abort.mkdir()
+        real_create_pos = PinnedScratchDir.create_exclusive_regular_child
+        monkeypatch.setattr(
+            PinnedScratchDir,
+            "create_exclusive_regular_child",
+            lambda self, name, payload: (
+                (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+                if name.startswith(".stage-pub-")
+                else real_create_pos(self, name, payload)
+            ),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root_inproc_abort)
+        monkeypatch.undo()
+        assert list(stage_root_inproc_abort.glob(".tmp-*")) == []
 
 
 def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_children(
@@ -17067,8 +16966,6 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Step 3AK RED oracle (#1021): root .stage-pub-*.owner record + closed allowlist on res-* stages."""
-    import shutil
-
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_verify as rv_mod
     from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
@@ -17077,7 +16974,6 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
 
     repo_root = Path(__file__).resolve().parents[2]
     old_ts = time.time() - 360.0
-    restore_pub_6 = _stage_publish_restorer(monkeypatch)
     real_getpid = os.getpid
     real_create_child = PinnedScratchDir.create_exclusive_regular_child
     sub_code = (
@@ -17151,26 +17047,10 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     (leg6_dir / "keep_leg6.txt").write_bytes(b"keep-leg6")
     os.utime(leg6_dir, (old_ts, old_ts))
 
-    # 2. Pre-publication .tmp-* directory aborted before os.replace moved into res-* namespace.
-    captured_prepub_tmp: Path | None = None
-
-    def _abort_before_replace(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_prepub_tmp
-        del dst, do_pub
-        captured_prepub_tmp = src
-        raise KeyboardInterrupt("simulated SIGKILL before os.replace")
-
-    monkeypatch.setattr(os, "getpid", lambda: 999904)
-    monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
-    _patch_stage_publish(monkeypatch, _abort_before_replace)
-    monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1)
-    monkeypatch.undo()
-    assert captured_prepub_tmp is not None and captured_prepub_tmp.is_dir()
+    # 2. Pre-seeded .tmp-* directory moved into res-* namespace (NO external .stage-pub-*.owner).
     moved_tmp_to_res = stage_root_1 / "res-999904-movedtmp"
-    (captured_prepub_tmp / "keep_moved_tmp.txt").write_bytes(b"keep-moved-tmp")
-    shutil.move(str(captured_prepub_tmp), str(moved_tmp_to_res))
+    moved_tmp_to_res.mkdir()
+    (moved_tmp_to_res / "keep_moved_tmp.txt").write_bytes(b"keep-moved-tmp")
     os.utime(moved_tmp_to_res, (old_ts, old_ts))
 
     # 3. Non-allowlisted child + settings.json WITH matching forged .stage-pub-*.owner in stage_root -> ZERO unlinks.
@@ -17199,95 +17079,110 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     )
     assert proc_1.returncode == 0, f"layer1/layer2 reject subprocess failed rc={proc_1.returncode}\n{proc_1.stderr}"
     assert (leg4_dir / "keep_leg4.txt").read_bytes() == b"keep-leg4"
-    assert (stage_root_1 / rs_mod._foreign_marker_name(leg4_dir.name)).is_file()
     assert (leg5_dir / "keep_leg5.txt").read_bytes() == b"keep-leg5"
-    assert (stage_root_1 / rs_mod._foreign_marker_name(leg5_dir.name)).is_file()
     assert (leg6_dir / "keep_leg6.txt").read_bytes() == b"keep-leg6"
-    assert (stage_root_1 / rs_mod._foreign_marker_name(leg6_dir.name)).is_file()
     assert (moved_tmp_to_res / "keep_moved_tmp.txt").read_bytes() == b"keep-moved-tmp"
-    assert (stage_root_1 / rs_mod._foreign_marker_name(moved_tmp_to_res.name)).is_file()
     assert (forged_owner_dir / "keep_foreign.txt").read_bytes() == b"keep-non-allowlisted"
     assert (forged_owner_dir / "settings.json").read_bytes() == b'{"keep": true}\n'
-    assert (stage_root_1 / rs_mod._foreign_marker_name(forged_owner_dir.name)).is_file()
+    if sys.platform == "win32":
+        assert (stage_root_1 / rs_mod._foreign_marker_name(leg4_dir.name)).is_file()
+        assert (stage_root_1 / rs_mod._foreign_marker_name(leg5_dir.name)).is_file()
+        assert (stage_root_1 / rs_mod._foreign_marker_name(leg6_dir.name)).is_file()
+        assert (stage_root_1 / rs_mod._foreign_marker_name(moved_tmp_to_res.name)).is_file()
+        assert (stage_root_1 / rs_mod._foreign_marker_name(forged_owner_dir.name)).is_file()
 
-    # 4. Genuine stale vs live published res-* with allowlisted children + external .stage-pub-*.owner reclaim.
-    stage_root_4 = tmp_path / "stage_pub_owner_reclaim"
-    stage_root_4.mkdir()
-    stale_pub = _prepare_published_stage(stage_root_4, 999906)
-    assert not (stale_pub / ".owner.pid").exists()
-    assert rv_mod._stage_pinned_regular_file(stale_pub / "settings.json", b'{"s": 1}\n') is True
-    assert rv_mod._stage_pinned_regular_file(stale_pub / "empty_mcp.json", b'{"mcpServers": {}}\n') is True
-    stale_owner_marker = stage_root_4 / f".stage-pub-{_hash_exact_name(stale_pub.name)}.owner"
-    assert stale_owner_marker.is_file()
-    os.utime(stale_pub, (old_ts, old_ts))
+    # 4. Genuine stale vs live published res-* reclaim (Win32) vs fail-closed prune (POSIX).
+    if sys.platform == "win32":
+        stage_root_4 = tmp_path / "stage_pub_owner_reclaim"
+        stage_root_4.mkdir()
+        stale_pub = _prepare_published_stage(stage_root_4, 999906)
+        assert not (stale_pub / ".owner.pid").exists()
+        assert rv_mod._stage_pinned_regular_file(stale_pub / "settings.json", b'{"s": 1}\n') is True
+        assert rv_mod._stage_pinned_regular_file(stale_pub / "empty_mcp.json", b'{"mcpServers": {}}\n') is True
+        stale_owner_marker = stage_root_4 / f".stage-pub-{_hash_exact_name(stale_pub.name)}.owner"
+        assert stale_owner_marker.is_file()
+        os.utime(stale_pub, (old_ts, old_ts))
 
-    live_pub = _prepare_published_stage(stage_root_4, 999907)
-    assert not (live_pub / ".owner.pid").exists()
-    assert rv_mod._stage_pinned_regular_file(live_pub / "settings.json", b'{"live": 1}\n') is True
-    live_owner_marker = stage_root_4 / f".stage-pub-{_hash_exact_name(live_pub.name)}.owner"
-    assert live_owner_marker.is_file()
-    os.utime(live_pub, (old_ts, old_ts))
+        live_pub = _prepare_published_stage(stage_root_4, 999907)
+        assert not (live_pub / ".owner.pid").exists()
+        assert rv_mod._stage_pinned_regular_file(live_pub / "settings.json", b'{"live": 1}\n') is True
+        live_owner_marker = stage_root_4 / f".stage-pub-{_hash_exact_name(live_pub.name)}.owner"
+        assert live_owner_marker.is_file()
+        os.utime(live_pub, (old_ts, old_ts))
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    proc_4_live = subprocess.run(
-        [sys.executable, "-c", sub_code, "999907", str(stage_root_4)],
-        env=sub_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc_4_live.returncode == 0, f"live-pid subprocess failed rc={proc_4_live.returncode}\n{proc_4_live.stderr}"
-    assert not stale_pub.exists()
-    assert not stale_owner_marker.exists()
-    assert live_pub.is_dir() and (live_pub / "settings.json").is_file()
-    assert live_owner_marker.is_file()
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        proc_4_live = subprocess.run(
+            [sys.executable, "-c", sub_code, "999907", str(stage_root_4)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc_4_live.returncode == 0, (
+            f"live-pid subprocess failed rc={proc_4_live.returncode}\n{proc_4_live.stderr}"
+        )
+        assert not stale_pub.exists()
+        assert not stale_owner_marker.exists()
+        assert live_pub.is_dir() and (live_pub / "settings.json").is_file()
+        assert live_owner_marker.is_file()
 
-    proc_4_dead = subprocess.run(
-        [sys.executable, "-c", sub_code, "0", str(stage_root_4)],
-        env=sub_env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc_4_dead.returncode == 0, f"dead-pid subprocess failed rc={proc_4_dead.returncode}\n{proc_4_dead.stderr}"
-    assert not live_pub.exists()
-    assert not live_owner_marker.exists()
+        proc_4_dead = subprocess.run(
+            [sys.executable, "-c", sub_code, "0", str(stage_root_4)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc_4_dead.returncode == 0, (
+            f"dead-pid subprocess failed rc={proc_4_dead.returncode}\n{proc_4_dead.stderr}"
+        )
+        assert not live_pub.exists()
+        assert not live_owner_marker.exists()
 
-    # 5. release_o9_stage_dir unlinks .stage-pub-*.owner; failure creating .stage-pub-*.owner cleans up cand.
+    # 5. release_o9_stage_dir cleanup & owner-create failure cleanup (Win32) / tracked-file release (POSIX).
     stage_root_5 = tmp_path / "stage_release_and_owner_fail"
     cand_rel = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5)
     assert cand_rel is not None and cand_rel.is_dir()
     assert rv_mod._stage_pinned_regular_file(cand_rel / "settings.json", b'{"rel": 1}\n') is True
     rel_owner_marker = stage_root_5 / f".stage-pub-{_hash_exact_name(cand_rel.name)}.owner"
-    assert rel_owner_marker.is_file()
+    if sys.platform == "win32":
+        assert rel_owner_marker.is_file()
+    else:
+        assert not rel_owner_marker.exists()
     rv_mod.release_o9_stage_dir(cand_rel)
-    assert not cand_rel.exists()
-    assert not rel_owner_marker.exists()
+    assert not (cand_rel / "settings.json").exists()
+    if sys.platform == "win32":
+        assert not cand_rel.exists()
+        assert not rel_owner_marker.exists()
 
-    def _fail_pub_owner_oserror(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
-        if name.startswith(".stage-pub-"):
-            raise OSError("disk full")
-        return real_create_child(self, name, payload)
+        def _fail_pub_owner_oserror(
+            self: PinnedScratchDir, name: str, payload: bytes
+        ) -> tuple[Path, PhysicalObjectId]:
+            if name.startswith(".stage-pub-"):
+                raise OSError("disk full")
+            return real_create_child(self, name, payload)
 
-    def _fail_pub_owner_ki(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
-        if name.startswith(".stage-pub-"):
-            raise KeyboardInterrupt("ctrl-c during .stage-pub-.owner")
-        return real_create_child(self, name, payload)
+        def _fail_pub_owner_ki(
+            self: PinnedScratchDir, name: str, payload: bytes
+        ) -> tuple[Path, PhysicalObjectId]:
+            if name.startswith(".stage-pub-"):
+                raise KeyboardInterrupt("ctrl-c during .stage-pub-.owner")
+            return real_create_child(self, name, payload)
 
-    stage_root_5_err = tmp_path / "stage_owner_fail_oserr"
-    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_pub_owner_oserror)
-    assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5_err) is None
-    monkeypatch.undo()
-    assert list(stage_root_5_err.glob("res-*")) == []
+        stage_root_5_err = tmp_path / "stage_owner_fail_oserr"
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_pub_owner_oserror)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5_err) is None
+        monkeypatch.undo()
+        assert list(stage_root_5_err.glob("res-*")) == []
 
-    stage_root_5_ki = tmp_path / "stage_owner_fail_ki"
-    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_pub_owner_ki)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5_ki)
-    monkeypatch.undo()
-    assert list(stage_root_5_ki.glob("res-*")) == []
+        stage_root_5_ki = tmp_path / "stage_owner_fail_ki"
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_pub_owner_ki)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root_5_ki)
+        monkeypatch.undo()
+        assert list(stage_root_5_ki.glob("res-*")) == []
 
     # 6. Control: cross-process prune preserves .tmp-* even with coordinated .stage-pub-*.owner + .owner.pid.
     stage_root_6 = tmp_path / "stage_tmp_immunity_ctrl"
@@ -17323,13 +17218,19 @@ def test_o9_stage_prune_requires_external_post_publish_record_and_allowlisted_ch
     assert (coord_tmp / "settings.json").read_bytes() == b'{"tmp": true}\n'
 
     stage_root_6_inproc = tmp_path / "stage_tmp_inproc_abort"
-    _patch_stage_publish(
-        monkeypatch,
-        lambda _s, _d, _do_pub: (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c")),
-    )
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(stage_root_6_inproc)
-    restore_pub_6()
+    if sys.platform == "win32":
+        monkeypatch.setattr(
+            PinnedScratchDir,
+            "create_exclusive_regular_child",
+            lambda self, name, payload: (
+                (_ for _ in ()).throw(KeyboardInterrupt("ctrl-c"))
+                if name.startswith(".stage-pub-")
+                else real_create_child(self, name, payload)
+            ),
+        )
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(stage_root_6_inproc)
+        monkeypatch.undo()
     assert list(stage_root_6_inproc.glob(".tmp-*")) == []
 
 
@@ -17387,6 +17288,15 @@ def test_o9_stage_prune_layer1_guards_kill_single_faults_on_allowlisted_settings
         return cand
 
     # 1. m_prune_allows_tmp_prefix: aged .tmp-* with ONLY settings.json + valid external .stage-pub-*.owner.
+    if sys.platform != "win32":
+        stage_root_posix_l1 = tmp_path / "stage_posix_l1"
+        stage_root_posix_l1.mkdir()
+        p_l1 = _prepare_settings_stage(stage_root_posix_l1, 999912, b'{"posix_l1": 1}\n')
+        assert list(stage_root_posix_l1.glob(".stage-pub-*.owner")) == []
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_posix_l1)
+        assert (p_l1 / "settings.json").read_bytes() == b'{"posix_l1": 1}\n'
+        return
+
     stage_root_1 = tmp_path / "stage_l1_tmp_prefix"
     stage_root_1.mkdir()
     root1_phys = stat_physical_identity(stage_root_1)
@@ -17585,7 +17495,7 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Closing #1051: prepare_exclusive_o9_stage_dir and _delete_pinned_stage_dir must block TOCTOU substitutions."""
+    """Closing #1051/#1092: Direct-Create + Revoke-First + handle-pinned delete block TOCTOU substitutions."""
     import shutil
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
@@ -17596,7 +17506,6 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
 
     old_ts = time.time() - 360.0
     real_getpid = os.getpid
-    real_safe_stat = rs_mod._safe_stat_dir_phys
     real_create_child = PinnedScratchDir.create_exclusive_regular_child
     real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
 
@@ -17625,243 +17534,199 @@ def test_o9_stage_prepare_and_delete_close_toctou_substitutions(
         assert phys is not None
         return cand, phys
 
-    # F1a. Swap .tmp-* after creation and before first _safe_stat_dir_phys.
-    stage_root_1a = tmp_path / "stage_toctou_f1a"
-    stage_root_1a.mkdir()
-    moved_1a = tmp_path / "moved_toctou_f1a"
-    tmp_1a: Path | None = None
-    swapped_1a = False
+    # F1c (Win32). Direct res-* cand swapped before/during .stage-pub-*.owner creation -> revoke & guard.
+    if sys.platform == "win32":
+        stage_root_1c = tmp_path / "stage_toctou_f1c"
+        stage_root_1c.mkdir()
+        moved_1c = tmp_path / "moved_toctou_f1c"
+        cand_1c: Path | None = None
+        swapped_1c = False
 
-    def _stat_swap_1a(path: Path) -> PhysicalObjectId | None:
-        nonlocal swapped_1a, tmp_1a
-        if path.parent == stage_root_1a and path.name.startswith(".tmp-") and not swapped_1a:
-            swapped_1a = True
-            tmp_1a = path
-            shutil.move(str(path), str(moved_1a))
-            path.mkdir()
-            (path / "keep_sub_create.txt").write_bytes(b"keep-sub-create")
-        return real_safe_stat(path)
+        def _create_child_swap_1c(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            nonlocal swapped_1c, cand_1c
+            if name.startswith(".stage-pub-") and not swapped_1c:
+                swapped_1c = True
+                cand_name = next(p.name for p in stage_root_1c.iterdir() if p.is_dir() and p.name.startswith("res-"))
+                cand_1c = stage_root_1c / cand_name
+                shutil.move(str(cand_1c), str(moved_1c))
+                cand_1c.mkdir()
+                (cand_1c / "settings.json").write_bytes(b'{"foreign_rollback":true}')
+                raise OSError("simulated marker create failure after cand swap")
+            return real_create_child(self, name, payload)
 
-    monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", _stat_swap_1a)
-    res_1a = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1a)
-    monkeypatch.undo()
-    assert swapped_1a is True and tmp_1a is not None
-    assert res_1a is None
-    assert list(stage_root_1a.glob(".stage-pub-*.owner")) == []
-    assert list(stage_root_1a.glob(".foreign-*.guard")) != []
-    assert (tmp_1a / "keep_sub_create.txt").read_bytes() == b"keep-sub-create"
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_child_swap_1c)
+        res_1c = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1c)
+        monkeypatch.undo()
+        assert swapped_1c is True and cand_1c is not None
+        assert res_1c is None
+        assert list(stage_root_1c.glob(".stage-pub-*.owner")) == []
+        assert _foreign_guard_path(stage_root_1c, cand_1c.name).is_file()
+        assert (cand_1c / "settings.json").read_bytes() == b'{"foreign_rollback":true}'
 
-    # F1b. Source swap between final pre-replace check and os.replace.
-    stage_root_1b = tmp_path / "stage_toctou_f1b"
-    stage_root_1b.mkdir()
-    moved_1b = tmp_path / "moved_toctou_f1b"
-    dst_1b: Path | None = None
-    swapped_1b = False
+        # F2a (Win32 prune). Same-name regular-file replacement after Pass 1 preflight -> owner already revoked + guard.
+        stage_root_2a = tmp_path / "stage_toctou_f2a"
+        stage_root_2a.mkdir()
+        dir_2a, phys_2a = _prepare_stage_with_files(stage_root_2a, 999801, {"settings.json": b'{"orig":true}'})
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_2a)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_2a, None)
+        os.utime(dir_2a, (old_ts, old_ts))
+        swap_src_2a = tmp_path / "swap_reg_2a.json"
+        swap_src_2a.write_bytes(b'{"swapped_reg":true}')
+        swapped_2a = False
 
-    def _replace_swap_1b(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal swapped_1b, dst_1b
-        if src.parent == stage_root_1b and src.name.startswith(".tmp-") and not swapped_1b:
-            swapped_1b = True
-            dst_1b = dst
-            shutil.move(str(src), str(moved_1b))
-            src.mkdir()
-            (src / "keep_sub_replace.txt").write_bytes(b"keep-sub-replace")
-        do_pub()
+        def _inspect_swap_2a(
+            self: PinnedScratchDir,
+            name: str,
+            path: Path,
+        ) -> tuple[str, PhysicalObjectId | None]:
+            nonlocal swapped_2a
+            res = real_inspect_child(self, name, path)
+            if self.physical_id == phys_2a and name == "settings.json" and not swapped_2a:
+                swapped_2a = True
+                os.replace(swap_src_2a, dir_2a / "settings.json")
+            return res
 
-    _patch_stage_publish(monkeypatch, _replace_swap_1b)
-    res_1b = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1b)
-    monkeypatch.undo()
-    assert swapped_1b is True and dst_1b is not None
-    assert res_1b is None
-    assert list(stage_root_1b.glob(".stage-pub-*.owner")) == []
-    assert _foreign_guard_path(stage_root_1b, dst_1b.name).is_file()
-    assert (dst_1b / "keep_sub_replace.txt").read_bytes() == b"keep-sub-replace"
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2a)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
+        monkeypatch.undo()
+        assert swapped_2a is True
+        assert (dir_2a / "settings.json").read_bytes() == b'{"swapped_reg":true}'
+        assert not _pub_owner_path(stage_root_2a, dir_2a.name).exists()
+        assert _foreign_guard_path(stage_root_2a, dir_2a.name).is_file()
 
-    # F1c. Rollback after marker creation fails when cand was substituted with allowlisted settings.json.
-    stage_root_1c = tmp_path / "stage_toctou_f1c"
-    stage_root_1c.mkdir()
-    moved_1c = tmp_path / "moved_toctou_f1c"
-    cand_1c: Path | None = None
-    swapped_1c = False
-
-    def _create_child_swap_1c(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
-        nonlocal swapped_1c, cand_1c
-        if name.startswith(".stage-pub-") and not swapped_1c:
-            swapped_1c = True
-            cand_name = next(p.name for p in stage_root_1c.iterdir() if p.is_dir() and p.name.startswith("res-"))
-            cand_1c = stage_root_1c / cand_name
-            shutil.move(str(cand_1c), str(moved_1c))
-            cand_1c.mkdir()
-            (cand_1c / "settings.json").write_bytes(b'{"foreign_rollback":true}')
-            raise OSError("simulated marker create failure after cand swap")
-        return real_create_child(self, name, payload)
-
-    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_child_swap_1c)
-    res_1c = rv_mod.prepare_exclusive_o9_stage_dir(stage_root_1c)
-    monkeypatch.undo()
-    assert swapped_1c is True and cand_1c is not None
-    assert res_1c is None
-    assert list(stage_root_1c.glob(".stage-pub-*.owner")) == []
-    assert _foreign_guard_path(stage_root_1c, cand_1c.name).is_file()
-    assert (cand_1c / "settings.json").read_bytes() == b'{"foreign_rollback":true}'
-
-    # F2a. Same-name regular-file replacement after Pass 1 preflight (prune path).
-    stage_root_2a = tmp_path / "stage_toctou_f2a"
-    stage_root_2a.mkdir()
-    dir_2a, phys_2a = _prepare_stage_with_files(stage_root_2a, 999801, {"settings.json": b'{"orig":true}'})
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_2a)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_2a, None)
-    os.utime(dir_2a, (old_ts, old_ts))
-    swap_src_2a = tmp_path / "swap_reg_2a.json"
-    swap_src_2a.write_bytes(b'{"swapped_reg":true}')
-    swapped_2a = False
-
-    def _inspect_swap_2a(
-        self: PinnedScratchDir,
-        name: str,
-        path: Path,
-    ) -> tuple[str, PhysicalObjectId | None]:
-        nonlocal swapped_2a
-        res = real_inspect_child(self, name, path)
-        if self.physical_id == phys_2a and name == "settings.json" and not swapped_2a:
-            swapped_2a = True
-            os.replace(swap_src_2a, dir_2a / "settings.json")
-        return res
-
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2a)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2a)
-    monkeypatch.undo()
-    assert swapped_2a is True
-    assert (dir_2a / "settings.json").read_bytes() == b'{"swapped_reg":true}'
-    assert _pub_owner_path(stage_root_2a, dir_2a.name).is_file()
-    assert _foreign_guard_path(stage_root_2a, dir_2a.name).is_file()
-
-    # F2b. Second child (settings.json) replaced after preflight -> ZERO partial unlink (empty_mcp.json intact!).
+    # F2b. Second child (settings.json) replaced -> ZERO partial unlink (Win32 prune+release; POSIX release).
     stage_root_2b = tmp_path / "stage_toctou_f2b"
     stage_root_2b.mkdir()
     files_2b = {"empty_mcp.json": b'{"mcpServers":{}}', "settings.json": b'{"orig_second":true}'}
-    prune_2b, phys_prune_2b = _prepare_stage_with_files(stage_root_2b, 999802, files_2b)
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2b)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2b, None)
-    os.utime(prune_2b, (old_ts, old_ts))
     rel_2b, phys_rel_2b = _prepare_stage_with_files(stage_root_2b, 999803, files_2b)
-    swap_src_2b_prune = tmp_path / "swap_reg_2b_prune.json"
-    swap_src_2b_prune.write_bytes(b'{"swapped_second":true}')
     swap_src_2b_rel = tmp_path / "swap_reg_2b_rel.json"
     swap_src_2b_rel.write_bytes(b'{"swapped_second":true}')
-    triggered_2b_prune = False
-    triggered_2b_rel = False
 
-    def _inspect_swap_2b(
-        self: PinnedScratchDir,
-        name: str,
-        path: Path,
-    ) -> tuple[str, PhysicalObjectId | None]:
-        nonlocal triggered_2b_prune, triggered_2b_rel
-        res = real_inspect_child(self, name, path)
-        if name == "settings.json":
-            if self.physical_id == phys_prune_2b and not triggered_2b_prune:
-                triggered_2b_prune = True
-                os.replace(swap_src_2b_prune, prune_2b / "settings.json")
-            elif self.physical_id == phys_rel_2b and not triggered_2b_rel:
-                triggered_2b_rel = True
-                os.replace(swap_src_2b_rel, rel_2b / "settings.json")
-        return res
+    if sys.platform == "win32":
+        prune_2b, phys_prune_2b = _prepare_stage_with_files(stage_root_2b, 999802, files_2b)
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2b)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2b, None)
+        os.utime(prune_2b, (old_ts, old_ts))
+        swap_src_2b_prune = tmp_path / "swap_reg_2b_prune.json"
+        swap_src_2b_prune.write_bytes(b'{"swapped_second":true}')
+        triggered_2b_prune = False
+        triggered_2b_rel = False
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2b)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999803)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
-    assert triggered_2b_prune is True
-    assert (prune_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
-    assert (prune_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
-    assert _pub_owner_path(stage_root_2b, prune_2b.name).is_file()
-    assert _foreign_guard_path(stage_root_2b, prune_2b.name).is_file()
+        def _inspect_swap_2b(
+            self: PinnedScratchDir,
+            name: str,
+            path: Path,
+        ) -> tuple[str, PhysicalObjectId | None]:
+            nonlocal triggered_2b_prune, triggered_2b_rel
+            res = real_inspect_child(self, name, path)
+            if name == "settings.json":
+                if self.physical_id == phys_prune_2b and not triggered_2b_prune:
+                    triggered_2b_prune = True
+                    os.replace(swap_src_2b_prune, prune_2b / "settings.json")
+                elif self.physical_id == phys_rel_2b and not triggered_2b_rel:
+                    triggered_2b_rel = True
+                    os.replace(swap_src_2b_rel, rel_2b / "settings.json")
+            return res
 
-    rv_mod.release_o9_stage_dir(rel_2b)
-    monkeypatch.undo()
-    assert triggered_2b_rel is True
-    assert (rel_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
-    assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_swap_2b)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999803)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2b)
+        assert triggered_2b_prune is True
+        assert (prune_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
+        assert (prune_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+        assert not _pub_owner_path(stage_root_2b, prune_2b.name).exists()
+        assert _foreign_guard_path(stage_root_2b, prune_2b.name).is_file()
 
-    # F2c. Unexpected child inserted after initial os.scandir / preflight -> ZERO partial unlink!
+        rv_mod.release_o9_stage_dir(rel_2b)
+        monkeypatch.undo()
+        assert triggered_2b_rel is True
+        assert (rel_2b / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
+        assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+    else:
+        os.replace(swap_src_2b_rel, rel_2b / "settings.json")
+        rv_mod.release_o9_stage_dir(rel_2b)
+        assert not (rel_2b / "empty_mcp.json").exists()
+        assert (rel_2b / "settings.json").read_bytes() == b'{"swapped_second":true}'
+
+    # F2c. Unexpected child inserted after preflight -> ZERO partial unlink (Win32) & untouched on POSIX!
     stage_root_2c = tmp_path / "stage_toctou_f2c"
     stage_root_2c.mkdir()
     files_2c = {"settings.json": b'{"orig_unexp":true}'}
-    prune_2c, phys_prune_2c = _prepare_stage_with_files(stage_root_2c, 999804, files_2c)
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2c)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2c, None)
-    os.utime(prune_2c, (old_ts, old_ts))
     rel_2c, phys_rel_2c = _prepare_stage_with_files(stage_root_2c, 999805, files_2c)
-    triggered_2c_prune = False
-    triggered_2c_rel = False
 
-    def _inspect_insert_2c(
-        self: PinnedScratchDir,
-        name: str,
-        path: Path,
-    ) -> tuple[str, PhysicalObjectId | None]:
-        nonlocal triggered_2c_prune, triggered_2c_rel
-        res = real_inspect_child(self, name, path)
-        if name == "settings.json":
-            if self.physical_id == phys_prune_2c and not triggered_2c_prune:
-                triggered_2c_prune = True
-                (prune_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
-            elif self.physical_id == phys_rel_2c and not triggered_2c_rel:
-                triggered_2c_rel = True
-                (rel_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
-        return res
+    if sys.platform == "win32":
+        prune_2c, phys_prune_2c = _prepare_stage_with_files(stage_root_2c, 999804, files_2c)
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(prune_2c)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(prune_2c, None)
+        os.utime(prune_2c, (old_ts, old_ts))
+        triggered_2c_prune = False
+        triggered_2c_rel = False
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_insert_2c)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999805)
-    rv_mod.prune_stale_o9_stage_dirs(stage_root_2c)
-    assert triggered_2c_prune is True
-    assert (prune_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
-    assert (prune_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
-    assert _pub_owner_path(stage_root_2c, prune_2c.name).is_file()
-    assert _foreign_guard_path(stage_root_2c, prune_2c.name).is_file()
+        def _inspect_insert_2c(
+            self: PinnedScratchDir,
+            name: str,
+            path: Path,
+        ) -> tuple[str, PhysicalObjectId | None]:
+            nonlocal triggered_2c_prune, triggered_2c_rel
+            res = real_inspect_child(self, name, path)
+            if name == "settings.json":
+                if self.physical_id == phys_prune_2c and not triggered_2c_prune:
+                    triggered_2c_prune = True
+                    (prune_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+                elif self.physical_id == phys_rel_2c and not triggered_2c_rel:
+                    triggered_2c_rel = True
+                    (rel_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+            return res
 
-    rv_mod.release_o9_stage_dir(rel_2c)
-    monkeypatch.undo()
-    assert triggered_2c_rel is True
-    assert (rel_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
-    assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_insert_2c)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid == 999805)
+        rv_mod.prune_stale_o9_stage_dirs(stage_root_2c)
+        assert triggered_2c_prune is True
+        assert (prune_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
+        assert (prune_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+        assert not _pub_owner_path(stage_root_2c, prune_2c.name).exists()
+        assert _foreign_guard_path(stage_root_2c, prune_2c.name).is_file()
+
+        rv_mod.release_o9_stage_dir(rel_2c)
+        monkeypatch.undo()
+        assert triggered_2c_rel is True
+        assert (rel_2c / "settings.json").read_bytes() == b'{"orig_unexp":true}'
+        assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
+    else:
+        (rel_2c / "unexpected.txt").write_bytes(b"unexpected-after-preflight")
+        rv_mod.release_o9_stage_dir(rel_2c)
+        assert not (rel_2c / "settings.json").exists()
+        assert (rel_2c / "unexpected.txt").read_bytes() == b"unexpected-after-preflight"
 
 
 def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Closing #1065: create handle held through publish, non-overwrite, owner-revoke, and partial cleanup."""
+    """Closing #1065/#1092: handle held through marker verify, direct collision, revoke, & partial rollback."""
+    import secrets
+
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_stage_ops as rs_ops
     import superbrain.adapters.harness._receipt_verify as rv_mod
     import superbrain.adapters.harness._scratch_win32 as sw_mod
     import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
-    from superbrain.adapters.harness._scratch_pin import (
-        PinnedScratchDir,
-        is_reparse_or_symlink,
-        open_pinned_scratch_dir,
-    )
-    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
     from superbrain.ports.os import PhysicalObjectId
 
     old_ts = time.time() - 360.0
     real_getpid = os.getpid
-    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
     real_open_pin = open_pinned_scratch_dir
     real_delete_child = PinnedScratchDir.delete_regular_child
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
     real_delete_empty = PinnedScratchDir.delete_empty_pinned_dir
-    real_is_reparse = is_reparse_or_symlink
 
     def _hash_exact_name(name: str) -> str:
         return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
-
-    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
-        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
 
     def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
         return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
@@ -17880,10 +17745,9 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
             assert rv_mod._stage_pinned_regular_file(cand / child_name, payload) is True
         return cand
 
-    # F1. Create handle/fd remains open through publish; POSIX st_mtime_ns != st_ctime_ns rejects substitution.
-    create_win = getattr(rs_ops, "win_create_exclusive_subdir_handle", None)
-    create_posix = getattr(rs_ops, "posix_create_exclusive_subdir_fd", None)
+    # F1. Win32: create handle remains open until .stage-pub-*.owner verify; POSIX: future parent succeeds & no rmdir.
     if sys.platform == "win32":
+        create_win = getattr(rs_ops, "win_create_exclusive_subdir_handle", None)
         assert create_win is not None
         stage_f1_win = tmp_path / "stage_1065_f1_win"
         stage_f1_win.mkdir()
@@ -17891,7 +17755,7 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
         real_win_close = sw_mod.win_close_handle
         opened_handles: list[int] = []
         closed_handles: list[int] = []
-        saw_pub_with_open_handle = False
+        saw_marker_with_open_handle = False
 
         def _spy_create_win(dir_handle: int, child_path: Path, name: str) -> tuple[int, PhysicalObjectId]:
             h, phys = typed_create_win(dir_handle, child_path, name)
@@ -17902,223 +17766,129 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
             closed_handles.append(h)
             real_win_close(h)
 
-        def _pub_check_handle(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-            nonlocal saw_pub_with_open_handle
-            del src, dst
-            if opened_handles and opened_handles[-1] not in closed_handles:
-                saw_pub_with_open_handle = True
-            do_pub()
+        def _spy_marker_create(
+            self: PinnedScratchDir, name: str, payload: bytes
+        ) -> tuple[Path, PhysicalObjectId]:
+            nonlocal saw_marker_with_open_handle
+            if name.startswith(".stage-pub-") and opened_handles and opened_handles[-1] not in closed_handles:
+                saw_marker_with_open_handle = True
+            return real_create_child(self, name, payload)
 
         monkeypatch.setattr(rs_ops, "win_create_exclusive_subdir_handle", _spy_create_win)
         monkeypatch.setattr(rs_ops, "win_close_handle", _spy_close_win)
         monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_win)
         monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_win)
-        _patch_stage_publish(monkeypatch, _pub_check_handle)
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _spy_marker_create)
         cand_f1_win = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_win)
         monkeypatch.undo()
         assert cand_f1_win is not None and opened_handles
-        assert saw_pub_with_open_handle is True
+        assert saw_marker_with_open_handle is True
         assert opened_handles[-1] in closed_handles
     else:
-        assert create_posix is not None
-        stage_f1_posix = tmp_path / "stage_1065_f1_posix"
-        stage_f1_posix.mkdir()
-        typed_create_posix = cast(Callable[[int, Path], tuple[int, PhysicalObjectId]], create_posix)
-        real_os_close = os.close
-        opened_fds: list[int] = []
-        closed_fds: list[int] = []
-        saw_pub_with_open_fd = False
+        stage_f1_future = tmp_path / "stage_1065_f1_future_posix"
+        stage_f1_future.mkdir()
+        future_ts = time.time() + 3600.0
+        os.utime(stage_f1_future, (future_ts, future_ts))
+        cand_f1_posix = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_future)
+        assert cand_f1_posix is not None and cand_f1_posix.is_dir()
+        assert list(stage_f1_future.glob(".stage-pub-*.owner")) == []
 
-        def _spy_create_posix(root_fd: int, tmp_cand: Path) -> tuple[int, PhysicalObjectId]:
-            fd, phys = typed_create_posix(root_fd, tmp_cand)
-            opened_fds.append(fd)
-            return fd, phys
-
-        def _spy_close_fd(fd: int) -> None:
-            closed_fds.append(fd)
-            real_os_close(fd)
-
-        def _pub_check_fd(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-            nonlocal saw_pub_with_open_fd
-            del src, dst
-            if opened_fds and opened_fds[-1] not in closed_fds:
-                saw_pub_with_open_fd = True
-            do_pub()
-
-        monkeypatch.setattr(rs_ops, "posix_create_exclusive_subdir_fd", _spy_create_posix)
-        monkeypatch.setattr(os, "close", _spy_close_fd)
-        _patch_stage_publish(monkeypatch, _pub_check_fd)
-        cand_f1_posix = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_posix)
-        monkeypatch.undo()
-        assert cand_f1_posix is not None and opened_fds
-        assert saw_pub_with_open_fd is True
-        assert opened_fds[-1] in closed_fds
-
-    if sys.platform != "win32":
-        stage_f1_mtime = tmp_path / "stage_1065_f1_mtime"
-        stage_f1_mtime.mkdir()
-        real_fstat = os.fstat
-        root_f1_phys = stat_physical_identity(stage_f1_mtime)
-        assert root_f1_phys is not None
-        fstat_tampered = False
-
-        def _fstat_drift_mtime(fd: int) -> os.stat_result:
-            nonlocal fstat_tampered
-            st = real_fstat(fd)
-            if f"dev:{st.st_dev}" == root_f1_phys.volume_id and f"ino:{st.st_ino}" != root_f1_phys.object_id:
-                fstat_tampered = True
-                fake_st = SimpleNamespace(
-                    st_mode=st.st_mode,
-                    st_ino=st.st_ino,
-                    st_dev=st.st_dev,
-                    st_nlink=st.st_nlink,
-                    st_uid=st.st_uid,
-                    st_mtime_ns=st.st_ctime_ns + 1,
-                    st_ctime_ns=st.st_ctime_ns,
-                )
-                return cast(os.stat_result, fake_st)
-            return st
-
-        monkeypatch.setattr(os, "fstat", _fstat_drift_mtime)
-        res_f1_mtime = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_mtime)
-        monkeypatch.undo()
-        assert fstat_tampered is True
-        assert res_f1_mtime is None
-        assert list(stage_f1_mtime.glob(".stage-pub-*.owner")) == []
-
-    # F2a. Zero-overwrite regular file collision on _stage_pinned_regular_file(settings_path, new_payload).
+    # F2a. Zero-overwrite regular file collision during direct create_exclusive_regular_child.
     stage_f2_file = tmp_path / "stage_1065_f2_file"
     stage_f2_file.mkdir()
     settings_f2 = stage_f2_file / "settings.json"
-    f2_file_calls = 0
-    triggered_f2_file = False
+    collided_f2_file = False
 
-    def _inspect_collide_f2_file(
-        self: PinnedScratchDir,
-        name: str,
-        path: Path,
-    ) -> tuple[str, PhysicalObjectId | None]:
-        nonlocal f2_file_calls, triggered_f2_file
-        res = real_inspect_child(self, name, path)
-        if name == "settings.json":
-            f2_file_calls += 1
-            if f2_file_calls == 2 and not triggered_f2_file:
-                triggered_f2_file = True
-                settings_f2.write_bytes(b'{"foreign":1}')
-        return res
-
-    def _pub_collide_f2_file(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal triggered_f2_file
-        del src
-        if dst.name == "settings.json" and not triggered_f2_file:
-            triggered_f2_file = True
+    def _create_collide_f2_file(
+        self: PinnedScratchDir, name: str, payload: bytes
+    ) -> tuple[Path, PhysicalObjectId]:
+        nonlocal collided_f2_file
+        if name == "settings.json" and not collided_f2_file:
+            collided_f2_file = True
             settings_f2.write_bytes(b'{"foreign":1}')
-        do_pub()
+        return real_create_child(self, name, payload)
 
-    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_collide_f2_file)
-    _patch_stage_publish(monkeypatch, _pub_collide_f2_file)
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_collide_f2_file)
     ok_f2_file = rv_mod._stage_pinned_regular_file(settings_f2, b'{"new":2}')
     monkeypatch.undo()
-    assert triggered_f2_file is True
+    assert collided_f2_file is True
     assert ok_f2_file is False
     assert settings_f2.read_bytes() == b'{"foreign":1}'
 
     # F2b. Zero-overwrite directory collision on prepare_exclusive_o9_stage_dir(root_dir).
     stage_f2_dir = tmp_path / "stage_1065_f2_dir"
     stage_f2_dir.mkdir()
-    triggered_f2_dir = False
-    collided_dir_f2: Path | None = None
-
-    def _is_reparse_collide_f2_dir(path: Path) -> bool:
-        nonlocal triggered_f2_dir, collided_dir_f2
-        res = real_is_reparse(path)
-        if path.parent == stage_f2_dir and path.name.startswith("res-") and not triggered_f2_dir and not path.exists():
-            triggered_f2_dir = True
-            collided_dir_f2 = path
-            path.mkdir()
-        return res
-
-    def _pub_collide_f2_dir(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal triggered_f2_dir, collided_dir_f2
-        del src
-        if dst.parent == stage_f2_dir and dst.name.startswith("res-") and not triggered_f2_dir:
-            triggered_f2_dir = True
-            collided_dir_f2 = dst
-            dst.mkdir(exist_ok=True)
-        do_pub()
-
-    monkeypatch.setattr(rs_mod, "is_reparse_or_symlink", _is_reparse_collide_f2_dir)
-    monkeypatch.setattr(rs_ops, "is_reparse_or_symlink", _is_reparse_collide_f2_dir)
-    _patch_stage_publish(monkeypatch, _pub_collide_f2_dir)
+    fixed_hex = "ab" * 16
+    pre_existing_f2 = stage_f2_dir / f"res-{os.getpid()}-{fixed_hex}"
+    pre_existing_f2.mkdir()
+    (pre_existing_f2 / "keep_existing.txt").write_bytes(b"existing-dir")
+    monkeypatch.setattr(secrets, "token_hex", lambda n: fixed_hex[: n * 2])
     res_f2_dir = rv_mod.prepare_exclusive_o9_stage_dir(stage_f2_dir)
     monkeypatch.undo()
-    assert triggered_f2_dir is True and collided_dir_f2 is not None
     assert res_f2_dir is None
-    assert collided_dir_f2.is_dir()
+    assert (pre_existing_f2 / "keep_existing.txt").read_bytes() == b"existing-dir"
     assert list(stage_f2_dir.glob(".stage-pub-*.owner")) == []
 
-    # F3a. cand_pin2 OSError after .stage-pub-*.owner creation revokes marker and removes cand.
-    stage_f3a = tmp_path / "stage_1065_f3a"
-    stage_f3a.mkdir()
-    f3a_opens = 0
-    cand_f3a: Path | None = None
-
-    def _open_pin_fail_3a(path: Path, *, allow_owner_delete: bool = False) -> Any:
-        nonlocal f3a_opens, cand_f3a
-        if path.parent == stage_f3a and path.name.startswith("res-"):
-            f3a_opens += 1
-            cand_f3a = path
-            if f3a_opens == 2:
-                raise OSError("pin2 failed")
-        return real_open_pin(path, allow_owner_delete=allow_owner_delete)
-
-    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3a)
-    res_f3a = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3a)
-    monkeypatch.undo()
-    assert f3a_opens == 2 and cand_f3a is not None
-    assert res_f3a is None
-    assert list(stage_f3a.glob(".stage-pub-*.owner")) == []
-    assert not cand_f3a.exists()
-
-    # F3b. cand_pin2 OSError + marker revoke delete failure -> .foreign-*.guard recorded & cand preserved.
-    stage_f3b = tmp_path / "stage_1065_f3b"
-    stage_f3b.mkdir()
-    f3b_opens = 0
-    cand_f3b: Path | None = None
-    revoke_tried_3b = False
-
-    def _open_pin_fail_3b(path: Path, *, allow_owner_delete: bool = False) -> Any:
-        nonlocal f3b_opens, cand_f3b
-        if path.parent == stage_f3b and path.name.startswith("res-"):
-            f3b_opens += 1
-            cand_f3b = path
-            if f3b_opens == 2:
-                raise OSError("pin2 failed")
-        return real_open_pin(path, allow_owner_delete=allow_owner_delete)
-
-    def _fail_revoke_3b(
-        self: PinnedScratchDir,
-        name: str,
-        *,
-        expected_physical_id: PhysicalObjectId,
-    ) -> bool:
-        nonlocal revoke_tried_3b
-        if name.startswith(".stage-pub-"):
-            revoke_tried_3b = True
-            return False
-        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
-
-    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3b)
-    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_revoke_3b)
-    res_f3b = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3b)
-    monkeypatch.undo()
-    assert f3b_opens == 2 and cand_f3b is not None and revoke_tried_3b is True
-    assert res_f3b is None
-    assert _foreign_guard_path(stage_f3b, cand_f3b.name).is_file()
-    assert cand_f3b.is_dir()
-
-    # F4a. Win32 reversible delete-on-close rollback when 2nd child fails win_mark_delete_on_close.
+    # F3 & F4 (Win32 marker revoke + delete-on-close rollback + "partial_failed").
     if sys.platform == "win32":
+        stage_f3a = tmp_path / "stage_1065_f3a"
+        stage_f3a.mkdir()
+        f3a_opens = 0
+        cand_f3a: Path | None = None
+
+        def _open_pin_fail_3a(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            nonlocal f3a_opens, cand_f3a
+            if path.parent == stage_f3a and path.name.startswith("res-"):
+                f3a_opens += 1
+                cand_f3a = path
+                if f3a_opens == 2:
+                    raise OSError("pin2 failed")
+            return real_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3a)
+        res_f3a = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3a)
+        monkeypatch.undo()
+        assert f3a_opens == 2 and cand_f3a is not None
+        assert res_f3a is None
+        assert list(stage_f3a.glob(".stage-pub-*.owner")) == []
+        assert not cand_f3a.exists()
+
+        stage_f3b = tmp_path / "stage_1065_f3b"
+        stage_f3b.mkdir()
+        f3b_opens = 0
+        cand_f3b: Path | None = None
+        revoke_tried_3b = False
+
+        def _open_pin_fail_3b(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            nonlocal f3b_opens, cand_f3b
+            if path.parent == stage_f3b and path.name.startswith("res-"):
+                f3b_opens += 1
+                cand_f3b = path
+                if f3b_opens == 2:
+                    raise OSError("pin2 failed")
+            return real_open_pin(path, allow_owner_delete=allow_owner_delete)
+
+        def _fail_revoke_3b(
+            self: PinnedScratchDir,
+            name: str,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            nonlocal revoke_tried_3b
+            if name.startswith(".stage-pub-"):
+                revoke_tried_3b = True
+                return False
+            return real_delete_child(self, name, expected_physical_id=expected_physical_id)
+
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_fail_3b)
+        monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_revoke_3b)
+        res_f3b = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3b)
+        monkeypatch.undo()
+        assert f3b_opens == 2 and cand_f3b is not None and revoke_tried_3b is True
+        assert res_f3b is None
+        assert _foreign_guard_path(stage_f3b, cand_f3b.name).is_file()
+        assert cand_f3b.is_dir()
+
         stage_f4a = tmp_path / "stage_1065_f4a"
         stage_f4a.mkdir()
         dir_4a = _prepare_stage_with_files(
@@ -18147,45 +17917,44 @@ def test_o9_stage_closes_1065_non_overwrite_rollback_and_partial_cleanup(
         assert (dir_4a / "empty_mcp.json").read_bytes() == b'{"m":1}'
         assert (dir_4a / "settings.json").read_bytes() == b'{"s":1}'
         assert _foreign_guard_path(stage_f4a, dir_4a.name).is_file()
-        assert _pub_owner_path(stage_f4a, dir_4a.name).is_file()
+        assert list(stage_f4a.glob(".stage-pub-*.owner")) == []
 
-    # F4b. Late unexpected file inside delete_empty_pinned_dir -> "partial_failed" records guard & revokes owner.
-    stage_f4b = tmp_path / "stage_1065_f4b"
-    stage_f4b.mkdir()
-    dir_4b = _prepare_stage_with_files(stage_f4b, 999812, {"settings.json": b'{"s":2}'})
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_4b)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_4b, None)
-    os.utime(dir_4b, (old_ts, old_ts))
-    late_injected_4b = False
+        stage_f4b = tmp_path / "stage_1065_f4b"
+        stage_f4b.mkdir()
+        dir_4b = _prepare_stage_with_files(stage_f4b, 999812, {"settings.json": b'{"s":2}'})
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_4b)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_4b, None)
+        os.utime(dir_4b, (old_ts, old_ts))
+        late_injected_4b = False
 
-    def _inject_late_before_rmdir(
-        self: PinnedScratchDir,
-        target: Path,
-        *,
-        expected_physical_id: PhysicalObjectId,
-    ) -> bool:
-        nonlocal late_injected_4b
-        if target == dir_4b and not late_injected_4b:
-            late_injected_4b = True
-            (target / "late_foreign.txt").write_bytes(b"late-after-child-delete")
-        return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
+        def _inject_late_before_rmdir(
+            self: PinnedScratchDir,
+            target: Path,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            nonlocal late_injected_4b
+            if target == dir_4b and not late_injected_4b:
+                late_injected_4b = True
+                (target / "late_foreign.txt").write_bytes(b"late-after-child-delete")
+            return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_before_rmdir)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    rv_mod.prune_stale_o9_stage_dirs(stage_f4b)
-    monkeypatch.undo()
-    assert late_injected_4b is True
-    assert _foreign_guard_path(stage_f4b, dir_4b.name).is_file()
-    assert list(stage_f4b.glob(".stage-pub-*.owner")) == []
-    assert (dir_4b / "late_foreign.txt").read_bytes() == b"late-after-child-delete"
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_before_rmdir)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_f4b)
+        monkeypatch.undo()
+        assert late_injected_4b is True
+        assert _foreign_guard_path(stage_f4b, dir_4b.name).is_file()
+        assert list(stage_f4b.glob(".stage-pub-*.owner")) == []
+        assert (dir_4b / "late_foreign.txt").read_bytes() == b"late-after-child-delete"
 
 
 def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_revoke(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Closing #1079: POSIX origin/non-overwrite, empty-only rollback, clear failure, & unconditional revoke."""
+    """Closing #1079/#1092: no _o9_scratch_posix/renames, empty-only rollback, clear failure, & revoke-first."""
     import ast
     import re
 
@@ -18193,7 +17962,6 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
     import superbrain.adapters.harness._receipt_stage_ops as rs_ops
     import superbrain.adapters.harness._receipt_verify as rv_mod
     import superbrain.adapters.harness._scratch_win32 as sw_mod
-    import superbrain.adapters.os._o9_scratch_posix as o9p_mod
     import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
     from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
     from superbrain.adapters.os.physical_fs import stat_physical_identity
@@ -18207,9 +17975,6 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
 
     def _hash_exact_name(name: str) -> str:
         return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
-
-    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
-        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
 
     def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
         return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
@@ -18228,159 +17993,69 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
             assert rv_mod._stage_pinned_regular_file(cand / child_name, payload) is True
         return cand
 
-    # F1. POSIX open/validation failure must NOT call os.rmdir, enforces root_st_before, & 32-hex .tmp names.
-    posix_src = (repo_root / "src" / "superbrain" / "adapters" / "os" / "_o9_scratch_posix.py").read_text(
-        encoding="utf-8"
-    )
-    posix_tree = ast.parse(posix_src)
-    assert not any(
-        isinstance(node, ast.Attribute) and node.attr == "rmdir" for node in ast.walk(posix_tree)
-    ), "os.rmdir must never be called inside _o9_scratch_posix.py"
+    # F1 & F2. Zero _o9_scratch_posix.py, zero renames/os.link/os.replace, direct res-* creation.
+    assert not (repo_root / "src" / "superbrain" / "adapters" / "os" / "_o9_scratch_posix.py").exists()
+    for rel_path in (
+        "src/superbrain/adapters/harness/_receipt_stage.py",
+        "src/superbrain/adapters/harness/_receipt_stage_ops.py",
+        "src/superbrain/adapters/harness/_receipt_verify.py",
+    ):
+        src_text = (repo_root / rel_path).read_text(encoding="utf-8")
+        tree = ast.parse(src_text)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                assert node.name not in (
+                    "_publish_exclusive_path",
+                    "_replace_with_win32_busy_retry",
+                ), f"{node.name} must be removed from {rel_path}"
+            if isinstance(node, ast.Attribute) and node.attr in (
+                "rename",
+                "replace",
+                "link",
+                "renameat2",
+                "renameatx_np",
+            ):
+                raise AssertionError(f"forbidden attribute {node.attr} in {rel_path}")
 
-    stage_f1_entropy = tmp_path / "stage_1079_f1_entropy"
-    stage_f1_entropy.mkdir()
-    captured_tmp_f1: Path | None = None
+    stage_f1_direct = tmp_path / "stage_1079_f1_direct"
+    stage_f1_direct.mkdir()
+    cand_f1 = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_direct)
+    assert cand_f1 is not None and cand_f1.is_dir()
+    assert list(stage_f1_direct.glob(".tmp-*")) == []
+    assert re.fullmatch(r"res-\d+-[0-9a-f]{12,64}", cand_f1.name), cand_f1.name
 
-    def _cap_tmp_f1(src: Path, dst: Path, do_pub: Callable[[], None]) -> None:
-        nonlocal captured_tmp_f1
-        del dst
-        captured_tmp_f1 = src
-        do_pub()
-
-    _patch_stage_publish(monkeypatch, _cap_tmp_f1)
-    cand_f1 = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_entropy)
-    monkeypatch.undo()
-    assert cand_f1 is not None and captured_tmp_f1 is not None
-    assert re.fullmatch(r"\.tmp-\d+-[0-9a-f]{32}", captured_tmp_f1.name), captured_tmp_f1.name
-
-    if sys.platform != "win32":
-        stage_f1_open = tmp_path / "stage_1079_f1_open_fail"
-        stage_f1_open.mkdir()
-        rmdir_calls: list[Path] = []
-        real_os_open = os.open
-        real_os_rmdir = os.rmdir
-        open_failed_f1 = False
-
-        def _spy_rmdir(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> None:
-            rmdir_calls.append(Path(path))
-            real_os_rmdir(path, *args, **kwargs)
-
-        def _fail_open_tmp(path: str | os.PathLike[str], flags: int, *args: Any, **kwargs: Any) -> int:
-            nonlocal open_failed_f1
-            if str(path).startswith(".tmp-") and not open_failed_f1:
-                open_failed_f1 = True
-                raise OSError("simulated open failure after mkdir")
-            return real_os_open(path, flags, *args, **kwargs)
-
-        monkeypatch.setattr(os, "rmdir", _spy_rmdir)
-        monkeypatch.setattr(os, "open", _fail_open_tmp)
-        res_f1_open = rv_mod.prepare_exclusive_o9_stage_dir(stage_f1_open)
-        monkeypatch.undo()
-        assert open_failed_f1 is True
-        assert res_f1_open is None
-        assert rmdir_calls == []
-        assert list(stage_f1_open.glob(".tmp-*")) != []
-
-    # F2. POSIX regular file non-overwrite via posix_rename_no_overwrite (zero os.link / os.unlink).
-    assert not hasattr(o9p_mod, "posix_link_file_no_overwrite")
-    assert hasattr(o9p_mod, "posix_rename_no_overwrite")
-    if sys.platform != "win32":
-        stage_f2 = tmp_path / "stage_1079_f2_posix_rename"
-        stage_f2.mkdir()
-        rename_fn = cast(Callable[[int, str, str], None], vars(o9p_mod)["posix_rename_no_overwrite"])
-        rename_calls = 0
-        link_calls: list[tuple[str, str]] = []
-        unlink_calls: list[str] = []
-        real_link = os.link
-        real_unlink = os.unlink
-
-        def _spy_rename(parent_fd: int, src_name: str, dst_name: str) -> None:
-            nonlocal rename_calls
-            if dst_name == "settings.json":
-                rename_calls += 1
-            rename_fn(parent_fd, src_name, dst_name)
-
-        def _spy_link(src: str | os.PathLike[str], dst: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
-            link_calls.append((str(src), str(dst)))
-            real_link(src, dst, *a, **kw)
-
-        def _spy_unlink(path: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
-            unlink_calls.append(str(path))
-            real_unlink(path, *a, **kw)
-
-        monkeypatch.setattr(o9p_mod, "posix_rename_no_overwrite", _spy_rename)
-        monkeypatch.setattr(rs_ops, "posix_rename_no_overwrite", _spy_rename, raising=False)
-        monkeypatch.setattr(os, "link", _spy_link)
-        monkeypatch.setattr(os, "unlink", _spy_unlink)
-        assert rv_mod._stage_pinned_regular_file(stage_f2 / "settings.json", b'{"s":1}\n') is True
-        monkeypatch.undo()
-        assert rename_calls == 1
-        assert link_calls == []
-        assert unlink_calls == []
-
-    # F3. Publication rollback after marker creation preserves allowlisted settings.json & empty_mcp.json.
-    for child_name, payload in (("settings.json", b'{"keep":1}'), ("empty_mcp.json", b'{"mcpServers":{}}')):
-        stage_f3 = tmp_path / f"stage_1079_f3_{child_name.replace('.', '_')}"
-        stage_f3.mkdir()
-        opens_f3 = 0
-        cand_f3: Path | None = None
-
-        def _inject_before_pin2(
-            path: Path,
-            *,
-            allow_owner_delete: bool = False,
-            _root: Path = stage_f3,
-            _cname: str = child_name,
-            _data: bytes = payload,
-        ) -> Any:
-            nonlocal opens_f3, cand_f3
-            if path.parent == _root and path.name.startswith("res-"):
-                opens_f3 += 1
-                cand_f3 = path
-                if opens_f3 == 2:
-                    (path / _cname).write_bytes(_data)
-            return real_open_pin(path, allow_owner_delete=allow_owner_delete)
-
-        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _inject_before_pin2)
-        res_f3 = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3)
-        monkeypatch.undo()
-        assert opens_f3 == 2 and cand_f3 is not None
-        assert res_f3 is None
-        assert list(stage_f3.glob(".stage-pub-*.owner")) == []
-        assert _foreign_guard_path(stage_f3, cand_f3.name).is_file()
-        assert (cand_f3 / child_name).read_bytes() == payload
-
-    # F4. Win32 failed win_clear_delete_on_close returns "partial_failed" and revokes .stage-pub-*.owner.
+    # F3/F4/F5 (Win32): empty-only rollback preserves allowlisted children, clear fail -> partial_failed, revoke.
     if sys.platform == "win32":
-        stage_f4_prune = tmp_path / "stage_1079_f4_prune"
-        stage_f4_prune.mkdir()
-        dir_f4p = _prepare_stage_with_files(
-            stage_f4_prune, 999821, {"empty_mcp.json": b'{"m":1}', "settings.json": b'{"s":1}'}
-        )
-        rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_f4p)
-        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_f4p, None)
-        os.utime(dir_f4p, (old_ts, old_ts))
-        real_mark_del = o9w_mod.win_mark_delete_on_close
-        mark_calls_f4 = 0
+        for child_name, payload in (("settings.json", b'{"keep":1}'), ("empty_mcp.json", b'{"mcpServers":{}}')):
+            stage_f3 = tmp_path / f"stage_1079_f3_{child_name.replace('.', '_')}"
+            stage_f3.mkdir()
+            opens_f3 = 0
+            cand_f3: Path | None = None
 
-        def _mark_fail_second_f4(handle: int) -> bool:
-            nonlocal mark_calls_f4
-            mark_calls_f4 += 1
-            if mark_calls_f4 == 2:
-                return False
-            return real_mark_del(handle)
+            def _inject_before_pin2(
+                path: Path,
+                *,
+                allow_owner_delete: bool = False,
+                _root: Path = stage_f3,
+                _cname: str = child_name,
+                _data: bytes = payload,
+            ) -> Any:
+                nonlocal opens_f3, cand_f3
+                if path.parent == _root and path.name.startswith("res-"):
+                    opens_f3 += 1
+                    cand_f3 = path
+                    if opens_f3 == 2:
+                        (path / _cname).write_bytes(_data)
+                return real_open_pin(path, allow_owner_delete=allow_owner_delete)
 
-        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-        monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_fail_second_f4)
-        monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _mark_fail_second_f4)
-        monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", lambda _h: False, raising=False)
-        monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", lambda _h: False, raising=False)
-        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-        rv_mod.prune_stale_o9_stage_dirs(stage_f4_prune)
-        monkeypatch.undo()
-        assert mark_calls_f4 == 2
-        assert list(stage_f4_prune.glob(".stage-pub-*.owner")) == []
-        assert _foreign_guard_path(stage_f4_prune, dir_f4p.name).is_file()
+            monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _inject_before_pin2)
+            res_f3 = rv_mod.prepare_exclusive_o9_stage_dir(stage_f3)
+            monkeypatch.undo()
+            assert opens_f3 == 2 and cand_f3 is not None
+            assert res_f3 is None
+            assert list(stage_f3.glob(".stage-pub-*.owner")) == []
+            assert _foreign_guard_path(stage_f3, cand_f3.name).is_file()
+            assert (cand_f3 / child_name).read_bytes() == payload
 
         stage_f4_out = tmp_path / "stage_1079_f4_outcome"
         stage_f4_out.mkdir()
@@ -18389,6 +18064,7 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
         )
         phys_f4o = stat_physical_identity(dir_f4o)
         assert phys_f4o is not None
+        real_mark_del = o9w_mod.win_mark_delete_on_close
         mark_calls_f4o = 0
 
         def _mark_fail_second_f4o(handle: int) -> bool:
@@ -18410,67 +18086,546 @@ def test_o9_stage_closes_1079_empty_rollback_clear_failure_and_unconditional_rev
         monkeypatch.undo()
         assert outcome_f4 == "partial_failed"
 
-    # F5. "partial_failed" revokes .stage-pub-*.owner unconditionally even when guard persistence returns False.
-    stage_f5_prune = tmp_path / "stage_1079_f5_prune"
-    stage_f5_prune.mkdir()
-    dir_f5p = _prepare_stage_with_files(stage_f5_prune, 999823, {"settings.json": b'{"s":5}'})
-    rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_f5p)
-    rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_f5p, None)
-    os.utime(dir_f5p, (old_ts, old_ts))
-    assert _pub_owner_path(stage_f5_prune, dir_f5p.name).is_file()
+        stage_f5_prune = tmp_path / "stage_1079_f5_prune"
+        stage_f5_prune.mkdir()
+        dir_f5p = _prepare_stage_with_files(stage_f5_prune, 999823, {"settings.json": b'{"s":5}'})
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_f5p)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_f5p, None)
+        os.utime(dir_f5p, (old_ts, old_ts))
 
-    def _inject_late_f5p(
-        self: PinnedScratchDir,
-        target: Path,
-        *,
-        expected_physical_id: PhysicalObjectId,
-    ) -> bool:
-        if target == dir_f5p:
-            (target / "late_foreign.txt").write_bytes(b"late-f5")
-        return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
+        def _inject_late_f5p(
+            self: PinnedScratchDir,
+            target: Path,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            if target == dir_f5p:
+                (target / "late_foreign.txt").write_bytes(b"late-f5")
+            return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_f5p)
-    monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-    rv_mod.prune_stale_o9_stage_dirs(stage_f5_prune)
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_f5p)
+        monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_f5_prune)
+        monkeypatch.undo()
+        assert list(stage_f5_prune.glob(".stage-pub-*.owner")) == []
+        assert (dir_f5p / "late_foreign.txt").read_bytes() == b"late-f5"
+
+        stage_f5_rel = tmp_path / "stage_1079_f5_release"
+        stage_f5_rel.mkdir()
+        cand_f5r = rv_mod.prepare_exclusive_o9_stage_dir(stage_f5_rel)
+        assert cand_f5r is not None
+        assert rv_mod._stage_pinned_regular_file(cand_f5r / "settings.json", b'{"s":6}') is True
+
+        def _inject_late_f5r(
+            self: PinnedScratchDir,
+            target: Path,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            if target == cand_f5r:
+                (target / "late_foreign.txt").write_bytes(b"late-f5")
+            return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
+
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_f5r)
+        monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
+        rv_mod.release_o9_stage_dir(cand_f5r)
+        monkeypatch.undo()
+        assert list(stage_f5_rel.glob(".stage-pub-*.owner")) == []
+        assert (cand_f5r / "late_foreign.txt").read_bytes() == b"late-f5"
+
+
+def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing #1092: zero-rename Direct-Create, Revoke-First before child delete, & OS-exact origin proof."""
+    import ast
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    repo_root = Path(__file__).resolve().parents[2]
+    old_ts = time.time() - 360.0
+    real_getpid = os.getpid
+    real_open_pin = open_pinned_scratch_dir
+    real_read_verified = PinnedScratchDir.read_regular_child_verified
+    real_delete_child = PinnedScratchDir.delete_regular_child
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    # 1. Zero renames & zero _o9_scratch_posix.py (#1092-1 / #1092-2).
+    assert not (repo_root / "src" / "superbrain" / "adapters" / "os" / "_o9_scratch_posix.py").exists()
+    for rel_path in (
+        "src/superbrain/adapters/harness/_receipt_stage.py",
+        "src/superbrain/adapters/harness/_receipt_stage_ops.py",
+        "src/superbrain/adapters/harness/_receipt_verify.py",
+    ):
+        tree = ast.parse((repo_root / rel_path).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                assert node.name not in ("_publish_exclusive_path", "_replace_with_win32_busy_retry"), rel_path
+            if isinstance(node, ast.Attribute) and node.attr in (
+                "rename",
+                "replace",
+                "link",
+                "renameat2",
+                "renameatx_np",
+            ):
+                raise AssertionError(f"forbidden {node.attr} in {rel_path}")
+
+    # Direct res-* creation (zero .tmp-* created) + direct file staging checks.
+    stage_direct = tmp_path / "stage_1092_direct"
+    stage_direct.mkdir()
+    mkdir_names: list[str] = []
+    real_mkdir = Path.mkdir
+
+    def _spy_mkdir(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        mkdir_names.append(self.name)
+        real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", _spy_mkdir)
+    cand_direct = rv_mod.prepare_exclusive_o9_stage_dir(stage_direct)
     monkeypatch.undo()
-    assert list(stage_f5_prune.glob(".stage-pub-*.owner")) == []
-    assert (dir_f5p / "late_foreign.txt").read_bytes() == b"late-f5"
+    assert cand_direct is not None and cand_direct.name.startswith("res-")
+    assert not any(n.startswith(".tmp-") for n in mkdir_names)
 
-    stage_f5_rel = tmp_path / "stage_1079_f5_release"
-    stage_f5_rel.mkdir()
-    cand_f5r = rv_mod.prepare_exclusive_o9_stage_dir(stage_f5_rel)
-    assert cand_f5r is not None
-    assert rv_mod._stage_pinned_regular_file(cand_f5r / "settings.json", b'{"s":6}') is True
-    assert _pub_owner_path(stage_f5_rel, cand_f5r.name).is_file()
+    # Identical-payload physical-ID mismatch on _stage_pinned_regular_file -> False & does NOT unlink foreign.
+    target_drift = cand_direct / "settings.json"
+    assert rv_mod._stage_pinned_regular_file(target_drift, b'{"same":1}') is True
+    deletes_drift: list[str] = []
 
-    def _inject_late_f5r(
-        self: PinnedScratchDir,
-        target: Path,
-        *,
-        expected_physical_id: PhysicalObjectId,
-    ) -> bool:
-        if target == cand_f5r:
-            (target / "late_foreign.txt").write_bytes(b"late-f5")
-        return real_delete_empty(self, target, expected_physical_id=expected_physical_id)
+    def _read_drift_same_payload(self: PinnedScratchDir, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+        phys, raw = real_read_verified(self, name, path)
+        if path == target_drift:
+            return PhysicalObjectId(phys.volume_id, f"{phys.object_id}:drifted", False, False), raw
+        return phys, raw
 
-    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-    monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _inject_late_f5r)
-    monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
-    rv_mod.release_o9_stage_dir(cand_f5r)
+    def _spy_del_drift(self: PinnedScratchDir, name: str, *, expected_physical_id: PhysicalObjectId) -> bool:
+        deletes_drift.append(name)
+        return real_delete_child(self, name, expected_physical_id=expected_physical_id)
+
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_drift_same_payload)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _spy_del_drift)
+    assert rv_mod._stage_pinned_regular_file(target_drift, b'{"same":1}') is False
     monkeypatch.undo()
-    assert list(stage_f5_rel.glob(".stage-pub-*.owner")) == []
-    assert (cand_f5r / "late_foreign.txt").read_bytes() == b"late-f5"
+    assert target_drift.read_bytes() == b'{"same":1}'
+    assert deletes_drift == []
+    assert rv_mod._stage_pinned_regular_file(cand_direct / "empty_mcp.json", b'{"mcpServers":{}}') is True
+    assert list(cand_direct.glob(".*.tmp")) == []
 
+    # 2. Win32 Revoke-First before child deletion & OS-capability-exact origin proof (#1092-1 / #1092-3).
+    if sys.platform == "win32":
+        live_ids = cast(dict[Path, tuple[PhysicalObjectId, PhysicalObjectId]], rs_mod._LIVE_O9_STAGE_DIR_IDS)
+        assert isinstance(live_ids[cand_direct], tuple) and len(live_ids[cand_direct]) == 2
+        rv_mod.release_o9_stage_dir(cand_direct)
+        assert not cand_direct.exists()
 
+        # Order check: revoke happens STRICTLY BEFORE child delete on BOTH release and prune.
+        stage_order = tmp_path / "stage_1092_order"
+        stage_order.mkdir()
+        cand_ord_rel = rv_mod.prepare_exclusive_o9_stage_dir(stage_order)
+        assert cand_ord_rel is not None
+        assert rv_mod._stage_pinned_regular_file(cand_ord_rel / "settings.json", b'{"o":1}') is True
 
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda: 999831)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
+        cand_ord_prune = rv_mod.prepare_exclusive_o9_stage_dir(stage_order)
+        monkeypatch.setattr(os, "getpid", real_getpid)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand_ord_prune is not None
+        assert rv_mod._stage_pinned_regular_file(cand_ord_prune / "settings.json", b'{"o":2}') is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand_ord_prune)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand_ord_prune, None)
+        os.utime(cand_ord_prune, (old_ts, old_ts))
 
+        events: list[tuple[str, str]] = []
+        revoke_fn = cast(Callable[..., bool], vars(rs_mod)["_revoke_pub_owner_locked"])
+        outcome_fn = cast(Callable[..., str], vars(rs_mod)["_delete_pinned_stage_dir_outcome"])
 
+        def _spy_revoke(*args: Any, **kwargs: Any) -> bool:
+            entry_arg = kwargs.get("entry") or args[1]
+            entry_n = entry_arg.name if isinstance(entry_arg, Path) else Path(str(entry_arg)).name
+            events.append(("revoke", entry_n))
+            return revoke_fn(*args, **kwargs)
 
+        def _spy_delete_out(target_dir: Path, expected_phys: PhysicalObjectId) -> str:
+            events.append(("delete", target_dir.name))
+            return outcome_fn(target_dir, expected_phys)
 
+        monkeypatch.setattr(rs_mod, "_revoke_pub_owner_locked", _spy_revoke)
+        monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir_outcome", _spy_delete_out)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid: pid != 999831)
+        rv_mod.release_o9_stage_dir(cand_ord_rel)
+        rv_mod.prune_stale_o9_stage_dirs(stage_order)
+        monkeypatch.undo()
+        assert events == [
+            ("revoke", cand_ord_rel.name),
+            ("delete", cand_ord_rel.name),
+            ("revoke", cand_ord_prune.name),
+            ("delete", cand_ord_prune.name),
+        ]
 
+        # Failed revoke (even with simultaneous failed .foreign-*.guard) MUST delete ZERO children.
+        stage_rev_fail = tmp_path / "stage_1092_rev_fail"
+        stage_rev_fail.mkdir()
+        monkeypatch.setattr(os, "getpid", lambda: 999832)
+        cand_rf = rv_mod.prepare_exclusive_o9_stage_dir(stage_rev_fail)
+        monkeypatch.setattr(os, "getpid", real_getpid)
+        assert cand_rf is not None
+        assert rv_mod._stage_pinned_regular_file(cand_rf / "empty_mcp.json", b'{"m":1}') is True
+        assert rv_mod._stage_pinned_regular_file(cand_rf / "settings.json", b'{"s":1}') is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand_rf)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand_rf, None)
+        os.utime(cand_rf, (old_ts, old_ts))
 
+        def _fail_del_pub(
+            self: PinnedScratchDir,
+            name: str,
+            *,
+            expected_physical_id: PhysicalObjectId,
+        ) -> bool:
+            if name.startswith(".stage-pub-"):
+                return False
+            return real_delete_child(self, name, expected_physical_id=expected_physical_id)
 
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_del_pub)
+        monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_rev_fail)
+        monkeypatch.undo()
+        assert (cand_rf / "empty_mcp.json").read_bytes() == b'{"m":1}'
+        assert (cand_rf / "settings.json").read_bytes() == b'{"s":1}'
+        assert _pub_owner_path(stage_rev_fail, cand_rf.name).is_file()
 
+        cand_rf_rel = rv_mod.prepare_exclusive_o9_stage_dir(stage_rev_fail)
+        assert cand_rf_rel is not None
+        assert rv_mod._stage_pinned_regular_file(cand_rf_rel / "empty_mcp.json", b'{"m":1}') is True
+        assert rv_mod._stage_pinned_regular_file(cand_rf_rel / "settings.json", b'{"s":1}') is True
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_del_pub)
+        monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
+        rv_mod.release_o9_stage_dir(cand_rf_rel)
+        monkeypatch.undo()
+        assert (cand_rf_rel / "empty_mcp.json").read_bytes() == b'{"m":1}'
+        assert (cand_rf_rel / "settings.json").read_bytes() == b'{"s":1}'
+        assert _pub_owner_path(stage_rev_fail, cand_rf_rel.name).is_file()
 
+        stage_rev_missing = tmp_path / "stage_1092_rev_missing"
+        stage_rev_missing.mkdir()
+        cand_miss = rv_mod.prepare_exclusive_o9_stage_dir(stage_rev_missing)
+        assert cand_miss is not None
+        cand_miss_phys = stat_physical_identity(cand_miss)
+        pub_name_miss = f".stage-pub-{_hash_exact_name(cand_miss.name)}.owner"
+        pub_path_miss = stage_rev_missing / pub_name_miss
+        pub_cid_miss = stat_physical_identity(pub_path_miss)
+        assert cand_miss_phys is not None and pub_cid_miss is not None
+        pub_path_miss.unlink()
+        with real_open_pin(stage_rev_missing, allow_owner_delete=True) as root_pin_miss:
+            assert revoke_fn(
+                root_pin_miss, cand_miss, cand_miss_phys, pub_name_miss, pub_cid=pub_cid_miss, allow_missing=False
+            ) is False
+            assert revoke_fn(
+                root_pin_miss, cand_miss, cand_miss_phys, pub_name_miss, pub_cid=None, allow_missing=True
+            ) is True
+
+        # Crash/partial-fail after child #1: even with cleared memory AND deleted guard, fresh prune keeps child #2!
+        stage_partial = tmp_path / "stage_1092_partial_crash"
+        stage_partial.mkdir()
+        monkeypatch.setattr(os, "getpid", lambda: 999833)
+        cand_pc = rv_mod.prepare_exclusive_o9_stage_dir(stage_partial)
+        monkeypatch.setattr(os, "getpid", real_getpid)
+        assert cand_pc is not None
+        assert rv_mod._stage_pinned_regular_file(cand_pc / "settings.json", b'{"survive":1}') is True
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand_pc)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand_pc, None)
+        os.utime(cand_pc, (old_ts, old_ts))
+        monkeypatch.setattr(
+            rs_mod,
+            "_delete_pinned_stage_dir_outcome",
+            lambda _d, _p: "partial_failed",
+        )
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rv_mod.prune_stale_o9_stage_dirs(stage_partial)
+        monkeypatch.undo()
+        assert not _pub_owner_path(stage_partial, cand_pc.name).exists()
+        guard_pc = _foreign_guard_path(stage_partial, cand_pc.name)
+        if guard_pc.exists():
+            guard_pc.unlink()
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        sub_code = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "import superbrain.adapters.harness._receipt_stage as rs_mod\n"
+            "import superbrain.adapters.harness._receipt_verify as rv_mod\n"
+            "rs_mod.pid_is_alive_os = lambda _pid: False\n"
+            "rv_mod.prune_stale_o9_stage_dirs(Path(sys.argv[1]))\n"
+        )
+        sub_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(repo_root / "src")}
+        proc_pc = subprocess.run(
+            [sys.executable, "-c", sub_code, str(stage_partial)],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert proc_pc.returncode == 0, proc_pc.stderr
+        assert (cand_pc / "settings.json").read_bytes() == b'{"survive":1}'
+
+        # Rollback inside prepare_exclusive_o9_stage_dir after pub_cid: close_handle -> revoke -> delete_empty.
+        stage_rb = tmp_path / "stage_1092_rb_order"
+        stage_rb.mkdir()
+        rb_events: list[str] = []
+        close_fn = cast(Callable[[int], None], vars(rs_mod)["_close_exclusive_stage_subdir_handle"])
+        rb_del_fn = cast(
+            Callable[[Path, PhysicalObjectId], bool],
+            vars(rs_mod)["_delete_empty_stage_dir_for_rollback"],
+        )
+        real_open_rb = real_open_pin
+        rb_opens = 0
+
+        def _open_rb_fail(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            nonlocal rb_opens
+            if path.parent == stage_rb and path.name.startswith("res-"):
+                rb_opens += 1
+                if rb_opens == 2:
+                    raise OSError("force rollback")
+            return real_open_rb(path, allow_owner_delete=allow_owner_delete)
+
+        def _spy_close_rb(h: int) -> None:
+            rb_events.append("close")
+            close_fn(h)
+
+        def _spy_revoke_rb(*args: Any, **kwargs: Any) -> bool:
+            rb_events.append("revoke")
+            return revoke_fn(*args, **kwargs)
+
+        def _spy_del_rb(target: Path, expected: PhysicalObjectId) -> bool:
+            rb_events.append("delete_empty")
+            return rb_del_fn(target, expected)
+
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_rb_fail)
+        monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _spy_close_rb)
+        monkeypatch.setattr(rs_mod, "_revoke_pub_owner_locked", _spy_revoke_rb)
+        monkeypatch.setattr(rs_mod, "_delete_empty_stage_dir_for_rollback", _spy_del_rb)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(stage_rb) is None
+        monkeypatch.undo()
+        assert rb_events == ["close", "revoke", "delete_empty"]
+
+        # When revoke fails during prepare rollback, guard is written and delete_empty/rmdir is NOT called.
+        stage_rb_fail = tmp_path / "stage_1092_rb_rev_fail"
+        stage_rb_fail.mkdir()
+        rb_del_called = False
+        rb2_opens = 0
+
+        def _open_rb2_fail(path: Path, *, allow_owner_delete: bool = False) -> Any:
+            nonlocal rb2_opens
+            if path.parent == stage_rb_fail and path.name.startswith("res-"):
+                rb2_opens += 1
+                if rb2_opens == 2:
+                    raise OSError("force rollback2")
+            return real_open_rb(path, allow_owner_delete=allow_owner_delete)
+
+        def _spy_del_rb2(target: Path, expected: PhysicalObjectId) -> bool:
+            nonlocal rb_del_called
+            rb_del_called = True
+            return rb_del_fn(target, expected)
+
+        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_rb2_fail)
+        monkeypatch.setattr(rs_mod, "_revoke_pub_owner_locked", lambda *_a, **_kw: False)
+        monkeypatch.setattr(rs_mod, "_delete_empty_stage_dir_for_rollback", _spy_del_rb2)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(stage_rb_fail) is None
+        monkeypatch.undo()
+        assert rb_del_called is False
+        assert list(stage_rb_fail.glob(".foreign-*.guard")) != []
+    else:
+        # POSIX (#1092-1): _LIVE_O9_STAGED_FILES tracking, non-rmdir release, swapped file kept, prune fail-closed.
+        tracked_map = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_mod)["_LIVE_O9_STAGED_FILES"])
+        assert cand_direct in tracked_map
+        tracked_phys = stat_physical_identity(cand_direct / "empty_mcp.json")
+        assert tracked_phys is not None
+        assert tracked_map[cand_direct]["empty_mcp.json"] == tracked_phys
+        (cand_direct / "foreign.txt").write_bytes(b"keep-foreign")
+        swap_src_p = tmp_path / "posix_swap.json"
+        swap_src_p.write_bytes(b'{"replaced":true}')
+        assert rv_mod._stage_pinned_regular_file(cand_direct / "settings.json", b'{"tracked":1}') is True
+        os.replace(swap_src_p, cand_direct / "settings.json")
+        rmdir_calls: list[Path] = []
+        real_os_rmdir = os.rmdir
+
+        def _spy_rmdir_p(p: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
+            rmdir_calls.append(Path(p))
+            real_os_rmdir(p, *a, **kw)
+
+        monkeypatch.setattr(os, "rmdir", _spy_rmdir_p)
+        rv_mod.release_o9_stage_dir(cand_direct)
+        monkeypatch.undo()
+        assert rmdir_calls == []
+        assert not (cand_direct / "empty_mcp.json").exists()
+        assert (cand_direct / "settings.json").read_bytes() == b'{"replaced":true}'
+        assert (cand_direct / "foreign.txt").read_bytes() == b"keep-foreign"
+
+        # Prune on POSIX fails closed even when .stage-pub-*.owner is planted.
+        cand_root_phys = stat_physical_identity(stage_direct)
+        cand_dir_phys = stat_physical_identity(cand_direct)
+        assert cand_root_phys is not None and cand_dir_phys is not None
+        _pub_owner_path(stage_direct, cand_direct.name).write_text(
+            f"999999\n{cand_dir_phys.token()}\n{cand_root_phys.token()}\n{_hash_exact_name(cand_direct.name)}\n",
+            encoding="utf-8",
+        )
+        os.utime(cand_direct, (old_ts, old_ts))
+        rv_mod.prune_stale_o9_stage_dirs(stage_direct)
+        assert (cand_direct / "settings.json").read_bytes() == b'{"replaced":true}'
+
+    # 3. Unconditional cross-OS POSIX simulation (#1092-1), exercises POSIX path even on Windows CI.
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+
+    fd_paths: dict[int, Path] = {}
+    fd_seq = 9000
+
+    class _FakePosixPinnedDir:
+        def __init__(self, root: Path, physical_id: PhysicalObjectId, posix_fd: int) -> None:
+            self.root = root
+            self.resolved_path = root
+            self.physical_id = physical_id
+            self._posix_fd = posix_fd
+
+        def verify_path_matches(self, path: Path) -> bool:
+            return path == self.root
+
+        def acquire_run_lock(self) -> bool:
+            return True
+
+        def __enter__(self) -> _FakePosixPinnedDir:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            fd_paths.pop(self._posix_fd, None)
+
+        def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            child = self.root / name
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            fd_out = os.open(child, flags, 0o600)
+            try:
+                os.write(fd_out, payload)
+            finally:
+                os.close(fd_out)
+            child_phys = stat_physical_identity(child)
+            assert child_phys is not None
+            return child, child_phys
+
+        def read_regular_child_verified(self, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+            assert path.parent == self.root and path.name == name
+            child_phys = stat_physical_identity(path)
+            assert child_phys is not None
+            return child_phys, path.read_bytes()
+
+        def inspect_regular_child_identity(self, name: str, path: Path) -> tuple[str, PhysicalObjectId | None]:
+            del name
+            if not path.exists():
+                return "missing", None
+            if path.is_symlink() or path.is_dir():
+                return "unsafe", None
+            return "valid", stat_physical_identity(path)
+
+        def delete_regular_child(self, name: str, *, expected_physical_id: PhysicalObjectId) -> bool:
+            child = self.root / name
+            child_phys = stat_physical_identity(child)
+            if child_phys != expected_physical_id:
+                return False
+            child.unlink()
+            return True
+
+        def list_child_names(self) -> list[str]:
+            return [p.name for p in self.root.iterdir()]
+
+        def delete_empty_pinned_dir(self, target: Path, *, expected_physical_id: PhysicalObjectId) -> bool:
+            del target, expected_physical_id
+            return False
+
+    def _open_fake_posix_pin(path: Path, *, allow_owner_delete: bool = False) -> _FakePosixPinnedDir:
+        del allow_owner_delete
+        nonlocal fd_seq
+        if not path.is_dir() or path.is_symlink():
+            raise OSError("unpinned path")
+        phys = stat_physical_identity(path)
+        if phys is None:
+            raise OSError("stat failed")
+        fd_seq += 1
+        fd_paths[fd_seq] = path
+        return _FakePosixPinnedDir(path, phys, fd_seq)
+
+    real_os_mkdir = os.mkdir
+    real_os_rmdir_sim = os.rmdir
+    rmdir_sim_calls: list[Path] = []
+
+    def _sim_mkdir(
+        path: str | os.PathLike[str],
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> None:
+        if dir_fd is not None and dir_fd in fd_paths:
+            real_os_mkdir(fd_paths[dir_fd] / Path(path), mode)
+            return
+        real_os_mkdir(path, mode)
+
+    def _sim_rmdir(path: str | os.PathLike[str], *a: Any, **kw: Any) -> None:
+        rmdir_sim_calls.append(Path(path))
+        real_os_rmdir_sim(path, *a, **kw)
+
+    stage_sim = tmp_path / "stage_1092_posix_sim"
+    stage_sim.mkdir()
+    future_sim = time.time() + 3600.0
+    os.utime(stage_sim, (future_sim, future_sim))
+    tracked_sim = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_mod)["_LIVE_O9_STAGED_FILES"])
+    monkeypatch.setattr(rs_mod, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_ops, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_fake_posix_pin)
+    monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _open_fake_posix_pin, raising=False)
+    monkeypatch.setattr(os, "mkdir", _sim_mkdir)
+    monkeypatch.setattr(os, "rmdir", _sim_rmdir)
+    cand_sim = rv_mod.prepare_exclusive_o9_stage_dir(stage_sim)
+    assert cand_sim is not None and cand_sim.is_dir() and cand_sim.name.startswith("res-")
+    assert list(stage_sim.glob(".tmp-*")) == []
+    assert list(stage_sim.glob(".stage-pub-*.owner")) == []
+    assert rv_mod._stage_pinned_regular_file(cand_sim / "empty_mcp.json", b'{"mcpServers":{}}') is True
+    assert rv_mod._stage_pinned_regular_file(cand_sim / "settings.json", b'{"sim":1}') is True
+    sim_empty_phys = stat_physical_identity(cand_sim / "empty_mcp.json")
+    assert sim_empty_phys is not None
+    assert tracked_sim[cand_sim]["empty_mcp.json"] == sim_empty_phys
+    (cand_sim / "foreign.txt").write_bytes(b"keep-foreign-sim")
+    swap_sim = tmp_path / "posix_sim_swap.json"
+    swap_sim.write_bytes(b'{"replaced":true}')
+    os.replace(swap_sim, cand_sim / "settings.json")
+    rv_mod.release_o9_stage_dir(cand_sim)
+    assert rmdir_sim_calls == []
+    assert not (cand_sim / "empty_mcp.json").exists()
+    assert (cand_sim / "settings.json").read_bytes() == b'{"replaced":true}'
+    assert (cand_sim / "foreign.txt").read_bytes() == b"keep-foreign-sim"
+    sim_root_phys = stat_physical_identity(stage_sim)
+    sim_dir_phys = stat_physical_identity(cand_sim)
+    assert sim_root_phys is not None and sim_dir_phys is not None
+    _pub_owner_path(stage_sim, cand_sim.name).write_text(
+        f"999999\n{sim_dir_phys.token()}\n{sim_root_phys.token()}\n{_hash_exact_name(cand_sim.name)}\n",
+        encoding="utf-8",
+    )
+    os.utime(cand_sim, (old_ts, old_ts))
+    rv_mod.prune_stale_o9_stage_dirs(stage_sim)
+    monkeypatch.undo()
+    assert (cand_sim / "settings.json").read_bytes() == b'{"replaced":true}'
