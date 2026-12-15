@@ -18228,7 +18228,7 @@ def test_o9_stage_closes_1092_direct_create_and_revoke_before_delete(
 
     # 2. Win32 Revoke-First before child deletion & OS-capability-exact origin proof (#1092-1 / #1092-3).
     if sys.platform == "win32":
-        live_ids = cast(dict[Path, tuple[PhysicalObjectId, PhysicalObjectId]], rs_mod._LIVE_O9_STAGE_DIR_IDS)
+        live_ids = rs_mod._LIVE_O9_STAGE_DIR_IDS
         assert isinstance(live_ids[cand_direct], tuple) and len(live_ids[cand_direct]) == 2
         rv_mod.release_o9_stage_dir(cand_direct)
         assert not cand_direct.exists()
