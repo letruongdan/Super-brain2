@@ -54,6 +54,9 @@ from superbrain.adapters.harness._receipt_stage import (
 from superbrain.adapters.harness._receipt_stage import (
     release_o9_stage_dir as release_o9_stage_dir,
 )
+from superbrain.adapters.harness._receipt_stage import (
+    stage_o9_runtime_file as stage_o9_runtime_file,
+)
 from superbrain.adapters.harness._scratch_pin import strict_json_loads
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
@@ -366,8 +369,8 @@ def materialize_o9_runtime_command_argv(
         if stage_dir is None:
             return None
         for idx, filename, payload, prefix in spec.staged_items:
-            target = stage_dir / filename
-            if not _stage_pinned_regular_file(target, payload):
+            target = stage_o9_runtime_file(stage_dir, filename, payload)
+            if target is None:
                 return None
             tokens[idx] = f"{prefix}{target}"
     concrete_argv = tuple(tokens)
@@ -451,5 +454,5 @@ __all__ = [
     "build_default_o9_profile_binding", "materialize_o9_runtime_command_argv",
     "prepare_exclusive_o9_stage_dir", "prune_stale_o9_stage_dirs", "release_o9_stage_dir",
     "resolve_o9_runtime_command_argv", "resolve_pinned_receipt_executable",
-    "verify_o9_runtime_spec", "verify_review_host_receipt",
+    "stage_o9_runtime_file", "verify_o9_runtime_spec", "verify_review_host_receipt",
 ]
