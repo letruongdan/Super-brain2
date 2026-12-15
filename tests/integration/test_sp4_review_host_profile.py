@@ -16154,7 +16154,8 @@ def test_o9_stage_prune_binds_root_and_basename_and_caps_owner_pid_and_observes_
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_orphan)
     monkeypatch.undo()
     assert orphan_tmp is not None and orphan_tmp.is_dir() and orphan_tmp.name.startswith(".tmp-")
-    assert (orphan_tmp / ".owner.pid").is_file()
+    assert not (orphan_tmp / ".owner.pid").exists()
+    assert list(stage_root_orphan.glob(".stage-pub-*.owner")) == []
     (orphan_tmp / "keep_orphan.txt").write_bytes(b"keep-sigkill-tmp")
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
     rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
@@ -16439,11 +16440,13 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _root: None)
     monkeypatch.setattr(os, "replace", _capture_orphan_abort)
     monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", lambda _d, _p: True)
+    owners_before_rt_abort = set(stage_root_roundtrip.glob(".stage-pub-*.owner"))
     with pytest.raises(KeyboardInterrupt):
         rv_mod.prepare_exclusive_o9_stage_dir(stage_root_roundtrip)
     monkeypatch.undo()
     assert orphan_rt is not None and orphan_rt.is_dir() and orphan_rt.name.startswith(".tmp-")
-    assert (orphan_rt / ".owner.pid").is_file()
+    assert not (orphan_rt / ".owner.pid").exists()
+    assert set(stage_root_roundtrip.glob(".stage-pub-*.owner")) == owners_before_rt_abort
     (orphan_rt / "keep_orphan_rt.txt").write_bytes(b"keep-orphan-rt")
     rs_mod._LIVE_O9_STAGE_DIRS.clear()
     rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
