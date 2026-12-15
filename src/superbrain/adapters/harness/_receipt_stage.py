@@ -9,12 +9,18 @@ import weakref
 from pathlib import Path
 
 from superbrain.adapters.harness._receipt_stage_ops import (
+    StageDeleteOutcome,
     _acquire_run_lock_with_retry,
+    _close_exclusive_stage_subdir_handle,
     _create_exclusive_stage_subdir,
-    _delete_pinned_stage_dir_impl,
+    _delete_pinned_stage_dir_outcome_impl,
+    _verify_exclusive_stage_subdir_handle,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
     _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
+)
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _publish_exclusive_path as _publish_exclusive_path,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
     _replace_with_win32_busy_retry as _replace_with_win32_busy_retry,
@@ -182,9 +188,79 @@ def _is_protected_foreign_stage_path_locked(
 
 def _delete_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
     """Delete ``target_dir`` and allowlisted regular child files strictly through handle-pinned primitives."""
-    return _delete_pinned_stage_dir_impl(
+    return (
+        _delete_pinned_stage_dir_outcome_impl(
+            target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES
+        )
+        == "deleted"
+    )
+
+
+_DEFAULT_DELETE_PINNED_STAGE_DIR = _delete_pinned_stage_dir
+
+
+def _delete_pinned_stage_dir_outcome(target_dir: Path, expected_phys: PhysicalObjectId) -> StageDeleteOutcome:
+    """Delete ``target_dir`` and report ``deleted``, ``aborted_untouched``, or ``partial_failed``."""
+    if _delete_pinned_stage_dir is not _DEFAULT_DELETE_PINNED_STAGE_DIR:
+        return "deleted" if _delete_pinned_stage_dir(target_dir, expected_phys) else "aborted_untouched"
+    return _delete_pinned_stage_dir_outcome_impl(
         target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES
     )
+
+
+def _revoke_pub_owner_locked(
+    root_pin: PinnedScratchDir,
+    entry: Path,
+    entry_phys: PhysicalObjectId,
+    pub_name: str,
+    pub_cid: PhysicalObjectId | None = None,
+) -> bool:
+    """Delete ``pub_name`` under ``root_pin`` only after verifying owner bytes match; True if absent/deleted."""
+    pub_path = root_pin.resolved_path / pub_name
+    try:
+        pub_state, cur_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
+        if pub_state == "missing":
+            return True
+        if pub_state != "valid" or cur_cid is None:
+            return False
+        if pub_cid is not None and cur_cid != pub_cid:
+            return False
+        pub_rphys, pub_bytes = root_pin.read_regular_child_verified(pub_name, pub_path, max_bytes=512)
+        if pub_rphys != cur_cid:
+            return False
+        if (
+            _parse_valid_pub_owner_bytes(
+                pub_bytes,
+                expected_dir_token=entry_phys.token(),
+                expected_root_token=root_pin.physical_id.token(),
+                expected_entry_name=entry.name,
+            )
+            is None
+        ):
+            return False
+        return bool(root_pin.delete_regular_child(pub_name, expected_physical_id=cur_cid))
+    except (BrainError, OSError):
+        return False
+
+
+def _pin_empty_cand_matches_locked(
+    root_pin: PinnedScratchDir,
+    stage_root: Path,
+    cand: Path,
+    tmp_phys: PhysicalObjectId,
+    sub_handle: int,
+) -> bool:
+    """Pin ``cand`` and verify empty contents, identity match, and open ``sub_handle`` continuity."""
+    with open_pinned_scratch_dir(cand) as cand_pin:
+        with os.scandir(cand_pin.resolved_path) as it:
+            has_entries = any(True for _ in it)
+        return (
+            cand_pin.physical_id == tmp_phys
+            and cand_pin.verify_path_matches(cand)
+            and root_pin.verify_path_matches(stage_root)
+            and not has_entries
+            and _verify_exclusive_stage_subdir_handle(sub_handle, cand, tmp_phys)
+        )
 
 
 def release_o9_stage_dir(stage_dir: Path) -> None:
@@ -194,39 +270,35 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
         _LIVE_O9_STAGE_DIRS.discard(stage_dir)
         if expected_phys is None:
             return
+        parent_dir = stage_dir.parent
+        pub_name = _pub_owner_marker_name(stage_dir.name)
         if (
             is_reparse_or_symlink(stage_dir)
             or not is_valid_non_symlink_dir(stage_dir)
             or _safe_stat_dir_phys(stage_dir) != expected_phys
-            or not _delete_pinned_stage_dir(stage_dir, expected_phys)
         ):
             _record_foreign_stage_path_locked(stage_dir)
             return
-        parent_dir = stage_dir.parent
+        outcome = _delete_pinned_stage_dir_outcome(stage_dir, expected_phys)
         if not is_valid_non_symlink_dir(parent_dir):
+            if outcome != "deleted":
+                _record_foreign_stage_path_locked(stage_dir)
             return
-        pub_name = _pub_owner_marker_name(stage_dir.name)
-        pub_path = parent_dir / pub_name
         try:
             with open_pinned_scratch_dir(parent_dir) as root_pin:
                 if not root_pin.verify_path_matches(parent_dir):
+                    if outcome != "deleted":
+                        _record_foreign_stage_path_locked(stage_dir)
                     return
-                pub_state, pub_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
-                if pub_state != "valid" or pub_cid is None:
+                if outcome != "deleted":
+                    _record_foreign_stage_path_locked(stage_dir, root_pin=root_pin)
+                    if outcome == "partial_failed":
+                        _revoke_pub_owner_locked(root_pin, stage_dir, expected_phys, pub_name)
                     return
-                pub_rphys, pub_bytes = root_pin.read_regular_child_verified(pub_name, pub_path, max_bytes=512)
-                if (
-                    pub_rphys == pub_cid
-                    and _parse_valid_pub_owner_bytes(
-                        pub_bytes,
-                        expected_dir_token=expected_phys.token(),
-                        expected_root_token=root_pin.physical_id.token(),
-                        expected_entry_name=stage_dir.name,
-                    )
-                    is not None
-                ):
-                    root_pin.delete_regular_child(pub_name, expected_physical_id=pub_cid)
+                _revoke_pub_owner_locked(root_pin, stage_dir, expected_phys, pub_name)
         except (BrainError, OSError):
+            if outcome != "deleted":
+                _record_foreign_stage_path_locked(stage_dir)
             return
 
 
@@ -312,15 +384,18 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
         ):
             continue
-        if (
-            not is_valid_non_symlink_dir(entry)
-            or _safe_stat_dir_phys(entry) != entry_phys
-            or not _delete_pinned_stage_dir(entry, entry_phys)
-        ):
+        if not is_valid_non_symlink_dir(entry) or _safe_stat_dir_phys(entry) != entry_phys:
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue
-        root_pin.delete_regular_child(pub_name, expected_physical_id=pub_cid)
+        outcome = _delete_pinned_stage_dir_outcome(entry, entry_phys)
+        if outcome != "deleted":
+            if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
+                return
+            if outcome == "partial_failed":
+                _revoke_pub_owner_locked(root_pin, entry, entry_phys, pub_name, pub_cid)
+            continue
+        _revoke_pub_owner_locked(root_pin, entry, entry_phys, pub_name, pub_cid)
 
 
 def _prune_stale_o9_stage_dirs_impl_locked(
@@ -380,23 +455,39 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                 root_phys = root_pin.physical_id
                 if root_phys.is_link or not root_phys.is_dir:
                     return None
+                sub_handle: int | None = None
+
+                def _close_sub_handle() -> None:
+                    nonlocal sub_handle
+                    if sub_handle is not None:
+                        cur_h = sub_handle
+                        sub_handle = None
+                        _close_exclusive_stage_subdir_handle(cur_h)
+
                 try:
-                    tmp_phys = _create_exclusive_stage_subdir(root_pin, tmp_cand)
+                    sub_handle, tmp_phys = _create_exclusive_stage_subdir(root_pin, tmp_cand)
                 except (BrainError, OSError):
                     return None
-                if (
-                    _safe_stat_dir_phys(tmp_cand) != tmp_phys
-                    or not is_valid_non_symlink_dir(tmp_cand)
-                ):
-                    _record_foreign_stage_path_locked(tmp_cand, root_pin=root_pin)
-                    return None
                 replaced = False
+                pub_cid: PhysicalObjectId | None = None
+                pub_name = _pub_owner_marker_name(cand.name)
                 try:
+                    if (
+                        _safe_stat_dir_phys(tmp_cand) != tmp_phys
+                        or not is_valid_non_symlink_dir(tmp_cand)
+                        or not _verify_exclusive_stage_subdir_handle(sub_handle, tmp_cand, tmp_phys)
+                    ):
+                        _close_sub_handle()
+                        _record_foreign_stage_path_locked(tmp_cand, root_pin=root_pin)
+                        return None
+
                     def _before_stage_dir_replace() -> bool:
                         if (
-                            not root_pin.verify_path_matches(stage_root)
+                            sub_handle is None
+                            or not root_pin.verify_path_matches(stage_root)
                             or _safe_stat_dir_phys(tmp_cand) != tmp_phys
                             or not is_valid_non_symlink_dir(tmp_cand)
+                            or not _verify_exclusive_stage_subdir_handle(sub_handle, tmp_cand, tmp_phys)
                             or cand.exists()
                             or is_reparse_or_symlink(cand)
                         ):
@@ -405,78 +496,56 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
 
                     _LIVE_O9_STAGE_DIRS.add(cand)
                     _LIVE_O9_STAGE_DIR_IDS[cand] = tmp_phys
-                    replaced = _replace_with_win32_busy_retry(tmp_cand, cand, before_attempt=_before_stage_dir_replace)
+                    replaced = _replace_with_win32_busy_retry(
+                        root_pin, tmp_cand, cand, before_attempt=_before_stage_dir_replace, is_dir=True
+                    )
+                    if not replaced or not is_valid_non_symlink_dir(cand):
+                        raise OSError("stage dir publish failed")
+                    if sub_handle is None or not _pin_empty_cand_matches_locked(
+                        root_pin, stage_root, cand, tmp_phys, sub_handle
+                    ):
+                        raise OSError("stage dir drifted before owner marker")
+                    pub_payload = (
+                        f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode()
+                    )
+                    _, pub_cid = root_pin.create_exclusive_regular_child(pub_name, pub_payload)
+                    if not _pin_empty_cand_matches_locked(
+                        root_pin, stage_root, cand, tmp_phys, sub_handle
+                    ):
+                        raise OSError("stage dir drifted after owner marker")
+                    _close_sub_handle()
+                    _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
                 except BaseException as exc:
+                    _close_sub_handle()
+                    _LIVE_O9_STAGE_DIRS.discard(cand)
+                    _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
                     if not replaced:
-                        _LIVE_O9_STAGE_DIRS.discard(cand)
-                        _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
                         if (
                             is_reparse_or_symlink(tmp_cand)
                             or not is_valid_non_symlink_dir(tmp_cand)
                             or _safe_stat_dir_phys(tmp_cand) != tmp_phys
-                            or not _delete_pinned_stage_dir(tmp_cand, tmp_phys)
+                            or _delete_pinned_stage_dir_outcome(tmp_cand, tmp_phys) != "deleted"
                         ):
                             _record_foreign_stage_path_locked(tmp_cand, root_pin=root_pin)
-                    if isinstance(exc, (BrainError, OSError)):
-                        return None
-                    raise
-                if not replaced or not is_valid_non_symlink_dir(cand):
-                    _LIVE_O9_STAGE_DIRS.discard(cand)
-                    _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-                    _record_foreign_stage_path_locked(cand, root_pin=root_pin)
-                    return None
-                pub_name = _pub_owner_marker_name(cand.name)
-                try:
-                    pub_payload = (
-                        f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode()
-                    )
-                    pub_cid: PhysicalObjectId | None = None
-                    drifted = False
-                    with open_pinned_scratch_dir(cand) as cand_pin:
-                        with os.scandir(cand_pin.resolved_path) as it:
-                            has_entries = any(True for _ in it)
-                        if (
-                            cand_pin.physical_id != tmp_phys
-                            or not cand_pin.verify_path_matches(cand)
-                            or not root_pin.verify_path_matches(stage_root)
-                            or has_entries
-                        ):
-                            drifted = True
-                    if not drifted:
-                        _, pub_cid = root_pin.create_exclusive_regular_child(pub_name, pub_payload)
-                        with open_pinned_scratch_dir(cand) as cand_pin2:
-                            with os.scandir(cand_pin2.resolved_path) as it2:
-                                has_entries2 = any(True for _ in it2)
-                            if (
-                                cand_pin2.physical_id != tmp_phys
-                                or not cand_pin2.verify_path_matches(cand)
-                                or not root_pin.verify_path_matches(stage_root)
-                                or has_entries2
-                            ):
-                                drifted = True
-                    if drifted:
-                        if pub_cid is not None:
-                            root_pin.delete_regular_child(pub_name, expected_physical_id=pub_cid)
-                        _LIVE_O9_STAGE_DIRS.discard(cand)
-                        _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-                        _record_foreign_stage_path_locked(cand, root_pin=root_pin)
-                        return None
-                except BaseException as exc:
-                    _LIVE_O9_STAGE_DIRS.discard(cand)
-                    _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
-                    if (
-                        not is_reparse_or_symlink(cand)
-                        and is_valid_non_symlink_dir(cand)
-                        and _safe_stat_dir_phys(cand) == tmp_phys
-                    ):
-                        if not _delete_pinned_stage_dir(cand, tmp_phys):
-                            _record_foreign_stage_path_locked(cand, root_pin=root_pin)
                     else:
-                        _record_foreign_stage_path_locked(cand, root_pin=root_pin)
+                        revoked = (
+                            True
+                            if pub_cid is None
+                            else _revoke_pub_owner_locked(root_pin, cand, tmp_phys, pub_name, pub_cid)
+                        )
+                        if (
+                            revoked
+                            and not is_reparse_or_symlink(cand)
+                            and is_valid_non_symlink_dir(cand)
+                            and _safe_stat_dir_phys(cand) == tmp_phys
+                        ):
+                            if _delete_pinned_stage_dir_outcome(cand, tmp_phys) != "deleted":
+                                _record_foreign_stage_path_locked(cand, root_pin=root_pin)
+                        else:
+                            _record_foreign_stage_path_locked(cand, root_pin=root_pin)
                     if isinstance(exc, (BrainError, OSError)):
                         return None
                     raise
-                _PROTECTED_FOREIGN_STAGE_PATHS.discard(_norm_stage_path(cand))
         except (BrainError, OSError):
             return None
     return cand

@@ -204,6 +204,18 @@ if sys.platform == "win32":
             )
         )
 
+    def win_clear_delete_on_close(handle: int) -> bool:
+        """Clear ``FILE_DISPOSITION_INFO`` delete flag on an open Win32 handle."""
+        disp = _FileDispositionInfo(0)
+        return bool(
+            _SET_FILE_INFO(
+                wintypes.HANDLE(handle),
+                _FILE_DISPOSITION_INFO,
+                ctypes.byref(disp),
+                ctypes.sizeof(disp),
+            )
+        )
+
     def win_close_handle(handle: int) -> None:
         """Close a raw Win32 handle."""
         _CLOSE_HANDLE(wintypes.HANDLE(handle))
@@ -324,8 +336,12 @@ if sys.platform == "win32":
             win_close_handle(child_h)
             raise
 
-    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
-        """Atomically create an exclusive non-symlink subdirectory under ``dir_handle`` and return its ID."""
+    def win_create_exclusive_subdir_handle(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+    ) -> tuple[int, PhysicalObjectId]:
+        """Atomically create an exclusive non-symlink subdir under ``dir_handle`` and keep its handle open."""
         status, raw_h = nt_open_relative(
             dir_handle,
             name,
@@ -341,9 +357,16 @@ if sys.platform == "win32":
             phys = win_physical_id_or_raise(raw_h, child_path)
             if phys.is_link or not phys.is_dir or not phys.volume_id or not phys.object_id:
                 raise BrainError(ErrorCode.INVALID_INPUT, f"invalid exclusive subdir identity for {name}")
-            return phys
-        finally:
+            return raw_h, phys
+        except BaseException:
             win_close_handle(raw_h)
+            raise
+
+    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
+        """Atomically create an exclusive non-symlink subdirectory under ``dir_handle`` and return its ID."""
+        raw_h, phys = win_create_exclusive_subdir_handle(dir_handle, child_path, name)
+        win_close_handle(raw_h)
+        return phys
 
     def win_delete_verified_regular_children(
         dir_handle: int,
@@ -355,6 +378,7 @@ if sys.platform == "win32":
         if not expected_children:
             return True
         opened_handles: list[int] = []
+        marked_handles: list[int] = []
         try:
             expected_name_set: set[str] = set()
             for name, expected_phys in expected_children:
@@ -384,9 +408,14 @@ if sys.platform == "win32":
                 return False
             for ch in opened_handles:
                 if not win_mark_delete_on_close(ch):
+                    for mh in marked_handles:
+                        win_clear_delete_on_close(mh)
                     return False
+                marked_handles.append(ch)
             return True
         except (BrainError, OSError):
+            for mh in marked_handles:
+                win_clear_delete_on_close(mh)
             return False
         finally:
             for ch in opened_handles:
@@ -421,6 +450,10 @@ else:
         return stat_physical_identity(target)
 
     def win_mark_delete_on_close(handle: int) -> bool:
+        return False
+
+    def win_clear_delete_on_close(handle: int) -> bool:
+        del handle
         return False
 
     def win_close_handle(handle: int) -> None:
@@ -460,6 +493,14 @@ else:
     ) -> tuple[int, PhysicalObjectId]:
         raise RuntimeError("win32 only")
 
+    def win_create_exclusive_subdir_handle(
+        dir_handle: int,
+        child_path: Path,
+        name: str,
+    ) -> tuple[int, PhysicalObjectId]:
+        del dir_handle, child_path, name
+        raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
+
     def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
         del dir_handle, child_path, name
         raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
@@ -493,9 +534,11 @@ __all__ = [
     "NT_TEMP_RW_ACCESS",
     "USE_WIN32_HANDLES",
     "nt_open_relative",
+    "win_clear_delete_on_close",
     "win_close_handle",
     "win_create_exclusive_regular_file",
     "win_create_exclusive_subdir",
+    "win_create_exclusive_subdir_handle",
     "win_delete_verified_regular_children",
     "win_get_osfhandle",
     "win_mark_delete_on_close",
