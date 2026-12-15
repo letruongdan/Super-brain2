@@ -16543,13 +16543,8 @@ def test_o9_stage_prune_rejects_published_moved_to_original_tmp_and_accepts_lega
     assert captured_tmp2 is not None and captured_tmp2.name.startswith(".tmp-")
     rs_mod._LIVE_O9_STAGE_DIRS.discard(published_cand2)
     rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(published_cand2, None)
+    assert not (published_cand2 / ".owner.pid").exists()
     both_nonce = b"b" * 32
-    both_owner_lines = (published_cand2 / ".owner.pid").read_text(encoding="utf-8").splitlines()
-    if len(both_owner_lines) >= 5:
-        (published_cand2 / ".owner.pid").write_text(
-            "\n".join([*both_owner_lines[:5], digest_bytes(both_nonce)]) + "\n",
-            encoding="utf-8",
-        )
     (published_cand2 / ".prepublish").write_bytes(both_nonce)
     (published_cand2 / "keep_both_markers.txt").write_bytes(b"keep-both-markers")
     shutil.move(str(published_cand2), str(captured_tmp2))
