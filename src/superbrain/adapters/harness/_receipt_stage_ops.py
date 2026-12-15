@@ -1,13 +1,9 @@
-"""Low-level pinned stage file/subdirectory OS operations for O9 host profiles."""
+"""Low-level pinned stage file/directory OS operations for O9 host profiles."""
 
 from __future__ import annotations
 
 import os
-import secrets
-import stat
-import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -24,17 +20,12 @@ from superbrain.adapters.harness._scratch_win32 import (
     win_delete_verified_regular_children,
     win_physical_id_or_raise,
 )
-from superbrain.adapters.os._o9_scratch_posix import (
-    posix_create_exclusive_subdir_fd,
-    posix_rename_no_overwrite,
-)
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PhysicalObjectId
 
-StageDeleteOutcome = Literal["deleted", "aborted_untouched", "partial_failed"]
-
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
+StageDeleteOutcome = Literal["deleted", "aborted_untouched", "partial_failed"]
 
 
 def _acquire_run_lock_with_retry(root_pin: PinnedScratchDir) -> bool:
@@ -58,46 +49,6 @@ def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
     return is_valid_non_symlink_dir(stage_dir)
 
 
-def _publish_exclusive_path(
-    parent_pin: PinnedScratchDir,
-    src: Path,
-    dst: Path,
-    *,
-    is_dir: bool = False,
-) -> None:
-    """Atomically publish ``src`` -> ``dst`` inside ``parent_pin`` without overwriting existing targets."""
-    del is_dir
-    if sys.platform == "win32":
-        os.rename(src, dst)
-        return
-    parent_fd = parent_pin._posix_fd
-    if parent_fd is None:
-        raise BrainError(ErrorCode.INVALID_INPUT, "missing pinned posix dir fd for publish")
-    posix_rename_no_overwrite(parent_fd, src.name, dst.name)
-
-
-def _replace_with_win32_busy_retry(
-    parent_pin: PinnedScratchDir,
-    src: Path,
-    dst: Path,
-    *,
-    before_attempt: Callable[[], bool],
-    is_dir: bool = False,
-) -> bool:
-    """Publish ``src`` -> ``dst`` without overwrite, retrying transient WinError 32/5; return True iff renamed."""
-    for attempt in range(len(_WIN32_BUSY_RETRY_DELAYS) + 1):
-        if not before_attempt():
-            return False
-        try:
-            _publish_exclusive_path(parent_pin, src, dst, is_dir=is_dir)
-            return True
-        except OSError as exc:
-            if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(_WIN32_BUSY_RETRY_DELAYS):
-                raise
-            time.sleep(_WIN32_BUSY_RETRY_DELAYS[attempt])
-    return False
-
-
 def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path) -> bytes | None:
     """Inspect and read an existing regular child inside ``parent_pin``; raise OSError if unsafe."""
     state, cid = parent_pin.inspect_regular_child_identity(target_path.name, target_path)
@@ -111,103 +62,66 @@ def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path)
     return cur_bytes
 
 
-def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
+def _stage_pinned_regular_file_impl(
+    target_path: Path,
+    payload: bytes,
+) -> tuple[bool, PhysicalObjectId | None]:
+    """Create ``target_path`` exclusively in-place (zero temp/rename) and verify physical ID + digest."""
     if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
-        return False
-    tmp_name = f".{target_path.name}.{secrets.token_hex(6)}.tmp"
+        return False, None
     try:
         with open_pinned_scratch_dir(target_path.parent) as parent_pin:
             if not parent_pin.verify_path_matches(target_path.parent) or is_reparse_or_symlink(target_path):
-                return False
+                return False, None
             cur_bytes = _read_existing_staged_child(parent_pin, target_path)
             if cur_bytes is not None:
-                return cur_bytes == payload
-            tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
-            replaced = False
-            skipped_valid = False
-            try:
-                def _before_stage_replace() -> bool:
-                    nonlocal skipped_valid
-                    if (
-                        not parent_pin.verify_path_matches(target_path.parent)
-                        or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
-                        or is_reparse_or_symlink(target_path)
-                    ):
-                        raise OSError("unsafe staging source or target before atomic replace")
-                    existing = _read_existing_staged_child(parent_pin, target_path)
-                    if existing is not None:
-                        if existing == payload:
-                            skipped_valid = True
-                            return False
-                        raise OSError("staged file already exists with mismatched payload")
-                    return True
-
-                replaced = _replace_with_win32_busy_retry(
-                    parent_pin,
-                    tmp_path,
-                    parent_pin.resolved_path / target_path.name,
-                    before_attempt=_before_stage_replace,
-                    is_dir=False,
-                )
-            except BaseException:
-                if not replaced:
-                    parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-                raise
-            if not replaced and skipped_valid:
-                parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-            verified_bytes = _read_existing_staged_child(parent_pin, target_path)
-            return verified_bytes is not None and digest_bytes(verified_bytes) == digest_bytes(payload)
+                return cur_bytes == payload, None
+            _, created_phys = parent_pin.create_exclusive_regular_child(target_path.name, payload)
+            r_phys, verified_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
+            if r_phys != created_phys or digest_bytes(verified_bytes) != digest_bytes(payload):
+                if r_phys == created_phys:
+                    parent_pin.delete_regular_child(target_path.name, expected_physical_id=created_phys)
+                return False, None
+            return True, created_phys
     except (BrainError, OSError):
-        return False
+        return False, None
+
+
+def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
+    """Create ``target_path`` exclusively in-place and return True iff verified."""
+    ok, _ = _stage_pinned_regular_file_impl(target_path, payload)
+    return ok
 
 
 def _create_exclusive_stage_subdir(
     root_pin: PinnedScratchDir,
-    tmp_cand: Path,
+    cand: Path,
 ) -> tuple[int, PhysicalObjectId]:
-    """Atomically create an exclusive private subdir under ``root_pin``, keeping its handle/fd open."""
-    if USE_WIN32_HANDLES:
-        if root_pin._win_handle is None:
-            raise BrainError(ErrorCode.INVALID_INPUT, "missing win32 root handle")
-        return win_create_exclusive_subdir_handle(root_pin._win_handle, tmp_cand, tmp_cand.name)
-    if sys.platform == "win32" or root_pin._posix_fd is None:
-        raise BrainError(ErrorCode.INVALID_INPUT, "missing posix root fd")
-    return posix_create_exclusive_subdir_fd(root_pin._posix_fd, tmp_cand)
+    """Atomically create an exclusive private Win32 subdir under ``root_pin``, keeping its handle open."""
+    if not USE_WIN32_HANDLES or root_pin._win_handle is None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "missing win32 root handle")
+    return win_create_exclusive_subdir_handle(root_pin._win_handle, cand, cand.name)
 
 
 def _verify_exclusive_stage_subdir_handle(
-    handle_or_fd: int,
+    handle: int,
     target_path: Path,
     expected_phys: PhysicalObjectId,
 ) -> bool:
-    """Verify an already-open stage subdir handle/fd still resolves to ``expected_phys``."""
-    if USE_WIN32_HANDLES:
-        try:
-            cur = win_physical_id_or_raise(handle_or_fd, target_path)
-        except (BrainError, OSError):
-            return False
-        return (not cur.is_link) and cur.is_dir and cur == expected_phys
-    if sys.platform == "win32":
+    """Verify an already-open Win32 stage subdir handle still resolves to ``expected_phys``."""
+    if not USE_WIN32_HANDLES:
         return False
     try:
-        st = os.fstat(handle_or_fd)
-    except OSError:
+        cur = win_physical_id_or_raise(handle, target_path)
+    except (BrainError, OSError):
         return False
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_ino <= 0:
-        return False
-    cur = PhysicalObjectId(f"dev:{st.st_dev}", f"ino:{st.st_ino}", False, True)
-    return cur == expected_phys
+    return (not cur.is_link) and cur.is_dir and cur == expected_phys
 
 
-def _close_exclusive_stage_subdir_handle(handle_or_fd: int) -> None:
-    """Close the Win32 handle or POSIX fd returned by ``_create_exclusive_stage_subdir``."""
+def _close_exclusive_stage_subdir_handle(handle: int) -> None:
+    """Close the Win32 handle returned by ``_create_exclusive_stage_subdir``."""
     if USE_WIN32_HANDLES:
-        win_close_handle(handle_or_fd)
-        return
-    try:
-        os.close(handle_or_fd)
-    except OSError:
-        pass
+        win_close_handle(handle)
 
 
 def _delete_empty_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:

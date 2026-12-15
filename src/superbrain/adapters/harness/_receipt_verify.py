@@ -40,9 +40,6 @@ from superbrain.adapters.harness._receipt_stage import (
     _prune_stale_o9_stage_dirs_locked as _prune_stale_o9_stage_dirs_locked,
 )
 from superbrain.adapters.harness._receipt_stage import (
-    _replace_with_win32_busy_retry as _replace_with_win32_busy_retry,
-)
-from superbrain.adapters.harness._receipt_stage import (
     _stage_pinned_regular_file as _stage_pinned_regular_file,
 )
 from superbrain.adapters.harness._receipt_stage import (
