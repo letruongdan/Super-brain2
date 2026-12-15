@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
@@ -35,6 +35,20 @@ StageDeleteOutcome = Literal["deleted", "aborted_untouched", "partial_failed"]
 
 def _norm_stage_path(path: Path) -> str:
     return os.path.abspath(str(path))
+
+
+def _canonical_stage_path(path: Path) -> Path:
+    abs_p = Path(os.path.abspath(str(path)))
+    try:
+        return abs_p.parent.resolve(strict=True) / abs_p.name
+    except OSError:
+        return abs_p
+
+
+class _OpenPinnedFn(Protocol):
+    def __call__(
+        self, path: Path, *, allow_owner_delete: bool = False
+    ) -> AbstractContextManager[PinnedScratchDir]: ...
 
 
 def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
@@ -187,12 +201,32 @@ def _inspect_stale_owner_entry_impl(
     pub_path: Path,
     pid_is_alive_fn: Callable[[int], bool],
     open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
+    *,
+    allowed_names: frozenset[str],
 ) -> tuple[bool, PhysicalObjectId | None] | None:
-    """Validate ``entry`` owner PID & identity binding; return ``(owned_dead, pub_cid)`` or ``None`` if foreign."""
+    """Validate ``entry`` owner PID, empty pub markers, and allowlisted children; return ``None`` if foreign."""
     try:
         with open_pinned_fn(entry) as entry_pin:
             if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
                 return None
+            prepub_state, _ = entry_pin.inspect_regular_child_identity(
+                ".prepublish", entry_pin.resolved_path / ".prepublish"
+            )
+            pub_marker_state, _ = entry_pin.inspect_regular_child_identity(
+                ".published", entry_pin.resolved_path / ".published"
+            )
+            if prepub_state != "missing" or pub_marker_state == "unsafe":
+                return None
+            with os.scandir(entry_pin.resolved_path) as it:
+                for child in it:
+                    child_path = entry_pin.resolved_path / child.name
+                    if (
+                        child.name not in allowed_names
+                        or is_reparse_or_symlink(child_path)
+                        or child.is_symlink()
+                        or not child.is_file(follow_symlinks=False)
+                    ):
+                        return None
             pub_state, pub_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
             if pub_state != "valid" or pub_cid is None:
                 return None
@@ -211,6 +245,64 @@ def _inspect_stale_owner_entry_impl(
             return owned_dead, pub_cid
     except (BrainError, OSError, OverflowError, ValueError):
         return None
+
+
+def _release_posix_slot_files_impl(
+    slot_info: tuple[Path, PhysicalObjectId, str],
+    staged_files: dict[str, PhysicalObjectId],
+    *,
+    allowed_names: frozenset[str],
+    open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
+) -> dict[str, PhysicalObjectId]:
+    """Unlink tracked POSIX flat files per-file under pinned root; return remaining undeleted entries."""
+    stage_root, expected_root_phys, slot_name = slot_info
+    if not staged_files or is_reparse_or_symlink(stage_root) or not is_valid_non_symlink_dir(stage_root):
+        return dict(staged_files)
+    prefix = f"{slot_name}-"
+    remaining: dict[str, PhysicalObjectId] = {}
+    try:
+        with open_pinned_fn(stage_root, allow_owner_delete=True) as root_pin:
+            if root_pin.physical_id != expected_root_phys or not root_pin.verify_path_matches(stage_root):
+                return dict(staged_files)
+            for flat_name, created_phys in staged_files.items():
+                if not flat_name.startswith(prefix) or flat_name[len(prefix) :] not in allowed_names:
+                    continue
+                child_path = stage_root / flat_name
+                try:
+                    state, cur_cid = root_pin.inspect_regular_child_identity(flat_name, child_path)
+                    if state == "missing":
+                        continue
+                    if state == "valid" and cur_cid is not None and cur_cid != created_phys:
+                        continue
+                    deleted = bool(root_pin.delete_regular_child(flat_name, expected_physical_id=created_phys))
+                    if not deleted:
+                        state2, cur_cid2 = root_pin.inspect_regular_child_identity(flat_name, child_path)
+                        if state2 != "missing" and not (state2 == "valid" and cur_cid2 != created_phys):
+                            remaining[flat_name] = created_phys
+                except (BrainError, OSError):
+                    remaining[flat_name] = created_phys
+            return remaining
+    except (BrainError, OSError):
+        return dict(staged_files)
+
+
+def _unlink_pinned_child_if_matches_impl(
+    parent_dir: Path,
+    expected_parent_phys: PhysicalObjectId,
+    child_name: str,
+    expected_child_phys: PhysicalObjectId,
+    *,
+    open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
+) -> None:
+    """Best-effort unlink of a single identity-bound child under ``parent_dir`` when releasing."""
+    if is_reparse_or_symlink(parent_dir) or not is_valid_non_symlink_dir(parent_dir):
+        return
+    try:
+        with open_pinned_fn(parent_dir, allow_owner_delete=True) as p_pin:
+            if p_pin.physical_id == expected_parent_phys and p_pin.verify_path_matches(parent_dir):
+                p_pin.delete_regular_child(child_name, expected_physical_id=expected_child_phys)
+    except (BrainError, OSError):
+        return
 
 
 def _read_existing_staged_child_info(

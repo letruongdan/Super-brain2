@@ -92,7 +92,13 @@ def _is_valid_win32_deadline_detail(detail_code: str) -> bool:
     if not detail_code.startswith(prefix):
         return False
     suffix = detail_code[len(prefix) :]
-    return suffix.isdigit() and int(suffix) >= 1
+    return (
+        bool(suffix)
+        and suffix.isascii()
+        and suffix.isdigit()
+        and len(suffix) <= 18
+        and any(ch != "0" for ch in suffix)
+    )
 
 
 def verify_review_host_receipt(
