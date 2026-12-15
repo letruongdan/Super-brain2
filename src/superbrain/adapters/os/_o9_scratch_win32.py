@@ -44,6 +44,8 @@ if sys.platform == "win32":
     NT_OPEN_NOFOLLOW_REG_OPTS = NT_OPEN_NOFOLLOW_OPTS | 0x00000040  # + FILE_NON_DIRECTORY_FILE
     NT_TEMP_OPTS = NT_OPEN_NOFOLLOW_REG_OPTS | 0x00001000  # + DELETE_ON_CLOSE
     FILE_ATTRIBUTE_NORMAL = 0x80
+    _FILE_ATTRIBUTE_DIRECTORY = 0x10
+    _NT_FILE_DIRECTORY_FILE = 0x00000001
     _FILE_DISPOSITION_INFO = 4
 
     class _UnicodeString(ctypes.Structure):
@@ -321,6 +323,74 @@ if sys.platform == "win32":
         except BaseException:
             win_close_handle(child_h)
             raise
+
+    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
+        """Atomically create an exclusive non-symlink subdirectory under ``dir_handle`` and return its ID."""
+        status, raw_h = nt_open_relative(
+            dir_handle,
+            name,
+            desired_access=_DIR_OPEN_ACCESS,
+            create_disposition=NT_FILE_CREATE,
+            create_options=NT_OPEN_NOFOLLOW_OPTS | _NT_FILE_DIRECTORY_FILE,
+            file_attributes=_FILE_ATTRIBUTE_DIRECTORY,
+            share_access=FILE_SHARE_ALL,
+        )
+        if status != 0 or not raw_h:
+            raise BrainError(ErrorCode.INVALID_INPUT, f"cannot create exclusive subdir {name}: 0x{status:08x}")
+        try:
+            phys = win_physical_id_or_raise(raw_h, child_path)
+            if phys.is_link or not phys.is_dir or not phys.volume_id or not phys.object_id:
+                raise BrainError(ErrorCode.INVALID_INPUT, f"invalid exclusive subdir identity for {name}")
+            return phys
+        finally:
+            win_close_handle(raw_h)
+
+    def win_delete_verified_regular_children(
+        dir_handle: int,
+        resolved_dir: Path,
+        expected_children: tuple[tuple[str, PhysicalObjectId], ...],
+        allowed_names: frozenset[str],
+    ) -> bool:
+        """Open, identity-verify, re-enumerate, and delete allowlisted regular children atomically."""
+        if not expected_children:
+            return True
+        opened_handles: list[int] = []
+        try:
+            expected_name_set: set[str] = set()
+            for name, expected_phys in expected_children:
+                if name not in allowed_names:
+                    return False
+                expected_name_set.add(name)
+                status, ch = nt_open_relative(
+                    dir_handle,
+                    name,
+                    desired_access=NT_DELETE_ACCESS,
+                    create_disposition=NT_FILE_OPEN,
+                    create_options=NT_OPEN_NOFOLLOW_REG_OPTS,
+                    share_access=FILE_SHARE_PIN_DIR,
+                )
+                if status != 0 or not ch:
+                    return False
+                opened_handles.append(ch)
+                cid = win_physical_id_or_raise(ch, resolved_dir / name)
+                if cid.is_link or cid.is_dir or cid != expected_phys:
+                    return False
+            try:
+                with os.scandir(resolved_dir) as it:
+                    current_names = {entry.name for entry in it}
+            except OSError:
+                return False
+            if current_names != expected_name_set:
+                return False
+            for ch in opened_handles:
+                if not win_mark_delete_on_close(ch):
+                    return False
+            return True
+        except (BrainError, OSError):
+            return False
+        finally:
+            for ch in opened_handles:
+                win_close_handle(ch)
 else:
     USE_WIN32_HANDLES = False
     FILE_SHARE_ALL = 0x1 | 0x2 | 0x4
@@ -390,6 +460,19 @@ else:
     ) -> tuple[int, PhysicalObjectId]:
         raise RuntimeError("win32 only")
 
+    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
+        del dir_handle, child_path, name
+        raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
+
+    def win_delete_verified_regular_children(
+        dir_handle: int,
+        resolved_dir: Path,
+        expected_children: tuple[tuple[str, PhysicalObjectId], ...],
+        allowed_names: frozenset[str],
+    ) -> bool:
+        del dir_handle, resolved_dir, expected_children, allowed_names
+        return False
+
 
 __all__ = [
     "FILE_ATTRIBUTE_NORMAL",
@@ -412,6 +495,8 @@ __all__ = [
     "nt_open_relative",
     "win_close_handle",
     "win_create_exclusive_regular_file",
+    "win_create_exclusive_subdir",
+    "win_delete_verified_regular_children",
     "win_get_osfhandle",
     "win_mark_delete_on_close",
     "win_open_osfhandle",

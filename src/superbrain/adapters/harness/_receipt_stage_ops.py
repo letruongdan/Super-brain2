@@ -1,0 +1,209 @@
+"""Low-level pinned stage file/subdirectory OS operations for O9 host profiles."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import stat
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from superbrain.adapters.harness._scratch_pin import (
+    PinnedScratchDir,
+    is_reparse_or_symlink,
+    is_valid_non_symlink_dir,
+    open_pinned_scratch_dir,
+)
+from superbrain.adapters.harness._scratch_win32 import (
+    USE_WIN32_HANDLES,
+    win_create_exclusive_subdir,
+    win_delete_verified_regular_children,
+)
+from superbrain.core.canonical import digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.ports.os import PhysicalObjectId
+
+_WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
+
+
+def _acquire_run_lock_with_retry(root_pin: PinnedScratchDir) -> bool:
+    if root_pin.acquire_run_lock():
+        return True
+    for delay_s in _WIN32_BUSY_RETRY_DELAYS:
+        time.sleep(delay_s)
+        if root_pin.acquire_run_lock():
+            return True
+    return False
+
+
+def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
+    parent = stage_dir.parent
+    if not is_valid_non_symlink_dir(parent) or is_reparse_or_symlink(stage_dir):
+        return False
+    try:
+        stage_dir.mkdir(parents=False, exist_ok=True)
+    except OSError:
+        return False
+    return is_valid_non_symlink_dir(stage_dir)
+
+
+def _replace_with_win32_busy_retry(src: Path, dst: Path, *, before_attempt: Callable[[], bool]) -> bool:
+    """Call ``os.replace(src, dst)`` with bounded WinError 32/5 retries; return True iff renamed."""
+    for attempt in range(len(_WIN32_BUSY_RETRY_DELAYS) + 1):
+        if not before_attempt():
+            return False
+        try:
+            os.replace(src, dst)
+            return True
+        except OSError as exc:
+            if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(_WIN32_BUSY_RETRY_DELAYS):
+                raise
+            time.sleep(_WIN32_BUSY_RETRY_DELAYS[attempt])
+    return False
+
+
+def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path) -> bytes | None:
+    """Inspect and read an existing regular child inside ``parent_pin``; raise OSError if unsafe."""
+    state, cid = parent_pin.inspect_regular_child_identity(target_path.name, target_path)
+    if state == "missing":
+        return None
+    if state != "valid" or cid is None:
+        raise OSError("unsafe staged target")
+    r_phys, cur_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
+    if r_phys != cid:
+        raise OSError("staged target physical identity drifted")
+    return cur_bytes
+
+
+def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
+    if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
+        return False
+    tmp_name = f".{target_path.name}.{secrets.token_hex(6)}.tmp"
+    try:
+        with open_pinned_scratch_dir(target_path.parent) as parent_pin:
+            if not parent_pin.verify_path_matches(target_path.parent) or is_reparse_or_symlink(target_path):
+                return False
+            cur_bytes = _read_existing_staged_child(parent_pin, target_path)
+            if cur_bytes is not None:
+                return cur_bytes == payload
+            tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
+            replaced = False
+            skipped_valid = False
+            try:
+                def _before_stage_replace() -> bool:
+                    nonlocal skipped_valid
+                    if (
+                        not parent_pin.verify_path_matches(target_path.parent)
+                        or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
+                        or is_reparse_or_symlink(target_path)
+                    ):
+                        raise OSError("unsafe staging source or target before atomic replace")
+                    existing = _read_existing_staged_child(parent_pin, target_path)
+                    if existing is not None:
+                        if existing == payload:
+                            skipped_valid = True
+                            return False
+                        raise OSError("staged file already exists with mismatched payload")
+                    return True
+
+                replaced = _replace_with_win32_busy_retry(
+                    tmp_path, parent_pin.resolved_path / target_path.name, before_attempt=_before_stage_replace
+                )
+            except BaseException:
+                if not replaced:
+                    parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+                raise
+            if not replaced and skipped_valid:
+                parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+            verified_bytes = _read_existing_staged_child(parent_pin, target_path)
+            return verified_bytes is not None and digest_bytes(verified_bytes) == digest_bytes(payload)
+    except (BrainError, OSError):
+        return False
+
+
+def _create_exclusive_stage_subdir(root_pin: PinnedScratchDir, tmp_cand: Path) -> PhysicalObjectId:
+    """Atomically create a private empty subdirectory under ``root_pin`` and return its physical identity."""
+    if USE_WIN32_HANDLES:
+        if root_pin._win_handle is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "missing win32 root handle")
+        return win_create_exclusive_subdir(root_pin._win_handle, tmp_cand, tmp_cand.name)
+    if sys.platform == "win32" or root_pin._posix_fd is None:
+        raise BrainError(ErrorCode.INVALID_INPUT, "missing posix root fd")
+    root_st = os.fstat(root_pin._posix_fd)
+    os.mkdir(tmp_cand.name, 0o700, dir_fd=root_pin._posix_fd)
+    open_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    sub_fd = os.open(tmp_cand.name, open_flags, dir_fd=root_pin._posix_fd)
+    try:
+        fst = os.fstat(sub_fd)
+        if (
+            stat.S_ISLNK(fst.st_mode)
+            or not stat.S_ISDIR(fst.st_mode)
+            or fst.st_ino <= 0
+            or fst.st_dev != root_st.st_dev
+            or fst.st_uid != os.geteuid()
+            or fst.st_nlink != 2
+            or os.listdir(sub_fd) != []
+        ):
+            raise BrainError(ErrorCode.INVALID_INPUT, "created posix subdir failed identity check")
+        return PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, True)
+    finally:
+        os.close(sub_fd)
+
+
+def _delete_pinned_stage_dir_impl(
+    target_dir: Path,
+    expected_phys: PhysicalObjectId,
+    *,
+    allowed_names: frozenset[str],
+) -> bool:
+    """Delete ``target_dir`` and identity-verified allowlisted regular child files atomically."""
+    if expected_phys.is_link or not expected_phys.is_dir:
+        return False
+    if is_reparse_or_symlink(target_dir) or not is_valid_non_symlink_dir(target_dir):
+        return False
+    try:
+        with open_pinned_scratch_dir(target_dir, allow_owner_delete=True) as dir_pin:
+            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(target_dir):
+                return False
+            with os.scandir(dir_pin.resolved_path) as it:
+                child_names = [entry.name for entry in it]
+            child_identities: list[tuple[str, PhysicalObjectId]] = []
+            for child_name in child_names:
+                if child_name not in allowed_names:
+                    return False
+                c_state, c_phys = dir_pin.inspect_regular_child_identity(
+                    child_name, dir_pin.resolved_path / child_name
+                )
+                if c_state != "valid" or c_phys is None:
+                    return False
+                child_identities.append((child_name, c_phys))
+            if child_identities:
+                if USE_WIN32_HANDLES:
+                    if dir_pin._win_handle is None:
+                        return False
+                    if not win_delete_verified_regular_children(
+                        dir_pin._win_handle,
+                        dir_pin.resolved_path,
+                        tuple(child_identities),
+                        allowed_names,
+                    ):
+                        return False
+                else:
+                    with os.scandir(dir_pin.resolved_path) as it2:
+                        rescan_names = {entry.name for entry in it2}
+                    if rescan_names != {name for name, _ in child_identities}:
+                        return False
+                    for child_name, c_phys in child_identities:
+                        if (
+                            dir_pin.inspect_regular_child_identity(child_name, dir_pin.resolved_path / child_name)
+                            != ("valid", c_phys)
+                        ):
+                            return False
+                    for child_name, c_phys in child_identities:
+                        if not dir_pin.delete_regular_child(child_name, expected_physical_id=c_phys):
+                            return False
+            return dir_pin.delete_empty_pinned_dir(target_dir, expected_physical_id=expected_phys)
+    except (BrainError, OSError):
+        return False

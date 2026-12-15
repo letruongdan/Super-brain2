@@ -5,11 +5,23 @@ from __future__ import annotations
 import os
 import secrets
 import threading
-import time
 import weakref
-from collections.abc import Callable
 from pathlib import Path
 
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _acquire_run_lock_with_retry,
+    _create_exclusive_stage_subdir,
+    _delete_pinned_stage_dir_impl,
+)
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
+)
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _replace_with_win32_busy_retry as _replace_with_win32_busy_retry,
+)
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _stage_pinned_regular_file as _stage_pinned_regular_file,
+)
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
     is_reparse_or_symlink,
@@ -22,7 +34,6 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
-_WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 _MAX_OWNER_PID = 0x7FFF_FFFF
 _ALLOWED_STAGE_CHILD_NAMES: frozenset[str] = frozenset({"settings.json", "empty_mcp.json"})
 _STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
@@ -62,16 +73,6 @@ def _pub_owner_marker_name(entry_name: str) -> str:
 
 def _foreign_marker_name(entry_name: str) -> str:
     return f".foreign-{_entry_name_hash(entry_name)}.guard"
-
-
-def _acquire_run_lock_with_retry(root_pin: PinnedScratchDir) -> bool:
-    if root_pin.acquire_run_lock():
-        return True
-    for delay_s in _WIN32_BUSY_RETRY_DELAYS:
-        time.sleep(delay_s)
-        if root_pin.acquire_run_lock():
-            return True
-    return False
 
 
 def _parse_valid_pub_owner_bytes(
@@ -181,114 +182,9 @@ def _is_protected_foreign_stage_path_locked(
 
 def _delete_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
     """Delete ``target_dir`` and allowlisted regular child files strictly through handle-pinned primitives."""
-    if expected_phys.is_link or not expected_phys.is_dir:
-        return False
-    if is_reparse_or_symlink(target_dir) or not is_valid_non_symlink_dir(target_dir):
-        return False
-    try:
-        with open_pinned_scratch_dir(target_dir, allow_owner_delete=True) as dir_pin:
-            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(target_dir):
-                return False
-            with os.scandir(dir_pin.resolved_path) as it:
-                child_names = [entry.name for entry in it]
-            for child_name in child_names:
-                if (
-                    child_name not in _ALLOWED_STAGE_CHILD_NAMES
-                    or dir_pin.inspect_regular_child_identity(child_name, dir_pin.resolved_path / child_name)[0]
-                    != "valid"
-                ):
-                    return False
-            for child_name in child_names:
-                if dir_pin.purge_regular_child(child_name) == "unsafe":
-                    return False
-            return dir_pin.delete_empty_pinned_dir(target_dir, expected_physical_id=expected_phys)
-    except (BrainError, OSError):
-        return False
-
-
-def _ensure_non_symlink_stage_dir(stage_dir: Path) -> bool:
-    parent = stage_dir.parent
-    if not is_valid_non_symlink_dir(parent) or is_reparse_or_symlink(stage_dir):
-        return False
-    try:
-        stage_dir.mkdir(parents=False, exist_ok=True)
-    except OSError:
-        return False
-    return is_valid_non_symlink_dir(stage_dir)
-
-
-def _replace_with_win32_busy_retry(src: Path, dst: Path, *, before_attempt: Callable[[], bool]) -> bool:
-    """Call ``os.replace(src, dst)`` with bounded WinError 32/5 retries; return True iff renamed."""
-    for attempt in range(len(_WIN32_BUSY_RETRY_DELAYS) + 1):
-        if not before_attempt():
-            return False
-        try:
-            os.replace(src, dst)
-            return True
-        except OSError as exc:
-            if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(_WIN32_BUSY_RETRY_DELAYS):
-                raise
-            time.sleep(_WIN32_BUSY_RETRY_DELAYS[attempt])
-    return False
-
-
-def _read_existing_staged_child(parent_pin: PinnedScratchDir, target_path: Path) -> bytes | None:
-    """Inspect and read an existing regular child inside ``parent_pin``; raise OSError if unsafe."""
-    state, cid = parent_pin.inspect_regular_child_identity(target_path.name, target_path)
-    if state == "missing":
-        return None
-    if state != "valid" or cid is None:
-        raise OSError("unsafe staged target")
-    r_phys, cur_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
-    if r_phys != cid:
-        raise OSError("staged target physical identity drifted")
-    return cur_bytes
-
-
-def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
-    if not _ensure_non_symlink_stage_dir(target_path.parent) or is_reparse_or_symlink(target_path):
-        return False
-    tmp_name = f".{target_path.name}.{secrets.token_hex(6)}.tmp"
-    try:
-        with open_pinned_scratch_dir(target_path.parent) as parent_pin:
-            if not parent_pin.verify_path_matches(target_path.parent) or is_reparse_or_symlink(target_path):
-                return False
-            cur_bytes = _read_existing_staged_child(parent_pin, target_path)
-            if cur_bytes is not None:
-                return cur_bytes == payload
-            tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
-            replaced = False
-            skipped_valid = False
-            try:
-                def _before_stage_replace() -> bool:
-                    nonlocal skipped_valid
-                    if (
-                        not parent_pin.verify_path_matches(target_path.parent)
-                        or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
-                        or is_reparse_or_symlink(target_path)
-                    ):
-                        raise OSError("unsafe staging source or target before atomic replace")
-                    existing = _read_existing_staged_child(parent_pin, target_path)
-                    if existing is not None:
-                        if existing == payload:
-                            skipped_valid = True
-                            return False
-                        raise OSError("staged file already exists with mismatched payload")
-                    return True
-
-                replaced = _replace_with_win32_busy_retry(
-                    tmp_path, parent_pin.resolved_path / target_path.name, before_attempt=_before_stage_replace
-                )
-            except BaseException:
-                if not replaced:
-                    parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-                raise
-            if not replaced and skipped_valid:
-                parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-            verified_bytes = _read_existing_staged_child(parent_pin, target_path)
-            return verified_bytes is not None and digest_bytes(verified_bytes) == digest_bytes(payload)
-    except (BrainError, OSError):
-        return False
+    return _delete_pinned_stage_dir_impl(
+        target_dir, expected_phys, allowed_names=_ALLOWED_STAGE_CHILD_NAMES
+    )
 
 
 def release_o9_stage_dir(stage_dir: Path) -> None:
@@ -485,14 +381,11 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                 if root_phys.is_link or not root_phys.is_dir:
                     return None
                 try:
-                    tmp_cand.mkdir(parents=False, exist_ok=False)
-                except OSError:
+                    tmp_phys = _create_exclusive_stage_subdir(root_pin, tmp_cand)
+                except (BrainError, OSError):
                     return None
-                tmp_phys = _safe_stat_dir_phys(tmp_cand)
                 if (
-                    tmp_phys is None
-                    or tmp_phys.is_link
-                    or not tmp_phys.is_dir
+                    _safe_stat_dir_phys(tmp_cand) != tmp_phys
                     or not is_valid_non_symlink_dir(tmp_cand)
                 ):
                     _record_foreign_stage_path_locked(tmp_cand, root_pin=root_pin)
@@ -527,25 +420,58 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     if isinstance(exc, (BrainError, OSError)):
                         return None
                     raise
-                if not replaced or _safe_stat_dir_phys(cand) != tmp_phys or not is_valid_non_symlink_dir(cand):
+                if not replaced or not is_valid_non_symlink_dir(cand):
                     _LIVE_O9_STAGE_DIRS.discard(cand)
                     _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
                     _record_foreign_stage_path_locked(cand, root_pin=root_pin)
                     return None
+                pub_name = _pub_owner_marker_name(cand.name)
                 try:
                     pub_payload = (
                         f"{pid}\n{tmp_phys.token()}\n{root_phys.token()}\n{_entry_name_hash(cand.name)}\n".encode()
                     )
-                    root_pin.create_exclusive_regular_child(_pub_owner_marker_name(cand.name), pub_payload)
+                    pub_cid: PhysicalObjectId | None = None
+                    drifted = False
+                    with open_pinned_scratch_dir(cand) as cand_pin:
+                        with os.scandir(cand_pin.resolved_path) as it:
+                            has_entries = any(True for _ in it)
+                        if (
+                            cand_pin.physical_id != tmp_phys
+                            or not cand_pin.verify_path_matches(cand)
+                            or not root_pin.verify_path_matches(stage_root)
+                            or has_entries
+                        ):
+                            drifted = True
+                    if not drifted:
+                        _, pub_cid = root_pin.create_exclusive_regular_child(pub_name, pub_payload)
+                        with open_pinned_scratch_dir(cand) as cand_pin2:
+                            with os.scandir(cand_pin2.resolved_path) as it2:
+                                has_entries2 = any(True for _ in it2)
+                            if (
+                                cand_pin2.physical_id != tmp_phys
+                                or not cand_pin2.verify_path_matches(cand)
+                                or not root_pin.verify_path_matches(stage_root)
+                                or has_entries2
+                            ):
+                                drifted = True
+                    if drifted:
+                        if pub_cid is not None:
+                            root_pin.delete_regular_child(pub_name, expected_physical_id=pub_cid)
+                        _LIVE_O9_STAGE_DIRS.discard(cand)
+                        _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+                        _record_foreign_stage_path_locked(cand, root_pin=root_pin)
+                        return None
                 except BaseException as exc:
                     _LIVE_O9_STAGE_DIRS.discard(cand)
                     _LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
                     if (
-                        is_reparse_or_symlink(cand)
-                        or not is_valid_non_symlink_dir(cand)
-                        or _safe_stat_dir_phys(cand) != tmp_phys
-                        or not _delete_pinned_stage_dir(cand, tmp_phys)
+                        not is_reparse_or_symlink(cand)
+                        and is_valid_non_symlink_dir(cand)
+                        and _safe_stat_dir_phys(cand) == tmp_phys
                     ):
+                        if not _delete_pinned_stage_dir(cand, tmp_phys):
+                            _record_foreign_stage_path_locked(cand, root_pin=root_pin)
+                    else:
                         _record_foreign_stage_path_locked(cand, root_pin=root_pin)
                     if isinstance(exc, (BrainError, OSError)):
                         return None
