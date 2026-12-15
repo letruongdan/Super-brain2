@@ -19125,15 +19125,13 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
 
     # 4 (#1137-4, Win32). Prune MUST preserve .stage-pub-*.owner when directory has foreign state.
     if sys.platform == "win32":
-        stage_w4 = tmp_path / "stage_1137_w4_foreign"
-        stage_w4.mkdir()
 
-        def _prep_aged_w4(pid_int: int) -> Path:
+        def _prep_aged_w4(root: Path, pid_int: int) -> Path:
             prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
             monkeypatch.setattr(os, "getpid", lambda: pid_int)
             monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _r: None)
             try:
-                cand = rv_mod.prepare_exclusive_o9_stage_dir(stage_w4)
+                cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
             finally:
                 monkeypatch.setattr(os, "getpid", real_getpid)
                 monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
@@ -19144,25 +19142,45 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
             os.utime(cand, (old_ts, old_ts))
             return cand
 
-        d_prepub_file = _prep_aged_w4(999701)
-        (d_prepub_file / ".prepublish").write_bytes(b"1\n")
-        d_prepub_dir = _prep_aged_w4(999702)
-        (d_prepub_dir / ".prepublish").mkdir()
-        d_pub_dir = _prep_aged_w4(999703)
-        (d_pub_dir / ".published").mkdir()
-        d_unexpected = _prep_aged_w4(999704)
-        (d_unexpected / "foreign.txt").write_bytes(b"keep-unexpected")
+        case_roots_w4: list[tuple[Path, Path]] = []
+        tags_w4 = ("prepub_file", "prepub_dir", "pub_file", "pub_dir", "unexpected")
+        for idx, tag in enumerate(tags_w4, start=1):
+            c_root = tmp_path / f"stage_1137_w4_{tag}"
+            c_root.mkdir()
+            c_dir = _prep_aged_w4(c_root, 999700 + idx)
+            if tag == "prepub_file":
+                (c_dir / ".prepublish").write_bytes(b"1\n")
+            elif tag == "prepub_dir":
+                (c_dir / ".prepublish").mkdir()
+            elif tag == "pub_file":
+                (c_dir / ".published").write_bytes(b"")
+            elif tag == "pub_dir":
+                (c_dir / ".published").mkdir()
+            else:
+                (c_dir / "foreign.txt").write_bytes(b"keep-unexpected")
+            case_roots_w4.append((c_root, c_dir))
 
         monkeypatch.setattr(rs_mod, "_persist_foreign_marker_locked", lambda *_a, **_kw: False)
         monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
-        for _pass in range(2):
-            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-            rv_mod.prune_stale_o9_stage_dirs(stage_w4)
+        for c_root, _c_dir in case_roots_w4:
+            for _pass in range(2):
+                rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+                rv_mod.prune_stale_o9_stage_dirs(c_root)
         monkeypatch.undo()
-        for foreign_dir in (d_prepub_file, d_prepub_dir, d_pub_dir, d_unexpected):
-            assert _pub_owner_path(stage_w4, foreign_dir.name).is_file()
-            assert (foreign_dir / "settings.json").is_file()
-        assert (d_unexpected / "foreign.txt").read_bytes() == b"keep-unexpected"
+        for c_root, c_dir in case_roots_w4:
+            assert _pub_owner_path(c_root, c_dir.name).is_file()
+            assert (c_dir / "settings.json").is_file()
+        assert (case_roots_w4[-1][1] / "foreign.txt").read_bytes() == b"keep-unexpected"
+
+        clean_root = tmp_path / "stage_1137_w4_clean"
+        clean_root.mkdir()
+        clean_dir = _prep_aged_w4(clean_root, 999706)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _pid: False)
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        rv_mod.prune_stale_o9_stage_dirs(clean_root)
+        monkeypatch.undo()
+        assert not clean_dir.exists()
+        assert not _pub_owner_path(clean_root, clean_dir.name).exists()
 
     # 5 (#1137-5). Malformed Win32 deadline detail codes never raise ValueError.
     win32_fp = replace(_sample_fingerprint(), os_name="win32")
@@ -19247,6 +19265,19 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
         rv_mod.release_o9_stage_dir(win_canon_root / "." / w_slot.name)
         rv_mod.release_o9_stage_dir(Path(win_canon_root.name) / w_rel.name)
         assert not w_slot.exists() and not w_rel.exists()
+
+        w_swap = rv_mod.prepare_exclusive_o9_stage_dir(win_canon_root)
+        assert w_swap is not None
+        swapped_root = Path(str(win_canon_root).swapcase())
+        assert str(swapped_root) != str(win_canon_root)
+        assert stage_rt(swapped_root / w_swap.name, "settings.json", b'{"swapcase":1}') == (
+            w_swap / "settings.json"
+        )
+        assert rv_mod._stage_pinned_regular_file(
+            swapped_root / w_swap.name / "empty_mcp.json", b'{"mcpServers":{}}'
+        ) is True
+        rv_mod.release_o9_stage_dir(swapped_root / w_swap.name)
+        assert not w_swap.exists()
 
     # Cross-OS POSIX flat-slot simulation for #1137-1, #1137-2, #1137-3.
     fd_paths: dict[int, Path] = {}
@@ -19446,6 +19477,12 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
     assert p_dot.is_file() and p_rel.is_file()
     rv_mod.release_o9_stage_dir(Path(root_2.name) / "." / slot_2.name)
     assert not p_dot.exists() and not p_rel.exists()
+    assert rs_ops._norm_stage_path(root_2 / "AbC") != rs_ops._norm_stage_path(root_2 / "abc")
+    upper_dir = root_2 / slot_2.name.upper()
+    real_os_mkdir(upper_dir)
+    upper_target = stage_rt(upper_dir, "settings.json", b'{"case_upper":1}')
+    assert upper_target is not None and upper_target.is_file()
+    shutil.rmtree(upper_dir, ignore_errors=True)
 
     # 3 (#1137-3). POSIX prepare never issues the same live or pending/released slot twice.
     root_3 = (tmp_path / "stage_1137_3_dup").resolve()
@@ -19471,7 +19508,11 @@ def test_o9_stage_closes_1137_retry_cleanup_canonical_slots_prepub_and_deadline_
     rv_mod.release_o9_stage_dir(dup_2)
     monkeypatch.setattr(_SimPosixPin1137, "delete_regular_child", real_del_1137)
     assert flat_dup2.is_file()
+    released_3 = cast(set[str], vars(rs_mod)["_RELEASED_O9_STAGE_PATHS"])
+    dup_2_key = rs_ops._norm_stage_path(dup_2)
+    released_3.discard(dup_2_key)
     assert rv_mod.prepare_exclusive_o9_stage_dir(root_3) is None
+    released_3.add(dup_2_key)
     rv_mod.release_o9_stage_dir(dup_2)
     assert not flat_dup2.exists()
     assert rv_mod.prepare_exclusive_o9_stage_dir(root_3) is None
