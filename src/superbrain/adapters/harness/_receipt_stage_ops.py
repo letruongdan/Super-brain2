@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import os
 import secrets
 import stat
@@ -27,8 +26,7 @@ from superbrain.adapters.harness._scratch_win32 import (
 )
 from superbrain.adapters.os._o9_scratch_posix import (
     posix_create_exclusive_subdir_fd,
-    posix_link_file_no_overwrite,
-    posix_rename_dir_no_overwrite,
+    posix_rename_no_overwrite,
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -68,27 +66,14 @@ def _publish_exclusive_path(
     is_dir: bool = False,
 ) -> None:
     """Atomically publish ``src`` -> ``dst`` inside ``parent_pin`` without overwriting existing targets."""
+    del is_dir
     if sys.platform == "win32":
         os.rename(src, dst)
         return
     parent_fd = parent_pin._posix_fd
     if parent_fd is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "missing pinned posix dir fd for publish")
-    if is_dir:
-        posix_rename_dir_no_overwrite(parent_fd, src.name, dst.name)
-        return
-    try:
-        posix_rename_dir_no_overwrite(parent_fd, src.name, dst.name)
-    except OSError as exc:
-        unsupported = {
-            errno.ENOSYS,
-            errno.ENOTSUP,
-            getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
-            errno.EINVAL,
-        }
-        if exc.errno not in unsupported:
-            raise
-        posix_link_file_no_overwrite(parent_fd, src.name, dst.name)
+    posix_rename_no_overwrite(parent_fd, src.name, dst.name)
 
 
 def _replace_with_win32_busy_retry(
@@ -225,6 +210,24 @@ def _close_exclusive_stage_subdir_handle(handle_or_fd: int) -> None:
         pass
 
 
+def _delete_empty_pinned_stage_dir(target_dir: Path, expected_phys: PhysicalObjectId) -> bool:
+    """Delete ``target_dir`` strictly when identity matches ``expected_phys`` and it contains zero entries."""
+    if expected_phys.is_link or not expected_phys.is_dir:
+        return False
+    if is_reparse_or_symlink(target_dir) or not is_valid_non_symlink_dir(target_dir):
+        return False
+    try:
+        with open_pinned_scratch_dir(target_dir, allow_owner_delete=True) as dir_pin:
+            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(target_dir):
+                return False
+            with os.scandir(dir_pin.resolved_path) as it:
+                if any(True for _ in it):
+                    return False
+            return dir_pin.delete_empty_pinned_dir(target_dir, expected_physical_id=expected_phys)
+    except (BrainError, OSError):
+        return False
+
+
 def _delete_pinned_stage_dir_outcome_impl(
     target_dir: Path,
     expected_phys: PhysicalObjectId,
@@ -257,13 +260,14 @@ def _delete_pinned_stage_dir_outcome_impl(
                 if USE_WIN32_HANDLES:
                     if dir_pin._win_handle is None:
                         return "aborted_untouched"
-                    if not win_delete_verified_regular_children(
+                    win_outcome = win_delete_verified_regular_children(
                         dir_pin._win_handle,
                         dir_pin.resolved_path,
                         tuple(child_identities),
                         allowed_names,
-                    ):
-                        return "aborted_untouched"
+                    )
+                    if win_outcome != "deleted":
+                        return win_outcome
                     children_deleted = True
                 else:
                     with os.scandir(dir_pin.resolved_path) as it2:
@@ -282,7 +286,7 @@ def _delete_pinned_stage_dir_outcome_impl(
                         children_deleted = True
             if dir_pin.delete_empty_pinned_dir(target_dir, expected_physical_id=expected_phys):
                 return "deleted"
-            return "partial_failed"
+            return "partial_failed" if child_identities else "aborted_untouched"
     except (BrainError, OSError):
         return "partial_failed" if children_deleted else "aborted_untouched"
 
