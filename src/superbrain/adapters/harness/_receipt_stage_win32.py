@@ -163,6 +163,7 @@ def reclaim_win32_stage_dir_2pc(
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None,
     revoke_pub: bool = True,
+    on_pub_committed: Callable[[], None] | None = None,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir, preserving ``.stage-pub-*.owner`` unless all preconditions pass."""
     stat_fn = safe_stat_fn or _safe_stat
@@ -177,13 +178,42 @@ def reclaim_win32_stage_dir_2pc(
     opened_child_handles: list[int] = []
     marked_child_handles: list[int] = []
     pub_h = 0
-    pub_marked = False
+    pub_mark_attempted = False
+    pub_committed = False
 
-    def _rollback_before_close() -> bool:
+    def _mark_pub_committed() -> None:
+        nonlocal pub_committed
+        if not pub_committed:
+            pub_committed = True
+            if on_pub_committed is not None:
+                on_pub_committed()
+
+    def _try_clear_pub_mark() -> bool:
+        nonlocal pub_mark_attempted
+        if not pub_mark_attempted or not pub_h:
+            return True
+        if _clear_marks([pub_h]):
+            pub_mark_attempted = False
+            return True
+        return False
+
+    def _close_pub_committed() -> None:
+        nonlocal pub_h, pub_mark_attempted
+        _mark_pub_committed()
+        if pub_h:
+            sw_mod.win_close_handle(pub_h)
+            pub_h = 0
+            pub_mark_attempted = False
+
+    def _rollback_before_close() -> tuple[bool, bool]:
+        nonlocal pub_h, pub_mark_attempted
         children_ok = _clear_marks(marked_child_handles) if marked_child_handles else True
-        if children_ok and pub_marked and pub_h:
-            _clear_marks([pub_h])
-        return children_ok
+        if children_ok:
+            marked_child_handles.clear()
+        pub_ok = _try_clear_pub_mark() if children_ok else False
+        if not pub_ok and pub_mark_attempted and pub_h:
+            _close_pub_committed()
+        return children_ok, pub_ok
 
     try:
         with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
@@ -245,54 +275,58 @@ def reclaim_win32_stage_dir_2pc(
                     return "foreign_untouched"
                 if check_dead_pid and pid_val != os.getpid() and pid_is_alive_fn(pid_val):
                     return "alive_owner"
+                pub_mark_attempted = True
                 if not sw_mod.win_mark_delete_on_close(pub_h):
+                    pub_mark_attempted = False
                     return "transient_untouched"
-                pub_marked = True
-
-            with os.scandir(dir_pin.resolved_path) as it:
-                if {e.name for e in it} != expected_name_set:
-                    if pub_marked and pub_h:
-                        _clear_marks([pub_h])
-                    return "foreign_untouched"
 
             if not opened_child_handles:
+                with os.scandir(dir_pin.resolved_path) as it:
+                    if any(True for _ in it):
+                        if _try_clear_pub_mark():
+                            return "foreign_untouched"
+                        _close_pub_committed()
+                        return "partial_failed"
                 if not sw_mod.win_mark_delete_on_close(dir_pin._win_handle):
-                    if pub_marked and pub_h:
-                        _clear_marks([pub_h])
+                    if not _try_clear_pub_mark():
+                        _close_pub_committed()
+                        return "partial_failed"
                     with os.scandir(dir_pin.resolved_path) as it:
                         return "foreign_untouched" if any(True for _ in it) else "transient_untouched"
-                if pub_h:
-                    sw_mod.win_close_handle(pub_h)
-                    pub_h = 0
-                    pub_marked = False
+                _close_pub_committed()
                 return "deleted"
 
             for ch in opened_child_handles:
-                if not sw_mod.win_mark_delete_on_close(ch):
-                    all_cleared = _clear_marks(marked_child_handles)
-                    if all_cleared:
-                        if pub_marked and pub_h:
-                            _clear_marks([pub_h])
-                        return "transient_untouched"
-                    if pub_h:
-                        sw_mod.win_close_handle(pub_h)
-                        pub_h = 0
-                        pub_marked = False
-                    return "partial_failed"
                 marked_child_handles.append(ch)
+                if not sw_mod.win_mark_delete_on_close(ch):
+                    marked_child_handles.pop()
+                    if _clear_marks(marked_child_handles):
+                        marked_child_handles.clear()
+                        if _try_clear_pub_mark():
+                            return "transient_untouched"
+                    _close_pub_committed()
+                    return "partial_failed"
 
-            if pub_h:
-                sw_mod.win_close_handle(pub_h)
-                pub_h = 0
-                pub_marked = False
+            with os.scandir(dir_pin.resolved_path) as it:
+                if {e.name for e in it} != expected_name_set:
+                    if _clear_marks(marked_child_handles):
+                        marked_child_handles.clear()
+                        if _try_clear_pub_mark():
+                            return "foreign_untouched"
+                    _close_pub_committed()
+                    return "partial_failed"
+
+            _close_pub_committed()
             _close_all(opened_child_handles)
             marked_child_handles.clear()
             if dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys):
                 return "deleted"
             return "partial_failed"
     except (BrainError, OSError):
-        all_cleared = _rollback_before_close()
-        return "transient_untouched" if (not marked_child_handles or all_cleared) else "partial_failed"
+        children_ok, pub_ok = _rollback_before_close()
+        if pub_committed:
+            return "partial_failed"
+        return "transient_untouched" if (children_ok and pub_ok) else "partial_failed"
     except BaseException:
         _rollback_before_close()
         raise
@@ -336,42 +370,51 @@ def release_win32_stage_dir_locked(
     _, root_phys, expected_phys, expected_pub_cid, pub_revoked = pending_entry
     parent_dir = canon_dir.parent
     pending_cleanup[canon_key] = pending_entry
+
+    def _on_pub_committed() -> None:
+        pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
+
     try:
-        if is_reparse_or_symlink(canon_dir):
-            record_foreign_fn(canon_dir)
-            pending_cleanup.pop(canon_key, None)
-            return
-        if not canon_dir.exists():
-            if not is_valid_non_symlink_dir(parent_dir):
-                return
-            with open_pinned_fn(parent_dir) as root_pin:
-                if root_pin.physical_id != root_phys or not root_pin.verify_path_matches(parent_dir):
-                    pending_cleanup.pop(canon_key, None)
-                    return
-                if not pub_revoked and not revoke_pub_fn(
-                    root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid, allow_missing=True
-                ):
-                    record_foreign_fn(canon_dir, root_pin=root_pin)
-                pending_cleanup.pop(canon_key, None)
-            return
-        cur_phys = safe_stat_fn(canon_dir)
-        if not is_valid_non_symlink_dir(canon_dir) or (cur_phys is not None and cur_phys != expected_phys):
-            record_foreign_fn(canon_dir)
-            pending_cleanup.pop(canon_key, None)
-            return
-        if cur_phys is None or not is_valid_non_symlink_dir(parent_dir):
+        if not is_valid_non_symlink_dir(parent_dir):
             return
         with open_pinned_fn(parent_dir) as root_pin:
             if root_pin.physical_id != root_phys or not root_pin.verify_path_matches(parent_dir):
+                return
+            if is_reparse_or_symlink(canon_dir):
+                record_foreign_fn(canon_dir, root_pin=root_pin)
                 pending_cleanup.pop(canon_key, None)
+                return
+            if not canon_dir.exists():
+                if pub_revoked:
+                    pending_cleanup.pop(canon_key, None)
+                    return
+                pub_state, pub_cid = root_pin.inspect_regular_child_identity(
+                    pub_name, root_pin.resolved_path / pub_name
+                )
+                if pub_state == "missing":
+                    pending_cleanup.pop(canon_key, None)
+                    return
+                if pub_state != "valid" or pub_cid is None or pub_cid != expected_pub_cid:
+                    record_foreign_fn(canon_dir, root_pin=root_pin)
+                    pending_cleanup.pop(canon_key, None)
+                    return
+                if revoke_pub_fn(root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid, allow_missing=False):
+                    pending_cleanup.pop(canon_key, None)
+                return
+            cur_phys = safe_stat_fn(canon_dir)
+            if not is_valid_non_symlink_dir(canon_dir) or (cur_phys is not None and cur_phys != expected_phys):
+                record_foreign_fn(canon_dir, root_pin=root_pin)
+                pending_cleanup.pop(canon_key, None)
+                return
+            if cur_phys is None:
                 return
             if use_2pc:
                 outcome = reclaim_win32_stage_dir_2pc(
                     root_pin, canon_dir, expected_phys, pub_name,
                     expected_pub_cid=expected_pub_cid, allowed_names=allowed_names,
                     check_dead_pid=False, pid_is_alive_fn=pid_is_alive_fn,
-                    parse_pub_bytes_fn=_parse_pub_bytes_adapter,
-                    open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn, revoke_pub=not pub_revoked,
+                    parse_pub_bytes_fn=_parse_pub_bytes_adapter, open_pinned_fn=open_pinned_fn,
+                    safe_stat_fn=safe_stat_fn, revoke_pub=not pub_revoked, on_pub_committed=_on_pub_committed,
                 )
                 if outcome == "deleted":
                     pending_cleanup.pop(canon_key, None)
@@ -379,7 +422,7 @@ def release_win32_stage_dir_locked(
                     record_foreign_fn(canon_dir, root_pin=root_pin)
                     pending_cleanup.pop(canon_key, None)
                 elif outcome == "partial_failed":
-                    pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
+                    _on_pub_committed()
                     clean = is_clean_win32_stage_dir(
                         canon_dir, expected_phys, allowed_names, open_pinned_fn=open_pinned_fn,
                         safe_stat_fn=safe_stat_fn,
@@ -401,7 +444,7 @@ def release_win32_stage_dir_locked(
                     record_foreign_fn(canon_dir, root_pin=root_pin)
                     pending_cleanup.pop(canon_key, None)
                     return
-                pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
+                _on_pub_committed()
             if delete_outcome_fn(canon_dir, expected_phys) == "deleted":
                 pending_cleanup.pop(canon_key, None)
                 return
@@ -415,28 +458,20 @@ def release_win32_stage_dir_locked(
 
 
 def prune_win32_entry_locked(
-    root_pin: PinnedScratchDir,
-    entry: Path,
-    entry_phys: PhysicalObjectId,
-    pub_name: str,
-    allowed_names: frozenset[str],
-    *,
-    use_2pc: bool,
+    root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str,
+    allowed_names: frozenset[str], *, use_2pc: bool,
     inspect_owner_fn: Callable[..., tuple[bool, PhysicalObjectId | None] | None],
-    open_pinned_fn: _OpenPinnedFn,
-    revoke_pub_fn: Callable[..., bool],
+    open_pinned_fn: _OpenPinnedFn, revoke_pub_fn: Callable[..., bool],
     delete_outcome_fn: Callable[[Path, PhysicalObjectId], StageDeleteOutcome],
-    record_foreign_fn: Callable[..., bool],
-    pid_is_alive_fn: Callable[[int], bool],
+    record_foreign_fn: Callable[..., bool], pid_is_alive_fn: Callable[[int], bool],
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] = _safe_stat,
 ) -> bool:
     """Prune one Win32 stale dir via 2PC or verified hooks; return False to halt scan on guard write error."""
     if use_2pc:
         outcome = reclaim_win32_stage_dir_2pc(
-            root_pin, entry, entry_phys, pub_name,
-            expected_pub_cid=None, allowed_names=allowed_names,
-            check_dead_pid=True, pid_is_alive_fn=pid_is_alive_fn,
-            parse_pub_bytes_fn=_parse_pub_bytes_adapter, open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn,
+            root_pin, entry, entry_phys, pub_name, expected_pub_cid=None, allowed_names=allowed_names,
+            check_dead_pid=True, pid_is_alive_fn=pid_is_alive_fn, parse_pub_bytes_fn=_parse_pub_bytes_adapter,
+            open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn,
         )
         if outcome in {"foreign_untouched", "partial_failed"}:
             return record_foreign_fn(entry, root_pin=root_pin)
@@ -454,33 +489,22 @@ def prune_win32_entry_locked(
         return record_foreign_fn(entry, root_pin=root_pin)
     if not revoke_pub_fn(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=False):
         return record_foreign_fn(entry, root_pin=root_pin)
-    if delete_outcome_fn(entry, entry_phys) != "deleted":
-        return record_foreign_fn(entry, root_pin=root_pin)
-    return True
+    return record_foreign_fn(entry, root_pin=root_pin) if delete_outcome_fn(entry, entry_phys) != "deleted" else True
 
 
 def rollback_win32_prepare_locked(
-    root_pin: PinnedScratchDir,
-    cand: Path,
-    cand_phys: PhysicalObjectId,
-    pub_name: str,
-    pub_cid: PhysicalObjectId | None,
-    *,
-    use_2pc: bool,
-    open_pinned_fn: _OpenPinnedFn,
-    revoke_pub_fn: Callable[..., bool],
-    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool],
-    record_foreign_fn: Callable[..., bool],
-    pid_is_alive_fn: Callable[[int], bool],
+    root_pin: PinnedScratchDir, cand: Path, cand_phys: PhysicalObjectId, pub_name: str,
+    pub_cid: PhysicalObjectId | None, *, use_2pc: bool, open_pinned_fn: _OpenPinnedFn,
+    revoke_pub_fn: Callable[..., bool], delete_empty_fn: Callable[[Path, PhysicalObjectId], bool],
+    record_foreign_fn: Callable[..., bool], pid_is_alive_fn: Callable[[int], bool],
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] = _safe_stat,
 ) -> None:
     """Roll back an aborted Win32 prepare via 2PC or empty-verified fallback, preserving markers on foreign state."""
     if pub_cid is not None and use_2pc:
         outcome = reclaim_win32_stage_dir_2pc(
-            root_pin, cand, cand_phys, pub_name,
-            expected_pub_cid=pub_cid, allowed_names=frozenset(),
-            check_dead_pid=False, pid_is_alive_fn=pid_is_alive_fn,
-            parse_pub_bytes_fn=_parse_pub_bytes_adapter, open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn,
+            root_pin, cand, cand_phys, pub_name, expected_pub_cid=pub_cid, allowed_names=frozenset(),
+            check_dead_pid=False, pid_is_alive_fn=pid_is_alive_fn, parse_pub_bytes_fn=_parse_pub_bytes_adapter,
+            open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn,
         )
         if outcome != "deleted":
             record_foreign_fn(cand, root_pin=root_pin)
@@ -496,28 +520,21 @@ def rollback_win32_prepare_locked(
     except OSError:
         record_foreign_fn(cand, root_pin=root_pin)
         return
-    revoked = True if pub_cid is None else revoke_pub_fn(
-        root_pin, cand, cand_phys, pub_name, pub_cid, allow_missing=False
+    revoked = (
+        True
+        if pub_cid is None
+        else revoke_pub_fn(root_pin, cand, cand_phys, pub_name, pub_cid, allow_missing=False)
     )
     if not revoked or not delete_empty_fn(cand, cand_phys):
         record_foreign_fn(cand, root_pin=root_pin)
 
 
 def prepare_win32_stage_dir_locked(
-    stage_root: Path,
-    root_pin: PinnedScratchDir,
-    cand: Path,
-    cand_key: str,
-    raw_key: str,
-    pid: int,
-    *,
+    stage_root: Path, root_pin: PinnedScratchDir, cand: Path, cand_key: str, raw_key: str, pid: int, *,
     close_sub_fn: Callable[[int], None],
     pin_empty_cand_fn: Callable[[PinnedScratchDir, Path, Path, PhysicalObjectId, int], bool],
-    use_2pc: bool,
-    open_pinned_fn: _OpenPinnedFn,
-    revoke_pub_fn: Callable[..., bool],
-    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool],
-    record_foreign_fn: Callable[..., bool],
+    use_2pc: bool, open_pinned_fn: _OpenPinnedFn, revoke_pub_fn: Callable[..., bool],
+    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool], record_foreign_fn: Callable[..., bool],
     pid_is_alive_fn: Callable[[int], bool],
     on_committed: Callable[[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, str, str], None],
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] = _safe_stat,
