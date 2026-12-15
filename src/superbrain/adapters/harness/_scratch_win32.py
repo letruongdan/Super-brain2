@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from superbrain.adapters.os._o9_dacl_win32 import (
+    win_freeze_dir_membership,
+    win_restore_dir_dacl,
+)
 from superbrain.adapters.os._o9_scratch_win32 import (
     FILE_ATTRIBUTE_NORMAL,
     FILE_SHARE_ALL,
@@ -63,6 +67,7 @@ __all__ = [
     "win_create_exclusive_subdir",
     "win_create_exclusive_subdir_handle",
     "win_delete_verified_regular_children",
+    "win_freeze_dir_membership",
     "win_get_osfhandle",
     "win_mark_delete_on_close",
     "win_open_osfhandle",
@@ -71,5 +76,6 @@ __all__ = [
     "win_open_readonly_no_write_in_dir",
     "win_physical_id_or_raise",
     "win_read_handle_bytes",
+    "win_restore_dir_dacl",
     "win_stat_physical_id",
 ]
