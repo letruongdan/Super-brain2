@@ -18765,6 +18765,19 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
 
         cand_ok = rv_mod.prepare_exclusive_o9_stage_dir(stage_w1)
         assert cand_ok is not None
+        real_safe_stat_w1 = rs_mod._safe_stat_dir_phys
+        monkeypatch.setattr(
+            rs_mod,
+            "_safe_stat_dir_phys",
+            lambda p: (
+                PhysicalObjectId("winvol:drift", "winid:drift", False, True)
+                if p == stage_w1
+                else real_safe_stat_w1(p)
+            ),
+        )
+        assert stage_rt(cand_ok, "settings.json", b'{"wr":1}') is None
+        assert rv_mod._stage_pinned_regular_file(cand_ok / "settings.json", b'{"wr":1}') is False
+        monkeypatch.setattr(rs_mod, "_safe_stat_dir_phys", real_safe_stat_w1)
         res_ok = stage_rt(cand_ok, "settings.json", b'{"ok":1}')
         assert res_ok == cand_ok / "settings.json" and res_ok.is_file()
         rv_mod.release_o9_stage_dir(cand_ok)
@@ -18913,6 +18926,21 @@ def test_o9_stage_closes_1114_dir_binding_error_cleanup_and_release_overlap(
     # Swapped root on release must ALSO preserve planted file!
     rv_mod.release_o9_stage_dir(slot_i)
     assert (root_sw_i / f"{slot_i.name}-settings.json").read_bytes() == b'{"px":1}'
+
+    # Populated-slot swapped-root release: same created_phys hardlinked under swapped root stays intact!
+    root_sw_rel = tmp_path / "stage_1114_root_sw_release"
+    _mk_fixture(root_sw_rel)
+    slot_sw_rel = rv_mod.prepare_exclusive_o9_stage_dir(root_sw_rel)
+    assert slot_sw_rel is not None
+    flat_sw = stage_rt(slot_sw_rel, "settings.json", b'{"swrel":1}')
+    assert flat_sw is not None and flat_sw.is_file()
+    hardlink_sw = tmp_path / "sw_rel_hardlink.json"
+    os.link(flat_sw, hardlink_sw)
+    shutil.move(str(root_sw_rel), str(tmp_path / "moved_1114_root_sw_rel"))
+    _mk_fixture(root_sw_rel)
+    os.link(hardlink_sw, root_sw_rel / flat_sw.name)
+    rv_mod.release_o9_stage_dir(slot_sw_rel)
+    assert (root_sw_rel / flat_sw.name).read_bytes() == b'{"swrel":1}'
 
     root_pre = tmp_path / "stage_1114_pre_flat"
     _mk_fixture(root_pre)
