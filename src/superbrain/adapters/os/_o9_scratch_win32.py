@@ -221,8 +221,10 @@ if sys.platform == "win32":
         )
 
     def win_close_handle(handle: int) -> None:
-        """Close a raw Win32 handle."""
-        _CLOSE_HANDLE(wintypes.HANDLE(handle))
+        """Close a raw Win32 handle, failing closed if CloseHandle returns False."""
+        if not _CLOSE_HANDLE(wintypes.HANDLE(handle)):
+            err = ctypes.get_last_error()
+            raise ctypes.WinError(err) if err else OSError(f"CloseHandle failed for handle {handle}")
 
     def win_handle_is_valid(handle: int) -> bool:
         """Return True if ``handle`` refers to an open Win32 kernel handle."""
