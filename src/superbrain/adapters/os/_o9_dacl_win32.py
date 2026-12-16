@@ -82,18 +82,28 @@ if sys.platform == "win32":
             aces.append(unpacked)
         return aces
 
-    def _build_dacl_sd(aces: list[tuple[int, int, int, Any]], ctrl: int) -> Any:
+    def _build_dacl_sd(aces: list[tuple[int, int, int, Any]], ctrl: int) -> Any | None:
+        if len(aces) > 0xFFFF:
+            return None
         chunks: list[bytes] = []
+        total_ace_bytes = 0
         for ace_type, ace_flags, mask, sid in aces:
             sid_bytes = bytes(sid)
             pad = (-len(sid_bytes)) & 3
+            ace_size = 8 + len(sid_bytes) + pad
+            if ace_size > 0xFFFF or 8 + total_ace_bytes + ace_size > 0xFFFF:
+                return None
+            total_ace_bytes += ace_size
             chunks.append(
-                struct.pack("<BBHI", ace_type, ace_flags, 8 + len(sid_bytes) + pad, mask & 0xFFFFFFFF)
+                struct.pack("<BBHI", ace_type, ace_flags, ace_size, mask & 0xFFFFFFFF)
                 + sid_bytes
                 + (b"\x00" * pad)
             )
         aces_blob = b"".join(chunks)
-        acl_blob = struct.pack("<BBHHH", win32security.ACL_REVISION, 0, 8 + len(aces_blob), len(aces), 0) + aces_blob
+        acl_size = 8 + len(aces_blob)
+        if acl_size > 0xFFFF:
+            return None
+        acl_blob = struct.pack("<BBHHH", win32security.ACL_REVISION, 0, acl_size, len(aces), 0) + aces_blob
         sd_ctrl = win32security.SE_SELF_RELATIVE | win32security.SE_DACL_PRESENT | (int(ctrl) & _DACL_CTRL_MASK)
         sd_blob = struct.pack("<BBHIIII", 1, 0, sd_ctrl, 0, 0, 0, 20) + acl_blob
         return cast(Any, win32security.SECURITY_DESCRIPTOR)(sd_blob)
@@ -135,6 +145,8 @@ if sys.platform == "win32":
                 *orig_aces,
             ]
             new_sd = _build_dacl_sd(freeze_aces, int(ctrl))
+            if new_sd is None:
+                return None
             new_dacl = new_sd.GetSecurityDescriptorDacl()
             saved_state: tuple[Any, int] = (sd, int(ctrl))
             if on_captured is not None:
@@ -150,7 +162,7 @@ if sys.platform == "win32":
                 sd=new_sd,
             )
             return saved_state
-        except (pywintypes.error, OSError):
+        except (pywintypes.error, OSError, struct.error):
             return None
 
     def win_restore_dir_dacl(dir_handle: int, saved: tuple[Any, int]) -> bool:
@@ -211,6 +223,8 @@ if sys.platform == "win32":
             if clean_aces is None:
                 return False
             clean_sd = _build_dacl_sd(clean_aces, int(ctrl))
+            if clean_sd is None:
+                return False
             clean_dacl = clean_sd.GetSecurityDescriptorDacl()
             _SET_SECURITY_INFO(
                 dir_handle,
@@ -223,7 +237,7 @@ if sys.platform == "win32":
                 sd=clean_sd,
             )
             return True
-        except (pywintypes.error, OSError):
+        except (pywintypes.error, OSError, struct.error):
             return False
 
 else:
