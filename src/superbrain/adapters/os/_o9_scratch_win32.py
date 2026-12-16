@@ -178,6 +178,14 @@ if sys.platform == "win32":
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
         return int(raw_h)
 
+    def win_open_shared_dir_handle(resolved: Path) -> int:
+        """Open a non-symlink Win32 directory handle with full delete/rename sharing."""
+        raw_h = _CREATE_FILE_W(
+            str(resolved), _DIR_OPEN_ACCESS, FILE_SHARE_ALL, None,
+            _OPEN_EXISTING, _FILE_FLAGS_NOFOLLOW_DIR, None,
+        )
+        return 0 if (raw_h == _INVALID_HANDLE or not raw_h) else int(raw_h)
+
     def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
         """Read ``PhysicalObjectId`` for ``target`` without following reparse points."""
         raw_h = _CREATE_FILE_W(
@@ -468,6 +476,10 @@ else:
         del resolved, allow_owner_delete
         raise RuntimeError("win32 only")
 
+    def win_open_shared_dir_handle(resolved: Path) -> int:
+        del resolved
+        return 0
+
     def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
         return stat_physical_identity(target)
 
@@ -571,6 +583,7 @@ __all__ = [
     "win_mark_delete_on_close",
     "win_open_osfhandle",
     "win_open_pinned_dir_handle",
+    "win_open_shared_dir_handle",
     "win_open_pinned_readonly_file",
     "win_open_readonly_no_write_in_dir",
     "win_physical_id_or_raise",
