@@ -24934,3 +24934,464 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
     monkeypatch.undo()
     assert del_called_5d is True and list(root_5d.iterdir()) == []
     assert [v for v in pending_win32.values() if Path(v[0]).parent == root_5d] == []
+
+
+def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1320: unverified ad-hoc pre-stat None, zero queue-time handle check KI, rollback KI pending."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    if sys.platform != "win32":
+        return
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    real_safe_stat_h = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_w32_h)["_safe_stat_dir_phys"])
+    real_open_pinned_ops = cast(Callable[..., PinnedScratchDir], vars(rs_ops)["open_pinned_scratch_dir"])
+    real_queue_h = cast(Callable[..., None], vars(rs_w32_h)["_queue_pending_win32_handle"])
+    real_win_valid = sw_mod.win_handle_is_valid
+    real_win_close = sw_mod.win_close_handle
+    real_clear_del = o9w_mod.win_clear_delete_on_close
+    real_nt_open = sw_mod.nt_open_relative
+    real_phys_id_raise = sw_mod.win_physical_id_or_raise
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
+    real_read_child = PinnedScratchDir.read_regular_child_verified
+    real_del_empty = PinnedScratchDir.delete_empty_pinned_dir
+    real_pin_empty = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    real_reclaim_ops = cast(Callable[..., str], vars(rs_w32_ops)["reclaim_win32_stage_dir_2pc"])
+    pending_handles = cast(list[tuple[int, Path, PhysicalObjectId, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"])
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_mod)["_PENDING_WIN32_CLEANUP"])
+    pending_empty_only = cast(set[str], vars(rs_reg)["_PENDING_WIN32_EMPTY_ONLY"])
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _scope_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-empty-{_hash_exact_name(entry_name)}.scope"
+
+    def _pub_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _write_scope(stage_root: Path, entry_dir: Path) -> Path:
+        rphys = stat_physical_identity(stage_root)
+        cphys = stat_physical_identity(entry_dir)
+        assert rphys is not None and cphys is not None
+        sp = _scope_path(stage_root, entry_dir.name)
+        sp.write_bytes(f"{os.getpid()}\n{cphys.token()}\n{rphys.token()}\n{_hash_exact_name(entry_dir.name)}\n".encode())
+        return sp
+
+    # 1 (#1320-1). Ad-hoc staging NEVER clears a scope marker when initial pre_cand_phys was None.
+    # (1a) Existing ad-hoc dir with valid .stage-empty-*.scope when initial _safe_stat_dir_phys returns None.
+    for entry_fn in ("runtime", "pinned"):
+        root_1a = (tmp_path / f"stage_1320_1a_{entry_fn}").resolve()
+        root_1a.mkdir()
+        ad_1a = root_1a / "adhoc_init_none"
+        ad_1a.mkdir()
+        scope_1a = _write_scope(root_1a, ad_1a)
+        state_1a: dict[str, bool] = {"dropped": False}
+
+        def _stat_none_first_1a(
+            p: Path, *, _ad: Path = ad_1a, _st: dict[str, bool] = state_1a
+        ) -> PhysicalObjectId | None:
+            if p == _ad and not _st["dropped"]:
+                _st["dropped"] = True
+                return None
+            return real_safe_stat_h(p)
+
+        monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _stat_none_first_1a)
+        if entry_fn == "runtime":
+            assert stage_rt(ad_1a, "settings.json", b'{"a":1}') is None
+        else:
+            assert rv_mod._stage_pinned_regular_file(ad_1a / "settings.json", b'{"a":1}') is False
+        monkeypatch.undo()
+        assert state_1a["dropped"] is True and scope_1a.is_file()
+
+    # (1b) Previously absent dir appears with valid .stage-empty-*.scope before open_pinned_scratch_dir(ad).
+    for entry_fn in ("runtime", "pinned"):
+        root_1b = (tmp_path / f"stage_1320_1b_{entry_fn}").resolve()
+        root_1b.mkdir()
+        ad_1b = root_1b / "adhoc_appear"
+        state_1b: dict[str, Any] = {"appeared": False, "scope": None}
+
+        def _appear_before_pin_1b(
+            p: Path, *, _ad: Path = ad_1b, _r: Path = root_1b, _st: dict[str, Any] = state_1b, **kw: Any
+        ) -> PinnedScratchDir:
+            if p == _ad and not _st["appeared"]:
+                _st["appeared"] = True
+                _ad.mkdir(exist_ok=True)
+                _st["scope"] = _write_scope(_r, _ad)
+            return real_open_pinned_ops(p, **kw)
+
+        monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _appear_before_pin_1b)
+        if entry_fn == "runtime":
+            assert stage_rt(ad_1b, "settings.json", b'{"b":1}') is None
+        else:
+            assert rv_mod._stage_pinned_regular_file(ad_1b / "settings.json", b'{"b":1}') is False
+        monkeypatch.undo()
+        scope_1b = cast(Path | None, state_1b["scope"])
+        assert state_1b["appeared"] is True and scope_1b is not None and scope_1b.is_file()
+
+    # Control: genuinely absent dir created freshly without scope stages cleanly.
+    root_1b_ctrl = (tmp_path / "stage_1320_1b_ctrl").resolve()
+    root_1b_ctrl.mkdir()
+    ad_1b_ctrl = root_1b_ctrl / "fresh_absent"
+    assert stage_rt(ad_1b_ctrl, "settings.json", b'{"ok":1}') == ad_1b_ctrl / "settings.json"
+    assert (ad_1b_ctrl / "settings.json").is_file()
+    assert rv_mod._stage_pinned_regular_file(ad_1b_ctrl / "empty_mcp.json", b'{"ok":2}') is True
+
+    # (1c) Root replaced (with new ad + valid scope) before open_pinned_scratch_dir(ad).
+    for entry_fn in ("runtime", "pinned"):
+        root_1c = (tmp_path / f"stage_1320_1c_{entry_fn}").resolve()
+        root_1c.mkdir()
+        ad_1c = root_1c / "adhoc_root_swap"
+        moved_1c = tmp_path / f"moved_1320_1c_{entry_fn}"
+        state_1c: dict[str, Any] = {"swapped": False, "scope": None}
+
+        def _swap_root_before_pin_1c(
+            p: Path,
+            *,
+            _ad: Path = ad_1c,
+            _r: Path = root_1c,
+            _mv: Path = moved_1c,
+            _st: dict[str, Any] = state_1c,
+            **kw: Any,
+        ) -> PinnedScratchDir:
+            if p == _ad and not _st["swapped"]:
+                _st["swapped"] = True
+                shutil.move(str(_r), str(_mv))
+                _r.mkdir()
+                _ad.mkdir()
+                _st["scope"] = _write_scope(_r, _ad)
+            return real_open_pinned_ops(p, **kw)
+
+        monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _swap_root_before_pin_1c)
+        if entry_fn == "runtime":
+            assert stage_rt(ad_1c, "settings.json", b'{"c":1}') is None
+        else:
+            assert rv_mod._stage_pinned_regular_file(ad_1c / "settings.json", b'{"c":1}') is False
+        monkeypatch.undo()
+        scope_1c = cast(Path | None, state_1c["scope"])
+        assert state_1c["swapped"] is True and scope_1c is not None and scope_1c.is_file()
+
+    # 2 (#1320-2). Zero interruptible win_handle_is_valid() on queue handoff across prepare, pub, and child.
+    # (2a) Prepare sub_handle: extra queue-time win_handle_is_valid raising KI must not lose sub_handle.
+    root_2a = (tmp_path / "stage_1320_2a_sub_qki").resolve()
+    root_2a.mkdir()
+    sub_hs_2a: list[int] = []
+    state_2a: dict[str, int] = {"in_q": 0}
+    try:
+        def _close_sub_fail_2a(h: int) -> None:
+            sub_hs_2a.append(h)
+            raise OSError("sub close failed")
+
+        def _wrap_q_2a(*args: Any, **kwargs: Any) -> None:
+            state_2a["in_q"] += 1
+            try:
+                real_queue_h(*args, **kwargs)
+            finally:
+                state_2a["in_q"] -= 1
+
+        def _valid_ki_q_2a(h: int) -> bool:
+            if state_2a["in_q"] > 0 and h in set(sub_hs_2a):
+                raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (prepare)")
+            return real_win_valid(h)
+
+        monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_2a)
+        monkeypatch.setattr(rs_w32_h, "_queue_pending_win32_handle", _wrap_q_2a)
+        monkeypatch.setattr(rs_w32_ops, "_queue_pending_win32_handle", _wrap_q_2a)
+        monkeypatch.setattr(sw_mod, "win_handle_is_valid", _valid_ki_q_2a)
+        try:
+            rv_mod.prepare_exclusive_o9_stage_dir(root_2a)
+        except KeyboardInterrupt:
+            pass
+        monkeypatch.undo()
+        assert len(sub_hs_2a) >= 1
+        sub_h_2a = sub_hs_2a[0]
+        assert sw_mod.win_handle_is_valid(sub_h_2a)
+        assert sub_h_2a in {x[0] for x in pending_handles}
+        rs_w32_h._drain_pending_win32_handles()
+        assert not sw_mod.win_handle_is_valid(sub_h_2a)
+        rv_mod.prune_stale_o9_stage_dirs(root_2a)
+        assert list(root_2a.iterdir()) == []
+    finally:
+        monkeypatch.undo()
+        for hx in sub_hs_2a:
+            if real_win_valid(hx):
+                real_win_close(hx)
+        pending_handles[:] = [x for x in pending_handles if x[0] not in set(sub_hs_2a)]
+
+    # (2b-pub) _finalize_pub_handle: queue-time win_handle_is_valid KI on clear_false, clear_oserr, probe_error.
+    for pub_mode in ("clear_false", "clear_oserr", "probe_error"):
+        root_2b = (tmp_path / f"stage_1320_2b_pub_{pub_mode}").resolve()
+        root_2b.mkdir()
+        dir_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
+        assert dir_2b is not None
+        pub_hs_2b: set[int] = set()
+        state_2b: dict[str, Any] = {"close_err": False, "in_q": 0}
+        try:
+            def _open_2b(dh: int, name: str, *, _phs: set[int] = pub_hs_2b, **kw: Any) -> tuple[int, int]:
+                st, h = real_nt_open(dh, name, **kw)
+                if st == 0 and h and name.startswith(".stage-pub-"):
+                    _phs.add(h)
+                return st, h
+
+            def _close_2b(h: int, *, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b) -> None:
+                if h in _phs and not _st["close_err"]:
+                    _st["close_err"] = True
+                    raise OSError("pub close failed")
+                real_win_close(h)
+
+            def _clear_2b(
+                h: int, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b
+            ) -> bool:
+                if h in _phs and _pm != "probe_error":
+                    if _pm == "clear_false":
+                        return False
+                    raise OSError("pub clear failed")
+                return real_clear_del(h)
+
+            def _phys_2b(
+                h: int, path: Path, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b
+            ) -> PhysicalObjectId:
+                if _pm == "probe_error" and h in _phs and _st["close_err"]:
+                    raise OSError("pub probe error")
+                return real_phys_id_raise(h, path)
+
+            def _wrap_q_2b(*args: Any, _st: dict[str, Any] = state_2b, **kwargs: Any) -> None:
+                _st["in_q"] += 1
+                try:
+                    real_queue_h(*args, **kwargs)
+                finally:
+                    _st["in_q"] -= 1
+
+            def _valid_ki_2b(h: int, *, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b) -> bool:
+                if _st["in_q"] > 0 and h in _phs:
+                    raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (pub)")
+                return real_win_valid(h)
+
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2b)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _close_2b)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2b)
+            monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_2b)
+            monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_2b)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2b)
+            monkeypatch.setattr(rs_w32_h, "_queue_pending_win32_handle", _wrap_q_2b)
+            monkeypatch.setattr(sw_mod, "win_handle_is_valid", _valid_ki_2b)
+            try:
+                rv_mod.release_o9_stage_dir(dir_2b)
+            except KeyboardInterrupt:
+                pass
+            monkeypatch.undo()
+            assert state_2b["close_err"] is True and len(pub_hs_2b) == 1
+            ph_2b = next(iter(pub_hs_2b))
+            assert real_win_valid(ph_2b)
+            assert ph_2b in {x[0] for x in pending_handles}
+            rs_w32_h._drain_pending_win32_handles()
+            assert not real_win_valid(ph_2b)
+            rv_mod.release_o9_stage_dir(dir_2b)
+            assert not dir_2b.exists()
+        finally:
+            monkeypatch.undo()
+            for hx in pub_hs_2b:
+                if real_win_valid(hx):
+                    real_win_close(hx)
+            pending_handles[:] = [x for x in pending_handles if x[0] not in pub_hs_2b]
+
+    # (2b-child) _close_handle_if_matched: queue-time win_handle_is_valid KI on match_close_fail & probe_error.
+    for child_mode in ("match_close_fail", "probe_error"):
+        root_2c = (tmp_path / f"stage_1320_2c_child_{child_mode}").resolve()
+        root_2c.mkdir()
+        dir_2c = rv_mod.prepare_exclusive_o9_stage_dir(root_2c)
+        assert dir_2c is not None
+        assert stage_rt(dir_2c, "settings.json", b'{"c":2}') == dir_2c / "settings.json"
+        child_hs_2c: set[int] = set()
+        state_2c: dict[str, Any] = {"close_err": False, "in_q": 0}
+        try:
+            def _open_2c(dh: int, name: str, *, _chs: set[int] = child_hs_2c, **kw: Any) -> tuple[int, int]:
+                st, ch = real_nt_open(dh, name, **kw)
+                if st == 0 and ch and name == "settings.json":
+                    _chs.add(ch)
+                return st, ch
+
+            def _close_2c(
+                h: int, *, _cm: str = child_mode, _chs: set[int] = child_hs_2c, _st: dict[str, Any] = state_2c
+            ) -> None:
+                if h in _chs and (_cm == "match_close_fail" or not _st["close_err"]):
+                    _st["close_err"] = True
+                    raise OSError("child close failed")
+                real_win_close(h)
+
+            def _phys_2c(
+                h: int,
+                path: Path,
+                *,
+                _cm: str = child_mode,
+                _chs: set[int] = child_hs_2c,
+                _st: dict[str, Any] = state_2c,
+            ) -> PhysicalObjectId:
+                if _cm == "probe_error" and h in _chs and _st["close_err"]:
+                    raise OSError("child probe error")
+                return real_phys_id_raise(h, path)
+
+            def _wrap_q_2c(*args: Any, _st: dict[str, Any] = state_2c, **kwargs: Any) -> None:
+                _st["in_q"] += 1
+                try:
+                    real_queue_h(*args, **kwargs)
+                finally:
+                    _st["in_q"] -= 1
+
+            def _valid_ki_2c(h: int, *, _chs: set[int] = child_hs_2c, _st: dict[str, Any] = state_2c) -> bool:
+                if _st["in_q"] > 0 and h in _chs:
+                    raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (child)")
+                return real_win_valid(h)
+
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2c)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _close_2c)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2c)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2c)
+            monkeypatch.setattr(rs_w32_h, "_queue_pending_win32_handle", _wrap_q_2c)
+            monkeypatch.setattr(sw_mod, "win_handle_is_valid", _valid_ki_2c)
+            try:
+                rv_mod.release_o9_stage_dir(dir_2c)
+            except KeyboardInterrupt:
+                pass
+            monkeypatch.undo()
+            assert state_2c["close_err"] is True and len(child_hs_2c) == 1
+            ch_2c = next(iter(child_hs_2c))
+            assert real_win_valid(ch_2c)
+            assert ch_2c in {x[0] for x in pending_handles}
+            rs_w32_h._drain_pending_win32_handles()
+            assert not real_win_valid(ch_2c)
+            rv_mod.release_o9_stage_dir(dir_2c)
+            assert not dir_2c.exists()
+        finally:
+            monkeypatch.undo()
+            for hx in child_hs_2c:
+                if real_win_valid(hx):
+                    real_win_close(hx)
+            pending_handles[:] = [x for x in pending_handles if x[0] not in child_hs_2c]
+
+    # 3 (#1320-3). Interrupted rollback_win32_prepare_locked ALWAYS invokes on_pending_cleanup.
+    # (3a) Pre-publication failure (sub_handle closes cleanly) + KI in inspect/read/delete_empty_pinned_dir.
+    for ki_point in ("inspect_pub", "read_marker", "delete_empty"):
+        root_3a = (tmp_path / f"stage_1320_3a_{ki_point}").resolve()
+        root_3a.mkdir()
+        state_3a: dict[str, Any] = {"cand": None}
+
+        def _fail_pub_create_3a(
+            self: PinnedScratchDir, name: str, payload: bytes,
+            *, _r: Path = root_3a, _kp: str = ki_point, _st: dict[str, Any] = state_3a,
+        ) -> tuple[Path, PhysicalObjectId]:
+            if self.resolved_path == _r and name.startswith(".stage-pub-"):
+                c_match = next(p for p in _r.iterdir() if p.is_dir() and p.name.startswith("res-"))
+                _st["cand"] = c_match
+                if _kp == "read_marker":
+                    rph = stat_physical_identity(_r)
+                    cph = stat_physical_identity(c_match)
+                    assert rph is not None and cph is not None
+                    _pub_path(_r, c_match.name).write_bytes(
+                        f"999881\n{cph.token()}\n{rph.token()}\n{_hash_exact_name(c_match.name)}\n".encode()
+                    )
+                raise OSError("fail pub create after scope")
+            return real_create_child(self, name, payload)
+
+        def _inspect_ki_3a(
+            self: PinnedScratchDir, name: str, path: Path,
+            *, _r: Path = root_3a, _kp: str = ki_point, _st: dict[str, Any] = state_3a,
+        ) -> tuple[str, PhysicalObjectId | None]:
+            if _kp == "inspect_pub" and self.resolved_path == _r and _st["cand"] is not None:
+                if name.startswith(".stage-pub-"):
+                    raise KeyboardInterrupt("ki during pub inspect in rollback")
+            return real_inspect_child(self, name, path)
+
+        def _read_ki_3a(
+            self: PinnedScratchDir, name: str, path: Path,
+            *, _r: Path = root_3a, _kp: str = ki_point, _st: dict[str, Any] = state_3a,
+        ) -> tuple[PhysicalObjectId, bytes]:
+            if _kp == "read_marker" and self.resolved_path == _r and _st["cand"] is not None:
+                if name.startswith(".stage-pub-"):
+                    raise KeyboardInterrupt("ki during marker read in rollback")
+            return real_read_child(self, name, path)
+
+        def _del_ki_3a(
+            self: PinnedScratchDir, target: Path, *, expected_physical_id: PhysicalObjectId,
+            _r: Path = root_3a, _kp: str = ki_point, _st: dict[str, Any] = state_3a,
+        ) -> bool:
+            if _kp == "delete_empty" and target.parent == _r and _st["cand"] is not None:
+                raise KeyboardInterrupt("ki during delete_empty_pinned_dir in rollback")
+            return real_del_empty(self, target, expected_physical_id=expected_physical_id)
+
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _fail_pub_create_3a)
+        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_ki_3a)
+        monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_ki_3a)
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _del_ki_3a)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+        monkeypatch.undo()
+        cand_3a = cast(Path | None, state_3a["cand"])
+        assert cand_3a is not None and cand_3a.is_dir() and _scope_path(root_3a, cand_3a.name).is_file()
+        matches_3a = [k for k, v in pending_win32.items() if Path(v[0]) == cand_3a]
+        assert len(matches_3a) == 1 and matches_3a[0] in pending_empty_only
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_3a)
+        monkeypatch.undo()
+        assert list(root_3a.iterdir()) == []
+
+    # (3b) Post-publication failure (pub written + sub_handle closes cleanly) + KI in reclaim_2pc / delete_empty.
+    for ki_post in ("reclaim_2pc", "delete_empty"):
+        root_3b = (tmp_path / f"stage_1320_3b_{ki_post}").resolve()
+        root_3b.mkdir()
+        state_3b: dict[str, Any] = {"cand": None, "pin_calls": 0}
+
+        def _pin_fail_post_pub_3b(
+            rpin: PinnedScratchDir, sroot: Path, c: Path, cphys: PhysicalObjectId, sh: int,
+            *, _r: Path = root_3b, _st: dict[str, Any] = state_3b,
+        ) -> bool:
+            if sroot == _r:
+                _st["pin_calls"] += 1
+                _st["cand"] = c
+                if _st["pin_calls"] == 2:
+                    raise OSError("fail post-pub before sub close")
+            return real_pin_empty(rpin, sroot, c, cphys, sh)
+
+        def _reclaim_ki_3b(
+            *args: Any, _r: Path = root_3b, _kp: str = ki_post, _st: dict[str, Any] = state_3b, **kwargs: Any
+        ) -> str:
+            if _kp == "reclaim_2pc" and _st["cand"] is not None and len(args) >= 2 and args[1] == _st["cand"]:
+                raise KeyboardInterrupt("ki during post-pub 2PC rollback")
+            return real_reclaim_ops(*args, **kwargs)
+
+        def _del_ki_3b(
+            self: PinnedScratchDir, target: Path, *, expected_physical_id: PhysicalObjectId,
+            _r: Path = root_3b, _kp: str = ki_post, _st: dict[str, Any] = state_3b,
+        ) -> bool:
+            if _kp == "delete_empty" and target.parent == _r and _st["cand"] is not None:
+                raise KeyboardInterrupt("ki during post-pub delete_empty_pinned_dir")
+            return real_del_empty(self, target, expected_physical_id=expected_physical_id)
+
+        monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_fail_post_pub_3b)
+        monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", _reclaim_ki_3b)
+        monkeypatch.setattr(PinnedScratchDir, "delete_empty_pinned_dir", _del_ki_3b)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+        monkeypatch.undo()
+        cand_3b = cast(Path | None, state_3b["cand"])
+        assert cand_3b is not None and cand_3b.is_dir() and _pub_path(root_3b, cand_3b.name).is_file()
+        matches_3b = [k for k, v in pending_win32.items() if Path(v[0]) == cand_3b]
+        assert len(matches_3b) == 1
+        rv_mod.prune_stale_o9_stage_dirs(root_3b)
+        assert list(root_3b.iterdir()) == []
