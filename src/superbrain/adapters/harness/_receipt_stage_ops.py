@@ -20,6 +20,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     win_close_handle,
     win_create_exclusive_subdir_handle,
     win_delete_verified_regular_children,
+    win_exclusive_create_hooks,
     win_physical_id_or_raise,
 )
 from superbrain.adapters.os.physical_fs import stat_physical_identity
@@ -62,16 +63,10 @@ def _safe_stat_dir_phys(path: Path) -> PhysicalObjectId | None:
         return None
 
 
-def _is_valid_entry_basename(
-    entry_name: str,
-    *,
-    seps: tuple[str, ...] = _STAGE_NAME_SEPS,
-) -> bool:
+def _is_valid_entry_basename(entry_name: str, *, seps: tuple[str, ...] = _STAGE_NAME_SEPS) -> bool:
     return (
-        bool(entry_name)
-        and entry_name not in {".", ".."}
-        and "\x00" not in entry_name
-        and not any(sep in entry_name for sep in seps)
+        bool(entry_name) and entry_name not in {".", ".."}
+        and "\x00" not in entry_name and not any(sep in entry_name for sep in seps)
     )
 
 
@@ -339,6 +334,7 @@ def _stage_pinned_regular_file_impl(
     on_created: Callable[[PhysicalObjectId], None] | None = None,
     on_reclaimed: Callable[[], None] | None = None,
     on_parent_pinned: Callable[[PhysicalObjectId], None] | None = None,
+    on_reclaim_failed: Callable[[], None] | None = None,
 ) -> tuple[bool, PhysicalObjectId | None]:
     """Create ``target_path`` exclusively in-place, binding parent/child identity and reclaiming on errors."""
     if expected_parent_phys is not None:
@@ -362,9 +358,24 @@ def _stage_pinned_regular_file_impl(
                 if expected_existing_phys is not None and cid != expected_existing_phys:
                     return False, None
                 return (cur_bytes == payload), cid
-            _, created_phys = parent_pin.create_exclusive_regular_child(target_path.name, payload)
-            if on_created is not None:
-                on_created(created_phys)
+            created_notified = False
+
+            def _notify_created(phys: PhysicalObjectId) -> None:
+                nonlocal created_notified
+                if not created_notified:
+                    created_notified = True
+                    if on_created is not None:
+                        on_created(phys)
+
+            def _notify_reclaimed() -> None:
+                nonlocal created_notified
+                created_notified = False
+                if on_reclaimed is not None:
+                    on_reclaimed()
+
+            with win_exclusive_create_hooks(_notify_created, _notify_reclaimed):
+                _, created_phys = parent_pin.create_exclusive_regular_child(target_path.name, payload)
+            _notify_created(created_phys)
 
             def _try_reclaim() -> None:
                 deleted = False
@@ -374,8 +385,10 @@ def _stage_pinned_regular_file_impl(
                     )
                 except (BrainError, OSError):
                     deleted = False
-                if deleted and on_reclaimed is not None:
-                    on_reclaimed()
+                if deleted:
+                    _notify_reclaimed()
+                elif on_reclaim_failed is not None:
+                    on_reclaim_failed()
 
             try:
                 r_phys, verified_bytes = parent_pin.read_regular_child_verified(target_path.name, target_path)
@@ -386,6 +399,7 @@ def _stage_pinned_regular_file_impl(
                 _try_reclaim()
                 raise
             if r_phys != created_phys:
+                _notify_reclaimed()
                 return False, None
             if digest_bytes(verified_bytes) != digest_bytes(payload):
                 _try_reclaim()
@@ -572,15 +586,7 @@ def _pin_empty_cand_matches_impl(
 
 
 def _delete_pinned_stage_dir_impl(
-    target_dir: Path,
-    expected_phys: PhysicalObjectId,
-    *,
-    allowed_names: frozenset[str],
+    target_dir: Path, expected_phys: PhysicalObjectId, *, allowed_names: frozenset[str],
 ) -> bool:
     """Delete ``target_dir`` and identity-verified allowlisted regular child files atomically."""
-    return (
-        _delete_pinned_stage_dir_outcome_impl(
-            target_dir, expected_phys, allowed_names=allowed_names
-        )
-        == "deleted"
-    )
+    return _delete_pinned_stage_dir_outcome_impl(target_dir, expected_phys, allowed_names=allowed_names) == "deleted"

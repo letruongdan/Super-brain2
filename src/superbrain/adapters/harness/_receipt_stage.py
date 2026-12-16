@@ -61,6 +61,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _rollback_posix_registration_locked,
     _rollback_win32_registration_locked,
     _stage_registered_runtime_file_impl_locked,
+    is_slot_unavailable_locked,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
     _PROTECTED_FOREIGN_STAGE_PATHS as _PROTECTED_FOREIGN_STAGE_PATHS,
@@ -87,10 +88,14 @@ from superbrain.adapters.harness._receipt_stage_registry import (
 from superbrain.adapters.harness._receipt_stage_registry import (
     _register_stage_aliases_locked as _register_stage_aliases_locked,
 )
+from superbrain.adapters.harness._receipt_stage_win32_child import (
+    _drain_pending_win32_adhoc_unlinks,
+    _stage_live_win32_file_impl_locked,
+)
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _clear_empty_scope_marker_locked,
-    _drain_pending_win32_adhoc_unlinks,
     _drain_pending_win32_handles,
+    _drain_win32_handle_queue,
     _stage_adhoc_win32_file_locked,
     sweep_orphan_win32_reclaim_markers_locked,
 )
@@ -121,37 +126,26 @@ def _is_slot_unavailable_locked(
     cand: Path, cand_key: str, root_pin: PinnedScratchDir, *, raw_key: str,
     root_phys: PhysicalObjectId, leaf: str, win32: bool,
 ) -> bool:
-    if (
-        cand in _LIVE_O9_STAGE_DIRS or cand in _LIVE_O9_POSIX_SLOTS or cand in _LIVE_O9_STAGE_DIR_IDS
-        or cand_key in _RELEASED_O9_STAGE_PATHS or raw_key in _RELEASED_O9_STAGE_PATHS
-        or cand_key in _PENDING_POSIX_CLEANUP or raw_key in _PENDING_POSIX_CLEANUP
-        or cand_key in _PENDING_WIN32_CLEANUP or raw_key in _PENDING_WIN32_CLEANUP
-        or cand_key in _STAGE_ALIAS_TO_CANON or raw_key in _STAGE_ALIAS_TO_CANON
-        or _is_protected_foreign_stage_path_locked(cand, root_pin=root_pin)
-    ):
-        return True
-    if win32:
-        key_pair = (root_phys, leaf.casefold())
-        return (
-            key_pair in _LIVE_O9_WIN32_PARENT_LEAVES or key_pair in _RELEASED_O9_WIN32_PARENT_LEAVES
-            or cand_key.casefold() in _RELEASED_O9_WIN32_CASEFOLD or raw_key.casefold() in _RELEASED_O9_WIN32_CASEFOLD
-            or cand_key.casefold() in _STAGE_WIN32_ALIAS_CASEFOLD or raw_key.casefold() in _STAGE_WIN32_ALIAS_CASEFOLD
-        )
-    posix_key = (root_phys, leaf)
-    return posix_key in _LIVE_O9_POSIX_ROOT_SLOTS or posix_key in _RELEASED_O9_POSIX_ROOT_SLOTS
+    return is_slot_unavailable_locked(
+        cand, cand_key, raw_key=raw_key, root_phys=root_phys, leaf=leaf, win32=win32,
+        is_protected_foreign=_is_protected_foreign_stage_path_locked(cand, root_pin=root_pin),
+    )
 
 
 def _stage_registered_runtime_file_locked(
     stage_dir: Path, filename: str, payload: bytes, *, target: Path, expected_parent: Path,
     expected_parent_phys: PhysicalObjectId, track_name: str,
     slot_info: tuple[Path, PhysicalObjectId, str] | None = None,
+    on_created_extra: Callable[[PhysicalObjectId], None] | None = None,
+    on_reclaimed_extra: Callable[[], None] | None = None,
 ) -> Path | None:
     """Stage an allowlisted runtime file under ``_STAGE_LOCK`` with parent binding and release-overlap cleanup."""
     return _stage_registered_runtime_file_impl_locked(
         stage_dir, filename, payload, target=target, expected_parent=expected_parent,
         expected_parent_phys=expected_parent_phys, track_name=track_name, slot_info=slot_info,
         use_win32=USE_WIN32_HANDLES, allowed_names=_ALLOWED_STAGE_CHILD_NAMES,
-        open_pinned_fn=open_pinned_scratch_dir,
+        open_pinned_fn=open_pinned_scratch_dir, on_created_extra=on_created_extra,
+        on_reclaimed_extra=on_reclaimed_extra,
     )
 
 
@@ -160,39 +154,25 @@ def _stage_live_win32_file_locked(stage_dir: Path, filename: str, payload: bytes
     if filename not in _ALLOWED_STAGE_CHILD_NAMES or not _has_exact_live_path(_LIVE_O9_STAGE_DIRS, canon_dir):
         return None
     expected_root_phys, expected_cand_phys, _ = _LIVE_O9_STAGE_DIR_IDS[canon_dir]
-    if (
-        not is_valid_non_symlink_dir(canon_dir.parent) or _safe_stat_dir_phys(canon_dir.parent) != expected_root_phys
-    ):
+    if not is_valid_non_symlink_dir(canon_dir.parent) or _safe_stat_dir_phys(canon_dir.parent) != expected_root_phys:
         return None
-    was_tracked = filename in (_LIVE_O9_STAGED_FILES.get(canon_dir) or {})
-    accepted, staged = False, None
-    try:
-        staged = _stage_registered_runtime_file_locked(
-            canon_dir, filename, payload, target=canon_dir / filename, expected_parent=canon_dir,
-            expected_parent_phys=expected_cand_phys, track_name=filename,
-        )
-        if staged is None or not _clear_empty_scope_marker_locked(
-            canon_dir.parent, canon_dir.name, expected_cand_phys, expected_root_phys, open_pinned_scratch_dir
-        ):
-            return None
-        accepted = True
-        return staged
-    except (BrainError, OSError):
-        return None
-    finally:
-        if not accepted and not was_tracked:
-            tracked = _LIVE_O9_STAGED_FILES.get(canon_dir)
-            staged_phys = tracked.get(filename) if tracked is not None else None
-            if staged_phys is not None and _unlink_pinned_child_if_matches_impl(
-                canon_dir, expected_cand_phys, filename, staged_phys, open_pinned_fn=open_pinned_scratch_dir
-            ) and tracked is not None:
-                tracked.pop(filename, None)
+    return _stage_live_win32_file_impl_locked(
+        canon_dir, filename, payload, expected_root_phys, expected_cand_phys,
+        use_win32=USE_WIN32_HANDLES, staged_files=_LIVE_O9_STAGED_FILES,
+        stage_reg_fn=_stage_registered_runtime_file_locked, clear_scope_fn=_clear_empty_scope_marker_locked,
+        unlink_in_place_fn=lambda cd, ecp, fn, sp: _unlink_pinned_child_if_matches_impl(
+            cd, ecp, fn, sp, open_pinned_fn=open_pinned_scratch_dir
+        ),
+        open_pinned_fn=open_pinned_scratch_dir, safe_stat_fn=_safe_stat_dir_phys,
+    )
 
 
 def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Path | None:
     """Stage ``filename`` safely into a registered Win32 dir, POSIX flat slot, or ad-hoc stage dir."""
     with _STAGE_LOCK:
-        _drain_pending_win32_adhoc_unlinks(open_pinned_fn=open_pinned_scratch_dir)
+        _drain_pending_win32_adhoc_unlinks(
+            open_pinned_fn=open_pinned_scratch_dir, drain_handles_fn=_drain_win32_handle_queue
+        )
         if filename not in _ALLOWED_STAGE_CHILD_NAMES:
             return None
         kind, canon_dir = _lookup_stage_dir_locked(stage_dir, use_win32=USE_WIN32_HANDLES)
@@ -218,7 +198,9 @@ def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Pat
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     """Stage ``target_path`` exclusively in-place under ``_STAGE_LOCK``, binding live stage identity."""
     with _STAGE_LOCK:
-        _drain_pending_win32_adhoc_unlinks(open_pinned_fn=open_pinned_scratch_dir)
+        _drain_pending_win32_adhoc_unlinks(
+            open_pinned_fn=open_pinned_scratch_dir, drain_handles_fn=_drain_win32_handle_queue
+        )
         kind, canon_dir = _lookup_stage_dir_locked(target_path.parent, use_win32=USE_WIN32_HANDLES)
         if kind in {"reject", "live_posix"}:
             return False
