@@ -26878,6 +26878,7 @@ def _1364_part5_create_exclusive_ki(
     o9w_mod: Any,
     stage_rt: Callable[[Path, str, bytes], Path | None],
 ) -> None:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
     from superbrain.ports.os import PhysicalObjectId
 
     live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
@@ -26886,6 +26887,7 @@ def _1364_part5_create_exclusive_ki(
     real_open_osf = o9w_mod.win_open_osfhandle
     real_o9_phys = cast(Callable[[int, Path], PhysicalObjectId], o9w_mod.win_physical_id_or_raise)
     real_o9_mark = o9w_mod.win_mark_delete_on_close
+    real_del_child = PinnedScratchDir.delete_regular_child
     real_os_write = os.write
     real_os_fsync = os.fsync
 
@@ -26961,71 +26963,94 @@ def _1364_part5_create_exclusive_ki(
                         rv_mod.release_o9_stage_dir(cand_5)
                     _1364_clear_queues(rs_mod, rs_reg)
 
-    # Double fault: os.write KI + win_mark_delete_on_close False -> partial payload tracked & cleaned.
-    for dir_kind in ("adhoc_scoped", "registered"):
-        for entry_fn in ("runtime", "pinned"):
-            root_df = (tmp_path / f"s1364_p5_df_{dir_kind}_{entry_fn}").resolve()
-            root_df.mkdir()
-            if dir_kind == "registered":
-                cand_df = rv_mod.prepare_exclusive_o9_stage_dir(root_df)
-                assert cand_df is not None
-                scope_df = _1364_scope_path(root_df, cand_df.name)
-            else:
-                cand_df = root_df / "adhoc_5df"
-                cand_df.mkdir()
-                scope_df = _1364_write_scope(root_df, cand_df)
-            target_df = cand_df / "settings.json"
-            st_df: dict[str, int] = {"child_h": 0, "fd": -1}
-
-            def _nt_df(dh: int, name: str, *, _st: dict[str, int] = st_df, **kw: Any) -> tuple[int, int]:
-                status, h = real_o9_nt_open(dh, name, **kw)
-                if status == 0 and h and name == "settings.json":
-                    _st["child_h"] = h
-                return status, h
-
-            def _osf_df(h: int, flags: int, *, _st: dict[str, int] = st_df) -> int:
-                fd_val = int(real_open_osf(h, flags))
-                if h == _st["child_h"]:
-                    _st["fd"] = fd_val
-                return fd_val
-
-            def _write_df(fd: int, data: Any, *, _st: dict[str, int] = st_df) -> int:
-                if fd == _st["fd"]:
-                    real_os_write(fd, bytes(data)[:1])
-                    raise KeyboardInterrupt("ki during partial write (double fault)")
-                return real_os_write(fd, data)
-
-            def _mark_false_df(h: int, *, _st: dict[str, int] = st_df) -> bool:
-                if h == _st["child_h"]:
-                    return False
-                return bool(real_o9_mark(h))
-
-            try:
-                monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_df)
-                monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_df)
-                monkeypatch.setattr(os, "write", _write_df)
-                monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_false_df)
-                with pytest.raises(KeyboardInterrupt):
-                    if entry_fn == "runtime":
-                        stage_rt(cand_df, "settings.json", b'{"df":1}')
-                    else:
-                        rv_mod._stage_pinned_regular_file(target_df, b'{"df":1}')
-                monkeypatch.undo()
-                assert target_df.is_file()
+    # Double fault: os.write KI + win_mark_delete_on_close False across immediate_reclaim & deferred_retry.
+    for df_mode in ("immediate_reclaim", "deferred_retry"):
+        for dir_kind in ("adhoc_scoped", "registered"):
+            for entry_fn in ("runtime", "pinned"):
+                root_df = (tmp_path / f"s1364_p5_df_{df_mode}_{dir_kind}_{entry_fn}").resolve()
+                root_df.mkdir()
                 if dir_kind == "registered":
-                    assert "settings.json" in (live_files.get(cand_df) or {})
-                    rv_mod.release_o9_stage_dir(cand_df)
-                    assert list(root_df.iterdir()) == []
+                    cand_df = rv_mod.prepare_exclusive_o9_stage_dir(root_df)
+                    assert cand_df is not None
+                    scope_df = _1364_scope_path(root_df, cand_df.name)
                 else:
+                    cand_df = root_df / "adhoc_5df"
+                    cand_df.mkdir()
+                    scope_df = _1364_write_scope(root_df, cand_df)
+                target_df = cand_df / "settings.json"
+                st_df: dict[str, int] = {"child_h": 0, "fd": -1}
+
+                def _nt_df(dh: int, name: str, *, _st: dict[str, int] = st_df, **kw: Any) -> tuple[int, int]:
+                    status, h = real_o9_nt_open(dh, name, **kw)
+                    if status == 0 and h and name == "settings.json":
+                        _st["child_h"] = h
+                    return status, h
+
+                def _osf_df(h: int, flags: int, *, _st: dict[str, int] = st_df) -> int:
+                    fd_val = int(real_open_osf(h, flags))
+                    if h == _st["child_h"]:
+                        _st["fd"] = fd_val
+                    return fd_val
+
+                def _write_df(fd: int, data: Any, *, _st: dict[str, int] = st_df) -> int:
+                    if fd == _st["fd"]:
+                        real_os_write(fd, bytes(data)[:1])
+                        raise KeyboardInterrupt("ki during partial write (double fault)")
+                    return real_os_write(fd, data)
+
+                def _mark_false_df(h: int, *, _st: dict[str, int] = st_df) -> bool:
+                    if h == _st["child_h"]:
+                        return False
+                    return bool(real_o9_mark(h))
+
+                def _del_false_df(
+                    self: PinnedScratchDir,
+                    name: str,
+                    *,
+                    expected_physical_id: PhysicalObjectId | None = None,
+                    _c: Path = cand_df,
+                ) -> bool:
+                    if self.resolved_path == _c and name == "settings.json":
+                        return False
+                    return real_del_child(self, name, expected_physical_id=expected_physical_id)
+
+                try:
+                    monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_df)
+                    monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_df)
+                    monkeypatch.setattr(os, "write", _write_df)
+                    monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_false_df)
+                    if df_mode == "deferred_retry":
+                        monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _del_false_df)
+                    with pytest.raises(KeyboardInterrupt):
+                        if entry_fn == "runtime":
+                            stage_rt(cand_df, "settings.json", b'{"df":1}')
+                        else:
+                            rv_mod._stage_pinned_regular_file(target_df, b'{"df":1}')
+                    monkeypatch.undo()
                     adhoc_q = vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
-                    assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
-                    rv_mod.prune_stale_o9_stage_dirs(root_df)
-                    assert not target_df.exists() and scope_df.is_file() and len(adhoc_q) == 0
-            finally:
-                monkeypatch.undo()
-                if dir_kind == "registered" and cand_df in live_dirs:
-                    rv_mod.release_o9_stage_dir(cand_df)
-                _1364_clear_queues(rs_mod, rs_reg)
+                    if df_mode == "immediate_reclaim":
+                        assert not target_df.exists()
+                        if dir_kind == "registered":
+                            assert "settings.json" not in (live_files.get(cand_df) or {})
+                            rv_mod.release_o9_stage_dir(cand_df)
+                            assert list(root_df.iterdir()) == []
+                        else:
+                            assert scope_df.is_file() and not adhoc_q
+                    else:
+                        assert target_df.is_file()
+                        if dir_kind == "registered":
+                            assert "settings.json" in (live_files.get(cand_df) or {})
+                            rv_mod.release_o9_stage_dir(cand_df)
+                            assert list(root_df.iterdir()) == []
+                        else:
+                            assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
+                            rv_mod.prune_stale_o9_stage_dirs(root_df)
+                            assert not target_df.exists() and scope_df.is_file() and len(adhoc_q) == 0
+                finally:
+                    monkeypatch.undo()
+                    if dir_kind == "registered" and cand_df in live_dirs:
+                        rv_mod.release_o9_stage_dir(cand_df)
+                    _1364_clear_queues(rs_mod, rs_reg)
 
 
 def test_o9_stage_closes_1364_adhoc_writer_retry_foreign_live_move_handle_and_create_ki(
