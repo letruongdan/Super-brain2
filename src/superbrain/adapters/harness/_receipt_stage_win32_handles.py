@@ -63,6 +63,12 @@ def _queue_pending_win32_handle(
     _PENDING_WIN32_HANDLES.append((h, path, expected_cid, pub_marked))
 
 
+for _oh, _op, _ocid in sw_mod.register_win32_orphan_handle_sink(
+    lambda h, p, cid: _queue_pending_win32_handle(h, p, cid, pub_marked=False)
+):
+    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False)
+
+
 def _retain_handle_unless_mismatch(
     h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False,
 ) -> None:
