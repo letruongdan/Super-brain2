@@ -533,13 +533,17 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             if committed_win32 is not None:
                 c_dir, r_phys, c_phys, p_cid, c_key, r_key = committed_win32
                 _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
-                if not rollback_outer_win32_prepare_locked(
-                    stage_root, committed_win32, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
-                    revoke_pub_fn=_revoke_pub_owner_locked, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
-                    pid_is_alive_fn=pid_is_alive_os, record_foreign_fn=_record_foreign_stage_path_locked,
-                    safe_stat_fn=_safe_stat_dir_phys,
-                ):
-                    _on_win32_pending(c_dir, r_phys, c_phys, p_cid, c_key, r_key)
+                rb_resolved = False
+                try:
+                    rb_resolved = rollback_outer_win32_prepare_locked(
+                        stage_root, committed_win32, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
+                        revoke_pub_fn=_revoke_pub_owner_locked, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
+                        pid_is_alive_fn=pid_is_alive_os, record_foreign_fn=_record_foreign_stage_path_locked,
+                        safe_stat_fn=_safe_stat_dir_phys,
+                    )
+                finally:
+                    if not rb_resolved:
+                        _on_win32_pending(c_dir, r_phys, c_phys, p_cid, c_key, r_key)
 
     result: Path | None = None
     try:

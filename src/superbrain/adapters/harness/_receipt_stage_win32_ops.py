@@ -529,26 +529,26 @@ def prepare_win32_stage_dir_locked(
         except BaseException as exc:
             if reg_attempted and on_rollback_registry is not None:
                 on_rollback_registry(cand, root_phys, cand_key, raw_key)
+            resolved = False
             try:
                 try:
                     _close_sub()
                 except (BrainError, OSError):
                     pass
-            finally:
-                resolved = rollback_win32_prepare_locked(
+                rb_ok = rollback_win32_prepare_locked(
                     root_pin, cand, cand_phys, pub_name, pub_cid, use_2pc=use_2pc, open_pinned_fn=open_pinned_fn,
                     revoke_pub_fn=revoke_pub_fn, delete_empty_fn=delete_empty_fn, record_foreign_fn=record_foreign_fn,
                     pid_is_alive_fn=pid_is_alive_fn, safe_stat_fn=safe_stat_fn,
                 )
-                try:
-                    if sub_handle is not None and (
-                        cand_phys_ref is None or _handle_probe_state(sub_handle, cand, cand_phys_ref) != "mismatch"
-                    ):
-                        resolved = False
-                except BaseException:
-                    if on_pending_cleanup is not None:
-                        on_pending_cleanup(cand, root_phys, cand_phys, pub_cid, cand_key, raw_key)
-                    raise
+                if rb_ok and (
+                    sub_handle is None
+                    or (
+                        cand_phys_ref is not None
+                        and _handle_probe_state(sub_handle, cand, cand_phys_ref) == "mismatch"
+                    )
+                ):
+                    resolved = True
+            finally:
                 if not resolved and on_pending_cleanup is not None:
                     on_pending_cleanup(cand, root_phys, cand_phys, pub_cid, cand_key, raw_key)
             if isinstance(exc, (BrainError, OSError)):

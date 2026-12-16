@@ -17,7 +17,7 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_HANDLES
-from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_valid_non_symlink_dir
+from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
@@ -50,11 +50,10 @@ def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId 
 
 
 def _queue_pending_win32_handle(
-    h: int, path: Path, expected_cid: PhysicalObjectId | None,
-    *, pub_marked: bool = False, force: bool = False,
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False,
 ) -> None:
-    """Retain an open/unverified native Win32 handle for deferred cleanup if still kernel-valid."""
-    if h <= 0 or (not force and not sw_mod.win_handle_is_valid(h)):
+    """Retain an open/unverified native Win32 handle for deferred cleanup (validated on drain)."""
+    if h <= 0:
         return
     for idx, (cur_h, cur_path, cur_cid, cur_marked) in enumerate(_PENDING_WIN32_HANDLES):
         if cur_h == h:
@@ -73,7 +72,7 @@ def _retain_handle_unless_mismatch(
         if _handle_probe_state(h, path, expected_cid) == "mismatch":
             return
     except BaseException:
-        _queue_pending_win32_handle(h, path, expected_cid, pub_marked=pub_marked, force=True)
+        _queue_pending_win32_handle(h, path, expected_cid, pub_marked=pub_marked)
         raise
     _queue_pending_win32_handle(h, path, expected_cid, pub_marked=pub_marked)
 
@@ -161,7 +160,7 @@ def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId 
                 pass
         probe = _handle_probe_state(h, path, expected_cid)
     except BaseException:
-        _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False, force=True)
+        _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False)
         raise
     if probe == "mismatch":
         return
@@ -355,7 +354,7 @@ def _finalize_pub_handle(
                 _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
                 return
             except BaseException:
-                _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True, force=True)
+                _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
                 raise
             if not ok_clr:
                 _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
@@ -369,9 +368,7 @@ def _finalize_pub_handle(
         if probe == "error":
             probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
     except BaseException:
-        _queue_pending_win32_handle(
-            closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted, force=True
-        )
+        _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted)
         raise
     if probe == "mismatch":
         return
@@ -385,7 +382,7 @@ def _finalize_pub_handle(
             _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
             return
         except BaseException:
-            _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True, force=True)
+            _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
             raise
         if not ok_clr:
             _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
@@ -401,62 +398,89 @@ def _stage_adhoc_win32_file_locked(
     pre_cand_phys = _safe_stat_dir_phys(canon_dir) if check_scope else None
     pre_root_phys = _safe_stat_dir_phys(canon_dir.parent) if check_scope else None
     scope_state: Literal["valid", "missing"] = "missing"
-    if check_scope and pre_cand_phys is not None:
+    if check_scope:
         if (
             pre_root_phys is None
-            or pre_cand_phys.is_link
             or pre_root_phys.is_link
             or not is_valid_non_symlink_dir(canon_dir.parent)
         ):
             return False
-        try:
-            with open_pinned_fn(canon_dir.parent) as root_pin:
-                if root_pin.physical_id != pre_root_phys or not root_pin.verify_path_matches(canon_dir.parent):
-                    return False
-                st, _ = _inspect_owner_marker_child(
-                    root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, pre_cand_phys
-                )
-                if st not in {"valid", "missing"}:
-                    return False
-                scope_state = "valid" if st == "valid" else "missing"
-        except (BrainError, OSError):
-            return False
-    created_pair: list[tuple[PhysicalObjectId | None, PhysicalObjectId | None]] = []
+        if pre_cand_phys is None:
+            if canon_dir.exists() or is_reparse_or_symlink(canon_dir):
+                return False
+        else:
+            if pre_cand_phys.is_link:
+                return False
+            try:
+                with open_pinned_fn(canon_dir.parent) as root_pin:
+                    if root_pin.physical_id != pre_root_phys or not root_pin.verify_path_matches(canon_dir.parent):
+                        return False
+                    st, _ = _inspect_owner_marker_child(
+                        root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, pre_cand_phys
+                    )
+                    if st not in {"valid", "missing"}:
+                        return False
+                    scope_state = "valid" if st == "valid" else "missing"
+            except (BrainError, OSError):
+                return False
+    created_flag = [False]
 
     def _on_created(_p: PhysicalObjectId) -> None:
-        created_pair.append((_safe_stat_dir_phys(canon_dir.parent), _safe_stat_dir_phys(canon_dir)))
+        created_flag[0] = True
+
+    def _on_reclaimed() -> None:
+        created_flag[0] = False
 
     ok, staged_phys = _stage_pinned_regular_file_impl(
-        canon_dir / filename,
-        payload,
-        expected_parent_phys=pre_cand_phys,
-        require_exclusive_new=(scope_state == "valid"),
-        on_created=_on_created,
-        on_reclaimed=created_pair.clear,
+        canon_dir / filename, payload, expected_parent_phys=pre_cand_phys,
+        require_exclusive_new=(scope_state == "valid" or (check_scope and pre_cand_phys is None)),
+        on_created=_on_created, on_reclaimed=_on_reclaimed,
     )
     if not ok:
         return False
     if not check_scope:
         return True
-    bound_root, bound_cand = (pre_root_phys, pre_cand_phys) if pre_cand_phys is not None else (
-        created_pair[0] if created_pair else (None, None)
-    )
-    if scope_state == "valid" or created_pair:
-        cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+    cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+    if pre_cand_phys is None:
         if (
-            bound_root is None
-            or bound_cand is None
-            or bound_root.is_link
-            or bound_cand.is_link
-            or cur_cand != bound_cand
-            or cur_root != bound_root
+            cur_cand is None or cur_root is None or cur_cand.is_link or cur_root.is_link or cur_root != pre_root_phys
+        ):
+            if (
+                cur_root == pre_root_phys and cur_cand is not None and not cur_cand.is_link
+                and created_flag[0] and staged_phys is not None
+            ):
+                _unlink_pinned_child_if_matches_impl(
+                    canon_dir, cur_cand, filename, staged_phys, open_pinned_fn=open_pinned_fn
+                )
+            return False
+        appeared_scope = True
+        try:
+            with open_pinned_fn(canon_dir.parent) as root_pin:
+                if root_pin.physical_id == cur_root and root_pin.verify_path_matches(canon_dir.parent):
+                    st, _ = _inspect_owner_marker_child(
+                        root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, cur_cand
+                    )
+                    appeared_scope = st != "missing"
+        except (BrainError, OSError):
+            appeared_scope = True
+        if appeared_scope:
+            if created_flag[0] and staged_phys is not None:
+                _unlink_pinned_child_if_matches_impl(
+                    canon_dir, cur_cand, filename, staged_phys, open_pinned_fn=open_pinned_fn
+                )
+            return False
+        return True
+    assert pre_root_phys is not None
+    if scope_state == "valid" or created_flag[0]:
+        if (
+            cur_cand != pre_cand_phys or cur_root != pre_root_phys
             or not _clear_empty_scope_marker_locked(
-                canon_dir.parent, canon_dir.name, bound_cand, bound_root, open_pinned_fn
+                canon_dir.parent, canon_dir.name, pre_cand_phys, pre_root_phys, open_pinned_fn
             )
         ):
-            if created_pair and staged_phys is not None and bound_cand is not None:
+            if created_flag[0] and staged_phys is not None:
                 _unlink_pinned_child_if_matches_impl(
-                    canon_dir, bound_cand, filename, staged_phys, open_pinned_fn=open_pinned_fn
+                    canon_dir, pre_cand_phys, filename, staged_phys, open_pinned_fn=open_pinned_fn
                 )
             return False
     return True
