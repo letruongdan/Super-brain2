@@ -19,7 +19,6 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _pin_empty_cand_matches_impl,
     _revoke_pub_owner_impl,
     _stage_pinned_regular_file_impl,
-    _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
     _close_exclusive_stage_subdir_handle as _close_exclusive_stage_subdir_handle,
@@ -100,6 +99,9 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _STAGE_WIN32_ALIAS_CASEFOLD as _STAGE_WIN32_ALIAS_CASEFOLD,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
+    _WIN32_PUB_CLOSE_ATTEMPTED as _WIN32_PUB_CLOSE_ATTEMPTED,
+)
+from superbrain.adapters.harness._receipt_stage_registry import (
     _cleanup_posix_slot_locked,
     _commit_posix_registration_locked,
     _commit_win32_registration_locked,
@@ -108,6 +110,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _resolve_release_target_locked,
     _rollback_posix_registration_locked,
     _rollback_win32_registration_locked,
+    _stage_registered_runtime_file_impl_locked,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
     _mark_released_aliases_locked as _mark_released_aliases_locked,
@@ -168,48 +171,12 @@ def _stage_registered_runtime_file_locked(
     slot_info: tuple[Path, PhysicalObjectId, str] | None = None,
 ) -> Path | None:
     """Stage an allowlisted runtime file under ``_STAGE_LOCK`` with parent binding and release-overlap cleanup."""
-    del filename
-    existing_phys = _LIVE_O9_STAGED_FILES.get(stage_dir, {}).get(track_name)
-    created_in_call: PhysicalObjectId | None = None
-
-    def _on_created(created_phys: PhysicalObjectId) -> None:
-        nonlocal created_in_call
-        created_in_call = created_phys
-        _LIVE_O9_STAGED_FILES.setdefault(stage_dir, {})[track_name] = created_phys
-
-    def _on_reclaimed() -> None:
-        nonlocal created_in_call
-        created_in_call = None
-        tracked = _LIVE_O9_STAGED_FILES.get(stage_dir)
-        if tracked is not None:
-            tracked.pop(track_name, None)
-
-    stage_key = _norm_stage_path(stage_dir)
-    ok, result_phys = False, None
-    try:
-        ok, result_phys = _stage_pinned_regular_file_impl(
-            target, payload, expected_parent_phys=expected_parent_phys, expected_existing_phys=existing_phys,
-            require_exclusive_new=(existing_phys is None), on_created=_on_created, on_reclaimed=_on_reclaimed,
-        )
-    finally:
-        if stage_key in _RELEASED_O9_STAGE_PATHS:
-            live_files = _LIVE_O9_STAGED_FILES.pop(stage_dir, None) or {}
-            pending_files: dict[str, PhysicalObjectId] = {}
-            del_phys = result_phys if ok and result_phys is not None else created_in_call
-            if del_phys is not None:
-                pending_files[track_name] = del_phys
-            for k, v in live_files.items():
-                pending_files.setdefault(k, v)
-            if not USE_WIN32_HANDLES:
-                _cleanup_posix_slot_locked(
-                    stage_key, slot_info, pending_files,
-                    allowed_names=_ALLOWED_STAGE_CHILD_NAMES, open_pinned_fn=open_pinned_scratch_dir,
-                )
-            elif del_phys is not None:
-                _unlink_pinned_child_if_matches_impl(
-                    expected_parent, expected_parent_phys, track_name, del_phys, open_pinned_fn=open_pinned_scratch_dir
-                )
-    return None if stage_key in _RELEASED_O9_STAGE_PATHS else (target if ok else None)
+    return _stage_registered_runtime_file_impl_locked(
+        stage_dir, filename, payload, target=target, expected_parent=expected_parent,
+        expected_parent_phys=expected_parent_phys, track_name=track_name, slot_info=slot_info,
+        use_win32=USE_WIN32_HANDLES, allowed_names=_ALLOWED_STAGE_CHILD_NAMES,
+        open_pinned_fn=open_pinned_scratch_dir,
+    )
 
 
 def _stage_live_win32_file_locked(stage_dir: Path, filename: str, payload: bytes) -> Path | None:
@@ -401,7 +368,7 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             use_2pc=_uses_default_win32_reclaim_hooks(), open_pinned_fn=open_pinned_scratch_dir,
             revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys,
+            safe_stat_fn=_safe_stat_dir_phys, pub_close_attempted=_WIN32_PUB_CLOSE_ATTEMPTED,
         )
 
 
@@ -522,7 +489,6 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     with _STAGE_LOCK:
         committed_posix: tuple[Path, str, str, PhysicalObjectId, str] | None = None
         committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, str, str] | None = None
-        completed = False
 
         def _on_posix_committed(c_dir: Path, c_key: str, r_key: str, r_phys: PhysicalObjectId, s_name: str) -> None:
             nonlocal committed_posix
@@ -549,15 +515,17 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
             if committed_posix is not None:
                 _rollback_posix_registration_locked(*committed_posix)
             if committed_win32 is not None:
-                _rollback_win32_registration_locked(
-                    committed_win32[0], committed_win32[4], committed_win32[5], committed_win32[1]
-                )
-                rollback_outer_win32_prepare_locked(
+                c_dir, r_phys, c_phys, p_cid, c_key, r_key = committed_win32
+                _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
+                if not rollback_outer_win32_prepare_locked(
                     stage_root, committed_win32, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
                     revoke_pub_fn=_revoke_pub_owner_locked, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
                     pid_is_alive_fn=pid_is_alive_os, record_foreign_fn=_record_foreign_stage_path_locked,
                     safe_stat_fn=_safe_stat_dir_phys,
-                )
+                ):
+                    _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
+                    _mark_released_aliases_locked(c_key, win32=True)
+                    _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
 
         result: Path | None = None
         try:
@@ -590,11 +558,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                             record_foreign_fn=_record_foreign_stage_path_locked, on_committed=_on_win32_committed,
                             on_rollback_registry=_on_win32_rollback_reg, safe_stat_fn=_safe_stat_dir_phys,
                         )
-            completed = True
             return result
         except BaseException as exc:
-            if not completed:
-                _unwind_aborted()
+            _unwind_aborted()
             if isinstance(exc, (BrainError, OSError)):
                 return None
             raise

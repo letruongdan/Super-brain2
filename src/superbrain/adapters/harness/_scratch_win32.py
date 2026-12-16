@@ -5,6 +5,7 @@ from __future__ import annotations
 from superbrain.adapters.os._o9_dacl_win32 import (
     win_freeze_dir_membership,
     win_restore_dir_dacl,
+    win_unfreeze_dir_dacl_if_frozen,
 )
 from superbrain.adapters.os._o9_scratch_win32 import (
     FILE_ATTRIBUTE_NORMAL,
@@ -78,4 +79,5 @@ __all__ = [
     "win_read_handle_bytes",
     "win_restore_dir_dacl",
     "win_stat_physical_id",
+    "win_unfreeze_dir_dacl_if_frozen",
 ]
