@@ -297,16 +297,20 @@ def _unlink_pinned_child_if_matches_impl(
     expected_child_phys: PhysicalObjectId,
     *,
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
-) -> None:
-    """Best-effort unlink of a single identity-bound child under ``parent_dir`` when releasing."""
+) -> bool:
+    """Best-effort unlink of a single identity-bound child under ``parent_dir``; return True iff gone."""
     if is_reparse_or_symlink(parent_dir) or not is_valid_non_symlink_dir(parent_dir):
-        return
+        return False
     try:
         with open_pinned_fn(parent_dir, allow_owner_delete=True) as p_pin:
-            if p_pin.physical_id == expected_parent_phys and p_pin.verify_path_matches(parent_dir):
-                p_pin.delete_regular_child(child_name, expected_physical_id=expected_child_phys)
+            if p_pin.physical_id != expected_parent_phys or not p_pin.verify_path_matches(parent_dir):
+                return False
+            if p_pin.delete_regular_child(child_name, expected_physical_id=expected_child_phys):
+                return True
+            st, cur_cid = p_pin.inspect_regular_child_identity(child_name, p_pin.resolved_path / child_name)
+            return st == "missing" or (st == "valid" and cur_cid is not None and cur_cid != expected_child_phys)
     except (BrainError, OSError):
-        return
+        return False
 
 
 def _read_existing_staged_child_info(
@@ -334,6 +338,7 @@ def _stage_pinned_regular_file_impl(
     require_exclusive_new: bool = False,
     on_created: Callable[[PhysicalObjectId], None] | None = None,
     on_reclaimed: Callable[[], None] | None = None,
+    on_parent_pinned: Callable[[PhysicalObjectId], None] | None = None,
 ) -> tuple[bool, PhysicalObjectId | None]:
     """Create ``target_path`` exclusively in-place, binding parent/child identity and reclaiming on errors."""
     if expected_parent_phys is not None:
@@ -347,6 +352,8 @@ def _stage_pinned_regular_file_impl(
                 return False, None
             if expected_parent_phys is not None and parent_pin.physical_id != expected_parent_phys:
                 return False, None
+            if on_parent_pinned is not None:
+                on_parent_pinned(parent_pin.physical_id)
             existing_info = _read_existing_staged_child_info(parent_pin, target_path)
             if existing_info is not None:
                 cid, cur_bytes = existing_info

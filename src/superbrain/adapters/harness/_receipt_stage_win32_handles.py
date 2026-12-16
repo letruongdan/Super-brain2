@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -15,8 +16,13 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _safe_stat_dir_phys,
     _stage_pinned_regular_file_impl,
 )
-from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_HANDLES
-from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_ADHOC_UNLINKS, _PENDING_WIN32_HANDLES
+from superbrain.adapters.harness._scratch_pin import (
+    PinnedScratchDir,
+    is_reparse_or_symlink,
+    is_valid_non_symlink_dir,
+    open_pinned_scratch_dir,
+)
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
@@ -78,6 +84,7 @@ def _retain_handle_unless_mismatch(
 
 def _drain_pending_win32_handles() -> None:
     """Probe queued Win32 handles, clearing delete marks and closing once matched."""
+    _drain_pending_win32_adhoc_unlinks()
     if not _PENDING_WIN32_HANDLES:
         return
     snapshot = list(_PENDING_WIN32_HANDLES)
@@ -389,21 +396,94 @@ def _finalize_pub_handle(
     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
 
 
-def _rollback_adhoc_created_child(
-    canon_dir: Path, filename: str, staged_phys: PhysicalObjectId,
-    *, expected_dir_phys: PhysicalObjectId | None, open_pinned_fn: _OpenPinnedFn,
-) -> None:
-    if is_reparse_or_symlink(canon_dir) or not is_valid_non_symlink_dir(canon_dir):
-        return
+def _unlink_via_track_dir_handle(
+    track_dir_h: int, canon_dir: Path, filename: str,
+    expected_dir_phys: PhysicalObjectId | None, staged_phys: PhysicalObjectId,
+) -> bool:
+    if track_dir_h <= 0 or not sw_mod.USE_WIN32_HANDLES:
+        return False
     try:
-        with open_pinned_fn(canon_dir) as dir_pin:
-            if not dir_pin.verify_path_matches(canon_dir):
-                return
-            if expected_dir_phys is not None and dir_pin.physical_id != expected_dir_phys:
-                return
-            dir_pin.delete_regular_child(filename, expected_physical_id=staged_phys)
+        if not sw_mod.win_handle_is_valid(track_dir_h):
+            return True
+        dir_phys = sw_mod.win_physical_id_or_raise(track_dir_h, canon_dir)
+        if dir_phys.is_link or not dir_phys.is_dir or (expected_dir_phys is not None and dir_phys != expected_dir_phys):
+            return True
+        status, child_h = sw_mod.nt_open_relative(
+            track_dir_h, filename, desired_access=sw_mod.NT_DELETE_ACCESS,
+            create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_OPTS,
+        )
+        if status in sw_mod.NT_STATUS_NO_SUCH:
+            return True
+        if status != 0 or not child_h:
+            return False
+        try:
+            cid = sw_mod.win_physical_id_or_raise(child_h, canon_dir / filename)
+            return True if (cid.is_link or cid.is_dir or cid != staged_phys) else bool(
+                sw_mod.win_mark_delete_on_close(child_h)
+            )
+        finally:
+            sw_mod.win_close_handle(child_h)
     except (BrainError, OSError):
+        return False
+
+
+def _rollback_or_queue_adhoc(
+    track_dir_h: int, canon_dir: Path, filename: str,
+    expected_dir_phys: PhysicalObjectId | None, staged_phys: PhysicalObjectId, *, open_pinned_fn: _OpenPinnedFn,
+) -> None:
+    resolved = False
+    try:
+        canon_matched = False
+        if not is_reparse_or_symlink(canon_dir) and is_valid_non_symlink_dir(canon_dir):
+            try:
+                with open_pinned_fn(canon_dir) as dir_pin:
+                    if dir_pin.verify_path_matches(canon_dir) and (
+                        expected_dir_phys is None or dir_pin.physical_id == expected_dir_phys
+                    ):
+                        canon_matched = True
+                        with suppress(BrainError, OSError):
+                            if bool(dir_pin.delete_regular_child(filename, expected_physical_id=staged_phys)):
+                                resolved = True
+                                return
+                        cs, cid = dir_pin.inspect_regular_child_identity(
+                            filename, dir_pin.resolved_path / filename
+                        )
+                        resolved = cs == "missing" or (cs == "valid" and cid is not None and cid != staged_phys)
+                        return
+            except (BrainError, OSError):
+                pass
+        if not canon_matched:
+            resolved = _unlink_via_track_dir_handle(track_dir_h, canon_dir, filename, expected_dir_phys, staged_phys)
+    finally:
+        if resolved:
+            if track_dir_h > 0:
+                _close_handle_if_matched(track_dir_h, canon_dir, expected_dir_phys)
+        else:
+            _PENDING_WIN32_ADHOC_UNLINKS.append((track_dir_h, canon_dir, filename, expected_dir_phys, staged_phys))
+
+
+def _drain_pending_win32_adhoc_unlinks(*, open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir) -> None:
+    """Retry deferred identity-bound ad-hoc unlinks and close retained dir handles once resolved."""
+    if not _PENDING_WIN32_ADHOC_UNLINKS:
         return
+    snapshot = list(_PENDING_WIN32_ADHOC_UNLINKS)
+    _PENDING_WIN32_ADHOC_UNLINKS.clear()
+    remaining: list[tuple[int, Path, str, PhysicalObjectId | None, PhysicalObjectId]] = []
+    idx = 0
+    try:
+        while idx < len(snapshot):
+            h, cdir, fname, exp_dir, staged_phys = snapshot[idx]
+            before = len(_PENDING_WIN32_ADHOC_UNLINKS)
+            _rollback_or_queue_adhoc(h, cdir, fname, exp_dir, staged_phys, open_pinned_fn=open_pinned_fn)
+            if len(_PENDING_WIN32_ADHOC_UNLINKS) > before:
+                remaining.append(_PENDING_WIN32_ADHOC_UNLINKS.pop())
+            idx += 1
+    finally:
+        if idx < len(snapshot):
+            remaining.extend(snapshot[idx:])
+        for item in remaining:
+            if item not in _PENDING_WIN32_ADHOC_UNLINKS:
+                _PENDING_WIN32_ADHOC_UNLINKS.append(item)
 
 
 def _stage_adhoc_win32_file_locked(
@@ -415,11 +495,7 @@ def _stage_adhoc_win32_file_locked(
     pre_root_phys = _safe_stat_dir_phys(canon_dir.parent) if check_scope else None
     scope_state: Literal["valid", "missing"] = "missing"
     if check_scope:
-        if (
-            pre_root_phys is None
-            or pre_root_phys.is_link
-            or not is_valid_non_symlink_dir(canon_dir.parent)
-        ):
+        if pre_root_phys is None or pre_root_phys.is_link or not is_valid_non_symlink_dir(canon_dir.parent):
             return False
         if pre_cand_phys is None:
             if canon_dir.exists() or is_reparse_or_symlink(canon_dir):
@@ -428,68 +504,94 @@ def _stage_adhoc_win32_file_locked(
             if pre_cand_phys.is_link:
                 return False
             try:
-                with open_pinned_fn(canon_dir.parent) as root_pin:
-                    if root_pin.physical_id != pre_root_phys or not root_pin.verify_path_matches(canon_dir.parent):
+                with open_pinned_fn(canon_dir.parent) as rp:
+                    if rp.physical_id != pre_root_phys or not rp.verify_path_matches(canon_dir.parent):
                         return False
                     st, _ = _inspect_owner_marker_child(
-                        root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, pre_cand_phys
+                        rp, _empty_scope_marker_name(canon_dir.name), canon_dir.name, pre_cand_phys
                     )
                     if st not in {"valid", "missing"}:
                         return False
                     scope_state = "valid" if st == "valid" else "missing"
             except (BrainError, OSError):
                 return False
-    created_flag = [False]
+    written_dir_phys: list[PhysicalObjectId | None] = [pre_cand_phys]
+    created_phys_box: list[PhysicalObjectId | None] = [None]
+    track_dir_h = 0
 
-    def _on_created(_p: PhysicalObjectId) -> None:
-        created_flag[0] = True
+    def _on_created(c_phys: PhysicalObjectId) -> None:
+        nonlocal track_dir_h
+        created_phys_box[0] = c_phys
+        if check_scope and track_dir_h == 0 and (h := sw_mod.win_open_shared_dir_handle(canon_dir)) > 0:
+            exp_dir = pre_cand_phys or written_dir_phys[0]
+            try:
+                hp = sw_mod.win_physical_id_or_raise(h, canon_dir)
+                if hp.is_link or not hp.is_dir or (exp_dir is not None and hp != exp_dir):
+                    sw_mod.win_close_handle(h)
+                else:
+                    track_dir_h = h
+            except (BrainError, OSError):
+                with suppress(BrainError, OSError):
+                    sw_mod.win_close_handle(h)
 
     def _on_reclaimed() -> None:
-        created_flag[0] = False
+        nonlocal track_dir_h
+        created_phys_box[0] = None
+        if track_dir_h > 0:
+            h, track_dir_h = track_dir_h, 0
+            _close_handle_if_matched(h, canon_dir, pre_cand_phys or written_dir_phys[0])
 
-    ok, staged_phys = _stage_pinned_regular_file_impl(
-        canon_dir / filename, payload, expected_parent_phys=pre_cand_phys,
-        require_exclusive_new=(scope_state == "valid" or (check_scope and pre_cand_phys is None)),
-        on_created=_on_created, on_reclaimed=_on_reclaimed,
-    )
-    if not ok:
-        return False
-    if not check_scope:
-        return True
     accepted = False
     try:
-        cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
-        if pre_cand_phys is None:
-            if (
-                cur_cand is None or cur_root is None or cur_cand.is_link
-                or cur_root.is_link or cur_root != pre_root_phys
-            ):
-                return False
-            with open_pinned_fn(canon_dir.parent) as root_pin:
-                if root_pin.physical_id != cur_root or not root_pin.verify_path_matches(canon_dir.parent):
-                    return False
-                st, _ = _inspect_owner_marker_child(
-                    root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, cur_cand
-                )
-                if st != "missing":
-                    return False
+        ok, staged_phys = _stage_pinned_regular_file_impl(
+            canon_dir / filename, payload, expected_parent_phys=pre_cand_phys,
+            require_exclusive_new=(scope_state == "valid" or (check_scope and pre_cand_phys is None)),
+            on_created=_on_created, on_reclaimed=_on_reclaimed,
+            on_parent_pinned=(lambda p: written_dir_phys.__setitem__(0, p)) if check_scope else None,
+        )
+        if not ok or staged_phys is None:
+            created_phys_box[0] = None
+            return False
+        if not check_scope:
             accepted = True
             return True
-        assert pre_root_phys is not None
-        if scope_state == "valid" or created_flag[0]:
-            if (
-                cur_cand != pre_cand_phys or cur_root != pre_root_phys
-                or not _clear_empty_scope_marker_locked(
-                    canon_dir.parent, canon_dir.name, pre_cand_phys, pre_root_phys, open_pinned_fn
-                )
+        expected_dir_phys = pre_cand_phys or written_dir_phys[0]
+        cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+        if (
+            expected_dir_phys is None or cur_cand != expected_dir_phys or cur_root != pre_root_phys
+            or cur_cand.is_link or cur_root is None or cur_root.is_link
+        ):
+            return False
+        if pre_cand_phys is None:
+            with open_pinned_fn(canon_dir.parent) as rp:
+                if rp.physical_id != cur_root or not rp.verify_path_matches(canon_dir.parent):
+                    return False
+                if _inspect_owner_marker_child(
+                    rp, _empty_scope_marker_name(canon_dir.name), canon_dir.name, expected_dir_phys
+                )[0] != "missing":
+                    return False
+        elif scope_state == "valid" or created_phys_box[0] is not None:
+            assert pre_root_phys is not None
+            if not _clear_empty_scope_marker_locked(
+                canon_dir.parent, canon_dir.name, expected_dir_phys, pre_root_phys, open_pinned_fn
             ):
+                return False
+        with open_pinned_fn(canon_dir) as dpin:
+            if dpin.physical_id != expected_dir_phys or not dpin.verify_path_matches(canon_dir):
+                return False
+            cs, cid = dpin.inspect_regular_child_identity(filename, dpin.resolved_path / filename)
+            if cs != "valid" or cid != staged_phys:
                 return False
         accepted = True
         return True
     except (BrainError, OSError):
         return False
     finally:
-        if not accepted and created_flag[0] and staged_phys is not None:
-            _rollback_adhoc_created_child(
-                canon_dir, filename, staged_phys, expected_dir_phys=pre_cand_phys, open_pinned_fn=open_pinned_fn
+        exp_dir = pre_cand_phys or written_dir_phys[0]
+        if accepted or created_phys_box[0] is None:
+            if track_dir_h > 0:
+                _close_handle_if_matched(track_dir_h, canon_dir, exp_dir)
+        else:
+            _rollback_or_queue_adhoc(
+                track_dir_h, canon_dir, filename, exp_dir, created_phys_box[0], open_pinned_fn=open_pinned_fn
             )

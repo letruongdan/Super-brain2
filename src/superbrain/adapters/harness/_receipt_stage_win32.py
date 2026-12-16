@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,8 +35,11 @@ from superbrain.ports.os import PhysicalObjectId
 Win32ReclaimOutcome = Literal["deleted", "foreign_untouched", "transient_untouched", "partial_failed", "alive_owner"]
 
 
-def _scan_allowed_regular_children(dir_pin: PinnedScratchDir, allowed_names: frozenset[str]) -> list[str] | None:
-    """Verify no pub markers exist and all children are allowlisted non-symlink regular files."""
+def _scan_allowed_regular_children(
+    dir_pin: PinnedScratchDir, allowed_names: frozenset[str],
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
+) -> list[str] | None:
+    """Verify no pub markers exist and all children are allowlisted or tracked non-symlink regular files."""
     prepub_state, _ = dir_pin.inspect_regular_child_identity(".prepublish", dir_pin.resolved_path / ".prepublish")
     pub_marker_state, _ = dir_pin.inspect_regular_child_identity(".published", dir_pin.resolved_path / ".published")
     if prepub_state != "missing" or pub_marker_state != "missing":
@@ -45,8 +48,11 @@ def _scan_allowed_regular_children(dir_pin: PinnedScratchDir, allowed_names: fro
     with os.scandir(dir_pin.resolved_path) as it:
         for child in it:
             child_path = dir_pin.resolved_path / child.name
+            is_allowed = child.name in allowed_names or (
+                tracked_child_ids is not None and child.name in tracked_child_ids
+            )
             if (
-                child.name not in allowed_names or is_reparse_or_symlink(child_path)
+                not is_allowed or is_reparse_or_symlink(child_path)
                 or child.is_symlink() or not child.is_file(follow_symlinks=False)
             ):
                 return None
@@ -54,34 +60,43 @@ def _scan_allowed_regular_children(dir_pin: PinnedScratchDir, allowed_names: fro
     return child_names
 
 
+def _verify_scanned_children_pin(
+    dir_pin: PinnedScratchDir, child_names: list[str], allowed_names: frozenset[str],
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None,
+) -> list[tuple[str, PhysicalObjectId]] | None:
+    identities: list[tuple[str, PhysicalObjectId]] = []
+    for cname in child_names:
+        cs, c_phys = dir_pin.inspect_regular_child_identity(cname, dir_pin.resolved_path / cname)
+        if cs != "valid" or c_phys is None:
+            return None
+        if cname not in allowed_names and (tracked_child_ids is None or tracked_child_ids.get(cname) != c_phys):
+            return None
+        identities.append((cname, c_phys))
+    return identities
+
+
 def _inspect_clean_stage_dir_pin(
-    root_pin: PinnedScratchDir, dir_pin: PinnedScratchDir, entry: Path,
-    entry_phys: PhysicalObjectId, allowed_names: frozenset[str],
+    root_pin: PinnedScratchDir, dir_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId,
+    allowed_names: frozenset[str], tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
 ) -> tuple[bool, list[tuple[str, PhysicalObjectId]]]:
-    """Validate pinned dir identity, zero markers, and allowlisted regular children without deleting."""
+    """Validate pinned dir identity, zero markers, and allowlisted/tracked children without deleting."""
     if (
         dir_pin.physical_id != entry_phys or not dir_pin.verify_path_matches(entry)
         or not root_pin.verify_path_matches(entry.parent)
     ):
         return False, []
-    child_names = _scan_allowed_regular_children(dir_pin, allowed_names)
-    if child_names is None:
-        return False, []
-    identities: list[tuple[str, PhysicalObjectId]] = []
-    for child_name in child_names:
-        c_state, c_phys = dir_pin.inspect_regular_child_identity(child_name, dir_pin.resolved_path / child_name)
-        if c_state != "valid" or c_phys is None:
-            return False, []
-        identities.append((child_name, c_phys))
-    return True, identities
+    names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
+    ids = _verify_scanned_children_pin(dir_pin, names, allowed_names, tracked_child_ids) if names is not None else None
+    return (ids is not None, ids or [])
 
 
 def is_clean_win32_stage_dir(
     entry: Path, expected_phys: PhysicalObjectId, allowed_names: frozenset[str], *,
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None,
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
 ) -> bool | None:
-    """Return True if clean allowlisted-only, False if foreign, or None on transient failure."""
+    """Return True if clean allowlisted/tracked-only, False if foreign, or None on transient failure."""
     stat_fn = safe_stat_fn or _safe_stat
     if is_reparse_or_symlink(entry):
         return False
@@ -97,9 +112,37 @@ def is_clean_win32_stage_dir(
         with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
             if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
                 return False
-            return _scan_allowed_regular_children(dir_pin, allowed_names) is not None
+            child_names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
+            if child_names is None:
+                return False
+            unallowed = [name for name in child_names if name not in allowed_names]
+            return True if not unallowed else (
+                _verify_scanned_children_pin(dir_pin, unallowed, allowed_names, tracked_child_ids) is not None
+            )
     except (BrainError, OSError):
         return None
+
+
+def _delete_tracked_empty_win32_dir(
+    entry: Path, expected_phys: PhysicalObjectId, tracked_child_ids: Mapping[str, PhysicalObjectId] | None,
+    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool],
+    *, open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
+) -> bool:
+    if tracked_child_ids:
+        try:
+            with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
+                if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
+                    return False
+                names = _scan_allowed_regular_children(dir_pin, frozenset(), tracked_child_ids)
+                ids = _verify_scanned_children_pin(dir_pin, names, frozenset(), tracked_child_ids) if names else None
+                if ids is None:
+                    return False
+                for cname, cphys in ids:
+                    if not dir_pin.delete_regular_child(cname, expected_physical_id=cphys):
+                        return False
+        except (BrainError, OSError):
+            return False
+    return delete_empty_fn(entry, expected_phys)
 
 
 def _safe_stat(path: Path) -> PhysicalObjectId | None:
@@ -144,6 +187,7 @@ def reclaim_win32_stage_dir_2pc(
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None, revoke_pub: bool = True,
     on_pub_closing: Callable[[], None] | None = None, on_pub_committed: Callable[[], None] | None = None,
     on_pub_unmarked: Callable[[], None] | None = None,
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir under kernel DACL freeze, preserving owner marker unless committed."""
     if sw_mod.USE_WIN32_HANDLES:
@@ -209,10 +253,8 @@ def reclaim_win32_stage_dir_2pc(
             return "foreign", None, None
         if check_liveness:
             liveness = _pid_alive_status(r_pid, ignore_own_pid=ignore_own_pid)
-            if liveness == "alive":
-                return "alive", None, r_pid
-            if liveness == "invalid":
-                return "foreign", None, None
+            if liveness != "dead":
+                return ("alive", None, r_pid) if liveness == "alive" else ("foreign", None, None)
         return "valid", r_cid, r_pid
 
     def _delete_reclaim_best_effort(*, only_created: bool) -> None:
@@ -317,8 +359,7 @@ def reclaim_win32_stage_dir_2pc(
 
     def _pin_matches(dir_pin: PinnedScratchDir) -> bool:
         return (
-            dir_pin.physical_id == entry_phys
-            and dir_pin.verify_path_matches(entry)
+            dir_pin.physical_id == entry_phys and dir_pin.verify_path_matches(entry)
             and root_pin.verify_path_matches(entry.parent)
         )
 
@@ -378,7 +419,9 @@ def reclaim_win32_stage_dir_2pc(
         nonlocal children_close_entered
         if not _pin_matches(dir_pin):
             return "foreign_untouched"
-        clean_ok, child_identities = _inspect_clean_stage_dir_pin(root_pin, dir_pin, entry, entry_phys, allowed_names)
+        clean_ok, child_identities = _inspect_clean_stage_dir_pin(
+            root_pin, dir_pin, entry, entry_phys, allowed_names, tracked_child_ids
+        )
         if not clean_ok:
             if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val, ignore_own_pid=False) == "alive":
                 return "alive_owner"
@@ -432,23 +475,20 @@ def reclaim_win32_stage_dir_2pc(
 
         if not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
             return _abort_with_rollback()
-
         freeze_attempted = True
         saved_dacl = sw_mod.win_freeze_dir_membership(dir_h_ref, on_captured=_on_dacl_captured)
         if saved_dacl is None:
             return _abort_with_rollback()
-
         with os.scandir(dir_pin.resolved_path) as it:
             if {e.name for e in it} != expected_name_set:
                 return _abort_with_rollback("foreign_untouched")
-
         if not opened_children:
             use_patched_del = type(dir_pin).delete_empty_pinned_dir is not _DEFAULT_PIN_DELETE_EMPTY_DIR
             dir_mark_attempted = True
             try:
                 ok = (
-                    dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys) if use_patched_del
-                    else sw_mod.win_mark_delete_on_close(dir_h_ref)
+                    dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys)
+                    if use_patched_del else sw_mod.win_mark_delete_on_close(dir_h_ref)
                 )
             except BaseException:
                 _rollback_empty_dir_mark()
@@ -548,9 +588,9 @@ def reclaim_win32_stage_dir_2pc(
                 pub_target = root_pin.resolved_path / pub_name
                 closing_pub, pub_h = pub_h, 0
                 _finalize_pub_handle(
-                    closing_pub, pub_target, pub_cid_ref,
-                    pub_close_entered=pub_close_entered, pub_mark_attempted=pub_mark_attempted,
-                    dir_committed=dir_committed, clear_pub_mark_fn=_clear_pub_mark_on_handle,
+                    closing_pub, pub_target, pub_cid_ref, pub_close_entered=pub_close_entered,
+                    pub_mark_attempted=pub_mark_attempted, dir_committed=dir_committed,
+                    clear_pub_mark_fn=_clear_pub_mark_on_handle,
                 )
         finally:
             _close_remaining_handles(opened_children)

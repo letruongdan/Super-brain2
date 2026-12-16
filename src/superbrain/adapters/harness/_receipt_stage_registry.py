@@ -26,7 +26,9 @@ _LIVE_O9_STAGED_FILES: dict[Path, dict[str, PhysicalObjectId]] = {}
 _PENDING_POSIX_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, str, dict[str, PhysicalObjectId]]] = {}
 _PENDING_WIN32_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, bool]] = {}
 _PENDING_WIN32_EMPTY_ONLY: set[str] = set()
+_PENDING_WIN32_TRACKED_FILES: dict[str, dict[str, PhysicalObjectId]] = {}
 _PENDING_WIN32_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, bool]] = []
+_PENDING_WIN32_ADHOC_UNLINKS: list[tuple[int, Path, str, PhysicalObjectId | None, PhysicalObjectId]] = []
 _RELEASED_O9_STAGE_PATHS: set[str] = set()
 _PROTECTED_FOREIGN_STAGE_PATHS: set[str] = set()
 _STAGE_ALIAS_TO_CANON: dict[str, Path] = {}
@@ -168,7 +170,7 @@ def _rollback_aliases_locked(
             _STAGE_WIN32_ALIAS_CASEFOLD.pop(alias.casefold(), None)
 
 
-def _drop_win32_live_registration_locked(
+def _drop_win32_live_registration_locked_impl(
     cand: Path,
     cand_key: str,
     raw_key: str,
@@ -185,6 +187,62 @@ def _drop_win32_live_registration_locked(
     if _same_stage_owner(_LIVE_O9_WIN32_PARENT_LEAVES.get(leaf_key), cand):
         _LIVE_O9_WIN32_PARENT_LEAVES.pop(leaf_key, None)
     _rollback_aliases_locked(cand_key, raw_key, win32=True, owner_cand=cand)
+
+
+def _drop_win32_live_registration_locked(
+    cand: Path,
+    cand_key: str,
+    raw_key: str,
+    root_phys: PhysicalObjectId,
+) -> None:
+    """Idempotently drop every Win32 live-registration entry owned by ``cand``."""
+    _drop_win32_live_registration_locked_impl(cand, cand_key, raw_key, root_phys)
+
+
+def _force_drop_win32_live_registration_locked(
+    cand: Path,
+    cand_key: str,
+    raw_key: str,
+    root_phys: PhysicalObjectId,
+) -> None:
+    """Unpatched idempotent live-registration cleanup resilient to mocked helper interrupts."""
+    _drop_win32_live_registration_locked_impl(cand, cand_key, raw_key, root_phys)
+
+
+def _complete_win32_pending_cleanup_locked(
+    c_dir: Path,
+    r_phys: PhysicalObjectId,
+    c_phys: PhysicalObjectId,
+    p_cid: PhysicalObjectId | None,
+    c_key: str,
+    r_key: str,
+    *,
+    empty_only_set: set[str],
+    pending_cleanup: dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, bool]],
+    released_leaves: set[tuple[PhysicalObjectId, str]],
+    released_paths: set[str],
+    released_casefold: set[str],
+    canon_to_aliases: dict[str, set[str]],
+    mark_aliases_fn: Callable[..., None],
+    drop_live_fn: Callable[[Path, str, str, PhysicalObjectId], None],
+) -> None:
+    """Persist pending Win32 cleanup/release obligations and drop live state even across KI."""
+    aliases = {c_key, r_key, *canon_to_aliases.get(c_key, set())}
+    try:
+        empty_only_set.add(c_key)
+    finally:
+        _PENDING_WIN32_EMPTY_ONLY.add(c_key)
+        pending_cleanup[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
+        released_leaves.add((r_phys, c_dir.name.casefold()))
+        released_paths.update(aliases)
+        released_casefold.update(alias.casefold() for alias in aliases)
+        try:
+            mark_aliases_fn(c_key, win32=True)
+        finally:
+            try:
+                drop_live_fn(c_dir, c_key, r_key, r_phys)
+            finally:
+                _force_drop_win32_live_registration_locked(c_dir, c_key, r_key, r_phys)
 
 
 def _rollback_win32_registration_locked(
