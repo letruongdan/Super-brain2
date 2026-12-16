@@ -359,13 +359,14 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
         pending_entry = pend_w or ((canon_dir, *entry_ids, False) if entry_ids is not None else None)
         if pending_entry is None:
             return
+        live_tracked = _LIVE_O9_STAGED_FILES.get(canon_dir)
+        if live_tracked:
+            _PENDING_WIN32_TRACKED_FILES.setdefault(canon_key, {}).update(live_tracked)
         _PENDING_WIN32_CLEANUP[canon_key] = pending_entry
         _mark_released_aliases_locked(canon_key, win32=True)
         _RELEASED_O9_WIN32_PARENT_LEAVES.add((pending_entry[1], canon_dir.name.casefold()))
         _LIVE_O9_WIN32_PARENT_LEAVES.pop((pending_entry[1], canon_dir.name.casefold()), None)
-        live_tracked = _LIVE_O9_STAGED_FILES.pop(canon_dir, None)
-        if live_tracked:
-            _PENDING_WIN32_TRACKED_FILES.setdefault(canon_key, {}).update(live_tracked)
+        _LIVE_O9_STAGED_FILES.pop(canon_dir, None)
         _LIVE_O9_STAGE_DIRS.discard(canon_dir)
         _LIVE_O9_STAGE_DIR_IDS.pop(canon_dir, None)
         release_win32_stage_dir_locked(
