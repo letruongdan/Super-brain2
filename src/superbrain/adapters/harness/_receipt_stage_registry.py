@@ -35,7 +35,6 @@ _RELEASED_O9_WIN32_PARENT_LEAVES: set[tuple[PhysicalObjectId, str]] = set()
 _RELEASED_O9_WIN32_CASEFOLD: set[str] = set()
 _LIVE_O9_POSIX_ROOT_SLOTS: dict[tuple[PhysicalObjectId, str], Path] = {}
 _RELEASED_O9_POSIX_ROOT_SLOTS: set[tuple[PhysicalObjectId, str]] = set()
-_WIN32_PUB_CLOSE_ATTEMPTED: set[str] = set()
 
 
 def _cleanup_posix_slot_locked(
