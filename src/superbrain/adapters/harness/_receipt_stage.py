@@ -99,9 +99,6 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _STAGE_WIN32_ALIAS_CASEFOLD as _STAGE_WIN32_ALIAS_CASEFOLD,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
-    _WIN32_PUB_CLOSE_ATTEMPTED as _WIN32_PUB_CLOSE_ATTEMPTED,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
     _cleanup_posix_slot_locked,
     _commit_posix_registration_locked,
     _commit_win32_registration_locked,
@@ -123,6 +120,7 @@ from superbrain.adapters.harness._receipt_stage_win32_ops import (
     prune_win32_entry_locked,
     release_win32_stage_dir_locked,
     rollback_outer_win32_prepare_locked,
+    sweep_orphan_win32_reclaim_markers_locked,
 )
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
@@ -368,7 +366,7 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             use_2pc=_uses_default_win32_reclaim_hooks(), open_pinned_fn=open_pinned_scratch_dir,
             revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys, pub_close_attempted=_WIN32_PUB_CLOSE_ATTEMPTED,
+            safe_stat_fn=_safe_stat_dir_phys,
         )
 
 
@@ -385,6 +383,19 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
         or not root_pin.verify_path_matches(stage_root)
     ):
         return
+    use_2pc = _uses_default_win32_reclaim_hooks()
+    for p_key, p_entry in list(_PENDING_WIN32_CLEANUP.items()):
+        if p_entry[1] != root_pin.physical_id:
+            continue
+        if not release_win32_stage_dir_locked(
+            p_entry[0], p_key, p_entry, _pub_owner_marker_name(p_entry[0].name),
+            _ALLOWED_STAGE_CHILD_NAMES, _PENDING_WIN32_CLEANUP, use_2pc=use_2pc,
+            open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
+            delete_outcome_fn=_delete_pinned_stage_dir_outcome,
+            record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
+            safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin,
+        ):
+            return
     try:
         entries = list(stage_root.iterdir())
     except OSError:
@@ -413,13 +424,16 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             continue
         if not prune_win32_entry_locked(
             root_pin, entry, entry_phys, _pub_owner_marker_name(entry.name), _ALLOWED_STAGE_CHILD_NAMES,
-            use_2pc=_uses_default_win32_reclaim_hooks(), inspect_owner_fn=_inspect_stale_owner_entry_impl,
+            use_2pc=use_2pc, inspect_owner_fn=_inspect_stale_owner_entry_impl,
             open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
             delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
             safe_stat_fn=_safe_stat_dir_phys,
         ):
             return
+    sweep_orphan_win32_reclaim_markers_locked(
+        entries, root_pin, _LIVE_O9_STAGE_DIRS, _PENDING_WIN32_CLEANUP, pid_is_alive_os
+    )
 
 
 def _prune_stale_o9_stage_dirs_impl_locked(stage_root: Path, *, root_pin: PinnedScratchDir | None = None) -> None:
@@ -486,32 +500,40 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
     pid = os.getpid()
-    with _STAGE_LOCK:
-        committed_posix: tuple[Path, str, str, PhysicalObjectId, str] | None = None
-        committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, str, str] | None = None
+    committed_posix: tuple[Path, str, str, PhysicalObjectId, str] | None = None
+    committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, str, str] | None = None
+    use_2pc = True
 
-        def _on_posix_committed(c_dir: Path, c_key: str, r_key: str, r_phys: PhysicalObjectId, s_name: str) -> None:
-            nonlocal committed_posix
-            committed_posix = (c_dir, c_key, r_key, r_phys, s_name)
+    def _on_posix_committed(c_dir: Path, c_key: str, r_key: str, r_phys: PhysicalObjectId, s_name: str) -> None:
+        nonlocal committed_posix
+        committed_posix = (c_dir, c_key, r_key, r_phys, s_name)
 
-        def _on_win32_committed(
-            c_dir: Path, r_phys: PhysicalObjectId, c_phys: PhysicalObjectId,
-            p_cid: PhysicalObjectId, c_key: str, r_key: str,
-        ) -> None:
-            nonlocal committed_win32
-            committed_win32 = (c_dir, r_phys, c_phys, p_cid, c_key, r_key)
-            _commit_win32_registration_locked(
-                c_dir, r_phys, c_phys, p_cid, c_key, r_key, reg_alias_fn=_register_stage_aliases_locked
-            )
+    def _on_win32_committed(
+        c_dir: Path, r_phys: PhysicalObjectId, c_phys: PhysicalObjectId,
+        p_cid: PhysicalObjectId, c_key: str, r_key: str,
+    ) -> None:
+        nonlocal committed_win32
+        committed_win32 = (c_dir, r_phys, c_phys, p_cid, c_key, r_key)
+        _commit_win32_registration_locked(
+            c_dir, r_phys, c_phys, p_cid, c_key, r_key, reg_alias_fn=_register_stage_aliases_locked
+        )
 
-        def _on_win32_rollback_reg(c_dir: Path, r_phys: PhysicalObjectId, c_key: str, r_key: str) -> None:
-            nonlocal committed_win32
-            committed_win32 = None
-            _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
+    def _on_win32_rollback_reg(c_dir: Path, r_phys: PhysicalObjectId, c_key: str, r_key: str) -> None:
+        nonlocal committed_win32
+        committed_win32 = None
+        _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
 
-        use_2pc = _uses_default_win32_reclaim_hooks()
+    def _on_win32_pending(
+        c_dir: Path, r_phys: PhysicalObjectId, c_phys: PhysicalObjectId,
+        p_cid: PhysicalObjectId, c_key: str, r_key: str,
+    ) -> None:
+        del r_key
+        _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
+        _mark_released_aliases_locked(c_key, win32=True)
+        _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
 
-        def _unwind_aborted() -> None:
+    def _unwind_aborted() -> None:
+        with _STAGE_LOCK:
             if committed_posix is not None:
                 _rollback_posix_registration_locked(*committed_posix)
             if committed_win32 is not None:
@@ -523,12 +545,12 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                     pid_is_alive_fn=pid_is_alive_os, record_foreign_fn=_record_foreign_stage_path_locked,
                     safe_stat_fn=_safe_stat_dir_phys,
                 ):
-                    _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
-                    _mark_released_aliases_locked(c_key, win32=True)
-                    _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
+                    _on_win32_pending(c_dir, r_phys, c_phys, p_cid, c_key, r_key)
 
-        result: Path | None = None
-        try:
+    result: Path | None = None
+    try:
+        with _STAGE_LOCK:
+            use_2pc = _uses_default_win32_reclaim_hooks()
             with open_pinned_scratch_dir(stage_root) as root_pin:
                 if not root_pin.verify_path_matches(stage_root) or not _acquire_run_lock_with_retry(root_pin):
                     return None
@@ -556,11 +578,12 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                             open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
                             delete_empty_fn=_delete_empty_stage_dir_for_rollback, pid_is_alive_fn=pid_is_alive_os,
                             record_foreign_fn=_record_foreign_stage_path_locked, on_committed=_on_win32_committed,
-                            on_rollback_registry=_on_win32_rollback_reg, safe_stat_fn=_safe_stat_dir_phys,
+                            on_rollback_registry=_on_win32_rollback_reg, on_pending_cleanup=_on_win32_pending,
+                            safe_stat_fn=_safe_stat_dir_phys,
                         )
-            return result
-        except BaseException as exc:
-            _unwind_aborted()
-            if isinstance(exc, (BrainError, OSError)):
-                return None
-            raise
+        return result
+    except BaseException as exc:
+        _unwind_aborted()
+        if isinstance(exc, (BrainError, OSError)):
+            return None
+        raise
