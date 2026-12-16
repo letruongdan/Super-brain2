@@ -17,11 +17,15 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _verify_exclusive_stage_subdir_handle,
 )
 from superbrain.adapters.harness._receipt_stage_win32 import (
-    _delete_tracked_empty_win32_dir,
     _parse_pub_bytes_adapter,
     _safe_stat,
     is_clean_win32_stage_dir,
     reclaim_win32_stage_dir_2pc,
+)
+from superbrain.adapters.harness._receipt_stage_win32_child import (
+    _has_pending_adhoc_for_dir,
+    _release_win32_non_2pc_locked,
+    _unlink_verified_tracked_children,
 )
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _cleanup_matching_marker,
@@ -81,6 +85,8 @@ def _cleanup_absent_win32_dir(
     *, revoke_pub_fn: Callable[..., bool], pid_is_alive_fn: Callable[[int], bool],
     pop_fn: Callable[[], None], abort_fn: Callable[[PinnedScratchDir], bool],
 ) -> bool:
+    if _has_pending_adhoc_for_dir(expected_phys):
+        return True
     if expected_pub_cid is None:
         p_status, disk_pub_cid = _inspect_owner_marker_child(
             root_pin, pub_name, canon_dir.name, expected_phys, pid_is_alive_fn=pid_is_alive_fn
@@ -147,8 +153,25 @@ def release_win32_stage_dir_locked(
     def _on_pub_committed() -> None:
         pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
 
+    tracked_child_ids = tracked_files_map.get(canon_key) if tracked_files_map is not None else None
+    allow_scope_unlink = False
+
     def _abort_foreign(root_pin: PinnedScratchDir) -> bool:
         def _record() -> bool:
+            if (
+                allow_scope_unlink
+                and tracked_child_ids
+                and not is_reparse_or_symlink(canon_dir)
+                and is_valid_non_symlink_dir(canon_dir)
+                and safe_stat_fn(canon_dir) == expected_phys
+            ):
+                _unlink_verified_tracked_children(
+                    canon_dir, expected_phys, tracked_child_ids, open_pinned_fn=open_pinned_fn
+                )
+                if tracked_child_ids:
+                    return True
+            if _has_pending_adhoc_for_dir(expected_phys):
+                return True
             ok = record_foreign_fn(canon_dir, root_pin=root_pin)
             if ok:
                 _pop_pending()
@@ -187,9 +210,7 @@ def release_win32_stage_dir_locked(
             if e_status == "foreign":
                 return _abort_foreign(root_pin)
             effective_allowed = frozenset() if e_status == "valid" else allowed_names
-            tracked_child_ids = (
-                tracked_files_map.get(canon_key) if (e_status == "valid" and tracked_files_map is not None) else None
-            )
+            scope_tracked_ids = tracked_child_ids if e_status == "valid" else None
             if expected_pub_cid is None:
                 p_status, disk_pub_cid = _inspect_owner_marker_child(
                     root_pin, pub_name, canon_dir.name, expected_phys, pid_is_alive_fn=pid_is_alive_fn
@@ -216,13 +237,14 @@ def release_win32_stage_dir_locked(
                         effective_pub_revoked = True
                     else:
                         return _abort_foreign(root_pin)
+            allow_scope_unlink = e_status == "valid"
             if use_2pc:
                 outcome = reclaim_win32_stage_dir_2pc(
                     root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid=expected_pub_cid,
                     allowed_names=effective_allowed, check_dead_pid=False, pid_is_alive_fn=pid_is_alive_fn,
                     parse_pub_bytes_fn=_parse_pub_bytes_adapter, open_pinned_fn=open_pinned_fn,
                     safe_stat_fn=safe_stat_fn, revoke_pub=not effective_pub_revoked, on_pub_committed=_on_pub_committed,
-                    tracked_child_ids=tracked_child_ids,
+                    tracked_child_ids=scope_tracked_ids,
                 )
                 if outcome == "deleted":
                     e_name = _empty_scope_marker_name(canon_dir.name)
@@ -231,43 +253,20 @@ def release_win32_stage_dir_locked(
                 elif outcome == "foreign_untouched" or (
                     outcome == "partial_failed"
                     and _is_clean_false(
-                        canon_dir, expected_phys, effective_allowed, open_pinned_fn, safe_stat_fn, tracked_child_ids
+                        canon_dir, expected_phys, effective_allowed, open_pinned_fn, safe_stat_fn, scope_tracked_ids
                     )
                 ):
                     return _abort_foreign(root_pin)
                 return True
-            if _is_clean_false(
-                canon_dir, expected_phys, effective_allowed, open_pinned_fn, safe_stat_fn, tracked_child_ids
-            ):
-                return _abort_foreign(root_pin)
-            if not effective_pub_revoked:
-                assert expected_pub_cid is not None
-                p_state, _ = _inspect_regular_safe(root_pin, pub_name)
-                if p_state == "missing":
-                    r_status, _ = _inspect_matching_reclaim_marker(root_pin, canon_dir.name, expected_phys)
-                    if r_status == "error":
-                        return True
-                    if r_status != "valid":
-                        return _abort_foreign(root_pin)
-                elif not revoke_pub_fn(
-                    root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid, allow_missing=False
-                ):
-                    return _abort_foreign(root_pin)
-                _on_pub_committed()
-            deleted_ok = (
-                _delete_tracked_empty_win32_dir(
-                    canon_dir, expected_phys, tracked_child_ids, delete_empty_fn, open_pinned_fn=open_pinned_fn
-                )
-                if effective_allowed == frozenset() and delete_empty_fn is not None
-                else delete_outcome_fn(canon_dir, expected_phys) == "deleted"
+            return _release_win32_non_2pc_locked(
+                root_pin, canon_dir, expected_phys, pub_name, expected_pub_cid, effective_pub_revoked,
+                effective_allowed, tracked_child_ids, scope_tracked_ids, open_pinned_fn=open_pinned_fn,
+                revoke_pub_fn=revoke_pub_fn, delete_outcome_fn=delete_outcome_fn,
+                delete_empty_fn=delete_empty_fn, safe_stat_fn=safe_stat_fn,
+                is_clean_false_fn=lambda t, p, al, opf, sc: _is_clean_false(t, p, al, opf, safe_stat_fn, sc),
+                inspect_reclaim_fn=_inspect_matching_reclaim_marker, cleanup_markers_fn=_cleanup_stage_markers,
+                on_pub_committed_fn=_on_pub_committed, pop_pending_fn=_pop_pending, abort_foreign_fn=_abort_foreign,
             )
-            if deleted_ok:
-                _cleanup_stage_markers(root_pin, canon_dir.name, expected_phys)
-                _pop_pending()
-                return True
-            return _abort_foreign(root_pin) if _is_clean_false(
-                canon_dir, expected_phys, effective_allowed, open_pinned_fn, safe_stat_fn, tracked_child_ids
-            ) else True
     except (BrainError, OSError):
         return True
 

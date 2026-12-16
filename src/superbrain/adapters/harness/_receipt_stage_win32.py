@@ -123,30 +123,6 @@ def is_clean_win32_stage_dir(
         return None
 
 
-def _delete_tracked_empty_win32_dir(
-    entry: Path, expected_phys: PhysicalObjectId, tracked_child_ids: Mapping[str, PhysicalObjectId] | None,
-    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool],
-    *, open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
-) -> bool:
-    if tracked_child_ids:
-        try:
-            with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
-                if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
-                    return False
-                names = _scan_allowed_regular_children(dir_pin, frozenset(), tracked_child_ids)
-                if names is None:
-                    return False
-                ids = _verify_scanned_children_pin(dir_pin, names, frozenset(), tracked_child_ids)
-                if ids is None:
-                    return False
-                for cname, cphys in ids:
-                    if not dir_pin.delete_regular_child(cname, expected_physical_id=cphys):
-                        return False
-        except (BrainError, OSError):
-            return False
-    return delete_empty_fn(entry, expected_phys)
-
-
 def _safe_stat(path: Path) -> PhysicalObjectId | None:
     try:
         return stat_physical_identity(path)

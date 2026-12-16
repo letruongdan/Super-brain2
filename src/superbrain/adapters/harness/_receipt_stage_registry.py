@@ -72,6 +72,8 @@ def _stage_registered_runtime_file_impl_locked(
     expected_parent_phys: PhysicalObjectId, track_name: str,
     slot_info: tuple[Path, PhysicalObjectId, str] | None,
     use_win32: bool, allowed_names: frozenset[str], open_pinned_fn: _OpenPinnedFn,
+    on_created_extra: Callable[[PhysicalObjectId], None] | None = None,
+    on_reclaimed_extra: Callable[[], None] | None = None,
 ) -> Path | None:
     """Stage an allowlisted runtime file under ``_STAGE_LOCK`` with parent binding and release-overlap cleanup."""
     del filename
@@ -82,6 +84,8 @@ def _stage_registered_runtime_file_impl_locked(
         nonlocal created_in_call
         created_in_call = created_phys
         _LIVE_O9_STAGED_FILES.setdefault(stage_dir, {})[track_name] = created_phys
+        if on_created_extra is not None:
+            on_created_extra(created_phys)
 
     def _on_reclaimed() -> None:
         nonlocal created_in_call
@@ -89,6 +93,8 @@ def _stage_registered_runtime_file_impl_locked(
         tracked = _LIVE_O9_STAGED_FILES.get(stage_dir)
         if tracked is not None:
             tracked.pop(track_name, None)
+        if on_reclaimed_extra is not None:
+            on_reclaimed_extra()
 
     stage_key = _norm_stage_path(stage_dir)
     ok, result_phys = False, None
@@ -390,3 +396,27 @@ def _resolve_release_target_locked(stage_dir: Path, *, use_win32: bool) -> tuple
     if not resolved_ok or canon_dir.name != stage_dir.name:
         return None
     return canon_dir, _norm_stage_path(canon_dir)
+
+
+def is_slot_unavailable_locked(
+    cand: Path, cand_key: str, *, raw_key: str, root_phys: PhysicalObjectId, leaf: str, win32: bool,
+    is_protected_foreign: bool,
+) -> bool:
+    if (
+        cand in _LIVE_O9_STAGE_DIRS or cand in _LIVE_O9_POSIX_SLOTS or cand in _LIVE_O9_STAGE_DIR_IDS
+        or cand_key in _RELEASED_O9_STAGE_PATHS or raw_key in _RELEASED_O9_STAGE_PATHS
+        or cand_key in _PENDING_POSIX_CLEANUP or raw_key in _PENDING_POSIX_CLEANUP
+        or cand_key in _PENDING_WIN32_CLEANUP or raw_key in _PENDING_WIN32_CLEANUP
+        or cand_key in _STAGE_ALIAS_TO_CANON or raw_key in _STAGE_ALIAS_TO_CANON
+        or is_protected_foreign
+    ):
+        return True
+    if win32:
+        key_pair = (root_phys, leaf.casefold())
+        return (
+            key_pair in _LIVE_O9_WIN32_PARENT_LEAVES or key_pair in _RELEASED_O9_WIN32_PARENT_LEAVES
+            or cand_key.casefold() in _RELEASED_O9_WIN32_CASEFOLD or raw_key.casefold() in _RELEASED_O9_WIN32_CASEFOLD
+            or cand_key.casefold() in _STAGE_WIN32_ALIAS_CASEFOLD or raw_key.casefold() in _STAGE_WIN32_ALIAS_CASEFOLD
+        )
+    posix_key = (root_phys, leaf)
+    return posix_key in _LIVE_O9_POSIX_ROOT_SLOTS or posix_key in _RELEASED_O9_POSIX_ROOT_SLOTS

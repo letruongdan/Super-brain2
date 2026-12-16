@@ -519,10 +519,12 @@ class PinnedScratchDir:
                     raise OSError("short os.write")
                 written += n
             return child_path, physical_id_from_open_fd(fd, child_path)
-        except (OSError, BrainError) as exc:
+        except BaseException as exc:
             with contextlib.suppress(OSError):
                 os.unlink(name, dir_fd=self._posix_fd)
-            raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+            if isinstance(exc, (OSError, BrainError)):
+                raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+            raise
         finally:
             os.close(fd)
 
@@ -552,8 +554,7 @@ def open_pinned_scratch_dir(path: Path, *, allow_owner_delete: bool = False) -> 
     initial_stat = _valid_lstat_dir(resolved)
     target_stat = _valid_lstat_dir(path)
     if (
-        initial_stat is None
-        or target_stat is None
+        initial_stat is None or target_stat is None
         or (target_stat.st_dev, target_stat.st_ino) != (initial_stat.st_dev, initial_stat.st_ino)
     ):
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
