@@ -365,7 +365,6 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             delete_outcome_fn=_delete_pinned_stage_dir_outcome, record_foreign_fn=_record_foreign_stage_path_locked,
             pid_is_alive_fn=pid_is_alive_os, safe_stat_fn=_safe_stat_dir_phys,
             empty_only_keys=_PENDING_WIN32_EMPTY_ONLY, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
-            honor_empty_scope=(pend_w is not None),
         )
 
 
