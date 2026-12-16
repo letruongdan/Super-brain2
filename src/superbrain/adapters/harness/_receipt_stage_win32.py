@@ -13,7 +13,7 @@ from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _close_committed_children,
     _close_remaining_handles,
     _drain_pending_win32_handles,
-    _queue_pending_win32_handle,
+    _finalize_pub_handle,
 )
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _handle_matches_expected as _handle_matches_expected,
@@ -178,15 +178,15 @@ def reclaim_win32_stage_dir_2pc(
             if on_pub_committed is not None:
                 on_pub_committed()
 
-    def _pid_alive_status(candidate_pid: int) -> Literal["alive", "dead", "invalid"]:
-        if not check_dead_pid or candidate_pid == os.getpid():
+    def _pid_alive_status(candidate_pid: int, *, ignore_own_pid: bool = True) -> Literal["alive", "dead", "invalid"]:
+        if not check_dead_pid or (ignore_own_pid and candidate_pid == os.getpid()):
             return "dead"
         try:
             return "alive" if pid_is_alive_fn(candidate_pid) else "dead"
         except (OverflowError, ValueError):
             return "invalid"
 
-    def _inspect_reclaim_marker(*, check_liveness: bool) -> tuple[
+    def _inspect_reclaim_marker(*, check_liveness: bool, ignore_own_pid: bool = True) -> tuple[
         Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None, int | None
     ]:
         reclaim_path = root_pin.resolved_path / reclaim_name
@@ -208,7 +208,7 @@ def reclaim_win32_stage_dir_2pc(
         if r_pid is None:
             return "foreign", None, None
         if check_liveness:
-            liveness = _pid_alive_status(r_pid)
+            liveness = _pid_alive_status(r_pid, ignore_own_pid=ignore_own_pid)
             if liveness == "alive":
                 return "alive", None, r_pid
             if liveness == "invalid":
@@ -323,7 +323,7 @@ def reclaim_win32_stage_dir_2pc(
         )
 
     def _foreign_unless_reclaim_blocks() -> Win32ReclaimOutcome:
-        r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+        r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid, ignore_own_pid=False)
         return _RECLAIM_ERR_MAP[r_status] if r_status in _RECLAIM_ERR_MAP else "foreign_untouched"
 
     def _verify_owner_before_dir_open() -> Win32ReclaimOutcome | None:
@@ -380,10 +380,10 @@ def reclaim_win32_stage_dir_2pc(
             return "foreign_untouched"
         clean_ok, child_identities = _inspect_clean_stage_dir_pin(root_pin, dir_pin, entry, entry_phys, allowed_names)
         if not clean_ok:
-            if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val) == "alive":
+            if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val, ignore_own_pid=False) == "alive":
                 return "alive_owner"
             if check_dead_pid:
-                r_status, _, _ = _inspect_reclaim_marker(check_liveness=True)
+                r_status, _, _ = _inspect_reclaim_marker(check_liveness=True, ignore_own_pid=False)
                 if r_status in _RECLAIM_ERR_MAP:
                     return _RECLAIM_ERR_MAP[r_status]
             if owner_verified and _pin_matches(dir_pin) and not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
@@ -547,20 +547,11 @@ def reclaim_win32_stage_dir_2pc(
             if pub_h:
                 pub_target = root_pin.resolved_path / pub_name
                 closing_pub, pub_h = pub_h, 0
-                if not pub_close_entered:
-                    _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
-                elif pub_cid_ref is not None:
-                    probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
-                    if probe == "error":
-                        probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
-                    if probe == "match":
-                        try:
-                            if pub_mark_attempted:
-                                _clear_pub_mark_on_handle(closing_pub)
-                        finally:
-                            _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
-                    elif probe == "error":
-                        _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted)
+                _finalize_pub_handle(
+                    closing_pub, pub_target, pub_cid_ref,
+                    pub_close_entered=pub_close_entered, pub_mark_attempted=pub_mark_attempted,
+                    dir_committed=dir_committed, clear_pub_mark_fn=_clear_pub_mark_on_handle,
+                )
         finally:
             _close_remaining_handles(opened_children)
 
