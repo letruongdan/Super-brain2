@@ -398,6 +398,22 @@ def _finalize_pub_handle(
     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
 
 
+def _verify_pinned_dir_and_child(
+    canon_dir: Path,
+    filename: str,
+    expected_dir_phys: PhysicalObjectId,
+    staged_phys: PhysicalObjectId,
+    *,
+    open_pinned_fn: _OpenPinnedFn,
+) -> bool:
+    """Verify ``canon_dir`` and staged ``filename`` both still match expected physical identities."""
+    with open_pinned_fn(canon_dir) as dpin:
+        if dpin.physical_id != expected_dir_phys or not dpin.verify_path_matches(canon_dir):
+            return False
+        cs, cid = dpin.inspect_regular_child_identity(filename, dpin.resolved_path / filename)
+        return cs == "valid" and cid == staged_phys
+
+
 def _stage_adhoc_win32_file_locked(
     canon_dir: Path, filename: str, payload: bytes,
     *, use_win32: bool, open_pinned_fn: _OpenPinnedFn, allowed_names: frozenset[str],
@@ -477,12 +493,10 @@ def _stage_adhoc_win32_file_locked(
             or cur_cand.is_link or cur_root is None or cur_root.is_link
         ):
             return False
-        with open_pinned_fn(canon_dir) as dpin:
-            if dpin.physical_id != expected_dir_phys or not dpin.verify_path_matches(canon_dir):
-                return False
-            cs, cid = dpin.inspect_regular_child_identity(filename, dpin.resolved_path / filename)
-            if cs != "valid" or cid != staged_phys:
-                return False
+        if not _verify_pinned_dir_and_child(
+            canon_dir, filename, expected_dir_phys, staged_phys, open_pinned_fn=open_pinned_fn
+        ):
+            return False
         if pre_cand_phys is None:
             with open_pinned_fn(canon_dir.parent) as rp:
                 if rp.physical_id != cur_root or not rp.verify_path_matches(canon_dir.parent):
@@ -497,6 +511,10 @@ def _stage_adhoc_win32_file_locked(
                 canon_dir.parent, canon_dir.name, expected_dir_phys, pre_root_phys, open_pinned_fn
             ):
                 return False
+        if not _verify_pinned_dir_and_child(
+            canon_dir, filename, expected_dir_phys, staged_phys, open_pinned_fn=open_pinned_fn
+        ):
+            return False
         accepted = True
         return True
     except (BrainError, OSError):
