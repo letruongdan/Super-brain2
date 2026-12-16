@@ -27461,6 +27461,7 @@ def _1393_part4_probe_and_id_fail_handles(
             _phs: list[int] = probe_hs,
             _ehs: list[int] = extra_hs,
             _fd: Path = fdir_4a,
+            _mv: Path = moved_4a,
             _st: dict[str, bool] = st_4a,
         ) -> None:
             if h in _chs and not _st["child_faulted"]:
@@ -27468,6 +27469,7 @@ def _1393_part4_probe_and_id_fail_handles(
                 real_win_close(h)
                 rh = int(o9w_mod.win_open_shared_dir_handle(_fd))
                 _ehs.append(rh)
+                (_mv / "settings.json").write_bytes(b"replaced-4a")
                 raise OSError("kernel closed and reused child_h")
             if h in _phs and not _st["probe_faulted"]:
                 _st["probe_faulted"] = True
