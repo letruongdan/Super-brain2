@@ -41,22 +41,21 @@ def _inspect_regular_safe(root_pin: PinnedScratchDir, name: str) -> tuple[str, P
         return "error", None
 
 
-def _inspect_matching_reclaim_marker(
-    root_pin: PinnedScratchDir, entry_name: str, expected_phys: PhysicalObjectId,
+def _inspect_owner_marker_child(
+    root_pin: PinnedScratchDir, marker_name: str, entry_name: str, expected_phys: PhysicalObjectId,
     *, pid_is_alive_fn: Callable[[int], bool] | None = None,
 ) -> tuple[Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None]:
-    r_name = _reclaim_owner_marker_name(entry_name)
-    r_path = root_pin.resolved_path / r_name
-    r_state, r_cid = _inspect_regular_safe(root_pin, r_name)
-    if r_state in {"error", "missing"}:
-        return ("error" if r_state == "error" else "missing"), None
-    if r_state != "valid" or r_cid is None:
+    m_path = root_pin.resolved_path / marker_name
+    m_state, m_cid = _inspect_regular_safe(root_pin, marker_name)
+    if m_state in {"error", "missing"}:
+        return ("error" if m_state == "error" else "missing"), None
+    if m_state != "valid" or m_cid is None:
         return "foreign", None
     try:
-        read_cid, raw_bytes = root_pin.read_regular_child_verified(r_name, r_path)
+        read_cid, raw_bytes = root_pin.read_regular_child_verified(marker_name, m_path)
     except (BrainError, OSError):
         return "error", None
-    if read_cid != r_cid:
+    if read_cid != m_cid:
         return "foreign", None
     pid_val = _parse_valid_pub_owner_bytes(
         raw_bytes, expected_dir_token=expected_phys.token(),
@@ -64,9 +63,22 @@ def _inspect_matching_reclaim_marker(
     )
     if pid_val is None:
         return "foreign", None
-    if pid_is_alive_fn is not None and pid_val != os.getpid() and pid_is_alive_fn(pid_val):
-        return "alive", None
-    return "valid", r_cid
+    if pid_is_alive_fn is not None and pid_val != os.getpid():
+        try:
+            if pid_is_alive_fn(pid_val):
+                return "alive", None
+        except (OverflowError, ValueError):
+            return "foreign", None
+    return "valid", m_cid
+
+
+def _inspect_matching_reclaim_marker(
+    root_pin: PinnedScratchDir, entry_name: str, expected_phys: PhysicalObjectId,
+    *, pid_is_alive_fn: Callable[[int], bool] | None = None,
+) -> tuple[Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None]:
+    return _inspect_owner_marker_child(
+        root_pin, _reclaim_owner_marker_name(entry_name), entry_name, expected_phys, pid_is_alive_fn=pid_is_alive_fn
+    )
 
 
 def _cleanup_matching_reclaim_marker(
@@ -253,7 +265,9 @@ def prune_win32_entry_locked(
             )
             if clean is False:
                 return record_foreign_fn(entry, root_pin=root_pin)
-            pub_alive = _inspect_regular_safe(root_pin, pub_name)[0] in {"valid", "error"}
+            pub_alive = _inspect_owner_marker_child(
+                root_pin, pub_name, entry.name, entry_phys, pid_is_alive_fn=pid_is_alive_fn
+            )[0] in {"valid", "error", "alive"}
             rec_alive = _inspect_matching_reclaim_marker(
                 root_pin, entry.name, entry_phys, pid_is_alive_fn=pid_is_alive_fn
             )[0] in {"valid", "error", "alive"}
@@ -443,7 +457,12 @@ def prepare_win32_stage_dir_locked(
                 try:
                     close_sub_fn(cur_h)
                 except (BrainError, OSError):
-                    sub_handle = None
+                    if cand_phys_ref is not None and _handle_probe_state(cur_h, cand, cand_phys_ref) == "mismatch":
+                        sub_handle = None
+                        sub_close_attempted = False
+                    else:
+                        sub_handle = cur_h
+                        sub_close_attempted = True
                 except BaseException:
                     sub_handle = cur_h
                     sub_close_attempted = True

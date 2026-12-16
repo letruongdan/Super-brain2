@@ -304,13 +304,13 @@ _DEFAULT_REVOKE_PUB_OWNER_LOCKED = _revoke_pub_owner_locked
 _DEFAULT_DELETE_EMPTY_STAGE_DIR_FOR_ROLLBACK = _delete_empty_stage_dir_for_rollback
 
 
-def _uses_default_win32_reclaim_hooks(*, check_open_pin: bool = True) -> bool:
+def _uses_default_win32_reclaim_hooks() -> bool:
     return (
         _revoke_pub_owner_locked is _DEFAULT_REVOKE_PUB_OWNER_LOCKED
         and _delete_pinned_stage_dir_outcome is _DEFAULT_DELETE_PINNED_STAGE_DIR_OUTCOME
         and _delete_empty_stage_dir_for_rollback is _DEFAULT_DELETE_EMPTY_STAGE_DIR_FOR_ROLLBACK
         and _delete_pinned_stage_dir is _DEFAULT_DELETE_PINNED_STAGE_DIR
-        and (not check_open_pin or open_pinned_scratch_dir is _DEFAULT_OPEN_PINNED_SCRATCH_DIR)
+        and open_pinned_scratch_dir is _DEFAULT_OPEN_PINNED_SCRATCH_DIR
         and PinnedScratchDir.delete_regular_child is _DEFAULT_PIN_DELETE_REGULAR_CHILD
     )
 
@@ -387,7 +387,7 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
         or not root_pin.verify_path_matches(stage_root)
     ):
         return
-    use_2pc = _uses_default_win32_reclaim_hooks(check_open_pin=False)
+    use_2pc = _uses_default_win32_reclaim_hooks()
     for p_key, p_entry in list(_PENDING_WIN32_CLEANUP.items()):
         if p_entry[1] != root_pin.physical_id:
             continue

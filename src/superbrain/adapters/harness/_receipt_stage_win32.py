@@ -580,9 +580,11 @@ def reclaim_win32_stage_dir_2pc(
                 if not pub_close_entered:
                     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
                 elif pub_cid_ref is not None and _handle_matches_expected(closing_pub, pub_target, pub_cid_ref):
-                    if pub_mark_attempted:
-                        _clear_pub_mark_on_handle(closing_pub)
-                    _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
+                    try:
+                        if pub_mark_attempted:
+                            _clear_pub_mark_on_handle(closing_pub)
+                    finally:
+                        _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
         finally:
             _close_remaining_handles(opened_children)
 
