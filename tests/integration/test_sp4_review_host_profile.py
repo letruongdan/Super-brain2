@@ -19815,6 +19815,7 @@ def test_o9_stage_closes_1172_retry_ownership_path_drift_and_2pc_owner_preserve(
         dir_r1 = rv_mod.prepare_exclusive_o9_stage_dir(root_w3r)
         assert dir_r1 is not None
         assert stage_rt(dir_r1, "settings.json", b'{"r1":1}') == dir_r1 / "settings.json"
+        (dir_r1 / "empty_mcp.json").write_bytes(b'{"u1":1}')
         (dir_r1 / "foreign_pre_release.txt").write_bytes(b"foreign-r1")
         pub_r1 = _pub_owner_path(root_w3r, dir_r1.name)
         pub_r1_phys = stat_physical_identity(pub_r1)
@@ -19825,12 +19826,14 @@ def test_o9_stage_closes_1172_retry_ownership_path_drift_and_2pc_owner_preserve(
         assert stat_physical_identity(pub_r1) == pub_r1_phys
         assert pub_r1.read_bytes() == pub_r1_bytes
         assert _foreign_guard_path(root_w3r, dir_r1.name).is_file()
-        assert (dir_r1 / "settings.json").read_bytes() == b'{"r1":1}'
+        assert not (dir_r1 / "settings.json").exists()
+        assert (dir_r1 / "empty_mcp.json").read_bytes() == b'{"u1":1}'
         assert (dir_r1 / "foreign_pre_release.txt").read_bytes() == b"foreign-r1"
 
         dir_r2 = rv_mod.prepare_exclusive_o9_stage_dir(root_w3r)
         assert dir_r2 is not None
         assert stage_rt(dir_r2, "settings.json", b'{"r2":1}') == dir_r2 / "settings.json"
+        (dir_r2 / "empty_mcp.json").write_bytes(b'{"u2":1}')
         pub_r2 = _pub_owner_path(root_w3r, dir_r2.name)
         pub_r2_phys = stat_physical_identity(pub_r2)
         pub_r2_bytes = pub_r2.read_bytes()
@@ -19856,7 +19859,8 @@ def test_o9_stage_closes_1172_retry_ownership_path_drift_and_2pc_owner_preserve(
         assert stat_physical_identity(pub_r2) == pub_r2_phys
         assert pub_r2.read_bytes() == pub_r2_bytes
         assert _foreign_guard_path(root_w3r, dir_r2.name).is_file()
-        assert (dir_r2 / "settings.json").read_bytes() == b'{"r2":1}'
+        assert not (dir_r2 / "settings.json").exists()
+        assert (dir_r2 / "empty_mcp.json").read_bytes() == b'{"u2":1}'
         assert (dir_r2 / "foreign_mid_2pc.txt").read_bytes() == b"foreign-r2"
 
         # 3c (#1172-3 Win32 2PC Prepare rollback). Injected foreign child preserves owner identity & bytes.
@@ -20631,6 +20635,7 @@ def test_o9_stage_closes_1185_2pc_scandir_order_pub_state_handoff_alias_and_prep
             monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
         rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
         rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+        rs_mod._LIVE_O9_STAGED_FILES.pop(cand, None)
         os.utime(cand, (old_ts, old_ts))
         return cand
 
@@ -20640,14 +20645,19 @@ def test_o9_stage_closes_1185_2pc_scandir_order_pub_state_handoff_alias_and_prep
         create_junction = cast(Callable[[str, str], None], vars(_winapi)["CreateJunction"])
 
         # 1 (#1185-1). Win32 2PC final os.scandir runs AFTER all child marks (prune + release, mark #2 & #3).
-        def _run_1185_1_case(mode: str, target_call: int, extra_name: str, fake_pid: int) -> None:
-            case_root = (tmp_path / f"stage_1185_1_{mode}_{target_call}_{extra_name.strip('.')}").resolve()
+        def _run_1185_1_case(
+            mode: str, target_call: int, extra_name: str, fake_pid: int, *, untracked: bool = False
+        ) -> None:
+            ut_suf = "_untracked" if untracked else ""
+            case_root = (tmp_path / f"stage_1185_1_{mode}_{target_call}_{extra_name.strip('.')}{ut_suf}").resolve()
             case_root.mkdir()
             cand = (
                 _prepare_stale_two_children(case_root, fake_pid)
                 if mode == "prune"
                 else _prepare_live_two_children(case_root)
             )
+            if untracked:
+                rs_mod._LIVE_O9_STAGED_FILES.pop(cand, None)
             pub_path = _pub_owner_path(case_root, cand.name)
             pub_phys = stat_physical_identity(pub_path)
             pub_bytes = pub_path.read_bytes()
@@ -20677,8 +20687,12 @@ def test_o9_stage_closes_1185_2pc_scandir_order_pub_state_handoff_alias_and_prep
             assert pub_path.is_file()
             assert stat_physical_identity(pub_path) == pub_phys
             assert pub_path.read_bytes() == pub_bytes
-            assert (cand / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
-            assert (cand / "settings.json").read_bytes() == b'{"v":1}'
+            if mode == "release" and not untracked:
+                assert not (cand / "empty_mcp.json").exists()
+                assert not (cand / "settings.json").exists()
+            else:
+                assert (cand / "empty_mcp.json").read_bytes() == b'{"mcpServers":{}}'
+                assert (cand / "settings.json").read_bytes() == b'{"v":1}'
             assert (cand / extra_name).read_bytes() == b"late-child-mark-foreign"
             assert _foreign_guard_path(case_root, cand.name).is_file()
 
@@ -20688,6 +20702,7 @@ def test_o9_stage_closes_1185_2pc_scandir_order_pub_state_handoff_alias_and_prep
                 for foreign_name in ("late.txt", ".prepublish", ".published"):
                     pid_counter += 1
                     _run_1185_1_case(mode_1, mark_idx, foreign_name, pid_counter)
+        _run_1185_1_case("release", 3, "late.txt", pid_counter + 1, untracked=True)
 
         # 2a (#1185-2). Post-pub_h-close OSError and KeyboardInterrupt from delete_empty_pinned_dir retain pub_revoked.
         for exc_kind in ("oserr", "ki"):
