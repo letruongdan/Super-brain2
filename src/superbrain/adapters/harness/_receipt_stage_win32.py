@@ -8,10 +8,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 import superbrain.adapters.harness._scratch_win32 as sw_mod
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _entry_name_hash,
-    _OpenPinnedFn,
-    _parse_valid_pub_owner_bytes,
+from superbrain.adapters.harness._receipt_stage_ops import _entry_name_hash, _OpenPinnedFn, _parse_valid_pub_owner_bytes
+from superbrain.adapters.harness._receipt_stage_win32_handles import (
+    _close_committed_children,
+    _close_remaining_handles,
+    _drain_pending_win32_handles,
+    _queue_pending_win32_handle,
+)
+from superbrain.adapters.harness._receipt_stage_win32_handles import (
+    _handle_matches_expected as _handle_matches_expected,
+)
+from superbrain.adapters.harness._receipt_stage_win32_handles import _handle_probe_state as _handle_probe_state
+from superbrain.adapters.harness._receipt_stage_win32_handles import (
+    _reclaim_owner_marker_name as _reclaim_owner_marker_name,
 )
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
@@ -78,8 +87,7 @@ def is_clean_win32_stage_dir(
         return False
     cur_phys = stat_fn(entry)
     if (
-        not entry.exists()
-        or not is_valid_non_symlink_dir(entry)
+        not entry.exists() or not is_valid_non_symlink_dir(entry)
         or (cur_phys is not None and cur_phys != expected_phys)
     ):
         return False
@@ -99,71 +107,6 @@ def _safe_stat(path: Path) -> PhysicalObjectId | None:
         return stat_physical_identity(path)
     except BrainError:
         return None
-
-
-def _reclaim_owner_marker_name(entry_name: str) -> str:
-    return f".stage-reclaim-{_entry_name_hash(entry_name)}.owner"
-
-
-def _handle_probe_state(h: int, path: Path, expected_cid: PhysicalObjectId) -> Literal["match", "mismatch", "error"]:
-    try:
-        return "match" if sw_mod.win_physical_id_or_raise(h, path) == expected_cid else "mismatch"
-    except (BrainError, OSError):
-        return "error"
-
-
-def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId) -> bool:
-    return _handle_probe_state(h, path, expected_cid) == "match"
-
-
-def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | None, bool]]) -> bool:
-    all_closed = True
-    while handles:
-        h, path, expected_cid, _ = handles.pop()
-        if not h:
-            continue
-        try:
-            sw_mod.win_close_handle(h)
-        except (BrainError, OSError):
-            if expected_cid is not None and _handle_probe_state(h, path, expected_cid) != "mismatch":
-                handles.append((h, path, expected_cid, True))
-            all_closed = False
-            break
-        except BaseException:
-            if expected_cid is not None and _handle_probe_state(h, path, expected_cid) != "mismatch":
-                handles.append((h, path, expected_cid, True))
-            raise
-    return all_closed
-
-
-def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> None:
-    if expected_cid is None or _handle_probe_state(h, path, expected_cid) != "match":
-        return
-    try:
-        sw_mod.win_close_handle(h)
-    except (BrainError, OSError):
-        pass
-
-
-def _close_remaining_handles(handles: list[tuple[int, Path, PhysicalObjectId | None, bool]]) -> None:
-    while handles:
-        h, path, expected_cid, close_attempted = handles.pop()
-        if not h:
-            continue
-        try:
-            if close_attempted:
-                _close_handle_if_matched(h, path, expected_cid)
-            else:
-                try:
-                    sw_mod.win_close_handle(h)
-                except (BrainError, OSError):
-                    _close_handle_if_matched(h, path, expected_cid)
-                except BaseException:
-                    _close_handle_if_matched(h, path, expected_cid)
-                    raise
-        finally:
-            if handles:
-                _close_remaining_handles(handles)
 
 
 def _clear_marks(handles: list[int]) -> bool:
@@ -203,6 +146,8 @@ def reclaim_win32_stage_dir_2pc(
     on_pub_unmarked: Callable[[], None] | None = None,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir under kernel DACL freeze, preserving owner marker unless committed."""
+    if sw_mod.USE_WIN32_HANDLES:
+        _drain_pending_win32_handles()
     stat_fn = safe_stat_fn or _safe_stat
     if not sw_mod.USE_WIN32_HANDLES or root_pin._win_handle is None:
         return "transient_untouched"
@@ -211,7 +156,6 @@ def reclaim_win32_stage_dir_2pc(
     if not is_valid_non_symlink_dir(entry):
         cur_phys = stat_fn(entry)
         return "foreign_untouched" if (entry.exists() or cur_phys is not None) else "transient_untouched"
-
     opened_children: list[tuple[int, Path, PhysicalObjectId | None, bool]] = []
     marked_child_handles: list[int] = []
     children_close_entered = pub_mark_attempted = pub_close_entered = pub_committed = False
@@ -219,9 +163,7 @@ def reclaim_win32_stage_dir_2pc(
     pub_h = dir_h_ref = 0
     pub_cid_ref: PhysicalObjectId | None = None
     pid_val: int | None = None
-    reclaim_name = _reclaim_owner_marker_name(entry.name)
-    reclaim_cid: PhysicalObjectId | None = None
-    reclaim_created_by_us = False
+    reclaim_name, reclaim_cid, reclaim_created_by_us = _reclaim_owner_marker_name(entry.name), None, False
     saved_dacl: tuple[Any, int] | None = None
     dacl_restore_ok = True
 
@@ -279,8 +221,7 @@ def reclaim_win32_stage_dir_2pc(
             return
         try:
             if root_pin.delete_regular_child(reclaim_name, expected_physical_id=reclaim_cid):
-                reclaim_cid = None
-                reclaim_created_by_us = False
+                reclaim_cid, reclaim_created_by_us = None, False
         except (BrainError, OSError):
             pass
 
@@ -353,8 +294,7 @@ def reclaim_win32_stage_dir_2pc(
         nonlocal dir_mark_attempted, dir_committed
         if dir_mark_attempted and dir_h_ref:
             if _clear_marks([dir_h_ref]):
-                dir_mark_attempted = False
-                dir_committed = False
+                dir_mark_attempted = dir_committed = False
             else:
                 dir_committed = True
 
@@ -412,6 +352,11 @@ def reclaim_win32_stage_dir_2pc(
             liveness = _pid_alive_status(pid_val)
             if liveness != "dead":
                 return "alive_owner" if liveness == "alive" else "foreign_untouched"
+            r_status, r_cid, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+            if r_status in _RECLAIM_ERR_MAP:
+                return _RECLAIM_ERR_MAP[r_status]
+            if r_status == "valid" and r_cid is not None:
+                reclaim_cid = r_cid
             owner_verified = True
             return None
         if pub_status in sw_mod.NT_STATUS_NO_SUCH:
@@ -433,6 +378,10 @@ def reclaim_win32_stage_dir_2pc(
         if not clean_ok:
             if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val) == "alive":
                 return "alive_owner"
+            if check_dead_pid:
+                r_status, _, _ = _inspect_reclaim_marker(check_liveness=True)
+                if r_status in _RECLAIM_ERR_MAP:
+                    return _RECLAIM_ERR_MAP[r_status]
             if owner_verified and _pin_matches(dir_pin) and not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
                 return "partial_failed"
             return "foreign_untouched"
@@ -579,12 +528,18 @@ def reclaim_win32_stage_dir_2pc(
                 closing_pub, pub_h = pub_h, 0
                 if not pub_close_entered:
                     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
-                elif pub_cid_ref is not None and _handle_matches_expected(closing_pub, pub_target, pub_cid_ref):
-                    try:
-                        if pub_mark_attempted:
-                            _clear_pub_mark_on_handle(closing_pub)
-                    finally:
-                        _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
+                elif pub_cid_ref is not None:
+                    probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
+                    if probe == "error":
+                        probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
+                    if probe == "match":
+                        try:
+                            if pub_mark_attempted:
+                                _clear_pub_mark_on_handle(closing_pub)
+                        finally:
+                            _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
+                    elif probe == "error":
+                        _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted)
         finally:
             _close_remaining_handles(opened_children)
 
