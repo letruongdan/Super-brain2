@@ -69,7 +69,10 @@ def _verify_scanned_children_pin(
         cs, c_phys = dir_pin.inspect_regular_child_identity(cname, dir_pin.resolved_path / cname)
         if cs != "valid" or c_phys is None:
             return None
-        if cname not in allowed_names and (tracked_child_ids is None or tracked_child_ids.get(cname) != c_phys):
+        if tracked_child_ids is not None and cname in tracked_child_ids:
+            if tracked_child_ids[cname] != c_phys:
+                return None
+        elif cname not in allowed_names:
             return None
         identities.append((cname, c_phys))
     return identities
@@ -115,9 +118,12 @@ def is_clean_win32_stage_dir(
             child_names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
             if child_names is None:
                 return False
-            unallowed = [name for name in child_names if name not in allowed_names]
-            return True if not unallowed else (
-                _verify_scanned_children_pin(dir_pin, unallowed, allowed_names, tracked_child_ids) is not None
+            to_verify = [
+                name for name in child_names
+                if name not in allowed_names or (tracked_child_ids is not None and name in tracked_child_ids)
+            ]
+            return True if not to_verify else (
+                _verify_scanned_children_pin(dir_pin, to_verify, allowed_names, tracked_child_ids) is not None
             )
     except (BrainError, OSError):
         return None
@@ -166,6 +172,7 @@ def reclaim_win32_stage_dir_2pc(
     on_pub_closing: Callable[[], None] | None = None, on_pub_committed: Callable[[], None] | None = None,
     on_pub_unmarked: Callable[[], None] | None = None,
     tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
+    on_owner_verified: Callable[[], None] | None = None,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir under kernel DACL freeze, preserving owner marker unless committed."""
     if sw_mod.USE_WIN32_HANDLES:
@@ -345,15 +352,21 @@ def reclaim_win32_stage_dir_2pc(
         r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid, ignore_own_pid=False)
         return _RECLAIM_ERR_MAP[r_status] if r_status in _RECLAIM_ERR_MAP else "foreign_untouched"
 
+    def _mark_owner_verified() -> None:
+        nonlocal owner_verified
+        owner_verified = True
+        if on_owner_verified is not None:
+            on_owner_verified()
+
     def _verify_owner_before_dir_open() -> Win32ReclaimOutcome | None:
-        nonlocal pub_h, pub_cid_ref, pid_val, owner_verified, reclaim_cid
+        nonlocal pub_h, pub_cid_ref, pid_val, reclaim_cid
         if not revoke_pub:
             r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_dead_pid)
             if r_status in _RECLAIM_ERR_MAP:
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status == "valid" and r_cid is not None:
                 reclaim_cid, pid_val = r_cid, r_pid
-            owner_verified = True
+            _mark_owner_verified()
             return None
         assert root_pin._win_handle is not None
         pub_status, raw_pub_h = sw_mod.nt_open_relative(
@@ -380,7 +393,7 @@ def reclaim_win32_stage_dir_2pc(
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status == "valid" and r_cid is not None:
                 reclaim_cid = r_cid
-            owner_verified = True
+            _mark_owner_verified()
             return None
         if pub_status in sw_mod.NT_STATUS_NO_SUCH:
             r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_dead_pid)
@@ -388,7 +401,8 @@ def reclaim_win32_stage_dir_2pc(
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status != "valid" or r_cid is None:
                 return "foreign_untouched"
-            pid_val, owner_verified, reclaim_cid = r_pid, True, r_cid
+            pid_val, reclaim_cid = r_pid, r_cid
+            _mark_owner_verified()
             return None
         return "transient_untouched"
 

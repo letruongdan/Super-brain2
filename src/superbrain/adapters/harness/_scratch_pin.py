@@ -23,6 +23,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     NT_TEMP_OPTS,
     NT_TEMP_RW_ACCESS,
     USE_WIN32_HANDLES,
+    get_exclusive_create_hooks,
     nt_open_relative,
     win_close_handle,
     win_create_exclusive_regular_file,
@@ -103,13 +104,8 @@ class PinnedScratchDir:
     """Open handle-pinned non-symlink scratch directory preventing TOCTOU path rebinding."""
 
     def __init__(
-        self,
-        *,
-        resolved_path: Path,
-        physical_id: PhysicalObjectId,
-        initial_stat: os.stat_result,
-        win_handle: int | None,
-        posix_fd: int | None,
+        self, *, resolved_path: Path, physical_id: PhysicalObjectId, initial_stat: os.stat_result,
+        win_handle: int | None, posix_fd: int | None,
     ) -> None:
         self.resolved_path = resolved_path
         self.physical_id = physical_id
@@ -150,13 +146,9 @@ class PinnedScratchDir:
                     self._release_lock_key()
                     return False
                 st_code, raw_h = nt_open_relative(
-                    self._win_handle,
-                    _RUN_LOCK_NAME,
-                    desired_access=NT_TEMP_RW_ACCESS,
-                    create_disposition=NT_FILE_OPEN_IF,
-                    create_options=NT_TEMP_OPTS,
-                    file_attributes=FILE_ATTRIBUTE_NORMAL,
-                    share_access=0,
+                    self._win_handle, _RUN_LOCK_NAME, desired_access=NT_TEMP_RW_ACCESS,
+                    create_disposition=NT_FILE_OPEN_IF, create_options=NT_TEMP_OPTS,
+                    file_attributes=FILE_ATTRIBUTE_NORMAL, share_access=0,
                 )
                 if st_code != 0 or not raw_h:
                     self._release_lock_key()
@@ -211,12 +203,13 @@ class PinnedScratchDir:
                 return False
         except OSError:
             return False
-        st_target = _valid_lstat_dir(target_path)
-        st_res = _valid_lstat_dir(self.resolved_path)
-        if st_target is None or st_res is None:
-            return False
+        st_target, st_res = _valid_lstat_dir(target_path), _valid_lstat_dir(self.resolved_path)
         expected_key = (self.initial_stat.st_dev, self.initial_stat.st_ino)
-        if (st_target.st_dev, st_target.st_ino) != expected_key or (st_res.st_dev, st_res.st_ino) != expected_key:
+        if (
+            st_target is None or st_res is None
+            or (st_target.st_dev, st_target.st_ino) != expected_key
+            or (st_res.st_dev, st_res.st_ino) != expected_key
+        ):
             return False
         try:
             if USE_WIN32_HANDLES:
@@ -241,11 +234,8 @@ class PinnedScratchDir:
             if self._win_handle is None:
                 return False
             status, child_h = nt_open_relative(
-                self._win_handle,
-                name,
-                desired_access=NT_DELETE_ACCESS,
-                create_disposition=NT_FILE_OPEN,
-                create_options=NT_OPEN_NOFOLLOW_OPTS,
+                self._win_handle, name, desired_access=NT_DELETE_ACCESS,
+                create_disposition=NT_FILE_OPEN, create_options=NT_OPEN_NOFOLLOW_OPTS,
             )
             if status in NT_STATUS_NO_SUCH:
                 return expected_physical_id is None
@@ -388,8 +378,7 @@ class PinnedScratchDir:
         if isinstance(max_bytes, bool) or max_bytes < 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid max_bytes limit")
         if (
-            not _validate_single_child_name(name)
-            or not self.verify_path_matches(child_path.parent)
+            not _validate_single_child_name(name) or not self.verify_path_matches(child_path.parent)
             or is_reparse_or_symlink(child_path)
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "verified output path unsafe")
@@ -397,12 +386,8 @@ class PinnedScratchDir:
             if self._win_handle is None:
                 raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
             status, child_h = nt_open_relative(
-                self._win_handle,
-                name,
-                desired_access=NT_READ_ATTR_ACCESS,
-                create_disposition=NT_FILE_OPEN,
-                create_options=NT_OPEN_NOFOLLOW_OPTS,
-                share_access=0x1,
+                self._win_handle, name, desired_access=NT_READ_ATTR_ACCESS,
+                create_disposition=NT_FILE_OPEN, create_options=NT_OPEN_NOFOLLOW_OPTS, share_access=0x1,
             )
             if status != 0 or not child_h:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output missing or unreadable")
@@ -461,12 +446,8 @@ class PinnedScratchDir:
             if self._win_handle is None:
                 raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
             status, raw_h = nt_open_relative(
-                self._win_handle,
-                name,
-                desired_access=NT_TEMP_RW_ACCESS,
-                create_disposition=NT_FILE_CREATE,
-                create_options=NT_TEMP_OPTS,
-                file_attributes=FILE_ATTRIBUTE_NORMAL,
+                self._win_handle, name, desired_access=NT_TEMP_RW_ACCESS,
+                create_disposition=NT_FILE_CREATE, create_options=NT_TEMP_OPTS, file_attributes=FILE_ATTRIBUTE_NORMAL,
             )
             if status != 0 or not raw_h:
                 raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
@@ -511,22 +492,35 @@ class PinnedScratchDir:
             fd = os.open(name, flags, 0o600, dir_fd=self._posix_fd)
         except OSError as exc:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
+        eff_created, eff_deleted, _ = get_exclusive_create_hooks()
+        created_cid: PhysicalObjectId | None = None
+        close_attempted = False
         try:
+            created_cid = physical_id_from_open_fd(fd, child_path)
+            if eff_created is not None:
+                eff_created(created_cid)
             view, written = memoryview(payload), 0
             while written < len(view):
                 n = os.write(fd, view[written:])
                 if n <= 0:
                     raise OSError("short os.write")
                 written += n
-            return child_path, physical_id_from_open_fd(fd, child_path)
+            close_attempted = True
+            os.close(fd)
+            return child_path, created_cid
         except BaseException as exc:
-            with contextlib.suppress(OSError):
-                os.unlink(name, dir_fd=self._posix_fd)
+            if not close_attempted:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            deleted = False
+            if created_cid is not None:
+                with contextlib.suppress(BrainError, OSError):
+                    deleted = bool(self.delete_regular_child(name, expected_physical_id=created_cid))
+            if deleted and eff_deleted is not None:
+                eff_deleted()
             if isinstance(exc, (OSError, BrainError)):
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
             raise
-        finally:
-            os.close(fd)
 
 
 def _finalize_pinned_scratch_dir(
