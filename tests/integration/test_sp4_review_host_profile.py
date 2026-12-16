@@ -21686,3 +21686,877 @@ def test_o9_stage_closes_1210_pub_close_ki_dacl_capture_aces_child_close_and_pre
     assert [k for k in canon_to_aliases if str(root_5p) in k] == []
     shutil.rmtree(root_5p, ignore_errors=True)
     monkeypatch.undo()
+
+
+def test_o9_stage_closes_1231_dacl_authority_aces_handles_durable_reclaim_pending_prune_and_lock_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1231: DACL authority, exact ACEs, native handle close, durable reclaim, pending prune, lock exit."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as rs_ops
+    import superbrain.adapters.harness._receipt_stage_win32 as rs_w32
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_dacl_win32 as o9d_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    pid_is_alive_fn = cast(Callable[[int], bool], vars(rs_mod)["pid_is_alive_os"])
+    real_getpid = os.getpid
+    real_win_close = sw_mod.win_close_handle
+    real_nt_open = sw_mod.nt_open_relative
+    real_phys_id_raise = sw_mod.win_physical_id_or_raise
+    real_pin_exit = PinnedScratchDir.__exit__
+    real_pin_empty = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    real_close_sub = cast(Callable[[int], None], vars(rs_mod)["_close_exclusive_stage_subdir_handle"])
+    real_revoke_pub = cast(Callable[..., bool], vars(rs_mod)["_revoke_pub_owner_locked"])
+    real_del_empty_rb = cast(
+        Callable[[Path, PhysicalObjectId], bool],
+        vars(rs_mod)["_delete_empty_stage_dir_for_rollback"],
+    )
+    real_rec_foreign = cast(Callable[..., bool], vars(rs_mod)["_record_foreign_stage_path_locked"])
+    real_safe_stat = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_mod)["_safe_stat_dir_phys"])
+    pending_win32 = cast(
+        dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, bool]],
+        vars(rs_mod)["_PENDING_WIN32_CLEANUP"],
+    )
+    pending_posix = cast(dict[str, object], vars(rs_mod)["_PENDING_POSIX_CLEANUP"])
+    released_paths = cast(set[str], vars(rs_mod)["_RELEASED_O9_STAGE_PATHS"])
+    live_win32_leaves = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_WIN32_PARENT_LEAVES"])
+    live_posix_slots = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_POSIX_ROOT_SLOTS"])
+    alias_to_canon = cast(dict[str, Path], vars(rs_mod)["_STAGE_ALIAS_TO_CANON"])
+    canon_to_aliases = cast(dict[str, set[str]], vars(rs_mod)["_STAGE_CANON_TO_ALIASES"])
+    win32_alias_cf = cast(dict[str, Path], vars(rs_mod)["_STAGE_WIN32_ALIAS_CASEFOLD"])
+    protected_foreign = cast(set[str], vars(rs_mod)["_PROTECTED_FOREIGN_STAGE_PATHS"])
+    old_ts = time.time() - 360.0
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    def _reclaim_marker_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-reclaim-{_hash_exact_name(entry_name)}.owner"
+
+    def _prepare_stale_1231(root: Path, pid_int: int, files: dict[str, bytes]) -> Path:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda _p=pid_int: _p)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _r: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None
+        for cname, cdata in files.items():
+            assert stage_rt(cand, cname, cdata) == cand / cname
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+        os.utime(cand, (old_ts, old_ts))
+        return cand
+
+    if sys.platform == "win32":
+        import ntsecuritycon
+        import win32security
+
+        real_set_sec = cast(Callable[..., None], vars(o9d_mod)["_SET_SECURITY_INFO"])
+        real_get_sec = cast(Callable[..., Any], win32security.GetSecurityInfo)
+        deny_mask = ntsecuritycon.FILE_ADD_FILE | ntsecuritycon.FILE_ADD_SUBDIRECTORY
+
+        def _capture_dacl(dh: int) -> tuple[Any, int, int, list[tuple[tuple[int, int], int, Any]]]:
+            sd = real_get_sec(dh, win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION)
+            ctrl, _ = sd.GetSecurityDescriptorControl()
+            dacl = sd.GetSecurityDescriptorDacl()
+            assert dacl is not None
+            flag = (
+                win32security.PROTECTED_DACL_SECURITY_INFORMATION
+                if (ctrl & win32security.SE_DACL_PROTECTED)
+                else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
+            )
+            aces = [dacl.GetAce(i) for i in range(dacl.GetAceCount())]
+            return dacl, int(flag), int(ctrl), aces
+
+        # 1 (#1231-1). DACL authority & freeze sentinel isolation across unfreeze, early exits, and duplicate freeze.
+        # (1a) Pre-existing intentional Deny Everyone (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY) without tag SID survives.
+        root_1a = (tmp_path / "stage_1231_1a").resolve()
+        root_1a.mkdir()
+        dir_1a = rv_mod.prepare_exclusive_o9_stage_dir(root_1a)
+        assert dir_1a is not None
+        phys_1a = stat_physical_identity(dir_1a)
+        assert phys_1a is not None
+        pub_1a_name = f".stage-pub-{_hash_exact_name(dir_1a.name)}.owner"
+        _pub_owner_path(root_1a, dir_1a.name).unlink()
+        everyone_sid = win32security.CreateWellKnownSid(win32security.WinWorldSid)
+        with open_pinned_scratch_dir(dir_1a, allow_owner_delete=True) as pin_1a:
+            assert pin_1a._win_handle is not None
+            dacl0_1a, flag0_1a, _, _ = _capture_dacl(pin_1a._win_handle)
+            intent_dacl = win32security.ACL()
+            intent_dacl.AddAccessDeniedAceEx(win32security.ACL_REVISION, 0, deny_mask, everyone_sid)
+            for hdr, mask, sid in [dacl0_1a.GetAce(i) for i in range(dacl0_1a.GetAceCount())]:
+                if int(hdr[1]) & win32security.INHERITED_ACE:
+                    continue
+                if int(hdr[0]) == win32security.ACCESS_DENIED_ACE_TYPE:
+                    intent_dacl.AddAccessDeniedAceEx(win32security.ACL_REVISION, int(hdr[1]), mask, sid)
+                elif int(hdr[0]) == win32security.ACCESS_ALLOWED_ACE_TYPE:
+                    intent_dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, int(hdr[1]), mask, sid)
+            real_set_sec(
+                pin_1a._win_handle, win32security.SE_FILE_OBJECT,
+                win32security.DACL_SECURITY_INFORMATION | flag0_1a, None, None, intent_dacl, None,
+            )
+            try:
+                with pytest.raises(PermissionError):
+                    (dir_1a / "blocked_before.txt").write_bytes(b"no")
+                assert o9d_mod.win_unfreeze_dir_dacl_if_frozen(pin_1a._win_handle) is True
+                with pytest.raises(PermissionError):
+                    (dir_1a / "blocked_after_unfreeze.txt").write_bytes(b"no")
+                with open_pinned_scratch_dir(root_1a) as rpin_1a:
+                    out_1a = rs_w32.reclaim_win32_stage_dir_2pc(
+                        rpin_1a, dir_1a, phys_1a, pub_1a_name, expected_pub_cid=None,
+                        allowed_names=frozenset({"settings.json", "empty_mcp.json"}),
+                        check_dead_pid=False, pid_is_alive_fn=pid_is_alive_fn,
+                    )
+                assert out_1a == "foreign_untouched"
+                with pytest.raises(PermissionError):
+                    (dir_1a / "blocked_after_reclaim.txt").write_bytes(b"no")
+            finally:
+                o9d_mod.win_restore_dir_dacl(pin_1a._win_handle, (dacl0_1a, flag0_1a))
+
+        # (1b) Unauthorized early exits (wrong entry_phys, missing/malformed owner, live PID) keep active freeze.
+        for bad_kind in ("wrong_phys", "missing_pub", "malformed_pub", "alive_pid"):
+            root_1b = (tmp_path / f"stage_1231_1b_{bad_kind}").resolve()
+            root_1b.mkdir()
+            dir_1b = rv_mod.prepare_exclusive_o9_stage_dir(root_1b)
+            assert dir_1b is not None
+            phys_1b = stat_physical_identity(dir_1b)
+            assert phys_1b is not None
+            pub_1b = _pub_owner_path(root_1b, dir_1b.name)
+            if bad_kind == "missing_pub":
+                pub_1b.unlink()
+            elif bad_kind == "malformed_pub":
+                pub_1b.write_bytes(b"malformed-owner")
+            elif bad_kind == "alive_pid":
+                rs_mod._LIVE_O9_STAGE_DIRS.discard(dir_1b)
+                rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(dir_1b, None)
+                rphys_1b = stat_physical_identity(root_1b)
+                assert rphys_1b is not None
+                pub_1b.write_bytes(
+                    f"999901\n{phys_1b.token()}\n{rphys_1b.token()}\n{_hash_exact_name(dir_1b.name)}\n".encode()
+                )
+            with open_pinned_scratch_dir(dir_1b, allow_owner_delete=True) as pin_1b:
+                assert pin_1b._win_handle is not None
+                saved_1b = o9d_mod.win_freeze_dir_membership(pin_1b._win_handle)
+                assert saved_1b is not None
+                try:
+                    # (1c) Duplicate freeze sentinel fails closed (None).
+                    assert o9d_mod.win_freeze_dir_membership(pin_1b._win_handle) is None
+                    probe_phys = (
+                        replace(phys_1b, object_id="winid:ffffffffffffffff")
+                        if bad_kind == "wrong_phys"
+                        else phys_1b
+                    )
+                    with open_pinned_scratch_dir(root_1b) as rpin_1b:
+                        out_1b = rs_w32.reclaim_win32_stage_dir_2pc(
+                            rpin_1b, dir_1b, probe_phys, pub_1b.name, expected_pub_cid=None,
+                            allowed_names=frozenset({"settings.json", "empty_mcp.json"}),
+                            check_dead_pid=(bad_kind == "alive_pid"),
+                            pid_is_alive_fn=(lambda _p: True) if bad_kind == "alive_pid" else pid_is_alive_fn,
+                        )
+                    expected_out = "alive_owner" if bad_kind == "alive_pid" else "foreign_untouched"
+                    assert out_1b == expected_out
+                    with pytest.raises(PermissionError):
+                        (dir_1b / "still_frozen.txt").write_bytes(b"no")
+                finally:
+                    o9d_mod.win_restore_dir_dacl(pin_1b._win_handle, saved_1b)
+
+        # 2 (#1231-2). Exact ACE sequence & flags preserved on unprotected+parent-mutated, protected, object ACEs.
+        # (2a) Unprotected DACL with explicit + inherited + INHERIT_ONLY_ACE; mutate parent BEFORE freeze.
+        parent_2a = (tmp_path / "parent_1231_2a").resolve()
+        parent_2a.mkdir()
+        child_2a = parent_2a / "child_2a"
+        child_2a.mkdir()
+        io_flags = win32security.INHERIT_ONLY_ACE | win32security.OBJECT_INHERIT_ACE
+        with open_pinned_scratch_dir(parent_2a, allow_owner_delete=True) as ppin_2a:
+            assert ppin_2a._win_handle is not None
+            pdacl0, pflag0, _, paces0 = _capture_dacl(ppin_2a._win_handle)
+            with open_pinned_scratch_dir(child_2a, allow_owner_delete=True) as cpin_2a:
+                assert cpin_2a._win_handle is not None
+                cdacl0, cflag0, _, caces0 = _capture_dacl(cpin_2a._win_handle)
+                cnew = win32security.ACL()
+                cnew.AddAccessAllowedAceEx(
+                    win32security.ACL_REVISION, io_flags, ntsecuritycon.FILE_GENERIC_READ, everyone_sid
+                )
+                for hdr, mask, sid in caces0:
+                    if (
+                        not (int(hdr[1]) & win32security.INHERITED_ACE)
+                        and int(hdr[0]) == win32security.ACCESS_ALLOWED_ACE_TYPE
+                    ):
+                        cnew.AddAccessAllowedAceEx(win32security.ACL_REVISION, int(hdr[1]), mask, sid)
+                real_set_sec(
+                    cpin_2a._win_handle, win32security.SE_FILE_OBJECT,
+                    win32security.DACL_SECURITY_INFORMATION | win32security.UNPROTECTED_DACL_SECURITY_INFORMATION,
+                    None, None, cnew, None,
+                )
+                _, _, ctrl_pre_2a, pre_aces_2a = _capture_dacl(cpin_2a._win_handle)
+                p_mut = win32security.ACL()
+                for hdr, mask, sid in paces0:
+                    if (
+                        not (int(hdr[1]) & win32security.INHERITED_ACE)
+                        and int(hdr[0]) == win32security.ACCESS_ALLOWED_ACE_TYPE
+                    ):
+                        p_mut.AddAccessAllowedAceEx(win32security.ACL_REVISION, int(hdr[1]), mask, sid)
+                p_mut.AddAccessAllowedAceEx(
+                    win32security.ACL_REVISION,
+                    win32security.OBJECT_INHERIT_ACE | win32security.CONTAINER_INHERIT_ACE,
+                    ntsecuritycon.FILE_GENERIC_READ, everyone_sid,
+                )
+                try:
+                    real_set_sec(
+                        ppin_2a._win_handle, win32security.SE_FILE_OBJECT,
+                        win32security.DACL_SECURITY_INFORMATION | pflag0, None, None, p_mut, None,
+                    )
+                    saved_2a = o9d_mod.win_freeze_dir_membership(cpin_2a._win_handle)
+                    assert saved_2a is not None
+                    try:
+                        _, _, ctrl_frz_2a, frz_aces_2a = _capture_dacl(cpin_2a._win_handle)
+                        assert bool(ctrl_frz_2a & win32security.SE_DACL_PROTECTED) == bool(
+                            ctrl_pre_2a & win32security.SE_DACL_PROTECTED
+                        )
+                        assert frz_aces_2a[2:] == pre_aces_2a
+                        assert o9d_mod.win_unfreeze_dir_dacl_if_frozen(cpin_2a._win_handle) is True
+                        _, _, ctrl_unfrz_2a, unfrz_aces_2a = _capture_dacl(cpin_2a._win_handle)
+                        assert unfrz_aces_2a == pre_aces_2a
+                        assert bool(ctrl_unfrz_2a & win32security.SE_DACL_PROTECTED) == bool(
+                            ctrl_pre_2a & win32security.SE_DACL_PROTECTED
+                        )
+                        saved_2a_re = o9d_mod.win_freeze_dir_membership(cpin_2a._win_handle)
+                        assert saved_2a_re is not None
+                        assert o9d_mod.win_restore_dir_dacl(cpin_2a._win_handle, saved_2a_re) is True
+                        _, _, ctrl_post_2a, post_aces_2a = _capture_dacl(cpin_2a._win_handle)
+                        assert post_aces_2a == pre_aces_2a
+                        assert bool(ctrl_post_2a & win32security.SE_DACL_PROTECTED) == bool(
+                            ctrl_pre_2a & win32security.SE_DACL_PROTECTED
+                        )
+                    finally:
+                        o9d_mod.win_restore_dir_dacl(cpin_2a._win_handle, saved_2a)
+                finally:
+                    real_set_sec(
+                        ppin_2a._win_handle, win32security.SE_FILE_OBJECT,
+                        win32security.DACL_SECURITY_INFORMATION | pflag0, None, None, pdacl0, None,
+                    )
+                    real_set_sec(
+                        cpin_2a._win_handle, win32security.SE_FILE_OBJECT,
+                        win32security.DACL_SECURITY_INFORMATION | cflag0, None, None, cdacl0, None,
+                    )
+
+        # (2b) Protected DACL with mixed explicit/INHERITED_ACE + deny + INHERIT_ONLY_ACE preserves exact ACEs.
+        child_2b = (tmp_path / "dir_1231_2b_protected").resolve()
+        child_2b.mkdir()
+        with open_pinned_scratch_dir(child_2b, allow_owner_delete=True) as cpin_2b:
+            assert cpin_2b._win_handle is not None
+            cdacl0_b, cflag0_b, _, caces0_b = _capture_dacl(cpin_2b._win_handle)
+            prot_dacl = win32security.ACL()
+            prot_dacl.AddAccessDeniedAceEx(
+                win32security.ACL_REVISION, win32security.INHERITED_ACE, ntsecuritycon.FILE_WRITE_EA, everyone_sid
+            )
+            prot_dacl.AddAccessAllowedAceEx(
+                win32security.ACL_REVISION, io_flags, ntsecuritycon.FILE_GENERIC_READ, everyone_sid
+            )
+            for hdr, mask, sid in caces0_b:
+                if int(hdr[0]) == win32security.ACCESS_ALLOWED_ACE_TYPE:
+                    prot_dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, int(hdr[1]), mask, sid)
+            try:
+                real_set_sec(
+                    cpin_2b._win_handle, win32security.SE_FILE_OBJECT,
+                    win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+                    None, None, prot_dacl, None,
+                )
+                _, _, ctrl_pre_2b, pre_aces_2b = _capture_dacl(cpin_2b._win_handle)
+                assert bool(ctrl_pre_2b & win32security.SE_DACL_PROTECTED) is True
+                saved_2b = o9d_mod.win_freeze_dir_membership(cpin_2b._win_handle)
+                assert saved_2b is not None
+                try:
+                    _, _, ctrl_frz_2b, frz_aces_2b = _capture_dacl(cpin_2b._win_handle)
+                    assert bool(ctrl_frz_2b & win32security.SE_DACL_PROTECTED) is True
+                    assert frz_aces_2b[2:] == pre_aces_2b
+                    assert o9d_mod.win_unfreeze_dir_dacl_if_frozen(cpin_2b._win_handle) is True
+                    _, _, ctrl_unfrz_2b, unfrz_aces_2b = _capture_dacl(cpin_2b._win_handle)
+                    assert bool(ctrl_unfrz_2b & win32security.SE_DACL_PROTECTED) is True
+                    assert unfrz_aces_2b == pre_aces_2b
+                    saved_2b_re = o9d_mod.win_freeze_dir_membership(cpin_2b._win_handle)
+                    assert saved_2b_re is not None
+                    assert o9d_mod.win_restore_dir_dacl(cpin_2b._win_handle, saved_2b_re) is True
+                    _, _, ctrl_post_2b, post_aces_2b = _capture_dacl(cpin_2b._win_handle)
+                    assert bool(ctrl_post_2b & win32security.SE_DACL_PROTECTED) is True
+                    assert post_aces_2b == pre_aces_2b
+                finally:
+                    o9d_mod.win_restore_dir_dacl(cpin_2b._win_handle, saved_2b)
+            finally:
+                real_set_sec(
+                    cpin_2b._win_handle, win32security.SE_FILE_OBJECT,
+                    win32security.DACL_SECURITY_INFORMATION | cflag0_b, None, None, cdacl0_b, None,
+                )
+
+        # (2c) 5-tuple object ACE returns None on freeze and False on unfreeze without ValueError.
+        make_sid = cast(Callable[[Any, list[int]], Any], vars(win32security)["SID"])
+        tag_sid = make_sid(ntsecuritycon.SECURITY_NULL_SID_AUTHORITY, [0, 0x534232, 0x4F39, 0x46525A])
+        obj_ace = (
+            (win32security.ACCESS_ALLOWED_OBJECT_ACE_TYPE, 0),
+            ntsecuritycon.FILE_GENERIC_READ, None, None, everyone_sid,
+        )
+
+        class _MockAcl2c:
+            def __init__(self, items: list[Any]) -> None:
+                self._items = items
+
+            def GetAceCount(self) -> int:
+                return len(self._items)
+
+            def GetAce(self, idx: int) -> Any:
+                return self._items[idx]
+
+        class _MockSd2c:
+            def __init__(self, items: list[Any]) -> None:
+                self._acl = _MockAcl2c(items)
+
+            def GetSecurityDescriptorControl(self) -> tuple[int, int]:
+                return (0, 1)
+
+            def GetSecurityDescriptorDacl(self) -> _MockAcl2c:
+                return self._acl
+
+        monkeypatch.setattr(win32security, "GetSecurityInfo", lambda *_a, **_kw: _MockSd2c([obj_ace]))
+        assert o9d_mod.win_freeze_dir_membership(999) is None
+        sentinel_2 = [
+            ((win32security.ACCESS_DENIED_ACE_TYPE, 0), deny_mask, everyone_sid),
+            ((win32security.ACCESS_DENIED_ACE_TYPE, 0), deny_mask, tag_sid),
+            obj_ace,
+        ]
+        monkeypatch.setattr(win32security, "GetSecurityInfo", lambda *_a, **_kw: _MockSd2c(sentinel_2))
+        assert o9d_mod.win_unfreeze_dir_dacl_if_frozen(999) is False
+        monkeypatch.undo()
+
+        # 3 (#1231-3). Interrupted native close: zero double-close, zero handle leak across children/pub/sub.
+        # (3a) Child #1 win_close_handle closes natively FIRST then raises KeyboardInterrupt / OSError.
+        for exc_3a in ("ki", "oserr"):
+            root_3a = (tmp_path / f"stage_1231_3a_{exc_3a}").resolve()
+            root_3a.mkdir()
+            dir_3a = rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+            assert dir_3a is not None
+            assert stage_rt(dir_3a, "empty_mcp.json", b'{"mcpServers":{}}') == dir_3a / "empty_mcp.json"
+            assert stage_rt(dir_3a, "settings.json", b'{"a":3}') == dir_3a / "settings.json"
+            child_hs_3a: set[int] = set()
+            close_counts_3a: dict[int, int] = {}
+            fired_3a = False
+
+            def _spy_open_3a(
+                dh: int, name: str, *, _chs: set[int] = child_hs_3a, **kw: Any
+            ) -> tuple[int, int]:
+                st, ch = real_nt_open(dh, name, **kw)
+                if st == 0 and ch and name in {"empty_mcp.json", "settings.json"}:
+                    _chs.add(ch)
+                return st, ch
+
+            def _spy_close_3a(
+                h: int,
+                *,
+                _chs: set[int] = child_hs_3a,
+                _cnt: dict[int, int] = close_counts_3a,
+                _ek: str = exc_3a,
+            ) -> None:
+                nonlocal fired_3a
+                _cnt[h] = _cnt.get(h, 0) + 1
+                real_win_close(h)
+                if h in _chs and not fired_3a:
+                    fired_3a = True
+                    if _ek == "ki":
+                        raise KeyboardInterrupt("ctrl-c after native close(child #1)")
+                    raise OSError("oserr after native close(child #1)")
+
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_3a)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_3a)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_3a)
+            if exc_3a == "ki":
+                with pytest.raises(KeyboardInterrupt):
+                    rv_mod.release_o9_stage_dir(dir_3a)
+            else:
+                rv_mod.release_o9_stage_dir(dir_3a)
+            monkeypatch.undo()
+            assert fired_3a is True and len(child_hs_3a) == 2
+            for ch in child_hs_3a:
+                assert close_counts_3a.get(ch, 0) == 1
+            rv_mod.release_o9_stage_dir(dir_3a)
+            assert not dir_3a.exists()
+
+        # (3b) pub_h KeyboardInterrupt BEFORE closing + transient OSError on pub_h identity probe -> closes once.
+        root_3b = (tmp_path / "stage_1231_3b").resolve()
+        root_3b.mkdir()
+        dir_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+        assert dir_3b is not None
+        assert stage_rt(dir_3b, "settings.json", b'{"b":3}') == dir_3b / "settings.json"
+        pub_3b = _pub_owner_path(root_3b, dir_3b.name)
+        pub_hs_3b: set[int] = set()
+        close_counts_3b: dict[int, int] = {}
+        pub_ki_3b = False
+        probe_fail_3b = False
+
+        def _spy_open_3b(dh: int, name: str, *, _phs: set[int] = pub_hs_3b, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name.startswith(".stage-pub-"):
+                _phs.add(h)
+            return st, h
+
+        def _spy_phys_3b(h: int, path: Path) -> PhysicalObjectId:
+            nonlocal probe_fail_3b
+            if h in pub_hs_3b and pub_ki_3b and not probe_fail_3b:
+                probe_fail_3b = True
+                raise OSError("transient handle probe error on pub_h")
+            return real_phys_id_raise(h, path)
+
+        def _ki_before_pub_close_3b(h: int) -> None:
+            nonlocal pub_ki_3b
+            if h in pub_hs_3b and not pub_ki_3b:
+                pub_ki_3b = True
+                raise KeyboardInterrupt("ctrl-c before close(pub_h)")
+            close_counts_3b[h] = close_counts_3b.get(h, 0) + 1
+            real_win_close(h)
+
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_3b)
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _spy_phys_3b)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _ki_before_pub_close_3b)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_before_pub_close_3b)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.release_o9_stage_dir(dir_3b)
+        monkeypatch.undo()
+        assert pub_ki_3b is True and len(pub_hs_3b) == 1
+        assert close_counts_3b[next(iter(pub_hs_3b))] == 1
+        assert pub_3b.is_file()
+        rv_mod.release_o9_stage_dir(dir_3b)
+        assert not dir_3b.exists()
+
+        # (3c) prepare_win32_stage_dir_locked: sub_handle close interrupted BEFORE and AFTER native close.
+        for sub_mode in ("before", "after"):
+            root_3c = (tmp_path / f"stage_1231_3c_{sub_mode}").resolve()
+            root_3c.mkdir()
+            sub_cnt_3c: dict[int, int] = {}
+            sub_seen_3c: list[int] = []
+
+            def _ki_sub_close_3c(
+                h: int, *, _m: str = sub_mode, _cnt: dict[int, int] = sub_cnt_3c, _seen: list[int] = sub_seen_3c
+            ) -> None:
+                _seen.append(h)
+                if _m == "before" and len(_seen) == 1:
+                    raise KeyboardInterrupt("ctrl-c before native sub close")
+                _cnt[h] = _cnt.get(h, 0) + 1
+                real_close_sub(h)
+                if _m == "after" and len(_seen) == 1:
+                    raise KeyboardInterrupt("ctrl-c after native sub close")
+
+            monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _ki_sub_close_3c)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prepare_exclusive_o9_stage_dir(root_3c)
+            monkeypatch.undo()
+            assert len(sub_seen_3c) >= 1 and sub_cnt_3c.get(sub_seen_3c[0], 0) == 1
+            assert list(root_3c.iterdir()) == []
+
+        # 4 (#1231-4). Durable reclaim across prune (empty & populated), simulated restart, prepare rollback.
+        # (4a) prune interrupted right after native win_close_handle(pub_h).
+        for pop_4a in (False, True):
+            root_4a = (tmp_path / f"stage_1231_4a_{'pop' if pop_4a else 'empty'}").resolve()
+            root_4a.mkdir()
+            files_4a = {"settings.json": b'{"p":4}'} if pop_4a else {}
+            dir_4a = _prepare_stale_1231(root_4a, 999910 + int(pop_4a), files_4a)
+            pub_hs_4a: set[int] = set()
+            ki_4a = False
+
+            def _open_4a(dh: int, name: str, *, _phs: set[int] = pub_hs_4a, **kw: Any) -> tuple[int, int]:
+                st, h = real_nt_open(dh, name, **kw)
+                if st == 0 and h and name.startswith(".stage-pub-"):
+                    _phs.add(h)
+                return st, h
+
+            def _close_4a(h: int, *, _phs: set[int] = pub_hs_4a) -> None:
+                nonlocal ki_4a
+                real_win_close(h)
+                if h in _phs and not ki_4a:
+                    ki_4a = True
+                    raise KeyboardInterrupt("ctrl-c after pub_h close during prune")
+
+            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4a)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _close_4a)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4a)
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prune_stale_o9_stage_dirs(root_4a)
+            monkeypatch.undo()
+            assert ki_4a is True and not _pub_owner_path(root_4a, dir_4a.name).exists()
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_4a)
+            monkeypatch.undo()
+            assert not dir_4a.exists()
+            assert not _foreign_guard_path(root_4a, dir_4a.name).exists()
+            assert not _reclaim_marker_path(root_4a, dir_4a.name).exists()
+
+        # (4b) Simulated restart: clear ALL in-memory registries & switch PID after interrupted prune.
+        root_4b = (tmp_path / "stage_1231_4b_restart").resolve()
+        root_4b.mkdir()
+        dir_4b = _prepare_stale_1231(root_4b, 999912, {"settings.json": b'{"r":4}'})
+        pub_hs_4b: set[int] = set()
+        ki_4b = False
+
+        def _open_4b(dh: int, name: str, *, _phs: set[int] = pub_hs_4b, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name.startswith(".stage-pub-"):
+                _phs.add(h)
+            return st, h
+
+        def _close_4b(h: int) -> None:
+            nonlocal ki_4b
+            real_win_close(h)
+            if h in pub_hs_4b and not ki_4b:
+                ki_4b = True
+                raise KeyboardInterrupt("ctrl-c after pub_h close before restart")
+
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_4b)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4b)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prune_stale_o9_stage_dirs(root_4b)
+        monkeypatch.undo()
+        assert ki_4b is True
+        pending_win32.clear()
+        pending_posix.clear()
+        rs_mod._LIVE_O9_STAGE_DIRS.clear()
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
+        rs_mod._LIVE_O9_POSIX_SLOTS.clear()
+        rs_mod._LIVE_O9_STAGED_FILES.clear()
+        released_paths.clear()
+        alias_to_canon.clear()
+        canon_to_aliases.clear()
+        win32_alias_cf.clear()
+        protected_foreign.clear()
+        if "_WIN32_PUB_CLOSE_ATTEMPTED" in vars(rs_mod):
+            cast(set[Any], vars(rs_mod)["_WIN32_PUB_CLOSE_ATTEMPTED"]).clear()
+        monkeypatch.setattr(os, "getpid", lambda: real_getpid() + 50000)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_4b)
+        monkeypatch.undo()
+        assert not dir_4b.exists()
+        assert not _foreign_guard_path(root_4b, dir_4b.name).exists()
+        assert not _reclaim_marker_path(root_4b, dir_4b.name).exists()
+
+        # (4c) rollback_win32_prepare_locked interrupted right after win_close_handle(pub_h) -> prune recovers.
+        root_4c = (tmp_path / "stage_1231_4c_prep_rb").resolve()
+        root_4c.mkdir()
+        pin_calls_4c = 0
+        cand_4c: Path | None = None
+        pub_hs_4c: set[int] = set()
+        ki_4c = False
+
+        def _pin_fail_4c(rpin: PinnedScratchDir, sroot: Path, c: Path, cphys: PhysicalObjectId, sh: int) -> bool:
+            nonlocal pin_calls_4c, cand_4c
+            pin_calls_4c += 1
+            if pin_calls_4c == 2:
+                cand_4c = c
+                raise OSError("trigger prepare rollback")
+            return real_pin_empty(rpin, sroot, c, cphys, sh)
+
+        def _open_4c(dh: int, name: str, *, _phs: set[int] = pub_hs_4c, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name.startswith(".stage-pub-"):
+                _phs.add(h)
+            return st, h
+
+        def _close_4c(h: int) -> None:
+            nonlocal ki_4c
+            real_win_close(h)
+            if h in pub_hs_4c and not ki_4c:
+                ki_4c = True
+                raise KeyboardInterrupt("ctrl-c after pub_h close during prepare rollback")
+
+        monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_fail_4c)
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4c)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_4c)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4c)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(root_4c)
+        monkeypatch.undo()
+        assert ki_4c is True and cand_4c is not None
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_4c)
+        monkeypatch.undo()
+        assert not cand_4c.exists()
+        assert not _foreign_guard_path(root_4c, cand_4c.name).exists()
+        assert not _reclaim_marker_path(root_4c, cand_4c.name).exists()
+
+        # (4d) Negative controls: missing markers AND substituted dir alongside .stage-reclaim-*.owner -> foreign.
+        root_4d1 = (tmp_path / "stage_1231_4d_missing").resolve()
+        root_4d1.mkdir()
+        dir_4d1 = _prepare_stale_1231(root_4d1, 999913, {"settings.json": b'{"d":1}'})
+        _pub_owner_path(root_4d1, dir_4d1.name).unlink()
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_4d1)
+        monkeypatch.undo()
+        assert dir_4d1.is_dir() and _foreign_guard_path(root_4d1, dir_4d1.name).is_file()
+
+        root_4d2 = (tmp_path / "stage_1231_4d_subst").resolve()
+        root_4d2.mkdir()
+        dir_4d2 = _prepare_stale_1231(root_4d2, 999914, {})
+        pub_hs_4d2: set[int] = set()
+        ki_4d2 = False
+
+        def _open_4d2(dh: int, name: str, *, _phs: set[int] = pub_hs_4d2, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name.startswith(".stage-pub-"):
+                _phs.add(h)
+            return st, h
+
+        def _close_4d2(h: int) -> None:
+            nonlocal ki_4d2
+            real_win_close(h)
+            if h in pub_hs_4d2 and not ki_4d2:
+                ki_4d2 = True
+                raise KeyboardInterrupt("leave reclaim marker on disk")
+
+        rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4d2)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_4d2)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4d2)
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prune_stale_o9_stage_dirs(root_4d2)
+        monkeypatch.undo()
+        moved_4d2 = tmp_path / "stage_1231_4d_moved"
+        shutil.move(str(dir_4d2), str(moved_4d2))
+        dir_4d2.mkdir()
+        (dir_4d2 / "decoy.txt").write_bytes(b"substituted")
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_4d2)
+        monkeypatch.undo()
+        assert (dir_4d2 / "decoy.txt").read_bytes() == b"substituted"
+        assert _foreign_guard_path(root_4d2, dir_4d2.name).is_file()
+
+        # 5 (#1231-5). Truthful rollback_outer_win32_prepare_locked return + prune drains pending aborted prepares.
+        # (5a) Direct rollback_outer_win32_prepare_locked returns False on transient_untouched & keeps artifacts.
+        root_5a = (tmp_path / "stage_1231_5a").resolve()
+        root_5a.mkdir()
+        cand_5a = rv_mod.prepare_exclusive_o9_stage_dir(root_5a)
+        assert cand_5a is not None
+        rphys_5a = stat_physical_identity(root_5a)
+        cphys_5a = stat_physical_identity(cand_5a)
+        pub_5a = _pub_owner_path(root_5a, cand_5a.name)
+        pcid_5a = stat_physical_identity(pub_5a)
+        assert rphys_5a is not None and cphys_5a is not None and pcid_5a is not None
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand_5a)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand_5a, None)
+        monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", lambda _h: False)
+        monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", lambda _h: False)
+        rb_ok_5a = rs_w32_ops.rollback_outer_win32_prepare_locked(
+            root_5a,
+            (
+                cand_5a, rphys_5a, cphys_5a, pcid_5a,
+                rs_ops._norm_stage_path(cand_5a), rs_ops._norm_stage_path(cand_5a),
+            ),
+            use_2pc=True, open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=real_revoke_pub,
+            delete_empty_fn=real_del_empty_rb, record_foreign_fn=real_rec_foreign,
+            pid_is_alive_fn=pid_is_alive_fn, safe_stat_fn=real_safe_stat,
+        )
+        monkeypatch.undo()
+        assert rb_ok_5a is False and cand_5a.is_dir() and pub_5a.is_file()
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_5a)
+        monkeypatch.undo()
+        assert list(root_5a.iterdir()) == []
+
+        # (5b) Aborted prepare_exclusive_o9_stage_dir (both unreach-parent & transient_untouched) drained by prune.
+        for rb_kind in ("unreach", "transient"):
+            root_5b = (tmp_path / f"stage_1231_5b_{rb_kind}").resolve()
+            root_5b.mkdir()
+            opens_5b = 0
+            exit_5b = False
+
+            def _open_5b(
+                path: Path, *, allow_owner_delete: bool = False, _rk: str = rb_kind, _r: Path = root_5b
+            ) -> Any:
+                nonlocal opens_5b
+                if path.resolve() == _r:
+                    opens_5b += 1
+                    if _rk == "unreach" and opens_5b >= 2:
+                        raise OSError("parent unreachable during outer rollback")
+                return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
+
+            def _exit_5b(self: PinnedScratchDir, *exc: object, _r: Path = root_5b) -> None:
+                nonlocal exit_5b
+                real_pin_exit(self, *exc)
+                if self.resolved_path == _r and not exit_5b:
+                    exit_5b = True
+                    raise KeyboardInterrupt("ctrl-c during outer exit")
+
+            monkeypatch.setattr(PinnedScratchDir, "__exit__", _exit_5b)
+            if rb_kind == "unreach":
+                monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_5b)
+            else:
+                monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", lambda _h: False)
+                monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", lambda _h: False)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prepare_exclusive_o9_stage_dir(root_5b)
+            monkeypatch.undo()
+            assert exit_5b is True
+            assert len([v for v in pending_win32.values() if v[0].parent == root_5b]) == 1
+            rv_mod.prune_stale_o9_stage_dirs(root_5b)
+            assert list(root_5b.iterdir()) == []
+            assert [v for v in pending_win32.values() if v[0].parent == root_5b] == []
+
+        # 6a (#1231-6 Win32). _STAGE_LOCK.__exit__ interrupt unwinds all Win32 registries & disk artifacts.
+        root_6w = (tmp_path / "stage_1231_6_win").resolve()
+        root_6w.mkdir()
+        real_lock_w = vars(rs_mod)["_STAGE_LOCK"]
+        lock_exits_w = 0
+
+        class _InterruptOnceLockW:
+            def __enter__(self) -> Any:
+                return real_lock_w.__enter__()
+
+            def __exit__(self, *exc: object) -> Any:
+                nonlocal lock_exits_w
+                lock_exits_w += 1
+                res = real_lock_w.__exit__(*exc)
+                if lock_exits_w == 1:
+                    raise KeyboardInterrupt("ctrl-c during _STAGE_LOCK.__exit__")
+                return res
+
+        monkeypatch.setattr(rs_mod, "_STAGE_LOCK", _InterruptOnceLockW())
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.prepare_exclusive_o9_stage_dir(root_6w)
+        monkeypatch.undo()
+        assert lock_exits_w >= 1 and list(root_6w.iterdir()) == []
+        assert [p for p in rs_mod._LIVE_O9_STAGE_DIRS if p.parent == root_6w] == []
+        assert [p for p in rs_mod._LIVE_O9_STAGE_DIR_IDS if p.parent == root_6w] == []
+        assert [p for p in rs_mod._LIVE_O9_STAGED_FILES if p.parent == root_6w] == []
+        assert [p for p in live_win32_leaves.values() if p.parent == root_6w] == []
+        assert [k for k in alias_to_canon if str(root_6w).casefold() in k.casefold()] == []
+
+    # 6b (#1231-6 POSIX). _STAGE_LOCK.__exit__ interrupt unwinds all POSIX registries atomically.
+    fd_seq = 9995
+    real_os_mkdir = os.mkdir
+
+    class _SimPosixPin1231:
+        def __init__(self, root: Path, physical_id: PhysicalObjectId, posix_fd: int) -> None:
+            self.root = root
+            self.resolved_path = root.resolve()
+            self.physical_id = physical_id
+            self._posix_fd = posix_fd
+
+        def verify_path_matches(self, path: Path) -> bool:
+            return path.resolve() == self.resolved_path
+
+        def acquire_run_lock(self) -> bool:
+            return True
+
+        def __enter__(self) -> _SimPosixPin1231:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            child = self.root / name
+            fd_out = os.open(child, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd_out, payload)
+            finally:
+                os.close(fd_out)
+            child_phys = stat_physical_identity(child)
+            assert child_phys is not None
+            return child, child_phys
+
+        def read_regular_child_verified(self, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+            assert path.parent.resolve() == self.resolved_path and path.name == name
+            child_phys = stat_physical_identity(path)
+            if child_phys is None or not path.is_file():
+                raise BrainError(ErrorCode.INVALID_INPUT, "verified output missing or unreadable")
+            return child_phys, path.read_bytes()
+
+        def inspect_regular_child_identity(self, name: str, path: Path) -> tuple[str, PhysicalObjectId | None]:
+            del name
+            if not path.exists():
+                return "missing", None
+            if path.is_symlink() or path.is_dir():
+                return "unsafe", None
+            return "valid", stat_physical_identity(path)
+
+        def delete_regular_child(self, name: str, *, expected_physical_id: PhysicalObjectId) -> bool:
+            child = self.root / name
+            child_phys = stat_physical_identity(child)
+            if child_phys != expected_physical_id:
+                return False
+            child.unlink()
+            return True
+
+        def list_child_names(self) -> list[str]:
+            return [p.name for p in self.root.iterdir()]
+
+        def delete_empty_pinned_dir(self, target: Path, *, expected_physical_id: PhysicalObjectId) -> bool:
+            del target, expected_physical_id
+            return False
+
+    def _open_pin_1231(path: Path, *, allow_owner_delete: bool = False) -> _SimPosixPin1231:
+        del allow_owner_delete
+        nonlocal fd_seq
+        resolved = path.resolve()
+        if not resolved.is_dir() or resolved.is_symlink():
+            raise OSError("unpinned")
+        phys = stat_physical_identity(resolved)
+        if phys is None:
+            raise OSError("no phys")
+        fd_seq += 1
+        return _SimPosixPin1231(resolved, phys, fd_seq)
+
+    monkeypatch.setattr(rs_mod, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_ops, "USE_WIN32_HANDLES", False, raising=False)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_pin_1231)
+    monkeypatch.setattr(rs_ops, "open_pinned_scratch_dir", _open_pin_1231, raising=False)
+
+    root_6p = (tmp_path / "stage_1231_6_posix").resolve()
+    real_os_mkdir(root_6p)
+    real_lock_p = vars(rs_mod)["_STAGE_LOCK"]
+    lock_exits_p = 0
+
+    class _InterruptOnceLockP:
+        def __enter__(self) -> Any:
+            return real_lock_p.__enter__()
+
+        def __exit__(self, *exc: object) -> Any:
+            nonlocal lock_exits_p
+            lock_exits_p += 1
+            res = real_lock_p.__exit__(*exc)
+            if lock_exits_p == 1:
+                raise KeyboardInterrupt("ctrl-c during posix _STAGE_LOCK.__exit__")
+            return res
+
+    monkeypatch.setattr(rs_mod, "_STAGE_LOCK", _InterruptOnceLockP())
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(root_6p)
+    monkeypatch.undo()
+    assert lock_exits_p >= 1
+    assert [p for p in rs_mod._LIVE_O9_STAGE_DIRS if p.parent == root_6p] == []
+    assert [p for p in rs_mod._LIVE_O9_POSIX_SLOTS if p.parent == root_6p] == []
+    assert [p for p in rs_mod._LIVE_O9_STAGED_FILES if p.parent == root_6p] == []
+    assert [p for p in live_posix_slots.values() if p.parent == root_6p] == []
+    assert [k for k in alias_to_canon if str(root_6p) in k] == []
+    assert [k for k in canon_to_aliases if str(root_6p) in k] == []
+    shutil.rmtree(root_6p, ignore_errors=True)
