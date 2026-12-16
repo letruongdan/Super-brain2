@@ -24248,6 +24248,7 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
     real_nt_open = sw_mod.nt_open_relative
     real_phys_id_raise = sw_mod.win_physical_id_or_raise
     real_pin_empty = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    real_pin_exit = PinnedScratchDir.__exit__
     real_create_child = PinnedScratchDir.create_exclusive_regular_child
     real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
     real_del_empty = PinnedScratchDir.delete_empty_pinned_dir
@@ -24505,29 +24506,31 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
         ad_3a.mkdir()
         _write_scope_for(root_3a, ad_3a)
         moved_3a = tmp_path / f"moved_3a_{entry_fn}"
-        swapped_3a = False
-        rep_scope_3a: Path | None = None
+        state_3a: dict[str, Any] = {"swapped": False, "rep_scope": None}
 
-        def _swap_dir_after_create(
-            self: PinnedScratchDir, name: str, payload: bytes,
-            *, _ad: Path = ad_3a, _r: Path = root_3a, _mv: Path = moved_3a,
-        ) -> tuple[Path, PhysicalObjectId]:
-            nonlocal swapped_3a, rep_scope_3a
-            res = real_create_child(self, name, payload)
-            if self.resolved_path == _ad and not swapped_3a:
-                swapped_3a = True
+        def _swap_dir_on_pin_exit(
+            self: PinnedScratchDir,
+            *exc: object,
+            _ad: Path = ad_3a,
+            _r: Path = root_3a,
+            _mv: Path = moved_3a,
+            _st: dict[str, Any] = state_3a,
+        ) -> None:
+            real_pin_exit(self, *exc)
+            if self.resolved_path == _ad and not _st["swapped"]:
+                _st["swapped"] = True
                 shutil.move(str(_ad), str(_mv))
                 _ad.mkdir()
-                rep_scope_3a = _write_scope_for(_r, _ad)
-            return res
+                _st["rep_scope"] = _write_scope_for(_r, _ad)
 
-        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _swap_dir_after_create)
+        monkeypatch.setattr(PinnedScratchDir, "__exit__", _swap_dir_on_pin_exit)
         if entry_fn == "runtime":
             assert stage_rt(ad_3a, "settings.json", b'{"s":1}') is None
         else:
             assert rv_mod._stage_pinned_regular_file(ad_3a / "settings.json", b'{"s":1}') is False
         monkeypatch.undo()
-        assert swapped_3a is True and rep_scope_3a is not None and rep_scope_3a.is_file()
+        rep_scope_3a = cast(Path | None, state_3a["rep_scope"])
+        assert state_3a["swapped"] is True and rep_scope_3a is not None and rep_scope_3a.is_file()
 
     # (3b) Ad-hoc root replaced right after write -> returns False/None and replacement root scope stays intact.
     for entry_fn in ("runtime", "pinned"):
@@ -24537,30 +24540,32 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
         ad_3b.mkdir()
         _write_scope_for(root_3b, ad_3b)
         moved_root_3b = tmp_path / f"moved_root_3b_{entry_fn}"
-        swapped_3b = False
-        rep_scope_3b: Path | None = None
+        state_3b: dict[str, Any] = {"swapped": False, "rep_scope": None}
 
-        def _swap_root_after_create(
-            self: PinnedScratchDir, name: str, payload: bytes,
-            *, _ad: Path = ad_3b, _r: Path = root_3b, _mv: Path = moved_root_3b,
-        ) -> tuple[Path, PhysicalObjectId]:
-            nonlocal swapped_3b, rep_scope_3b
-            res = real_create_child(self, name, payload)
-            if self.resolved_path == _ad and not swapped_3b:
-                swapped_3b = True
+        def _swap_root_on_pin_exit(
+            self: PinnedScratchDir,
+            *exc: object,
+            _ad: Path = ad_3b,
+            _r: Path = root_3b,
+            _mv: Path = moved_root_3b,
+            _st: dict[str, Any] = state_3b,
+        ) -> None:
+            real_pin_exit(self, *exc)
+            if self.resolved_path == _ad and not _st["swapped"]:
+                _st["swapped"] = True
                 shutil.move(str(_r), str(_mv))
                 _r.mkdir()
                 _ad.mkdir()
-                rep_scope_3b = _write_scope_for(_r, _ad)
-            return res
+                _st["rep_scope"] = _write_scope_for(_r, _ad)
 
-        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _swap_root_after_create)
+        monkeypatch.setattr(PinnedScratchDir, "__exit__", _swap_root_on_pin_exit)
         if entry_fn == "runtime":
             assert stage_rt(ad_3b, "settings.json", b'{"r":1}') is None
         else:
             assert rv_mod._stage_pinned_regular_file(ad_3b / "settings.json", b'{"r":1}') is False
         monkeypatch.undo()
-        assert swapped_3b is True and rep_scope_3b is not None and rep_scope_3b.is_file()
+        rep_scope_3b = cast(Path | None, state_3b["rep_scope"])
+        assert state_3b["swapped"] is True and rep_scope_3b is not None and rep_scope_3b.is_file()
 
     # (3c) Post-write _safe_stat_dir_phys returning None -> fails closed and keeps original scope intact.
     for entry_fn in ("runtime", "pinned"):
