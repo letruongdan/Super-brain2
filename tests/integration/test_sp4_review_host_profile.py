@@ -25694,3 +25694,516 @@ def test_o9_stage_closes_1332_adhoc_unlink_on_reject_ki_and_reg_rollback_ki_pend
     ad_ctrl = root_ctrl / "adhoc_clean"
     assert stage_rt(ad_ctrl, "empty_mcp.json", b'{"mcpServers":{}}') == ad_ctrl / "empty_mcp.json"
     assert (ad_ctrl / "empty_mcp.json").is_file()
+
+
+def test_o9_stage_closes_1348_adhoc_move_retry_pending_ki_and_live_scope_ki(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1348: ad-hoc moved dir/retry unlink, _on_win32_pending KI teardown, live scope-clear KI/unlink."""
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    if sys.platform != "win32":
+        return
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    real_safe_stat_h = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_w32_h)["_safe_stat_dir_phys"])
+    real_open_pinned_rs = cast(Callable[..., PinnedScratchDir], vars(rs_mod)["open_pinned_scratch_dir"])
+    real_pin_exit = PinnedScratchDir.__exit__
+    real_del_child = PinnedScratchDir.delete_regular_child
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
+    real_pin_empty = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    real_clear_mod = cast(Callable[..., bool], vars(rs_mod)["_clear_empty_scope_marker_locked"])
+    real_clear_h = cast(Callable[..., bool], vars(rs_w32_h)["_clear_empty_scope_marker_locked"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
+    live_dir_ids = cast(
+        dict[Path, tuple[PhysicalObjectId, PhysicalObjectId, PhysicalObjectId]],
+        vars(rs_reg)["_LIVE_O9_STAGE_DIR_IDS"],
+    )
+    live_files = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_reg)["_LIVE_O9_STAGED_FILES"])
+    live_leaves = cast(dict[tuple[PhysicalObjectId, str], Path], vars(rs_reg)["_LIVE_O9_WIN32_PARENT_LEAVES"])
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_mod)["_PENDING_WIN32_CLEANUP"])
+    pending_empty_only = cast(set[str], vars(rs_reg)["_PENDING_WIN32_EMPTY_ONLY"])
+    released_leaves = cast(set[tuple[PhysicalObjectId, str]], vars(rs_reg)["_RELEASED_O9_WIN32_PARENT_LEAVES"])
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _scope_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-empty-{_hash_exact_name(entry_name)}.scope"
+
+    def _write_scope(stage_root: Path, entry_dir: Path) -> Path:
+        rphys = stat_physical_identity(stage_root)
+        cphys = stat_physical_identity(entry_dir)
+        assert rphys is not None and cphys is not None
+        sp = _scope_path(stage_root, entry_dir.name)
+        sp.write_bytes(
+            f"{os.getpid()}\n{cphys.token()}\n{rphys.token()}\n{_hash_exact_name(entry_dir.name)}\n".encode()
+        )
+        return sp
+
+    def _adhoc_unlinks_store() -> Any:
+        return vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
+
+    def _clear_adhoc_store() -> None:
+        store = _adhoc_unlinks_store()
+        if isinstance(store, (dict, list, set)):
+            store.clear()
+
+    class _RaisingEmptyOnlySet(set[str]):
+        def __init__(self, target: set[str], armed_flag: dict[str, bool]) -> None:
+            super().__init__(target)
+            self._target = target
+            self._armed = armed_flag
+
+        def add(self, element: str) -> None:
+            self._target.add(element)
+            super().add(element)
+            if self._armed["arm"]:
+                self._armed["arm"] = False
+                raise KeyboardInterrupt("ki between empty_only add and pending cleanup write")
+
+    # 1 (#1348-1). Ad-hoc moved directory tracking & rollback retry on failed/errored delete.
+    # (1a) Initial-absent dir moved aside after write and replaced under same root (empty & other_file).
+    for entry_fn in ("runtime", "pinned"):
+        for fname in ("settings.json", "empty_mcp.json"):
+            for rep_mode in ("empty", "other_file"):
+                root_1a = (tmp_path / f"stage_1348_1a_{entry_fn}_{fname}_{rep_mode}").resolve()
+                root_1a.mkdir()
+                ad_1a = root_1a / "adhoc_move_rep"
+                moved_1a = tmp_path / f"moved_1348_1a_{entry_fn}_{fname}_{rep_mode}"
+                state_1a: dict[str, bool] = {"moved": False}
+
+                def _move_after_write_1a(
+                    p: Path,
+                    *,
+                    _ad: Path = ad_1a,
+                    _mv: Path = moved_1a,
+                    _fn: str = fname,
+                    _rm: str = rep_mode,
+                    _st: dict[str, bool] = state_1a,
+                ) -> PhysicalObjectId | None:
+                    if p == _ad and (_ad / _fn).is_file() and not _st["moved"]:
+                        _st["moved"] = True
+                        shutil.move(str(_ad), str(_mv))
+                        _ad.mkdir()
+                        if _rm == "other_file":
+                            (_ad / _fn).write_bytes(b'{"foreign":1}')
+                    return real_safe_stat_h(p)
+
+                try:
+                    monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_after_write_1a)
+                    payload_1a = b'{"new":1}' if fname == "settings.json" else b'{"mcpServers":{"n":1}}'
+                    if entry_fn == "runtime":
+                        assert stage_rt(ad_1a, fname, payload_1a) is None
+                    else:
+                        assert rv_mod._stage_pinned_regular_file(ad_1a / fname, payload_1a) is False
+                    monkeypatch.undo()
+                    assert state_1a["moved"] is True
+                    assert not (moved_1a / fname).exists()
+                    if rep_mode == "other_file":
+                        assert (ad_1a / fname).read_bytes() == b'{"foreign":1}'
+                    else:
+                        assert list(ad_1a.iterdir()) == []
+                finally:
+                    monkeypatch.undo()
+                    _clear_adhoc_store()
+
+    # (1b) Move written dir aside during post-write scope probe before KeyboardInterrupt.
+    for entry_fn in ("runtime", "pinned"):
+        root_1b = (tmp_path / f"stage_1348_1b_{entry_fn}").resolve()
+        root_1b.mkdir()
+        ad_1b = root_1b / "adhoc_move_ki"
+        moved_1b = tmp_path / f"moved_1348_1b_{entry_fn}"
+        state_1b: dict[str, bool] = {"moved": False}
+
+        def _move_then_ki_1b(
+            p: Path,
+            *,
+            _ad: Path = ad_1b,
+            _r: Path = root_1b,
+            _mv: Path = moved_1b,
+            _st: dict[str, bool] = state_1b,
+            **kw: Any,
+        ) -> PinnedScratchDir:
+            if p == _r and (_ad / "settings.json").is_file() and not _st["moved"]:
+                _st["moved"] = True
+                shutil.move(str(_ad), str(_mv))
+                raise KeyboardInterrupt("ki right after moving written ad-hoc dir")
+            return real_open_pinned_rs(p, **kw)
+
+        try:
+            monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _move_then_ki_1b)
+            with pytest.raises(KeyboardInterrupt):
+                if entry_fn == "runtime":
+                    stage_rt(ad_1b, "settings.json", b'{"b":1}')
+                else:
+                    rv_mod._stage_pinned_regular_file(ad_1b / "settings.json", b'{"b":1}')
+            monkeypatch.undo()
+            assert state_1b["moved"] is True
+            assert not (moved_1b / "settings.json").exists()
+        finally:
+            monkeypatch.undo()
+            _clear_adhoc_store()
+
+    # (1c) Rollback delete failure (False once / OSError once) on existing scoped dir retains retry record.
+    for reject_kind in ("clear_false", "open_root_ki"):
+        for del_fail in ("false", "oserr"):
+            for entry_fn in ("runtime", "pinned"):
+                root_1c = (tmp_path / f"stage_1348_1c_{reject_kind}_{del_fail}_{entry_fn}").resolve()
+                root_1c.mkdir()
+                ad_1c = root_1c / "adhoc_del_retry"
+                ad_1c.mkdir()
+                scope_1c = _write_scope(root_1c, ad_1c)
+                state_1c: dict[str, bool] = {"del_failed": False}
+
+                def _open_ki_1c(
+                    p: Path, *, _ad: Path = ad_1c, _r: Path = root_1c, **kw: Any
+                ) -> PinnedScratchDir:
+                    if p == _r and (_ad / "settings.json").is_file():
+                        raise KeyboardInterrupt("ki during post-write scope clear")
+                    return real_open_pinned_rs(p, **kw)
+
+                def _clear_false_1c(
+                    stage_root_arg: Path,
+                    entry_name: str,
+                    expected_cand: PhysicalObjectId,
+                    expected_root: PhysicalObjectId,
+                    open_fn: Any,
+                    *,
+                    _ad: Path = ad_1c,
+                ) -> bool:
+                    if entry_name == _ad.name:
+                        return False
+                    return real_clear_h(stage_root_arg, entry_name, expected_cand, expected_root, open_fn)
+
+                def _del_fail_once_1c(
+                    self: PinnedScratchDir,
+                    name: str,
+                    *,
+                    expected_physical_id: PhysicalObjectId | None = None,
+                    _ad: Path = ad_1c,
+                    _df: str = del_fail,
+                    _st: dict[str, bool] = state_1c,
+                ) -> bool:
+                    if self.resolved_path == _ad and name == "settings.json" and not _st["del_failed"]:
+                        _st["del_failed"] = True
+                        if _df == "false":
+                            return False
+                        raise OSError("transient adhoc rollback unlink failure")
+                    return real_del_child(self, name, expected_physical_id=expected_physical_id)
+
+                try:
+                    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _del_fail_once_1c)
+                    if reject_kind == "open_root_ki":
+                        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_ki_1c)
+                        with pytest.raises(KeyboardInterrupt):
+                            if entry_fn == "runtime":
+                                stage_rt(ad_1c, "settings.json", b'{"c":1}')
+                            else:
+                                rv_mod._stage_pinned_regular_file(ad_1c / "settings.json", b'{"c":1}')
+                    else:
+                        monkeypatch.setattr(rs_w32_h, "_clear_empty_scope_marker_locked", _clear_false_1c)
+                        if entry_fn == "runtime":
+                            assert stage_rt(ad_1c, "settings.json", b'{"c":1}') is None
+                        else:
+                            assert rv_mod._stage_pinned_regular_file(ad_1c / "settings.json", b'{"c":1}') is False
+                    monkeypatch.undo()
+                    assert state_1c["del_failed"] is True
+                    assert (ad_1c / "settings.json").is_file() and scope_1c.is_file()
+                    adhoc_store = _adhoc_unlinks_store()
+                    assert adhoc_store is not None and len(adhoc_store) >= 1
+                    rv_mod.prune_stale_o9_stage_dirs(root_1c)
+                    if (ad_1c / "settings.json").exists():
+                        sibling_1c = root_1c / "adhoc_drain_ctrl"
+                        assert stage_rt(sibling_1c, "settings.json", b'{"ctrl":1}') == sibling_1c / "settings.json"
+                    assert not (ad_1c / "settings.json").exists()
+                    assert scope_1c.is_file()
+                    assert list(cast(Any, _adhoc_unlinks_store())) == []
+                finally:
+                    monkeypatch.undo()
+                    _clear_adhoc_store()
+
+    # 2 (#1348-2). _on_win32_pending interrupted registry & alias teardown retains pending cleanup.
+    # (2a) Inner abort after both markers published, reclaim raises OSError transiently, KI in teardown.
+    for ki_hook in ("mark_aliases", "drop_live"):
+        parent_2a = (tmp_path / f"stage_1348_2a_{ki_hook}").resolve()
+        parent_2a.mkdir()
+        root_2a = parent_2a / "Stage_1348_CanonRoot"
+        root_2a.mkdir()
+        raw_root_2a = parent_2a / "sTaGe_1348_cAnOnRoOt"
+        assert root_2a.exists() and raw_root_2a.exists()
+        state_2a: dict[str, Any] = {"cand": None, "r_phys": None, "pin_calls": 0}
+        real_mark_alias = vars(rs_reg)["_mark_released_aliases_locked"]
+        real_drop_live = vars(rs_reg)["_drop_win32_live_registration_locked"]
+        real_reclaim_2a = vars(rs_w32_ops)["reclaim_win32_stage_dir_2pc"]
+
+        def _pin_fail_2a(
+            rpin: PinnedScratchDir, sroot: Path, c: Path, cphys: PhysicalObjectId, sh: int,
+            *, _r: Path = root_2a, _st: dict[str, Any] = state_2a,
+        ) -> bool:
+            if sroot.resolve() == _r:
+                _st["pin_calls"] += 1
+                _st["cand"] = c
+                _st["r_phys"] = rpin.physical_id
+                if _st["pin_calls"] == 2:
+                    raise OSError("post-marker pin failure")
+            return real_pin_empty(rpin, sroot, c, cphys, sh)
+
+        def _reclaim_err_2a(*args: Any, **kwargs: Any) -> str:
+            del args, kwargs
+            raise OSError("transient marker inspection failure")
+
+        def _ki_mark_2a(canon_key: str, *, win32: bool) -> None:
+            del canon_key, win32
+            raise KeyboardInterrupt("ki inside _mark_released_aliases_locked (inner)")
+
+        def _ki_drop_2a(*args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            raise KeyboardInterrupt("ki inside _drop_win32_live_registration_locked (inner)")
+
+        try:
+            monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_fail_2a)
+            monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", _reclaim_err_2a)
+            if ki_hook == "mark_aliases":
+                monkeypatch.setattr(rs_mod, "_mark_released_aliases_locked", _ki_mark_2a)
+                monkeypatch.setattr(rs_reg, "_mark_released_aliases_locked", _ki_mark_2a)
+            else:
+                monkeypatch.setattr(rs_mod, "_drop_win32_live_registration_locked", _ki_drop_2a)
+                monkeypatch.setattr(rs_reg, "_drop_win32_live_registration_locked", _ki_drop_2a)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prepare_exclusive_o9_stage_dir(raw_root_2a)
+            monkeypatch.undo()
+            cand_2a = cast(Path | None, state_2a["cand"])
+            r_phys_2a = cast(PhysicalObjectId | None, state_2a["r_phys"])
+            assert cand_2a is not None and r_phys_2a is not None and cand_2a.is_dir()
+            c_key_2a = real_norm(cand_2a)
+            raw_cand_2a = raw_root_2a / cand_2a.name
+            assert c_key_2a in pending_win32 and c_key_2a in pending_empty_only
+            assert cand_2a not in live_dirs
+            assert cand_2a not in live_dir_ids
+            assert (r_phys_2a, cand_2a.name.casefold()) not in live_leaves
+            assert stage_rt(cand_2a, "settings.json", b'{"x":1}') is None
+            assert stage_rt(raw_cand_2a, "settings.json", b'{"x":1}') is None
+            assert rv_mod._stage_pinned_regular_file(raw_cand_2a / "settings.json", b'{"x":1}') is False
+            rv_mod.prune_stale_o9_stage_dirs(root_2a)
+            assert list(root_2a.iterdir()) == []
+            assert c_key_2a not in pending_win32 and c_key_2a not in pending_empty_only
+        finally:
+            monkeypatch.undo()
+            assert real_mark_alias is not None and real_drop_live is not None and real_reclaim_2a is not None
+            c_cln = cast(Path | None, state_2a["cand"])
+            rp_cln = cast(PhysicalObjectId | None, state_2a["r_phys"])
+            if c_cln is not None:
+                live_dirs.discard(c_cln)
+                live_dir_ids.pop(c_cln, None)
+                live_files.pop(c_cln, None)
+                k_cln = real_norm(c_cln)
+                pending_win32.pop(k_cln, None)
+                pending_empty_only.discard(k_cln)
+                if rp_cln is not None:
+                    live_leaves.pop((rp_cln, c_cln.name.casefold()), None)
+                    released_leaves.discard((rp_cln, c_cln.name.casefold()))
+
+    # (2b) Outer abort: root __exit__ OSError, rollback_outer False, KI in mark/drop/between empty_only & pending.
+    for ki_outer in ("mark_aliases", "drop_live", "between_empty_and_pending"):
+        parent_2b = (tmp_path / f"stage_1348_2b_{ki_outer}").resolve()
+        parent_2b.mkdir()
+        root_2b = parent_2b / "Stage_1348_2b_Canon"
+        root_2b.mkdir()
+        raw_root_2b = parent_2b / "sTaGe_1348_2b_CaNoN"
+        assert root_2b.exists() and raw_root_2b.exists()
+        state_2b: dict[str, Any] = {"cand": None, "r_phys": None, "exit_failed": False}
+        armed_2b = {"arm": ki_outer == "between_empty_and_pending"}
+
+        def _exit_fail_2b(
+            self: PinnedScratchDir,
+            *exc: object,
+            _r: Path = root_2b,
+            _st: dict[str, Any] = state_2b,
+        ) -> None:
+            real_pin_exit(self, *exc)
+            if self.resolved_path == _r and not _st["exit_failed"]:
+                cands = [p for p in _r.iterdir() if p.is_dir() and p.name.startswith("res-")]
+                if cands:
+                    _st["cand"] = cands[0]
+                    _st["r_phys"] = self.physical_id
+                    _st["exit_failed"] = True
+                    raise OSError("root pin exit failure after commit")
+
+        def _ki_mark_2b(canon_key: str, *, win32: bool) -> None:
+            del canon_key, win32
+            raise KeyboardInterrupt("ki inside _mark_released_aliases_locked (outer)")
+
+        def _ki_drop_2b(*args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            raise KeyboardInterrupt("ki inside _drop_win32_live_registration_locked (outer)")
+
+        try:
+            monkeypatch.setattr(PinnedScratchDir, "__exit__", _exit_fail_2b)
+            monkeypatch.setattr(rs_mod, "rollback_outer_win32_prepare_locked", lambda *_a, **_kw: False)
+            if ki_outer == "mark_aliases":
+                monkeypatch.setattr(rs_mod, "_mark_released_aliases_locked", _ki_mark_2b)
+                monkeypatch.setattr(rs_reg, "_mark_released_aliases_locked", _ki_mark_2b)
+            elif ki_outer == "drop_live":
+                monkeypatch.setattr(rs_mod, "_drop_win32_live_registration_locked", _ki_drop_2b)
+                monkeypatch.setattr(rs_reg, "_drop_win32_live_registration_locked", _ki_drop_2b)
+            else:
+                monkeypatch.setattr(
+                    rs_mod,
+                    "_PENDING_WIN32_EMPTY_ONLY",
+                    _RaisingEmptyOnlySet(pending_empty_only, armed_2b),
+                )
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prepare_exclusive_o9_stage_dir(raw_root_2b)
+            monkeypatch.undo()
+            cand_2b = cast(Path | None, state_2b["cand"])
+            r_phys_2b = cast(PhysicalObjectId | None, state_2b["r_phys"])
+            assert cand_2b is not None and r_phys_2b is not None and state_2b["exit_failed"] is True
+            c_key_2b = real_norm(cand_2b)
+            raw_cand_2b = raw_root_2b / cand_2b.name
+            assert c_key_2b in pending_win32 and c_key_2b in pending_empty_only
+            assert cand_2b not in live_dirs
+            assert cand_2b not in live_dir_ids
+            assert cand_2b not in live_files
+            assert (r_phys_2b, cand_2b.name.casefold()) not in live_leaves
+            assert stage_rt(cand_2b, "settings.json", b'{"y":1}') is None
+            assert stage_rt(raw_cand_2b, "settings.json", b'{"y":1}') is None
+            assert rv_mod._stage_pinned_regular_file(raw_cand_2b / "settings.json", b'{"y":1}') is False
+            rv_mod.prune_stale_o9_stage_dirs(root_2b)
+            assert list(root_2b.iterdir()) == []
+            assert c_key_2b not in pending_win32 and c_key_2b not in pending_empty_only
+        finally:
+            monkeypatch.undo()
+            c_cln_2b = cast(Path | None, state_2b["cand"])
+            rp_cln_2b = cast(PhysicalObjectId | None, state_2b["r_phys"])
+            if c_cln_2b is not None:
+                live_dirs.discard(c_cln_2b)
+                live_dir_ids.pop(c_cln_2b, None)
+                live_files.pop(c_cln_2b, None)
+                k_cln_2b = real_norm(c_cln_2b)
+                pending_win32.pop(k_cln_2b, None)
+                pending_empty_only.discard(k_cln_2b)
+                if rp_cln_2b is not None:
+                    live_leaves.pop((rp_cln_2b, c_cln_2b.name.casefold()), None)
+                    released_leaves.discard((rp_cln_2b, c_cln_2b.name.casefold()))
+
+    # 3 (#1348-3). Registered Win32 _stage_live_win32_file_locked scope-clear KI & failed unlink.
+    # (3a) Interrupt _clear_empty_scope_marker_locked with KI on open_root & inspect_scope for both files.
+    for fname in ("settings.json", "empty_mcp.json"):
+        for ki_site in ("open_root", "inspect_scope"):
+            for entry_fn in ("runtime", "pinned"):
+                root_3a = (tmp_path / f"stage_1348_3a_{fname}_{ki_site}_{entry_fn}").resolve()
+                root_3a.mkdir()
+                cand_3a = rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+                assert cand_3a is not None
+                scope_3a = _scope_path(root_3a, cand_3a.name)
+                assert scope_3a.is_file()
+
+                def _open_root_ki_3a(
+                    p: Path, *, _r: Path = root_3a, _c: Path = cand_3a, _fn: str = fname, **kw: Any
+                ) -> PinnedScratchDir:
+                    if p == _r and (_c / _fn).is_file():
+                        raise KeyboardInterrupt("ki opening root during live scope clear")
+                    return real_open_pinned_rs(p, **kw)
+
+                def _inspect_ki_3a(
+                    self: PinnedScratchDir, name: str, path: Path,
+                    *, _r: Path = root_3a, _c: Path = cand_3a, _fn: str = fname,
+                ) -> tuple[str, PhysicalObjectId | None]:
+                    if self.resolved_path == _r and name.startswith(".stage-empty-") and (_c / _fn).is_file():
+                        raise KeyboardInterrupt("ki inspecting scope marker during live scope clear")
+                    return real_inspect_child(self, name, path)
+
+                try:
+                    if ki_site == "open_root":
+                        monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_root_ki_3a)
+                    else:
+                        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_ki_3a)
+                    payload_3a = b'{"live":1}' if fname == "settings.json" else b'{"mcpServers":{"live":1}}'
+                    with pytest.raises(KeyboardInterrupt):
+                        if entry_fn == "runtime":
+                            stage_rt(cand_3a, fname, payload_3a)
+                        else:
+                            rv_mod._stage_pinned_regular_file(cand_3a / fname, payload_3a)
+                    monkeypatch.undo()
+                    assert not (cand_3a / fname).exists()
+                    assert fname not in (live_files.get(cand_3a) or {})
+                    assert scope_3a.is_file()
+                    rv_mod.release_o9_stage_dir(cand_3a)
+                    assert list(root_3a.iterdir()) == []
+                finally:
+                    monkeypatch.undo()
+                    if cand_3a in live_dirs:
+                        rv_mod.release_o9_stage_dir(cand_3a)
+
+    # (3b) Scope clear returns False AND rollback delete_regular_child fails (False / OSError) -> keep tracking.
+    for fname in ("settings.json", "empty_mcp.json"):
+        for del_fail in ("false", "oserr"):
+            for entry_fn in ("runtime", "pinned"):
+                root_3b = (tmp_path / f"stage_1348_3b_{fname}_{del_fail}_{entry_fn}").resolve()
+                root_3b.mkdir()
+                cand_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+                assert cand_3b is not None
+                scope_3b = _scope_path(root_3b, cand_3b.name)
+                assert scope_3b.is_file()
+
+                def _clear_false_3b(
+                    sr: Path, en: str, ec: PhysicalObjectId, er: PhysicalObjectId, ofn: Any,
+                    *, _c: Path = cand_3b,
+                ) -> bool:
+                    if en == _c.name:
+                        return False
+                    return real_clear_mod(sr, en, ec, er, ofn)
+
+                def _del_fail_3b(
+                    self: PinnedScratchDir, name: str, *, expected_physical_id: PhysicalObjectId | None = None,
+                    _c: Path = cand_3b, _fn: str = fname, _df: str = del_fail,
+                ) -> bool:
+                    if self.resolved_path == _c and name == _fn:
+                        if _df == "false":
+                            return False
+                        raise OSError("live rollback delete failure")
+                    return real_del_child(self, name, expected_physical_id=expected_physical_id)
+
+                try:
+                    monkeypatch.setattr(rs_mod, "_clear_empty_scope_marker_locked", _clear_false_3b)
+                    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _del_fail_3b)
+                    payload_3b = b'{"live":2}' if fname == "settings.json" else b'{"mcpServers":{"live":2}}'
+                    if entry_fn == "runtime":
+                        assert stage_rt(cand_3b, fname, payload_3b) is None
+                    else:
+                        assert rv_mod._stage_pinned_regular_file(cand_3b / fname, payload_3b) is False
+                    monkeypatch.undo()
+                    assert (cand_3b / fname).is_file()
+                    assert fname in (live_files.get(cand_3b) or {})
+                    assert scope_3b.is_file()
+                    rv_mod.release_o9_stage_dir(cand_3b)
+                    assert list(root_3b.iterdir()) == []
+                finally:
+                    monkeypatch.undo()
+                    if cand_3b in live_dirs:
+                        rv_mod.release_o9_stage_dir(cand_3b)
+
+    # Clean unmocked control: registered both allowlisted files & ad-hoc staging release cleanly.
+    root_ctrl = (tmp_path / "stage_1348_ctrl").resolve()
+    root_ctrl.mkdir()
+    cand_ctrl = rv_mod.prepare_exclusive_o9_stage_dir(root_ctrl)
+    assert cand_ctrl is not None
+    assert stage_rt(cand_ctrl, "settings.json", b'{"ok":1}') == cand_ctrl / "settings.json"
+    assert rv_mod._stage_pinned_regular_file(cand_ctrl / "empty_mcp.json", b'{"mcpServers":{}}') is True
+    rv_mod.release_o9_stage_dir(cand_ctrl)
+    assert list(root_ctrl.iterdir()) == []
+    ad_ctrl = root_ctrl / "adhoc_ok"
+    assert stage_rt(ad_ctrl, "settings.json", b'{"ok":2}') == ad_ctrl / "settings.json"
+    assert (ad_ctrl / "settings.json").is_file()
