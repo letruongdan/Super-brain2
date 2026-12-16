@@ -29,48 +29,24 @@ from superbrain.adapters.harness._receipt_stage_ops import (
 from superbrain.adapters.harness._receipt_stage_ops import (
     _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
 )
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _entry_name_hash as _entry_name_hash,
-)
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _foreign_marker_name as _foreign_marker_name,
-)
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _is_valid_entry_basename as _is_valid_entry_basename,
-)
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _norm_stage_path as _norm_stage_path,
-)
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _pub_owner_marker_name as _pub_owner_marker_name,
-)
-from superbrain.adapters.harness._receipt_stage_ops import (
-    _safe_stat_dir_phys as _safe_stat_dir_phys,
-)
+from superbrain.adapters.harness._receipt_stage_ops import _entry_name_hash as _entry_name_hash
+from superbrain.adapters.harness._receipt_stage_ops import _foreign_marker_name as _foreign_marker_name
+from superbrain.adapters.harness._receipt_stage_ops import _is_valid_entry_basename as _is_valid_entry_basename
+from superbrain.adapters.harness._receipt_stage_ops import _norm_stage_path as _norm_stage_path
+from superbrain.adapters.harness._receipt_stage_ops import _pub_owner_marker_name as _pub_owner_marker_name
+from superbrain.adapters.harness._receipt_stage_ops import _safe_stat_dir_phys as _safe_stat_dir_phys
 from superbrain.adapters.harness._receipt_stage_registry import (
     _LIVE_O9_POSIX_ROOT_SLOTS as _LIVE_O9_POSIX_ROOT_SLOTS,
 )
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _LIVE_O9_POSIX_SLOTS as _LIVE_O9_POSIX_SLOTS,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _LIVE_O9_STAGE_DIR_IDS as _LIVE_O9_STAGE_DIR_IDS,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _LIVE_O9_STAGE_DIRS as _LIVE_O9_STAGE_DIRS,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _LIVE_O9_STAGED_FILES as _LIVE_O9_STAGED_FILES,
-)
+from superbrain.adapters.harness._receipt_stage_registry import _LIVE_O9_POSIX_SLOTS as _LIVE_O9_POSIX_SLOTS
+from superbrain.adapters.harness._receipt_stage_registry import _LIVE_O9_STAGE_DIR_IDS as _LIVE_O9_STAGE_DIR_IDS
+from superbrain.adapters.harness._receipt_stage_registry import _LIVE_O9_STAGE_DIRS as _LIVE_O9_STAGE_DIRS
+from superbrain.adapters.harness._receipt_stage_registry import _LIVE_O9_STAGED_FILES as _LIVE_O9_STAGED_FILES
 from superbrain.adapters.harness._receipt_stage_registry import (
     _LIVE_O9_WIN32_PARENT_LEAVES as _LIVE_O9_WIN32_PARENT_LEAVES,
 )
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _PENDING_POSIX_CLEANUP as _PENDING_POSIX_CLEANUP,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _PENDING_WIN32_CLEANUP as _PENDING_WIN32_CLEANUP,
-)
+from superbrain.adapters.harness._receipt_stage_registry import _PENDING_POSIX_CLEANUP as _PENDING_POSIX_CLEANUP
+from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_CLEANUP as _PENDING_WIN32_CLEANUP
 from superbrain.adapters.harness._receipt_stage_registry import (
     _PENDING_WIN32_EMPTY_ONLY as _PENDING_WIN32_EMPTY_ONLY,
 )
@@ -89,15 +65,9 @@ from superbrain.adapters.harness._receipt_stage_registry import (
 from superbrain.adapters.harness._receipt_stage_registry import (
     _RELEASED_O9_WIN32_PARENT_LEAVES as _RELEASED_O9_WIN32_PARENT_LEAVES,
 )
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _STAGE_ALIAS_TO_CANON as _STAGE_ALIAS_TO_CANON,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _STAGE_CANON_TO_ALIASES as _STAGE_CANON_TO_ALIASES,
-)
-from superbrain.adapters.harness._receipt_stage_registry import (
-    _STAGE_LOCK as _STAGE_LOCK,
-)
+from superbrain.adapters.harness._receipt_stage_registry import _STAGE_ALIAS_TO_CANON as _STAGE_ALIAS_TO_CANON
+from superbrain.adapters.harness._receipt_stage_registry import _STAGE_CANON_TO_ALIASES as _STAGE_CANON_TO_ALIASES
+from superbrain.adapters.harness._receipt_stage_registry import _STAGE_LOCK as _STAGE_LOCK
 from superbrain.adapters.harness._receipt_stage_registry import (
     _STAGE_WIN32_ALIAS_CASEFOLD as _STAGE_WIN32_ALIAS_CASEFOLD,
 )
@@ -117,6 +87,10 @@ from superbrain.adapters.harness._receipt_stage_registry import (
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
     _register_stage_aliases_locked as _register_stage_aliases_locked,
+)
+from superbrain.adapters.harness._receipt_stage_win32_handles import (
+    _clear_empty_scope_marker_locked,
+    _drain_pending_win32_handles,
 )
 from superbrain.adapters.harness._receipt_stage_win32_ops import (
     prepare_win32_stage_dir_locked,
@@ -187,6 +161,10 @@ def _stage_live_win32_file_locked(stage_dir: Path, filename: str, payload: bytes
     expected_root_phys, expected_cand_phys, _ = _LIVE_O9_STAGE_DIR_IDS[canon_dir]
     if not is_valid_non_symlink_dir(canon_dir.parent) or _safe_stat_dir_phys(canon_dir.parent) != expected_root_phys:
         return None
+    if not _clear_empty_scope_marker_locked(
+        canon_dir.parent, canon_dir.name, expected_cand_phys, expected_root_phys, open_pinned_scratch_dir
+    ):
+        return None
     return _stage_registered_runtime_file_locked(
         canon_dir, filename, payload, target=canon_dir / filename, expected_parent=canon_dir,
         expected_parent_phys=expected_cand_phys, track_name=filename,
@@ -216,6 +194,17 @@ def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Pat
         return target if ok else None
 
 
+def _clear_adhoc_empty_scope_locked(canon_dir: Path, filename: str) -> bool:
+    if not USE_WIN32_HANDLES or filename not in _ALLOWED_STAGE_CHILD_NAMES:
+        return True
+    cand_phys, root_phys = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+    if cand_phys is None or root_phys is None or cand_phys.is_link or root_phys.is_link:
+        return True
+    return _clear_empty_scope_marker_locked(
+        canon_dir.parent, canon_dir.name, cand_phys, root_phys, open_pinned_scratch_dir
+    )
+
+
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     """Stage ``target_path`` exclusively in-place under ``_STAGE_LOCK``, binding live stage identity."""
     with _STAGE_LOCK:
@@ -224,6 +213,8 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
             return False
         if kind == "live_win32":
             return _stage_live_win32_file_locked(canon_dir, target_path.name, payload) is not None
+        if not _clear_adhoc_empty_scope_locked(canon_dir, target_path.name):
+            return False
         ok, _ = _stage_pinned_regular_file_impl(canon_dir / target_path.name, payload)
         return ok
 
@@ -318,6 +309,7 @@ def _uses_default_win32_reclaim_hooks() -> bool:
 def release_o9_stage_dir(stage_dir: Path) -> None:
     """Deterministically remove a registered O9 staging dir/slot using OS-capability-exact cleanup."""
     with _STAGE_LOCK:
+        _drain_pending_win32_handles()
         resolved = _resolve_release_target_locked(stage_dir, use_win32=USE_WIN32_HANDLES)
         if resolved is None:
             return
@@ -371,6 +363,7 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
             safe_stat_fn=_safe_stat_dir_phys, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
+            delete_empty_fn=_delete_empty_stage_dir_for_rollback,
         )
 
 
@@ -382,8 +375,7 @@ def attach_o9_stage_cleanup(owner: object, stage_dir: Path | None) -> None:
 
 def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) -> None:
     if (
-        not USE_WIN32_HANDLES
-        or not is_valid_non_symlink_dir(stage_root)
+        not USE_WIN32_HANDLES or not is_valid_non_symlink_dir(stage_root)
         or not root_pin.verify_path_matches(stage_root)
     ):
         return
@@ -398,6 +390,7 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
             safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
+            delete_empty_fn=_delete_empty_stage_dir_for_rollback,
         ):
             return
     try:
@@ -408,10 +401,8 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
         if not entry.name.startswith("res-"):
             continue
         entry_canon = _canonical_stage_path(entry)
-        if (
-            entry in _LIVE_O9_STAGE_DIRS
-            or entry_canon in _LIVE_O9_STAGE_DIRS
-            or _norm_stage_path(entry_canon) in _PENDING_WIN32_CLEANUP
+        if entry in _LIVE_O9_STAGE_DIRS or entry_canon in _LIVE_O9_STAGE_DIRS or (
+            _norm_stage_path(entry_canon) in _PENDING_WIN32_CLEANUP
             or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
         ):
             continue
@@ -428,11 +419,10 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             continue
         if not prune_win32_entry_locked(
             root_pin, entry, entry_phys, _pub_owner_marker_name(entry.name), _ALLOWED_STAGE_CHILD_NAMES,
-            use_2pc=use_2pc, inspect_owner_fn=_inspect_stale_owner_entry_impl,
-            open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
-            delete_outcome_fn=_delete_pinned_stage_dir_outcome,
+            use_2pc=use_2pc, inspect_owner_fn=_inspect_stale_owner_entry_impl, open_pinned_fn=open_pinned_scratch_dir,
+            revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys,
+            safe_stat_fn=_safe_stat_dir_phys, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
         ):
             return
     sweep_orphan_win32_reclaim_markers_locked(
@@ -464,6 +454,7 @@ _DEFAULT_PRUNE_LOCKED = _prune_stale_o9_stage_dirs_locked
 def prune_stale_o9_stage_dirs(stage_root: Path) -> None:
     """Sweep stranded per-resolution ``res-*`` directories whose owner PID is dead or inactive."""
     with _STAGE_LOCK:
+        _drain_pending_win32_handles()
         _prune_stale_o9_stage_dirs_locked(stage_root)
 
 
@@ -480,8 +471,7 @@ def _prepare_posix_slot_locked(
     if (
         _is_slot_unavailable_locked(
             cand, cand_key, root_pin, raw_key=raw_key, root_phys=root_phys, leaf=slot_name, win32=False
-        )
-        or is_reparse_or_symlink(cand) or cand.exists()
+        ) or is_reparse_or_symlink(cand) or cand.exists()
     ):
         return None
     with os.scandir(root_pin.resolved_path) as it:
@@ -503,10 +493,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     """Create a private per-resolution staging directory (Win32) or flat exclusive slot (POSIX)."""
     if not _ensure_non_symlink_stage_dir(stage_root):
         return None
-    pid = os.getpid()
+    pid, use_2pc = os.getpid(), True
     committed_posix: tuple[Path, str, str, PhysicalObjectId, str] | None = None
     committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, str, str] | None = None
-    use_2pc = True
 
     def _on_posix_committed(c_dir: Path, c_key: str, r_key: str, r_phys: PhysicalObjectId, s_name: str) -> None:
         nonlocal committed_posix
@@ -532,8 +521,8 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
         p_cid: PhysicalObjectId | None, c_key: str, r_key: str,
     ) -> None:
         del r_key
-        _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
         _PENDING_WIN32_EMPTY_ONLY.add(c_key)
+        _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
         _mark_released_aliases_locked(c_key, win32=True)
         _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
 
@@ -555,6 +544,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
     result: Path | None = None
     try:
         with _STAGE_LOCK:
+            _drain_pending_win32_handles()
             use_2pc = _uses_default_win32_reclaim_hooks()
             with open_pinned_scratch_dir(stage_root) as root_pin:
                 if not root_pin.verify_path_matches(stage_root) or not _acquire_run_lock_with_retry(root_pin):

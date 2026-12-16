@@ -85,6 +85,9 @@ if sys.platform == "win32":
     _CLOSE_HANDLE = _K32.CloseHandle
     _CLOSE_HANDLE.argtypes = [wintypes.HANDLE]
     _CLOSE_HANDLE.restype = wintypes.BOOL
+    _GET_HANDLE_INFO = _K32.GetHandleInformation
+    _GET_HANDLE_INFO.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _GET_HANDLE_INFO.restype = wintypes.BOOL
     _READ_FILE = _K32.ReadFile
     _READ_FILE.argtypes = [
         wintypes.HANDLE,
@@ -220,6 +223,13 @@ if sys.platform == "win32":
     def win_close_handle(handle: int) -> None:
         """Close a raw Win32 handle."""
         _CLOSE_HANDLE(wintypes.HANDLE(handle))
+
+    def win_handle_is_valid(handle: int) -> bool:
+        """Return True if ``handle`` refers to an open Win32 kernel handle."""
+        if handle <= 0:
+            return False
+        flags = wintypes.DWORD(0)
+        return bool(_GET_HANDLE_INFO(wintypes.HANDLE(handle), ctypes.byref(flags)))
 
     def win_open_osfhandle(handle: int, flags: int) -> int:
         """Wrap an OS Win32 handle in a CRT file descriptor."""
@@ -469,6 +479,10 @@ else:
     def win_close_handle(handle: int) -> None:
         return None
 
+    def win_handle_is_valid(handle: int) -> bool:
+        del handle
+        return False
+
     def win_open_osfhandle(handle: int, flags: int) -> int:
         raise RuntimeError("win32 only")
 
@@ -551,6 +565,7 @@ __all__ = [
     "win_create_exclusive_subdir_handle",
     "win_delete_verified_regular_children",
     "win_get_osfhandle",
+    "win_handle_is_valid",
     "win_mark_delete_on_close",
     "win_open_osfhandle",
     "win_open_pinned_dir_handle",
