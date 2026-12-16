@@ -213,6 +213,7 @@ def reclaim_win32_stage_dir_2pc(
     opened_child_handles: list[int] = []
     marked_child_handles: list[int] = []
     pub_h = 0
+    pub_cid_ref: PhysicalObjectId | None = None
     pub_mark_attempted = False
     pub_close_entered = False
     pub_committed = False
@@ -249,22 +250,39 @@ def reclaim_win32_stage_dir_2pc(
 
     def _commit_close_pub() -> None:
         nonlocal pub_h, pub_mark_attempted, pub_close_entered
-        if pub_h:
-            h = pub_h
-            pub_close_entered = True
-            if on_pub_closing is not None:
-                on_pub_closing()
-            elif on_pub_committed is None:
-                _WIN32_PUB_CLOSE_ATTEMPTED.add(_norm_stage_path(entry))
-            closed_ok = False
-            try:
-                sw_mod.win_close_handle(h)
-                closed_ok = True
-                pub_h = 0
-                pub_mark_attempted = False
-            finally:
-                if closed_ok:
-                    _mark_pub_committed()
+        if not pub_h:
+            return
+        h = pub_h
+        if on_pub_closing is not None:
+            on_pub_closing()
+        elif on_pub_committed is None:
+            _WIN32_PUB_CLOSE_ATTEMPTED.add(_norm_stage_path(entry))
+        pub_close_entered = True
+        try:
+            sw_mod.win_close_handle(h)
+        except BaseException:
+            pub_h = 0
+            pub_mark_attempted = False
+            still_open = False
+            if pub_cid_ref is not None:
+                try:
+                    still_open = sw_mod.win_physical_id_or_raise(h, root_pin.resolved_path / pub_name) == pub_cid_ref
+                except (BrainError, OSError):
+                    still_open = False
+            if still_open:
+                if _clear_marks([h]):
+                    if on_pub_unmarked is not None:
+                        on_pub_unmarked()
+                    elif on_pub_committed is None:
+                        _WIN32_PUB_CLOSE_ATTEMPTED.discard(_norm_stage_path(entry))
+                try:
+                    sw_mod.win_close_handle(h)
+                except (BrainError, OSError):
+                    pass
+            raise
+        pub_h = 0
+        pub_mark_attempted = False
+        _mark_pub_committed()
 
     def _restore_dacl() -> bool:
         nonlocal saved_dacl
@@ -286,23 +304,20 @@ def reclaim_win32_stage_dir_2pc(
                 dir_committed = True
 
     def _rollback_before_close() -> tuple[bool, bool]:
-        nonlocal pub_h, pub_mark_attempted
         if pub_committed:
             return False, False
         children_ok = _clear_marks(marked_child_handles) if marked_child_handles else True
         if children_ok:
             marked_child_handles.clear()
+        if pub_close_entered:
+            return children_ok, False
         pub_ok = _try_clear_pub_mark() if children_ok else False
         if not pub_ok and pub_mark_attempted and pub_h:
-            if pub_close_entered:
-                pub_h = 0
-                pub_mark_attempted = False
-            else:
-                _commit_close_pub()
+            _commit_close_pub()
         return children_ok, pub_ok
 
     def _run_2pc_steps(dir_pin: PinnedScratchDir) -> Win32ReclaimOutcome:
-        nonlocal pub_h, pub_mark_attempted, saved_dacl, dir_mark_attempted, dir_deleted_ok
+        nonlocal pub_h, pub_cid_ref, pub_mark_attempted, saved_dacl, dir_mark_attempted, dir_deleted_ok
         clean_ok, child_identities = _inspect_clean_stage_dir_pin(
             root_pin, dir_pin, entry, entry_phys, allowed_names
         )
@@ -345,6 +360,7 @@ def reclaim_win32_stage_dir_2pc(
                 return "foreign_untouched" if pub_status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
             pub_h = raw_pub_h
             pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
+            pub_cid_ref = pub_cid
             if pub_cid.is_link or pub_cid.is_dir or (expected_pub_cid is not None and pub_cid != expected_pub_cid):
                 return "foreign_untouched"
             pub_bytes = sw_mod.win_read_handle_bytes(pub_h, max_bytes=512)
@@ -455,15 +471,15 @@ def reclaim_win32_stage_dir_2pc(
                         if not dacl_ok:
                             dacl_restore_ok = False
                             outcome = "partial_failed"
-                        if pub_h and pub_mark_attempted and not _try_clear_pub_mark():
+                        if not pub_close_entered and pub_h and pub_mark_attempted and not _try_clear_pub_mark():
                             _commit_close_pub()
-                    elif pub_h:
+                    elif not pub_close_entered and pub_h:
                         _commit_close_pub()
                 dir_h_ref = 0
             return outcome
     except (BrainError, OSError):
         children_ok, pub_ok = _rollback_before_close()
-        if dir_committed or pub_committed or not dacl_restore_ok:
+        if dir_committed or pub_committed or pub_close_entered or not dacl_restore_ok:
             return "partial_failed"
         return "transient_untouched" if (children_ok and pub_ok) else "partial_failed"
     except BaseException:
