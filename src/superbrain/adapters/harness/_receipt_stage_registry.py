@@ -24,7 +24,8 @@ _LIVE_O9_STAGE_DIR_IDS: dict[Path, tuple[PhysicalObjectId, PhysicalObjectId, Phy
 _LIVE_O9_POSIX_SLOTS: dict[Path, tuple[Path, PhysicalObjectId, str]] = {}
 _LIVE_O9_STAGED_FILES: dict[Path, dict[str, PhysicalObjectId]] = {}
 _PENDING_POSIX_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, str, dict[str, PhysicalObjectId]]] = {}
-_PENDING_WIN32_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, bool]] = {}
+_PENDING_WIN32_CLEANUP: dict[str, tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, bool]] = {}
+_PENDING_WIN32_EMPTY_ONLY: set[str] = set()
 _RELEASED_O9_STAGE_PATHS: set[str] = set()
 _PROTECTED_FOREIGN_STAGE_PATHS: set[str] = set()
 _STAGE_ALIAS_TO_CANON: dict[str, Path] = {}

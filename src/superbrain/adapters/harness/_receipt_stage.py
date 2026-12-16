@@ -72,6 +72,9 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _PENDING_WIN32_CLEANUP as _PENDING_WIN32_CLEANUP,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
+    _PENDING_WIN32_EMPTY_ONLY as _PENDING_WIN32_EMPTY_ONLY,
+)
+from superbrain.adapters.harness._receipt_stage_registry import (
     _PROTECTED_FOREIGN_STAGE_PATHS as _PROTECTED_FOREIGN_STAGE_PATHS,
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
@@ -301,13 +304,13 @@ _DEFAULT_REVOKE_PUB_OWNER_LOCKED = _revoke_pub_owner_locked
 _DEFAULT_DELETE_EMPTY_STAGE_DIR_FOR_ROLLBACK = _delete_empty_stage_dir_for_rollback
 
 
-def _uses_default_win32_reclaim_hooks() -> bool:
+def _uses_default_win32_reclaim_hooks(*, check_open_pin: bool = True) -> bool:
     return (
         _revoke_pub_owner_locked is _DEFAULT_REVOKE_PUB_OWNER_LOCKED
         and _delete_pinned_stage_dir_outcome is _DEFAULT_DELETE_PINNED_STAGE_DIR_OUTCOME
         and _delete_empty_stage_dir_for_rollback is _DEFAULT_DELETE_EMPTY_STAGE_DIR_FOR_ROLLBACK
         and _delete_pinned_stage_dir is _DEFAULT_DELETE_PINNED_STAGE_DIR
-        and open_pinned_scratch_dir is _DEFAULT_OPEN_PINNED_SCRATCH_DIR
+        and (not check_open_pin or open_pinned_scratch_dir is _DEFAULT_OPEN_PINNED_SCRATCH_DIR)
         and PinnedScratchDir.delete_regular_child is _DEFAULT_PIN_DELETE_REGULAR_CHILD
     )
 
@@ -362,11 +365,12 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
         _LIVE_O9_STAGE_DIR_IDS.pop(canon_dir, None)
         release_win32_stage_dir_locked(
             canon_dir, canon_key, pending_entry, _pub_owner_marker_name(canon_dir.name),
-            _ALLOWED_STAGE_CHILD_NAMES, _PENDING_WIN32_CLEANUP,
-            use_2pc=_uses_default_win32_reclaim_hooks(), open_pinned_fn=open_pinned_scratch_dir,
-            revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
+            frozenset() if canon_key in _PENDING_WIN32_EMPTY_ONLY else _ALLOWED_STAGE_CHILD_NAMES,
+            _PENDING_WIN32_CLEANUP, use_2pc=_uses_default_win32_reclaim_hooks(),
+            open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
+            delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys,
+            safe_stat_fn=_safe_stat_dir_phys, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
         )
 
 
@@ -383,17 +387,17 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
         or not root_pin.verify_path_matches(stage_root)
     ):
         return
-    use_2pc = _uses_default_win32_reclaim_hooks()
+    use_2pc = _uses_default_win32_reclaim_hooks(check_open_pin=False)
     for p_key, p_entry in list(_PENDING_WIN32_CLEANUP.items()):
         if p_entry[1] != root_pin.physical_id:
             continue
         if not release_win32_stage_dir_locked(
             p_entry[0], p_key, p_entry, _pub_owner_marker_name(p_entry[0].name),
-            _ALLOWED_STAGE_CHILD_NAMES, _PENDING_WIN32_CLEANUP, use_2pc=use_2pc,
-            open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
-            delete_outcome_fn=_delete_pinned_stage_dir_outcome,
+            frozenset() if p_key in _PENDING_WIN32_EMPTY_ONLY else _ALLOWED_STAGE_CHILD_NAMES,
+            _PENDING_WIN32_CLEANUP, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
+            revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin,
+            safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
         ):
             return
     try:
@@ -501,7 +505,7 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
         return None
     pid = os.getpid()
     committed_posix: tuple[Path, str, str, PhysicalObjectId, str] | None = None
-    committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId, str, str] | None = None
+    committed_win32: tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, str, str] | None = None
     use_2pc = True
 
     def _on_posix_committed(c_dir: Path, c_key: str, r_key: str, r_phys: PhysicalObjectId, s_name: str) -> None:
@@ -525,10 +529,11 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
 
     def _on_win32_pending(
         c_dir: Path, r_phys: PhysicalObjectId, c_phys: PhysicalObjectId,
-        p_cid: PhysicalObjectId, c_key: str, r_key: str,
+        p_cid: PhysicalObjectId | None, c_key: str, r_key: str,
     ) -> None:
         del r_key
         _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
+        _PENDING_WIN32_EMPTY_ONLY.add(c_key)
         _mark_released_aliases_locked(c_key, win32=True)
         _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
 
