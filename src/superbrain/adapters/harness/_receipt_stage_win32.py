@@ -134,7 +134,9 @@ def _delete_tracked_empty_win32_dir(
                 if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
                     return False
                 names = _scan_allowed_regular_children(dir_pin, frozenset(), tracked_child_ids)
-                ids = _verify_scanned_children_pin(dir_pin, names, frozenset(), tracked_child_ids) if names else None
+                if names is None:
+                    return False
+                ids = _verify_scanned_children_pin(dir_pin, names, frozenset(), tracked_child_ids)
                 if ids is None:
                     return False
                 for cname, cphys in ids:
