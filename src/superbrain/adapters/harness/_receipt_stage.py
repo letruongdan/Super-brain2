@@ -75,6 +75,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _cleanup_posix_slot_locked,
     _commit_posix_registration_locked,
     _commit_win32_registration_locked,
+    _drop_win32_live_registration_locked,
     _has_exact_live_path,
     _lookup_stage_dir_locked,
     _resolve_release_target_locked,
@@ -520,10 +521,10 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
         c_dir: Path, r_phys: PhysicalObjectId, c_phys: PhysicalObjectId,
         p_cid: PhysicalObjectId | None, c_key: str, r_key: str,
     ) -> None:
-        del r_key
+        _mark_released_aliases_locked(c_key, win32=True)
+        _drop_win32_live_registration_locked(c_dir, c_key, r_key, r_phys)
         _PENDING_WIN32_EMPTY_ONLY.add(c_key)
         _PENDING_WIN32_CLEANUP[c_key] = (c_dir, r_phys, c_phys, p_cid, False)
-        _mark_released_aliases_locked(c_key, win32=True)
         _RELEASED_O9_WIN32_PARENT_LEAVES.add((r_phys, c_dir.name.casefold()))
 
     def _unwind_aborted() -> None:
@@ -532,9 +533,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                 _rollback_posix_registration_locked(*committed_posix)
             if committed_win32 is not None:
                 c_dir, r_phys, c_phys, p_cid, c_key, r_key = committed_win32
-                _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
                 rb_resolved = False
                 try:
+                    _rollback_win32_registration_locked(c_dir, c_key, r_key, r_phys)
                     rb_resolved = rollback_outer_win32_prepare_locked(
                         stage_root, committed_win32, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
                         revoke_pub_fn=_revoke_pub_owner_locked, delete_empty_fn=_delete_empty_stage_dir_for_rollback,

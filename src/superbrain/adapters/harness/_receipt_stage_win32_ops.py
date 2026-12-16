@@ -527,10 +527,10 @@ def prepare_win32_stage_dir_locked(
             on_committed(cand, root_phys, cand_phys, pub_cid, cand_key, raw_key)
             return cand
         except BaseException as exc:
-            if reg_attempted and on_rollback_registry is not None:
-                on_rollback_registry(cand, root_phys, cand_key, raw_key)
             resolved = False
             try:
+                if reg_attempted and on_rollback_registry is not None:
+                    on_rollback_registry(cand, root_phys, cand_key, raw_key)
                 try:
                     _close_sub()
                 except (BrainError, OSError):

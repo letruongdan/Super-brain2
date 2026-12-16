@@ -168,13 +168,13 @@ def _rollback_aliases_locked(
             _STAGE_WIN32_ALIAS_CASEFOLD.pop(alias.casefold(), None)
 
 
-def _rollback_win32_registration_locked(
+def _drop_win32_live_registration_locked(
     cand: Path,
     cand_key: str,
     raw_key: str,
     root_phys: PhysicalObjectId,
 ) -> None:
-    """Undo every Win32 in-memory registry write owned by ``cand`` for an aborted prepare."""
+    """Idempotently drop every Win32 live-registration entry owned by ``cand``."""
     if _has_exact_live_path(_LIVE_O9_STAGE_DIRS, cand):
         _LIVE_O9_STAGE_DIRS.discard(cand)
     if _has_exact_live_path(_LIVE_O9_STAGE_DIR_IDS, cand):
@@ -185,6 +185,16 @@ def _rollback_win32_registration_locked(
     if _same_stage_owner(_LIVE_O9_WIN32_PARENT_LEAVES.get(leaf_key), cand):
         _LIVE_O9_WIN32_PARENT_LEAVES.pop(leaf_key, None)
     _rollback_aliases_locked(cand_key, raw_key, win32=True, owner_cand=cand)
+
+
+def _rollback_win32_registration_locked(
+    cand: Path,
+    cand_key: str,
+    raw_key: str,
+    root_phys: PhysicalObjectId,
+) -> None:
+    """Undo every Win32 in-memory registry write owned by ``cand`` for an aborted prepare."""
+    _drop_win32_live_registration_locked(cand, cand_key, raw_key, root_phys)
 
 
 def _rollback_posix_registration_locked(

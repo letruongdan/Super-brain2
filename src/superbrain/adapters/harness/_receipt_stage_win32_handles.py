@@ -14,7 +14,6 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _parse_valid_pub_owner_bytes,
     _safe_stat_dir_phys,
     _stage_pinned_regular_file_impl,
-    _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_HANDLES
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
@@ -390,6 +389,23 @@ def _finalize_pub_handle(
     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
 
 
+def _rollback_adhoc_created_child(
+    canon_dir: Path, filename: str, staged_phys: PhysicalObjectId,
+    *, expected_dir_phys: PhysicalObjectId | None, open_pinned_fn: _OpenPinnedFn,
+) -> None:
+    if is_reparse_or_symlink(canon_dir) or not is_valid_non_symlink_dir(canon_dir):
+        return
+    try:
+        with open_pinned_fn(canon_dir) as dir_pin:
+            if not dir_pin.verify_path_matches(canon_dir):
+                return
+            if expected_dir_phys is not None and dir_pin.physical_id != expected_dir_phys:
+                return
+            dir_pin.delete_regular_child(filename, expected_physical_id=staged_phys)
+    except (BrainError, OSError):
+        return
+
+
 def _stage_adhoc_win32_file_locked(
     canon_dir: Path, filename: str, payload: bytes,
     *, use_win32: bool, open_pinned_fn: _OpenPinnedFn, allowed_names: frozenset[str],
@@ -440,47 +456,40 @@ def _stage_adhoc_win32_file_locked(
         return False
     if not check_scope:
         return True
-    cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
-    if pre_cand_phys is None:
-        if (
-            cur_cand is None or cur_root is None or cur_cand.is_link or cur_root.is_link or cur_root != pre_root_phys
-        ):
+    accepted = False
+    try:
+        cur_cand, cur_root = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+        if pre_cand_phys is None:
             if (
-                cur_root == pre_root_phys and cur_cand is not None and not cur_cand.is_link
-                and created_flag[0] and staged_phys is not None
+                cur_cand is None or cur_root is None or cur_cand.is_link
+                or cur_root.is_link or cur_root != pre_root_phys
             ):
-                _unlink_pinned_child_if_matches_impl(
-                    canon_dir, cur_cand, filename, staged_phys, open_pinned_fn=open_pinned_fn
-                )
-            return False
-        appeared_scope = True
-        try:
+                return False
             with open_pinned_fn(canon_dir.parent) as root_pin:
-                if root_pin.physical_id == cur_root and root_pin.verify_path_matches(canon_dir.parent):
-                    st, _ = _inspect_owner_marker_child(
-                        root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, cur_cand
-                    )
-                    appeared_scope = st != "missing"
-        except (BrainError, OSError):
-            appeared_scope = True
-        if appeared_scope:
-            if created_flag[0] and staged_phys is not None:
-                _unlink_pinned_child_if_matches_impl(
-                    canon_dir, cur_cand, filename, staged_phys, open_pinned_fn=open_pinned_fn
+                if root_pin.physical_id != cur_root or not root_pin.verify_path_matches(canon_dir.parent):
+                    return False
+                st, _ = _inspect_owner_marker_child(
+                    root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, cur_cand
                 )
-            return False
+                if st != "missing":
+                    return False
+            accepted = True
+            return True
+        assert pre_root_phys is not None
+        if scope_state == "valid" or created_flag[0]:
+            if (
+                cur_cand != pre_cand_phys or cur_root != pre_root_phys
+                or not _clear_empty_scope_marker_locked(
+                    canon_dir.parent, canon_dir.name, pre_cand_phys, pre_root_phys, open_pinned_fn
+                )
+            ):
+                return False
+        accepted = True
         return True
-    assert pre_root_phys is not None
-    if scope_state == "valid" or created_flag[0]:
-        if (
-            cur_cand != pre_cand_phys or cur_root != pre_root_phys
-            or not _clear_empty_scope_marker_locked(
-                canon_dir.parent, canon_dir.name, pre_cand_phys, pre_root_phys, open_pinned_fn
+    except (BrainError, OSError):
+        return False
+    finally:
+        if not accepted and created_flag[0] and staged_phys is not None:
+            _rollback_adhoc_created_child(
+                canon_dir, filename, staged_phys, expected_dir_phys=pre_cand_phys, open_pinned_fn=open_pinned_fn
             )
-        ):
-            if created_flag[0] and staged_phys is not None:
-                _unlink_pinned_child_if_matches_impl(
-                    canon_dir, pre_cand_phys, filename, staged_phys, open_pinned_fn=open_pinned_fn
-                )
-            return False
-    return True
