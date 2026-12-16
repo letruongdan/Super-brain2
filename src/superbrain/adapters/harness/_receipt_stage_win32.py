@@ -9,9 +9,11 @@ from typing import Any, Literal
 
 import superbrain.adapters.harness._scratch_win32 as sw_mod
 from superbrain.adapters.harness._receipt_stage_ops import (
+    _norm_stage_path,
     _OpenPinnedFn,
     _parse_valid_pub_owner_bytes,
 )
+from superbrain.adapters.harness._receipt_stage_registry import _WIN32_PUB_CLOSE_ATTEMPTED
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
     is_reparse_or_symlink,
@@ -123,14 +125,33 @@ def _safe_stat(path: Path) -> PhysicalObjectId | None:
         return None
 
 
-def _close_all(handles: list[int]) -> None:
+def _close_committed_children(handles: list[int]) -> bool:
+    all_closed = True
     while handles:
-        h = handles.pop()
-        if h:
-            try:
-                sw_mod.win_close_handle(h)
-            except (BrainError, OSError):
-                pass
+        h = handles[-1]
+        if not h:
+            handles.pop()
+            continue
+        try:
+            sw_mod.win_close_handle(h)
+        except (BrainError, OSError):
+            all_closed = False
+            break
+        handles.pop()
+    return all_closed
+
+
+def _close_remaining_handles(handles: list[int]) -> None:
+    while handles:
+        h = handles[-1]
+        if not h:
+            handles.pop()
+            continue
+        try:
+            sw_mod.win_close_handle(h)
+        except (BrainError, OSError):
+            pass
+        handles.pop()
 
 
 def _clear_marks(handles: list[int]) -> bool:
@@ -175,7 +196,9 @@ def reclaim_win32_stage_dir_2pc(
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None,
     revoke_pub: bool = True,
+    on_pub_closing: Callable[[], None] | None = None,
     on_pub_committed: Callable[[], None] | None = None,
+    on_pub_unmarked: Callable[[], None] | None = None,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir under kernel DACL freeze, preserving owner marker unless committed."""
     stat_fn = safe_stat_fn or _safe_stat
@@ -191,12 +214,18 @@ def reclaim_win32_stage_dir_2pc(
     marked_child_handles: list[int] = []
     pub_h = 0
     pub_mark_attempted = False
+    pub_close_entered = False
     pub_committed = False
     saved_dacl: tuple[Any, int] | None = None
+    dacl_restore_ok = True
     dir_h_ref = 0
     dir_mark_attempted = False
     dir_committed = False
     dir_deleted_ok = False
+
+    def _on_dacl_captured(captured: tuple[Any, int]) -> None:
+        nonlocal saved_dacl
+        saved_dacl = captured
 
     def _mark_pub_committed() -> None:
         nonlocal pub_committed
@@ -211,181 +240,230 @@ def reclaim_win32_stage_dir_2pc(
             return True
         if _clear_marks([pub_h]):
             pub_mark_attempted = False
+            if on_pub_unmarked is not None:
+                on_pub_unmarked()
+            elif on_pub_committed is None:
+                _WIN32_PUB_CLOSE_ATTEMPTED.discard(_norm_stage_path(entry))
             return True
         return False
 
     def _commit_close_pub() -> None:
-        nonlocal pub_h, pub_mark_attempted
+        nonlocal pub_h, pub_mark_attempted, pub_close_entered
         if pub_h:
             h = pub_h
-            sw_mod.win_close_handle(h)
-            pub_h = 0
-            pub_mark_attempted = False
-            _mark_pub_committed()
+            pub_close_entered = True
+            if on_pub_closing is not None:
+                on_pub_closing()
+            elif on_pub_committed is None:
+                _WIN32_PUB_CLOSE_ATTEMPTED.add(_norm_stage_path(entry))
+            closed_ok = False
+            try:
+                sw_mod.win_close_handle(h)
+                closed_ok = True
+                pub_h = 0
+                pub_mark_attempted = False
+            finally:
+                if closed_ok:
+                    _mark_pub_committed()
 
-    def _restore_dacl() -> None:
+    def _restore_dacl() -> bool:
         nonlocal saved_dacl
         if saved_dacl is not None and dir_h_ref:
             saved = saved_dacl
             if sw_mod.win_restore_dir_dacl(dir_h_ref, saved):
                 saved_dacl = None
+                return True
+            return False
+        return True
 
     def _rollback_empty_dir_mark() -> None:
         nonlocal dir_mark_attempted, dir_committed
         if dir_mark_attempted and dir_h_ref:
             if _clear_marks([dir_h_ref]):
                 dir_mark_attempted = False
+                dir_committed = False
             else:
                 dir_committed = True
 
     def _rollback_before_close() -> tuple[bool, bool]:
+        nonlocal pub_h, pub_mark_attempted
+        if pub_committed:
+            return False, False
         children_ok = _clear_marks(marked_child_handles) if marked_child_handles else True
         if children_ok:
             marked_child_handles.clear()
         pub_ok = _try_clear_pub_mark() if children_ok else False
         if not pub_ok and pub_mark_attempted and pub_h:
-            _commit_close_pub()
+            if pub_close_entered:
+                pub_h = 0
+                pub_mark_attempted = False
+            else:
+                _commit_close_pub()
         return children_ok, pub_ok
+
+    def _run_2pc_steps(dir_pin: PinnedScratchDir) -> Win32ReclaimOutcome:
+        nonlocal pub_h, pub_mark_attempted, saved_dacl, dir_mark_attempted, dir_deleted_ok
+        clean_ok, child_identities = _inspect_clean_stage_dir_pin(
+            root_pin, dir_pin, entry, entry_phys, allowed_names
+        )
+        if not clean_ok:
+            return "foreign_untouched"
+
+        expected_name_set: set[str] = set()
+        for child_name, expected_c_phys in child_identities:
+            expected_name_set.add(child_name)
+            status, ch = sw_mod.nt_open_relative(
+                dir_h_ref,
+                child_name,
+                desired_access=sw_mod.NT_DELETE_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN,
+                create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_PIN_DIR,
+            )
+            if status != 0 or not ch:
+                return "foreign_untouched" if status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
+            opened_child_handles.append(ch)
+            cid = sw_mod.win_physical_id_or_raise(ch, dir_pin.resolved_path / child_name)
+            if cid.is_link or cid.is_dir or cid != expected_c_phys:
+                return "foreign_untouched"
+
+        with os.scandir(dir_pin.resolved_path) as it:
+            if {e.name for e in it} != expected_name_set:
+                return "foreign_untouched"
+
+        if revoke_pub:
+            assert root_pin._win_handle is not None
+            pub_status, raw_pub_h = sw_mod.nt_open_relative(
+                root_pin._win_handle,
+                pub_name,
+                desired_access=sw_mod.NT_DELETE_ACCESS | sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN,
+                create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_READ_ONLY,
+            )
+            if pub_status != 0 or not raw_pub_h:
+                return "foreign_untouched" if pub_status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
+            pub_h = raw_pub_h
+            pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
+            if pub_cid.is_link or pub_cid.is_dir or (expected_pub_cid is not None and pub_cid != expected_pub_cid):
+                return "foreign_untouched"
+            pub_bytes = sw_mod.win_read_handle_bytes(pub_h, max_bytes=512)
+            pid_val = parse_pub_bytes_fn(
+                pub_bytes,
+                entry_phys.token(),
+                root_pin.physical_id.token(),
+                entry.name,
+            )
+            if pid_val is None:
+                return "foreign_untouched"
+            if check_dead_pid and pid_val != os.getpid() and pid_is_alive_fn(pid_val):
+                return "alive_owner"
+            pub_mark_attempted = True
+            if not sw_mod.win_mark_delete_on_close(pub_h):
+                pub_mark_attempted = False
+                return "transient_untouched"
+
+        for ch in opened_child_handles:
+            marked_child_handles.append(ch)
+            if not sw_mod.win_mark_delete_on_close(ch):
+                marked_child_handles.pop()
+                children_ok, pub_ok = _rollback_before_close()
+                if children_ok and pub_ok and not pub_committed:
+                    return "transient_untouched"
+                return "partial_failed"
+
+        if not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
+            children_ok, pub_ok = _rollback_before_close()
+            if children_ok and pub_ok and not pub_committed:
+                return "transient_untouched"
+            return "partial_failed"
+
+        saved_dacl = sw_mod.win_freeze_dir_membership(dir_h_ref, on_captured=_on_dacl_captured)
+        if saved_dacl is None:
+            children_ok, pub_ok = _rollback_before_close()
+            if children_ok and pub_ok and not pub_committed:
+                return "transient_untouched"
+            return "partial_failed"
+
+        with os.scandir(dir_pin.resolved_path) as it:
+            if {e.name for e in it} != expected_name_set:
+                children_ok, pub_ok = _rollback_before_close()
+                if children_ok and pub_ok and not pub_committed:
+                    return "foreign_untouched"
+                return "partial_failed"
+
+        if not opened_child_handles:
+            use_patched_del = type(dir_pin).delete_empty_pinned_dir is not _DEFAULT_PIN_DELETE_EMPTY_DIR
+            dir_mark_attempted = True
+            try:
+                ok = (
+                    dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys)
+                    if use_patched_del
+                    else sw_mod.win_mark_delete_on_close(dir_h_ref)
+                )
+            except BaseException:
+                _rollback_empty_dir_mark()
+                raise
+            if not ok:
+                _rollback_empty_dir_mark()
+                if dir_committed:
+                    return "partial_failed"
+                if not _try_clear_pub_mark():
+                    _commit_close_pub()
+                    return "partial_failed"
+                with os.scandir(dir_pin.resolved_path) as it:
+                    return "foreign_untouched" if any(True for _ in it) else "transient_untouched"
+            try:
+                _commit_close_pub()
+            except BaseException:
+                _rollback_empty_dir_mark()
+                raise
+            dir_deleted_ok = True
+            if on_pub_closing is None and on_pub_committed is None:
+                _WIN32_PUB_CLOSE_ATTEMPTED.discard(_norm_stage_path(entry))
+            return "deleted"
+
+        _commit_close_pub()
+        if not _close_committed_children(opened_child_handles):
+            return "partial_failed"
+        marked_child_handles.clear()
+        if dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys):
+            dir_deleted_ok = True
+            if on_pub_closing is None and on_pub_committed is None:
+                _WIN32_PUB_CLOSE_ATTEMPTED.discard(_norm_stage_path(entry))
+            return "deleted"
+        return "partial_failed"
 
     try:
         with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
             if dir_pin._win_handle is None:
                 return "transient_untouched"
             dir_h_ref = dir_pin._win_handle
+            outcome: Win32ReclaimOutcome = "transient_untouched"
             try:
-                clean_ok, child_identities = _inspect_clean_stage_dir_pin(
-                    root_pin, dir_pin, entry, entry_phys, allowed_names
-                )
-                if not clean_ok:
-                    return "foreign_untouched"
-
-                expected_name_set: set[str] = set()
-                for child_name, expected_c_phys in child_identities:
-                    expected_name_set.add(child_name)
-                    status, ch = sw_mod.nt_open_relative(
-                        dir_h_ref,
-                        child_name,
-                        desired_access=sw_mod.NT_DELETE_ACCESS,
-                        create_disposition=sw_mod.NT_FILE_OPEN,
-                        create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
-                        share_access=sw_mod.FILE_SHARE_PIN_DIR,
-                    )
-                    if status != 0 or not ch:
-                        return "foreign_untouched" if status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
-                    opened_child_handles.append(ch)
-                    cid = sw_mod.win_physical_id_or_raise(ch, dir_pin.resolved_path / child_name)
-                    if cid.is_link or cid.is_dir or cid != expected_c_phys:
-                        return "foreign_untouched"
-
-                with os.scandir(dir_pin.resolved_path) as it:
-                    if {e.name for e in it} != expected_name_set:
-                        return "foreign_untouched"
-
-                if revoke_pub:
-                    pub_status, raw_pub_h = sw_mod.nt_open_relative(
-                        root_pin._win_handle,
-                        pub_name,
-                        desired_access=sw_mod.NT_DELETE_ACCESS | sw_mod.NT_READ_ATTR_ACCESS,
-                        create_disposition=sw_mod.NT_FILE_OPEN,
-                        create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
-                        share_access=sw_mod.FILE_SHARE_READ_ONLY,
-                    )
-                    if pub_status != 0 or not raw_pub_h:
-                        return (
-                            "foreign_untouched" if pub_status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
-                        )
-                    pub_h = raw_pub_h
-                    pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
-                    if (
-                        pub_cid.is_link
-                        or pub_cid.is_dir
-                        or (expected_pub_cid is not None and pub_cid != expected_pub_cid)
-                    ):
-                        return "foreign_untouched"
-                    pub_bytes = sw_mod.win_read_handle_bytes(pub_h, max_bytes=512)
-                    pid_val = parse_pub_bytes_fn(
-                        pub_bytes,
-                        entry_phys.token(),
-                        root_pin.physical_id.token(),
-                        entry.name,
-                    )
-                    if pid_val is None:
-                        return "foreign_untouched"
-                    if check_dead_pid and pid_val != os.getpid() and pid_is_alive_fn(pid_val):
-                        return "alive_owner"
-                    pub_mark_attempted = True
-                    if not sw_mod.win_mark_delete_on_close(pub_h):
-                        pub_mark_attempted = False
-                        return "transient_untouched"
-
-                for ch in opened_child_handles:
-                    marked_child_handles.append(ch)
-                    if not sw_mod.win_mark_delete_on_close(ch):
-                        marked_child_handles.pop()
-                        children_ok, pub_ok = _rollback_before_close()
-                        if children_ok and pub_ok and not pub_committed:
-                            return "transient_untouched"
-                        return "partial_failed"
-
-                saved_dacl = sw_mod.win_freeze_dir_membership(dir_h_ref)
-                if saved_dacl is None:
-                    children_ok, pub_ok = _rollback_before_close()
-                    return "transient_untouched" if (children_ok and pub_ok and not pub_committed) else "partial_failed"
-
-                with os.scandir(dir_pin.resolved_path) as it:
-                    if {e.name for e in it} != expected_name_set:
-                        children_ok, pub_ok = _rollback_before_close()
-                        return (
-                            "foreign_untouched" if (children_ok and pub_ok and not pub_committed) else "partial_failed"
-                        )
-
-                if not opened_child_handles:
-                    use_patched_del = type(dir_pin).delete_empty_pinned_dir is not _DEFAULT_PIN_DELETE_EMPTY_DIR
-                    dir_mark_attempted = True
-                    try:
-                        ok = (
-                            dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys)
-                            if use_patched_del
-                            else sw_mod.win_mark_delete_on_close(dir_h_ref)
-                        )
-                    except BaseException:
-                        _rollback_empty_dir_mark()
-                        raise
-                    if not ok:
-                        _rollback_empty_dir_mark()
-                        if dir_committed:
-                            _commit_close_pub()
-                            return "partial_failed"
-                        if not _try_clear_pub_mark():
-                            _commit_close_pub()
-                            return "partial_failed"
-                        with os.scandir(dir_pin.resolved_path) as it:
-                            return "foreign_untouched" if any(True for _ in it) else "transient_untouched"
-                    try:
-                        _commit_close_pub()
-                    except BaseException:
-                        _rollback_empty_dir_mark()
-                        raise
-                    dir_deleted_ok = True
-                    return "deleted"
-
-                _commit_close_pub()
-                _close_all(opened_child_handles)
-                marked_child_handles.clear()
-                if dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys):
-                    dir_deleted_ok = True
-                    return "deleted"
-                return "partial_failed"
+                outcome = _run_2pc_steps(dir_pin)
             finally:
                 if not dir_deleted_ok:
                     if dir_mark_attempted:
                         _rollback_empty_dir_mark()
                     if not dir_committed:
-                        _restore_dacl()
+                        dacl_ok = (
+                            _restore_dacl()
+                            if saved_dacl is not None
+                            else sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref)
+                        )
+                        if not dacl_ok:
+                            dacl_restore_ok = False
+                            outcome = "partial_failed"
+                        if pub_h and pub_mark_attempted and not _try_clear_pub_mark():
+                            _commit_close_pub()
+                    elif pub_h:
+                        _commit_close_pub()
                 dir_h_ref = 0
+            return outcome
     except (BrainError, OSError):
         children_ok, pub_ok = _rollback_before_close()
-        if dir_committed or pub_committed:
+        if dir_committed or pub_committed or not dacl_restore_ok:
             return "partial_failed"
         return "transient_untouched" if (children_ok and pub_ok) else "partial_failed"
     except BaseException:
@@ -393,7 +471,7 @@ def reclaim_win32_stage_dir_2pc(
         raise
     finally:
         if pub_h:
-            _close_all([pub_h])
-        _close_all(opened_child_handles)
+            _close_remaining_handles([pub_h])
+        _close_remaining_handles(opened_child_handles)
 
 

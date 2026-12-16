@@ -12,7 +12,9 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _OpenPinnedFn,
     _release_posix_slot_files_impl,
     _safe_stat_dir_phys,
+    _stage_pinned_regular_file_impl,
     _try_canonical_stage_path,
+    _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.ports.os import PhysicalObjectId
 
@@ -33,6 +35,7 @@ _RELEASED_O9_WIN32_PARENT_LEAVES: set[tuple[PhysicalObjectId, str]] = set()
 _RELEASED_O9_WIN32_CASEFOLD: set[str] = set()
 _LIVE_O9_POSIX_ROOT_SLOTS: dict[tuple[PhysicalObjectId, str], Path] = {}
 _RELEASED_O9_POSIX_ROOT_SLOTS: set[tuple[PhysicalObjectId, str]] = set()
+_WIN32_PUB_CLOSE_ATTEMPTED: set[str] = set()
 
 
 def _cleanup_posix_slot_locked(
@@ -59,6 +62,57 @@ def _cleanup_posix_slot_locked(
             _PENDING_POSIX_CLEANUP[stage_key] = (*eff_slot, dict(remaining))
         else:
             _PENDING_POSIX_CLEANUP.pop(stage_key, None)
+
+
+def _stage_registered_runtime_file_impl_locked(
+    stage_dir: Path, filename: str, payload: bytes, *, target: Path, expected_parent: Path,
+    expected_parent_phys: PhysicalObjectId, track_name: str,
+    slot_info: tuple[Path, PhysicalObjectId, str] | None,
+    use_win32: bool, allowed_names: frozenset[str], open_pinned_fn: _OpenPinnedFn,
+) -> Path | None:
+    """Stage an allowlisted runtime file under ``_STAGE_LOCK`` with parent binding and release-overlap cleanup."""
+    del filename
+    existing_phys = _LIVE_O9_STAGED_FILES.get(stage_dir, {}).get(track_name)
+    created_in_call: PhysicalObjectId | None = None
+
+    def _on_created(created_phys: PhysicalObjectId) -> None:
+        nonlocal created_in_call
+        created_in_call = created_phys
+        _LIVE_O9_STAGED_FILES.setdefault(stage_dir, {})[track_name] = created_phys
+
+    def _on_reclaimed() -> None:
+        nonlocal created_in_call
+        created_in_call = None
+        tracked = _LIVE_O9_STAGED_FILES.get(stage_dir)
+        if tracked is not None:
+            tracked.pop(track_name, None)
+
+    stage_key = _norm_stage_path(stage_dir)
+    ok, result_phys = False, None
+    try:
+        ok, result_phys = _stage_pinned_regular_file_impl(
+            target, payload, expected_parent_phys=expected_parent_phys, expected_existing_phys=existing_phys,
+            require_exclusive_new=(existing_phys is None), on_created=_on_created, on_reclaimed=_on_reclaimed,
+        )
+    finally:
+        if stage_key in _RELEASED_O9_STAGE_PATHS:
+            live_files = _LIVE_O9_STAGED_FILES.pop(stage_dir, None) or {}
+            pending_files: dict[str, PhysicalObjectId] = {}
+            del_phys = result_phys if ok and result_phys is not None else created_in_call
+            if del_phys is not None:
+                pending_files[track_name] = del_phys
+            for k, v in live_files.items():
+                pending_files.setdefault(k, v)
+            if not use_win32:
+                _cleanup_posix_slot_locked(
+                    stage_key, slot_info, pending_files,
+                    allowed_names=allowed_names, open_pinned_fn=open_pinned_fn,
+                )
+            elif del_phys is not None:
+                _unlink_pinned_child_if_matches_impl(
+                    expected_parent, expected_parent_phys, track_name, del_phys, open_pinned_fn=open_pinned_fn
+                )
+    return None if stage_key in _RELEASED_O9_STAGE_PATHS else (target if ok else None)
 
 
 def _has_exact_live_path(paths: set[Path] | dict[Path, Any], canon_dir: Path) -> bool:
