@@ -18,7 +18,7 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _persist_foreign_marker_impl,
     _pin_empty_cand_matches_impl,
     _revoke_pub_owner_impl,
-    _stage_pinned_regular_file_impl,
+    _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.adapters.harness._receipt_stage_ops import (
     _close_exclusive_stage_subdir_handle as _close_exclusive_stage_subdir_handle,
@@ -91,13 +91,14 @@ from superbrain.adapters.harness._receipt_stage_registry import (
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _clear_empty_scope_marker_locked,
     _drain_pending_win32_handles,
+    _stage_adhoc_win32_file_locked,
+    sweep_orphan_win32_reclaim_markers_locked,
 )
 from superbrain.adapters.harness._receipt_stage_win32_ops import (
     prepare_win32_stage_dir_locked,
     prune_win32_entry_locked,
     release_win32_stage_dir_locked,
     rollback_outer_win32_prepare_locked,
-    sweep_orphan_win32_reclaim_markers_locked,
 )
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
@@ -161,14 +162,24 @@ def _stage_live_win32_file_locked(stage_dir: Path, filename: str, payload: bytes
     expected_root_phys, expected_cand_phys, _ = _LIVE_O9_STAGE_DIR_IDS[canon_dir]
     if not is_valid_non_symlink_dir(canon_dir.parent) or _safe_stat_dir_phys(canon_dir.parent) != expected_root_phys:
         return None
-    if not _clear_empty_scope_marker_locked(
-        canon_dir.parent, canon_dir.name, expected_cand_phys, expected_root_phys, open_pinned_scratch_dir
-    ):
-        return None
-    return _stage_registered_runtime_file_locked(
+    was_tracked = filename in (_LIVE_O9_STAGED_FILES.get(canon_dir) or {})
+    staged = _stage_registered_runtime_file_locked(
         canon_dir, filename, payload, target=canon_dir / filename, expected_parent=canon_dir,
         expected_parent_phys=expected_cand_phys, track_name=filename,
     )
+    if staged is None:
+        return None
+    if not _clear_empty_scope_marker_locked(
+        canon_dir.parent, canon_dir.name, expected_cand_phys, expected_root_phys, open_pinned_scratch_dir
+    ):
+        tracked = _LIVE_O9_STAGED_FILES.get(canon_dir)
+        staged_phys = tracked.pop(filename, None) if tracked is not None and not was_tracked else None
+        if not was_tracked and staged_phys is not None:
+            _unlink_pinned_child_if_matches_impl(
+                canon_dir, expected_cand_phys, filename, staged_phys, open_pinned_fn=open_pinned_scratch_dir
+            )
+        return None
+    return staged
 
 
 def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Path | None:
@@ -189,20 +200,11 @@ def stage_o9_runtime_file(stage_dir: Path, filename: str, payload: bytes) -> Pat
             )
         if kind == "live_win32":
             return _stage_live_win32_file_locked(canon_dir, filename, payload)
-        target = canon_dir / filename
-        ok, _ = _stage_pinned_regular_file_impl(target, payload)
-        return target if ok else None
-
-
-def _clear_adhoc_empty_scope_locked(canon_dir: Path, filename: str) -> bool:
-    if not USE_WIN32_HANDLES or filename not in _ALLOWED_STAGE_CHILD_NAMES:
-        return True
-    cand_phys, root_phys = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
-    if cand_phys is None or root_phys is None or cand_phys.is_link or root_phys.is_link:
-        return True
-    return _clear_empty_scope_marker_locked(
-        canon_dir.parent, canon_dir.name, cand_phys, root_phys, open_pinned_scratch_dir
-    )
+        ok = _stage_adhoc_win32_file_locked(
+            canon_dir, filename, payload, use_win32=USE_WIN32_HANDLES,
+            open_pinned_fn=open_pinned_scratch_dir, allowed_names=_ALLOWED_STAGE_CHILD_NAMES,
+        )
+        return (canon_dir / filename) if ok else None
 
 
 def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
@@ -213,10 +215,10 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
             return False
         if kind == "live_win32":
             return _stage_live_win32_file_locked(canon_dir, target_path.name, payload) is not None
-        if not _clear_adhoc_empty_scope_locked(canon_dir, target_path.name):
-            return False
-        ok, _ = _stage_pinned_regular_file_impl(canon_dir / target_path.name, payload)
-        return ok
+        return _stage_adhoc_win32_file_locked(
+            canon_dir, target_path.name, payload, use_win32=USE_WIN32_HANDLES,
+            open_pinned_fn=open_pinned_scratch_dir, allowed_names=_ALLOWED_STAGE_CHILD_NAMES,
+        )
 
 
 def _persist_foreign_marker_locked(
@@ -360,10 +362,10 @@ def release_o9_stage_dir(stage_dir: Path) -> None:
             frozenset() if canon_key in _PENDING_WIN32_EMPTY_ONLY else _ALLOWED_STAGE_CHILD_NAMES,
             _PENDING_WIN32_CLEANUP, use_2pc=_uses_default_win32_reclaim_hooks(),
             open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
-            delete_outcome_fn=_delete_pinned_stage_dir_outcome,
-            record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
-            delete_empty_fn=_delete_empty_stage_dir_for_rollback,
+            delete_outcome_fn=_delete_pinned_stage_dir_outcome, record_foreign_fn=_record_foreign_stage_path_locked,
+            pid_is_alive_fn=pid_is_alive_os, safe_stat_fn=_safe_stat_dir_phys,
+            empty_only_keys=_PENDING_WIN32_EMPTY_ONLY, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
+            honor_empty_scope=(pend_w is not None),
         )
 
 
@@ -385,12 +387,11 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             continue
         if not release_win32_stage_dir_locked(
             p_entry[0], p_key, p_entry, _pub_owner_marker_name(p_entry[0].name),
-            frozenset() if p_key in _PENDING_WIN32_EMPTY_ONLY else _ALLOWED_STAGE_CHILD_NAMES,
-            _PENDING_WIN32_CLEANUP, use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir,
-            revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
-            record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
-            safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin, empty_only_keys=_PENDING_WIN32_EMPTY_ONLY,
-            delete_empty_fn=_delete_empty_stage_dir_for_rollback,
+            frozenset() if p_key in _PENDING_WIN32_EMPTY_ONLY else _ALLOWED_STAGE_CHILD_NAMES, _PENDING_WIN32_CLEANUP,
+            use_2pc=use_2pc, open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
+            delete_outcome_fn=_delete_pinned_stage_dir_outcome, record_foreign_fn=_record_foreign_stage_path_locked,
+            pid_is_alive_fn=pid_is_alive_os, safe_stat_fn=_safe_stat_dir_phys, pinned_root=root_pin,
+            empty_only_keys=_PENDING_WIN32_EMPTY_ONLY, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
         ):
             return
     try:
@@ -567,9 +568,9 @@ def prepare_exclusive_o9_stage_dir(stage_root: Path) -> Path | None:
                         cand, cand_key, root_pin, raw_key=raw_key, root_phys=root_phys, leaf=leaf, win32=True
                     ):
                         result = prepare_win32_stage_dir_locked(
-                            stage_root, root_pin, cand, cand_key, raw_key, pid,
+                            stage_root, root_pin, cand, cand_key, raw_key, pid, use_2pc=use_2pc,
                             close_sub_fn=_close_exclusive_stage_subdir_handle,
-                            pin_empty_cand_fn=_pin_empty_cand_matches_locked, use_2pc=use_2pc,
+                            pin_empty_cand_fn=_pin_empty_cand_matches_locked,
                             open_pinned_fn=open_pinned_scratch_dir, revoke_pub_fn=_revoke_pub_owner_locked,
                             delete_empty_fn=_delete_empty_stage_dir_for_rollback, pid_is_alive_fn=pid_is_alive_os,
                             record_foreign_fn=_record_foreign_stage_path_locked, on_committed=_on_win32_committed,

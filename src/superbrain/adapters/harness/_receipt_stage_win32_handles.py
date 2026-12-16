@@ -12,11 +12,16 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _entry_name_hash,
     _OpenPinnedFn,
     _parse_valid_pub_owner_bytes,
+    _safe_stat_dir_phys,
+    _stage_pinned_regular_file_impl,
+    _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_HANDLES
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
+
+_PendingEntry = tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, bool]
 
 
 def _reclaim_owner_marker_name(entry_name: str) -> str:
@@ -27,29 +32,33 @@ def _empty_scope_marker_name(entry_name: str) -> str:
     return f".stage-empty-{_entry_name_hash(entry_name)}.scope"
 
 
-def _handle_probe_state(h: int, path: Path, expected_cid: PhysicalObjectId) -> Literal["match", "mismatch", "error"]:
+def _handle_probe_state(
+    h: int, path: Path, expected_cid: PhysicalObjectId | None
+) -> Literal["match", "mismatch", "error"]:
     if not sw_mod.win_handle_is_valid(h):
         return "mismatch"
+    if expected_cid is None:
+        return "match"
     try:
         return "match" if sw_mod.win_physical_id_or_raise(h, path) == expected_cid else "mismatch"
     except (BrainError, OSError):
         return "error"
 
 
-def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId) -> bool:
+def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> bool:
     return _handle_probe_state(h, path, expected_cid) == "match"
 
 
 def _queue_pending_win32_handle(
-    h: int, path: Path, expected_cid: PhysicalObjectId, *, pub_marked: bool = False
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False
 ) -> None:
     """Retain an open/unverified native Win32 handle for deferred cleanup if still kernel-valid."""
     if h <= 0 or not sw_mod.win_handle_is_valid(h):
         return
     for idx, (cur_h, cur_path, cur_cid, cur_marked) in enumerate(_PENDING_WIN32_HANDLES):
         if cur_h == h:
-            if pub_marked and not cur_marked:
-                _PENDING_WIN32_HANDLES[idx] = (cur_h, cur_path, cur_cid, True)
+            new_cid = expected_cid if cur_cid is None else cur_cid
+            _PENDING_WIN32_HANDLES[idx] = (cur_h, cur_path, new_cid, cur_marked or pub_marked)
             return
     _PENDING_WIN32_HANDLES.append((h, path, expected_cid, pub_marked))
 
@@ -60,41 +69,44 @@ def _drain_pending_win32_handles() -> None:
         return
     snapshot = list(_PENDING_WIN32_HANDLES)
     _PENDING_WIN32_HANDLES.clear()
-    remaining: list[tuple[int, Path, PhysicalObjectId, bool]] = []
+    remaining: list[tuple[int, Path, PhysicalObjectId | None, bool]] = []
     idx = 0
     try:
         while idx < len(snapshot):
             h, path, cid, pub_marked = snapshot[idx]
-            idx += 1
             probe = _handle_probe_state(h, path, cid)
             if probe == "mismatch":
+                idx += 1
                 continue
             if probe == "error":
                 if sw_mod.win_handle_is_valid(h):
                     remaining.append((h, path, cid, pub_marked))
+                idx += 1
                 continue
             if pub_marked:
                 try:
-                    if not sw_mod.win_clear_delete_on_close(h):
-                        if sw_mod.win_handle_is_valid(h):
-                            remaining.append((h, path, cid, True))
-                        continue
+                    cleared = bool(sw_mod.win_clear_delete_on_close(h))
                 except (BrainError, OSError):
                     if sw_mod.win_handle_is_valid(h):
                         remaining.append((h, path, cid, True))
+                    idx += 1
                     continue
-                except BaseException:
+                if not cleared:
                     if sw_mod.win_handle_is_valid(h):
                         remaining.append((h, path, cid, True))
-                    raise
+                    idx += 1
+                    continue
+                snapshot[idx] = (h, path, cid, False)
             try:
                 sw_mod.win_close_handle(h)
+                idx += 1
             except (BrainError, OSError):
                 if sw_mod.win_handle_is_valid(h) and _handle_probe_state(h, path, cid) != "mismatch":
                     remaining.append((h, path, cid, False))
+                idx += 1
             except BaseException:
-                if sw_mod.win_handle_is_valid(h) and _handle_probe_state(h, path, cid) != "mismatch":
-                    remaining.append((h, path, cid, False))
+                if not sw_mod.win_handle_is_valid(h) or _handle_probe_state(h, path, cid) == "mismatch":
+                    idx += 1
                 raise
     finally:
         if idx < len(snapshot):
@@ -113,12 +125,12 @@ def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | 
         try:
             sw_mod.win_close_handle(h)
         except (BrainError, OSError):
-            if expected_cid is not None and _handle_probe_state(h, path, expected_cid) != "mismatch":
+            if _handle_probe_state(h, path, expected_cid) != "mismatch":
                 handles.append((h, path, expected_cid, True))
             all_closed = False
             break
         except BaseException:
-            if expected_cid is not None and _handle_probe_state(h, path, expected_cid) != "mismatch":
+            if _handle_probe_state(h, path, expected_cid) != "mismatch":
                 handles.append((h, path, expected_cid, True))
             raise
     return all_closed
@@ -126,7 +138,16 @@ def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | 
 
 def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> None:
     if expected_cid is None:
-        return
+        if not sw_mod.win_handle_is_valid(h):
+            return
+        try:
+            expected_cid = sw_mod.win_physical_id_or_raise(h, path)
+        except (BrainError, OSError):
+            pass
+        except BaseException:
+            if sw_mod.win_handle_is_valid(h):
+                _queue_pending_win32_handle(h, path, None, pub_marked=False)
+            raise
     probe = _handle_probe_state(h, path, expected_cid)
     if probe == "mismatch":
         return
@@ -174,7 +195,7 @@ def _inspect_regular_safe(root_pin: PinnedScratchDir, name: str) -> tuple[str, P
 
 def _inspect_owner_marker_child(
     root_pin: PinnedScratchDir, marker_name: str, entry_name: str, expected_phys: PhysicalObjectId,
-    *, pid_is_alive_fn: Callable[[int], bool] | None = None,
+    *, pid_is_alive_fn: Callable[[int], bool] | None = None, ignore_own_pid: bool = True,
 ) -> tuple[Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None]:
     m_path = root_pin.resolved_path / marker_name
     m_state, m_cid = _inspect_regular_safe(root_pin, marker_name)
@@ -194,13 +215,47 @@ def _inspect_owner_marker_child(
     )
     if pid_val is None:
         return "foreign", None
-    if pid_is_alive_fn is not None and pid_val != os.getpid():
+    if pid_is_alive_fn is not None and (not ignore_own_pid or pid_val != os.getpid()):
         try:
             if pid_is_alive_fn(pid_val):
                 return "alive", None
         except (OverflowError, ValueError):
             return "foreign", None
     return "valid", m_cid
+
+
+def _owner_markers_defer_foreign(
+    root_pin: PinnedScratchDir, pub_name: str, entry_name: str, entry_phys: PhysicalObjectId,
+    pid_is_alive_fn: Callable[[int], bool], *, ignore_own_pid: bool = False,
+) -> bool:
+    p_st, _ = _inspect_owner_marker_child(
+        root_pin, pub_name, entry_name, entry_phys,
+        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
+    )
+    if p_st in {"alive", "error"}:
+        return True
+    r_st, _ = _inspect_owner_marker_child(
+        root_pin, _reclaim_owner_marker_name(entry_name), entry_name, entry_phys,
+        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
+    )
+    return r_st in {"alive", "error"}
+
+
+def _inspect_pub_for_rollback(
+    root_pin: PinnedScratchDir, pub_name: str, entry_name: str,
+    entry_phys: PhysicalObjectId, pid_is_alive_fn: Callable[[int], bool],
+) -> tuple[PhysicalObjectId | None, bool, bool]:
+    p_status, disk_pub_cid = _inspect_owner_marker_child(
+        root_pin, pub_name, entry_name, entry_phys,
+        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=True,
+    )
+    if p_status == "valid" and disk_pub_cid is not None:
+        return disk_pub_cid, False, False
+    if p_status in {"error", "alive"}:
+        return None, True, False
+    if p_status == "foreign":
+        return None, False, True
+    return None, False, False
 
 
 def _cleanup_matching_marker(
@@ -230,3 +285,101 @@ def _clear_empty_scope_marker_locked(
             return res in {"deleted", "missing"}
     except (BrainError, OSError):
         return False
+
+
+def sweep_orphan_win32_reclaim_markers_locked(
+    entries: list[Path], root_pin: PinnedScratchDir, live_dirs: set[Path],
+    pending_cleanup: dict[str, _PendingEntry], pid_is_alive_fn: Callable[[int], bool],
+) -> None:
+    """Remove verified dead/own orphan ``.stage-reclaim-*.owner`` and ``.stage-empty-*.scope`` markers."""
+    active_hashes = (
+        {_entry_name_hash(e.name) for e in entries}
+        | {_entry_name_hash(p.name) for p in live_dirs}
+        | {_entry_name_hash(v[0].name) for v in pending_cleanup.values() if v[1] == root_pin.physical_id}
+    )
+    root_token = root_pin.physical_id.token()
+    for entry in entries:
+        name = entry.name
+        if name.startswith(".stage-reclaim-") and name.endswith(".owner"):
+            marker_hash = name.removeprefix(".stage-reclaim-").removesuffix(".owner")
+        elif name.startswith(".stage-empty-") and name.endswith(".scope"):
+            marker_hash = name.removeprefix(".stage-empty-").removesuffix(".scope")
+        else:
+            continue
+        if len(marker_hash) != 32 or marker_hash in active_hashes or not all(
+            ch in "0123456789abcdef" for ch in marker_hash
+        ):
+            continue
+        r_state, r_cid = _inspect_regular_safe(root_pin, name)
+        if r_state != "valid" or r_cid is None:
+            continue
+        try:
+            read_cid, raw_bytes = root_pin.read_regular_child_verified(name, root_pin.resolved_path / name)
+            if read_cid != r_cid:
+                continue
+            lines = raw_bytes.decode("utf-8").splitlines()
+            if len(lines) != 4 or lines[2] != root_token or lines[3] != marker_hash:
+                continue
+            pid_val = int(lines[0])
+            if pid_val <= 0 or (pid_val != os.getpid() and pid_is_alive_fn(pid_val)):
+                continue
+            root_pin.delete_regular_child(name, expected_physical_id=r_cid)
+        except (BrainError, OSError, UnicodeDecodeError, ValueError):
+            continue
+
+
+def _adhoc_empty_scope_locked(
+    canon_dir: Path, *, use_win32: bool, open_pinned_fn: _OpenPinnedFn, clear: bool = False,
+) -> Literal["valid", "missing", "block", "cleared"]:
+    if not use_win32:
+        return "cleared" if clear else "missing"
+    cand_phys, root_phys = _safe_stat_dir_phys(canon_dir), _safe_stat_dir_phys(canon_dir.parent)
+    if cand_phys is None or root_phys is None or cand_phys.is_link or root_phys.is_link:
+        return "cleared" if clear else "missing"
+    if not is_valid_non_symlink_dir(canon_dir.parent):
+        return "block"
+    if clear:
+        ok = _clear_empty_scope_marker_locked(
+            canon_dir.parent, canon_dir.name, cand_phys, root_phys, open_pinned_fn
+        )
+        return "cleared" if ok else "block"
+    try:
+        with open_pinned_fn(canon_dir.parent) as root_pin:
+            if root_pin.physical_id != root_phys or not root_pin.verify_path_matches(canon_dir.parent):
+                return "block"
+            st, _ = _inspect_owner_marker_child(
+                root_pin, _empty_scope_marker_name(canon_dir.name), canon_dir.name, cand_phys
+            )
+            return "valid" if st == "valid" else ("missing" if st == "missing" else "block")
+    except (BrainError, OSError):
+        return "block"
+
+
+def _stage_adhoc_win32_file_locked(
+    canon_dir: Path, filename: str, payload: bytes,
+    *, use_win32: bool, open_pinned_fn: _OpenPinnedFn, allowed_names: frozenset[str],
+) -> bool:
+    scope_state = (
+        _adhoc_empty_scope_locked(canon_dir, use_win32=use_win32, open_pinned_fn=open_pinned_fn)
+        if filename in allowed_names
+        else "missing"
+    )
+    if scope_state == "block":
+        return False
+    created_cand: list[PhysicalObjectId | None] = []
+    ok, staged_phys = _stage_pinned_regular_file_impl(
+        canon_dir / filename, payload, require_exclusive_new=(scope_state == "valid"),
+        on_created=lambda _p: created_cand.append(_safe_stat_dir_phys(canon_dir)),
+        on_reclaimed=created_cand.clear,
+    )
+    if not ok:
+        return False
+    if filename in allowed_names and _adhoc_empty_scope_locked(
+        canon_dir, use_win32=use_win32, open_pinned_fn=open_pinned_fn, clear=True
+    ) != "cleared":
+        if created_cand and staged_phys is not None and created_cand[0] is not None:
+            _unlink_pinned_child_if_matches_impl(
+                canon_dir, created_cand[0], filename, staged_phys, open_pinned_fn=open_pinned_fn
+            )
+        return False
+    return True

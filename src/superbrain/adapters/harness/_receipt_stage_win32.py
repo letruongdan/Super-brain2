@@ -322,6 +322,10 @@ def reclaim_win32_stage_dir_2pc(
             and root_pin.verify_path_matches(entry.parent)
         )
 
+    def _foreign_unless_reclaim_blocks() -> Win32ReclaimOutcome:
+        r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+        return _RECLAIM_ERR_MAP[r_status] if r_status in _RECLAIM_ERR_MAP else "foreign_untouched"
+
     def _verify_owner_before_dir_open() -> Win32ReclaimOutcome | None:
         nonlocal pub_h, pub_cid_ref, pid_val, owner_verified, reclaim_cid
         if not revoke_pub:
@@ -344,14 +348,14 @@ def reclaim_win32_stage_dir_2pc(
             pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
             pub_cid_ref = pub_cid
             if pub_cid.is_link or pub_cid.is_dir or (expected_pub_cid is not None and pub_cid != expected_pub_cid):
-                return "foreign_untouched"
+                return _foreign_unless_reclaim_blocks()
             pub_bytes = sw_mod.win_read_handle_bytes(pub_h, max_bytes=512)
             pid_val = parse_pub_bytes_fn(pub_bytes, entry_phys.token(), root_pin.physical_id.token(), entry.name)
             if pid_val is None:
-                return "foreign_untouched"
+                return _foreign_unless_reclaim_blocks()
             liveness = _pid_alive_status(pid_val)
             if liveness != "dead":
-                return "alive_owner" if liveness == "alive" else "foreign_untouched"
+                return "alive_owner" if liveness == "alive" else _foreign_unless_reclaim_blocks()
             r_status, r_cid, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid)
             if r_status in _RECLAIM_ERR_MAP:
                 return _RECLAIM_ERR_MAP[r_status]
@@ -388,7 +392,7 @@ def reclaim_win32_stage_dir_2pc(
         if check_dead_pid and pid_val is not None:
             liveness = _pid_alive_status(pid_val)
             if liveness != "dead":
-                return "alive_owner" if liveness == "alive" else "foreign_untouched"
+                return "alive_owner" if liveness == "alive" else _foreign_unless_reclaim_blocks()
 
         expected_name_set: set[str] = set()
         for child_name, expected_c_phys in child_identities:
@@ -478,6 +482,7 @@ def reclaim_win32_stage_dir_2pc(
             return "deleted"
         return "partial_failed"
 
+    in_flight = False
     try:
         if stat_fn(entry) != entry_phys:
             return "foreign_untouched"
@@ -491,6 +496,9 @@ def reclaim_win32_stage_dir_2pc(
             outcome: Win32ReclaimOutcome = "transient_untouched"
             try:
                 outcome = _run_2pc_steps(dir_pin)
+            except BaseException:
+                in_flight = True
+                raise
             finally:
                 if not dir_deleted_ok:
                     if dir_mark_attempted:
@@ -505,10 +513,20 @@ def reclaim_win32_stage_dir_2pc(
                         if not dacl_ok:
                             dacl_restore_ok = False
                             outcome = "partial_failed"
-                        if not pub_close_entered and pub_h and pub_mark_attempted and not _try_clear_pub_mark():
-                            _commit_close_pub()
+                        try:
+                            if not pub_close_entered and pub_h and pub_mark_attempted and not _try_clear_pub_mark():
+                                _commit_close_pub()
+                            elif not pub_close_entered and pub_h:
+                                pass
+                        except (BrainError, OSError):
+                            if not in_flight:
+                                raise
                     elif not pub_close_entered and pub_h:
-                        _commit_close_pub()
+                        try:
+                            _commit_close_pub()
+                        except (BrainError, OSError):
+                            if not in_flight:
+                                raise
                 dir_h_ref = 0
             return outcome
     except (BrainError, OSError):
@@ -519,7 +537,10 @@ def reclaim_win32_stage_dir_2pc(
             return "alive_owner"
         return "transient_untouched" if (children_ok and pub_ok) else "partial_failed"
     except BaseException:
-        _rollback_before_close()
+        try:
+            _rollback_before_close()
+        except (BrainError, OSError):
+            pass
         raise
     finally:
         try:
