@@ -22567,9 +22567,6 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Close #1245: live unfreeze, premark reclaim, prune retry, handle drain, prepare scope, ACL cap."""
-    import contextlib
-    from collections.abc import Iterator
-
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_stage_win32 as rs_w32
     import superbrain.adapters.harness._receipt_verify as rv_mod
@@ -23061,27 +23058,21 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
     over_phys = stat_physical_identity(dir_7_over)
     assert over_phys is not None
     real_get_sec = cast(Callable[..., Any], win32security.GetSecurityInfo)
-    over_pin_handles: set[int] = set()
-
-    @contextlib.contextmanager
-    def _open_7(path: Path, *, allow_owner_delete: bool = False) -> Iterator[PinnedScratchDir]:
-        with open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete) as pin:
-            if path.resolve() == dir_7_over and pin._win_handle is not None:
-                over_pin_handles.add(pin._win_handle)
-            yield pin
 
     def _get_sec_7(h: int, *args: Any, **kwargs: Any) -> Any:
-        if h in over_pin_handles:
-            return _LargeMockSd7(3274)
+        try:
+            if sw_mod.win_physical_id_or_raise(h, dir_7_over) == over_phys:
+                return _LargeMockSd7(3274)
+        except (BrainError, OSError):
+            pass
         return real_get_sec(h, *args, **kwargs)
 
     monkeypatch.setattr(win32security, "GetSecurityInfo", _get_sec_7)
-    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_7)
     with open_pinned_scratch_dir(root_7) as rpin_7:
         out_7 = rs_w32.reclaim_win32_stage_dir_2pc(
             rpin_7, dir_7_over, over_phys, _pub_owner_path(root_7, dir_7_over.name).name,
             expected_pub_cid=None, allowed_names=frozenset({"settings.json", "empty_mcp.json"}),
-            check_dead_pid=True, pid_is_alive_fn=lambda _p: False, open_pinned_fn=_open_7,
+            check_dead_pid=True, pid_is_alive_fn=lambda _p: False,
         )
     assert out_7 == "transient_untouched"
     monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
