@@ -23588,3 +23588,618 @@ def test_o9_stage_closes_1267_dual_marker_live_owner_handle_probe_retention_dura
             rv_mod.prune_stale_o9_stage_dirs(root_4b)
         assert list(root_4b.iterdir()) == []
         assert [v for v in pending_win32.values() if Path(v[0]).parent == root_4b] == []
+
+
+def test_o9_stage_closes_1281_live_owner_guard_scope_handle_and_foreign_pub_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1281: live owner before foreign guard, empty-scope preservation, handle drain, foreign pub rollback."""
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    if sys.platform != "win32":
+        return
+
+    import win32security
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    real_getpid = os.getpid
+    real_win_close = sw_mod.win_close_handle
+    real_nt_open = sw_mod.nt_open_relative
+    real_phys_id_raise = sw_mod.win_physical_id_or_raise
+    real_create_child = PinnedScratchDir.create_exclusive_regular_child
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
+    real_read_child = PinnedScratchDir.read_regular_child_verified
+    real_pin_exit = PinnedScratchDir.__exit__
+    real_raw_close = cast(Callable[[Any], Any], vars(o9w_mod)["_CLOSE_HANDLE"])
+    default_del_outcome = vars(rs_mod)["_DEFAULT_DELETE_PINNED_STAGE_DIR_OUTCOME"]
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_mod)["_PENDING_WIN32_CLEANUP"])
+    pending_posix = cast(dict[str, object], vars(rs_mod)["_PENDING_POSIX_CLEANUP"])
+    pending_handles = cast(list[tuple[int, Path, PhysicalObjectId, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"])
+    released_paths = cast(set[str], vars(rs_mod)["_RELEASED_O9_STAGE_PATHS"])
+    live_win32_leaves = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_WIN32_PARENT_LEAVES"])
+    rel_win32_leaves = cast(set[object], vars(rs_mod)["_RELEASED_O9_WIN32_PARENT_LEAVES"])
+    live_posix_slots = cast(dict[object, Path], vars(rs_mod)["_LIVE_O9_POSIX_ROOT_SLOTS"])
+    rel_posix_slots = cast(set[object], vars(rs_mod)["_RELEASED_O9_POSIX_ROOT_SLOTS"])
+    alias_to_canon = cast(dict[str, Path], vars(rs_mod)["_STAGE_ALIAS_TO_CANON"])
+    canon_to_aliases = cast(dict[str, set[str]], vars(rs_mod)["_STAGE_CANON_TO_ALIASES"])
+    win32_alias_cf = cast(dict[str, Path], vars(rs_mod)["_STAGE_WIN32_ALIAS_CASEFOLD"])
+    rel_win32_cf = cast(set[str], vars(rs_mod)["_RELEASED_O9_WIN32_CASEFOLD"])
+    protected_foreign = cast(set[str], vars(rs_mod)["_PROTECTED_FOREIGN_STAGE_PATHS"])
+    old_ts = time.time() - 360.0
+
+    def _hash_exact_name(name: str) -> str:
+        return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+    def _pub_owner_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-pub-{_hash_exact_name(entry_name)}.owner"
+
+    def _empty_scope_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-empty-{_hash_exact_name(entry_name)}.scope"
+
+    def _foreign_guard_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
+
+    def _reclaim_marker_path(stage_root: Path, entry_name: str) -> Path:
+        return stage_root / f".stage-reclaim-{_hash_exact_name(entry_name)}.owner"
+
+    def _get_dacl_sddl(path: Path) -> str:
+        with open_pinned_scratch_dir(path, allow_owner_delete=True) as pin:
+            assert pin._win_handle is not None
+            sd = win32security.GetSecurityInfo(
+                pin._win_handle, win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION
+            )
+            return str(
+                win32security.ConvertSecurityDescriptorToStringSecurityDescriptor(
+                    sd, win32security.SDDL_REVISION_1, win32security.DACL_SECURITY_INFORMATION
+                )
+            )
+
+    def _clear_all_stage_registries() -> None:
+        pending_win32.clear()
+        pending_posix.clear()
+        rs_mod._LIVE_O9_STAGE_DIRS.clear()
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.clear()
+        rs_mod._LIVE_O9_POSIX_SLOTS.clear()
+        rs_mod._LIVE_O9_STAGED_FILES.clear()
+        released_paths.clear()
+        live_win32_leaves.clear()
+        rel_win32_leaves.clear()
+        live_posix_slots.clear()
+        rel_posix_slots.clear()
+        alias_to_canon.clear()
+        canon_to_aliases.clear()
+        win32_alias_cf.clear()
+        rel_win32_cf.clear()
+        protected_foreign.clear()
+        for opt_name in ("_PENDING_WIN32_EMPTY_ONLY", "_PENDING_WIN32_HANDLES", "_WIN32_PUB_CLOSE_ATTEMPTED"):
+            if opt_name in vars(rs_mod):
+                cast(Any, vars(rs_mod)[opt_name]).clear()
+
+    def _prepare_aged_1281(root: Path, pid_int: int, files: dict[str, bytes]) -> Path:
+        prev_prune = rs_mod._prune_stale_o9_stage_dirs_locked
+        monkeypatch.setattr(os, "getpid", lambda _p=pid_int: _p)
+        monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", lambda _r: None)
+        try:
+            cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        finally:
+            monkeypatch.setattr(os, "getpid", real_getpid)
+            monkeypatch.setattr(rs_mod, "_prune_stale_o9_stage_dirs_locked", prev_prune)
+        assert cand is not None
+        for cname, cdata in files.items():
+            assert stage_rt(cand, cname, cdata) == cand / cname
+        rs_mod._LIVE_O9_STAGE_DIRS.discard(cand)
+        rs_mod._LIVE_O9_STAGE_DIR_IDS.pop(cand, None)
+        live_win32_leaves.clear()
+        os.utime(cand, (old_ts, old_ts))
+        return cand
+
+    # 1 (#1281-1). Prune defers on live owner or inspection error before writing guard or altering DACL.
+    # (1a) Live pub owner (other PID & self os.getpid) + foreign .stage-empty-*.scope -> 2PC & non-2PC defer.
+    for non_2pc in (False, True):
+        for self_pid in (False, True):
+            root_1a = (tmp_path / f"stage_1281_1a_{int(non_2pc)}_{int(self_pid)}").resolve()
+            root_1a.mkdir()
+            owner_pid_1a = real_getpid() if self_pid else 999871
+            dir_1a = _prepare_aged_1281(root_1a, owner_pid_1a, {"settings.json": b'{"s":1}'})
+            rphys_1a = stat_physical_identity(root_1a)
+            cphys_1a = stat_physical_identity(dir_1a)
+            assert rphys_1a is not None and cphys_1a is not None
+            scope_1a = _empty_scope_path(root_1a, dir_1a.name)
+            scope_1a.write_bytes(b"foreign-scope-bytes")
+            sddl_before_1a = _get_dacl_sddl(dir_1a)
+            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid_val, _p=owner_pid_1a: pid_val == _p)
+            if non_2pc:
+                monkeypatch.setattr(
+                    rs_mod, "_delete_pinned_stage_dir_outcome", lambda t, p: default_del_outcome(t, p)
+                )
+            rv_mod.prune_stale_o9_stage_dirs(root_1a)
+            monkeypatch.undo()
+            assert not _foreign_guard_path(root_1a, dir_1a.name).exists()
+            assert (dir_1a / "settings.json").read_bytes() == b'{"s":1}'
+            assert _get_dacl_sddl(dir_1a) == sddl_before_1a
+
+    # (1b) Corrupt or wrong-identity .stage-pub-*.owner + valid LIVE .stage-reclaim-*.owner -> both defer.
+    for non_2pc in (False, True):
+        for pub_kind in ("corrupt", "wrong_id"):
+            root_1b = (tmp_path / f"stage_1281_1b_{int(non_2pc)}_{pub_kind}").resolve()
+            root_1b.mkdir()
+            dir_1b = _prepare_aged_1281(root_1b, 999871, {"settings.json": b'{"b":1}'})
+            rphys_1b = stat_physical_identity(root_1b)
+            cphys_1b = stat_physical_identity(dir_1b)
+            assert rphys_1b is not None and cphys_1b is not None
+            pub_1b = _pub_owner_path(root_1b, dir_1b.name)
+            if pub_kind == "corrupt":
+                pub_1b.write_bytes(b"corrupt-pub-owner")
+            else:
+                pub_1b.write_bytes(
+                    f"999871\nwinid:0001\nwinid:0002\n{_hash_exact_name(dir_1b.name)}\n".encode()
+                )
+            _reclaim_marker_path(root_1b, dir_1b.name).write_bytes(
+                f"999872\n{cphys_1b.token()}\n{rphys_1b.token()}\n{_hash_exact_name(dir_1b.name)}\n".encode()
+            )
+            sddl_before_1b = _get_dacl_sddl(dir_1b)
+            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid_val: pid_val == 999872)
+            if non_2pc:
+                monkeypatch.setattr(
+                    rs_mod, "_delete_pinned_stage_dir_outcome", lambda t, p: default_del_outcome(t, p)
+                )
+            rv_mod.prune_stale_o9_stage_dirs(root_1b)
+            monkeypatch.undo()
+            assert not _foreign_guard_path(root_1b, dir_1b.name).exists()
+            assert (dir_1b / "settings.json").read_bytes() == b'{"b":1}'
+            assert _get_dacl_sddl(dir_1b) == sddl_before_1b
+
+    # (1c) Transient marker inspection error on .stage-pub-*.owner or .stage-reclaim-*.owner defers cleanly.
+    for non_2pc in (False, True):
+        for err_target in ("pub", "reclaim"):
+            root_1c = (tmp_path / f"stage_1281_1c_{int(non_2pc)}_{err_target}").resolve()
+            root_1c.mkdir()
+            dir_1c = _prepare_aged_1281(root_1c, 999871, {"settings.json": b'{"c":1}'})
+            if err_target == "reclaim":
+                _pub_owner_path(root_1c, dir_1c.name).write_bytes(b"corrupt-pub")
+                _empty_scope_path(root_1c, dir_1c.name).write_bytes(b"foreign-scope")
+            else:
+                _empty_scope_path(root_1c, dir_1c.name).write_bytes(b"foreign-scope")
+
+            def _err_inspect_1c(
+                self: PinnedScratchDir, name: str, path: Path,
+                *, _r: Path = root_1c, _tgt: str = err_target,
+            ) -> tuple[str, PhysicalObjectId | None]:
+                if self.resolved_path == _r and (
+                    (_tgt == "pub" and name.startswith(".stage-pub-"))
+                    or (_tgt == "reclaim" and name.startswith(".stage-reclaim-"))
+                ):
+                    raise OSError("transient inspect error on owner marker")
+                return real_inspect_child(self, name, path)
+
+            def _err_read_handle_1c(handle: int, *, max_bytes: int = 512) -> bytes:
+                del handle, max_bytes
+                raise OSError("transient read handle error on pub marker")
+
+            rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+            monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _err_inspect_1c)
+            if err_target == "pub":
+                monkeypatch.setattr(sw_mod, "win_read_handle_bytes", _err_read_handle_1c)
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            if non_2pc:
+                monkeypatch.setattr(
+                    rs_mod, "_delete_pinned_stage_dir_outcome", lambda t, p: default_del_outcome(t, p)
+                )
+            rv_mod.prune_stale_o9_stage_dirs(root_1c)
+            monkeypatch.undo()
+            assert not _foreign_guard_path(root_1c, dir_1c.name).exists()
+            assert (dir_1c / "settings.json").read_bytes() == b'{"c":1}'
+
+    # (1d) Control: dead .stage-pub-*.owner + foreign .stage-empty-*.scope -> writes foreign guard cleanly.
+    root_1d = (tmp_path / "stage_1281_1d_ctrl").resolve()
+    root_1d.mkdir()
+    dir_1d = _prepare_aged_1281(root_1d, 999873, {"settings.json": b'{"d":1}'})
+    _empty_scope_path(root_1d, dir_1d.name).write_bytes(b"foreign-scope")
+    rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+    rv_mod.prune_stale_o9_stage_dirs(root_1d)
+    monkeypatch.undo()
+    assert _foreign_guard_path(root_1d, dir_1d.name).is_file()
+    assert (dir_1d / "settings.json").read_bytes() == b'{"d":1}'
+
+    # 2 (#1281-2). Failed/interrupted staging NEVER clears .stage-empty-*.scope (registered & ad-hoc).
+    # (2a) Registered Win32 staging fails on pre-existing allowlisted file (both mismatched & identical bytes).
+    for cname_2a in ("settings.json", "empty_mcp.json"):
+        for same_bytes in (False, True):
+            root_2a = (tmp_path / f"stage_1281_2a_{cname_2a.strip('.json')}_{int(same_bytes)}").resolve()
+            root_2a.mkdir()
+            dir_2a = rv_mod.prepare_exclusive_o9_stage_dir(root_2a)
+            assert dir_2a is not None
+            scope_2a = _empty_scope_path(root_2a, dir_2a.name)
+            assert scope_2a.is_file()
+            orig_bytes = b'{"pre":1}'
+            new_bytes = orig_bytes if same_bytes else b'{"new":2}'
+            (dir_2a / cname_2a).write_bytes(orig_bytes)
+            assert stage_rt(dir_2a, cname_2a, new_bytes) is None
+            assert rv_mod._stage_pinned_regular_file(dir_2a / cname_2a, new_bytes) is False
+            assert scope_2a.is_file()
+            _clear_all_stage_registries()
+            monkeypatch.setattr(os, "getpid", lambda: real_getpid() + 80000)
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_2a)
+            monkeypatch.undo()
+            assert (dir_2a / cname_2a).read_bytes() == orig_bytes
+            assert dir_2a.is_dir() and _foreign_guard_path(root_2a, dir_2a.name).is_file()
+
+    # (2b) Registered Win32 staging interrupted before file creation leaves .stage-empty-*.scope intact.
+    root_2b = (tmp_path / "stage_1281_2b").resolve()
+    root_2b.mkdir()
+    dir_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
+    assert dir_2b is not None
+    scope_2b = _empty_scope_path(root_2b, dir_2b.name)
+    assert scope_2b.is_file()
+
+    def _ki_create_2b(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        if self.resolved_path == dir_2b:
+            raise KeyboardInterrupt("ctrl-c before file creation")
+        return real_create_child(self, name, payload)
+
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _ki_create_2b)
+    with pytest.raises(KeyboardInterrupt):
+        stage_rt(dir_2b, "settings.json", b'{"b":2}')
+    monkeypatch.undo()
+    assert scope_2b.is_file() and list(dir_2b.iterdir()) == []
+    _clear_all_stage_registries()
+    (dir_2b / "settings.json").write_bytes(b'{"outsider":1}')
+    monkeypatch.setattr(os, "getpid", lambda: real_getpid() + 80001)
+    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+    rv_mod.prune_stale_o9_stage_dirs(root_2b)
+    monkeypatch.undo()
+    assert (dir_2b / "settings.json").read_bytes() == b'{"outsider":1}'
+    assert _foreign_guard_path(root_2b, dir_2b.name).is_file()
+
+    # (2c) Ad-hoc staging with matching .stage-empty-*.scope preserves scope on failure, clears on success.
+    for adhoc_cname in ("settings.json", "empty_mcp.json"):
+        for same_bytes in (False, True):
+            root_2c = (tmp_path / f"stage_1281_2c_{adhoc_cname.strip('.json')}_{int(same_bytes)}").resolve()
+            root_2c.mkdir()
+            adhoc_dir = root_2c / "adhoc_stage"
+            adhoc_dir.mkdir()
+            rphys_2c = stat_physical_identity(root_2c)
+            cphys_2c = stat_physical_identity(adhoc_dir)
+            assert rphys_2c is not None and cphys_2c is not None
+            scope_2c = _empty_scope_path(root_2c, adhoc_dir.name)
+            scope_bytes_2c = (
+                f"{real_getpid()}\n{cphys_2c.token()}\n{rphys_2c.token()}\n"
+                f"{_hash_exact_name(adhoc_dir.name)}\n"
+            ).encode()
+            scope_2c.write_bytes(scope_bytes_2c)
+            orig_2c = b'{"adhoc_pre":1}'
+            new_2c = orig_2c if same_bytes else b'{"adhoc_new":2}'
+            (adhoc_dir / adhoc_cname).write_bytes(orig_2c)
+            assert stage_rt(adhoc_dir, adhoc_cname, new_2c) is None
+            assert rv_mod._stage_pinned_regular_file(adhoc_dir / adhoc_cname, new_2c) is False
+            assert scope_2c.is_file()
+
+    root_2c_ctrl = (tmp_path / "stage_1281_2c_ctrl").resolve()
+    root_2c_ctrl.mkdir()
+    adhoc_ctrl = root_2c_ctrl / "adhoc_ctrl"
+    adhoc_ctrl.mkdir()
+    rphys_ctrl = stat_physical_identity(root_2c_ctrl)
+    cphys_ctrl = stat_physical_identity(adhoc_ctrl)
+    assert rphys_ctrl is not None and cphys_ctrl is not None
+    scope_ctrl = _empty_scope_path(root_2c_ctrl, adhoc_ctrl.name)
+    scope_ctrl.write_bytes(
+        f"{real_getpid()}\n{cphys_ctrl.token()}\n{rphys_ctrl.token()}\n{_hash_exact_name(adhoc_ctrl.name)}\n".encode()
+    )
+    assert stage_rt(adhoc_ctrl, "settings.json", b'{"ok":1}') == adhoc_ctrl / "settings.json"
+    assert not scope_ctrl.exists()
+
+    # 3 (#1281-3). Deferred handle cleanup retains handles across probe KI, pub_h OSError, CloseHandle=0, sub close.
+    # (3a) _drain_pending_win32_handles interrupted during probe on item 0 retains BOTH item 0 & item 1.
+    root_3a = (tmp_path / "stage_1281_3a_drain").resolve()
+    root_3a.mkdir()
+    (root_3a / "f0.txt").write_bytes(b"0")
+    (root_3a / "f1.txt").write_bytes(b"1")
+    h0_3a, h1_3a = 0, 0
+    try:
+        with open_pinned_scratch_dir(root_3a) as pin_3a:
+            assert pin_3a._win_handle is not None
+            st0, h0_3a = real_nt_open(
+                pin_3a._win_handle, "f0.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_ALL,
+            )
+            st1, h1_3a = real_nt_open(
+                pin_3a._win_handle, "f1.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_ALL,
+            )
+            assert st0 == 0 and st1 == 0 and h0_3a and h1_3a
+        cid0 = stat_physical_identity(root_3a / "f0.txt")
+        cid1 = stat_physical_identity(root_3a / "f1.txt")
+        assert cid0 is not None and cid1 is not None
+        pending_handles.append((h0_3a, root_3a / "f0.txt", cid0, False))
+        pending_handles.append((h1_3a, root_3a / "f1.txt", cid1, False))
+
+        def _ki_probe_h0_3a(h: int, path: Path) -> PhysicalObjectId:
+            if h == h0_3a:
+                raise KeyboardInterrupt("ctrl-c probing item 0 in _drain_pending_win32_handles")
+            return real_phys_id_raise(h, path)
+
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _ki_probe_h0_3a)
+        with pytest.raises(KeyboardInterrupt):
+            rs_w32_h._drain_pending_win32_handles()
+        monkeypatch.undo()
+        assert {x[0] for x in pending_handles} >= {h0_3a, h1_3a}
+        rs_w32_h._drain_pending_win32_handles()
+        assert not sw_mod.win_handle_is_valid(h0_3a) and not sw_mod.win_handle_is_valid(h1_3a)
+    finally:
+        monkeypatch.undo()
+        for hx in (h0_3a, h1_3a):
+            if hx and sw_mod.win_handle_is_valid(hx):
+                real_win_close(hx)
+        pending_handles[:] = [x for x in pending_handles if x[0] not in {h0_3a, h1_3a}]
+
+    # (3b) 2PC pub_h reclaim where win_physical_id_or_raise & win_close_handle both fail OSError retains pub_h.
+    root_3b = (tmp_path / "stage_1281_3b_pub_retain").resolve()
+    root_3b.mkdir()
+    dir_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+    assert dir_3b is not None
+    pub_hs_3b: set[int] = set()
+    try:
+        def _open_3b(dh: int, name: str, *, _phs: set[int] = pub_hs_3b, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name.startswith(".stage-pub-"):
+                _phs.add(h)
+            return st, h
+
+        def _phys_3b(h: int, path: Path) -> PhysicalObjectId:
+            if h in pub_hs_3b:
+                raise OSError("pub_h initial identity probe failed")
+            return real_phys_id_raise(h, path)
+
+        def _close_fail_3b(h: int) -> None:
+            if h in pub_hs_3b:
+                raise OSError("pub_h close failed without closing")
+            real_win_close(h)
+
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_3b)
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_3b)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_fail_3b)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_fail_3b)
+        rv_mod.release_o9_stage_dir(dir_3b)
+        monkeypatch.undo()
+        assert len(pub_hs_3b) == 1
+        pub_h_3b = next(iter(pub_hs_3b))
+        if sw_mod.win_handle_is_valid(pub_h_3b):
+            assert pub_h_3b in {x[0] for x in pending_handles}
+            rs_w32_h._drain_pending_win32_handles()
+        assert not sw_mod.win_handle_is_valid(pub_h_3b)
+        rv_mod.release_o9_stage_dir(dir_3b)
+        assert not dir_3b.exists()
+    finally:
+        monkeypatch.undo()
+        for hx in pub_hs_3b:
+            if sw_mod.win_handle_is_valid(hx):
+                real_win_close(hx)
+        pending_handles[:] = [x for x in pending_handles if x[0] not in pub_hs_3b]
+
+    # (3c) win_close_handle MUST raise OSError when _CLOSE_HANDLE returns 0.
+    root_3c = (tmp_path / "stage_1281_3c_close0").resolve()
+    root_3c.mkdir()
+    (root_3c / "f.txt").write_bytes(b"1")
+    h_3c = 0
+    try:
+        with open_pinned_scratch_dir(root_3c) as pin_3c:
+            assert pin_3c._win_handle is not None
+            st_c, h_3c = real_nt_open(
+                pin_3c._win_handle, "f.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_ALL,
+            )
+            assert st_c == 0 and h_3c
+        monkeypatch.setattr(o9w_mod, "_CLOSE_HANDLE", lambda _h: 0)
+        with pytest.raises(OSError):
+            sw_mod.win_close_handle(h_3c)
+        with pytest.raises(OSError):
+            o9w_mod.win_close_handle(h_3c)
+    finally:
+        monkeypatch.setattr(o9w_mod, "_CLOSE_HANDLE", real_raw_close)
+        if h_3c and sw_mod.win_handle_is_valid(h_3c):
+            real_win_close(h_3c)
+
+    # (3d) prepare_win32_stage_dir_locked: successive close_sub_fn OSErrors retain sub_handle & cand.
+    root_3d = (tmp_path / "stage_1281_3d_sub_retain").resolve()
+    root_3d.mkdir()
+    sub_hs_3d: list[int] = []
+    try:
+        def _close_sub_fail_3d(h: int) -> None:
+            sub_hs_3d.append(h)
+            raise OSError("persistent close_sub_fn failure")
+
+        monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_3d)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(root_3d) is None
+        monkeypatch.undo()
+        assert len(sub_hs_3d) >= 1
+        sub_h_3d = sub_hs_3d[0]
+        assert sw_mod.win_handle_is_valid(sub_h_3d)
+        assert sub_h_3d in {x[0] for x in pending_handles}
+        assert len([p for p in root_3d.iterdir() if p.is_dir() and p.name.startswith("res-")]) == 1
+        assert len([v for v in pending_win32.values() if Path(v[0]).parent == root_3d]) == 1
+        rs_w32_h._drain_pending_win32_handles()
+        assert not sw_mod.win_handle_is_valid(sub_h_3d)
+        rv_mod.prune_stale_o9_stage_dirs(root_3d)
+        assert list(root_3d.iterdir()) == []
+    finally:
+        monkeypatch.undo()
+        for hx in sub_hs_3d:
+            if sw_mod.win_handle_is_valid(hx):
+                real_win_close(hx)
+        pending_handles[:] = [x for x in pending_handles if x[0] not in set(sub_hs_3d)]
+
+    # 4 (#1281-4). Prepare rollback & deferred release distinguish "foreign" pub marker from confirmed "missing".
+    # (4a) Immediate prepare rollback after pub_create_attempted=True.
+    # (4a-i) Malformed .stage-pub-*.owner bytes written -> preserves empty cand + scope + records guard (or pending).
+    for guard_fail in (False, True):
+        root_4ai = (tmp_path / f"stage_1281_4ai_{int(guard_fail)}").resolve()
+        root_4ai.mkdir()
+        wrote_4ai = False
+
+        def _create_malformed_pub_4ai(
+            self: PinnedScratchDir, name: str, payload: bytes, *, _r: Path = root_4ai
+        ) -> tuple[Path, PhysicalObjectId]:
+            nonlocal wrote_4ai
+            if name.startswith(".stage-pub-") and self.resolved_path == _r and not wrote_4ai:
+                wrote_4ai = True
+                res_p, _ = real_create_child(self, name, b"malformed-pub-bytes")
+                del res_p
+                raise OSError("corrupt pub after write")
+            return real_create_child(self, name, payload)
+
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_malformed_pub_4ai)
+        if guard_fail:
+            monkeypatch.setattr(rs_mod, "_record_foreign_stage_path_locked", lambda *_a, **_kw: False)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(root_4ai) is None
+        monkeypatch.undo()
+        assert wrote_4ai is True
+        cands_4ai = [p for p in root_4ai.iterdir() if p.is_dir() and p.name.startswith("res-")]
+        assert len(cands_4ai) == 1 and _empty_scope_path(root_4ai, cands_4ai[0].name).is_file()
+        assert _pub_owner_path(root_4ai, cands_4ai[0].name).read_bytes() == b"malformed-pub-bytes"
+        if guard_fail:
+            assert len([v for v in pending_win32.values() if Path(v[0]) == cands_4ai[0]]) == 1
+        else:
+            assert _foreign_guard_path(root_4ai, cands_4ai[0].name).is_file()
+
+    # (4a-ii) Identity mismatch read_cid != m_cid -> foreign -> preserves cand + scope + records guard.
+    root_4aii = (tmp_path / "stage_1281_4aii").resolve()
+    root_4aii.mkdir()
+    wrote_4aii = False
+
+    def _create_fail_4aii(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        nonlocal wrote_4aii
+        res = real_create_child(self, name, payload)
+        if name.startswith(".stage-pub-") and self.resolved_path == root_4aii and not wrote_4aii:
+            wrote_4aii = True
+            raise OSError("post-create error")
+        return res
+
+    def _read_mismatch_4aii(self: PinnedScratchDir, name: str, path: Path) -> tuple[PhysicalObjectId, bytes]:
+        cid, raw_b = real_read_child(self, name, path)
+        if name.startswith(".stage-pub-") and self.resolved_path == root_4aii:
+            return replace(cid, object_id="winid:deadbeefcafebabe"), raw_b
+        return cid, raw_b
+
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_fail_4aii)
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_mismatch_4aii)
+    assert rv_mod.prepare_exclusive_o9_stage_dir(root_4aii) is None
+    monkeypatch.undo()
+    assert wrote_4aii is True
+    cands_4aii = [p for p in root_4aii.iterdir() if p.is_dir() and p.name.startswith("res-")]
+    assert len(cands_4aii) == 1 and _empty_scope_path(root_4aii, cands_4aii[0].name).is_file()
+    assert _foreign_guard_path(root_4aii, cands_4aii[0].name).is_file()
+
+    # (4a-iii) Control: confirmed absence of pub marker deletes cand + scope cleanly.
+    root_4aiii = (tmp_path / "stage_1281_4aiii_ctrl").resolve()
+    root_4aiii.mkdir()
+
+    def _create_absent_4aiii(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        if name.startswith(".stage-pub-") and self.resolved_path == root_4aiii:
+            raise OSError("failed before writing pub marker")
+        return real_create_child(self, name, payload)
+
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_absent_4aiii)
+    assert rv_mod.prepare_exclusive_o9_stage_dir(root_4aiii) is None
+    monkeypatch.undo()
+    assert list(root_4aiii.iterdir()) == []
+    assert [v for v in pending_win32.values() if Path(v[0]).parent == root_4aiii] == []
+
+    # (4b) Deferred release with expected_pub_cid=None when pub marker is foreign/malformed (present & absent).
+    for cand_present in (True, False):
+        for guard_fail in (False, True):
+            if not cand_present and guard_fail:
+                continue
+            root_4b = (tmp_path / f"stage_1281_4b_{int(cand_present)}_{int(guard_fail)}").resolve()
+            root_4b.mkdir()
+            wrote_4b = False
+
+            def _create_bad_4b(
+                self: PinnedScratchDir, name: str, payload: bytes, *, _r: Path = root_4b
+            ) -> tuple[Path, PhysicalObjectId]:
+                nonlocal wrote_4b
+                if name.startswith(".stage-pub-") and self.resolved_path == _r and not wrote_4b:
+                    wrote_4b = True
+                    real_create_child(self, name, b"foreign-malformed-pub")
+                    raise OSError("fail after writing malformed pub")
+                return real_create_child(self, name, payload)
+
+            def _inspect_err_4b(
+                self: PinnedScratchDir, name: str, path: Path, *, _r: Path = root_4b
+            ) -> tuple[str, PhysicalObjectId | None]:
+                if name.startswith(".stage-pub-") and self.resolved_path == _r:
+                    raise OSError("transient inspect error queues pub_cid=None")
+                return real_inspect_child(self, name, path)
+
+            monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _create_bad_4b)
+            monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_err_4b)
+            assert rv_mod.prepare_exclusive_o9_stage_dir(root_4b) is None
+            monkeypatch.undo()
+            cand_4b = next(p for p in root_4b.iterdir() if p.is_dir() and p.name.startswith("res-"))
+            pub_4b = _pub_owner_path(root_4b, cand_4b.name)
+            scope_4b = _empty_scope_path(root_4b, cand_4b.name)
+            if not cand_present:
+                cand_4b.rmdir()
+            if guard_fail:
+                monkeypatch.setattr(rs_mod, "_record_foreign_stage_path_locked", lambda *_a, **_kw: False)
+            rv_mod.release_o9_stage_dir(cand_4b)
+            monkeypatch.undo()
+            assert pub_4b.read_bytes() == b"foreign-malformed-pub"
+            assert scope_4b.is_file()
+            if cand_present:
+                assert cand_4b.is_dir()
+            if guard_fail:
+                assert len([v for v in pending_win32.values() if Path(v[0]) == cand_4b]) == 1
+            else:
+                assert _foreign_guard_path(root_4b, cand_4b.name).is_file()
+
+    # (4b) Control: confirmed absent pub marker with queued pub_cid=None cleans cand + scope cleanly.
+    root_4b_ctrl = (tmp_path / "stage_1281_4b_ctrl").resolve()
+    root_4b_ctrl.mkdir()
+    opens_4bc = 0
+    exit_4bc = False
+
+    def _open_4bc(path: Path, *, allow_owner_delete: bool = False) -> Any:
+        nonlocal opens_4bc
+        if path.resolve() == root_4b_ctrl:
+            opens_4bc += 1
+            if opens_4bc >= 2:
+                raise OSError("unreachable parent")
+        return open_pinned_scratch_dir(path, allow_owner_delete=allow_owner_delete)
+
+    def _exit_4bc(self: PinnedScratchDir, *exc: object) -> None:
+        nonlocal exit_4bc
+        real_pin_exit(self, *exc)
+        if self.resolved_path == root_4b_ctrl and not exit_4bc:
+            exit_4bc = True
+            raise KeyboardInterrupt("ctrl-c outer exit")
+
+    monkeypatch.setattr(PinnedScratchDir, "__exit__", _exit_4bc)
+    monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_4bc)
+    with pytest.raises(KeyboardInterrupt):
+        rv_mod.prepare_exclusive_o9_stage_dir(root_4b_ctrl)
+    monkeypatch.undo()
+    cand_4bc = next(p for p in root_4b_ctrl.iterdir() if p.is_dir() and p.name.startswith("res-"))
+    _pub_owner_path(root_4b_ctrl, cand_4bc.name).unlink()
+    for pk, pv in list(pending_win32.items()):
+        if Path(pv[0]) == cand_4bc:
+            pending_win32[pk] = (pv[0], pv[1], pv[2], None, pv[4])
+    cand_4bc.rmdir()
+    rv_mod.release_o9_stage_dir(cand_4bc)
+    assert list(root_4b_ctrl.iterdir()) == []
+    assert [v for v in pending_win32.values() if Path(v[0]).parent == root_4b_ctrl] == []
