@@ -28018,3 +28018,889 @@ def test_o9_stage_closes_1393_cleared_scope_unauth_live_rollback_probe_create_an
     assert stage_rt(cand_ctrl, "settings.json", b'{"ok":1}') == cand_ctrl / "settings.json"
     rv_mod.release_o9_stage_dir(cand_ctrl)
     assert list(root_ctrl.iterdir()) == []
+
+
+def _1420_part1_non2pc_id_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rv_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.ports.os import PhysicalObjectId
+
+    live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
+    live_files = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_reg)["_LIVE_O9_STAGED_FILES"])
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_mod)["_PENDING_WIN32_CLEANUP"])
+    pending_tracked = cast(dict[str, dict[str, PhysicalObjectId]], vars(rs_reg)["_PENDING_WIN32_TRACKED_FILES"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_del_stage_dir = vars(rs_mod)["_delete_pinned_stage_dir"]
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+
+    # (1a) & (1b): Non-2PC fallback with same-name replacement AFTER clean check (with/without untracked sibling).
+    for with_untracked in (False, True):
+        root = (tmp_path / f"s1420_p1_swap_{with_untracked}").resolve()
+        root.mkdir()
+        cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        assert cand is not None
+        ck = real_norm(cand)
+        st: dict[str, bool] = {"swapped": False}
+        try:
+            assert stage_rt(cand, "settings.json", b'{"owned-1":1}') == cand / "settings.json"
+            assert not _1364_scope_path(root, cand.name).exists()
+            assert "settings.json" in (live_files.get(cand) or {})
+            if with_untracked:
+                (cand / "empty_mcp.json").write_bytes(b'{"untracked":1}')
+
+            def _del_dir_with_late_swap(
+                target: Path,
+                expected_phys: PhysicalObjectId,
+                *,
+                _c: Path = cand,
+                _st: dict[str, bool] = st,
+            ) -> bool:
+                if target == _c and not _st["swapped"]:
+                    _st["swapped"] = True
+                    (_c / "settings.json").unlink()
+                    (_c / "settings.json").write_bytes(b'{"ext-after-clean":1}')
+                return bool(real_del_stage_dir(target, expected_phys))
+
+            monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", _del_dir_with_late_swap)
+            rv_mod.release_o9_stage_dir(cand)
+            monkeypatch.undo()
+            assert st["swapped"] is True
+            assert (cand / "settings.json").read_bytes() == b'{"ext-after-clean":1}'
+            if with_untracked:
+                assert (cand / "empty_mcp.json").read_bytes() == b'{"untracked":1}'
+            assert _1364_guard_path(root, cand.name).is_file()
+            assert ck not in pending_win32 and ck not in pending_tracked
+        finally:
+            monkeypatch.undo()
+            if cand in live_dirs:
+                rv_mod.release_o9_stage_dir(cand)
+            _1393_clear_all(rs_mod, rs_reg)
+
+    # (1c): Non-2PC replay where child inspection returns "unsafe" or raises OSError preserves owned child.
+    for insp_fault in ("unsafe", "oserr"):
+        root_c = (tmp_path / f"s1420_p1c_{insp_fault}").resolve()
+        root_c.mkdir()
+        cand_c = rv_mod.prepare_exclusive_o9_stage_dir(root_c)
+        assert cand_c is not None
+        st_c: dict[str, int] = {"calls": 0}
+        try:
+            assert stage_rt(cand_c, "settings.json", b'{"owned-1c":1}') == cand_c / "settings.json"
+
+            def _del_dir_non2pc_c(target: Path, expected_phys: PhysicalObjectId) -> bool:
+                return bool(real_del_stage_dir(target, expected_phys))
+
+            def _inspect_fault_c(
+                self: PinnedScratchDir,
+                name: str,
+                path: Path,
+                *,
+                _c: Path = cand_c,
+                _flt: str = insp_fault,
+                _st: dict[str, int] = st_c,
+            ) -> tuple[str, PhysicalObjectId | None]:
+                if self.resolved_path == _c and name == "settings.json":
+                    _st["calls"] += 1
+                    if _flt == "unsafe":
+                        return "unsafe", None
+                    raise OSError("injected inspection failure")
+                return real_inspect(self, name, path)
+
+            monkeypatch.setattr(rs_mod, "_delete_pinned_stage_dir", _del_dir_non2pc_c)
+            monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_fault_c)
+            rv_mod.release_o9_stage_dir(cand_c)
+            monkeypatch.undo()
+            assert st_c["calls"] >= 1
+            assert (cand_c / "settings.json").read_bytes() == b'{"owned-1c":1}'
+        finally:
+            monkeypatch.undo()
+            if cand_c in live_dirs:
+                rv_mod.release_o9_stage_dir(cand_c)
+            _1393_clear_all(rs_mod, rs_reg)
+
+
+def _1420_part2_reclaim_auth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_ops: Any,
+    rv_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
+    live_dir_ids = cast(dict[Path, Any], vars(rs_reg)["_LIVE_O9_STAGE_DIR_IDS"])
+    live_files = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_reg)["_LIVE_O9_STAGED_FILES"])
+    live_leaves = cast(dict[tuple[PhysicalObjectId, str], Path], vars(rs_reg)["_LIVE_O9_WIN32_PARENT_LEAVES"])
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_mod)["_PENDING_WIN32_CLEANUP"])
+    pending_tracked = cast(dict[str, dict[str, PhysicalObjectId]], vars(rs_reg)["_PENDING_WIN32_TRACKED_FILES"])
+    pending_empty = cast(set[str], vars(rs_reg)["_PENDING_WIN32_EMPTY_ONLY"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_del_stage_dir = vars(rs_mod)["_delete_pinned_stage_dir"]
+    real_reclaim_ops = cast(Callable[..., str], vars(rs_w32_ops)["reclaim_win32_stage_dir_2pc"])
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+
+    # (2a) Pending pub_revoked=True, pub missing, foreign .stage-reclaim-*.owner across 2PC & non-2PC.
+    for mode_2a in ("2pc", "non_2pc"):
+        root_2a = (tmp_path / f"s1420_p2a_{mode_2a}").resolve()
+        root_2a.mkdir()
+        cand_2a = rv_mod.prepare_exclusive_o9_stage_dir(root_2a)
+        assert cand_2a is not None
+        ck_2a = real_norm(cand_2a)
+        rec_name = f".stage-reclaim-{_1364_hash_name(cand_2a.name)}.owner"
+        try:
+            _1364_stage_stuck_scope(monkeypatch, rs_mod, rv_mod, cand_2a, "settings.json", b'{"keep2a":1}', stage_rt)
+            root_phys, cand_phys, pub_cid = live_dir_ids.pop(cand_2a)
+            live_dirs.discard(cand_2a)
+            tracked = live_files.pop(cand_2a, {})
+            live_leaves.pop((root_phys, cand_2a.name.casefold()), None)
+            _1393_pub_path(root_2a, cand_2a.name).unlink()
+            (root_2a / rec_name).write_bytes(b"foreign-reclaim-bytes")
+            pending_win32[ck_2a] = (cand_2a, root_phys, cand_phys, pub_cid, True)
+            pending_empty.add(ck_2a)
+            pending_tracked[ck_2a] = dict(tracked)
+            if mode_2a == "non_2pc":
+                monkeypatch.setattr(
+                    rs_mod, "_delete_pinned_stage_dir", lambda *a, **kw: real_del_stage_dir(*a, **kw)
+                )
+            rv_mod.prune_stale_o9_stage_dirs(root_2a)
+            monkeypatch.undo()
+            assert (cand_2a / "settings.json").read_bytes() == b'{"keep2a":1}'
+            assert _1364_guard_path(root_2a, cand_2a.name).is_file()
+            assert ck_2a not in pending_win32 and ck_2a not in pending_tracked and ck_2a not in pending_empty
+        finally:
+            monkeypatch.undo()
+            if cand_2a in live_dirs:
+                rv_mod.release_o9_stage_dir(cand_2a)
+            _1393_clear_all(rs_mod, rs_reg)
+
+    # (2b) expected_pub_cid=None, pub missing, valid reclaim initially then swapped to foreign before inner check.
+    for mode_2b in ("2pc", "non_2pc"):
+        root_2b = (tmp_path / f"s1420_p2b_{mode_2b}").resolve()
+        root_2b.mkdir()
+        cand_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
+        assert cand_2b is not None
+        ck_2b = real_norm(cand_2b)
+        rec_name_2b = f".stage-reclaim-{_1364_hash_name(cand_2b.name)}.owner"
+        st_2b: dict[str, bool] = {"swapped": False}
+        try:
+            _1364_stage_stuck_scope(monkeypatch, rs_mod, rv_mod, cand_2b, "settings.json", b'{"keep2b":1}', stage_rt)
+            root_phys, cand_phys, _ = live_dir_ids.pop(cand_2b)
+            live_dirs.discard(cand_2b)
+            tracked = live_files.pop(cand_2b, {})
+            live_leaves.pop((root_phys, cand_2b.name.casefold()), None)
+            _1393_pub_path(root_2b, cand_2b.name).unlink()
+            rp_2b = stat_physical_identity(root_2b)
+            cp_2b = stat_physical_identity(cand_2b)
+            assert rp_2b is not None and cp_2b is not None
+            (root_2b / rec_name_2b).write_bytes(
+                f"{os.getpid()}\n{cp_2b.token()}\n{rp_2b.token()}\n{_1364_hash_name(cand_2b.name)}\n".encode()
+            )
+            pending_win32[ck_2b] = (cand_2b, root_phys, cand_phys, None, False)
+            pending_empty.add(ck_2b)
+            pending_tracked[ck_2b] = dict(tracked)
+
+            def _swap_2pc_2b(
+                *args: Any, _r: Path = root_2b, _rn: str = rec_name_2b, _st: dict[str, bool] = st_2b, **kwargs: Any
+            ) -> str:
+                if not _st["swapped"]:
+                    _st["swapped"] = True
+                    (_r / _rn).write_bytes(b"foreign-reclaim-swap")
+                return real_reclaim_ops(*args, **kwargs)
+
+            def _swap_non2pc_inspect_2b(
+                self: PinnedScratchDir, name: str, path: Path,
+                *, _r: Path = root_2b, _rn: str = rec_name_2b, _st: dict[str, bool] = st_2b,
+            ) -> tuple[str, PhysicalObjectId | None]:
+                res = real_inspect(self, name, path)
+                if self.resolved_path == _r and name == _rn and not _st["swapped"]:
+                    _st["swapped"] = True
+                    (_r / _rn).write_bytes(b"foreign-reclaim-swap")
+                return res
+
+            if mode_2b == "2pc":
+                monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", _swap_2pc_2b)
+            else:
+                monkeypatch.setattr(
+                    rs_mod, "_delete_pinned_stage_dir", lambda *a, **kw: real_del_stage_dir(*a, **kw)
+                )
+                monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _swap_non2pc_inspect_2b)
+            rv_mod.prune_stale_o9_stage_dirs(root_2b)
+            monkeypatch.undo()
+            assert st_2b["swapped"] is True
+            assert (cand_2b / "settings.json").read_bytes() == b'{"keep2b":1}'
+            assert _1364_guard_path(root_2b, cand_2b.name).is_file()
+            assert ck_2b not in pending_win32 and ck_2b not in pending_tracked and ck_2b not in pending_empty
+        finally:
+            monkeypatch.undo()
+            if cand_2b in live_dirs:
+                rv_mod.release_o9_stage_dir(cand_2b)
+            _1393_clear_all(rs_mod, rs_reg)
+
+
+def _1420_part3_live_ki_and_cb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_h: Any,
+    rv_mod: Any,
+    sw_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    import shutil
+
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+    from superbrain.ports.os import PhysicalObjectId
+
+    live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
+    real_open_rs = cast(Callable[..., PinnedScratchDir], vars(rs_mod)["open_pinned_scratch_dir"])
+    real_safe_stat_c = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_w32_h)["_safe_stat_dir_phys"])
+    real_phys_raise = cast(Callable[[int, Path], PhysicalObjectId], sw_mod.win_physical_id_or_raise)
+    real_sw_open_dir = sw_mod.win_open_shared_dir_handle
+    real_win_valid = sw_mod.win_handle_is_valid
+    real_win_close = sw_mod.win_close_handle
+    pending_handles = cast(
+        list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"]
+    )
+
+    # (3a) Move cand + KI during unlink_in_place_fn AND during second _safe_stat_dir_phys in _finalize_live_win32_stage.
+    for ki_3a in ("unlink_in_place_ki", "second_stat_ki"):
+        root_3a = (tmp_path / f"s1420_p3a_{ki_3a}").resolve()
+        root_3a.mkdir()
+        cand_3a = rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+        assert cand_3a is not None
+        moved_3a = root_3a / f"moved_3a_{cand_3a.name}"
+        st_3a: dict[str, int] = {"scope_oserr": 0, "moved": 0, "cand_stats": 0}
+
+        def _open_3a(
+            p: Path,
+            *,
+            _r: Path = root_3a,
+            _c: Path = cand_3a,
+            _mv: Path = moved_3a,
+            _k: str = ki_3a,
+            _st: dict[str, int] = st_3a,
+            **kw: Any,
+        ) -> PinnedScratchDir:
+            if p == _r and (_c / "settings.json").is_file() and not _st["scope_oserr"]:
+                _st["scope_oserr"] = 1
+                raise OSError("force fallback to _finalize_live_win32_stage")
+            if p == _c and _st["scope_oserr"] and not _st["moved"]:
+                _st["moved"] = 1
+                shutil.move(str(_c), str(_mv))
+                if _k == "unlink_in_place_ki":
+                    raise KeyboardInterrupt("ki inside unlink_in_place_fn after move")
+                raise OSError("fail in-place open after move so still_in_place stat runs")
+            return real_open_rs(p, **kw)
+
+        def _stat_3a(
+            p: Path,
+            *,
+            _c: Path = cand_3a,
+            _k: str = ki_3a,
+            _st: dict[str, int] = st_3a,
+        ) -> PhysicalObjectId | None:
+            if p == _c and _k == "second_stat_ki" and _st["moved"]:
+                raise KeyboardInterrupt("ki on still_in_place _safe_stat_dir_phys")
+            return real_safe_stat_c(p)
+
+        try:
+            import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c
+
+            monkeypatch.setattr(rs_mod, "open_pinned_scratch_dir", _open_3a)
+            monkeypatch.setattr(rs_w32_c, "_safe_stat_dir_phys", _stat_3a)
+            with pytest.raises(KeyboardInterrupt):
+                stage_rt(cand_3a, "settings.json", b'{"p3a":1}')
+            monkeypatch.undo()
+            assert st_3a["moved"] == 1
+            adhoc_q = vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
+            assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
+            rv_mod.prune_stale_o9_stage_dirs(root_3a)
+            assert not (moved_3a / "settings.json").exists() and len(adhoc_q) == 0
+        finally:
+            monkeypatch.undo()
+            if cand_3a in live_dirs:
+                rv_mod.release_o9_stage_dir(cand_3a)
+            _1393_clear_all(rs_mod, rs_reg)
+
+    # (3b) KI inside _on_created_live / ad-hoc _on_created sw_mod.win_physical_id_or_raise(h, canon_dir).
+    for kind_3b in ("live", "adhoc"):
+        root_3b = (tmp_path / f"s1420_p3b_{kind_3b}").resolve()
+        root_3b.mkdir()
+        if kind_3b == "live":
+            cand_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
+            assert cand_3b is not None
+        else:
+            cand_3b = root_3b / "adhoc_3b"
+            cand_3b.mkdir()
+            _1364_write_scope(root_3b, cand_3b)
+        opened_hs: list[int] = []
+        st_3b: dict[str, bool] = {"ki_raised": False}
+
+        def _open_dir_spy_3b(path: Path, *, _c: Path = cand_3b, _ohs: list[int] = opened_hs) -> int:
+            h = int(real_sw_open_dir(path))
+            if path == _c and h > 0:
+                _ohs.append(h)
+            return h
+
+        def _phys_ki_3b(
+            h: int, path: Path, *, _c: Path = cand_3b, _ohs: list[int] = opened_hs, _st: dict[str, bool] = st_3b
+        ) -> PhysicalObjectId:
+            if h in _ohs and path == _c and not _st["ki_raised"]:
+                _st["ki_raised"] = True
+                raise KeyboardInterrupt("ki validating newly opened track_dir_h")
+            return real_phys_raise(h, path)
+
+        try:
+            monkeypatch.setattr(sw_mod, "win_open_shared_dir_handle", _open_dir_spy_3b)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_ki_3b)
+            with pytest.raises(KeyboardInterrupt):
+                stage_rt(cand_3b, "settings.json", b'{"p3b":1}')
+            monkeypatch.undo()
+            assert st_3b["ki_raised"] is True and len(opened_hs) == 1
+            rs_w32_h._drain_pending_win32_handles()
+            rv_mod.prune_stale_o9_stage_dirs(root_3b)
+            assert not real_win_valid(opened_hs[0])
+            assert opened_hs[0] not in {x[0] for x in pending_handles}
+            assert not (cand_3b / "settings.json").exists()
+        finally:
+            monkeypatch.undo()
+            for hx in opened_hs:
+                if real_win_valid(hx):
+                    real_win_close(hx)
+            if kind_3b == "live" and cand_3b in live_dirs:
+                rv_mod.release_o9_stage_dir(cand_3b)
+            _1393_clear_all(rs_mod, rs_reg)
+
+
+def _1420_part4_child_id_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_h: Any,
+    rv_mod: Any,
+    sw_mod: Any,
+    o9w_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    import shutil
+
+    import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c
+    from superbrain.ports.os import PhysicalObjectId
+
+    real_safe_stat_h = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_w32_h)["_safe_stat_dir_phys"])
+    real_nt_open = sw_mod.nt_open_relative
+    real_win_close = sw_mod.win_close_handle
+    real_win_valid = sw_mod.win_handle_is_valid
+    real_phys_raise = cast(Callable[[int, Path], PhysicalObjectId], sw_mod.win_physical_id_or_raise)
+    real_phys_fb = cast(Callable[[int, Path], PhysicalObjectId], vars(rs_w32_c)["win_physical_id_from_handle"])
+    pending_handles = cast(
+        list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"]
+    )
+
+    # (4a) win_physical_id_or_raise OSError + win_physical_id_from_handle KI -> child_h NOT leaked.
+    root_4a = (tmp_path / "s1420_p4a_fb_ki").resolve()
+    root_4a.mkdir()
+    ad_4a = root_4a / "adhoc_4a"
+    moved_4a = tmp_path / "moved_1420_4a"
+    chs_4a: list[int] = []
+    st_4a: dict[str, bool] = {"moved": False, "fb_ki": False}
+    try:
+        def _move_4a(p: Path) -> PhysicalObjectId | None:
+            if p == ad_4a and (ad_4a / "settings.json").is_file() and not st_4a["moved"]:
+                st_4a["moved"] = True
+                shutil.move(str(ad_4a), str(moved_4a))
+            return real_safe_stat_h(p)
+
+        def _open_4a(dh: int, name: str, **kw: Any) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name == "settings.json" and st_4a["moved"] and not chs_4a:
+                chs_4a.append(h)
+            return st, h
+
+        def _phys_err_4a(h: int, path: Path) -> PhysicalObjectId:
+            if h in chs_4a:
+                raise OSError("id raise fail")
+            return real_phys_raise(h, path)
+
+        def _fb_ki_4a(h: int, path: Path) -> PhysicalObjectId:
+            if h in chs_4a and not st_4a["fb_ki"]:
+                st_4a["fb_ki"] = True
+                raise KeyboardInterrupt("ki in win_physical_id_from_handle")
+            return real_phys_fb(h, path)
+
+        monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4a)
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4a)
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_err_4a)
+        monkeypatch.setattr(rs_w32_c, "win_physical_id_from_handle", _fb_ki_4a)
+        with pytest.raises(KeyboardInterrupt):
+            stage_rt(ad_4a, "settings.json", b'{"p4a":1}')
+        monkeypatch.undo()
+        assert st_4a["fb_ki"] is True and len(chs_4a) == 1
+        rs_w32_h._drain_pending_win32_handles()
+        assert not real_win_valid(chs_4a[0])
+    finally:
+        monkeypatch.undo()
+        for hx in chs_4a:
+            if real_win_valid(hx):
+                real_win_close(hx)
+        _1393_clear_all(rs_mod, rs_reg)
+
+    # (4b) Persistent dual ID failure on child_h, probe_h, plus kernel-closed reuse control.
+    for mode_4b in ("child_dual_fail", "probe_dual_fail", "reuse_ctrl"):
+        root_4b = (tmp_path / f"s1420_p4b_{mode_4b}").resolve()
+        root_4b.mkdir()
+        ad_4b = root_4b / "adhoc_4b"
+        moved_4b = tmp_path / f"moved_1420_4b_{mode_4b}"
+        fdir_4b = (tmp_path / f"foreign_1420_4b_{mode_4b}").resolve()
+        fdir_4b.mkdir()
+        chs_4b: list[int] = []
+        phs_4b: list[int] = []
+        extra_4b: list[int] = []
+        st_4b: dict[str, bool] = {"moved": False, "id_failed": False, "close_failed": False}
+
+        def _move_4b(
+            p: Path, *, _ad: Path = ad_4b, _mv: Path = moved_4b, _st: dict[str, bool] = st_4b
+        ) -> PhysicalObjectId | None:
+            if p == _ad and (_ad / "settings.json").is_file() and not _st["moved"]:
+                _st["moved"] = True
+                shutil.move(str(_ad), str(_mv))
+            return real_safe_stat_h(p)
+
+        def _open_4b(
+            dh: int, name: str,
+            *, _chs: list[int] = chs_4b, _phs: list[int] = phs_4b, _st: dict[str, bool] = st_4b, **kw: Any
+        ) -> tuple[int, int]:
+            st, h = real_nt_open(dh, name, **kw)
+            if st == 0 and h and name == "settings.json" and _st["moved"]:
+                if not _chs:
+                    _chs.append(h)
+                else:
+                    _phs.append(h)
+            return st, h
+
+        def _target_set_4b(
+            _m: str = mode_4b, _phs: list[int] = phs_4b, _chs: list[int] = chs_4b,
+        ) -> set[int]:
+            return set(_phs) if _m == "probe_dual_fail" else set(_chs)
+
+        def _phys_dual_4b(
+            h: int, path: Path,
+            *, _m: str = mode_4b, _chs: list[int] = chs_4b, _phs: list[int] = phs_4b, _st: dict[str, bool] = st_4b
+        ) -> PhysicalObjectId:
+            if not _st["close_failed"]:
+                tset = _phs if _m == "probe_dual_fail" else _chs
+                if h in tset:
+                    _st["id_failed"] = True
+                    raise OSError("dual id fail (raise)")
+            return real_phys_raise(h, path)
+
+        def _fb_dual_4b(
+            h: int, path: Path,
+            *, _m: str = mode_4b, _chs: list[int] = chs_4b, _phs: list[int] = phs_4b, _st: dict[str, bool] = st_4b
+        ) -> PhysicalObjectId:
+            if not _st["close_failed"]:
+                tset = _phs if _m == "probe_dual_fail" else _chs
+                if h in tset:
+                    raise OSError("dual id fail (from_handle)")
+            return real_phys_fb(h, path)
+
+        def _close_4b(
+            h: int,
+            *,
+            _m: str = mode_4b,
+            _chs: list[int] = chs_4b,
+            _phs: list[int] = phs_4b,
+            _ehs: list[int] = extra_4b,
+            _fd: Path = fdir_4b,
+            _mv: Path = moved_4b,
+            _st: dict[str, bool] = st_4b,
+        ) -> None:
+            if _m == "probe_dual_fail" and h in _chs and not _ehs:
+                real_win_close(h)
+                _ehs.append(int(o9w_mod.win_open_shared_dir_handle(_fd)))
+                (_mv / "settings.json").write_bytes(b"replaced-4b")
+                raise OSError("closed child_h to force probe_h")
+            tset = _phs if _m == "probe_dual_fail" else _chs
+            if h in tset and not _st["close_failed"]:
+                _st["close_failed"] = True
+                if _m == "reuse_ctrl":
+                    real_win_close(h)
+                    _ehs.append(int(o9w_mod.win_open_shared_dir_handle(_fd)))
+                raise OSError("close failed in 4b")
+            real_win_close(h)
+
+        try:
+            monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4b)
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_dual_4b)
+            monkeypatch.setattr(rs_w32_c, "win_physical_id_from_handle", _fb_dual_4b)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _close_4b)
+            assert stage_rt(ad_4b, "settings.json", b'{"p4b":1}') is None
+            monkeypatch.undo()
+            assert _target_set_4b() and st_4b["id_failed"] is True and st_4b["close_failed"] is True
+            if mode_4b == "reuse_ctrl":
+                rs_w32_h._drain_pending_win32_handles()
+                assert all(real_win_valid(hx) for hx in extra_4b)
+            else:
+                th = phs_4b[0] if mode_4b == "probe_dual_fail" else chs_4b[0]
+                assert th in {x[0] for x in pending_handles}
+                rv_mod.prune_stale_o9_stage_dirs(root_4b)
+                assert not real_win_valid(th)
+        finally:
+            monkeypatch.undo()
+            for hx in chs_4b + phs_4b + extra_4b:
+                if real_win_valid(hx):
+                    real_win_close(hx)
+            _1393_clear_all(rs_mod, rs_reg)
+
+
+def _1420_part5_crt_fd_and_reuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_h: Any,
+    rv_mod: Any,
+    o9w_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    if sys.platform != "win32":
+        return
+    import msvcrt
+
+    from superbrain.ports.os import PhysicalObjectId
+
+    pending_handles = cast(
+        list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"]
+    )
+    real_o9_nt = o9w_mod.nt_open_relative
+    real_o9_osf = o9w_mod.win_open_osfhandle
+    real_o9_mark = o9w_mod.win_mark_delete_on_close
+    real_o9_close = o9w_mod.win_close_handle
+    real_o9_valid = o9w_mod.win_handle_is_valid
+    real_os_write = os.write
+    real_os_close = os.close
+
+    # (5a) os.close(fd) OSError before closing fd -> drain MUST retire CRT fd (msvcrt.get_osfhandle raises OSError).
+    # (5c) os.write KI + KI inside rollback os.close(fd) retry -> retains & drains CRT fd cleanly.
+    for case_ac in ("5a_close_fail", "5c_write_and_close_ki"):
+        root_ac = (tmp_path / f"s1420_{case_ac}").resolve()
+        root_ac.mkdir()
+        ad_ac = root_ac / f"adhoc_{case_ac}"
+        ad_ac.mkdir()
+        scope_ac = _1364_write_scope(root_ac, ad_ac)
+        st_ac: dict[str, int] = {"child_h": 0, "fd": -1, "faulted": 0}
+
+        def _nt_ac(dh: int, name: str, *, _st: dict[str, int] = st_ac, **kw: Any) -> tuple[int, int]:
+            st, h = real_o9_nt(dh, name, **kw)
+            if st == 0 and h and name == "settings.json":
+                _st["child_h"] = h
+            return st, h
+
+        def _osf_ac(h: int, flags: int, *, _st: dict[str, int] = st_ac) -> int:
+            fd_val = int(real_o9_osf(h, flags))
+            if h == _st["child_h"]:
+                _st["fd"] = fd_val
+            return fd_val
+
+        def _write_ac(fd: int, data: Any, *, _c: str = case_ac, _st: dict[str, int] = st_ac) -> int:
+            if _c == "5c_write_and_close_ki" and fd == _st["fd"]:
+                real_os_write(fd, bytes(data)[:1])
+                raise KeyboardInterrupt("ki on partial os.write in 5c")
+            return real_os_write(fd, data)
+
+        def _close_ac(fd: int, *, _c: str = case_ac, _st: dict[str, int] = st_ac) -> None:
+            if fd == _st["fd"] and _st["fd"] >= 0 and not _st["faulted"]:
+                _st["faulted"] = 1
+                if _c == "5c_write_and_close_ki":
+                    raise KeyboardInterrupt("ki in rollback os.close(fd)")
+                raise OSError("oserr before closing fd in 5a")
+            real_os_close(fd)
+
+        try:
+            monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_ac)
+            monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_ac)
+            monkeypatch.setattr(os, "write", _write_ac)
+            monkeypatch.setattr(os, "close", _close_ac)
+            if case_ac == "5c_write_and_close_ki":
+                with pytest.raises(KeyboardInterrupt):
+                    stage_rt(ad_ac, "settings.json", b'{"p5":1}')
+            else:
+                assert stage_rt(ad_ac, "settings.json", b'{"p5":1}') is None
+            monkeypatch.undo()
+            assert st_ac["faulted"] == 1 and st_ac["fd"] >= 0
+            rv_mod.prune_stale_o9_stage_dirs(root_ac)
+            with pytest.raises(OSError):
+                msvcrt.get_osfhandle(st_ac["fd"])
+            assert not real_o9_valid(st_ac["child_h"])
+            assert not (ad_ac / "settings.json").exists() and scope_ac.is_file()
+        finally:
+            monkeypatch.undo()
+            if st_ac["fd"] >= 0:
+                try:
+                    cur_osf = msvcrt.get_osfhandle(st_ac["fd"])
+                    if cur_osf == st_ac["child_h"]:
+                        real_os_close(st_ac["fd"])
+                except OSError:
+                    pass
+            _1393_clear_all(rs_mod, rs_reg)
+
+    # (5b) os.close(fd) closes fd & child_h and reuses rh BEFORE raising OSError -> win_mark_delete_on_close NOT called.
+    root_5b = (tmp_path / "s1420_5b_closed_reuse").resolve()
+    root_5b.mkdir()
+    ad_5b = root_5b / "adhoc_5b"
+    ad_5b.mkdir()
+    _1364_write_scope(root_5b, ad_5b)
+    fdir_5b = (tmp_path / "foreign_1420_5b").resolve()
+    fdir_5b.mkdir()
+    reused_5b: list[int] = []
+    marks_after_close: list[int] = []
+    st_5b: dict[str, int] = {"child_h": 0, "fd": -1, "closed_reused": 0}
+    try:
+        def _nt_5b(dh: int, name: str, **kw: Any) -> tuple[int, int]:
+            st, h = real_o9_nt(dh, name, **kw)
+            if st == 0 and h and name == "settings.json":
+                st_5b["child_h"] = h
+            return st, h
+
+        def _osf_5b(h: int, flags: int) -> int:
+            fd_val = int(real_o9_osf(h, flags))
+            if h == st_5b["child_h"]:
+                st_5b["fd"] = fd_val
+            return fd_val
+
+        def _close_5b(fd: int) -> None:
+            if fd == st_5b["fd"] and st_5b["fd"] >= 0 and not st_5b["closed_reused"]:
+                real_os_close(fd)
+                reused_5b.append(int(o9w_mod.win_open_shared_dir_handle(fdir_5b)))
+                st_5b["closed_reused"] = 1
+                raise OSError("os.close failed AFTER actually closing fd and kernel reused handle")
+            real_os_close(fd)
+
+        def _spy_mark_5b(h: int) -> bool:
+            if st_5b["closed_reused"]:
+                marks_after_close.append(h)
+            return bool(real_o9_mark(h))
+
+        monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_5b)
+        monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_5b)
+        monkeypatch.setattr(os, "close", _close_5b)
+        monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _spy_mark_5b)
+        assert stage_rt(ad_5b, "settings.json", b'{"p5b":1}') is None
+        monkeypatch.undo()
+        assert st_5b["closed_reused"] == 1 and len(reused_5b) == 1
+        assert marks_after_close == []
+        rs_w32_h._drain_pending_win32_handles()
+        assert real_o9_valid(reused_5b[0])
+        assert reused_5b[0] not in {x[0] for x in pending_handles}
+    finally:
+        monkeypatch.undo()
+        for hx in reused_5b:
+            if real_o9_valid(hx):
+                real_o9_close(hx)
+        _1393_clear_all(rs_mod, rs_reg)
+
+
+def _1420_part6_posix_unlink_before_close_and_fstat_fail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+
+    import superbrain.adapters.harness._scratch_pin as sp_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.core.errors import BrainError
+    from superbrain.ports.os import PhysicalObjectId
+
+    real_os_open = os.open
+    real_os_unlink = os.unlink
+    real_os_stat = os.stat
+    real_os_write = os.write
+    real_os_close = os.close
+    real_phys_from_fd = sp_mod.physical_id_from_open_fd
+
+    for case_6 in ("write_ki_order", "id_query_fail_unlink_ok", "id_query_fail_unlink_oserr"):
+        d = (tmp_path / f"s1420_p6_{case_6}").resolve()
+        d.mkdir()
+        sim_dir_fd = 9192
+        sim_fds: set[int] = set()
+        events: list[str] = []
+        created_ids: list[PhysicalObjectId] = []
+        st_6: dict[str, Any] = {"deleted": False, "id_failed": False}
+
+        def _sim_open(
+            path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None,
+            _d: Path = d, _sfds: set[int] = sim_fds, _sfd: int = sim_dir_fd,
+        ) -> int:
+            if sys.platform == "win32" and dir_fd == _sfd:
+                import msvcrt
+
+                import win32con
+                import win32file
+
+                handle = win32file.CreateFile(
+                    str(_d / str(path)),
+                    win32file.GENERIC_READ | win32file.GENERIC_WRITE | win32con.DELETE,
+                    win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE | win32file.FILE_SHARE_DELETE,
+                    None,
+                    win32file.CREATE_NEW,
+                    win32file.FILE_ATTRIBUTE_NORMAL,
+                    None,
+                )
+                fd_val = msvcrt.open_osfhandle(int(handle.Detach()), os.O_RDWR | getattr(os, "O_BINARY", 0))
+                _sfds.add(fd_val)
+                return fd_val
+            if dir_fd is not None:
+                return real_os_open(path, flags, mode, dir_fd=dir_fd)
+            return real_os_open(path, flags, mode)
+
+        def _sim_unlink(
+            path: Any, *, dir_fd: int | None = None,
+            _d: Path = d, _c6: str = case_6, _ev: list[str] = events, _sfd: int = sim_dir_fd,
+        ) -> None:
+            is_target = (sys.platform == "win32" and dir_fd == _sfd) or (
+                sys.platform != "win32" and dir_fd is not None and str(path) == "settings.json"
+            )
+            if is_target:
+                _ev.append("unlink")
+                if _c6 == "id_query_fail_unlink_oserr":
+                    raise OSError("unlink OSError after id failure")
+                if sys.platform == "win32":
+                    real_os_unlink(str(_d / str(path)))
+                    return
+            if dir_fd is not None:
+                real_os_unlink(path, dir_fd=dir_fd)
+                return
+            real_os_unlink(path)
+
+        def _sim_stat(
+            path: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True,
+            _d: Path = d, _sfd: int = sim_dir_fd,
+        ) -> os.stat_result:
+            if sys.platform == "win32" and dir_fd == _sfd:
+                return real_os_stat(str(_d / str(path)), follow_symlinks=follow_symlinks)
+            if dir_fd is not None:
+                return real_os_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+            return real_os_stat(path, follow_symlinks=follow_symlinks)
+
+        def _sim_write(
+            fd: int, data: Any, *, _c6: str = case_6, _d: Path = d, _sfds: set[int] = sim_fds
+        ) -> int:
+            n = real_os_write(fd, data)
+            is_ours = fd in _sfds or (sys.platform != "win32" and (_d / "settings.json").is_file())
+            if is_ours and _c6 == "write_ki_order":
+                raise KeyboardInterrupt("ki during posix write")
+            return n
+
+        def _sim_close(
+            fd: int, *, _sfds: set[int] = sim_fds, _ev: list[str] = events
+        ) -> None:
+            if fd in _sfds or sys.platform != "win32":
+                _ev.append("close")
+            real_os_close(fd)
+
+        def _phys_fail_6(
+            fd: int, path: Path,
+            *, _c6: str = case_6, _d: Path = d, _st: dict[str, Any] = st_6,
+        ) -> PhysicalObjectId:
+            if _c6 != "write_ki_order" and path == _d / "settings.json" and not _st["id_failed"]:
+                _st["id_failed"] = True
+                raise OSError("injected physical_id_from_open_fd OSError")
+            return real_phys_from_fd(fd, path)
+
+        hooks_ctx = vars(o9w_mod).get("win_exclusive_create_hooks")
+        try:
+            monkeypatch.setattr(os, "open", _sim_open)
+            monkeypatch.setattr(os, "unlink", _sim_unlink)
+            monkeypatch.setattr(os, "stat", _sim_stat)
+            monkeypatch.setattr(os, "write", _sim_write)
+            monkeypatch.setattr(os, "close", _sim_close)
+            monkeypatch.setattr(sp_mod, "physical_id_from_open_fd", _phys_fail_6)
+            if sys.platform == "win32":
+                monkeypatch.setattr(sp_mod, "USE_WIN32_HANDLES", False)
+                d_phys = stat_physical_identity(d)
+                assert d_phys is not None
+                pin = PinnedScratchDir(
+                    resolved_path=d, physical_id=d_phys, initial_stat=d.lstat(), win_handle=None, posix_fd=sim_dir_fd
+                )
+            else:
+                pin = open_pinned_scratch_dir(d)
+            with contextlib.ExitStack() as stack:
+                if sys.platform != "win32":
+                    stack.enter_context(pin)
+                if callable(hooks_ctx):
+                    def _on_deleted_6(_st: dict[str, Any] = st_6) -> None:
+                        _st["deleted"] = True
+
+                    stack.enter_context(hooks_ctx(created_ids.append, _on_deleted_6))
+                if case_6 == "write_ki_order":
+                    with pytest.raises(KeyboardInterrupt):
+                        pin.create_exclusive_regular_child("settings.json", b'{"p6a":1}')
+                else:
+                    with pytest.raises(BrainError):
+                        pin.create_exclusive_regular_child("settings.json", b'{"p6b":1}')
+            monkeypatch.undo()
+            if case_6 == "write_ki_order":
+                assert "unlink" in events and "close" in events
+                assert events.index("unlink") < events.index("close")
+                assert not (d / "settings.json").exists()
+            elif case_6 == "id_query_fail_unlink_ok":
+                assert st_6["id_failed"] is True and "unlink" in events
+                assert not (d / "settings.json").exists()
+            else:
+                assert st_6["id_failed"] is True and "unlink" in events
+                assert (d / "settings.json").is_file()
+                assert st_6["deleted"] is False and len(created_ids) == 1
+        finally:
+            monkeypatch.undo()
+            for fd_rem in list(sim_fds):
+                with contextlib.suppress(OSError):
+                    real_os_close(fd_rem)
+
+
+def test_o9_stage_closes_1420_non2pc_id_reclaim_auth_live_ki_child_id_crt_fd_and_posix_pin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1420: non-2PC identity, reclaim auth, live KI, child_h fallback, CRT fd, POSIX unlink order."""
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+
+    _1420_part6_posix_unlink_before_close_and_fstat_fail(tmp_path, monkeypatch)
+    if sys.platform != "win32":
+        return
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    _1420_part1_non2pc_id_boundary(tmp_path, monkeypatch, rs_mod, rs_reg, rv_mod, stage_rt)
+    _1420_part2_reclaim_auth(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_ops, rv_mod, stage_rt)
+    _1420_part3_live_ki_and_cb(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, rv_mod, sw_mod, stage_rt)
+    _1420_part4_child_id_failures(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, rv_mod, sw_mod, o9w_mod, stage_rt)
+    _1420_part5_crt_fd_and_reuse(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, rv_mod, o9w_mod, stage_rt)
+
+    # Clean unmocked control.
+    root_ctrl = (tmp_path / "stage_1420_ctrl").resolve()
+    root_ctrl.mkdir()
+    cand_ctrl = rv_mod.prepare_exclusive_o9_stage_dir(root_ctrl)
+    assert cand_ctrl is not None
+    assert stage_rt(cand_ctrl, "settings.json", b'{"ok":1}') == cand_ctrl / "settings.json"
+    rv_mod.release_o9_stage_dir(cand_ctrl)
+    assert list(root_ctrl.iterdir()) == []
