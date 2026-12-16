@@ -26257,11 +26257,14 @@ def _1364_part1_adhoc_writer_retry(
     from superbrain.ports.os import PhysicalObjectId
 
     real_read_child = PinnedScratchDir.read_regular_child_verified
+    real_inspect_child = PinnedScratchDir.inspect_regular_child_identity
     real_del_child = PinnedScratchDir.delete_regular_child
     real_pin_exit = PinnedScratchDir.__exit__
     wrong_phys = PhysicalObjectId(volume_id="v-drift", object_id="wrong-child-id", is_link=False, is_dir=False)
 
-    for fault in ("read_oserr", "digest_mismatch", "id_drift", "pin_exit_oserr"):
+    for fault in (
+        "read_oserr", "digest_mismatch", "pin_exit_oserr", "id_drift_post_write", "id_drift_in_helper_foreign",
+    ):
         for entry_fn in ("runtime", "pinned"):
             for fname in ("settings.json", "empty_mcp.json"):
                 root = (tmp_path / f"s1364_p1_{fault}_{entry_fn}_{fname}").resolve()
@@ -26270,7 +26273,13 @@ def _1364_part1_adhoc_writer_retry(
                 ad.mkdir()
                 scope = _1364_write_scope(root, ad)
                 payload = b'{"p1":1}' if fname == "settings.json" else b'{"mcpServers":{"p1":1}}'
-                st: dict[str, bool] = {"read_done": False, "del_failed": False, "exit_faulted": False}
+                st: dict[str, bool] = {
+                    "read_done": False,
+                    "inspect_drifted": False,
+                    "del_failed": False,
+                    "exit_faulted": False,
+                }
+                foreign_deletes: list[str] = []
 
                 def _read_fault(
                     self: PinnedScratchDir, name: str, path: Path,
@@ -26284,10 +26293,26 @@ def _1364_part1_adhoc_writer_retry(
                         _st["read_done"] = True
                         if _flt == "digest_mismatch":
                             return cid, b"corrupt-bytes"
-                        if _flt == "id_drift":
+                        if _flt == "id_drift_in_helper_foreign":
                             return _wp, data
                         return cid, data
                     return real_read_child(self, name, path)
+
+                def _inspect_drift_once(
+                    self: PinnedScratchDir, name: str, path: Path,
+                    *, _ad: Path = ad, _fn: str = fname, _flt: str = fault,
+                    _st: dict[str, bool] = st, _wp: PhysicalObjectId = wrong_phys,
+                ) -> tuple[str, PhysicalObjectId | None]:
+                    if (
+                        _flt == "id_drift_post_write"
+                        and self.resolved_path == _ad
+                        and name == _fn
+                        and _st["read_done"]
+                        and not _st["inspect_drifted"]
+                    ):
+                        _st["inspect_drifted"] = True
+                        return "valid", _wp
+                    return real_inspect_child(self, name, path)
 
                 def _exit_fault(
                     self: PinnedScratchDir, *exc: object,
@@ -26303,10 +26328,15 @@ def _1364_part1_adhoc_writer_retry(
                         _st["exit_faulted"] = True
                         raise OSError("injected pin exit error after write")
 
-                def _del_once_false(
+                def _del_spy_or_false(
                     self: PinnedScratchDir, name: str, *, expected_physical_id: PhysicalObjectId | None = None,
-                    _ad: Path = ad, _fn: str = fname, _st: dict[str, bool] = st,
+                    _ad: Path = ad, _fn: str = fname, _flt: str = fault,
+                    _st: dict[str, bool] = st, _fdel: list[str] = foreign_deletes,
                 ) -> bool:
+                    if _flt == "id_drift_in_helper_foreign":
+                        if self.resolved_path == _ad and name == _fn:
+                            _fdel.append(name)
+                        return real_del_child(self, name, expected_physical_id=expected_physical_id)
                     if self.resolved_path == _ad and name == _fn and not _st["del_failed"]:
                         _st["del_failed"] = True
                         return False
@@ -26314,20 +26344,27 @@ def _1364_part1_adhoc_writer_retry(
 
                 try:
                     monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_fault)
+                    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect_drift_once)
                     monkeypatch.setattr(PinnedScratchDir, "__exit__", _exit_fault)
-                    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _del_once_false)
+                    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _del_spy_or_false)
                     if entry_fn == "runtime":
                         assert stage_rt(ad, fname, payload) is None
                     else:
                         assert rv_mod._stage_pinned_regular_file(ad / fname, payload) is False
                     monkeypatch.undo()
-                    assert (ad / fname).is_file()
                     adhoc_q = vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
-                    assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
-                    rv_mod.prune_stale_o9_stage_dirs(root)
-                    assert not (ad / fname).exists()
-                    assert scope.is_file()
-                    assert len(adhoc_q) == 0
+                    if fault == "id_drift_in_helper_foreign":
+                        assert foreign_deletes == []
+                        assert (ad / fname).read_bytes() == payload
+                        assert scope.is_file()
+                        assert not adhoc_q
+                    else:
+                        assert (ad / fname).is_file()
+                        assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
+                        rv_mod.prune_stale_o9_stage_dirs(root)
+                        assert not (ad / fname).exists()
+                        assert scope.is_file()
+                        assert len(adhoc_q) == 0
                 finally:
                     monkeypatch.undo()
                     _1364_clear_queues(rs_mod, rs_reg)
