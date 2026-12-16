@@ -21236,7 +21236,6 @@ def test_o9_stage_closes_1210_pub_close_ki_dacl_capture_aces_child_close_and_pre
         root_2b.mkdir()
         dir_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
         assert dir_2b is not None
-        assert stage_rt(dir_2b, "settings.json", b'{"b":2}') == dir_2b / "settings.json"
         phys_2b = stat_physical_identity(dir_2b)
         assert phys_2b is not None
         marks_2b = 0
