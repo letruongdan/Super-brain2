@@ -24227,8 +24227,8 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
 
     import superbrain.adapters.harness._receipt_stage as rs_mod
     import superbrain.adapters.harness._receipt_stage_registry as rs_reg
-    import superbrain.adapters.harness._receipt_stage_win32 as rs_w32
     import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
     import superbrain.adapters.harness._receipt_verify as rv_mod
     import superbrain.adapters.harness._scratch_win32 as sw_mod
     import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
@@ -24403,21 +24403,28 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
             _reclaim_marker_path(root_1d, dir_1d.name).write_bytes(
                 f"{self_pid}\n{cphys_1d.token()}\n{rphys_1d.token()}\n{_hash_exact_name(dir_1d.name)}\n".encode()
             )
-        real_reclaim_1d = rs_w32.reclaim_win32_stage_dir_2pc
+        real_reclaim_1d = vars(rs_w32_ops)["reclaim_win32_stage_dir_2pc"]
+        state_1d: dict[str, bool] = {"called": False}
 
         def _fake_partial_dirty_1d(
-            *args: Any, _d: Path = dir_1d, **kwargs: Any
+            *args: Any,
+            _d: Path = dir_1d,
+            _st: dict[str, bool] = state_1d,
+            **kwargs: Any,
         ) -> Any:
             del args, kwargs
+            _st["called"] = True
             (_d / "late_foreign.txt").write_bytes(b"dirty")
             return "partial_failed"
 
         rs_mod._PROTECTED_FOREIGN_STAGE_PATHS.clear()
-        monkeypatch.setattr(rs_w32, "reclaim_win32_stage_dir_2pc", _fake_partial_dirty_1d)
+        monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", _fake_partial_dirty_1d)
         monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda pid_val, _tp=target_pid: pid_val == _tp)
         rv_mod.prune_stale_o9_stage_dirs(root_1d)
-        monkeypatch.setattr(rs_w32, "reclaim_win32_stage_dir_2pc", real_reclaim_1d)
+        monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", real_reclaim_1d)
         monkeypatch.undo()
+        assert state_1d["called"] is True
+        assert (dir_1d / "late_foreign.txt").is_file()
         assert not _foreign_guard_path(root_1d, dir_1d.name).exists()
 
     # (1e) Control: dead pub + missing reclaim + malformed pub writes foreign guard cleanly.
