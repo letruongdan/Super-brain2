@@ -29443,7 +29443,7 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
     moved_4b = tmp_path / "moved_1434_4b"
     chs_4b: list[int] = []
     closed_spy_4b: list[int] = []
-    st_4b: dict[str, bool] = {"moved": False, "close_failed": False}
+    st_4b: dict[str, bool] = {"moved": False, "close_called": False}
     try:
         assert real_win_valid(extra_h)
         assert rs_w32_h._handle_probe_state(extra_h, tmp_path / "missing_4b.txt", None) != "match"
@@ -29483,9 +29483,8 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
             return real_phys_fb(h, path)
 
         def _close_fail_4b(h: int) -> None:
-            if h in chs_4b and not st_4b["close_failed"]:
-                st_4b["close_failed"] = True
-                raise OSError("transient close failure 4b")
+            if h in chs_4b:
+                st_4b["close_called"] = True
             real_win_close(h)
 
         monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4b)
@@ -29495,12 +29494,10 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
         monkeypatch.setattr(sw_mod, "win_close_handle", _close_fail_4b)
         assert stage_rt(ad_4b, "settings.json", b'{"p4b":1}') is None
         monkeypatch.undo()
-        assert st_4b["close_failed"] is True and len(chs_4b) == 1
-        closed_spy_4b.clear()
-        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_4b)
+        assert len(chs_4b) == 1 and not st_4b["close_called"] and real_win_valid(chs_4b[0])
+        assert chs_4b[0] in {x[0] for x in pending_handles}
         rs_w32_h._drain_pending_win32_handles()
-        monkeypatch.undo()
-        assert chs_4b[0] not in closed_spy_4b and real_win_valid(chs_4b[0])
+        assert not real_win_valid(chs_4b[0])
     finally:
         monkeypatch.undo()
         if real_win_valid(extra_h):
@@ -29959,7 +29956,7 @@ def _1458_part1_fail_closed_stat_and_lstat(
     st_1a: dict[str, bool] = {"open_err": False, "stat_none": False}
     try:
         assert stage_rt(cand_1a, "settings.json", b'{"owned_1a":1}') == cand_1a / "settings.json"
-        (cand_1a / "empty_mcp.json").write_bytes(b'{"foreign_trigger":1}')
+        (cand_1a / "foreign_1a.txt").write_bytes(b"foreign_trigger")
 
         def _open_err_1a(path: Path, **kw: Any) -> PinnedScratchDir:
             if path == cand_1a and not st_1a["open_err"]:
@@ -29983,7 +29980,7 @@ def _1458_part1_fail_closed_stat_and_lstat(
 
         rv_mod.prune_stale_o9_stage_dirs(root_1a)
         assert not (cand_1a / "settings.json").exists()
-        assert (cand_1a / "empty_mcp.json").is_file()
+        assert (cand_1a / "foreign_1a.txt").is_file()
         assert _1364_guard_path(root_1a, cand_1a.name).is_file()
         assert ck_1a not in pending_win32
     finally:
@@ -30001,7 +29998,7 @@ def _1458_part1_fail_closed_stat_and_lstat(
     st_1b: dict[str, bool] = {"inspected": False, "lstat_err": False}
     try:
         assert stage_rt(cand_1b, "settings.json", b'{"owned_1b":1}') == cand_1b / "settings.json"
-        (cand_1b / "empty_mcp.json").write_bytes(b'{"foreign_trigger":1}')
+        (cand_1b / "foreign_1b.txt").write_bytes(b"foreign_trigger")
 
         def _inspect_unsafe_1b(
             self: PinnedScratchDir, name: str, path: Path,
@@ -30268,10 +30265,13 @@ def _1458_part4_no_postclose_adopt_and_raw_retain(
             real_win_close(h_4a1)
         _1434_clear_all(rs_mod, rs_reg)
 
-    # (4a-ii) _close_remaining_handles with expected_cid=None MUST NOT adopt post-close reopened handle.
+    # (4a-ii) _close_remaining_handles with expected_cid=None MUST NOT adopt post-close replaced handle.
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
     f_4a2 = (tmp_path / "close_remaining_reopen_1458.txt").resolve()
     f_4a2_b = (tmp_path / "close_remaining_attempted_1458.txt").resolve()
     h_4a2 = _open_rw_raw(f_4a2)
+    c1_4a2 = stat_physical_identity(f_4a2)
     h_4a2_b = _open_rw_raw(f_4a2_b)
     reopened_4a2: list[int] = []
     closed_4a2: list[int] = []
@@ -30282,10 +30282,11 @@ def _1458_part4_no_postclose_adopt_and_raw_retain(
             if h == h_4a2 and not st_4a2["reopened"]:
                 st_4a2["reopened"] = True
                 real_win_close(h)
+                f_4a2.rename(f_4a2.with_suffix(".away"))
                 nh = _open_rw_raw(f_4a2)
-                assert nh == h
+                assert nh == h and stat_physical_identity(f_4a2) != c1_4a2
                 reopened_4a2.append(nh)
-                raise OSError("close freed + kernel reopened same path/slot")
+                raise OSError("close freed + same-path replacement reopened slot")
             real_win_close(h)
 
         monkeypatch.setattr(sw_mod, "win_close_handle", _close_rem_spy)
