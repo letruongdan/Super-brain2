@@ -29399,10 +29399,10 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
                 if h in tset:
                     _cl.append(h)
                     if _t == "captured_cid_reuse" and not _st["close_reused"]:
+                        orig_cid = real_phys_raise(h, _mv / "settings.json")
                         real_win_close(h)
-                        (_mv / "settings.json").write_bytes(b"replaced-same-path-4a")
                         rh = _open_foreign_reg_raw(_mv / "settings.json")
-                        assert rh == h
+                        assert rh == h and real_phys_raise(rh, _mv / "settings.json") != orig_cid
                         _re.append(rh)
                         _st["close_reused"] = True
                         raise OSError("close failed after same-path foreign replacement reused handle")
