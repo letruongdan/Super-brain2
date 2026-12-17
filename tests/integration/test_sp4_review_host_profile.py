@@ -29260,6 +29260,17 @@ def _1434_part3_inplace_fail_then_move(
                     return False
                 return real_del_reg(self, name, expected_physical_id=expected_physical_id)
 
+            real_clear_scope_3 = cast(Callable[..., bool], vars(rs_mod)["_clear_empty_scope_marker_locked"])
+
+            def _false_scope_3(
+                sr: Path, en: str, *a: Any, _cn: str = cand_3.name,
+                _rc: Callable[..., bool] = real_clear_scope_3, **kw: Any,
+            ) -> bool:
+                if en == _cn:
+                    return False
+                return bool(_rc(sr, en, *a, **kw))
+
+            monkeypatch.setattr(rs_mod, "_clear_empty_scope_marker_locked", _false_scope_3)
             monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", _fail_del_3)
             assert stage_rt(cand_3, "settings.json", b'{"p3":1}') is None
             monkeypatch.undo()
@@ -29369,10 +29380,11 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
             def _close_4a(
                 h: int,
                 *, _t: str = target_4a, _chs: list[int] = chs_4a, _phs: list[int] = phs_4a,
-                _fr: Path = freg_4a, _re: list[int] = reused_4a, _st: dict[str, bool] = st_4a,
+                _mv: Path = moved_4a, _fr: Path = freg_4a, _re: list[int] = reused_4a, _st: dict[str, bool] = st_4a,
             ) -> None:
                 if _t == "probe_reg_reuse" and not _st["close_reused"] and h in _chs:
                     real_win_close(h)
+                    (_mv / "settings.json").write_bytes(b"replaced-4a")
                     raise OSError("probe path: close child_h so probe opens")
                 tset = _phs if _t == "probe_reg_reuse" else _chs
                 if not _st["close_reused"] and h in tset:
@@ -29539,7 +29551,7 @@ def _1434_part5_crt_id_fail_and_drain_no_raw_close(
                 return real_os_write(fd, data)
 
             def _fb_err_5a(h: int, path: Path, *, _st: dict[str, int] = st_5a) -> PhysicalObjectId:
-                if h == _st["child_h"]:
+                if h == _st["child_h"] and _st["fd"] >= 0:
                     raise OSError("persistent rollback win_physical_id_from_handle OSError")
                 return real_o9_phys_fb(h, path)
 
