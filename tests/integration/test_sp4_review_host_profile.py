@@ -21581,6 +21581,8 @@ def test_o9_stage_closes_1210_pub_close_ki_dacl_capture_aces_child_close_and_pre
         assert len(opened_children_4b) == 2 and first_closed_4b is not None
         remaining_4b = set(opened_children_4b) - {first_closed_4b}
         assert remaining_4b <= closed_handles_4b
+        if sw_mod.win_handle_is_valid(first_closed_4b):
+            real_win_close(first_closed_4b)
         rv_mod.release_o9_stage_dir(dir_4b)
         assert not dir_4b.exists()
 
@@ -23058,6 +23060,7 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
     sub_cnt_4c: dict[int, int] = {}
     pin_calls_4c = 0
     probe_err_4c = False
+    sub_closed_4c = False
 
     def _pin_ki_4c(*args: Any, **kwargs: Any) -> bool:
         nonlocal pin_calls_4c
@@ -23068,14 +23071,16 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
         return bool(real_pin_4c(*args, **kwargs))
 
     def _close_sub_4c(h: int) -> None:
+        nonlocal sub_closed_4c
         if not sub_seen_4c or h != sub_seen_4c[0]:
             sub_seen_4c.append(h)
         sub_cnt_4c[h] = sub_cnt_4c.get(h, 0) + 1
         real_close_sub(h)
+        sub_closed_4c = True
 
     def _phys_4c(h: int, path: Path) -> PhysicalObjectId:
         nonlocal probe_err_4c
-        if pin_calls_4c >= 2 and sub_seen_4c and h == sub_seen_4c[0] and not probe_err_4c:
+        if not sub_closed_4c and pin_calls_4c >= 2 and sub_seen_4c and h == sub_seen_4c[0] and not probe_err_4c:
             probe_err_4c = True
             raise OSError("transient OSError probing sub_handle")
         return real_phys_id_raise(h, path)
@@ -25338,12 +25343,14 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
     # queue handoff must not lose handle; plus prepare close_sub_fn OSError single-close check (#1495-6).
     root_2a = (tmp_path / "stage_1320_2a_sub_qki").resolve()
     root_2a.mkdir()
-    q_file_2a = root_2a / "q2a.txt"
+    q_parent_2a = (tmp_path / "q2a_parent_1320").resolve()
+    q_parent_2a.mkdir()
+    q_file_2a = q_parent_2a / "q2a_1320.txt"
     q_file_2a.write_bytes(b"q2a")
-    with open_pin_1320(root_2a) as rpin_2a:
+    with open_pin_1320(q_parent_2a) as rpin_2a:
         assert rpin_2a._win_handle is not None
         st_q2a, h_q_2a = real_nt_open(
-            rpin_2a._win_handle, "q2a.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+            rpin_2a._win_handle, "q2a_1320.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
             create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
             share_access=sw_mod.FILE_SHARE_ALL,
         )
@@ -27127,8 +27134,11 @@ def _1364_part4_moved_child_handle_close(
                 _chs.add(ch)
             return status, ch
 
-        def _mark_4b(h: int, *, _chs: set[int] = child_hs_4b, _m: str = mode_4b) -> bool:
+        def _mark_4b(
+            h: int, *, _chs: set[int] = child_hs_4b, _m: str = mode_4b, _st: dict[str, bool] = st_4b
+        ) -> bool:
             if h in _chs and _m == "before_mark_fail":
+                _st["faulted"] = True
                 return False
             return bool(real_mark_del(h))
 
@@ -27141,7 +27151,7 @@ def _1364_part4_moved_child_handle_close(
             _fd: Path = foreign_dir_4b,
             _st: dict[str, bool] = st_4b,
         ) -> None:
-            if h in _chs and not _st["faulted"]:
+            if _m != "before_mark_fail" and h in _chs and not _st["faulted"]:
                 _st["faulted"] = True
                 if _m == "kernel_closed_reuse":
                     real_win_close(h)
