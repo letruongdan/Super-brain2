@@ -16,7 +16,11 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _safe_stat_dir_phys,
     _stage_pinned_regular_file_impl,
 )
-from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_CRT_FDS, _PENDING_WIN32_HANDLES
+from superbrain.adapters.harness._receipt_stage_registry import (
+    _PENDING_WIN32_CRT_FDS,
+    _PENDING_WIN32_HANDLES,
+    _PENDING_WIN32_PRECLOSE_SET,
+)
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
@@ -51,11 +55,15 @@ def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId 
 
 def _queue_pending_win32_handle(
     h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False,
-    crt_fd: int | None = None,
+    crt_fd: int | None = None, preclose: bool = False,
 ) -> None:
     """Retain an open/unverified native Win32 handle for deferred cleanup (validated on drain)."""
     if h <= 0:
         return
+    if expected_cid is not None:
+        _PENDING_WIN32_PRECLOSE_SET.discard(h)
+    elif preclose:
+        _PENDING_WIN32_PRECLOSE_SET.add(h)
     if crt_fd is not None:
         _PENDING_WIN32_CRT_FDS[h] = crt_fd
     for idx, (cur_h, cur_path, cur_cid, cur_marked) in enumerate(_PENDING_WIN32_HANDLES):
@@ -67,13 +75,13 @@ def _queue_pending_win32_handle(
 
 
 def _on_orphan_win32_handle(
-    h: int, path: Path, expected_cid: PhysicalObjectId | None, crt_fd: int | None
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, crt_fd: int | None, preclose: bool = False,
 ) -> None:
-    _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False, crt_fd=crt_fd)
+    _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False, crt_fd=crt_fd, preclose=preclose)
 
 
-for _oh, _op, _ocid, _ofd in sw_mod.register_win32_orphan_handle_sink(_on_orphan_win32_handle):
-    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False, crt_fd=_ofd)
+for _oh, _op, _ocid, _ofd, _opc in sw_mod.register_win32_orphan_handle_sink(_on_orphan_win32_handle):
+    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False, crt_fd=_ofd, preclose=_opc)
 
 
 def _retain_handle_unless_mismatch(
@@ -101,24 +109,38 @@ def _drain_win32_handle_queue() -> None:
     try:
         while idx < len(snapshot):
             h, path, cid, pub_marked = snapshot[idx]
-            probe = _handle_probe_state(h, path, cid)
-            if probe == "error" and cid is None and pub_marked and sw_mod.win_handle_is_valid(h):
+            if cid is None and h in _PENDING_WIN32_PRECLOSE_SET:
+                if not sw_mod.win_handle_is_valid(h):
+                    _PENDING_WIN32_PRECLOSE_SET.discard(h)
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
+                    idx += 1
+                    continue
                 try:
                     h_cid = sw_mod.win_physical_id_or_raise(h, path)
-                    s_cid = sw_mod.win_stat_physical_id(path)
                 except (BrainError, OSError):
-                    pass
-                else:
-                    if not h_cid.is_dir and not h_cid.is_link and s_cid == h_cid:
-                        probe = "match"
+                    remaining.append((h, path, None, pub_marked))
+                    idx += 1
+                    continue
+                _PENDING_WIN32_PRECLOSE_SET.discard(h)
+                if h_cid.is_dir or h_cid.is_link:
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
+                    idx += 1
+                    continue
+                cid, probe = h_cid, "match"
+                snapshot[idx] = (h, path, cid, pub_marked)
+            else:
+                probe = _handle_probe_state(h, path, cid)
             if probe == "mismatch":
+                _PENDING_WIN32_PRECLOSE_SET.discard(h)
                 _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
             if probe == "error":
-                if sw_mod.win_handle_is_valid(h) and (cid is not None or pub_marked or h in _PENDING_WIN32_CRT_FDS):
+                crt_fd_err = _PENDING_WIN32_CRT_FDS.get(h)
+                if sw_mod.win_handle_is_valid(h) and (cid is not None or crt_fd_err is not None):
                     remaining.append((h, path, cid, pub_marked))
                 else:
+                    _PENDING_WIN32_PRECLOSE_SET.discard(h)
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
@@ -141,16 +163,12 @@ def _drain_win32_handle_queue() -> None:
                 if crt_fd is not None:
                     try:
                         matches_crt = sw_mod.win_get_osfhandle(crt_fd) == h
-                    except ValueError:
+                    except (ValueError, OSError) as exc:
+                        if isinstance(exc, OSError) and getattr(exc, "errno", None) != errno.EBADF:
+                            raise
                         _PENDING_WIN32_CRT_FDS.pop(h, None)
                         idx += 1
                         continue
-                    except OSError as exc:
-                        if getattr(exc, "errno", None) == errno.EBADF:
-                            _PENDING_WIN32_CRT_FDS.pop(h, None)
-                            idx += 1
-                            continue
-                        raise
                     if matches_crt:
                         os.close(crt_fd)
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
@@ -203,15 +221,25 @@ def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | 
     return all_closed
 
 
-def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> None:
+def _try_close_verified_handle(
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, *, retry_on_base: bool = False,
+) -> None:
     try:
-        if expected_cid is None:
-            if not sw_mod.win_handle_is_valid(h):
-                return
-            try:
-                expected_cid = sw_mod.win_physical_id_or_raise(h, path)
-            except (BrainError, OSError):
-                pass
+        sw_mod.win_close_handle(h)
+    except (BrainError, OSError):
+        _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
+    except BaseException:
+        if retry_on_base and expected_cid is not None:
+            _close_handle_if_matched(h, path, expected_cid)
+        else:
+            _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
+        raise
+
+
+def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> None:
+    if expected_cid is None:
+        return
+    try:
         probe = _handle_probe_state(h, path, expected_cid)
     except BaseException:
         _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False)
@@ -221,13 +249,7 @@ def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId 
     if probe == "error":
         _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False)
         return
-    try:
-        sw_mod.win_close_handle(h)
-    except (BrainError, OSError):
-        _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
-    except BaseException:
-        _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
-        raise
+    _try_close_verified_handle(h, path, expected_cid)
 
 
 def _close_remaining_handles(handles: list[tuple[int, Path, PhysicalObjectId | None, bool]]) -> None:
@@ -237,15 +259,21 @@ def _close_remaining_handles(handles: list[tuple[int, Path, PhysicalObjectId | N
             continue
         try:
             if close_attempted:
-                _close_handle_if_matched(h, path, expected_cid)
+                if expected_cid is not None:
+                    _close_handle_if_matched(h, path, expected_cid)
             else:
-                try:
-                    sw_mod.win_close_handle(h)
-                except (BrainError, OSError):
-                    _close_handle_if_matched(h, path, expected_cid)
-                except BaseException:
-                    _close_handle_if_matched(h, path, expected_cid)
-                    raise
+                if expected_cid is None:
+                    try:
+                        expected_cid = sw_mod.win_physical_id_or_raise(h, path)
+                    except (BrainError, OSError):
+                        if sw_mod.win_handle_is_valid(h):
+                            _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
+                        continue
+                    except BaseException:
+                        if sw_mod.win_handle_is_valid(h):
+                            _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
+                        raise
+                _try_close_verified_handle(h, path, expected_cid, retry_on_base=True)
         finally:
             if handles:
                 _close_remaining_handles(handles)
@@ -293,17 +321,14 @@ def _owner_markers_defer_foreign(
     root_pin: PinnedScratchDir, pub_name: str, entry_name: str, entry_phys: PhysicalObjectId,
     pid_is_alive_fn: Callable[[int], bool], *, ignore_own_pid: bool = False,
 ) -> bool:
-    p_st, _ = _inspect_owner_marker_child(
-        root_pin, pub_name, entry_name, entry_phys,
-        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
-    )
-    if p_st in {"alive", "error"}:
-        return True
-    r_st, _ = _inspect_owner_marker_child(
-        root_pin, _reclaim_owner_marker_name(entry_name), entry_name, entry_phys,
-        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
-    )
-    return r_st in {"alive", "error"}
+    for m_name in (pub_name, _reclaim_owner_marker_name(entry_name)):
+        st, _ = _inspect_owner_marker_child(
+            root_pin, m_name, entry_name, entry_phys,
+            pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
+        )
+        if st in {"alive", "error"}:
+            return True
+    return False
 
 
 def _inspect_pub_for_rollback(
@@ -316,11 +341,7 @@ def _inspect_pub_for_rollback(
     )
     if p_status == "valid" and disk_pub_cid is not None:
         return disk_pub_cid, False, False
-    if p_status in {"error", "alive"}:
-        return None, True, False
-    if p_status == "foreign":
-        return None, False, True
-    return None, False, False
+    return None, p_status in {"error", "alive"}, p_status == "foreign"
 
 
 def _cleanup_matching_marker(
@@ -445,12 +466,8 @@ def _finalize_pub_handle(
 
 
 def _verify_pinned_dir_and_child(
-    canon_dir: Path,
-    filename: str,
-    expected_dir_phys: PhysicalObjectId,
-    staged_phys: PhysicalObjectId,
-    *,
-    open_pinned_fn: _OpenPinnedFn,
+    canon_dir: Path, filename: str, expected_dir_phys: PhysicalObjectId,
+    staged_phys: PhysicalObjectId, *, open_pinned_fn: _OpenPinnedFn,
 ) -> bool:
     """Verify ``canon_dir`` and staged ``filename`` both still match expected physical identities."""
     with open_pinned_fn(canon_dir) as dpin:

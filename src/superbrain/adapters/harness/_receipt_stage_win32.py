@@ -173,9 +173,9 @@ def reclaim_win32_stage_dir_2pc(
     open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None, revoke_pub: bool = True,
     on_pub_closing: Callable[[], None] | None = None, on_pub_committed: Callable[[], None] | None = None,
-    on_pub_unmarked: Callable[[], None] | None = None,
-    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
-    on_owner_verified: Callable[[], None] | None = None,
+    on_pub_unmarked: Callable[[], None] | None = None, on_owner_verified: Callable[[], None] | None = None,
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None, ignore_own_pid_markers: bool = True,
+    defer_own_pid_on_dirty: bool = False, check_reclaim_liveness: bool = False,
 ) -> Win32ReclaimOutcome:
     """Atomically reclaim a Win32 stage dir under kernel DACL freeze, preserving owner marker unless committed."""
     if sw_mod.USE_WIN32_HANDLES:
@@ -198,6 +198,7 @@ def reclaim_win32_stage_dir_2pc(
     reclaim_name, reclaim_cid, reclaim_created_by_us = _reclaim_owner_marker_name(entry.name), None, False
     saved_dacl: tuple[Any, int] | None = None
     dacl_restore_ok = True
+    check_rec = check_dead_pid or check_reclaim_liveness
 
     def _on_dacl_captured(captured: tuple[Any, int]) -> None:
         nonlocal saved_dacl
@@ -210,17 +211,21 @@ def reclaim_win32_stage_dir_2pc(
             if on_pub_committed is not None:
                 on_pub_committed()
 
-    def _pid_alive_status(candidate_pid: int, *, ignore_own_pid: bool = True) -> Literal["alive", "dead", "invalid"]:
-        if not check_dead_pid or (ignore_own_pid and candidate_pid == os.getpid()):
+    def _pid_alive_status(
+        candidate_pid: int, *, ignore_own_pid: bool | None = None, force_check: bool = False,
+    ) -> Literal["alive", "dead", "invalid"]:
+        eff_ignore = ignore_own_pid_markers if ignore_own_pid is None else ignore_own_pid
+        if (not check_dead_pid and not force_check) or (eff_ignore and candidate_pid == os.getpid()):
             return "dead"
         try:
             return "alive" if pid_is_alive_fn(candidate_pid) else "dead"
         except (OverflowError, ValueError):
             return "invalid"
 
-    def _inspect_reclaim_marker(*, check_liveness: bool, ignore_own_pid: bool = True) -> tuple[
+    def _inspect_reclaim_marker(*, check_liveness: bool, ignore_own_pid: bool | None = None) -> tuple[
         Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None, int | None
     ]:
+        eff_ignore = ignore_own_pid_markers if ignore_own_pid is None else ignore_own_pid
         reclaim_path = root_pin.resolved_path / reclaim_name
         try:
             r_state, r_cid = root_pin.inspect_regular_child_identity(reclaim_name, reclaim_path)
@@ -240,7 +245,7 @@ def reclaim_win32_stage_dir_2pc(
         if r_pid is None:
             return "foreign", None, None
         if check_liveness:
-            liveness = _pid_alive_status(r_pid, ignore_own_pid=ignore_own_pid)
+            liveness = _pid_alive_status(r_pid, ignore_own_pid=eff_ignore, force_check=True)
             if liveness != "dead":
                 return ("alive", None, r_pid) if liveness == "alive" else ("foreign", None, None)
         return "valid", r_cid, r_pid
@@ -346,12 +351,11 @@ def reclaim_win32_stage_dir_2pc(
         return fail_outcome if (children_ok and pub_ok and not pub_committed) else "partial_failed"
 
     def _pin_matches(dir_pin: PinnedScratchDir) -> bool:
-        return (
-            dir_pin.physical_id == entry_phys and dir_pin.verify_path_matches(entry)
-            and root_pin.verify_path_matches(entry.parent)
+        return dir_pin.physical_id == entry_phys and (
+            dir_pin.verify_path_matches(entry) and root_pin.verify_path_matches(entry.parent)
         )
     def _foreign_unless_reclaim_blocks() -> Win32ReclaimOutcome:
-        r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid, ignore_own_pid=False)
+        r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_rec)
         return _RECLAIM_ERR_MAP[r_status] if r_status in _RECLAIM_ERR_MAP else "foreign_untouched"
     def _mark_owner_verified() -> None:
         nonlocal owner_verified
@@ -361,7 +365,7 @@ def reclaim_win32_stage_dir_2pc(
     def _verify_owner_before_dir_open() -> Win32ReclaimOutcome | None:
         nonlocal pub_h, pub_cid_ref, pid_val, reclaim_cid
         if not revoke_pub:
-            r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+            r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_rec)
             if r_status in _RECLAIM_ERR_MAP:
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status == "valid" and r_cid is not None:
@@ -376,15 +380,8 @@ def reclaim_win32_stage_dir_2pc(
             share_access=sw_mod.FILE_SHARE_READ_ONLY,
         )
         if pub_status == 0 and raw_pub_h:
-            pub_h, pub_path = raw_pub_h, root_pin.resolved_path / pub_name
-            try:
-                pub_cid = sw_mod.win_physical_id_or_raise(pub_h, pub_path)
-            except (BrainError, OSError):
-                if sw_mod.win_handle_matches_dir_child(pub_h, root_pin._win_handle, pub_name):
-                    s_cid = sw_mod.win_stat_physical_id(pub_path)
-                    if s_cid is not None and not s_cid.is_dir and not s_cid.is_link:
-                        pub_cid_ref = s_cid
-                raise
+            pub_h = raw_pub_h
+            pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
             pub_cid_ref = pub_cid
             if pub_cid.is_link or pub_cid.is_dir or (expected_pub_cid is not None and pub_cid != expected_pub_cid):
                 return _foreign_unless_reclaim_blocks()
@@ -395,7 +392,7 @@ def reclaim_win32_stage_dir_2pc(
             liveness = _pid_alive_status(pid_val)
             if liveness != "dead":
                 return "alive_owner" if liveness == "alive" else _foreign_unless_reclaim_blocks()
-            r_status, r_cid, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+            r_status, r_cid, _ = _inspect_reclaim_marker(check_liveness=check_rec)
             if r_status in _RECLAIM_ERR_MAP:
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status == "valid" and r_cid is not None:
@@ -403,7 +400,7 @@ def reclaim_win32_stage_dir_2pc(
             _mark_owner_verified()
             return None
         if pub_status in sw_mod.NT_STATUS_NO_SUCH:
-            r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_dead_pid)
+            r_status, r_cid, r_pid = _inspect_reclaim_marker(check_liveness=check_rec)
             if r_status in _RECLAIM_ERR_MAP:
                 return _RECLAIM_ERR_MAP[r_status]
             if r_status != "valid" or r_cid is None:
@@ -422,10 +419,11 @@ def reclaim_win32_stage_dir_2pc(
             root_pin, dir_pin, entry, entry_phys, allowed_names, tracked_child_ids
         )
         if clean_status != "clean":
-            if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val, ignore_own_pid=False) == "alive":
+            ign = ignore_own_pid_markers and not defer_own_pid_on_dirty
+            if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val, ignore_own_pid=ign) == "alive":
                 return "alive_owner"
-            if check_dead_pid:
-                r_status, _, _ = _inspect_reclaim_marker(check_liveness=True, ignore_own_pid=False)
+            if check_rec:
+                r_status, _, _ = _inspect_reclaim_marker(check_liveness=True, ignore_own_pid=ign)
                 if r_status in _RECLAIM_ERR_MAP:
                     return _RECLAIM_ERR_MAP[r_status]
             if owner_verified and _pin_matches(dir_pin) and not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
@@ -523,7 +521,10 @@ def reclaim_win32_stage_dir_2pc(
 
     in_flight = False
     try:
-        if stat_fn(entry) != entry_phys:
+        cur_entry_phys = stat_fn(entry)
+        if cur_entry_phys is None:
+            return "transient_untouched"
+        if cur_entry_phys != entry_phys:
             return "foreign_untouched"
         pre_err = _verify_owner_before_dir_open()
         if pre_err is not None:
