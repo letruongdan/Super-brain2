@@ -30593,6 +30593,86 @@ def _1458_part6_posix_boundary_alignment(tmp_path: Path) -> None:
     assert "unlinkat" in doc and "POSIX" in doc and tmp_path.exists()
 
 
+def _1458_part4c_prepare_close_sub_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rv_mod: Any,
+    sw_mod: Any,
+) -> None:
+    """Close #1479 regression: prepare_win32_stage_dir_locked -> _close_sub MUST keep sub_close_attempted=True."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    from superbrain.ports.os import PhysicalObjectId
+
+    real_close_sub = cast(Callable[[int], None], vars(rs_mod)["_close_exclusive_stage_subdir_handle"])
+    real_phys_sw = cast(Callable[[int, Path], PhysicalObjectId], sw_mod.win_physical_id_or_raise)
+    real_win_valid = sw_mod.win_handle_is_valid
+    real_win_close = sw_mod.win_close_handle
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    for mode_4c in ("oserr_with_probe_err", "ki_after_reuse"):
+        root_4c = (tmp_path / f"s1458_p4c_{mode_4c}").resolve()
+        root_4c.mkdir()
+        foreign_4c = (tmp_path / f"foreign_1458_4c_{mode_4c}.txt").resolve()
+        reused_4c: list[int] = []
+        calls_after_reuse: list[int] = []
+        st_4c: dict[str, Any] = {
+            "target_h": 0, "first_failed": False, "retried": False, "probe_err": False,
+        }
+        try:
+            def _close_sub_spy(
+                h: int, *, _m: str = mode_4c, _f: Path = foreign_4c, _re: list[int] = reused_4c,
+                _car: list[int] = calls_after_reuse, _st: dict[str, Any] = st_4c,
+            ) -> None:
+                if not _st["first_failed"]:
+                    _st["target_h"] = h
+                    _st["first_failed"] = True
+                    raise OSError("transient close_sub fail #1 without closing")
+                if h == _st["target_h"] and not _st["retried"]:
+                    _st["retried"] = True
+                    real_close_sub(h)
+                    rh = int(k32.CreateFileW(str(_f), 0xC0000000, 7, None, 2, 0x80, None))
+                    assert rh == h
+                    _re.append(rh)
+                    if _m == "oserr_with_probe_err":
+                        _st["probe_err"] = True
+                        raise OSError("retry close_sub fail after handle reuse")
+                    raise KeyboardInterrupt("ki on retry close_sub after handle reuse")
+                if h in _re:
+                    _car.append(h)
+                real_close_sub(h)
+
+            def _phys_4c(
+                h: int, path: Path, *, _re: list[int] = reused_4c, _st: dict[str, Any] = st_4c,
+            ) -> PhysicalObjectId:
+                if _st["probe_err"] and h in _re:
+                    _st["probe_err"] = False
+                    raise OSError("transient L508 probe failure once")
+                return real_phys_sw(h, path)
+
+            monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_spy)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_4c)
+            if mode_4c == "ki_after_reuse":
+                with pytest.raises(KeyboardInterrupt):
+                    rv_mod.prepare_exclusive_o9_stage_dir(root_4c)
+            else:
+                assert rv_mod.prepare_exclusive_o9_stage_dir(root_4c) is None
+            monkeypatch.undo()
+            assert st_4c["retried"] is True and len(reused_4c) == 1
+            assert calls_after_reuse == []
+            assert real_win_valid(reused_4c[0])
+        finally:
+            monkeypatch.undo()
+            for hx in reused_4c:
+                if real_win_valid(hx):
+                    real_win_close(hx)
+            _1434_clear_all(rs_mod, rs_reg)
+
+
 def test_o9_stage_closes_1458_retry_fail_closed_live_reclaim_adhoc_move_preclose_and_posix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -30618,6 +30698,7 @@ def test_o9_stage_closes_1458_retry_fail_closed_live_reclaim_adhoc_move_preclose
     _1458_part4_no_postclose_adopt_and_raw_retain(
         tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, rv_mod, o9w_mod, sw_mod, stage_rt
     )
+    _1458_part4c_prepare_close_sub_retry(tmp_path, monkeypatch, rs_mod, rs_reg, rv_mod, sw_mod)
 
     # Clean unmocked control.
     root_ctrl = (tmp_path / "stage_1458_ctrl").resolve()
