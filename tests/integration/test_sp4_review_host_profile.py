@@ -29335,7 +29335,7 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
         chs_4a: list[int] = []
         phs_4a: list[int] = []
         reused_4a: list[int] = []
-        st_4a: dict[str, bool] = {"moved": False, "close_reused": False}
+        st_4a: dict[str, bool] = {"moved": False, "child_closed": False, "close_reused": False}
         try:
             def _move_4a(
                 p: Path, *, _ad: Path = ad_4a, _mv: Path = moved_4a, _st: dict[str, bool] = st_4a
@@ -29382,7 +29382,8 @@ def _1434_part4_reg_reuse_and_none_cid_no_close(
                 *, _t: str = target_4a, _chs: list[int] = chs_4a, _phs: list[int] = phs_4a,
                 _mv: Path = moved_4a, _fr: Path = freg_4a, _re: list[int] = reused_4a, _st: dict[str, bool] = st_4a,
             ) -> None:
-                if _t == "probe_reg_reuse" and not _st["close_reused"] and h in _chs:
+                if _t == "probe_reg_reuse" and not _st["child_closed"] and h in _chs:
+                    _st["child_closed"] = True
                     real_win_close(h)
                     (_mv / "settings.json").write_bytes(b"replaced-4a")
                     raise OSError("probe path: close child_h so probe opens")
