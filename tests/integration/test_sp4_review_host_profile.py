@@ -20139,28 +20139,37 @@ def test_o9_stage_closes_1197_dacl_freeze_pub_retry_empty_mark_posix_handoff_ali
         return stage_root / f".foreign-{_hash_exact_name(entry_name)}.guard"
 
     if sys.platform == "win32":
-        # 1a (#1197-1). KeyboardInterrupt before close(pub_h) leaves marker intact; retry revokes and deletes.
+        # 1a (#1197-1). Pre-close KeyboardInterrupt before close(pub_h) closes pub_h once & keeps marker;
+        # retry revokes and deletes.
         root_1a = (tmp_path / "stage_1197_1a").resolve()
         root_1a.mkdir()
         dir_1a = rv_mod.prepare_exclusive_o9_stage_dir(root_1a)
         assert dir_1a is not None
         assert stage_rt(dir_1a, "settings.json", b'{"a":1}') == dir_1a / "settings.json"
         pub_1a = _pub_owner_path(root_1a, dir_1a.name)
+        real_create_1a = PinnedScratchDir.create_exclusive_regular_child
+        rec_ki_1a = 0
         close_calls_1a = 0
 
-        def _ki_close_pub_1a(handle: int) -> None:
+        def _ki_preclose_pub_1a(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+            nonlocal rec_ki_1a
+            if name.startswith(".stage-reclaim-") and rec_ki_1a == 0:
+                rec_ki_1a = 1
+                raise KeyboardInterrupt("ctrl-c before entering close(pub_h)")
+            return real_create_1a(self, name, payload)
+
+        def _spy_close_1a(handle: int) -> None:
             nonlocal close_calls_1a
             close_calls_1a += 1
-            if close_calls_1a == 1:
-                raise KeyboardInterrupt("ctrl-c right before close pub_h")
             real_win_close(handle)
 
-        monkeypatch.setattr(sw_mod, "win_close_handle", _ki_close_pub_1a)
-        monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_close_pub_1a)
+        monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _ki_preclose_pub_1a)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_1a)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_1a)
         with pytest.raises(KeyboardInterrupt):
             rv_mod.release_o9_stage_dir(dir_1a)
         monkeypatch.undo()
-        assert close_calls_1a >= 1
+        assert rec_ki_1a == 1 and close_calls_1a >= 1
         assert pub_1a.is_file()
         assert (dir_1a / "settings.json").is_file()
         rv_mod.release_o9_stage_dir(dir_1a)
@@ -21443,41 +21452,88 @@ def test_o9_stage_closes_1210_pub_close_ki_dacl_capture_aces_child_close_and_pre
             assert o9d_mod.win_freeze_dir_membership(dh) is None
             monkeypatch.undo()
 
-        # 4a (#1210-4). KeyboardInterrupt on child #1 close still closes EVERY opened child handle in finally.
-        root_4a = (tmp_path / "stage_1210_4a").resolve()
-        root_4a.mkdir()
-        dir_4a = rv_mod.prepare_exclusive_o9_stage_dir(root_4a)
-        assert dir_4a is not None
-        assert stage_rt(dir_4a, "empty_mcp.json", b'{"mcpServers":{}}') == dir_4a / "empty_mcp.json"
-        assert stage_rt(dir_4a, "settings.json", b'{"s":1}') == dir_4a / "settings.json"
-        opened_children_4a: set[int] = set()
-        closed_handles_4a: set[int] = set()
-        child_close_ki_4a = False
+        # 4a (#1210-4 + #1495-6). Pre-close KI closes EVERY opened child handle once;
+        # post-entry KI inside child #1 win_close_handle closes child #2 cleanly without double-closing child #1.
+        real_create_4a = PinnedScratchDir.create_exclusive_regular_child
+        for fault_4a in ("preclose_reclaim_ki", "post_entry_child1_ki"):
+            root_4a = (tmp_path / f"stage_1210_4a_{fault_4a}").resolve()
+            root_4a.mkdir()
+            dir_4a = rv_mod.prepare_exclusive_o9_stage_dir(root_4a)
+            assert dir_4a is not None
+            assert stage_rt(dir_4a, "empty_mcp.json", b'{"mcpServers":{}}') == dir_4a / "empty_mcp.json"
+            assert stage_rt(dir_4a, "settings.json", b'{"s":1}') == dir_4a / "settings.json"
+            opened_children_4a: set[int] = set()
+            closed_handles_4a: set[int] = set()
+            close_counts_4a: dict[int, int] = {}
+            fault_state_4a: dict[str, int] = {"fired": 0, "ki_h": 0}
+            try:
+                def _spy_open_4a(
+                    dir_h: int, name: str, *, _och: set[int] = opened_children_4a, **kw: Any
+                ) -> tuple[int, int]:
+                    st, ch = real_nt_open(dir_h, name, **kw)
+                    if st == 0 and ch and name in {"empty_mcp.json", "settings.json"}:
+                        _och.add(ch)
+                    return st, ch
 
-        def _spy_open_4a(dir_h: int, name: str, **kw: Any) -> tuple[int, int]:
-            st, ch = real_nt_open(dir_h, name, **kw)
-            if st == 0 and ch and name in {"empty_mcp.json", "settings.json"}:
-                opened_children_4a.add(ch)
-            return st, ch
+                def _preclose_ki_4a(
+                    self: PinnedScratchDir,
+                    name: str,
+                    payload: bytes,
+                    *,
+                    _fm: str = fault_4a,
+                    _st: dict[str, int] = fault_state_4a,
+                ) -> tuple[Path, PhysicalObjectId]:
+                    if _fm == "preclose_reclaim_ki" and name.startswith(".stage-reclaim-") and not _st["fired"]:
+                        _st["fired"] = 1
+                        raise KeyboardInterrupt("ctrl-c before entering child closes")
+                    return real_create_4a(self, name, payload)
 
-        def _ki_close_child1_4a(handle: int) -> None:
-            nonlocal child_close_ki_4a
-            if handle in opened_children_4a and not child_close_ki_4a:
-                child_close_ki_4a = True
-                raise KeyboardInterrupt("ctrl-c right before child #1 close")
-            closed_handles_4a.add(handle)
-            real_win_close(handle)
+                def _ki_close_child1_4a(
+                    handle: int,
+                    *,
+                    _fm: str = fault_4a,
+                    _och: set[int] = opened_children_4a,
+                    _chd: set[int] = closed_handles_4a,
+                    _cnt: dict[int, int] = close_counts_4a,
+                    _st: dict[str, int] = fault_state_4a,
+                ) -> None:
+                    _cnt[handle] = _cnt.get(handle, 0) + 1
+                    if _fm == "post_entry_child1_ki" and handle in _och and not _st["fired"]:
+                        _st["fired"] = 1
+                        _st["ki_h"] = handle
+                        raise KeyboardInterrupt("ctrl-c inside child #1 win_close_handle")
+                    _chd.add(handle)
+                    real_win_close(handle)
 
-        monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_4a)
-        monkeypatch.setattr(sw_mod, "win_close_handle", _ki_close_child1_4a)
-        monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_close_child1_4a)
-        with pytest.raises(KeyboardInterrupt):
-            rv_mod.release_o9_stage_dir(dir_4a)
-        monkeypatch.undo()
-        assert child_close_ki_4a is True and len(opened_children_4a) == 2
-        assert opened_children_4a <= closed_handles_4a
-        rv_mod.release_o9_stage_dir(dir_4a)
-        assert not dir_4a.exists()
+                monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _preclose_ki_4a)
+                monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_4a)
+                monkeypatch.setattr(sw_mod, "win_close_handle", _ki_close_child1_4a)
+                monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_close_child1_4a)
+                with pytest.raises(KeyboardInterrupt):
+                    rv_mod.release_o9_stage_dir(dir_4a)
+                monkeypatch.undo()
+                assert fault_state_4a["fired"] == 1 and len(opened_children_4a) == 2
+                if fault_4a == "preclose_reclaim_ki":
+                    assert opened_children_4a <= closed_handles_4a
+                    for ch in opened_children_4a:
+                        assert close_counts_4a.get(ch, 0) == 1
+                else:
+                    ki_h = fault_state_4a["ki_h"]
+                    assert close_counts_4a.get(ki_h, 0) == 1
+                    other_hs = opened_children_4a - {ki_h}
+                    assert len(other_hs) == 1 and other_hs <= closed_handles_4a
+                    assert close_counts_4a.get(next(iter(other_hs)), 0) == 1
+                    real_win_close(ki_h)
+                    fault_state_4a["ki_h"] = 0
+                rv_mod.release_o9_stage_dir(dir_4a)
+                assert not dir_4a.exists()
+            finally:
+                monkeypatch.undo()
+                if fault_state_4a["ki_h"] > 0:
+                    try:
+                        real_win_close(fault_state_4a["ki_h"])
+                    except OSError:
+                        pass
 
         # 4b (#1210-4). OSError on child #1 close returns partial_failed and still closes child #2.
         root_4b = (tmp_path / "stage_1210_4b").resolve()
@@ -22113,7 +22169,15 @@ def test_o9_stage_closes_1231_dacl_authority_aces_handles_durable_reclaim_pendin
             rv_mod.release_o9_stage_dir(dir_3a)
             assert not dir_3a.exists()
 
-        # (3b) pub_h KeyboardInterrupt BEFORE closing + transient OSError on pub_h identity probe -> closes once.
+        # (3b) Pre-close pub_h KeyboardInterrupt + clear/probe failure retains unclosed pub_h & closes once on retry;
+        # post-entry close_pub KI NEVER double-closes (#1495-6).
+        import superbrain.adapters.harness._receipt_stage_registry as rs_reg_3b
+        import superbrain.adapters.os._o9_dacl_win32 as o9d_mod_3b
+
+        real_clear_3b = o9w_mod.win_clear_delete_on_close
+        pending_h_3b = cast(
+            list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg_3b)["_PENDING_WIN32_HANDLES"]
+        )
         root_3b = (tmp_path / "stage_1231_3b").resolve()
         root_3b.mkdir()
         dir_3b = rv_mod.prepare_exclusive_o9_stage_dir(root_3b)
@@ -22122,7 +22186,7 @@ def test_o9_stage_closes_1231_dacl_authority_aces_handles_durable_reclaim_pendin
         pub_3b = _pub_owner_path(root_3b, dir_3b.name)
         pub_hs_3b: set[int] = set()
         close_counts_3b: dict[int, int] = {}
-        pub_ki_3b = False
+        clear_calls_3b = 0
         probe_fail_3b = False
 
         def _spy_open_3b(dh: int, name: str, *, _phs: set[int] = pub_hs_3b, **kw: Any) -> tuple[int, int]:
@@ -22131,52 +22195,86 @@ def test_o9_stage_closes_1231_dacl_authority_aces_handles_durable_reclaim_pendin
                 _phs.add(h)
             return st, h
 
+        def _freeze_ki_3b(*_a: Any, **_kw: Any) -> Any:
+            raise KeyboardInterrupt("ctrl-c after pub_mark_attempted before close(pub_h)")
+
+        def _clear_fail_3b(h: int) -> bool:
+            nonlocal clear_calls_3b
+            if h in pub_hs_3b:
+                clear_calls_3b += 1
+                if clear_calls_3b <= 2:
+                    raise KeyboardInterrupt("reach pre-close _finalize_pub_handle")
+                return False
+            return bool(real_clear_3b(h))
+
         def _spy_phys_3b(h: int, path: Path) -> PhysicalObjectId:
             nonlocal probe_fail_3b
-            if h in pub_hs_3b and pub_ki_3b and not probe_fail_3b:
+            if h in pub_hs_3b and clear_calls_3b >= 3 and not probe_fail_3b:
                 probe_fail_3b = True
                 raise OSError("transient handle probe error on pub_h")
             return real_phys_id_raise(h, path)
 
-        def _ki_before_pub_close_3b(h: int) -> None:
-            nonlocal pub_ki_3b
-            if h in pub_hs_3b and not pub_ki_3b:
-                pub_ki_3b = True
-                raise KeyboardInterrupt("ctrl-c before close(pub_h)")
+        def _spy_close_3b(h: int) -> None:
             close_counts_3b[h] = close_counts_3b.get(h, 0) + 1
             real_win_close(h)
 
-        monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_3b)
-        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _spy_phys_3b)
-        monkeypatch.setattr(sw_mod, "win_close_handle", _ki_before_pub_close_3b)
-        monkeypatch.setattr(o9w_mod, "win_close_handle", _ki_before_pub_close_3b)
-        with pytest.raises(KeyboardInterrupt):
+        try:
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _spy_open_3b)
+            monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", _freeze_ki_3b)
+            monkeypatch.setattr(o9d_mod_3b, "win_freeze_dir_membership", _freeze_ki_3b)
+            monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_fail_3b)
+            monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_fail_3b)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _spy_phys_3b)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_3b)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_3b)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.release_o9_stage_dir(dir_3b)
+            monkeypatch.undo()
+            assert clear_calls_3b >= 3 and probe_fail_3b is True and len(pub_hs_3b) == 1
+            ph_3b = next(iter(pub_hs_3b))
+            assert close_counts_3b.get(ph_3b, 0) == 0 and ph_3b in {x[0] for x in pending_h_3b}
+            assert pub_3b.is_file()
+            monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_3b)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_close_3b)
             rv_mod.release_o9_stage_dir(dir_3b)
-        monkeypatch.undo()
-        assert pub_ki_3b is True and len(pub_hs_3b) == 1
-        assert close_counts_3b[next(iter(pub_hs_3b))] == 1
-        assert pub_3b.is_file()
-        rv_mod.release_o9_stage_dir(dir_3b)
-        assert not dir_3b.exists()
+            monkeypatch.undo()
+            assert close_counts_3b.get(ph_3b, 0) == 1 and not dir_3b.exists()
+        finally:
+            monkeypatch.undo()
+            for hx in pub_hs_3b:
+                if sw_mod.win_handle_is_valid(hx):
+                    real_win_close(hx)
+            pending_h_3b[:] = [x for x in pending_h_3b if x[0] not in pub_hs_3b]
 
-        # (3c) prepare_win32_stage_dir_locked: sub_handle close interrupted BEFORE and AFTER native close.
-        for sub_mode in ("before", "after"):
+        # (3c) prepare_win32_stage_dir_locked: pre-close KI before close_sub_fn & KI AFTER native close -> 1 close each.
+        for sub_mode in ("preclose_pin_ki", "after"):
             root_3c = (tmp_path / f"stage_1231_3c_{sub_mode}").resolve()
             root_3c.mkdir()
             sub_cnt_3c: dict[int, int] = {}
             sub_seen_3c: list[int] = []
+            pin_calls_3c = 0
+
+            def _pin_pre_ki_3c(
+                *args: Any, _m: str = sub_mode, _seen: list[int] = sub_seen_3c, **kwargs: Any
+            ) -> bool:
+                nonlocal pin_calls_3c
+                pin_calls_3c += 1
+                if _m == "preclose_pin_ki" and pin_calls_3c == 2:
+                    _seen.append(int(args[4]))
+                    raise KeyboardInterrupt("ctrl-c before close_sub_fn")
+                return bool(real_pin_empty(*args, **kwargs))
 
             def _ki_sub_close_3c(
                 h: int, *, _m: str = sub_mode, _cnt: dict[int, int] = sub_cnt_3c, _seen: list[int] = sub_seen_3c
             ) -> None:
-                _seen.append(h)
-                if _m == "before" and len(_seen) == 1:
-                    raise KeyboardInterrupt("ctrl-c before native sub close")
+                if not _seen or h != _seen[0]:
+                    _seen.append(h)
                 _cnt[h] = _cnt.get(h, 0) + 1
                 real_close_sub(h)
                 if _m == "after" and len(_seen) == 1:
                     raise KeyboardInterrupt("ctrl-c after native sub close")
 
+            monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_pre_ki_3c)
             monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _ki_sub_close_3c)
             with pytest.raises(KeyboardInterrupt):
                 rv_mod.prepare_exclusive_o9_stage_dir(root_3c)
@@ -22876,8 +22974,9 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
     rv_mod.release_o9_stage_dir(dir_4a)
     assert not dir_4a.exists()
 
-    # (4b) _close_remaining_handles on early abort closes ALL opened children even if KI hits child #1.
-    for ki_when in ("before", "after"):
+    # (4b) _close_remaining_handles: preclose KI & after-close KI close ALL opened children once;
+    # post-entry KI inside child #1 win_close_handle closes child #2 once without double-closing child #1 (#1495-6).
+    for ki_when in ("preclose_reclaim", "after", "mid_child_single_attempt"):
         root_4b = (tmp_path / f"stage_1245_4b_{ki_when}").resolve()
         root_4b.mkdir()
         dir_4b = rv_mod.prepare_exclusive_o9_stage_dir(root_4b)
@@ -22886,67 +22985,102 @@ def test_o9_stage_closes_1245_live_unfreeze_premark_reclaim_prune_retry_handle_d
         assert stage_rt(dir_4b, "settings.json", b'{"b":4}') == dir_4b / "settings.json"
         child_hs_4b: set[int] = set()
         close_counts_4b: dict[int, int] = {}
-        ki_fired_4b = False
+        st_4b: dict[str, int] = {"fired": 0, "ki_h": 0}
+        try:
+            def _open_4b(dh: int, name: str, *, _chs: set[int] = child_hs_4b, **kw: Any) -> tuple[int, int]:
+                st, ch = real_nt_open(dh, name, **kw)
+                if st == 0 and ch and name in {"empty_mcp.json", "settings.json"}:
+                    _chs.add(ch)
+                return st, ch
 
-        def _open_4b(dh: int, name: str, *, _chs: set[int] = child_hs_4b, **kw: Any) -> tuple[int, int]:
-            st, ch = real_nt_open(dh, name, **kw)
-            if st == 0 and ch and name in {"empty_mcp.json", "settings.json"}:
-                _chs.add(ch)
-            return st, ch
+            def _preclose_4b(
+                self: PinnedScratchDir,
+                name: str,
+                payload: bytes,
+                *,
+                _when: str = ki_when,
+                _st: dict[str, int] = st_4b,
+            ) -> tuple[Path, PhysicalObjectId]:
+                if _when == "preclose_reclaim" and name.startswith(".stage-reclaim-") and not _st["fired"]:
+                    _st["fired"] = 1
+                    raise KeyboardInterrupt("ctrl-c before child closes")
+                return real_create_child(self, name, payload)
 
-        def _close_4b(
-            h: int,
-            *,
-            _chs: set[int] = child_hs_4b,
-            _cnt: dict[int, int] = close_counts_4b,
-            _when: str = ki_when,
-        ) -> None:
-            nonlocal ki_fired_4b
-            if h in _chs and not ki_fired_4b:
-                ki_fired_4b = True
-                if _when == "before":
-                    raise KeyboardInterrupt("ctrl-c before child #1 drain")
+            def _close_4b(
+                h: int,
+                *,
+                _chs: set[int] = child_hs_4b,
+                _cnt: dict[int, int] = close_counts_4b,
+                _when: str = ki_when,
+                _st: dict[str, int] = st_4b,
+            ) -> None:
+                if h in _chs and _when in {"after", "mid_child_single_attempt"} and not _st["fired"]:
+                    _st["fired"] = 1
+                    _cnt[h] = _cnt.get(h, 0) + 1
+                    if _when == "mid_child_single_attempt":
+                        _st["ki_h"] = h
+                        raise KeyboardInterrupt("ctrl-c inside child #1 win_close_handle")
+                    real_win_close(h)
+                    raise KeyboardInterrupt("ctrl-c after child #1 drain")
                 _cnt[h] = _cnt.get(h, 0) + 1
                 real_win_close(h)
-                raise KeyboardInterrupt("ctrl-c after child #1 drain")
-            _cnt[h] = _cnt.get(h, 0) + 1
-            real_win_close(h)
 
-        monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
-        monkeypatch.setattr(o9d_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
-        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
-        monkeypatch.setattr(sw_mod, "win_close_handle", _close_4b)
-        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4b)
-        with pytest.raises(KeyboardInterrupt):
+            monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
+            monkeypatch.setattr(o9d_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
+            monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _preclose_4b)
+            monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
+            monkeypatch.setattr(sw_mod, "win_close_handle", _close_4b)
+            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_4b)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.release_o9_stage_dir(dir_4b)
+            monkeypatch.undo()
+            assert st_4b["fired"] == 1 and len(child_hs_4b) == 2
+            for ch in child_hs_4b:
+                assert close_counts_4b.get(ch, 0) == 1
+            if st_4b["ki_h"] > 0:
+                real_win_close(st_4b["ki_h"])
+                st_4b["ki_h"] = 0
             rv_mod.release_o9_stage_dir(dir_4b)
-        monkeypatch.undo()
-        assert ki_fired_4b is True and len(child_hs_4b) == 2
-        for ch in child_hs_4b:
-            assert close_counts_4b.get(ch, 0) == 1
-        rv_mod.release_o9_stage_dir(dir_4b)
-        assert not dir_4b.exists()
+            assert not dir_4b.exists()
+        finally:
+            monkeypatch.undo()
+            if st_4b["ki_h"] > 0:
+                try:
+                    real_win_close(st_4b["ki_h"])
+                except OSError:
+                    pass
 
-    # (4c) prepare_win32_stage_dir_locked: KI before close_sub_fn + transient OSError on sub probe -> 1 close.
+    # (4c) prepare_win32_stage_dir_locked: pre-close KI before close_sub_fn -> 1 clean close even on probe OSError.
     root_4c = (tmp_path / "stage_1245_4c").resolve()
     root_4c.mkdir()
+    real_pin_4c = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
     sub_seen_4c: list[int] = []
     sub_cnt_4c: dict[int, int] = {}
+    pin_calls_4c = 0
     probe_err_4c = False
 
-    def _close_sub_4c(h: int) -> None:
-        if not sub_seen_4c:
-            sub_seen_4c.append(h)
+    def _pin_ki_4c(*args: Any, **kwargs: Any) -> bool:
+        nonlocal pin_calls_4c
+        pin_calls_4c += 1
+        if pin_calls_4c == 2:
+            sub_seen_4c.append(int(args[4]))
             raise KeyboardInterrupt("ctrl-c before close_sub_fn")
+        return bool(real_pin_4c(*args, **kwargs))
+
+    def _close_sub_4c(h: int) -> None:
+        if not sub_seen_4c or h != sub_seen_4c[0]:
+            sub_seen_4c.append(h)
         sub_cnt_4c[h] = sub_cnt_4c.get(h, 0) + 1
         real_close_sub(h)
 
     def _phys_4c(h: int, path: Path) -> PhysicalObjectId:
         nonlocal probe_err_4c
-        if sub_seen_4c and h == sub_seen_4c[0] and not probe_err_4c:
+        if pin_calls_4c >= 2 and sub_seen_4c and h == sub_seen_4c[0] and not probe_err_4c:
             probe_err_4c = True
             raise OSError("transient OSError probing sub_handle")
         return real_phys_id_raise(h, path)
 
+    monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_ki_4c)
     monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_4c)
     monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_4c)
     with pytest.raises(KeyboardInterrupt):
@@ -23245,21 +23379,18 @@ def test_o9_stage_closes_1267_dual_marker_live_owner_handle_probe_retention_dura
                         o9d_mod.win_restore_dir_dacl(pin_1_r._win_handle, saved_1)
 
     # 2 (#1267-2). Persistent transient probe error retains handle ownership across child/pub/sub & no double-close.
-    # (2a) Child handle in _close_remaining_handles: KI before close + persistent OSError on probe -> retry closes.
+    # (2a) Child pre-close & _close_remaining_handles preclose persistent probe error -> queued & closed 1x.
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg_2
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h_2
+
+    pending_h_2 = cast(list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg_2)["_PENDING_WIN32_HANDLES"])
+    real_clear_2 = o9w_mod.win_clear_delete_on_close
     root_2a = (tmp_path / "stage_1267_2a").resolve()
     root_2a.mkdir()
     dir_2a = rv_mod.prepare_exclusive_o9_stage_dir(root_2a)
     assert dir_2a is not None
     assert stage_rt(dir_2a, "empty_mcp.json", b'{"mcpServers":{}}') == dir_2a / "empty_mcp.json"
     assert stage_rt(dir_2a, "settings.json", b'{"a":2}') == dir_2a / "settings.json"
-    child_phys_2a = {
-        p
-        for p in (
-            stat_physical_identity(dir_2a / "empty_mcp.json"),
-            stat_physical_identity(dir_2a / "settings.json"),
-        )
-        if p is not None
-    }
     child_hs_2a: set[int] = set()
     close_counts_2a: dict[int, int] = {}
     ki_2a = False
@@ -23270,49 +23401,71 @@ def test_o9_stage_closes_1267_dual_marker_live_owner_handle_probe_retention_dura
             _chs.add(ch)
         return st, ch
 
-    def _phys_2a(h: int, path: Path) -> PhysicalObjectId:
-        if h in child_hs_2a and ki_2a:
-            raise OSError("persistent transient probe error on child_h")
-        return real_phys_id_raise(h, path)
+    def _preclose_2a(self: PinnedScratchDir, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
+        nonlocal ki_2a
+        if name.startswith(".stage-reclaim-") and not ki_2a:
+            ki_2a = True
+            raise KeyboardInterrupt("ctrl-c before child closes")
+        return real_create_child(self, name, payload)
 
     def _close_2a(h: int) -> None:
-        nonlocal ki_2a
-        if h in child_hs_2a and not ki_2a:
-            ki_2a = True
-            raise KeyboardInterrupt("ctrl-c before closing child_h")
         close_counts_2a[h] = close_counts_2a.get(h, 0) + 1
         real_win_close(h)
 
     monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
     monkeypatch.setattr(o9d_mod, "win_freeze_dir_membership", lambda *_a, **_kw: None)
+    monkeypatch.setattr(PinnedScratchDir, "create_exclusive_regular_child", _preclose_2a)
     monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2a)
-    monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2a)
     monkeypatch.setattr(sw_mod, "win_close_handle", _close_2a)
     monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2a)
     with pytest.raises(KeyboardInterrupt):
         rv_mod.release_o9_stage_dir(dir_2a)
     monkeypatch.undo()
     assert ki_2a is True and len(child_hs_2a) == 2
-
-    def _spy_retry_close_2a(h: int) -> None:
-        if h in child_hs_2a:
-            try:
-                if real_phys_id_raise(h, dir_2a) in child_phys_2a:
-                    close_counts_2a[h] = close_counts_2a.get(h, 0) + 1
-            except (BrainError, OSError):
-                pass
-        real_win_close(h)
-
-    monkeypatch.setattr(sw_mod, "win_close_handle", _spy_retry_close_2a)
-    monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_retry_close_2a)
-    rv_mod.release_o9_stage_dir(dir_2a)
-    monkeypatch.undo()
     for ch in child_hs_2a:
-        assert not _is_handle_open(ch)
-        assert close_counts_2a.get(ch, 0) == 1
+        assert not _is_handle_open(ch) and close_counts_2a.get(ch, 0) == 1
+    rv_mod.release_o9_stage_dir(dir_2a)
     assert not dir_2a.exists()
 
-    # (2b) pub_h: KI before close + persistent OSError on probe -> retry closes pub_h & deletes dir cleanly.
+    pre_file_2a = root_2a / "pre2a.txt"
+    pre_file_2a.write_bytes(b"pre2a")
+    with open_pinned_scratch_dir(root_2a) as rpin_2a:
+        assert rpin_2a._win_handle is not None
+        st_2a, ch_2a_pre = real_nt_open(
+            rpin_2a._win_handle, "pre2a.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+            create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+            share_access=sw_mod.FILE_SHARE_ALL,
+        )
+        assert st_2a == 0 and ch_2a_pre > 0
+    assert _is_handle_open(ch_2a_pre)
+    close_pre_2a: dict[int, int] = {}
+    try:
+        def _phys_pre_err_2a(h: int, path: Path) -> PhysicalObjectId:
+            if h == ch_2a_pre:
+                raise OSError("persistent preclose probe error on handle")
+            return real_phys_id_raise(h, path)
+
+        def _spy_pre_close_2a(h: int) -> None:
+            close_pre_2a[h] = close_pre_2a.get(h, 0) + 1
+            real_win_close(h)
+
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_pre_err_2a)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_pre_close_2a)
+        rs_w32_h_2._close_remaining_handles([(ch_2a_pre, pre_file_2a, None, False)])
+        monkeypatch.undo()
+        assert _is_handle_open(ch_2a_pre) and ch_2a_pre in {x[0] for x in pending_h_2}
+        assert close_pre_2a.get(ch_2a_pre, 0) == 0
+        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_pre_close_2a)
+        rs_w32_h_2._drain_win32_handle_queue()
+        monkeypatch.undo()
+        assert not _is_handle_open(ch_2a_pre) and close_pre_2a.get(ch_2a_pre, 0) == 1
+    finally:
+        monkeypatch.undo()
+        if _is_handle_open(ch_2a_pre):
+            real_win_close(ch_2a_pre)
+        pending_h_2[:] = [x for x in pending_h_2 if x[0] != ch_2a_pre]
+
+    # (2b) pub_h: pre-close KI + persistent OSError on probe retains pub_h -> retry closes pub_h once & deletes dir.
     root_2b = (tmp_path / "stage_1267_2b").resolve()
     root_2b.mkdir()
     dir_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
@@ -23320,7 +23473,7 @@ def test_o9_stage_closes_1267_dual_marker_live_owner_handle_probe_retention_dura
     assert stage_rt(dir_2b, "settings.json", b'{"b":2}') == dir_2b / "settings.json"
     pub_hs_2b: set[int] = set()
     close_counts_2b: dict[int, int] = {}
-    ki_2b = False
+    clear_calls_2b = 0
 
     def _open_2b(dh: int, name: str, *, _phs: set[int] = pub_hs_2b, **kw: Any) -> tuple[int, int]:
         st, h = real_nt_open(dh, name, **kw)
@@ -23328,66 +23481,117 @@ def test_o9_stage_closes_1267_dual_marker_live_owner_handle_probe_retention_dura
             _phs.add(h)
         return st, h
 
+    def _freeze_ki_2b(*_a: Any, **_kw: Any) -> Any:
+        raise KeyboardInterrupt("ctrl-c after pub_mark_attempted before closing pub_h")
+
+    def _clear_2b(h: int) -> bool:
+        nonlocal clear_calls_2b
+        if h in pub_hs_2b:
+            clear_calls_2b += 1
+            if clear_calls_2b <= 2:
+                raise KeyboardInterrupt("reach pre-close _finalize_pub_handle")
+            return False
+        return bool(real_clear_2(h))
+
     def _phys_2b(h: int, path: Path) -> PhysicalObjectId:
-        if h in pub_hs_2b and ki_2b:
+        if h in pub_hs_2b and clear_calls_2b >= 3:
             raise OSError("persistent transient probe error on pub_h")
         return real_phys_id_raise(h, path)
 
     def _close_2b(h: int) -> None:
-        nonlocal ki_2b
-        if h in pub_hs_2b and not ki_2b:
-            ki_2b = True
-            raise KeyboardInterrupt("ctrl-c before closing pub_h")
         close_counts_2b[h] = close_counts_2b.get(h, 0) + 1
         real_win_close(h)
 
-    monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2b)
-    monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2b)
-    monkeypatch.setattr(sw_mod, "win_close_handle", _close_2b)
-    monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2b)
-    with pytest.raises(KeyboardInterrupt):
+    try:
+        monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2b)
+        monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", _freeze_ki_2b)
+        monkeypatch.setattr(o9d_mod, "win_freeze_dir_membership", _freeze_ki_2b)
+        monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_2b)
+        monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_2b)
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2b)
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_2b)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2b)
+        with pytest.raises(KeyboardInterrupt):
+            rv_mod.release_o9_stage_dir(dir_2b)
+        monkeypatch.undo()
+        assert clear_calls_2b >= 3 and len(pub_hs_2b) == 1
+        pub_h_2b = next(iter(pub_hs_2b))
+        assert close_counts_2b.get(pub_h_2b, 0) == 0 and pub_h_2b in {x[0] for x in pending_h_2}
+
+        monkeypatch.setattr(sw_mod, "win_close_handle", _close_2b)
+        monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2b)
         rv_mod.release_o9_stage_dir(dir_2b)
-    monkeypatch.undo()
-    assert ki_2b is True and len(pub_hs_2b) == 1
-    pub_h_2b = next(iter(pub_hs_2b))
+        monkeypatch.undo()
+        assert not _is_handle_open(pub_h_2b)
+        assert close_counts_2b.get(pub_h_2b, 0) == 1
+        assert not dir_2b.exists()
+    finally:
+        monkeypatch.undo()
+        for hx in pub_hs_2b:
+            if _is_handle_open(hx):
+                real_win_close(hx)
+        pending_h_2[:] = [x for x in pending_h_2 if x[0] not in pub_hs_2b]
 
-    def _spy_retry_close_2b(h: int) -> None:
-        close_counts_2b[h] = close_counts_2b.get(h, 0) + 1
-        real_win_close(h)
+    # (2c) sub_handle in prepare_win32_stage_dir_locked: pre-close KI before close_sub_fn closes 1x;
+    # post-entry KI inside close_sub_fn never double-closes on prune (#1495-6).
+    real_pin_2c = cast(Callable[..., bool], vars(rs_mod)["_pin_empty_cand_matches_locked"])
+    real_close_sub_2c = cast(Callable[[int], None], vars(rs_mod)["_close_exclusive_stage_subdir_handle"])
+    for mode_2c in ("preclose_pin_ki", "post_entry_no_retry"):
+        root_2c = (tmp_path / f"stage_1267_2c_{mode_2c}").resolve()
+        root_2c.mkdir()
+        sub_hs_2c: list[int] = []
+        sub_cnt_2c: dict[int, int] = {}
+        st_2c: dict[str, int] = {"pin_calls": 0, "closed_ok": 0}
 
-    monkeypatch.setattr(sw_mod, "win_close_handle", _spy_retry_close_2b)
-    monkeypatch.setattr(o9w_mod, "win_close_handle", _spy_retry_close_2b)
-    rv_mod.release_o9_stage_dir(dir_2b)
-    monkeypatch.undo()
-    assert not _is_handle_open(pub_h_2b)
-    assert close_counts_2b.get(pub_h_2b, 0) == 1
-    assert not dir_2b.exists()
+        def _pin_2c(
+            *args: Any, _m: str = mode_2c, _sh: list[int] = sub_hs_2c, _st: dict[str, int] = st_2c, **kwargs: Any
+        ) -> bool:
+            _st["pin_calls"] += 1
+            if _m == "preclose_pin_ki" and _st["pin_calls"] == 2:
+                _sh.append(int(args[4]))
+                raise KeyboardInterrupt("ctrl-c before closing sub_handle")
+            return bool(real_pin_2c(*args, **kwargs))
 
-    # (2c) sub_handle in prepare_win32_stage_dir_locked: KI before close + persistent OSError probe -> prune closes.
-    root_2c = (tmp_path / "stage_1267_2c").resolve()
-    root_2c.mkdir()
-    sub_hs_2c: list[int] = []
+        def _close_sub_2c(
+            h: int,
+            *,
+            _m: str = mode_2c,
+            _sh: list[int] = sub_hs_2c,
+            _cnt: dict[int, int] = sub_cnt_2c,
+            _st: dict[str, int] = st_2c,
+        ) -> None:
+            if not _sh or h != _sh[0]:
+                _sh.append(h)
+            _cnt[h] = _cnt.get(h, 0) + 1
+            if _m == "post_entry_no_retry":
+                raise KeyboardInterrupt("ctrl-c inside close_sub_fn")
+            real_close_sub_2c(h)
+            if not _is_handle_open(h):
+                _st["closed_ok"] = 1
 
-    def _close_sub_2c(h: int) -> None:
-        sub_hs_2c.append(h)
-        raise KeyboardInterrupt("ctrl-c before closing sub_handle")
-
-    def _phys_2c(h: int, path: Path) -> PhysicalObjectId:
-        if sub_hs_2c and h == sub_hs_2c[0]:
-            raise OSError("persistent transient probe error on sub_handle")
-        return real_phys_id_raise(h, path)
-
-    monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_2c)
-    monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2c)
-    with pytest.raises(KeyboardInterrupt):
-        rv_mod.prepare_exclusive_o9_stage_dir(root_2c)
-    monkeypatch.undo()
-    assert len(sub_hs_2c) >= 1
-    monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
-    rv_mod.prune_stale_o9_stage_dirs(root_2c)
-    monkeypatch.undo()
-    assert not _is_handle_open(sub_hs_2c[0])
-    assert list(root_2c.iterdir()) == []
+        try:
+            monkeypatch.setattr(rs_mod, "_pin_empty_cand_matches_locked", _pin_2c)
+            monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_2c)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.prepare_exclusive_o9_stage_dir(root_2c)
+            monkeypatch.undo()
+            assert len(sub_hs_2c) >= 1 and sub_cnt_2c.get(sub_hs_2c[0], 0) == 1
+            if mode_2c == "preclose_pin_ki":
+                assert st_2c["closed_ok"] == 1
+            else:
+                assert sub_hs_2c[0] not in {x[0] for x in pending_h_2}
+                real_win_close(sub_hs_2c[0])
+                st_2c["closed_ok"] = 1
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_2c)
+            monkeypatch.undo()
+            assert list(root_2c.iterdir()) == []
+        finally:
+            monkeypatch.undo()
+            if not st_2c["closed_ok"]:
+                for hx in sub_hs_2c:
+                    if _is_handle_open(hx):
+                        real_win_close(hx)
 
     # (2d) Negative control: post-close KI + OSError probe NEVER double-closes on retry.
     root_2d = (tmp_path / "stage_1267_2d").resolve()
@@ -24043,7 +24247,8 @@ def test_o9_stage_closes_1281_live_owner_guard_scope_handle_and_foreign_pub_roll
         if h_3c and sw_mod.win_handle_is_valid(h_3c):
             real_win_close(h_3c)
 
-    # (3d) prepare_win32_stage_dir_locked: successive close_sub_fn OSErrors retain sub_handle & cand.
+    # (3d) prepare_win32_stage_dir_locked: close_sub_fn OSError does NOT double-close/queue sub_handle (#1495-6),
+    # retains cand in pending_win32, and prune cleans up once test closes intercepted sub_handle.
     root_3d = (tmp_path / "stage_1281_3d_sub_retain").resolve()
     root_3d.mkdir()
     sub_hs_3d: list[int] = []
@@ -24055,13 +24260,13 @@ def test_o9_stage_closes_1281_live_owner_guard_scope_handle_and_foreign_pub_roll
         monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_3d)
         assert rv_mod.prepare_exclusive_o9_stage_dir(root_3d) is None
         monkeypatch.undo()
-        assert len(sub_hs_3d) >= 1
+        assert len(sub_hs_3d) == 1
         sub_h_3d = sub_hs_3d[0]
         assert sw_mod.win_handle_is_valid(sub_h_3d)
-        assert sub_h_3d in {x[0] for x in pending_handles}
+        assert sub_h_3d not in {x[0] for x in pending_handles}
         assert len([p for p in root_3d.iterdir() if p.is_dir() and p.name.startswith("res-")]) == 1
         assert len([v for v in pending_win32.values() if Path(v[0]).parent == root_3d]) == 1
-        rs_w32_h._drain_pending_win32_handles()
+        real_win_close(sub_h_3d)
         assert not sw_mod.win_handle_is_valid(sub_h_3d)
         rv_mod.prune_stale_o9_stage_dirs(root_3d)
         assert list(root_3d.iterdir()) == []
@@ -24616,15 +24821,19 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
         monkeypatch.undo()
         assert stat_calls_3c >= 2 and scope_3c.is_file()
 
-    # 4 (#1297-4). Interrupted probe in child/pub/prepare finalizer + repeated clear failure retains handle.
-    # (4a) _close_committed_children: child win_close_handle OSError + recovery probe KI retains child_h.
+    # 4 (#1297-4). Pre-close interrupted probe/clear retains handle; post-entry close obeys #1495-6 single-close.
+    # (4a) _close_remaining_handles pre-close KI retains child_h (preclose=True) -> drained once cleanly;
+    # and _close_committed_children post-entry OSError obeys #1495-6 single-close (never queued or retried).
+    import superbrain.adapters.os._o9_dacl_win32 as o9d_mod_4
+
     root_4a = (tmp_path / "stage_1297_4a").resolve()
     root_4a.mkdir()
     dir_4a = rv_mod.prepare_exclusive_o9_stage_dir(root_4a)
     assert dir_4a is not None
     assert stage_rt(dir_4a, "settings.json", b'{"c":4}') == dir_4a / "settings.json"
     child_hs_4a: set[int] = set()
-    close_err_4a = False
+    close_calls_4a: dict[int, int] = {}
+    probe_ki_4a = False
     try:
         def _open_4a(dh: int, name: str, *, _chs: set[int] = child_hs_4a, **kw: Any) -> tuple[int, int]:
             st, ch = real_nt_open(dh, name, **kw)
@@ -24633,32 +24842,52 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
             return st, ch
 
         def _close_oserr_4a(h: int) -> None:
-            nonlocal close_err_4a
-            if h in child_hs_4a and not close_err_4a:
-                close_err_4a = True
+            close_calls_4a[h] = close_calls_4a.get(h, 0) + 1
+            if h in child_hs_4a and close_calls_4a[h] == 1:
                 raise OSError("child close failed without closing")
             real_win_close(h)
-
-        def _phys_ki_4a(h: int, path: Path) -> PhysicalObjectId:
-            if h in child_hs_4a and close_err_4a:
-                raise KeyboardInterrupt("ctrl-c during _close_committed_children recovery probe")
-            return real_phys_id_raise(h, path)
 
         monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4a)
         monkeypatch.setattr(sw_mod, "win_close_handle", _close_oserr_4a)
         monkeypatch.setattr(o9w_mod, "win_close_handle", _close_oserr_4a)
-        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_ki_4a)
-        with pytest.raises(KeyboardInterrupt):
-            rv_mod.release_o9_stage_dir(dir_4a)
+        rv_mod.release_o9_stage_dir(dir_4a)
         monkeypatch.undo()
-        assert close_err_4a is True and len(child_hs_4a) == 1
+        assert len(child_hs_4a) == 1
         ch_4a = next(iter(child_hs_4a))
+        assert close_calls_4a.get(ch_4a, 0) == 1 and ch_4a not in {x[0] for x in pending_handles}
         assert sw_mod.win_handle_is_valid(ch_4a)
-        assert ch_4a in {x[0] for x in pending_handles}
-        rs_w32_h._drain_pending_win32_handles()
-        assert not sw_mod.win_handle_is_valid(ch_4a)
+        real_win_close(ch_4a)
         rv_mod.release_o9_stage_dir(dir_4a)
         assert not dir_4a.exists()
+
+        # Pre-close KI probe on _close_remaining_handles retains child_h (preclose=True) -> drained once.
+        pre_4a_f = root_4a / "pre4a.txt"
+        pre_4a_f.write_bytes(b"pre4a")
+        with open_pinned_scratch_dir(root_4a) as rpin_4a:
+            assert rpin_4a._win_handle is not None
+            st_4ap, ch_4a_pre = real_nt_open(
+                rpin_4a._win_handle, "pre4a.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+                share_access=sw_mod.FILE_SHARE_ALL,
+            )
+            assert st_4ap == 0 and ch_4a_pre > 0
+        assert sw_mod.win_handle_is_valid(ch_4a_pre)
+
+        def _phys_ki_4a(h: int, path: Path) -> PhysicalObjectId:
+            nonlocal probe_ki_4a
+            if h == ch_4a_pre:
+                probe_ki_4a = True
+                raise KeyboardInterrupt("ctrl-c during preclose recovery probe")
+            return real_phys_id_raise(h, path)
+
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_ki_4a)
+        with pytest.raises(KeyboardInterrupt):
+            rs_w32_h._close_remaining_handles([(ch_4a_pre, pre_4a_f, None, False)])
+        monkeypatch.undo()
+        assert probe_ki_4a is True and sw_mod.win_handle_is_valid(ch_4a_pre)
+        assert ch_4a_pre in {x[0] for x in pending_handles}
+        rs_w32_h._drain_pending_win32_handles()
+        assert not sw_mod.win_handle_is_valid(ch_4a_pre)
     finally:
         monkeypatch.undo()
         for hx in child_hs_4a:
@@ -24666,14 +24895,15 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
                 real_win_close(hx)
         pending_handles[:] = [x for x in pending_handles if x[0] not in child_hs_4a]
 
-    # (4b) 2PC publication finalizer: KI during 1st AND during 2nd recovery probe retains pub_h in pending.
-    for probe_target in (1, 2):
-        root_4b = (tmp_path / f"stage_1297_4b_p{probe_target}").resolve()
+    # (4b) Pre-close 2PC pub finalizer (pub_close_entered=False, pub_mark_attempted=True):
+    # KI in clear_pub_mark_fn & in _retain_handle_unless_mismatch probe both retain pub_h (pub_marked=True).
+    for ki_spot in ("clear_ki", "retain_probe_ki"):
+        root_4b = (tmp_path / f"stage_1297_4b_{ki_spot}").resolve()
         root_4b.mkdir()
         dir_4b = rv_mod.prepare_exclusive_o9_stage_dir(root_4b)
         assert dir_4b is not None
         pub_hs_4b: set[int] = set()
-        state_4b: dict[str, Any] = {"close_fail": False, "probe_calls": 0}
+        state_4b: dict[str, Any] = {"clear_calls": 0, "ki_hit": False}
         try:
             def _open_4b(dh: int, name: str, *, _phs: set[int] = pub_hs_4b, **kw: Any) -> tuple[int, int]:
                 st, h = real_nt_open(dh, name, **kw)
@@ -24681,43 +24911,44 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
                     _phs.add(h)
                 return st, h
 
-            def _close_fail_4b(
-                h: int,
-                *,
-                _phs: set[int] = pub_hs_4b,
-                _st: dict[str, Any] = state_4b,
-            ) -> None:
-                if h in _phs and not _st["close_fail"]:
-                    _st["close_fail"] = True
-                    raise OSError("pub close failed without closing")
-                real_win_close(h)
+            def _freeze_ki_4b(*_a: Any, **_kw: Any) -> Any:
+                raise KeyboardInterrupt("ctrl-c after pub_mark_attempted before close_pub")
+
+            def _clear_4b(
+                h: int, *, _ks: str = ki_spot, _phs: set[int] = pub_hs_4b, _st: dict[str, Any] = state_4b
+            ) -> bool:
+                if h in _phs:
+                    _st["clear_calls"] += 1
+                    if _st["clear_calls"] <= 2:
+                        raise KeyboardInterrupt("bypass _try_clear_pub_mark to reach _finalize_pub_handle")
+                    if _ks == "clear_ki":
+                        _st["ki_hit"] = True
+                        raise KeyboardInterrupt("ctrl-c inside pre-close clear_pub_mark_fn")
+                    return False
+                return bool(real_clear_del(h))
 
             def _phys_ki_4b(
-                h: int,
-                path: Path,
-                *,
-                _pt: int = probe_target,
-                _phs: set[int] = pub_hs_4b,
-                _st: dict[str, Any] = state_4b,
+                h: int, path: Path, *, _ks: str = ki_spot, _phs: set[int] = pub_hs_4b, _st: dict[str, Any] = state_4b
             ) -> PhysicalObjectId:
-                if h in _phs and _st["close_fail"]:
-                    _st["probe_calls"] += 1
-                    if _st["probe_calls"] == _pt:
-                        raise KeyboardInterrupt("ctrl-c during pub_h finalizer probe")
-                    raise OSError("transient 1st probe error before 2nd probe KI")
+                if h in _phs and _st["clear_calls"] >= 3 and _ks == "retain_probe_ki":
+                    _st["ki_hit"] = True
+                    raise KeyboardInterrupt("ctrl-c during pre-close _retain_handle_unless_mismatch probe")
                 return real_phys_id_raise(h, path)
 
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
-            monkeypatch.setattr(sw_mod, "win_close_handle", _close_fail_4b)
-            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_fail_4b)
+            monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", _freeze_ki_4b)
+            monkeypatch.setattr(o9d_mod_4, "win_freeze_dir_membership", _freeze_ki_4b)
+            monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_4b)
+            monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_4b)
             monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_ki_4b)
             with pytest.raises(KeyboardInterrupt):
                 rv_mod.release_o9_stage_dir(dir_4b)
             monkeypatch.undo()
-            assert state_4b["close_fail"] is True and len(pub_hs_4b) == 1
+            assert state_4b["ki_hit"] is True and len(pub_hs_4b) == 1
             ph_4b = next(iter(pub_hs_4b))
             assert sw_mod.win_handle_is_valid(ph_4b)
-            assert ph_4b in {x[0] for x in pending_handles}
+            matches_4b = [x for x in pending_handles if x[0] == ph_4b]
+            assert len(matches_4b) == 1 and matches_4b[0][3] is True
             rs_w32_h._drain_pending_win32_handles()
             assert not sw_mod.win_handle_is_valid(ph_4b)
             rv_mod.release_o9_stage_dir(dir_4b)
@@ -24729,7 +24960,7 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
                     real_win_close(hx)
             pending_handles[:] = [x for x in pending_handles if x[0] not in pub_hs_4b]
 
-    # (4c) pub_mark_attempted=True + repeated win_clear_delete_on_close failure queues pub_marked=True intact.
+    # (4c) Pre-close pub_mark_attempted=True + win_clear_delete_on_close False/OSError queues pub_marked=True intact.
     for clear_mode in ("false", "oserr"):
         root_4c = (tmp_path / f"stage_1297_4c_{clear_mode}").resolve()
         root_4c.mkdir()
@@ -24737,7 +24968,7 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
         assert dir_4c is not None
         pub_4c = _pub_owner_path(root_4c, dir_4c.name)
         pub_hs_4c: set[int] = set()
-        state_4c: dict[str, bool] = {"close_fail": False}
+        state_4c: dict[str, int] = {"clear_calls": 0}
         try:
             def _open_4c(dh: int, name: str, *, _phs: set[int] = pub_hs_4c, **kw: Any) -> tuple[int, int]:
                 st, h = real_nt_open(dh, name, **kw)
@@ -24745,37 +24976,34 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
                     _phs.add(h)
                 return st, h
 
-            def _close_fail_4c(
-                h: int,
-                *,
-                _phs: set[int] = pub_hs_4c,
-                _st: dict[str, bool] = state_4c,
-            ) -> None:
-                if h in _phs and not _st["close_fail"]:
-                    _st["close_fail"] = True
-                    raise OSError("pub close failed after pub_mark_attempted")
-                real_win_close(h)
+            def _freeze_ki_4c(*_a: Any, **_kw: Any) -> Any:
+                raise KeyboardInterrupt("unwind pre-close with pub_mark_attempted=True")
 
             def _clear_fail_4c(
                 h: int,
                 *,
                 _cm: str = clear_mode,
                 _phs: set[int] = pub_hs_4c,
+                _st: dict[str, int] = state_4c,
             ) -> bool:
                 if h in _phs:
+                    _st["clear_calls"] += 1
+                    if _st["clear_calls"] <= 2:
+                        raise KeyboardInterrupt("reach _finalize_pub_handle without closing pub_h")
                     if _cm == "false":
                         return False
                     raise OSError("clear delete-on-close failed")
                 return real_clear_del(h)
 
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4c)
-            monkeypatch.setattr(sw_mod, "win_close_handle", _close_fail_4c)
-            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_fail_4c)
+            monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", _freeze_ki_4c)
+            monkeypatch.setattr(o9d_mod_4, "win_freeze_dir_membership", _freeze_ki_4c)
             monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_fail_4c)
             monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_fail_4c)
-            rv_mod.release_o9_stage_dir(dir_4c)
+            with pytest.raises(KeyboardInterrupt):
+                rv_mod.release_o9_stage_dir(dir_4c)
             monkeypatch.undo()
-            assert state_4c["close_fail"] is True and len(pub_hs_4c) == 1
+            assert state_4c["clear_calls"] >= 3 and len(pub_hs_4c) == 1
             ph_4c = next(iter(pub_hs_4c))
             assert sw_mod.win_handle_is_valid(ph_4c) and pub_4c.is_file()
             matches_4c = [x for x in pending_handles if x[0] == ph_4c]
@@ -24791,8 +25019,9 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
                     real_win_close(hx)
             pending_handles[:] = [x for x in pending_handles if x[0] not in pub_hs_4c]
 
-    # (4d) prepare_win32_stage_dir_locked: KI during probe in _close_sub queues sub_handle + cand.
-    root_4d = (tmp_path / "stage_1297_4d_sub_probe_ki").resolve()
+    # (4d) prepare_win32_stage_dir_locked: _close_sub close_sub_fn OSError obeys #1495-6 (single attempt,
+    # never probes/queues for 2nd close); rollback keeps cand in pending_win32 and prune cleans root.
+    root_4d = (tmp_path / "stage_1297_4d_sub_single_close").resolve()
     root_4d.mkdir()
     sub_hs_4d: list[int] = []
     try:
@@ -24802,21 +25031,19 @@ def test_o9_stage_closes_1297_prune_reclaim_first_release_adhoc_identity_probe_k
 
         def _phys_ki_4d(h: int, path: Path) -> PhysicalObjectId:
             if sub_hs_4d and h == sub_hs_4d[0]:
-                raise KeyboardInterrupt("ctrl-c during _close_sub probe")
+                raise AssertionError("recovery probe must not run after close_sub_fn entered (#1495-6)")
             return real_phys_id_raise(h, path)
 
         monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_4d)
         monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_ki_4d)
-        with pytest.raises(KeyboardInterrupt):
-            rv_mod.prepare_exclusive_o9_stage_dir(root_4d)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(root_4d) is None
         monkeypatch.undo()
-        assert len(sub_hs_4d) >= 1
+        assert len(sub_hs_4d) == 1
         sub_h_4d = sub_hs_4d[0]
         assert sw_mod.win_handle_is_valid(sub_h_4d)
-        assert sub_h_4d in {x[0] for x in pending_handles}
+        assert sub_h_4d not in {x[0] for x in pending_handles}
         assert len([v for v in pending_win32.values() if Path(v[0]).parent == root_4d]) == 1
-        rs_w32_h._drain_pending_win32_handles()
-        assert not sw_mod.win_handle_is_valid(sub_h_4d)
+        real_win_close(sub_h_4d)
         rv_mod.prune_stale_o9_stage_dirs(root_4d)
         assert list(root_4d.iterdir()) == []
     finally:
@@ -25102,16 +25329,33 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
         scope_1c = cast(Path | None, state_1c["scope"])
         assert state_1c["swapped"] is True and scope_1c is not None and scope_1c.is_file()
 
-    # 2 (#1320-2). Zero interruptible win_handle_is_valid() on queue handoff across prepare, pub, and child.
-    # (2a) Prepare sub_handle: extra queue-time win_handle_is_valid raising KI must not lose sub_handle.
+    # 2 (#1320-2). Zero interruptible win_handle_is_valid() on queue handoff across preclose, pub, and child.
+    import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c_2
+    import superbrain.adapters.os._o9_dacl_win32 as o9d_mod_2
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir as open_pin_1320
+
+    # (2a) Pre-close queue handoff (rs_w32_h._queue_pending_win32_handle): win_handle_is_valid KI inside
+    # queue handoff must not lose handle; plus prepare close_sub_fn OSError single-close check (#1495-6).
     root_2a = (tmp_path / "stage_1320_2a_sub_qki").resolve()
     root_2a.mkdir()
-    sub_hs_2a: list[int] = []
+    q_file_2a = root_2a / "q2a.txt"
+    q_file_2a.write_bytes(b"q2a")
+    with open_pin_1320(root_2a) as rpin_2a:
+        assert rpin_2a._win_handle is not None
+        st_q2a, h_q_2a = real_nt_open(
+            rpin_2a._win_handle, "q2a.txt", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+            create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_REG_OPTS,
+            share_access=sw_mod.FILE_SHARE_ALL,
+        )
+        assert st_q2a == 0 and h_q_2a > 0
+    assert real_win_valid(h_q_2a)
     state_2a: dict[str, int] = {"in_q": 0}
+    sub_hs_2a: list[int] = []
     try:
-        def _close_sub_fail_2a(h: int) -> None:
-            sub_hs_2a.append(h)
-            raise OSError("sub close failed")
+        def _phys_pre_err_2a(h: int, path: Path) -> PhysicalObjectId:
+            if h == h_q_2a:
+                raise OSError("preclose probe fail 2a")
+            return real_phys_id_raise(h, path)
 
         def _wrap_q_2a(*args: Any, **kwargs: Any) -> None:
             state_2a["in_q"] += 1
@@ -25121,42 +25365,45 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
                 state_2a["in_q"] -= 1
 
         def _valid_ki_q_2a(h: int) -> bool:
-            if state_2a["in_q"] > 0 and h in set(sub_hs_2a):
-                raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (prepare)")
+            if state_2a["in_q"] > 0 and h == h_q_2a:
+                raise KeyboardInterrupt("ki on queue-time win_handle_is_valid")
             return real_win_valid(h)
 
-        monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_2a)
+        monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_pre_err_2a)
         monkeypatch.setattr(rs_w32_h, "_queue_pending_win32_handle", _wrap_q_2a)
-        monkeypatch.setattr(rs_w32_ops, "_queue_pending_win32_handle", _wrap_q_2a)
         monkeypatch.setattr(sw_mod, "win_handle_is_valid", _valid_ki_q_2a)
-        try:
-            rv_mod.prepare_exclusive_o9_stage_dir(root_2a)
-        except KeyboardInterrupt:
-            pass
+        rs_w32_h._close_remaining_handles([(h_q_2a, q_file_2a, None, False)])
         monkeypatch.undo()
-        assert len(sub_hs_2a) >= 1
-        sub_h_2a = sub_hs_2a[0]
-        assert sw_mod.win_handle_is_valid(sub_h_2a)
-        assert sub_h_2a in {x[0] for x in pending_handles}
+        assert real_win_valid(h_q_2a) and h_q_2a in {x[0] for x in pending_handles}
         rs_w32_h._drain_pending_win32_handles()
-        assert not sw_mod.win_handle_is_valid(sub_h_2a)
+        assert not real_win_valid(h_q_2a)
+
+        def _close_sub_fail_2a(h: int) -> None:
+            sub_hs_2a.append(h)
+            raise OSError("sub close failed")
+
+        monkeypatch.setattr(rs_mod, "_close_exclusive_stage_subdir_handle", _close_sub_fail_2a)
+        assert rv_mod.prepare_exclusive_o9_stage_dir(root_2a) is None
+        monkeypatch.undo()
+        assert len(sub_hs_2a) == 1 and sub_hs_2a[0] not in {x[0] for x in pending_handles}
+        real_win_close(sub_hs_2a[0])
         rv_mod.prune_stale_o9_stage_dirs(root_2a)
         assert list(root_2a.iterdir()) == []
     finally:
         monkeypatch.undo()
-        for hx in sub_hs_2a:
+        for hx in [h_q_2a, *sub_hs_2a]:
             if real_win_valid(hx):
                 real_win_close(hx)
-        pending_handles[:] = [x for x in pending_handles if x[0] not in set(sub_hs_2a)]
+        pending_handles[:] = [x for x in pending_handles if x[0] not in {h_q_2a, *sub_hs_2a}]
 
-    # (2b-pub) _finalize_pub_handle: queue-time win_handle_is_valid KI on clear_false, clear_oserr, probe_error.
+    # (2b-pub) Pre-close _finalize_pub_handle: queue-time win_handle_is_valid KI on clear_false, clear_oserr, probe.
     for pub_mode in ("clear_false", "clear_oserr", "probe_error"):
         root_2b = (tmp_path / f"stage_1320_2b_pub_{pub_mode}").resolve()
         root_2b.mkdir()
         dir_2b = rv_mod.prepare_exclusive_o9_stage_dir(root_2b)
         assert dir_2b is not None
         pub_hs_2b: set[int] = set()
-        state_2b: dict[str, Any] = {"close_err": False, "in_q": 0}
+        state_2b: dict[str, int] = {"clear_calls": 0, "in_q": 0}
         try:
             def _open_2b(dh: int, name: str, *, _phs: set[int] = pub_hs_2b, **kw: Any) -> tuple[int, int]:
                 st, h = real_nt_open(dh, name, **kw)
@@ -25164,43 +25411,43 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
                     _phs.add(h)
                 return st, h
 
-            def _close_2b(h: int, *, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b) -> None:
-                if h in _phs and not _st["close_err"]:
-                    _st["close_err"] = True
-                    raise OSError("pub close failed")
-                real_win_close(h)
+            def _freeze_ki_2b(*_a: Any, **_kw: Any) -> Any:
+                raise KeyboardInterrupt("unwind pre-close with pub_mark_attempted=True")
 
             def _clear_2b(
-                h: int, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b
+                h: int, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b, _st: dict[str, int] = state_2b
             ) -> bool:
-                if h in _phs and _pm != "probe_error":
-                    if _pm == "clear_false":
+                if h in _phs:
+                    _st["clear_calls"] += 1
+                    if _st["clear_calls"] <= 2:
+                        raise KeyboardInterrupt("reach pre-close _finalize_pub_handle")
+                    if _pm in {"clear_false", "probe_error"}:
                         return False
                     raise OSError("pub clear failed")
                 return real_clear_del(h)
 
             def _phys_2b(
-                h: int, path: Path, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b
+                h: int, path: Path, *, _pm: str = pub_mode, _phs: set[int] = pub_hs_2b, _st: dict[str, int] = state_2b
             ) -> PhysicalObjectId:
-                if _pm == "probe_error" and h in _phs and _st["close_err"]:
+                if _pm == "probe_error" and h in _phs and _st["clear_calls"] >= 3:
                     raise OSError("pub probe error")
                 return real_phys_id_raise(h, path)
 
-            def _wrap_q_2b(*args: Any, _st: dict[str, Any] = state_2b, **kwargs: Any) -> None:
+            def _wrap_q_2b(*args: Any, _st: dict[str, int] = state_2b, **kwargs: Any) -> None:
                 _st["in_q"] += 1
                 try:
                     real_queue_h(*args, **kwargs)
                 finally:
                     _st["in_q"] -= 1
 
-            def _valid_ki_2b(h: int, *, _phs: set[int] = pub_hs_2b, _st: dict[str, Any] = state_2b) -> bool:
+            def _valid_ki_2b(h: int, *, _phs: set[int] = pub_hs_2b, _st: dict[str, int] = state_2b) -> bool:
                 if _st["in_q"] > 0 and h in _phs:
                     raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (pub)")
                 return real_win_valid(h)
 
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2b)
-            monkeypatch.setattr(sw_mod, "win_close_handle", _close_2b)
-            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2b)
+            monkeypatch.setattr(sw_mod, "win_freeze_dir_membership", _freeze_ki_2b)
+            monkeypatch.setattr(o9d_mod_2, "win_freeze_dir_membership", _freeze_ki_2b)
             monkeypatch.setattr(sw_mod, "win_clear_delete_on_close", _clear_2b)
             monkeypatch.setattr(o9w_mod, "win_clear_delete_on_close", _clear_2b)
             monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2b)
@@ -25211,7 +25458,7 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
             except KeyboardInterrupt:
                 pass
             monkeypatch.undo()
-            assert state_2b["close_err"] is True and len(pub_hs_2b) == 1
+            assert state_2b["clear_calls"] >= 3 and len(pub_hs_2b) == 1
             ph_2b = next(iter(pub_hs_2b))
             assert real_win_valid(ph_2b)
             assert ph_2b in {x[0] for x in pending_handles}
@@ -25226,29 +25473,28 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
                     real_win_close(hx)
             pending_handles[:] = [x for x in pending_handles if x[0] not in pub_hs_2b]
 
-    # (2b-child) _close_handle_if_matched: queue-time win_handle_is_valid KI on match_close_fail & probe_error.
-    for child_mode in ("match_close_fail", "probe_error"):
+    # (2b-child) Pre-close _close_owned_child_handle: queue-time win_handle_is_valid KI on moved adhoc probe.
+    for child_mode in ("probe_oserr", "probe_ki"):
         root_2c = (tmp_path / f"stage_1320_2c_child_{child_mode}").resolve()
         root_2c.mkdir()
-        dir_2c = rv_mod.prepare_exclusive_o9_stage_dir(root_2c)
-        assert dir_2c is not None
-        assert stage_rt(dir_2c, "settings.json", b'{"c":2}') == dir_2c / "settings.json"
+        ad_2c = root_2c / "adhoc_2c"
+        moved_2c = tmp_path / f"moved_1320_2c_{child_mode}"
         child_hs_2c: set[int] = set()
-        state_2c: dict[str, Any] = {"close_err": False, "in_q": 0}
+        state_2c: dict[str, int] = {"moved": 0, "id_err": 0, "in_q": 0}
         try:
-            def _open_2c(dh: int, name: str, *, _chs: set[int] = child_hs_2c, **kw: Any) -> tuple[int, int]:
+            def _move_2c(p: Path, *, _ad: Path = ad_2c, _mv: Path = moved_2c, _st: dict[str, int] = state_2c) -> Any:
+                if p == _ad and (_ad / "settings.json").is_file() and not _st["moved"]:
+                    _st["moved"] = 1
+                    shutil.move(str(_ad), str(_mv))
+                return real_safe_stat_h(p)
+
+            def _open_2c(
+                dh: int, name: str, *, _chs: set[int] = child_hs_2c, _st: dict[str, int] = state_2c, **kw: Any
+            ) -> tuple[int, int]:
                 st, ch = real_nt_open(dh, name, **kw)
-                if st == 0 and ch and name == "settings.json":
+                if st == 0 and ch and name == "settings.json" and _st["moved"] and not _chs:
                     _chs.add(ch)
                 return st, ch
-
-            def _close_2c(
-                h: int, *, _cm: str = child_mode, _chs: set[int] = child_hs_2c, _st: dict[str, Any] = state_2c
-            ) -> None:
-                if h in _chs and (_cm == "match_close_fail" or not _st["close_err"]):
-                    _st["close_err"] = True
-                    raise OSError("child close failed")
-                real_win_close(h)
 
             def _phys_2c(
                 h: int,
@@ -25256,49 +25502,71 @@ def test_o9_stage_closes_1320_adhoc_initial_none_queue_ki_and_rollback_ki_pendin
                 *,
                 _cm: str = child_mode,
                 _chs: set[int] = child_hs_2c,
-                _st: dict[str, Any] = state_2c,
+                _st: dict[str, int] = state_2c,
             ) -> PhysicalObjectId:
-                if _cm == "probe_error" and h in _chs and _st["close_err"]:
+                if h in _chs:
+                    _st["id_err"] = 1
+                    if _cm == "probe_ki":
+                        raise KeyboardInterrupt("preclose ki on child id query")
                     raise OSError("child probe error")
                 return real_phys_id_raise(h, path)
 
-            def _wrap_q_2c(*args: Any, _st: dict[str, Any] = state_2c, **kwargs: Any) -> None:
+            real_phys_from_2c = cast(
+                Callable[[int, Path], PhysicalObjectId], vars(o9w_mod)["win_physical_id_from_handle"]
+            )
+
+            def _phys_from_2c(
+                h: int,
+                path: Path,
+                *,
+                _cm: str = child_mode,
+                _chs: set[int] = child_hs_2c,
+                _st: dict[str, int] = state_2c,
+                _rf: Callable[[int, Path], Any] = real_phys_from_2c,
+            ) -> PhysicalObjectId:
+                if h in _chs:
+                    _st["id_err"] = 1
+                    if _cm == "probe_ki":
+                        raise KeyboardInterrupt("preclose ki on child id query")
+                    raise OSError("child probe error")
+                return cast(PhysicalObjectId, _rf(h, path))
+
+            def _wrap_q_2c(*args: Any, _st: dict[str, int] = state_2c, **kwargs: Any) -> None:
                 _st["in_q"] += 1
                 try:
                     real_queue_h(*args, **kwargs)
                 finally:
                     _st["in_q"] -= 1
 
-            def _valid_ki_2c(h: int, *, _chs: set[int] = child_hs_2c, _st: dict[str, Any] = state_2c) -> bool:
+            def _valid_ki_2c(h: int, *, _chs: set[int] = child_hs_2c, _st: dict[str, int] = state_2c) -> bool:
                 if _st["in_q"] > 0 and h in _chs:
                     raise KeyboardInterrupt("ki on queue-time win_handle_is_valid (child)")
                 return real_win_valid(h)
 
+            monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_2c)
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_2c)
-            monkeypatch.setattr(sw_mod, "win_close_handle", _close_2c)
-            monkeypatch.setattr(o9w_mod, "win_close_handle", _close_2c)
             monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_2c)
+            monkeypatch.setattr(o9w_mod, "win_physical_id_from_handle", _phys_from_2c)
+            monkeypatch.setattr(rs_w32_c_2, "win_physical_id_from_handle", _phys_from_2c)
             monkeypatch.setattr(rs_w32_h, "_queue_pending_win32_handle", _wrap_q_2c)
             monkeypatch.setattr(sw_mod, "win_handle_is_valid", _valid_ki_2c)
             try:
-                rv_mod.release_o9_stage_dir(dir_2c)
+                stage_rt(ad_2c, "settings.json", b'{"c":2}')
             except KeyboardInterrupt:
                 pass
             monkeypatch.undo()
-            assert state_2c["close_err"] is True and len(child_hs_2c) == 1
+            assert state_2c["id_err"] == 1 and len(child_hs_2c) == 1
             ch_2c = next(iter(child_hs_2c))
-            assert real_win_valid(ch_2c)
-            assert ch_2c in {x[0] for x in pending_handles}
-            rs_w32_h._drain_pending_win32_handles()
-            assert not real_win_valid(ch_2c)
-            rv_mod.release_o9_stage_dir(dir_2c)
-            assert not dir_2c.exists()
+            assert real_win_valid(ch_2c) and ch_2c in {x[0] for x in pending_handles}
+            rv_mod.prune_stale_o9_stage_dirs(root_2c)
+            assert not real_win_valid(ch_2c) and not (moved_2c / "settings.json").exists()
         finally:
             monkeypatch.undo()
             for hx in child_hs_2c:
                 if real_win_valid(hx):
                     real_win_close(hx)
             pending_handles[:] = [x for x in pending_handles if x[0] not in child_hs_2c]
+            shutil.rmtree(moved_2c, ignore_errors=True)
 
     # 3 (#1320-3). Interrupted rollback_win32_prepare_locked ALWAYS invokes on_pending_cleanup.
     # (3a) Pre-publication failure (sub_handle closes cleanly) + KI in inspect/read/delete_empty_pinned_dir.
@@ -26723,51 +26991,80 @@ def _1364_part4_moved_child_handle_close(
     real_phys_raise = cast(Callable[[int, Path], PhysicalObjectId], sw_mod.win_physical_id_or_raise)
     pending_handles = cast(list[tuple[int, Path, PhysicalObjectId, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"])
 
-    # (4a) Close OSError & KI after win_mark_delete_on_close(child_h) returns True -> drain via prune & stage.
-    for close_fault in ("oserr_prune", "ki_stage"):
+    # (4a) Pre-close id-probe OSError & KI retain child_h (preclose=True) -> drain via prune & stage;
+    # plus post-entry win_close_handle OSError single-close check (#1495-6).
+    import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c_4a
+
+    for close_fault in ("oserr_prune", "ki_stage", "post_entry_oserr"):
         root_4a = (tmp_path / f"s1364_p4a_{close_fault}").resolve()
         root_4a.mkdir()
         ad_4a = root_4a / "adhoc_4a"
         moved_4a = tmp_path / f"moved_1364_4a_{close_fault}"
         child_hs_4a: set[int] = set()
-        st_4a: dict[str, bool] = {"moved": False, "marked": False, "faulted": False}
+        st_4a: dict[str, int] = {"moved": 0, "faulted": 0, "close_calls": 0}
 
         def _move_4a(
-            p: Path, *, _ad: Path = ad_4a, _mv: Path = moved_4a, _st: dict[str, bool] = st_4a
+            p: Path, *, _ad: Path = ad_4a, _mv: Path = moved_4a, _st: dict[str, int] = st_4a
         ) -> PhysicalObjectId | None:
             if p == _ad and (_ad / "settings.json").is_file() and not _st["moved"]:
-                _st["moved"] = True
+                _st["moved"] = 1
                 shutil.move(str(_ad), str(_mv))
             return real_safe_stat_h(p)
 
         def _open_4a(
-            dh: int, name: str, *, _chs: set[int] = child_hs_4a, _st: dict[str, bool] = st_4a, **kw: Any
+            dh: int, name: str, *, _chs: set[int] = child_hs_4a, _st: dict[str, int] = st_4a, **kw: Any
         ) -> tuple[int, int]:
             status, ch = real_nt_open(dh, name, **kw)
-            if status == 0 and ch and name == "settings.json" and _st["moved"]:
+            if status == 0 and ch and name == "settings.json" and _st["moved"] and not _chs:
                 _chs.add(ch)
             return status, ch
 
-        def _mark_4a(h: int, *, _chs: set[int] = child_hs_4a, _st: dict[str, bool] = st_4a) -> bool:
-            ok = bool(real_mark_del(h))
-            if h in _chs and ok:
-                _st["marked"] = True
-            return ok
+        def _phys_4a(
+            h: int, path: Path, *, _cf: str = close_fault, _chs: set[int] = child_hs_4a, _st: dict[str, int] = st_4a
+        ) -> PhysicalObjectId:
+            if _cf in {"oserr_prune", "ki_stage"} and h in _chs:
+                _st["faulted"] = 1
+                if _cf == "ki_stage":
+                    raise KeyboardInterrupt("ki on preclose child_h id probe")
+                raise OSError("oserr on preclose child_h id probe")
+            return real_phys_raise(h, path)
+
+        real_phys_from_4a = cast(
+            Callable[[int, Path], PhysicalObjectId], vars(o9w_mod)["win_physical_id_from_handle"]
+        )
+
+        def _phys_from_4a(
+            h: int,
+            path: Path,
+            *,
+            _cf: str = close_fault,
+            _chs: set[int] = child_hs_4a,
+            _st: dict[str, int] = st_4a,
+            _rf: Callable[[int, Path], Any] = real_phys_from_4a,
+        ) -> PhysicalObjectId:
+            if _cf in {"oserr_prune", "ki_stage"} and h in _chs:
+                _st["faulted"] = 1
+                if _cf == "ki_stage":
+                    raise KeyboardInterrupt("ki on preclose child_h id probe")
+                raise OSError("oserr on preclose child_h id probe")
+            return cast(PhysicalObjectId, _rf(h, path))
 
         def _close_4a(
-            h: int, *, _cf: str = close_fault, _chs: set[int] = child_hs_4a, _st: dict[str, bool] = st_4a
+            h: int, *, _cf: str = close_fault, _chs: set[int] = child_hs_4a, _st: dict[str, int] = st_4a
         ) -> None:
-            if h in _chs and _st["marked"] and not _st["faulted"]:
-                _st["faulted"] = True
-                if _cf == "ki_stage":
-                    raise KeyboardInterrupt("ki on child_h close after delete mark")
-                raise OSError("oserr on child_h close after delete mark")
+            if h in _chs:
+                _st["close_calls"] += 1
+                if _cf == "post_entry_oserr" and not _st["faulted"]:
+                    _st["faulted"] = 1
+                    raise OSError("oserr inside win_close_handle")
             real_win_close(h)
 
         try:
             monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4a)
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4a)
-            monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _mark_4a)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_4a)
+            monkeypatch.setattr(o9w_mod, "win_physical_id_from_handle", _phys_from_4a)
+            monkeypatch.setattr(rs_w32_c_4a, "win_physical_id_from_handle", _phys_from_4a)
             monkeypatch.setattr(sw_mod, "win_close_handle", _close_4a)
             if close_fault == "ki_stage":
                 with pytest.raises(KeyboardInterrupt):
@@ -26775,16 +27072,21 @@ def _1364_part4_moved_child_handle_close(
             else:
                 assert stage_rt(ad_4a, "settings.json", b'{"c":4}') is None
             monkeypatch.undo()
-            assert st_4a["faulted"] is True and len(child_hs_4a) == 1
+            assert st_4a["faulted"] == 1 and len(child_hs_4a) == 1
             orig_ch = next(iter(child_hs_4a))
-            assert orig_ch in {x[0] for x in pending_handles}
             adhoc_q = vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
             assert isinstance(adhoc_q, list) and len(adhoc_q) >= 1
-            if close_fault == "oserr_prune":
+            if close_fault == "post_entry_oserr":
+                assert st_4a["close_calls"] == 1 and orig_ch not in {x[0] for x in pending_handles}
+                real_win_close(orig_ch)
                 rv_mod.prune_stale_o9_stage_dirs(root_4a)
             else:
-                other_4a = root_4a / "drain_4a"
-                assert stage_rt(other_4a, "settings.json", b'{"d":1}') == other_4a / "settings.json"
+                assert st_4a["close_calls"] == 0 and orig_ch in {x[0] for x in pending_handles}
+                if close_fault == "oserr_prune":
+                    rv_mod.prune_stale_o9_stage_dirs(root_4a)
+                else:
+                    other_4a = root_4a / "drain_4a"
+                    assert stage_rt(other_4a, "settings.json", b'{"d":1}') == other_4a / "settings.json"
             assert not real_win_valid(orig_ch)
             assert not (moved_4a / "settings.json").exists()
             assert len(adhoc_q) == 0 and orig_ch not in {x[0] for x in pending_handles}
@@ -26794,6 +27096,7 @@ def _1364_part4_moved_child_handle_close(
                 if real_win_valid(hx):
                     real_win_close(hx)
             _1364_clear_queues(rs_mod, rs_reg)
+            shutil.rmtree(moved_4a, ignore_errors=True)
 
     # (4b) Before-mark failure, kernel-closed reused handle protection, and identity-mismatch protection.
     for mode_4b in ("before_mark_fail", "kernel_closed_reuse", "mismatch_close_fail"):
@@ -27435,8 +27738,11 @@ def _1393_part4_probe_and_id_fail_handles(
         list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"]
     )
 
-    # (4a) Probe handle close failure (OSError / KI / kernel-closed reuse) inside _probe_relative_absent_or_changed.
-    for pmode in ("probe_live_oserr", "probe_live_ki", "probe_kernel_closed_reuse"):
+    # (4a) Pre-close probe handle id failure (OSError / KI) retains preclose=True; post-entry kernel-closed
+    # reuse & post-entry OSError obey #1495-6 (single attempt, never queued or closed twice).
+    import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c_4
+
+    for pmode in ("probe_preclose_oserr", "probe_preclose_ki", "probe_kernel_closed_reuse"):
         root_4a = (tmp_path / f"s1393_p4a_{pmode}").resolve()
         root_4a.mkdir()
         ad_4a = root_4a / "adhoc_4a"
@@ -27468,6 +27774,41 @@ def _1393_part4_probe_and_id_fail_handles(
                     _phs.append(h)
             return status, h
 
+        def _phys_4a(
+            h: int,
+            path: Path,
+            *,
+            _pm: str = pmode,
+            _phs: list[int] = probe_hs,
+            _st: dict[str, bool] = st_4a,
+        ) -> PhysicalObjectId:
+            if _pm in {"probe_preclose_oserr", "probe_preclose_ki"} and h in _phs:
+                _st["probe_faulted"] = True
+                if _pm == "probe_preclose_ki":
+                    raise KeyboardInterrupt("ki on preclose probe_h id")
+                raise OSError("oserr on preclose probe_h id")
+            return real_phys_raise(h, path)
+
+        real_phys_from_4a = cast(
+            Callable[[int, Path], PhysicalObjectId], vars(o9w_mod)["win_physical_id_from_handle"]
+        )
+
+        def _phys_from_4a(
+            h: int,
+            path: Path,
+            *,
+            _pm: str = pmode,
+            _phs: list[int] = probe_hs,
+            _st: dict[str, bool] = st_4a,
+            _rf: Callable[[int, Path], Any] = real_phys_from_4a,
+        ) -> PhysicalObjectId:
+            if _pm in {"probe_preclose_oserr", "probe_preclose_ki"} and h in _phs:
+                _st["probe_faulted"] = True
+                if _pm == "probe_preclose_ki":
+                    raise KeyboardInterrupt("ki on preclose probe_h id")
+                raise OSError("oserr on preclose probe_h id")
+            return cast(PhysicalObjectId, _rf(h, path))
+
         def _close_4a(
             h: int,
             *,
@@ -27486,23 +27827,22 @@ def _1393_part4_probe_and_id_fail_handles(
                 _ehs.append(rh)
                 (_mv / "settings.json").write_bytes(b"replaced-4a")
                 raise OSError("kernel closed and reused child_h")
-            if h in _phs and not _st["probe_faulted"]:
+            if _pm == "probe_kernel_closed_reuse" and h in _phs and not _st["probe_faulted"]:
                 _st["probe_faulted"] = True
-                if _pm == "probe_live_ki":
-                    raise KeyboardInterrupt("ki closing probe_h")
-                if _pm == "probe_kernel_closed_reuse":
-                    real_win_close(h)
-                    rhp = int(o9w_mod.win_open_shared_dir_handle(_fd))
-                    _ehs.append(rhp)
-                    raise OSError("kernel closed and reused probe_h")
-                raise OSError("oserr closing probe_h")
+                real_win_close(h)
+                rhp = int(o9w_mod.win_open_shared_dir_handle(_fd))
+                _ehs.append(rhp)
+                raise OSError("kernel closed and reused probe_h")
             real_win_close(h)
 
         try:
             monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4a)
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4a)
+            monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_4a)
+            monkeypatch.setattr(o9w_mod, "win_physical_id_from_handle", _phys_from_4a)
+            monkeypatch.setattr(rs_w32_c_4, "win_physical_id_from_handle", _phys_from_4a)
             monkeypatch.setattr(sw_mod, "win_close_handle", _close_4a)
-            if pmode == "probe_live_ki":
+            if pmode == "probe_preclose_ki":
                 with pytest.raises(KeyboardInterrupt):
                     stage_rt(ad_4a, "settings.json", b'{"p4a":1}')
             else:
@@ -27511,6 +27851,7 @@ def _1393_part4_probe_and_id_fail_handles(
             assert st_4a["probe_faulted"] is True and len(probe_hs) == 1
             ph = probe_hs[0]
             if pmode == "probe_kernel_closed_reuse":
+                assert ph not in {x[0] for x in pending_handles}
                 rs_w32_h._drain_pending_win32_handles()
                 assert all(real_win_valid(hx) for hx in extra_hs)
             else:
@@ -27524,8 +27865,9 @@ def _1393_part4_probe_and_id_fail_handles(
                     real_win_close(hx)
             _1393_clear_all(rs_mod, rs_reg)
 
-    # (4b) win_physical_id_or_raise OSError + close failure: open fallback_cid vs kernel-closed reuse protection.
-    for id_mode in ("open_child_fallback_cid", "reused_child_no_queue"):
+    # (4b) win_physical_id_or_raise OSError: pre-close win_physical_id_from_handle fail retains preclose=True
+    # vs post-entry kernel-closed reuse never queued (#1495-6).
+    for id_mode in ("open_child_preclose_id_fail", "reused_child_no_queue"):
         root_4b = (tmp_path / f"s1393_p4b_{id_mode}").resolve()
         root_4b.mkdir()
         ad_4b = root_4b / "adhoc_4b"
@@ -27553,12 +27895,35 @@ def _1393_part4_probe_and_id_fail_handles(
             return status, h
 
         def _phys_4b(
-            h: int, path: Path, *, _chs: list[int] = child_hs_4b, _st: dict[str, bool] = st_4b
+            h: int,
+            path: Path,
+            *,
+            _im: str = id_mode,
+            _chs: list[int] = child_hs_4b,
+            _st: dict[str, bool] = st_4b,
         ) -> PhysicalObjectId:
-            if h in _chs and not _st["id_failed"]:
+            if h in _chs and (_im == "open_child_preclose_id_fail" or not _st["id_failed"]):
                 _st["id_failed"] = True
                 raise OSError("injected id query failure")
             return real_phys_raise(h, path)
+
+        real_phys_from_4b = cast(
+            Callable[[int, Path], PhysicalObjectId], vars(o9w_mod)["win_physical_id_from_handle"]
+        )
+
+        def _phys_from_4b(
+            h: int,
+            path: Path,
+            *,
+            _im: str = id_mode,
+            _chs: list[int] = child_hs_4b,
+            _st: dict[str, bool] = st_4b,
+            _rf: Callable[[int, Path], Any] = real_phys_from_4b,
+        ) -> PhysicalObjectId:
+            if h in _chs and (_im == "open_child_preclose_id_fail" or not _st["id_failed"]):
+                _st["id_failed"] = True
+                raise OSError("injected id query failure")
+            return cast(PhysicalObjectId, _rf(h, path))
 
         def _close_4b(
             h: int,
@@ -27582,17 +27947,20 @@ def _1393_part4_probe_and_id_fail_handles(
             monkeypatch.setattr(rs_w32_h, "_safe_stat_dir_phys", _move_4b)
             monkeypatch.setattr(sw_mod, "nt_open_relative", _open_4b)
             monkeypatch.setattr(sw_mod, "win_physical_id_or_raise", _phys_4b)
+            monkeypatch.setattr(o9w_mod, "win_physical_id_from_handle", _phys_from_4b)
+            monkeypatch.setattr(rs_w32_c_4, "win_physical_id_from_handle", _phys_from_4b)
             monkeypatch.setattr(sw_mod, "win_close_handle", _close_4b)
             assert stage_rt(ad_4b, "settings.json", b'{"p4b":1}') is None
             monkeypatch.undo()
-            assert st_4b["id_failed"] is True and st_4b["close_failed"] is True and len(child_hs_4b) == 1
+            assert st_4b["id_failed"] is True and len(child_hs_4b) == 1
             ch_4b = child_hs_4b[0]
-            if id_mode == "open_child_fallback_cid":
+            if id_mode == "open_child_preclose_id_fail":
                 matches = [x for x in pending_handles if x[0] == ch_4b]
-                assert len(matches) == 1 and matches[0][2] is not None
+                assert len(matches) == 1
                 rv_mod.prune_stale_o9_stage_dirs(root_4b)
                 assert not real_win_valid(ch_4b) and not (moved_4b / "settings.json").exists()
             else:
+                assert st_4b["close_failed"] is True and ch_4b not in {x[0] for x in pending_handles}
                 rs_w32_h._drain_pending_win32_handles()
                 assert len(extra_hs_4b) == 1 and real_win_valid(extra_hs_4b[0])
         finally:
