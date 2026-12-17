@@ -305,12 +305,7 @@ def reclaim_win32_stage_dir_2pc(
         if on_pub_closing is not None:
             on_pub_closing()
         pub_close_entered = True
-        try:
-            sw_mod.win_close_handle(h)
-        except BaseException:
-            if pub_cid_ref is not None and _handle_matches_expected(h, root_pin.resolved_path / pub_name, pub_cid_ref):
-                _clear_pub_mark_on_handle(h)
-            raise
+        sw_mod.win_close_handle(h)
         pub_h = 0
         pub_mark_attempted = False
         _mark_pub_committed()

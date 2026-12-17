@@ -100,7 +100,7 @@ def _validate_single_child_name(name: str) -> bool:
 
 
 class PinnedScratchDir:
-    """Handle-pinned non-symlink dir (Win32 atomic disposition; POSIX 0o700 dir_fd + fstatat/unlinkat, no funlinkat)."""
+    """Handle-pinned dir (Win32 atomic disposition; POSIX 0o700 fstatat/unlinkat, same-UID outside §5.9)."""
 
     def __init__(
         self, *, resolved_path: Path, physical_id: PhysicalObjectId, initial_stat: os.stat_result,
@@ -221,7 +221,7 @@ class PinnedScratchDir:
         return phys_target == self.physical_id and phys_res == self.physical_id
 
     def delete_regular_child(self, name: str, *, expected_physical_id: PhysicalObjectId | None = None) -> bool:
-        """Delete regular child ``name`` (Win32 atomic handle disposition; POSIX pre-unlink fstatat+unlinkat)."""
+        """Delete child (Win32 atomic; POSIX fstatat+unlinkat under serialized/0o700 custody, no funlinkat)."""
         if not _validate_single_child_name(name):
             return False
         if USE_WIN32_HANDLES:
@@ -325,7 +325,7 @@ class PinnedScratchDir:
         return self._kernel_child_identity(name, child_path)
 
     def purge_regular_child(self, name: str) -> Literal["missing", "deleted", "unsafe"]:
-        """Inspect via kernel handle and unlink via ``delete_regular_child`` (Win32 atomic vs POSIX open-fd)."""
+        """Inspect and unlink child (Win32 atomic; POSIX fstatat+unlinkat under serialized/0o700 custody)."""
         state, cid = self._kernel_child_identity(name, None)
         if state != "valid" or cid is None:
             return "missing" if state == "missing" else "unsafe"
@@ -462,7 +462,7 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG) from exc
 
     def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
-        """Create exclusive child ``name`` (Win32 disposition vs POSIX 0o700 dir_fd + open-fd inode pin + unlinkat)."""
+        """Create child (Win32 disposition; POSIX 0o700 dir_fd + open-fd pin + unlinkat, cross-UID §5.9)."""
         if not _validate_single_child_name(name) or not self.verify_path_matches(self.resolved_path):
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
         child_path = self.resolved_path / name
@@ -479,7 +479,7 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
         eff_created, eff_deleted, _ = get_exclusive_create_hooks()
         created_cid: PhysicalObjectId | None = None
-        created_reported = fd_closed = False
+        created_reported = fd_closed = close_attempted = False
         try:
             created_cid = physical_id_from_open_fd(fd, child_path)
             if eff_created is not None:
@@ -491,12 +491,13 @@ class PinnedScratchDir:
                 if n <= 0:
                     raise OSError("short os.write")
                 written += n
+            close_attempted = True
             os.close(fd)
             fd_closed = True
             return child_path, created_cid
         except BaseException as exc:
             fd_open = False
-            if not fd_closed:
+            if not fd_closed and not close_attempted:
                 try:
                     fst = os.fstat(fd)
                     if not stat.S_ISLNK(fst.st_mode) and stat.S_ISREG(fst.st_mode) and fst.st_ino > 0:

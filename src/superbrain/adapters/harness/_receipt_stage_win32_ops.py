@@ -24,12 +24,12 @@ from superbrain.adapters.harness._receipt_stage_win32 import (
     reclaim_win32_stage_dir_2pc,
 )
 from superbrain.adapters.harness._receipt_stage_win32_child import (
+    _dir_confirmed_absent_or_replaced,
     _has_pending_adhoc_for_dir,
     _release_win32_non_2pc_locked,
     _retire_in_place_adhoc_for_dir,
     _unlink_verified_tracked_children,
 )
-from superbrain.adapters.harness._receipt_stage_win32_handles import _queue_pending_win32_handle
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
@@ -142,13 +142,13 @@ def release_win32_stage_dir_locked(
     parent_dir = canon_dir.parent
     pending_cleanup[canon_key] = pending_entry
 
-    def _pop_pending(*, confirmed_in_place: bool = False) -> None:
+    def _pop_pending(*, dir_deleted: bool = False) -> None:
         pending_cleanup.pop(canon_key, None)
         if empty_only_keys is not None:
             empty_only_keys.discard(canon_key)
         if tracked_files_map is not None:
             tracked_files_map.pop(canon_key, None)
-        _retire_in_place_adhoc_for_dir(expected_phys, confirmed_in_place=confirmed_in_place)
+        _retire_in_place_adhoc_for_dir(expected_phys, dir_deleted=dir_deleted)
     def _on_pub_committed() -> None:
         pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
     tracked_child_ids = tracked_files_map.get(canon_key) if tracked_files_map is not None else None
@@ -159,14 +159,17 @@ def release_win32_stage_dir_locked(
         owner_verified_flag = True
     def _abort_foreign(root_pin: PinnedScratchDir) -> bool:
         def _record() -> bool:
-            if (
-                owner_verified_flag and scope_tracked_ids and not is_reparse_or_symlink(canon_dir)
-                and is_valid_non_symlink_dir(canon_dir) and safe_stat_fn(canon_dir) == expected_phys
-                and not _unlink_verified_tracked_children(
-                    canon_dir, expected_phys, scope_tracked_ids, open_pinned_fn=open_pinned_fn
-                )
-            ):
-                return True
+            if owner_verified_flag and scope_tracked_ids:
+                if not _dir_confirmed_absent_or_replaced(canon_dir, expected_phys, safe_stat_fn=safe_stat_fn):
+                    if (
+                        is_reparse_or_symlink(canon_dir)
+                        or not is_valid_non_symlink_dir(canon_dir)
+                        or safe_stat_fn(canon_dir) != expected_phys
+                        or not _unlink_verified_tracked_children(
+                            canon_dir, expected_phys, scope_tracked_ids, open_pinned_fn=open_pinned_fn
+                        )
+                    ):
+                        return True
             if _has_pending_adhoc_for_dir(expected_phys):
                 return True
             ok = record_foreign_fn(canon_dir, root_pin=root_pin)
@@ -254,7 +257,7 @@ def release_win32_stage_dir_locked(
                 if outcome == "deleted":
                     e_name = hw._empty_scope_marker_name(canon_dir.name)
                     hw._cleanup_matching_marker(root_pin, e_name, canon_dir.name, expected_phys)
-                    _pop_pending(confirmed_in_place=True)
+                    _pop_pending(dir_deleted=True)
                 elif outcome == "foreign_untouched" or (
                     outcome == "partial_failed"
                     and _is_clean_false(
@@ -273,7 +276,7 @@ def release_win32_stage_dir_locked(
                     rp, en, ep, pid_is_alive_fn=pid_is_alive_fn
                 ), cleanup_markers_fn=_cleanup_stage_markers,
                 on_pub_committed_fn=_on_pub_committed, on_owner_verified_fn=_mark_owner_verified,
-                pop_pending_fn=lambda: _pop_pending(confirmed_in_place=True), abort_foreign_fn=_abort_foreign,
+                pop_pending_fn=lambda: _pop_pending(dir_deleted=True), abort_foreign_fn=_abort_foreign,
             )
     except (BrainError, OSError):
         return True
@@ -403,11 +406,18 @@ def rollback_win32_prepare_locked(
             return False
         if pub_foreign:
             return bool(record_foreign_fn(cand, root_pin=root_pin))
+    rec_st, _ = _inspect_matching_reclaim_marker(
+        root_pin, cand.name, cand_phys, pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=True
+    )
+    if rec_st in {"error", "alive"}:
+        return False
+    if rec_st == "foreign":
+        return bool(record_foreign_fn(cand, root_pin=root_pin))
     if pub_cid is not None and use_2pc:
         outcome = reclaim_win32_stage_dir_2pc(
             root_pin, cand, cand_phys, pub_name, expected_pub_cid=pub_cid, allowed_names=frozenset(),
             check_dead_pid=True, pid_is_alive_fn=pid_is_alive_fn, parse_pub_bytes_fn=_parse_pub_bytes_adapter,
-            open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn,
+            open_pinned_fn=open_pinned_fn, safe_stat_fn=safe_stat_fn, check_reclaim_liveness=True,
         )
         if outcome == "deleted":
             hw._cleanup_matching_marker(root_pin, hw._empty_scope_marker_name(cand.name), cand.name, cand_phys)
@@ -446,8 +456,10 @@ def rollback_win32_prepare_locked(
         if _is_clean_false(cand, cand_phys, frozenset(), open_pinned_fn, safe_stat_fn):
             return bool(record_foreign_fn(cand, root_pin=root_pin))
         return False
-    _cleanup_stage_markers(root_pin, cand.name, cand_phys)
-    return True
+    rc_state = _cleanup_stage_markers(root_pin, cand.name, cand_phys)
+    if rc_state == "error":
+        return False
+    return bool(record_foreign_fn(cand, root_pin=root_pin)) if rc_state == "foreign" else True
 
 
 def _is_clean_false(
@@ -475,43 +487,23 @@ def prepare_win32_stage_dir_locked(
     safe_stat_fn: Callable[[Path], PhysicalObjectId | None] = _safe_stat,
 ) -> Path | None:
     """Create and publish an exclusive Win32 stage dir with verified single-transfer close and rollback."""
-    root_phys, sub_handle, sub_close_attempted = root_pin.physical_id, None, False
+    root_phys, sub_handle, sub_close_attempted, sub_close_failed = root_pin.physical_id, None, False, False
     cand_phys_ref: PhysicalObjectId | None = None
 
     def _close_sub() -> None:
-        nonlocal sub_handle, sub_close_attempted
+        nonlocal sub_handle, sub_close_attempted, sub_close_failed
         if sub_handle is None:
             return
         if sub_close_attempted:
-            probe = "mismatch" if cand_phys_ref is None else hw._handle_probe_state(sub_handle, cand, cand_phys_ref)
-            if probe == "error" and cand_phys_ref is not None:
-                probe = hw._handle_probe_state(sub_handle, cand, cand_phys_ref)
-            if probe == "match":
-                sub_close_attempted = False
-            else:
-                if probe == "error" and cand_phys_ref is not None:
-                    _queue_pending_win32_handle(sub_handle, cand, cand_phys_ref, pub_marked=False)
-                sub_handle, sub_close_attempted = None, False
-                return
+            sub_handle = None
+            return
         cur_h, sub_close_attempted = sub_handle, True
+        sub_handle = None
         try:
             close_sub_fn(cur_h)
         except BaseException:
-            probe = "mismatch" if cand_phys_ref is None else hw._handle_probe_state(cur_h, cand, cand_phys_ref)
-            if probe == "mismatch":
-                sub_handle, sub_close_attempted = None, False
-            elif probe == "match":
-                try:
-                    close_sub_fn(cur_h)
-                except (BrainError, OSError):
-                    if cand_phys_ref is not None and hw._handle_probe_state(cur_h, cand, cand_phys_ref) == "mismatch":
-                        sub_handle, sub_close_attempted = None, False
-                else:
-                    sub_handle, sub_close_attempted = None, False
-            else:
-                sub_handle, sub_close_attempted = cur_h, True
+            sub_close_failed = True
             raise
-        sub_handle, sub_close_attempted = None, False
 
     try:
         sub_handle, cand_phys = _create_exclusive_stage_subdir(root_pin, cand)
@@ -555,12 +547,7 @@ def prepare_win32_stage_dir_locked(
                     revoke_pub_fn=revoke_pub_fn, delete_empty_fn=delete_empty_fn, record_foreign_fn=record_foreign_fn,
                     pid_is_alive_fn=pid_is_alive_fn, safe_stat_fn=safe_stat_fn,
                 )
-                if rb_ok and (
-                    sub_handle is None or (
-                        cand_phys_ref is not None
-                        and hw._handle_probe_state(sub_handle, cand, cand_phys_ref) == "mismatch"
-                    )
-                ):
+                if rb_ok and sub_handle is None and not sub_close_failed:
                     resolved = True
             finally:
                 if not resolved and on_pending_cleanup is not None:

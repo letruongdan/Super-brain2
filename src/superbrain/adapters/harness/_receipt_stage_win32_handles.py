@@ -18,6 +18,7 @@ from superbrain.adapters.harness._receipt_stage_ops import (
 )
 from superbrain.adapters.harness._receipt_stage_registry import (
     _PENDING_WIN32_CRT_FDS,
+    _PENDING_WIN32_DELETE_ON_DRAIN,
     _PENDING_WIN32_HANDLES,
     _PENDING_WIN32_PRECLOSE_SET,
 )
@@ -55,7 +56,7 @@ def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId 
 
 def _queue_pending_win32_handle(
     h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False,
-    crt_fd: int | None = None, preclose: bool = False,
+    crt_fd: int | None = None, preclose: bool = False, delete_on_drain: bool = False,
 ) -> None:
     """Retain an open/unverified native Win32 handle for deferred cleanup (validated on drain)."""
     if h <= 0:
@@ -64,6 +65,8 @@ def _queue_pending_win32_handle(
         _PENDING_WIN32_PRECLOSE_SET.discard(h)
     elif preclose:
         _PENDING_WIN32_PRECLOSE_SET.add(h)
+    if delete_on_drain:
+        _PENDING_WIN32_DELETE_ON_DRAIN.add(h)
     if crt_fd is not None:
         _PENDING_WIN32_CRT_FDS[h] = crt_fd
     for idx, (cur_h, cur_path, cur_cid, cur_marked) in enumerate(_PENDING_WIN32_HANDLES):
@@ -75,13 +78,18 @@ def _queue_pending_win32_handle(
 
 
 def _on_orphan_win32_handle(
-    h: int, path: Path, expected_cid: PhysicalObjectId | None, crt_fd: int | None, preclose: bool = False,
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, crt_fd: int | None,
+    preclose: bool = False, delete_on_drain: bool = False,
 ) -> None:
-    _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False, crt_fd=crt_fd, preclose=preclose)
+    _queue_pending_win32_handle(
+        h, path, expected_cid, pub_marked=False, crt_fd=crt_fd, preclose=preclose, delete_on_drain=delete_on_drain
+    )
 
 
-for _oh, _op, _ocid, _ofd, _opc in sw_mod.register_win32_orphan_handle_sink(_on_orphan_win32_handle):
-    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False, crt_fd=_ofd, preclose=_opc)
+for _oh, _op, _ocid, _ofd, _opc, _odd in sw_mod.register_win32_orphan_handle_sink(_on_orphan_win32_handle):
+    _queue_pending_win32_handle(
+        _oh, _op, _ocid, pub_marked=False, crt_fd=_ofd, preclose=_opc, delete_on_drain=_odd
+    )
 
 
 def _retain_handle_unless_mismatch(
@@ -112,6 +120,7 @@ def _drain_win32_handle_queue() -> None:
             if cid is None and h in _PENDING_WIN32_PRECLOSE_SET:
                 if not sw_mod.win_handle_is_valid(h):
                     _PENDING_WIN32_PRECLOSE_SET.discard(h)
+                    _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
                     idx += 1
                     continue
@@ -122,16 +131,13 @@ def _drain_win32_handle_queue() -> None:
                     idx += 1
                     continue
                 _PENDING_WIN32_PRECLOSE_SET.discard(h)
-                if h_cid.is_dir or h_cid.is_link:
-                    _PENDING_WIN32_CRT_FDS.pop(h, None)
-                    idx += 1
-                    continue
                 cid, probe = h_cid, "match"
                 snapshot[idx] = (h, path, cid, pub_marked)
             else:
                 probe = _handle_probe_state(h, path, cid)
             if probe == "mismatch":
                 _PENDING_WIN32_PRECLOSE_SET.discard(h)
+                _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
                 _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
@@ -141,51 +147,67 @@ def _drain_win32_handle_queue() -> None:
                     remaining.append((h, path, cid, pub_marked))
                 else:
                     _PENDING_WIN32_PRECLOSE_SET.discard(h)
+                    _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
+            if cid is not None and (cid.is_dir or cid.is_link):
+                _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
+            elif h in _PENDING_WIN32_DELETE_ON_DRAIN:
+                try:
+                    del_ok = bool(sw_mod.win_mark_delete_on_close(h))
+                except (BrainError, OSError):
+                    del_ok = False
+                if not del_ok:
+                    if sw_mod.win_handle_is_valid(h):
+                        remaining.append((h, path, cid, pub_marked))
+                    else:
+                        _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
+                        _PENDING_WIN32_CRT_FDS.pop(h, None)
+                    idx += 1
+                    continue
+                _PENDING_WIN32_DELETE_ON_DRAIN.discard(h)
             if pub_marked:
                 try:
                     cleared = bool(sw_mod.win_clear_delete_on_close(h))
                 except (BrainError, OSError):
                     if sw_mod.win_handle_is_valid(h):
                         remaining.append((h, path, cid, True))
+                    else:
+                        _PENDING_WIN32_CRT_FDS.pop(h, None)
                     idx += 1
                     continue
                 if not cleared:
                     if sw_mod.win_handle_is_valid(h):
                         remaining.append((h, path, cid, True))
+                    else:
+                        _PENDING_WIN32_CRT_FDS.pop(h, None)
                     idx += 1
                     continue
                 snapshot[idx] = (h, path, cid, False)
-            try:
-                crt_fd = _PENDING_WIN32_CRT_FDS.get(h)
-                if crt_fd is not None:
-                    try:
-                        matches_crt = sw_mod.win_get_osfhandle(crt_fd) == h
-                    except (ValueError, OSError) as exc:
-                        if isinstance(exc, OSError) and getattr(exc, "errno", None) != errno.EBADF:
-                            raise
-                        _PENDING_WIN32_CRT_FDS.pop(h, None)
-                        idx += 1
-                        continue
-                    if matches_crt:
-                        os.close(crt_fd)
-                    _PENDING_WIN32_CRT_FDS.pop(h, None)
-                else:
-                    sw_mod.win_close_handle(h)
-                idx += 1
-            except (BrainError, OSError):
-                if sw_mod.win_handle_is_valid(h) and _handle_probe_state(h, path, cid) != "mismatch":
-                    remaining.append((h, path, cid, False))
-                else:
-                    _PENDING_WIN32_CRT_FDS.pop(h, None)
-                idx += 1
-            except BaseException:
-                if not sw_mod.win_handle_is_valid(h) or _handle_probe_state(h, path, cid) == "mismatch":
+            crt_fd = _PENDING_WIN32_CRT_FDS.get(h)
+            if crt_fd is not None:
+                try:
+                    matches_crt = sw_mod.win_get_osfhandle(crt_fd) == h
+                except (ValueError, OSError) as exc:
+                    if isinstance(exc, OSError) and getattr(exc, "errno", None) != errno.EBADF:
+                        raise
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
                     idx += 1
-                raise
+                    continue
+                _PENDING_WIN32_CRT_FDS.pop(h, None)
+                idx += 1
+                if matches_crt:
+                    try:
+                        os.close(crt_fd)
+                    except (BrainError, OSError):
+                        continue
+            else:
+                idx += 1
+                try:
+                    sw_mod.win_close_handle(h)
+                except (BrainError, OSError):
+                    continue
     finally:
         if idx < len(snapshot):
             remaining.extend(snapshot[idx:])
@@ -205,17 +227,12 @@ def _drain_pending_win32_handles() -> None:
 def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | None, bool]]) -> bool:
     all_closed = True
     while handles:
-        h, path, expected_cid, _ = handles[-1]
+        h, _, _, _ = handles.pop()
         if not h:
-            handles.pop()
             continue
-        handles[-1] = (h, path, expected_cid, True)
         try:
             sw_mod.win_close_handle(h)
-            handles.pop()
         except (BrainError, OSError):
-            if _handle_probe_state(h, path, expected_cid) == "mismatch":
-                handles.pop()
             all_closed = False
             break
     return all_closed
@@ -224,16 +241,11 @@ def _close_committed_children(handles: list[tuple[int, Path, PhysicalObjectId | 
 def _try_close_verified_handle(
     h: int, path: Path, expected_cid: PhysicalObjectId | None, *, retry_on_base: bool = False,
 ) -> None:
+    del path, expected_cid, retry_on_base
     try:
         sw_mod.win_close_handle(h)
     except (BrainError, OSError):
-        _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
-    except BaseException:
-        if retry_on_base and expected_cid is not None:
-            _close_handle_if_matched(h, path, expected_cid)
-        else:
-            _retain_handle_unless_mismatch(h, path, expected_cid, pub_marked=False)
-        raise
+        return
 
 
 def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId | None) -> None:
@@ -255,25 +267,21 @@ def _close_handle_if_matched(h: int, path: Path, expected_cid: PhysicalObjectId 
 def _close_remaining_handles(handles: list[tuple[int, Path, PhysicalObjectId | None, bool]]) -> None:
     while handles:
         h, path, expected_cid, close_attempted = handles.pop()
-        if not h:
+        if not h or close_attempted:
             continue
         try:
-            if close_attempted:
-                if expected_cid is not None:
-                    _close_handle_if_matched(h, path, expected_cid)
-            else:
-                if expected_cid is None:
-                    try:
-                        expected_cid = sw_mod.win_physical_id_or_raise(h, path)
-                    except (BrainError, OSError):
-                        if sw_mod.win_handle_is_valid(h):
-                            _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
-                        continue
-                    except BaseException:
-                        if sw_mod.win_handle_is_valid(h):
-                            _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
-                        raise
-                _try_close_verified_handle(h, path, expected_cid, retry_on_base=True)
+            if expected_cid is None:
+                try:
+                    expected_cid = sw_mod.win_physical_id_or_raise(h, path)
+                except (BrainError, OSError):
+                    if sw_mod.win_handle_is_valid(h):
+                        _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
+                    continue
+                except BaseException:
+                    if sw_mod.win_handle_is_valid(h):
+                        _queue_pending_win32_handle(h, path, None, pub_marked=False, preclose=True)
+                    raise
+            _try_close_verified_handle(h, path, expected_cid)
         finally:
             if handles:
                 _close_remaining_handles(handles)
@@ -419,48 +427,19 @@ def _finalize_pub_handle(
     *, pub_close_entered: bool, pub_mark_attempted: bool, dir_committed: bool,
     clear_pub_mark_fn: Callable[[int], bool],
 ) -> None:
-    if not closing_pub:
+    if not closing_pub or pub_close_entered:
         return
-    if not pub_close_entered:
-        if pub_mark_attempted and not dir_committed:
-            try:
-                ok_clr = clear_pub_mark_fn(closing_pub)
-            except (BrainError, OSError):
-                _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
-                return
-            except BaseException:
-                _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
-                raise
-            if not ok_clr:
-                _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
-                return
-        _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
-        return
-    if pub_cid_ref is None:
-        return
-    try:
-        probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
-        if probe == "error":
-            probe = _handle_probe_state(closing_pub, pub_target, pub_cid_ref)
-    except BaseException:
-        _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted)
-        raise
-    if probe == "mismatch":
-        return
-    if probe == "error":
-        _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=pub_mark_attempted)
-        return
-    if pub_mark_attempted:
+    if pub_mark_attempted and not dir_committed:
         try:
             ok_clr = clear_pub_mark_fn(closing_pub)
         except (BrainError, OSError):
-            _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
+            _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
             return
         except BaseException:
             _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
             raise
         if not ok_clr:
-            _queue_pending_win32_handle(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
+            _retain_handle_unless_mismatch(closing_pub, pub_target, pub_cid_ref, pub_marked=True)
             return
     _close_remaining_handles([(closing_pub, pub_target, pub_cid_ref, False)])
 

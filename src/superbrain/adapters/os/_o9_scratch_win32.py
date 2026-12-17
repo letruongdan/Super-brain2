@@ -16,15 +16,15 @@ from superbrain.ports.os import PhysicalObjectId
 
 _INVALID_SCRATCH_MSG = "scratch_dir must be an existing non-symlink directory"
 _CREATE_HOOKS = threading.local()
-
-
-_OrphanSink = Callable[[int, Path, PhysicalObjectId | None, int | None, bool], None]
+_OrphanSink = Callable[[int, Path, PhysicalObjectId | None, int | None, bool, bool], None]
 _OrphanLeakHook = Callable[[int, Path, PhysicalObjectId | None], None]
 _ORPHAN_HANDLE_SINKS: list[_OrphanSink] = []
-_FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None, bool]] = []
+_FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None, bool, bool]] = []
+
+
 def register_win32_orphan_handle_sink(
     sink: _OrphanSink,
-) -> list[tuple[int, Path, PhysicalObjectId | None, int | None, bool]]:
+) -> list[tuple[int, Path, PhysicalObjectId | None, int | None, bool, bool]]:
     """Register an adapter sink for orphaned Win32 create handles and drain buffered records."""
     if sink not in _ORPHAN_HANDLE_SINKS:
         _ORPHAN_HANDLE_SINKS.append(sink)
@@ -185,43 +185,35 @@ if sys.platform == "win32":
         finally:
             _CLOSE_HANDLE(wintypes.HANDLE(raw_h))
 
+    def _set_delete_disp(handle: int, flag: int) -> bool:
+        d = _FileDispositionInfo(flag)
+        return bool(_SET_FILE_INFO(wintypes.HANDLE(handle), _FILE_DISPOSITION_INFO, ctypes.byref(d), ctypes.sizeof(d)))
     def win_mark_delete_on_close(handle: int) -> bool:
         """Mark an open Win32 handle delete-on-close via ``SetFileInformationByHandle``."""
-        disp = _FileDispositionInfo(1)
-        return bool(
-            _SET_FILE_INFO(wintypes.HANDLE(handle), _FILE_DISPOSITION_INFO, ctypes.byref(disp), ctypes.sizeof(disp))
-        )
+        return _set_delete_disp(handle, 1)
     def win_clear_delete_on_close(handle: int) -> bool:
         """Clear ``FILE_DISPOSITION_INFO`` delete flag on an open Win32 handle."""
-        disp = _FileDispositionInfo(0)
-        return bool(
-            _SET_FILE_INFO(wintypes.HANDLE(handle), _FILE_DISPOSITION_INFO, ctypes.byref(disp), ctypes.sizeof(disp))
-        )
+        return _set_delete_disp(handle, 0)
     def win_close_handle(handle: int) -> None:
         """Close a raw Win32 handle, failing closed if CloseHandle returns False."""
         if not _CLOSE_HANDLE(wintypes.HANDLE(handle)):
             err = ctypes.get_last_error()
             raise ctypes.WinError(err) if err else OSError(f"CloseHandle failed for handle {handle}")
-
     def win_handle_is_valid(handle: int) -> bool:
         """Return True if ``handle`` refers to an open Win32 kernel handle."""
         if handle <= 0:
             return False
         flags = wintypes.DWORD(0)
         return bool(_GET_HANDLE_INFO(wintypes.HANDLE(handle), ctypes.byref(flags)))
-
     def win_open_osfhandle(handle: int, flags: int) -> int:
         """Wrap an OS Win32 handle in a CRT file descriptor."""
         return msvcrt.open_osfhandle(handle, flags)
-
     def win_get_osfhandle(fd: int) -> int:
         """Extract the underlying Win32 handle for a CRT file descriptor."""
         return msvcrt.get_osfhandle(fd)
-
     def win_physical_id_or_raise(handle: int, path: Path) -> PhysicalObjectId:
         """Read ``PhysicalObjectId`` from an already-open handle or fail closed."""
         return win_physical_id_from_handle(handle, path)
-
     def _win_final_path(handle: int) -> str | None:
         if handle <= 0 or not win_handle_is_valid(handle):
             return None
@@ -243,11 +235,8 @@ if sys.platform == "win32":
         if not c_raw or not d_raw:
             return False
         c_path, d_path = Path(c_raw), Path(d_raw)
-        return (
-            c_path.parent.as_posix().casefold() == d_path.as_posix().casefold()
-            and c_path.name.casefold() == child_name.casefold()
-        )
-
+        c_p, d_p = c_path.parent.as_posix().casefold(), d_path.as_posix().casefold()
+        return c_p == d_p and c_path.name.casefold() == child_name.casefold()
     def win_open_pinned_readonly_file(resolved: Path) -> int:
         """Open a pinned regular file excluding writers and deleters."""
         raw_h = _CREATE_FILE_W(
@@ -257,14 +246,11 @@ if sys.platform == "win32":
         if raw_h == _INVALID_HANDLE or not raw_h:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned regular file unreadable or locked")
         return int(raw_h)
-
     def win_read_handle_bytes(handle: int, *, max_bytes: int | None = None) -> bytes:
         """Rewind and read bytes from an open Win32 file handle up to ``max_bytes``."""
         if not _SET_FILE_POINTER_EX(wintypes.HANDLE(handle), 0, None, 0):
             raise BrainError(ErrorCode.INVALID_INPUT, "cannot rewind pinned file handle")
-        chunk = ctypes.create_string_buffer(65536)
-        n_read = wintypes.DWORD(0)
-        out = bytearray()
+        chunk, n_read, out = ctypes.create_string_buffer(65536), wintypes.DWORD(0), bytearray()
         while True:
             ok = _READ_FILE(wintypes.HANDLE(handle), chunk, 65536, ctypes.byref(n_read), None)
             if not ok:
@@ -276,7 +262,6 @@ if sys.platform == "win32":
             if max_bytes is not None and len(out) > max_bytes:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified content exceeds maximum size limit")
         return bytes(out)
-
     def _close_win_handle_safe(handle: int) -> bool:
         try:
             win_close_handle(handle)
@@ -286,15 +271,15 @@ if sys.platform == "win32":
 
     def _retain_orphan_win32_handle(
         handle: int, child_path: Path, expected_cid: PhysicalObjectId | None,
-        *, crt_fd: int | None = None, expected_raw_h: int | None = None, preclose: bool = False,
+        *, crt_fd: int | None = None, expected_raw_h: int | None = None,
+        preclose: bool = False, delete_on_drain: bool = False,
     ) -> None:
         if handle <= 0 or (expected_cid is None and not preclose):
             return
         try:
-            if not win_handle_is_valid(handle):
-                return
-            if crt_fd is not None and (
-                win_get_osfhandle(crt_fd) != handle or (expected_raw_h is not None and handle != expected_raw_h)
+            if not win_handle_is_valid(handle) or (
+                crt_fd is not None
+                and (win_get_osfhandle(crt_fd) != handle or (expected_raw_h is not None and handle != expected_raw_h))
             ):
                 return
         except (OSError, ValueError, BrainError):
@@ -307,11 +292,26 @@ if sys.platform == "win32":
             if obs_cid is not None and obs_cid != expected_cid:
                 return
         if _ORPHAN_HANDLE_SINKS:
-            _ORPHAN_HANDLE_SINKS[-1](handle, child_path, expected_cid, crt_fd, preclose)
+            _ORPHAN_HANDLE_SINKS[-1](handle, child_path, expected_cid, crt_fd, preclose, delete_on_drain)
         else:
-            _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd, preclose))
+            _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd, preclose, delete_on_drain))
         if (eff_leak := get_exclusive_create_hooks()[2]) is not None:
             eff_leak(handle, child_path, expected_cid)
+
+    def _rollback_pre_crt_handle(
+        child_h: int, child_path: Path, cid: PhysicalObjectId | None,
+    ) -> tuple[bool, bool]:
+        marked = close_entered = closed_ok = False
+        try:
+            with contextlib.suppress(OSError, BrainError):
+                marked = bool(win_mark_delete_on_close(child_h))
+            if cid is not None and marked:
+                close_entered = True
+                closed_ok = _close_win_handle_safe(child_h)
+        finally:
+            if cid is None or (not marked and not close_entered):
+                _retain_orphan_win32_handle(child_h, child_path, cid, preclose=True, delete_on_drain=not marked)
+        return marked, closed_ok
 
     def win_create_exclusive_regular_file(
         dir_handle: int, child_path: Path, name: str, payload: bytes, *,
@@ -340,34 +340,19 @@ if sys.platform == "win32":
             if cid is None:
                 with contextlib.suppress(OSError, BrainError):
                     cid = win_physical_id_from_handle(child_h, child_path)
-            if cid is None:
-                _retain_orphan_win32_handle(child_h, child_path, None, preclose=True)
-            else:
-                marked = False
-                with contextlib.suppress(OSError, BrainError):
-                    marked = bool(win_mark_delete_on_close(child_h))
-                closed_ok = _close_win_handle_safe(child_h)
-                if not closed_ok:
-                    _retain_orphan_win32_handle(child_h, child_path, cid)
-                if marked and closed_ok:
-                    if created_reported and eff_deleted is not None:
-                        eff_deleted()
-                elif not created_reported and eff_created is not None:
+            marked, closed_ok = _rollback_pre_crt_handle(child_h, child_path, cid)
+            if cid is not None:
+                if marked and closed_ok and created_reported and eff_deleted is not None:
+                    eff_deleted()
+                elif not created_reported and eff_created is not None and not (marked and closed_ok):
                     eff_created(cid)
-            if isinstance(exc, BrainError):
-                raise
             if isinstance(exc, OSError):
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
             raise
         try:
             fd = win_open_osfhandle(child_h, os.O_RDWR | os.O_BINARY)
         except BaseException as exc:
-            marked = False
-            with contextlib.suppress(OSError, BrainError):
-                marked = bool(win_mark_delete_on_close(child_h))
-            closed_ok = _close_win_handle_safe(child_h)
-            if not closed_ok:
-                _retain_orphan_win32_handle(child_h, child_path, cid)
+            marked, closed_ok = _rollback_pre_crt_handle(child_h, child_path, cid)
             if marked and closed_ok and eff_deleted is not None:
                 eff_deleted()
             if isinstance(exc, (OSError, BrainError)):
@@ -386,37 +371,39 @@ if sys.platform == "win32":
             os.close(fd)
             fd_closed = True
         except BaseException as exc:
-            cur_h = -1
-            if not fd_closed:
+            cur_h, cur_mismatch, marked = -1, False, False
+            if not fd_closed and not close_attempted:
                 with contextlib.suppress(OSError, ValueError):
                     cur_h = win_get_osfhandle(fd)
-            marked = False
-            try:
-                cur_cid_ok = False
-                if cur_h > 0 and win_handle_is_valid(cur_h):
-                    with contextlib.suppress(OSError, BrainError):
-                        cur_cid_ok = win_physical_id_from_handle(cur_h, child_path) == cid
-                if cur_cid_ok:
-                    with contextlib.suppress(OSError, BrainError):
-                        marked = bool(win_mark_delete_on_close(cur_h))
-                if not close_attempted:
-                    try:
-                        close_attempted = True
-                        os.close(fd)
-                        fd_closed = True
-                    except OSError:
-                        fd_closed = False
-            finally:
-                if not fd_closed:
-                    still_h = -1
-                    with contextlib.suppress(OSError, ValueError):
-                        still_h = win_get_osfhandle(fd)
-                    if still_h > 0:
-                        _retain_orphan_win32_handle(still_h, child_path, cid, crt_fd=fd, expected_raw_h=child_h)
-                elif marked and cur_h > 0 and not win_handle_is_valid(cur_h) and eff_deleted is not None:
-                    eff_deleted()
-            if isinstance(exc, BrainError):
-                raise
+                try:
+                    if cur_h > 0 and win_handle_is_valid(cur_h):
+                        obs_cid: PhysicalObjectId | None = None
+                        with contextlib.suppress(OSError, BrainError):
+                            obs_cid = win_physical_id_from_handle(cur_h, child_path)
+                        cur_mismatch = obs_cid is not None and obs_cid != cid
+                        if cur_h == child_h and not cur_mismatch:
+                            with contextlib.suppress(OSError, BrainError):
+                                marked = bool(win_mark_delete_on_close(cur_h))
+                    if not cur_mismatch and not close_attempted:
+                        try:
+                            close_attempted = True
+                            os.close(fd)
+                            fd_closed = True
+                        except OSError:
+                            fd_closed = False
+                finally:
+                    if not fd_closed and not close_attempted:
+                        still_h = -1
+                        with contextlib.suppress(OSError, ValueError):
+                            still_h = win_get_osfhandle(fd)
+                        if still_h > 0:
+                            _retain_orphan_win32_handle(
+                                still_h, child_path, cid, crt_fd=fd, expected_raw_h=child_h,
+                                preclose=True, delete_on_drain=not (not cur_mismatch and marked),
+                            )
+                    elif fd_closed and marked and cur_h > 0 and eff_deleted is not None:
+                        if not win_handle_is_valid(cur_h):
+                            eff_deleted()
             if isinstance(exc, OSError):
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
             raise
@@ -561,15 +548,12 @@ else:
         raise RuntimeError("win32 only")
     def win_open_readonly_no_write_in_dir(dir_handle: int, child_path: Path, name: str) -> tuple[int, PhysicalObjectId]:
         raise RuntimeError("win32 only")
-    def win_create_exclusive_subdir_handle(
-        dir_handle: int, child_path: Path, name: str
-    ) -> tuple[int, PhysicalObjectId]:
+    def win_create_exclusive_subdir_handle(dir_h: int, cp: Path, name: str) -> tuple[int, PhysicalObjectId]:
         raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
-    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
+    def win_create_exclusive_subdir(dir_h: int, cp: Path, name: str) -> PhysicalObjectId:
         raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
     def win_delete_verified_regular_children(
-        dir_handle: int, resolved_dir: Path, expected_children: tuple[tuple[str, PhysicalObjectId], ...],
-        allowed_names: frozenset[str],
+        dh: int, rd: Path, ec: tuple[tuple[str, PhysicalObjectId], ...], al: frozenset[str],
     ) -> Literal["deleted", "aborted_untouched", "partial_failed"]:
         return "aborted_untouched"
     def win_handle_matches_dir_child(child_h: int, dir_h: int, child_name: str) -> bool:

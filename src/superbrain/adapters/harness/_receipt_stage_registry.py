@@ -29,6 +29,7 @@ _PENDING_WIN32_EMPTY_ONLY: set[str] = set()
 _PENDING_WIN32_TRACKED_FILES: dict[str, dict[str, PhysicalObjectId]] = {}
 _PENDING_WIN32_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, bool]] = []
 _PENDING_WIN32_PRECLOSE_SET: set[int] = set()
+_PENDING_WIN32_DELETE_ON_DRAIN: set[int] = set()
 _PENDING_WIN32_CRT_FDS: dict[int, int] = {}
 _PENDING_WIN32_ADHOC_UNLINKS: list[tuple[int, Path, str, PhysicalObjectId | None, PhysicalObjectId]] = []
 _RELEASED_O9_STAGE_PATHS: set[str] = set()
