@@ -30269,6 +30269,8 @@ def _1458_part4_no_postclose_adopt_and_raw_retain(
     from superbrain.adapters.os.physical_fs import stat_physical_identity
 
     f_4a2 = (tmp_path / "close_remaining_reopen_1458.txt").resolve()
+    f_4a2_away = f_4a2.with_suffix(".away")
+    f_4a2_str = str(f_4a2)
     f_4a2_b = (tmp_path / "close_remaining_attempted_1458.txt").resolve()
     h_4a2 = _open_rw_raw(f_4a2)
     c1_4a2 = stat_physical_identity(f_4a2)
@@ -30281,9 +30283,9 @@ def _1458_part4_no_postclose_adopt_and_raw_retain(
             closed_4a2.append(h)
             if h == h_4a2 and not st_4a2["reopened"]:
                 st_4a2["reopened"] = True
+                f_4a2.rename(f_4a2_away)
                 real_win_close(h)
-                f_4a2.rename(f_4a2.with_suffix(".away"))
-                nh = _open_rw_raw(f_4a2)
+                nh = int(k32.CreateFileW(f_4a2_str, 0xC0000000, 7, None, 2, 0x80, None))
                 assert nh == h and stat_physical_identity(f_4a2) != c1_4a2
                 reopened_4a2.append(nh)
                 raise OSError("close freed + same-path replacement reopened slot")
@@ -30618,6 +30620,8 @@ def _1458_part4c_prepare_close_sub_retry(
         root_4c = (tmp_path / f"s1458_p4c_{mode_4c}").resolve()
         root_4c.mkdir()
         foreign_4c = (tmp_path / f"foreign_1458_4c_{mode_4c}.txt").resolve()
+        foreign_4c.write_bytes(b"4c")
+        f4c_str = str(foreign_4c)
         reused_4c: list[int] = []
         calls_after_reuse: list[int] = []
         st_4c: dict[str, Any] = {
@@ -30625,7 +30629,7 @@ def _1458_part4c_prepare_close_sub_retry(
         }
         try:
             def _close_sub_spy(
-                h: int, *, _m: str = mode_4c, _f: Path = foreign_4c, _re: list[int] = reused_4c,
+                h: int, *, _m: str = mode_4c, _fs: str = f4c_str, _re: list[int] = reused_4c,
                 _car: list[int] = calls_after_reuse, _st: dict[str, Any] = st_4c,
             ) -> None:
                 if not _st["first_failed"]:
@@ -30635,7 +30639,7 @@ def _1458_part4c_prepare_close_sub_retry(
                 if h == _st["target_h"] and not _st["retried"]:
                     _st["retried"] = True
                     real_close_sub(h)
-                    rh = int(k32.CreateFileW(str(_f), 0xC0000000, 7, None, 2, 0x80, None))
+                    rh = int(k32.CreateFileW(_fs, 0xC0000000, 7, None, 3, 0x80, None))
                     assert rh == h
                     _re.append(rh)
                     if _m == "oserr_with_probe_err":
