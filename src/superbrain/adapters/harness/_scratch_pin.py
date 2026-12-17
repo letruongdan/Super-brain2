@@ -248,9 +248,7 @@ class PinnedScratchDir:
                 return False
             finally:
                 win_close_handle(child_h)
-        if self._posix_fd is None or not self.verify_path_matches(self.resolved_path):
-            return False
-        if not verify_posix_dir_fd(self._posix_fd, self.initial_stat):
+        if self._posix_fd is None or not verify_posix_dir_fd(self._posix_fd, self.initial_stat):
             return False
         try:
             st = os.stat(name, dir_fd=self._posix_fd, follow_symlinks=False)
@@ -485,7 +483,7 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
         eff_created, eff_deleted, _ = get_exclusive_create_hooks()
         created_cid: PhysicalObjectId | None = None
-        created_reported = close_attempted = False
+        created_reported = fd_closed = False
         try:
             created_cid = physical_id_from_open_fd(fd, child_path)
             if eff_created is not None:
@@ -497,22 +495,31 @@ class PinnedScratchDir:
                 if n <= 0:
                     raise OSError("short os.write")
                 written += n
-            close_attempted = True
             os.close(fd)
+            fd_closed = True
             return child_path, created_cid
         except BaseException as exc:
-            if created_cid is None:
-                with contextlib.suppress(OSError):
+            fd_open = False
+            if not fd_closed:
+                try:
                     fst = os.fstat(fd)
-                    if not stat.S_ISLNK(fst.st_mode) and stat.S_ISREG(fst.st_mode) and fst.st_ino > 0:
+                    fd_open = True
+                    if (
+                        created_cid is None
+                        and not stat.S_ISLNK(fst.st_mode)
+                        and stat.S_ISREG(fst.st_mode)
+                        and fst.st_ino > 0
+                    ):
                         created_cid = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
+                except OSError:
+                    fd_open = False
             deleted = False
             try:
                 if created_cid is not None:
                     with contextlib.suppress(BrainError, OSError):
                         deleted = bool(self.delete_regular_child(name, expected_physical_id=created_cid))
             finally:
-                if not close_attempted:
+                if fd_open:
                     with contextlib.suppress(OSError):
                         os.close(fd)
             if deleted:

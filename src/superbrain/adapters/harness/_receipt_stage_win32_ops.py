@@ -26,6 +26,7 @@ from superbrain.adapters.harness._receipt_stage_win32 import (
 from superbrain.adapters.harness._receipt_stage_win32_child import (
     _has_pending_adhoc_for_dir,
     _release_win32_non_2pc_locked,
+    _retire_in_place_adhoc_for_dir,
     _unlink_verified_tracked_children,
 )
 from superbrain.adapters.harness._receipt_stage_win32_handles import _queue_pending_win32_handle
@@ -137,6 +138,7 @@ def release_win32_stage_dir_locked(
             empty_only_keys.discard(canon_key)
         if tracked_files_map is not None:
             tracked_files_map.pop(canon_key, None)
+        _retire_in_place_adhoc_for_dir(expected_phys)
 
     def _on_pub_committed() -> None:
         pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, True)
@@ -155,10 +157,9 @@ def release_win32_stage_dir_locked(
                 owner_verified_flag and scope_tracked_ids and not is_reparse_or_symlink(canon_dir)
                 and is_valid_non_symlink_dir(canon_dir) and safe_stat_fn(canon_dir) == expected_phys
             ):
-                _unlink_verified_tracked_children(
+                if not _unlink_verified_tracked_children(
                     canon_dir, expected_phys, scope_tracked_ids, open_pinned_fn=open_pinned_fn
-                )
-                if scope_tracked_ids:
+                ):
                     return True
             if _has_pending_adhoc_for_dir(expected_phys):
                 return True
@@ -263,7 +264,9 @@ def release_win32_stage_dir_locked(
                 open_pinned_fn=open_pinned_fn, revoke_pub_fn=revoke_pub_fn, delete_outcome_fn=delete_outcome_fn,
                 delete_empty_fn=delete_empty_fn, safe_stat_fn=safe_stat_fn,
                 is_clean_false_fn=lambda t, p, al, opf, sc: _is_clean_false(t, p, al, opf, safe_stat_fn, sc),
-                inspect_reclaim_fn=_inspect_matching_reclaim_marker, cleanup_markers_fn=_cleanup_stage_markers,
+                inspect_reclaim_fn=lambda rp, en, ep: _inspect_matching_reclaim_marker(
+                    rp, en, ep, pid_is_alive_fn=pid_is_alive_fn
+                ), cleanup_markers_fn=_cleanup_stage_markers,
                 on_pub_committed_fn=_on_pub_committed, on_owner_verified_fn=_mark_owner_verified,
                 pop_pending_fn=_pop_pending, abort_foreign_fn=_abort_foreign,
             )

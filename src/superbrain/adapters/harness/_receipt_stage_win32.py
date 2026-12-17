@@ -63,34 +63,38 @@ def _scan_allowed_regular_children(
 def _verify_scanned_children_pin(
     dir_pin: PinnedScratchDir, child_names: list[str], allowed_names: frozenset[str],
     tracked_child_ids: Mapping[str, PhysicalObjectId] | None,
-) -> list[tuple[str, PhysicalObjectId]] | None:
+) -> tuple[Literal["clean", "foreign", "transient"], list[tuple[str, PhysicalObjectId]]]:
     identities: list[tuple[str, PhysicalObjectId]] = []
     for cname in child_names:
-        cs, c_phys = dir_pin.inspect_regular_child_identity(cname, dir_pin.resolved_path / cname)
+        child_path = dir_pin.resolved_path / cname
+        cs, c_phys = dir_pin.inspect_regular_child_identity(cname, child_path)
         if cs != "valid" or c_phys is None:
-            return None
+            if cs == "unsafe" and not is_reparse_or_symlink(child_path):
+                return "transient", []
+            return "foreign", []
         if tracked_child_ids is not None and cname in tracked_child_ids:
             if tracked_child_ids[cname] != c_phys:
-                return None
+                return "foreign", []
         elif cname not in allowed_names:
-            return None
+            return "foreign", []
         identities.append((cname, c_phys))
-    return identities
+    return "clean", identities
 
 
 def _inspect_clean_stage_dir_pin(
     root_pin: PinnedScratchDir, dir_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId,
     allowed_names: frozenset[str], tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
-) -> tuple[bool, list[tuple[str, PhysicalObjectId]]]:
+) -> tuple[Literal["clean", "foreign", "transient"], list[tuple[str, PhysicalObjectId]]]:
     """Validate pinned dir identity, zero markers, and allowlisted/tracked children without deleting."""
     if (
         dir_pin.physical_id != entry_phys or not dir_pin.verify_path_matches(entry)
         or not root_pin.verify_path_matches(entry.parent)
     ):
-        return False, []
+        return "foreign", []
     names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
-    ids = _verify_scanned_children_pin(dir_pin, names, allowed_names, tracked_child_ids) if names is not None else None
-    return (ids is not None, ids or [])
+    if names is None:
+        return "foreign", []
+    return _verify_scanned_children_pin(dir_pin, names, allowed_names, tracked_child_ids)
 
 
 def is_clean_win32_stage_dir(
@@ -122,9 +126,10 @@ def is_clean_win32_stage_dir(
                 name for name in child_names
                 if name not in allowed_names or (tracked_child_ids is not None and name in tracked_child_ids)
             ]
-            return True if not to_verify else (
-                _verify_scanned_children_pin(dir_pin, to_verify, allowed_names, tracked_child_ids) is not None
-            )
+            if not to_verify:
+                return True
+            v_status, _ = _verify_scanned_children_pin(dir_pin, to_verify, allowed_names, tracked_child_ids)
+            return True if v_status == "clean" else (None if v_status == "transient" else False)
     except (BrainError, OSError):
         return None
 
@@ -160,8 +165,6 @@ def _parse_pub_bytes_adapter(
         raw_bytes, expected_dir_token=expected_dir_token,
         expected_root_token=expected_root_token, expected_entry_name=expected_entry_name,
     )
-
-
 def reclaim_win32_stage_dir_2pc(
     root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str, *,
     expected_pub_cid: PhysicalObjectId | None, allowed_names: frozenset[str],
@@ -347,17 +350,14 @@ def reclaim_win32_stage_dir_2pc(
             dir_pin.physical_id == entry_phys and dir_pin.verify_path_matches(entry)
             and root_pin.verify_path_matches(entry.parent)
         )
-
     def _foreign_unless_reclaim_blocks() -> Win32ReclaimOutcome:
         r_status, _, _ = _inspect_reclaim_marker(check_liveness=check_dead_pid, ignore_own_pid=False)
         return _RECLAIM_ERR_MAP[r_status] if r_status in _RECLAIM_ERR_MAP else "foreign_untouched"
-
     def _mark_owner_verified() -> None:
         nonlocal owner_verified
         owner_verified = True
         if on_owner_verified is not None:
             on_owner_verified()
-
     def _verify_owner_before_dir_open() -> Win32ReclaimOutcome | None:
         nonlocal pub_h, pub_cid_ref, pid_val, reclaim_cid
         if not revoke_pub:
@@ -376,8 +376,15 @@ def reclaim_win32_stage_dir_2pc(
             share_access=sw_mod.FILE_SHARE_READ_ONLY,
         )
         if pub_status == 0 and raw_pub_h:
-            pub_h = raw_pub_h
-            pub_cid = sw_mod.win_physical_id_or_raise(pub_h, root_pin.resolved_path / pub_name)
+            pub_h, pub_path = raw_pub_h, root_pin.resolved_path / pub_name
+            try:
+                pub_cid = sw_mod.win_physical_id_or_raise(pub_h, pub_path)
+            except (BrainError, OSError):
+                if sw_mod.win_handle_matches_dir_child(pub_h, root_pin._win_handle, pub_name):
+                    s_cid = sw_mod.win_stat_physical_id(pub_path)
+                    if s_cid is not None and not s_cid.is_dir and not s_cid.is_link:
+                        pub_cid_ref = s_cid
+                raise
             pub_cid_ref = pub_cid
             if pub_cid.is_link or pub_cid.is_dir or (expected_pub_cid is not None and pub_cid != expected_pub_cid):
                 return _foreign_unless_reclaim_blocks()
@@ -411,10 +418,10 @@ def reclaim_win32_stage_dir_2pc(
         nonlocal children_close_entered
         if not _pin_matches(dir_pin):
             return "foreign_untouched"
-        clean_ok, child_identities = _inspect_clean_stage_dir_pin(
+        clean_status, child_identities = _inspect_clean_stage_dir_pin(
             root_pin, dir_pin, entry, entry_phys, allowed_names, tracked_child_ids
         )
-        if not clean_ok:
+        if clean_status != "clean":
             if check_dead_pid and pid_val is not None and _pid_alive_status(pid_val, ignore_own_pid=False) == "alive":
                 return "alive_owner"
             if check_dead_pid:
@@ -423,7 +430,7 @@ def reclaim_win32_stage_dir_2pc(
                     return _RECLAIM_ERR_MAP[r_status]
             if owner_verified and _pin_matches(dir_pin) and not sw_mod.win_unfreeze_dir_dacl_if_frozen(dir_h_ref):
                 return "partial_failed"
-            return "foreign_untouched"
+            return "transient_untouched" if clean_status == "transient" else "foreign_untouched"
         if check_dead_pid and pid_val is not None:
             liveness = _pid_alive_status(pid_val)
             if liveness != "dead":
