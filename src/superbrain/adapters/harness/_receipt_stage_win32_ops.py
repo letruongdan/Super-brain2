@@ -219,7 +219,7 @@ def release_win32_stage_dir_locked(
                     if r_st in {"error", "alive"}:
                         return True
                     if r_st == "valid":
-                        effective_pub_revoked = owner_verified_flag = True
+                        effective_pub_revoked = True
                     elif empty_only_keys is not None and canon_key in empty_only_keys:
                         effective_pub_revoked = True
                     else:
@@ -234,7 +234,7 @@ def release_win32_stage_dir_locked(
                         effective_pub_revoked = False
                         pending_cleanup[canon_key] = (canon_dir, root_phys, expected_phys, expected_pub_cid, False)
                     elif pub_state == "missing":
-                        effective_pub_revoked = owner_verified_flag = True
+                        effective_pub_revoked = True
                     else:
                         return _abort_foreign(root_pin)
             if use_2pc:

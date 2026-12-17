@@ -25,6 +25,7 @@ from superbrain.adapters.harness._scratch_win32 import (
     USE_WIN32_HANDLES,
     get_exclusive_create_hooks,
     nt_open_relative,
+    verify_posix_dir_fd,
     win_close_handle,
     win_create_exclusive_regular_file,
     win_get_osfhandle,
@@ -89,9 +90,7 @@ def _valid_lstat_dir(path: Path) -> os.stat_result | None:
         st = path.lstat()
     except OSError:
         return None
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        return None
-    if not isinstance(st.st_ino, int) or st.st_ino <= 0:
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or not isinstance(st.st_ino, int) or st.st_ino <= 0:
         return None
     return st
 
@@ -124,8 +123,7 @@ class PinnedScratchDir:
         self.close()
 
     def _release_lock_key(self) -> None:
-        if self._lock_key is not None:
-            key = self._lock_key
+        if (key := self._lock_key) is not None:
             self._lock_key = None
             with _ACTIVE_LOCK_GUARD:
                 _ACTIVE_SCRATCH_KEYS.discard(key)
@@ -243,16 +241,16 @@ class PinnedScratchDir:
                 return False
             try:
                 cid = win_physical_id_or_raise(child_h, self.resolved_path / name)
-                if cid.is_link or cid.is_dir:
-                    return False
-                if expected_physical_id is not None and cid != expected_physical_id:
+                if cid.is_link or cid.is_dir or (expected_physical_id is not None and cid != expected_physical_id):
                     return False
                 return win_mark_delete_on_close(child_h)
             except (BrainError, OSError):
                 return False
             finally:
                 win_close_handle(child_h)
-        if self._posix_fd is None:
+        if self._posix_fd is None or not self.verify_path_matches(self.resolved_path):
+            return False
+        if not verify_posix_dir_fd(self._posix_fd, self.initial_stat):
             return False
         try:
             st = os.stat(name, dir_fd=self._posix_fd, follow_symlinks=False)
@@ -395,9 +393,7 @@ class PinnedScratchDir:
             try:
                 cid = win_physical_id_or_raise(child_h, child_path)
                 if (
-                    cid.is_link
-                    or cid.is_dir
-                    or not _has_valid_object_id(cid)
+                    cid.is_link or cid.is_dir or not _has_valid_object_id(cid)
                     or win_stat_physical_id(child_path) != cid
                     or child_path.resolve(strict=True) != self.resolved_path / name
                 ):
@@ -408,11 +404,8 @@ class PinnedScratchDir:
                     win_close_handle(child_h)
                 raise
             with os.fdopen(fd, "rb") as fh:
-                fst_win = os.fstat(fh.fileno())
-                if fst_win.st_size > max_bytes:
-                    raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
-                data = fh.read(max_bytes + 1)
-                if len(data) > max_bytes:
+                st_win = os.fstat(fh.fileno())
+                if st_win.st_size > max_bytes or len(data := fh.read(max_bytes + 1)) > max_bytes:
                     raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
                 return cid, data
         if self._posix_fd is None:
@@ -429,14 +422,13 @@ class PinnedScratchDir:
             if fst.st_size > max_bytes:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
             cid = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
-            st_path = child_path.lstat()
+            st_p = child_path.lstat()
             if (
-                (st_path.st_dev, st_path.st_ino) != (fst.st_dev, fst.st_ino)
+                (st_p.st_dev, st_p.st_ino) != (fst.st_dev, fst.st_ino)
                 or child_path.resolve(strict=True) != self.resolved_path / name
             ):
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output physical identity mismatch")
-            data = fh.read(max_bytes + 1)
-            if len(data) > max_bytes:
+            if len(data := fh.read(max_bytes + 1)) > max_bytes:
                 raise BrainError(ErrorCode.INVALID_INPUT, "verified output exceeds maximum size limit")
             return cid, data
 
@@ -476,15 +468,14 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG) from exc
 
     def create_exclusive_regular_child(self, name: str, payload: bytes) -> tuple[Path, PhysicalObjectId]:
-        """Atomically create regular child ``name`` relative to pinned dir handle (``O_CREAT|O_EXCL``)."""
+        """Create exclusive child ``name`` relative to pinned dir (POSIX ``stat``+``unlinkat`` vs Win32 disposition)."""
         if not _validate_single_child_name(name) or not self.verify_path_matches(self.resolved_path):
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
         child_path = self.resolved_path / name
         if USE_WIN32_HANDLES:
             if self._win_handle is None:
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
-            cid = win_create_exclusive_regular_file(self._win_handle, child_path, name, payload)
-            return child_path, cid
+            return child_path, win_create_exclusive_regular_file(self._win_handle, child_path, name, payload)
         if self._posix_fd is None:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -494,10 +485,11 @@ class PinnedScratchDir:
             raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
         eff_created, eff_deleted, _ = get_exclusive_create_hooks()
         created_cid: PhysicalObjectId | None = None
-        close_attempted = False
+        created_reported = close_attempted = False
         try:
             created_cid = physical_id_from_open_fd(fd, child_path)
             if eff_created is not None:
+                created_reported = True
                 eff_created(created_cid)
             view, written = memoryview(payload), 0
             while written < len(view):
@@ -509,26 +501,36 @@ class PinnedScratchDir:
             os.close(fd)
             return child_path, created_cid
         except BaseException as exc:
-            if not close_attempted:
+            if created_cid is None:
                 with contextlib.suppress(OSError):
-                    os.close(fd)
+                    fst = os.fstat(fd)
+                    if not stat.S_ISLNK(fst.st_mode) and stat.S_ISREG(fst.st_mode) and fst.st_ino > 0:
+                        created_cid = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, False)
             deleted = False
-            if created_cid is not None:
-                with contextlib.suppress(BrainError, OSError):
-                    deleted = bool(self.delete_regular_child(name, expected_physical_id=created_cid))
-            if deleted and eff_deleted is not None:
-                eff_deleted()
+            try:
+                if created_cid is not None:
+                    with contextlib.suppress(BrainError, OSError):
+                        deleted = bool(self.delete_regular_child(name, expected_physical_id=created_cid))
+            finally:
+                if not close_attempted:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+            if deleted:
+                if created_reported and eff_deleted is not None:
+                    eff_deleted()
+            elif not created_reported and created_cid is not None and eff_created is not None:
+                eff_created(created_cid)
             if isinstance(exc, (OSError, BrainError)):
                 raise BrainError(ErrorCode.INVALID_INPUT, "pinned_config_drifted") from exc
             raise
 
 
 def _finalize_pinned_scratch_dir(
-    path: Path, resolved: Path, phys: PhysicalObjectId, initial_stat: os.stat_result,
+    path: Path, res: Path, phys: PhysicalObjectId, st0: os.stat_result,
     *, win_handle: int | None = None, posix_fd: int | None = None,
 ) -> PinnedScratchDir:
     pin = PinnedScratchDir(
-        resolved_path=resolved, physical_id=phys, initial_stat=initial_stat, win_handle=win_handle, posix_fd=posix_fd
+        resolved_path=res, physical_id=phys, initial_stat=st0, win_handle=win_handle, posix_fd=posix_fd
     )
     if not pin.verify_path_matches(path):
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
@@ -543,16 +545,12 @@ def open_pinned_scratch_dir(path: Path, *, allow_owner_delete: bool = False) -> 
         resolved = path.resolve(strict=True)
     except OSError as exc:
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG) from exc
-    if not is_valid_non_symlink_dir(resolved):
-        raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
-    initial_stat = _valid_lstat_dir(resolved)
-    target_stat = _valid_lstat_dir(path)
+    initial_stat, target_stat = _valid_lstat_dir(resolved), _valid_lstat_dir(path)
     if (
-        initial_stat is None or target_stat is None
+        not is_valid_non_symlink_dir(resolved) or initial_stat is None or target_stat is None
         or (target_stat.st_dev, target_stat.st_ino) != (initial_stat.st_dev, initial_stat.st_ino)
     ):
         raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
-
     if USE_WIN32_HANDLES:
         win_handle = win_open_pinned_dir_handle(resolved, allow_owner_delete=allow_owner_delete)
         try:
@@ -563,7 +561,6 @@ def open_pinned_scratch_dir(path: Path, *, allow_owner_delete: bool = False) -> 
         except BaseException:
             win_close_handle(win_handle)
             raise
-
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         posix_fd = os.open(resolved, flags)
@@ -573,8 +570,10 @@ def open_pinned_scratch_dir(path: Path, *, allow_owner_delete: bool = False) -> 
         fst = os.fstat(posix_fd)
         if stat.S_ISLNK(fst.st_mode) or not stat.S_ISDIR(fst.st_mode) or fst.st_ino <= 0:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
-        phys = PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, True)
-        return _finalize_pinned_scratch_dir(path, resolved, phys, initial_stat, posix_fd=posix_fd)
+        return _finalize_pinned_scratch_dir(
+            path, resolved, PhysicalObjectId(f"dev:{fst.st_dev}", f"ino:{fst.st_ino}", False, True),
+            initial_stat, posix_fd=posix_fd,
+        )
     except BaseException:
         os.close(posix_fd)
         raise

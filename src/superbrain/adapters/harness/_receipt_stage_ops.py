@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -32,6 +32,26 @@ _MAX_OWNER_PID = 0x7FFF_FFFF
 _STAGE_NAME_SEPS: tuple[str, ...] = tuple(sep for sep in (os.sep, os.altsep) if sep)
 _WIN32_BUSY_RETRY_DELAYS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 StageDeleteOutcome = Literal["deleted", "aborted_untouched", "partial_failed"]
+_ACTIVE_STAGE_TRACKED_CHILDREN: dict[PhysicalObjectId, Mapping[str, PhysicalObjectId]] = {}
+
+
+@contextmanager
+def _scoped_stage_tracked_children(
+    expected_phys: PhysicalObjectId, tracked_child_ids: Mapping[str, PhysicalObjectId] | None
+) -> Iterator[None]:
+    """Bind expected tracked child identities to ``expected_phys`` across non-2PC delete calls."""
+    if not tracked_child_ids:
+        yield
+        return
+    prev = _ACTIVE_STAGE_TRACKED_CHILDREN.get(expected_phys)
+    _ACTIVE_STAGE_TRACKED_CHILDREN[expected_phys] = dict(tracked_child_ids)
+    try:
+        yield
+    finally:
+        if prev is None:
+            _ACTIVE_STAGE_TRACKED_CHILDREN.pop(expected_phys, None)
+        else:
+            _ACTIVE_STAGE_TRACKED_CHILDREN[expected_phys] = prev
 
 
 def _norm_stage_path(path: Path) -> str:
@@ -415,21 +435,14 @@ def _stage_pinned_regular_file(target_path: Path, payload: bytes) -> bool:
     return ok
 
 
-def _create_exclusive_stage_subdir(
-    root_pin: PinnedScratchDir,
-    cand: Path,
-) -> tuple[int, PhysicalObjectId]:
+def _create_exclusive_stage_subdir(root_pin: PinnedScratchDir, cand: Path) -> tuple[int, PhysicalObjectId]:
     """Atomically create an exclusive private Win32 subdir under ``root_pin``, keeping its handle open."""
     if not USE_WIN32_HANDLES or root_pin._win_handle is None:
         raise BrainError(ErrorCode.INVALID_INPUT, "missing win32 root handle")
     return win_create_exclusive_subdir_handle(root_pin._win_handle, cand, cand.name)
 
 
-def _verify_exclusive_stage_subdir_handle(
-    handle: int,
-    target_path: Path,
-    expected_phys: PhysicalObjectId,
-) -> bool:
+def _verify_exclusive_stage_subdir_handle(handle: int, target_path: Path, expected_phys: PhysicalObjectId) -> bool:
     """Verify an already-open Win32 stage subdir handle still resolves to ``expected_phys``."""
     if not USE_WIN32_HANDLES:
         return False
@@ -482,6 +495,7 @@ def _delete_pinned_stage_dir_outcome_impl(
                 return "aborted_untouched"
             with os.scandir(dir_pin.resolved_path) as it:
                 child_names = [entry.name for entry in it]
+            tracked_expected = _ACTIVE_STAGE_TRACKED_CHILDREN.get(expected_phys)
             child_identities: list[tuple[str, PhysicalObjectId]] = []
             for child_name in child_names:
                 if child_name not in allowed_names:
@@ -489,7 +503,13 @@ def _delete_pinned_stage_dir_outcome_impl(
                 c_state, c_phys = dir_pin.inspect_regular_child_identity(
                     child_name, dir_pin.resolved_path / child_name
                 )
-                if c_state != "valid" or c_phys is None:
+                if (
+                    c_state != "valid" or c_phys is None
+                    or (
+                        tracked_expected is not None and child_name in tracked_expected
+                        and tracked_expected[child_name] != c_phys
+                    )
+                ):
                     return "aborted_untouched"
                 child_identities.append((child_name, c_phys))
             if child_identities:
@@ -497,10 +517,7 @@ def _delete_pinned_stage_dir_outcome_impl(
                     if dir_pin._win_handle is None:
                         return "aborted_untouched"
                     win_outcome = win_delete_verified_regular_children(
-                        dir_pin._win_handle,
-                        dir_pin.resolved_path,
-                        tuple(child_identities),
-                        allowed_names,
+                        dir_pin._win_handle, dir_pin.resolved_path, tuple(child_identities), allowed_names,
                     )
                     if win_outcome != "deleted":
                         return win_outcome
@@ -528,13 +545,8 @@ def _delete_pinned_stage_dir_outcome_impl(
 
 
 def _revoke_pub_owner_impl(
-    root_pin: PinnedScratchDir,
-    entry: Path,
-    entry_phys: PhysicalObjectId,
-    pub_name: str,
-    pub_cid: PhysicalObjectId | None = None,
-    *,
-    allow_missing: bool = False,
+    root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str,
+    pub_cid: PhysicalObjectId | None = None, *, allow_missing: bool = False,
 ) -> bool:
     """Delete ``pub_name`` under ``root_pin`` strictly after verifying owner bytes; fail closed if missing."""
     pub_path = root_pin.resolved_path / pub_name
@@ -551,10 +563,8 @@ def _revoke_pub_owner_impl(
             return False
         if (
             _parse_valid_pub_owner_bytes(
-                pub_bytes,
-                expected_dir_token=entry_phys.token(),
-                expected_root_token=root_pin.physical_id.token(),
-                expected_entry_name=entry.name,
+                pub_bytes, expected_dir_token=entry_phys.token(),
+                expected_root_token=root_pin.physical_id.token(), expected_entry_name=entry.name,
             )
             is None
         ):
@@ -565,11 +575,7 @@ def _revoke_pub_owner_impl(
 
 
 def _pin_empty_cand_matches_impl(
-    root_pin: PinnedScratchDir,
-    stage_root: Path,
-    cand: Path,
-    cand_phys: PhysicalObjectId,
-    sub_handle: int,
+    root_pin: PinnedScratchDir, stage_root: Path, cand: Path, cand_phys: PhysicalObjectId, sub_handle: int,
     open_pinned_fn: Callable[[Path], AbstractContextManager[PinnedScratchDir]] = open_pinned_scratch_dir,
 ) -> bool:
     """Pin ``cand`` and verify empty contents, identity match, and open ``sub_handle`` continuity."""
@@ -577,10 +583,8 @@ def _pin_empty_cand_matches_impl(
         with os.scandir(cand_pin.resolved_path) as it:
             has_entries = any(True for _ in it)
         return (
-            cand_pin.physical_id == cand_phys
-            and cand_pin.verify_path_matches(cand)
-            and root_pin.verify_path_matches(stage_root)
-            and not has_entries
+            cand_pin.physical_id == cand_phys and cand_pin.verify_path_matches(cand)
+            and root_pin.verify_path_matches(stage_root) and not has_entries
             and _verify_exclusive_stage_subdir_handle(sub_handle, cand, cand_phys)
         )
 
