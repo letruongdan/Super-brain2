@@ -18,13 +18,13 @@ _INVALID_SCRATCH_MSG = "scratch_dir must be an existing non-symlink directory"
 _CREATE_HOOKS = threading.local()
 
 
-_OrphanSink = Callable[[int, Path, PhysicalObjectId | None, int | None], None]
+_OrphanSink = Callable[[int, Path, PhysicalObjectId | None, int | None, bool], None]
 _OrphanLeakHook = Callable[[int, Path, PhysicalObjectId | None], None]
 _ORPHAN_HANDLE_SINKS: list[_OrphanSink] = []
-_FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None]] = []
+_FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None, bool]] = []
 def register_win32_orphan_handle_sink(
     sink: _OrphanSink,
-) -> list[tuple[int, Path, PhysicalObjectId | None, int | None]]:
+) -> list[tuple[int, Path, PhysicalObjectId | None, int | None, bool]]:
     """Register an adapter sink for orphaned Win32 create handles and drain buffered records."""
     if sink not in _ORPHAN_HANDLE_SINKS:
         _ORPHAN_HANDLE_SINKS.append(sink)
@@ -286,31 +286,30 @@ if sys.platform == "win32":
 
     def _retain_orphan_win32_handle(
         handle: int, child_path: Path, expected_cid: PhysicalObjectId | None,
-        *, crt_fd: int | None = None, expected_raw_h: int | None = None,
+        *, crt_fd: int | None = None, expected_raw_h: int | None = None, preclose: bool = False,
     ) -> None:
-        if handle <= 0 or expected_cid is None:
+        if handle <= 0 or (expected_cid is None and not preclose):
             return
         try:
             if not win_handle_is_valid(handle):
                 return
-            crt_owned = (
-                crt_fd is not None and win_get_osfhandle(crt_fd) == handle
-                and (expected_raw_h is None or handle == expected_raw_h)
-            )
+            if crt_fd is not None and (
+                win_get_osfhandle(crt_fd) != handle or (expected_raw_h is not None and handle != expected_raw_h)
+            ):
+                return
         except (OSError, ValueError, BrainError):
             return
-        try:
-            obs_cid = win_physical_id_from_handle(handle, child_path)
-        except (OSError, BrainError):
-            if not crt_owned:
-                return
-        else:
-            if obs_cid != expected_cid:
+        if expected_cid is not None:
+            try:
+                obs_cid = win_physical_id_from_handle(handle, child_path)
+            except (OSError, BrainError):
+                obs_cid = None
+            if obs_cid is not None and obs_cid != expected_cid:
                 return
         if _ORPHAN_HANDLE_SINKS:
-            _ORPHAN_HANDLE_SINKS[-1](handle, child_path, expected_cid, crt_fd)
+            _ORPHAN_HANDLE_SINKS[-1](handle, child_path, expected_cid, crt_fd, preclose)
         else:
-            _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd))
+            _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd, preclose))
         if (eff_leak := get_exclusive_create_hooks()[2]) is not None:
             eff_leak(handle, child_path, expected_cid)
 
@@ -341,17 +340,20 @@ if sys.platform == "win32":
             if cid is None:
                 with contextlib.suppress(OSError, BrainError):
                     cid = win_physical_id_from_handle(child_h, child_path)
-            marked = False
-            with contextlib.suppress(OSError, BrainError):
-                marked = bool(win_mark_delete_on_close(child_h))
-            closed_ok = _close_win_handle_safe(child_h)
-            if not closed_ok:
-                _retain_orphan_win32_handle(child_h, child_path, cid)
-            if marked and closed_ok:
-                if created_reported and eff_deleted is not None:
-                    eff_deleted()
-            elif not created_reported and cid is not None and eff_created is not None:
-                eff_created(cid)
+            if cid is None:
+                _retain_orphan_win32_handle(child_h, child_path, None, preclose=True)
+            else:
+                marked = False
+                with contextlib.suppress(OSError, BrainError):
+                    marked = bool(win_mark_delete_on_close(child_h))
+                closed_ok = _close_win_handle_safe(child_h)
+                if not closed_ok:
+                    _retain_orphan_win32_handle(child_h, child_path, cid)
+                if marked and closed_ok:
+                    if created_reported and eff_deleted is not None:
+                        eff_deleted()
+                elif not created_reported and eff_created is not None:
+                    eff_created(cid)
             if isinstance(exc, BrainError):
                 raise
             if isinstance(exc, OSError):
@@ -471,7 +473,6 @@ if sys.platform == "win32":
             return "deleted"
         opened_handles: list[int] = []
         marked_handles: list[int] = []
-
         def _rollback_marks() -> bool:
             all_cleared = True
             for mh in marked_handles:
@@ -481,7 +482,6 @@ if sys.platform == "win32":
                 except (BrainError, OSError, ctypes.ArgumentError, RuntimeError, TypeError, ValueError):
                     all_cleared = False
             return all_cleared
-
         try:
             expected_name_set: set[str] = set()
             for name, expected_phys in expected_children:

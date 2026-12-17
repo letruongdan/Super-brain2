@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -31,6 +33,8 @@ from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
+_DEFAULT_OPEN_PINNED = open_pinned_scratch_dir
+
 
 def _close_owned_child_handle(
     child_h: int,
@@ -40,52 +44,30 @@ def _close_owned_child_handle(
     track_dir_h: int = 0,
     child_name: str = "",
 ) -> bool:
-    """Close an owned native child handle, retaining it in ``_PENDING_WIN32_HANDLES`` only when verified."""
-    def _retain_if_live(cid_hint: PhysicalObjectId | None) -> None:
-        if cid_hint is None:
-            try:
-                post_cid = sw_mod.win_physical_id_or_raise(child_h, child_path)
-            except (BrainError, OSError):
-                return
-            if (
-                post_cid.is_dir or post_cid.is_link or track_dir_h <= 0 or not child_name
-                or not sw_mod.win_handle_matches_dir_child(child_h, track_dir_h, child_name)
-            ):
-                return
-            cid_hint = post_cid
+    """Close an owned native child handle only when pre-close identity is known; retain unclosed otherwise."""
+    del track_dir_h, child_name
+    cid_hint = expected_cid
+    if cid_hint is None:
         try:
-            probe = hw32_mod._handle_probe_state(child_h, child_path, cid_hint)
-        except BaseException:
-            if sw_mod.win_handle_is_valid(child_h):
-                hw32_mod._queue_pending_win32_handle(child_h, child_path, cid_hint, pub_marked=False)
-            raise
-        if probe == "match" or (probe == "error" and sw_mod.win_handle_is_valid(child_h)):
-            hw32_mod._queue_pending_win32_handle(child_h, child_path, cid_hint, pub_marked=False)
-
-    cid_hint, close_attempted = expected_cid, False
-    try:
-        if cid_hint is None:
-            with suppress(BrainError, OSError):
-                cid_hint = win_physical_id_from_handle(child_h, child_path)
-        try:
-            close_attempted = True
-            sw_mod.win_close_handle(child_h)
-            return True
+            cid_hint = win_physical_id_from_handle(child_h, child_path)
         except (BrainError, OSError):
-            _retain_if_live(cid_hint)
+            if sw_mod.win_handle_is_valid(child_h):
+                hw32_mod._queue_pending_win32_handle(child_h, child_path, None, pub_marked=False, preclose=True)
             return False
         except BaseException:
-            _retain_if_live(cid_hint)
+            if sw_mod.win_handle_is_valid(child_h):
+                hw32_mod._queue_pending_win32_handle(child_h, child_path, None, pub_marked=False, preclose=True)
             raise
+    if cid_hint.is_dir or cid_hint.is_link:
+        return False
+    try:
+        sw_mod.win_close_handle(child_h)
+        return True
+    except (BrainError, OSError):
+        hw32_mod._retain_handle_unless_mismatch(child_h, child_path, cid_hint, pub_marked=False)
+        return False
     except BaseException:
-        if not close_attempted:
-            try:
-                sw_mod.win_close_handle(child_h)
-            except (BrainError, OSError):
-                _retain_if_live(cid_hint)
-            except BaseException:
-                _retain_if_live(cid_hint)
-                raise
+        hw32_mod._retain_handle_unless_mismatch(child_h, child_path, cid_hint, pub_marked=False)
         raise
 
 
@@ -139,6 +121,16 @@ def _unlink_via_track_dir_handle(
         return False
     if status in sw_mod.NT_STATUS_NO_SUCH:
         return True
+    if status == 0xC0000056:
+        with suppress(BrainError, OSError):
+            p_st, p_h = sw_mod.nt_open_relative(
+                track_dir_h, f".{filename}.delprobe", desired_access=sw_mod.NT_READ_ATTR_ACCESS,
+                create_disposition=sw_mod.NT_FILE_OPEN, create_options=sw_mod.NT_OPEN_NOFOLLOW_OPTS,
+            )
+            if p_h:
+                sw_mod.win_close_handle(p_h)
+            if p_st == 0xC0000056:
+                return True
     if status != 0 or not child_h:
         return False
     child_path = canon_dir / filename
@@ -269,16 +261,49 @@ def _has_pending_adhoc_for_dir(expected_phys: PhysicalObjectId) -> bool:
     return False
 
 
-def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId) -> None:
+def _dir_confirmed_absent_or_replaced(canon_dir: Path, expected_phys: PhysicalObjectId) -> bool:
+    try:
+        st = os.lstat(canon_dir)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & 0x400):
+        return True
+    if not is_valid_non_symlink_dir(canon_dir):
+        return True
+    cur_phys = _safe_stat_dir_phys(canon_dir)
+    return cur_phys is not None and cur_phys != expected_phys
+
+
+def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId, *, confirmed_in_place: bool = False) -> bool:
     remaining: list[tuple[int, Path, str, PhysicalObjectId | None, PhysicalObjectId]] = []
+    all_retired = True
     for item in _PENDING_WIN32_ADHOC_UNLINKS:
         h, cdir, _, exp_dir, _ = item
         if exp_dir == expected_phys:
-            if h > 0:
-                hw32_mod._close_handle_if_matched(h, cdir, expected_phys)
+            still_in_place = confirmed_in_place
+            if not still_in_place:
+                try:
+                    cst = os.lstat(cdir)
+                except OSError:
+                    cst = None
+                if (
+                    cst is not None and not stat.S_ISLNK(cst.st_mode)
+                    and not (getattr(cst, "st_file_attributes", 0) & 0x400)
+                    and is_valid_non_symlink_dir(cdir) and _safe_stat_dir_phys(cdir) == exp_dir
+                ):
+                    still_in_place = True
+            if still_in_place:
+                if h > 0:
+                    hw32_mod._close_handle_if_matched(h, cdir, expected_phys)
+            else:
+                all_retired = False
+                remaining.append(item)
         else:
             remaining.append(item)
     _PENDING_WIN32_ADHOC_UNLINKS[:] = remaining
+    return all_retired
 
 
 def _unlink_verified_tracked_children(
@@ -291,21 +316,31 @@ def _unlink_verified_tracked_children(
     """Unlink owned tracked children matching ``PhysicalObjectId`` without mutating ``tracked_child_ids``."""
     if not tracked_child_ids:
         return True
-    if is_reparse_or_symlink(canon_dir) or not is_valid_non_symlink_dir(canon_dir):
-        return _safe_stat_dir_phys(canon_dir) != expected_phys
+    if _dir_confirmed_absent_or_replaced(canon_dir, expected_phys):
+        return True
     all_resolved = True
+    eff_open = open_pinned_scratch_dir if open_pinned_fn is _DEFAULT_OPEN_PINNED else open_pinned_fn
     try:
-        with open_pinned_fn(canon_dir, allow_owner_delete=True) as dir_pin:
+        with eff_open(canon_dir, allow_owner_delete=True) as dir_pin:
             if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(canon_dir):
-                return _safe_stat_dir_phys(canon_dir) != expected_phys
+                return _dir_confirmed_absent_or_replaced(canon_dir, expected_phys)
             for cname, exp_cphys in tracked_child_ids.items():
                 child_path = dir_pin.resolved_path / cname
                 cs, cid = dir_pin.inspect_regular_child_identity(cname, child_path)
                 if cs == "missing" or (cs == "valid" and cid is not None and cid != exp_cphys):
                     continue
-                if cs == "unsafe" and is_reparse_or_symlink(child_path):
-                    continue
-                if cs == "valid" and cid == exp_cphys:
+                if cs == "unsafe":
+                    try:
+                        cst = os.lstat(child_path)
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        all_resolved = False
+                        continue
+                    if stat.S_ISLNK(cst.st_mode) or bool(getattr(cst, "st_file_attributes", 0) & 0x400):
+                        continue
+                    all_resolved = False
+                elif cs == "valid" and cid == exp_cphys:
                     deleted = False
                     with suppress(BrainError, OSError):
                         deleted = bool(dir_pin.delete_regular_child(cname, expected_physical_id=exp_cphys))
@@ -314,7 +349,7 @@ def _unlink_verified_tracked_children(
                 else:
                     all_resolved = False
     except (BrainError, OSError):
-        return _safe_stat_dir_phys(canon_dir) != expected_phys
+        return _dir_confirmed_absent_or_replaced(canon_dir, expected_phys)
     return all_resolved
 
 
@@ -507,7 +542,7 @@ def _release_win32_non_2pc_locked(
         return True
     if is_clean_false_fn(canon_dir, expected_phys, effective_allowed, open_pinned_fn, scope_tracked_ids):
         return abort_foreign_fn(root_pin)
-    if effective_allowed == frozenset() and delete_empty_fn is not None:
+    if empty_scope_valid and delete_empty_fn is not None:
         deleted_ok = _delete_tracked_empty_win32_dir(
             canon_dir, expected_phys, scope_tracked_ids if empty_scope_valid else None,
             delete_empty_fn, open_pinned_fn=open_pinned_fn,
