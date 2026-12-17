@@ -501,14 +501,13 @@ def prepare_win32_stage_dir_locked(
             if probe == "mismatch":
                 sub_handle, sub_close_attempted = None, False
             elif probe == "match":
-                sub_close_attempted = False
                 try:
                     close_sub_fn(cur_h)
                 except (BrainError, OSError):
                     if cand_phys_ref is not None and hw._handle_probe_state(cur_h, cand, cand_phys_ref) == "mismatch":
                         sub_handle, sub_close_attempted = None, False
                 else:
-                    sub_handle = None
+                    sub_handle, sub_close_attempted = None, False
             else:
                 sub_handle, sub_close_attempted = cur_h, True
             raise
