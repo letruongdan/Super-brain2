@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -37,7 +38,7 @@ def _handle_probe_state(
     if not sw_mod.win_handle_is_valid(h):
         return "mismatch"
     if expected_cid is None:
-        return "match"
+        return "error"
     try:
         return "match" if sw_mod.win_physical_id_or_raise(h, path) == expected_cid else "mismatch"
     except (BrainError, OSError):
@@ -101,12 +102,21 @@ def _drain_win32_handle_queue() -> None:
         while idx < len(snapshot):
             h, path, cid, pub_marked = snapshot[idx]
             probe = _handle_probe_state(h, path, cid)
+            if probe == "error" and cid is None and pub_marked and sw_mod.win_handle_is_valid(h):
+                try:
+                    h_cid = sw_mod.win_physical_id_or_raise(h, path)
+                    s_cid = sw_mod.win_stat_physical_id(path)
+                except (BrainError, OSError):
+                    pass
+                else:
+                    if not h_cid.is_dir and not h_cid.is_link and s_cid == h_cid:
+                        probe = "match"
             if probe == "mismatch":
                 _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
             if probe == "error":
-                if sw_mod.win_handle_is_valid(h):
+                if sw_mod.win_handle_is_valid(h) and (cid is not None or pub_marked or h in _PENDING_WIN32_CRT_FDS):
                     remaining.append((h, path, cid, pub_marked))
                 else:
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
@@ -128,17 +138,23 @@ def _drain_win32_handle_queue() -> None:
                 snapshot[idx] = (h, path, cid, False)
             try:
                 crt_fd = _PENDING_WIN32_CRT_FDS.get(h)
-                closed_crt = False
                 if crt_fd is not None:
                     try:
                         matches_crt = sw_mod.win_get_osfhandle(crt_fd) == h
-                    except (OSError, ValueError):
-                        matches_crt = False
+                    except ValueError:
+                        _PENDING_WIN32_CRT_FDS.pop(h, None)
+                        idx += 1
+                        continue
+                    except OSError as exc:
+                        if getattr(exc, "errno", None) == errno.EBADF:
+                            _PENDING_WIN32_CRT_FDS.pop(h, None)
+                            idx += 1
+                            continue
+                        raise
                     if matches_crt:
                         os.close(crt_fd)
-                        closed_crt = True
                     _PENDING_WIN32_CRT_FDS.pop(h, None)
-                if not closed_crt:
+                else:
                     sw_mod.win_close_handle(h)
                 idx += 1
             except (BrainError, OSError):
