@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -16,7 +15,7 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _safe_stat_dir_phys,
     _stage_pinned_regular_file_impl,
 )
-from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_HANDLES
+from superbrain.adapters.harness._receipt_stage_registry import _PENDING_WIN32_CRT_FDS, _PENDING_WIN32_HANDLES
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
@@ -51,10 +50,13 @@ def _handle_matches_expected(h: int, path: Path, expected_cid: PhysicalObjectId 
 
 def _queue_pending_win32_handle(
     h: int, path: Path, expected_cid: PhysicalObjectId | None, *, pub_marked: bool = False,
+    crt_fd: int | None = None,
 ) -> None:
     """Retain an open/unverified native Win32 handle for deferred cleanup (validated on drain)."""
     if h <= 0:
         return
+    if crt_fd is not None:
+        _PENDING_WIN32_CRT_FDS[h] = crt_fd
     for idx, (cur_h, cur_path, cur_cid, cur_marked) in enumerate(_PENDING_WIN32_HANDLES):
         if cur_h == h:
             new_cid = expected_cid if cur_cid is None else cur_cid
@@ -63,10 +65,14 @@ def _queue_pending_win32_handle(
     _PENDING_WIN32_HANDLES.append((h, path, expected_cid, pub_marked))
 
 
-for _oh, _op, _ocid in sw_mod.register_win32_orphan_handle_sink(
-    lambda h, p, cid: _queue_pending_win32_handle(h, p, cid, pub_marked=False)
-):
-    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False)
+def _on_orphan_win32_handle(
+    h: int, path: Path, expected_cid: PhysicalObjectId | None, crt_fd: int | None
+) -> None:
+    _queue_pending_win32_handle(h, path, expected_cid, pub_marked=False, crt_fd=crt_fd)
+
+
+for _oh, _op, _ocid, _ofd in sw_mod.register_win32_orphan_handle_sink(_on_orphan_win32_handle):
+    _queue_pending_win32_handle(_oh, _op, _ocid, pub_marked=False, crt_fd=_ofd)
 
 
 def _retain_handle_unless_mismatch(
@@ -96,11 +102,14 @@ def _drain_win32_handle_queue() -> None:
             h, path, cid, pub_marked = snapshot[idx]
             probe = _handle_probe_state(h, path, cid)
             if probe == "mismatch":
+                _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
             if probe == "error":
                 if sw_mod.win_handle_is_valid(h):
                     remaining.append((h, path, cid, pub_marked))
+                else:
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
                 continue
             if pub_marked:
@@ -118,14 +127,29 @@ def _drain_win32_handle_queue() -> None:
                     continue
                 snapshot[idx] = (h, path, cid, False)
             try:
-                sw_mod.win_close_handle(h)
+                crt_fd = _PENDING_WIN32_CRT_FDS.get(h)
+                closed_crt = False
+                if crt_fd is not None:
+                    try:
+                        matches_crt = sw_mod.win_get_osfhandle(crt_fd) == h
+                    except (OSError, ValueError):
+                        matches_crt = False
+                    if matches_crt:
+                        os.close(crt_fd)
+                        closed_crt = True
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
+                if not closed_crt:
+                    sw_mod.win_close_handle(h)
                 idx += 1
             except (BrainError, OSError):
                 if sw_mod.win_handle_is_valid(h) and _handle_probe_state(h, path, cid) != "mismatch":
                     remaining.append((h, path, cid, False))
+                else:
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
                 idx += 1
             except BaseException:
                 if not sw_mod.win_handle_is_valid(h) or _handle_probe_state(h, path, cid) == "mismatch":
+                    _PENDING_WIN32_CRT_FDS.pop(h, None)
                     idx += 1
                 raise
     finally:
@@ -468,8 +492,10 @@ def _stage_adhoc_win32_file_locked(
                 else:
                     track_dir_h = h
             except (BrainError, OSError):
-                with suppress(BrainError, OSError):
-                    sw_mod.win_close_handle(h)
+                _close_handle_if_matched(h, canon_dir, exp_dir)
+            except BaseException:
+                _close_handle_if_matched(h, canon_dir, exp_dir)
+                raise
 
     def _on_reclaimed() -> None:
         nonlocal track_dir_h

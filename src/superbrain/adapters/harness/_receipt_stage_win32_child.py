@@ -8,7 +8,12 @@ from pathlib import Path
 
 import superbrain.adapters.harness._receipt_stage_win32_handles as hw32_mod
 import superbrain.adapters.harness._scratch_win32 as sw_mod
-from superbrain.adapters.harness._receipt_stage_ops import _norm_stage_path, _OpenPinnedFn, _safe_stat_dir_phys
+from superbrain.adapters.harness._receipt_stage_ops import (
+    _norm_stage_path,
+    _OpenPinnedFn,
+    _safe_stat_dir_phys,
+    _scoped_stage_tracked_children,
+)
 from superbrain.adapters.harness._receipt_stage_registry import (
     _LIVE_O9_STAGED_FILES,
     _PENDING_WIN32_ADHOC_UNLINKS,
@@ -27,30 +32,47 @@ from superbrain.ports.os import PhysicalObjectId
 
 
 def _close_owned_child_handle(child_h: int, child_path: Path, expected_cid: PhysicalObjectId | None) -> bool:
-    """Close an owned native child handle, retaining it in ``_PENDING_WIN32_HANDLES`` iff still live/matching."""
-    if expected_cid is None:
-        with suppress(BrainError, OSError):
-            expected_cid = win_physical_id_from_handle(child_h, child_path)
-
-    def _retain_if_live() -> None:
-        if expected_cid is None:
-            return
+    """Close an owned native child handle, retaining it in ``_PENDING_WIN32_HANDLES`` unless mismatched."""
+    def _retain_if_live(cid_hint: PhysicalObjectId | None) -> None:
+        if cid_hint is None:
+            with suppress(BrainError, OSError):
+                post_cid = sw_mod.win_physical_id_or_raise(child_h, child_path)
+                if post_cid.is_dir or post_cid.is_link:
+                    return
+                cid_hint = post_cid
         try:
-            probe = hw32_mod._handle_probe_state(child_h, child_path, expected_cid)
+            probe = hw32_mod._handle_probe_state(child_h, child_path, cid_hint)
         except BaseException:
-            hw32_mod._queue_pending_win32_handle(child_h, child_path, expected_cid, pub_marked=False)
+            if sw_mod.win_handle_is_valid(child_h):
+                hw32_mod._queue_pending_win32_handle(child_h, child_path, cid_hint, pub_marked=False)
             raise
-        if probe != "mismatch":
-            hw32_mod._queue_pending_win32_handle(child_h, child_path, expected_cid, pub_marked=False)
+        if probe == "match" or (probe == "error" and sw_mod.win_handle_is_valid(child_h)):
+            hw32_mod._queue_pending_win32_handle(child_h, child_path, cid_hint, pub_marked=False)
 
+    cid_hint, close_attempted = expected_cid, False
     try:
-        sw_mod.win_close_handle(child_h)
-        return True
-    except (BrainError, OSError):
-        _retain_if_live()
-        return False
+        if cid_hint is None:
+            with suppress(BrainError, OSError):
+                cid_hint = win_physical_id_from_handle(child_h, child_path)
+        try:
+            close_attempted = True
+            sw_mod.win_close_handle(child_h)
+            return True
+        except (BrainError, OSError):
+            _retain_if_live(cid_hint)
+            return False
+        except BaseException:
+            _retain_if_live(cid_hint)
+            raise
     except BaseException:
-        _retain_if_live()
+        if not close_attempted:
+            try:
+                sw_mod.win_close_handle(child_h)
+            except (BrainError, OSError):
+                _retain_if_live(cid_hint)
+            except BaseException:
+                _retain_if_live(cid_hint)
+                raise
         raise
 
 
@@ -280,33 +302,28 @@ def _finalize_live_win32_stage(
         return
     tracked = staged_files.get(canon_dir)
     staged_phys = created_in_call_phys
-    in_place_dir = (
-        not is_reparse_or_symlink(canon_dir)
-        and is_valid_non_symlink_dir(canon_dir)
-        and _safe_stat_dir_phys(canon_dir) == expected_cand_phys
-    )
-    if in_place_dir:
-        if unlink_in_place_fn(canon_dir, expected_cand_phys, filename, staged_phys):
-            if tracked is not None and tracked.get(filename) == staged_phys:
-                tracked.pop(filename, None)
-            if track_dir_h > 0:
-                hw32_mod._close_handle_if_matched(track_dir_h, canon_dir, expected_cand_phys)
-            return
-        still_in_place = (
+    unlinked_ok = keep_in_place = False
+    try:
+        in_place_dir = (
             not is_reparse_or_symlink(canon_dir)
             and is_valid_non_symlink_dir(canon_dir)
             and _safe_stat_dir_phys(canon_dir) == expected_cand_phys
         )
-        if still_in_place:
-            if track_dir_h > 0:
-                hw32_mod._close_handle_if_matched(track_dir_h, canon_dir, expected_cand_phys)
-            return
-    resolved = False
-    try:
-        resolved = _unlink_via_track_dir_handle(track_dir_h, canon_dir, filename, expected_cand_phys, staged_phys)
+        if in_place_dir:
+            if unlink_in_place_fn(canon_dir, expected_cand_phys, filename, staged_phys):
+                unlinked_ok = True
+                return
+            if (
+                _safe_stat_dir_phys(canon_dir) == expected_cand_phys
+                and not is_reparse_or_symlink(canon_dir)
+                and is_valid_non_symlink_dir(canon_dir)
+            ):
+                keep_in_place = True
+                return
+        unlinked_ok = _unlink_via_track_dir_handle(track_dir_h, canon_dir, filename, expected_cand_phys, staged_phys)
     finally:
-        if resolved:
-            if tracked is not None and tracked.get(filename) == staged_phys:
+        if unlinked_ok or keep_in_place:
+            if unlinked_ok and tracked is not None and tracked.get(filename) == staged_phys:
                 tracked.pop(filename, None)
             if track_dir_h > 0:
                 hw32_mod._close_handle_if_matched(track_dir_h, canon_dir, expected_cand_phys)
@@ -344,8 +361,10 @@ def _stage_live_win32_file_impl_locked(
                 else:
                     track_dir_h = h
             except (BrainError, OSError):
-                with suppress(BrainError, OSError):
-                    sw_mod.win_close_handle(h)
+                hw32_mod._close_handle_if_matched(h, canon_dir, expected_cand_phys)
+            except BaseException:
+                hw32_mod._close_handle_if_matched(h, canon_dir, expected_cand_phys)
+                raise
 
     def _on_reclaimed_live() -> None:
         nonlocal track_dir_h
@@ -429,20 +448,27 @@ def _release_win32_non_2pc_locked(
             on_owner_verified_fn()
             on_pub_committed_fn()
             effective_pub_revoked = True
+    else:
+        r_status, _ = inspect_reclaim_fn(root_pin, canon_dir.name, expected_phys)
+        if r_status in {"error", "alive"}:
+            return True
+        if r_status == "foreign":
+            return abort_foreign_fn(root_pin)
+        on_owner_verified_fn()
     if empty_scope_valid and scope_tracked_ids:
         _unlink_verified_tracked_children(canon_dir, expected_phys, scope_tracked_ids, open_pinned_fn=open_pinned_fn)
         if scope_tracked_ids:
             return True
     if is_clean_false_fn(canon_dir, expected_phys, effective_allowed, open_pinned_fn, scope_tracked_ids):
         return abort_foreign_fn(root_pin)
-    deleted_ok = (
-        _delete_tracked_empty_win32_dir(
+    if effective_allowed == frozenset() and delete_empty_fn is not None:
+        deleted_ok = _delete_tracked_empty_win32_dir(
             canon_dir, expected_phys, scope_tracked_ids if empty_scope_valid else None,
             delete_empty_fn, open_pinned_fn=open_pinned_fn,
         )
-        if effective_allowed == frozenset() and delete_empty_fn is not None
-        else delete_outcome_fn(canon_dir, expected_phys) == "deleted"
-    )
+    else:
+        with _scoped_stage_tracked_children(expected_phys, scope_tracked_ids):
+            deleted_ok = delete_outcome_fn(canon_dir, expected_phys) == "deleted"
     if deleted_ok:
         cleanup_markers_fn(root_pin, canon_dir.name, expected_phys)
         pop_pending_fn()
