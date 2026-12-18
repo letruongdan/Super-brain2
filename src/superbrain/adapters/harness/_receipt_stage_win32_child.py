@@ -293,9 +293,9 @@ def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId, *, dir_delet
     try:
         while idx < len(snapshot):
             item = snapshot[idx]
-            idx += 1
             h, cdir, fname, exp_dir, staged_phys = item
             if exp_dir != expected_phys:
+                idx += 1
                 remaining.append(item)
                 continue
             retire = dir_deleted
@@ -317,11 +317,13 @@ def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId, *, dir_delet
                     except (BrainError, OSError):
                         retire = False
             if retire:
+                idx += 1
                 if h > 0:
                     hw32_mod._close_handle_if_matched(h, cdir, expected_phys)
             else:
                 all_retired = False
                 remaining.append(item)
+                idx += 1
     finally:
         if idx < len(snapshot):
             remaining.extend(snapshot[idx:])
