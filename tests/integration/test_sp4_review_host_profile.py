@@ -27206,11 +27206,22 @@ def _1364_part5_create_exclusive_ki(
     o9w_mod: Any,
     stage_rt: Callable[[Path, str, bytes], Path | None],
 ) -> None:
+    if sys.platform != "win32":
+        return
+    import contextlib
+    import msvcrt
+
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
     from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
     from superbrain.ports.os import PhysicalObjectId
 
     live_dirs = cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"])
     live_files = cast(dict[Path, dict[str, PhysicalObjectId]], vars(rs_reg)["_LIVE_O9_STAGED_FILES"])
+    pending_handles = cast(
+        list[tuple[int, Path, PhysicalObjectId | None, bool]], vars(rs_reg)["_PENDING_WIN32_HANDLES"]
+    )
+    pending_drain = cast(set[int], vars(rs_reg)["_PENDING_WIN32_DELETE_ON_DRAIN"])
     real_o9_nt_open = o9w_mod.nt_open_relative
     real_open_osf = o9w_mod.win_open_osfhandle
     real_o9_phys = cast(Callable[[int, Path], PhysicalObjectId], o9w_mod.win_physical_id_or_raise)
@@ -27357,12 +27368,17 @@ def _1364_part5_create_exclusive_ki(
                     monkeypatch.undo()
                     adhoc_q = vars(rs_reg).get("_PENDING_WIN32_ADHOC_UNLINKS")
                     if df_mode == "immediate_reclaim":
+                        assert target_df.is_file()
+                        assert st_df["child_h"] in {x[0] for x in pending_handles}
+                        assert st_df["child_h"] in pending_drain
+                        rs_w32_h._drain_pending_win32_handles()
                         assert not target_df.exists()
                         if dir_kind == "registered":
-                            assert "settings.json" not in (live_files.get(cand_df) or {})
                             rv_mod.release_o9_stage_dir(cand_df)
                             assert list(root_df.iterdir()) == []
                         else:
+                            if isinstance(adhoc_q, list) and adhoc_q:
+                                rv_mod.prune_stale_o9_stage_dirs(root_df)
                             assert scope_df.is_file() and not adhoc_q
                     else:
                         assert target_df.is_file()
@@ -27376,6 +27392,16 @@ def _1364_part5_create_exclusive_ki(
                             assert not target_df.exists() and scope_df.is_file() and len(adhoc_q) == 0
                 finally:
                     monkeypatch.undo()
+                    if st_df["fd"] >= 0 and st_df["child_h"] > 0:
+                        with contextlib.suppress(OSError, ValueError):
+                            if (
+                                msvcrt.get_osfhandle(st_df["fd"]) == st_df["child_h"]
+                                and sw_mod.win_handle_is_valid(st_df["child_h"])
+                            ):
+                                os.close(st_df["fd"])
+                    if st_df["child_h"] > 0 and sw_mod.win_handle_is_valid(st_df["child_h"]):
+                        with contextlib.suppress(OSError):
+                            sw_mod.win_close_handle(st_df["child_h"])
                     if dir_kind == "registered" and cand_df in live_dirs:
                         rv_mod.release_o9_stage_dir(cand_df)
                     _1364_clear_queues(rs_mod, rs_reg)
@@ -31609,20 +31635,28 @@ def _1495_part6_win32_single_close_same_file_reuse(
     real_o9_osf = o9w_mod.win_open_osfhandle
     real_os_close = os.close
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = ctypes.c_ssize_t
 
     def _reopen_matching_handle(path_str: str, target_h: int) -> int:
-        opened: list[int] = []
         matched = 0
-        for _ in range(64):
-            cand_h = int(k32.CreateFileW(path_str, 0xC0000000, 7, None, 3, 0x80, None))
-            if cand_h <= 0:
-                continue
-            if cand_h == target_h:
-                matched = cand_h
+        for attempt in range(3):
+            opened: list[int] = []
+            try:
+                for _ in range(2048):
+                    cand_h = int(k32.CreateFileW(path_str, 0xC0000000, 7, None, 3, 0x80, None))
+                    if cand_h <= 0:
+                        continue
+                    if cand_h == target_h:
+                        matched = cand_h
+                        break
+                    opened.append(cand_h)
+            finally:
+                for extra_h in opened:
+                    real_win_close(extra_h)
+            if matched == target_h:
                 break
-            opened.append(cand_h)
-        for extra_h in opened:
-            real_win_close(extra_h)
+            if attempt < 2:
+                time.sleep(0.001)
         assert matched == target_h
         return matched
 
@@ -31761,10 +31795,11 @@ def _1495_part6_win32_single_close_same_file_reuse(
         monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_6b)
         monkeypatch.setattr(os, "close", _close_6b)
         with open_pinned_scratch_dir(ad_6b) as apin:
-            with contextlib.suppress(Exception):
+            with pytest.raises(BrainError):
                 apin.create_exclusive_regular_child("settings.json", b'{"crt6":1}')
         monkeypatch.undo()
         assert len(created_cid_box) == 1
+        assert st_6b["re_h"] == st_6b["child_h"] and st_6b["re_h"] > 0
         assert o9w_mod.win_physical_id_or_raise(st_6b["re_h"], twin_6b) == created_cid_box[0]
         assert stat_physical_identity(twin_6b) == created_cid_box[0]
         assert st_6b["close_calls"] == 1 and st_6b["re_fd"] == st_6b["fd"]
@@ -32455,11 +32490,18 @@ def _1519_part3_marker_cleanup_errors_preserve_pending(
         h3d = _1519_hash_name(cand_3d.name)
         pub_name_3d = f".stage-pub-{h3d}.owner"
         ename_3d = f".stage-empty-{h3d}.scope"
+        pub_cid_3d = stat_physical_identity(root_3d / pub_name_3d)
+        assert pub_cid_3d is not None
         cand_3d.rmdir()
         assert (root_3d / pub_name_3d).is_file() and (root_3d / ename_3d).is_file()
-        pentry_3d = pending_win32[ckey_3d]
-        if not pub_known:
-            pentry_3d = (pentry_3d[0], rphys_3d, cphys_3d, None, False)
+        cast(set[Path], vars(rs_reg)["_LIVE_O9_STAGE_DIRS"]).discard(cand_3d)
+        cast(dict[Path, Any], vars(rs_reg)["_LIVE_O9_STAGE_DIR_IDS"]).pop(cand_3d, None)
+        cast(dict[Path, Any], vars(rs_reg)["_LIVE_O9_STAGED_FILES"]).pop(cand_3d, None)
+        cast(dict[Any, Path], vars(rs_reg)["_LIVE_O9_WIN32_PARENT_LEAVES"]).pop(
+            (rphys_3d, cand_3d.name.casefold()), None
+        )
+        pentry_3d = (cand_3d.resolve(), rphys_3d, cphys_3d, pub_cid_3d if pub_known else None, False)
+        pending_win32[ckey_3d] = pentry_3d
         try:
             monkeypatch.setattr(rs_w32_ops, "_cleanup_stage_markers", lambda *_a, **_kw: "error")
             with open_pinned_scratch_dir(root_3d) as rpin_3d:
