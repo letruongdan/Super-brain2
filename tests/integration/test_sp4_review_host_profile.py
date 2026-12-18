@@ -34048,8 +34048,8 @@ def _1566_part1_prune_stat_and_2pc_inconclusive(
             monkeypatch.undo()
             _1519_clear_all(rs_mod, rs_reg)
 
-    # (1b) reclaim_win32_stage_dir_2pc pre-open is_valid_non_symlink_dir=False returns "transient_untouched".
-    for stat_mode in ("matching_phys", "stat_none"):
+    # (1b) reclaim_win32_stage_dir_2pc pre-open check returns "transient_untouched" on invalid dir or stat_none.
+    for stat_mode in ("matching_phys", "stat_none", "valid_dir_stat_none"):
         root_1b = (tmp_path / f"s1566_p1b_{stat_mode}").resolve()
         root_1b.mkdir()
         cand_1b = rv_mod.prepare_exclusive_o9_stage_dir(root_1b)
@@ -34061,11 +34061,12 @@ def _1566_part1_prune_stat_and_2pc_inconclusive(
         pub_name_1b = f".stage-pub-{h1b}.owner"
         try:
             _1540_clear_live_move_pending(rs_reg, cand_1b, rphys_1b, cphys_1b, None).clear()
-            monkeypatch.setattr(
-                rs_w32,
-                "is_valid_non_symlink_dir",
-                lambda p, _c=cand_1b: False if p == _c else real_valid_dir(p),
-            )
+            if stat_mode != "valid_dir_stat_none":
+                monkeypatch.setattr(
+                    rs_w32,
+                    "is_valid_non_symlink_dir",
+                    lambda p, _c=cand_1b: False if p == _c else real_valid_dir(p),
+                )
             with open_pinned_scratch_dir(root_1b) as rpin_1b:
                 outcome_1b = rs_w32.reclaim_win32_stage_dir_2pc(
                     rpin_1b, cand_1b, cphys_1b, pub_name_1b,
@@ -34074,7 +34075,9 @@ def _1566_part1_prune_stat_and_2pc_inconclusive(
                     check_dead_pid=True,
                     pid_is_alive_fn=lambda _p: False,
                     open_pinned_fn=open_pinned_scratch_dir,
-                    safe_stat_fn=(lambda _p: None) if stat_mode == "stat_none" else real_stat,
+                    safe_stat_fn=(
+                        (lambda _p: None) if stat_mode in {"stat_none", "valid_dir_stat_none"} else real_stat
+                    ),
                 )
             monkeypatch.undo()
             assert outcome_1b == "transient_untouched" and cand_1b.is_dir()
@@ -34273,3 +34276,423 @@ def test_o9_stage_closes_1566_prune_stat_2pc_inconclusive_pending_path_and_delet
     _1566_part1_prune_stat_and_2pc_inconclusive(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32, rv_mod)
     _1566_part2_record_prune_pending_verified_path(tmp_path, monkeypatch, rs_mod, rs_reg, rv_mod)
     _1566_part3_prune_reclaim_delete_then_raise(tmp_path, monkeypatch, rs_mod, rs_reg, rv_mod)
+
+
+def _1582_part1_marker_transient_unsafe_no_foreign(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32: Any,
+    rs_w32_ops: Any,
+    rv_mod: Any,
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_stat = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_mod)["_safe_stat_dir_phys"])
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+    real_reparse_w32 = cast(Callable[[Path], bool], vars(rs_w32)["is_reparse_or_symlink"])
+    real_reparse_ops = cast(Callable[[Path], bool], vars(rs_w32_ops)["is_reparse_or_symlink"])
+
+    # (1a) Transient ("unsafe", None) with is_reparse_or_symlink == False on .prepublish / .published.
+    for marker_name in (".prepublish", ".published"):
+        root_1a = (tmp_path / f"s1582_p1a_{marker_name.lstrip('.')}").resolve()
+        root_1a.mkdir()
+        cand_1a = rv_mod.prepare_exclusive_o9_stage_dir(root_1a)
+        assert cand_1a is not None
+        rphys_1a = stat_physical_identity(root_1a)
+        cphys_1a = stat_physical_identity(cand_1a)
+        assert rphys_1a is not None and cphys_1a is not None
+        h1a = _1519_hash_name(cand_1a.name)
+        pub_name_1a = f".stage-pub-{h1a}.owner"
+        pub_cid_1a = stat_physical_identity(root_1a / pub_name_1a)
+        assert pub_cid_1a is not None
+        ckey_1a = real_norm(cand_1a.resolve())
+        guard_1a = root_1a / f".foreign-{h1a}.guard"
+        try:
+            def _unsafe_marker_1a(
+                self: PinnedScratchDir,
+                name: str,
+                path: Path,
+                *,
+                _c: Path = cand_1a,
+                _mn: str = marker_name,
+            ) -> tuple[str, PhysicalObjectId | None]:
+                if self.resolved_path == _c and name == _mn:
+                    return "unsafe", None
+                return real_inspect(self, name, path)
+
+            def _no_reparse_1a(p: Path, *, _c: Path = cand_1a, _mn: str = marker_name) -> bool:
+                if p == _c / _mn:
+                    return False
+                return real_reparse_w32(p)
+
+            monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _unsafe_marker_1a)
+            monkeypatch.setattr(rs_w32, "is_reparse_or_symlink", _no_reparse_1a)
+            monkeypatch.setattr(rs_w32_ops, "is_reparse_or_symlink", _no_reparse_1a)
+
+            assert rs_w32.is_clean_win32_stage_dir(cand_1a, cphys_1a, frozenset()) is None
+            with open_pinned_scratch_dir(root_1a) as rpin_1a:
+                out_1a = rs_w32.reclaim_win32_stage_dir_2pc(
+                    rpin_1a, cand_1a, cphys_1a, pub_name_1a,
+                    expected_pub_cid=pub_cid_1a,
+                    allowed_names=frozenset(),
+                    check_dead_pid=True,
+                    pid_is_alive_fn=lambda _p: False,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    safe_stat_fn=real_stat,
+                )
+            assert out_1a == "transient_untouched" and cand_1a.is_dir()
+
+            # release_win32_stage_dir_locked, rollback_win32_prepare_locked, and prune_stale_o9_stage_dirs.
+            pending_1a = _1540_clear_live_move_pending(rs_reg, cand_1a, rphys_1a, cphys_1a, pub_cid_1a)
+            with open_pinned_scratch_dir(root_1a) as rpin_1a:
+                assert rs_w32_ops.release_win32_stage_dir_locked(
+                    cand_1a.resolve(), ckey_1a, pending_1a[ckey_1a], pub_name_1a, frozenset(), pending_1a,
+                    use_2pc=True,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                    delete_outcome_fn=vars(rs_mod)["_delete_pinned_stage_dir_outcome"],
+                    record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                    pid_is_alive_fn=lambda _p: False,
+                    safe_stat_fn=real_stat,
+                    pinned_root=rpin_1a,
+                ) is True
+            assert ckey_1a in pending_1a and not guard_1a.exists()
+            with open_pinned_scratch_dir(root_1a) as rpin_1a:
+                assert rs_w32_ops.rollback_win32_prepare_locked(
+                    rpin_1a, cand_1a, cphys_1a, pub_name_1a, pub_cid_1a, use_2pc=True,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                    delete_empty_fn=vars(rs_mod)["_delete_empty_stage_dir_for_rollback"],
+                    record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                    pid_is_alive_fn=lambda _p: False,
+                    safe_stat_fn=real_stat,
+                ) is False
+            assert not guard_1a.exists() and cand_1a.is_dir()
+            pending_1a.clear()
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_1a)
+            assert cand_1a.is_dir() and not guard_1a.exists()
+
+            # Unpatched positive control cleans cand_1a completely.
+            monkeypatch.undo()
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_1a)
+            assert list(root_1a.iterdir()) == []
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+    # (1b) Reclaim marker returning ("unsafe", None) with is_reparse_or_symlink == False inside 2PC & prune.
+    root_1b = (tmp_path / "s1582_p1b_reclaim").resolve()
+    root_1b.mkdir()
+    cand_1b = rv_mod.prepare_exclusive_o9_stage_dir(root_1b)
+    assert cand_1b is not None
+    rphys_1b = stat_physical_identity(root_1b)
+    cphys_1b = stat_physical_identity(cand_1b)
+    assert rphys_1b is not None and cphys_1b is not None
+    h1b = _1519_hash_name(cand_1b.name)
+    pub_name_1b = f".stage-pub-{h1b}.owner"
+    rname_1b = f".stage-reclaim-{h1b}.owner"
+    guard_1b = root_1b / f".foreign-{h1b}.guard"
+    try:
+        _1540_clear_live_move_pending(rs_reg, cand_1b, rphys_1b, cphys_1b, None).clear()
+
+        def _unsafe_reclaim_1b(
+            self: PinnedScratchDir,
+            name: str,
+            path: Path,
+            *,
+            _r: Path = root_1b,
+            _rn: str = rname_1b,
+        ) -> tuple[str, PhysicalObjectId | None]:
+            if self.resolved_path == _r and name == _rn:
+                return "unsafe", None
+            return real_inspect(self, name, path)
+
+        def _no_reparse_1b(p: Path, *, _r: Path = root_1b, _rn: str = rname_1b) -> bool:
+            if p == _r / _rn:
+                return False
+            return real_reparse_w32(p)
+
+        monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _unsafe_reclaim_1b)
+        monkeypatch.setattr(rs_w32, "is_reparse_or_symlink", _no_reparse_1b)
+        monkeypatch.setattr(rs_w32_ops, "is_reparse_or_symlink", _no_reparse_1b)
+        with open_pinned_scratch_dir(root_1b) as rpin_1b:
+            out_1b = rs_w32.reclaim_win32_stage_dir_2pc(
+                rpin_1b, cand_1b, cphys_1b, pub_name_1b,
+                expected_pub_cid=None,
+                allowed_names=frozenset(),
+                check_dead_pid=True,
+                pid_is_alive_fn=lambda _p: False,
+                open_pinned_fn=open_pinned_scratch_dir,
+                safe_stat_fn=real_stat,
+            )
+        assert out_1b == "transient_untouched" and cand_1b.is_dir()
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_1b)
+        assert cand_1b.is_dir() and not guard_1b.exists()
+        monkeypatch.undo()
+        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+        rv_mod.prune_stale_o9_stage_dirs(root_1b)
+        assert list(root_1b.iterdir()) == []
+    finally:
+        monkeypatch.undo()
+        _1519_clear_all(rs_mod, rs_reg)
+
+    # (1c) Affirmative foreign controls: real marker file ("valid") & ("unsafe", None) with reparse == True.
+    for ctrl_mode in ("valid_marker_file", "unsafe_reparse_true"):
+        root_1c = (tmp_path / f"s1582_p1c_{ctrl_mode}").resolve()
+        root_1c.mkdir()
+        cand_1c = rv_mod.prepare_exclusive_o9_stage_dir(root_1c)
+        assert cand_1c is not None
+        rphys_1c = stat_physical_identity(root_1c)
+        cphys_1c = stat_physical_identity(cand_1c)
+        assert rphys_1c is not None and cphys_1c is not None
+        h1c = _1519_hash_name(cand_1c.name)
+        pub_name_1c = f".stage-pub-{h1c}.owner"
+        guard_1c = root_1c / f".foreign-{h1c}.guard"
+        try:
+            _1540_clear_live_move_pending(rs_reg, cand_1c, rphys_1c, cphys_1c, None).clear()
+            if ctrl_mode == "valid_marker_file":
+                (cand_1c / ".prepublish").write_bytes(b"real-prepublish")
+            else:
+                def _unsafe_ctrl(
+                    self: PinnedScratchDir,
+                    name: str,
+                    path: Path,
+                    *,
+                    _c: Path = cand_1c,
+                ) -> tuple[str, PhysicalObjectId | None]:
+                    if self.resolved_path == _c and name == ".prepublish":
+                        return "unsafe", None
+                    return real_inspect(self, name, path)
+
+                def _reparse_ctrl(p: Path, *, _c: Path = cand_1c) -> bool:
+                    if p == _c / ".prepublish":
+                        return True
+                    return real_reparse_ops(p)
+
+                monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _unsafe_ctrl)
+                monkeypatch.setattr(rs_w32, "is_reparse_or_symlink", _reparse_ctrl)
+                monkeypatch.setattr(rs_w32_ops, "is_reparse_or_symlink", _reparse_ctrl)
+
+            assert rs_w32.is_clean_win32_stage_dir(cand_1c, cphys_1c, frozenset()) is False
+            with open_pinned_scratch_dir(root_1c) as rpin_1c:
+                assert rs_w32.reclaim_win32_stage_dir_2pc(
+                    rpin_1c, cand_1c, cphys_1c, pub_name_1c,
+                    expected_pub_cid=None,
+                    allowed_names=frozenset(),
+                    check_dead_pid=True,
+                    pid_is_alive_fn=lambda _p: False,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    safe_stat_fn=real_stat,
+                ) == "foreign_untouched"
+            monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+            rv_mod.prune_stale_o9_stage_dirs(root_1c)
+            assert guard_1c.is_file() and cand_1c.is_dir()
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+
+def _1582_part2_disappear_mid_partial_failed_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32: Any,
+    rs_w32_ops: Any,
+    rv_mod: Any,
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_CLEANUP"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_stat = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_mod)["_safe_stat_dir_phys"])
+    real_probe_w32 = vars(rs_w32)["_probe_stage_dir_status"]
+    real_classify = rs_w32_ops._classify_initial_win32_dir
+
+    for caller in ("prune", "release", "rollback"):
+        for case_kind in ("markers_dead_own", "markers_live_other", "markers_absent"):
+            root_2 = (tmp_path / f"s1582_p2_{caller}_{case_kind}").resolve()
+            root_2.mkdir()
+            cand_2 = rv_mod.prepare_exclusive_o9_stage_dir(root_2)
+            assert cand_2 is not None
+            rphys_2 = stat_physical_identity(root_2)
+            cphys_2 = stat_physical_identity(cand_2)
+            assert rphys_2 is not None and cphys_2 is not None
+            h2 = _1519_hash_name(cand_2.name)
+            pub_name_2 = f".stage-pub-{h2}.owner"
+            ename_2 = f".stage-empty-{h2}.scope"
+            rname_2 = f".stage-reclaim-{h2}.owner"
+            guard_2 = root_2 / f".foreign-{h2}.guard"
+            ckey_2 = real_norm(cand_2.resolve())
+            pub_cid_2 = stat_physical_identity(root_2 / pub_name_2)
+            assert pub_cid_2 is not None
+            try:
+                if case_kind == "markers_live_other":
+                    (root_2 / pub_name_2).unlink()
+                    with open_pinned_scratch_dir(root_2) as rpin_2:
+                        rpin_2.create_exclusive_regular_child(
+                            pub_name_2,
+                            f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{h2}\n".encode(),
+                        )
+                        if caller != "rollback":
+                            rpin_2.create_exclusive_regular_child(
+                                rname_2,
+                                f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{h2}\n".encode(),
+                            )
+                elif case_kind == "markers_absent" and caller != "rollback":
+                    (root_2 / pub_name_2).unlink()
+
+                _1540_clear_live_move_pending(rs_reg, cand_2, rphys_2, cphys_2, None).clear()
+                hook_state = {"after_partial_classify": False, "unlinked": False}
+
+                def _partial_fail_2(
+                    *_a: Any,
+                    _r: Path = root_2,
+                    _pub: Path = root_2 / pub_name_2,
+                    _rn: str = rname_2,
+                    _cp: Any = cphys_2,
+                    _rp: Any = rphys_2,
+                    _h: str = h2,
+                    _ck: str = case_kind,
+                    _cal: str = caller,
+                    **_kw: Any,
+                ) -> str:
+                    if _ck == "markers_absent" and _cal == "rollback" and _pub.exists():
+                        _pub.unlink()
+                    elif _ck == "markers_live_other" and _cal == "rollback" and not (_r / _rn).exists():
+                        with open_pinned_scratch_dir(_r) as rpin_tmp:
+                            rpin_tmp.create_exclusive_regular_child(
+                                _rn,
+                                f"999923\n{_cp.token()}\n{_rp.token()}\n{_h}\n".encode(),
+                            )
+                    return "partial_failed"
+
+                def _classify_spy_2(
+                    canon_dir: Path,
+                    expected_phys: Any,
+                    safe_stat_fn: Any,
+                    *,
+                    _c: Path = cand_2,
+                    _hs: dict[str, bool] = hook_state,
+                ) -> Any:
+                    res = real_classify(canon_dir, expected_phys, safe_stat_fn)
+                    if canon_dir == _c.resolve() and res == "present":
+                        _hs["after_partial_classify"] = True
+                    return res
+
+                def _probe_vanish_2(
+                    entry: Path,
+                    *,
+                    _c: Path = cand_2,
+                    _hs: dict[str, bool] = hook_state,
+                    **kw: Any,
+                ) -> Any:
+                    if (
+                        entry == _c.resolve()
+                        and _hs["after_partial_classify"]
+                        and not _hs["unlinked"]
+                        and entry.exists()
+                    ):
+                        _hs["unlinked"] = True
+                        entry.rmdir()
+                    return real_probe_w32(entry, **kw)
+
+                pid_fn_2 = (lambda p: p == 999923) if case_kind == "markers_live_other" else (lambda _p: False)
+                monkeypatch.setattr(rs_w32_ops, "reclaim_win32_stage_dir_2pc", _partial_fail_2)
+                monkeypatch.setattr(rs_w32_ops, "_classify_initial_win32_dir", _classify_spy_2)
+                monkeypatch.setattr(rs_w32, "_probe_stage_dir_status", _probe_vanish_2)
+
+                if caller == "prune":
+                    monkeypatch.setattr(rs_mod, "pid_is_alive_os", pid_fn_2)
+                    with open_pinned_scratch_dir(root_2) as rpin_2:
+                        ok_p = rs_w32_ops.prune_win32_entry_locked(
+                            rpin_2, cand_2, cphys_2, pub_name_2, frozenset(),
+                            use_2pc=True,
+                            inspect_owner_fn=vars(rs_mod)["_inspect_stale_owner_entry_impl"],
+                            open_pinned_fn=open_pinned_scratch_dir,
+                            revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                            delete_outcome_fn=vars(rs_mod)["_delete_pinned_stage_dir_outcome"],
+                            record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                            pid_is_alive_fn=pid_fn_2,
+                            safe_stat_fn=real_stat,
+                            pending_cleanup=pending_win32,
+                        )
+                    assert ok_p is True
+                elif caller == "release":
+                    pending_2 = _1540_clear_live_move_pending(rs_reg, cand_2, rphys_2, cphys_2, None)
+                    with open_pinned_scratch_dir(root_2) as rpin_2:
+                        ok_r = rs_w32_ops.release_win32_stage_dir_locked(
+                            cand_2.resolve(), ckey_2, pending_2[ckey_2], pub_name_2, frozenset(), pending_2,
+                            use_2pc=True,
+                            open_pinned_fn=open_pinned_scratch_dir,
+                            revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                            delete_outcome_fn=vars(rs_mod)["_delete_pinned_stage_dir_outcome"],
+                            record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                            pid_is_alive_fn=pid_fn_2,
+                            safe_stat_fn=real_stat,
+                            pinned_root=rpin_2,
+                        )
+                    assert ok_r is True
+                else:
+                    eff_pub = stat_physical_identity(root_2 / pub_name_2)
+                    assert eff_pub is not None
+                    with open_pinned_scratch_dir(root_2) as rpin_2:
+                        ok_rb = rs_w32_ops.rollback_win32_prepare_locked(
+                            rpin_2, cand_2, cphys_2, pub_name_2, eff_pub, use_2pc=True,
+                            open_pinned_fn=open_pinned_scratch_dir,
+                            revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                            delete_empty_fn=vars(rs_mod)["_delete_empty_stage_dir_for_rollback"],
+                            record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                            pid_is_alive_fn=pid_fn_2,
+                            safe_stat_fn=real_stat,
+                        )
+                    assert ok_rb is (case_kind != "markers_live_other")
+
+                monkeypatch.undo()
+                assert hook_state["after_partial_classify"] is True and hook_state["unlinked"] is True
+                assert not guard_2.exists() and not cand_2.exists()
+                if case_kind == "markers_live_other":
+                    assert (root_2 / pub_name_2).is_file() and (root_2 / rname_2).is_file()
+                    assert (root_2 / ename_2).is_file()
+                else:
+                    assert not (root_2 / pub_name_2).exists()
+                    if caller == "release" and ckey_2 in pending_win32:
+                        rv_mod.release_o9_stage_dir(cand_2)
+                    if caller == "prune":
+                        monkeypatch.setattr(rs_mod, "pid_is_alive_os", lambda _p: False)
+                        rv_mod.prune_stale_o9_stage_dirs(root_2)
+                    assert list(root_2.iterdir()) == []
+            finally:
+                monkeypatch.undo()
+                _1519_clear_all(rs_mod, rs_reg)
+
+
+def test_o9_stage_closes_1582_marker_transient_unsafe_and_disappear_mid_partial_failed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1582-1..2: inconclusive marker scan never foreign & mid-recovery dir disappearance reconciles."""
+    if sys.platform != "win32":
+        return
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32 as rs_w32
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+
+    _1582_part1_marker_transient_unsafe_no_foreign(
+        tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32, rs_w32_ops, rv_mod
+    )
+    _1582_part2_disappear_mid_partial_failed_recovery(
+        tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32, rs_w32_ops, rv_mod
+    )
