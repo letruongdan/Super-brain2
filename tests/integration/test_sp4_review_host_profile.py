@@ -31610,6 +31610,22 @@ def _1495_part6_win32_single_close_same_file_reuse(
     real_os_close = os.close
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
+    def _reopen_matching_handle(path_str: str, target_h: int) -> int:
+        opened: list[int] = []
+        matched = 0
+        for _ in range(64):
+            cand_h = int(k32.CreateFileW(path_str, 0xC0000000, 7, None, 3, 0x80, None))
+            if cand_h <= 0:
+                continue
+            if cand_h == target_h:
+                matched = cand_h
+                break
+            opened.append(cand_h)
+        for extra_h in opened:
+            real_win_close(extra_h)
+        assert matched == target_h
+        return matched
+
     root_6 = (tmp_path / "s1495_p6_same_file_reuse").resolve()
     root_6.mkdir()
     orig_6 = root_6 / "same_6.txt"
@@ -31635,8 +31651,7 @@ def _1495_part6_win32_single_close_same_file_reuse(
                 _cc.append(h)
                 if h == _ho and len(_cc) == 1:
                     real_win_close(h)
-                    rh = int(k32.CreateFileW(_ls, 0xC0000000, 7, None, 3, 0x80, None))
-                    assert rh == h
+                    rh = _reopen_matching_handle(_ls, h)
                     _re.append(rh)
                     if _hn == "try_close_ki":
                         raise KeyboardInterrupt("ki after close+same-file-link reuse")
@@ -31671,24 +31686,47 @@ def _1495_part6_win32_single_close_same_file_reuse(
     fd_6b = int(real_o9_osf(raw_h, os.O_RDWR | getattr(os, "O_BINARY", 0)))
     reused_h_6b = 0
     reused_fd_6b = -1
+    close_calls_6b1 = 0
     try:
-        real_os_close(fd_6b)
-        reused_h_6b = int(k32.CreateFileW(link_str, 0xC0000000, 7, None, 3, 0x80, None))
-        reused_fd_6b = int(real_o9_osf(reused_h_6b, os.O_RDWR | getattr(os, "O_BINARY", 0)))
-        assert reused_h_6b == raw_h and reused_fd_6b == fd_6b
-        # If post-entry os.close(fd) fails, it MUST NOT be registered in pending_handles/pending_crt.
         pending_crt[raw_h] = fd_6b
         pending_handles.append((raw_h, orig_6, cid_6, False))
-        # Also test win_create_exclusive_regular_file direct os.close(fd) reuse -> not queued at all:
+
+        def _close_6b1(fd: int) -> None:
+            nonlocal close_calls_6b1, reused_h_6b, reused_fd_6b
+            if fd == fd_6b:
+                close_calls_6b1 += 1
+                if close_calls_6b1 == 1:
+                    real_os_close(fd)
+                    rh = _reopen_matching_handle(link_str, raw_h)
+                    rfd = int(real_o9_osf(rh, os.O_RDWR | getattr(os, "O_BINARY", 0)))
+                    assert rh == raw_h and rfd == fd_6b
+                    assert o9w_mod.win_physical_id_or_raise(rh, link_6) == cid_6
+                    reused_h_6b, reused_fd_6b = rh, rfd
+                    raise OSError("drain os.close freed+reopened same physical file")
+            real_os_close(fd)
+
+        monkeypatch.setattr(os, "close", _close_6b1)
+        rs_w32_h._drain_pending_win32_handles()
+        monkeypatch.undo()
+        assert close_calls_6b1 == 1 and raw_h not in pending_crt and raw_h not in {x[0] for x in pending_handles}
+        assert msvcrt.get_osfhandle(reused_fd_6b) == reused_h_6b and real_win_valid(reused_h_6b)
+        rs_w32_h._drain_pending_win32_handles()
+        assert msvcrt.get_osfhandle(reused_fd_6b) == reused_h_6b and real_win_valid(reused_h_6b)
         real_os_close(reused_fd_6b)
         reused_fd_6b = -1
         reused_h_6b = 0
+
+        # Direct create_exclusive_regular_child os.close(fd) closed+reopened hard link of NEWLY created
+        # settings.json (exact same created_cid!) on same (fd, child_h) -> single close attempt only!
         pending_handles.clear()
         pending_crt.clear()
         ad_6b = root_6 / "adhoc_crt_same_file"
         ad_6b.mkdir()
         _1364_write_scope(root_6, ad_6b)
+        twin_6b = root_6 / "twin_6b.txt"
+        twin_str_6b = str(twin_6b)
         st_6b: dict[str, int] = {"child_h": 0, "fd": -1, "re_h": 0, "re_fd": -1, "close_calls": 0}
+        created_cid_box: list[Any] = []
         real_o9_nt = o9w_mod.nt_open_relative
 
         def _nt_6b(dh: int, name: str, **kw: Any) -> tuple[int, int]:
@@ -31707,13 +31745,16 @@ def _1495_part6_win32_single_close_same_file_reuse(
             if fd == st_6b["fd"] and st_6b["fd"] >= 0:
                 st_6b["close_calls"] += 1
                 if st_6b["close_calls"] == 1:
+                    created_cid = o9w_mod.win_physical_id_or_raise(st_6b["child_h"], ad_6b / "settings.json")
+                    created_cid_box.append(created_cid)
+                    os.link(ad_6b / "settings.json", twin_6b)
                     real_os_close(fd)
-                    rh = int(k32.CreateFileW(link_str, 0xC0000000, 7, None, 3, 0x80, None))
+                    rh = _reopen_matching_handle(twin_str_6b, st_6b["child_h"])
                     rfd = int(real_o9_osf(rh, os.O_RDWR | getattr(os, "O_BINARY", 0)))
                     assert rh == st_6b["child_h"] and rfd == fd
                     st_6b["re_h"] = rh
                     st_6b["re_fd"] = rfd
-                    raise OSError("os.close failed after reopening same physical file")
+                    raise OSError("os.close failed after reopening same newly-created physical file")
             real_os_close(fd)
 
         monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_6b)
@@ -31723,8 +31764,13 @@ def _1495_part6_win32_single_close_same_file_reuse(
             with contextlib.suppress(Exception):
                 apin.create_exclusive_regular_child("settings.json", b'{"crt6":1}')
         monkeypatch.undo()
+        assert len(created_cid_box) == 1
+        assert o9w_mod.win_physical_id_or_raise(st_6b["re_h"], twin_6b) == created_cid_box[0]
+        assert stat_physical_identity(twin_6b) == created_cid_box[0]
         assert st_6b["close_calls"] == 1 and st_6b["re_fd"] == st_6b["fd"]
         assert st_6b["child_h"] not in pending_crt and st_6b["child_h"] not in {x[0] for x in pending_handles}
+        assert msvcrt.get_osfhandle(st_6b["re_fd"]) == st_6b["re_h"] and real_win_valid(st_6b["re_h"])
+        rs_w32_h._drain_pending_win32_handles()
         assert msvcrt.get_osfhandle(st_6b["re_fd"]) == st_6b["re_h"] and real_win_valid(st_6b["re_h"])
     finally:
         monkeypatch.undo()
@@ -31882,77 +31928,174 @@ def _1495_part8_posix_swap_custody_and_spec59(
     from superbrain.core.errors import BrainError
     from superbrain.ports.os import PhysicalObjectId
 
-    # 1) Behavioral swap-preservation across delete_regular_child, purge_regular_child, create_exclusive_regular_child.
+    # 1) Behavioral swap-replacement detection across delete_regular_child, purge_regular_child,
+    # and create_exclusive_regular_child rollback.
     real_os_open = os.open
     real_os_unlink = os.unlink
     real_os_stat = os.stat
     real_os_fstat = os.fstat
+    real_os_write = os.write
     real_os_close = os.close
     sim_dir_fd = 999995
+    win_share_open_fn: Callable[[Path], int] | None = None
+    if sys.platform == "win32":
+        import msvcrt
 
-    d_8 = (tmp_path / "p1495_p8_swap").resolve()
-    d_8.mkdir()
-    target_8 = d_8 / "settings.json"
-    target_8.write_bytes(b"owned-8")
-    swap_src_8 = d_8 / "other_swap_8.tmp"
-    swap_src_8.write_bytes(b"swapped-foreign-8")
-    ost_8 = real_os_stat(str(target_8))
-    orig_cid_8 = PhysicalObjectId(f"dev:{ost_8.st_dev}", f"ino:{ost_8.st_ino}", False, False)
-    st_8: dict[str, bool] = {"swapped": False}
-    try:
-        def _stat_swap_8(path: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> os.stat_result:
-            is_t = (
-                dir_fd == sim_dir_fd or (sys.platform != "win32" and dir_fd is not None)
-            ) and str(path) == "settings.json"
-            if is_t and not st_8["swapped"]:
-                st_8["swapped"] = True
-                os.replace(swap_src_8, target_8)
-            return (
-                real_os_stat(str(d_8 / str(path)), follow_symlinks=follow_symlinks)
-                if (sys.platform == "win32" and dir_fd == sim_dir_fd)
-                else (real_os_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks) if dir_fd is not None
-                      else real_os_stat(path, follow_symlinks=follow_symlinks))
+        import win32con
+        import win32file
+
+        def _win_open_share_del(fpath: Path) -> int:
+            share_all = (
+                win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE | win32file.FILE_SHARE_DELETE
             )
-
-        def _unlink_8(path: Any, *, dir_fd: int | None = None) -> None:
-            if sys.platform == "win32" and dir_fd == sim_dir_fd:
-                real_os_unlink(str(d_8 / str(path)))
-                return
-            if dir_fd is not None:
-                real_os_unlink(path, dir_fd=dir_fd)
-                return
-            real_os_unlink(path)
-
-        def _fstat_8(fd: int) -> os.stat_result:
-            return real_os_stat(str(d_8)) if (sys.platform == "win32" and fd == sim_dir_fd) else real_os_fstat(fd)
-
-        monkeypatch.setattr(os, "stat", _stat_swap_8)
-        monkeypatch.setattr(os, "unlink", _unlink_8)
-        monkeypatch.setattr(os, "fstat", _fstat_8)
-        if sys.platform == "win32":
-            from superbrain.adapters.os.physical_fs import stat_physical_identity
-
-            monkeypatch.setattr(sp_mod, "USE_WIN32_HANDLES", False)
-            dp8 = stat_physical_identity(d_8)
-            assert dp8 is not None
-            pin_8 = PinnedScratchDir(
-                resolved_path=d_8, physical_id=dp8, initial_stat=d_8.lstat(), win_handle=None, posix_fd=sim_dir_fd
+            hf = win32file.CreateFile(
+                str(fpath),
+                win32con.GENERIC_READ | win32con.GENERIC_WRITE,
+                share_all,
+                None,
+                win32con.CREATE_NEW,
+                win32con.FILE_ATTRIBUTE_NORMAL,
+                None,
             )
-        else:
-            pin_8 = open_pinned_scratch_dir(d_8)
-        with contextlib.ExitStack() as stack:
-            if sys.platform != "win32":
-                stack.enter_context(pin_8)
-            # delete_regular_child with expected_physical_id MUST preserve replacement when swapped right before unlink,
-            # or under atomic POSIX swap custody contract must verify replacement preservation!
-            # Since swapped happened right after stat, verify either non-deletion OR pre-unlink detection preserves it.
-            assert pin_8.delete_regular_child("settings.json", expected_physical_id=orig_cid_8) is False
-        monkeypatch.undo()
-        assert st_8["swapped"] is True and target_8.read_bytes() == b"swapped-foreign-8"
-    finally:
-        monkeypatch.undo()
+            return int(msvcrt.open_osfhandle(int(hf.Detach()), os.O_RDWR | os.O_BINARY))
 
-    # 2) Spec §5.9 + _scratch_pin docstrings + POSIX mode 0o700 & exclusive lock custody check.
+        win_share_open_fn = _win_open_share_del
+
+    for swap_op in ("delete_regular", "purge_regular", "create_rollback"):
+        d_8 = (tmp_path / f"p1495_p8_swap_{swap_op}").resolve()
+        d_8.mkdir()
+        target_8 = d_8 / "settings.json"
+        swap_src_8 = d_8 / "other_swap_8.tmp"
+        swap_src_8.write_bytes(b"swapped-foreign-8")
+        orig_cid_8: PhysicalObjectId | None = None
+        if swap_op != "create_rollback":
+            target_8.write_bytes(b"owned-8")
+            ost_8 = real_os_stat(str(target_8))
+            orig_cid_8 = PhysicalObjectId(f"dev:{ost_8.st_dev}", f"ino:{ost_8.st_ino}", False, False)
+        sim_fds_8: set[int] = set()
+        st_8: dict[str, int] = {"stat_hits": 0, "swapped": 0, "written": 0}
+        target_stat_hit = 2 if swap_op == "purge_regular" else 1
+        try:
+            def _open_swap_8(
+                path: Any,
+                flags: int,
+                mode: int = 0o777,
+                *,
+                dir_fd: int | None = None,
+                _ro: Any = real_os_open,
+                _wso: Callable[[Path], int] | None = win_share_open_fn,
+                _d: Path = d_8,
+                _sfds: set[int] = sim_fds_8,
+            ) -> int:
+                if sys.platform == "win32" and dir_fd == sim_dir_fd:
+                    fd_val = _wso(_d / str(path)) if (_wso is not None and (flags & os.O_CREAT)) else int(
+                        _ro(str(_d / str(path)), flags, mode)
+                    )
+                    _sfds.add(fd_val)
+                    return fd_val
+                if dir_fd is not None:
+                    return int(_ro(path, flags, mode, dir_fd=dir_fd))
+                return int(_ro(path, flags, mode))
+
+            def _stat_swap_8(
+                path: Any,
+                *,
+                dir_fd: int | None = None,
+                follow_symlinks: bool = True,
+                _op: str = swap_op,
+                _hit: int = target_stat_hit,
+                _d: Path = d_8,
+                _src: Path = swap_src_8,
+                _tgt: Path = target_8,
+                _st: dict[str, int] = st_8,
+            ) -> os.stat_result:
+                is_t = (
+                    dir_fd == sim_dir_fd or (sys.platform != "win32" and dir_fd is not None)
+                ) and str(path) == "settings.json"
+                if is_t:
+                    _st["stat_hits"] += 1
+                    if _st["stat_hits"] == _hit and not _st["swapped"]:
+                        _st["swapped"] = 1
+                        if sys.platform == "win32" and _op == "create_rollback":
+                            _tgt.rename(_tgt.with_suffix(".away"))
+                            _src.rename(_tgt)
+                        else:
+                            os.replace(_src, _tgt)
+                return (
+                    real_os_stat(str(_d / str(path)), follow_symlinks=follow_symlinks)
+                    if (sys.platform == "win32" and dir_fd == sim_dir_fd)
+                    else (real_os_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks) if dir_fd is not None
+                          else real_os_stat(path, follow_symlinks=follow_symlinks))
+                )
+
+            def _write_swap_8(
+                fd: int,
+                data: Any,
+                *,
+                _op: str = swap_op,
+                _sfds: set[int] = sim_fds_8,
+                _st: dict[str, int] = st_8,
+            ) -> int:
+                n = real_os_write(fd, data)
+                if _op == "create_rollback" and (fd in _sfds or sys.platform != "win32"):
+                    _st["written"] = 1
+                    raise KeyboardInterrupt("ki during create_exclusive write")
+                return n
+
+            def _unlink_8(path: Any, *, dir_fd: int | None = None, _d: Path = d_8) -> None:
+                if sys.platform == "win32" and dir_fd == sim_dir_fd:
+                    real_os_unlink(str(_d / str(path)))
+                    return
+                if dir_fd is not None:
+                    real_os_unlink(path, dir_fd=dir_fd)
+                    return
+                real_os_unlink(path)
+
+            def _fstat_8(fd: int, *, _d: Path = d_8) -> os.stat_result:
+                return real_os_stat(str(_d)) if (sys.platform == "win32" and fd == sim_dir_fd) else real_os_fstat(fd)
+
+            monkeypatch.setattr(os, "open", _open_swap_8)
+            monkeypatch.setattr(os, "stat", _stat_swap_8)
+            monkeypatch.setattr(os, "write", _write_swap_8)
+            monkeypatch.setattr(os, "unlink", _unlink_8)
+            monkeypatch.setattr(os, "fstat", _fstat_8)
+            if sys.platform == "win32":
+                from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+                monkeypatch.setattr(sp_mod, "USE_WIN32_HANDLES", False)
+                dp8 = stat_physical_identity(d_8)
+                assert dp8 is not None
+                pin_8 = PinnedScratchDir(
+                    resolved_path=d_8, physical_id=dp8, initial_stat=d_8.lstat(), win_handle=None, posix_fd=sim_dir_fd
+                )
+            else:
+                pin_8 = open_pinned_scratch_dir(d_8)
+            with contextlib.ExitStack() as stack:
+                if sys.platform != "win32":
+                    stack.enter_context(pin_8)
+                if swap_op == "delete_regular":
+                    assert orig_cid_8 is not None
+                    assert pin_8.delete_regular_child("settings.json", expected_physical_id=orig_cid_8) is False
+                elif swap_op == "purge_regular":
+                    assert pin_8.purge_regular_child("settings.json") == "unsafe"
+                else:
+                    with pytest.raises(KeyboardInterrupt):
+                        pin_8.create_exclusive_regular_child("settings.json", b'{"owned":8}')
+            monkeypatch.undo()
+            assert st_8["swapped"] == 1 and target_8.read_bytes() == b"swapped-foreign-8"
+        finally:
+            monkeypatch.undo()
+
+    # 2) Production-path run-lock custody & mutual exclusion + Spec §5.9 / POSIX 0o700 checks.
+    lock_dir_8 = (tmp_path / "p1495_p8_runlock").resolve()
+    lock_dir_8.mkdir()
+    with open_pinned_scratch_dir(lock_dir_8) as pin_1, open_pinned_scratch_dir(lock_dir_8) as pin_2:
+        assert pin_1.acquire_run_lock() is True
+        assert pin_1.acquire_run_lock() is True
+        assert pin_2.acquire_run_lock() is False
+    with open_pinned_scratch_dir(lock_dir_8) as pin_3:
+        assert pin_3.acquire_run_lock() is True
+
     spec_path = (
         Path(__file__).resolve().parents[2]
         / "docs"
@@ -31971,7 +32114,7 @@ def _1495_part8_posix_swap_custody_and_spec59(
         assert cand_cust is not None
         assert stat.S_IMODE(cand_cust.stat().st_mode) == 0o700
         rv_mod.release_o9_stage_dir(cand_cust)
-    del rs_mod, real_os_open, real_os_close, BrainError
+    del rs_mod, real_os_close, BrainError
 
 
 def test_o9_stage_closes_1495_inconclusive_reclaim_retire_dir_excl_reuse_posix(
@@ -32013,3 +32156,583 @@ def test_o9_stage_closes_1495_inconclusive_reclaim_retire_dir_excl_reuse_posix(
     assert stage_rt(cand_ctrl, "settings.json", b'{"ok":1}') == cand_ctrl / "settings.json"
     rv_mod.release_o9_stage_dir(cand_ctrl)
     assert list(root_ctrl.iterdir()) == []
+
+
+def _1519_clear_all(rs_mod: Any, rs_reg: Any) -> None:
+    _1495_clear_all(rs_mod, rs_reg)
+    dod = vars(rs_reg).get("_PENDING_WIN32_DELETE_ON_DRAIN")
+    if isinstance(dod, set):
+        dod.clear()
+
+
+def _1519_hash_name(name: str) -> str:
+    return digest_bytes(os.fsencode(name)).removeprefix("sha256:")[:32]
+
+
+def _1519_part1_initial_inconclusive_dir_probes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_ops: Any,
+    rv_mod: Any,
+    stage_rt: Callable[[Path, str, bytes], Path | None],
+) -> None:
+    from superbrain.ports.os import PhysicalObjectId
+
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_CLEANUP"])
+    pending_tracked = cast(dict[str, dict[str, PhysicalObjectId]], vars(rs_reg)["_PENDING_WIN32_TRACKED_FILES"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_path_lstat = Path.lstat
+    real_path_exists = Path.exists
+    real_is_reparse = cast(Callable[[Path], bool], vars(rs_w32_ops)["is_reparse_or_symlink"])
+    real_is_valid_dir = cast(Callable[[Path], bool], vars(rs_w32_ops)["is_valid_non_symlink_dir"])
+
+    for mode_1 in ("reparse_lstat_err", "exists_lookup_err", "valid_dir_false", "genuine_symlink_ctrl"):
+        root_1 = (tmp_path / f"s1519_p1_{mode_1}").resolve()
+        root_1.mkdir()
+        cand_1 = rv_mod.prepare_exclusive_o9_stage_dir(root_1)
+        assert cand_1 is not None
+        assert stage_rt(cand_1, "settings.json", b'{"p1":1}') == cand_1 / "settings.json"
+        canon_1 = cand_1.resolve()
+        ckey_1 = real_norm(canon_1)
+        guard_1 = root_1 / f".foreign-{_1519_hash_name(cand_1.name)}.guard"
+        st_1: dict[str, int] = {"hit": 0}
+        try:
+            def _lstat_1(
+                self: Path, *, _m: str = mode_1, _c: Path = canon_1, _st: dict[str, int] = st_1
+            ) -> os.stat_result:
+                if self == _c and _m in {"reparse_lstat_err", "exists_lookup_err"}:
+                    _st["hit"] += 1
+                    raise OSError("transient lstat lookup error")
+                return real_path_lstat(self)
+
+            def _reparse_1(
+                p: Path, *, _m: str = mode_1, _c: Path = canon_1, _st: dict[str, int] = st_1
+            ) -> bool:
+                if _m == "genuine_symlink_ctrl" and p == _c:
+                    _st["hit"] += 1
+                    return True
+                return bool(real_is_reparse(p))
+
+            def _exists_1(
+                self: Path, *, _m: str = mode_1, _c: Path = canon_1, _st: dict[str, int] = st_1
+            ) -> bool:
+                if _m == "exists_lookup_err" and self == _c:
+                    _st["hit"] += 1
+                    return False
+                return real_path_exists(self)
+
+            def _valid_1(
+                p: Path, *, _m: str = mode_1, _c: Path = canon_1, _st: dict[str, int] = st_1
+            ) -> bool:
+                if _m == "valid_dir_false" and p == _c:
+                    _st["hit"] += 1
+                    return False
+                return bool(real_is_valid_dir(p))
+
+            monkeypatch.setattr(Path, "lstat", _lstat_1)
+            monkeypatch.setattr(rs_w32_ops, "is_reparse_or_symlink", _reparse_1)
+            monkeypatch.setattr(Path, "exists", _exists_1)
+            monkeypatch.setattr(rs_w32_ops, "is_valid_non_symlink_dir", _valid_1)
+            if mode_1 == "genuine_symlink_ctrl":
+                monkeypatch.setattr(Path, "lstat", real_path_lstat)
+            rv_mod.release_o9_stage_dir(cand_1)
+            monkeypatch.undo()
+            assert st_1["hit"] >= 1
+            if mode_1 == "genuine_symlink_ctrl":
+                assert guard_1.is_file() and ckey_1 not in pending_win32
+            else:
+                assert ckey_1 in pending_win32
+                assert "settings.json" in (pending_tracked.get(ckey_1) or {})
+                assert not guard_1.exists()
+                rv_mod.release_o9_stage_dir(cand_1)
+                assert ckey_1 not in pending_win32 and not cand_1.exists()
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+
+def _1519_part2_rollback_prepare_reclaim_before_pub_foreign(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_ops: Any,
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+    real_read_child = PinnedScratchDir.read_regular_child_verified
+    for pub_kind in ("explicit_pub_foreign", "disk_pub_foreign"):
+        for rec_kind in ("live_reclaim", "error_reclaim"):
+            for cand_present in (True, False):
+                root_2 = (tmp_path / f"s1519_p2_{pub_kind}_{rec_kind}_{int(cand_present)}").resolve()
+                root_2.mkdir()
+                cand_2 = root_2 / "res-1519-p2"
+                cand_2.mkdir()
+                rphys_2 = stat_physical_identity(root_2)
+                cphys_2 = stat_physical_identity(cand_2)
+                assert rphys_2 is not None and cphys_2 is not None
+                hname_2 = _1519_hash_name(cand_2.name)
+                pub_name_2 = f".stage-pub-{hname_2}.owner"
+                rec_name_2 = f".stage-reclaim-{hname_2}.owner"
+                (root_2 / pub_name_2).write_bytes(b"foreign-pub-bytes")
+                (root_2 / rec_name_2).write_bytes(
+                    f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{hname_2}\n".encode()
+                )
+                if not cand_present:
+                    cand_2.rmdir()
+                rec_calls_2: list[Path] = []
+                try:
+                    def _read_err_2(
+                        self: PinnedScratchDir,
+                        name: str,
+                        path: Path,
+                        *,
+                        _rk: str = rec_kind,
+                        _rn: str = rec_name_2,
+                    ) -> Any:
+                        if _rk == "error_reclaim" and name == _rn:
+                            raise OSError("unreadable reclaim marker")
+                        return real_read_child(self, name, path)
+
+                    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_err_2)
+                    with open_pinned_scratch_dir(root_2) as rpin_2:
+                        ok_2 = rs_w32_ops.rollback_win32_prepare_locked(
+                            rpin_2, cand_2, cphys_2, pub_name_2, None,
+                            use_2pc=True,
+                            open_pinned_fn=open_pinned_scratch_dir,
+                            revoke_pub_fn=lambda *_a, **_kw: True,
+                            delete_empty_fn=lambda *_a, **_kw: True,
+                            record_foreign_fn=lambda p, _rc=rec_calls_2, **_kw: (_rc.append(p) or True),
+                            pid_is_alive_fn=lambda p: p == 999923,
+                            pub_foreign=(pub_kind == "explicit_pub_foreign"),
+                        )
+                    monkeypatch.undo()
+                    assert ok_2 is False and rec_calls_2 == []
+                    assert (root_2 / rec_name_2).is_file()
+                    assert not (root_2 / f".foreign-{hname_2}.guard").exists()
+                finally:
+                    monkeypatch.undo()
+                    _1519_clear_all(rs_mod, rs_reg)
+
+
+def _1519_part3_marker_cleanup_errors_preserve_pending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_h: Any,
+    rs_w32_ops: Any,
+    rv_mod: Any,
+    sw_mod: Any,
+) -> None:
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_CLEANUP"])
+    real_norm = cast(Callable[[Path], str], vars(rs_reg)["_norm_stage_path"])
+    real_cleanup_marker = rs_w32_h._cleanup_matching_marker
+    real_cleanup_markers = rs_w32_ops._cleanup_stage_markers
+
+    # (3a) 2PC release outcome == "deleted" + scope cleanup "error" retains pending; retry clears; "foreign" aborts.
+    for mk_res in ("error", "foreign"):
+        root_3a = (tmp_path / f"s1519_p3a_{mk_res}").resolve()
+        root_3a.mkdir()
+        cand_3a = rv_mod.prepare_exclusive_o9_stage_dir(root_3a)
+        assert cand_3a is not None
+        ckey_3a = real_norm(cand_3a.resolve())
+        ename_3a = f".stage-empty-{_1519_hash_name(cand_3a.name)}.scope"
+        assert (root_3a / ename_3a).is_file()
+        hits_3a = [0]
+        try:
+            def _mk_3a(
+                rpin: Any, mname: str, entry_name: str, exp_phys: Any,
+                *, _en: str = ename_3a, _mr: str = mk_res, _h: list[int] = hits_3a,
+            ) -> str:
+                if mname == _en:
+                    _h[0] += 1
+                    return _mr
+                return str(real_cleanup_marker(rpin, mname, entry_name, exp_phys))
+
+            monkeypatch.setattr(rs_w32_h, "_cleanup_matching_marker", _mk_3a)
+            rv_mod.release_o9_stage_dir(cand_3a)
+            monkeypatch.undo()
+            assert hits_3a[0] >= 1 and not cand_3a.exists()
+            if mk_res == "error":
+                assert ckey_3a in pending_win32 and (root_3a / ename_3a).is_file()
+                rv_mod.release_o9_stage_dir(cand_3a)
+                assert ckey_3a not in pending_win32 and not (root_3a / ename_3a).exists()
+            else:
+                assert ckey_3a not in pending_win32
+                assert (root_3a / f".foreign-{_1519_hash_name(cand_3a.name)}.guard").is_file()
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+    # (3b) 2PC prepare rollback outcome == "deleted" + scope cleanup "error" -> False; "foreign" -> record_foreign.
+    for mk_res_3b in ("error", "foreign"):
+        root_3b = (tmp_path / f"s1519_p3b_{mk_res_3b}").resolve()
+        root_3b.mkdir()
+        cand_3b = root_3b / "res-1519-p3b"
+        cand_3b.mkdir()
+        rphys_3b = stat_physical_identity(root_3b)
+        cphys_3b = stat_physical_identity(cand_3b)
+        assert rphys_3b is not None and cphys_3b is not None
+        h3b = _1519_hash_name(cand_3b.name)
+        ename_3b = f".stage-empty-{h3b}.scope"
+        pub_name_3b = f".stage-pub-{h3b}.owner"
+        payload_3b = f"{os.getpid()}\n{cphys_3b.token()}\n{rphys_3b.token()}\n{h3b}\n".encode()
+        (root_3b / ename_3b).write_bytes(payload_3b)
+        (root_3b / pub_name_3b).write_bytes(payload_3b)
+        pub_cid_3b = stat_physical_identity(root_3b / pub_name_3b)
+        rec_3b: list[Path] = []
+        try:
+            def _mk_3b(
+                rpin: Any, mname: str, entry_name: str, exp_phys: Any,
+                *, _en: str = ename_3b, _mr: str = mk_res_3b,
+            ) -> str:
+                if mname == _en:
+                    return _mr
+                return str(real_cleanup_marker(rpin, mname, entry_name, exp_phys))
+
+            monkeypatch.setattr(rs_w32_h, "_cleanup_matching_marker", _mk_3b)
+            with open_pinned_scratch_dir(root_3b) as rpin_3b:
+                ok_3b = rs_w32_ops.rollback_win32_prepare_locked(
+                    rpin_3b, cand_3b, cphys_3b, pub_name_3b, pub_cid_3b,
+                    use_2pc=True,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    revoke_pub_fn=lambda *_a, **_kw: True,
+                    delete_empty_fn=lambda *_a, **_kw: True,
+                    record_foreign_fn=lambda p, _rc=rec_3b, **_kw: (_rc.append(p) or True),
+                    pid_is_alive_fn=lambda _p: False,
+                )
+            monkeypatch.undo()
+            if mk_res_3b == "error":
+                assert ok_3b is False and rec_3b == []
+            else:
+                assert rec_3b == [cand_3b]
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+    # (3c) Non-2PC release deleted_ok=True where _cleanup_stage_markers returns "error" -> pending stays.
+    for mk_res_3c in ("error", "foreign"):
+        root_3c = (tmp_path / f"s1519_p3c_{mk_res_3c}").resolve()
+        root_3c.mkdir()
+        cand_3c = rv_mod.prepare_exclusive_o9_stage_dir(root_3c)
+        assert cand_3c is not None
+        ckey_3c = real_norm(cand_3c.resolve())
+        ename_3c = f".stage-empty-{_1519_hash_name(cand_3c.name)}.scope"
+        try:
+            monkeypatch.setattr(sw_mod, "USE_WIN32_HANDLES", True)
+            monkeypatch.setattr(rs_mod, "_revoke_pub_owner_locked", lambda *_a, **_kw: True)
+            monkeypatch.setattr(rs_w32_ops, "_cleanup_stage_markers", lambda *_a, _mr=mk_res_3c, **_kw: _mr)
+            rv_mod.release_o9_stage_dir(cand_3c)
+            monkeypatch.undo()
+            if mk_res_3c == "error":
+                assert ckey_3c in pending_win32 and (root_3c / ename_3c).is_file()
+                rv_mod.release_o9_stage_dir(cand_3c)
+                assert ckey_3c not in pending_win32 and not (root_3c / ename_3c).exists()
+            else:
+                assert ckey_3c not in pending_win32
+                assert (root_3c / f".foreign-{_1519_hash_name(cand_3c.name)}.guard").is_file()
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+    # (3d) _cleanup_absent_win32_dir revocation branches (expected_pub_cid None & present) on marker "error".
+    for pub_known in (False, True):
+        root_3d = (tmp_path / f"s1519_p3d_{int(pub_known)}").resolve()
+        root_3d.mkdir()
+        cand_3d = rv_mod.prepare_exclusive_o9_stage_dir(root_3d)
+        assert cand_3d is not None
+        rphys_3d = stat_physical_identity(root_3d)
+        cphys_3d = stat_physical_identity(cand_3d)
+        assert rphys_3d is not None and cphys_3d is not None
+        ckey_3d = real_norm(cand_3d.resolve())
+        h3d = _1519_hash_name(cand_3d.name)
+        pub_name_3d = f".stage-pub-{h3d}.owner"
+        ename_3d = f".stage-empty-{h3d}.scope"
+        cand_3d.rmdir()
+        assert (root_3d / pub_name_3d).is_file() and (root_3d / ename_3d).is_file()
+        pentry_3d = pending_win32[ckey_3d]
+        if not pub_known:
+            pentry_3d = (pentry_3d[0], rphys_3d, cphys_3d, None, False)
+        try:
+            monkeypatch.setattr(rs_w32_ops, "_cleanup_stage_markers", lambda *_a, **_kw: "error")
+            with open_pinned_scratch_dir(root_3d) as rpin_3d:
+                rs_w32_ops.release_win32_stage_dir_locked(
+                    cand_3d.resolve(), ckey_3d, pentry_3d, pub_name_3d, frozenset(), pending_win32,
+                    use_2pc=True,
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                    delete_outcome_fn=vars(rs_mod)["_delete_pinned_stage_dir_outcome"],
+                    record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                    pid_is_alive_fn=lambda _p: False,
+                    pinned_root=rpin_3d,
+                )
+            monkeypatch.undo()
+            assert not (root_3d / pub_name_3d).exists() and (root_3d / ename_3d).is_file()
+            assert ckey_3d in pending_win32
+            rv_mod.release_o9_stage_dir(cand_3d)
+            assert ckey_3d not in pending_win32 and not (root_3d / ename_3d).exists()
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+    del real_cleanup_markers
+
+
+def _1519_part4_adhoc_queue_single_close_on_ki(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_c: Any,
+    o9w_mod: Any,
+    sw_mod: Any,
+) -> None:
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+    adhoc_q = cast(list[tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_ADHOC_UNLINKS"])
+    real_win_valid = sw_mod.win_handle_is_valid
+    real_win_close = sw_mod.win_close_handle
+
+    # (4a) _drain_pending_win32_adhoc_unlinks: KI closing dir_h after child resolved NEVER restores spent dir_h.
+    root_4a = (tmp_path / "s1519_p4a_drain_adhoc").resolve()
+    root_4a.mkdir()
+    cand_4a = (root_4a / "stage_4a").resolve()
+    cand_4a.mkdir()
+    dphys_4a = stat_physical_identity(cand_4a)
+    f_4a = cand_4a / "settings.json"
+    f_4a.write_bytes(b'{"a":4}')
+    fphys_4a = stat_physical_identity(f_4a)
+    assert dphys_4a is not None and fphys_4a is not None
+    dir_h_4a = int(o9w_mod.win_open_shared_dir_handle(cand_4a))
+    f_4a.unlink()
+    reused_4a: list[int] = []
+    close_calls_4a: list[int] = []
+    try:
+        def _spy_close_4a(h: int) -> None:
+            close_calls_4a.append(h)
+            if h == dir_h_4a and len(close_calls_4a) == 1:
+                real_win_close(h)
+                rh = int(o9w_mod.win_open_shared_dir_handle(cand_4a))
+                assert rh == h
+                reused_4a.append(rh)
+                raise KeyboardInterrupt("ki closing dir_h in _drain_pending_win32_adhoc_unlinks")
+            real_win_close(h)
+
+        adhoc_q.append((dir_h_4a, cand_4a, "settings.json", dphys_4a, fphys_4a))
+        monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_4a)
+        with pytest.raises(KeyboardInterrupt):
+            rs_w32_c._drain_pending_win32_adhoc_unlinks()
+        monkeypatch.undo()
+        assert close_calls_4a == [dir_h_4a] and len(reused_4a) == 1
+        assert adhoc_q == [] and real_win_valid(reused_4a[0])
+        rs_w32_c._drain_pending_win32_adhoc_unlinks()
+        assert real_win_valid(reused_4a[0])
+    finally:
+        monkeypatch.undo()
+        for hx in [dir_h_4a, *reused_4a]:
+            if real_win_valid(hx):
+                real_win_close(hx)
+        _1519_clear_all(rs_mod, rs_reg)
+
+    # (4b) _retire_in_place_adhoc_for_dir (dir_deleted=True/False, 2 matching items): KI closing h1/h2 drops spent!
+    for del_flag in (True, False):
+        for ki_idx in (0, 1):
+            root_4b = (tmp_path / f"s1519_p4b_{int(del_flag)}_{ki_idx}").resolve()
+            root_4b.mkdir()
+            cand_4b = (root_4b / "stage_4b").resolve()
+            cand_4b.mkdir()
+            dphys_4b = stat_physical_identity(cand_4b)
+            assert dphys_4b is not None
+            f1 = cand_4b / "empty_mcp.json"
+            f2 = cand_4b / "settings.json"
+            f1.write_bytes(b"{}")
+            f2.write_bytes(b'{"b":4}')
+            p1 = stat_physical_identity(f1)
+            p2 = stat_physical_identity(f2)
+            assert p1 is not None and p2 is not None
+            h1 = int(o9w_mod.win_open_shared_dir_handle(cand_4b))
+            h2 = int(o9w_mod.win_open_shared_dir_handle(cand_4b))
+            if not del_flag:
+                f1.unlink()
+                f2.unlink()
+            reused_4b: list[int] = []
+            closed_4b: list[int] = []
+            target_h = h1 if ki_idx == 0 else h2
+            try:
+                def _spy_close_4b(
+                    h: int,
+                    *,
+                    _th: int = target_h,
+                    _c: Path = cand_4b,
+                    _re: list[int] = reused_4b,
+                    _cl: list[int] = closed_4b,
+                ) -> None:
+                    _cl.append(h)
+                    if h == _th and len([x for x in _cl if x == _th]) == 1:
+                        real_win_close(h)
+                        rh = int(o9w_mod.win_open_shared_dir_handle(_c))
+                        _re.append(rh)
+                        raise KeyboardInterrupt("ki closing retired dir_h")
+                    real_win_close(h)
+
+                adhoc_q.extend([
+                    (h1, cand_4b, "empty_mcp.json", dphys_4b, p1),
+                    (h2, cand_4b, "settings.json", dphys_4b, p2),
+                ])
+                monkeypatch.setattr(sw_mod, "win_close_handle", _spy_close_4b)
+                with pytest.raises(KeyboardInterrupt):
+                    rs_w32_c._retire_in_place_adhoc_for_dir(dphys_4b, dir_deleted=del_flag)
+                monkeypatch.undo()
+                assert target_h not in {x[0] for x in adhoc_q}
+                if ki_idx == 1:
+                    assert h1 not in {x[0] for x in adhoc_q} and adhoc_q == []
+                if reused_4b and reused_4b[0] == target_h:
+                    assert real_win_valid(reused_4b[0])
+                    rs_w32_c._retire_in_place_adhoc_for_dir(dphys_4b, dir_deleted=del_flag)
+                    assert real_win_valid(reused_4b[0])
+            finally:
+                monkeypatch.undo()
+                for hx in [h1, h2, *reused_4b]:
+                    if real_win_valid(hx):
+                        real_win_close(hx)
+                _1519_clear_all(rs_mod, rs_reg)
+
+
+def _1519_part5_crt_rollback_unmarked_close_blocked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rs_mod: Any,
+    rs_reg: Any,
+    rs_w32_h: Any,
+    o9w_mod: Any,
+    sw_mod: Any,
+) -> None:
+    if sys.platform != "win32":
+        return
+    import msvcrt
+
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.core.errors import BrainError
+
+    pending_handles = cast(list[tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_HANDLES"])
+    pending_crt = cast(dict[int, int], vars(rs_reg)["_PENDING_WIN32_CRT_FDS"])
+    real_o9_nt = o9w_mod.nt_open_relative
+    real_o9_osf = o9w_mod.win_open_osfhandle
+    real_o9_mark = o9w_mod.win_mark_delete_on_close
+    real_os_write = os.write
+    real_os_fsync = os.fsync
+    real_os_close = os.close
+
+    for io_fault in ("write_err", "fsync_err"):
+        for mark_fault in ("false", "oserr"):
+            d_5 = (tmp_path / f"s1519_p5_{io_fault}_{mark_fault}").resolve()
+            d_5.mkdir()
+            st_5: dict[str, int] = {"h": 0, "fd": -1, "close_calls": 0, "mark_calls": 0}
+            try:
+                def _nt_5(dh: int, name: str, *, _st: dict[str, int] = st_5, **kw: Any) -> tuple[int, int]:
+                    s, h = real_o9_nt(dh, name, **kw)
+                    if s == 0 and h and name == "settings.json":
+                        _st["h"] = h
+                    return s, h
+
+                def _osf_5(h: int, flags: int, *, _st: dict[str, int] = st_5) -> int:
+                    fv = int(real_o9_osf(h, flags))
+                    if h == _st["h"]:
+                        _st["fd"] = fv
+                    return fv
+
+                def _write_5(
+                    fd: int, data: Any, *, _if: str = io_fault, _st: dict[str, int] = st_5
+                ) -> int:
+                    if _if == "write_err" and fd == _st["fd"]:
+                        real_os_write(fd, bytes(data)[:1])
+                        raise OSError("short os.write 1519-5")
+                    return real_os_write(fd, data)
+
+                def _fsync_5(fd: int, *, _if: str = io_fault, _st: dict[str, int] = st_5) -> None:
+                    if _if == "fsync_err" and fd == _st["fd"]:
+                        raise OSError("os.fsync err 1519-5")
+                    real_os_fsync(fd)
+
+                def _mark_5(
+                    h: int, *, _mf: str = mark_fault, _st: dict[str, int] = st_5
+                ) -> bool:
+                    if h == _st["h"]:
+                        _st["mark_calls"] += 1
+                        if _mf == "false":
+                            return False
+                        raise OSError("win_mark_delete_on_close fail 1519-5")
+                    return bool(real_o9_mark(h))
+
+                def _close_5(fd: int, *, _st: dict[str, int] = st_5) -> None:
+                    if fd == _st["fd"] and _st["fd"] >= 0:
+                        _st["close_calls"] += 1
+                    real_os_close(fd)
+
+                monkeypatch.setattr(o9w_mod, "nt_open_relative", _nt_5)
+                monkeypatch.setattr(o9w_mod, "win_open_osfhandle", _osf_5)
+                monkeypatch.setattr(os, "write", _write_5)
+                monkeypatch.setattr(os, "fsync", _fsync_5)
+                monkeypatch.setattr(o9w_mod, "win_mark_delete_on_close", _mark_5)
+                monkeypatch.setattr(sw_mod, "win_mark_delete_on_close", _mark_5)
+                monkeypatch.setattr(os, "close", _close_5)
+                with open_pinned_scratch_dir(d_5) as dpin_5:
+                    with pytest.raises(BrainError):
+                        dpin_5.create_exclusive_regular_child("settings.json", b'{"c5":1}')
+                # Still unmarked -> MUST NOT have called os.close(fd), retained (fd, h) cleanly!
+                assert st_5["mark_calls"] == 1 and st_5["close_calls"] == 0
+                assert st_5["h"] in pending_crt and st_5["h"] in {x[0] for x in pending_handles}
+                assert msvcrt.get_osfhandle(st_5["fd"]) == st_5["h"]
+                # Repeated transient mark failure during drain MUST NOT close fd early:
+                rs_w32_h._drain_pending_win32_handles()
+                assert st_5["mark_calls"] >= 2 and st_5["close_calls"] == 0
+                assert st_5["h"] in pending_crt and msvcrt.get_osfhandle(st_5["fd"]) == st_5["h"]
+                # Unpatch mark so drain marks delete-on-close, closes fd 1x, and unlinks settings.json:
+                monkeypatch.undo()
+                monkeypatch.setattr(os, "close", _close_5)
+                rs_w32_h._drain_pending_win32_handles()
+                monkeypatch.undo()
+                assert st_5["close_calls"] == 1 and st_5["h"] not in pending_crt
+                assert not sw_mod.win_handle_is_valid(st_5["h"])
+                assert not (d_5 / "settings.json").exists()
+            finally:
+                monkeypatch.undo()
+                if st_5["fd"] >= 0:
+                    try:
+                        if msvcrt.get_osfhandle(st_5["fd"]) == st_5["h"]:
+                            real_os_close(st_5["fd"])
+                    except OSError:
+                        pass
+                _1519_clear_all(rs_mod, rs_reg)
+
+
+def test_o9_stage_closes_1519_probe_reclaim_markers_adhoc_crt_and_posix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Close #1519-1..5: inconclusive dir probes, prepare reclaim priority, marker errors, adhoc KI, CRT mark."""
+    if sys.platform != "win32":
+        return
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_child as rs_w32_c
+    import superbrain.adapters.harness._receipt_stage_win32_handles as rs_w32_h
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    import superbrain.adapters.harness._scratch_win32 as sw_mod
+    import superbrain.adapters.os._o9_scratch_win32 as o9w_mod
+
+    stage_rt = cast(Callable[[Path, str, bytes], Path | None], vars(rv_mod)["stage_o9_runtime_file"])
+    _1519_part1_initial_inconclusive_dir_probes(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_ops, rv_mod, stage_rt)
+    _1519_part2_rollback_prepare_reclaim_before_pub_foreign(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_ops)
+    _1519_part3_marker_cleanup_errors_preserve_pending(
+        tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, rs_w32_ops, rv_mod, sw_mod
+    )
+    _1519_part4_adhoc_queue_single_close_on_ki(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_c, o9w_mod, sw_mod)
+    _1519_part5_crt_rollback_unmarked_close_blocked(tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_h, o9w_mod, sw_mod)
