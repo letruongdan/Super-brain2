@@ -384,7 +384,7 @@ if sys.platform == "win32":
                         if cur_h == child_h and not cur_mismatch:
                             with contextlib.suppress(OSError, BrainError):
                                 marked = bool(win_mark_delete_on_close(cur_h))
-                    if not cur_mismatch and not close_attempted:
+                    if not cur_mismatch and marked and not close_attempted:
                         try:
                             close_attempted = True
                             os.close(fd)
