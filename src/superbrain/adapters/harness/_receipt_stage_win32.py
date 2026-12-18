@@ -250,15 +250,20 @@ def reclaim_win32_stage_dir_2pc(
                 return ("alive", None, r_pid) if liveness == "alive" else ("foreign", None, None)
         return "valid", r_cid, r_pid
 
-    def _delete_reclaim_best_effort(*, only_created: bool) -> None:
+    def _delete_reclaim(*, only_created: bool) -> bool:
         nonlocal reclaim_cid, reclaim_created_by_us
         if reclaim_cid is None or (only_created and not reclaim_created_by_us):
-            return
+            return True
         try:
             if root_pin.delete_regular_child(reclaim_name, expected_physical_id=reclaim_cid):
                 reclaim_cid, reclaim_created_by_us = None, False
+                return True
         except (BrainError, OSError):
-            pass
+            return False
+        if not only_created and _inspect_reclaim_marker(check_liveness=False)[0] == "missing":
+            reclaim_cid, reclaim_created_by_us = None, False
+            return True
+        return False
 
     def _clear_pub_mark_on_handle(h: int) -> bool:
         nonlocal pub_mark_attempted
@@ -267,7 +272,7 @@ def reclaim_win32_stage_dir_2pc(
         pub_mark_attempted = False
         if on_pub_unmarked is not None:
             on_pub_unmarked()
-        _delete_reclaim_best_effort(only_created=True)
+        _delete_reclaim(only_created=True)
         return True
 
     def _try_clear_pub_mark() -> bool:
@@ -456,7 +461,7 @@ def reclaim_win32_stage_dir_2pc(
             pub_mark_attempted = True
             if not sw_mod.win_mark_delete_on_close(pub_h):
                 pub_mark_attempted = False
-                _delete_reclaim_best_effort(only_created=True)
+                _delete_reclaim(only_created=True)
                 return "transient_untouched"
 
         for ch, _, _, _ in opened_children:
@@ -500,8 +505,7 @@ def reclaim_win32_stage_dir_2pc(
                 _rollback_empty_dir_mark()
                 raise
             dir_deleted_ok = True
-            _delete_reclaim_best_effort(only_created=False)
-            return "deleted"
+            return "deleted" if _delete_reclaim(only_created=False) else "partial_failed"
 
         _commit_close_pub()
         children_close_entered = True
@@ -510,8 +514,7 @@ def reclaim_win32_stage_dir_2pc(
             return "partial_failed"
         if dir_pin.delete_empty_pinned_dir(entry, expected_physical_id=entry_phys):
             dir_deleted_ok = True
-            _delete_reclaim_best_effort(only_created=False)
-            return "deleted"
+            return "deleted" if _delete_reclaim(only_created=False) else "partial_failed"
         return "partial_failed"
 
     in_flight = False
@@ -551,8 +554,6 @@ def reclaim_win32_stage_dir_2pc(
                         try:
                             if not pub_close_entered and pub_h and pub_mark_attempted and not _try_clear_pub_mark():
                                 _commit_close_pub()
-                            elif not pub_close_entered and pub_h:
-                                pass
                         except (BrainError, OSError):
                             if not in_flight:
                                 raise
