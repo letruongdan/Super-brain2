@@ -420,6 +420,7 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             revoke_pub_fn=_revoke_pub_owner_locked, delete_outcome_fn=_delete_pinned_stage_dir_outcome,
             record_foreign_fn=_record_foreign_stage_path_locked, pid_is_alive_fn=pid_is_alive_os,
             safe_stat_fn=_safe_stat_dir_phys, delete_empty_fn=_delete_empty_stage_dir_for_rollback,
+            pending_cleanup=_PENDING_WIN32_CLEANUP,
         ):
             return
     sweep_orphan_win32_reclaim_markers_locked(

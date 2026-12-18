@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -423,3 +424,32 @@ def is_slot_unavailable_locked(
         )
     posix_key = (root_phys, leaf)
     return posix_key in _LIVE_O9_POSIX_ROOT_SLOTS or posix_key in _RELEASED_O9_POSIX_ROOT_SLOTS
+
+
+def _probe_stage_dir_status(
+    entry: Path, *, valid_dir_fn: Callable[[Path], bool], reparse_fn: Callable[[Path], bool],
+) -> Literal["dir", "absent", "foreign", "transient"]:
+    if not isinstance(entry, Path) or not entry.is_absolute() or ".." in entry.parts:
+        return "foreign"
+    for anc in (entry, *entry.parents):
+        if str(anc) == anc.anchor:
+            continue
+        try:
+            st = anc.lstat()
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "transient"
+        if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400) or not stat.S_ISDIR(st.st_mode):
+            return "foreign"
+    if reparse_fn(entry):
+        return "foreign"
+    try:
+        if entry.exists():
+            return "dir" if valid_dir_fn(entry) else "transient"
+        entry.lstat()
+        return "foreign" if reparse_fn(entry) else "transient"
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "transient"
