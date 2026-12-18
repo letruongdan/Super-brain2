@@ -21,6 +21,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _PENDING_WIN32_DELETE_ON_DRAIN,
     _PENDING_WIN32_HANDLES,
     _PENDING_WIN32_PRECLOSE_SET,
+    _classify_unsafe_child,
 )
 from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink, is_valid_non_symlink_dir
 from superbrain.core.errors import BrainError
@@ -303,7 +304,8 @@ def _inspect_owner_marker_child(
     if m_state in {"error", "missing"}:
         return ("error" if m_state == "error" else "missing"), None
     if m_state != "valid" or m_cid is None:
-        return "foreign", None
+        cls_u = _classify_unsafe_child(m_path, reparse_fn=is_reparse_or_symlink)
+        return ("error" if cls_u == "transient" else "foreign"), None
     try:
         read_cid, raw_bytes = root_pin.read_regular_child_verified(marker_name, m_path)
     except (BrainError, OSError):
@@ -573,8 +575,6 @@ def _stage_adhoc_win32_file_locked(
                 track_dir_h, canon_dir, filename, exp_dir, created_phys_box[0],
                 open_pinned_fn=open_pinned_fn, skip_in_place_delete=reclaim_failed[0],
             )
-
-
 def _foreign_unless_live_owner(
     root_pin: PinnedScratchDir, pub_name: str, entry_name: str, entry_phys: PhysicalObjectId,
     pid_is_alive_fn: Callable[[int], bool], *, ignore_own_pid: bool, on_foreign: Callable[[], bool],

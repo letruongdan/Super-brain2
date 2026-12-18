@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from superbrain.adapters.harness._receipt_stage_ops import (
     _norm_stage_path,
@@ -18,6 +19,9 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _unlink_pinned_child_if_matches_impl,
 )
 from superbrain.ports.os import PhysicalObjectId
+
+if TYPE_CHECKING:
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
 
 _STAGE_LOCK = threading.RLock()
 _LIVE_O9_STAGE_DIRS: set[Path] = set()
@@ -453,3 +457,80 @@ def _probe_stage_dir_status(
         return "absent"
     except OSError:
         return "transient"
+
+
+def _classify_unsafe_child(
+    child_path: Path, *, reparse_fn: Callable[[Path], bool],
+) -> Literal["foreign", "transient"]:
+    try:
+        st = child_path.lstat()
+    except FileNotFoundError:
+        return "foreign" if reparse_fn(child_path) else "transient"
+    except OSError:
+        return "transient"
+    if (
+        stat.S_ISLNK(st.st_mode)
+        or bool(getattr(st, "st_file_attributes", 0) & 0x400)
+        or not stat.S_ISREG(st.st_mode)
+        or reparse_fn(child_path)
+    ):
+        return "foreign"
+    return "transient"
+
+
+def _scan_allowed_regular_children(
+    dir_pin: PinnedScratchDir, allowed_names: frozenset[str],
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
+    *, reparse_fn: Callable[[Path], bool],
+) -> tuple[Literal["clean", "foreign", "transient"], list[str]]:
+    """Verify no pub markers exist and all children are allowlisted or tracked non-symlink regular files."""
+    for marker_name in (".prepublish", ".published"):
+        m_path = dir_pin.resolved_path / marker_name
+        m_state, _ = dir_pin.inspect_regular_child_identity(marker_name, m_path)
+        if m_state == "valid":
+            return "foreign", []
+        if m_state != "missing":
+            return _classify_unsafe_child(m_path, reparse_fn=reparse_fn), []
+    child_names: list[str] = []
+    with os.scandir(dir_pin.resolved_path) as it:
+        for child in it:
+            child_path = dir_pin.resolved_path / child.name
+            is_allowed = child.name in allowed_names or (
+                tracked_child_ids is not None and child.name in tracked_child_ids
+            )
+            if not is_allowed:
+                return "foreign", []
+            try:
+                cst = child_path.lstat()
+            except FileNotFoundError:
+                return "foreign", []
+            except OSError:
+                return "transient", []
+            if (
+                stat.S_ISLNK(cst.st_mode) or (getattr(cst, "st_file_attributes", 0) & 0x400)
+                or not stat.S_ISREG(cst.st_mode) or reparse_fn(child_path)
+                or child.is_symlink() or not child.is_file(follow_symlinks=False)
+            ):
+                return "foreign", []
+            child_names.append(child.name)
+    return "clean", child_names
+
+
+def _verify_scanned_children_pin(
+    dir_pin: PinnedScratchDir, child_names: list[str], allowed_names: frozenset[str],
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None, *, reparse_fn: Callable[[Path], bool],
+) -> tuple[Literal["clean", "foreign", "transient"], list[tuple[str, PhysicalObjectId]]]:
+    identities: list[tuple[str, PhysicalObjectId]] = []
+    for cname in child_names:
+        child_path = dir_pin.resolved_path / cname
+        cs, c_phys = dir_pin.inspect_regular_child_identity(cname, child_path)
+        if cs != "valid" or c_phys is None:
+            st_cls = _classify_unsafe_child(child_path, reparse_fn=reparse_fn) if cs == "unsafe" else "foreign"
+            return st_cls, []
+        if tracked_child_ids is not None and cname in tracked_child_ids:
+            if tracked_child_ids[cname] != c_phys:
+                return "foreign", []
+        elif cname not in allowed_names:
+            return "foreign", []
+        identities.append((cname, c_phys))
+    return "clean", identities

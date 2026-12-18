@@ -9,7 +9,12 @@ from typing import Any, Literal
 
 import superbrain.adapters.harness._scratch_win32 as sw_mod
 from superbrain.adapters.harness._receipt_stage_ops import _entry_name_hash, _OpenPinnedFn, _parse_valid_pub_owner_bytes
-from superbrain.adapters.harness._receipt_stage_registry import _probe_stage_dir_status
+from superbrain.adapters.harness._receipt_stage_registry import (
+    _classify_unsafe_child,
+    _probe_stage_dir_status,
+    _scan_allowed_regular_children,
+    _verify_scanned_children_pin,
+)
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _close_committed_children,
     _close_remaining_handles,
@@ -36,52 +41,6 @@ from superbrain.ports.os import PhysicalObjectId
 Win32ReclaimOutcome = Literal["deleted", "foreign_untouched", "transient_untouched", "partial_failed", "alive_owner"]
 
 
-def _scan_allowed_regular_children(
-    dir_pin: PinnedScratchDir, allowed_names: frozenset[str],
-    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
-) -> list[str] | None:
-    """Verify no pub markers exist and all children are allowlisted or tracked non-symlink regular files."""
-    prepub_state, _ = dir_pin.inspect_regular_child_identity(".prepublish", dir_pin.resolved_path / ".prepublish")
-    pub_marker_state, _ = dir_pin.inspect_regular_child_identity(".published", dir_pin.resolved_path / ".published")
-    if prepub_state != "missing" or pub_marker_state != "missing":
-        return None
-    child_names: list[str] = []
-    with os.scandir(dir_pin.resolved_path) as it:
-        for child in it:
-            child_path = dir_pin.resolved_path / child.name
-            is_allowed = child.name in allowed_names or (
-                tracked_child_ids is not None and child.name in tracked_child_ids
-            )
-            if (
-                not is_allowed or is_reparse_or_symlink(child_path)
-                or child.is_symlink() or not child.is_file(follow_symlinks=False)
-            ):
-                return None
-            child_names.append(child.name)
-    return child_names
-
-
-def _verify_scanned_children_pin(
-    dir_pin: PinnedScratchDir, child_names: list[str], allowed_names: frozenset[str],
-    tracked_child_ids: Mapping[str, PhysicalObjectId] | None,
-) -> tuple[Literal["clean", "foreign", "transient"], list[tuple[str, PhysicalObjectId]]]:
-    identities: list[tuple[str, PhysicalObjectId]] = []
-    for cname in child_names:
-        child_path = dir_pin.resolved_path / cname
-        cs, c_phys = dir_pin.inspect_regular_child_identity(cname, child_path)
-        if cs != "valid" or c_phys is None:
-            if cs == "unsafe" and not is_reparse_or_symlink(child_path):
-                return "transient", []
-            return "foreign", []
-        if tracked_child_ids is not None and cname in tracked_child_ids:
-            if tracked_child_ids[cname] != c_phys:
-                return "foreign", []
-        elif cname not in allowed_names:
-            return "foreign", []
-        identities.append((cname, c_phys))
-    return "clean", identities
-
-
 def _inspect_clean_stage_dir_pin(
     root_pin: PinnedScratchDir, dir_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId,
     allowed_names: frozenset[str], tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
@@ -92,10 +51,56 @@ def _inspect_clean_stage_dir_pin(
         or not root_pin.verify_path_matches(entry.parent)
     ):
         return "foreign", []
-    names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
-    if names is None:
-        return "foreign", []
-    return _verify_scanned_children_pin(dir_pin, names, allowed_names, tracked_child_ids)
+    scan_status, names = _scan_allowed_regular_children(
+        dir_pin, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
+    )
+    if scan_status != "clean":
+        return scan_status, []
+    return _verify_scanned_children_pin(
+        dir_pin, names, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
+    )
+
+
+def _classify_clean_win32_stage_dir(
+    entry: Path, expected_phys: PhysicalObjectId, allowed_names: frozenset[str], *,
+    open_pinned_fn: _OpenPinnedFn = open_pinned_scratch_dir,
+    safe_stat_fn: Callable[[Path], PhysicalObjectId | None] | None = None,
+    tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
+) -> Literal["clean", "absent", "foreign", "transient"]:
+    stat_fn = safe_stat_fn or _safe_stat
+    probe = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
+    if probe in {"transient", "absent"}:
+        return probe
+    if probe != "dir":
+        return "foreign"
+    cur_phys = stat_fn(entry)
+    if cur_phys is None:
+        return "transient"
+    if cur_phys != expected_phys:
+        return "foreign"
+    try:
+        with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
+            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
+                return "foreign"
+            scan_st, child_names = _scan_allowed_regular_children(
+                dir_pin, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
+            )
+            if scan_st != "clean":
+                return scan_st
+            to_verify = [
+                name for name in child_names
+                if name not in allowed_names or (tracked_child_ids is not None and name in tracked_child_ids)
+            ]
+            if not to_verify:
+                return "clean"
+            return _verify_scanned_children_pin(
+                dir_pin, to_verify, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
+            )[0]
+    except FileNotFoundError:
+        return "absent"
+    except (BrainError, OSError):
+        p2 = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
+        return "absent" if p2 == "absent" else "transient"
 
 
 def is_clean_win32_stage_dir(
@@ -105,34 +110,11 @@ def is_clean_win32_stage_dir(
     tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
 ) -> bool | None:
     """Return True if clean allowlisted/tracked-only, False if foreign, or None on transient failure."""
-    stat_fn = safe_stat_fn or _safe_stat
-    probe = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
-    if probe == "transient":
-        return None
-    if probe != "dir":
-        return False
-    cur_phys = stat_fn(entry)
-    if cur_phys is None:
-        return None
-    if cur_phys != expected_phys:
-        return False
-    try:
-        with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
-            if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
-                return False
-            child_names = _scan_allowed_regular_children(dir_pin, allowed_names, tracked_child_ids)
-            if child_names is None:
-                return False
-            to_verify = [
-                name for name in child_names
-                if name not in allowed_names or (tracked_child_ids is not None and name in tracked_child_ids)
-            ]
-            if not to_verify:
-                return True
-            v_status, _ = _verify_scanned_children_pin(dir_pin, to_verify, allowed_names, tracked_child_ids)
-            return True if v_status == "clean" else (None if v_status == "transient" else False)
-    except (BrainError, OSError):
-        return None
+    res = _classify_clean_win32_stage_dir(
+        entry, expected_phys, allowed_names, open_pinned_fn=open_pinned_fn,
+        safe_stat_fn=safe_stat_fn, tracked_child_ids=tracked_child_ids,
+    )
+    return True if res == "clean" else (None if res == "transient" else False)
 
 
 def _safe_stat(path: Path) -> PhysicalObjectId | None:
@@ -146,8 +128,7 @@ def _clear_marks(handles: list[int]) -> bool:
     all_cleared = True
     for h in handles:
         try:
-            if not sw_mod.win_clear_delete_on_close(h):
-                all_cleared = False
+            all_cleared = all_cleared and bool(sw_mod.win_clear_delete_on_close(h))
         except (BrainError, OSError):
             all_cleared = False
     return all_cleared
@@ -240,6 +221,11 @@ def reclaim_win32_stage_dir_2pc(
         if r_state == "missing":
             return "missing", None, None
         if r_state != "valid" or r_cid is None:
+            if (
+                r_state == "unsafe"
+                and _classify_unsafe_child(reclaim_path, reparse_fn=is_reparse_or_symlink) == "transient"
+            ):
+                return "error", None, None
             return "foreign", None, None
         try:
             read_cid, raw_bytes = root_pin.read_regular_child_verified(reclaim_name, reclaim_path)
