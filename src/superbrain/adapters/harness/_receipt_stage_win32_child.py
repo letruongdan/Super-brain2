@@ -161,6 +161,7 @@ def _rollback_or_queue_adhoc(
     track_dir_h: int, canon_dir: Path, filename: str,
     expected_dir_phys: PhysicalObjectId | None, staged_phys: PhysicalObjectId,
     *, open_pinned_fn: _OpenPinnedFn, skip_in_place_delete: bool = False,
+    on_resolved: Callable[[], None] | None = None,
 ) -> None:
     """Try identity-bound ad-hoc unlink via ``canon_dir`` or ``track_dir_h``; retain retry record if unresolved."""
     resolved = False
@@ -192,6 +193,8 @@ def _rollback_or_queue_adhoc(
             resolved = _unlink_via_track_dir_handle(track_dir_h, canon_dir, filename, expected_dir_phys, staged_phys)
     finally:
         if resolved:
+            if on_resolved is not None:
+                on_resolved()
             if track_dir_h > 0:
                 hw32_mod._close_handle_if_matched(track_dir_h, canon_dir, expected_dir_phys)
         else:
@@ -217,13 +220,19 @@ def _drain_pending_win32_adhoc_unlinks(
     try:
         while idx < len(snapshot):
             h, cdir, fname, exp_dir, staged_phys = snapshot[idx]
+            idx += 1
             before = len(_PENDING_WIN32_ADHOC_UNLINKS)
-            _rollback_or_queue_adhoc(h, cdir, fname, exp_dir, staged_phys, open_pinned_fn=open_pinned_fn)
+            def _on_resolved(
+                c: Path = cdir, f: str = fname, sp: PhysicalObjectId = staged_phys
+            ) -> None:
+                _clear_resolved_tracked_entry(c, f, sp)
+
+            _rollback_or_queue_adhoc(
+                h, cdir, fname, exp_dir, staged_phys, open_pinned_fn=open_pinned_fn,
+                on_resolved=_on_resolved,
+            )
             if len(_PENDING_WIN32_ADHOC_UNLINKS) > before:
                 remaining.append(_PENDING_WIN32_ADHOC_UNLINKS.pop())
-            else:
-                _clear_resolved_tracked_entry(cdir, fname, staged_phys)
-            idx += 1
     finally:
         if idx < len(snapshot):
             remaining.extend(snapshot[idx:])
@@ -276,11 +285,19 @@ def _dir_confirmed_absent_or_replaced(
 
 
 def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId, *, dir_deleted: bool = False) -> bool:
+    snapshot = list(_PENDING_WIN32_ADHOC_UNLINKS)
+    _PENDING_WIN32_ADHOC_UNLINKS.clear()
     remaining: list[tuple[int, Path, str, PhysicalObjectId | None, PhysicalObjectId]] = []
     all_retired = True
-    for item in _PENDING_WIN32_ADHOC_UNLINKS:
-        h, cdir, fname, exp_dir, staged_phys = item
-        if exp_dir == expected_phys:
+    idx = 0
+    try:
+        while idx < len(snapshot):
+            item = snapshot[idx]
+            idx += 1
+            h, cdir, fname, exp_dir, staged_phys = item
+            if exp_dir != expected_phys:
+                remaining.append(item)
+                continue
             retire = dir_deleted
             if not retire:
                 try:
@@ -305,9 +322,12 @@ def _retire_in_place_adhoc_for_dir(expected_phys: PhysicalObjectId, *, dir_delet
             else:
                 all_retired = False
                 remaining.append(item)
-        else:
-            remaining.append(item)
-    _PENDING_WIN32_ADHOC_UNLINKS[:] = remaining
+    finally:
+        if idx < len(snapshot):
+            remaining.extend(snapshot[idx:])
+        for item in remaining:
+            if item not in _PENDING_WIN32_ADHOC_UNLINKS:
+                _PENDING_WIN32_ADHOC_UNLINKS.append(item)
     return all_retired
 
 
@@ -557,7 +577,11 @@ def _release_win32_non_2pc_locked(
         with _scoped_stage_tracked_children(expected_phys, scope_tracked_ids):
             deleted_ok = delete_outcome_fn(canon_dir, expected_phys) == "deleted"
     if deleted_ok:
-        cleanup_markers_fn(root_pin, canon_dir.name, expected_phys)
+        rc_st = cleanup_markers_fn(root_pin, canon_dir.name, expected_phys)
+        if rc_st == "error":
+            return True
+        if rc_st == "foreign":
+            return abort_foreign_fn(root_pin)
         pop_pending_fn()
         return True
     return abort_foreign_fn(root_pin) if is_clean_false_fn(
