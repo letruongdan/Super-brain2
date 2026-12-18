@@ -34537,44 +34537,54 @@ def _1582_part2_disappear_mid_partial_failed_recovery(
             pub_cid_2 = stat_physical_identity(root_2 / pub_name_2)
             assert pub_cid_2 is not None
             try:
-                if case_kind == "markers_live_other":
+                if case_kind == "markers_live_other" and caller == "prune":
                     (root_2 / pub_name_2).unlink()
                     with open_pinned_scratch_dir(root_2) as rpin_2:
                         rpin_2.create_exclusive_regular_child(
                             pub_name_2,
                             f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{h2}\n".encode(),
                         )
-                        if caller != "rollback":
-                            rpin_2.create_exclusive_regular_child(
-                                rname_2,
-                                f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{h2}\n".encode(),
-                            )
+                        rpin_2.create_exclusive_regular_child(
+                            rname_2,
+                            f"999923\n{cphys_2.token()}\n{rphys_2.token()}\n{h2}\n".encode(),
+                        )
                 elif case_kind == "markers_absent" and caller != "rollback":
                     (root_2 / pub_name_2).unlink()
 
                 _1540_clear_live_move_pending(rs_reg, cand_2, rphys_2, cphys_2, None).clear()
-                hook_state = {"after_partial_classify": False, "unlinked": False}
+                hook_state = {"in_partial": False, "after_partial_classify": False, "unlinked": False}
 
                 def _partial_fail_2(
                     *_a: Any,
                     _r: Path = root_2,
                     _pub: Path = root_2 / pub_name_2,
+                    _pn: str = pub_name_2,
                     _rn: str = rname_2,
                     _cp: Any = cphys_2,
                     _rp: Any = rphys_2,
                     _h: str = h2,
                     _ck: str = case_kind,
                     _cal: str = caller,
+                    _hs: dict[str, bool] = hook_state,
                     **_kw: Any,
                 ) -> str:
+                    _hs["in_partial"] = True
                     if _ck == "markers_absent" and _cal == "rollback" and _pub.exists():
                         _pub.unlink()
-                    elif _ck == "markers_live_other" and _cal == "rollback" and not (_r / _rn).exists():
+                    elif _ck == "markers_live_other" and _cal in {"release", "rollback"}:
+                        if _cal == "release" and _pub.exists():
+                            _pub.unlink()
                         with open_pinned_scratch_dir(_r) as rpin_tmp:
-                            rpin_tmp.create_exclusive_regular_child(
-                                _rn,
-                                f"999923\n{_cp.token()}\n{_rp.token()}\n{_h}\n".encode(),
-                            )
+                            if not _pub.exists():
+                                rpin_tmp.create_exclusive_regular_child(
+                                    _pn,
+                                    f"999923\n{_cp.token()}\n{_rp.token()}\n{_h}\n".encode(),
+                                )
+                            if not (_r / _rn).exists():
+                                rpin_tmp.create_exclusive_regular_child(
+                                    _rn,
+                                    f"999923\n{_cp.token()}\n{_rp.token()}\n{_h}\n".encode(),
+                                )
                     return "partial_failed"
 
                 def _classify_spy_2(
@@ -34586,7 +34596,7 @@ def _1582_part2_disappear_mid_partial_failed_recovery(
                     _hs: dict[str, bool] = hook_state,
                 ) -> Any:
                     res = real_classify(canon_dir, expected_phys, safe_stat_fn)
-                    if canon_dir == _c.resolve() and res == "present":
+                    if _hs["in_partial"] and canon_dir == _c.resolve() and res == "present":
                         _hs["after_partial_classify"] = True
                     return res
 
