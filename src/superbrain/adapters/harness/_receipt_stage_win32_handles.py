@@ -573,3 +573,26 @@ def _stage_adhoc_win32_file_locked(
                 track_dir_h, canon_dir, filename, exp_dir, created_phys_box[0],
                 open_pinned_fn=open_pinned_fn, skip_in_place_delete=reclaim_failed[0],
             )
+
+
+def _foreign_unless_live_owner(
+    root_pin: PinnedScratchDir, pub_name: str, entry_name: str, entry_phys: PhysicalObjectId,
+    pid_is_alive_fn: Callable[[int], bool], *, ignore_own_pid: bool, on_foreign: Callable[[], bool],
+) -> bool:
+    return _owner_markers_defer_foreign(
+        root_pin, pub_name, entry_name, entry_phys, pid_is_alive_fn, ignore_own_pid=ignore_own_pid
+    ) or on_foreign()
+
+
+def _inspect_matching_reclaim_marker(
+    root_pin: PinnedScratchDir, entry_name: str, expected_phys: PhysicalObjectId,
+    *, pid_is_alive_fn: Callable[[int], bool] | None = None, ignore_own_pid: bool = True,
+) -> tuple[Literal["valid", "missing", "error", "foreign", "alive"], PhysicalObjectId | None]:
+    return _inspect_owner_marker_child(
+        root_pin, _reclaim_owner_marker_name(entry_name), entry_name, expected_phys,
+        pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=ignore_own_pid,
+    )
+
+
+def _cleanup_empty_scope(root_pin: PinnedScratchDir, entry_name: str, expected_phys: PhysicalObjectId) -> str:
+    return _cleanup_matching_marker(root_pin, _empty_scope_marker_name(entry_name), entry_name, expected_phys)

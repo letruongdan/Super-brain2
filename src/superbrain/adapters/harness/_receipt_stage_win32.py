@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 import superbrain.adapters.harness._scratch_win32 as sw_mod
 from superbrain.adapters.harness._receipt_stage_ops import _entry_name_hash, _OpenPinnedFn, _parse_valid_pub_owner_bytes
+from superbrain.adapters.harness._receipt_stage_registry import _probe_stage_dir_status
 from superbrain.adapters.harness._receipt_stage_win32_handles import (
     _close_committed_children,
     _close_remaining_handles,
@@ -105,16 +106,16 @@ def is_clean_win32_stage_dir(
 ) -> bool | None:
     """Return True if clean allowlisted/tracked-only, False if foreign, or None on transient failure."""
     stat_fn = safe_stat_fn or _safe_stat
-    if is_reparse_or_symlink(entry):
+    probe = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
+    if probe == "transient":
+        return None
+    if probe != "dir":
         return False
     cur_phys = stat_fn(entry)
-    if (
-        not entry.exists() or not is_valid_non_symlink_dir(entry)
-        or (cur_phys is not None and cur_phys != expected_phys)
-    ):
-        return False
     if cur_phys is None:
         return None
+    if cur_phys != expected_phys:
+        return False
     try:
         with open_pinned_fn(entry, allow_owner_delete=True) as dir_pin:
             if dir_pin.physical_id != expected_phys or not dir_pin.verify_path_matches(entry):
