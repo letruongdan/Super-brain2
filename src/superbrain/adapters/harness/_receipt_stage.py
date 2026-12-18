@@ -57,6 +57,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _drop_win32_live_registration_locked,
     _has_exact_live_path,
     _lookup_stage_dir_locked,
+    _probe_stage_dir_status,
     _resolve_release_target_locked,
     _rollback_posix_registration_locked,
     _rollback_win32_registration_locked,
@@ -403,14 +404,21 @@ def _prune_with_root_pin_locked(stage_root: Path, root_pin: PinnedScratchDir) ->
             or _is_protected_foreign_stage_path_locked(entry, root_pin=root_pin)
         ):
             continue
-        if is_reparse_or_symlink(entry):
+        probe = _probe_stage_dir_status(
+            entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink
+        )
+        if probe == "transient" or (probe == "absent" and not is_reparse_or_symlink(entry)):
+            continue
+        if probe in {"absent", "foreign"}:
+            if probe == "foreign" and not is_reparse_or_symlink(entry) and not entry.is_dir():
+                continue
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue
-        if not entry.is_dir():
-            continue
         entry_phys = _safe_stat_dir_phys(entry)
-        if entry_phys is None or entry_phys.is_link or not entry_phys.is_dir:
+        if entry_phys is None:
+            continue
+        if entry_phys.is_link or not entry_phys.is_dir:
             if not _record_foreign_stage_path_locked(entry, root_pin=root_pin):
                 return
             continue

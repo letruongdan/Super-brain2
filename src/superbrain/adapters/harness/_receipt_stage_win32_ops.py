@@ -274,23 +274,23 @@ def release_win32_stage_dir_locked(
     except (BrainError, OSError):
         return True
 def _record_prune_pending(
-    pending_cleanup: dict[str, _PendingEntry] | None, root_pin: PinnedScratchDir, entry: Path,
-    entry_phys: PhysicalObjectId,
+    pending_cleanup: dict[str, _PendingEntry] | None, root_pin: PinnedScratchDir,
+    entry: Path, entry_phys: PhysicalObjectId,
 ) -> bool:
     if pending_cleanup is None:
         return False
-    canon_entry = entry.resolve()
+    canon_entry = root_pin.resolved_path / entry.name
     pending_cleanup[_norm_stage_path(canon_entry)] = (canon_entry, root_pin.physical_id, entry_phys, None, True)
     return True
 
 
 def prune_win32_entry_locked(
-    root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str, allowed_names: frozenset[str],
-    *, use_2pc: bool, inspect_owner_fn: Callable[..., tuple[bool, PhysicalObjectId | None] | None],
-    open_pinned_fn: _OpenPinnedFn, revoke_pub_fn: Callable[..., bool],
-    delete_outcome_fn: Callable[[Path, PhysicalObjectId], StageDeleteOutcome], record_foreign_fn: Callable[..., bool],
-    pid_is_alive_fn: Callable[[int], bool], safe_stat_fn: _StatFn = _safe_stat,
-    delete_empty_fn: Callable[[Path, PhysicalObjectId], bool] | None = None,
+    root_pin: PinnedScratchDir, entry: Path, entry_phys: PhysicalObjectId, pub_name: str,
+    allowed_names: frozenset[str], *, use_2pc: bool,
+    inspect_owner_fn: Callable[..., tuple[bool, PhysicalObjectId | None] | None], open_pinned_fn: _OpenPinnedFn,
+    revoke_pub_fn: Callable[..., bool], delete_outcome_fn: Callable[[Path, PhysicalObjectId], StageDeleteOutcome],
+    record_foreign_fn: Callable[..., bool], pid_is_alive_fn: Callable[[int], bool],
+    safe_stat_fn: _StatFn = _safe_stat, delete_empty_fn: Callable[[Path, PhysicalObjectId], bool] | None = None,
     pending_cleanup: dict[str, _PendingEntry] | None = None,
 ) -> bool:
     """Prune one Win32 stale dir via 2PC or verified hooks; return False to halt scan on guard/marker error."""
@@ -307,10 +307,8 @@ def prune_win32_entry_locked(
 
     e_name = hw._empty_scope_marker_name(entry.name)
     e_status, _ = hw._inspect_owner_marker_child(root_pin, e_name, entry.name, entry_phys)
-    if e_status == "error":
-        return True
-    if e_status == "foreign":
-        return _guard_foreign()
+    if e_status in {"error", "foreign"}:
+        return True if e_status == "error" else _guard_foreign()
     effective_allowed = frozenset() if e_status == "valid" else allowed_names
     if use_2pc:
         outcome = reclaim_win32_stage_dir_2pc(
@@ -339,10 +337,12 @@ def prune_win32_entry_locked(
             rec_st, _ = hw._inspect_matching_reclaim_marker(
                 root_pin, entry.name, entry_phys, pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=False
             )
-            if pub_st == "foreign" or rec_st == "foreign" or (
-                pub_st not in {"valid", "error", "alive"} and rec_st not in {"valid", "error", "alive"}
-            ):
+            if pub_st == "foreign" or rec_st == "foreign":
                 return _guard_foreign()
+            if pub_st == "alive" or rec_st == "alive":
+                return True
+            if pub_st == "missing" and rec_st == "missing":
+                return _post_delete_markers()
             if rec_st == "valid" and hw._cleanup_empty_scope(root_pin, entry.name, entry_phys) == "foreign":
                 return _guard_foreign()
             return _record_prune_pending(pending_cleanup, root_pin, entry, entry_phys)
@@ -375,18 +375,14 @@ def prune_win32_entry_locked(
         if r_status == "valid" and r_cid is not None:
             used_reclaim = True
         dir_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)
-        if dir_cls == "inconclusive":
-            return True
         if (
             dir_cls != "present"
             or not revoke_pub_fn(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=False)
         ):
-            return _guard_foreign()
+            return True if dir_cls == "inconclusive" else _guard_foreign()
     dir_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)
-    if dir_cls == "inconclusive":
-        return True
     if dir_cls != "present":
-        return _guard_foreign()
+        return True if dir_cls == "inconclusive" else _guard_foreign()
     if effective_allowed == frozenset() and delete_empty_fn is not None:
         if not delete_empty_fn(entry, entry_phys):
             d_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)

@@ -184,11 +184,16 @@ def reclaim_win32_stage_dir_2pc(
     stat_fn = safe_stat_fn or _safe_stat
     if not sw_mod.USE_WIN32_HANDLES or root_pin._win_handle is None:
         return "transient_untouched"
-    if is_reparse_or_symlink(entry):
+    probe = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
+    if probe in {"transient", "absent"}:
+        return "transient_untouched"
+    if probe != "dir":
         return "foreign_untouched"
-    if not is_valid_non_symlink_dir(entry):
-        cur_phys = stat_fn(entry)
-        return "foreign_untouched" if (entry.exists() or cur_phys is not None) else "transient_untouched"
+    cur_probe_phys = stat_fn(entry)
+    if cur_probe_phys is None:
+        return "transient_untouched"
+    if cur_probe_phys != entry_phys:
+        return "foreign_untouched"
     opened_children: list[tuple[int, Path, PhysicalObjectId | None, bool]] = []
     marked_child_handles: list[int] = []
     children_close_entered = pub_mark_attempted = pub_close_entered = pub_committed = False
