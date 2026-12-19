@@ -707,3 +707,31 @@ removed by cleanup, and that the next build rebuilds the exact `("repo_xy_batch"
 | 11 | holds |
 
 Round-6 verification (Python 3.14.3): same SP4 set, 923 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 7 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r7-review.md`, 1 finding)
+
+Codex closed SW9-R6-1's guard coverage. It found no other P1/P2/P3 in the whole swarm-9 scope within
+the limits accepted in rounds 3 and 6.
+
+## SW9-R7-1 (P3): refused-clone test did not prove lease release or root removal
+
+**Fix.** The test records the actual `WriterLease` (through `acquire_writer`) and the clone root
+(through `make_trusted_test_dir`) used by the refused clone. It asserts that the lease is not held
+and has no open handles, that the root is still tracked before cleanup, and that after cleanup it
+is physically gone and removed from `_CREATED_DIRS` and `_CREATED_DIR_IDS`. This corrects the round-6
+note, which claimed root removal was verified when it was not.
+**Invariant.** A failed operation releases what it acquired, and its test checks each release independently.
+**Evidence.** In a separate checkout of `38895112`, each mutant was applied in turn:
+- unmodified code: the test passes;
+- `lease.release()` removed: the test fails;
+- per-test root removal disabled: the test fails with "cleanup left the refused clone's root behind".
+
+| Lens | Status |
+|---|---|
+| 1-9 | not applicable: test oracle |
+| 10 | fixed here |
+| 11 | fixed here: round-6 claim corrected |
+
+Round-7 verification (Python 3.14.3): same SP4 set, 923 passed, 4 skipped (remed_c re-run after a mypy-only import fix: 19 passed). ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.

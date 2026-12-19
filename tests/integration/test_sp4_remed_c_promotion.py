@@ -1541,14 +1541,39 @@ def test_swarm9_r6_template_replaced_during_clone_is_refused(monkeypatch: pytest
         shutil.rmtree(tpl.tpl_dir)
         shutil.copytree(stash, tpl.tpl_dir)  # same path and files, new directory generation
 
+    from superbrain.storage.writer import acquire_writer as real_acquire
+    from tests.support.inc2_transport import make_trusted_test_dir as real_make_dir
+
+    leases: list[Any] = []
+    roots: list[Path] = []
+
+    def _recording_acquire(*args: Any, **kwargs: Any) -> Any:
+        lease = real_acquire(*args, **kwargs)
+        leases.append(lease)
+        return lease
+
+    def _recording_make_dir(*args: Any, **kwargs: Any) -> Path:
+        made = real_make_dir(*args, **kwargs)
+        roots.append(made)
+        return made
+
     monkeypatch.setattr(sp4_fix, "_copy_cas_tree", _copy_then_swap)
+    monkeypatch.setattr(sp4_fix, "acquire_writer", _recording_acquire)
+    monkeypatch.setattr(sp4_fix, "make_trusted_test_dir", _recording_make_dir)
     open_before = list(sp4_fix._OPEN_STORES)
     try:
         with pytest.raises(RuntimeError, match="replaced during clone"):
             sp4_fix.build_repo_xy_batch_dataset()
         assert sp4_fix._OPEN_STORES == open_before, "a refused clone left an open store behind"
+        assert len(leases) == 1 and len(roots) == 1
+        refused_lease, refused_root = leases[0], roots[0]
+        assert not refused_lease.held, "the refused clone kept its writer lease"
+        assert not refused_lease.open_handles()
+        assert refused_root in sp4_fix._CREATED_DIRS and refused_root.exists()
         monkeypatch.undo()
-        sp4_fix.cleanup_runtime_promotion_stores()  # removes the refused clone's root (lease was released)
+        sp4_fix.cleanup_runtime_promotion_stores()
+        assert not refused_root.exists(), "cleanup left the refused clone's root behind"
+        assert refused_root not in sp4_fix._CREATED_DIRS and refused_root not in sp4_fix._CREATED_DIR_IDS
         st2, _ = sp4_fix.build_repo_xy_batch_dataset()
         st2.close()
         assert sp4_fix._DATASET_TEMPLATE_CACHE[key] is not tpl
