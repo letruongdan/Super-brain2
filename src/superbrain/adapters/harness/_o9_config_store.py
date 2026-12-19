@@ -101,8 +101,8 @@ def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
     """Return the verified content-addressed file for ``payload``, writing it once; ``None`` means fail closed."""
     with _STORE_LOCK:
         result = _ensure_locked(config_dir, payload)
-        if result is not None:
-            _kept_locked(config_dir, frozenset({result.name}))  # a returned path stays protected from later sweeps
+        if result is None or _kept_locked(config_dir, frozenset({result.name})) is None:
+            return None  # a returned path must be protected from later sweeps; unprotectable means fail closed
         return result
 
 
@@ -174,9 +174,22 @@ def _temp_writer_confirmed_dead(pid_text: str) -> bool:
         return False
 
 
-def _kept_locked(config_dir: Path, keep_names: frozenset[str]) -> tuple[str, frozenset[str]]:
-    """Record ``keep_names`` for ``config_dir``; return its key and every name this process has requested there."""
-    key = os.path.normcase(str(config_dir.resolve()))
+def _dir_identity(config_dir: Path) -> str | None:
+    """Physical identity of the directory (same for every spelling of it), or ``None`` if it cannot be established."""
+    try:
+        st = os.stat(config_dir)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode) or not st.st_ino:
+        return None
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def _kept_locked(config_dir: Path, keep_names: frozenset[str]) -> tuple[str, frozenset[str]] | None:
+    """Record ``keep_names`` for the physical directory; return its key and every name requested there, or ``None``."""
+    key = _dir_identity(config_dir)
+    if key is None:
+        return None
     kept = _KEPT.setdefault(key, set())
     kept.update(keep_names)  # every digest this process has used stays protected from its own later sweeps
     return key, frozenset(kept)
@@ -185,8 +198,8 @@ def _kept_locked(config_dir: Path, keep_names: frozenset[str]) -> tuple[str, fro
 def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
     """Sweep now (no latch) under the store lock, keeping ``keep_names`` and every name requested here before."""
     with _STORE_LOCK:
-        _, kept = _kept_locked(config_dir, keep_names)
-        return _sweep_locked(config_dir, kept)
+        recorded = _kept_locked(config_dir, keep_names)
+        return recorded is not None and _sweep_locked(config_dir, recorded[1])  # unknown identity: delete nothing
 
 
 def _sweep_locked(config_dir: Path, keep_names: frozenset[str]) -> bool:
@@ -225,8 +238,11 @@ def _sweep_locked(config_dir: Path, keep_names: frozenset[str]) -> bool:
 
 
 def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> None:
-    """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep runs again later."""
+    """Run :func:`sweep_o9_config_dir` once per physical directory per process; a failed sweep runs again later."""
     with _STORE_LOCK:
-        key, kept = _kept_locked(config_dir, keep_names)
+        recorded = _kept_locked(config_dir, keep_names)
+        if recorded is None:
+            return  # unknown identity: delete nothing, latch untouched
+        key, kept = recorded
         if key not in _SWEPT and _sweep_locked(config_dir, kept):
             _SWEPT.add(key)

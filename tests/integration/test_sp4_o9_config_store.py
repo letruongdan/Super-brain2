@@ -449,3 +449,51 @@ def test_direct_ensure_protects_the_digest_it_returns(tmp_path: Path, monkeypatc
     assert store.sweep_o9_config_dir(cfg, other) is True
     store.sweep_o9_config_dir_once(cfg, other)
     assert sorted(os.listdir(cfg)) == sorted(_name(p) for p in (fresh, reused, lost))
+
+
+def _aliases(tmp_path: Path, cfg: Path) -> list[Path]:
+    """Other spellings of ``cfg``: a junction/symlink, plus the extended-length form on Windows."""
+    link = tmp_path / "cfg_alias"
+    _link_dir(link, cfg)
+    out = [link]
+    if sys.platform == "win32":
+        out.append(Path("\\\\?\\" + str(cfg)))
+    return out
+
+
+def test_directory_aliases_share_protection_and_latch(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    for i, alias in enumerate(_aliases(tmp_path, cfg)):
+        assert alias.samefile(cfg)
+        payload = b'{"env":{"K":"%d"}}' % i
+        control = cfg / _name(b"unrequested %d" % i)
+        control.write_bytes(b"unrequested %d" % i)
+        assert store.ensure_o9_config_file(cfg, payload) == cfg / _name(payload)
+        swept = store.sweep_o9_config_dir(alias, frozenset({_name(b"other")}))
+        # Through a junction/symlink the pinned reader refuses to read the kept digest: inconclusive, so it is kept
+        # and the sweep reports failure (retry later); the extended-length spelling is a plain path and succeeds.
+        assert swept is (alias.name != "cfg_alias")
+        assert (cfg / _name(payload)).read_bytes() == payload  # protected through the alias
+        assert not control.exists()  # positive control: unrequested digest removed
+    other = (tmp_path / "other_cfg").resolve()
+    other.mkdir()
+    assert store._dir_identity(other) != store._dir_identity(cfg)  # distinct directories keep separate state
+
+
+def test_once_sweep_through_alias_keeps_digest_ensured_through_original(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    alias = _aliases(tmp_path, cfg)[-1]
+    assert store.ensure_o9_config_file(alias, PAYLOAD) is not None  # ensured through the alias
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(b"other")}))  # first once-sweep, original spelling
+    assert (cfg / _name(PAYLOAD)).read_bytes() == PAYLOAD
+
+
+def test_unknown_directory_identity_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    stale = cfg / _name(b"stale")
+    stale.write_bytes(b"stale")
+    monkeypatch.setattr(store, "_dir_identity", lambda d: None)
+    assert store.sweep_o9_config_dir(cfg, frozenset()) is False
+    store.sweep_o9_config_dir_once(cfg, frozenset())
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) is None  # cannot protect what it would return
+    assert stale.exists()

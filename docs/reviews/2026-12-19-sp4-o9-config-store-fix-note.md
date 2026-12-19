@@ -211,3 +211,27 @@ Codex closed CX4-2 and the locking half of CX4-1.
 | 9 | World outside the daemon | holds |
 | 10 | Evidence/oracles | fixed here — the test starts from direct `ensure`, covers all three success modes, with a positive control |
 | 11 | Document agrees | holds — the design amendment's keep set is "every name this process has requested"; `ensure` now contributes to it |
+
+## Codex review round 5 (CX6, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r5-review.md`) — CHANGES REQUESTED, one P3
+
+Codex closed CX5-1 for one spelling of the directory.
+
+### CX6-1 (P3) — Windows directory aliases bypassed the keep set and latch
+- **Invariant:** protection and the once-per-directory latch belong to the physical directory, whatever path names it.
+- **Fix:** `_dir_identity` keys `_KEPT` and `_SWEPT` by `os.stat` `(st_dev, st_ino)` instead of the normalized resolved path string. An identity that cannot be read (stat error, not a directory, inode 0) is inconclusive. In that case a direct sweep deletes nothing and returns `False`, the once-sweep leaves the latch untouched, and `ensure` returns `None` because it could not protect the path.
+- **Sibling sweep:** every reader of `_KEPT`/`_SWEPT` goes through `_kept_locked`, the only place a key is built; `ensure`, both sweeps. Distinct directories have distinct identities (asserted). Sweeping through a junction or symlink spelling now shares protection, but the pinned reader refuses to read a kept digest through a reparse point. That digest is inconclusive: it is kept and the sweep reports `False` (retry), which is the fail-closed outcome. The extended-length spelling is a plain path and sweeps normally. The production path uses one spelling (`rt.root.root` → `prepare_o9_config_dir`), which refuses a linked `review_run` or `o9_config`.
+- **Tests:** `test_directory_aliases_share_protection_and_latch` (ensure through the original, sweep through junction/symlink and extended-length aliases; requested digest kept, unrequested control removed, distinct directories differ), `test_once_sweep_through_alias_keeps_digest_ensured_through_original` (ensure via alias, first once-sweep via original), `test_unknown_directory_identity_deletes_nothing`. All three fail against the previous source (observed).
+
+### Lens table (this round's fix surface)
+
+| # | Lens | Status |
+|---|---|---|
+| 1–3 | Crash / restore / old binaries | not applicable — in-memory state only |
+| 4 | Every path | fixed here — one key builder for all entry points |
+| 5 | Concurrency/shutdown | holds — identity read under the store lock |
+| 6 | Authority/identity | fixed here — physical identity instead of a path spelling |
+| 7 | Fail closed at limits / unknown | fixed here — unknown identity deletes nothing and `ensure` fails closed |
+| 8 | What left | holds |
+| 9 | World outside the daemon | fixed here — junction/symlink/extended-length spellings share state; reads through reparse points stay refused |
+| 10 | Evidence/oracles | fixed here — cross-alias tests with positive controls, on the real filesystem |
+| 11 | Document agrees | fixed here — design amendment states the physical key |
