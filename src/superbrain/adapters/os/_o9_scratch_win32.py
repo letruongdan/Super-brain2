@@ -6,9 +6,9 @@ import contextlib
 import os
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from superbrain.adapters.os.physical_fs import stat_physical_identity, win_physical_id_from_handle
 from superbrain.core.errors import BrainError, ErrorCode
@@ -22,17 +22,6 @@ _ORPHAN_HANDLE_SINKS: list[_OrphanSink] = []
 _FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None, bool, bool]] = []
 
 
-def register_win32_orphan_handle_sink(
-    sink: _OrphanSink,
-) -> list[tuple[int, Path, PhysicalObjectId | None, int | None, bool, bool]]:
-    """Register an adapter sink for orphaned Win32 create handles and drain buffered records."""
-    if sink not in _ORPHAN_HANDLE_SINKS:
-        _ORPHAN_HANDLE_SINKS.append(sink)
-    pending = list(_FALLBACK_ORPHAN_HANDLES)
-    _FALLBACK_ORPHAN_HANDLES.clear()
-    return pending
-
-
 def get_exclusive_create_hooks() -> tuple[
     Callable[[PhysicalObjectId], None] | None,
     Callable[[], None] | None,
@@ -42,20 +31,6 @@ def get_exclusive_create_hooks() -> tuple[
     hooks = getattr(_CREATE_HOOKS, "current", None)
     return hooks if hooks is not None else (None, None, None)
 
-
-@contextlib.contextmanager
-def win_exclusive_create_hooks(
-    on_created_id: Callable[[PhysicalObjectId], None] | None = None,
-    on_deleted_id: Callable[[], None] | None = None,
-    on_handle_leak: _OrphanLeakHook | None = None,
-) -> Iterator[None]:
-    """Thread-local hook stack for recording exclusive file IDs and orphan handles during creation."""
-    prev = getattr(_CREATE_HOOKS, "current", None)
-    _CREATE_HOOKS.current = (on_created_id, on_deleted_id, on_handle_leak)
-    try:
-        yield
-    finally:
-        _CREATE_HOOKS.current = prev
 
 if sys.platform == "win32":
     import ctypes
@@ -169,12 +144,6 @@ if sys.platform == "win32":
         if raw_h == _INVALID_HANDLE or not raw_h:
             raise BrainError(ErrorCode.INVALID_INPUT, _INVALID_SCRATCH_MSG)
         return int(raw_h)
-    def win_open_shared_dir_handle(resolved: Path) -> int:
-        """Open a non-symlink Win32 directory handle with full delete/rename sharing."""
-        raw_h = _CREATE_FILE_W(
-            str(resolved), _DIR_OPEN_ACCESS, FILE_SHARE_ALL, None, _OPEN_EXISTING, _FILE_FLAGS_NOFOLLOW_DIR, None,
-        )
-        return 0 if (raw_h == _INVALID_HANDLE or not raw_h) else int(raw_h)
     def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
         """Read ``PhysicalObjectId`` for ``target`` without following reparse points."""
         raw_h = _CREATE_FILE_W(str(target), 0, FILE_SHARE_ALL, None, _OPEN_EXISTING, _FILE_FLAGS_NOFOLLOW_DIR, None)
@@ -191,9 +160,6 @@ if sys.platform == "win32":
     def win_mark_delete_on_close(handle: int) -> bool:
         """Mark an open Win32 handle delete-on-close via ``SetFileInformationByHandle``."""
         return _set_delete_disp(handle, 1)
-    def win_clear_delete_on_close(handle: int) -> bool:
-        """Clear ``FILE_DISPOSITION_INFO`` delete flag on an open Win32 handle."""
-        return _set_delete_disp(handle, 0)
     def win_close_handle(handle: int) -> None:
         """Close a raw Win32 handle, failing closed if CloseHandle returns False."""
         if not _CLOSE_HANDLE(wintypes.HANDLE(handle)):
@@ -227,16 +193,6 @@ if sys.platform == "win32":
                 return buf.value
             size = n + 1
         return None
-    def win_handle_matches_dir_child(child_h: int, dir_h: int, child_name: str) -> bool:
-        """Return True iff ``child_h``'s normalized final path equals ``dir_h``'s path / ``child_name``."""
-        if not child_name or child_h <= 0 or dir_h <= 0:
-            return False
-        c_raw, d_raw = _win_final_path(child_h), _win_final_path(dir_h)
-        if not c_raw or not d_raw:
-            return False
-        c_path, d_path = Path(c_raw), Path(d_raw)
-        c_p, d_p = c_path.parent.as_posix().casefold(), d_path.as_posix().casefold()
-        return c_p == d_p and c_path.name.casefold() == child_name.casefold()
     def win_open_pinned_readonly_file(resolved: Path) -> int:
         """Open a pinned regular file excluding writers and deleters."""
         raw_h = _CREATE_FILE_W(
@@ -426,84 +382,7 @@ if sys.platform == "win32":
             win_close_handle(child_h)
             raise
 
-    def win_create_exclusive_subdir_handle(
-        dir_handle: int, child_path: Path, name: str,
-    ) -> tuple[int, PhysicalObjectId]:
-        """Atomically create an exclusive non-symlink subdir under ``dir_handle`` and keep its handle open."""
-        status, raw_h = nt_open_relative(
-            dir_handle, name, desired_access=_DIR_OPEN_ACCESS, create_disposition=NT_FILE_CREATE,
-            create_options=NT_OPEN_NOFOLLOW_OPTS | _NT_FILE_DIRECTORY_FILE,
-            file_attributes=_FILE_ATTRIBUTE_DIRECTORY, share_access=FILE_SHARE_ALL,
-        )
-        if status != 0 or not raw_h:
-            raise BrainError(ErrorCode.INVALID_INPUT, f"cannot create exclusive subdir {name}: 0x{status:08x}")
-        try:
-            phys = win_physical_id_or_raise(raw_h, child_path)
-            if phys.is_link or not phys.is_dir or not phys.volume_id or not phys.object_id:
-                raise BrainError(ErrorCode.INVALID_INPUT, f"invalid exclusive subdir identity for {name}")
-            return raw_h, phys
-        except BaseException:
-            win_close_handle(raw_h)
-            raise
 
-    def win_create_exclusive_subdir(dir_handle: int, child_path: Path, name: str) -> PhysicalObjectId:
-        """Atomically create an exclusive non-symlink subdirectory under ``dir_handle`` and return its ID."""
-        raw_h, phys = win_create_exclusive_subdir_handle(dir_handle, child_path, name)
-        win_close_handle(raw_h)
-        return phys
-    def win_delete_verified_regular_children(
-        dir_handle: int, resolved_dir: Path,
-        expected_children: tuple[tuple[str, PhysicalObjectId], ...], allowed_names: frozenset[str],
-    ) -> Literal["deleted", "aborted_untouched", "partial_failed"]:
-        """Open, identity-verify, re-enumerate, and delete allowlisted regular children atomically."""
-        if not expected_children:
-            return "deleted"
-        opened_handles: list[int] = []
-        marked_handles: list[int] = []
-        def _rollback_marks() -> bool:
-            all_cleared = True
-            for mh in marked_handles:
-                try:
-                    if not win_clear_delete_on_close(mh):
-                        all_cleared = False
-                except (BrainError, OSError, ctypes.ArgumentError, RuntimeError, TypeError, ValueError):
-                    all_cleared = False
-            return all_cleared
-        try:
-            expected_name_set: set[str] = set()
-            for name, expected_phys in expected_children:
-                if name not in allowed_names:
-                    return "aborted_untouched"
-                expected_name_set.add(name)
-                status, ch = nt_open_relative(
-                    dir_handle, name, desired_access=NT_DELETE_ACCESS, create_disposition=NT_FILE_OPEN,
-                    create_options=NT_OPEN_NOFOLLOW_REG_OPTS, share_access=FILE_SHARE_PIN_DIR,
-                )
-                if status != 0 or not ch:
-                    return "aborted_untouched"
-                opened_handles.append(ch)
-                cid = win_physical_id_or_raise(ch, resolved_dir / name)
-                if cid.is_link or cid.is_dir or cid != expected_phys:
-                    return "aborted_untouched"
-            try:
-                with os.scandir(resolved_dir) as it:
-                    current_names = {entry.name for entry in it}
-            except OSError:
-                return "aborted_untouched"
-            if current_names != expected_name_set:
-                return "aborted_untouched"
-            for ch in opened_handles:
-                if not win_mark_delete_on_close(ch):
-                    all_cleared = _rollback_marks()
-                    return "aborted_untouched" if (not marked_handles or all_cleared) else "partial_failed"
-                marked_handles.append(ch)
-            return "deleted"
-        except (BrainError, OSError):
-            all_cleared = _rollback_marks()
-            return "aborted_untouched" if (not marked_handles or all_cleared) else "partial_failed"
-        finally:
-            for ch in opened_handles:
-                win_close_handle(ch)
 else:
     USE_WIN32_HANDLES, NT_FILE_OPEN, NT_FILE_CREATE, NT_FILE_OPEN_IF = False, 1, 2, 3
     FILE_SHARE_ALL, FILE_SHARE_PIN_DIR, FILE_SHARE_READ_ONLY, FILE_SHARE_READ_DELETE = 0x7, 0x3, 0x1, 0x5
@@ -515,13 +394,9 @@ else:
         raise RuntimeError("win32 only")
     def win_open_pinned_dir_handle(resolved: Path, *, allow_owner_delete: bool = False) -> int:
         raise RuntimeError("win32 only")
-    def win_open_shared_dir_handle(resolved: Path) -> int:
-        return 0
     def win_stat_physical_id(target: Path) -> PhysicalObjectId | None:
         return stat_physical_identity(target)
     def win_mark_delete_on_close(handle: int) -> bool:
-        return False
-    def win_clear_delete_on_close(handle: int) -> bool:
         return False
     def win_close_handle(handle: int) -> None:
         return None
@@ -548,16 +423,6 @@ else:
         raise RuntimeError("win32 only")
     def win_open_readonly_no_write_in_dir(dir_handle: int, child_path: Path, name: str) -> tuple[int, PhysicalObjectId]:
         raise RuntimeError("win32 only")
-    def win_create_exclusive_subdir_handle(dir_h: int, cp: Path, name: str) -> tuple[int, PhysicalObjectId]:
-        raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
-    def win_create_exclusive_subdir(dir_h: int, cp: Path, name: str) -> PhysicalObjectId:
-        raise BrainError(ErrorCode.INVALID_INPUT, "win32 only")
-    def win_delete_verified_regular_children(
-        dh: int, rd: Path, ec: tuple[tuple[str, PhysicalObjectId], ...], al: frozenset[str],
-    ) -> Literal["deleted", "aborted_untouched", "partial_failed"]:
-        return "aborted_untouched"
-    def win_handle_matches_dir_child(child_h: int, dir_h: int, child_name: str) -> bool:
-        return False
 def verify_posix_dir_fd(posix_fd: int, initial_stat: os.stat_result) -> bool:
     """Verify POSIX directory fd matches ``initial_stat`` (True on Win32 simulated-fd runs)."""
     if sys.platform == "win32":
@@ -568,15 +433,12 @@ def verify_posix_dir_fd(posix_fd: int, initial_stat: os.stat_result) -> bool:
         return False
     return (fst.st_dev, fst.st_ino) == (initial_stat.st_dev, initial_stat.st_ino)
 __all__ = [
-    "FILE_ATTRIBUTE_NORMAL", "FILE_SHARE_ALL", "FILE_SHARE_PIN_DIR", "FILE_SHARE_READ_DELETE",
-    "FILE_SHARE_READ_ONLY", "NT_ATTR_ACCESS", "NT_DELETE_ACCESS", "NT_FILE_CREATE", "NT_FILE_OPEN",
-    "NT_FILE_OPEN_IF", "NT_OPEN_NOFOLLOW_OPTS", "NT_OPEN_NOFOLLOW_REG_OPTS", "NT_READ_ATTR_ACCESS",
-    "NT_STATUS_NO_SUCH", "NT_TEMP_OPTS", "NT_TEMP_RW_ACCESS", "USE_WIN32_HANDLES",
-    "get_exclusive_create_hooks", "nt_open_relative", "register_win32_orphan_handle_sink",
-    "win_clear_delete_on_close", "win_close_handle", "win_create_exclusive_regular_file",
-    "win_create_exclusive_subdir", "win_create_exclusive_subdir_handle", "win_delete_verified_regular_children",
-    "win_exclusive_create_hooks", "win_get_osfhandle", "win_handle_is_valid", "win_mark_delete_on_close",
-    "win_open_osfhandle", "win_open_pinned_dir_handle", "win_open_shared_dir_handle", "win_open_pinned_readonly_file",
-    "win_open_readonly_no_write_in_dir", "win_physical_id_or_raise", "win_read_handle_bytes",
-    "win_stat_physical_id", "verify_posix_dir_fd", "win_handle_matches_dir_child",
+    "FILE_ATTRIBUTE_NORMAL", "FILE_SHARE_ALL", "FILE_SHARE_PIN_DIR", "FILE_SHARE_READ_DELETE", "FILE_SHARE_READ_ONLY",
+    "NT_ATTR_ACCESS", "NT_DELETE_ACCESS", "NT_FILE_CREATE", "NT_FILE_OPEN", "NT_FILE_OPEN_IF",
+    "NT_OPEN_NOFOLLOW_OPTS", "NT_OPEN_NOFOLLOW_REG_OPTS", "NT_READ_ATTR_ACCESS", "NT_STATUS_NO_SUCH", "NT_TEMP_OPTS",
+    "NT_TEMP_RW_ACCESS", "USE_WIN32_HANDLES", "get_exclusive_create_hooks", "nt_open_relative", "win_close_handle",
+    "win_create_exclusive_regular_file", "win_get_osfhandle", "win_handle_is_valid", "win_mark_delete_on_close",
+    "win_open_osfhandle", "win_open_pinned_dir_handle", "win_open_pinned_readonly_file",
+    "win_open_readonly_no_write_in_dir", "win_physical_id_or_raise", "win_read_handle_bytes", "win_stat_physical_id",
+    "verify_posix_dir_fd",
 ]

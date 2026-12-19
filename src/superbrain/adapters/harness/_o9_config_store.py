@@ -11,7 +11,6 @@ import hashlib
 import os
 import re
 import stat
-import sys
 import threading
 import uuid
 from pathlib import Path
@@ -45,8 +44,8 @@ def prepare_o9_config_dir(review_run_root: Path) -> Path | None:
     try:
         created = not os.path.lexists(config_dir)
         config_dir.mkdir(parents=False, exist_ok=True)
-        if created and sys.platform != "win32":
-            os.chmod(config_dir, 0o700)
+        if created:
+            os.chmod(config_dir, 0o700)  # POSIX private mode; on Windows only the read-only bit applies (no-op)
     except OSError:
         return None
     return config_dir if is_valid_non_symlink_dir(config_dir) else None
@@ -64,11 +63,14 @@ def verify_o9_config_file(target: Path, expected_payload: bytes) -> bool:
 
 
 def _fsync_dir(config_dir: Path) -> None:
-    if sys.platform == "win32":
+    try:  # POSIX durability of the new link; Windows cannot open a directory this way (skipped)
+        fd = os.open(config_dir, os.O_RDONLY)
+    except OSError:
         return
-    fd = os.open(config_dir, os.O_RDONLY)
     try:
         os.fsync(fd)
+    except OSError:
+        pass
     finally:
         os.close(fd)
 
