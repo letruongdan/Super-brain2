@@ -67,3 +67,54 @@ Unexplained observation (not reproduced): one earlier run of the same set at `09
 | IR1-3 | P3 | a wrong-bytes target is never healed within a process | accepted, documented: `ensure` never deletes a target; such a file means fallback for every run until the next process's sweep removes it (if it carries our name and fails its digest) — fail-closed by design |
 | IR1-4 | P3 | dead orphan-sink state in `_o9_scratch_win32.py` | fixed — the sink list and unreachable branch are removed; retained handles go to `_FALLBACK_ORPHAN_HANDLES` with a comment stating they are held until exit. The thread-local create-hook seam is kept (still read by `_scratch_pin.create_exclusive_regular_child`; it has no setter today and returns `None`s) |
 | IR1-5 | P3 | `test_s2_r11_f2` no longer incidentally checks "module loaded after the probe import" | holds — its step 1 removes a loaded module (`review_profile`) from the snapshot and expects the fail-closed `RuntimeError`, which is exactly the "loaded but unrecorded" case; only the incidental ordering dependency was removed |
+
+## Codex review round 1 of the redesign (CX2, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r1-review.md`) — CHANGES REQUESTED
+
+One rule closes CX2-1, CX2-2 and CX2-6 together (they are one class, the CX1-4 class in a new form): **the sweep deletes only on positive evidence that the entry is not live work; anything inconclusive is kept.** The design gained an amendment section stating this (`docs/superpowers/specs/2026-12-19-o9-config-content-addressed-design.md`, "Amendment after review").
+
+### CX2-1 (P2) — unreadable kept digest treated as corrupt
+- **Invariant:** a kept digest may be deleted only after its contents were read and shown not to hash to its name.
+- **Fix:** `_digest_confirmed_corrupt` is tri-state: `True` (read back and mismatched, or size over the payload limit — we never write such a file), `None` (read failed: kept, sweep returns `False` so it is retried), `False` (matches).
+- **Sibling sweep:** non-kept digests are deleted by name alone (not live: no request in this process used them, and no other process writes this directory); temps → CX2-6; `verify_o9_config_file` never deletes (a read failure only means fallback). Checked fine: `ensure` deletes only its own temp.
+- **Tests:** `test_sweep_keeps_kept_digest_it_cannot_read` (simulated sharing violation keeps both files and reports failure; positive twin removes the confirmed mismatch).
+
+### CX2-2 (P2) — sweep retry could delete a same-process writer's temp or digest
+- **Invariant:** cleanup never deletes a temp or digest that live work in this process may still use.
+- **Fix:** own-pid temps are never deleted while the process lives (`pid_confirmed_dead_os` returns `False` for our pid); the keep set passed to every sweep is the union of all names this process has requested for that directory (`_KEPT`), so a retry with another payload keeps the first.
+- **Sibling sweep:** initial `listdir` failure + concurrent ensure (temp has our pid: kept); persistent unlink failure (retries delete only dead writers' temps and never-requested digests); interruption between temp close and link (temp kept until a later process confirms our pid dead). A temp left by a crashed process whose pid is later reused by the next daemon is kept (harmless residue, a few bytes).
+- **Tests:** `test_ensure_crash_after_temp_write_then_sweep` (own temp kept; removed once the writer is confirmed dead), `test_retry_sweep_keeps_every_digest_this_process_used`.
+
+### CX2-3 (P2) — reads of existing files not bounded
+- **Invariant:** verification and corruption detection read at most the payload limit (plus one chunk) from disk.
+- **Fix:** `resolve_pinned_file_and_bytes` gained `max_bytes` (Windows: `win_read_handle_bytes(max_bytes=)`; POSIX: `read(max_bytes + 1)` then refuse); the store passes `_MAX_TEXT_FILE_BYTES` for verify and sweep; the sweep classifies an over-limit kept digest by `lstat` size without reading it.
+- **Sibling sweep:** the other 21 callers of `resolve_pinned_file_and_bytes` keep the default (`None`, unchanged behaviour) — they read profile/receipt inputs already size-checked by their callers; `_profile_seal.py:496` and `host_probe.py:217/247` read pinned executables/seals by design (outside this change, unchanged).
+- **Tests:** `test_oversize_files_are_bounded` (exact limit accepted, limit+1 refused, oversize file named like an in-limit payload: verify reads with `max_bytes`, sweep removes it), `test_resolve_pinned_file_and_bytes_honours_max_bytes`.
+
+### CX2-4 (P2) — removed mixed-purpose test took live receipt coverage with it
+- **Invariant:** deleting obsolete lifecycle tests keeps every assertion about surviving behaviour.
+- **Fix:** the Win32 deadline-detail block is ported verbatim as `test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict` (positive `n1`/`n42` verified; empty, `0`, `000`, superscript, Arabic-Indic, 5,000 digits → `UNSUPPORTED`/`probe_failed`, no `ValueError`).
+- **Sibling sweep:** scanned every removed test body for surviving APIs (`verify_review_host_receipt`, `rv_mod.*`, `_is_valid_*`, `probe_o9_hosts.*`, `review_profile.*`, `match_receipt_command_argv`, `build_default_o9_profile_binding`, `resolve_pinned_file_and_bytes`, `PinnedScratchDir`, `create_exclusive_regular_child`). Only this test asserted surviving behaviour; the others use `PinnedScratchDir`/`create_exclusive_regular_child` only as fixtures for stage machinery (`create_exclusive_regular_child` keeps its own direct test at `test_sp4_review_host_profile.py`, "create_exclusive_regular_child" block).
+
+### CX2-5 (P3) — test assumed pid 1 is dead
+- **Invariant:** a cleanup test controls the liveness observation its expectation depends on.
+- **Fix:** every sweep test that has temps patches `pid_confirmed_dead_os`; `test_sweep_keeps_temps_unless_writer_confirmed_dead` covers live, dead, query-error, own and out-of-range pids. `test_pid_confirmed_dead_os_is_conservative` checks the real helper (own pid, 0, negative → `False`; a child that exited → `True`).
+
+### CX2-6 (P3) — unknown process state could authorize deletion
+- **Invariant:** a temp is a dead writer's only when the writer's absence is established.
+- **Fix:** new `pid_confirmed_dead_os` (OS adapter) returns `True` only for Windows `ERROR_INVALID_PARAMETER` / an exited process, or POSIX `ProcessLookupError`; every other outcome is `False`. `pid_is_alive_os`, whose `False` mixed "dead" and "unknown", had no remaining caller and is removed.
+
+### Lens table (this round's fix surface)
+
+| # | Lens | Status |
+|---|---|---|
+| 1 | Crash between durable steps | holds — a crash leaves an own-pid temp, kept until a later process confirms the pid dead |
+| 2 | Restore/rollback/migration | holds — a restored oversize/garbled digest is classified by size or bounded read |
+| 3 | Old binaries | not applicable — no format change |
+| 4 | Every path | fixed here — verify and sweep both bounded; all sweep branches require evidence |
+| 5 | Concurrency/shutdown | fixed here — retries keep own temps and every requested digest (CX2-2) |
+| 6 | Authority/identity | holds — liveness authority is the OS's positive answer only |
+| 7 | Fail closed at limits / unknown | fixed here — inconclusive read or liveness keeps (CX2-1, CX2-6); size bounded (CX2-3) |
+| 8 | What left | holds — kept residue is at most our own temps and unreadable files, inside the owner-only data root |
+| 9 | World outside the daemon | holds — unchanged link/reparse refusal |
+| 10 | Evidence/oracles | fixed here — controlled liveness (CX2-5), ported receipt matrix (CX2-4); the eight new or changed store tests fail against the previous source (observed) |
+| 11 | Document agrees | fixed here — design amendment (sweep rules, retry, no logging) |

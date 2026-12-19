@@ -18,7 +18,7 @@ from pathlib import Path
 from superbrain.adapters.harness._common import _MAX_TEXT_FILE_BYTES
 from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
-from superbrain.adapters.os.host_probe import pid_is_alive_os
+from superbrain.adapters.os.host_probe import pid_confirmed_dead_os
 from superbrain.core.errors import BrainError
 
 O9_CONFIG_DIR_NAME = "o9_config"
@@ -29,6 +29,7 @@ _TEMP_FLAGS = (
     | getattr(os, "O_CLOEXEC", 0)
 )
 _SWEPT: set[str] = set()
+_KEPT: dict[str, set[str]] = {}
 _SWEEP_LOCK = threading.Lock()
 
 
@@ -57,7 +58,9 @@ def verify_o9_config_file(target: Path, expected_payload: bytes) -> bool:
     if len(expected_payload) > _MAX_TEXT_FILE_BYTES:
         return False
     try:
-        _, data = resolve_pinned_file_and_bytes(target, error_msg="invalid o9 config file")
+        _, data = resolve_pinned_file_and_bytes(
+            target, error_msg="invalid o9 config file", max_bytes=_MAX_TEXT_FILE_BYTES
+        )
     except (BrainError, OSError):
         return False
     return data == expected_payload
@@ -119,34 +122,43 @@ def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
     return target if verify_o9_config_file(target, payload) else None
 
 
-def _is_plain_regular(path: Path) -> bool:
+def _plain_regular_size(path: Path) -> int | None:
+    """Size of a plain regular non-reparse file, else ``None``."""
     try:
         st = os.lstat(path)
     except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and not is_reparse_or_symlink(path)
+        return None
+    if not stat.S_ISREG(st.st_mode) or is_reparse_or_symlink(path):
+        return None
+    return st.st_size
 
 
-def _content_matches_name(path: Path) -> bool:
+def _digest_confirmed_corrupt(path: Path, size: int) -> bool | None:
+    """True only on proof the file is not what its name says; ``None`` when it cannot be read (inconclusive)."""
+    if size > _MAX_TEXT_FILE_BYTES:
+        return True  # we never write a payload over the limit, so this is not one of ours as named
     try:
-        _, data = resolve_pinned_file_and_bytes(path, error_msg="invalid o9 config file")
+        _, data = resolve_pinned_file_and_bytes(
+            path, error_msg="invalid o9 config file", max_bytes=_MAX_TEXT_FILE_BYTES
+        )
     except (BrainError, OSError):
-        return False
-    return o9_config_name(data) == path.name
+        return None
+    return o9_config_name(data) != path.name
 
 
-def _temp_writer_gone(pid_text: str) -> bool:
-    pid = int(pid_text)
-    try:  # our own pid: no ensure for this directory runs before its sweep finishes (see the latch)
-        return pid == os.getpid() or not pid_is_alive_os(pid)
+def _temp_writer_confirmed_dead(pid_text: str) -> bool:
+    """True only when the writer pid is another process the OS confirms is gone; our own temps are never removed."""
+    try:
+        return pid_confirmed_dead_os(int(pid_text))
     except (OverflowError, ValueError, OSError):
         return False
 
 
 def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
-    """Remove our dead writers' temp files, stale digests and corrupt current files; leave every other entry.
+    """Remove dead writers' temp files, stale digests and confirmed-corrupt kept digests; leave every other entry.
 
-    Returns False if the directory could not be listed or an intended removal failed (the caller may retry).
+    Deletion needs positive evidence; anything inconclusive is kept. Returns False if the directory could not be
+    listed, a kept digest could not be checked, or an intended removal failed (the caller may retry).
     """
     try:
         names = os.listdir(config_dir)
@@ -156,12 +168,18 @@ def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
     for name in names:
         path = config_dir / name
         temp = _TEMP_RE.fullmatch(name)
-        if temp:
-            doomed = _is_plain_regular(path) and _temp_writer_gone(temp.group(1))
-        elif _FINAL_RE.fullmatch(name):
-            doomed = _is_plain_regular(path) and (name not in keep_names or not _content_matches_name(path))
-        else:
+        final = _FINAL_RE.fullmatch(name)
+        size = _plain_regular_size(path) if (temp or final) else None
+        if size is None:
             doomed = False
+        elif temp:
+            doomed = _temp_writer_confirmed_dead(temp.group(1))
+        elif name not in keep_names:
+            doomed = True
+        else:
+            verdict = _digest_confirmed_corrupt(path, size)
+            ok = ok and verdict is not None
+            doomed = verdict is True
         if doomed and not _unlink_quietly(path):
             ok = False
     return ok
@@ -171,5 +189,7 @@ def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> No
     """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep runs again later."""
     key = os.path.normcase(str(config_dir.resolve()))
     with _SWEEP_LOCK:
-        if key not in _SWEPT and sweep_o9_config_dir(config_dir, keep_names):
+        kept = _KEPT.setdefault(key, set())
+        kept.update(keep_names)  # every digest this process has used stays protected from its own later sweeps
+        if key not in _SWEPT and sweep_o9_config_dir(config_dir, frozenset(kept)):
             _SWEPT.add(key)

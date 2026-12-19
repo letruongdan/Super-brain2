@@ -14651,3 +14651,57 @@ def test_atomic_write_bytes_aborts_when_tmp_path_swapped_during_retry_sleep(
     assert captured_src.read_bytes() == b'{"foreign": true}'
 
 
+
+
+def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() -> None:
+    """#1137-5 (ported from a removed stage test): malformed Win32 deadline detail codes never raise ValueError."""
+    from superbrain.adapters.harness._receipt_verify import _is_valid_win32_deadline_detail
+
+    win32_fp = replace(_sample_fingerprint(), os_name="win32")
+    base_time = datetime(2026, 12, 5, 15, 0, 0, tzinfo=UTC)
+
+    def _verdict(deadline_probe: O9ProbeObservation) -> Any:
+        probes = tuple(
+            deadline_probe
+            if k is O9ProbeKind.DEADLINE_CLEANUP
+            else O9ProbeObservation(probe_kind=k, passed=True, detail_code="ok")
+            for k in REQUIRED_O9_PROBES
+        )
+        return verify_review_host_receipt(
+            _build_receipt(fingerprint=win32_fp, probes=probes),
+            current_fingerprint=win32_fp,
+            registered_observer_channels=_REGISTERED_CHANNELS,
+            accepted_build_digests={_BUILD_DIGEST},
+            now=base_time,
+            max_age_s=3600.0,
+        )
+
+    for good_code in ("ok_win32_job_resumed_contained_n1", "ok_win32_job_resumed_contained_n42"):
+        assert _is_valid_win32_deadline_detail(good_code) is True
+        good = O9ProbeObservation(probe_kind=O9ProbeKind.DEADLINE_CLEANUP, passed=True, detail_code=good_code)
+        assert _verdict(good).state is ReviewProfileState.VERIFIED
+
+    def _make_deadline_probe(code: str, *, opaque_valid: bool) -> O9ProbeObservation:
+        if opaque_valid:
+            return O9ProbeObservation(probe_kind=O9ProbeKind.DEADLINE_CLEANUP, passed=True, detail_code=code)
+        with pytest.raises(BrainError):
+            O9ProbeObservation(probe_kind=O9ProbeKind.DEADLINE_CLEANUP, passed=True, detail_code=code)
+        obs = object.__new__(O9ProbeObservation)
+        object.__setattr__(obs, "probe_kind", O9ProbeKind.DEADLINE_CLEANUP)
+        object.__setattr__(obs, "passed", True)
+        object.__setattr__(obs, "detail_code", code)
+        return obs
+
+    malformed_cases = (
+        ("ok_win32_job_resumed_contained_n", True),
+        ("ok_win32_job_resumed_contained_n0", True),
+        ("ok_win32_job_resumed_contained_n000", True),
+        ("ok_win32_job_resumed_contained_n\u00b2", False),
+        ("ok_win32_job_resumed_contained_n\u0662", False),
+        ("ok_win32_job_resumed_contained_n" + ("1" * 5000), False),
+    )
+    for bad_code, opaque_valid in malformed_cases:
+        assert _is_valid_win32_deadline_detail(bad_code) is False
+        verdict_bad = _verdict(_make_deadline_probe(bad_code, opaque_valid=opaque_valid))
+        assert verdict_bad.state is ReviewProfileState.UNSUPPORTED
+        assert verdict_bad.reason == "probe_failed"

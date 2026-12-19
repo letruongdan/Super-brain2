@@ -25,8 +25,7 @@ from superbrain.core.errors import BrainError
 
 __all__ = [
     "find_host_executable",
-    "pid_is_alive_os",
-    "probe_windows_codex_appx_version",
+        "probe_windows_codex_appx_version",
     "run_host_version_command",
 ]
 
@@ -318,26 +317,26 @@ def run_host_version_command(
     return proc.stdout
 
 
-def pid_is_alive_os(pid: int) -> bool:
-    """Return True if OS process ``pid`` is still active (fail-closed conservative on access denial)."""
-    if pid <= 0:
+def pid_confirmed_dead_os(pid: int) -> bool:
+    """Return True only when the OS confirms no live process has ``pid``; any inconclusive query returns False."""
+    if pid <= 0 or pid == os.getpid():
         return False
-    if pid == os.getpid():
-        return True
     if sys.platform == "win32":
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         handle = k32.OpenProcess(0x1000, False, pid)
         if not handle:
-            return ctypes.get_last_error() == 5
+            return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER: no such process
         try:
             code = ctypes.c_ulong(0)
-            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value != 259
         finally:
             k32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
-        return True
-    except PermissionError:
+    except ProcessLookupError:
         return True
     except OSError:
         return False
+    return False
+
+

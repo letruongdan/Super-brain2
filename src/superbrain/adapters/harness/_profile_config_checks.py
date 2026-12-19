@@ -450,8 +450,13 @@ def extract_expected_claude_model(
     return None
 
 
-def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Path, bytes]:
-    """Resolve a pinned regular non-symlink file and read bytes via pinned handle without path-swap TOCTOU."""
+def resolve_pinned_file_and_bytes(
+    raw_path: Path, *, error_msg: str, max_bytes: int | None = None
+) -> tuple[Path, bytes]:
+    """Resolve a pinned regular non-symlink file and read bytes via pinned handle without path-swap TOCTOU.
+
+    With ``max_bytes``, a file longer than that is refused (``BrainError``) after reading at most one chunk past it.
+    """
     if not is_pinned_regular_file(raw_path):
         raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
     try:
@@ -465,7 +470,7 @@ def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Pa
         try:
             if win_physical_id_or_raise(handle, resolved) != win_stat_physical_id(resolved):
                 raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
-            return resolved, win_read_handle_bytes(handle)
+            return resolved, win_read_handle_bytes(handle, max_bytes=max_bytes)
         except OSError as exc:
             raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
         finally:
@@ -479,7 +484,10 @@ def resolve_pinned_file_and_bytes(raw_path: Path, *, error_msg: str) -> tuple[Pa
         if not stat.S_ISREG(st_fd.st_mode) or (st_fd.st_dev, st_fd.st_ino) != (st_p.st_dev, st_p.st_ino):
             raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
         with os.fdopen(os.dup(fd), "rb", closefd=True) as fh:
-            return resolved, fh.read()
+            data = fh.read() if max_bytes is None else fh.read(max_bytes + 1)
+        if max_bytes is not None and len(data) > max_bytes:
+            raise BrainError(ErrorCode.INVALID_INPUT, error_msg)
+        return resolved, data
     except OSError as exc:
         raise BrainError(ErrorCode.INVALID_INPUT, error_msg) from exc
     finally:

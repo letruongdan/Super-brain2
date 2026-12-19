@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import superbrain.adapters.harness._o9_config_store as store
+from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink
 
 PAYLOAD = b'{"env":{"K":"v"}}'
@@ -132,11 +133,15 @@ def test_ensure_crash_after_temp_write_then_sweep(tmp_path: Path, monkeypatch: p
     monkeypatch.undo()
     assert not (cfg / _name(PAYLOAD)).exists() and len(_temps(cfg)) == 1
     store.sweep_o9_config_dir(cfg, frozenset())
+    assert len(_temps(cfg)) == 1  # our own pid: never removed while this process lives
+    monkeypatch.setattr(store, "pid_confirmed_dead_os", lambda pid: True)  # the next process sees a dead writer
+    store.sweep_o9_config_dir(cfg, frozenset())
     assert _temps(cfg) == []
     assert store.ensure_o9_config_file(cfg, PAYLOAD) == cfg / _name(PAYLOAD)
 
 
-def test_sweep_rules(tmp_path: Path) -> None:
+def test_sweep_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "pid_confirmed_dead_os", lambda pid: pid == 1)
     cfg = _config_dir(tmp_path)
     current = store.ensure_o9_config_file(cfg, PAYLOAD)
     assert current is not None
@@ -150,7 +155,7 @@ def test_sweep_rules(tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     _link_dir(linked, elsewhere)
-    store.sweep_o9_config_dir(cfg, frozenset({current.name, corrupt.name}))
+    assert store.sweep_o9_config_dir(cfg, frozenset({current.name, corrupt.name})) is True
     assert sorted(os.listdir(cfg)) == sorted([current.name, "notes.txt", "sub", linked.name])
     assert current.read_bytes() == PAYLOAD
 
@@ -190,17 +195,109 @@ def test_sweep_once_per_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert calls[-2:] == [dirs["d"], dirs["d"]]
 
 
-def test_sweep_keeps_live_writers_temp_and_reports_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sweep_keeps_temps_unless_writer_confirmed_dead(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _config_dir(tmp_path)
     live = cfg / ".tmp-4242-aa.json"
     dead = cfg / ".tmp-4343-bb.json"
+    unknown = cfg / ".tmp-4444-dd.json"
     own = cfg / f".tmp-{os.getpid()}-cc.json"
-    for p in (live, dead, own):
+    huge = cfg / (".tmp-" + "9" * 40 + "-ee.json")
+    for p in (live, dead, unknown, own, huge):
         p.write_bytes(b"t")
-    monkeypatch.setattr(store, "pid_is_alive_os", lambda pid: pid == 4242)
+
+    def _dead(pid: int) -> bool:
+        if pid == 4444:
+            raise OSError("query failed")
+        return pid == 4343
+
+    monkeypatch.setattr(store, "pid_confirmed_dead_os", _dead)
     assert store.sweep_o9_config_dir(cfg, frozenset()) is True
-    assert sorted(os.listdir(cfg)) == [live.name]
+    assert sorted(os.listdir(cfg)) == sorted([live.name, unknown.name, own.name, huge.name])
     assert store.sweep_o9_config_dir(tmp_path / "missing", frozenset()) is False
+
+
+def test_pid_confirmed_dead_os_is_conservative() -> None:
+    from superbrain.adapters.os.host_probe import pid_confirmed_dead_os
+
+    assert pid_confirmed_dead_os(os.getpid()) is False
+    assert pid_confirmed_dead_os(0) is False
+    assert pid_confirmed_dead_os(-5) is False
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    assert proc.wait(timeout=60) == 0
+    assert pid_confirmed_dead_os(proc.pid) is True
+
+
+def test_sweep_keeps_kept_digest_it_cannot_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    current = store.ensure_o9_config_file(cfg, PAYLOAD)
+    corrupt = cfg / _name(b"x")
+    corrupt.write_bytes(b"y")
+    real = resolve_pinned_file_and_bytes
+
+    def _flaky(path: Path, **kw: object) -> tuple[Path, bytes]:
+        raise PermissionError(32, "sharing violation")
+
+    monkeypatch.setattr(store, "resolve_pinned_file_and_bytes", _flaky)
+    assert current is not None
+    keep = frozenset({current.name, corrupt.name})
+    assert store.sweep_o9_config_dir(cfg, keep) is False  # inconclusive: kept, sweep reports failure
+    assert sorted(os.listdir(cfg)) == sorted([current.name, corrupt.name])
+    monkeypatch.setattr(store, "resolve_pinned_file_and_bytes", real)
+    assert store.sweep_o9_config_dir(cfg, keep) is True  # positive twin: confirmed mismatch removed
+    assert sorted(os.listdir(cfg)) == [current.name]
+
+
+def test_oversize_files_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    monkeypatch.setattr(store, "_MAX_TEXT_FILE_BYTES", 64)
+    at_limit = b"a" * 64
+    assert store.ensure_o9_config_file(cfg, at_limit) == cfg / _name(at_limit)
+    assert store.ensure_o9_config_file(cfg, b"a" * 65) is None
+    big_payload = b"b" * 64
+    big = cfg / _name(big_payload)
+    big.write_bytes(b"b" * 200_000)  # named like an in-limit payload, far over the limit
+    calls: list[object] = []
+    real = resolve_pinned_file_and_bytes
+
+    def _spy(path: Path, **kw: object) -> tuple[Path, bytes]:
+        calls.append(kw.get("max_bytes"))
+        return real(path, error_msg="spy", max_bytes=kw.get("max_bytes"))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "resolve_pinned_file_and_bytes", _spy)
+    assert store.verify_o9_config_file(big, big_payload) is False
+    assert calls == [64]
+    assert store.sweep_o9_config_dir(cfg, frozenset({big.name, _name(at_limit)})) is True
+    assert sorted(os.listdir(cfg)) == [_name(at_limit)]
+
+
+def test_resolve_pinned_file_and_bytes_honours_max_bytes(tmp_path: Path) -> None:
+    from superbrain.core.errors import BrainError
+
+    f = (tmp_path / "f.json").resolve()
+    f.write_bytes(b"x" * 100)
+    assert resolve_pinned_file_and_bytes(f, error_msg="e", max_bytes=100)[1] == b"x" * 100
+    with pytest.raises(BrainError):
+        resolve_pinned_file_and_bytes(f, error_msg="e", max_bytes=99)
+
+
+def test_retry_sweep_keeps_every_digest_this_process_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    a, b = b'{"env":{"K":"a"}}', b'{"env":{"K":"b"}}'
+    fails = {"n": 1}
+    real = store.sweep_o9_config_dir
+
+    def _first_fails(config_dir: Path, keep_names: frozenset[str]) -> bool:
+        done = real(config_dir, keep_names)
+        if fails["n"]:
+            fails["n"] -= 1
+            return False
+        return done
+
+    monkeypatch.setattr(store, "sweep_o9_config_dir", _first_fails)
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(a)}))  # fails: latch stays unset
+    assert store.ensure_o9_config_file(cfg, a) is not None
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(b)}))  # retry with another payload must keep a
+    assert (cfg / _name(a)).read_bytes() == a
 
 
 def test_payload_change_in_same_process_keeps_old_file(tmp_path: Path) -> None:

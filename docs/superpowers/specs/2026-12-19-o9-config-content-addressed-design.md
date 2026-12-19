@@ -53,6 +53,13 @@ Replace the per-run staged directory and its cleanup machinery with immutable, c
   - anything else (other names, directories, links, reparse points) → leave untouched, log `o9_config_unexpected_entry` once per sweep.
 - Unlink failures are ignored (logged once); the next daemon start retries. Nothing else retries, and there is no pending registry.
 
+#### Amendment after review (independent IR1, Codex CX2; 2026-12-19) — supersedes the sweep bullets and log codes above
+
+- **Deletion needs positive evidence; inconclusive keeps.** A temp is removed only when its writer pid is another process the OS confirms is gone (`pid_confirmed_dead_os`: Windows `ERROR_INVALID_PARAMETER` or an exited process; POSIX `ProcessLookupError`). Temps of this process's own pid are never removed while it lives. A kept digest is removed only on a confirmed mismatch: it reads back (bounded) and does not hash to its name, or its size exceeds the payload limit (we never write one that large). A read failure keeps it.
+- **Bounded reads.** Every read of an existing config file (verify and sweep) is bounded by the payload limit (`resolve_pinned_file_and_bytes(..., max_bytes=)`).
+- **Retry and keep set.** The sweep reports failure (directory not listable, kept digest unreadable, unlink failed) and the latch is set only after a successful sweep, so a later materialization retries. Retries cannot hurt live work: the keep set is the union of every name this process has requested for that directory, and own-pid temps are kept.
+- **No logging.** The implementation plan chose no log output for the store (planner call); the log codes named above are not emitted. Outcomes are visible through the resolver's fallback.
+
 ### Legacy directory
 
 `<data_root>/review_run/_o9_profile/` from earlier builds is no longer written. The new code does not touch it (no reclaim of old marker/guard files). Documented as known residue; the owner can delete it by hand. *(The builder may propose a one-shot best-effort removal of only our known legacy names; not required.)*
