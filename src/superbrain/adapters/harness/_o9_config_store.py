@@ -57,6 +57,12 @@ def prepare_o9_config_dir(review_run_root: Path) -> Path | None:
 
 def verify_o9_config_file(target: Path, expected_payload: bytes) -> bool:
     """Return True iff ``target`` is a plain regular file whose bytes equal ``expected_payload``."""
+    with _STORE_LOCK:
+        return _verify_locked(target, expected_payload)
+
+
+def _verify_locked(target: Path, expected_payload: bytes) -> bool:
+    """Body of :func:`verify_o9_config_file`; the caller holds ``_STORE_LOCK``."""
     if len(expected_payload) > _MAX_TEXT_FILE_BYTES:
         return False
     try:
@@ -102,7 +108,7 @@ def _ensure_locked(config_dir: Path, payload: bytes) -> Path | None:
         return None
     target = config_dir / o9_config_name(payload)
     if os.path.lexists(target):
-        return target if verify_o9_config_file(target, payload) else None
+        return target if _verify_locked(target, payload) else None
     tmp = config_dir / f".tmp-{os.getpid()}-{uuid.uuid4().hex}.json"
     try:
         fd = os.open(tmp, _TEMP_FLAGS, 0o600)
@@ -126,7 +132,7 @@ def _ensure_locked(config_dir: Path, payload: bytes) -> Path | None:
         _unlink_quietly(tmp)
         return None
     _unlink_quietly(tmp)
-    return target if verify_o9_config_file(target, payload) else None
+    return target if _verify_locked(target, payload) else None
 
 
 def _plain_regular_size(path: Path) -> int | None:
@@ -165,7 +171,22 @@ def _temp_writer_confirmed_dead(pid_text: str) -> bool:
         return False
 
 
+def _kept_locked(config_dir: Path, keep_names: frozenset[str]) -> tuple[str, frozenset[str]]:
+    """Record ``keep_names`` for ``config_dir``; return its key and every name this process has requested there."""
+    key = os.path.normcase(str(config_dir.resolve()))
+    kept = _KEPT.setdefault(key, set())
+    kept.update(keep_names)  # every digest this process has used stays protected from its own later sweeps
+    return key, frozenset(kept)
+
+
 def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
+    """Sweep now (no latch) under the store lock, keeping ``keep_names`` and every name requested here before."""
+    with _STORE_LOCK:
+        _, kept = _kept_locked(config_dir, keep_names)
+        return _sweep_locked(config_dir, kept)
+
+
+def _sweep_locked(config_dir: Path, keep_names: frozenset[str]) -> bool:
     """Remove dead writers' temp files, stale digests and confirmed-corrupt kept digests; leave every other entry.
 
     Deletion needs positive evidence; anything inconclusive is kept. Returns False if the directory could not be
@@ -202,9 +223,7 @@ def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
 
 def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> None:
     """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep runs again later."""
-    key = os.path.normcase(str(config_dir.resolve()))
     with _STORE_LOCK:
-        kept = _KEPT.setdefault(key, set())
-        kept.update(keep_names)  # every digest this process has used stays protected from its own later sweeps
-        if key not in _SWEPT and sweep_o9_config_dir(config_dir, frozenset(kept)):
+        key, kept = _kept_locked(config_dir, keep_names)
+        if key not in _SWEPT and _sweep_locked(config_dir, kept):
             _SWEPT.add(key)

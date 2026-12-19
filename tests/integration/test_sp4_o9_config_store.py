@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -174,7 +175,7 @@ def test_sweep_once_per_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             return False  # e.g. listdir failed: latch must stay unset
         return True
 
-    monkeypatch.setattr(store, "sweep_o9_config_dir", _count)
+    monkeypatch.setattr(store, "_sweep_locked", _count)
     dirs: dict[str, Path] = {}
     for n in ("a", "b", "c", "d"):
         dirs[n] = (tmp_path / n).resolve()
@@ -284,7 +285,7 @@ def test_retry_sweep_keeps_every_digest_this_process_used(tmp_path: Path, monkey
     cfg = _config_dir(tmp_path)
     a, b = b'{"env":{"K":"a"}}', b'{"env":{"K":"b"}}'
     fails = {"n": 1}
-    real = store.sweep_o9_config_dir
+    real = store._sweep_locked
 
     def _first_fails(config_dir: Path, keep_names: frozenset[str]) -> bool:
         done = real(config_dir, keep_names)
@@ -293,7 +294,7 @@ def test_retry_sweep_keeps_every_digest_this_process_used(tmp_path: Path, monkey
             return False
         return done
 
-    monkeypatch.setattr(store, "sweep_o9_config_dir", _first_fails)
+    monkeypatch.setattr(store, "_sweep_locked", _first_fails)
     store.sweep_o9_config_dir_once(cfg, frozenset({_name(a)}))  # fails: latch stays unset
     assert store.ensure_o9_config_file(cfg, a) is not None
     store.sweep_o9_config_dir_once(cfg, frozenset({_name(b)}))  # retry with another payload must keep a
@@ -347,31 +348,81 @@ def test_metadata_failure_keeps_file_and_leaves_latch_unset(tmp_path: Path, monk
     assert corrupt.read_bytes() == PAYLOAD
 
 
-def test_store_operations_serialize_so_publish_leaves_no_temp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+class _CountingLock:
+    """A lock that reports how many threads are waiting to enter it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cv = threading.Condition()
+        self.waiting = 0
+
+    def __enter__(self) -> _CountingLock:
+        with self._cv:
+            self.waiting += 1
+            self._cv.notify_all()
+        self._lock.acquire()
+        with self._cv:
+            self.waiting -= 1
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+
+    def wait_for_waiters(self, n: int, timeout: float) -> bool:
+        with self._cv:
+            return self._cv.wait_for(lambda: self.waiting >= n, timeout)
+
+
+def test_every_public_store_entry_point_waits_for_a_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _config_dir(tmp_path)
+    target = cfg / _name(PAYLOAD)
+    lock = _CountingLock()
+    monkeypatch.setattr(store, "_STORE_LOCK", lock)
     real_link = os.link
-    probe: dict[str, object] = {}
+    results: dict[str, object] = {}
+    errors: dict[str, BaseException] = {}
+    workers: list[threading.Thread] = []
+    calls: dict[str, Callable[[], object]] = {
+        "ensure": lambda: store.ensure_o9_config_file(cfg, PAYLOAD),
+        "verify": lambda: store.verify_o9_config_file(target, PAYLOAD),
+        "sweep": lambda: store.sweep_o9_config_dir(cfg, frozenset({target.name})),
+        "sweep_once": lambda: store.sweep_o9_config_dir_once(cfg, frozenset({target.name})),
+    }
+
+    def _run(name: str) -> None:
+        try:
+            results[name] = calls[name]()
+        except BaseException as exc:  # noqa: BLE001 - recorded and asserted below
+            errors[name] = exc
 
     def _link_then_race(src: object, dst: object, *a: object, **kw: object) -> None:
         real_link(src, dst, *a, **kw)  # type: ignore[arg-type]
-        racer = threading.Thread(target=lambda: probe.setdefault("r", store.ensure_o9_config_file(cfg, PAYLOAD)))
-        sweeper = threading.Thread(target=lambda: store.sweep_o9_config_dir_once(cfg, frozenset({_name(PAYLOAD)})))
-        racer.start()
-        sweeper.start()
-        racer.join(0.5)
-        sweeper.join(0.5)
-        probe["blocked"] = racer.is_alive() and sweeper.is_alive()  # both wait until temp unlink is done
-        probe["threads"] = (racer, sweeper)
+        for name in calls:
+            t = threading.Thread(target=_run, args=(name,))
+            workers.append(t)
+            t.start()
+        results["all_waiting"] = lock.wait_for_waiters(len(calls), 30)  # each reached the lock and is excluded
+        results["none_done"] = not any(n in results for n in calls)
 
     monkeypatch.setattr(os, "link", _link_then_race)
-    assert store.ensure_o9_config_file(cfg, PAYLOAD) == cfg / _name(PAYLOAD)
-    threads = probe["threads"]
-    assert isinstance(threads, tuple)
-    for t in threads:
-        assert isinstance(t, threading.Thread)
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) == target
+    for t in workers:
         t.join(30)
-    assert probe["blocked"] is True
-    assert probe["r"] == cfg / _name(PAYLOAD)
+    assert [t.is_alive() for t in workers] == [False] * len(calls)
+    assert errors == {}
+    assert results["all_waiting"] is True and results["none_done"] is True
+    assert results["ensure"] == target
+    assert results["verify"] is True
+    assert results["sweep"] is True
+    assert results["sweep_once"] is None
+    assert target.read_bytes() == PAYLOAD
     assert _temps(cfg) == []
+
+
+def test_direct_sweep_keeps_digests_this_process_requested(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    a, b = b'{"env":{"K":"a"}}', b'{"env":{"K":"b"}}'
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(a)}))
+    assert store.ensure_o9_config_file(cfg, a) is not None
+    assert store.sweep_o9_config_dir(cfg, frozenset({_name(b)})) is True  # disjoint keep set
+    assert (cfg / _name(a)).read_bytes() == a

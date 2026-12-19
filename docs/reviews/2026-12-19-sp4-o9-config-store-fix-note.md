@@ -156,3 +156,34 @@ Codex closed CX2-1..5 and CX2-6 in part. The two P2 findings are the same rule a
 | 9 | World outside the daemon | holds — reparse/link classification unchanged in effect |
 | 10 | Evidence/oracles | fixed here — the pid test uses the real helper; all three new tests fail on the previous source (observed) |
 | 11 | Document agrees | fixed here — design amendment adds the store lock, metadata and pid-range rules |
+
+## Codex review round 3 (CX4, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r3-review.md`) — CHANGES REQUESTED, P3 only
+
+Codex closed CX3-1, CX3-2 and the CX2 class; CX3-3 was closed on the daemon path but not at the store interface.
+
+### CX4-1 (P3) — direct `verify` and `sweep` bypassed the store lock and the keep set
+- **Invariant:** every public store operation runs under the store lock, and every deleting operation keeps all digests this process has requested.
+- **Fix:** lock-required bodies are private (`_ensure_locked`, `_verify_locked`, `_sweep_locked`, `_kept_locked`); every public entry point (`ensure_o9_config_file`, `verify_o9_config_file`, `sweep_o9_config_dir`, `sweep_o9_config_dir_once`) takes `_STORE_LOCK`, and both sweeps pass the accumulated keep set. `ensure` calls `_verify_locked` (no re-entry on the non-reentrant lock).
+- **Sibling sweep:** `prepare_o9_config_dir` and `o9_config_name` read or create no config file (no lock needed); `_receipt_verify` calls only `sweep_o9_config_dir_once` and `ensure_o9_config_file`; no other module imports the store.
+- **Tests:** `test_every_public_store_entry_point_waits_for_a_publish`, `test_direct_sweep_keeps_digests_this_process_requested` (disjoint keep set keeps the requested digest).
+
+### CX4-2 (P3) — serialization test did not prove entry, exclusion or completion
+- **Invariant:** a concurrency test shows each participant reached the contested lock, stayed excluded during the publish, and then finished successfully.
+- **Fix:** the test swaps in a lock that counts waiting threads. From inside the publisher's `os.link` it starts `ensure`, `verify`, `sweep` and `sweep_once`, then waits until all four are waiting on the lock and none has a result. Afterwards every thread must have ended with no exception: `ensure` returns the path, `verify` is `True`, `sweep` is `True`, `sweep_once` returns. The digest holds the payload and no temp remains. The old timed-join test is replaced.
+- **Evidence:** against the previous source the new test fails (verify and sweep never wait on the lock), as does the keep-set test.
+
+### Lens table (this round's fix surface)
+
+| # | Lens | Status |
+|---|---|---|
+| 1 | Crash between durable steps | not applicable — no write-order change |
+| 2 | Restore/rollback/migration | not applicable |
+| 3 | Old binaries | not applicable |
+| 4 | Every path | fixed here — all four public entry points lock; both sweeps use the keep set |
+| 5 | Concurrency/shutdown | fixed here — no unlocked reader or deleter remains; the lock is non-reentrant and never re-entered (`ensure` → `_verify_locked`) |
+| 6 | Authority/identity | holds |
+| 7 | Fail closed at limits / unknown | holds — unchanged classification |
+| 8 | What left | holds — stranded-temp window closed at every entry point |
+| 9 | World outside the daemon | holds |
+| 10 | Evidence/oracles | fixed here — entry, exclusion, completion and results all asserted |
+| 11 | Document agrees | holds — the design amendment already states one lock for `ensure`, `verify` and sweep; the code now matches it |
