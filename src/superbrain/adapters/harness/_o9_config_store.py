@@ -100,7 +100,10 @@ def _unlink_quietly(path: Path) -> bool:
 def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
     """Return the verified content-addressed file for ``payload``, writing it once; ``None`` means fail closed."""
     with _STORE_LOCK:
-        return _ensure_locked(config_dir, payload)
+        result = _ensure_locked(config_dir, payload)
+        if result is not None:
+            _kept_locked(config_dir, frozenset({result.name}))  # a returned path stays protected from later sweeps
+        return result
 
 
 def _ensure_locked(config_dir: Path, payload: bytes) -> Path | None:

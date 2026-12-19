@@ -426,3 +426,26 @@ def test_direct_sweep_keeps_digests_this_process_requested(tmp_path: Path) -> No
     assert store.ensure_o9_config_file(cfg, a) is not None
     assert store.sweep_o9_config_dir(cfg, frozenset({_name(b)})) is True  # disjoint keep set
     assert (cfg / _name(a)).read_bytes() == a
+
+
+def test_direct_ensure_protects_the_digest_it_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    fresh, reused, lost = b'{"env":{"K":"fresh"}}', b'{"env":{"K":"reused"}}', b'{"env":{"K":"lost"}}'
+    unused = cfg / _name(b"never requested")
+    unused.write_bytes(b"never requested")  # positive control: an unrelated digest is still removed
+    (cfg / _name(reused)).write_bytes(reused)  # valid file left by an earlier process
+    assert store.ensure_o9_config_file(cfg, fresh) == cfg / _name(fresh)  # publishes
+    assert store.ensure_o9_config_file(cfg, reused) == cfg / _name(reused)  # verifies and reuses
+    real_link = os.link
+
+    def _lose_race(src: object, dst: object, *a: object, **kw: object) -> None:
+        Path(str(dst)).write_bytes(lost)  # another writer publishes the same bytes first
+        real_link(src, dst, *a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "link", _lose_race)
+    assert store.ensure_o9_config_file(cfg, lost) == cfg / _name(lost)  # losing publisher verifies the winner
+    monkeypatch.undo()
+    other = frozenset({_name(b"something else")})
+    assert store.sweep_o9_config_dir(cfg, other) is True
+    store.sweep_o9_config_dir_once(cfg, other)
+    assert sorted(os.listdir(cfg)) == sorted(_name(p) for p in (fresh, reused, lost))

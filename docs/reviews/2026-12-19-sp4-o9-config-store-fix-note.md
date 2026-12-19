@@ -187,3 +187,27 @@ Codex closed CX3-1, CX3-2 and the CX2 class; CX3-3 was closed on the daemon path
 | 9 | World outside the daemon | holds |
 | 10 | Evidence/oracles | fixed here — entry, exclusion, completion and results all asserted |
 | 11 | Document agrees | holds — the design amendment already states one lock for `ensure`, `verify` and sweep; the code now matches it |
+
+## Codex review round 4 (CX5, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r4-review.md`) — CHANGES REQUESTED, one P3
+
+Codex closed CX4-2 and the locking half of CX4-1.
+
+### CX5-1 (P3) — direct `ensure` did not register the digest it returned
+- **Invariant:** every digest the store hands out stays protected from this process's later sweeps.
+- **Fix:** `ensure_o9_config_file` records the returned name in the keep set under the same lock, for a fresh publish, a verified reuse, and a losing publisher that verified the winner. A failed `ensure` registers nothing (a bad target stays subject to the confirmed-corruption rule).
+- **Sibling sweep:** the only other path that hands out a config path is `_receipt_verify.materialize_o9_runtime_command_argv`, which goes through `ensure` (and pre-registers through `sweep_o9_config_dir_once`); both sweeps read the keep set; `verify_o9_config_file` returns a boolean, not a path to keep (no registration needed).
+- **Test:** `test_direct_ensure_protects_the_digest_it_returns` begins with direct `ensure` (publish, reuse, lost race), then runs a direct sweep and the first once-sweep with a disjoint keep set; all three digests remain and an unrelated, never-requested digest is removed (positive control). Fails against the previous source (observed).
+
+### Lens table (this round's fix surface)
+
+| # | Lens | Status |
+|---|---|---|
+| 1–3 | Crash / restore / old binaries | not applicable — in-memory keep set only |
+| 4 | Every path | fixed here — every path that returns a config path registers it |
+| 5 | Concurrency/shutdown | holds — registration happens under the store lock, before the path is returned |
+| 6 | Authority/identity | holds |
+| 7 | Fail closed at limits / unknown | holds — failed ensure registers nothing |
+| 8 | What left | holds — the keep set grows only by names this process used; it does not outlive the process |
+| 9 | World outside the daemon | holds |
+| 10 | Evidence/oracles | fixed here — the test starts from direct `ensure`, covers all three success modes, with a positive control |
+| 11 | Document agrees | holds — the design amendment's keep set is "every name this process has requested"; `ensure` now contributes to it |
