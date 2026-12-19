@@ -235,3 +235,24 @@ Codex closed CX5-1 for one spelling of the directory.
 | 9 | World outside the daemon | fixed here — junction/symlink/extended-length spellings share state; reads through reparse points stay refused |
 | 10 | Evidence/oracles | fixed here — cross-alias tests with positive controls, on the real filesystem |
 | 11 | Document agrees | fixed here — design amendment states the physical key |
+
+## Codex review round 6 (CX7, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r6-review.md`) — CHANGES REQUESTED, one P3 (test only)
+
+Codex: CX6-1 closed as a class; zero P1/P2; no remaining defect in the production daemon path or the separately callable store API. The one finding is in the new test.
+
+### CX7-1 (P3) — POSIX alias test expected ensure through a symlink to succeed
+- **Invariant:** cross-platform tests use spellings the pinned reader supports and assert fail-closed where it refuses a linked parent.
+- **Fix:** `test_ensure_through_alias_and_once_sweep_both_directions` gives each case its own unswept directory. For a junction/symlink it asserts `ensure` through the link fails closed, then ensures through the original and runs the first once-sweep through the link. On Windows it also ensures through the extended-length spelling and once-sweeps through the original. In every case the digest survives.
+- **Also (coverage note in the review):** `test_once_sweep_latch_is_shared_by_every_spelling` consumes the latch through the original, adds a stale digest, and shows a once-sweep through every alias does not run again. It also shows that a once-sweep with unknown identity leaves the latch unset and the next once-sweep, with identity restored, runs and removes the stale digest.
+- **Sibling sweep:** no other test ensures through a link; `test_directory_aliases_share_protection_and_latch` already treats a linked-parent read as inconclusive.
+- **Evidence:** both tests fail against the store before CX6-1 (`6abea172`), run in a separate worktree. The first draft of the both-directions test passed there, because one shared directory consumed the latch in its first case, and was restructured.
+
+### Lens table (this round)
+
+| # | Lens | Status |
+|---|---|---|
+| 1–3, 5–8 | — | not applicable — test-only change |
+| 4 | Every path | holds — each spelling and direction exercised separately |
+| 9 | World outside the daemon | fixed here — POSIX symlink case asserts the pinned reader's refusal |
+| 10 | Evidence/oracles | fixed here — per-case fresh directories; latch sharing and unknown-identity retry asserted on once-sweeps |
+| 11 | Document agrees | holds |

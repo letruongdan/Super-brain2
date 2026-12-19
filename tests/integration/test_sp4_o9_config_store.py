@@ -480,12 +480,40 @@ def test_directory_aliases_share_protection_and_latch(tmp_path: Path) -> None:
     assert store._dir_identity(other) != store._dir_identity(cfg)  # distinct directories keep separate state
 
 
-def test_once_sweep_through_alias_keeps_digest_ensured_through_original(tmp_path: Path) -> None:
+def test_ensure_through_alias_and_once_sweep_both_directions(tmp_path: Path) -> None:
+    for kind in ("link", "extended") if sys.platform == "win32" else ("link",):
+        base = tmp_path / kind
+        base.mkdir()
+        cfg = _config_dir(base)
+        alias = _aliases(base, cfg)[0 if kind == "link" else 1]  # each case gets its own unswept directory
+        linked = kind == "link"
+        if linked:
+            assert store.ensure_o9_config_file(alias, PAYLOAD) is None  # pinned reader refuses a linked parent
+            assert store.ensure_o9_config_file(cfg, PAYLOAD) is not None
+        else:
+            assert store.ensure_o9_config_file(alias, PAYLOAD) is not None  # extended-length: plain path
+        store.sweep_o9_config_dir_once(alias if linked else cfg, frozenset({_name(b"other")}))
+        assert (cfg / _name(PAYLOAD)).read_bytes() == PAYLOAD
+
+
+def test_once_sweep_latch_is_shared_by_every_spelling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _config_dir(tmp_path)
-    alias = _aliases(tmp_path, cfg)[-1]
-    assert store.ensure_o9_config_file(alias, PAYLOAD) is not None  # ensured through the alias
-    store.sweep_o9_config_dir_once(cfg, frozenset({_name(b"other")}))  # first once-sweep, original spelling
-    assert (cfg / _name(PAYLOAD)).read_bytes() == PAYLOAD
+    store.sweep_o9_config_dir_once(cfg, frozenset())  # consumes the latch for this physical directory
+    late = cfg / _name(b"late stale")
+    late.write_bytes(b"late stale")
+    for alias in _aliases(tmp_path, cfg):
+        store.sweep_o9_config_dir_once(alias, frozenset())
+        assert late.exists()  # latch shared: no second sweep through another spelling
+    (tmp_path / "second").mkdir()
+    fresh = _config_dir(tmp_path / "second")
+    stale = fresh / _name(b"stale")
+    stale.write_bytes(b"stale")
+    monkeypatch.setattr(store, "_dir_identity", lambda d: None)
+    store.sweep_o9_config_dir_once(fresh, frozenset())  # unknown identity: no sweep, latch untouched
+    assert stale.exists()
+    monkeypatch.undo()
+    store.sweep_o9_config_dir_once(fresh, frozenset())  # identity restored: the sweep runs now
+    assert not stale.exists()
 
 
 def test_unknown_directory_identity_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
