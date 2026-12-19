@@ -34910,6 +34910,8 @@ def _1604_part3_concurrent_child_disappearance_transient(
         guard_3 = root_3 / f".foreign-{h3}.guard"
         (cand_3 / "settings.json").write_bytes(b'{"a":1}')
         (cand_3 / "empty_mcp.json").write_bytes(b'{"mcpServers":{}}')
+        # Real staging retires the durable empty-scope marker before writing children (#1267 invariant).
+        (root_3 / f".stage-empty-{h3}.scope").unlink()
         st_3: dict[str, int] = {"scandirs": 0, "triggered": 0}
         try:
             _1540_clear_live_move_pending(rs_reg, cand_3, rphys_3, cphys_3, None).clear()
@@ -35052,6 +35054,8 @@ def _1604_part4_child_fnf_not_dir_absent(
     ckey_4 = real_norm(cand_4.resolve())
     guard_4 = root_4 / f".foreign-{h4}.guard"
     (cand_4 / "settings.json").write_bytes(b'{"p4":1}')
+    # Real staging retires the durable empty-scope marker before writing children (#1267 invariant).
+    (root_4 / f".stage-empty-{h4}.scope").unlink()
     try:
         def _fnf_child_4(
             self: PinnedScratchDir,
@@ -35219,3 +35223,128 @@ def test_o9_stage_closes_1604_clear_marks_absent_child_race_and_non2pc_prune(
     _1604_part5_non2pc_prune_absent_before_after_revoke(
         tmp_path, monkeypatch, rs_mod, rs_reg, rs_w32_ops, rv_mod
     )
+
+
+def test_o9_stale_owner_inspect_defers_on_transient_and_guards_rogue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sibling of #1604-3/5: non-2PC owner inspection defers on a vanished child or OSError, keeps rogue foreign."""
+    if sys.platform != "win32":
+        return
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_ops as so_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+
+    allowed = frozenset({"settings.json", "empty_mcp.json"})
+
+    def _inspect(root: Path, cand: Path, **kw: Any) -> Any:
+        cphys = stat_physical_identity(cand)
+        assert cphys is not None
+        pub_name = f".stage-pub-{_1519_hash_name(cand.name)}.owner"
+        with open_pinned_scratch_dir(root) as rpin:
+            return so_mod._inspect_stale_owner_entry_impl(
+                rpin, cand, cphys, pub_name, root / pub_name, lambda _p: False,
+                allowed_names=allowed, **kw,
+            )
+
+    cases = (
+        "positive", "vanished_child", "vanished_child_rogue", "child_fnf_open", "entry_vanished",
+        "permission_open", "rogue",
+    )
+    for case in cases:
+        root = (tmp_path / f"own_{case}").resolve()
+        root.mkdir()
+        cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        assert cand is not None
+        try:
+            (cand / "settings.json").write_bytes(b"{}")
+            if case in {"rogue", "vanished_child_rogue"}:
+                (cand / "rogue.txt").write_bytes(b"x")
+            real_lexists = os.path.lexists
+            gone = {cand / "settings.json"} if case.startswith("vanished_child") else (
+                {cand} if case == "entry_vanished" else set()
+            )
+            monkeypatch.setattr(
+                os.path, "lexists", lambda p, _g=gone, _r=real_lexists: False if Path(p) in _g else _r(p)
+            )
+
+            def _raise_open(*_a: Any, _c: str = case, **_kw: Any) -> Any:
+                if _c == "permission_open":
+                    raise PermissionError(13, "open denied")
+                raise FileNotFoundError(2, "vanished during open")
+
+            if case in {"child_fnf_open", "entry_vanished", "permission_open"}:
+                res = _inspect(root, cand, open_pinned_fn=_raise_open)
+            else:
+                res = _inspect(root, cand)
+            monkeypatch.undo()
+            if case == "positive":
+                assert res is not None and res[0] is True and res[1] is not None
+            elif case in {"vanished_child", "child_fnf_open"}:
+                assert res == (False, None)
+            else:  # rogue wins over a vanished child; a vanished entry or a permanent error keeps the old verdict
+                assert res is None
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)
+
+
+def test_o9_non2pc_prune_reconciles_vanished_entry_with_dead_pub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sibling of #1604-5: entry gone before owner inspection, pub owner dead -> markers reconciled, no guard."""
+    if sys.platform != "win32":
+        return
+    import superbrain.adapters.harness._receipt_stage as rs_mod
+    import superbrain.adapters.harness._receipt_stage_registry as rs_reg
+    import superbrain.adapters.harness._receipt_stage_win32_ops as rs_w32_ops
+    import superbrain.adapters.harness._receipt_verify as rv_mod
+    from superbrain.adapters.harness._scratch_pin import open_pinned_scratch_dir
+    from superbrain.adapters.os.physical_fs import stat_physical_identity
+    from superbrain.ports.os import PhysicalObjectId
+
+    pending_win32 = cast(dict[str, tuple[Any, ...]], vars(rs_reg)["_PENDING_WIN32_CLEANUP"])
+    real_stat = cast(Callable[[Path], PhysicalObjectId | None], vars(rs_mod)["_safe_stat_dir_phys"])
+    for rogue_pub in (False, True):
+        root = (tmp_path / f"vanished_entry_{int(rogue_pub)}").resolve()
+        root.mkdir()
+        cand = rv_mod.prepare_exclusive_o9_stage_dir(root)
+        assert cand is not None
+        rphys = stat_physical_identity(root)
+        cphys = stat_physical_identity(cand)
+        assert rphys is not None and cphys is not None
+        h = _1519_hash_name(cand.name)
+        pub_name = f".stage-pub-{h}.owner"
+        guard = root / f".foreign-{h}.guard"
+        try:
+            _1540_clear_live_move_pending(rs_reg, cand, rphys, cphys, None).clear()
+            if rogue_pub:  # positive twin: unparseable pub bytes are foreign evidence even with the dir gone
+                (root / pub_name).unlink()
+                (root / pub_name).write_bytes(b"not an owner record")
+            cand.rmdir()
+            with open_pinned_scratch_dir(root) as rpin:
+                ok = rs_w32_ops.prune_win32_entry_locked(
+                    rpin, cand, cphys, pub_name, frozenset({"settings.json", "empty_mcp.json"}),
+                    use_2pc=False,
+                    inspect_owner_fn=vars(rs_mod)["_inspect_stale_owner_entry_impl"],
+                    open_pinned_fn=open_pinned_scratch_dir,
+                    revoke_pub_fn=vars(rs_mod)["_revoke_pub_owner_locked"],
+                    delete_outcome_fn=vars(rs_mod)["_delete_pinned_stage_dir_outcome"],
+                    record_foreign_fn=vars(rs_mod)["_record_foreign_stage_path_locked"],
+                    pid_is_alive_fn=lambda _p: False,
+                    safe_stat_fn=real_stat,
+                    pending_cleanup=pending_win32,
+                )
+            assert ok is True
+            if rogue_pub:
+                assert guard.is_file()
+            else:
+                assert list(root.iterdir()) == []
+        finally:
+            monkeypatch.undo()
+            _1519_clear_all(rs_mod, rs_reg)

@@ -6,8 +6,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import superbrain.adapters.harness._receipt_stage_win32_handles as hw
+from superbrain.adapters.harness._receipt_stage_registry import _demote_transient_unsafe
 from superbrain.adapters.harness._receipt_stage_win32_child import _has_pending_adhoc_for_dir
-from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+from superbrain.adapters.harness._scratch_pin import PinnedScratchDir, is_reparse_or_symlink
 from superbrain.ports.os import PhysicalObjectId
 
 _PendingEntry = tuple[Path, PhysicalObjectId, PhysicalObjectId, PhysicalObjectId | None, bool]
@@ -53,7 +54,10 @@ def _cleanup_absent_win32_dir(
         if p_status == "valid" and disk_pub_cid is not None and not _revoke_and_mark(disk_pub_cid):
             return True
     else:
-        pub_state, pub_cid = hw._inspect_regular_safe(root_pin, pub_name)
+        pub_state, pub_cid = _demote_transient_unsafe(
+            *hw._inspect_regular_safe(root_pin, pub_name), root_pin.resolved_path / pub_name,
+            reparse_fn=is_reparse_or_symlink,
+        )
         if pub_state == "error":
             return True
         if pub_state != "missing":

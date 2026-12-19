@@ -478,6 +478,15 @@ def _classify_unsafe_child(
     return "transient"
 
 
+def _demote_transient_unsafe(
+    state: str, cid: PhysicalObjectId | None, child_path: Path, *, reparse_fn: Callable[[Path], bool],
+) -> tuple[str, PhysicalObjectId | None]:
+    """Report an "unsafe" child that is only transiently unsafe as "error", so callers retry instead of abort."""
+    if state == "unsafe" and _classify_unsafe_child(child_path, reparse_fn=reparse_fn) == "transient":
+        return "error", None
+    return state, cid
+
+
 def _scan_allowed_regular_children(
     dir_pin: PinnedScratchDir, allowed_names: frozenset[str],
     tracked_child_ids: Mapping[str, PhysicalObjectId] | None = None,
@@ -502,8 +511,8 @@ def _scan_allowed_regular_children(
                 return "foreign", []
             try:
                 cst = child_path.lstat()
-            except FileNotFoundError:
-                return "foreign", []
+            except FileNotFoundError:  # vanished after scandir listed it: a race, not foreign content
+                return _classify_unsafe_child(child_path, reparse_fn=reparse_fn), []
             except OSError:
                 return "transient", []
             if (
@@ -525,6 +534,8 @@ def _verify_scanned_children_pin(
         child_path = dir_pin.resolved_path / cname
         cs, c_phys = dir_pin.inspect_regular_child_identity(cname, child_path)
         if cs != "valid" or c_phys is None:
+            if cs == "missing":  # listed by the scan, gone now: concurrent disappearance, retry later
+                return "transient", []
             st_cls = _classify_unsafe_child(child_path, reparse_fn=reparse_fn) if cs == "unsafe" else "foreign"
             return st_cls, []
         if tracked_child_ids is not None and cname in tracked_child_ids:

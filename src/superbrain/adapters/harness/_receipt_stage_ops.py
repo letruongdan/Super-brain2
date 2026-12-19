@@ -228,17 +228,17 @@ def _inspect_stale_owner_entry_impl(
         with open_pinned_fn(entry) as entry_pin:
             if entry_pin.physical_id != entry_phys or not entry_pin.verify_path_matches(entry):
                 return None
-            prepub_state, _ = entry_pin.inspect_regular_child_identity(
-                ".prepublish", entry_pin.resolved_path / ".prepublish"
-            )
-            pub_marker_state, _ = entry_pin.inspect_regular_child_identity(
-                ".published", entry_pin.resolved_path / ".published"
-            )
-            if prepub_state != "missing" or pub_marker_state == "unsafe":
+            ep = entry_pin.resolved_path
+            m_states = [entry_pin.inspect_regular_child_identity(n, ep / n)[0] for n in (".prepublish", ".published")]
+            if m_states[0] != "missing" or m_states[1] == "unsafe":
                 return None
+            vanished = False
             with os.scandir(entry_pin.resolved_path) as it:
                 for child in it:
                     child_path = entry_pin.resolved_path / child.name
+                    if child.name in allowed_names and not os.path.lexists(child_path):
+                        vanished = True  # listed then gone: defer, unless rogue content shows up in the scan
+                        continue
                     if (
                         child.name not in allowed_names
                         or is_reparse_or_symlink(child_path)
@@ -246,6 +246,8 @@ def _inspect_stale_owner_entry_impl(
                         or not child.is_file(follow_symlinks=False)
                     ):
                         return None
+            if vanished:
+                return False, None
             pub_state, pub_cid = root_pin.inspect_regular_child_identity(pub_name, pub_path)
             if pub_state != "valid" or pub_cid is None:
                 return None
@@ -262,6 +264,8 @@ def _inspect_stale_owner_entry_impl(
                 return None
             owned_dead = not (pid_val != os.getpid() and pid_is_alive_fn(pid_val))
             return owned_dead, pub_cid
+    except FileNotFoundError:  # a child vanished under a present entry: defer; a vanished entry stays None
+        return (False, None) if os.path.lexists(entry) else None
     except (BrainError, OSError, OverflowError, ValueError):
         return None
 

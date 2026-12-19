@@ -87,19 +87,12 @@ def _classify_clean_win32_stage_dir(
             )
             if scan_st != "clean":
                 return scan_st
-            to_verify = [
-                name for name in child_names
-                if name not in allowed_names or (tracked_child_ids is not None and name in tracked_child_ids)
-            ]
-            if not to_verify:
-                return "clean"
+            # verify every scanned child (as the 2PC path does): one vanishing after the scan is transient
             return _verify_scanned_children_pin(
-                dir_pin, to_verify, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
+                dir_pin, child_names, allowed_names, tracked_child_ids, reparse_fn=is_reparse_or_symlink
             )[0]
-    except FileNotFoundError:
-        return "absent"
-    except (BrainError, OSError):
-        p2 = _probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
+    except (BrainError, OSError):  # incl. FileNotFoundError from a child: re-probe the dir itself
+        p2 =_probe_stage_dir_status(entry, valid_dir_fn=is_valid_non_symlink_dir, reparse_fn=is_reparse_or_symlink)
         return "absent" if p2 == "absent" else "transient"
 
 
@@ -126,9 +119,10 @@ def _safe_stat(path: Path) -> PhysicalObjectId | None:
 
 def _clear_marks(handles: list[int]) -> bool:
     all_cleared = True
-    for h in handles:
+    for h in handles:  # attempt every handle: one failure must not leave later marks armed
         try:
-            all_cleared = all_cleared and bool(sw_mod.win_clear_delete_on_close(h))
+            if not sw_mod.win_clear_delete_on_close(h):
+                all_cleared = False
         except (BrainError, OSError):
             all_cleared = False
     return all_cleared
@@ -435,7 +429,7 @@ def reclaim_win32_stage_dir_2pc(
                 share_access=sw_mod.FILE_SHARE_PIN_DIR,
             )
             if status != 0 or not ch:
-                return "foreign_untouched" if status in sw_mod.NT_STATUS_NO_SUCH else "transient_untouched"
+                return "transient_untouched"  # incl. NO_SUCH: a verified child vanished concurrently
             child_path = dir_pin.resolved_path / child_name
             opened_children.append((ch, child_path, expected_c_phys, False))
             cid = sw_mod.win_physical_id_or_raise(ch, child_path)
@@ -443,8 +437,9 @@ def reclaim_win32_stage_dir_2pc(
                 return "foreign_untouched"
 
         with os.scandir(dir_pin.resolved_path) as it:
-            if {e.name for e in it} != expected_name_set:
-                return "foreign_untouched"
+            seen_names = {e.name for e in it}
+        if seen_names != expected_name_set:
+            return "transient_untouched" if seen_names < expected_name_set else "foreign_untouched"
 
         if pub_h:
             reclaim_err = _ensure_reclaim_marker()
@@ -469,8 +464,10 @@ def reclaim_win32_stage_dir_2pc(
         if saved_dacl is None:
             return _abort_with_rollback()
         with os.scandir(dir_pin.resolved_path) as it:
-            if {e.name for e in it} != expected_name_set:
-                return _abort_with_rollback("foreign_untouched")
+            seen_names = {e.name for e in it}
+        if seen_names != expected_name_set:
+            vanished_only = seen_names < expected_name_set
+            return _abort_with_rollback("transient_untouched" if vanished_only else "foreign_untouched")
         if not opened_children:
             use_patched_del = type(dir_pin).delete_empty_pinned_dir is not _DEFAULT_PIN_DELETE_EMPTY_DIR
             dir_mark_attempted = True

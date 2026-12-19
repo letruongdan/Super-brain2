@@ -22,6 +22,7 @@ from superbrain.adapters.harness._receipt_stage_registry import (
     _PENDING_WIN32_ADHOC_UNLINKS,
     _PENDING_WIN32_HANDLES,
     _PENDING_WIN32_TRACKED_FILES,
+    _demote_transient_unsafe,
 )
 from superbrain.adapters.harness._scratch_pin import (
     PinnedScratchDir,
@@ -548,7 +549,12 @@ def _release_win32_non_2pc_locked(
     if r_status == "foreign":
         return abort_foreign_fn(root_pin)
     if not effective_pub_revoked:
-        p_state, _ = hw32_mod._inspect_regular_safe(root_pin, pub_name)
+        p_state, _ = _demote_transient_unsafe(
+            *hw32_mod._inspect_regular_safe(root_pin, pub_name), root_pin.resolved_path / pub_name,
+            reparse_fn=is_reparse_or_symlink,
+        )
+        if p_state == "error":
+            return True
         if p_state == "missing":
             if r_status != "valid":
                 return abort_foreign_fn(root_pin)

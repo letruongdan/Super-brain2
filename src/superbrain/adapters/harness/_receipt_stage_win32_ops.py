@@ -18,7 +18,7 @@ from superbrain.adapters.harness._receipt_stage_ops import (
     _pub_owner_marker_name,
     _verify_exclusive_stage_subdir_handle,
 )
-from superbrain.adapters.harness._receipt_stage_registry import _probe_stage_dir_status
+from superbrain.adapters.harness._receipt_stage_registry import _demote_transient_unsafe, _probe_stage_dir_status
 from superbrain.adapters.harness._receipt_stage_win32 import (
     _classify_clean_win32_stage_dir,
     _parse_pub_bytes_adapter,
@@ -166,7 +166,10 @@ def release_win32_stage_dir_locked(
             else:
                 effective_pub_revoked = pub_revoked
                 if pub_revoked:
-                    pub_state, pub_cid = hw._inspect_regular_safe(root_pin, pub_name)
+                    pub_state, pub_cid = _demote_transient_unsafe(
+                        *hw._inspect_regular_safe(root_pin, pub_name), root_pin.resolved_path / pub_name,
+                        reparse_fn=is_reparse_or_symlink,
+                    )
                     if pub_state == "error":
                         return True
                     if pub_state == "valid" and pub_cid == expected_pub_cid:
@@ -316,38 +319,43 @@ def prune_win32_entry_locked(
         root_pin, entry, entry_phys, pub_name, root_pin.resolved_path / pub_name,
         pid_is_alive_fn, open_pinned_fn, allowed_names=effective_allowed,
     )
-    used_reclaim = False
     r_status, r_cid = hw._inspect_matching_reclaim_marker(
         root_pin, entry.name, entry_phys, pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=False
     )
     if r_status in {"error", "alive"}:
         return True
     if owner_info is None:
-        p_status, _ = hw._inspect_owner_marker_child(
+        p_status, p_cid = hw._inspect_owner_marker_child(
             root_pin, pub_name, entry.name, entry_phys, pid_is_alive_fn=pid_is_alive_fn, ignore_own_pid=False
         )
         if p_status in {"error", "alive"}:
             return True
+        if p_status == "valid" and p_cid is not None and r_status != "foreign" and (
+            _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn) == "absent"
+        ):  # dir gone and its pub owner verified dead: reconcile markers, it is not foreign content
+            if not revoke_pub_fn(root_pin, entry, entry_phys, pub_name, p_cid, allow_missing=True):
+                return _record_prune_pending(pending_cleanup, root_pin, entry, entry_phys)
+            return _post_delete_markers()
         if p_status != "missing" or r_status != "valid" or r_cid is None:
             return _guard_foreign()
-        used_reclaim = True
     else:
         owned_dead, pub_cid = owner_info
         if not owned_dead or pub_cid is None:
             return True
         if r_status == "foreign":
             return _guard_foreign()
-        if r_status == "valid" and r_cid is not None:
-            used_reclaim = True
         dir_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)
-        if (
-            dir_cls != "present"
-            or not revoke_pub_fn(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=False)
-        ):
+        if dir_cls in {"inconclusive", "foreign"}:
             return True if dir_cls == "inconclusive" else _guard_foreign()
+        # verified dead owner: a dir that vanished only leaves pub/markers to reconcile, never foreign content
+        if not revoke_pub_fn(root_pin, entry, entry_phys, pub_name, pub_cid, allow_missing=dir_cls == "absent"):
+            absent = dir_cls == "absent"
+            return _record_prune_pending(pending_cleanup, root_pin, entry, entry_phys) if absent else _guard_foreign()
     dir_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)
+    if dir_cls in {"inconclusive", "absent"}:
+        return True if dir_cls == "inconclusive" else _post_delete_markers()
     if dir_cls != "present":
-        return True if dir_cls == "inconclusive" else _guard_foreign()
+        return _guard_foreign()
     if effective_allowed == frozenset() and delete_empty_fn is not None:
         if not delete_empty_fn(entry, entry_phys):
             d_cls = _classify_initial_win32_dir(entry, entry_phys, safe_stat_fn)
@@ -363,7 +371,6 @@ def prune_win32_entry_locked(
             return _guard_foreign() if d_cls == "foreign" else True
     elif delete_outcome_fn(entry, entry_phys) != "deleted":
         return _guard_foreign()
-    del used_reclaim
     return _post_delete_markers()
 
 
@@ -442,10 +449,13 @@ def rollback_win32_prepare_locked(
                 return False
             if r_st == "foreign":
                 return _foreign()
-        already_revoked = (
-            (rec_st == "valid" or reconcile_absent_after_partial)
-            and hw._inspect_regular_safe(root_pin, pub_name)[0] == "missing"
+        pub_probe, _ = _demote_transient_unsafe(
+            *hw._inspect_regular_safe(root_pin, pub_name), root_pin.resolved_path / pub_name,
+            reparse_fn=is_reparse_or_symlink,
         )
+        if pub_probe == "error":
+            return False
+        already_revoked = (rec_st == "valid" or reconcile_absent_after_partial) and pub_probe == "missing"
         if pub_cid is not None and not already_revoked and not revoke_pub_fn(
             root_pin, cand, cand_phys, pub_name, pub_cid, allow_missing=True
         ):
