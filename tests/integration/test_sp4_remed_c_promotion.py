@@ -1402,3 +1402,122 @@ def test_swarm9_r4_exit_cleanup_never_deletes_a_replaced_template(
     finally:
         shutil.rmtree(moved, ignore_errors=True)
         shutil.rmtree(tpl, ignore_errors=True)
+
+
+def test_swarm9_r5_lost_identity_never_falls_back_to_path_deletion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R5-1: a failing pin release on a replaced root still refuses, and the path is not retried."""
+    import os as _os
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    root = tmp_path / "tracked_then_replaced"
+    root.mkdir()
+    sp4_fix._track_created_dir(root)
+    real_fd = sp4_fix._ROOT_PINS.pop(root, None)
+    if real_fd is not None:
+        _os.close(real_fd)
+    sp4_fix._ROOT_PINS[root] = -1  # a pin whose close() fails
+    moved = tmp_path / "moved_original"
+    root.rename(moved)
+    root.mkdir()
+    (root / "unrelated.txt").write_text("keep me", encoding="utf-8")
+    real_close = _os.close
+
+    def _close(fd: int) -> None:
+        if fd == -1:
+            raise OSError("simulated close failure")
+        real_close(fd)
+
+    monkeypatch.setattr(_os, "close", _close)
+    with pytest.raises(RuntimeError, match="replaced"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+    monkeypatch.undo()
+    assert root not in sp4_fix._CREATED_DIRS and root not in sp4_fix._ROOT_PINS
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert (root / "unrelated.txt").exists()
+
+
+def test_swarm9_r5_unusable_identity_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-R5-2: a root whose filesystem reports inode 0 is never tracked for identity-based deletion."""
+    import os as _os
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    root = tmp_path / "zero_inode"
+    root.mkdir()
+    real_lstat = _os.lstat
+
+    class _ZeroIno:
+        def __init__(self, st: Any) -> None:
+            self.st_dev = st.st_dev
+            self.st_ino = 0
+
+    monkeypatch.setattr(_os, "lstat", lambda p, *a, **k: _ZeroIno(real_lstat(p)) if Path(p) == root else real_lstat(p))
+    with pytest.raises(RuntimeError, match="no usable directory identity"):
+        sp4_fix._track_created_dir(root)
+    monkeypatch.undo()
+    assert root not in sp4_fix._CREATED_DIRS and root not in sp4_fix._CREATED_DIR_IDS
+
+
+def test_swarm9_r5_replaced_template_is_not_reused() -> None:
+    """SW9-R5-3: a cached template whose directory was replaced is rebuilt, not cloned."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    st.close()
+    templates = [t for t in sp4_fix._DATASET_TEMPLATE_CACHE.values()]
+    assert templates
+    tpl = templates[0]
+    old_dir = tpl.tpl_dir
+    stash = old_dir.with_name(old_dir.name + "-stash")
+    shutil.copytree(old_dir, stash)
+    shutil.rmtree(old_dir)
+    shutil.copytree(stash, old_dir)  # same path, same files, different directory generation
+    try:
+        assert not sp4_fix._dir_identity_matches(old_dir)
+        st2, _ = sp4_fix.build_repo_xy_batch_dataset()
+        st2.close()
+        rebuilt = [t for t in sp4_fix._DATASET_TEMPLATE_CACHE.values() if t is not tpl]
+        assert rebuilt, "replaced template directory was reused instead of rebuilt"
+    finally:
+        shutil.rmtree(stash, ignore_errors=True)
+        shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def test_swarm9_r5_pin_is_closed_when_its_inspection_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-R5-4: a directory fd opened for pinning is closed if inspecting it fails."""
+    import os as _os
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    root = tmp_path / "pin_inspect_fails"
+    root.mkdir()
+    closed: list[int] = []
+    monkeypatch.setattr(_os, "O_DIRECTORY", 0x10000, raising=False)
+    monkeypatch.setattr(_os, "open", lambda *_a, **_k: 4242)
+
+    real_fstat = _os.fstat
+    real_close = _os.close
+
+    def _fstat(fd: int) -> Any:
+        if fd == 4242:
+            raise OSError(f"simulated fstat failure on {fd}")
+        return real_fstat(fd)
+
+    def _close(fd: int) -> None:
+        if fd == 4242:
+            closed.append(fd)
+            return
+        real_close(fd)
+
+    monkeypatch.setattr(_os, "fstat", _fstat)
+    monkeypatch.setattr(_os, "close", _close)
+    with pytest.raises(OSError, match="simulated fstat failure"):
+        sp4_fix._track_created_dir(root)
+    assert closed == [4242]
+    assert root not in sp4_fix._ROOT_PINS and root not in sp4_fix._CREATED_DIRS

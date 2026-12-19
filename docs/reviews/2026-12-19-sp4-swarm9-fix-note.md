@@ -593,3 +593,84 @@ and the test failed on it (`['inspect-dest', 'inspect-dest', 'hash', 'replace']`
 | 11 | holds |
 
 Round-4 verification (Python 3.14.3): same SP4 set, 918 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 5 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r5-review.md`, 4 findings)
+
+Codex closed SW9-R4-3. All four findings are in test-fixture cleanup (`tests/support/sp4_promotion_fixtures.py`).
+Each round-5 test was run against the round-4 code (`75920afc`, in a separate checkout) and observed to fail.
+
+## SW9-R5-1 (P2): a failing pin release skipped the refusal
+
+**Fix.** `_release_dir_id` never raises. It drops identity and pin first, then closes the fd under
+`suppress(OSError)` (a failed close leaves an invalid fd anyway). So the replaced-root path always
+raises `_RootReplacedError`, and the root is never re-queued for path-based retry.
+**Invariant.** Losing ownership evidence permanently disables deletion that depends on it.
+**Sibling sweep.** The following callers were checked: release after successful deletion, after
+confirmed absence, after mismatch, and from the descendant-`FileNotFoundError` path. None can now
+raise between dropping the identity and finishing the caller's own bookkeeping.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here: every release path |
+| 5 | fixed here |
+| 6 | fixed here |
+| 7 | holds |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r5_lost_identity_never_falls_back_to_path_deletion` |
+| 11 | holds |
+
+## SW9-R5-2 (P2): an unusable identity (inode 0) was accepted
+
+**Fix.** `_record_dir_id` refuses `st_ino == 0`. The root is then left in place and untracked, so
+these helpers never delete it.
+**Invariant.** Recursive deletion requires an identity that can tell directory generations apart.
+**Sibling sweep.** Store roots, cloned roots and templates all go through `_record_dir_id`.
+Platforms without `O_DIRECTORY` (Windows) rely on NTFS file IDs, which carry a sequence number. No
+other filesystem was tested.
+
+| Lens | Status |
+|---|---|
+| 1-3, 5, 8 | not applicable |
+| 4 | holds |
+| 6 | fixed here |
+| 7 | fixed here |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r5_unusable_identity_is_refused` |
+| 11 | holds |
+
+## SW9-R5-3 (P2): a replaced template could be cloned
+
+**Fix.** The cache reuses a template only while `_dir_identity_matches(tpl_dir)`. Otherwise it
+rebuilds. `_from_cloned_template` re-checks the identity after copying and fails the clone if the
+directory changed meanwhile.
+**Invariant.** Every consumer of a cached directory confirms it still is the recorded generation.
+**Limit.** Directory identity does not cover files swapped inside the same template directory. The
+template is a private, owner-only test directory, and its contents are not re-verified per file.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here: cache lookup and clone |
+| 5 | fixed here: re-check after copy |
+| 6 | fixed here |
+| 7 | holds |
+| 9 | partly: see limit |
+| 10 | fixed here: `test_swarm9_r5_replaced_template_is_not_reused` |
+| 11 | holds |
+
+## SW9-R5-4 (P3): fd leaked when pin inspection failed
+
+**Fix.** `_record_dir_id` closes the fd on any failure between `os.open` and registration.
+**Invariant.** Every acquired descriptor is registered or released.
+
+| Lens | Status |
+|---|---|
+| 1-4, 6-9 | not applicable / holds |
+| 5 | fixed here |
+| 10 | fixed here: `test_swarm9_r5_pin_is_closed_when_its_inspection_fails` |
+| 11 | holds |
+
+Round-5 verification (Python 3.14.3): same SP4 set, 922 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.

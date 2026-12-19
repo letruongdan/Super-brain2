@@ -166,21 +166,41 @@ def _track_created_dir(path: Path) -> None:
 
 def _record_dir_id(path: Path) -> None:
     st = os.lstat(path)
+    if st.st_ino == 0:
+        # Without a usable identity the root is never deleted by these helpers (left in place, untracked).
+        raise RuntimeError(f"filesystem gives no usable directory identity; root left untracked: {path}")
     if hasattr(os, "O_DIRECTORY") and path not in _ROOT_PINS:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
-        fst = os.fstat(fd)
-        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+        try:
+            fst = os.fstat(fd)
+            if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+                raise RuntimeError(f"tracked root changed while being pinned: {path}")
+        except BaseException:
             os.close(fd)
-            raise RuntimeError(f"tracked root changed while being pinned: {path}")
+            raise
         _ROOT_PINS[path] = fd
     _CREATED_DIR_IDS[path] = (st.st_dev, st.st_ino)
 
 
+def _dir_identity_matches(path: Path) -> bool:
+    """True only if ``path`` still is the directory whose identity was recorded."""
+    expected_id = _CREATED_DIR_IDS.get(path)
+    if expected_id is None:
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == expected_id
+
+
 def _release_dir_id(path: Path) -> None:
+    """Drop the identity and pin; never raises, so losing the evidence cannot skip what the caller does next."""
     _CREATED_DIR_IDS.pop(path, None)
     fd = _ROOT_PINS.pop(path, None)
     if fd is not None:
-        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def _forget_created_dir(path: Path) -> None:
@@ -733,6 +753,8 @@ class RuntimePromotionStore:
                 data_root, adapters.permissions, rotate_ids=True, checkpoint=False
             )
             _copy_cas_tree(tpl_root.cas_dir, data_root.cas_dir)
+            if not _dir_identity_matches(tpl.tpl_dir):
+                raise RuntimeError(f"cached template directory was replaced during clone: {tpl.tpl_dir}")
             policy = PolicyStore.open(data_root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
             store = Store.open(
                 data_root, lease, adapters, policy, handlers, kinds_obj, migrations=KERNEL_STORE_MIGRATIONS
@@ -2567,7 +2589,8 @@ def clone_cached_promotion_dataset(
     """Return an isolated ``RuntimePromotionStore`` cloned from a closed per-process template."""
     with _DATASET_TEMPLATE_LOCK:
         tpl = _DATASET_TEMPLATE_CACHE.get(cache_key)
-        if tpl is None or not tpl.tpl_dir.is_dir():
+        # Reuse a cached template only while its directory is still the recorded generation.
+        if tpl is None or not _dir_identity_matches(tpl.tpl_dir):
             seed_store, seed_payload = seed_fn()
             snap = seed_store._capture_template_snapshot()
             trust_gen = seed_store.trust_generation
