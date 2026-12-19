@@ -1,0 +1,157 @@
+"""Content-addressed, write-once O9 review config files under ``<data_root>/review_run/o9_config/``.
+
+Safety boundary (design 2026-12-19): the directory lives in the verified, owner-only data root, so a process of the
+same user is trusted like the daemon. Two invariants hold on every path: a path handed to the host always carries
+exactly the derived bytes (checked before use), and only our own names in this directory are ever deleted.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import stat
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+from superbrain.adapters.harness._common import _MAX_TEXT_FILE_BYTES
+from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
+from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.core.errors import BrainError
+
+O9_CONFIG_DIR_NAME = "o9_config"
+_FINAL_RE = re.compile(r"[0-9a-f]{64}\.json")
+_TEMP_RE = re.compile(r"\.tmp-[0-9]+-[0-9a-f]+\.json")
+_TEMP_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_SWEPT: set[str] = set()
+_SWEEP_LOCK = threading.Lock()
+
+
+def o9_config_name(payload: bytes) -> str:
+    """Return the content-addressed file name for ``payload``."""
+    return hashlib.sha256(payload).hexdigest() + ".json"
+
+
+def prepare_o9_config_dir(review_run_root: Path) -> Path | None:
+    """Create (if needed) and return ``review_run_root/o9_config``; ``None`` if either is not a plain directory."""
+    if not is_valid_non_symlink_dir(review_run_root):
+        return None
+    config_dir = review_run_root / O9_CONFIG_DIR_NAME
+    try:
+        created = not os.path.lexists(config_dir)
+        config_dir.mkdir(parents=False, exist_ok=True)
+        if created and sys.platform != "win32":
+            os.chmod(config_dir, 0o700)
+    except OSError:
+        return None
+    return config_dir if is_valid_non_symlink_dir(config_dir) else None
+
+
+def verify_o9_config_file(target: Path, expected_payload: bytes) -> bool:
+    """Return True iff ``target`` is a plain regular file whose bytes equal ``expected_payload``."""
+    if len(expected_payload) > _MAX_TEXT_FILE_BYTES:
+        return False
+    try:
+        _, data = resolve_pinned_file_and_bytes(target, error_msg="invalid o9 config file")
+    except (BrainError, OSError):
+        return False
+    return data == expected_payload
+
+
+def _fsync_dir(config_dir: Path) -> None:
+    if sys.platform == "win32":
+        return
+    fd = os.open(config_dir, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
+    """Return the verified content-addressed file for ``payload``, writing it once; ``None`` means fail closed."""
+    if len(payload) > _MAX_TEXT_FILE_BYTES:
+        return None
+    target = config_dir / o9_config_name(payload)
+    if os.path.lexists(target):
+        return target if verify_o9_config_file(target, payload) else None
+    tmp = config_dir / f".tmp-{os.getpid()}-{uuid.uuid4().hex}.json"
+    try:
+        fd = os.open(tmp, _TEMP_FLAGS, 0o600)
+    except OSError:
+        return None
+    try:
+        try:
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, target)  # no-overwrite publish on NTFS and POSIX
+        except FileExistsError:
+            pass  # another writer won the race; verified below
+        else:
+            _fsync_dir(config_dir)
+    except OSError:
+        _unlink_quietly(tmp)
+        return None
+    _unlink_quietly(tmp)
+    return target if verify_o9_config_file(target, payload) else None
+
+
+def _is_plain_regular(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not is_reparse_or_symlink(path)
+
+
+def _content_matches_name(path: Path) -> bool:
+    try:
+        _, data = resolve_pinned_file_and_bytes(path, error_msg="invalid o9 config file")
+    except (BrainError, OSError):
+        return False
+    return o9_config_name(data) == path.name
+
+
+def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> None:
+    """Remove our temp files, stale digests and corrupt current files; leave every other entry untouched."""
+    try:
+        names = os.listdir(config_dir)
+    except OSError:
+        return
+    for name in names:
+        path = config_dir / name
+        if _TEMP_RE.fullmatch(name):
+            doomed = _is_plain_regular(path)
+        elif _FINAL_RE.fullmatch(name):
+            doomed = _is_plain_regular(path) and (name not in keep_names or not _content_matches_name(path))
+        else:
+            doomed = False
+        if doomed:
+            _unlink_quietly(path)
+
+
+def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> None:
+    """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep may run again."""
+    key = os.path.normcase(str(config_dir.resolve()))
+    with _SWEEP_LOCK:
+        if key in _SWEPT:
+            return
+        sweep_o9_config_dir(config_dir, keep_names)
+        _SWEPT.add(key)

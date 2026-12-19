@@ -1,0 +1,191 @@
+"""Content-addressed, write-once O9 review config files (design 2026-12-19-o9-config-content-addressed)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+import superbrain.adapters.harness._o9_config_store as store
+from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink
+
+PAYLOAD = b'{"env":{"K":"v"}}'
+
+
+def _name(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest() + ".json"
+
+
+def _config_dir(tmp_path: Path) -> Path:
+    review_run = (tmp_path / "review_run").resolve()
+    review_run.mkdir()
+    cfg = store.prepare_o9_config_dir(review_run)
+    assert cfg == review_run / "o9_config" and cfg.is_dir()
+    return cfg
+
+
+def _link_dir(link: Path, target: Path) -> None:
+    """Create a directory junction (Windows) or symlink (POSIX) at ``link``."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _temps(cfg: Path) -> list[str]:
+    return [n for n in os.listdir(cfg) if n.startswith(".tmp-")]
+
+
+def test_ensure_writes_digest_named_file_and_reuses_it(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    p1 = store.ensure_o9_config_file(cfg, PAYLOAD)
+    assert p1 is not None and p1 == cfg / _name(PAYLOAD)
+    assert store.o9_config_name(PAYLOAD) == _name(PAYLOAD)
+    assert p1.read_bytes() == PAYLOAD
+    st1 = os.stat(p1)
+    p2 = store.ensure_o9_config_file(cfg, PAYLOAD)
+    st2 = os.stat(p1)
+    assert p2 == p1 and (st1.st_ino, st1.st_mtime_ns) == (st2.st_ino, st2.st_mtime_ns)
+    assert _temps(cfg) == []
+    assert store.verify_o9_config_file(p1, PAYLOAD) is True
+    assert store.verify_o9_config_file(p1, PAYLOAD + b" ") is False
+
+
+def test_ensure_refuses_wrong_bytes_and_leaves_file(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    target = cfg / _name(PAYLOAD)
+    target.write_bytes(b"x")
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) is None
+    assert target.read_bytes() == b"x" and _temps(cfg) == []
+    other = b'{"mcpServers":{}}'
+    good = store.ensure_o9_config_file(cfg, other)  # positive twin
+    assert good == cfg / _name(other) and good.read_bytes() == other
+
+
+def test_ensure_refuses_directory_or_link_at_target(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    target = cfg / _name(PAYLOAD)
+    target.mkdir()
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) is None
+    assert target.is_dir() and _temps(cfg) == []
+    target.rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _link_dir(target, elsewhere)
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) is None
+    assert is_reparse_or_symlink(target) and list(elsewhere.iterdir()) == []
+
+
+def test_prepare_refuses_linked_dirs(tmp_path: Path) -> None:
+    real = (tmp_path / "real").resolve()
+    real.mkdir()
+    linked_run = tmp_path / "linked_run"
+    _link_dir(linked_run, real)
+    assert store.prepare_o9_config_dir(linked_run.absolute()) is None
+    assert list(real.iterdir()) == []
+    review_run = (tmp_path / "review_run").resolve()
+    review_run.mkdir()
+    _link_dir(review_run / "o9_config", real)
+    assert store.prepare_o9_config_dir(review_run) is None
+    assert list(real.iterdir()) == []
+    ok_run = (tmp_path / "ok_run").resolve()  # positive twin
+    ok_run.mkdir()
+    assert store.prepare_o9_config_dir(ok_run) == ok_run / "o9_config"
+    assert store.prepare_o9_config_dir((tmp_path / "missing_run").resolve()) is None
+
+
+def test_ensure_concurrent_same_payload(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    barrier = threading.Barrier(8)
+    results: list[Path | None] = []
+    lock = threading.Lock()
+
+    def _worker() -> None:
+        barrier.wait()
+        res = store.ensure_o9_config_file(cfg, PAYLOAD)
+        with lock:
+            results.append(res)
+
+    threads = [threading.Thread(target=_worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [cfg / _name(PAYLOAD)] * 8
+    assert (cfg / _name(PAYLOAD)).read_bytes() == PAYLOAD and _temps(cfg) == []
+
+
+def test_ensure_crash_after_temp_write_then_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+
+    def _crash(*_a: object, **_kw: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "link", _crash)
+    with pytest.raises(KeyboardInterrupt):
+        store.ensure_o9_config_file(cfg, PAYLOAD)
+    monkeypatch.undo()
+    assert not (cfg / _name(PAYLOAD)).exists() and len(_temps(cfg)) == 1
+    store.sweep_o9_config_dir(cfg, frozenset())
+    assert _temps(cfg) == []
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) == cfg / _name(PAYLOAD)
+
+
+def test_sweep_rules(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    current = store.ensure_o9_config_file(cfg, PAYLOAD)
+    assert current is not None
+    (cfg / _name(b"old")).write_bytes(b"old")
+    corrupt = cfg / _name(b"corrupt-current")
+    corrupt.write_bytes(b"truncated")
+    (cfg / ".tmp-1-abc.json").write_bytes(b"t")
+    (cfg / "notes.txt").write_bytes(b"keep")
+    (cfg / "sub").mkdir()
+    linked = cfg / _name(b"link")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _link_dir(linked, elsewhere)
+    store.sweep_o9_config_dir(cfg, frozenset({current.name, corrupt.name}))
+    assert sorted(os.listdir(cfg)) == sorted([current.name, "notes.txt", "sub", linked.name])
+    assert current.read_bytes() == PAYLOAD
+
+
+def test_sweep_once_per_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+    fail_next = {"c": True}
+
+    def _count(config_dir: Path, keep_names: frozenset[str]) -> None:
+        if config_dir.name == "c" and fail_next["c"]:
+            fail_next["c"] = False
+            raise OSError("boom")
+        calls.append(config_dir)
+
+    monkeypatch.setattr(store, "sweep_o9_config_dir", _count)
+    dirs: dict[str, Path] = {}
+    for n in ("a", "b", "c"):
+        dirs[n] = (tmp_path / n).resolve()
+        dirs[n].mkdir()
+    store.sweep_o9_config_dir_once(dirs["a"], frozenset())
+    store.sweep_o9_config_dir_once(dirs["a"], frozenset())
+    assert calls == [dirs["a"]]
+    store.sweep_o9_config_dir_once(dirs["b"], frozenset())
+    assert calls == [dirs["a"], dirs["b"]]
+    with pytest.raises(OSError):
+        store.sweep_o9_config_dir_once(dirs["c"], frozenset())
+    store.sweep_o9_config_dir_once(dirs["c"], frozenset())
+    assert calls == [dirs["a"], dirs["b"], dirs["c"]]
+
+
+def test_payload_change_in_same_process_keeps_old_file(tmp_path: Path) -> None:
+    cfg = _config_dir(tmp_path)
+    a, b = b'{"env":{"K":"a"}}', b'{"env":{"K":"b"}}'
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(a)}))
+    assert store.ensure_o9_config_file(cfg, a) is not None
+    store.sweep_o9_config_dir_once(cfg, frozenset({_name(b)}))
+    assert store.ensure_o9_config_file(cfg, b) is not None
+    assert sorted(os.listdir(cfg)) == sorted([_name(a), _name(b)])
