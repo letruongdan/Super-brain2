@@ -14800,6 +14800,173 @@ def test_swarm9_atomic_write_reports_temp_left_behind(
     assert any("staged temp file left behind" in n for n in notes), notes
 
 
+def test_swarm9_r2_atomic_write_refuses_unsafe_destination_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-1: a destination whose state is not positively known is never replaced, even if it stays so."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    dest = tmp_path / "rcpt_unsafe_state.json"
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+
+    def _inspect(self: Any, name: str, child_path: Path) -> Any:
+        if name == dest.name:
+            return ("unsafe", None)
+        return real_inspect(self, name, child_path)
+
+    replace_calls: list[str] = []
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect)
+    monkeypatch.setattr(os, "replace", lambda src, dst: replace_calls.append(str(dst)))
+    with pytest.raises(OSError, match="unsafe destination"):
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    assert replace_calls == []
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_swarm9_r2_atomic_write_checks_destination_after_reading_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-2: a destination that appears while the temp is re-read is not overwritten."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    dest = tmp_path / "rcpt_appears_during_read.json"
+    real_read = PinnedScratchDir.read_regular_child_verified
+
+    def _read(self: Any, name: str, child_path: Path, **kwargs: Any) -> Any:
+        result = real_read(self, name, child_path, **kwargs)
+        if name.endswith(".tmp") and not dest.exists():
+            dest.write_bytes(b'{"foreign": true}')
+        return result
+
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read)
+    with pytest.raises(OSError, match="unsafe destination"):
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    assert dest.read_bytes() == b'{"foreign": true}'
+
+
+def test_swarm9_r2_atomic_write_keeps_claim_when_replace_errors_after_publishing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-3: an error raised after the file was published keeps the ownership claim for rollback."""
+    real_replace = os.replace
+    dest = tmp_path / "rcpt_ambiguous.json"
+
+    def _replace_then_interrupt(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        real_replace(src, dst)
+        raise InterruptedError("simulated interruption after rename")
+
+    monkeypatch.setattr(os, "replace", _replace_then_interrupt)
+    ledger: dict[Path, tuple[Any, str]] = {}
+    tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
+    try:
+        with pytest.raises(InterruptedError):
+            probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    finally:
+        probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
+    assert dest.read_bytes() == b'{"v": "new"}'
+    assert ledger.get(dest) is not None
+
+
+def test_swarm9_r2_staged_receipt_is_cleaned_when_the_probe_fails_after_publishing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-4: a staged receipt published before a probe failure is still removed by stage cleanup."""
+    rcpt_dir = tmp_path / "stage_fail_out"
+    rcpt_dir.mkdir()
+    stage_dirs: list[Path] = []
+
+    def _probe_publishes_then_fails(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del bd
+        stage_dirs.append(out_p.parent)
+        probe_o9_hosts._persist_receipt_json(out_p, _build_receipt())
+        raise RuntimeError("simulated probe failure after staging")
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _probe_publishes_then_fails)
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture"])
+    with pytest.raises(RuntimeError, match="simulated probe failure"):
+        probe_o9_hosts.main()
+    assert stage_dirs and not stage_dirs[0].exists(), "staged receipt left the stage dir behind"
+
+
+def test_swarm9_r2_temp_notes_are_accurate_and_survive_conversion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-5: no leftover note for a temp that is already gone; BrainError notes survive conversion."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    dest = tmp_path / "rcpt_note_accuracy.json"
+
+    def _fail_after_removing_tmp(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        del dst
+        Path(src).unlink()
+        raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
+
+    monkeypatch.setattr(os, "replace", _fail_after_removing_tmp)
+    with pytest.raises(OSError) as gone:
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    assert not any("left behind" in n for n in getattr(gone.value, "__notes__", [])), gone.value.__notes__
+    monkeypatch.undo()
+
+    def _read_raises_noted(self: Any, name: str, child_path: Path, **kwargs: Any) -> Any:
+        del self, name, child_path, kwargs
+        err = BrainError(ErrorCode.INVALID_INPUT, "simulated read failure")
+        err.add_note("context note")
+        raise err
+
+    monkeypatch.setattr(PinnedScratchDir, "read_regular_child_verified", _read_raises_noted)
+    with pytest.raises(OSError) as conv:
+        probe_o9_hosts._atomic_write_bytes(tmp_path / "rcpt_note_conv.json", b'{"v": "new"}')
+    assert "context note" in getattr(conv.value, "__notes__", [])
+
+
+def test_swarm9_r2_rollback_errors_keep_exception_notes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-5: a rollback failure's notes reach the batch rollback error."""
+    rcpt_dir = tmp_path / "batch_rb_notes"
+    rcpt_dir.mkdir()
+    (rcpt_dir / "fixture-o9-receipt.json").write_text("BASELINE_BYTES\n", encoding="utf-8")
+
+    def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del out_p, bd
+        return (_build_receipt(), ReviewProfileState.VERIFIED, "verified")
+
+    real_atomic = probe_o9_hosts._atomic_write_bytes
+    calls = {"persist": 0}
+
+    def _fail_second_persist(out_p: Path, receipt: ReviewHostReceipt) -> None:
+        calls["persist"] += 1
+        if calls["persist"] == 2:
+            raise OSError("persist fail")
+        real_atomic(out_p, json.dumps(receipt.to_dict()).encode("utf-8"))
+
+    def _rollback_write_fails_with_note(dest_p: Path, data: bytes) -> None:
+        if calls["persist"] >= 2:
+            err = OSError("rollback write fail")
+            err.add_note("staged temp file left behind after failed write: .x.tmp")
+            raise err
+        real_atomic(dest_p, data)
+
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_claude_openrouter", _stub_probe)
+    monkeypatch.setattr(probe_o9_hosts, "_persist_receipt_json", _fail_second_persist)
+    monkeypatch.setattr(probe_o9_hosts, "_atomic_write_bytes", _rollback_write_fails_with_note)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture", "claude-openrouter"],
+    )
+    with pytest.raises(RuntimeError, match="staged temp file left behind"):
+        probe_o9_hosts.main()
+
 
 
 def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() -> None:

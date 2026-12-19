@@ -304,3 +304,17 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
     monkeypatch.undo()
     monkeypatch.setattr(gate, "_estimated_serial_cost_ms", lambda _f, _n: 0)
     assert [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)] != buckets
+    monkeypatch.undo()
+
+    # A file with both parallel and serial nodes carries its serial cost too (multi-shard path).
+    sp2_5 = "tests/integration/test_sp2_5_production_wiring.py"
+    mixed = [*ids, f"{sp2_5}::test_par"]
+    mixed_buckets = [gate.partition_files(mixed, (i, 2), shards=4) for i in range(2)]
+    assert mixed_buckets == buckets, mixed_buckets
+    real_serial_cost = gate._estimated_serial_cost_ms
+    monkeypatch.setattr(
+        gate,
+        "_estimated_serial_cost_ms",
+        lambda f, n: 0 if f == sp2_5 else real_serial_cost(f, n),
+    )
+    assert [gate.partition_files(mixed, (i, 2), shards=4) for i in range(2)] != mixed_buckets

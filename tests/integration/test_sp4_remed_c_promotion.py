@@ -1255,3 +1255,46 @@ def test_swarm9_promotion_cleanup_never_takes_an_inaccessible_root_as_removed(
     monkeypatch.undo()
     sp4_fix.cleanup_runtime_promotion_stores()
     assert sp4_fix._CREATED_DIRS == [] and not hidden.exists()
+
+
+def test_swarm9_r2_remove_tree_only_trusts_root_absence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R2-6: a FileNotFoundError from a vanished descendant does not count as the root being removed."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    root = tmp_path / "partly_removed"
+    root.mkdir()
+    sp4_fix._CREATED_DIRS.append(root)
+
+    def _descendant_vanished(path: Any, *args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise FileNotFoundError(f"descendant of {path} vanished")
+
+    monkeypatch.setattr(shutil, "rmtree", _descendant_vanished)
+    with pytest.raises(RuntimeError, match="vanished"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert root in sp4_fix._CREATED_DIRS and root.exists()
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert root not in sp4_fix._CREATED_DIRS and not root.exists()
+
+
+def test_swarm9_r2_repeated_close_never_deletes_a_recreated_root() -> None:
+    """SW9-R2-7: after its root was removed, a second close() leaves a directory recreated at that path."""
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    root = st.root_dir
+    st.close()
+    assert not root.exists()
+    root.mkdir(parents=True)
+    try:
+        st.close()
+        assert root.is_dir(), "second close() deleted a directory it no longer owned"
+    finally:
+        if root.exists():
+            root.rmdir()

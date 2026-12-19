@@ -261,3 +261,175 @@ and kept; the bad-shard loop now also covers `True`, `1.5`, `2.0` and `"4"` (see
 ## Verification
 
 Python 3.14.3: SP4 set (tests/architecture plus host_profile, o9_config_store, review_admission, review_input, review_commit_restore, m2_rehearsal, remed_a_o9_daemon, remed_c_promotion, remed_d_m2, skill_promotion_content_gate): 904 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 2 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r2-review.md`, 8 findings)
+
+Codex judged SW9-1, SW9-8 and SW9-9 closed and the others partly closed. Every round-2 test was run
+against the round-1 code (`b344c553`, in a separate checkout) and observed to fail. The exception is
+the extended SW9-7 oracle, which by design passes on both versions; it kills the mixed-file mutant
+inside the test.
+
+## SW9-R2-1 (P1): "unsafe" compared equal to "unsafe"
+
+**Fix.** A destination whose initial state is `unsafe` is refused before any attempt. Only
+`missing` or a verified regular file may be replaced.
+**Invariant.** Replacement requires a positively established destination identity or confirmed absence.
+**Sibling sweep.** Guarded batch writes already required `missing` or a matching valid identity.
+Staging writes and direct callers now get the same rule. Rollback writes are guarded with the current
+valid identity.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here: one rule for guarded and unguarded writes |
+| 5 | holds |
+| 6 | fixed here |
+| 7 | fixed here: unknown state refuses |
+| 9 | fixed here: FIFO / unreadable object |
+| 10 | fixed here: `test_swarm9_r2_atomic_write_refuses_unsafe_destination_state` |
+| 11 | holds |
+
+## SW9-R2-2 (P1): destination could change during the new temp re-read
+
+**Fix.** Each attempt now runs: backup-handle close (first attempt only), temp re-read, expected-target
+guard, then destination checks last (parent pin, temp identity, reparse, destination state equal to
+the first observation), then an in-memory ledger update and the replace. No filesystem operation sits
+between the last destination check and `os.replace`.
+**Invariant.** Destination authorization is checked after every other preparatory filesystem operation.
+**Residual limit (not closed, stated rather than parked).** A foreign process that replaces an
+existing destination in the single-syscall gap between the final identity check and `os.replace`
+cannot be detected by any rename-based writer. Neither Windows nor POSIX offers a compare-and-swap
+rename. This gap existed before the swarm change and is the same for the guarded batch path. For an
+absent destination a no-overwrite publish (`os.link`) could close it, but that changes the
+publication primitive for every receipt write. It is left to the owner's decision and was not done here.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here: same order on every attempt and for every caller |
+| 5 | fixed here: no extra operation inside the window |
+| 6 | holds |
+| 7 | holds |
+| 9 | partly: see residual limit |
+| 10 | fixed here: `test_swarm9_r2_atomic_write_checks_destination_after_reading_temp` |
+| 11 | fixed here: this note states the residual gap |
+
+## SW9-R2-3 (P1): an error after a completed rename dropped the claim
+
+**Fix.** When `os.replace` raises, the destination is inspected. If it now is our temp (`valid`,
+`tmp_phys`), the write counts as replaced: the claim is kept, the temp is not deleted, and the
+error propagates so rollback runs. Only otherwise is the ledger restored, and the retry considered.
+**Invariant.** An ambiguous publication outcome keeps enough identity evidence to reconcile the real state.
+**Sibling sweep.** Retryable errors after a completed rename now stop retrying, because the destination
+state has changed. Non-retryable errors and rollback writes take the same path.
+
+| Lens | Status |
+|---|---|
+| 1 | fixed here |
+| 2 | fixed here: rollback sees the claim |
+| 3 | not applicable |
+| 4 | fixed here |
+| 5 | holds |
+| 6 | holds: decided by physical id |
+| 7 | holds |
+| 8 | holds |
+| 9 | fixed here: network-filesystem ambiguous rename |
+| 10 | fixed here: `test_swarm9_r2_atomic_write_keeps_claim_when_replace_errors_after_publishing` |
+| 11 | holds |
+
+## SW9-R2-4 (P2): a staged receipt could escape cleanup
+
+**Fix.** The staging loop records a staged receipt from the ledger in a `finally`, so a probe that
+fails after publishing still leaves the file known to `stage_tree.cleanup()`. `_ProbeTempTree.cleanup()`
+now returns the result and prints a stderr diagnostic when it leaves anything in place. This covers
+all four call sites.
+**Invariant.** Every owned staging artifact stays discoverable by cleanup, and incomplete cleanup is reported.
+**Sibling sweep.** The other trees (`tmp_tree`, `ver_tree`) were checked: they record via
+`write_recorded` and `mkdir_recorded` at creation. Their cleanup results are now reported by the same method.
+
+| Lens | Status |
+|---|---|
+| 1 | fixed here |
+| 2-3 | not applicable |
+| 4 | fixed here: all `_ProbeTempTree.cleanup` callers |
+| 5 | holds |
+| 6 | holds: deletion still bound to recorded identity |
+| 7 | fixed here: leftover reported |
+| 8 | fixed here |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r2_staged_receipt_is_cleaned_when_the_probe_fails_after_publishing` (real staging publish) |
+| 11 | holds |
+
+## SW9-R2-5 (P2): notes lost in rollback; false "left behind" note
+
+**Fix.** Rollback error details join `str(exc)` with the exception's notes. The leftover note is
+added only when the temp still exists with our identity. The `BrainError`→`OSError` conversion at
+the end of `_atomic_write_bytes` copies notes.
+**Invariant.** Cleanup diagnostics are accurate and survive translation and aggregation.
+**Sibling sweep.** Rollback aggregation, `BrainError` conversion and the leftover note were checked.
+The batch's final `RuntimeError` carries the details string.
+
+| Lens | Status |
+|---|---|
+| 1-3, 5, 6 | not applicable |
+| 4 | fixed here |
+| 7 | holds |
+| 8 | fixed here |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r2_temp_notes_are_accurate_and_survive_conversion`, `test_swarm9_r2_rollback_errors_keep_exception_notes` |
+| 11 | holds |
+
+## SW9-R2-6 (P2): descendant `FileNotFoundError` taken as root removal
+
+**Fix.** `_remove_tree` treats `FileNotFoundError` as success only if `os.lstat(root)` then also
+reports the root missing. Otherwise it re-raises.
+**Invariant.** Tracking is released only after the tracked root itself is confirmed gone.
+
+| Lens | Status |
+|---|---|
+| 1-3, 6, 8 | not applicable |
+| 3 (Python versions) | fixed here: Python 3.11/3.12 mid-walk behaviour |
+| 4 | holds: single helper |
+| 5 | holds |
+| 7 | fixed here |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r2_remove_tree_only_trusts_root_absence` |
+| 11 | holds |
+
+## SW9-R2-7 (P2): repeated `close()` could delete a recreated root
+
+**Fix.** Stores carry `_owns_root`. A successful removal clears it, as does handing the root over as a
+template. When `close()` fails to remove the root, the store is registered in
+`_PENDING_ROOT_OWNERS`. If the per-test loop later removes that root, it clears the store's
+ownership, so neither path deletes a directory recreated after removal.
+**Invariant.** Completed cleanup gives up authority over the former location.
+**Sibling sweep.** The following were checked: repeated successful close, close-retry after a failed
+removal, cleanup-loop removal of a pending root, template seed stores (`_owns_root = False` at
+hand-over), retained module stores, and cloned stores (`_owns_root = True`).
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here |
+| 5 | holds |
+| 6 | fixed here |
+| 7 | holds |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r2_repeated_close_never_deletes_a_recreated_root` |
+| 11 | holds |
+
+## SW9-R2-8 (P3): mixed parallel/serial file not covered
+
+**Fix.** The serial-tail test adds `test_sp2_5_production_wiring.py::test_par`, pins the placement,
+and requires that zeroing that mixed file's serial cost changes it (this is Codex's mutant).
+**Invariant.** The scheduling oracle detects omitted serial accounting for mixed files.
+
+| Lens | Status |
+|---|---|
+| 1-9 | not applicable: test oracle |
+| 10 | fixed here |
+| 11 | holds |
+
+Round-2 verification (Python 3.14.3): same SP4 set, 912 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.

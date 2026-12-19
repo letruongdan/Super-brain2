@@ -142,6 +142,7 @@ _OPEN_STORES: list[RuntimePromotionStore] = []
 _MODULE_STORES: list[RuntimePromotionStore] = []
 _CREATED_DIRS: list[Path] = []
 _TEMPLATE_DIRS: list[Path] = []
+_PENDING_ROOT_OWNERS: dict[Path, RuntimePromotionStore] = {}
 _DATASET_TEMPLATE_LOCK = threading.RLock()
 _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
@@ -149,8 +150,15 @@ _T_DS = TypeVar("_T_DS")
 
 def _remove_tree(path: Path) -> None:
     """Delete ``path``; only a confirmed-absent root counts as removed (``Path.exists`` hides access errors)."""
-    with contextlib.suppress(FileNotFoundError):
+    try:
         shutil.rmtree(path)
+    except FileNotFoundError:
+        # Python < 3.13 also raises this when a descendant vanishes mid-walk; only the root's absence counts.
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return
+        raise
 
 
 def cleanup_runtime_promotion_stores() -> None:
@@ -172,6 +180,9 @@ def cleanup_runtime_promotion_stores() -> None:
         except Exception as exc:  # noqa: BLE001 - teardown retains failed dir and collects every rmtree error
             errors.append(exc)
         else:
+            owner = _PENDING_ROOT_OWNERS.pop(path, None)
+            if owner is not None:
+                owner._owns_root = False
             if path in _CREATED_DIRS:
                 _CREATED_DIRS.remove(path)
     if errors:
@@ -583,6 +594,7 @@ class RuntimePromotionStore:
         self._delivery_seq = 0
         self._receipt_seq = 0
         self._closed = False
+        self._owns_root = True
 
         self.consumed_nonces = LiveNonceSet(self.rt.policy, self.clock.now)
         self.quarantined_digests = LiveQuarantineSet(self.rt.policy)
@@ -712,6 +724,7 @@ class RuntimePromotionStore:
         inst._delivery_seq = snap.delivery_seq
         inst._receipt_seq = snap.receipt_seq
         inst._closed = False
+        inst._owns_root = True
         inst._init_runtime_proxies()
         _OPEN_STORES.append(inst)
         return inst
@@ -756,12 +769,17 @@ class RuntimePromotionStore:
             _OPEN_STORES.remove(self)
         if self in _MODULE_STORES:
             _MODULE_STORES.remove(self)
+        if not self._owns_root:
+            return  # removal already completed, or the root was handed over as a template
         try:
             _remove_tree(self.root_dir)
         except BaseException:
             if self.root_dir not in _CREATED_DIRS:
                 _CREATED_DIRS.append(self.root_dir)
+            _PENDING_ROOT_OWNERS[self.root_dir] = self
             raise
+        self._owns_root = False
+        _PENDING_ROOT_OWNERS.pop(self.root_dir, None)
         if self.root_dir in _CREATED_DIRS:
             _CREATED_DIRS.remove(self.root_dir)
 
@@ -2497,6 +2515,7 @@ def clone_cached_promotion_dataset(
             seed_root = seed_store.rt.root
             seed_store.rt.close()
             seed_store._closed = True
+            seed_store._owns_root = False
             if seed_store in _OPEN_STORES:
                 _OPEN_STORES.remove(seed_store)
             if seed_store.root_dir in _CREATED_DIRS:

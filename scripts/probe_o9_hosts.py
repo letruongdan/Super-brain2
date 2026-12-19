@@ -286,14 +286,17 @@ class _ProbeTempTree:
             raise BrainError(ErrorCode.INVALID_INPUT, f"unrecorded parent dir for {name}")
         self.file_phys[parent / name] = physical_id
 
-    def cleanup(self, *, allow_unrecorded_files: bool = False) -> None:
-        cleanup_owned_isolated_home_tree(
+    def cleanup(self, *, allow_unrecorded_files: bool = False) -> bool:
+        ok = cleanup_owned_isolated_home_tree(
             self.root,
             expected_root_phys=self.root_phys,
             expected_dir_phys=self.dir_phys,
             expected_file_phys=self.file_phys if self.file_phys else None,
             allow_unrecorded_files=allow_unrecorded_files,
         )
+        if not ok:
+            print(f"probe temp cleanup incomplete, left in place: {self.root}", file=sys.stderr)
+        return ok
 
 
 def _build_workspace(
@@ -589,9 +592,24 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
             ledger_keys = (out_path, dest_path)
             try:
                 delays = (0.02, 0.05, 0.1, 0.2, 0.4)
-                # A retry may only replace the destination state seen before the first attempt.
+                # A retry may only replace the destination state seen before the first attempt, and only
+                # a positively known state (missing, or a verified regular file) may be replaced at all.
                 dest_before = parent_pin.inspect_regular_child_identity(out_path.name, dest_path)
+                if dest_before[0] == "unsafe":
+                    raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
                 for attempt in range(len(delays) + 1):
+                    if attempt == 0:
+                        closers = _PRE_COMMIT_CLOSE_BACKUP.get()
+                        if closers is not None:
+                            close_fn = closers.pop(out_path, closers.pop(dest_path, None))
+                            if close_fn is not None:
+                                close_fn()
+                    if parent_pin.read_regular_child_verified(
+                        tmp_name, tmp_path, max_bytes=len(payload)
+                    ) != (tmp_phys, payload):
+                        raise OSError(f"staged temp content changed before atomic replace: {out_path.name}")
+                    _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
+                    # Destination checks run last, with no filesystem operation between them and the replace.
                     if (
                         not parent_pin.verify_path_matches(out_path.parent)
                         or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
@@ -599,17 +617,6 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                         or parent_pin.inspect_regular_child_identity(out_path.name, dest_path) != dest_before
                     ):
                         raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
-                    if parent_pin.read_regular_child_verified(
-                        tmp_name, tmp_path, max_bytes=len(payload)
-                    ) != (tmp_phys, payload):
-                        raise OSError(f"staged temp content changed before atomic replace: {out_path.name}")
-                    _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
-                    if attempt == 0:
-                        closers = _PRE_COMMIT_CLOSE_BACKUP.get()
-                        if closers is not None:
-                            close_fn = closers.pop(out_path, closers.pop(dest_path, None))
-                            if close_fn is not None:
-                                close_fn()
                     # Record ownership before replacing so an interruption right after it cannot lose the claim.
                     prev_entries = {key: ledger.get(key) for key in ledger_keys} if ledger is not None else {}
                     if ledger is not None:
@@ -620,6 +627,10 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                         replaced = True
                         break
                     except OSError as exc:
+                        # An error does not prove nothing moved: keep the claim if our file is now published.
+                        if parent_pin.inspect_regular_child_identity(out_path.name, dest_path) == ("valid", tmp_phys):
+                            replaced = True
+                            raise
                         if ledger is not None:
                             for key, prev in prev_entries.items():
                                 if prev is None:
@@ -634,12 +645,19 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                 ) != (tmp_phys, payload):
                     raise OSError(f"published content differs from payload after atomic replace: {out_path.name}")
             except BaseException as exc:
-                if not replaced and not parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys):
+                if (
+                    not replaced
+                    and not parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+                    and parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) == ("valid", tmp_phys)
+                ):
                     exc.add_note(f"staged temp file left behind after failed write: {tmp_name}")
                 raise
             return tmp_phys
     except BrainError as exc:
-        raise OSError(str(exc)) from exc
+        converted = OSError(str(exc))
+        for note in getattr(exc, "__notes__", ()):
+            converted.add_note(note)
+        raise converted from exc
 
 
 def _make_single_close_cb(handle: int) -> Callable[[], None]:
@@ -2813,15 +2831,18 @@ def main() -> int:
                 for target in args.targets:
                     filename = target_filenames[target]
                     stage_path = stage_dir / filename
-                    if target == "fixture":
-                        rcpt, state, reason = _probe_fixture(stage_path, build_digest)
-                    elif target == "claude-openrouter":
-                        rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
-                    else:
-                        rcpt, state, reason = _probe_codex_cli(stage_path, build_digest)
-                    staged_info = stage_ledger.get(stage_path)
-                    if staged_info is not None:
-                        stage_tree.record_verified_child_file_id(stage_dir, filename, staged_info[0])
+                    try:
+                        if target == "fixture":
+                            rcpt, state, reason = _probe_fixture(stage_path, build_digest)
+                        elif target == "claude-openrouter":
+                            rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
+                        else:
+                            rcpt, state, reason = _probe_codex_cli(stage_path, build_digest)
+                    finally:
+                        # A staged receipt this run published stays known to cleanup even if the probe then failed.
+                        staged_info = stage_ledger.get(stage_path)
+                        if staged_info is not None:
+                            stage_tree.record_verified_child_file_id(stage_dir, filename, staged_info[0])
                     staged_entries.append((target, filename, rcpt, state, reason))
             finally:
                 _CREATED_FILE_LEDGER.reset(stage_tok)
@@ -2991,7 +3012,8 @@ def main() -> int:
                                     finally:
                                         _EXPECTED_TARGET_GUARD.reset(rb_guard)
                                 except (OSError, BrainError) as rb_exc:
-                                    rollback_errors.append((b_name, str(rb_exc)))
+                                    detail = "; ".join([str(rb_exc), *getattr(rb_exc, "__notes__", ())])
+                                    rollback_errors.append((b_name, detail))
                         if rollback_errors:
                             rollback_clean = False
                             raise RuntimeError(f"receipt batch rollback failed: {rollback_errors}") from write_exc
