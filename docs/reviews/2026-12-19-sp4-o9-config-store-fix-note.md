@@ -1,0 +1,57 @@
+# SP4 O9 config store — fix note (redesign replacing stage-dir cleanup)
+
+Range: `83398d6a..HEAD` on `sp4_review_promotion` (commits `483cc2a8`, `46c5e5f5`, `75cd9758`, plus this note).
+Design: `docs/superpowers/specs/2026-12-19-o9-config-content-addressed-design.md`. Plan: `docs/superpowers/plans/2026-12-19-o9-config-content-addressed.md`.
+Supersedes the #1604 fix (`70327527`, note `2026-12-19-sp4-o9-1604-fix-note.md`) and answers Codex R1 (`2026-12-19-sp4-o9-1604-codex-r1-review.md`) by removing the code it reviewed.
+
+## What changed
+
+- New `src/superbrain/adapters/harness/_o9_config_store.py` (~150 lines): `prepare_o9_config_dir`, `ensure_o9_config_file` (exclusive temp → `fsync` → no-overwrite `os.link` → verify), `verify_o9_config_file` (pinned no-follow read, exact bytes), `sweep_o9_config_dir` and `sweep_o9_config_dir_once` (latch per resolved directory, set only after a sweep returns).
+- `_receipt_verify.materialize_o9_runtime_command_argv(..., config_dir=)` and `resolve_o9_runtime_command_argv(..., config_dir=)` use the store; stage re-exports removed (`verify_review_host_receipt` kept).
+- `_daemon_handoff_factory.default_review_profile_resolver` prepares `review_run/o9_config/` instead of a per-run `_o9_profile/res-*` dir; no release, no `weakref.finalize` cleanup.
+- Deleted: the eight `_receipt_stage*.py` modules, `adapters/os/_o9_dacl_win32.py` (only the stage code used it), and Win32 helpers left without callers (`register_win32_orphan_handle_sink`, `win_exclusive_create_hooks`, `win_create_exclusive_subdir[_handle]`, `win_delete_verified_regular_children`, `win_handle_matches_dir_child`, `win_open_shared_dir_handle`, `win_clear_delete_on_close`) and their re-exports. `src/` net: −4,690 / +190 lines.
+- Tests: `test_sp4_review_host_profile.py` 173 → 128 tests (45 removed; each removed test body called the stage API directly; their now-unused helpers removed with them); new `test_sp4_o9_config_store.py` (9 tests); two end-to-end tests appended to `test_sp4_remed_a_o9_daemon.py` (the plan placed them in the new file; moved to reuse the compiled-host harness `_seed_admitted_review_job`).
+
+## Invariants and how they are held
+
+1. **Never launch with wrong content.** Every materialization calls `ensure_o9_config_file`, which returns a path only after `verify_o9_config_file` reads the target through the pinned no-follow helper and compares bytes; any existing target that is not exactly ours (other bytes, directory, junction/symlink) yields `None` → resolver `None` → existing fallback, zero spawns. Launch still re-pins and re-checks the config digests just before spawn (`build_default_o9_profile_binding`, `_profile_binding.py`), unchanged. Tests: `test_ensure_refuses_wrong_bytes_and_leaves_file`, `test_ensure_refuses_directory_or_link_at_target`, `test_o9_config_store_tampered_file_fails_closed_with_zero_spawns`.
+2. **Never delete what is not ours.** Only `sweep_o9_config_dir` deletes, only inside `o9_config/`, only plain regular non-reparse files named `.tmp-<pid>-<hex>.json` or `<64hex>.json` (stale, or not hashing to their name). `ensure` never deletes a target, only its own temp. Test: `test_sweep_rules` (foreign name, subdir and link kept).
+
+## Sibling sweep
+
+- Callers of the old stage API in `src/`, `scripts/`, `tests/`: only `_receipt_verify.py`, the factory and `test_sp4_review_host_profile.py` — all updated (`git grep _receipt_stage` is empty). `scripts/probe_o9_hosts.py` uses its own `_ProbeTempTree`; `scripts/_m2_helpers.py` imports only `verify_review_host_receipt` (kept).
+- Other users of `PinnedScratchDir` / `_scratch_win32` (`_isolated_home_pin.py`, `_env_isolation.py`, `review_profile.py`, `host_probe.py`, the probe script): unchanged; only names with no remaining caller were removed.
+- **Known limit (documented, not changed):** `win_create_exclusive_regular_file` (still used by `_isolated_home_pin.py` and the probe script) retains a handle it could not close or verify. The deleted stage module registered a sink that queued such handles for a later drain; without it they stay in `_FALLBACK_ORPHAN_HANDLES` until the process exits. This happens only after a failed close in an error path, holds a handle (deletes nothing), and the design forbids reintroducing retry registries.
+- Test isolation: `test_s2_r11_f2_preimport_bytecode_and_pinning` failed only when run after `tests/architecture` (passes alone and on base). The probe script snapshots loaded repo modules at import; the deleted stage chain used to preload `adapters/os/environment` → `token`, so a later lazy import now differed. The test now re-snapshots at its start (and after its internal `monkeypatch.undo()`); its two fail-closed assertions are unchanged.
+- Architecture rule `test_no_os_branching_outside_os_adapters`: the store has no `sys.platform` branches (`chmod 0o700` is a no-op on Windows; the directory `fsync` is attempted and skipped where a directory cannot be opened).
+
+## Codex R1 findings — disposition
+
+| ID | Finding | Disposition |
+|---|---|---|
+| CX1-1 | failed pub revoke lost the pinned identity | closed by removal: no pub markers or revoke exist |
+| CX1-2 | deferred prune could delete a replacement child | closed by removal: nothing is pruned per run; a replaced file is refused, never deleted by `ensure` |
+| CX1-3 | transient 2PC prune could orphan pub markers | closed by removal: no markers |
+| CX1-4 | non-2PC release deleted after a transient classification | closed by removal |
+| CX1-5 | transient owner/revoke failures guarded as foreign | closed by removal: no guards |
+| CX1-6 | tests did not prove preservation across deferral | replaced: new tests pin write-once reuse (same inode/mtime), refusal without mutation, crash-left temp swept, sweep keep/remove set, per-directory latch |
+
+## Lens table
+
+| # | Lens | Status |
+|---|---|---|
+| 1 | Crash between durable steps | holds — temp is `fsync`ed before the link; a crash leaves either no target plus a temp (swept), or a complete target; a target corrupted by power loss fails verify (fallback) and is removed by the next process's sweep |
+| 2 | Restore/rollback/migration | not applicable — files derive from current settings, not store state; a restored data root re-derives them |
+| 3 | Old binaries / version fences | holds — old builds wrote `_o9_profile/`, which the new code never reads or deletes (legacy residue; removed by hand on this machine 2026-12-19); receipt/digest formats unchanged |
+| 4 | Every path | holds — the only production path is the factory resolver (scan, worker prepare, handoff domain); `resolve_o9_runtime_command_argv` follows the same code |
+| 5 | Concurrency/shutdown | holds — concurrent `ensure` converges via the no-overwrite link (8-thread test); the sweep latch is under a lock and runs before the first ensure for that directory; nothing to clean at shutdown |
+| 6 | Authority/identity | holds — a config file's identity is its content digest, verified on every use; same-user writers are inside the declared trust boundary |
+| 7 | Fail closed at limits / unknown | holds — over-size payload, unreadable/odd target, link errors ⇒ `None` (fallback); on a volume without hard-link support (FAT, some ReFS) every run falls back — fail-closed, noted as a limit |
+| 8 | What left | holds — the settings env (may include the API key) is written only inside the owner-only data root and passed by path, never on the command line; it persists until a sweep after it changes (accepted in the design) |
+| 9 | World outside the daemon | holds — a junction/symlink at `review_run`, `o9_config` or the target is refused (tests) |
+| 10 | Evidence/oracles | holds — each negative has a positive twin; e2e tests use the compiled host and count spawns; RED observed before implementation (ImportError; argv still pointing at `_o9_profile`) |
+| 11 | Document agrees | holds — design, plan and this note agree; the plan's test-placement deviation is recorded above |
+
+## Verification
+
+Windows, `uv.lock` environment, `LOCALAPPDATA` on a trusted directory, `PYTHONDONTWRITEBYTECODE` unset: ruff clean; `mypy src tests` clean (674 files); `tests/architecture` + `test_sp4_review_host_profile.py` + `test_sp4_o9_config_store.py` + `test_sp4_remed_a_o9_daemon.py`: 548 passed, 4 skipped. Python 3.11 / 3.14 regression of the full SP4 set is recorded in the review request.
