@@ -112,11 +112,9 @@ def default_review_profile_resolver(
 ) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None:
     """Resolve verified native O9 host receipt & concrete runtime fingerprint, verifying digests before probing."""
     from superbrain.adapters.harness import host_version as host_version_mod
+    from superbrain.adapters.harness._o9_config_store import prepare_o9_config_dir
     from superbrain.adapters.harness._receipt_verify import (
-        attach_o9_stage_cleanup,
         materialize_o9_runtime_command_argv,
-        prepare_exclusive_o9_stage_dir,
-        release_o9_stage_dir,
         verify_o9_runtime_spec,
         verify_review_host_receipt,
     )
@@ -183,7 +181,7 @@ def default_review_profile_resolver(
     else:
         live_ver = rcpt.fingerprint.host_version
 
-    stage_subdir: Path | None = None
+    config_dir: Path | None = None
     if spec.staged_items:
         review_run_root = rt.root.root / "review_run"
         if not is_valid_non_symlink_dir(rt.root.root) or is_reparse_or_symlink(review_run_root):
@@ -192,14 +190,12 @@ def default_review_profile_resolver(
             review_run_root.mkdir(parents=False, exist_ok=True)
         except OSError:
             return None
-        stage_subdir = prepare_exclusive_o9_stage_dir(review_run_root / "_o9_profile")
-        if stage_subdir is None:
+        config_dir = prepare_o9_config_dir(review_run_root)
+        if config_dir is None:
             return None
 
-    concrete_argv = materialize_o9_runtime_command_argv(rcpt.fingerprint, spec, stage_dir=stage_subdir)
+    concrete_argv = materialize_o9_runtime_command_argv(rcpt.fingerprint, spec, config_dir=config_dir)
     if concrete_argv is None:
-        if stage_subdir is not None:
-            release_o9_stage_dir(stage_subdir)
         return None
     live_fp = ReviewProfileFingerprint(
         os_name=live_os,
@@ -209,7 +205,6 @@ def default_review_profile_resolver(
         profile_config_digest=rcpt.fingerprint.profile_config_digest,
         recipient_profile=rcpt.fingerprint.recipient_profile,
     )
-    attach_o9_stage_cleanup(live_fp, stage_subdir)
     return rcpt, live_fp
 
 

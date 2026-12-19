@@ -11,6 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
+from superbrain.adapters.harness._o9_config_store import (
+    ensure_o9_config_file,
+    o9_config_name,
+    sweep_o9_config_dir_once,
+)
 from superbrain.adapters.harness._profile_binding import (
     AuthorizedProfileBinding,
     build_authorized_profile_binding,
@@ -26,36 +31,6 @@ from superbrain.adapters.harness._profile_config_checks import (
     cli_flag_values,
     is_pinned_regular_file,
     resolve_pinned_file_and_bytes,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    _LIVE_O9_STAGE_DIRS as _LIVE_O9_STAGE_DIRS,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    _STAGE_LOCK as _STAGE_LOCK,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    _ensure_non_symlink_stage_dir as _ensure_non_symlink_stage_dir,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    _prune_stale_o9_stage_dirs_locked as _prune_stale_o9_stage_dirs_locked,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    _stage_pinned_regular_file as _stage_pinned_regular_file,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    attach_o9_stage_cleanup as attach_o9_stage_cleanup,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    prepare_exclusive_o9_stage_dir as prepare_exclusive_o9_stage_dir,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    prune_stale_o9_stage_dirs as prune_stale_o9_stage_dirs,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    release_o9_stage_dir as release_o9_stage_dir,
-)
-from superbrain.adapters.harness._receipt_stage import (
-    stage_o9_runtime_file as stage_o9_runtime_file,
 )
 from superbrain.adapters.harness._scratch_pin import strict_json_loads
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -367,15 +342,16 @@ def materialize_o9_runtime_command_argv(
     fp: ReviewProfileFingerprint,
     spec: O9PreparedRuntimeSpec,
     *,
-    stage_dir: Path | None,
+    config_dir: Path | None,
 ) -> tuple[str, ...] | None:
-    """Stage isolated O9 config files inside ``stage_dir`` for a pre-verified ``O9PreparedRuntimeSpec``."""
+    """Point the argv at verified content-addressed O9 config files in ``config_dir`` (written once, reused)."""
     tokens = list(spec.tokens)
     if spec.staged_items:
-        if stage_dir is None:
+        if config_dir is None:
             return None
-        for idx, filename, payload, prefix in spec.staged_items:
-            target = stage_o9_runtime_file(stage_dir, filename, payload)
+        sweep_o9_config_dir_once(config_dir, frozenset(o9_config_name(item[2]) for item in spec.staged_items))
+        for idx, _filename, payload, prefix in spec.staged_items:
+            target = ensure_o9_config_file(config_dir, payload)
             if target is None:
                 return None
             tokens[idx] = f"{prefix}{target}"
@@ -386,13 +362,13 @@ def materialize_o9_runtime_command_argv(
 def resolve_o9_runtime_command_argv(
     fp: ReviewProfileFingerprint,
     *,
-    stage_dir: Path,
+    config_dir: Path,
 ) -> tuple[str, ...] | None:
-    """Verify O9 config digest first, then materialize concrete runtime argv inside ``stage_dir``."""
+    """Verify O9 config digest first, then materialize concrete runtime argv against ``config_dir``."""
     spec = verify_o9_runtime_spec(fp)
     if spec is None:
         return None
-    return materialize_o9_runtime_command_argv(fp, spec, stage_dir=stage_dir)
+    return materialize_o9_runtime_command_argv(fp, spec, config_dir=config_dir)
 
 
 def build_default_o9_profile_binding(
@@ -456,9 +432,8 @@ def _format_runtime_review_prompt(harness_id: str, prompt_text: str) -> str:
 
 __all__ = [
     "O9PreparedRuntimeSpec", "REQUIRED_O9_PROBES", "_format_runtime_review_prompt",
-    "_is_valid_win32_deadline_detail", "_parse_utc_iso", "attach_o9_stage_cleanup",
+    "_is_valid_win32_deadline_detail", "_parse_utc_iso",
     "build_default_o9_profile_binding", "materialize_o9_runtime_command_argv",
-    "prepare_exclusive_o9_stage_dir", "prune_stale_o9_stage_dirs", "release_o9_stage_dir",
     "resolve_o9_runtime_command_argv", "resolve_pinned_receipt_executable",
-    "stage_o9_runtime_file", "verify_o9_runtime_spec", "verify_review_host_receipt",
+    "verify_o9_runtime_spec", "verify_review_host_receipt",
 ]
