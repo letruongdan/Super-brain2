@@ -735,3 +735,9 @@ note, which claimed root removal was verified when it was not.
 | 11 | fixed here: round-6 claim corrected |
 
 Round-7 verification (Python 3.14.3): same SP4 set, 923 passed, 4 skipped (remed_c re-run after a mypy-only import fix: 19 passed). ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 8: Codex APPROVE (`docs/reviews/2026-12-19-sp4-swarm9-codex-r8-review.md`)
+
+No P1/P2/P3 remain in the swarm-9 scope (original 9-file diff `2609932c..83398d6a` and all fixes since), within the limits accepted in rounds 3 and 6. This is a reviewer approval, not owner acceptance.
