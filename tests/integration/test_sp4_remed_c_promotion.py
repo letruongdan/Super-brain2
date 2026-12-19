@@ -1349,3 +1349,56 @@ def test_swarm9_r3_cleanup_never_deletes_a_replaced_root(monkeypatch: pytest.Mon
     finally:
         real_rmtree(root2, ignore_errors=True)
     sp4_fix.cleanup_runtime_promotion_stores()
+
+
+def test_swarm9_r4_tracked_root_identity_cannot_be_reused_while_tracked() -> None:
+    """SW9-R4-1: while a root is tracked its identity is pinned (POSIX fd) or carries a reuse sequence (NTFS)."""
+    import os as _os
+    import sys as _sys
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    root = st.root_dir
+    expected = sp4_fix._CREATED_DIR_IDS[root]
+    if _sys.platform != "win32":
+        fd = sp4_fix._ROOT_PINS[root]
+        fst = _os.fstat(fd)
+        assert (fst.st_dev, fst.st_ino) == expected
+    st.close()
+    assert root not in sp4_fix._CREATED_DIR_IDS and root not in sp4_fix._ROOT_PINS
+
+
+def test_swarm9_r4_exit_cleanup_never_deletes_a_replaced_template(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R4-2: templates keep their identity, and exit cleanup leaves a replaced template path alone."""
+    import os as _os
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    st.close()
+    assert sp4_fix._TEMPLATE_DIRS
+    assert all(p in sp4_fix._CREATED_DIR_IDS for p in sp4_fix._TEMPLATE_DIRS), "template identity dropped"
+
+    tpl = tmp_path / "template_root"
+    tpl.mkdir()
+    tst = _os.lstat(tpl)
+    moved = tmp_path / "template_moved"
+    tpl.rename(moved)
+    tpl.mkdir()
+    (tpl / "unrelated.txt").write_text("keep me", encoding="utf-8")
+    monkeypatch.setitem(sp4_fix._CREATED_DIR_IDS, tpl, (tst.st_dev, tst.st_ino))
+    monkeypatch.setattr(sp4_fix, "_TEMPLATE_DIRS", [tpl])
+    monkeypatch.setattr(sp4_fix, "_MODULE_STORES", [])
+    monkeypatch.setattr(sp4_fix, "_OPEN_STORES", [])
+    monkeypatch.setattr(sp4_fix, "_CREATED_DIRS", [])
+    try:
+        sp4_fix._cleanup_runtime_stores()
+        assert (tpl / "unrelated.txt").exists(), "exit cleanup deleted a replaced template path"
+    finally:
+        shutil.rmtree(moved, ignore_errors=True)
+        shutil.rmtree(tpl, ignore_errors=True)

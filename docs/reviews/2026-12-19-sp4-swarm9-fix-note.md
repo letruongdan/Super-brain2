@@ -527,3 +527,69 @@ delete can prevent.
 | 11 | holds |
 
 Round-3 verification (Python 3.14.3): same SP4 set, 916 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 4 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r4-review.md`, 3 findings)
+
+Codex closed SW9-R3-1 and R3-3, and judged the R3-2 implementation closed. All three findings are in
+test infrastructure or test oracles; none touches the receipt-writing code.
+
+## SW9-R4-1 (P2): a reused inode could authorize deleting a replacement root
+
+**Fix.** `_track_created_dir` records the identity through `_record_dir_id`. Where the platform has
+`O_DIRECTORY` (POSIX), it also keeps an open directory fd on the root while the root is tracked. The
+fd is checked against the recorded identity and closed by `_release_dir_id` when tracking ends. An
+open fd keeps the inode allocated, so a path recreated during that time cannot get the same
+`(st_dev, st_ino)`. On Windows, `st_ino` is the NTFS file ID, which carries a sequence number that
+changes when an MFT record is reused. A store root holds at most one extra fd, released at close or removal.
+**Invariant.** Deletion stays authorized only for the original physical directory for its whole ownership lifetime.
+**Sibling sweep.** The following were checked: store roots, cloned roots, retained module stores, the
+pending-root retry paths (both go through `_remove_tree`), and templates (see R4-2). Plain dirs added
+by tests carry no identity. The POSIX pin is checked only by reasoning and by a POSIX-branch
+assertion in the test, because POSIX was not run here.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable: test infrastructure |
+| 4 | fixed here: one tracking helper for every root |
+| 5 | holds: pin released on every exit path that releases the identity |
+| 6 | fixed here |
+| 7 | holds: pin/identity mismatch at tracking time raises |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r4_tracked_root_identity_cannot_be_reused_while_tracked` (POSIX branch asserts the pin) |
+| 11 | holds |
+
+## SW9-R4-2 (P2): template hand-over dropped the identity
+
+**Fix.** The hand-over keeps the template's recorded identity (and its POSIX pin). The exit loop now
+removes templates through `_remove_tree`, which is identity-checked, instead of a path-based
+`rmtree(ignore_errors=True)`. A replaced template path is left alone. Errors stay suppressed at exit.
+**Invariant.** Transferring cleanup responsibility keeps the evidence needed to authorize the eventual deletion.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable |
+| 4 | fixed here |
+| 5 | holds |
+| 6 | fixed here |
+| 7 | holds |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r4_exit_cleanup_never_deletes_a_replaced_template` drives the real exit function |
+| 11 | holds |
+
+## SW9-R4-3 (P3): hash-count oracle did not pin ordering
+
+**Fix.** The test records `hash`, `inspect-dest` and `replace` events. It requires exactly one hash,
+the hash before the last destination check, and nothing recorded between that check and the replace.
+Codex's mutant (single hash moved to just before the ledger update) was applied in a separate checkout
+and the test failed on it (`['inspect-dest', 'inspect-dest', 'hash', 'replace']`).
+**Invariant.** The oracle distinguishes the required ordering from one that violates it.
+
+| Lens | Status |
+|---|---|
+| 1-9 | not applicable: test oracle |
+| 10 | fixed here |
+| 11 | holds |
+
+Round-4 verification (Python 3.14.3): same SP4 set, 918 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.

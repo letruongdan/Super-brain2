@@ -144,6 +144,7 @@ _CREATED_DIRS: list[Path] = []
 _TEMPLATE_DIRS: list[Path] = []
 _PENDING_ROOT_OWNERS: dict[Path, RuntimePromotionStore] = {}
 _CREATED_DIR_IDS: dict[Path, tuple[int, int]] = {}
+_ROOT_PINS: dict[Path, int] = {}
 _DATASET_TEMPLATE_LOCK = threading.RLock()
 _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
@@ -154,13 +155,36 @@ class _RootReplacedError(RuntimeError):
 
 
 def _track_created_dir(path: Path) -> None:
-    st = os.lstat(path)
-    _CREATED_DIR_IDS[path] = (st.st_dev, st.st_ino)
+    """Record the root's physical identity and keep it from being reused while it is tracked.
+
+    POSIX: an open directory fd keeps the inode allocated, so a recreated path cannot get the same
+    ``(st_dev, st_ino)``. Windows: NTFS file IDs carry a sequence number that changes on reuse.
+    """
+    _record_dir_id(path)
     _CREATED_DIRS.append(path)
 
 
-def _forget_created_dir(path: Path) -> None:
+def _record_dir_id(path: Path) -> None:
+    st = os.lstat(path)
+    if hasattr(os, "O_DIRECTORY") and path not in _ROOT_PINS:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            os.close(fd)
+            raise RuntimeError(f"tracked root changed while being pinned: {path}")
+        _ROOT_PINS[path] = fd
+    _CREATED_DIR_IDS[path] = (st.st_dev, st.st_ino)
+
+
+def _release_dir_id(path: Path) -> None:
     _CREATED_DIR_IDS.pop(path, None)
+    fd = _ROOT_PINS.pop(path, None)
+    if fd is not None:
+        os.close(fd)
+
+
+def _forget_created_dir(path: Path) -> None:
+    _release_dir_id(path)
     while path in _CREATED_DIRS:
         _CREATED_DIRS.remove(path)
 
@@ -172,7 +196,7 @@ def _remove_tree(path: Path) -> None:
         try:
             st = os.lstat(path)
         except FileNotFoundError:
-            _CREATED_DIR_IDS.pop(path, None)
+            _release_dir_id(path)
             return
         if (st.st_dev, st.st_ino) != expected_id:
             _forget_created_dir(path)
@@ -184,10 +208,10 @@ def _remove_tree(path: Path) -> None:
         try:
             os.lstat(path)
         except FileNotFoundError:
-            _CREATED_DIR_IDS.pop(path, None)
+            _release_dir_id(path)
             return
         raise
-    _CREATED_DIR_IDS.pop(path, None)
+    _release_dir_id(path)
 
 
 def cleanup_runtime_promotion_stores() -> None:
@@ -237,8 +261,7 @@ def _cleanup_runtime_stores() -> None:
             st.close()
     for path in list(_TEMPLATE_DIRS):
         with contextlib.suppress(Exception):
-            if path.exists():
-                shutil.rmtree(path, ignore_errors=True)
+            _remove_tree(path)  # identity-checked: a replaced template path is left alone
     _TEMPLATE_DIRS.clear()
 
 
@@ -2558,7 +2581,7 @@ def clone_cached_promotion_dataset(
                 _OPEN_STORES.remove(seed_store)
             if seed_store.root_dir in _CREATED_DIRS:
                 _CREATED_DIRS.remove(seed_store.root_dir)
-            _CREATED_DIR_IDS.pop(seed_store.root_dir, None)
+            # The template keeps its recorded identity: exit cleanup deletes only that directory.
             if seed_store.root_dir not in _TEMPLATE_DIRS:
                 _TEMPLATE_DIRS.append(seed_store.root_dir)
             _checkpoint_closed_template_dbs(seed_root)

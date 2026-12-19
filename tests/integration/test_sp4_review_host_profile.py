@@ -15008,24 +15008,44 @@ def test_swarm9_r3_payload_hashed_once_before_destination_checks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SW9-R3-2: no payload hashing happens between the final destination check and the replace."""
+    """SW9-R3-2: the payload is hashed once, before the final destination check, never inside the window."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
     real_digest = digest_bytes
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+    real_replace = os.replace
+    dest = tmp_path / "rcpt_hash_once.json"
     payload = b'{"v": "hash-once"}'
-    payload_hashes: list[int] = []
+    events: list[str] = []
 
     def _counting_digest(data: bytes) -> str:
         if data == payload:
-            payload_hashes.append(1)
+            events.append("hash")
         return real_digest(data)
 
+    def _inspect(self: Any, name: str, child_path: Path) -> Any:
+        if name == dest.name:
+            events.append("inspect-dest")
+        return real_inspect(self, name, child_path)
+
+    def _replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        events.append("replace")
+        real_replace(src, dst)
+
     monkeypatch.setattr(probe_o9_hosts, "digest_bytes", _counting_digest)
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect)
+    monkeypatch.setattr(os, "replace", _replace)
     ledger: dict[Path, tuple[Any, str]] = {}
     tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
     try:
-        probe_o9_hosts._atomic_write_bytes(tmp_path / "rcpt_hash_once.json", payload)
+        probe_o9_hosts._atomic_write_bytes(dest, payload)
     finally:
         probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
-    assert len(payload_hashes) == 1
+    assert events.count("hash") == 1, events
+    replace_at = events.index("replace")
+    last_dest_check = max(i for i, e in enumerate(events[:replace_at]) if e == "inspect-dest")
+    assert events.index("hash") < last_dest_check, f"payload hashed inside the final window: {events}"
+    assert events[last_dest_check + 1 : replace_at] == [], events
 
 
 def test_swarm9_r3_unverifiable_temp_cleanup_is_reported(
