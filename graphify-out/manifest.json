@@ -4308,9 +4308,9 @@
     "semantic_hash": ""
   },
   "scripts/probe_o9_hosts.py": {
-    "mtime": 1797693458.711157,
-    "seen": 1797694145.721894,
-    "ast_hash": "3188988580611d0750940046fa2baa94",
+    "mtime": 1797694407.135403,
+    "seen": 1797695048.8255548,
+    "ast_hash": "892e5079b610966ac34704e6ea65483d",
     "semantic_hash": ""
   },
   "src/superbrain/adapters/harness/_bounded_pipe.py": {
@@ -4434,9 +4434,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_review_host_profile.py": {
-    "mtime": 1797693556.1707592,
-    "seen": 1797694145.722627,
-    "ast_hash": "5b1165c01bbb028e68c0b03bd464699c",
+    "mtime": 1797694976.0708926,
+    "seen": 1797695048.8263605,
+    "ast_hash": "0af72a1afbe68e88d1d59b02b89301c6",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_review_input.py": {
@@ -4452,9 +4452,9 @@
     "semantic_hash": ""
   },
   "tests/support/sp4_promotion_fixtures.py": {
-    "mtime": 1797693493.4009266,
-    "seen": 1797694145.7228074,
-    "ast_hash": "440bb80bcd2989b3d5a664609534bd58",
+    "mtime": 1797694407.1364453,
+    "seen": 1797695048.8265567,
+    "ast_hash": "8cba31f1e47639c194ade75ccf17e830",
     "semantic_hash": ""
   },
   "tests/support/sp4_review_input_fixtures.py": {
@@ -4842,9 +4842,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_c_promotion.py": {
-    "mtime": 1797693570.781774,
-    "seen": 1797694145.7226212,
-    "ast_hash": "ab1305c72390cc1bf187ad33f5c2dc69",
+    "mtime": 1797694438.9306593,
+    "seen": 1797695048.8263545,
+    "ast_hash": "9bf5dfa6de6548f3ebadcf4b04f838d7",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_d_m2.py": {
@@ -5022,15 +5022,21 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-19-sp4-swarm9-fix-note.md": {
-    "mtime": 1797694095.7407885,
-    "seen": 1797694145.7229815,
-    "ast_hash": "e155f2de4e708d45ab50479835b59bff",
+    "mtime": 1797694998.2533183,
+    "seen": 1797695048.8267481,
+    "ast_hash": "33e4feb485a1218bb2045b833db793b4",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-19-sp4-swarm9-codex-r2-review.md": {
     "mtime": 1797693388.955914,
     "seen": 1797694145.7229795,
     "ast_hash": "f208a71ce23c5cfb1e3eb2c8ef46f74e",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-19-sp4-swarm9-codex-r3-review.md": {
+    "mtime": 1797694376.823789,
+    "seen": 1797695048.8267465,
+    "ast_hash": "65da9a4a0efab37efb4dacd68f628f6b",
     "semantic_hash": ""
   }
 }
