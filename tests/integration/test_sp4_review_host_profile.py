@@ -14651,6 +14651,155 @@ def test_atomic_write_bytes_aborts_when_tmp_path_swapped_during_retry_sleep(
     assert captured_src.read_bytes() == b'{"foreign": true}'
 
 
+def _busy_once_then_real(hook: Any) -> tuple[Any, dict[str, int]]:
+    """os.replace stand-in: attempt 1 runs ``hook(src, dst)`` then raises WinError 32; later attempts are real."""
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def _replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            hook(Path(src), Path(dst))
+            raise _make_busy_perm_error(32, "sharing violation")
+        real_replace(src, dst)
+
+    return _replace, calls
+
+
+def test_swarm9_atomic_write_retry_never_publishes_changed_temp_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-1: an in-place edit of the staged temp between attempts aborts before publishing."""
+    dest = tmp_path / "rcpt_tmp_edit.json"
+    dest.write_bytes(b'{"v": "original"}')
+
+    def _edit_tmp_in_place(src: Path, dst: Path) -> None:
+        del dst
+        with src.open("r+b") as fh:
+            fh.write(b"X")
+
+    replace_fn, calls = _busy_once_then_real(_edit_tmp_in_place)
+    monkeypatch.setattr(os, "replace", replace_fn)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    with pytest.raises(OSError, match="staged temp content changed"):
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new!!"}')
+    assert calls["n"] == 1
+    assert dest.read_bytes() == b'{"v": "original"}'
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_swarm9_atomic_write_fails_when_published_bytes_differ(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-1: bytes changed after the replace are reported instead of returned as success."""
+    real_replace = os.replace
+    dest = tmp_path / "rcpt_post_edit.json"
+
+    def _replace_then_edit(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        real_replace(src, dst)
+        with Path(dst).open("r+b") as fh:
+            fh.write(b"X")
+
+    monkeypatch.setattr(os, "replace", _replace_then_edit)
+    ledger: dict[Path, tuple[Any, str]] = {}
+    tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
+    try:
+        with pytest.raises(OSError, match="published content differs"):
+            probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    finally:
+        probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
+    assert ledger.get(dest) is not None, "the replace happened, so the write must stay claimed for rollback"
+
+
+@pytest.mark.parametrize("initially_present", [False, True])
+def test_swarm9_atomic_write_retry_never_overwrites_a_new_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initially_present: bool,
+) -> None:
+    """SW9-2: a destination that appears or is replaced between attempts is never overwritten by a retry."""
+    dest = tmp_path / "rcpt_dest_swap.json"
+    if initially_present:
+        dest.write_bytes(b'{"v": "original"}')
+    foreign = tmp_path / "foreign_rcpt"
+    foreign.write_bytes(b'{"foreign": true}')
+    real_replace = os.replace
+
+    def _swap_dest(src: Path, dst: Path) -> None:
+        del src
+        real_replace(foreign, dst)
+
+    replace_fn, calls = _busy_once_then_real(_swap_dest)
+    monkeypatch.setattr(os, "replace", replace_fn)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    ledger: dict[Path, tuple[Any, str]] = {}
+    tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
+    try:
+        with pytest.raises(OSError, match="unsafe destination"):
+            probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    finally:
+        probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
+    assert calls["n"] == 1
+    assert dest.read_bytes() == b'{"foreign": true}'
+    assert ledger == {}, "a refused write must not stay claimed"
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_swarm9_batch_rollback_keeps_foreign_receipt_with_intended_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-3: rollback never deletes a destination this batch did not replace, even with identical bytes."""
+    rcpt_dir = tmp_path / "batch_foreign_same_bytes"
+    rcpt_dir.mkdir()
+    dest = rcpt_dir / "fixture-o9-receipt.json"
+
+    def _stub_probe(out_p: Path, bd: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+        del out_p, bd
+        return (_build_receipt(), ReviewProfileState.VERIFIED, "verified")
+
+    def _foreign_writer_copies_intended_bytes(src: Path, dst: Path) -> None:
+        if dst.name == dest.name:
+            dst.write_bytes(src.read_bytes())
+
+    replace_fn, calls = _busy_once_then_real(_foreign_writer_copies_intended_bytes)
+    monkeypatch.setattr(os, "replace", replace_fn)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    monkeypatch.setattr(probe_o9_hosts, "_git_build_digest", lambda _r: _BUILD_DIGEST)
+    monkeypatch.setattr(probe_o9_hosts, "_probe_fixture", _stub_probe)
+    monkeypatch.setattr(sys, "argv", ["probe_o9_hosts.py", "--out-dir", str(rcpt_dir), "--targets", "fixture"])
+    foreign_bytes: bytes | None = None
+    with pytest.raises((OSError, RuntimeError), match="unsafe destination|appeared|rollback"):
+        probe_o9_hosts.main()
+    if dest.exists():
+        foreign_bytes = dest.read_bytes()
+    assert calls["n"] == 1
+    assert foreign_bytes is not None, "rollback deleted a receipt the batch never wrote"
+
+
+def test_swarm9_atomic_write_reports_temp_left_behind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-6: a temp file that cannot be deleted after a failed write is reported on the raised error."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    dest = tmp_path / "rcpt_tmp_leftover.json"
+
+    def _fail(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        del src, dst
+        raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
+
+    monkeypatch.setattr(os, "replace", _fail)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", lambda *_a, **_k: False)
+    with pytest.raises(OSError) as excinfo:
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    notes = getattr(excinfo.value, "__notes__", [])
+    assert any("staged temp file left behind" in n for n in notes), notes
+
+
 
 
 def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() -> None:

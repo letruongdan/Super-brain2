@@ -1175,3 +1175,83 @@ def test_promotion_store_cleanup_prevents_fd_accumulation(
         next(gen)
     assert s_auto.rt.store.closed and not auto_root.exists()
     assert sp4_fix._OPEN_STORES == [] and sp4_fix._CREATED_DIRS == []
+
+
+def test_swarm9_promotion_cleanup_keeps_failed_module_root_tracked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-4: a module-retained store whose root removal fails stays tracked for a later retry."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    real_rmtree = shutil.rmtree
+
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    st.retain_across_tests()
+    root = st.root_dir
+
+    def _rmtree_locked(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == root:
+            raise PermissionError("simulated lock on module root")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_locked)
+    with pytest.raises(PermissionError):
+        st.close()
+    assert root in sp4_fix._CREATED_DIRS and root.exists()
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert root not in sp4_fix._CREATED_DIRS and not root.exists()
+
+
+def test_swarm9_promotion_cleanup_reports_one_locked_root_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-9: one per-test store whose root stays locked yields exactly one reported failure."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    real_rmtree = shutil.rmtree
+    st2, _ = sp4_fix.build_repo_xy_batch_dataset()
+    root2 = st2.root_dir
+
+    def _rmtree_locked2(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == root2:
+            raise PermissionError("simulated lock on per-test root")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_locked2)
+    with pytest.raises(RuntimeError) as exc_one:
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert "item(s)" not in str(exc_one.value), str(exc_one.value)
+    assert root2 in sp4_fix._CREATED_DIRS
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._CREATED_DIRS == [] and not root2.exists()
+
+
+def test_swarm9_promotion_cleanup_never_takes_an_inaccessible_root_as_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-5: an access error that makes Path.exists() report False is not taken as a removed root."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    real_rmtree = shutil.rmtree
+    hidden = tmp_path / "hidden_by_access_error"
+    hidden.mkdir()
+    sp4_fix._CREATED_DIRS.append(hidden)
+
+    def _rmtree_denied(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == hidden:
+            raise PermissionError("simulated access denied")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", lambda self, *a, **k: False)
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_denied)
+    with pytest.raises(RuntimeError, match="simulated access denied"):
+        sp4_fix.cleanup_runtime_promotion_stores()
+    assert hidden in sp4_fix._CREATED_DIRS
+    monkeypatch.undo()
+    sp4_fix.cleanup_runtime_promotion_stores()
+    assert sp4_fix._CREATED_DIRS == [] and not hidden.exists()

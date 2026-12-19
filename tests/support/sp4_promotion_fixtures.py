@@ -147,21 +147,28 @@ _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
 
 
+def _remove_tree(path: Path) -> None:
+    """Delete ``path``; only a confirmed-absent root counts as removed (``Path.exists`` hides access errors)."""
+    with contextlib.suppress(FileNotFoundError):
+        shutil.rmtree(path)
+
+
 def cleanup_runtime_promotion_stores() -> None:
     """Close per-test ``RuntimePromotionStore`` instances and delete their temp roots."""
     errors: list[BaseException] = []
+    failed_roots: set[Path] = set()
     for st in list(_OPEN_STORES):
         try:
             st.close()
         except Exception as exc:  # noqa: BLE001 - teardown retains failed store and collects every close error
             errors.append(exc)
-    open_roots = {st.root_dir for st in _OPEN_STORES}
+            failed_roots.add(st.root_dir)
+    skip_roots = failed_roots | {st.root_dir for st in _OPEN_STORES}
     for path in list(_CREATED_DIRS):
-        if path in open_roots:
+        if path in skip_roots:
             continue
         try:
-            if path.exists():
-                shutil.rmtree(path)
+            _remove_tree(path)
         except Exception as exc:  # noqa: BLE001 - teardown retains failed dir and collects every rmtree error
             errors.append(exc)
         else:
@@ -749,8 +756,12 @@ class RuntimePromotionStore:
             _OPEN_STORES.remove(self)
         if self in _MODULE_STORES:
             _MODULE_STORES.remove(self)
-        if self.root_dir.exists():
-            shutil.rmtree(self.root_dir)
+        try:
+            _remove_tree(self.root_dir)
+        except BaseException:
+            if self.root_dir not in _CREATED_DIRS:
+                _CREATED_DIRS.append(self.root_dir)
+            raise
         if self.root_dir in _CREATED_DIRS:
             _CREATED_DIRS.remove(self.root_dir)
 

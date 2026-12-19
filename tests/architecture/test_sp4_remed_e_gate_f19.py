@@ -127,8 +127,9 @@ def test_partition_files_is_independent_of_worker_cpu_count(monkeypatch: pytest.
     # Also verify larger mixed parallel+serial inventory stays invariant across os.cpu_count().
     mixed_ids = [
         *four_file_ids,
-        "tests/integration/test_sp2_5_production_wiring.py::test_serial_case",
-        "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_serial_case",
+        "tests/integration/test_sp2_5_production_wiring.py::"
+        "test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end",
+        "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_5_end_to_end_job_lifecycle",
         "tests/integration/test_apply_backup_mode.py::t1",
         "tests/integration/test_sp4_remed_d_m2.py::t1",
         "tests/integration/test_sp4_review_host_profile.py::t1",
@@ -184,7 +185,7 @@ def test_partition_files_and_run_gate_explicit_shards_contracts(
     assert b8_cpu2 == b8_cpu16
 
     # 2. Invalid shards < 1 raises ValueError in partition_files and exits 2 in CLI.
-    for bad_shards in (0, -1):
+    for bad_shards in (0, -1, True, 1.5, 2.0, "4"):
         with pytest.raises(ValueError, match="shards"):
             cast(Any, gate.partition_files)(serial_mix_ids, (0, 2), shards=bad_shards)
     cli_bad_rc = gate.main(["--python", "3.14", "--shards", "0"])
@@ -279,3 +280,27 @@ def test_partition_files_and_run_gate_explicit_shards_contracts(
             "tests/integration/test_sp4_skill_promotion.py",
         ],
     ], f"shards=1 did not bypass split_serial(collected_ids): got {b1_m4a}"
+
+
+def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-7: serial-only files are placed by their serial cost; ignoring serial accounting changes the buckets."""
+    ids = [
+        "tests/integration/test_sp2_5_production_wiring.py::"
+        "test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end",
+        "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_5_end_to_end_job_lifecycle",
+        "tests/integration/test_apply_backup_mode.py::t1",
+        "tests/integration/test_doctor_fix.py::t1",
+    ]
+    assert len(gate.split_serial(ids)[1]) == 2, "the inventory must really contain serial nodes"
+    buckets = [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)]
+    # Wheel files are placed first; the two serial-only files then share the bucket without a parallel peak.
+    assert buckets == [
+        ["tests/integration/test_apply_backup_mode.py", "tests/integration/test_doctor_fix.py"],
+        ["tests/integration/test_i4_a1_a2_job_lifecycle.py", "tests/integration/test_sp2_5_production_wiring.py"],
+    ], buckets
+    # Oracle strength: the same inventory with serial accounting removed is placed differently.
+    monkeypatch.setattr(gate, "split_serial", lambda nodes: (list(nodes), []))
+    assert [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)] != buckets
+    monkeypatch.undo()
+    monkeypatch.setattr(gate, "_estimated_serial_cost_ms", lambda _f, _n: 0)
+    assert [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)] != buckets

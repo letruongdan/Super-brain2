@@ -584,16 +584,25 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
             tmp_name = f".{out_path.name}.{uuid.uuid4().hex[:8]}.tmp"
             tmp_path, tmp_phys = parent_pin.create_exclusive_regular_child(tmp_name, payload)
             replaced = False
+            dest_path = parent_pin.resolved_path / out_path.name
+            ledger = _CREATED_FILE_LEDGER.get()
+            ledger_keys = (out_path, dest_path)
             try:
                 delays = (0.02, 0.05, 0.1, 0.2, 0.4)
-                dest_path = parent_pin.resolved_path / out_path.name
+                # A retry may only replace the destination state seen before the first attempt.
+                dest_before = parent_pin.inspect_regular_child_identity(out_path.name, dest_path)
                 for attempt in range(len(delays) + 1):
                     if (
                         not parent_pin.verify_path_matches(out_path.parent)
                         or parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) != ("valid", tmp_phys)
                         or _is_reparse_or_symlink_stdlib(dest_path)
+                        or parent_pin.inspect_regular_child_identity(out_path.name, dest_path) != dest_before
                     ):
                         raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
+                    if parent_pin.read_regular_child_verified(
+                        tmp_name, tmp_path, max_bytes=len(payload)
+                    ) != (tmp_phys, payload):
+                        raise OSError(f"staged temp content changed before atomic replace: {out_path.name}")
                     _verify_expected_target_under_pin(parent_pin, out_path, out_path.name)
                     if attempt == 0:
                         closers = _PRE_COMMIT_CLOSE_BACKUP.get()
@@ -601,23 +610,33 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                             close_fn = closers.pop(out_path, closers.pop(dest_path, None))
                             if close_fn is not None:
                                 close_fn()
+                    # Record ownership before replacing so an interruption right after it cannot lose the claim.
+                    prev_entries = {key: ledger.get(key) for key in ledger_keys} if ledger is not None else {}
+                    if ledger is not None:
+                        for key in ledger_keys:
+                            ledger[key] = (tmp_phys, digest_bytes(payload))
                     try:
                         os.replace(tmp_path, dest_path)
                         replaced = True
                         break
                     except OSError as exc:
+                        if ledger is not None:
+                            for key, prev in prev_entries.items():
+                                if prev is None:
+                                    ledger.pop(key, None)
+                                else:
+                                    ledger[key] = prev
                         if getattr(exc, "winerror", None) not in (32, 5) or attempt >= len(delays):
                             raise
                         time.sleep(delays[attempt])
-            except BaseException:
-                if not replaced:
-                    parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
+                if parent_pin.read_regular_child_verified(
+                    out_path.name, dest_path, max_bytes=len(payload)
+                ) != (tmp_phys, payload):
+                    raise OSError(f"published content differs from payload after atomic replace: {out_path.name}")
+            except BaseException as exc:
+                if not replaced and not parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys):
+                    exc.add_note(f"staged temp file left behind after failed write: {tmp_name}")
                 raise
-            ledger = _CREATED_FILE_LEDGER.get()
-            if ledger is not None:
-                entry = (tmp_phys, digest_bytes(payload))
-                ledger[out_path] = entry
-                ledger[parent_pin.resolved_path / out_path.name] = entry
             return tmp_phys
     except BrainError as exc:
         raise OSError(str(exc)) from exc
@@ -2868,7 +2887,7 @@ def main() -> int:
                         )
 
                     persisted_history: list[
-                        tuple[str, Path, bytes | None, PhysicalObjectId | None, str | None, str]
+                        tuple[str, Path, bytes | None, PhysicalObjectId | None, str | None]
                     ] = []
                     batch_ledger: dict[Path, tuple[PhysicalObjectId, str]] = {}
                     ro_closers: dict[Path, Callable[[], None]] = {}
@@ -2907,11 +2926,7 @@ def main() -> int:
                                 )
                                 if pr_phys != prior_phys or digest_bytes(pr_bytes) != prior_sha:
                                     raise RuntimeError(f"receipt destination changed pre-write: {filename}")
-                            rcpt_bytes = (json.dumps(rcpt.to_dict(), indent=2) + "\n").encode("utf-8")
-                            fallback_new_sha = digest_bytes(rcpt_bytes)
-                            persisted_history.append(
-                                (filename, dest_path, b_bytes, prior_phys, prior_sha, fallback_new_sha)
-                            )
+                            persisted_history.append((filename, dest_path, b_bytes, prior_phys, prior_sha))
                             guard_tok = _EXPECTED_TARGET_GUARD.set((dest_path, prior_phys, prior_sha))
                             try:
                                 _persist_receipt_json(dest_path, rcpt)
@@ -2921,7 +2936,7 @@ def main() -> int:
                             if new_st != "valid" or new_phys is None:
                                 raise RuntimeError(f"receipt destination invalid post-replace: {filename}")
                             written_entry = batch_ledger.get(dest_path)
-                            if written_entry is not None and new_phys != written_entry[0]:
+                            if written_entry is None or new_phys != written_entry[0]:
                                 raise RuntimeError(f"receipt destination invalid post-replace: {filename}")
                     except BaseException as write_exc:
                         rollback_errors: list[tuple[str, str]] = []
@@ -2934,7 +2949,6 @@ def main() -> int:
                                 b_bytes,
                                 prior_phys,
                                 prior_sha,
-                                fallback_new_sha,
                             ) in reversed(persisted_history):
                                 try:
                                     if _has_symlink_ancestor(b_path, stop_dir) or _is_reparse_or_symlink_stdlib(b_path):
@@ -2942,7 +2956,7 @@ def main() -> int:
                                     cur_st, cur_phys = out_pin.inspect_regular_child_identity(b_name, b_path)
                                     written_entry = batch_ledger.get(b_path)
                                     written_phys = written_entry[0] if written_entry is not None else None
-                                    written_sha = written_entry[1] if written_entry is not None else fallback_new_sha
+                                    written_sha = written_entry[1] if written_entry is not None else None
                                     if prior_phys is None and cur_st == "missing":
                                         continue
                                     if cur_st != "valid" or cur_phys is None:
@@ -2953,11 +2967,13 @@ def main() -> int:
                                     if rp != cur_phys:
                                         raise OSError(f"receipt physical identity drifted before rollback: {b_name}")
                                     cur_sha = digest_bytes(rbytes)
+                                    if prior_phys is not None and cur_phys == prior_phys and cur_sha == prior_sha:
+                                        continue
                                     if written_phys is None:
-                                        if cur_sha != fallback_new_sha:
-                                            if prior_phys is None or (cur_phys == prior_phys and cur_sha == prior_sha):
-                                                continue
-                                            raise OSError(f"receipt modified externally pre-write: {b_name}")
+                                        # Never replaced by this batch: matching bytes are not proof of ownership.
+                                        if prior_phys is None:
+                                            continue
+                                        raise OSError(f"receipt modified externally pre-write: {b_name}")
                                     else:
                                         if cur_phys != written_phys:
                                             raise OSError(

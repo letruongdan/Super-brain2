@@ -681,6 +681,10 @@ _PARTITION_SPEC = re.compile(r"^([0-9]+)/([0-9]+)$")
 _PARTITION_SHARDS = 4
 
 
+def _is_positive_shard_count(shards: object) -> bool:
+    return isinstance(shards, int) and not isinstance(shards, bool) and shards >= 1
+
+
 def parse_partition(spec: str) -> tuple[int, int]:
     """Parse ``'<index>/<count>'`` into ``(index, count)`` with ``0 <= index < count`` and ``count >= 1``."""
     match = _PARTITION_SPEC.fullmatch(spec.strip())
@@ -702,7 +706,7 @@ def partition_files(
     index, count = partition
     if count < 1 or index < 0 or index >= count:
         raise ValueError(f"invalid partition {partition!r}")
-    if isinstance(shards, bool) or shards < 1:
+    if not _is_positive_shard_count(shards):
         raise ValueError(f"invalid shards {shards!r}")
     counts = Counter(node.split("::", 1)[0] for node in collected_ids)
     if not counts:
@@ -1440,7 +1444,7 @@ def run_gate(
     go into a new attempt dir under it, outside the worktree; only failing to create that dir raises
     (``EvidenceDirError``). Every other failure becomes a reason in a refused receipt.
     """
-    if shards is not None and (isinstance(shards, bool) or shards < 1):
+    if shards is not None and not _is_positive_shard_count(shards):
         raise ValueError(f"invalid shards {shards!r}")
     began = time.monotonic()
     attempt_dir: Path | None = None
