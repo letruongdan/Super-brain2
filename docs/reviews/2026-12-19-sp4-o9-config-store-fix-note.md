@@ -54,7 +54,9 @@ Supersedes the #1604 fix (`70327527`, note `2026-12-19-sp4-o9-1604-fix-note.md`)
 
 ## Verification
 
-Windows, `uv.lock` environment, `LOCALAPPDATA` on a trusted directory, `PYTHONDONTWRITEBYTECODE` unset: ruff clean; `mypy src tests` clean (674 files); `tests/architecture` + `test_sp4_review_host_profile.py` + `test_sp4_o9_config_store.py` + `test_sp4_remed_a_o9_daemon.py`: 548 passed, 4 skipped. Python 3.11 / 3.14 regression of the full SP4 set is recorded in the review request.
+Windows, `uv.lock` environment, `LOCALAPPDATA` on a trusted directory, `PYTHONDONTWRITEBYTECODE` unset: ruff clean; `mypy src tests` clean (674 files); `tests/architecture` + `test_sp4_review_host_profile.py` + `test_sp4_o9_config_store.py` + `test_sp4_remed_a_o9_daemon.py`: 548 passed, 4 skipped. Full SP4 set at `4ae2e966` (`tests/architecture` + host_profile, o9_config_store, review_admission, review_input, review_commit_restore, m2_rehearsal, remed_a_o9_daemon): Python 3.11.9 (separate worktree, own `.venv` from `uv sync --locked --python 3.11`) 627 passed, 4 skipped; Python 3.14.3 627 passed, 4 skipped.
+
+Unexplained observation (not reproduced): one earlier run of the same set at `09819bdc`, made while two other test runs and a reviewer agent loaded the machine, failed nine `test_s2_r9..r19` probe-script tests in `test_sp4_review_host_profile.py` (`pytest.raises` regex mismatches, a `timeout` cleanup observation). Each passes alone, the file passes alone, and `tests/architecture` + the file pass on 3.11; the full set passed on both versions on a quiet machine. Recorded as a possible load-sensitive flake for the reviewer to weigh.
 
 ## Independent review round 1 (subagent, 2026-12-19) — no blocking findings
 
