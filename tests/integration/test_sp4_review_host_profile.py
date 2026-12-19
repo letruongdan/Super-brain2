@@ -14968,6 +14968,96 @@ def test_swarm9_r2_rollback_errors_keep_exception_notes(
         probe_o9_hosts.main()
 
 
+def test_swarm9_r3_inconclusive_look_after_replace_error_keeps_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R3-1: if the destination cannot be inspected after a replace error, the claim stays for rollback."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    real_replace = os.replace
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+    dest = tmp_path / "rcpt_inconclusive.json"
+    state = {"renamed": False, "blinded": False}
+
+    def _replace_then_interrupt(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        real_replace(src, dst)
+        state["renamed"] = True
+        raise InterruptedError("simulated interruption after rename")
+
+    def _inspect(self: Any, name: str, child_path: Path) -> Any:
+        if state["renamed"] and not state["blinded"] and name == dest.name:
+            state["blinded"] = True
+            return ("unsafe", None)
+        return real_inspect(self, name, child_path)
+
+    monkeypatch.setattr(os, "replace", _replace_then_interrupt)
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect)
+    ledger: dict[Path, tuple[Any, str]] = {}
+    tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
+    try:
+        with pytest.raises(InterruptedError):
+            probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    finally:
+        probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
+    assert state["blinded"]
+    assert ledger.get(dest) is not None
+
+
+def test_swarm9_r3_payload_hashed_once_before_destination_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R3-2: no payload hashing happens between the final destination check and the replace."""
+    real_digest = digest_bytes
+    payload = b'{"v": "hash-once"}'
+    payload_hashes: list[int] = []
+
+    def _counting_digest(data: bytes) -> str:
+        if data == payload:
+            payload_hashes.append(1)
+        return real_digest(data)
+
+    monkeypatch.setattr(probe_o9_hosts, "digest_bytes", _counting_digest)
+    ledger: dict[Path, tuple[Any, str]] = {}
+    tok = probe_o9_hosts._CREATED_FILE_LEDGER.set(ledger)
+    try:
+        probe_o9_hosts._atomic_write_bytes(tmp_path / "rcpt_hash_once.json", payload)
+    finally:
+        probe_o9_hosts._CREATED_FILE_LEDGER.reset(tok)
+    assert len(payload_hashes) == 1
+
+
+def test_swarm9_r3_unverifiable_temp_cleanup_is_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SW9-R3-3: a failed temp delete whose outcome cannot be inspected is reported, not silent."""
+    from superbrain.adapters.harness._scratch_pin import PinnedScratchDir
+
+    real_inspect = PinnedScratchDir.inspect_regular_child_identity
+    dest = tmp_path / "rcpt_unverifiable_tmp.json"
+    state = {"failed": False}
+
+    def _fail(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        del src, dst
+        state["failed"] = True
+        raise _make_non_busy_oserror("simulated failure", errno_val=5, winerror=None)
+
+    def _inspect(self: Any, name: str, child_path: Path) -> Any:
+        if state["failed"] and name.endswith(".tmp"):
+            return ("unsafe", None)
+        return real_inspect(self, name, child_path)
+
+    monkeypatch.setattr(os, "replace", _fail)
+    monkeypatch.setattr(PinnedScratchDir, "delete_regular_child", lambda *_a, **_k: False)
+    monkeypatch.setattr(PinnedScratchDir, "inspect_regular_child_identity", _inspect)
+    with pytest.raises(OSError) as excinfo:
+        probe_o9_hosts._atomic_write_bytes(dest, b'{"v": "new"}')
+    notes = getattr(excinfo.value, "__notes__", [])
+    assert any("could not be verified" in n for n in notes), notes
+
+
 
 def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() -> None:
     """#1137-5 (ported from a removed stage test): malformed Win32 deadline detail codes never raise ValueError."""

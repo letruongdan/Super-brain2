@@ -1298,3 +1298,54 @@ def test_swarm9_r2_repeated_close_never_deletes_a_recreated_root() -> None:
     finally:
         if root.exists():
             root.rmdir()
+
+
+def test_swarm9_r3_cleanup_never_deletes_a_replaced_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-R3-4: a store root replaced by another directory, before or while removal is pending, is not deleted."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    real_rmtree = shutil.rmtree
+
+    # Replaced while removal is pending: close() failed, then the path was recreated with unrelated content.
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    root = st.root_dir
+
+    def _rmtree_locked(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == root:
+            raise PermissionError("simulated lock")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _rmtree_locked)
+    with pytest.raises(PermissionError):
+        st.close()
+    monkeypatch.undo()
+    real_rmtree(root)
+    root.mkdir(parents=True)
+    (root / "unrelated.txt").write_text("keep me", encoding="utf-8")
+    try:
+        with pytest.raises(RuntimeError, match="replaced"):
+            sp4_fix.cleanup_runtime_promotion_stores()
+        assert (root / "unrelated.txt").read_text(encoding="utf-8") == "keep me"
+        assert root not in sp4_fix._CREATED_DIRS
+        st.close()
+        assert (root / "unrelated.txt").exists(), "a later close() deleted the replacement directory"
+    finally:
+        real_rmtree(root, ignore_errors=True)
+
+    # Replaced before the first close().
+    st2, _ = sp4_fix.build_repo_xy_batch_dataset()
+    root2 = st2.root_dir
+    st2.rt.close()
+    real_rmtree(root2)
+    root2.mkdir(parents=True)
+    (root2 / "unrelated.txt").write_text("keep me too", encoding="utf-8")
+    try:
+        with pytest.raises(RuntimeError, match="replaced"):
+            st2.close()
+        assert (root2 / "unrelated.txt").exists()
+        assert root2 not in sp4_fix._CREATED_DIRS
+    finally:
+        real_rmtree(root2, ignore_errors=True)
+    sp4_fix.cleanup_runtime_promotion_stores()

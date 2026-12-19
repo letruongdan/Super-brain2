@@ -298,8 +298,10 @@ guard, then destination checks last (parent pin, temp identity, reparse, destina
 the first observation), then an in-memory ledger update and the replace. No filesystem operation sits
 between the last destination check and `os.replace`.
 **Invariant.** Destination authorization is checked after every other preparatory filesystem operation.
-**Residual limit (not closed, stated rather than parked).** A foreign process that replaces an
-existing destination in the single-syscall gap between the final identity check and `os.replace`
+**Residual limit (stated rather than parked; accepted by Codex in round 3 under the owner-only,
+trusted-same-user model).** A foreign process that replaces an existing destination in the gap
+between the final identity check and `os.replace` (after round 3 that gap holds only in-memory
+ledger bookkeeping)
 cannot be detected by any rename-based writer. Neither Windows nor POSIX offers a compare-and-swap
 rename. This gap existed before the swarm change and is the same for the guarded batch path. For an
 absent destination a no-overwrite publish (`os.link`) could close it, but that changes the
@@ -433,3 +435,95 @@ and requires that zeroing that mixed file's serial cost changes it (this is Code
 | 11 | holds |
 
 Round-2 verification (Python 3.14.3): same SP4 set, 912 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 3 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r3-review.md`, 4 findings)
+
+Codex closed SW9-R2-1, R2-6 and R2-8. It accepted the residual rename gap and does not require
+`os.link`. Each round-3 test was run against the round-2 code (`60f7c581`, in a separate checkout)
+and observed to fail.
+
+## SW9-R3-1 (P1): an inconclusive post-error look dropped the claim
+
+**Fix.** After `os.replace` raises, the claim is restored (and a retry considered) only when the
+destination is positively not ours: missing, or valid with a different identity. If it is ours, the
+write counts as replaced. If the look is inconclusive (`unsafe`), the claim is kept and the error
+propagates without retry. Rollback, or the staging record in its `finally`, then reconciles by identity.
+**Invariant.** An ambiguous publication outcome keeps its ownership evidence until the state is positively reconciled.
+**Sibling sweep.** The temp-delete path deletes by identity, so after an actual rename it finds the
+name missing and adds no note. Staging cleanup deletes only the recorded identity. Rollback skips a
+destination that is missing or still equal to its prior state.
+
+| Lens | Status |
+|---|---|
+| 1 | fixed here |
+| 2 | fixed here: rollback reconciles |
+| 3, 8 | not applicable |
+| 4 | fixed here: batch, staging, rollback writes |
+| 5 | holds |
+| 6 | holds |
+| 7 | fixed here: unknown keeps the claim |
+| 9 | fixed here |
+| 10 | fixed here: `test_swarm9_r3_inconclusive_look_after_replace_error_keeps_claim` |
+| 11 | holds |
+
+## SW9-R3-2 (P1): payload hashed inside the final window
+
+**Fix.** `payload_sha` is computed once before the attempt loop. The ledger update between the last
+destination check and the replace is now dictionary assignment only.
+**Invariant.** Payload-dependent work finishes before the final destination check.
+
+| Lens | Status |
+|---|---|
+| 1-3, 6-8 | holds / not applicable |
+| 4 | fixed here: identical keys and aliases share one digest |
+| 5 | fixed here |
+| 9 | fixed here: residual gap is now bookkeeping only |
+| 10 | fixed here: `test_swarm9_r3_payload_hashed_once_before_destination_checks` |
+| 11 | fixed here: residual-limit text updated |
+
+## SW9-R3-3 (P2): unverifiable temp cleanup was silent
+
+**Fix.** After a failed temp delete, the temp state decides the note. `valid` with our identity adds
+"left behind". `unsafe` adds "cleanup of staged temp file could not be verified". Missing, or a
+foreign identity, adds no note.
+**Invariant.** A cleanup failure distinguishes confirmed absence or foreign ownership from an unresolved outcome.
+
+| Lens | Status |
+|---|---|
+| 1-3, 5, 6 | not applicable / holds |
+| 4 | fixed here |
+| 7 | fixed here |
+| 8 | fixed here |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r3_unverifiable_temp_cleanup_is_reported` |
+| 11 | holds |
+
+## SW9-R3-4 (P2): pending root ownership was pathname-based
+
+**Fix.** Store roots are tracked with their physical identity, `(st_dev, st_ino)` recorded at creation
+by `_track_created_dir`. `_remove_tree` checks it before deleting. A missing root counts as removed.
+A different directory at the path raises `_RootReplacedError` and is not deleted. Tracking is dropped,
+and the owning store gives up ownership (in `close()` and in the per-test loop via
+`_PENDING_ROOT_OWNERS`), so the error is reported once and not retried against the replacement.
+**Invariant.** Recursive deletion stays bound to the physical directory the cleanup originally owned.
+**Sibling sweep.** The following were checked: first `close()` with no prior failure (identity checked
+too), close retry after failure, the per-test loop, retained module stores (identity kept while
+untracked), cloned stores (`_track_created_dir`), and template hand-over (identity dropped). Plain
+directories appended directly by tests carry no identity and stay pathname-based; each test creates
+and owns those. Replacement during the `rmtree` walk itself is outside what a path-based recursive
+delete can prevent.
+
+| Lens | Status |
+|---|---|
+| 1-3, 8 | not applicable: test infrastructure |
+| 4 | fixed here: every store-root removal path |
+| 5 | holds |
+| 6 | fixed here |
+| 7 | fixed here: replaced root refuses and reports |
+| 9 | holds |
+| 10 | fixed here: `test_swarm9_r3_cleanup_never_deletes_a_replaced_root` (pending and first-close cases) |
+| 11 | holds |
+
+Round-3 verification (Python 3.14.3): same SP4 set, 916 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.

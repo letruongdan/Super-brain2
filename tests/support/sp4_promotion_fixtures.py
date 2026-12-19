@@ -143,13 +143,40 @@ _MODULE_STORES: list[RuntimePromotionStore] = []
 _CREATED_DIRS: list[Path] = []
 _TEMPLATE_DIRS: list[Path] = []
 _PENDING_ROOT_OWNERS: dict[Path, RuntimePromotionStore] = {}
+_CREATED_DIR_IDS: dict[Path, tuple[int, int]] = {}
 _DATASET_TEMPLATE_LOCK = threading.RLock()
 _DATASET_TEMPLATE_CACHE: dict[Hashable, _PromotionDatasetTemplate] = {}
 _T_DS = TypeVar("_T_DS")
 
 
+class _RootReplacedError(RuntimeError):
+    """A tracked root path now names a different directory; it is not deleted and no longer tracked."""
+
+
+def _track_created_dir(path: Path) -> None:
+    st = os.lstat(path)
+    _CREATED_DIR_IDS[path] = (st.st_dev, st.st_ino)
+    _CREATED_DIRS.append(path)
+
+
+def _forget_created_dir(path: Path) -> None:
+    _CREATED_DIR_IDS.pop(path, None)
+    while path in _CREATED_DIRS:
+        _CREATED_DIRS.remove(path)
+
+
 def _remove_tree(path: Path) -> None:
     """Delete ``path``; only a confirmed-absent root counts as removed (``Path.exists`` hides access errors)."""
+    expected_id = _CREATED_DIR_IDS.get(path)
+    if expected_id is not None:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            _CREATED_DIR_IDS.pop(path, None)
+            return
+        if (st.st_dev, st.st_ino) != expected_id:
+            _forget_created_dir(path)
+            raise _RootReplacedError(f"tracked root was replaced by another directory; not deleting: {path}")
     try:
         shutil.rmtree(path)
     except FileNotFoundError:
@@ -157,8 +184,10 @@ def _remove_tree(path: Path) -> None:
         try:
             os.lstat(path)
         except FileNotFoundError:
+            _CREATED_DIR_IDS.pop(path, None)
             return
         raise
+    _CREATED_DIR_IDS.pop(path, None)
 
 
 def cleanup_runtime_promotion_stores() -> None:
@@ -177,6 +206,11 @@ def cleanup_runtime_promotion_stores() -> None:
             continue
         try:
             _remove_tree(path)
+        except _RootReplacedError as exc:
+            errors.append(exc)
+            replaced_owner = _PENDING_ROOT_OWNERS.pop(path, None)
+            if replaced_owner is not None:
+                replaced_owner._owns_root = False
         except Exception as exc:  # noqa: BLE001 - teardown retains failed dir and collects every rmtree error
             errors.append(exc)
         else:
@@ -543,7 +577,7 @@ class RuntimePromotionStore:
 
         self.adapters = os_adapters(clock=self.clock)
         self.root_dir = make_trusted_test_dir("sp4-promo")
-        _CREATED_DIRS.append(self.root_dir)
+        _track_created_dir(self.root_dir)
         self.rt = open_kernel_job_runtime(
             self.root_dir,
             self.adapters,
@@ -659,7 +693,7 @@ class RuntimePromotionStore:
         clock = FakeClock(snap.now)
         adapters = os_adapters(clock=clock)
         root_dir = make_trusted_test_dir("sp4-promo")
-        _CREATED_DIRS.append(root_dir)
+        _track_created_dir(root_dir)
         tpl_root = DataRoot.at(tpl.tpl_dir)
         data_root = prepare_data_root(root_dir, adapters)
         lease = acquire_writer(data_root, adapters)
@@ -773,6 +807,10 @@ class RuntimePromotionStore:
             return  # removal already completed, or the root was handed over as a template
         try:
             _remove_tree(self.root_dir)
+        except _RootReplacedError:
+            self._owns_root = False
+            _PENDING_ROOT_OWNERS.pop(self.root_dir, None)
+            raise
         except BaseException:
             if self.root_dir not in _CREATED_DIRS:
                 _CREATED_DIRS.append(self.root_dir)
@@ -2520,6 +2558,7 @@ def clone_cached_promotion_dataset(
                 _OPEN_STORES.remove(seed_store)
             if seed_store.root_dir in _CREATED_DIRS:
                 _CREATED_DIRS.remove(seed_store.root_dir)
+            _CREATED_DIR_IDS.pop(seed_store.root_dir, None)
             if seed_store.root_dir not in _TEMPLATE_DIRS:
                 _TEMPLATE_DIRS.append(seed_store.root_dir)
             _checkpoint_closed_template_dbs(seed_root)

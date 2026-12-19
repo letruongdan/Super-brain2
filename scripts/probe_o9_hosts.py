@@ -594,6 +594,7 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                 delays = (0.02, 0.05, 0.1, 0.2, 0.4)
                 # A retry may only replace the destination state seen before the first attempt, and only
                 # a positively known state (missing, or a verified regular file) may be replaced at all.
+                payload_sha = digest_bytes(payload)
                 dest_before = parent_pin.inspect_regular_child_identity(out_path.name, dest_path)
                 if dest_before[0] == "unsafe":
                     raise OSError(f"unsafe destination before atomic replace: {out_path.name}")
@@ -621,15 +622,19 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                     prev_entries = {key: ledger.get(key) for key in ledger_keys} if ledger is not None else {}
                     if ledger is not None:
                         for key in ledger_keys:
-                            ledger[key] = (tmp_phys, digest_bytes(payload))
+                            ledger[key] = (tmp_phys, payload_sha)
                     try:
                         os.replace(tmp_path, dest_path)
                         replaced = True
                         break
                     except OSError as exc:
-                        # An error does not prove nothing moved: keep the claim if our file is now published.
-                        if parent_pin.inspect_regular_child_identity(out_path.name, dest_path) == ("valid", tmp_phys):
+                        # An error does not prove nothing moved: keep the claim unless the destination is
+                        # positively not ours; an inconclusive look leaves rollback to reconcile by identity.
+                        after = parent_pin.inspect_regular_child_identity(out_path.name, dest_path)
+                        if after == ("valid", tmp_phys):
                             replaced = True
+                            raise
+                        if after[0] == "unsafe":
                             raise
                         if ledger is not None:
                             for key, prev in prev_entries.items():
@@ -645,12 +650,12 @@ def _atomic_write_bytes(out_path: Path, payload: bytes) -> PhysicalObjectId:
                 ) != (tmp_phys, payload):
                     raise OSError(f"published content differs from payload after atomic replace: {out_path.name}")
             except BaseException as exc:
-                if (
-                    not replaced
-                    and not parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys)
-                    and parent_pin.inspect_regular_child_identity(tmp_name, tmp_path) == ("valid", tmp_phys)
-                ):
-                    exc.add_note(f"staged temp file left behind after failed write: {tmp_name}")
+                if not replaced and not parent_pin.delete_regular_child(tmp_name, expected_physical_id=tmp_phys):
+                    tmp_state = parent_pin.inspect_regular_child_identity(tmp_name, tmp_path)
+                    if tmp_state == ("valid", tmp_phys):
+                        exc.add_note(f"staged temp file left behind after failed write: {tmp_name}")
+                    elif tmp_state[0] == "unsafe":
+                        exc.add_note(f"cleanup of staged temp file could not be verified: {tmp_name}")
                 raise
             return tmp_phys
     except BrainError as exc:
