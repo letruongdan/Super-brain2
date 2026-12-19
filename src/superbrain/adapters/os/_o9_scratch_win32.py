@@ -16,9 +16,7 @@ from superbrain.ports.os import PhysicalObjectId
 
 _INVALID_SCRATCH_MSG = "scratch_dir must be an existing non-symlink directory"
 _CREATE_HOOKS = threading.local()
-_OrphanSink = Callable[[int, Path, PhysicalObjectId | None, int | None, bool, bool], None]
 _OrphanLeakHook = Callable[[int, Path, PhysicalObjectId | None], None]
-_ORPHAN_HANDLE_SINKS: list[_OrphanSink] = []
 _FALLBACK_ORPHAN_HANDLES: list[tuple[int, Path, PhysicalObjectId | None, int | None, bool, bool]] = []
 
 
@@ -247,10 +245,9 @@ if sys.platform == "win32":
                 obs_cid = None
             if obs_cid is not None and obs_cid != expected_cid:
                 return
-        if _ORPHAN_HANDLE_SINKS:
-            _ORPHAN_HANDLE_SINKS[-1](handle, child_path, expected_cid, crt_fd, preclose, delete_on_drain)
-        else:
-            _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd, preclose, delete_on_drain))
+        # Held open until process exit (never drained): closing failed or could not be verified, so retaining the
+        # handle is the safe outcome; nothing is deleted.
+        _FALLBACK_ORPHAN_HANDLES.append((handle, child_path, expected_cid, crt_fd, preclose, delete_on_drain))
         if (eff_leak := get_exclusive_create_hooks()[2]) is not None:
             eff_leak(handle, child_path, expected_cid)
 

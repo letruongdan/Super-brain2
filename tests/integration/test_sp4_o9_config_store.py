@@ -159,15 +159,19 @@ def test_sweep_once_per_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     calls: list[Path] = []
     fail_next = {"c": True}
 
-    def _count(config_dir: Path, keep_names: frozenset[str]) -> None:
+    def _count(config_dir: Path, keep_names: frozenset[str]) -> bool:
+        calls.append(config_dir)
         if config_dir.name == "c" and fail_next["c"]:
             fail_next["c"] = False
             raise OSError("boom")
-        calls.append(config_dir)
+        if config_dir.name == "d" and fail_next.get("d", True):
+            fail_next["d"] = False
+            return False  # e.g. listdir failed: latch must stay unset
+        return True
 
     monkeypatch.setattr(store, "sweep_o9_config_dir", _count)
     dirs: dict[str, Path] = {}
-    for n in ("a", "b", "c"):
+    for n in ("a", "b", "c", "d"):
         dirs[n] = (tmp_path / n).resolve()
         dirs[n].mkdir()
     store.sweep_o9_config_dir_once(dirs["a"], frozenset())
@@ -178,7 +182,25 @@ def test_sweep_once_per_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     with pytest.raises(OSError):
         store.sweep_o9_config_dir_once(dirs["c"], frozenset())
     store.sweep_o9_config_dir_once(dirs["c"], frozenset())
-    assert calls == [dirs["a"], dirs["b"], dirs["c"]]
+    store.sweep_o9_config_dir_once(dirs["c"], frozenset())
+    assert calls == [dirs["a"], dirs["b"], dirs["c"], dirs["c"]]
+    store.sweep_o9_config_dir_once(dirs["d"], frozenset())
+    store.sweep_o9_config_dir_once(dirs["d"], frozenset())
+    store.sweep_o9_config_dir_once(dirs["d"], frozenset())
+    assert calls[-2:] == [dirs["d"], dirs["d"]]
+
+
+def test_sweep_keeps_live_writers_temp_and_reports_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    live = cfg / ".tmp-4242-aa.json"
+    dead = cfg / ".tmp-4343-bb.json"
+    own = cfg / f".tmp-{os.getpid()}-cc.json"
+    for p in (live, dead, own):
+        p.write_bytes(b"t")
+    monkeypatch.setattr(store, "pid_is_alive_os", lambda pid: pid == 4242)
+    assert store.sweep_o9_config_dir(cfg, frozenset()) is True
+    assert sorted(os.listdir(cfg)) == [live.name]
+    assert store.sweep_o9_config_dir(tmp_path / "missing", frozenset()) is False
 
 
 def test_payload_change_in_same_process_keeps_old_file(tmp_path: Path) -> None:

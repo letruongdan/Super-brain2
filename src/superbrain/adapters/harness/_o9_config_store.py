@@ -18,11 +18,12 @@ from pathlib import Path
 from superbrain.adapters.harness._common import _MAX_TEXT_FILE_BYTES
 from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
 from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.adapters.os.host_probe import pid_is_alive_os
 from superbrain.core.errors import BrainError
 
 O9_CONFIG_DIR_NAME = "o9_config"
 _FINAL_RE = re.compile(r"[0-9a-f]{64}\.json")
-_TEMP_RE = re.compile(r"\.tmp-[0-9]+-[0-9a-f]+\.json")
+_TEMP_RE = re.compile(r"\.tmp-([0-9]+)-[0-9a-f]+\.json")
 _TEMP_FLAGS = (
     os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
     | getattr(os, "O_CLOEXEC", 0)
@@ -75,11 +76,14 @@ def _fsync_dir(config_dir: Path) -> None:
         os.close(fd)
 
 
-def _unlink_quietly(path: Path) -> None:
+def _unlink_quietly(path: Path) -> bool:
     try:
         os.unlink(path)
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass
+        return False
+    return True
 
 
 def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
@@ -131,29 +135,41 @@ def _content_matches_name(path: Path) -> bool:
     return o9_config_name(data) == path.name
 
 
-def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> None:
-    """Remove our temp files, stale digests and corrupt current files; leave every other entry untouched."""
+def _temp_writer_gone(pid_text: str) -> bool:
+    pid = int(pid_text)
+    try:  # our own pid: no ensure for this directory runs before its sweep finishes (see the latch)
+        return pid == os.getpid() or not pid_is_alive_os(pid)
+    except (OverflowError, ValueError, OSError):
+        return False
+
+
+def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
+    """Remove our dead writers' temp files, stale digests and corrupt current files; leave every other entry.
+
+    Returns False if the directory could not be listed or an intended removal failed (the caller may retry).
+    """
     try:
         names = os.listdir(config_dir)
     except OSError:
-        return
+        return False
+    ok = True
     for name in names:
         path = config_dir / name
-        if _TEMP_RE.fullmatch(name):
-            doomed = _is_plain_regular(path)
+        temp = _TEMP_RE.fullmatch(name)
+        if temp:
+            doomed = _is_plain_regular(path) and _temp_writer_gone(temp.group(1))
         elif _FINAL_RE.fullmatch(name):
             doomed = _is_plain_regular(path) and (name not in keep_names or not _content_matches_name(path))
         else:
             doomed = False
-        if doomed:
-            _unlink_quietly(path)
+        if doomed and not _unlink_quietly(path):
+            ok = False
+    return ok
 
 
 def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> None:
-    """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep may run again."""
+    """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep runs again later."""
     key = os.path.normcase(str(config_dir.resolve()))
     with _SWEEP_LOCK:
-        if key in _SWEPT:
-            return
-        sweep_o9_config_dir(config_dir, keep_names)
-        _SWEPT.add(key)
+        if key not in _SWEPT and sweep_o9_config_dir(config_dir, keep_names):
+            _SWEPT.add(key)

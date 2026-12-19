@@ -55,3 +55,13 @@ Supersedes the #1604 fix (`70327527`, note `2026-12-19-sp4-o9-1604-fix-note.md`)
 ## Verification
 
 Windows, `uv.lock` environment, `LOCALAPPDATA` on a trusted directory, `PYTHONDONTWRITEBYTECODE` unset: ruff clean; `mypy src tests` clean (674 files); `tests/architecture` + `test_sp4_review_host_profile.py` + `test_sp4_o9_config_store.py` + `test_sp4_remed_a_o9_daemon.py`: 548 passed, 4 skipped. Python 3.11 / 3.14 regression of the full SP4 set is recorded in the review request.
+
+## Independent review round 1 (subagent, 2026-12-19) — no blocking findings
+
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| IR1-1 | P2 | sweep keep-set is per call: a second process sharing `o9_config/` with another payload could delete the first process's live file or in-flight temp | **Premise checked:** every caller of the resolver is inside the daemon process (`daemon_entry`, `_daemon_session*`, `_daemon_restore`), and the data-root single-owner lock excludes a second daemon. Hardened anyway: a temp is removed only if its writer pid is ours (no ensure for the directory can precede its sweep) or no longer alive (`pid_is_alive_os`, unknown ⇒ keep). Documented limit: one settings payload per data root at a time; after a key change a still-running old process is not expected (single owner). Test: `test_sweep_keeps_live_writers_temp_and_reports_failure` |
+| IR1-2 | P3 | latch set even when the sweep failed (errors swallowed) | fixed — `sweep_o9_config_dir` returns `False` when listing or an intended unlink fails; the latch is set only on `True`. Test: `test_sweep_once_per_directory` (dir `d`) |
+| IR1-3 | P3 | a wrong-bytes target is never healed within a process | accepted, documented: `ensure` never deletes a target; such a file means fallback for every run until the next process's sweep removes it (if it carries our name and fails its digest) — fail-closed by design |
+| IR1-4 | P3 | dead orphan-sink state in `_o9_scratch_win32.py` | fixed — the sink list and unreachable branch are removed; retained handles go to `_FALLBACK_ORPHAN_HANDLES` with a comment stating they are held until exit. The thread-local create-hook seam is kept (still read by `_scratch_pin.create_exclusive_regular_child`; it has no setter today and returns `None`s) |
+| IR1-5 | P3 | `test_s2_r11_f2` no longer incidentally checks "module loaded after the probe import" | holds — its step 1 removes a loaded module (`review_profile`) from the snapshot and expects the fail-closed `RuntimeError`, which is exactly the "loaded but unrecorded" case; only the incidental ordering dependency was removed |
