@@ -1470,9 +1470,8 @@ def test_swarm9_r5_replaced_template_is_not_reused() -> None:
 
     st, _ = sp4_fix.build_repo_xy_batch_dataset()
     st.close()
-    templates = [t for t in sp4_fix._DATASET_TEMPLATE_CACHE.values()]
-    assert templates
-    tpl = templates[0]
+    key = ("repo_xy_batch", 1)
+    tpl = sp4_fix._DATASET_TEMPLATE_CACHE[key]
     old_dir = tpl.tpl_dir
     stash = old_dir.with_name(old_dir.name + "-stash")
     shutil.copytree(old_dir, stash)
@@ -1482,8 +1481,7 @@ def test_swarm9_r5_replaced_template_is_not_reused() -> None:
         assert not sp4_fix._dir_identity_matches(old_dir)
         st2, _ = sp4_fix.build_repo_xy_batch_dataset()
         st2.close()
-        rebuilt = [t for t in sp4_fix._DATASET_TEMPLATE_CACHE.values() if t is not tpl]
-        assert rebuilt, "replaced template directory was reused instead of rebuilt"
+        assert sp4_fix._DATASET_TEMPLATE_CACHE[key] is not tpl, "replaced template directory was reused"
     finally:
         shutil.rmtree(stash, ignore_errors=True)
         shutil.rmtree(old_dir, ignore_errors=True)
@@ -1521,3 +1519,39 @@ def test_swarm9_r5_pin_is_closed_when_its_inspection_fails(tmp_path: Path, monke
         sp4_fix._track_created_dir(root)
     assert closed == [4242]
     assert root not in sp4_fix._ROOT_PINS and root not in sp4_fix._CREATED_DIRS
+
+
+def test_swarm9_r6_template_replaced_during_clone_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SW9-R6-1: a template directory replaced while it is being copied fails the clone; the next build rebuilds."""
+    import shutil
+
+    import tests.support.sp4_promotion_fixtures as sp4_fix
+
+    key = ("repo_xy_batch", 1)
+    st, _ = sp4_fix.build_repo_xy_batch_dataset()
+    st.close()
+    tpl = sp4_fix._DATASET_TEMPLATE_CACHE[key]
+    assert sp4_fix._dir_identity_matches(tpl.tpl_dir)
+    stash = tpl.tpl_dir.with_name(tpl.tpl_dir.name + "-midcopy")
+    real_copy_cas = sp4_fix._copy_cas_tree
+
+    def _copy_then_swap(src: Path, dst: Path) -> None:
+        real_copy_cas(src, dst)
+        shutil.copytree(tpl.tpl_dir, stash)
+        shutil.rmtree(tpl.tpl_dir)
+        shutil.copytree(stash, tpl.tpl_dir)  # same path and files, new directory generation
+
+    monkeypatch.setattr(sp4_fix, "_copy_cas_tree", _copy_then_swap)
+    open_before = list(sp4_fix._OPEN_STORES)
+    try:
+        with pytest.raises(RuntimeError, match="replaced during clone"):
+            sp4_fix.build_repo_xy_batch_dataset()
+        assert sp4_fix._OPEN_STORES == open_before, "a refused clone left an open store behind"
+        monkeypatch.undo()
+        sp4_fix.cleanup_runtime_promotion_stores()  # removes the refused clone's root (lease was released)
+        st2, _ = sp4_fix.build_repo_xy_batch_dataset()
+        st2.close()
+        assert sp4_fix._DATASET_TEMPLATE_CACHE[key] is not tpl
+    finally:
+        shutil.rmtree(stash, ignore_errors=True)
+        shutil.rmtree(tpl.tpl_dir, ignore_errors=True)

@@ -674,3 +674,36 @@ template is a private, owner-only test directory, and its contents are not re-ve
 | 11 | holds |
 
 Round-5 verification (Python 3.14.3): same SP4 set, 922 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
+
+---
+
+# Round 6 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r6-review.md`, 1 finding)
+
+Codex closed SW9-R5-1, R5-2 (within scope) and R5-4, and the R5-3 implementation. It closed
+SW9-R2-7, R3-4, R4-1 and R4-2 under the stated trust model. It also accepted, as test-infrastructure
+limits under the owner-only, trusted-same-user model, the remaining fixture races:
+- replacement between the final identity check and recursive deletion;
+- substitution and restoration between template checks;
+- file changes inside an unchanged template directory;
+- filesystems with constant non-zero identifiers;
+- allocation failure or asynchronous interruption during descriptor registration.
+
+## SW9-R6-1 (P3): the post-copy identity check had no behavioural test
+
+**Fix.** The new test `test_swarm9_r6_template_replaced_during_clone_is_refused` replaces the
+template directory while it is being copied (after the CAS copy). It requires that the clone is
+refused with "replaced during clone", that no store is left open, that the refused clone's root is
+removed by cleanup, and that the next build rebuilds the exact `("repo_xy_batch", 1)` cache entry.
+`test_swarm9_r5_replaced_template_is_not_reused` now asserts that exact entry.
+**Invariant.** Each independent identity guard has a test that fails when that guard alone is removed.
+**Evidence.** In a separate checkout of `cd65d092`, each guard was removed in turn:
+- post-copy check removed: the R6 test fails;
+- cache-lookup check reverted to `is_dir()`: the R5 and R6 tests both fail.
+
+| Lens | Status |
+|---|---|
+| 1-9 | not applicable: test oracle |
+| 10 | fixed here |
+| 11 | holds |
+
+Round-6 verification (Python 3.14.3): same SP4 set, 923 passed, 4 skipped. ruff check and `mypy src tests scripts` (682 files) clean. POSIX not run.
