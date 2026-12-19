@@ -318,8 +318,12 @@ def run_host_version_command(
 
 
 def pid_confirmed_dead_os(pid: int) -> bool:
-    """Return True only when the OS confirms no live process has ``pid``; any inconclusive query returns False."""
-    if pid <= 0 or pid == os.getpid():
+    """Return True only when the OS confirms no live process has ``pid``; any inconclusive query returns False.
+
+    A pid outside ``1..2**31-1`` is never valid on Windows or POSIX and is refused before any native call, so it
+    cannot be truncated into another process's identity.
+    """
+    if not 0 < pid <= 0x7FFFFFFF or pid == os.getpid():
         return False
     if sys.platform == "win32":
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)

@@ -308,3 +308,70 @@ def test_payload_change_in_same_process_keeps_old_file(tmp_path: Path) -> None:
     store.sweep_o9_config_dir_once(cfg, frozenset({_name(b)}))
     assert store.ensure_o9_config_file(cfg, b) is not None
     assert sorted(os.listdir(cfg)) == sorted([_name(a), _name(b)])
+
+
+def test_out_of_range_writer_pid_is_kept_by_the_real_helper(tmp_path: Path) -> None:
+    from superbrain.adapters.os.host_probe import pid_confirmed_dead_os
+
+    for pid in (2**31, 2**32, 2**32 + os.getpid(), 10**40):
+        assert pid_confirmed_dead_os(pid) is False
+    cfg = _config_dir(tmp_path)
+    current = store.ensure_o9_config_file(cfg, PAYLOAD)
+    assert current is not None
+    odd = [cfg / f".tmp-{pid}-ee.json" for pid in ("9" * 40, str(2**32 + os.getpid()), "0")]
+    for p in odd:
+        p.write_bytes(b"t")
+    assert store.sweep_o9_config_dir(cfg, frozenset({current.name})) is True  # completes, nothing raised
+    assert sorted(os.listdir(cfg)) == sorted([current.name, *(p.name for p in odd)])
+
+
+def test_metadata_failure_keeps_file_and_leaves_latch_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _config_dir(tmp_path)
+    corrupt = cfg / _name(PAYLOAD)
+    corrupt.write_bytes(b"truncated by power loss")
+    real_lstat = os.lstat
+
+    def _denied(path: object, *a: object, **kw: object) -> os.stat_result:
+        if Path(str(path)).name == corrupt.name:
+            raise PermissionError(13, "denied")
+        return real_lstat(path, *a, **kw)  # type: ignore[arg-type]
+
+    keep = frozenset({corrupt.name})
+    monkeypatch.setattr(os, "lstat", _denied)
+    store.sweep_o9_config_dir_once(cfg, keep)
+    monkeypatch.undo()
+    assert corrupt.read_bytes() == b"truncated by power loss"  # inconclusive: kept
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) is None  # still corrupt: fail closed
+    store.sweep_o9_config_dir_once(cfg, keep)  # latch was left unset, so this retries and repairs
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) == corrupt
+    assert corrupt.read_bytes() == PAYLOAD
+
+
+def test_store_operations_serialize_so_publish_leaves_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _config_dir(tmp_path)
+    real_link = os.link
+    probe: dict[str, object] = {}
+
+    def _link_then_race(src: object, dst: object, *a: object, **kw: object) -> None:
+        real_link(src, dst, *a, **kw)  # type: ignore[arg-type]
+        racer = threading.Thread(target=lambda: probe.setdefault("r", store.ensure_o9_config_file(cfg, PAYLOAD)))
+        sweeper = threading.Thread(target=lambda: store.sweep_o9_config_dir_once(cfg, frozenset({_name(PAYLOAD)})))
+        racer.start()
+        sweeper.start()
+        racer.join(0.5)
+        sweeper.join(0.5)
+        probe["blocked"] = racer.is_alive() and sweeper.is_alive()  # both wait until temp unlink is done
+        probe["threads"] = (racer, sweeper)
+
+    monkeypatch.setattr(os, "link", _link_then_race)
+    assert store.ensure_o9_config_file(cfg, PAYLOAD) == cfg / _name(PAYLOAD)
+    threads = probe["threads"]
+    assert isinstance(threads, tuple)
+    for t in threads:
+        assert isinstance(t, threading.Thread)
+        t.join(30)
+    assert probe["blocked"] is True
+    assert probe["r"] == cfg / _name(PAYLOAD)
+    assert _temps(cfg) == []

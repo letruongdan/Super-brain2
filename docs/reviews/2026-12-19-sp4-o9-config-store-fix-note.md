@@ -118,3 +118,41 @@ One rule closes CX2-1, CX2-2 and CX2-6 together (they are one class, the CX1-4 c
 | 9 | World outside the daemon | holds — unchanged link/reparse refusal |
 | 10 | Evidence/oracles | fixed here — controlled liveness (CX2-5), ported receipt matrix (CX2-4); the eight new or changed store tests fail against the previous source (observed) |
 | 11 | Document agrees | fixed here — design amendment (sweep rules, retry, no logging) |
+
+## Codex review round 2 (CX3, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r2-review.md`) — CHANGES REQUESTED
+
+Codex closed CX2-1..5 and CX2-6 in part. The two P2 findings are the same rule as CX2 ("inconclusive keeps and retries"), applied at two points the round-2 fix missed: native argument conversion and metadata inspection.
+
+### CX3-1 (P2) — an out-of-range pid escaped the Windows liveness check
+- **Invariant:** an invalid or unrepresentable writer pid keeps the temp and lets the sweep continue.
+- **Fix:** `pid_confirmed_dead_os` refuses any pid outside `1..2**31-1` before a native call (no `ctypes.ArgumentError`, no truncation into another pid on Windows or POSIX).
+- **Sibling sweep:** the store's `int()` parse (any length, caught); POSIX `os.kill` overflow (now unreachable, range-checked); pid 0 and negative (refused). No other caller of the helper.
+- **Test:** `test_out_of_range_writer_pid_is_kept_by_the_real_helper` uses the real helper (no mock): `2**31`, `2**32`, `2**32 + own pid`, `10**40` → `False`; a sweep with 40-digit, `2**32 + own pid` and `0` temps completes, returns `True` and keeps them. The mocked test from round 2 stays for the live/dead/error branches.
+
+### CX3-2 (P2) — metadata inspection failure consumed the latch
+- **Invariant:** inconclusive inspection of any entry keeps it and leaves the sweep eligible to retry.
+- **Fix:** `_plain_regular_size` reads `lstat` once: not-found → `None` (gone); a confirmed non-regular or reparse entry → `None`; any other `OSError` propagates and the sweep keeps the entry and returns `False`. The reparse check uses that same `lstat` result (the old second `lstat` inside `is_reparse_or_symlink` mapped its own errors to "reparse", which the sweep treated as a confirmed skip).
+- **Sibling sweep:** file vanishing between listing and inspection (`None`, fine); confirmed directories and junctions (skipped without forcing retries); read failure after metadata (round-2 tri-state, unchanged); `listdir` failure (already `False`).
+- **Test:** `test_metadata_failure_keeps_file_and_leaves_latch_unset` (denied `lstat` keeps the corrupt current digest, `ensure` fails closed, the next materialization's sweep retries, repairs it and `ensure` writes the right bytes).
+
+### CX3-3 (P3) — a concurrent Windows reader could strand the publisher's temp
+- **Invariant:** a successful publish leaves no temp name behind.
+- **Fix:** one process-wide store lock covers `ensure` (link, temp unlink, verify) and the sweep, so no store reader can hold the published file between a link and its temp unlink. Cross-process readers do not exist (single owner), and launch-time readers only receive a path after `ensure` returns.
+- **Sibling sweep:** concurrent identical payloads (serialized; second finds the target and verifies); sweep during a publish (serialized); a failed temp unlink for another reason (temp kept; a later process removes it once our pid is confirmed dead).
+- **Test:** `test_store_operations_serialize_so_publish_leaves_no_temp` starts an `ensure` and a sweep from inside the publisher's `os.link`; both stay blocked until the publisher finishes, and no temp remains.
+
+### Lens table (this round's fix surface)
+
+| # | Lens | Status |
+|---|---|---|
+| 1 | Crash between durable steps | holds — unchanged write order |
+| 2 | Restore/rollback/migration | not applicable — no stored state added |
+| 3 | Old binaries | not applicable — no format change |
+| 4 | Every path | fixed here — both sweep inputs (pid text, metadata) now classify inconclusive explicitly |
+| 5 | Concurrency/shutdown | fixed here — single store lock (CX3-3); the lock is never held while calling out of the store |
+| 6 | Authority/identity | holds — pid identity never truncated (CX3-1) |
+| 7 | Fail closed at limits / unknown | fixed here — out-of-range pid and metadata errors keep and retry |
+| 8 | What left | fixed here — no stranded temp copy of the settings after a concurrent publish |
+| 9 | World outside the daemon | holds — reparse/link classification unchanged in effect |
+| 10 | Evidence/oracles | fixed here — the pid test uses the real helper; all three new tests fail on the previous source (observed) |
+| 11 | Document agrees | fixed here — design amendment adds the store lock, metadata and pid-range rules |

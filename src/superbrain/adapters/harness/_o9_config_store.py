@@ -17,7 +17,7 @@ from pathlib import Path
 
 from superbrain.adapters.harness._common import _MAX_TEXT_FILE_BYTES
 from superbrain.adapters.harness._profile_config_checks import resolve_pinned_file_and_bytes
-from superbrain.adapters.harness._scratch_pin import is_reparse_or_symlink, is_valid_non_symlink_dir
+from superbrain.adapters.harness._scratch_pin import is_valid_non_symlink_dir
 from superbrain.adapters.os.host_probe import pid_confirmed_dead_os
 from superbrain.core.errors import BrainError
 
@@ -30,7 +30,9 @@ _TEMP_FLAGS = (
 )
 _SWEPT: set[str] = set()
 _KEPT: dict[str, set[str]] = {}
-_SWEEP_LOCK = threading.Lock()
+# One lock for every store operation in this process: a reader (verify, sweep) holding the published file without
+# delete sharing between another thread's link and temp unlink would otherwise strand that temp (Windows).
+_STORE_LOCK = threading.Lock()
 
 
 def o9_config_name(payload: bytes) -> str:
@@ -91,6 +93,11 @@ def _unlink_quietly(path: Path) -> bool:
 
 def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
     """Return the verified content-addressed file for ``payload``, writing it once; ``None`` means fail closed."""
+    with _STORE_LOCK:
+        return _ensure_locked(config_dir, payload)
+
+
+def _ensure_locked(config_dir: Path, payload: bytes) -> Path | None:
     if len(payload) > _MAX_TEXT_FILE_BYTES:
         return None
     target = config_dir / o9_config_name(payload)
@@ -123,12 +130,16 @@ def ensure_o9_config_file(config_dir: Path, payload: bytes) -> Path | None:
 
 
 def _plain_regular_size(path: Path) -> int | None:
-    """Size of a plain regular non-reparse file, else ``None``."""
+    """Size of a plain regular non-reparse file; ``None`` if it is gone or confirmed to be anything else.
+
+    Raises ``OSError`` when its metadata cannot be read (inconclusive: the caller keeps it and retries later).
+    """
     try:
         st = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:
         return None
-    if not stat.S_ISREG(st.st_mode) or is_reparse_or_symlink(path):
+    reparse = int(getattr(st, "st_file_attributes", 0)) & int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    if not stat.S_ISREG(st.st_mode) or reparse:
         return None
     return st.st_size
 
@@ -169,7 +180,11 @@ def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
         path = config_dir / name
         temp = _TEMP_RE.fullmatch(name)
         final = _FINAL_RE.fullmatch(name)
-        size = _plain_regular_size(path) if (temp or final) else None
+        try:
+            size = _plain_regular_size(path) if (temp or final) else None
+        except OSError:
+            ok = False
+            continue
         if size is None:
             doomed = False
         elif temp:
@@ -188,7 +203,7 @@ def sweep_o9_config_dir(config_dir: Path, keep_names: frozenset[str]) -> bool:
 def sweep_o9_config_dir_once(config_dir: Path, keep_names: frozenset[str]) -> None:
     """Run :func:`sweep_o9_config_dir` once per resolved directory per process; a failed sweep runs again later."""
     key = os.path.normcase(str(config_dir.resolve()))
-    with _SWEEP_LOCK:
+    with _STORE_LOCK:
         kept = _KEPT.setdefault(key, set())
         kept.update(keep_names)  # every digest this process has used stays protected from its own later sweeps
         if key not in _SWEPT and sweep_o9_config_dir(config_dir, frozenset(kept)):
