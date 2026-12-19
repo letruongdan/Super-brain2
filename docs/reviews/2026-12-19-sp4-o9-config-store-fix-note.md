@@ -256,3 +256,7 @@ Codex: CX6-1 closed as a class; zero P1/P2; no remaining defect in the productio
 | 9 | World outside the daemon | fixed here — POSIX symlink case asserts the pinned reader's refusal |
 | 10 | Evidence/oracles | fixed here — per-case fresh directories; latch sharing and unknown-identity retry asserted on once-sweeps |
 | 11 | Document agrees | holds |
+
+## Codex review round 7 (`docs/reviews/2026-12-19-sp4-o9-config-store-codex-r7-review.md`) — VERDICT: APPROVE
+
+0 P1, 0 P2, 0 P3 for `83398d6a..0082d821`. CX7-1 is closed, including the latch-coverage note. Codex found no remaining demonstrated defect in the production daemon path or the store API under the declared trust boundary. Known limits remain as documented: retained own-pid temps and Win32 orphan handles. Codex's approval does not cover the pending reseal or the full regression gates. This note does not claim owner acceptance.
