@@ -15202,7 +15202,8 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
     and ``cli`` packages'. Negative twin: a late ``composition`` import writes a cache that was missing at the snapshot
     and the probe rejects it as appeared (the defect). Positive twin: ``cli/main``'s cache is absent, the helper
     creates it importer-fresh, the snapshot is re-captured, and the late ``cli.main`` import passes, leaves that cache
-    byte-identical and pins a non-empty set; with a no-op helper it would be absent at the snapshot and be rejected.
+    byte-identical, and pins both ``cli/main.py`` and that cache with their current digests; with a no-op helper it
+    would be absent at the snapshot and be rejected.
     """
     import shutil
 
@@ -15230,7 +15231,10 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
             "        pins = p._collect_loaded_code_pin_items(repo)",  # the appeared/changed check on every cache
             "    except RuntimeError as exc:",
             "        return f'RAISED {exc}'",
+            "    global last_pins",
+            "    last_pins = pins",
             "    return 'OK' if pins else 'EMPTY'",
+            "last_pins = {}",
             "print('NEG', late_import_then_check('superbrain.composition.doctor_probes_sp2'))",
             "main_src = repo / 'src' / 'superbrain' / 'cli' / 'main.py'",
             "main_pyc = main_src.parent / '__pycache__' / f'main.{sys.implementation.cache_tag}.pyc'",
@@ -15240,6 +15244,10 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
             "p._PRE_IMPORT_SHAS, p._PRE_IMPORT_PYC_SHAS = p._capture_pre_import_shas(allow_preexisting=True)",
             "print('POS', late_import_then_check('superbrain.cli.main'))",
             "print('UNCHANGED', p._PRE_IMPORT_PYC_SHAS.get(main_pyc) == p.digest_bytes(main_pyc.read_bytes()))",
+            "pyc_pin = last_pins.get(main_pyc.resolve())",
+            "src_pin = last_pins.get(main_src.resolve())",
+            "pyc_ok = pyc_pin == p.digest_bytes(main_pyc.read_bytes())",
+            "print('PINNED', pyc_ok and src_pin == p.digest_bytes(main_src.read_bytes()))",
         ]
     )
     drop = ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONOPTIMIZE")
@@ -15255,10 +15263,10 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
         check=False,
     )
     lines = proc.stdout.splitlines()
-    assert proc.returncode == 0 and len(lines) == 5, f"child failed:\n{proc.stdout}\n{proc.stderr}"
+    assert proc.returncode == 0 and len(lines) == 6, f"child failed:\n{proc.stdout}\n{proc.stderr}"
     neg_prefix = "NEG RAISED unexpected bytecode cache appeared post-import: "
     assert lines[0].startswith(neg_prefix), lines[0]
     tag = sys.implementation.cache_tag
     late_caches = {f"{m}.{tag}.pyc" for m in ("__init__", "_doctor_sp2_eval", "doctor_probes_sp2")}
     assert lines[0][len(neg_prefix) :] in late_caches, lines[0]
-    assert lines[1:] == ["ABSENT True", "FRESH True", "POS OK", "UNCHANGED True"], lines
+    assert lines[1:] == ["ABSENT True", "FRESH True", "POS OK", "UNCHANGED True", "PINNED True"], lines

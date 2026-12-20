@@ -57,14 +57,24 @@ Tests:
   returning early FAIL. `PYTHONOPTIMIZE=1` session: refused at conftest.
 - `test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot`: one child, environment without
   `PYTHONOPTIMIZE`/`PYTHONDONTWRITEBYTECODE`/`PYTHONPYCACHEPREFIX`, no `assert` on the checked path, explicit
-  precondition results. Copy of the tree with this session's caches minus `composition/__pycache__`. Negative twin:
-  late import of `superbrain.composition.doctor_probes_sp2`, the probe raises "unexpected bytecode cache appeared
-  post-import" ("changed" would fail the test). Positive twin: `precompile_tracked_sources(copy)` completes every
-  target, the snapshot is re-captured, a late import of `superbrain.cli.main` passes with a non-empty pin set. 8.2 s.
+  precondition results. Copy of the tree with this session's caches minus `composition/__pycache__` and
+  `cli/__pycache__`. Negative twin: late import of `superbrain.composition.doctor_probes_sp2`, the probe raises
+  "unexpected bytecode cache appeared post-import" for one of that package's caches ("changed" or another file would
+  fail the test). Positive twin: `cli/main`'s cache is absent, `precompile_tracked_sources(copy)` makes it
+  importer-fresh, the snapshot is re-captured, the late import of `superbrain.cli.main` passes, the cache is unchanged,
+  and the pin map holds both `cli/main.py` and its cache with current digests. Mutations: no-op repair FAIL; pin map
+  without `cli/main` FAIL. About 9 s.
 - Full host_profile file on fresh caches: 147 passed (Python 3.14, 126 s; Python 3.11, 164 s).
 - `ruff check src tests scripts`, `mypy` with `--platform win32/linux/darwin` (684 files) and lint-imports: clean.
 
 ## Fix note
+
+Guarantee boundary (R4-F1): the helper guarantees snapshot stability (no tracked cache appears or changes after the
+snapshot within a run). It does not prove that a pre-existing, importer-valid cache is semantically equal to its
+source: a cache compiled under other settings (`-X no_debug_ranges`) or restored from foreign code with matching
+mtime and size still fails the probe's code comparison ("bytecode object diverges from source"), exactly as before
+this fix. That is the product guard working, not a snapshot invalidation; clean trees (CI, the gate's copy) never hold
+such caches, and proving equality would recompile every source in every session (about 6 s).
 
 **Invariant.** A pre-import integrity snapshot taken inside a test process must not be invalidated by bytecode written
 later in the same test session; every cache any cooperating interpreter of that session could write must exist,
@@ -73,8 +83,8 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 **Sibling sweep.**
 - Writers after the snapshot: in-process imports, test subprocesses (`python -I` children in `tests/support/crash.py`,
   `tests/integration/test_apply_backup_mode.py`, ordinary `sys.executable` children), parallel gate shards, the gate's
-  `--collect-only` step, another pytest session on the same tree. All run at level 0 and find both level-0 targets
-  valid. Checked.
+  `--collect-only` step. All belong to one run, run at level 0 and find both level-0 targets valid. Checked.
+  Independent runs on the same tree at the same time are outside the scope (see Scope).
 - Optimization: explicit `-O`/`-OO` children: `grep '"-O"'` over src, tests, scripts finds none. `PYTHONOPTIMIZE` makes
   the session refuse at conftest before writing; children inherit the session's level 0.
 - `PYTHONPYCACHEPREFIX`: both the redirected and the local level-0 cache are written. The r21 test uses its own prefix
@@ -82,8 +92,8 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 - Restored or foreign caches (hash-based, flags 2, other magic, truncated header or body): not fresh, rewritten under
   the lock before any snapshot.
 - Same-second source edit with a different size: size is part of the check.
-- Concurrent sessions: serialized by the per-tree lock; the second finds every target fresh and writes nothing.
-  Python 3.11 and 3.14 caches carry distinct tags.
+- Processes of one run that start the helper together (collect step and shards): serialized by the per-tree lock;
+  the later ones find every target fresh and write nothing. Python 3.11 and 3.14 caches carry distinct tags.
 - Order: a probe imported before the helper finishes on the same tree makes the helper refuse to write (fail closed).
 - Other probe snapshots (`_PRE_IMPORT_SHAS`, `_IMPORTED_CODE_SHAS`): sources, which no test edits in place.
 - Other in-process importers of the probe: only `test_sp4_review_host_profile.py` (grep `from scripts import
@@ -125,7 +135,7 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 
 | Finding | Response |
 |---|---|
-| R2-F1 (P1) concurrent session at another optimization level writes level-1/2 caches | Fixed: helper refuses any optimized session before touching the lock or files; level 0 is the only level a session or its children write |
+| R2-F1 (P1) concurrent session at another optimization level writes level-1/2 caches | Fixed within one run: helper refuses any optimized session before touching the lock or files, so level 0 is the only level a run's processes write; a concurrent independent run is out of scope (R3-F1) |
 | R2-F2 (P2) `is_fresh` accepts truncated body; rejects flags 2 | Fixed: body must unmarshal to a code object; stricter-than-importer flags documented (only causes a pre-snapshot rewrite) |
 | R2-F3 (P2) oracle shares `cache_targets`/`is_fresh`, passes on empty targets | Fixed: paths derived in the test, importer's own validators, checked-count assertion; empty-targets and always-fresh mutations now FAIL |
 | R2-F4 (P2) child check inside `assert`; positive twin cache state assumed | Fixed: no `assert` on the checked path, `PYTHONOPTIMIZE` dropped, explicit precondition output; positive twin runs the helper on the copy before re-capturing |
@@ -140,6 +150,14 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 | R3-F3 (P2) `test_s2_r11_f2_*` overwrites the shared `review_profile` cache | Fixed: the tampered cache is a private copy that `__spec__.cached` points at (monkeypatched); the shared cache is never written. Sweep: every other `py_compile`/`write_bytes` on a cache in tests targets `tmp_path` |
 | R3-F4 (P2) existing stale opt caches; trailing payload bytes | Fixed: existing level-1/2 caches validated and rewritten at their level; full-consumption rule in helper and oracle. Planted junk-suffixed level-0 and stale opt-1 caches: repaired (PASS); with both checks removed: oracle FAIL |
 | R3-F5 (P3) permanent lock errors consume the deadline | Fixed: only contention errnos are retried |
+
+## Codex R4 findings
+
+| Finding | Response |
+|---|---|
+| R4-F1 (P2) importer-valid caches from other compile settings fail the probe's code comparison | Excluded explicitly (Codex's second option): guarantee boundary paragraph above; product guard preserved and unchanged |
+| R4-F2 (P3) positive twin accepts any non-empty pin map | Fixed: the pin map must hold `cli/main.py` and its cache with current digests; omission mutation FAIL |
+| R4-F3 (P3) sweep still claims concurrent independent sessions; twin description stale | Fixed: sweep limited to one run's cooperating processes; twin description synced |
 
 ## Reviewer request
 
