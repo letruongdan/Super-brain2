@@ -351,7 +351,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 # Python 3.11/3.14; see REFERENCE_CALIBRATION in tests/architecture/test_sp4_remed_e_gate_f19.py). Weights measured
 # above their entry carry the measured max; the rest keep their hosted value. The wheel prefix multiplier is removed:
 # wheel suites carry max(hosted duration, measured), and the wheel shard prefix follows _wheel_shard_count.
-# G2 (2026-12-20): test_sp4_g2_deadline_readiness.py carries exactly 1.4x its standalone max (18 900 ms).
+# G2 (2026-12-20): test_sp4_g2_deadline_readiness.py carries exactly 1.4x its standalone max (22 500 ms).
 _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_apply_backup_mode.py": 240000,
     "tests/integration/test_sp4_remed_d_m2.py": 236600,
@@ -410,7 +410,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_backup.py": 20423,
     "tests/storage/test_restore.py": 19275,
     "tests/integration/test_i4_owner_thread_remediation.py": 18590,
-    "tests/integration/test_sp4_g2_deadline_readiness.py": 26460,
+    "tests/integration/test_sp4_g2_deadline_readiness.py": 31500,
     "tests/integration/test_i4_r8_doctor_integrity_settle.py": 17220,
     "tests/integration/test_kernel_transport.py": 16764,
     "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": 20000,

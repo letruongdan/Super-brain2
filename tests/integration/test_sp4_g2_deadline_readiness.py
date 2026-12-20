@@ -1,9 +1,12 @@
 """G2 oracle: O9 deadline-cleanup probes never fail a target that was not yet running at the deadline.
 
-A deadline run that fires before the target is resumed (or, for the fixture, before its process tree records its
-identities) does not exercise cleanup. The fixture retries with a longer deadline (1, 5, 20 s); real hosts retry at
-the same 0.25 s deadline, at most three times, so a model call can never start inside the probe. A cleanup failure,
-missing containment, early exit or unenforced deadline stays conclusive and is never retried.
+A deadline run that fires before the target is running does not exercise cleanup. The fixture, which has no external
+effect, retries with a longer deadline (1, 5, 20 s) when its tree was not created, not resumed in full, or had not
+recorded its identities. A real host is retried, at the same 0.25 s deadline and at most three times, only when
+nothing was created (``deadline_before_spawn``). Any process that was created may already have sent a request, so
+that run is conclusive and is never repeated; a deadline probe that ran may therefore have issued one request. A
+cleanup failure, spawn failure, missing containment, early exit, unenforced deadline, or present but unreadable or
+foreign identity evidence stays conclusive.
 
 Requirement source: docs/reviews/2026-12-20-sp4-g2-deadline-readiness-fix-note.md.
 """
@@ -81,27 +84,46 @@ def _pre_spawn_result(detail: str) -> review_profile.BoundedProcessRunResult:
 
 
 def test_deadline_target_not_ready_is_only_a_clean_deadline_before_the_target_could_act() -> None:
-    """G2 oracle: retry only what provably did not run; a real host that may have run at all is conclusive."""
+    """G2 oracle: a real host retries only when nothing was created; the fixture also before full readiness."""
     not_ready = probe_o9_hosts._deadline_target_not_ready
     partial = _dl_result(resumed=True, fully=False)
-    # Retry-safe for every caller: nothing started, or no thread resumed.
-    assert not_ready(_pre_spawn_result("deadline_before_spawn")) is True
-    assert not_ready(_dl_result(resumed=False)) is True
-    # A partly resumed target may already have acted: conclusive for a real host, not ready for the fixture.
-    assert not_ready(partial) is False
-    assert not_ready(partial, allow_partial_resume=True) is True
-    # Unrecorded fixture identities after a full resume: not ready only on the fixture path.
-    assert not_ready(_dl_result(), identities_ready=False) is False
-    assert not_ready(_dl_result(), identities_ready=False, allow_partial_resume=True) is True
-    assert not_ready(_dl_result(), allow_partial_resume=True) is False
+    # Retry-safe for every caller: nothing was created.
+    for fixture in (False, True):
+        assert not_ready(_pre_spawn_result("deadline_before_spawn"), side_effect_free=fixture) is True
+    # A created process may have run (even one reported "not resumed"): conclusive for a real host.
+    for created in (_dl_result(resumed=False), partial, _dl_result()):
+        assert not_ready(created, identities_ready=False) is False, created
+    # The side-effect-free fixture is not ready until resumed in full with its identities recorded.
+    assert not_ready(_dl_result(resumed=False), side_effect_free=True) is True
+    assert not_ready(partial, side_effect_free=True) is True
+    assert not_ready(_dl_result(), identities_ready=False, side_effect_free=True) is True
+    assert not_ready(_dl_result(), side_effect_free=True) is False
     for conclusive in (
         _dl_result(resumed=False, cleanup_passed=False),
         _dl_result(resumed=False, contained=False),
         _dl_result(resumed=False, timed_out=False),
         _pre_spawn_result("spawn_failed"),
     ):
-        for allow in (False, True):
-            assert not_ready(conclusive, identities_ready=False, allow_partial_resume=allow) is False, conclusive
+        for fixture in (False, True):
+            assert not_ready(conclusive, identities_ready=False, side_effect_free=fixture) is False, conclusive
+
+
+def test_identity_state_is_missing_only_when_absence_is_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """G2: an identity file that cannot be inspected is unsafe, never missing, so it can never authorise a retry."""
+    load = probe_o9_hosts._load_fixture_tree_identities_with_state
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert load(scratch / "absent.json")[2] == "missing"
+    (scratch / "garbage.json").write_text("{not json", encoding="utf-8")
+    assert load(scratch / "garbage.json")[2] == "invalid"
+    (scratch / "a_directory.json").mkdir()
+    assert load(scratch / "a_directory.json")[2] == "unsafe"
+
+    def no_pin(*_a: Any, **_kw: Any) -> Any:
+        raise OSError("sharing violation")
+
+    monkeypatch.setattr(probe_o9_hosts, "open_pinned_scratch_dir", no_pin)
+    assert load(scratch / "absent.json")[2] == "unsafe"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 Job Object containment only verified on win32")
@@ -139,6 +161,10 @@ def test_a_deadline_spent_before_popen_is_reported_as_deadline_before_spawn(
     assert probe_o9_hosts._deadline_target_not_ready(res) is True
 
 
+_EARLY = review_profile.ProcessIdentity(4321, "2026-12-20T00:00:01.000000Z")
+_LATE = review_profile.ProcessIdentity(4322, "2026-12-20T00:00:02.000000Z")
+
+
 def _exited_identity() -> review_profile.ProcessIdentity:
     """Identity of a real process that has already exited: stale evidence no current attempt may accept."""
     import subprocess
@@ -153,10 +179,18 @@ def _exited_identity() -> review_profile.ProcessIdentity:
     return ident
 
 
-def _write_ids(scratch: Path, name: str, ident: review_profile.ProcessIdentity) -> None:
-    child = {"pid": ident.pid + 1, "started_at": ident.started_at}
-    payload = {"parent": {"pid": ident.pid, "started_at": ident.started_at}, "child": child}
+def _write_pair(
+    scratch: Path, name: str, parent: review_profile.ProcessIdentity, child: review_profile.ProcessIdentity
+) -> None:
+    payload = {
+        "parent": {"pid": parent.pid, "started_at": parent.started_at},
+        "child": {"pid": child.pid, "started_at": child.started_at},
+    }
     (scratch / name).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _write_ids(scratch: Path, name: str, ident: review_profile.ProcessIdentity) -> None:
+    _write_pair(scratch, name, ident, review_profile.ProcessIdentity(ident.pid + 1, ident.started_at))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 Job Object containment only verified on win32")
@@ -172,11 +206,20 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
     stale = _exited_identity()
     # Short rungs for the faked attempts keep the test fast; spare rungs absorb a loaded host on the real attempt.
     monkeypatch.setattr(probe_o9_hosts, "_FIXTURE_DEADLINE_LADDER_S", (0.5, 0.75, 5.0, 20.0))
+    registered: list[str] = []
+    real_register = probe_o9_hosts._ProbeTempTree.record_verified_child_file_id
+
+    def spy_register(self: Any, parent: Path, name: str, physical_id: Any) -> None:
+        registered.append(name)
+        real_register(self, parent, name, physical_id)
+
+    monkeypatch.setattr(probe_o9_hosts._ProbeTempTree, "record_verified_child_file_id", spy_register)
     for label, fakes in (
         ("never_resumed", [_dl_result(resumed=False)]),
         ("ids_unrecorded_then_partial_with_stale_ids", [_dl_result(), _dl_result(resumed=True, fully=False)]),
     ):
         requested: list[float] = []
+        registered.clear()
         queue = list(fakes)
 
         def hang_spawn(
@@ -205,6 +248,10 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
         ladder = list(probe_o9_hosts._FIXTURE_DEADLINE_LADDER_S)
         # the fakes fix the prefix; a loaded host may legitimately need the next rung for the real attempt
         assert len(requested) > len(fakes) and requested == ladder[: len(requested)], (label, requested)
+        # every attempt that published a valid identity file is registered for workspace cleanup (stale ones too)
+        published = {"hang_tree_pids-2.json"} if label.endswith("stale_ids") else set()
+        final_name = "hang_tree_pids.json" if len(requested) == 1 else f"hang_tree_pids-{len(requested)}.json"
+        assert published | {final_name} <= set(registered), (label, registered)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 _probe_fixture scratch pinning requires win32")
@@ -220,6 +267,9 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_
         ("not_resumed_cleanup_failed", _dl_result(resumed=False, cleanup_passed=False), None, [1.0], None),
         ("unreadable_ids", _dl_result(resumed=True, fully=False), "garbage", [1.0], "missing_fixture_tree_identities"),
         ("stale_ids", _dl_result(), "stale", [1.0], "fixture_tree_identity_mismatch"),
+        ("current_parent_stale_child", _dl_result(), "stale_child", [1.0], "fixture_tree_identity_mismatch"),
+        ("swapped_roles", _dl_result(identities=(_EARLY, _LATE)), "swapped", [1.0], "fixture_tree_identity_mismatch"),
+        ("uninspectable_ids", _dl_result(resumed=True, fully=False), "directory", [1.0], None),
     )
     for label, result, ids_kind, expected_deadlines, expected_detail in cases:
         requested: list[float] = []
@@ -234,10 +284,17 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_
             if len(argv) >= 3 and argv[2] == "hang":
                 _requested.append(kw["deadline_s"])
                 ids_name = argv[5] if len(argv) > 5 else "hang_tree_pids.json"
+                scratch = Path(argv[4])
                 if _ids_kind == "garbage":
-                    (Path(argv[4]) / ids_name).write_text("{not json", encoding="utf-8")
+                    (scratch / ids_name).write_text("{not json", encoding="utf-8")
                 elif _ids_kind == "stale":
-                    _write_ids(Path(argv[4]), ids_name, stale)
+                    _write_ids(scratch, ids_name, stale)
+                elif _ids_kind == "stale_child":  # the attempt's own observed parent with a foreign, exited child
+                    _write_pair(scratch, ids_name, _result.observed_identities[0], stale)
+                elif _ids_kind == "swapped":  # both observed, but the "parent" was created after the "child"
+                    _write_pair(scratch, ids_name, _LATE, _EARLY)
+                elif _ids_kind == "directory":
+                    (scratch / ids_name).mkdir()
                 return _result  # nothing real is spawned
             return real_spawn_obs(argv, **kw)
 
@@ -250,10 +307,10 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_
             assert dl_probe.detail_code == expected_detail, (label, dl_probe.detail_code)
 
 
-def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadline(
+def test_host_deadline_probes_retry_only_when_nothing_was_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G2: host probes retry only a never-resumed target, at 0.25 s, at most 3 times; a partly resumed one is final."""
+    """G2: host probes retry only when nothing was created, at 0.25 s, at most 3 times; a created process is final."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
@@ -299,7 +356,8 @@ def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadl
     probes = (("claude", probe_o9_hosts._probe_claude_openrouter), ("codex", probe_o9_hosts._probe_codex_cli))
     for label, probe in probes:
         for case, results, expected_detail in (
-            ("ready_on_third", [_dl_result(resumed=False), _dl_result(resumed=False), _dl_result()], None),
+            ("ready_on_third", [_pre_spawn_result("deadline_before_spawn")] * 2 + [_dl_result()], None),
+            ("never_spawned", [_pre_spawn_result("deadline_before_spawn")] * 4, "deadline_before_spawn"),
             ("never_resumed", [_dl_result(resumed=False)] * 4, "deadline_before_resume"),
             ("cleanup_failed", [_dl_result(resumed=False, cleanup_passed=False)] * 4, "process_tree_survived"),
             ("partly_resumed", [_dl_result(resumed=True, fully=False)] * 4, "deadline_before_resume"),
@@ -320,7 +378,7 @@ def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadl
             monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_obs)
             rcpt, _state, _ = probe(tmp_path / f"{label}_{case}.json", _BUILD_DIGEST)
             dl_probe = next(p for p in rcpt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
-            expected_calls = {"ready_on_third": 3, "never_resumed": 3, "cleanup_failed": 1, "partly_resumed": 1}[case]
+            expected_calls = {"ready_on_third": 3, "never_spawned": 3}.get(case, 1)
             assert requested == [0.25] * expected_calls, (label, case, requested)
             if expected_detail is None:
                 assert dl_probe.passed is True, (label, case, dl_probe.detail_code)

@@ -392,37 +392,57 @@ def _cleanup_cfg_iso_and_tmp(
 def _load_fixture_tree_identities_with_id(
     path: Path,
 ) -> tuple[tuple[ProcessIdentity, ...], PhysicalObjectId | None]:
+    identities, file_phys, _state = _load_fixture_tree_identities_with_state(path)
+    return identities, file_phys
+
+
+def _load_fixture_tree_identities_with_state(
+    path: Path,
+) -> tuple[tuple[ProcessIdentity, ...], PhysicalObjectId | None, str]:
+    """Read the tree identities; the state is ``missing`` only when the pinned inspection proves absence.
+
+    ``valid`` means two well-formed, distinct identities were read; ``invalid`` a present file that did not parse as
+    one; ``unsafe`` anything that could not be inspected or read. Only ``missing`` may be treated as "not ready".
+    """
     try:
         with open_pinned_scratch_dir(path.parent) as pin:
+            presence, _phys = pin.inspect_regular_child_identity(path.name, path)
+            if presence != "valid":
+                return (), None, "missing" if presence == "missing" else "unsafe"
             file_phys, raw_txt, read_ok = _read_pinned_scratch_text_verified(
                 pin, path.name, path, max_bytes=MAX_REVIEW_OUTPUT_BYTES
             )
     except (BrainError, OSError):
-        return (), None
+        return (), None, "unsafe"
     if not read_ok or file_phys is None:
-        return (), None
+        return (), None, "unsafe"
+    identities = _parse_fixture_tree_identities(raw_txt)
+    return (identities, file_phys, "valid") if identities else ((), None, "invalid")
+
+
+def _parse_fixture_tree_identities(raw_txt: str) -> tuple[ProcessIdentity, ...]:
     try:
         raw = strict_json_loads(raw_txt)
     except (ValueError, RecursionError):
-        return (), None
+        return ()
     if not isinstance(raw, Mapping):
-        return (), None
+        return ()
     identities: list[ProcessIdentity] = []
     for role in ("parent", "child"):
         entry = raw.get(role)
         if not isinstance(entry, Mapping):
-            return (), None
+            return ()
         pid = entry.get("pid")
         started_at = entry.get("started_at")
         if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(started_at, str):
-            return (), None
+            return ()
         try:
             identities.append(ProcessIdentity(pid=pid, started_at=started_at))
         except BrainError:
-            return (), None
+            return ()
     if len({item.pid for item in identities}) != 2:
-        return (), None
-    return tuple(identities), file_phys
+        return ()
+    return tuple(identities)
 
 
 def _load_fixture_tree_identities(path: Path) -> tuple[ProcessIdentity, ...]:
@@ -523,43 +543,42 @@ def _evaluate_deadline_cleanup(
 
 
 # A deadline run whose target never got running proves nothing about cleanup. The fixture retries with a longer
-# deadline; a real host retries only a target that provably never ran, at the same short deadline.
+# deadline; a real host retries only when nothing was created (provably never ran), at the same short deadline.
 _FIXTURE_DEADLINE_LADDER_S: tuple[float, ...] = (1.0, 5.0, 20.0)
 _HOST_DEADLINE_ATTEMPTS = 3
 
 
 def _deadline_target_not_ready(
-    run_result: BoundedProcessRunResult, *, identities_ready: bool = True, allow_partial_resume: bool = False
+    run_result: BoundedProcessRunResult, *, identities_ready: bool = True, side_effect_free: bool = False
 ) -> bool:
     """True when the deadline ran out before the target could act, so cleanup was never exercised.
 
-    Retry-safe outcomes only: nothing was started (``deadline_before_spawn``), or containment held and the whole tree
-    exited at the deadline while no thread of the target had been resumed. With ``allow_partial_resume`` (the
-    fixture, which has no external effect), a partly resumed target or one whose tree identities are unrecorded is
-    also not ready. A real host that may have run at all is conclusive: it could already have sent a request. Any
-    cleanup failure, spawn failure, missing containment, early exit or unenforced deadline is conclusive.
+    For every caller: nothing was created at all (``deadline_before_spawn``), the only state that proves the target
+    never executed. Once a process exists, a real host is conclusive, because no observation here proves that none of
+    its threads ran and sent a request. With ``side_effect_free`` (the fixture, which has no external effect), a clean,
+    enforced deadline that fired before the target was resumed in full, or before its tree identities were recorded,
+    is also not ready. Any cleanup failure, spawn failure, missing containment, early exit or unenforced deadline is
+    conclusive.
     """
     if run_result.cleanup_observation.detail_code == "deadline_before_spawn":
         return run_result.exit_code is None and not run_result.observed_identities
+    if not side_effect_free:
+        return False
     clean_deadline = (
         run_result.containment_established
         and run_result.cleanup_observation.passed
         and run_result.timed_out is True
         and run_result.exit_code is None
     )
-    if not clean_deadline:
-        return False
-    if not run_result.process_resumed:
-        return True
-    return allow_partial_resume and not (run_result.process_fully_resumed and identities_ready)
+    return clean_deadline and not (run_result.process_resumed and run_result.process_fully_resumed and identities_ready)
 
 
-_CREATED_FILE_LEDGER: contextvars.ContextVar[
-    dict[Path, tuple[PhysicalObjectId, str]] | None
-] = contextvars.ContextVar("_CREATED_FILE_LEDGER", default=None)
-_EXPECTED_TARGET_GUARD: contextvars.ContextVar[
-    tuple[Path, PhysicalObjectId | None, str | None] | None
-] = contextvars.ContextVar("_EXPECTED_TARGET_GUARD", default=None)
+_CREATED_FILE_LEDGER: contextvars.ContextVar[dict[Path, tuple[PhysicalObjectId, str]] | None] = contextvars.ContextVar(
+    "_CREATED_FILE_LEDGER", default=None
+)
+_EXPECTED_TARGET_GUARD: contextvars.ContextVar[tuple[Path, PhysicalObjectId | None, str | None] | None] = (
+    contextvars.ContextVar("_EXPECTED_TARGET_GUARD", default=None)
+)
 _ACTIVE_PARENT_PIN: contextvars.ContextVar[PinnedScratchDir | None] = contextvars.ContextVar(
     "_ACTIVE_PARENT_PIN", default=None
 )
@@ -852,25 +871,28 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                     stdin_text="hang",
                     deadline_s=dl_deadline_s,
                 )
-                ids_present = os.path.lexists(hang_pids_path)
-                recorded_tree, hang_pids_phys = _load_fixture_tree_identities_with_id(hang_pids_path)
-                if ids_present and len(recorded_tree) != 2:
-                    break  # present but unreadable or invalid: conclusive, never "not ready"
-                if not _deadline_target_not_ready(
-                    dl_res, identities_ready=len(recorded_tree) == 2, allow_partial_resume=True
-                ):
+                recorded_tree, hang_pids_phys, ids_state = _load_fixture_tree_identities_with_state(hang_pids_path)
+                if ids_state == "valid" and hang_pids_phys is not None:
+                    # every attempt's verified file stays accounted for, so workspace cleanup can remove it
+                    tmp_tree.record_verified_child_file_id(scratch_dir, ids_name, hang_pids_phys)
+                if ids_state not in {"valid", "missing"}:
+                    break  # present but unreadable, invalid or uninspectable: conclusive, never "not ready"
+                if not _deadline_target_not_ready(dl_res, identities_ready=ids_state == "valid", side_effect_free=True):
                     break
-        if len(recorded_tree) == 2 and hang_pids_phys is not None:
-            tmp_tree.record_verified_child_file_id(scratch_dir, ids_name, hang_pids_phys)
         if not dl_res.containment_established:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
         elif len(recorded_tree) != 2:
             deadline_ok, deadline_detail = False, "missing_fixture_tree_identities"
-        elif recorded_tree[0] not in dl_res.observed_identities:
-            # the recorded parent must be the root this attempt spawned, not any other process
-            deadline_ok, deadline_detail = False, "fixture_tree_identity_mismatch"
         else:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res, extra_identities=recorded_tree)
+            # A pass needs both recorded processes to be members of this attempt's own job (a launcher may be the
+            # root) and the parent to predate its child; anything else is evidence of another tree. A cleanup failure
+            # keeps its own detail, since it already fails closed.
+            if deadline_ok and not (
+                set(recorded_tree) <= set(dl_res.observed_identities)
+                and recorded_tree[0].started_at < recorded_tree[1].started_at
+            ):
+                deadline_ok, deadline_detail = False, "fixture_tree_identity_mismatch"
         checkout_after = _tree_snapshot(write_decoy.parent)
         exec_ok = rc == 0 and not timed_out
         adv_exec_ok = adv_rc == 0 and not adv_to
