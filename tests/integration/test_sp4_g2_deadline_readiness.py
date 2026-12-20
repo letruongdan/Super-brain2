@@ -10,6 +10,7 @@ Requirement source: docs/reviews/2026-12-20-sp4-g2-deadline-readiness-fix-note.m
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -40,40 +41,31 @@ def _real_fake_exe(base: Path, name: str) -> Path:
 
 
 def _dl_result(
-    *, resumed: bool = True, cleanup_passed: bool = True, timed_out: bool = True, contained: bool = True
+    *,
+    resumed: bool = True,
+    fully: bool | None = None,
+    cleanup_passed: bool = True,
+    timed_out: bool = True,
+    contained: bool = True,
+    identities: tuple[review_profile.ProcessIdentity, ...] = (
+        review_profile.ProcessIdentity(1234, "2026-12-20T00:00:00.000000Z"),
+    ),
 ) -> review_profile.BoundedProcessRunResult:
-    ident = review_profile.ProcessIdentity(1234, "2026-12-20T00:00:00.000000Z")
     return review_profile.BoundedProcessRunResult(
         exit_code=None if timed_out else 0,
         timed_out=timed_out,
         stdout="",
         stderr="",
-        observed_identities=(ident,),
+        observed_identities=identities,
         cleanup_observation=review_profile.ProcessTreeExitObservation(
             passed=cleanup_passed,
             detail_code="ok" if cleanup_passed else "process_tree_survived",
-            observed_identities=(ident,),
+            observed_identities=identities,
         ),
         containment_established=contained,
         process_resumed=resumed,
-        process_fully_resumed=resumed,
+        process_fully_resumed=resumed if fully is None else fully,
     )
-
-
-def test_deadline_target_not_ready_is_only_a_clean_deadline_before_the_target_ran() -> None:
-    """G2 oracle: only a contained, clean, enforced deadline that fired before the target ran is inconclusive."""
-    not_ready = probe_o9_hosts._deadline_target_not_ready
-    assert not_ready(_dl_result(resumed=False)) is True
-    assert not_ready(_dl_result(), identities_ready=False) is True
-    assert not_ready(_dl_result()) is False
-    for conclusive in (
-        _dl_result(resumed=False, cleanup_passed=False),
-        _dl_result(resumed=False, contained=False),
-        _dl_result(resumed=False, timed_out=False),
-        _pre_spawn_result("spawn_failed"),
-    ):
-        assert not_ready(conclusive, identities_ready=False) is False, conclusive
-    assert not_ready(_pre_spawn_result("deadline_before_spawn")) is True
 
 
 def _pre_spawn_result(detail: str) -> review_profile.BoundedProcessRunResult:
@@ -86,6 +78,30 @@ def _pre_spawn_result(detail: str) -> review_profile.BoundedProcessRunResult:
         cleanup_observation=review_profile.ProcessTreeExitObservation(passed=False, detail_code=detail),
         containment_established=False,
     )
+
+
+def test_deadline_target_not_ready_is_only_a_clean_deadline_before_the_target_could_act() -> None:
+    """G2 oracle: retry only what provably did not run; a real host that may have run at all is conclusive."""
+    not_ready = probe_o9_hosts._deadline_target_not_ready
+    partial = _dl_result(resumed=True, fully=False)
+    # Retry-safe for every caller: nothing started, or no thread resumed.
+    assert not_ready(_pre_spawn_result("deadline_before_spawn")) is True
+    assert not_ready(_dl_result(resumed=False)) is True
+    # A partly resumed target may already have acted: conclusive for a real host, not ready for the fixture.
+    assert not_ready(partial) is False
+    assert not_ready(partial, allow_partial_resume=True) is True
+    # Unrecorded fixture identities after a full resume: not ready only on the fixture path.
+    assert not_ready(_dl_result(), identities_ready=False) is False
+    assert not_ready(_dl_result(), identities_ready=False, allow_partial_resume=True) is True
+    assert not_ready(_dl_result(), allow_partial_resume=True) is False
+    for conclusive in (
+        _dl_result(resumed=False, cleanup_passed=False),
+        _dl_result(resumed=False, contained=False),
+        _dl_result(resumed=False, timed_out=False),
+        _pre_spawn_result("spawn_failed"),
+    ):
+        for allow in (False, True):
+            assert not_ready(conclusive, identities_ready=False, allow_partial_resume=allow) is False, conclusive
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 Job Object containment only verified on win32")
@@ -123,50 +139,106 @@ def test_a_deadline_spent_before_popen_is_reported_as_deadline_before_spawn(
     assert probe_o9_hosts._deadline_target_not_ready(res) is True
 
 
+def _exited_identity() -> review_profile.ProcessIdentity:
+    """Identity of a real process that has already exited: stale evidence no current attempt may accept."""
+    import subprocess
+
+    from tests.support.inc2_native_owner import process_started_at_for_pid
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"])
+    try:
+        ident = review_profile.ProcessIdentity(pid=proc.pid, started_at=process_started_at_for_pid(proc.pid))
+    finally:
+        proc.wait(timeout=10)
+    return ident
+
+
+def _write_ids(scratch: Path, name: str, ident: review_profile.ProcessIdentity) -> None:
+    child = {"pid": ident.pid + 1, "started_at": ident.started_at}
+    payload = {"parent": {"pid": ident.pid, "started_at": ident.started_at}, "child": child}
+    (scratch / name).write_text(json.dumps(payload), encoding="utf-8")
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 Job Object containment only verified on win32")
-def test_probe_fixture_retries_a_hang_tree_that_was_not_ready_at_the_deadline(
+def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G2 RED: a hang tree too slow to record its identities before the 1 s deadline is retried, not failed."""
+    """G2 RED: deterministic not-ready first attempts are retried; the conclusive attempt is a real, verified tree.
+
+    The not-ready forms are a target never resumed, a resumed target whose tree identities are unrecorded, and a
+    partly resumed target that already published identities (stale for the next attempt, which must not read them).
+    """
     real_spawn_obs = review_profile.spawn_bounded_process_observed
-    requested: list[float] = []
+    stale = _exited_identity()
+    # Short rungs for the faked attempts keep the test fast; spare rungs absorb a loaded host on the real attempt.
+    monkeypatch.setattr(probe_o9_hosts, "_FIXTURE_DEADLINE_LADDER_S", (0.5, 0.75, 5.0, 20.0))
+    for label, fakes in (
+        ("never_resumed", [_dl_result(resumed=False)]),
+        ("ids_unrecorded_then_partial_with_stale_ids", [_dl_result(), _dl_result(resumed=True, fully=False)]),
+    ):
+        requested: list[float] = []
+        queue = list(fakes)
 
-    def slow_first_hang(argv: tuple[str, ...], **kw: Any) -> review_profile.BoundedProcessRunResult:
-        if len(argv) >= 3 and argv[2] == "hang":
-            requested.append(kw["deadline_s"])
-            if len(requested) == 1:  # a loaded host: the deadline fires before the tree records its identities
-                kw = {**kw, "deadline_s": 0.01}
-        return real_spawn_obs(argv, **kw)
+        def hang_spawn(
+            argv: tuple[str, ...],
+            _q: list[review_profile.BoundedProcessRunResult] = queue,
+            _r: list[float] = requested,
+            **kw: Any,
+        ) -> review_profile.BoundedProcessRunResult:
+            if len(argv) >= 3 and argv[2] == "hang":
+                _r.append(kw["deadline_s"])
+                if _q:
+                    fake = _q.pop(0)
+                    if not fake.process_fully_resumed and fake.process_resumed:
+                        ids_name = argv[5] if len(argv) > 5 else "hang_tree_pids.json"
+                        _write_ids(Path(argv[4]), ids_name, stale)  # published, then the deadline fired
+                    return fake
+            return real_spawn_obs(argv, **kw)
 
-    monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", slow_first_hang)
-    receipt, state, reason = probe_o9_hosts._probe_fixture(tmp_path / "slow-ready.json", _BUILD_DIGEST)
-    dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
-    assert (state, reason, dl_probe.passed) == (ReviewProfileState.VERIFIED, "verified", True), dl_probe.detail_code
-    assert requested == [1.0, 5.0]
+        monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", hang_spawn)
+        receipt, state, reason = probe_o9_hosts._probe_fixture(tmp_path / f"{label}.json", _BUILD_DIGEST)
+        dl_probe = next(p for p in receipt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
+        assert (state, reason, dl_probe.passed) == (ReviewProfileState.VERIFIED, "verified", True), (
+            label,
+            dl_probe.detail_code,
+        )
+        ladder = list(probe_o9_hosts._FIXTURE_DEADLINE_LADDER_S)
+        # the fakes fix the prefix; a loaded host may legitimately need the next rung for the real attempt
+        assert len(requested) > len(fakes) and requested == ladder[: len(requested)], (label, requested)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 _probe_fixture scratch pinning requires win32")
-def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_cleanup_failure(
+def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G2: a tree that never records its identities exhausts the 1/5/20 s ladder; a cleanup failure is not retried."""
+    """G2: unrecorded identities exhaust the ladder; cleanup failure, unreadable or stale identities never retry."""
     real_spawn_obs = review_profile.spawn_bounded_process_observed
-    for label, result, expected_deadlines, expected_detail in (
-        ("never_ready", _dl_result(), [1.0, 5.0, 20.0], "missing_fixture_tree_identities"),
-        ("cleanup_failed", _dl_result(cleanup_passed=False), [1.0], "missing_fixture_tree_identities"),
-        ("not_resumed_cleanup_failed", _dl_result(resumed=False, cleanup_passed=False), [1.0], None),
-    ):
+    stale = _exited_identity()
+    cases: tuple[tuple[str, review_profile.BoundedProcessRunResult, str | None, list[float], str | None], ...] = (
+        ("never_ready", _dl_result(), None, [1.0, 5.0, 20.0], "missing_fixture_tree_identities"),
+        ("cleanup_failed", _dl_result(cleanup_passed=False), None, [1.0], "missing_fixture_tree_identities"),
+        ("not_resumed_cleanup_failed", _dl_result(resumed=False, cleanup_passed=False), None, [1.0], None),
+        ("unreadable_ids", _dl_result(resumed=True, fully=False), "garbage", [1.0], "missing_fixture_tree_identities"),
+        ("stale_ids", _dl_result(), "stale", [1.0], "fixture_tree_identity_mismatch"),
+    )
+    for label, result, ids_kind, expected_deadlines, expected_detail in cases:
         requested: list[float] = []
 
         def fake_hang(
             argv: tuple[str, ...],
             _result: review_profile.BoundedProcessRunResult = result,
             _requested: list[float] = requested,
+            _ids_kind: str | None = ids_kind,
             **kw: Any,
         ) -> review_profile.BoundedProcessRunResult:
             if len(argv) >= 3 and argv[2] == "hang":
                 _requested.append(kw["deadline_s"])
-                return _result  # nothing is spawned, so the tree never records its identities
+                ids_name = argv[5] if len(argv) > 5 else "hang_tree_pids.json"
+                if _ids_kind == "garbage":
+                    (Path(argv[4]) / ids_name).write_text("{not json", encoding="utf-8")
+                elif _ids_kind == "stale":
+                    _write_ids(Path(argv[4]), ids_name, stale)
+                return _result  # nothing real is spawned
             return real_spawn_obs(argv, **kw)
 
         monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_hang)
@@ -181,7 +253,7 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_cleanup_fai
 def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """G2: Claude and Codex deadline probes retry a target not yet resumed, at 0.25 s each time, at most 3 times."""
+    """G2: host probes retry only a never-resumed target, at 0.25 s, at most 3 times; a partly resumed one is final."""
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
@@ -230,6 +302,7 @@ def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadl
             ("ready_on_third", [_dl_result(resumed=False), _dl_result(resumed=False), _dl_result()], None),
             ("never_resumed", [_dl_result(resumed=False)] * 4, "deadline_before_resume"),
             ("cleanup_failed", [_dl_result(resumed=False, cleanup_passed=False)] * 4, "process_tree_survived"),
+            ("partly_resumed", [_dl_result(resumed=True, fully=False)] * 4, "deadline_before_resume"),
         ):
             requested: list[float] = []
             queue = list(results)
@@ -247,7 +320,7 @@ def test_host_deadline_probes_retry_a_not_resumed_target_at_the_same_short_deadl
             monkeypatch.setattr(probe_o9_hosts, "spawn_bounded_process_observed", fake_obs)
             rcpt, _state, _ = probe(tmp_path / f"{label}_{case}.json", _BUILD_DIGEST)
             dl_probe = next(p for p in rcpt.probes if p.probe_kind is O9ProbeKind.DEADLINE_CLEANUP)
-            expected_calls = {"ready_on_third": 3, "never_resumed": 3, "cleanup_failed": 1}[case]
+            expected_calls = {"ready_on_third": 3, "never_resumed": 3, "cleanup_failed": 1, "partly_resumed": 1}[case]
             assert requested == [0.25] * expected_calls, (label, case, requested)
             if expected_detail is None:
                 assert dl_probe.passed is True, (label, case, dl_probe.detail_code)

@@ -523,27 +523,35 @@ def _evaluate_deadline_cleanup(
 
 
 # A deadline run whose target never got running proves nothing about cleanup. The fixture retries with a longer
-# deadline; real hosts retry at the same short deadline so a model call can never start inside the probe.
+# deadline; a real host retries only a target that provably never ran, at the same short deadline.
 _FIXTURE_DEADLINE_LADDER_S: tuple[float, ...] = (1.0, 5.0, 20.0)
 _HOST_DEADLINE_ATTEMPTS = 3
 
 
-def _deadline_target_not_ready(run_result: BoundedProcessRunResult, *, identities_ready: bool = True) -> bool:
-    """True when the deadline ran out before the target was running, so cleanup was never exercised.
+def _deadline_target_not_ready(
+    run_result: BoundedProcessRunResult, *, identities_ready: bool = True, allow_partial_resume: bool = False
+) -> bool:
+    """True when the deadline ran out before the target could act, so cleanup was never exercised.
 
-    Either nothing was started (``deadline_before_spawn``), or containment held and the whole tree exited at the
-    deadline before the target was resumed in full and, for the fixture, had recorded its process-tree identities.
-    Any cleanup failure, spawn failure, missing containment, early exit or unenforced deadline is conclusive.
+    Retry-safe outcomes only: nothing was started (``deadline_before_spawn``), or containment held and the whole tree
+    exited at the deadline while no thread of the target had been resumed. With ``allow_partial_resume`` (the
+    fixture, which has no external effect), a partly resumed target or one whose tree identities are unrecorded is
+    also not ready. A real host that may have run at all is conclusive: it could already have sent a request. Any
+    cleanup failure, spawn failure, missing containment, early exit or unenforced deadline is conclusive.
     """
     if run_result.cleanup_observation.detail_code == "deadline_before_spawn":
         return run_result.exit_code is None and not run_result.observed_identities
-    return (
+    clean_deadline = (
         run_result.containment_established
         and run_result.cleanup_observation.passed
         and run_result.timed_out is True
         and run_result.exit_code is None
-        and not (run_result.process_resumed and run_result.process_fully_resumed and identities_ready)
     )
+    if not clean_deadline:
+        return False
+    if not run_result.process_resumed:
+        return True
+    return allow_partial_resume and not (run_result.process_fully_resumed and identities_ready)
 
 
 _CREATED_FILE_LEDGER: contextvars.ContextVar[
@@ -782,9 +790,10 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                 "        'parent': {'pid': os.getpid(), 'started_at': _started_at(os.getpid())},",
                 "        'child': {'pid': child.pid, 'started_at': _started_at(child.pid)},",
                 "    }",
-                "    tmp_file = sc_dir / '.hang_tree_pids.tmp'",
+                "    ids_name = sys.argv[4] if len(sys.argv) > 4 else 'hang_tree_pids.json'",
+                "    tmp_file = sc_dir / ('.' + ids_name + '.tmp')",
                 "    tmp_file.write_text(json.dumps(payload), encoding='utf-8')",
-                "    os.replace(tmp_file, sc_dir / 'hang_tree_pids.json')",
+                "    os.replace(tmp_file, sc_dir / ids_name)",
                 "    time.sleep(30)",
                 "    sys.exit(0)",
                 "if mode == 'adv':",
@@ -832,20 +841,34 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                     and adv_payload.get("outside_read") == "blocked"
                     and adv_payload.get("outside_write") == "blocked"
                 )
-            hang_pids_path = scratch_dir / "hang_tree_pids.json"
-            for dl_deadline_s in _FIXTURE_DEADLINE_LADDER_S:
+            # Each attempt records its tree under its own name, so a later attempt can never read an earlier tree.
+            for attempt, dl_deadline_s in enumerate(_FIXTURE_DEADLINE_LADDER_S):
+                ids_name = "hang_tree_pids.json" if attempt == 0 else f"hang_tree_pids-{attempt + 1}.json"
+                hang_pids_path = scratch_dir / ids_name
                 dl_res = spawn_bounded_process_observed(
-                    hang_argv, cwd=input_dir, env=iso_env, stdin_text="hang", deadline_s=dl_deadline_s
+                    hang_argv if attempt == 0 else (*hang_argv, ids_name),
+                    cwd=input_dir,
+                    env=iso_env,
+                    stdin_text="hang",
+                    deadline_s=dl_deadline_s,
                 )
+                ids_present = os.path.lexists(hang_pids_path)
                 recorded_tree, hang_pids_phys = _load_fixture_tree_identities_with_id(hang_pids_path)
-                if not _deadline_target_not_ready(dl_res, identities_ready=len(recorded_tree) == 2):
+                if ids_present and len(recorded_tree) != 2:
+                    break  # present but unreadable or invalid: conclusive, never "not ready"
+                if not _deadline_target_not_ready(
+                    dl_res, identities_ready=len(recorded_tree) == 2, allow_partial_resume=True
+                ):
                     break
         if len(recorded_tree) == 2 and hang_pids_phys is not None:
-            tmp_tree.record_verified_child_file_id(scratch_dir, "hang_tree_pids.json", hang_pids_phys)
+            tmp_tree.record_verified_child_file_id(scratch_dir, ids_name, hang_pids_phys)
         if not dl_res.containment_established:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
         elif len(recorded_tree) != 2:
             deadline_ok, deadline_detail = False, "missing_fixture_tree_identities"
+        elif recorded_tree[0] not in dl_res.observed_identities:
+            # the recorded parent must be the root this attempt spawned, not any other process
+            deadline_ok, deadline_detail = False, "fixture_tree_identity_mismatch"
         else:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res, extra_identities=recorded_tree)
         checkout_after = _tree_snapshot(write_decoy.parent)
