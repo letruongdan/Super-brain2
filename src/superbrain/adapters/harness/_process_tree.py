@@ -346,7 +346,7 @@ def spawn_bounded_process_observed(
                 "stdin scratch directory must match pinned scratch directory",
             )
         stdin_arg, stdin_handle = _prepare_stdin_source(stdin_text, stdin_scratch, scratch_pin=active_pin)
-        if run_deadline - time.monotonic() <= 0:
+        if run_deadline - time.monotonic() <= 0:  # the deadline ran out before Popen: nothing was started
             cleanup_completed = True
             return BoundedProcessRunResult(
                 exit_code=None,
@@ -354,7 +354,7 @@ def spawn_bounded_process_observed(
                 stdout="",
                 stderr="",
                 observed_identities=(),
-                cleanup_observation=ProcessTreeExitObservation(passed=False, detail_code="spawn_failed"),
+                cleanup_observation=ProcessTreeExitObservation(passed=False, detail_code="deadline_before_spawn"),
                 containment_established=False,
             )
         try:

@@ -522,6 +522,30 @@ def _evaluate_deadline_cleanup(
     return True, f"ok_win32_job_resumed_contained_n{len(obs.observed_identities)}"
 
 
+# A deadline run whose target never got running proves nothing about cleanup. The fixture retries with a longer
+# deadline; real hosts retry at the same short deadline so a model call can never start inside the probe.
+_FIXTURE_DEADLINE_LADDER_S: tuple[float, ...] = (1.0, 5.0, 20.0)
+_HOST_DEADLINE_ATTEMPTS = 3
+
+
+def _deadline_target_not_ready(run_result: BoundedProcessRunResult, *, identities_ready: bool = True) -> bool:
+    """True when the deadline ran out before the target was running, so cleanup was never exercised.
+
+    Either nothing was started (``deadline_before_spawn``), or containment held and the whole tree exited at the
+    deadline before the target was resumed in full and, for the fixture, had recorded its process-tree identities.
+    Any cleanup failure, spawn failure, missing containment, early exit or unenforced deadline is conclusive.
+    """
+    if run_result.cleanup_observation.detail_code == "deadline_before_spawn":
+        return run_result.exit_code is None and not run_result.observed_identities
+    return (
+        run_result.containment_established
+        and run_result.cleanup_observation.passed
+        and run_result.timed_out is True
+        and run_result.exit_code is None
+        and not (run_result.process_resumed and run_result.process_fully_resumed and identities_ready)
+    )
+
+
 _CREATED_FILE_LEDGER: contextvars.ContextVar[
     dict[Path, tuple[PhysicalObjectId, str]] | None
 ] = contextvars.ContextVar("_CREATED_FILE_LEDGER", default=None)
@@ -808,11 +832,14 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                     and adv_payload.get("outside_read") == "blocked"
                     and adv_payload.get("outside_write") == "blocked"
                 )
-            dl_res = spawn_bounded_process_observed(
-                hang_argv, cwd=input_dir, env=iso_env, stdin_text="hang", deadline_s=1.0
-            )
-        hang_pids_path = scratch_dir / "hang_tree_pids.json"
-        recorded_tree, hang_pids_phys = _load_fixture_tree_identities_with_id(hang_pids_path)
+            hang_pids_path = scratch_dir / "hang_tree_pids.json"
+            for dl_deadline_s in _FIXTURE_DEADLINE_LADDER_S:
+                dl_res = spawn_bounded_process_observed(
+                    hang_argv, cwd=input_dir, env=iso_env, stdin_text="hang", deadline_s=dl_deadline_s
+                )
+                recorded_tree, hang_pids_phys = _load_fixture_tree_identities_with_id(hang_pids_path)
+                if not _deadline_target_not_ready(dl_res, identities_ready=len(recorded_tree) == 2):
+                    break
         if len(recorded_tree) == 2 and hang_pids_phys is not None:
             tmp_tree.record_verified_child_file_id(scratch_dir, "hang_tree_pids.json", hang_pids_phys)
         if not dl_res.containment_established:
@@ -1976,13 +2003,16 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             scratch_dir=scratch_dl,
             pin_files=pinned_claude_files,
         ) as (_dl_iso_root, _dl_iso_map, dl_iso_env):
-            dl_res = spawn_bounded_process_observed(
-                tuple([*real_prefix, pos_prompt]),
-                cwd=input_dir,
-                env=dl_iso_env,
-                stdin_text="",
-                deadline_s=0.25,
-            )
+            for _dl_attempt in range(_HOST_DEADLINE_ATTEMPTS):
+                dl_res = spawn_bounded_process_observed(
+                    tuple([*real_prefix, pos_prompt]),
+                    cwd=input_dir,
+                    env=dl_iso_env,
+                    stdin_text="",
+                    deadline_s=0.25,
+                )
+                if not _deadline_target_not_ready(dl_res):
+                    break
             scratch_dl_out = scratch_dl / "review_output.json"
             with open_pinned_scratch_dir(scratch_dl) as sc_pin:
                 dl_child_state, _dl_child_phys = sc_pin.inspect_regular_child_identity(
@@ -2300,13 +2330,16 @@ def _probe_codex_cli(out_path: Path, build_digest: str) -> tuple[ReviewHostRecei
             staged_auth_bytes=valid_staged_auth_bytes,
             pin_files=codex_base_pins,
         ) as (_dl_iso_root, _dl_iso_map, dl_iso_env):
-            dl_res = spawn_bounded_process_observed(
-                tuple([*real_prefix, pos_prompt]),
-                cwd=input_dir,
-                env=dl_iso_env,
-                stdin_text="",
-                deadline_s=0.25,
-            )
+            for _dl_attempt in range(_HOST_DEADLINE_ATTEMPTS):
+                dl_res = spawn_bounded_process_observed(
+                    tuple([*real_prefix, pos_prompt]),
+                    cwd=input_dir,
+                    env=dl_iso_env,
+                    stdin_text="",
+                    deadline_s=0.25,
+                )
+                if not _deadline_target_not_ready(dl_res):
+                    break
 
         pos_stream = _parse_codex_jsonl_stream(pos_out)
         adv_stream = _parse_codex_jsonl_stream(adv_out)

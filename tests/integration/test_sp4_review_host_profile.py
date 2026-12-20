@@ -15296,3 +15296,57 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
     late_caches = {f"{m}.{tag}.pyc" for m in ("__init__", "_doctor_sp2_eval", "doctor_probes_sp2")}
     assert lines[0][len(neg_prefix) :] in late_caches, lines[0]
     assert lines[1:] == ["ABSENT True", "FRESH True", "POS OK", "UNCHANGED True", "PINNED True"], lines
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GuardedReviewRunner spawns only on win32")
+def test_runner_reports_a_deadline_spent_before_popen_as_not_spawned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G2: deadline_before_spawn is an early, not-spawned outcome of the review runner, like spawn_failed."""
+    input_dir = tmp_path / "input"
+    scratch_dir = tmp_path / "scratch"
+    input_dir.mkdir()
+    scratch_dir.mkdir()
+    exe_bin = str(Path(sys.executable).resolve())
+    fp, rcpt = _derive_fp_and_receipt(
+        ReviewProfileFingerprint(
+            os_name="win32",
+            harness_id="claude-code",
+            host_version="2.1.337",
+            command_argv=(exe_bin, "-c", "pass"),
+            profile_config_digest=_CONFIG_DIGEST,
+            recipient_profile=_verified_recipient(),
+        )
+    )
+    monkeypatch.setattr(
+        review_profile,
+        "spawn_bounded_process_observed",
+        lambda *a, **kw: review_profile.BoundedProcessRunResult(
+            exit_code=None,
+            timed_out=False,
+            stdout="",
+            stderr="",
+            observed_identities=(),
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=False, detail_code="deadline_before_spawn"
+            ),
+            containment_established=False,
+        ),
+    )
+    runner = GuardedReviewRunner(
+        registered_observer_channels=_REGISTERED_CHANNELS,
+        accepted_build_digests={_BUILD_DIGEST},
+        base_env={"PATH": os.environ.get("PATH", "")},
+        max_age_s=3600.0,
+        profile_binding=_bind_exe_fp(fp, rcpt),
+    )
+    res = runner.run(
+        receipt=rcpt,
+        current_fingerprint=fp,
+        request=ReviewRunRequest(
+            input_dir=input_dir, scratch_dir=scratch_dir, prompt_text="deadline spent", deadline_s=2.0
+        ),
+        now=datetime(2026, 12, 5, 15, 5, 0, tzinfo=UTC),
+    )
+    assert (res.spawned, res.exit_code, res.output_path) == (False, None, None)
+    assert res.fallback_reason == "deadline_before_spawn"

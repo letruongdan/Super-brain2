@@ -431,7 +431,7 @@ class GuardedReviewRunner:
                         scratch_pin=scratch_pin,
                     )
                     detail = run_res.cleanup_observation.detail_code
-                    if detail in {"job_containment_unavailable", "spawn_failed"}:
+                    if detail in {"job_containment_unavailable", "spawn_failed", "deadline_before_spawn"}:
                         return _early(detail)
                     if not run_res.containment_established or not run_res.cleanup_observation.passed:
                         reason = detail if not run_res.cleanup_observation.passed else "job_containment_unavailable"
