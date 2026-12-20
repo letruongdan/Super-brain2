@@ -4,7 +4,8 @@ Date: 2026-12-20. Base: `b5338901` (G1 calibration, seven Windows partitions, Co
 Revision history:
 - R0 `c8fa90aa`.
 - R1 `2180044c`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r1-review.md`.
-- R2: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r2-review.md`.
+- R2 `af2f1322`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r2-review.md`.
+- R3: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r3-review.md`.
 
 Owner decision (2026-12-20): direction 1, "Ok". The probe separates "not ready" from "failed" and retries with a
 bounded ladder of deadlines (1, 5, 20 s). The 300 s budget and every per-test deadline are unchanged.
@@ -48,9 +49,11 @@ is inconclusive and may be retried, within a bound, but only if retrying cannot 
 - Once a process exists, no observation proves that none of its threads ran. `ResumeThread` returning 0 means the
   thread was already running, and that is counted neither as resumed nor as suspended. So any created real host
   is conclusive (R2, F1).
-- Fixture evidence must be provably the conclusive attempt's: both recorded processes are members of that
-  attempt's own job, and the parent predates its child. Identity evidence counts as absent only when the pinned
-  inspection proves it absent.
+- Fixture evidence must be provably the attempt's own before it is used for anything, a retry decision included.
+  Both recorded processes must be members of that attempt's own job, and the parent must predate its child. The
+  file read must be the very file inspected. Identity evidence counts as absent only when the pinned inspection
+  proves it absent.
+- A known containment or cleanup failure keeps its own detail, whatever the identity evidence is.
 
 Every other outcome is conclusive and never retried: a cleanup failure, a spawn failure, missing containment, an
 early exit, an unenforced deadline, or present but unreadable, invalid, uninspectable or foreign identities.
@@ -75,15 +78,22 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
      the first conclusive run. An idle host still takes about 1.6 s.
    - Each fixture attempt has its own identity file (R1, F2): attempt 1 keeps `hang_tree_pids.json`, and attempts 2
      and 3 pass `hang_tree_pids-2.json` and `hang_tree_pids-3.json` as an extra argument to the runner script.
-   - A passing verdict needs both recorded processes, parent and child, to be among the identities that attempt's
-     own job observed, and the parent's creation time to precede the child's. Otherwise the verdict is
-     `fixture_tree_identity_mismatch` (R2, F2). The check runs after the cleanup evaluation, so a real cleanup
-     failure keeps its own detail, `process_tree_survived`. Job membership rather than "is the root" allows a
-     Windows Python launcher to be the observed root; the real runs record the venv `python.exe` child as the
-     parent.
+   - `_fixture_tree_belongs_to_run(recorded, result)` holds when both recorded processes, parent and child, are
+     among the identities that attempt's own job observed, and the parent's creation time strictly precedes the
+     child's (R2, F2). Job membership rather than "is the root" allows a Windows Python launcher to be the observed
+     root; the real runs record the venv `python.exe` child as the parent.
+   - The check runs at two points:
+     - in the retry loop, before the retry decision, so valid but foreign evidence is conclusive whatever the
+       resume state (R3, F1);
+     - in the verdict, where foreign evidence is reported as `fixture_tree_identity_mismatch`.
+   - Verdict order (R3, F3): a containment or cleanup failure reported by the run comes first and keeps its own
+     detail. Then missing identities. Then the cleanup evaluation over the recorded identities, where a survivor
+     keeps `process_tree_survived`. Provenance comes last.
    - `_load_fixture_tree_identities_with_state` returns `missing`, `valid`, `invalid` or `unsafe`. Only `missing`
      comes from `PinnedScratchDir.inspect_regular_child_identity` proving absence. A pin or read failure is `unsafe`.
-     Only `missing` may be "not ready"; `invalid` and `unsafe` are conclusive (R2, F3).
+     So is a verified read whose physical identity differs from the inspected one, which means the file was
+     replaced in between (R3, F2). Only `missing` may be "not ready"; `invalid` and `unsafe` are conclusive
+     (R2, F3).
    - Every attempt's valid identity file is registered with the temp tree before the retry decision, so workspace
      cleanup can remove it (R2, F4).
    - `_probe_claude_openrouter` and `_probe_codex_cli` retry only `deadline_before_spawn`, up to
@@ -94,8 +104,8 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
      Adding about 12 s to `test_sp4_review_host_profile.py` would have pushed its partition (286 s on 3.11) to the
      budget.
    - Only the runner test sits in the host-profile file, for its fixtures; it takes under 0.1 s.
-   - Gate weight for the new file: 31 500 ms, exactly 1.4× its standalone maximum. That maximum is 22 500 ms, the
-     summed call time of its 6 cases at R2 (3.11). The factor is recorded in `scripts/gate.py` and in
+   - Gate weight for the new file: 34 720 ms, exactly 1.4× its standalone maximum. That maximum is 24 800 ms, the
+     summed call time of its 6 cases at R3 (3.11, 24.74 s). The factor is recorded in `scripts/gate.py` and in
      `REFERENCE_CALIBRATION`.
 6. **Calibration refresh.**
    - The 3B run at `b5338901` measured 28 files above their `819ae93d` reference by more than 2 s, run-to-run
@@ -130,7 +140,11 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
   - every valid file is registered for cleanup (R2, F4).
   The pin-open count of the existing scratch-pinning test (3) still holds, because a cleanup failure is not retried.
   The existing survivor negative control (`test_probe_fixture_fails_when_child_process_survives_win32`) still
-  reports `process_tree_survived`, because provenance is checked only after a passing cleanup.
+  reports `process_tree_survived`, because cleanup failures are checked before provenance.
+- The scratch-pinning test `test_s2_r19_f3_temp_tree_records_verified_ids_without_reopen_and_ignores_malformed`
+  pairs a failed cleanup (`timeout`) with a malformed identity file. Its detail assertion changed from
+  `missing_fixture_tree_identities` to `timeout` (R3, F3). Its real checks are unchanged and still pass: the
+  malformed file is neither recorded nor deleted, and the pin is opened exactly 3 times.
 - Other identity consumers: `_load_fixture_tree_identities` (the legacy, identities-only reader) keeps its
   behaviour through `_load_fixture_tree_identities_with_id`, which is now a thin wrapper over the stateful loader.
 - Vocabulary: no schema or document enumerates spawn detail codes. `spawn_failed` appears only in
@@ -146,8 +160,8 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
 | 3 | Old binaries, old data, version fences | holds: old receipts never contain `deadline_before_spawn`; the runner accepts both codes |
 | 4 | Every path to the same invariant | fixed here: fixture probe, both real-host probes, the review runner, the legacy wrapper (checked, fail closed) |
 | 5 | Concurrency, shutdown and cutoffs | fixed here: the defect is a cutoff that fired before readiness under load; bounded ladder (≤ 26 s fixture; 3 × 0.25 s hosts); budget and per-test deadlines unchanged |
-| 6 | Authority, identity and scope | fixed here: a fixture pass binds both recorded identities to the attempt's own job and requires parent-before-child; each attempt reads its own identity file |
-| 7 | Fail closed at limits and on the unknown | fixed here: only proven absence is "missing"; invalid, unsafe and foreign evidence is conclusive; cleanup failure, spawn failure and missing containment stay conclusive |
+| 6 | Authority, identity and scope | fixed here: both recorded identities are bound to the attempt's own job, parent strictly first, before retry and verdict; the read file must be the inspected file; each attempt reads its own identity file |
+| 7 | Fail closed at limits and on the unknown | fixed here: only proven absence is "missing"; invalid, unsafe, replaced and foreign evidence is conclusive before any retry; a known cleanup failure keeps its detail |
 | 8 | What actually left, and to whom | fixed here: a real host is retried only when no process was created, so a request can never be repeated; the test docstring states that an executed deadline probe may issue one request |
 | 9 | The world outside the daemon | fixed here: a loaded host (CI shards, a busy workstation) no longer fails a correct containment |
 | 10 | Evidence and oracles | fixed here: RED/GREEN tests for each change, a reproduction under load before and after (6/6 fail, then 8/8 pass), per-file revert probes |
@@ -172,9 +186,21 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
 | F4 (P3): earlier identity files omitted from cleanup | Each verified file a retry creates stays accounted for until cleanup | Fixed. Every valid file is registered before the retry decision. The recovery test spies on registration and requires the stale attempt's file and the final one. Mutation "register final only" fails. |
 | F5 (P3): docstring claimed zero model calls | Documentation states only what the implementation guarantees | Fixed. The module docstring states the non-repetition guarantee and that an executed deadline probe may issue one request. The probe comment was updated too. |
 
+## Response to Codex R3 (Request changes)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| R3-F1 (P2): foreign identities could still authorise a fixture retry | Present foreign identity evidence is conclusive regardless of resume state | Fixed. Provenance is checked in the retry loop before the retry decision, and foreign valid evidence breaks out. The recovery test now publishes a well-formed pair that its partly resumed attempt observed: two real exited processes, created in order. New case `foreign_ids_partly_resumed`: one attempt, then `fixture_tree_identity_mismatch`. Mutation "no provenance before retry" fails. |
+| R3-F2 (P2): physical identity could change between inspection and read | Evidence accepted and registered keeps the physical identity established at inspection | Fixed. The loader compares the inspected `PhysicalObjectId` with the verified read's; any difference, or a missing id, is `unsafe`, so nothing is registered. The state test substitutes a different object id with the same bytes and expects `unsafe`. Mutation "no physical continuity" fails. |
+| R3-F3 (P2): missing identities masked a genuine cleanup failure | A known cleanup failure keeps its detail regardless of evidence availability | Fixed. The verdict checks the run's containment and cleanup failure first. `cleanup_failed` and the new `cleanup_failed_with_ids` expect `process_tree_survived`. The existing scratch-pinning test's detail assertion is now `timeout` (see the sweep). Mutation "missing masks cleanup" fails. |
+| R3-F4 (P3): the recovery oracle bypassed the provenance checks | A positive recovery oracle supplies evidence that meets every provenance condition | Fixed. `_exited_pair()` supplies an observed, ordered pair. New case `equal_timestamps`: both identities observed with the same creation time, rejected with `fixture_tree_identity_mismatch`. Mutation "`<=` instead of `<`" fails. |
+
+The extra blank line at the end of the archived R1 review is left as is: archived reviews are verbatim apart from
+stripped trailing whitespace.
+
 ## Verification
 
-- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test.
+- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test. R3 mutations: no provenance check before the retry decision, no physical-identity continuity, missing identities masking a cleanup failure, and `<=` timestamp ordering each fail at least one G2 test.
 - Per-file reverts:
   - `_process_tree.py` reverted: the `deadline_before_spawn` test fails, and so does the fixture-retry test (with
     `spawn_failed`, the 3.11 form).

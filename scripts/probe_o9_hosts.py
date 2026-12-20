@@ -406,7 +406,7 @@ def _load_fixture_tree_identities_with_state(
     """
     try:
         with open_pinned_scratch_dir(path.parent) as pin:
-            presence, _phys = pin.inspect_regular_child_identity(path.name, path)
+            presence, inspected_phys = pin.inspect_regular_child_identity(path.name, path)
             if presence != "valid":
                 return (), None, "missing" if presence == "missing" else "unsafe"
             file_phys, raw_txt, read_ok = _read_pinned_scratch_text_verified(
@@ -414,8 +414,8 @@ def _load_fixture_tree_identities_with_state(
             )
     except (BrainError, OSError):
         return (), None, "unsafe"
-    if not read_ok or file_phys is None:
-        return (), None, "unsafe"
+    if not read_ok or file_phys is None or inspected_phys is None or file_phys != inspected_phys:
+        return (), None, "unsafe"  # the file read must be the very file inspected, not a replacement
     identities = _parse_fixture_tree_identities(raw_txt)
     return (identities, file_phys, "valid") if identities else ((), None, "invalid")
 
@@ -540,6 +540,18 @@ def _evaluate_deadline_cleanup(
     if not obs.passed:
         return False, obs.detail_code
     return True, f"ok_win32_job_resumed_contained_n{len(obs.observed_identities)}"
+
+
+def _fixture_tree_belongs_to_run(recorded: tuple[ProcessIdentity, ...], run_result: BoundedProcessRunResult) -> bool:
+    """Both recorded processes are members of this run's own job (a launcher may be its root), parent strictly first.
+
+    Timestamps are fixed-width UTC RFC 3339 strings with six fractional digits, so string order is time order.
+    """
+    return (
+        len(recorded) == 2
+        and set(recorded) <= set(run_result.observed_identities)
+        and recorded[0].started_at < recorded[1].started_at
+    )
 
 
 # A deadline run whose target never got running proves nothing about cleanup. The fixture retries with a longer
@@ -877,20 +889,20 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                     tmp_tree.record_verified_child_file_id(scratch_dir, ids_name, hang_pids_phys)
                 if ids_state not in {"valid", "missing"}:
                     break  # present but unreadable, invalid or uninspectable: conclusive, never "not ready"
+                if ids_state == "valid" and not _fixture_tree_belongs_to_run(recorded_tree, dl_res):
+                    break  # foreign evidence is conclusive whatever the resume state
                 if not _deadline_target_not_ready(dl_res, identities_ready=ids_state == "valid", side_effect_free=True):
                     break
-        if not dl_res.containment_established:
+        if not dl_res.containment_established or not dl_res.cleanup_observation.passed:
+            # a known containment or cleanup failure keeps its own detail, whatever the identity evidence
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
         elif len(recorded_tree) != 2:
             deadline_ok, deadline_detail = False, "missing_fixture_tree_identities"
         else:
             deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res, extra_identities=recorded_tree)
-            # A pass needs both recorded processes to be members of this attempt's own job (a launcher may be the
-            # root) and the parent to predate its child; anything else is evidence of another tree. A cleanup failure
-            # keeps its own detail, since it already fails closed.
-            if deadline_ok and not (
-                set(recorded_tree) <= set(dl_res.observed_identities)
-                and recorded_tree[0].started_at < recorded_tree[1].started_at
+            # A survivor among the recorded identities keeps its cleanup detail; otherwise foreign evidence is reported.
+            if not _fixture_tree_belongs_to_run(recorded_tree, dl_res) and (
+                deadline_ok or deadline_detail == "deadline_before_resume"
             ):
                 deadline_ok, deadline_detail = False, "fixture_tree_identity_mismatch"
         checkout_after = _tree_snapshot(write_decoy.parent)

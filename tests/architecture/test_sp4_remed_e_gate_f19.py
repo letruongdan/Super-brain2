@@ -334,7 +334,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (parallel ms, parallel cases, serial ms, serial cases): the per-file JUnit time summed per phase, the maximum of the
 # two Pythons rounded up to 100 ms, and the collected case counts after split_serial. A file at 0 ms ran under 50 ms.
 # Exception: tests/integration/test_sp4_g2_deadline_readiness.py (added after 819ae93d) is measured standalone on
-# both Pythons at its own commit (sum of call times, max 22 500 ms over 6 cases); its gate weight is exactly 1.4x that.
+# both Pythons at its own commit (sum of call times, max 24 800 ms over 6 cases); its gate weight is exactly 1.4x that.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/adapters/test_approval_verifiers.py": (1400, 8, 0, 0),
@@ -493,7 +493,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp3_skill_delivery.py": (5800, 5, 0, 0),
     "tests/integration/test_sp3_skill_submission.py": (40900, 6, 0, 0),
     "tests/integration/test_sp3_skill_usage.py": (7500, 6, 0, 0),
-    "tests/integration/test_sp4_g2_deadline_readiness.py": (22500, 6, 0, 0),
+    "tests/integration/test_sp4_g2_deadline_readiness.py": (24800, 6, 0, 0),
     "tests/integration/test_sp4_m2_rehearsal.py": (20700, 6, 0, 0),
     "tests/integration/test_sp4_o9_config_store.py": (1300, 24, 0, 0),
     "tests/integration/test_sp4_remed_a_o9_daemon.py": (24400, 14, 0, 0),

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -109,7 +110,7 @@ def test_deadline_target_not_ready_is_only_a_clean_deadline_before_the_target_co
 
 
 def test_identity_state_is_missing_only_when_absence_is_proven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """G2: an identity file that cannot be inspected is unsafe, never missing, so it can never authorise a retry."""
+    """G2: only proven absence is missing; uninspectable, unreadable or replaced-after-inspection evidence is unsafe."""
     load = probe_o9_hosts._load_fixture_tree_identities_with_state
     scratch = tmp_path / "scratch"
     scratch.mkdir()
@@ -122,6 +123,22 @@ def test_identity_state_is_missing_only_when_absence_is_proven(tmp_path: Path, m
     def no_pin(*_a: Any, **_kw: Any) -> Any:
         raise OSError("sharing violation")
 
+    (scratch / "good.json").write_text(
+        json.dumps(
+            {"parent": {"pid": 1, "started_at": _EARLY.started_at}, "child": {"pid": 2, "started_at": _LATE.started_at}}
+        ),
+        encoding="utf-8",
+    )
+    assert load(scratch / "good.json")[2] == "valid"
+    real_read = probe_o9_hosts._read_pinned_scratch_text_verified
+
+    def read_replacement(*a: Any, **kw: Any) -> Any:
+        phys, text, ok = real_read(*a, **kw)
+        assert phys is not None
+        return replace(phys, object_id=phys.object_id + "-replaced"), text, ok  # another file, same bytes
+
+    monkeypatch.setattr(probe_o9_hosts, "_read_pinned_scratch_text_verified", read_replacement)
+    assert load(scratch / "good.json")[2] == "unsafe"
     monkeypatch.setattr(probe_o9_hosts, "open_pinned_scratch_dir", no_pin)
     assert load(scratch / "absent.json")[2] == "unsafe"
 
@@ -163,6 +180,7 @@ def test_a_deadline_spent_before_popen_is_reported_as_deadline_before_spawn(
 
 _EARLY = review_profile.ProcessIdentity(4321, "2026-12-20T00:00:01.000000Z")
 _LATE = review_profile.ProcessIdentity(4322, "2026-12-20T00:00:02.000000Z")
+_EARLY_TWIN = review_profile.ProcessIdentity(4323, _EARLY.started_at)  # same creation time as _EARLY
 
 
 def _exited_identity() -> review_profile.ProcessIdentity:
@@ -177,6 +195,14 @@ def _exited_identity() -> review_profile.ProcessIdentity:
     finally:
         proc.wait(timeout=10)
     return ident
+
+
+def _exited_pair() -> tuple[review_profile.ProcessIdentity, review_profile.ProcessIdentity]:
+    """Two real, exited processes created in order: a well-formed parent/child pair for a faked attempt."""
+    first = _exited_identity()
+    second = _exited_identity()
+    assert first.started_at < second.started_at
+    return first, second
 
 
 def _write_pair(
@@ -200,10 +226,11 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
     """G2 RED: deterministic not-ready first attempts are retried; the conclusive attempt is a real, verified tree.
 
     The not-ready forms are a target never resumed, a resumed target whose tree identities are unrecorded, and a
-    partly resumed target that already published identities (stale for the next attempt, which must not read them).
+    partly resumed target that already published its own, well-formed identities (the next attempt must not read
+    them; it reads its own file).
     """
     real_spawn_obs = review_profile.spawn_bounded_process_observed
-    stale = _exited_identity()
+    pair = _exited_pair()  # what the partly resumed attempt observed in its own job and published
     # Short rungs for the faked attempts keep the test fast; spare rungs absorb a loaded host on the real attempt.
     monkeypatch.setattr(probe_o9_hosts, "_FIXTURE_DEADLINE_LADDER_S", (0.5, 0.75, 5.0, 20.0))
     registered: list[str] = []
@@ -216,7 +243,10 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
     monkeypatch.setattr(probe_o9_hosts._ProbeTempTree, "record_verified_child_file_id", spy_register)
     for label, fakes in (
         ("never_resumed", [_dl_result(resumed=False)]),
-        ("ids_unrecorded_then_partial_with_stale_ids", [_dl_result(), _dl_result(resumed=True, fully=False)]),
+        (
+            "ids_unrecorded_then_partial_with_published_ids",
+            [_dl_result(), _dl_result(resumed=True, fully=False, identities=pair)],
+        ),
     ):
         requested: list[float] = []
         registered.clear()
@@ -234,7 +264,7 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
                     fake = _q.pop(0)
                     if not fake.process_fully_resumed and fake.process_resumed:
                         ids_name = argv[5] if len(argv) > 5 else "hang_tree_pids.json"
-                        _write_ids(Path(argv[4]), ids_name, stale)  # published, then the deadline fired
+                        _write_pair(Path(argv[4]), ids_name, *pair)  # published, then the deadline fired
                     return fake
             return real_spawn_obs(argv, **kw)
 
@@ -249,7 +279,7 @@ def test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanu
         # the fakes fix the prefix; a loaded host may legitimately need the next rung for the real attempt
         assert len(requested) > len(fakes) and requested == ladder[: len(requested)], (label, requested)
         # every attempt that published a valid identity file is registered for workspace cleanup (stale ones too)
-        published = {"hang_tree_pids-2.json"} if label.endswith("stale_ids") else set()
+        published = {"hang_tree_pids-2.json"} if label.endswith("published_ids") else set()
         final_name = "hang_tree_pids.json" if len(requested) == 1 else f"hang_tree_pids-{len(requested)}.json"
         assert published | {final_name} <= set(registered), (label, registered)
 
@@ -263,10 +293,25 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_
     stale = _exited_identity()
     cases: tuple[tuple[str, review_profile.BoundedProcessRunResult, str | None, list[float], str | None], ...] = (
         ("never_ready", _dl_result(), None, [1.0, 5.0, 20.0], "missing_fixture_tree_identities"),
-        ("cleanup_failed", _dl_result(cleanup_passed=False), None, [1.0], "missing_fixture_tree_identities"),
+        ("cleanup_failed", _dl_result(cleanup_passed=False), None, [1.0], "process_tree_survived"),
+        ("cleanup_failed_with_ids", _dl_result(cleanup_passed=False), "stale", [1.0], "process_tree_survived"),
         ("not_resumed_cleanup_failed", _dl_result(resumed=False, cleanup_passed=False), None, [1.0], None),
         ("unreadable_ids", _dl_result(resumed=True, fully=False), "garbage", [1.0], "missing_fixture_tree_identities"),
         ("stale_ids", _dl_result(), "stale", [1.0], "fixture_tree_identity_mismatch"),
+        (
+            "foreign_ids_partly_resumed",
+            _dl_result(resumed=True, fully=False),
+            "stale",
+            [1.0],
+            "fixture_tree_identity_mismatch",
+        ),
+        (
+            "equal_timestamps",
+            _dl_result(identities=(_EARLY, _EARLY_TWIN)),
+            "twins",
+            [1.0],
+            "fixture_tree_identity_mismatch",
+        ),
         ("current_parent_stale_child", _dl_result(), "stale_child", [1.0], "fixture_tree_identity_mismatch"),
         ("swapped_roles", _dl_result(identities=(_EARLY, _LATE)), "swapped", [1.0], "fixture_tree_identity_mismatch"),
         ("uninspectable_ids", _dl_result(resumed=True, fully=False), "directory", [1.0], None),
@@ -293,6 +338,8 @@ def test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_
                     _write_pair(scratch, ids_name, _result.observed_identities[0], stale)
                 elif _ids_kind == "swapped":  # both observed, but the "parent" was created after the "child"
                     _write_pair(scratch, ids_name, _LATE, _EARLY)
+                elif _ids_kind == "twins":  # both observed, but neither was created first
+                    _write_pair(scratch, ids_name, _EARLY, _EARLY_TWIN)
                 elif _ids_kind == "directory":
                     (scratch / ids_name).mkdir()
                 return _result  # nothing real is spawned

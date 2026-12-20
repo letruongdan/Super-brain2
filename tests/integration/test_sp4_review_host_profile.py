@@ -14081,7 +14081,8 @@ def test_s2_r19_f3_temp_tree_records_verified_ids_without_reopen_and_ignores_mal
     rcpt, state, _ = probe_o9_hosts._probe_fixture(tmp_path / "r19_f3_fix.json", _BUILD_DIGEST)
     assert state is ReviewProfileState.UNSUPPORTED
     assert len(surviving_paths) == 1 and surviving_paths[0].exists()
-    assert any(p.detail_code == "missing_fixture_tree_identities" for p in rcpt.probes)
+    # G2 R3: the known cleanup failure keeps its own detail; it is never masked by the missing identity evidence
+    assert any(p.detail_code == "timeout" for p in rcpt.probes)
     # _probe_fixture opens scratch strictly 3x total (1 mkdir_recorded + 2 verified reads), never re-opening to record
     assert probe_pin_opens.count("scratch") == 3
     assert not hasattr(probe_o9_hosts._ProbeTempTree, "record_child_file")
