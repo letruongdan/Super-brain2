@@ -693,9 +693,14 @@ def test_calibration_discovery_refuses_a_linked_directory_before_scanning_it(
         return real_scandir(path)
 
     monkeypatch.setattr(os, "scandir", recording_scandir)
-    for root in (tests_root, linked_root):
+    # Exact scan lists: the ordinary directories prove the recorder observes the walk (no vacuous pass), and no
+    # link target appears; paths are compared whole, so the temporary directory's own name cannot match by accident.
+    expected_by_root = {
+        tests_root: [os.path.normcase(str(tests_root)), os.path.normcase(str(tests_root / "nested"))],
+        linked_root: [],
+    }
+    for root, expected in expected_by_root.items():
         scanned.clear()
         with pytest.raises(AssertionError, match="linked director(y|ies) in the scheduled test tree"):
             scheduled_test_files(root, ["test_*.py"])
-        assert not any("linked_suite" in path or "elsewhere" in path for path in scanned), scanned
-    assert scanned == [], f"a linked root must be refused before any scan: {scanned}"
+        assert scanned == expected, (root, scanned)

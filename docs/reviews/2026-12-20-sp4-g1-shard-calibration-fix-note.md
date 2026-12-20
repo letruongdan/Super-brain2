@@ -10,7 +10,8 @@ Revision history:
 - R1 `28cca137`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r1-review.md`.
 - R2 `a8143af9`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md`.
 - R3 `2e185a8f`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r3-review.md`.
-- R4: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r4-review.md`.
+- R4 `9978f112`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r4-review.md`.
+- R5: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r5-review.md`.
 
 ## Finding
 
@@ -209,6 +210,13 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
 | P3-01: linked directories are traversed before rejection | Discovery rejects a prohibited directory link before descending into its target | Fixed. A linked root is refused immediately. Inside the walk, the first linked child raises before `os.walk` resumes. The test now records `os.scandir` and asserts that no link target is scanned. Mutation: the R3 collect-then-raise helper fails that assertion, because it scanned `nested/linked_suite/deeper`. Adjacent variants: root symlinks and junctions (refused before any scan), nested junctions and ancestor cycles (never entered), multiple aliases (the first one refuses), and non-symlink directory reparse points (the `FILE_ATTRIBUTE_REPARSE_POINT` check). |
 | P3-02: the note kept the previous collection count | Verification claims match the revision under review | Fixed. The current count is 5 384 = 5 381 + three oracle tests. The historical 5 383 is kept only where it describes the R2 pin comparison. |
 
+## Response to Codex R5 (Approve with findings)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| P3-01: the scan recorder can pass vacuously | A negative traversal assertion first shows that its instrumentation observes ordinary traversal | Fixed. The nested-link case must record exactly `[tests, tests/nested]`, the ordinary directories, and the linked-root case exactly `[]`. An empty recorder no longer passes. Mutations, all failing the test: the R3 collect-then-raise helper, the same helper walking with a cached `scandir` reference that bypasses the recorder, and unconditional immediate rejection. |
+| P3-02: substring matching false-positives on ancestor paths | Traversal assertions identify prohibited paths independently of unrelated ancestor names | Fixed by the same exact comparison of whole normalized paths (`os.path.normcase`), so a base temp such as `D:\elsewhere\...` cannot match. |
+
 Adjacent variants named by Codex, and where they stand:
 - Covered by the oracle: deleted or renamed entries, default-cost fallback, mixed serial/parallel files, and a new expensive suite (it must be measured first).
 - Covered by the oracle only once it is in the dataset: a future failed-fast measurement. The oracle rejects it if it lowers an estimate below the reference.
@@ -238,6 +246,8 @@ Adjacent variants named by Codex, and where they stand:
   | `_wheel_shard_count` always using every shard | the wheel contract |
   | `shard_files` dropping a 4 800 ms wheel suite | the wheel contract (R2) |
   | R3 collect-then-raise link check | the linked-directory test, on its scan assertion (R4) |
+  | The same check walking with a cached `scandir` (recorder bypassed) | the linked-directory test (R5) |
+  | Unconditional immediate rejection | the linked-directory test (R5) |
   | Serial crash-recovery back at 5 100 ms | the calibration oracle |
 
 - 3B at the resealed commit follows the Codex review.
