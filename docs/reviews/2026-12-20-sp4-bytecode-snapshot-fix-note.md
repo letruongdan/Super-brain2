@@ -90,7 +90,10 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
   Independent runs on the same tree at the same time are outside the scope (see Scope).
 - Optimization: explicit `-O`/`-OO` children: `grep '"-O"'` over src, tests, scripts finds none. `PYTHONOPTIMIZE` makes
   the session refuse at conftest before writing; children inherit the session's level 0.
-- `PYTHONPYCACHEPREFIX`: both the redirected and the local level-0 cache are written. The r21 test uses its own prefix
+- `PYTHONPYCACHEPREFIX` (R6): a relative prefix is refused at preparation, because a recorded relative cache path
+  names another file after any chdir (two host_profile tests chdir), and children would inherit it. With an absolute
+  prefix both the redirected and the local level-0 cache are written; the whole host_profile file passes under an
+  absolute prefix (149 passed). The r21 test uses its own prefix
   on a copied tree outside the snapshot.
 - Restored or foreign caches (hash-based, flags 2, other magic, truncated header or body): not fresh, rewritten under
   the lock before any snapshot.
@@ -171,6 +174,12 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 |---|---|
 | R5-F1 (P2) an early probe snapshot can already be void when nothing is left to write | Fixed by a simpler contract: refuse whenever a same-tree probe is loaded, unless the caller re-captures; new test `test_bytecode_preparation_refuses_once_the_probe_is_loaded_even_with_nothing_left_to_write` (all caches fresh, still refused) |
 | R5-F2 (P3) wording promises probe acceptance; absent-optimized statement unqualified | Fixed: `is_fresh` docstring and fix note describe conservative importer readiness and structural validity; absent statement limited to initially absent caches. Archived R4 review trailing whitespace stripped |
+
+## Codex R6 findings
+
+| Finding | Response |
+|---|---|
+| R6-F1 (P2) relative cache prefix loses identity after chdir | Fixed by explicit startup rejection (Codex's second option): `precompile_tracked_sources` raises on a relative `sys.pycache_prefix` before anything else touches the tree; test `test_bytecode_preparation_refuses_a_relative_cache_prefix` (relative refused, absolute passes that check); a real session with `PYTHONPYCACHEPREFIX=relpfx` stops at conftest; the full file passes under an absolute prefix. Variants: nested start directory and children with another cwd see only an absolute prefix; `__spec__.cached` derives from it |
 
 ## Reviewer request
 

@@ -15209,6 +15209,20 @@ def test_bytecode_preparation_refuses_once_the_probe_is_loaded_even_with_nothing
         precompile_tracked_sources()
 
 
+def test_bytecode_preparation_refuses_a_relative_cache_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A relative ``PYTHONPYCACHEPREFIX`` makes a recorded cache path name another file after any chdir (two tests in
+    this module chdir), so preparation refuses it; an absolute prefix passes that check and meets the next refusal."""
+    from tests.support.pyc_precompile import precompile_tracked_sources
+
+    monkeypatch.setattr(sys, "pycache_prefix", "relative_prefix")
+    with pytest.raises(RuntimeError, match="PYTHONPYCACHEPREFIX must be absolute"):
+        precompile_tracked_sources()
+    monkeypatch.setattr(sys, "pycache_prefix", str(tmp_path / "absolute_prefix"))
+    with pytest.raises(RuntimeError, match="imported before bytecode preparation"):
+        precompile_tracked_sources()
+    assert not (tmp_path / "absolute_prefix").exists()
+
+
 def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot(tmp_path: Path) -> None:
     """Real late imports in one child on a copy of the tree carrying this session's caches minus the ``composition``
     and ``cli`` packages'. Negative twin: a late ``composition`` import writes a cache that was missing at the snapshot

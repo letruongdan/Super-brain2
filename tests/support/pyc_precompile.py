@@ -101,12 +101,16 @@ def _acquire(lock_fd: int) -> None:
 def precompile_tracked_sources(root: Path = ROOT, *, voids_live_probe_snapshot: bool = False) -> None:
     """Write every missing or stale level-0 target under a per-tree lock; fresh caches are never rewritten.
 
+    Refuses an optimized session and a relative ``PYTHONPYCACHEPREFIX`` (its cache paths change meaning after a chdir).
     Refuses whenever a probe loaded from ``root`` is already imported: its snapshot predates this preparation and may
     already be void (a cache written in between), whether or not anything is left to write. Only a caller that
     re-captures the snapshot afterwards passes ``voids_live_probe_snapshot``.
     """
     if sys.flags.optimize:
         raise RuntimeError("test sessions must run at optimization level 0 (unset PYTHONOPTIMIZE, drop -O)")
+    if sys.pycache_prefix is not None and not Path(sys.pycache_prefix).is_absolute():
+        # A relative prefix names another physical cache after any chdir, so a recorded cache path would drift.
+        raise RuntimeError("PYTHONPYCACHEPREFIX must be absolute for test sessions")
     probe_file = getattr(sys.modules.get(PROBE_MODULE), "__file__", None)
     if isinstance(probe_file, str) and not voids_live_probe_snapshot:
         if Path(probe_file).resolve().is_relative_to(root.resolve()):
