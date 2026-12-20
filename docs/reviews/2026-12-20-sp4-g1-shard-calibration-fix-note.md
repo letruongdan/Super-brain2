@@ -9,7 +9,8 @@ Revision history:
 - R0 `fadafa49`.
 - R1 `28cca137`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r1-review.md`.
 - R2 `a8143af9`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md`.
-- R3: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r3-review.md`.
+- R3 `2e185a8f`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r3-review.md`.
+- R4: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r4-review.md`.
 
 ## Finding
 
@@ -81,7 +82,8 @@ oracle's walk would not.
      `docs/superpowers/plans/2026-12-20-sp4-final-closure.md`) were updated to `0..6`, `/7` and `--partition-count 7`.
    - macOS stays at two partitions.
 4. **Pinned test discovery (R2, `pyproject.toml`).** `python_files = ["test_*.py"]`, so pytest, the gate and the
-   calibration oracle agree on which files are test modules. The collected cases are unchanged (5 383).
+   calibration oracle agree on which files are test modules. The pin itself changed no collected case (R2
+   comparison at `a8143af9`: 5 383 cases before and after it).
 
 ### Schedule prediction
 
@@ -198,7 +200,14 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
 
 | Finding | Invariant | Response |
 |---|---|---|
-| P3-01: directory symlinks can bypass calibration discovery | Every test module collected for scheduling is represented in the calibration inventory | Fixed by refusing the link instead of traversing it, which avoids cycles. `scheduled_test_files()` walks the tree with `os.walk(followlinks=False)` and raises on any directory that is a symlink or, on Windows, any reparse point (junctions included), the root among them. `scheduled_test_file_patterns()` also requires `testpaths == ["tests"]`, the single root the helper walks. New test `test_calibration_discovery_refuses_a_linked_directory` creates a junction on Windows (no privilege needed) or a symlink on POSIX to a suite holding `test_expensive.py`, and the discovery is refused. The real tree has no linked directory: the oracle passes. Adjacent variants: nested links (every level is walked), multiple aliases (each is a link, refused), extra `testpaths` roots (refused by the pin check), and custom collection plugins (none installed or registered in `tests/conftest.py`, per Codex R3 §3; a plugin that adds modules outside filename discovery stays a stated limit). |
+| P3-01: directory symlinks can bypass calibration discovery | Every test module collected for scheduling is represented in the calibration inventory | Fixed by refusing the link. `scheduled_test_files()` raises on any directory that is a symlink or, on Windows, any reparse point (junctions included). Since R4 it raises before traversal: a linked root is refused before any scan, and inside the top-down `os.walk(followlinks=False)` the first linked child raises before the generator resumes. That matters because `os.walk` descends into junctions, which are not `islink`. So no link target is ever scanned and a cycle cannot be entered. `scheduled_test_file_patterns()` also requires `testpaths == ["tests"]`, the single root the helper walks. Test `test_calibration_discovery_refuses_a_linked_directory_before_scanning_it` creates a nested junction on Windows (no privilege needed), or a symlink on POSIX, to a suite holding `deeper/test_expensive.py`, plus a linked root. It records every `os.scandir` call and asserts that both are refused and that no link target is scanned (none at all for the linked root). The real tree has no linked directory: the oracle passes. Adjacent variants: nested links (every level is walked), multiple aliases (each is a link, refused), extra `testpaths` roots (refused by the pin check), and custom collection plugins (none installed or registered in `tests/conftest.py`, per Codex R3 §3; a plugin that adds modules outside filename discovery stays a stated limit). |
+
+## Response to Codex R4 (Approve with findings)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| P3-01: linked directories are traversed before rejection | Discovery rejects a prohibited directory link before descending into its target | Fixed. A linked root is refused immediately. Inside the walk, the first linked child raises before `os.walk` resumes. The test now records `os.scandir` and asserts that no link target is scanned. Mutation: the R3 collect-then-raise helper fails that assertion, because it scanned `nested/linked_suite/deeper`. Adjacent variants: root symlinks and junctions (refused before any scan), nested junctions and ancestor cycles (never entered), multiple aliases (the first one refuses), and non-symlink directory reparse points (the `FILE_ATTRIBUTE_REPARSE_POINT` check). |
+| P3-02: the note kept the previous collection count | Verification claims match the revision under review | Fixed. The current count is 5 384 = 5 381 + three oracle tests. The historical 5 383 is kept only where it describes the R2 pin comparison. |
 
 Adjacent variants named by Codex, and where they stand:
 - Covered by the oracle: deleted or renamed entries, default-cost fallback, mixed serial/parallel files, and a new expensive suite (it must be measured first).
@@ -217,7 +226,7 @@ Adjacent variants named by Codex, and where they stand:
 
 ## Verification
 
-- `tests/architecture`: 400 passed, 4 skipped on 3.14 and 3.11. Full collection: 5 383 cases on both.
+- `tests/architecture`: 400 passed, 4 skipped on 3.14 and 3.11. Full collection at this revision: 5 384 cases on both, which is the 5 381 of `819ae93d` plus three oracle tests (reference calibration, pinned discovery, linked directory).
 - `ruff check src tests scripts`: clean.
 - `mypy` with `--platform` win32, linux and darwin (684 files): clean.
 - lint-imports: 2 kept, 0 broken.
@@ -228,6 +237,7 @@ Adjacent variants named by Codex, and where they stand:
   | Parent `819ae93d` weights | the calibration oracle |
   | `_wheel_shard_count` always using every shard | the wheel contract |
   | `shard_files` dropping a 4 800 ms wheel suite | the wheel contract (R2) |
+  | R3 collect-then-raise link check | the linked-directory test, on its scan assertion (R4) |
   | Serial crash-recovery back at 5 100 ms | the calibration oracle |
 
 - 3B at the resealed commit follows the Codex review.

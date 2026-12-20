@@ -662,21 +662,40 @@ def test_calibration_discovery_follows_the_pinned_pytest_file_patterns(tmp_path:
         scheduled_test_file_patterns(unpinned)
 
 
-def test_calibration_discovery_refuses_a_linked_directory(tmp_path: Path) -> None:
-    """G1 oracle: pytest collects through a directory link that rglob skips, so a linked suite is refused."""
-    suite = tmp_path / "elsewhere"
-    suite.mkdir()
-    (suite / "test_expensive.py").write_text("def test_x() -> None:\n    pass\n", encoding="utf-8")
-    tests_root = tmp_path / "tests"
-    tests_root.mkdir()
-    (tests_root / "test_plain.py").write_text("def test_y() -> None:\n    pass\n", encoding="utf-8")
-    assert [p.name for p in scheduled_test_files(tests_root, ["test_*.py"])] == ["test_plain.py"]
-    link = tests_root / "linked_suite"
+def _make_directory_link(link: Path, target: Path) -> None:
     if sys.platform == "win32":
         import _winapi
 
-        _winapi.CreateJunction(str(suite), str(link))  # needs no symlink privilege
+        _winapi.CreateJunction(str(target), str(link))  # needs no symlink privilege
     else:
-        link.symlink_to(suite, target_is_directory=True)
-    with pytest.raises(AssertionError, match="linked directories in the scheduled test tree"):
-        scheduled_test_files(tests_root, ["test_*.py"])
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_calibration_discovery_refuses_a_linked_directory_before_scanning_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G1 oracle: pytest collects through a directory link that rglob skips, so a link is refused unscanned."""
+    suite = tmp_path / "elsewhere"
+    (suite / "deeper").mkdir(parents=True)
+    (suite / "deeper" / "test_expensive.py").write_text("def test_x() -> None:\n    pass\n", encoding="utf-8")
+    tests_root = tmp_path / "tests"
+    (tests_root / "nested").mkdir(parents=True)
+    (tests_root / "test_plain.py").write_text("def test_y() -> None:\n    pass\n", encoding="utf-8")
+    assert [p.name for p in scheduled_test_files(tests_root, ["test_*.py"])] == ["test_plain.py"]
+    _make_directory_link(tests_root / "nested" / "linked_suite", suite)
+    linked_root = tmp_path / "linked_tests"
+    _make_directory_link(linked_root, tests_root)
+    scanned: list[str] = []
+    real_scandir = os.scandir
+
+    def recording_scandir(path: Any = ".") -> Any:
+        scanned.append(os.path.normcase(os.fspath(path)))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recording_scandir)
+    for root in (tests_root, linked_root):
+        scanned.clear()
+        with pytest.raises(AssertionError, match="linked director(y|ies) in the scheduled test tree"):
+            scheduled_test_files(root, ["test_*.py"])
+        assert not any("linked_suite" in path or "elsewhere" in path for path in scanned), scanned
+    assert scanned == [], f"a linked root must be refused before any scan: {scanned}"

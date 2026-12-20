@@ -2534,11 +2534,13 @@ def scheduled_test_files(tests_root: Path, patterns: Sequence[str] | None = None
     Linked directories are refused: pytest follows them while ``rglob`` does not, so a suite behind one would be
     collected and scheduled without being calibrated.
     """
-    linked = [tests_root] if _is_linked_directory(tests_root) else []
+    # Raise on the first link, before os.walk resumes: it would descend into a junction (not islink) and a linked root.
+    if _is_linked_directory(tests_root):
+        raise AssertionError(f"linked directory in the scheduled test tree: {tests_root}")
     for dirpath, dirnames, _ in os.walk(tests_root, followlinks=False):
-        linked.extend(Path(dirpath, name) for name in dirnames if _is_linked_directory(Path(dirpath, name)))
-    if linked:
-        raise AssertionError(f"linked directories in the scheduled test tree: {sorted(map(str, linked))}")
+        for name in dirnames:
+            if _is_linked_directory(Path(dirpath, name)):
+                raise AssertionError(f"linked directory in the scheduled test tree: {Path(dirpath, name)}")
     found = {path for pattern in (patterns or scheduled_test_file_patterns()) for path in tests_root.rglob(pattern)}
     return sorted(found)
 
