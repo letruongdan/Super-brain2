@@ -222,12 +222,18 @@ def _exited_pair() -> tuple[review_profile.ProcessIdentity, review_profile.Proce
         else:
             raise AssertionError("no strictly later creation time in 5 spawns")
     finally:
-        for proc in procs:  # every process is reaped, even when another one misbehaves
+        errors: list[BaseException] = []
+        for proc in procs:  # every process gets its whole cleanup, even when another one's cleanup fails
             try:
-                proc.communicate(input=b"", timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=10)
+                try:
+                    proc.communicate(input=b"", timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+            except Exception as exc:  # noqa: BLE001 - kept and raised once every process was attempted
+                errors.append(exc)
+        if errors:
+            raise errors[0]
     assert first.pid != second.pid
     return first, second
 

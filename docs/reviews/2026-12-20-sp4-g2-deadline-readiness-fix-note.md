@@ -7,7 +7,8 @@ Revision history:
 - R2 `af2f1322`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r2-review.md`.
 - R3 `f2358be8`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r3-review.md`.
 - R4 `68b392e1`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r4-review.md`.
-- R5: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r5-review.md` (Approve with findings, 3 P3).
+- R5 `8e0fe40f`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r5-review.md` (Approve with findings, 3 P3).
+- R6: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r6-review.md` (Approve with findings, 1 P3).
 
 Owner decision (2026-12-20): direction 1, "Ok". The probe separates "not ready" from "failed" and retries with a
 bounded ladder of deadlines (1, 5, 20 s). The 300 s budget and every per-test deadline are unchanged.
@@ -224,6 +225,12 @@ stripped trailing whitespace.
 | R5-F1 (P3): the uncontained precedence case did not exercise containment alone | Each independent rejection reason has an oracle that detects removal of its guard | Fixed. `runner_uncontained_cleanup_passed` keeps a passing cleanup and expects `job_containment_unavailable`; the combined case is renamed `runner_uncontained_and_failed`. Also added `survivor_runner_only`: a launcher that is observed but never recorded survives. That covers the reviewer's "observe only recorded identities" mutation. Mutations "drop the containment guard" and "observe recorded only" each fail one precedence case. |
 | R5-F2 (P3): the pair helper could abandon cleanup after one timeout | Every subprocess a test helper creates gets bounded cleanup, even when another fails to exit | Fixed. Each process is reaped separately: `communicate(timeout=10)`, and on timeout `kill` then `wait(timeout=10)`. Strict ordering is now guaranteed by construction: the second process is respawned, at most 5 times, until its creation time is strictly later. Distinct PIDs come from both being alive at capture. |
 | R5-F3 (P3): mutation count not reproducible | Verification claims name a reproducible mutation and its observed failures | Fixed. Moving the resume guard before the survivor observation fails 4 precedence cases: survivor partly resumed, survivor never resumed, survivor foreign, and foreign partly resumed. My run also failed the bounded-retry test, which is the fifth failure I had counted. The text now says so. |
+
+## Response to Codex R6 (Approve with findings)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| R6-F1 (P3): a failing cleanup fallback could abandon the remaining processes | Every subprocess a test helper creates gets bounded cleanup, whatever happens while cleaning up another | Fixed. Each process's whole cleanup sequence (`communicate`, then on timeout `kill` and `wait`) runs in its own `try`. Errors are kept and the first is raised only after every process was attempted. Fault injection, with the first process timing out and then its `kill` raising `PermissionError`: 2 processes created, 2 cleanups attempted, and the error raised afterwards. |
 
 ## Verification
 
