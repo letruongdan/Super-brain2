@@ -318,3 +318,36 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
         lambda f, n: 0 if f == sp2_5 else real_serial_cost(f, n),
     )
     assert [gate.partition_files(mixed, (i, 2), shards=4) for i in range(2)] != mixed_buckets
+
+
+# Per-file wall time (ms, max of Python 3.11 and 3.14, rounded up to 100 ms) measured on 2026-12-20 at 819ae93d on
+# local Windows: the 3B gate JUnit of all six partitions plus a deadline-free rerun of partition 2/6 with its four
+# shards concurrent. Only files measured more than 2 s above their former weight are listed.
+_REFERENCE_MEASURED_MS: dict[str, int] = {
+    "tests/integration/test_sp4_review_host_profile.py": 215400,
+    "tests/architecture/test_gate_receipt.py": 33300,
+    "tests/architecture/test_sp4_remed_e_gate_f19.py": 29100,
+    "tests/integration/test_t9_signal_stop_conversion.py": 21400,
+    "tests/architecture/test_t9_ci_seal.py": 10800,
+    "tests/storage/test_outbox_r10_ack_durability.py": 12000,
+    "tests/architecture/test_t9_ci_checkout_bytes.py": 7500,
+    "tests/architecture/test_remediation_c06_gate_xpass.py": 5300,
+    "tests/adapters/test_durable.py": 6000,
+    "tests/storage/test_remediation_c02_r6_restore_marker.py": 7400,
+    "tests/support/test_bounded_worker.py": 7100,
+    "tests/architecture/test_imports.py": 7100,
+    "tests/storage/test_runtime.py": 18500,
+    "tests/integration/test_kernel_native_receipt_contract.py": 49800,
+    "tests/integration/test_t9_signal_stop_guard.py": 3900,
+    "tests/storage/test_outbox_durability_and_limits.py": 6900,
+}
+
+
+def test_shard_weights_are_not_below_the_reference_measured_wall_time() -> None:
+    """G1 oracle: a weight below a file's measured wall time overloads its shard past the 300 s job budget."""
+    low = {
+        path: (gate._HEAVY_FILE_COST_MS.get(path), measured)
+        for path, measured in _REFERENCE_MEASURED_MS.items()
+        if gate._HEAVY_FILE_COST_MS.get(path, 0) < measured
+    }
+    assert not low, f"shard weights below reference measurements (weight, measured): {low}"
