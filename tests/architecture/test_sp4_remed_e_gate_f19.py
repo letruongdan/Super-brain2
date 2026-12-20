@@ -20,7 +20,13 @@ from typing import Any, cast
 import pytest
 
 import scripts.gate as gate
-from tests.architecture.test_gate_receipt import GREEN_STEPS, ClockRunner, clean_environment
+from tests.architecture.test_gate_receipt import (
+    GREEN_STEPS,
+    ClockRunner,
+    clean_environment,
+    scheduled_test_file_patterns,
+    scheduled_test_files,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DURABLE_TEST = "tests/adapters/test_durable.py"
@@ -618,7 +624,7 @@ def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pyte
     deleted or renamed weight is caught as well as a raised measurement; a test file without a reference entry must be
     measured before it is scheduled.
     """
-    on_disk = {p.relative_to(_REPO_ROOT).as_posix() for p in (_REPO_ROOT / "tests").rglob("test_*.py")}
+    on_disk = {p.relative_to(_REPO_ROOT).as_posix() for p in scheduled_test_files(_REPO_ROOT / "tests")}
     assert on_disk == set(REFERENCE_CALIBRATION), (
         f"measure and add (or remove) reference entries: missing={sorted(on_disk - set(REFERENCE_CALIBRATION))} "
         f"stale={sorted(set(REFERENCE_CALIBRATION) - on_disk)}"
@@ -637,3 +643,20 @@ def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pyte
     with monkeypatch.context() as mp:
         mp.setitem(gate._SERIAL_FILE_COST_MS, serial_heavy, 5_100)
         assert _estimates_below_reference().get(serial_heavy, ("",))[0] == "serial"
+
+
+def test_calibration_discovery_follows_the_pinned_pytest_file_patterns(tmp_path: Path) -> None:
+    """G1 oracle: the calibration file set is pytest's own discovery, so no collectable module escapes calibration."""
+    assert scheduled_test_file_patterns() == ["test_*.py"]
+    tree = tmp_path / "tests" / "integration"
+    tree.mkdir(parents=True)
+    for name in ("test_prefix.py", "suffix_test.py", "helper.py"):
+        (tree / name).write_text("def test_x() -> None:\n    pass\n", encoding="utf-8")
+    found = {p.name for p in scheduled_test_files(tmp_path / "tests", ["test_*.py", "*_test.py"])}
+    assert found == {"test_prefix.py", "suffix_test.py"}, found
+    assert {p.name for p in scheduled_test_files(tmp_path / "tests")} == {"test_prefix.py"}
+    # Unpinned discovery (pytest's default would also collect *_test.py) is refused rather than assumed.
+    unpinned = tmp_path / "pyproject.toml"
+    unpinned.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
+    with pytest.raises(AssertionError, match="python_files must be pinned"):
+        scheduled_test_file_patterns(unpinned)

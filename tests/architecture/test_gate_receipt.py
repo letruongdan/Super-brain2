@@ -2505,10 +2505,28 @@ def _extract_usefixtures_names(node: ast.Call) -> Iterator[str]:
                 yield item.value
 
 
+def scheduled_test_file_patterns(pyproject: Path | None = None) -> list[str]:
+    """pytest ``python_files`` patterns; the repository must pin them (pytest's default also collects *_test.py)."""
+    import tomllib
+
+    path = pyproject if pyproject is not None else Path(__file__).resolve().parents[2] / "pyproject.toml"
+    options = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {}).get("ini_options", {})
+    patterns = options.get("python_files")
+    if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p for p in patterns):
+        raise AssertionError(f"{path}: [tool.pytest.ini_options] python_files must be pinned to a non-empty list")
+    return list(patterns)
+
+
+def scheduled_test_files(tests_root: Path, patterns: Sequence[str] | None = None) -> list[Path]:
+    """Every file under ``tests_root`` pytest collects as a test module, sorted and without duplicates."""
+    found = {path for pattern in (patterns or scheduled_test_file_patterns()) for path in tests_root.rglob(pattern)}
+    return sorted(found)
+
+
 def _discover_wheel_fixture_files(tests_root: Path, *, repo_root: Path | None = None) -> set[str]:
     base = repo_root if repo_root is not None else tests_root.parent
     discovered: set[str] = set()
-    for path in sorted(tests_root.rglob("test_*.py")):
+    for path in scheduled_test_files(tests_root):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         rel = path.relative_to(base).as_posix()
         for node in ast.walk(tree):
@@ -2585,7 +2603,7 @@ def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: 
     from tests.architecture.test_sp4_remed_e_gate_f19 import reference_parallel_inventory
 
     one_case_per_file = [
-        f"{path.relative_to(repo_root).as_posix()}::test_case" for path in sorted(tests_root.rglob("test_*.py"))
+        f"{path.relative_to(repo_root).as_posix()}::test_case" for path in scheduled_test_files(tests_root)
     ]
     for label, inventory in (("one case per file", one_case_per_file), ("reference", reference_parallel_inventory())):
         counts = Counter(node.split("::", 1)[0] for node in inventory)
@@ -2598,6 +2616,9 @@ def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: 
         prefix = 1 if wheel_need <= fair_share else min(4, len(configured & set(costs)), -(-wheel_need // fair_share))
         four_groups = gate.shard_files(inventory, 4)
         assert len(four_groups) == 4 and all(four_groups), label
+        allocated = Counter(rel_path for group in four_groups for rel_path in group)
+        expected_files = Counter(set(counts))
+        assert allocated == expected_files, (label, allocated - expected_files, expected_files - allocated)
         wheel_shard_indices = [idx for idx, g in enumerate(four_groups) if configured & set(g)]
         assert wheel_shard_indices == list(range(prefix)), (label, wheel_shard_indices, prefix)
         assert set(four_groups[0]) - configured, f"{label}: shard 0 must accept non-wheel overflow"

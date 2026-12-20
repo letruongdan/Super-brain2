@@ -41,6 +41,8 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Pinned so the gate scheduler, its calibration oracle and pytest discover the same files.
+python_files = ["test_*.py"]
 pythonpath = ["."]
 addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
 

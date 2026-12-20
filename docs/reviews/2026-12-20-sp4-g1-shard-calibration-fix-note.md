@@ -7,7 +7,8 @@ Owner decisions (2026-12-20): "Hiệu chỉnh trọng số" (recalibrate weights
 
 Revision history:
 - R0 `fadafa49`.
-- R1: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r1-review.md`.
+- R1 `28cca137`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r1-review.md`.
+- R2: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md`.
 
 ## Finding
 
@@ -24,7 +25,7 @@ Revision history:
 - a deadline-free rerun of partition 2/6, with its four shards running concurrently as the gate runs them;
 - its single serial node, run alone (the 3B run timed out before its serial phase).
 
-All 926 parallel tests of the rerun passed.
+The rerun collected 930 parallel cases: 926 passed and 4 were skipped, all in shard 0, with 1 serial node deselected there. The serial node ran alone and passed.
 
 **Format.** Per file and per phase, the summed JUnit time is taken as the maximum of the two Pythons, rounded up to 100 ms, together with the collected case count after `split_serial`.
 - The data covers all 263 test files.
@@ -44,15 +45,19 @@ where 14 of the file's tests failed fast, so it never measured the file's real d
 
 Every scheduling cost estimate, as the gate actually computes it (heavy table or default per-case cost, serial
 table or default), stays at or above the trusted reference measurement of its file, minus a stated noise tolerance
-of 2 s. Every test file the gate schedules has a reference measurement.
+of 2 s. Every file pytest collects as a test module has a reference measurement. Collection is pinned by
+`python_files = ["test_*.py"]` in `pyproject.toml`, and the oracle discovers files through that same setting.
 
 ## Fix
 
 1. **Estimates cover the reference (`scripts/gate.py`).** Every parallel or serial estimate more than 2 s below
    its reference now carries the reference value.
-   - 17 parallel weights changed. Among them, `host_profile` went from 43 000 to 215 400 ms.
-   - R1 added `test_t8_review_p01_wrapped_paths.py` (6 260 → 8 300 ms), found by the full dataset.
-   - One serial weight changed: `test_kernel_crash_recovery.py`, 5 100 → 10 300 ms (R1).
+   - 17 parallel estimates were below that floor and were raised. Among them, `host_profile` went from 43 000 to
+     215 400 ms; R1 added `test_t8_review_p01_wrapped_paths.py` (6 260 → 8 300 ms), found by the full dataset.
+   - One serial estimate was below the floor: `test_kernel_crash_recovery.py`, 5 100 → 10 300 ms (R1).
+   - Total parallel table changes against `819ae93d`: 18 raised and 13 lowered. That is the 17 above, plus one wheel
+     suite raised by the wheel rule (`test_t9_benchmark_scratch.py` 3 146 → 4 800 ms), plus 13 wheel suites
+     lowered by removing the multiplier (step 2). No entry was added or removed.
    - Estimates above their reference were left as they are. They are hosted windows-2022 values, and local
      timings are no evidence that hosted runs are faster.
 2. **Wheel prefix multiplier removed (R1).**
@@ -72,6 +77,8 @@ of 2 s. Every test file the gate schedules has a reference measurement.
    - The closure plan's 3B commands (main checkout,
      `docs/superpowers/plans/2026-12-20-sp4-final-closure.md`) were updated to `0..6`, `/7` and `--partition-count 7`.
    - macOS stays at two partitions.
+4. **Pinned test discovery (R2, `pyproject.toml`).** `python_files = ["test_*.py"]`, so pytest, the gate and the
+   calibration oracle agree on which files are test modules. The collected cases are unchanged (5 383).
 
 ### Schedule prediction
 
@@ -119,9 +126,17 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
   files onto a shard that holds a large file accurately estimated, which is the mechanism behind the R0
   six-partition prediction. A future recalibration must re-run the schedule prediction, not only the oracle.
 - **A new test file needs measuring before it is scheduled.** The oracle fails until its reference entry is added.
+  This holds for files matched by the pinned `python_files` patterns. Widening the patterns changes the oracle's
+  discovery in the same step, and removing the pin makes the oracle refuse to run.
 
 ## Sibling sweep
 
+- File discovery (R2): pytest's default also collects `*_test.py`. The repository now pins `python_files`. The
+  calibration oracle, the wheel-fixture discovery and the synthetic one-case-per-file inventory all discover files
+  through `scheduled_test_files`, which reads that pin. No `*_test.py` file exists: collection is 5 383 cases
+  before and after the pin, which is the 5 381 cases of `819ae93d` plus the two new oracle tests.
+- Shard allocation (R2): the wheel contract now asserts that every inventory file is allocated exactly once,
+  before it checks scheduling properties.
 - Parallel estimates (`_HEAVY_FILE_COST_MS` and the default per-case cost): all 263 files were compared through
   `_estimated_file_cost_ms` with the reference case counts.
 - Serial estimates (`_SERIAL_FILE_COST_MS` and the default serial cost): every file with serial cases was compared
@@ -149,15 +164,15 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
 | # | Lens | Status |
 |---|---|---|
 | 1 | Crash between two durable steps | not applicable: scheduling data and CI topology; no durable state |
-| 2 | Restore, rollback and migration rewind state | not applicable: no stored state; rollback is a revert of four files |
+| 2 | Restore, rollback and migration rewind state | not applicable: no stored state; rollback is a revert of five files |
 | 3 | Old binaries, old data, version fences | holds: worker receipts carry their partition count; aggregate rejects a count mismatch |
 | 4 | Every path to the same invariant | fixed here: parallel table, default per-case cost, serial table, default serial cost, wheel suites, unpartitioned and partitioned plans; the oracle reads the effective estimate functions |
 | 5 | Concurrency, shutdown and cutoffs | fixed here: references measured with four shards concurrent, as the gate runs them; budget and per-test deadlines unchanged |
 | 6 | Authority, identity and scope | not applicable: no identity or authority surface |
-| 7 | Fail closed at limits and on the unknown | fixed here: a test file without a reference entry fails the oracle; an estimate without local evidence keeps its hosted value; the d_m2 floor is stated, not assumed safe |
+| 7 | Fail closed at limits and on the unknown | fixed here: a collectable test file without a reference entry fails the oracle, and unpinned pytest discovery is refused; an estimate without local evidence keeps its hosted value; the d_m2 floor is stated, not assumed safe |
 | 8 | What actually left, and to whom | not applicable: nothing is sent; CI artifacts gain one partition upload |
 | 9 | The world outside the daemon | holds, with residual risk: hosted windows-2022 and macOS timings are unmeasured |
-| 10 | Evidence and oracles | fixed here: the full-dataset oracle and an independent wheel-prefix rule, each with mutation probes (see Verification) |
+| 10 | Evidence and oracles | fixed here: the full-dataset oracle, pinned-discovery test, independent wheel-prefix rule and allocation conservation, each with mutation probes (see Verification) |
 | 11 | The document agrees with itself | fixed here: tolerance stated in the invariant; over-estimation risk and the bias stated as observations; plan, workflow contract comment and gate comments name seven partitions and the removed multiplier |
 
 ## Response to Codex R1
@@ -167,6 +182,14 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
 | P2-01: the oracle protects only the 16 raised entries (lowering `d_m2` to 43 000 ms passed) | Every scheduling estimate covered by calibration stays consistent with its trusted reference measurement | Fixed. `REFERENCE_CALIBRATION` holds all 263 files with provenance, parallel and serial times and case counts. `test_shard_cost_estimates_cover_the_reference_measurements` checks `_estimated_file_cost_ms` and `_estimated_serial_cost_ms` with `REFERENCE_TOLERANCE_MS = 2_000`, and requires the reference file set to equal the test files on disk (deleted, renamed and new files). In-test mutations: `host_profile` or `d_m2` at 43 000 ms, either entry deleted, and serial crash-recovery back at 5 100 ms are all rejected. The dataset also found two further low estimates, fixed above. |
 | P2-02: the wheel multiplier satisfies a synthetic-inventory contract that can diverge from execution | A scheduling contract that protects the gate must evaluate a representative inventory | Fixed by removing the multiplier, not by tuning it. Two wheel shards were a consequence of estimates, not an operational requirement: the documented rule is the minimal prefix. The contract states that rule independently (not via `_wheel_shard_count`) and checks it, with load balance, overflow, I/O stagger and top-2 non-wheel spread, on the synthetic and the reference inventories. The top-2 wheel spread applies when the prefix has two or more shards. |
 | P3-01: the fix note overstated the guarantees | The documented guarantee matches the measurement policy and the evidence | Fixed. The invariant names the 2 s tolerance. The note separates estimates from observed durations, records that over-estimation can stack files onto a heavy shard, and states the prediction bias as an observation on three partitions. |
+
+## Response to Codex R2
+
+| Finding | Invariant | Response |
+|---|---|---|
+| P2-01: `*_test.py` files bypass calibration | Every test file eligible for gate scheduling has a reference calibration entry | Fixed. `pyproject.toml` pins `python_files = ["test_*.py"]` (verified in a scratch project: unpinned pytest collects `b_test.py`, pinned it does not). `scheduled_test_file_patterns()` reads the pin and refuses an unpinned config. `scheduled_test_files()` drives the calibration oracle, the wheel-fixture discovery and the synthetic inventory. New test `test_calibration_discovery_follows_the_pinned_pytest_file_patterns`: suffix files are found when the patterns include them, excluded under the pin, and an unpinned config is refused. Adjacent variants: a rename to the suffix form is not collected under the pin; a suffix-named wheel suite is excluded both from collection and from wheel discovery; nested directories are covered by `rglob`; a future discovery change goes through the same pin. |
+| P3-01: the wheel contract accepts an incomplete allocation | The shard plan assigns every scheduled file exactly once | Fixed. `Counter` of the flattened allocation must equal the inventory's file set, on both inventories, before scheduling properties are checked. Mutation: `shard_files` dropping `test_t9_benchmark_scratch.py` (4 800 ms, under the 5 000 ms imbalance) now fails. The same equality also rejects duplicates and drop-plus-duplicate swaps. |
+| P3-02: unreconciled counts in the note | Reported counts reproduce from the baseline and dataset | Fixed. Floor violations (17 parallel, 1 serial) are separated from total table changes (18 raised, 13 lowered). The 930 parallel cases are reconciled as 926 passed plus 4 skipped. The new-file guarantee is stated relative to the pinned patterns. |
 
 Adjacent variants named by Codex, and where they stand:
 - Covered by the oracle: deleted or renamed entries, default-cost fallback, mixed serial/parallel files, and a new expensive suite (it must be measured first).
@@ -185,7 +208,7 @@ Adjacent variants named by Codex, and where they stand:
 
 ## Verification
 
-- `tests/architecture`: 398 passed, 4 skipped on 3.14 and 3.11.
+- `tests/architecture`: 399 passed, 4 skipped on 3.14 and 3.11. Full collection: 5 383 cases on both.
 - `ruff check src tests scripts`: clean.
 - `mypy` with `--platform` win32, linux and darwin (684 files): clean.
 - lint-imports: 2 kept, 0 broken.
@@ -195,6 +218,7 @@ Adjacent variants named by Codex, and where they stand:
   |---|---|
   | Parent `819ae93d` weights | the calibration oracle |
   | `_wheel_shard_count` always using every shard | the wheel contract |
+  | `shard_files` dropping a 4 800 ms wheel suite | the wheel contract (R2) |
   | Serial crash-recovery back at 5 100 ms | the calibration oracle |
 
 - 3B at the resealed commit follows the Codex review.
