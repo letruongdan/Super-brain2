@@ -198,10 +198,23 @@ def _exited_identity() -> review_profile.ProcessIdentity:
 
 
 def _exited_pair() -> tuple[review_profile.ProcessIdentity, review_profile.ProcessIdentity]:
-    """Two real, exited processes created in order: a well-formed parent/child pair for a faked attempt."""
-    first = _exited_identity()
-    second = _exited_identity()
-    assert first.started_at < second.started_at
+    """Two real processes created in order and both alive while captured (distinct PIDs), then drained."""
+    import subprocess
+
+    from tests.support.inc2_native_owner import process_started_at_for_pid
+
+    argv = [sys.executable, "-c", "import sys; sys.stdin.read()"]
+    procs: list[subprocess.Popen[bytes]] = []
+    try:
+        for _ in range(2):
+            procs.append(subprocess.Popen(argv, stdin=subprocess.PIPE))
+        first, second = (
+            review_profile.ProcessIdentity(pid=p.pid, started_at=process_started_at_for_pid(p.pid)) for p in procs
+        )
+    finally:
+        for proc in procs:
+            proc.communicate(input=b"", timeout=10)
+    assert first.pid != second.pid and first.started_at < second.started_at
     return first, second
 
 
@@ -431,3 +444,81 @@ def test_host_deadline_probes_retry_only_when_nothing_was_created(
                 assert dl_probe.passed is True, (label, case, dl_probe.detail_code)
             else:
                 assert (dl_probe.passed, dl_probe.detail_code) == (False, expected_detail), (label, case)
+
+
+_P = review_profile.ProcessIdentity(5001, "2026-12-20T00:00:01.000000Z")
+_C = review_profile.ProcessIdentity(5002, "2026-12-20T00:00:02.000000Z")
+_FOREIGN = review_profile.ProcessIdentity(5003, "2026-12-20T00:00:03.000000Z")
+
+
+@pytest.mark.parametrize(
+    ("label", "result", "recorded", "survivor", "expected"),
+    [
+        (
+            "runner_cleanup_failed",
+            _dl_result(cleanup_passed=False, identities=(_P, _C)),
+            (_P, _C),
+            None,
+            "process_tree_survived",
+        ),
+        (
+            "runner_uncontained",
+            _dl_result(contained=False, identities=(_P, _C)),
+            (_P, _C),
+            None,
+            "process_tree_survived",
+        ),
+        ("missing_ids", _dl_result(identities=(_P, _C)), (), None, "missing_fixture_tree_identities"),
+        ("survivor_fully_resumed", _dl_result(identities=(_P, _C)), (_P, _C), _C, "process_tree_survived"),
+        ("survivor_partly_resumed", _dl_result(fully=False, identities=(_P,)), (_P, _C), _C, "process_tree_survived"),
+        ("survivor_never_resumed", _dl_result(resumed=False, identities=(_P,)), (_P, _C), _C, "process_tree_survived"),
+        (
+            "survivor_foreign",
+            _dl_result(fully=False, identities=(_P,)),
+            (_P, _FOREIGN),
+            _FOREIGN,
+            "process_tree_survived",
+        ),
+        ("unenforced", _dl_result(timed_out=False, identities=(_P, _C)), (_P, _C), None, "deadline_not_enforced"),
+        (
+            "foreign_partly_resumed",
+            _dl_result(fully=False, identities=(_P,)),
+            (_P, _FOREIGN),
+            None,
+            "fixture_tree_identity_mismatch",
+        ),
+        ("own_partly_resumed", _dl_result(fully=False, identities=(_P, _C)), (_P, _C), None, "deadline_before_resume"),
+        ("pass", _dl_result(identities=(_P, _C)), (_P, _C), None, "ok_win32_job_resumed_contained_n2"),
+    ],
+)
+def test_fixture_deadline_verdict_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    label: str,
+    result: review_profile.BoundedProcessRunResult,
+    recorded: tuple[review_profile.ProcessIdentity, ...],
+    survivor: review_profile.ProcessIdentity | None,
+    expected: str,
+) -> None:
+    """G2 R4: one decision sequence; a recorded survivor keeps its detail whatever the resume state or provenance."""
+    if label == "runner_uncontained":
+        result = replace(
+            result,
+            cleanup_observation=review_profile.ProcessTreeExitObservation(
+                passed=False, detail_code="process_tree_survived"
+            ),
+        )
+
+    def fake_observe(
+        identities: tuple[review_profile.ProcessIdentity, ...], *, timeout_s: float
+    ) -> review_profile.ProcessTreeExitObservation:
+        del timeout_s
+        unique = tuple(dict.fromkeys(identities))
+        if survivor is not None and survivor in unique:
+            return review_profile.ProcessTreeExitObservation(
+                passed=False, detail_code="process_tree_survived", observed_identities=unique
+            )
+        return review_profile.ProcessTreeExitObservation(passed=True, detail_code="ok", observed_identities=unique)
+
+    monkeypatch.setattr(probe_o9_hosts, "observe_process_tree_exit", fake_observe)
+    ok, detail = probe_o9_hosts._fixture_deadline_verdict(result, recorded)
+    assert (ok, detail) == (expected.startswith("ok_"), expected), label

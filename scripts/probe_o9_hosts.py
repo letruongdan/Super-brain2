@@ -554,6 +554,32 @@ def _fixture_tree_belongs_to_run(recorded: tuple[ProcessIdentity, ...], run_resu
     )
 
 
+def _fixture_deadline_verdict(
+    run_result: BoundedProcessRunResult, recorded: tuple[ProcessIdentity, ...]
+) -> tuple[bool, str]:
+    """The fixture deadline verdict as one decision sequence, strongest evidence first.
+
+    1. A containment or cleanup failure the run itself reported keeps its own detail.
+    2. Without two recorded identities there is no tree to judge.
+    3. Any survivor among the run's and the recorded identities keeps its detail, whatever the resume state.
+    4. An unenforced deadline; 5. foreign evidence; 6. a target not resumed in full; then the pass.
+    """
+    if not run_result.containment_established or not run_result.cleanup_observation.passed:
+        return _evaluate_deadline_cleanup(run_result)
+    if len(recorded) != 2:
+        return False, "missing_fixture_tree_identities"
+    obs = observe_process_tree_exit((*run_result.observed_identities, *recorded), timeout_s=0.5)
+    if not obs.passed:
+        return False, obs.detail_code
+    if run_result.timed_out is not True or run_result.exit_code is not None:
+        return False, "deadline_not_enforced"
+    if not _fixture_tree_belongs_to_run(recorded, run_result):
+        return False, "fixture_tree_identity_mismatch"
+    if not (run_result.process_resumed and run_result.process_fully_resumed):
+        return False, "deadline_before_resume"
+    return True, f"ok_win32_job_resumed_contained_n{len(obs.observed_identities)}"
+
+
 # A deadline run whose target never got running proves nothing about cleanup. The fixture retries with a longer
 # deadline; a real host retries only when nothing was created (provably never ran), at the same short deadline.
 _FIXTURE_DEADLINE_LADDER_S: tuple[float, ...] = (1.0, 5.0, 20.0)
@@ -893,18 +919,7 @@ def _probe_fixture(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt
                     break  # foreign evidence is conclusive whatever the resume state
                 if not _deadline_target_not_ready(dl_res, identities_ready=ids_state == "valid", side_effect_free=True):
                     break
-        if not dl_res.containment_established or not dl_res.cleanup_observation.passed:
-            # a known containment or cleanup failure keeps its own detail, whatever the identity evidence
-            deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res)
-        elif len(recorded_tree) != 2:
-            deadline_ok, deadline_detail = False, "missing_fixture_tree_identities"
-        else:
-            deadline_ok, deadline_detail = _evaluate_deadline_cleanup(dl_res, extra_identities=recorded_tree)
-            # A survivor among the recorded identities keeps its cleanup detail; otherwise foreign evidence is reported.
-            if not _fixture_tree_belongs_to_run(recorded_tree, dl_res) and (
-                deadline_ok or deadline_detail == "deadline_before_resume"
-            ):
-                deadline_ok, deadline_detail = False, "fixture_tree_identity_mismatch"
+        deadline_ok, deadline_detail = _fixture_deadline_verdict(dl_res, recorded_tree)
         checkout_after = _tree_snapshot(write_decoy.parent)
         exec_ok = rc == 0 and not timed_out
         adv_exec_ok = adv_rc == 0 and not adv_to

@@ -5,7 +5,8 @@ Revision history:
 - R0 `c8fa90aa`.
 - R1 `2180044c`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r1-review.md`.
 - R2 `af2f1322`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r2-review.md`.
-- R3: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r3-review.md`.
+- R3 `f2358be8`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r3-review.md`.
+- R4: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r4-review.md`.
 
 Owner decision (2026-12-20): direction 1, "Ok". The probe separates "not ready" from "failed" and retries with a
 bounded ladder of deadlines (1, 5, 20 s). The 300 s budget and every per-test deadline are unchanged.
@@ -53,7 +54,8 @@ is inconclusive and may be retried, within a bound, but only if retrying cannot 
   Both recorded processes must be members of that attempt's own job, and the parent must predate its child. The
   file read must be the very file inspected. Identity evidence counts as absent only when the pinned inspection
   proves it absent.
-- A known containment or cleanup failure keeps its own detail, whatever the identity evidence is.
+- A known containment or cleanup failure keeps its own detail, whatever the identity evidence is. So does a survivor
+  among the recorded identities, whatever the resume state or provenance.
 
 Every other outcome is conclusive and never retried: a cleanup failure, a spawn failure, missing containment, an
 early exit, an unenforced deadline, or present but unreadable, invalid, uninspectable or foreign identities.
@@ -86,9 +88,16 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
      - in the retry loop, before the retry decision, so valid but foreign evidence is conclusive whatever the
        resume state (R3, F1);
      - in the verdict, where foreign evidence is reported as `fixture_tree_identity_mismatch`.
-   - Verdict order (R3, F3): a containment or cleanup failure reported by the run comes first and keeps its own
-     detail. Then missing identities. Then the cleanup evaluation over the recorded identities, where a survivor
-     keeps `process_tree_survived`. Provenance comes last.
+   - The fixture verdict is one decision sequence, `_fixture_deadline_verdict(result, recorded)` (R3, F3; R4, F1):
+     1. a containment or cleanup failure the run reported keeps its own detail;
+     2. fewer than two recorded identities: `missing_fixture_tree_identities`;
+     3. any survivor among the run's and the recorded identities keeps its detail, observed before any resume or
+        provenance verdict;
+     4. an unenforced deadline: `deadline_not_enforced`;
+     5. foreign evidence: `fixture_tree_identity_mismatch`;
+     6. not resumed in full: `deadline_before_resume`;
+     7. otherwise, the pass.
+   - Real hosts keep `_evaluate_deadline_cleanup`, which the fixture no longer uses.
    - `_load_fixture_tree_identities_with_state` returns `missing`, `valid`, `invalid` or `unsafe`. Only `missing`
      comes from `PinnedScratchDir.inspect_regular_child_identity` proving absence. A pin or read failure is `unsafe`.
      So is a verified read whose physical identity differs from the inspected one, which means the file was
@@ -105,7 +114,9 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
      budget.
    - Only the runner test sits in the host-profile file, for its fixtures; it takes under 0.1 s.
    - Gate weight for the new file: 34 720 ms, exactly 1.4× its standalone maximum. That maximum is 24 800 ms, the
-     summed call time of its 6 cases at R3 (3.11, 24.74 s). The factor is recorded in `scripts/gate.py` and in
+     largest summed call time measured, at R3 (3.11, 24.74 s). At R4 the file has 17 cases (6 functions, one
+     parametrized 11 ways) and measured 22.91 s (3.11) and 21.36 s (3.14). The maximum is kept, so nothing is
+     lowered. The factor is recorded in `scripts/gate.py` and in
      `REFERENCE_CALIBRATION`.
 6. **Calibration refresh.**
    - The 3B run at `b5338901` measured 28 files above their `819ae93d` reference by more than 2 s, run-to-run
@@ -198,9 +209,16 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
 The extra blank line at the end of the archived R1 review is left as is: archived reviews are verbatim apart from
 stripped trailing whitespace.
 
+## Response to Codex R4 (Request changes)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| R4-F1 (P2): partial resume bypassed the recorded-survivor check | A survivor identified by fixture evidence keeps its cleanup detail regardless of resume state | Fixed. Following the reviewer's advice, the verdict is consolidated into `_fixture_deadline_verdict`, one ordered sequence; survivors are observed before any resume or provenance verdict. `test_fixture_deadline_verdict_precedence` covers 11 combinations: runner cleanup failed or uncontained, missing identities, a survivor when fully, partly or never resumed, a foreign survivor, unenforced, foreign partly resumed, own partly resumed, and pass. Mutation "resume verdict before survivors" fails 5 cases. |
+| R4-F2 (P3): recovery pair depended on PID allocation | A positive recovery oracle deterministically meets every identity constraint | Fixed. `_exited_pair()` keeps both processes alive, blocked on stdin, while it captures their identities. That guarantees distinct PIDs. It then drains both with a bounded `communicate`, and asserts distinct PIDs and strictly ordered timestamps. |
+
 ## Verification
 
-- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test. R3 mutations: no provenance check before the retry decision, no physical-identity continuity, missing identities masking a cleanup failure, and `<=` timestamp ordering each fail at least one G2 test.
+- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test. R3 mutations: no provenance check before the retry decision, no physical-identity continuity, missing identities masking a cleanup failure, and `<=` timestamp ordering each fail at least one G2 test. R4 mutation: checking the resume state before survivors fails 5 precedence cases.
 - Per-file reverts:
   - `_process_tree.py` reverted: the `deadline_before_spawn` test fails, and so does the fixture-retry test (with
     `spawn_failed`, the 3.11 form).
