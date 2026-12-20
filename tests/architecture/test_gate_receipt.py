@@ -2514,11 +2514,31 @@ def scheduled_test_file_patterns(pyproject: Path | None = None) -> list[str]:
     patterns = options.get("python_files")
     if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p for p in patterns):
         raise AssertionError(f"{path}: [tool.pytest.ini_options] python_files must be pinned to a non-empty list")
+    if options.get("testpaths") != ["tests"]:
+        testpaths = options.get("testpaths")
+        raise AssertionError(f"{path}: scheduled discovery assumes testpaths == ['tests'], got {testpaths}")
     return list(patterns)
 
 
+def _is_linked_directory(path: Path) -> bool:
+    """A symlink, or on Windows any reparse point (junctions included), that pytest would traverse and rglob not."""
+    if path.is_symlink():
+        return True
+    attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
 def scheduled_test_files(tests_root: Path, patterns: Sequence[str] | None = None) -> list[Path]:
-    """Every file under ``tests_root`` pytest collects as a test module, sorted and without duplicates."""
+    """Every file under ``tests_root`` pytest collects as a test module, sorted and without duplicates.
+
+    Linked directories are refused: pytest follows them while ``rglob`` does not, so a suite behind one would be
+    collected and scheduled without being calibrated.
+    """
+    linked = [tests_root] if _is_linked_directory(tests_root) else []
+    for dirpath, dirnames, _ in os.walk(tests_root, followlinks=False):
+        linked.extend(Path(dirpath, name) for name in dirnames if _is_linked_directory(Path(dirpath, name)))
+    if linked:
+        raise AssertionError(f"linked directories in the scheduled test tree: {sorted(map(str, linked))}")
     found = {path for pattern in (patterns or scheduled_test_file_patterns()) for path in tests_root.rglob(pattern)}
     return sorted(found)
 

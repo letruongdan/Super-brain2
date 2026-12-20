@@ -8,7 +8,8 @@ Owner decisions (2026-12-20): "Hiệu chỉnh trọng số" (recalibrate weights
 Revision history:
 - R0 `fadafa49`.
 - R1 `28cca137`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r1-review.md`.
-- R2: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md`.
+- R2 `a8143af9`, answering `docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md`.
+- R3: this revision, answering `docs/reviews/2026-12-20-sp4-g1-codex-r3-review.md`.
 
 ## Finding
 
@@ -47,6 +48,8 @@ Every scheduling cost estimate, as the gate actually computes it (heavy table or
 table or default), stays at or above the trusted reference measurement of its file, minus a stated noise tolerance
 of 2 s. Every file pytest collects as a test module has a reference measurement. Collection is pinned by
 `python_files = ["test_*.py"]` in `pyproject.toml`, and the oracle discovers files through that same setting.
+The scheduled test tree contains no linked directory (symlink or junction), which pytest would follow and the
+oracle's walk would not.
 
 ## Fix
 
@@ -191,6 +194,12 @@ So it ran about 10–15 s high. This rests on three completed partitions and is 
 | P3-01: the wheel contract accepts an incomplete allocation | The shard plan assigns every scheduled file exactly once | Fixed. `Counter` of the flattened allocation must equal the inventory's file set, on both inventories, before scheduling properties are checked. Mutation: `shard_files` dropping `test_t9_benchmark_scratch.py` (4 800 ms, under the 5 000 ms imbalance) now fails. The same equality also rejects duplicates and drop-plus-duplicate swaps. |
 | P3-02: unreconciled counts in the note | Reported counts reproduce from the baseline and dataset | Fixed. Floor violations (17 parallel, 1 serial) are separated from total table changes (18 raised, 13 lowered). The 930 parallel cases are reconciled as 926 passed plus 4 skipped. The new-file guarantee is stated relative to the pinned patterns. |
 
+## Response to Codex R3 (Approve with findings)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| P3-01: directory symlinks can bypass calibration discovery | Every test module collected for scheduling is represented in the calibration inventory | Fixed by refusing the link instead of traversing it, which avoids cycles. `scheduled_test_files()` walks the tree with `os.walk(followlinks=False)` and raises on any directory that is a symlink or, on Windows, any reparse point (junctions included), the root among them. `scheduled_test_file_patterns()` also requires `testpaths == ["tests"]`, the single root the helper walks. New test `test_calibration_discovery_refuses_a_linked_directory` creates a junction on Windows (no privilege needed) or a symlink on POSIX to a suite holding `test_expensive.py`, and the discovery is refused. The real tree has no linked directory: the oracle passes. Adjacent variants: nested links (every level is walked), multiple aliases (each is a link, refused), extra `testpaths` roots (refused by the pin check), and custom collection plugins (none installed or registered in `tests/conftest.py`, per Codex R3 §3; a plugin that adds modules outside filename discovery stays a stated limit). |
+
 Adjacent variants named by Codex, and where they stand:
 - Covered by the oracle: deleted or renamed entries, default-cost fallback, mixed serial/parallel files, and a new expensive suite (it must be measured first).
 - Covered by the oracle only once it is in the dataset: a future failed-fast measurement. The oracle rejects it if it lowers an estimate below the reference.
@@ -208,7 +217,7 @@ Adjacent variants named by Codex, and where they stand:
 
 ## Verification
 
-- `tests/architecture`: 399 passed, 4 skipped on 3.14 and 3.11. Full collection: 5 383 cases on both.
+- `tests/architecture`: 400 passed, 4 skipped on 3.14 and 3.11. Full collection: 5 383 cases on both.
 - `ruff check src tests scripts`: clean.
 - `mypy` with `--platform` win32, linux and darwin (684 files): clean.
 - lint-imports: 2 kept, 0 broken.
