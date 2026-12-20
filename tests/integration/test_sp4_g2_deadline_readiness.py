@@ -198,23 +198,37 @@ def _exited_identity() -> review_profile.ProcessIdentity:
 
 
 def _exited_pair() -> tuple[review_profile.ProcessIdentity, review_profile.ProcessIdentity]:
-    """Two real processes created in order and both alive while captured (distinct PIDs), then drained."""
+    """Two real processes, both alive while captured (distinct PIDs), the second created strictly later; then reaped."""
     import subprocess
+    import time
 
     from tests.support.inc2_native_owner import process_started_at_for_pid
 
     argv = [sys.executable, "-c", "import sys; sys.stdin.read()"]
     procs: list[subprocess.Popen[bytes]] = []
+
+    def spawn() -> review_profile.ProcessIdentity:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE)
+        procs.append(proc)
+        return review_profile.ProcessIdentity(pid=proc.pid, started_at=process_started_at_for_pid(proc.pid))
+
     try:
-        for _ in range(2):
-            procs.append(subprocess.Popen(argv, stdin=subprocess.PIPE))
-        first, second = (
-            review_profile.ProcessIdentity(pid=p.pid, started_at=process_started_at_for_pid(p.pid)) for p in procs
-        )
+        first = spawn()
+        for _ in range(5):  # bounded: a later creation time is the norm; a same-tick twin is replaced
+            second = spawn()
+            if second.started_at > first.started_at:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("no strictly later creation time in 5 spawns")
     finally:
-        for proc in procs:
-            proc.communicate(input=b"", timeout=10)
-    assert first.pid != second.pid and first.started_at < second.started_at
+        for proc in procs:  # every process is reaped, even when another one misbehaves
+            try:
+                proc.communicate(input=b"", timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+    assert first.pid != second.pid
     return first, second
 
 
@@ -449,6 +463,7 @@ def test_host_deadline_probes_retry_only_when_nothing_was_created(
 _P = review_profile.ProcessIdentity(5001, "2026-12-20T00:00:01.000000Z")
 _C = review_profile.ProcessIdentity(5002, "2026-12-20T00:00:02.000000Z")
 _FOREIGN = review_profile.ProcessIdentity(5003, "2026-12-20T00:00:03.000000Z")
+_LAUNCHER = review_profile.ProcessIdentity(5000, "2026-12-20T00:00:00.500000Z")  # observed root, never recorded
 
 
 @pytest.mark.parametrize(
@@ -462,10 +477,24 @@ _FOREIGN = review_profile.ProcessIdentity(5003, "2026-12-20T00:00:03.000000Z")
             "process_tree_survived",
         ),
         (
-            "runner_uncontained",
+            "runner_uncontained_and_failed",
             _dl_result(contained=False, identities=(_P, _C)),
             (_P, _C),
             None,
+            "process_tree_survived",
+        ),
+        (
+            "runner_uncontained_cleanup_passed",
+            _dl_result(contained=False, identities=(_P, _C)),
+            (_P, _C),
+            None,
+            "job_containment_unavailable",
+        ),
+        (
+            "survivor_runner_only",
+            _dl_result(identities=(_LAUNCHER, _P, _C)),
+            (_P, _C),
+            _LAUNCHER,
             "process_tree_survived",
         ),
         ("missing_ids", _dl_result(identities=(_P, _C)), (), None, "missing_fixture_tree_identities"),
@@ -500,7 +529,7 @@ def test_fixture_deadline_verdict_precedence(
     expected: str,
 ) -> None:
     """G2 R4: one decision sequence; a recorded survivor keeps its detail whatever the resume state or provenance."""
-    if label == "runner_uncontained":
+    if label == "runner_uncontained_and_failed":
         result = replace(
             result,
             cleanup_observation=review_profile.ProcessTreeExitObservation(

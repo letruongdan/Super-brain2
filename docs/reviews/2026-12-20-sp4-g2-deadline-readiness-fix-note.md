@@ -6,7 +6,8 @@ Revision history:
 - R1 `2180044c`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r1-review.md`.
 - R2 `af2f1322`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r2-review.md`.
 - R3 `f2358be8`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r3-review.md`.
-- R4: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r4-review.md`.
+- R4 `68b392e1`, answering `docs/reviews/2026-12-20-sp4-g2-codex-r4-review.md`.
+- R5: this revision, answering `docs/reviews/2026-12-20-sp4-g2-codex-r5-review.md` (Approve with findings, 3 P3).
 
 Owner decision (2026-12-20): direction 1, "Ok". The probe separates "not ready" from "failed" and retries with a
 bounded ladder of deadlines (1, 5, 20 s). The 300 s budget and every per-test deadline are unchanged.
@@ -114,8 +115,8 @@ early exit, an unenforced deadline, or present but unreadable, invalid, uninspec
      budget.
    - Only the runner test sits in the host-profile file, for its fixtures; it takes under 0.1 s.
    - Gate weight for the new file: 34 720 ms, exactly 1.4× its standalone maximum. That maximum is 24 800 ms, the
-     largest summed call time measured, at R3 (3.11, 24.74 s). At R4 the file has 17 cases (6 functions, one
-     parametrized 11 ways) and measured 22.91 s (3.11) and 21.36 s (3.14). The maximum is kept, so nothing is
+     largest summed call time measured, at R3 (3.11, 24.74 s). At R5 the file has 19 cases (6 functions, one
+     parametrized 13 ways); at R4 it had 17 and and measured 22.91 s (3.11) and 21.36 s (3.14). The maximum is kept, so nothing is
      lowered. The factor is recorded in `scripts/gate.py` and in
      `REFERENCE_CALIBRATION`.
 6. **Calibration refresh.**
@@ -213,12 +214,20 @@ stripped trailing whitespace.
 
 | Finding | Invariant | Response |
 |---|---|---|
-| R4-F1 (P2): partial resume bypassed the recorded-survivor check | A survivor identified by fixture evidence keeps its cleanup detail regardless of resume state | Fixed. Following the reviewer's advice, the verdict is consolidated into `_fixture_deadline_verdict`, one ordered sequence; survivors are observed before any resume or provenance verdict. `test_fixture_deadline_verdict_precedence` covers 11 combinations: runner cleanup failed or uncontained, missing identities, a survivor when fully, partly or never resumed, a foreign survivor, unenforced, foreign partly resumed, own partly resumed, and pass. Mutation "resume verdict before survivors" fails 5 cases. |
+| R4-F1 (P2): partial resume bypassed the recorded-survivor check | A survivor identified by fixture evidence keeps its cleanup detail regardless of resume state | Fixed. Following the reviewer's advice, the verdict is consolidated into `_fixture_deadline_verdict`, one ordered sequence; survivors are observed before any resume or provenance verdict. `test_fixture_deadline_verdict_precedence` covers 11 combinations: runner cleanup failed or uncontained, missing identities, a survivor when fully, partly or never resumed, a foreign survivor, unenforced, foreign partly resumed, own partly resumed, and pass. Mutation "resume verdict before survivors" fails 4 precedence cases (and the bounded-retry test). |
 | R4-F2 (P3): recovery pair depended on PID allocation | A positive recovery oracle deterministically meets every identity constraint | Fixed. `_exited_pair()` keeps both processes alive, blocked on stdin, while it captures their identities. That guarantees distinct PIDs. It then drains both with a bounded `communicate`, and asserts distinct PIDs and strictly ordered timestamps. |
+
+## Response to Codex R5 (Approve with findings)
+
+| Finding | Invariant | Response |
+|---|---|---|
+| R5-F1 (P3): the uncontained precedence case did not exercise containment alone | Each independent rejection reason has an oracle that detects removal of its guard | Fixed. `runner_uncontained_cleanup_passed` keeps a passing cleanup and expects `job_containment_unavailable`; the combined case is renamed `runner_uncontained_and_failed`. Also added `survivor_runner_only`: a launcher that is observed but never recorded survives. That covers the reviewer's "observe only recorded identities" mutation. Mutations "drop the containment guard" and "observe recorded only" each fail one precedence case. |
+| R5-F2 (P3): the pair helper could abandon cleanup after one timeout | Every subprocess a test helper creates gets bounded cleanup, even when another fails to exit | Fixed. Each process is reaped separately: `communicate(timeout=10)`, and on timeout `kill` then `wait(timeout=10)`. Strict ordering is now guaranteed by construction: the second process is respawned, at most 5 times, until its creation time is strictly later. Distinct PIDs come from both being alive at capture. |
+| R5-F3 (P3): mutation count not reproducible | Verification claims name a reproducible mutation and its observed failures | Fixed. Moving the resume guard before the survivor observation fails 4 precedence cases: survivor partly resumed, survivor never resumed, survivor foreign, and foreign partly resumed. My run also failed the bounded-retry test, which is the fifth failure I had counted. The text now says so. |
 
 ## Verification
 
-- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test. R3 mutations: no provenance check before the retry decision, no physical-identity continuity, missing identities masking a cleanup failure, and `<=` timestamp ordering each fail at least one G2 test. R4 mutation: checking the resume state before survivors fails 5 precedence cases.
+- RED (R0): with the probe at `b5338901`, all four probe tests failed. R1 mutations: host partial-resume retry, no parent binding, and retrying unreadable identities each fail at least one G2 test. R2 mutations: hosts retry a not-resumed process, parent-only binding, no parent-before-child ordering, unsafe treated as missing, and registering only the final file each fail at least one G2 test. R3 mutations: no provenance check before the retry decision, no physical-identity continuity, missing identities masking a cleanup failure, and `<=` timestamp ordering each fail at least one G2 test. R4 mutation: checking the resume state before survivors fails 4 precedence cases and the bounded-retry test. R5 mutations: dropping the containment guard from the verdict, and observing only the recorded identities, each fail one precedence case.
 - Per-file reverts:
   - `_process_tree.py` reverted: the `deadline_before_spawn` test fails, and so does the fixture-retry test (with
     `spawn_failed`, the 3.11 form).
