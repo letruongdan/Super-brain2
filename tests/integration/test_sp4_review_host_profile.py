@@ -15131,3 +15131,30 @@ def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() 
         verdict_bad = _verdict(_make_deadline_probe(bad_code, opaque_valid=opaque_valid))
         assert verdict_bad.state is ReviewProfileState.UNSUPPORTED
         assert verdict_bad.reason == "probe_failed"
+
+
+def test_probe_import_snapshot_holds_a_fresh_default_pyc_for_every_tracked_source() -> None:
+    """The in-process probe snapshot must never record a missing or stale default-level cache for a tracked source.
+
+    Otherwise any later import in this session (in-process, in a test subprocess, or in a parallel shard) writes or
+    rewrites that cache and every probe check after it fails as "appeared" or "changed" tampering.
+    """
+    import importlib.util
+
+    bad: list[str] = []
+    for src in sorted(probe_o9_hosts._PRE_IMPORT_SHAS):
+        pyc = Path(importlib.util.cache_from_source(str(src)))
+        state = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc)
+        if state in (None, "__ABSENT__", "__UNSAFE__"):
+            bad.append(f"{src.name}: {state}")
+            continue
+        header = pyc.read_bytes()[:16]
+        if int.from_bytes(header[4:8], "little") & 1:
+            continue  # hash-based pyc: Python revalidates by source hash, never by rewrite race
+        st = src.stat()
+        if (int.from_bytes(header[8:12], "little"), int.from_bytes(header[12:16], "little")) != (
+            int(st.st_mtime) & 0xFFFFFFFF,
+            st.st_size & 0xFFFFFFFF,
+        ):
+            bad.append(f"{src.name}: stale")
+    assert not bad, f"{len(bad)} tracked sources lack a fresh pre-import pyc, e.g. {bad[:5]}"
