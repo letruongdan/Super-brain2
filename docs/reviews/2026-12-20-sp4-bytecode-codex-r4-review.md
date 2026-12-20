@@ -1,6 +1,6 @@
 # Round 4 independent review
 
-**Verdict: Request changes.**  
+**Verdict: Request changes.**
 Reviewed `70096f01..c30738f9`, including the Round 4 diff, all three previous reviews and the fix note. Applied all 11 review lenses.
 
 **Findings — 0 P1, 1 P2, 2 P3.**

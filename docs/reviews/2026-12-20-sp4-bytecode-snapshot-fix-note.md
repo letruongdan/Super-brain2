@@ -27,22 +27,25 @@ copies (R3-F3).
 
 - Scope: test sessions run at optimization level 0 (pytest under `-O` strips every `assert`). `precompile_tracked_sources`
   raises before touching the lock or any file when `sys.flags.optimize` is set, so no cooperating session or child
-  writes level-1/2 caches; those stay `__ABSENT__` in the snapshot and absent on disk.
+  creates level-1/2 caches; one that is initially absent stays `__ABSENT__` in the snapshot and absent on disk (an
+  existing one is handled in the next bullets but one).
 - Targets per source (`cache_targets`): the local level-0 `__pycache__` cache (what `python -I`/`-E` children write,
   ignoring `PYTHONPYCACHEPREFIX`) and the `cache_from_source` level-0 cache (which follows the prefix).
 - Existing optimization-level caches (`existing_optimized_caches`): nothing in scope creates level-1/2 caches, but the
   probe validates every existing candidate, so an existing stale or corrupt one is rewritten at its own level.
-- Freshness (`is_fresh`): magic, flags 0, source mtime and size, and a body consumed entirely by one code object (the
-  probe's `bio.tell()` rule; the importer alone would accept trailing bytes). It is
+- Freshness (`is_fresh`, conservative importer readiness plus structural payload validity, not semantic equality with
+  the source; see the guarantee boundary): magic, flags 0, source mtime and size, and a body consumed entirely by one
+  code object (the probe's `bio.tell()` rule; the importer alone would accept trailing bytes). It is
   stricter than the importer (flags must be 0): a cache the importer would accept but `is_fresh` rejects is rewritten
   once, before any snapshot. A truncated or corrupt body is rewritten rather than left for a later import to trip on.
   Writes use `PycInvalidationMode.TIMESTAMP`, also under `SOURCE_DATE_EPOCH`. A fresh cache is never rewritten.
 - Lock: `src/superbrain/__pycache__/.precompile.lock` (ignored directory: one lock per tree whatever `TEMP` is),
   non-blocking attempts retried only on contention errnos (`EACCES`, `EAGAIN`/`EWOULDBLOCK`, `EDEADLK`) until one
   120 s deadline on every OS, then `RuntimeError`; any other locking error propagates at once.
-- Fail closed on order: when a probe loaded from the same tree is already imported and some target still needs a
-  write, the helper raises instead of voiding that probe's snapshot (an explicit plugin that imports the probe before
-  conftest is refused, not silently broken). Only a caller that re-captures the snapshot passes
+- Fail closed on order (R5): whenever a probe loaded from the same tree is already imported, the helper raises before
+  taking the lock, whether or not anything is left to write, because that snapshot predates preparation and a cache
+  may already have been written in between (an explicit plugin that imports the probe before conftest is refused,
+  not silently broken). Only a caller that re-captures the snapshot passes
   `voids_live_probe_snapshot=True` (the positive twin below).
 - Entry points: `tests/conftest.py` calls it at import; the only module importing the probe imports
   `tests.support.pyc_ready` first, so it holds without the root conftest.
@@ -94,7 +97,10 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 - Same-second source edit with a different size: size is part of the check.
 - Processes of one run that start the helper together (collect step and shards): serialized by the per-tree lock;
   the later ones find every target fresh and write nothing. Python 3.11 and 3.14 caches carry distinct tags.
-- Order: a probe imported before the helper finishes on the same tree makes the helper refuse to write (fail closed).
+- Order: a same-tree probe already imported when the helper is called makes it refuse outright (fail closed), even
+  with every cache fresh. Legitimate calls: conftest (before any test module) and `pyc_ready` (imported just before
+  the probe, once per interpreter); the gate tests that call `pytest.main` twice run in a subprocess that never loads
+  the probe.
 - Other probe snapshots (`_PRE_IMPORT_SHAS`, `_IMPORTED_CODE_SHAS`): sources, which no test edits in place.
 - Other in-process importers of the probe: only `test_sp4_review_host_profile.py` (grep `from scripts import
   probe_o9_hosts`). Product code imports `_doctor_sp2_eval`, not the probe.
@@ -158,6 +164,13 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 | R4-F1 (P2) importer-valid caches from other compile settings fail the probe's code comparison | Excluded explicitly (Codex's second option): guarantee boundary paragraph above; product guard preserved and unchanged |
 | R4-F2 (P3) positive twin accepts any non-empty pin map | Fixed: the pin map must hold `cli/main.py` and its cache with current digests; omission mutation FAIL |
 | R4-F3 (P3) sweep still claims concurrent independent sessions; twin description stale | Fixed: sweep limited to one run's cooperating processes; twin description synced |
+
+## Codex R5 findings
+
+| Finding | Response |
+|---|---|
+| R5-F1 (P2) an early probe snapshot can already be void when nothing is left to write | Fixed by a simpler contract: refuse whenever a same-tree probe is loaded, unless the caller re-captures; new test `test_bytecode_preparation_refuses_once_the_probe_is_loaded_even_with_nothing_left_to_write` (all caches fresh, still refused) |
+| R5-F2 (P3) wording promises probe acceptance; absent-optimized statement unqualified | Fixed: `is_fresh` docstring and fix note describe conservative importer readiness and structural validity; absent statement limited to initially absent caches. Archived R4 review trailing whitespace stripped |
 
 ## Reviewer request
 

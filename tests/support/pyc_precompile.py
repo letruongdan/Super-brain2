@@ -52,9 +52,10 @@ def existing_optimized_caches(src: Path) -> list[tuple[Path, int]]:
 
 
 def is_fresh(src: Path, pyc: Path) -> bool:
-    """True when ``pyc`` is a timestamp cache both the importer and the probe accept for ``src`` as is: magic, flags 0,
-    source mtime and size, and a body consumed entirely by one code object (the probe rejects trailing bytes). Stricter
-    than the importer (flags must be 0), so a cache it would accept is at worst rewritten once before any snapshot."""
+    """Conservative importer readiness plus structural payload validity: magic, flags 0, source mtime and size, and a
+    body consumed entirely by one code object (the probe's ``bio.tell()`` rule). Stricter than the importer (flags must
+    be 0), so a cache it would accept is at worst rewritten once before any snapshot. It does not prove the code equals
+    the source: a cache compiled under other settings still fails the probe's own code comparison, by design."""
     try:
         data = pyc.read_bytes()
         st = src.stat()
@@ -100,11 +101,16 @@ def _acquire(lock_fd: int) -> None:
 def precompile_tracked_sources(root: Path = ROOT, *, voids_live_probe_snapshot: bool = False) -> None:
     """Write every missing or stale level-0 target under a per-tree lock; fresh caches are never rewritten.
 
-    Refuses to write while a probe loaded from ``root`` is imported, since that would void its snapshot, unless the
-    caller says it will re-capture the snapshot (``voids_live_probe_snapshot``).
+    Refuses whenever a probe loaded from ``root`` is already imported: its snapshot predates this preparation and may
+    already be void (a cache written in between), whether or not anything is left to write. Only a caller that
+    re-captures the snapshot afterwards passes ``voids_live_probe_snapshot``.
     """
     if sys.flags.optimize:
         raise RuntimeError("test sessions must run at optimization level 0 (unset PYTHONOPTIMIZE, drop -O)")
+    probe_file = getattr(sys.modules.get(PROBE_MODULE), "__file__", None)
+    if isinstance(probe_file, str) and not voids_live_probe_snapshot:
+        if Path(probe_file).resolve().is_relative_to(root.resolve()):
+            raise RuntimeError(f"{PROBE_MODULE} was imported before bytecode preparation; its snapshot may be void")
     lock_dir = root / "src" / "superbrain" / "__pycache__"
     lock_dir.mkdir(parents=True, exist_ok=True)
     with open(lock_dir / ".precompile.lock", "a+b") as lock:  # ignored dir: per tree, independent of TEMP
@@ -116,10 +122,6 @@ def precompile_tracked_sources(root: Path = ROOT, *, voids_live_probe_snapshot: 
             for pyc, opt in [*((t, 0) for t in cache_targets(src)), *existing_optimized_caches(src)]
             if not is_fresh(src, pyc)
         ]
-        probe_file = getattr(sys.modules.get(PROBE_MODULE), "__file__", None)
-        if stale and isinstance(probe_file, str) and not voids_live_probe_snapshot:
-            if Path(probe_file).resolve().is_relative_to(root.resolve()):
-                raise RuntimeError(f"{PROBE_MODULE} was imported before its caches were complete; its snapshot is void")
         for src, pyc, opt in stale:
             py_compile.compile(
                 str(src),

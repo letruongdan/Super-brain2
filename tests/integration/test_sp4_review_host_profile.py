@@ -15197,6 +15197,18 @@ def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_uncha
     assert not bad, f"{len(bad)} level-0 caches unsafe for the snapshot, e.g. {bad[:5]}"
 
 
+def test_bytecode_preparation_refuses_once_the_probe_is_loaded_even_with_nothing_left_to_write() -> None:
+    """The probe is loaded in this process and every tracked cache is already fresh (the session prepared them): the
+    helper must still refuse, because a cache written between the probe's snapshot and this call would go unnoticed.
+    """
+    from tests.support.pyc_precompile import cache_targets, is_fresh, precompile_tracked_sources, tracked_sources
+
+    assert "scripts.probe_o9_hosts" in sys.modules
+    assert all(is_fresh(src, pyc) for src in tracked_sources() for pyc in cache_targets(src))
+    with pytest.raises(RuntimeError, match="imported before bytecode preparation"):
+        precompile_tracked_sources()
+
+
 def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot(tmp_path: Path) -> None:
     """Real late imports in one child on a copy of the tree carrying this session's caches minus the ``composition``
     and ``cli`` packages'. Negative twin: a late ``composition`` import writes a cache that was missing at the snapshot
