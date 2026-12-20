@@ -9325,18 +9325,18 @@ def test_s2_r11_f2_preimport_bytecode_and_pinning(
     monkeypatch.setattr(subprocess, "call", lambda *a, **kw: 0)
     monkeypatch.setattr(probe_o9_hosts, "_IMPORTED_CODE_SHAS", fresh_shas)
 
-    # 2. Stale/tampered .pyc header at mod.__spec__.cached must fail closed
-    cached_pyc_str = getattr(getattr(review_profile, "__spec__", None), "cached", None)
-    if isinstance(cached_pyc_str, str) and cached_pyc_str:
-        cached_pyc = Path(cached_pyc_str)
-        if cached_pyc.exists():
-            orig_pyc_bytes = cached_pyc.read_bytes()
-            try:
-                cached_pyc.write_bytes(b"\x00\x00\x00\x00" + orig_pyc_bytes[4:])
-                with pytest.raises(RuntimeError, match="bytecode|pyc|stale|cached"):
-                    probe_o9_hosts._git_build_digest(repo_root)
-            finally:
-                cached_pyc.write_bytes(orig_pyc_bytes)
+    # 2. Stale/tampered .pyc header at mod.__spec__.cached must fail closed. The tampered cache is a private copy the
+    # spec points at: the shared tree cache stays untouched, so no other session's probe snapshot sees a change.
+    rp_spec = review_profile.__spec__
+    assert rp_spec is not None and isinstance(rp_spec.cached, str)
+    shared_pyc = rp_spec.cached
+    tampered_pyc = tmp_path / "tampered" / Path(shared_pyc).name
+    tampered_pyc.parent.mkdir()
+    tampered_pyc.write_bytes(b"\x00\x00\x00\x00" + Path(shared_pyc).read_bytes()[4:])
+    monkeypatch.setattr(rp_spec, "cached", str(tampered_pyc))
+    with pytest.raises(RuntimeError, match="stale bytecode magic"):
+        probe_o9_hosts._git_build_digest(repo_root)
+    monkeypatch.setattr(rp_spec, "cached", shared_pyc)
 
     # 3. main() holds read-only FILE_SHARE_READ locks on loaded_paths while probes execute (on win32)
     if hasattr(sys, "getwindowsversion"):
@@ -15138,11 +15138,13 @@ def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() 
 
 def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_unchanged() -> None:
     """The probe's import snapshot covers every tracked source and records, for each level-0 cache a later interpreter
-    could write (local and ``cache_from_source``), a digest of a cache the importer's own checks accept as is and that
+    could write (local and ``cache_from_source``) and each optimization-level cache that exists, a digest of a cache
+    the importer's own checks accept as is, whose payload is exactly one code object (as the probe requires), and that
     is byte-identical now, so no later import can make one appear or change. Paths and checks are derived here,
     independently of ``tests/support/pyc_precompile.py``.
     """
     import importlib.util
+    import io
     import marshal
     import types
 
@@ -15156,8 +15158,19 @@ def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_uncha
     bad: list[str] = []
     checked = 0
     for src in sorted(expected):
-        local = src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc"
-        for pyc in {local, Path(importlib.util.cache_from_source(str(src)))}:
+        required = {
+            src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc",
+            Path(importlib.util.cache_from_source(str(src))),
+        }
+        optimized = {
+            path
+            for opt in (1, 2)
+            for path in (
+                src.parent / "__pycache__" / f"{src.stem}.{tag}.opt-{opt}.pyc",
+                Path(importlib.util.cache_from_source(str(src), optimization=opt)),
+            )
+        }
+        for pyc in sorted(required | {o for o in optimized if o.exists()}):
             checked += 1
             recorded = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc)
             if not (isinstance(recorded, str) and recorded.startswith("sha256:")):
@@ -15172,8 +15185,9 @@ def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_uncha
                     importer._validate_hash_pyc(data, importlib.util.source_hash(src_bytes), src.name, {})
                 else:
                     importer._validate_timestamp_pyc(data, int(st.st_mtime), st.st_size, src.name, {})  # as get_code
-                if not isinstance(marshal.loads(data[16:]), types.CodeType):
-                    raise ImportError("not a code object")
+                body = io.BytesIO(data[16:])
+                if not isinstance(marshal.load(body), types.CodeType) or body.tell() != len(data) - 16:
+                    raise ImportError("payload is not exactly one code object")
             except (ImportError, EOFError, ValueError, TypeError) as exc:
                 bad.append(f"{pyc.name}: importer rejects: {exc}")
                 continue
@@ -15185,16 +15199,18 @@ def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_uncha
 
 def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot(tmp_path: Path) -> None:
     """Real late imports in one child on a copy of the tree carrying this session's caches minus the ``composition``
-    package's. Negative twin: the probe rejects, as appeared, the cache a late import writes when it was missing at the
-    snapshot (the defect). Positive twin: after ``precompile_tracked_sources`` completes the copy and the snapshot is
-    re-captured, a late import passes and pins a non-empty set.
+    and ``cli`` packages'. Negative twin: a late ``composition`` import writes a cache that was missing at the snapshot
+    and the probe rejects it as appeared (the defect). Positive twin: ``cli/main``'s cache is absent, the helper
+    creates it importer-fresh, the snapshot is re-captured, and the late ``cli.main`` import passes, leaves that cache
+    byte-identical and pins a non-empty set; with a no-op helper it would be absent at the snapshot and be rejected.
     """
     import shutil
 
     src_repo = Path(probe_o9_hosts.__file__).resolve().parents[1]
     repo = tmp_path / "copy"
     shutil.copytree(src_repo / "src" / "superbrain", repo / "src" / "superbrain")
-    shutil.rmtree(repo / "src" / "superbrain" / "composition" / "__pycache__")
+    for pkg in ("composition", "cli"):
+        shutil.rmtree(repo / "src" / "superbrain" / pkg / "__pycache__")
     (repo / "scripts").mkdir()
     for name in ("__init__.py", "probe_o9_hosts.py"):  # the probe's own cache is written before its snapshot
         shutil.copy2(src_repo / "scripts" / name, repo / "scripts" / name)
@@ -15216,9 +15232,14 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
             "        return f'RAISED {exc}'",
             "    return 'OK' if pins else 'EMPTY'",
             "print('NEG', late_import_then_check('superbrain.composition.doctor_probes_sp2'))",
+            "main_src = repo / 'src' / 'superbrain' / 'cli' / 'main.py'",
+            "main_pyc = main_src.parent / '__pycache__' / f'main.{sys.implementation.cache_tag}.pyc'",
+            "print('ABSENT', not main_pyc.exists())",
             "helper.precompile_tracked_sources(repo, voids_live_probe_snapshot=True)",
+            "print('FRESH', helper.is_fresh(main_src, main_pyc))",
             "p._PRE_IMPORT_SHAS, p._PRE_IMPORT_PYC_SHAS = p._capture_pre_import_shas(allow_preexisting=True)",
             "print('POS', late_import_then_check('superbrain.cli.main'))",
+            "print('UNCHANGED', p._PRE_IMPORT_PYC_SHAS.get(main_pyc) == p.digest_bytes(main_pyc.read_bytes()))",
         ]
     )
     drop = ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONOPTIMIZE")
@@ -15234,6 +15255,10 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
         check=False,
     )
     lines = proc.stdout.splitlines()
-    assert proc.returncode == 0 and len(lines) == 2, f"child failed:\n{proc.stdout}\n{proc.stderr}"
-    assert lines[0].startswith("NEG RAISED unexpected bytecode cache appeared post-import"), lines[0]
-    assert lines[1] == "POS OK", lines[1]
+    assert proc.returncode == 0 and len(lines) == 5, f"child failed:\n{proc.stdout}\n{proc.stderr}"
+    neg_prefix = "NEG RAISED unexpected bytecode cache appeared post-import: "
+    assert lines[0].startswith(neg_prefix), lines[0]
+    tag = sys.implementation.cache_tag
+    late_caches = {f"{m}.{tag}.pyc" for m in ("__init__", "_doctor_sp2_eval", "doctor_probes_sp2")}
+    assert lines[0][len(neg_prefix) :] in late_caches, lines[0]
+    assert lines[1:] == ["ABSENT True", "FRESH True", "POS OK", "UNCHANGED True"], lines

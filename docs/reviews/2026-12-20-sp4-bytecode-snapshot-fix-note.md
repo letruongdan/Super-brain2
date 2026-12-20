@@ -14,7 +14,14 @@ shard) makes the next probe check (`_check_pyc_pre_import_safety`) report tamper
 without caches (CI, the gate's temp copy). The same class explains the Windows host_profile group G5 of CI run
 49292823871. The probe's CLI path (`__main__`) keeps bytecode writing off and was never affected; the probe is unchanged.
 
-## Fix (round 3, after Codex R1 and R2)
+## Fix (round 4, after Codex R1-R3)
+
+Scope (narrowed in round 4 after three rounds in this area, as the review lens and Codex R3 recommend): one run per
+tree at a time, where a run is one pytest invocation or one gate run with its parallel shards, at optimization level 0.
+Another run started concurrently on the same tree (optimized or not, with or without an early probe-importing plugin),
+like a source edited mid-run, is outside the guarantee. The gate copies the project to its own temp tree per run and CI
+checks out a fresh tree, so both are inside the scope. Within a run, test-owned cache mutation is moved to private
+copies (R3-F3).
 
 `tests/support/pyc_precompile.py`:
 
@@ -23,12 +30,16 @@ without caches (CI, the gate's temp copy). The same class explains the Windows h
   writes level-1/2 caches; those stay `__ABSENT__` in the snapshot and absent on disk.
 - Targets per source (`cache_targets`): the local level-0 `__pycache__` cache (what `python -I`/`-E` children write,
   ignoring `PYTHONPYCACHEPREFIX`) and the `cache_from_source` level-0 cache (which follows the prefix).
-- Freshness (`is_fresh`): magic, flags 0, source mtime and size, and a body that unmarshals to one code object. It is
+- Existing optimization-level caches (`existing_optimized_caches`): nothing in scope creates level-1/2 caches, but the
+  probe validates every existing candidate, so an existing stale or corrupt one is rewritten at its own level.
+- Freshness (`is_fresh`): magic, flags 0, source mtime and size, and a body consumed entirely by one code object (the
+  probe's `bio.tell()` rule; the importer alone would accept trailing bytes). It is
   stricter than the importer (flags must be 0): a cache the importer would accept but `is_fresh` rejects is rewritten
   once, before any snapshot. A truncated or corrupt body is rewritten rather than left for a later import to trip on.
   Writes use `PycInvalidationMode.TIMESTAMP`, also under `SOURCE_DATE_EPOCH`. A fresh cache is never rewritten.
 - Lock: `src/superbrain/__pycache__/.precompile.lock` (ignored directory: one lock per tree whatever `TEMP` is),
-  non-blocking attempts until one 120 s deadline on every OS, then `RuntimeError`.
+  non-blocking attempts retried only on contention errnos (`EACCES`, `EAGAIN`/`EWOULDBLOCK`, `EDEADLK`) until one
+  120 s deadline on every OS, then `RuntimeError`; any other locking error propagates at once.
 - Fail closed on order: when a probe loaded from the same tree is already imported and some target still needs a
   write, the helper raises instead of voiding that probe's snapshot (an explicit plugin that imports the probe before
   conftest is refused, not silently broken). Only a caller that re-captures the snapshot passes
@@ -119,6 +130,16 @@ importer-valid, before the snapshot is taken, and nothing that could void a live
 | R2-F3 (P2) oracle shares `cache_targets`/`is_fresh`, passes on empty targets | Fixed: paths derived in the test, importer's own validators, checked-count assertion; empty-targets and always-fresh mutations now FAIL |
 | R2-F4 (P2) child check inside `assert`; positive twin cache state assumed | Fixed: no `assert` on the checked path, `PYTHONOPTIMIZE` dropped, explicit precondition output; positive twin runs the helper on the copy before re-capturing |
 | R2-F5 (P3) explicit plugin importing the probe first | Fixed as fail closed: helper refuses to write while a probe from the same tree is loaded |
+
+## Codex R3 findings
+
+| Finding | Response |
+|---|---|
+| R3-F1 (P1) an optimized concurrent session with an early probe-importing plugin writes an opt cache before refusal | Scope narrowed (Codex's option): one run per tree at a time; concurrent runs on one tree are out of scope like mid-run source edits. Within a run every process is level 0 (refused otherwise, children inherit) |
+| R3-F2 (P2) positive twin passes with a no-op repair | Fixed: `cli` caches also removed; the child proves `cli/main` cache absent before repair, importer-fresh after, unchanged after the late import, and checks the negative's cache filename. No-op repair mutation: FAIL (`ABSENT True, FRESH False, POS RAISED`) |
+| R3-F3 (P2) `test_s2_r11_f2_*` overwrites the shared `review_profile` cache | Fixed: the tampered cache is a private copy that `__spec__.cached` points at (monkeypatched); the shared cache is never written. Sweep: every other `py_compile`/`write_bytes` on a cache in tests targets `tmp_path` |
+| R3-F4 (P2) existing stale opt caches; trailing payload bytes | Fixed: existing level-1/2 caches validated and rewritten at their level; full-consumption rule in helper and oracle. Planted junk-suffixed level-0 and stale opt-1 caches: repaired (PASS); with both checks removed: oracle FAIL |
+| R3-F5 (P3) permanent lock errors consume the deadline | Fixed: only contention errnos are retried |
 
 ## Reviewer request
 
