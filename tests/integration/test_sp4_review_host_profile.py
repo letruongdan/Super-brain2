@@ -15136,31 +15136,58 @@ def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() 
         assert verdict_bad.reason == "probe_failed"
 
 
-def test_probe_import_snapshot_holds_every_tracked_cache_fresh_and_unchanged() -> None:
-    """The probe's import snapshot covers every tracked source, and holds each cache a later interpreter could write
-    as present, importer-fresh and byte-identical to the file now, so no later import can make one appear or change.
+def test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_unchanged() -> None:
+    """The probe's import snapshot covers every tracked source and records, for each level-0 cache a later interpreter
+    could write (local and ``cache_from_source``), a digest of a cache the importer's own checks accept as is and that
+    is byte-identical now, so no later import can make one appear or change. Paths and checks are derived here,
+    independently of ``tests/support/pyc_precompile.py``.
     """
-    from tests.support.pyc_precompile import ROOT, cache_targets, is_fresh, tracked_sources
+    import importlib.util
+    import marshal
+    import types
 
-    expected = {p.resolve() for p in tracked_sources(ROOT)}
+    importer = cast(Any, importlib.import_module("importlib._bootstrap_external"))
+    assert sys.flags.optimize == 0
+    probe_file = Path(probe_o9_hosts.__file__).resolve()
+    repo = probe_file.parents[1]
+    expected = {p.resolve() for p in (repo / "src" / "superbrain").rglob("*.py")} | {probe_file}
     assert len(expected) > 100 and set(probe_o9_hosts._PRE_IMPORT_SHAS) == expected
+    tag = sys.implementation.cache_tag
     bad: list[str] = []
+    checked = 0
     for src in sorted(expected):
-        for pyc, _opt in cache_targets(src):
+        local = src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc"
+        for pyc in {local, Path(importlib.util.cache_from_source(str(src)))}:
+            checked += 1
             recorded = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc)
             if not (isinstance(recorded, str) and recorded.startswith("sha256:")):
                 bad.append(f"{pyc.name}: {recorded}")
-            elif not is_fresh(src, pyc):
-                bad.append(f"{pyc.name}: not importer-fresh")
-            elif digest_bytes(pyc.read_bytes()) != recorded:
+                continue
+            data = pyc.read_bytes()
+            src_bytes = src.read_bytes()
+            st = src.stat()
+            try:
+                flags = importer._classify_pyc(data, src.name, {})
+                if flags & 1:
+                    importer._validate_hash_pyc(data, importlib.util.source_hash(src_bytes), src.name, {})
+                else:
+                    importer._validate_timestamp_pyc(data, int(st.st_mtime), st.st_size, src.name, {})  # as get_code
+                if not isinstance(marshal.loads(data[16:]), types.CodeType):
+                    raise ImportError("not a code object")
+            except (ImportError, EOFError, ValueError, TypeError) as exc:
+                bad.append(f"{pyc.name}: importer rejects: {exc}")
+                continue
+            if digest_bytes(data) != recorded:
                 bad.append(f"{pyc.name}: changed since snapshot")
-    assert not bad, f"{len(bad)} tracked caches unsafe for the snapshot, e.g. {bad[:5]}"
+    assert checked >= len(expected)
+    assert not bad, f"{len(bad)} level-0 caches unsafe for the snapshot, e.g. {bad[:5]}"
 
 
 def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot(tmp_path: Path) -> None:
-    """Real late imports in one child on a copy carrying this session's caches (copied with their sources' mtimes, so
-    importer-fresh) minus the ``composition`` package's: the probe rejects the cache a late import writes when it was
-    missing at the snapshot (the defect), and accepts a late import once every cache was present at the snapshot.
+    """Real late imports in one child on a copy of the tree carrying this session's caches minus the ``composition``
+    package's. Negative twin: the probe rejects, as appeared, the cache a late import writes when it was missing at the
+    snapshot (the defect). Positive twin: after ``precompile_tracked_sources`` completes the copy and the snapshot is
+    re-captured, a late import passes and pins a non-empty set.
     """
     import shutil
 
@@ -15173,26 +15200,32 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
         shutil.copy2(src_repo / "scripts" / name, repo / "scripts" / name)
     child = "\n".join(
         [
-            "import importlib, pathlib, sys",
+            "import importlib, importlib.util, pathlib, sys",
             "repo = pathlib.Path(sys.argv[1])",
+            "spec = importlib.util.spec_from_file_location('pyc_precompile', sys.argv[2])",
+            "helper = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(helper)",
             "from scripts import probe_o9_hosts as p",
             "def late_import_then_check(name):",
-            "    assert name not in sys.modules, f'precondition: {name} already loaded'",
+            "    if name in sys.modules:",
+            "        return f'PRECONDITION {name} already loaded'",
             "    importlib.import_module(name)",
             "    try:",
-            "        assert p._collect_loaded_code_pin_items(repo)",  # the appeared/changed check on every cache
+            "        pins = p._collect_loaded_code_pin_items(repo)",  # the appeared/changed check on every cache
             "    except RuntimeError as exc:",
             "        return f'RAISED {exc}'",
-            "    return 'OK'",
+            "    return 'OK' if pins else 'EMPTY'",
             "print('NEG', late_import_then_check('superbrain.composition.doctor_probes_sp2'))",
+            "helper.precompile_tracked_sources(repo, voids_live_probe_snapshot=True)",
             "p._PRE_IMPORT_SHAS, p._PRE_IMPORT_PYC_SHAS = p._capture_pre_import_shas(allow_preexisting=True)",
             "print('POS', late_import_then_check('superbrain.cli.main'))",
         ]
     )
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    drop = ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONOPTIMIZE")
+    env = {k: v for k, v in os.environ.items() if k not in drop}
     env["PYTHONPATH"] = f"{repo / 'src'}{os.pathsep}{repo}"
     proc = subprocess.run(
-        [sys.executable, "-c", child, str(repo)],
+        [sys.executable, "-c", child, str(repo), str(src_repo / "tests" / "support" / "pyc_precompile.py")],
         cwd=str(repo),
         env=env,
         capture_output=True,
