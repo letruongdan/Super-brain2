@@ -2578,40 +2578,51 @@ def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: 
     for rel_path in configured | set(heavy_cfg):
         assert (repo_root / rel_path).is_file(), f"stale gate shard config entry: {rel_path}"
 
-    # Verify full-repository 4-shard adaptive LPT plan distributes wheel suites onto Shards [0, 1], spreads
-    # top-2 wheel & top-2 non-wheel files, accepts overflow on 0 & 1, staggers IO, and stays within 5_000 ms.
-    all_inventory = [
+    # Verify the full-repository 4-shard adaptive LPT plan on a synthetic one-case-per-file inventory and on the
+    # reference parallel case counts: wheel suites fill exactly the minimal prefix _wheel_shard_count derives from the
+    # estimates (a consequence of measured costs, not a pinned shard count), top-2 wheel and non-wheel files are spread,
+    # shard 0 accepts overflow, I/O is staggered, and loads stay within 5_000 ms.
+    from tests.architecture.test_sp4_remed_e_gate_f19 import reference_parallel_inventory
+
+    one_case_per_file = [
         f"{path.relative_to(repo_root).as_posix()}::test_case" for path in sorted(tests_root.rglob("test_*.py"))
     ]
-    four_groups = gate.shard_files(all_inventory, 4)
-    assert len(four_groups) == 4 and all(four_groups)
-    wheel_shard_indices = [idx for idx, g in enumerate(four_groups) if configured & set(g)]
-    assert wheel_shard_indices == [0, 1], wheel_shard_indices
-    assert set(four_groups[0]) - configured, "shard 0 must accept non-wheel overflow on full 4-shard LPT plan"
-    assert set(four_groups[1]) - configured, "shard 1 must accept non-wheel overflow on full 4-shard LPT plan"
-    ranked_wheel = sorted(
-        ((rel_path, heavy_cfg.get(rel_path, 0)) for rel_path in configured),
-        key=lambda item: (-item[1], item[0]),
-    )
-    top_two_wheel = {rel_path for rel_path, _cost in ranked_wheel[:2]}
-    ranked_non_wheel = sorted(
-        ((rel_path, cost) for rel_path, cost in heavy_cfg.items() if rel_path not in configured),
-        key=lambda item: (-item[1], item[0]),
-    )
-    top_two_non_wheel = {rel_path for rel_path, _cost in ranked_non_wheel[:2]}
-    for worker_group in four_groups:
-        assert len(set(worker_group) & top_two_wheel) <= 1, f"top-2 heavy wheel stacked: {worker_group}"
-        assert len(set(worker_group) & top_two_non_wheel) <= 1, f"top-2 heavy non-wheel stacked: {worker_group}"
-    loads = [
-        sum(gate._estimated_file_cost_ms(rel_path, 1) for rel_path in group)
-        + (gate._WHEEL_SETUP_COST_MS if idx in wheel_shard_indices else 0)
-        for idx, group in enumerate(four_groups)
-    ]
-    assert max(loads) - min(loads) <= 5_000, f"4-shard LPT load imbalance > 5_000 ms: loads={loads}"
-    assert four_groups[0][0] in configured, four_groups[0][:3]
-    assert four_groups[1][0].startswith("tests/storage/") and four_groups[1][-1] in configured, four_groups[1]
-    assert not four_groups[2][0].startswith("tests/storage/"), four_groups[2][:3]
-    assert not four_groups[3][0].startswith("tests/storage/"), four_groups[3][:3]
+    for label, inventory in (("one case per file", one_case_per_file), ("reference", reference_parallel_inventory())):
+        counts = Counter(node.split("::", 1)[0] for node in inventory)
+        costs = {rel_path: gate._estimated_file_cost_ms(rel_path, n) for rel_path, n in counts.items()}
+        wheel_total = sum(cost for rel_path, cost in costs.items() if rel_path in configured)
+        # Independent statement of the minimal-prefix rule: wheel suites share one shard while they and the session
+        # wheel setup fit a single shard's fair share, else they take just enough shards to fit it.
+        fair_share = (sum(costs.values()) + gate._WHEEL_SETUP_COST_MS) // 4
+        wheel_need = wheel_total + gate._WHEEL_SETUP_COST_MS
+        prefix = 1 if wheel_need <= fair_share else min(4, len(configured & set(costs)), -(-wheel_need // fair_share))
+        four_groups = gate.shard_files(inventory, 4)
+        assert len(four_groups) == 4 and all(four_groups), label
+        wheel_shard_indices = [idx for idx, g in enumerate(four_groups) if configured & set(g)]
+        assert wheel_shard_indices == list(range(prefix)), (label, wheel_shard_indices, prefix)
+        assert set(four_groups[0]) - configured, f"{label}: shard 0 must accept non-wheel overflow"
+        ranked_wheel = sorted(((p, costs[p]) for p in configured if p in costs), key=lambda item: (-item[1], item[0]))
+        top_two_wheel = {rel_path for rel_path, _cost in ranked_wheel[:2]}
+        ranked_non_wheel = sorted(
+            ((p, cost) for p, cost in costs.items() if p not in configured), key=lambda item: (-item[1], item[0])
+        )
+        top_two_non_wheel = {rel_path for rel_path, _cost in ranked_non_wheel[:2]}
+        for worker_group in four_groups:
+            if prefix >= 2:  # a one-shard prefix holds every wheel suite by construction
+                assert len(set(worker_group) & top_two_wheel) <= 1, f"{label}: top-2 wheel stacked: {worker_group}"
+            assert len(set(worker_group) & top_two_non_wheel) <= 1, f"{label}: top-2 non-wheel stacked: {worker_group}"
+        loads = [
+            sum(costs[rel_path] for rel_path in group)
+            + (gate._WHEEL_SETUP_COST_MS if idx in wheel_shard_indices else 0)
+            for idx, group in enumerate(four_groups)
+        ]
+        assert max(loads) - min(loads) <= 5_000, f"{label}: 4-shard LPT load imbalance > 5_000 ms: loads={loads}"
+        assert four_groups[0][0] in configured, (label, four_groups[0][:3])
+        assert four_groups[1][0].startswith("tests/storage/"), (label, four_groups[1][:3])
+        if prefix >= 2:
+            assert four_groups[1][-1] in configured, (label, four_groups[1][-3:])
+        assert not four_groups[2][0].startswith("tests/storage/"), (label, four_groups[2][:3])
+        assert not four_groups[3][0].startswith("tests/storage/"), (label, four_groups[3][:3])
     assert gate.shard_files(ALL_SHARD_IDS, 2) == [["t/test_a.py"], ["t/test_b.py"]]
 
 

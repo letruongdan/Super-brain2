@@ -320,34 +320,320 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
     assert [gate.partition_files(mixed, (i, 2), shards=4) for i in range(2)] != mixed_buckets
 
 
-# Per-file wall time (ms, max of Python 3.11 and 3.14, rounded up to 100 ms) measured on 2026-12-20 at 819ae93d on
-# local Windows: the 3B gate JUnit of all six partitions plus a deadline-free rerun of partition 2/6 with its four
-# shards concurrent. Only files measured more than 2 s above their former weight are listed.
-_REFERENCE_MEASURED_MS: dict[str, int] = {
-    "tests/integration/test_sp4_review_host_profile.py": 215400,
-    "tests/architecture/test_gate_receipt.py": 33300,
-    "tests/architecture/test_sp4_remed_e_gate_f19.py": 29100,
-    "tests/integration/test_t9_signal_stop_conversion.py": 21400,
-    "tests/architecture/test_t9_ci_seal.py": 10800,
-    "tests/storage/test_outbox_r10_ack_durability.py": 12000,
-    "tests/architecture/test_t9_ci_checkout_bytes.py": 7500,
-    "tests/architecture/test_remediation_c06_gate_xpass.py": 5300,
-    "tests/adapters/test_durable.py": 6000,
-    "tests/storage/test_remediation_c02_r6_restore_marker.py": 7400,
-    "tests/support/test_bounded_worker.py": 7100,
-    "tests/architecture/test_imports.py": 7100,
-    "tests/storage/test_runtime.py": 18500,
-    "tests/integration/test_kernel_native_receipt_contract.py": 49800,
-    "tests/integration/test_t9_signal_stop_guard.py": 3900,
-    "tests/storage/test_outbox_durability_and_limits.py": 6900,
+
+# Reference calibration (G1, 2026-12-20). Provenance: commit 819ae93d on local Windows, Python 3.11.9 and 3.14.3; the
+# JUnit of the 3B gate run of all six partitions (parallel shards and serial phase), plus a deadline-free rerun of
+# partition 2/6 with its four shards concurrent and its serial node alone (the 3B run timed out there). Each entry is
+# (parallel ms, parallel cases, serial ms, serial cases): the per-file JUnit time summed per phase, the maximum of the
+# two Pythons rounded up to 100 ms, and the collected case counts after split_serial. A file at 0 ms ran under 50 ms.
+REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
+REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
+    "tests/adapters/test_approval_verifiers.py": (1300, 8, 0, 0),
+    "tests/adapters/test_claude_and_codex_capture_adapters.py": (700, 5, 0, 0),
+    "tests/adapters/test_client_profile.py": (2100, 2, 0, 0),
+    "tests/adapters/test_durable.py": (6000, 66, 0, 0),
+    "tests/adapters/test_i3_2_hygiene_regressions.py": (100, 5, 0, 0),
+    "tests/adapters/test_native_hook_config_schema.py": (300, 11, 0, 0),
+    "tests/adapters/test_native_host_payload_capture.py": (600, 3, 0, 0),
+    "tests/adapters/test_paths.py": (100, 21, 0, 0),
+    "tests/adapters/test_permissions.py": (100, 21, 0, 0),
+    "tests/adapters/test_physical_fs_and_no_replace.py": (500, 8, 0, 0),
+    "tests/adapters/test_shared_config_mergers.py": (100, 5, 0, 0),
+    "tests/application/test_bootstrap_and_doctor.py": (7800, 4, 0, 0),
+    "tests/application/test_change_proposal_and_journal.py": (1400, 5, 0, 0),
+    "tests/application/test_continuity_worker_scheduling.py": (30200, 26, 0, 0),
+    "tests/application/test_i3_2_journal_regressions.py": (2700, 3, 0, 0),
+    "tests/application/test_i3_2_rollback_and_schema_regressions.py": (2300, 2, 0, 0),
+    "tests/application/test_i3_3_r3_regressions.py": (700, 2, 0, 0),
+    "tests/application/test_i3_3_review_regressions.py": (3300, 4, 0, 0),
+    "tests/application/test_i3_4_accounting_regressions.py": (900, 1, 0, 0),
+    "tests/application/test_i3_5_bootstrap_doctor_regressions.py": (6300, 3, 0, 0),
+    "tests/application/test_kernel_daemon_worker.py": (2300, 3, 0, 0),
+    "tests/application/test_kernel_deadlines.py": (3200, 29, 0, 0),
+    "tests/application/test_kernel_job_worker.py": (3600, 8, 0, 0),
+    "tests/application/test_kernel_lineage.py": (100, 15, 0, 0),
+    "tests/application/test_kernel_privacy.py": (400, 260, 0, 0),
+    "tests/application/test_kernel_send_attempts.py": (43300, 23, 0, 0),
+    "tests/application/test_operator_service_and_verifiers_r2.py": (1300, 5, 0, 0),
+    "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
+    "tests/application/test_remediation_i2_t4bc.py": (1700, 5, 0, 0),
+    "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
+    "tests/application/test_t8_closure_prequeue.py": (100, 13, 0, 0),
+    "tests/application/test_t8_closure_privacy.py": (1500, 21, 0, 0),
+    "tests/application/test_t8_closure_privacy_r2.py": (1200, 39, 0, 0),
+    "tests/application/test_t8_closure_privacy_r2_gates.py": (200, 7, 0, 0),
+    "tests/application/test_t8_closure_privacy_r3_casefold.py": (100, 8, 0, 0),
+    "tests/application/test_t8_closure_privacy_r4_literals.py": (100, 26, 0, 0),
+    "tests/application/test_t8_closure_privacy_r5_paths.py": (100, 45, 0, 0),
+    "tests/application/test_t8_closure_privacy_r5_shapes.py": (100, 75, 0, 0),
+    "tests/application/test_t8_privacy_performance_equivalence.py": (300, 36, 0, 0),
+    "tests/application/test_t8_review_p01_n01_linear.py": (1700, 32, 0, 0),
+    "tests/application/test_t8_review_p01_n01_r2_edges.py": (1000, 105, 0, 0),
+    "tests/application/test_t8_review_p01_n03_edge_cost.py": (1500, 23, 0, 0),
+    "tests/application/test_t8_review_p01_n03_r2_inner_literals.py": (900, 46, 0, 0),
+    "tests/application/test_t8_review_p01_n04_short_spellings.py": (1600, 52, 0, 0),
+    "tests/application/test_t8_review_p01_r2_edge_globs.py": (8600, 73, 0, 0),
+    "tests/application/test_t8_review_p01_r3_spellings.py": (4300, 72, 0, 0),
+    "tests/application/test_t8_review_p01_r4_oracle_fixes.py": (1300, 13, 0, 0),
+    "tests/application/test_t8_review_p01_wrapped_paths.py": (8300, 64, 0, 0),
+    "tests/application/test_t8_review_p02_r2_rule_discovery.py": (0, 2, 0, 0),
+    "tests/application/test_t8_review_p02_rule_gates.py": (100, 14, 0, 0),
+    "tests/application/test_t8_review_r01_path_enforcement.py": (100, 39, 0, 0),
+    "tests/application/test_t8_review_w01_canonical_reuse.py": (1000, 11, 0, 0),
+    "tests/application/test_t8_review_w01_private_equivalence.py": (1000, 53, 0, 0),
+    "tests/application/test_t8_review_w02_private_large_blocks.py": (1300, 14, 0, 0),
+    "tests/application/test_t9_privacy_non_retention.py": (200, 25, 0, 0),
+    "tests/architecture/test_gate_receipt.py": (33300, 228, 0, 0),
+    "tests/architecture/test_gate_serial_phase.py": (1400, 23, 0, 0),
+    "tests/architecture/test_gate_time_budget.py": (200, 19, 0, 0),
+    "tests/architecture/test_imports.py": (7100, 9, 0, 0),
+    "tests/architecture/test_remediation_c06_gate_xpass.py": (5300, 2, 0, 0),
+    "tests/architecture/test_remediation_c08_gate_environment.py": (200, 21, 0, 0),
+    "tests/architecture/test_remediation_c08_r11_raw_path_admission.py": (1200, 11, 0, 0),
+    "tests/architecture/test_remediation_c08_r13_unavailable_drive.py": (2600, 3, 0, 0),
+    "tests/architecture/test_remediation_c08_r2_real_probe.py": (100, 7, 0, 0),
+    "tests/architecture/test_remediation_c08_r4_preflight_failures.py": (200, 7, 0, 0),
+    "tests/architecture/test_remediation_c08_r6_root_itself.py": (200, 8, 0, 0),
+    "tests/architecture/test_remediation_c08_r8_root_links.py": (200, 3, 0, 0),
+    "tests/architecture/test_remediation_c08_r9_missing_root_linked_parent.py": (200, 2, 0, 0),
+    "tests/architecture/test_remediation_i2_os01.py": (2400, 4, 0, 0),
+    "tests/architecture/test_sp3_skill_contract.py": (100, 1, 0, 0),
+    "tests/architecture/test_sp4_remed_e_gate_f19.py": (29100, 5, 0, 0),
+    "tests/architecture/test_t8_review_w02_canonical_payload_source.py": (4300, 3, 0, 0),
+    "tests/architecture/test_t9_ci_checkout_bytes.py": (7500, 7, 0, 0),
+    "tests/architecture/test_t9_ci_seal.py": (10800, 4, 0, 0),
+    "tests/architecture/test_t9_gate_environment_isolation.py": (300, 13, 0, 0),
+    "tests/architecture/test_t9_gate_job_drain.py": (500, 21, 0, 0),
+    "tests/cli_api/test_i3_5_review_web_regressions.py": (2400, 5, 0, 0),
+    "tests/cli_api/test_loopback_client.py": (1200, 9, 0, 0),
+    "tests/cli_api/test_loopback_frames.py": (400, 16, 0, 0),
+    "tests/cli_api/test_review_web.py": (2700, 3, 0, 0),
+    "tests/cli_api/test_schema_digest_handshake.py": (3600, 18, 0, 0),
+    "tests/cli_api/test_t8_closure_wire.py": (700, 16, 0, 0),
+    "tests/cli_api/test_t9_tcp_latency.py": (1200, 3, 0, 0),
+    "tests/composition/test_client_scope.py": (100, 3, 0, 0),
+    "tests/contract/test_mcp_v2_schema.py": (12100, 9, 0, 0),
+    "tests/core/test_approval_message.py": (100, 18, 0, 0),
+    "tests/core/test_canonical.py": (100, 17, 0, 0),
+    "tests/core/test_faults.py": (1100, 10, 0, 0),
+    "tests/core/test_ids.py": (400, 5, 0, 0),
+    "tests/core/test_t8_closure_normalize.py": (100, 12, 0, 0),
+    "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
+    "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
+    "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
+    "tests/integration/test_apply_backup_mode.py": (199600, 288, 0, 0),
+    "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
+    "tests/integration/test_apply_journal_e2e.py": (3000, 3, 0, 0),
+    "tests/integration/test_capture_ack_and_crash_matrix.py": (50000, 14, 0, 0),
+    "tests/integration/test_capture_mcp_coexistence.py": (3300, 4, 0, 0),
+    "tests/integration/test_capture_mcp_coexistence_r2.py": (5800, 7, 0, 0),
+    "tests/integration/test_cli_init_and_authority.py": (6800, 8, 0, 0),
+    "tests/integration/test_deep_health_one_vocabulary.py": (4100, 7, 0, 0),
+    "tests/integration/test_doctor_cli.py": (99700, 8, 0, 0),
+    "tests/integration/test_doctor_fix.py": (131800, 16, 0, 0),
+    "tests/integration/test_doctor_jobs.py": (21600, 7, 0, 0),
+    "tests/integration/test_doctor_sp2_probes.py": (18200, 6, 4900, 1),
+    "tests/integration/test_handoff_lifecycle_and_takeover.py": (14900, 17, 0, 0),
+    "tests/integration/test_hook_deadline_gap.py": (0, 0, 5800, 5),
+    "tests/integration/test_i2_close_01_canonical_compat.py": (5500, 14, 0, 0),
+    "tests/integration/test_i2_close_01_transport_stdio.py": (4400, 4, 0, 0),
+    "tests/integration/test_i2_close_01_wire_replay.py": (3300, 10, 0, 0),
+    "tests/integration/test_i3_1_review_regressions.py": (6000, 6, 0, 0),
+    "tests/integration/test_i3_2_operator_cli_regressions.py": (1400, 4, 0, 0),
+    "tests/integration/test_i3_4_restore_regressions.py": (3400, 2, 0, 0),
+    "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": (11900, 8, 0, 0),
+    "tests/integration/test_i3_rereview_init_and_accounting.py": (33600, 49, 0, 0),
+    "tests/integration/test_i3_wheel_e2e.py": (49000, 1, 0, 0),
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py": (66600, 25, 34400, 14),
+    "tests/integration/test_i4_f4_f8_remediation.py": (53400, 26, 0, 0),
+    "tests/integration/test_i4_owner_thread_remediation.py": (15000, 30, 0, 0),
+    "tests/integration/test_i4_r10_claim_reconciliation.py": (7000, 4, 0, 0),
+    "tests/integration/test_i4_r3_remediation.py": (53900, 39, 0, 0),
+    "tests/integration/test_i4_r4_remediation.py": (28500, 17, 0, 0),
+    "tests/integration/test_i4_r5_legacy_job_replay.py": (36000, 24, 0, 0),
+    "tests/integration/test_i4_r6_job_payload_holder.py": (20100, 16, 0, 0),
+    "tests/integration/test_i4_r6_maintenance_snapshot.py": (8300, 2, 0, 0),
+    "tests/integration/test_i4_r7_leased_payload_settlement.py": (20000, 20, 0, 0),
+    "tests/integration/test_i4_r7_remediation.py": (2700, 79, 0, 0),
+    "tests/integration/test_i4_r8_blob_verify_transient.py": (9000, 12, 0, 0),
+    "tests/integration/test_i4_r8_doctor_integrity_settle.py": (9000, 9, 0, 0),
+    "tests/integration/test_i4_r9_doctor_payload_fault_classification.py": (15200, 11, 0, 0),
+    "tests/integration/test_i4_rereview_remediation.py": (25800, 23, 0, 0),
+    "tests/integration/test_i4_review_remediation.py": (10000, 7, 0, 0),
+    "tests/integration/test_i4_vanished_entry_walk.py": (1300, 27, 0, 0),
+    "tests/integration/test_kernel_cli.py": (35600, 3, 0, 0),
+    "tests/integration/test_kernel_crash_recovery.py": (90900, 15, 10300, 1),
+    "tests/integration/test_kernel_daemon.py": (34500, 32, 4700, 5),
+    "tests/integration/test_kernel_native_receipt_contract.py": (49800, 37, 0, 0),
+    "tests/integration/test_kernel_performance.py": (5000, 72, 0, 0),
+    "tests/integration/test_kernel_privacy_persistence.py": (8400, 4, 0, 0),
+    "tests/integration/test_kernel_receipts.py": (14000, 12, 0, 0),
+    "tests/integration/test_kernel_serve_signal_lifecycle.py": (2600, 11, 0, 0),
+    "tests/integration/test_kernel_shim.py": (18000, 13, 0, 0),
+    "tests/integration/test_kernel_transport.py": (11300, 12, 1100, 1),
+    "tests/integration/test_layer2_invalidation.py": (4900, 10, 0, 0),
+    "tests/integration/test_layer2_runtime_intents_applied.py": (4500, 4, 0, 0),
+    "tests/integration/test_restore_and_migration_i3.py": (22100, 5, 0, 0),
+    "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),
+    "tests/integration/test_sp2_5_production_wiring.py": (44700, 9, 66500, 4),
+    "tests/integration/test_sp2_continuity_authority_read_errors.py": (8100, 11, 0, 0),
+    "tests/integration/test_sp2_daemon_leased_attempt_retry.py": (11400, 6, 0, 0),
+    "tests/integration/test_sp2_i2_wheel_compat.py": (41600, 2, 0, 0),
+    "tests/integration/test_sp2_store_v7_migration.py": (9800, 4, 0, 0),
+    "tests/integration/test_sp2_store_v7_shape_and_refs.py": (15300, 11, 0, 0),
+    "tests/integration/test_sp3_skill_delivery.py": (5800, 5, 0, 0),
+    "tests/integration/test_sp3_skill_submission.py": (40900, 6, 0, 0),
+    "tests/integration/test_sp3_skill_usage.py": (4900, 6, 0, 0),
+    "tests/integration/test_sp4_m2_rehearsal.py": (20700, 6, 0, 0),
+    "tests/integration/test_sp4_o9_config_store.py": (1300, 24, 0, 0),
+    "tests/integration/test_sp4_remed_a_o9_daemon.py": (24400, 14, 0, 0),
+    "tests/integration/test_sp4_remed_b_review_flow.py": (13800, 7, 0, 0),
+    "tests/integration/test_sp4_remed_c_promotion.py": (11500, 19, 0, 0),
+    "tests/integration/test_sp4_remed_d_m2.py": (227200, 17, 0, 0),
+    "tests/integration/test_sp4_review_admission.py": (46300, 38, 0, 0),
+    "tests/integration/test_sp4_review_commit_restore.py": (22300, 11, 0, 0),
+    "tests/integration/test_sp4_review_host_profile.py": (215400, 149, 0, 0),
+    "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
+    "tests/integration/test_sp4_skill_promotion.py": (62500, 78, 0, 0),
+    "tests/integration/test_sp4_skill_promotion_content_gate.py": (87500, 229, 0, 0),
+    "tests/integration/test_sp4_skill_promotion_content_wrappers.py": (76500, 192, 0, 0),
+    "tests/integration/test_sp4_skill_promotion_defaults.py": (58200, 58, 0, 0),
+    "tests/integration/test_t8_closure_perf_probe.py": (100, 2, 0, 0),
+    "tests/integration/test_t8_closure_perf_probe_r5.py": (100, 10, 0, 0),
+    "tests/integration/test_t8_review_20261112_perf_attribution.py": (100, 3, 0, 0),
+    "tests/integration/test_t8_review_20261112_perf_replay.py": (100, 3, 0, 0),
+    "tests/integration/test_t9_benchmark_scratch.py": (4800, 2, 0, 0),
+    "tests/integration/test_t9_client_sighting.py": (1200, 23, 0, 0),
+    "tests/integration/test_t9_libproc_client_pid.py": (100, 19, 0, 0),
+    "tests/integration/test_t9_linux_scan_budget.py": (100, 1, 0, 0),
+    "tests/integration/test_t9_process_sighting.py": (100, 9, 0, 0),
+    "tests/integration/test_t9_r21_shutdown_wait.py": (700, 2, 0, 0),
+    "tests/integration/test_t9_r22_stop_completion.py": (2300, 7, 0, 0),
+    "tests/integration/test_t9_signal_stop_conversion.py": (21400, 15, 0, 0),
+    "tests/integration/test_t9_signal_stop_guard.py": (3900, 3, 0, 0),
+    "tests/integration/test_t9_socket_readiness.py": (4000, 10, 0, 0),
+    "tests/integration/test_t9_startup_signal_latch.py": (1700, 6, 0, 0),
+    "tests/mcp/test_stdio.py": (800, 6, 0, 0),
+    "tests/storage/test_backup.py": (9100, 54, 0, 0),
+    "tests/storage/test_capture_legacy_gap_replay.py": (8400, 7, 0, 0),
+    "tests/storage/test_cas.py": (5400, 48, 0, 0),
+    "tests/storage/test_cas_gc.py": (800, 14, 0, 0),
+    "tests/storage/test_crash_matrix.py": (21300, 23, 0, 0),
+    "tests/storage/test_doctor_snapshot.py": (16900, 5, 0, 0),
+    "tests/storage/test_dual_store_session_binding.py": (6500, 6, 0, 0),
+    "tests/storage/test_errors.py": (1400, 25, 0, 0),
+    "tests/storage/test_flush_routing.py": (600, 3, 0, 0),
+    "tests/storage/test_handoff_restore_and_epochs.py": (10500, 5, 0, 0),
+    "tests/storage/test_i3_3_authority_regressions.py": (500, 1, 0, 0),
+    "tests/storage/test_i3_4_storage_regressions.py": (2300, 5, 0, 0),
+    "tests/storage/test_kernel_idempotency.py": (5800, 17, 0, 0),
+    "tests/storage/test_kernel_identity.py": (3800, 8, 0, 0),
+    "tests/storage/test_kernel_jobs.py": (3500, 14, 0, 0),
+    "tests/storage/test_kernel_migration.py": (16700, 10, 0, 0),
+    "tests/storage/test_kernel_revocation.py": (30700, 10, 0, 0),
+    "tests/storage/test_kernel_workspaces.py": (5900, 61, 0, 0),
+    "tests/storage/test_kinds.py": (100, 92, 0, 0),
+    "tests/storage/test_layout.py": (300, 31, 0, 0),
+    "tests/storage/test_ledger.py": (7500, 62, 0, 0),
+    "tests/storage/test_migrate.py": (5400, 19, 0, 0),
+    "tests/storage/test_outbox_durability_and_limits.py": (6900, 30, 0, 0),
+    "tests/storage/test_outbox_full_disk_mapping.py": (300, 4, 0, 0),
+    "tests/storage/test_outbox_r10_ack_durability.py": (12000, 19, 0, 0),
+    "tests/storage/test_outbox_r12_findings.py": (2900, 6, 0, 0),
+    "tests/storage/test_outbox_r13_findings.py": (1000, 5, 0, 0),
+    "tests/storage/test_outbox_r8_migration_and_limits.py": (1400, 3, 0, 0),
+    "tests/storage/test_outbox_r9_ack_cursor_bounds.py": (1900, 2, 0, 0),
+    "tests/storage/test_outbox_slot_ownership.py": (4300, 12, 0, 0),
+    "tests/storage/test_policy_accounting.py": (2300, 4, 0, 0),
+    "tests/storage/test_policy_store.py": (3400, 34, 0, 0),
+    "tests/storage/test_reconcile.py": (7700, 10, 0, 0),
+    "tests/storage/test_recovery_grant_and_turn_intent.py": (7000, 5, 0, 0),
+    "tests/storage/test_remediation_c01_r4_reading_leftovers.py": (1500, 6, 0, 0),
+    "tests/storage/test_remediation_c01_r5_policy_wal_reader.py": (1400, 2, 0, 0),
+    "tests/storage/test_remediation_c01_wal_admission.py": (2300, 7, 0, 0),
+    "tests/storage/test_remediation_c02_lost_main_db.py": (2900, 5, 0, 0),
+    "tests/storage/test_remediation_c02_r4_intents_signal.py": (400, 2, 0, 0),
+    "tests/storage/test_remediation_c02_r6_restore_marker.py": (7400, 8, 0, 0),
+    "tests/storage/test_remediation_c02_r7_live_marker.py": (300, 1, 0, 0),
+    "tests/storage/test_remediation_c02_r8_restore_carryover.py": (900, 3, 0, 0),
+    "tests/storage/test_remediation_c03_handler_downgrade.py": (500, 2, 0, 0),
+    "tests/storage/test_remediation_c04_cas_shard_boundary.py": (1000, 8, 0, 0),
+    "tests/storage/test_remediation_c04_r2_cas_siblings.py": (1000, 13, 0, 0),
+    "tests/storage/test_remediation_c04_r5_backup_cas_link.py": (600, 2, 0, 0),
+    "tests/storage/test_remediation_c04_r6_backup_container_perms.py": (900, 13, 0, 0),
+    "tests/storage/test_remediation_c04_r8_backup_files.py": (3800, 20, 0, 0),
+    "tests/storage/test_remediation_c04_r9_imported_backup_ancestors.py": (2600, 8, 0, 0),
+    "tests/storage/test_remediation_c05_r2_resync.py": (1800, 3, 0, 0),
+    "tests/storage/test_remediation_c05_shard_parent_sync.py": (500, 4, 0, 0),
+    "tests/storage/test_remediation_i2_os01.py": (4800, 9, 0, 0),
+    "tests/storage/test_remediation_i2_t3_lineage.py": (11800, 31, 0, 0),
+    "tests/storage/test_remediation_i2_t3_mirror_history.py": (5600, 1, 0, 0),
+    "tests/storage/test_remediation_i2_t4a.py": (1800, 13, 0, 0),
+    "tests/storage/test_remediation_i2_t5.py": (5700, 7, 0, 0),
+    "tests/storage/test_remediation_i2_t5_residual.py": (1500, 3, 0, 0),
+    "tests/storage/test_restore.py": (19900, 24, 0, 0),
+    "tests/storage/test_restore_epoch_and_expiry.py": (6400, 13, 0, 0),
+    "tests/storage/test_retention.py": (1700, 19, 0, 0),
+    "tests/storage/test_runtime.py": (18500, 21, 0, 0),
+    "tests/storage/test_schema.py": (1600, 45, 0, 0),
+    "tests/storage/test_signer_and_layer2_authority.py": (2100, 13, 0, 0),
+    "tests/storage/test_sp2_5_review_gap_ack_retry.py": (1000, 1, 0, 0),
+    "tests/storage/test_sp2_5_review_gap_retry.py": (900, 1, 0, 0),
+    "tests/storage/test_sp2_5_review_slot_owner.py": (200, 1, 0, 0),
+    "tests/storage/test_sp3_skill_restore.py": (145900, 16, 0, 0),
+    "tests/storage/test_swap.py": (1300, 39, 0, 0),
+    "tests/storage/test_t9_checkout_spelling.py": (800, 11, 0, 0),
+    "tests/storage/test_t9_endpoint_casefold.py": (200, 4, 0, 0),
+    "tests/storage/test_t9_reserved_sibling_casefold.py": (1200, 8, 0, 0),
+    "tests/storage/test_writer.py": (3400, 30, 0, 0),
+    "tests/support/test_bounded_worker.py": (7100, 23, 0, 0),
+    "tests/support/test_crash_harness.py": (3200, 9, 0, 0),
+    "tests/support/test_fs.py": (100, 3, 0, 0),
+    "tests/support/test_inc2_process_cleanup.py": (1700, 8, 0, 0),
+    "tests/support/test_init_clone.py": (900, 1, 0, 0),
 }
 
 
-def test_shard_weights_are_not_below_the_reference_measured_wall_time() -> None:
-    """G1 oracle: a weight below a file's measured wall time overloads its shard past the 300 s job budget."""
-    low = {
-        path: (gate._HEAVY_FILE_COST_MS.get(path), measured)
-        for path, measured in _REFERENCE_MEASURED_MS.items()
-        if gate._HEAVY_FILE_COST_MS.get(path, 0) < measured
-    }
-    assert not low, f"shard weights below reference measurements (weight, measured): {low}"
+def reference_parallel_inventory() -> list[str]:
+    """Node IDs with the reference parallel case count per file, for scheduling contracts on a realistic inventory."""
+    return [
+        f"{path}::case_{i}" for path, (_, cases, _, _) in sorted(REFERENCE_CALIBRATION.items()) for i in range(cases)
+    ]
+
+
+def _estimates_below_reference() -> dict[str, tuple[str, int, int]]:
+    low: dict[str, tuple[str, int, int]] = {}
+    for path, (par_ms, par_cases, ser_ms, ser_cases) in REFERENCE_CALIBRATION.items():
+        if par_cases and gate._estimated_file_cost_ms(path, par_cases) < par_ms - REFERENCE_TOLERANCE_MS:
+            low[path] = ("parallel", gate._estimated_file_cost_ms(path, par_cases), par_ms)
+        if ser_cases and gate._estimated_serial_cost_ms(path, ser_cases) < ser_ms - REFERENCE_TOLERANCE_MS:
+            low[path] = ("serial", gate._estimated_serial_cost_ms(path, ser_cases), ser_ms)
+    return low
+
+
+def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pytest.MonkeyPatch) -> None:
+    """G1 oracle: an estimate below a file's measured time overloads its shard past the 300 s job budget.
+
+    Checks the effective estimates (heavy table or default per-case cost, serial table or default), so a lowered,
+    deleted or renamed weight is caught as well as a raised measurement; a test file without a reference entry must be
+    measured before it is scheduled.
+    """
+    on_disk = {p.relative_to(_REPO_ROOT).as_posix() for p in (_REPO_ROOT / "tests").rglob("test_*.py")}
+    assert on_disk == set(REFERENCE_CALIBRATION), (
+        f"measure and add (or remove) reference entries: missing={sorted(on_disk - set(REFERENCE_CALIBRATION))} "
+        f"stale={sorted(set(REFERENCE_CALIBRATION) - on_disk)}"
+    )
+    low = _estimates_below_reference()
+    assert not low, f"cost estimates below reference measurements (phase, estimate, measured): {low}"
+    # Oracle strength: a heavy weight taken from a failed-fast run, or a deleted entry, is rejected.
+    for heavy in ("tests/integration/test_sp4_review_host_profile.py", "tests/integration/test_sp4_remed_d_m2.py"):
+        with monkeypatch.context() as mp:
+            mp.setitem(gate._HEAVY_FILE_COST_MS, heavy, 43_000)
+            assert heavy in _estimates_below_reference(), heavy
+        with monkeypatch.context() as mp:
+            mp.delitem(gate._HEAVY_FILE_COST_MS, heavy)
+            assert heavy in _estimates_below_reference(), heavy
+    serial_heavy = "tests/integration/test_kernel_crash_recovery.py"
+    with monkeypatch.context() as mp:
+        mp.setitem(gate._SERIAL_FILE_COST_MS, serial_heavy, 5_100)
+        assert _estimates_below_reference().get(serial_heavy, ("",))[0] == "serial"
