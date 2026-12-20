@@ -22,6 +22,9 @@ from typing import Any, cast
 
 import pytest
 
+import tests.support.pyc_ready  # noqa: F401  # precompile before the probe's import snapshot
+
+# isort: split
 import superbrain.adapters.harness.review_profile as review_profile
 from scripts import probe_o9_hosts
 from superbrain.adapters.harness.review_profile import (
@@ -15133,28 +15136,71 @@ def test_win32_deadline_detail_codes_parse_strictly_and_drive_receipt_verdict() 
         assert verdict_bad.reason == "probe_failed"
 
 
-def test_probe_import_snapshot_holds_a_fresh_default_pyc_for_every_tracked_source() -> None:
-    """The in-process probe snapshot must never record a missing or stale default-level cache for a tracked source.
-
-    Otherwise any later import in this session (in-process, in a test subprocess, or in a parallel shard) writes or
-    rewrites that cache and every probe check after it fails as "appeared" or "changed" tampering.
+def test_probe_import_snapshot_holds_every_tracked_cache_fresh_and_unchanged() -> None:
+    """The probe's import snapshot covers every tracked source, and holds each cache a later interpreter could write
+    as present, importer-fresh and byte-identical to the file now, so no later import can make one appear or change.
     """
-    import importlib.util
+    from tests.support.pyc_precompile import ROOT, cache_targets, is_fresh, tracked_sources
 
+    expected = {p.resolve() for p in tracked_sources(ROOT)}
+    assert len(expected) > 100 and set(probe_o9_hosts._PRE_IMPORT_SHAS) == expected
     bad: list[str] = []
-    for src in sorted(probe_o9_hosts._PRE_IMPORT_SHAS):
-        pyc = Path(importlib.util.cache_from_source(str(src)))
-        state = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc)
-        if state in (None, "__ABSENT__", "__UNSAFE__"):
-            bad.append(f"{src.name}: {state}")
-            continue
-        header = pyc.read_bytes()[:16]
-        if int.from_bytes(header[4:8], "little") & 1:
-            continue  # hash-based pyc: Python revalidates by source hash, never by rewrite race
-        st = src.stat()
-        if (int.from_bytes(header[8:12], "little"), int.from_bytes(header[12:16], "little")) != (
-            int(st.st_mtime) & 0xFFFFFFFF,
-            st.st_size & 0xFFFFFFFF,
-        ):
-            bad.append(f"{src.name}: stale")
-    assert not bad, f"{len(bad)} tracked sources lack a fresh pre-import pyc, e.g. {bad[:5]}"
+    for src in sorted(expected):
+        for pyc, _opt in cache_targets(src):
+            recorded = probe_o9_hosts._PRE_IMPORT_PYC_SHAS.get(pyc)
+            if not (isinstance(recorded, str) and recorded.startswith("sha256:")):
+                bad.append(f"{pyc.name}: {recorded}")
+            elif not is_fresh(src, pyc):
+                bad.append(f"{pyc.name}: not importer-fresh")
+            elif digest_bytes(pyc.read_bytes()) != recorded:
+                bad.append(f"{pyc.name}: changed since snapshot")
+    assert not bad, f"{len(bad)} tracked caches unsafe for the snapshot, e.g. {bad[:5]}"
+
+
+def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapshot(tmp_path: Path) -> None:
+    """Real late imports in one child on a copy carrying this session's caches (copied with their sources' mtimes, so
+    importer-fresh) minus the ``composition`` package's: the probe rejects the cache a late import writes when it was
+    missing at the snapshot (the defect), and accepts a late import once every cache was present at the snapshot.
+    """
+    import shutil
+
+    src_repo = Path(probe_o9_hosts.__file__).resolve().parents[1]
+    repo = tmp_path / "copy"
+    shutil.copytree(src_repo / "src" / "superbrain", repo / "src" / "superbrain")
+    shutil.rmtree(repo / "src" / "superbrain" / "composition" / "__pycache__")
+    (repo / "scripts").mkdir()
+    for name in ("__init__.py", "probe_o9_hosts.py"):  # the probe's own cache is written before its snapshot
+        shutil.copy2(src_repo / "scripts" / name, repo / "scripts" / name)
+    child = "\n".join(
+        [
+            "import importlib, pathlib, sys",
+            "repo = pathlib.Path(sys.argv[1])",
+            "from scripts import probe_o9_hosts as p",
+            "def late_import_then_check(name):",
+            "    assert name not in sys.modules, f'precondition: {name} already loaded'",
+            "    importlib.import_module(name)",
+            "    try:",
+            "        assert p._collect_loaded_code_pin_items(repo)",  # the appeared/changed check on every cache
+            "    except RuntimeError as exc:",
+            "        return f'RAISED {exc}'",
+            "    return 'OK'",
+            "print('NEG', late_import_then_check('superbrain.composition.doctor_probes_sp2'))",
+            "p._PRE_IMPORT_SHAS, p._PRE_IMPORT_PYC_SHAS = p._capture_pre_import_shas(allow_preexisting=True)",
+            "print('POS', late_import_then_check('superbrain.cli.main'))",
+        ]
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")}
+    env["PYTHONPATH"] = f"{repo / 'src'}{os.pathsep}{repo}"
+    proc = subprocess.run(
+        [sys.executable, "-c", child, str(repo)],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    lines = proc.stdout.splitlines()
+    assert proc.returncode == 0 and len(lines) == 2, f"child failed:\n{proc.stdout}\n{proc.stderr}"
+    assert lines[0].startswith("NEG RAISED unexpected bytecode cache appeared post-import"), lines[0]
+    assert lines[1] == "POS OK", lines[1]
