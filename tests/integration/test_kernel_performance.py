@@ -221,9 +221,9 @@ def test_privacy_probe_reports_each_size_and_growth_with_wire_control() -> None:
 
 
 @pytest.mark.parametrize(
-    "defect", ["bucket", "count", "failed", "parser", "filter", "redaction", "control", "slow", "wire"]
+    "defect", ["bucket", "count", "failed", "parser", "filter", "redaction", "control", "wire", "wire-size"]
 )
-def test_privacy_probe_keeps_failure_and_refuses_an_unexercised_or_slow_filter(defect: str) -> None:
+def test_privacy_probe_keeps_failure_and_refuses_an_unexercised_filter(defect: str) -> None:
     sizes, wire = privacy_inputs()
     if defect == "bucket":
         del sizes[1024]
@@ -239,11 +239,10 @@ def test_privacy_probe_keeps_failure_and_refuses_an_unexercised_or_slow_filter(d
         sizes[1024][0]["redacted_count"] = 0
     elif defect == "control":
         sizes[1024][0]["positive_control_preserved"] = False
-    elif defect == "slow":
-        for row in sizes[1024]:
-            row["elapsed_ns"] = 100_000_001
-    else:
+    elif defect == "wire":
         wire[0]["filter_ran"] = False
+    else:  # a deadline does not excuse a sample that is not a request of a valid size
+        wire[0].update(status="deadline_exceeded", wire_bytes=0)
     probe = perf_gate.evaluate_privacy_probe(sizes, wire)
     assert_refused(probe)
     buckets = probe["sizes"]
@@ -254,6 +253,52 @@ def test_privacy_probe_keeps_failure_and_refuses_an_unexercised_or_slow_filter(d
         assert bucket["samples"] == rows
     assert probe["wire_samples"] == wire
     assert build_receipt(privacy_local=probe)["accepted"] is False
+
+
+def slow_wire(wire: list[dict[str, JsonValue]]) -> None:
+    wire[0].update(
+        status="deadline_exceeded", filter_start_ns=1, filter_end_ns=2, elapsed_ns=1,
+        filter_bytes=perf_gate.WIRE_FILTER_MIN_BYTES, wire_bytes=perf_gate.WIRE_FILTER_MIN_BYTES + 1,
+    )
+
+
+def test_real_wire_corpus_meets_the_size_a_deadline_sample_must_prove() -> None:
+    wire_args, _, _ = perf_gate.build_wire_privacy_sample()
+    assert perf_gate.WIRE_FILTER_MIN_BYTES <= len(canonical_json(wire_args)) <= 1024 * 1024
+
+
+def test_privacy_probe_reports_a_slow_machine_as_warnings_only() -> None:
+    """Owner decision 2026-12-21: speed is reported. The daemon itself still refuses a request over its deadline."""
+    sizes, wire = privacy_inputs()
+    assert perf_gate.evaluate_privacy_probe(sizes, wire)["warnings"] == []
+    for row in sizes[1024]:
+        row["elapsed_ns"] = 100_000_001
+    slow_wire(wire)
+    complete = copy.deepcopy(wire)
+    for key in ("redacted_count", "stripped_keys_count", "positive_control_preserved"):
+        del wire[0][key]
+    probe: dict[str, Any] = perf_gate.evaluate_privacy_probe(sizes, wire)
+    assert probe["accepted"] is True, probe["reasons"]
+    assert len(probe["warnings"]) == 2, probe["warnings"]
+    assert "1024 KiB" in probe["warnings"][0] and "wire privacy sample 0" in probe["warnings"][1]
+    assert perf_gate.evaluate_privacy_probe(sizes, complete)["accepted"] is True
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        {"filter_ran": False}, {"rejected_before_filter": True}, {"filter_start_ns": None}, {"filter_end_ns": 0},
+        {"filter_bytes": None}, {"filter_bytes": 0}, {"wire_bytes": 1, "filter_bytes": 1}, {"wire_bytes": 1},
+        {"elapsed_ns": -1}, {"elapsed_ns": 2},
+        {"redacted_count": 0}, {"stripped_keys_count": 0}, {"positive_control_preserved": False},
+    ],
+    ids=str,
+)
+def test_privacy_probe_deadline_does_not_excuse_an_unexercised_or_wrong_filter(defect: dict[str, JsonValue]) -> None:
+    sizes, wire = privacy_inputs()
+    slow_wire(wire)
+    wire[0].update(defect)
+    assert_refused(perf_gate.evaluate_privacy_probe(sizes, wire))
 
 
 def test_cold_probe_records_both_real_entrypoint_samples_without_a_latency_cap() -> None:
@@ -527,15 +572,15 @@ def test_benchmark_abort_keeps_invalid_progress_bytes_without_admitting_them(
     assert receipt["warm_prepare"].get("accepted") is not True
 
 
-def test_privacy_probe_refuses_superlinear_growth_even_when_each_size_meets_the_time_cap() -> None:
+def test_privacy_probe_warns_about_superlinear_growth_even_when_each_size_meets_the_time_cap() -> None:
     sizes, wire = privacy_inputs()
     for kib, milliseconds in ((256, 1), (512, 9), (768, 36), (1024, 99)):
         for row in sizes[kib]:
             row["elapsed_ns"] = milliseconds * 1_000_000
     probe: dict[str, Any] = perf_gate.evaluate_privacy_probe(sizes, wire)
-    assert_refused(probe)
+    assert probe["accepted"] is True, probe["reasons"]
     assert probe["growth_ratio_1024_256"] == pytest.approx(24.75)
-    assert any("growth" in str(reason).lower() or "linear" in str(reason).lower() for reason in probe["reasons"])
+    assert any("growth" in str(reason).lower() or "linear" in str(reason).lower() for reason in probe["warnings"])
     for kib, rows in sizes.items():
         assert probe["sizes"][str(kib)]["samples"] == rows
 

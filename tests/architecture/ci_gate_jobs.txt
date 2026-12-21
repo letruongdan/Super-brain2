@@ -25,7 +25,7 @@ env:
     if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
     name: gate-worker (@RUNS@, python ${{ matrix.python }}, part ${{ matrix.partition }}/@N@)
     runs-on: @RUNS@
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -270,7 +270,7 @@ jobs:
   windows:
     if: github.event_name == 'push' || github.base_ref == 'sp2-5-integration' || (github.head_ref == 'sp2-5-integration' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

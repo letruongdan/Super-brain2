@@ -19,11 +19,11 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | A. Đóng SP4 | 6 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
 | C. Lỗi CI chưa rõ nguyên nhân | 5 | 0 |
-| D. Rủi ro và giới hạn đã chấp nhận | 0 | 13 |
+| D. Rủi ro và giới hạn đã chấp nhận | 0 | 15 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **46** | **13** |
+| **Tổng** | **46** | **15** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -41,16 +41,17 @@ Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa
 ## B. Tốc độ và lỗi thời gian (sau khi dự án cơ bản hoàn thành)
 
 Danh sách từng lần lỗi (T1 đến T11) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
-Mọi giới hạn hiện giữ nguyên.
+Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản phẩm giữ nguyên ([quy định](superpowers/plans/2026-11-10-super-brain2-parallel-development.md)).
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9, T11) | Giai đoạn tối ưu | backlog thời gian |
+| [x] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9, T11). Không cần nữa: từ 300 giây chỉ là cảnh báo | Quyết định 2026-12-21, cùng commit với dòng này | backlog thời gian |
 | [ ] | B2 | Vừa | Giảm chi phí kiểm tra và lọc yêu cầu 1 MiB, hoặc đổi cách đo mẫu (T4, T5, T10; trước đây là T9-OPEN-W1) | Vùng quét độ sâu JSON đã hết ba vòng, cần duyệt riêng | backlog thời gian; sổ SP1 đợt 2, Task 8 |
-| [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3, T6, T8) | Giai đoạn tối ưu | backlog thời gian |
+| [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3; đã xong T6 và T8) | Giai đoạn tối ưu | backlog thời gian |
 | [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | B5 | Vừa | Tách `test_sp4_remed_d_m2.py` (khoảng 170 đến 230 giây một file) | Cần quyết định của chủ dự án | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | B6 | Thấp | Cân nhắc viết lại phần lọc riêng tư bằng Rust (T9-OPEN-W2) | Chỉ khi B2 không đủ; duyệt riêng | sổ SP1 đợt 2, Task 8 |
+| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Khi một test trong nhóm đỏ vì máy chậm, hoặc giai đoạn tối ưu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
 
 ## C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay)
 
@@ -79,6 +80,8 @@ Mọi giới hạn hiện giữ nguyên.
 | [~] | D11 | Artifact CI cũ có thể còn lại nếu GitHub xoá không thành công; PR không thể xanh nhầm vì lý do này | Thấy receipt cũ bị đọc | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [~] | D12 | Độ bền khi mất điện chỉ là lập luận, chưa thử thật | Trước khi công bố cam kết về độ bền | [bàn giao SP1 đợt 1](design/sp1-increment1-handover.md) |
 | [~] | D13 | Bản sao cấu hình có token nằm trong thư mục làm việc M2 tới khi thư mục bị xoá | Xoá thư mục ngay sau lượt chạy thật (A3) | [ghi chú đơn giản hoá](reviews/2026-12-21-sp4-launch-and-account-simplification-fix-note.md) |
+| [~] | D14 | Mã có thể chậm dần mà CI vẫn xanh: job từ 300 giây và mốc 100 ms chỉ cảnh báo, và yêu cầu 1 MiB có thể bị từ chối vì quá hạn mà benchmark vẫn đạt | Cảnh báo xuất hiện ở nhiều lượt liên tiếp | [quy định 2026-12-21](superpowers/plans/2026-11-10-super-brain2-parallel-development.md) |
+| [~] | D15 | Benchmark vẫn chấp nhận một mẫu quá hạn có kích thước khung hoặc kiểu `elapsed_ns` mà hệ thống thật không tạo ra được; chỉ mã bên trong benchmark giả được mẫu này | Sửa `perf_gate.py` hoặc cách thu mẫu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
 
 ## E. Hệ điều hành và host
 

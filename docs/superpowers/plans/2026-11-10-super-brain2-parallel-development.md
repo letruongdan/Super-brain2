@@ -29,6 +29,16 @@
 
 **Áp dụng cho I4.** Hai lượt Windows local Python 3.11 và 3.14 chạy lần lượt, mỗi lượt **dưới 420 giây**. Sáu ô hosted giữ **dưới 300 giây** mỗi ô. Mục tiêu tối ưu sau nghiệm thu là **dưới 275 giây** cho cả hai lượt local. [Plan I4-6](2026-11-21-sp1-increment4-doctor-integration.md#i4-6--gate-đa-os-và-bàn-giao) · [Kết quả đo gói B](../../reviews/2026-11-25-sp1-increment4-gate-time-package-b.md)
 
+### Quyết định ngày 21/12/2026: tốc độ máy không quyết định đạt hay trượt
+
+Quyết định này thay các ngưỡng 300 và 420 giây ở mục trên, cho cả lượt local lẫn hosted, từ commit chứa thay đổi này.
+
+1. **Ngân sách test job.** Từ 300 giây trở lên, receipt ghi vào `warnings` và gate in cảnh báo; lượt chạy vẫn được chấp nhận. Hạn 1.200 giây chỉ để dừng một lượt bị treo. Hạn ngoài của CI phải chứa đủ hạn sync và hạn gate: worker 45 phút, Windows M1 90 phút.
+2. **Benchmark.** p95 của bộ lọc, tỷ lệ tăng theo kích thước và yêu cầu 1 MiB đã vào bộ lọc thật nhưng bị daemon từ chối vì quá 100 ms chỉ là cảnh báo. Lỗi chức năng, mẫu thiếu và `prepare_task` quá 1,5 giây vẫn làm benchmark trượt.
+3. **Hạn của sản phẩm giữ nguyên.** Mã trong `src` không đổi: 100 ms cho lọc, 1,5 giây cho `prepare_task`, 2 giây cho hook và các hạn khác.
+4. **Test logic.** Áp dụng cho test mới hoặc khi sửa test cũ; các test cũ còn đo tốc độ được theo dõi ở mục B7 của `docs/deferred-work.md`. Test không đặt ngưỡng chặt hơn hạn của sản phẩm chỉ để đo tốc độ. Khoảng chờ để bắt treo phải rộng.
+5. **Không đổi.** Đủ inventory và JUnit, 0 fail/error/XPASS, cùng SHA sạch và seal. Lượt bị cắt vì treo vẫn thiếu bằng chứng và vẫn trượt. Receipt cũ giữ nguyên kết quả.
+
 ### Quyết định ngày 01/12/2026 cho các mốc nội bộ trên Windows
 
 Giữ thứ tự SP1 → SP7 và toàn bộ phạm vi chức năng của từng SP. Khi lập plan và nghiệm thu thay đổi mới cho mốc nội bộ, áp dụng các quyết định dưới đây cho ma trận OS và ngân sách hosted nêu trên. Các receipt đã chốt giữ phạm vi ban đầu.

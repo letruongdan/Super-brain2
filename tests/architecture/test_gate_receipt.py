@@ -130,8 +130,8 @@ def test_timeout_is_not_accepted() -> None:
 
 
 def test_over_budget_is_not_accepted() -> None:
-    assert accepted(phases=with_pytest(duration_s=300.0))
-    assert not accepted(phases=with_pytest(duration_s=301))
+    assert accepted(phases=with_pytest(duration_s=1200.0))
+    assert not accepted(phases=with_pytest(duration_s=1201))
 
 
 def test_junit_not_matching_inventory_is_not_accepted() -> None:
@@ -857,7 +857,8 @@ def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypa
 # T8.5 - aggregate budget, locked environment, attempt evidence and CI
 #
 # Requirement: plan 2026-11-11-sp1-increment2-task8 section 8.5 and Global Constraints ("from interpreter preflight
-# to the end of pytest is < 300 s"), review T8-P04, spec 17.2-17.5. Oracle derived from that text, not from the
+# to the end of pytest is < 300 s"; the owner decision of 2026-12-21 made it 1200 s),
+# review T8-P04, spec 17.2-17.5. Oracle derived from that text, not from the
 # current gate. Seams this suite fixes (test author's rulings where the plan leaves the shape open):
 #
 # * ``gate.run(cmd, *, cwd, timeout_s) -> (exit | None, output, seconds)`` stays the only process seam (every older
@@ -873,7 +874,8 @@ def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypa
 #   its terminal outcome.
 # =========================================================================================================
 
-BUDGET_S = 300.0
+BUDGET_S = 1200.0  # owner decision 2026-12-21: stops a hang only; 300 s and more is a warning
+SLOW_S = 300.0
 STEP_KEYS = {"command", "cwd", "pid", "started_at", "exit_code", "duration_s"}
 BUDGET_WORDS = ("budget", "deadline", "skip", "not started", "cutoff")
 
@@ -883,11 +885,20 @@ BUDGET_WORDS = ("budget", "deadline", "skip", "not started", "cutoff")
 
 @pytest.mark.parametrize(
     ("test_job_seconds", "accepted"),
-    [(299.999, True), (300.0, False), (300.001, False)],
+    [(BUDGET_S - 0.001, True), (BUDGET_S, False), (BUDGET_S + 0.001, False)],
 )
 def test_gate_rejects_aggregate_budget_at_and_above_limit(test_job_seconds: float, accepted: bool) -> None:
     receipt = build_receipt(**ok(test_job_seconds=test_job_seconds))
     assert receipt["accepted"] is accepted
+
+
+@pytest.mark.parametrize(("seconds", "warned"), [(SLOW_S - 0.001, False), (SLOW_S, True), (BUDGET_S - 0.001, True)])
+def test_gate_warns_about_a_slow_job_without_refusing_it(seconds: float, warned: bool) -> None:
+    receipt = build_receipt(**ok(test_job_seconds=seconds))
+    assert receipt["accepted"] is True, receipt["reasons"]
+    warnings = receipt["warnings"]
+    assert isinstance(warnings, list) and bool(warnings) is warned, warnings
+    assert all("300s slow-job mark" in str(w) for w in warnings)
 
 
 @pytest.mark.parametrize(
@@ -1128,7 +1139,8 @@ def test_run_gate_measures_the_test_job_and_bounds_each_phase_by_the_remaining_b
     receipt = gate_run(tmp_path, monkeypatch, runner, use_clock=True)
     calls = {c.key: c for c in runner.calls if c.key != "git"}
     start = calls["preflight"].clock
-    caps: dict[str, float] = {"collect": gate.COLLECT_TIMEOUT_S, **gate.PHASE_TIMEOUTS_S}
+    caps: dict[str, float] = {**gate.PHASE_TIMEOUTS_S}
+    caps |= {k: BUDGET_S for k in ("collect", "pytest")}  # these two may use the whole budget
     timeouts = {k: calls[k].timeout_s for k in caps}
     expected = {k: min(caps[k], BUDGET_S - (calls[k].clock - start)) for k in caps}
     assert timeouts == pytest.approx(expected), f"timeout per phase must be min(cap, remaining): {timeouts}"
@@ -1148,7 +1160,9 @@ def test_run_gate_measures_the_test_job_and_bounds_each_phase_by_the_remaining_b
 def test_run_gate_starts_no_phase_after_the_budget_is_spent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hog: str
 ) -> None:
-    runner = ClockRunner(steps=GREEN_STEPS, hog=hog)
+    # mypy has its own 300 s cap, so it can only spend the budget after a long collect.
+    steps = GREEN_STEPS if hog == "collect" else {**GREEN_STEPS, "collect": (1.0, 1000.0)}
+    runner = ClockRunner(steps=steps, hog=hog)
     receipt = gate_run(tmp_path, monkeypatch, runner, use_clock=True)
     later = REQUIRED_PHASES[REQUIRED_PHASES.index(hog) + 1 :] if hog in REQUIRED_PHASES else REQUIRED_PHASES
     started = [k for k in later if k in runner.keys()]
@@ -2224,9 +2238,9 @@ class ShardRunner(ClockRunner):
     """Synthetic subprocess results at the gate's command seam, with two files in the same collected inventory."""
 
     def __init__(self, *, behavior: str = "ok", measure_overlap: bool = False, spent: bool = False) -> None:
-        steps = {"mypy": (0.0, 200.0), "lint-imports": (0.0, 100.0)} if spent else {}
+        steps = {"collect": (0.0, 1000.0), "mypy": (0.0, 200.0)} if spent else {}
         if measure_overlap:
-            steps = {"preflight": (0.0, 2.0), "collect": (0.0, 3.0), "lint-imports": (0.0, 287.0)}
+            steps = {"preflight": (0.0, 2.0), "collect": (0.0, 1100.0), "lint-imports": (0.0, 90.0)}
         super().__init__(steps=steps)
         self.behavior = behavior
         self.overlap = threading.Barrier(2, timeout=3.0) if measure_overlap else None
@@ -2428,7 +2442,7 @@ def test_shards_share_the_remaining_deadline_and_measure_wall_time(
     calls = _pytest_calls(runner)
     assert len(calls) == 2 and all(call.timeout_s == 8.0 for call in calls)
     assert _pytest_phase(receipt)["duration_s"] == 7.0
-    assert receipt["timing"]["test_job_s"] == 299.0
+    assert receipt["timing"]["test_job_s"] == 1199.0
 
 
 def test_no_shard_starts_when_the_preceding_phases_spend_the_deadline(
@@ -2439,7 +2453,7 @@ def test_no_shard_starts_when_the_preceding_phases_spend_the_deadline(
     assert receipt["accepted"] is False
     assert not _pytest_calls(runner)
     assert budget_reason(receipt, "pytest")
-    assert receipt["timing"]["test_job_s"] == 300.0
+    assert receipt["timing"]["test_job_s"] == BUDGET_S
 
 
 def test_cli_shards_one_retains_the_serial_attempt_contract(
@@ -2810,7 +2824,7 @@ def _assert_wheel_fixture_files_aligned(
 
 
 def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: Path) -> None:
-    assert gate.TEST_JOB_BUDGET_S == 300.0
+    assert (gate.TEST_JOB_BUDGET_S, gate.SLOW_JOB_WARNING_S) == (BUDGET_S, SLOW_S)
     repo_root = Path(__file__).resolve().parents[2]
     tests_root = repo_root / "tests"
     wheel_cfg = getattr(gate, "_WHEEL_FIXTURE_FILES", None)
@@ -3624,7 +3638,7 @@ def test_aggregate_partition_receipts_success_and_approved_timing_contract(
     )
     assert receipt["accepted"] is True
     assert receipt["test_job_seconds"] == 145.0, "Aggregate test_job_seconds must be max(w0, w1)"
-    assert receipt["timing_contract"] == "parallel_max_per_worker_bounded_300s"
+    assert receipt["timing_contract"] == "parallel_max_per_worker_bounded_1200s"
     assert receipt["worker_test_job_seconds"] == [120.5, 145.0]
     assert receipt["worker_sum_seconds"] == 265.5
     assert receipt["counts"]["passed"] == 20
@@ -3725,13 +3739,24 @@ def test_aggregate_partition_receipts_refuses_budget_exceeded(tmp_path: Path) ->
     tc1 = ["tests/test_b.py::t1"]
     full = tc0 + tc1
     _make_worker_attempt(workers_dir, 0, 2, 150.0, tc0, full_inventory=full)
-    _make_worker_attempt(workers_dir, 1, 2, 300.5, tc1, full_inventory=full)
+    _make_worker_attempt(workers_dir, 1, 2, 1200.5, tc1, full_inventory=full)
     receipt, _ = aggregate_partition_receipts(
         workers_dir, python="3.14", partition_count=2, evidence_dir=tmp_path / "ev_b"
     )
     assert receipt["accepted"] is False
-    assert receipt["test_job_seconds"] == 300.5
-    assert any("budget" in r.lower() or "300" in r or "time" in r.lower() for r in receipt.get("reasons", []))
+    assert receipt["test_job_seconds"] == 1200.5
+    assert any("1200.0s budget" in r for r in receipt["reasons"]), receipt["reasons"]
+
+
+def test_aggregate_accepts_a_slow_worker_with_a_warning(tmp_path: Path) -> None:
+    tc0, tc1 = ["tests/test_a.py::t0"], ["tests/test_b.py::t1"]
+    _make_worker_attempt(tmp_path / "w", 0, 2, 299.9, tc0, full_inventory=tc0 + tc1)
+    _make_worker_attempt(tmp_path / "w", 1, 2, 300.5, tc1, full_inventory=tc0 + tc1)
+    receipt, _ = gate.aggregate_partition_receipts(
+        tmp_path / "w", python="3.14", partition_count=2, evidence_dir=tmp_path / "ev"
+    )
+    assert receipt["accepted"] is True, receipt["reasons"]
+    assert receipt["warnings"] == ["partition 1 took 300.500s, at or over the 300s slow-job mark"]
 
 
 def test_aggregate_partition_receipts_refuses_mismatched_commit_or_inventory(tmp_path: Path) -> None:

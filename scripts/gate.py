@@ -58,14 +58,30 @@ def _loads_bounded_json(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -> object
 REQUIRED_PHASES = ("ruff", "mypy", "lint-imports", "pytest")
 TERMINAL_OUTCOMES = {"passed", "failed", "error", "skipped", "xfailed", "xpassed"}
 NON_FAILING = {"passed", "skipped", "xfailed"}
-TEST_JOB_BUDGET_S = 300.0  # spec 17: interpreter preflight through the end of pytest
+# Owner decision 2026-12-21: the job limit (interpreter preflight through the end of pytest) only stops a hang. A slow
+# job is reported as a warning and does not refuse the run.
+TEST_JOB_BUDGET_S = 1200.0
+SLOW_JOB_WARNING_S = 300.0
 PREFLIGHT_TIMEOUT_S = 120.0
 PHASE_TIMEOUTS_S = {"ruff": 120.0, "mypy": 300.0, "lint-imports": 120.0, "pytest": 300.0}
 GIT_TIMEOUT_S = 120.0
 SYNC_TIMEOUT_S = 600.0
 COLLECT_TIMEOUT_S = 300.0
-# An explicit local budget is a plan-recorded temporary threshold (acceptance policy); hosted workers keep the default.
-MAX_TEST_JOB_BUDGET_S = 600.0
+
+
+def slow_job_warning(label: str, seconds: float) -> list[str]:
+    """A warning for a job at or over ``SLOW_JOB_WARNING_S``; it never refuses a run."""
+    if seconds < SLOW_JOB_WARNING_S:
+        return []
+    return [f"{label} took {seconds:.3f}s, at or over the {SLOW_JOB_WARNING_S:.0f}s slow-job mark"]
+
+
+def print_warnings(receipt: Mapping[str, JsonValue]) -> None:
+    warnings = receipt.get("warnings")
+    for warning in warnings if isinstance(warnings, list) else []:
+        print(f"  warning: {warning}", file=sys.stderr)
+
+
 def default_pytest_shards(platform_name: str = sys.platform, cpu_count: int | None = None) -> int:
     """Return the platform default pytest shard count."""
     del platform_name
@@ -188,6 +204,7 @@ def build_receipt(
         reasons.append("working tree was not clean at start")
     if end is not None and not end.tree_clean:
         reasons.append("working tree was not clean at end")
+    warnings: list[JsonValue] = []
     is_number = isinstance(test_job_seconds, (int, float)) and not isinstance(test_job_seconds, bool)
     job_s = test_job_seconds if is_number else None
     if job_s is None or not math.isfinite(job_s) or job_s < 0:
@@ -195,6 +212,8 @@ def build_receipt(
         job_s = None
     elif job_s >= time_budget_s:
         reasons.append(f"the test job took {job_s:.3f}s, at or over the {time_budget_s:.1f}s aggregate budget")
+    else:
+        warnings.extend(slow_job_warning("the test job", job_s))
 
     names = [p.name for p in phases]
     if sorted(names) != sorted(REQUIRED_PHASES):
@@ -258,6 +277,7 @@ def build_receipt(
         "environment": dict(environment) if environment is not None else None,
         "accepted": not reasons,
         "reasons": list(reasons),
+        "warnings": warnings,
     }
 
 
@@ -340,7 +360,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 )
 # Calibrated across all 181 collected test files using hosted windows-2022 CI measurements
 # (run 44705523078 shard-0, baseline 035a4cd, and Azure 2.43x storage scaling for new/updated storage modules)
-# plus session wheel setup overhead across the two wheel shards. _WHEEL_SETUP_COST_MS=3000 and 300s budget intact.
+# plus session wheel setup overhead across the two wheel shards. _WHEEL_SETUP_COST_MS=3000 and 300s mark intact.
 # Recalibrated on 2026-11-25 from Python 3.14 and 3.11 Windows 6-shard diagnostic runs
 # (diag-remediate-v11/py3.14 and py3.11 on commit 4ce42af) across all 194 collected test files.
 # Integration with main (SP1-I4): its doctor/I4 files keep main's measured weights.
@@ -695,7 +715,7 @@ def _order_bucket_for_io_stagger(shard_idx: int, group: list[str]) -> list[str]:
     return [*non_storage, *storage, *wheel]
 
 
-TIMING_CONTRACT_PARALLEL_MAX = "parallel_max_per_worker_bounded_300s"
+TIMING_CONTRACT_PARALLEL_MAX = "parallel_max_per_worker_bounded_1200s"
 _PARTITION_SPEC = re.compile(r"^([0-9]+)/([0-9]+)$")
 _PARTITION_SHARDS = 4
 
@@ -2705,6 +2725,7 @@ def aggregate_partition_receipts(
             raise EvidenceDirError(f"{type(err).__name__}: {err}") from err
     ev = _Evidence(attempt_dir)
     reasons: list[str] = []
+    warnings: list[str] = []
     if partition_count < 1:
         reasons.append(f"invalid partition_count {partition_count}")
 
@@ -2879,6 +2900,8 @@ def aggregate_partition_receipts(
                     reasons.append(
                         f"{w_prefix}: test_job_seconds {w_time_val:.3f}s exceeds {TEST_JOB_BUDGET_S:.1f}s budget"
                     )
+                else:
+                    warnings.extend(slow_job_warning(w_prefix, w_time_val))
 
             w_req_py = w.get("requested_python")
             if w_req_py != python:
@@ -3037,10 +3060,12 @@ def aggregate_partition_receipts(
     )
     reasons.extend(ev.errors)
     reason_items: list[JsonValue] = list(reasons)
+    warning_items: list[JsonValue] = list(warnings)
     time_items: list[JsonValue] = list(worker_times)
     agg_receipt: dict[str, JsonValue] = {
         "accepted": not reasons,
         "reasons": reason_items,
+        "warnings": warning_items,
         "timing_contract": TIMING_CONTRACT_PARALLEL_MAX,
         "test_job_seconds": agg_test_job_s,
         "time_budget_s": TEST_JOB_BUDGET_S,
@@ -3129,6 +3154,7 @@ def _aggregate_main(argv: Sequence[str]) -> int:
     if isinstance(reasons, list):
         for reason in reasons:
             print(f"  reason: {reason}", file=sys.stderr)
+    print_warnings(receipt)
     return 0 if receipt["accepted"] else 1
 
 
@@ -3145,7 +3171,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--time-budget-s",
         type=float,
         default=None,
-        help=f"test-job budget in seconds (default {TEST_JOB_BUDGET_S:.0f}); only a plan-recorded local threshold",
+        help=f"test-job budget in seconds (default and maximum {TEST_JOB_BUDGET_S:.0f})",
     )
     parser.add_argument("--windows-m1-hosted", action="store_true",
                         help="Windows M1 hosted full inventory; record duration up to the CI job watchdog")
@@ -3158,9 +3184,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.partition is not None:
             print("gate refused: --time-budget-s cannot be combined with --partition", file=sys.stderr)
             return 2
-        if not math.isfinite(args.time_budget_s) or not 0 < args.time_budget_s <= MAX_TEST_JOB_BUDGET_S:
+        if not math.isfinite(args.time_budget_s) or not 0 < args.time_budget_s <= TEST_JOB_BUDGET_S:
             print(
-                f"gate refused: --time-budget-s must be finite and in (0, {MAX_TEST_JOB_BUDGET_S:.0f}]",
+                f"gate refused: --time-budget-s must be finite and in (0, {TEST_JOB_BUDGET_S:.0f}]",
                 file=sys.stderr,
             )
             return 2
@@ -3170,7 +3196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 or args.partition is not None or args.time_budget_s is not None):
             print("gate refused: Windows M1 requires a full hosted Windows job", file=sys.stderr)
             return 2
-        # The outer 60-minute job watchdog bounds infrastructure hangs. Keep actual test-job timing.
+        # The outer 90-minute job watchdog bounds infrastructure hangs. Keep actual test-job timing.
         time_budget_s = 60 * 60
     partition: tuple[int, int] | None = None
     if args.partition is not None:
@@ -3218,6 +3244,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if isinstance(reasons, list):
         for reason in reasons:
             print(f"  reason: {reason}", file=sys.stderr)
+    print_warnings(receipt)
     return 0 if receipt["accepted"] else 1
 
 

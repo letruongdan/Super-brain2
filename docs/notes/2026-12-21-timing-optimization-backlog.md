@@ -3,7 +3,13 @@
 **Owner decision (2026-12-21):** failures caused by exceeded time are recorded here and optimised after the project is
 basically complete. They are open, not fixed.
 
-What the decision does not change:
+**Second owner decision (2026-12-21), which replaces the first bullet below:** machine speed no longer decides a run.
+A job of 300 s or more, and a benchmark over the 100 ms local budget, are warnings; the job limit is 1200 s and only stops a hang.
+Product deadlines are unchanged. Policy: `docs/superpowers/plans/2026-11-10-super-brain2-parallel-development.md`.
+Effect: T1, T4, T5, T9, T10 and T11 would now pass with a warning. T8 now checks the product's 2 s hook limit, and T6 waits 30 s. Other tests that compare real time are item B7.
+T2 and T3 stay open (they hit the product's own client deadline), and T7 stays unexplained.
+
+What the first decision did not change:
 
 - Every limit stays as it is: the 300 s test-job budget, the 100 ms local budget and every per-test deadline.
 - A red gate stays red. This note is not an acceptance of a red run or a permission to merge on one.

@@ -648,7 +648,7 @@ def _estimates_below_reference() -> dict[str, tuple[str, int, int]]:
 
 
 def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pytest.MonkeyPatch) -> None:
-    """G1 oracle: an estimate below a file's measured time overloads its shard past the 300 s job budget.
+    """G1 oracle: an estimate below a file's measured time overloads its shard past the 300 s slow-job mark.
 
     Checks the effective estimates (heavy table or default per-case cost, serial table or default), so a lowered,
     deleted or renamed weight is caught as well as a raised measurement; a test file without a reference entry must be
