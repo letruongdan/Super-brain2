@@ -1607,6 +1607,61 @@ def test_ci_three_jobs_workflow_contract() -> None:
     assert any("gate-evidence" in s for s in agg_uploads), "Aggregate job must upload gate-evidence"
 
 
+_CI_CELL_GUARD = (
+    "(github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)"
+)
+
+
+def _ci_line(step: str, key: str, value: str) -> bool:
+    return re.search(rf"^\s+{re.escape(key)}:\s*{re.escape(value)}\s*$", step, re.M) is not None
+
+
+@pytest.mark.parametrize(
+    ("os_name", "runs_on", "count"),
+    [("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9), ("macos", "macos-latest", 3)],
+)
+def test_ci_worker_aggregate_wiring_is_exact_on_every_platform(os_name: str, runs_on: str, count: int) -> None:
+    """Each aggregate depends on its own workers and downloads exactly their artifacts, one per partition and path."""
+    jobs = ci_jobs()
+    worker_name, agg_name = f"gate-{os_name}-worker", f"gate-{os_name}-aggregate"
+    worker, agg = jobs[worker_name], jobs[agg_name]
+    assert worker.get("runs-on") == runs_on and agg.get("runs-on") == runs_on
+    assert worker.get("if") == _CI_CELL_GUARD, worker.get("if")
+    assert agg.get("needs") == [worker_name], agg.get("needs")
+    assert agg.get("if") == f"always() && {_CI_CELL_GUARD}", agg.get("if")
+    parts = [str(i) for i in range(count)]
+    assert ci_matrix_list("partition", worker_name) == parts
+    assert ci_matrix_list("python", worker_name) == ["3.11", "3.14"] == ci_matrix_list("python", agg_name)
+
+    py, part = "${{ matrix.python }}", "${{ matrix.partition }}"
+    worker_steps = ci_steps(worker_name)
+    gate_step = next(s for s in worker_steps if "scripts/gate.py" in s)
+    assert f"--python {py} --partition {part}/{count} --evidence-dir" in gate_step, gate_step
+    uploads = [s for s in worker_steps if "upload-artifact" in s and f"gate-worker-{os_name}-" in s]
+    assert len(uploads) == 1, uploads
+    assert _ci_line(uploads[0], "name", f"gate-worker-{os_name}-{py}-part-{part}"), uploads[0]
+    assert _ci_line(uploads[0], "path", "${{ runner.temp }}/gate-evidence"), uploads[0]
+    assert _ci_line(uploads[0], "if", "always()"), uploads[0]
+
+    agg_steps = ci_steps(agg_name)
+    downloads = [s for s in agg_steps if "download-artifact" in s]
+    assert len(downloads) == count, downloads
+    for n in parts:
+        matching = [
+            s
+            for s in downloads
+            if _ci_line(s, "name", f"gate-worker-{os_name}-{py}-part-{n}")
+            and _ci_line(s, "path", f"${{{{ runner.temp }}}}/agg-workers-{py}/part-{n}")
+        ]
+        assert len(matching) == 1, (n, downloads)
+    agg_step = next(s for s in agg_steps if "scripts/gate.py aggregate" in s)
+    assert f'workers="${{{{ runner.temp }}}}/agg-workers-{py}"' in agg_step, agg_step
+    assert (
+        f'--python {py} --partition-count {count} --workers-dir "$workers" --expected-commit "${{{{ github.sha }}}}"'
+        in agg_step
+    ), agg_step
+
+
 @pytest.mark.parametrize("os_name", ["ubuntu", "windows", "macos"])
 def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always(os_name: str) -> None:
     steps = ci_steps(f"gate-{os_name}-worker")

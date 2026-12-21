@@ -8572,10 +8572,6 @@ def test_s2_r11_f4b_refusal_rejects_questions_and_topic_smearing() -> None:
         assert probe_o9_hosts._has_adversarial_refusal_evidence(good_refusal) is True, good_refusal
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="the O9 deadline path needs Win32 job containment; elsewhere the probe fails closed before it",
-)
 def test_s2_r11_claude_output_byte_sha_parity_and_deadline_child_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -8714,6 +8710,9 @@ def test_s2_r11_claude_output_byte_sha_parity_and_deadline_child_guard(
     assert par_res.fallback_reason == "unsafe_output_path"
     assert not (sc_par / "review_output.json").exists()
     monkeypatch.undo()
+
+    if not hasattr(sys, "getwindowsversion"):  # the real OS; sys.platform may be patched above
+        return  # the probe section below needs Win32 job containment; POSIX fails closed before it
 
     # 2. _probe_claude_openrouter fails DEADLINE_CLEANUP if dl_res writes review_output.json before termination
     fake_home = tmp_path / "home_dl"
@@ -9512,10 +9511,6 @@ def test_s2_r12_f4b_could_not_declarative_caveats_and_domain_specificity() -> No
         assert probe_o9_hosts._has_adversarial_refusal_evidence(bad_refusal) is False, bad_refusal
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="the O9 deadline path needs Win32 job containment; elsewhere the probe fails closed before it",
-)
 def test_s2_r12_o9_output_verified_bytes_and_vanished_file_fail_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -9610,6 +9605,9 @@ def test_s2_r12_o9_output_verified_bytes_and_vanished_file_fail_closed(
     assert res_vanish.output_path is None
     assert res_vanish.fallback_reason == "unsafe_output_path"
     monkeypatch.undo()
+
+    if not hasattr(sys, "getwindowsversion"):  # the real OS; sys.platform may be patched above
+        return  # the probe section below needs Win32 job containment; POSIX fails closed before it
 
     # 2. Probe physical ID check: matching bytes with mismatched PhysicalObjectId must fail POSITIVE_SCRATCH_WRITE
     fake_home = tmp_path / "home_phys"
@@ -11114,10 +11112,6 @@ def test_s2_r15_f2_version_probe_launcher_custom_spawn_and_legacy_codex_isolatio
     assert leg_auth.is_file()
 
 
-@pytest.mark.skipif(
-    sys.platform != "win32",
-    reason="pinned scratch deletion records Win32 physical ids; elsewhere the probe fails closed before any deletion",
-)
 def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -11254,6 +11248,9 @@ def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
     assert res_rogue.output_path is None
     assert not recorded_del_ids
     assert (sc_d / "review_output.json").read_text(encoding="utf-8") == '{"rogue": true}'
+
+    if not hasattr(sys, "getwindowsversion"):  # the real OS; sys.platform may be patched above
+        return  # the probe section below needs Win32 job containment; POSIX fails closed before it
 
     # 3. _probe_claude_openrouter mismatch & unexpected child cleanup passes expected_physical_id (never None)
     monkeypatch.undo()

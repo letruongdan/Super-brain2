@@ -347,7 +347,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (parallel ms, parallel cases, serial ms, serial cases): the per-file JUnit time summed per phase, the maximum of the
 # two Pythons rounded up to 100 ms, and the collected case counts after split_serial. A file at 0 ms ran under 50 ms.
 # Exception: tests/integration/test_sp4_g2_deadline_readiness.py (added after 819ae93d) is measured standalone on
-# both Pythons at its own commit (sum of call times, max 24 800 ms; 19 cases); its gate weight is exactly 1.4x that.
+# both Pythons at its own commit (sum of call times, max 24 800 ms; 19 cases).
 # Exception: tests/integration/test_sp4_review_host_profile.py and test_sp4_review_host_native_probe.py (split at
 # 17e9713b for shard balance) are measured standalone on both Pythons at that commit (JUnit sum, max rounded up to
 # 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases).
@@ -668,6 +668,61 @@ def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pyte
     with monkeypatch.context() as mp:
         mp.setitem(gate._SERIAL_FILE_COST_MS, serial_heavy, 5_100)
         assert _estimates_below_reference().get(serial_heavy, ("",))[0] == "serial"
+
+
+# Budget-critical scheduling floor (2026-12-21 hosted recalibration, nine Windows partitions): every file weighted
+# at least 60 s, at the weight the documented rule in scripts/gate.py produced from the hosted windows-2022 JUnit of CI
+# run 50712261905 and the local in-gate JUnit of the 3B run at cf4541dd. REFERENCE_CALIBRATION is the standalone floor;
+# this table is the in-gate floor the nine-partition budget prediction relies on.
+HOSTED_SCHEDULING_FLOOR: dict[str, int] = {
+    "tests/integration/test_sp4_remed_d_m2.py": 227200,
+    "tests/integration/test_sp4_review_host_profile.py": 186800,
+    "tests/storage/test_sp3_skill_restore.py": 160400,
+    "tests/integration/test_i4_r3_remediation.py": 157200,
+    "tests/integration/test_sp4_skill_promotion_content_wrappers.py": 145300,
+    "tests/integration/test_apply_backup_mode.py": 140600,
+    "tests/integration/test_apply_backup_mode_part2.py": 135900,
+    "tests/integration/test_doctor_fix.py": 135900,
+    "tests/integration/test_sp4_review_admission.py": 135600,
+    "tests/integration/test_sp4_skill_promotion_content_gate.py": 134900,
+    "tests/integration/test_i4_f4_f8_remediation.py": 134400,
+    "tests/integration/test_i4_a1_a2_job_lifecycle.py": 133700,
+    "tests/integration/test_sp4_skill_promotion_defaults.py": 109400,
+    "tests/integration/test_doctor_cli.py": 107500,
+    "tests/integration/test_kernel_crash_recovery.py": 90900,
+    "tests/integration/test_apply_journal_crash_matrix.py": 89000,
+    "tests/integration/test_i4_rereview_remediation.py": 88900,
+    "tests/integration/test_i4_r4_remediation.py": 85300,
+    "tests/integration/test_i3_rereview_init_and_accounting.py": 78700,
+    "tests/integration/test_i4_r5_legacy_job_replay.py": 77900,
+    "tests/storage/test_kernel_migration.py": 75800,
+    "tests/integration/test_sp4_review_host_native_probe.py": 67700,
+    "tests/integration/test_i4_r6_job_payload_holder.py": 63500,
+    "tests/integration/test_sp4_skill_promotion.py": 62500,
+}
+
+
+def test_budget_critical_weights_cover_the_in_gate_scheduling_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted budget oracle: a budget-critical weight may not drop below the in-gate time the partitions rely on."""
+
+    def _low() -> dict[str, tuple[int, int]]:
+        return {
+            path: (gate._estimated_file_cost_ms(path, REFERENCE_CALIBRATION[path][1]), floor)
+            for path, floor in HOSTED_SCHEDULING_FLOOR.items()
+            if gate._estimated_file_cost_ms(path, REFERENCE_CALIBRATION[path][1]) < floor - REFERENCE_TOLERANCE_MS
+        }
+
+    assert set(HOSTED_SCHEDULING_FLOOR) <= set(REFERENCE_CALIBRATION)
+    assert not _low(), f"weights below the in-gate scheduling floor (estimate, floor): {_low()}"
+    # Oracle strength: the standalone reference alone, or a deleted entry, falls below the in-gate floor.
+    split = "tests/integration/test_apply_backup_mode.py"
+    with monkeypatch.context() as mp:
+        mp.setitem(gate._HEAVY_FILE_COST_MS, split, REFERENCE_CALIBRATION[split][0])
+        assert split in _low()
+        assert not _estimates_below_reference(), "G1 alone accepts the standalone reference"
+    with monkeypatch.context() as mp:
+        mp.delitem(gate._HEAVY_FILE_COST_MS, split)
+        assert split in _low()
 
 
 def test_calibration_discovery_follows_the_pinned_pytest_file_patterns(tmp_path: Path) -> None:

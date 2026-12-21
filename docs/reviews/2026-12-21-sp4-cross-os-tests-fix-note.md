@@ -49,28 +49,32 @@ reached `ctypes.WinDLL` on POSIX.
 
 ## F2: Win32-only oracles ran on every OS
 
-**Invariant:** A test whose oracle needs a mechanism that exists only on Win32 must skip elsewhere, and the
-fail-closed POSIX behaviour must stay covered by a test that runs there.
+**Invariant:** Platform gating must cover only the assertions that need a Win32-only mechanism. Every portable
+assertion in the same test keeps running on POSIX, and the fail-closed POSIX behaviour stays covered there.
 
-**Fix:** These tests are now `skipif(sys.platform != "win32")`, each with a reason naming the Win32 mechanism:
-`test_s2_r11_claude_output_byte_sha_parity_and_deadline_child_guard`,
-`test_s2_r12_o9_output_verified_bytes_and_vanished_file_fail_closed`,
-`test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id` and
-`test_s2_r20_f1_backup_ro_handle_closed_at_most_once`.
+**Fix (revised after Codex CI R1-F1):**
+- `test_s2_r11_…`, `test_s2_r12_…` and `test_s2_r15_f3_…` run their portable sections on every OS:
+  - r11: tampered verified bytes are never persisted.
+  - r12: the runner rejects a vanished persisted output.
+  - r15: cleanup refuses unrecorded directories and unowned roots, and the stream-json cleanup is checked.
+- Each of the three returns early before its Win32-only probe section, on the real OS check
+  `not hasattr(sys, "getwindowsversion")`, because these tests patch `sys.platform` earlier.
+- Only `test_s2_r20_f1_backup_ro_handle_closed_at_most_once` stays whole-test
+  `skipif(sys.platform != "win32")`: Win32 read-only receipt handles are selected at import.
 
 | Lens | Status | Reason |
 |---|---|---|
-| 1. Crash between two durable steps | not applicable | Test-only change. |
-| 2. Restore, rollback, migration | not applicable | No store. |
-| 3. Old binaries, old data | not applicable | No format change. |
-| 4. Every path to the same invariant | fixed here | The four tests whose oracle needs Win32-only machinery now skip elsewhere: two need Win32 job containment for the deadline path, one needs pinned-scratch Win32 physical ids, and one needs Win32 read-only backup handles selected at import. The 27 existing skips in the file use the same pattern. |
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | The guards sit exactly before the probe sections that call `_probe_claude_openrouter` with a faked contained run, which needs Win32 job containment. The portable sections before them run on POSIX. r20 is Win32 end to end. The 25 other `skipif` marks in the file were left as they were. |
 | 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
 | 6. Authority, identity, scope | not applicable | No authority path. |
-| 7. Fail closed at limits | holds | On POSIX the probe fails closed as `job_containment_unavailable` / UNKNOWN. That behaviour stays pinned by the existing Linux branch of the native_probe fixture test (`fix_lin_state is UNKNOWN`), which still runs on every OS. |
+| 7. Fail closed at limits | holds | On POSIX the probe fails closed as `job_containment_unavailable` / UNKNOWN. That stays pinned by the Linux branch of the native_probe fixture test, which runs on every OS. |
 | 8. What actually left | not applicable | No outbound data. |
-| 9. The world outside the daemon | holds | These tests ran on Windows before and still run there, 150 passed on 3.11 and 3.14. |
-| 10. Evidence and oracles | fixed here | Each skip reason names the Win32 mechanism it needs. Linux 3.14/3.11: 119 passed, 31 skipped. Windows: 150 passed. |
-| 11. The document agrees with itself | holds | The reasons match what the probe does on POSIX. |
+| 9. The world outside the daemon | fixed here | The guard reads the real OS, not the patched `sys.platform`. A first attempt that tested `sys.platform` was defeated by r15 patching it, and that was caught on Linux before commit. |
+| 10. Evidence and oracles | fixed here | Linux 3.14/3.11 (WSL): 122 passed, 28 skipped. The three tests now run their portable sections there. Windows: all four pass, and so does the whole file. |
+| 11. The document agrees with itself | fixed here | This section replaces the earlier whole-test skips for r11, r12 and r15. |
 
 ## F3: swap oracles let POSIX reuse the freed inode
 
@@ -86,7 +90,7 @@ allocated, so the two can never share an id.
 | 1. Crash between two durable steps | not applicable | Test-only change. |
 | 2. Restore, rollback, migration | not applicable | No store. |
 | 3. Old binaries, old data | not applicable | No format change. |
-| 4. Every path to the same invariant | fixed here | Every swap-detection oracle that deletes the owned object and then creates the foreign one was swept: r13_f7 (directory root) and r16_f3 (auth.json). Each now creates the foreign object while the original inode is still in use, by creating it first or by moving the original aside. A script swept every `tests/**` delete-then-recreate near an identity or swap oracle. It found three other sites. `test_r5_f3_scratch_pin_…` (host_profile, unlink and rmdir, then recreate) is already `skipif(win32)`. `test_apply_backup_mode.py` (link or dir at the backup path) and `test_i4_r7_remediation.py` (file and dir flip) change the object kind, which the product detects without the inode. |
+| 4. Every path to the same invariant | fixed here | Every swap-detection oracle that deletes the owned object and then creates the foreign one was swept: r13_f7 (directory root) and r16_f3 (auth.json). Each now creates the foreign object while the original inode is still in use, by creating it first or by moving the original aside. A script swept every `tests/**` delete-then-recreate near an identity or swap oracle. It found three other sites. `test_r5_f3_scratch_pin_…` (host_profile, unlink and rmdir, then recreate) is already `skipif(sys.platform != "win32")`. `test_apply_backup_mode.py` (link or dir at the backup path) and `test_i4_r7_remediation.py` (file and dir flip) change the object kind, which the product detects without the inode. |
 | 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
 | 6. Authority, identity, scope | holds | The product compares `(device, inode)` physical ids. On POSIX an inode number freed by deletion is reused at once: on WSL ext4, 50/50 for both files and directories. That is a POSIX limit of the identity, not of the cleanup code. The O9 runner never provisions an isolated home on POSIX, because the profile is UNKNOWN there and the runner refuses to spawn, so production does not depend on POSIX inode identity here. |
 | 7. Fail closed at limits | holds | The cleanup still refuses any physical-id mismatch. The oracle now actually presents a mismatch on every OS. |
@@ -97,7 +101,8 @@ allocated, so the two can never share an id.
 
 ## Verification
 
-- WSL Ubuntu (ext4), both files: 119 passed, 31 skipped on CPython 3.14 and on 3.11. Before the fix: 8 failed on 3.14.
+- WSL Ubuntu (ext4), both files: 122 passed, 28 skipped on CPython 3.14 and on 3.11 (after R1-F1; 119 / 31 with the
+  earlier whole-test skips). Before the fix: 8 failed on 3.14.
 - Windows 11, both files: 150 passed on 3.14 and on 3.11.
 - `ruff check` on both files is clean.
 - Inode reuse demonstrated on WSL ext4: 50/50 for unlink+create and rmdir+mkdir.
