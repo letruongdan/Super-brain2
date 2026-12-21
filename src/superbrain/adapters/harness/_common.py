@@ -458,7 +458,7 @@ def read_scoped_transcript_file(
     skipped = 0
     seq = start_sequence
     cur_ctx = context
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): U+2028 and U+0085 are legal inside a JSON string
         stripped_line = line.strip()
         if not stripped_line:
             continue

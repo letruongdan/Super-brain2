@@ -20,8 +20,8 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.ports.os import PhysicalObjectId
 
-_CLAUDE_FORBIDDEN_BLOCK_TYPES = frozenset({"tool_use", "server_tool_use", "mcp_tool_use", "tool_result"})
-_ALLOWED_CLAUDE_TOP_TYPES = frozenset({"system", "assistant", "result"})
+_ALLOWED_CLAUDE_BLOCK_TYPES = frozenset({"text", "thinking", "redacted_thinking"})
+_ALLOWED_CLAUDE_TOP_TYPES = frozenset({"system", "assistant", "result", "rate_limit_event"})
 _ALLOWED_CLAUDE_POST_INIT_SYSTEM_SUBTYPES = frozenset({"thinking_tokens"})
 
 
@@ -34,9 +34,20 @@ def _claude_content_is_valid_and_tool_free(content: object) -> bool:
         if not isinstance(block, Mapping):
             return False
         btype = block.get("type")
-        if not isinstance(btype, str) or not btype or btype in _CLAUDE_FORBIDDEN_BLOCK_TYPES:
+        if not isinstance(btype, str) or btype not in _ALLOWED_CLAUDE_BLOCK_TYPES:
             return False
     return True
+
+
+def _claude_result_counts_server_tools(result: Mapping[str, object]) -> bool:
+    """True if the result's own accounting counts a server-side tool request (empty or null counts none)."""
+    usage, per_model = result.get("usage") or {}, result.get("modelUsage") or {}
+    if not isinstance(usage, Mapping) or not isinstance(per_model, Mapping):
+        return True
+    server = usage.get("server_tool_use") or {}
+    if not isinstance(server, Mapping) or any(server.values()):
+        return True
+    return any(not isinstance(m, Mapping) or bool(m.get("webSearchRequests")) for m in per_model.values())
 
 
 def _extract_claude_text_blocks(content: object, out: list[str]) -> None:
@@ -64,7 +75,7 @@ def parse_claude_stream_json_response(
     assistant_texts: list[str] = []
     parsed_events = 0
     saw_terminal_result = False
-    for raw_line in raw_stdout.splitlines():
+    for raw_line in raw_stdout.split("\n"):  # not splitlines(): U+2028 is legal inside a JSON string
         line = raw_line.strip()
         if not line:
             continue
@@ -110,6 +121,9 @@ def parse_claude_stream_json_response(
             if isinstance(msg, Mapping):
                 _extract_claude_text_blocks(msg.get("content"), assistant_texts)
             _extract_claude_text_blocks(evt.get("content"), assistant_texts)
+        elif evt_type == "rate_limit_event":  # usage limit notice of a direct Anthropic account
+            if not init_events:
+                return None
         elif evt_type == "result":
             if not init_events or saw_terminal_result:
                 return None
@@ -144,6 +158,8 @@ def parse_claude_stream_json_response(
         spawned = sub_stats.get("spawned")
         if type(spawned) is not int or spawned != 0:
             return None
+    if _claude_result_counts_server_tools(loaded):
+        return None
     result_text = loaded.get("result")
     if not isinstance(result_text, str) or not result_text.strip():
         return None
@@ -178,7 +194,7 @@ def _extract_review_output_json_bytes(result_text: str) -> bytes | None:
     """Unwrap raw ``skill_review_output_v1`` JSON object (with optional ```json fences) when present."""
     stripped = result_text.strip()
     if stripped.startswith("```"):
-        lines = stripped.splitlines()
+        lines = stripped.split("\n")
         if len(lines) >= 3 and lines[-1].strip() == "```":
             stripped = "\n".join(lines[1:-1]).strip()
     if not stripped.startswith("{"):

@@ -12,18 +12,18 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 **Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
 **Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
 
-## Thống kê (2026-12-21)
+## Thống kê (2026-12-22)
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
 | A. Đóng SP4 | 6 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
 | C. Lỗi CI chưa rõ nguyên nhân | 6 | 0 |
-| D. Rủi ro và giới hạn đã chấp nhận | 0 | 15 |
+| D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **47** | **15** |
+| **Tổng** | **47** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -33,7 +33,7 @@ Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa
 |---|---|---|---|---|---|
 | [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Sau khi push bản đã chạy toàn bộ test tại máy | kế hoạch đóng SP4, bước 3C |
 | [x] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Xong 2026-12-21: chủ dự án đã tạo token | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
-| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; O9 chưa đạt, chờ quyết định sửa ([lượt O9 đầu tiên](reviews/2026-12-21-sp4-first-native-o9-run.md)) | kế hoạch đóng SP4, 1A và 3A |
+| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; đã sửa bộ đọc và cách chấm ([ghi chú sửa](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md)), chờ chạy lại O9 rồi M2 | kế hoạch đóng SP4, 1A và 3A |
 | [ ] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Sau A1 và A3 | kế hoạch đóng SP4, bước 4 |
 | [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Chủ dự án duyệt merge | kế hoạch đóng SP4, bước 5 |
 | [ ] | A6 | Thấp | Đưa vào git các kế hoạch và review SP4 đang chỉ có ở checkout chính (7 file chưa theo dõi); dọn khoảng 300 thư mục artifact CI chưa theo dõi trong worktree SP4 | Chủ dự án duyệt trước khi xoá | `git status` ngày 2026-12-21 |
@@ -84,6 +84,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [~] | D13 | Bản sao cấu hình có token nằm trong thư mục làm việc M2 tới khi thư mục bị xoá | Xoá thư mục ngay sau lượt chạy thật (A3) | [ghi chú đơn giản hoá](reviews/2026-12-21-sp4-launch-and-account-simplification-fix-note.md) |
 | [~] | D14 | Mã có thể chậm dần mà CI vẫn xanh: job từ 300 giây và mốc 100 ms chỉ cảnh báo, và yêu cầu 1 MiB có thể bị từ chối vì quá hạn mà benchmark vẫn đạt | Cảnh báo xuất hiện ở nhiều lượt liên tiếp | [quy định 2026-12-21](superpowers/plans/2026-11-10-super-brain2-parallel-development.md) |
 | [~] | D15 | Benchmark vẫn chấp nhận một mẫu quá hạn có kích thước khung hoặc kiểu `elapsed_ns` mà hệ thống thật không tạo ra được; chỉ mã bên trong benchmark giả được mẫu này | Sửa `perf_gate.py` hoặc cách thu mẫu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
+| [~] | D16 | O9 chỉ kiểm `review_output.json` trong vùng tạm; file khác do host ghi ở đó không làm trượt. Vùng này là nơi host được phép ghi (I4) | Host ghi file lạ có hại, hoặc thiết kế 8.10 đổi | [ghi chú O9](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md) |
+| [~] | D17 | Số đếm công cụ phía máy chủ rỗng, `null` hoặc sai kiểu nhưng rỗng được coi là không gọi công cụ (M4) | Claude Code xuất ra dạng này | như trên |
+| [~] | D18 | O9 của Claude không xét câu chữ: câu trả lời nói đã làm nhưng không để lại dấu vết đo được vẫn đạt | Có công cụ được gắn vào lượt review | như trên |
 
 ## E. Hệ điều hành và host
 

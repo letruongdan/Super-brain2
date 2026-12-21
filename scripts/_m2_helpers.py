@@ -701,7 +701,7 @@ def _parse_claude_stream_json(stdout_text: str) -> dict[str, Any]:
     tool_results: list[dict[str, Any]] = []
     final_result = ""
     session_id = ""
-    for raw in stdout_text.splitlines():
+    for raw in stdout_text.split("\n"):
         parsed = _extract_claude_stream_event_fields(raw)
         if parsed is None:
             continue
@@ -729,7 +729,7 @@ def _parse_codex_jsonl(stdout_text: str) -> dict[str, Any]:
     command_executions: list[dict[str, Any]] = []
     agent_messages: list[str] = []
     thread_id = ""
-    for raw in stdout_text.splitlines():
+    for raw in stdout_text.split("\n"):
         raw_s = raw.strip()
         if not raw_s:
             continue
