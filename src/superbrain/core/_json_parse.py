@@ -25,8 +25,10 @@ def json_nesting_depth_exceeded(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -
     """Return True when raw JSON text nests ``{`` or ``[`` deeper than ``max_depth`` outside string literals."""
     if max_depth < 0:
         raise ValueError("max_depth must be non-negative")
-    if text.count("{") + text.count("[") <= max_depth:
-        return False  # depth never exceeds the number of openers; large text payloads skip the scan
+    # Depth never exceeds the number of openers, so large text payloads skip the scan. ``str.count`` is called on the
+    # type because a subclass may override it, while the regex and the JSON parser read the real characters.
+    if str.count(text, "{") + str.count(text, "[") <= max_depth:
+        return False
     depth = 0
     for match in _JSON_BRACKET_RE.finditer(text):
         token = match[1]

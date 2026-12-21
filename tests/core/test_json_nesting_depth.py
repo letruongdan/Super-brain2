@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import random
+import sys
 import time
+from types import FrameType
 
 import pytest
 
+from superbrain.adapters.harness._strict_json import strict_json_loads
+from superbrain.core import _json_parse
 from superbrain.core._json_parse import json_nesting_depth_exceeded
 
 LINEAR_PROBE_CHARS = 98_304
@@ -70,3 +74,48 @@ def test_long_input_after_the_last_bracket_is_linear(filler: str) -> None:
     assert json_nesting_depth_exceeded(body) is False
     assert json_nesting_depth_exceeded(body[:80] + '"' + body[80:]) is False
     assert time.perf_counter() - started < 5.0
+
+
+class _MisleadingText(str):
+    def count(self, *_args: object) -> int:
+        return 0
+
+
+@pytest.mark.parametrize("limit", [0, 32, 64])
+def test_overridden_count_cannot_hide_the_depth(limit: int) -> None:
+    text = _MisleadingText("[" * (limit + 1) + "]" * (limit + 1))
+    assert json_nesting_depth_exceeded(text, max_depth=limit) is True
+    assert json_nesting_depth_exceeded(_MisleadingText("[" * limit + "]" * limit), max_depth=limit) is False
+
+
+def test_strict_json_refuses_deep_text_with_an_overridden_count() -> None:
+    with pytest.raises(ValueError, match="JSON nesting limit exceeded"):
+        strict_json_loads(_MisleadingText("[" * 65 + "]" * 65))
+    assert strict_json_loads(_MisleadingText("[" * 2 + "]" * 2)) == [[]]
+
+
+def test_text_with_few_openers_is_not_scanned(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_json_parse, "_JSON_BRACKET_RE", None)  # any scan would raise
+    assert json_nesting_depth_exceeded("[" * 32 + '"a\\n",' * 10_000) is False
+    with pytest.raises(AttributeError):
+        json_nesting_depth_exceeded("[" * 33)
+
+
+@pytest.mark.parametrize("filler", ['"text",', '"' + "\\n" * 50 + '",'])
+def test_scan_makes_no_call_per_string_or_escape(filler: str) -> None:
+    """The implementation replaced on 2026-12-21 made one regex call per string and per escape."""
+    calls = 0
+
+    def count_calls(_frame: FrameType, event: str, _arg: object) -> None:
+        nonlocal calls
+        calls += event == "c_call"
+
+    body = "[]" * 40 + filler * 1_000
+    previous = sys.getprofile()
+    sys.setprofile(count_calls)
+    try:
+        exceeded = json_nesting_depth_exceeded(body)
+    finally:
+        sys.setprofile(previous)
+    assert exceeded is False
+    assert 0 < calls < 100
