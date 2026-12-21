@@ -189,12 +189,26 @@ def run_prepared_review_subprocess(
             return True
 
         req_for_run = replace(prepared.request, prelaunch_gate=_inner_gate)
-    run_res = prepared.review_runner.run(
-        receipt=prepared.live_send.host_receipt,
-        current_fingerprint=prepared.live_send.current_fingerprint,
-        request=req_for_run,
-        now=prepared.now,
-    )
+    try:
+        run_res = prepared.review_runner.run(
+            receipt=prepared.live_send.host_receipt,
+            current_fingerprint=prepared.live_send.current_fingerprint,
+            request=req_for_run,
+            now=prepared.now,
+        )
+    except Exception:  # noqa: BLE001
+        # The host may have run before this failed (e.g. in cleanup): never settle it as "not run, cost 0".
+        return (
+            ReviewRunResult(
+                spawned=True,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "runner_failed"),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="runner_failed",
+            ),
+            None,
+        )
     if not run_res.spawned and run_res.fallback_reason == "prelaunch_gate_blocked" and inner_err:
         return (
             replace(
@@ -208,7 +222,7 @@ def run_prepared_review_subprocess(
     if run_res.spawned and not run_res.timed_out and run_res.exit_code == 0:
         try:
             raw_output = read_runner_output_bytes(prepared.review_runner, run_res)
-        except (BrainError, OSError):
+        except Exception:  # noqa: BLE001 - it did run: unreadable output is a parse failure, not "not run"
             raw_output = None
     return run_res, raw_output
 

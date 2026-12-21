@@ -478,6 +478,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_outbox_slot_ownership.py": 10200,
     "tests/integration/test_i4_r6_maintenance_snapshot.py": 9800,
     "tests/storage/test_remediation_c04_r8_backup_files.py": 9600,
+    "tests/integration/test_sp4_review_launch_owner_gate.py": 9400,  # 1.35 x local 6 900 ms: no hosted run yet
     "tests/integration/test_i2_close_01_wire_replay.py": 9000,
     "tests/storage/test_remediation_c01_wal_admission.py": 8900,
     "tests/application/test_t8_review_p01_r2_edge_globs.py": 8800,

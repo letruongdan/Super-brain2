@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import shutil
 import tempfile
-import threading
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -37,7 +36,10 @@ from superbrain.application._skill_review_finish import (
 from superbrain.application._skill_review_finish import (
     run_prepared_review_subprocess as run_prepared_review_subprocess,
 )
-from superbrain.application._skill_review_lifecycle import reserve_provider_invocation_and_quota
+from superbrain.application._skill_review_lifecycle import (
+    is_running_lease,
+    reserve_provider_invocation_and_quota,
+)
 from superbrain.application.jobs import JobService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.errors import BrainError, ErrorCode
@@ -55,6 +57,7 @@ from superbrain.domain.improvement import (
     recheck_before_send,
     verify_review_profile_receipt,
 )
+from superbrain.domain.improvement.admission import utc_day_for
 from superbrain.ports._skill_ports import SkillStorePort
 from superbrain.ports._skill_review_store import (
     SkillReviewPolicyPort,
@@ -297,11 +300,11 @@ def prepare_review_job_op(
             )
         raise
 
-    owner_thread_id = threading.get_ident()
     live_clock = getattr(job_svc, "_clock", None)
     prep_job_obj = prep.job
 
     def _prelaunch_gate() -> str | None:
+        """The only launch decision. It reads the owner's stores, so only the owner thread may call it."""
         gate_now = live_clock.now() if live_clock is not None else now
         rcpt_verdict = verify_review_profile_receipt(
             host_receipt, current_fingerprint=eff_fp, registered_observer_channels=registered_observer_channels,
@@ -309,15 +312,11 @@ def prepare_review_job_op(
         )
         if rcpt_verdict.state is not ReviewProfileState.VERIFIED:
             return "profile_unverified"
-        if threading.get_ident() != owner_thread_id:
-            if pinned_refs is None:
-                return "binding_mismatch"
-            return review_store.verify_launch_barrier(
-                owner_id=win.owner_id, repo_id=win.repo_id, checkout_id=win.checkout_id,
-                task_id=win.task_id, session_ref=win.session_ref, principal=eff_principal,
-                job_id=win.job_id, attempt=eff_lease.attempt, writer_epoch=writer_epoch,
-                pinned_refs=pinned_refs, session_fence=session_fence, now=gate_now,
-            )
+        if not is_running_lease(kernel_store, eff_lease):
+            return "job_not_running"
+        reserved = policy.read_skill_review_invocation(win.job_id, eff_lease.attempt)
+        if reserved is None or reserved.utc_day != utc_day_for(gate_now):
+            return "quota_exhausted"  # a reservation is only good for launches on its own UTC day
         if writer_epoch < review_store.current_restore_epoch():
             return "accounting_locked"
         if session_fence is not None and review_store.read_session_activity_fence(win.session_ref) != session_fence:

@@ -158,6 +158,14 @@ def resolve_quota_block_reason(
     return "accounting_locked" if q_stat.locked else "quota_exhausted"
 
 
+def is_running_lease(kernel_store: KernelStorePort, lease: JobLease) -> bool:
+    def _op(tx: KernelTx) -> bool:
+        row = tx.read_job(lease.job_id)
+        return row is not None and row.matches(lease, JobState.RUNNING)
+
+    return kernel_store.transact(_op)
+
+
 def reserve_provider_invocation_and_quota(
     *,
     review_store: SkillReviewStorePort,
@@ -173,13 +181,8 @@ def reserve_provider_invocation_and_quota(
     if win is None:
         raise BrainError(ErrorCode.NOT_FOUND, "skill review window not found")
     ks: KernelStorePort | None = kernel_store if kernel_store is not None else getattr(job_svc, "_store", None)
-    if ks is not None:
-        def _require_running_lease(tx: KernelTx) -> None:
-            jrow = tx.read_job(lease.job_id)
-            if jrow is None or not jrow.matches(lease, JobState.RUNNING):
-                raise BrainError(ErrorCode.REVISION_CONFLICT, "job lease is not running")
-
-        ks.transact(_require_running_lease)
+    if ks is not None and not is_running_lease(ks, lease):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "job lease is not running")
 
     today_utc = utc_day_for(now)
     existing = policy.read_skill_review_invocation(lease.job_id, lease.attempt)

@@ -1,12 +1,11 @@
-"""Session fence, exact event ACL/expiry, submission parse & worker barrier helpers (F04/F06/F07/F10)."""
+"""Session fence, exact event ACL/expiry, submission parse helpers (F04/F06/F07/F10)."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 
 from superbrain.core.errors import BrainError
 from superbrain.core.jsonvalue import JsonValue
@@ -14,16 +13,11 @@ from superbrain.core.kernel import ObjectRef, Principal, Scope
 from superbrain.ports.continuity import EVENT_KINDS_ENDING_SESSION, EVENT_KINDS_RESUMING_SESSION
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage._policy_authority import policy_allows
-from superbrain.storage._policy_skill_review import _decode_invocation, _query_quota_status_conn
-from superbrain.storage._policy_skill_review_schema import _inv_select_cols
-from superbrain.storage._restore_epoch import read_restore_epoch
-from superbrain.storage._skill_restore import has_table, is_skill_serving_blocked_by_dr_lock
+from superbrain.storage._skill_restore import has_table
 from superbrain.storage.cas import HOLDERS_TABLE
 from superbrain.storage.kinds import RetentionClass
-from superbrain.storage.layout import DataRoot
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
-from superbrain.storage.sqlite import open_readonly
 
 _LIFECYCLE_KINDS: tuple[str, ...] = tuple(sorted(EVENT_KINDS_ENDING_SESSION | EVENT_KINDS_RESUMING_SESSION))
 _LIFECYCLE_PH: str = ",".join("?" for _ in _LIFECYCLE_KINDS)
@@ -357,97 +351,6 @@ def observed_handoff_blob_usable(
     return True
 
 
-def verify_worker_launch_barrier(
-    *,
-    data_root: DataRoot,
-    schema_version: int,
-    cas_exists: Callable[[str], bool],
-    owner_id: str,
-    repo_id: str,
-    checkout_id: str,
-    task_id: str,
-    session_ref: str,
-    principal: Principal,
-    job_id: str,
-    attempt: int,
-    writer_epoch: int,
-    pinned_refs: tuple[ObjectRef, ...],
-    session_fence: dict[str, JsonValue] | None,
-    now: datetime,
-) -> str | None:
-    """Thread-safe full live launch-barrier verification via read-only SQLite snapshots (F04)."""
-    try:
-        restore_epoch = read_restore_epoch(data_root, schema_version=schema_version)
-    except BrainError:
-        return "accounting_locked"
-    if writer_epoch < restore_epoch:
-        return "accounting_locked"
-    with (
-        contextlib.closing(open_readonly(data_root.store_db)) as sconn,
-        contextlib.closing(open_readonly(data_root.policy_db)) as pconn,
-    ):
-        srow = (
-            sconn.execute("SELECT state FROM sessions WHERE session_ref = ?", (session_ref,)).fetchone()
-            if has_table(sconn, "sessions")
-            else None
-        )
-        if srow is None or str(srow[0]) not in ("ended", "in_progress_unknown"):
-            return "session_reopened"
-        if session_fence is None or read_session_activity_fence_conn(sconn, session_ref) != session_fence:
-            return "session_reopened"
-        marker_err = has_terminal_review_marker_in_db(sconn, task_id=task_id)
-        if marker_err is not None:
-            return marker_err
-        if has_agent_submitted_skill_in_db(sconn, task_id=task_id, owner_id=owner_id):
-            return "agent_already_submitted_skill"
-        if not _allows_req(pconn, principal, Scope(repo_id, checkout_id)):
-            return "blocked_by_policy"
-        rp_row = pconn.execute(
-            "SELECT owner_id, manual_submission_enabled, post_session_review_enabled "
-            "FROM repo_policy WHERE repo_id = ?",
-            (repo_id,),
-        ).fetchone()
-        if rp_row is None or str(rp_row[0]) != owner_id or int(str(rp_row[1])) != 1:
-            return "blocked_by_policy"
-        if int(str(rp_row[2])) != 1:
-            return "post_session_review_disabled"
-        today = now.astimezone(UTC).strftime("%Y-%m-%d")
-        qstat = _query_quota_status_conn(pconn, owner_id=owner_id, repo_id=repo_id, utc_day=today)
-        if qstat.locked or is_skill_serving_blocked_by_dr_lock(pconn, restore_epoch):
-            return "accounting_locked"
-        cols = _inv_select_cols(pconn)
-        irow = pconn.execute(
-            f"SELECT {cols} FROM skill_review_invocations WHERE job_id = ? AND attempt = ?", (job_id, attempt)
-        ).fetchone()
-        if irow is None:
-            return "quota_exhausted"
-        inv = _decode_invocation(tuple(irow))
-        if (inv.owner_id, inv.repo_id, inv.task_id) != (owner_id, repo_id, task_id):
-            return "quota_exhausted"
-        if inv.state != "reserved" or not inv.counted:
-            return "quota_exhausted"
-        if inv.utc_day == today and (not qstat.enabled or qstat.used_today > qstat.max_reviews_per_day):
-            return "quota_exhausted"
-        if inv.utc_day != today:
-            old_q = _query_quota_status_conn(pconn, owner_id=owner_id, repo_id=repo_id, utc_day=inv.utc_day)
-            if old_q.locked:
-                return "accounting_locked"
-            if not qstat.enabled or qstat.remaining <= 0:
-                return "quota_exhausted"
-        for ref in pinned_refs:
-            if not event_read_acl_ok(
-                sconn, pconn, principal,
-                owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id,
-                source_ref=ref, task_id=task_id, session_ref=session_ref,
-            ):
-                return "blocked_by_policy"
-            if event_source_expired_conn(
-                sconn, cas_exists, source_ref=ref, now=now, task_id=task_id, session_ref=session_ref
-            ):
-                return "source_unavailable"
-    return None
-
-
 __all__ = [
     "event_read_acl_ok",
     "event_source_expired_conn",
@@ -458,5 +361,4 @@ __all__ = [
     "observed_handoff_blob_usable",
     "read_session_activity_fence_conn",
     "tx_verify_session_fence",
-    "verify_worker_launch_barrier",
 ]
