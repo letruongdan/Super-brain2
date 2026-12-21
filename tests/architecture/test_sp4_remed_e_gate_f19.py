@@ -670,43 +670,48 @@ def test_shard_cost_estimates_cover_the_reference_measurements(monkeypatch: pyte
         assert _estimates_below_reference().get(serial_heavy, ("",))[0] == "serial"
 
 
-# Budget-critical scheduling floor (2026-12-21 hosted recalibration, nine Windows partitions): every file weighted
-# at least 60 s, at the weight the documented rule in scripts/gate.py produced from the hosted windows-2022 JUnit of CI
-# run 50712261905 and the local in-gate JUnit of the 3B run at cf4541dd. REFERENCE_CALIBRATION is the standalone floor;
-# this table is the in-gate floor the nine-partition budget prediction relies on.
+# Budget-critical scheduling floor (2026-12-21 hosted recalibration, eleven Windows partitions): every file weighted
+# at least 60 s, at the weight the documented rule in scripts/gate.py produced from two hosted windows-2022 CI runs
+# (50712261905, 50741890732) and two local 3B runs (cf4541dd, 57f2fd9e). REFERENCE_CALIBRATION is the standalone
+# floor; this table is the in-gate floor the eleven-partition budget prediction relies on.
 HOSTED_SCHEDULING_FLOOR: dict[str, int] = {
     "tests/integration/test_sp4_remed_d_m2.py": 227200,
+    "tests/integration/test_sp4_skill_promotion_content_gate.py": 216700,
+    "tests/integration/test_apply_backup_mode.py": 215900,
+    "tests/integration/test_apply_backup_mode_part2.py": 191300,
     "tests/integration/test_sp4_review_host_profile.py": 186800,
-    "tests/storage/test_sp3_skill_restore.py": 160400,
+    "tests/integration/test_sp4_skill_promotion_content_wrappers.py": 183000,
+    "tests/storage/test_sp3_skill_restore.py": 175200,
+    "tests/integration/test_i4_f4_f8_remediation.py": 168000,
     "tests/integration/test_i4_r3_remediation.py": 157200,
-    "tests/integration/test_sp4_skill_promotion_content_wrappers.py": 145300,
-    "tests/integration/test_apply_backup_mode.py": 140600,
-    "tests/integration/test_apply_backup_mode_part2.py": 135900,
+    "tests/integration/test_sp4_review_admission.py": 144400,
+    "tests/integration/test_sp4_skill_promotion_defaults.py": 139100,
     "tests/integration/test_doctor_fix.py": 135900,
-    "tests/integration/test_sp4_review_admission.py": 135600,
-    "tests/integration/test_sp4_skill_promotion_content_gate.py": 134900,
-    "tests/integration/test_i4_f4_f8_remediation.py": 134400,
+    "tests/integration/test_sp4_review_host_native_probe.py": 135900,
     "tests/integration/test_i4_a1_a2_job_lifecycle.py": 133700,
-    "tests/integration/test_sp4_skill_promotion_defaults.py": 109400,
+    "tests/storage/test_kernel_migration.py": 113100,
+    "tests/integration/test_sp4_skill_promotion.py": 111800,
     "tests/integration/test_doctor_cli.py": 107500,
-    "tests/integration/test_kernel_crash_recovery.py": 90900,
-    "tests/integration/test_apply_journal_crash_matrix.py": 89000,
-    "tests/integration/test_i4_rereview_remediation.py": 88900,
-    "tests/integration/test_i4_r4_remediation.py": 85300,
-    "tests/integration/test_i3_rereview_init_and_accounting.py": 78700,
-    "tests/integration/test_i4_r5_legacy_job_replay.py": 77900,
-    "tests/storage/test_kernel_migration.py": 75800,
-    "tests/integration/test_sp4_review_host_native_probe.py": 67700,
+    "tests/integration/test_apply_journal_crash_matrix.py": 104900,
+    "tests/integration/test_i3_rereview_init_and_accounting.py": 98000,
+    "tests/integration/test_i4_rereview_remediation.py": 98000,
+    "tests/integration/test_kernel_crash_recovery.py": 91800,
+    "tests/integration/test_i4_r4_remediation.py": 88600,
+    "tests/integration/test_i4_r5_legacy_job_replay.py": 83300,
+    "tests/integration/test_i4_r7_leased_payload_settlement.py": 79000,
+    "tests/application/test_continuity_worker_scheduling.py": 73500,
+    "tests/integration/test_sp3_skill_submission.py": 69200,
     "tests/integration/test_i4_r6_job_payload_holder.py": 63500,
-    "tests/integration/test_sp4_skill_promotion.py": 62500,
+    "tests/integration/test_kernel_daemon.py": 60200,
 }
 
 
-# Reviewed membership of the scheduling floor (2026-12-21), kept apart from the floor values so that dropping a row
-# cannot also drop its protection: the floor rows must be exactly these files, and every file the gate weighs at
-# 60 s or more must be among them.
+# Reviewed membership of the scheduling floor (2026-12-21, second hosted recalibration), kept apart from the floor
+# values so that dropping a row cannot also drop its protection: the floor rows must be exactly these files, and every
+# file the gate weighs at 60 s or more must be among them.
 REVIEWED_CRITICAL_FILES: frozenset[str] = frozenset(
     {
+        "tests/application/test_continuity_worker_scheduling.py",
         "tests/integration/test_apply_backup_mode.py",
         "tests/integration/test_apply_backup_mode_part2.py",
         "tests/integration/test_apply_journal_crash_matrix.py",
@@ -719,8 +724,11 @@ REVIEWED_CRITICAL_FILES: frozenset[str] = frozenset(
         "tests/integration/test_i4_r4_remediation.py",
         "tests/integration/test_i4_r5_legacy_job_replay.py",
         "tests/integration/test_i4_r6_job_payload_holder.py",
+        "tests/integration/test_i4_r7_leased_payload_settlement.py",
         "tests/integration/test_i4_rereview_remediation.py",
         "tests/integration/test_kernel_crash_recovery.py",
+        "tests/integration/test_kernel_daemon.py",
+        "tests/integration/test_sp3_skill_submission.py",
         "tests/integration/test_sp4_remed_d_m2.py",
         "tests/integration/test_sp4_review_admission.py",
         "tests/integration/test_sp4_review_host_native_probe.py",

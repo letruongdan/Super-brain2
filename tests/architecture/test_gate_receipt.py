@@ -1556,7 +1556,13 @@ def test_ci_three_jobs_workflow_contract() -> None:
         assert f"--partition-count {len(parts)}" in m_agg, m_agg
         m_downloads = [s for s in m_agg_steps if "download-artifact" in s and f"gate-worker-{os_name}-" in s]
         assert len(m_downloads) == len(parts)
-        assert sorted(n for n in "0123456789" for s in m_downloads if f"part-{n}" in s) == parts
+        named = [
+            str(n)
+            for n in range(100)
+            for s in m_downloads
+            if _ci_line(s, "name", f"gate-worker-{os_name}-${{{{ matrix.python }}}}-part-{n}")
+        ]
+        assert named == parts, named
         m_bench = next(i for i, s in enumerate(m_agg_steps) if "tests.integration.test_kernel_performance" in s)
         assert m_bench > m_agg_steps.index(m_agg)
 
@@ -1567,13 +1573,14 @@ def test_ci_three_jobs_workflow_contract() -> None:
     # Owner decision 2026-11-26 (I4 handoff section C) set four hosted Windows workers; owner decision 2026-11-28
     # (SP2-5 integration, serial deadline phase) raised it to six so each cell stays under the 300 s budget; owner
     # decision 2026-12-20 (SP4 G1, measured host_profile weight) raised it to seven for the same budget; owner decision
-    # 2026-12-21 (SP4 closure, first hosted run over budget on windows-2022) raised it to nine.
-    assert ci_matrix_list("partition", "gate-windows-worker") == ["0", "1", "2", "3", "4", "5", "6", "7", "8"]
+    # 2026-12-21 (SP4 closure, first hosted run over budget on windows-2022) raised it to nine, and the
+    # owner decision of 2026-12-21 after the second hosted run (289-290 s on two 3.11 cells) raised it to eleven.
+    assert ci_matrix_list("partition", "gate-windows-worker") == [str(i) for i in range(11)]
     worker_steps = ci_steps("gate-windows-worker")
     w_gate_at = next((i for i, s in enumerate(worker_steps) if "scripts/gate.py" in s), None)
     assert w_gate_at is not None
     w_step = worker_steps[w_gate_at]
-    assert "--partition ${{ matrix.partition }}/9" in w_step, w_step
+    assert "--partition ${{ matrix.partition }}/11" in w_step, w_step
     w_uploads = [s for s in worker_steps if "upload-artifact" in s]
     assert any("gate-worker-windows-" in s and "if: always()" in s for s in w_uploads), (
         "Windows worker must upload partition evidence artifact unconditionally"
@@ -1589,17 +1596,17 @@ def test_ci_three_jobs_workflow_contract() -> None:
     agg_at = next((i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s), None)
     assert agg_at is not None
     agg_step = agg_steps[agg_at]
-    assert "--partition-count 9" in agg_step, agg_step
+    assert "--partition-count 11" in agg_step, agg_step
     worker_downloads = [s for s in agg_steps if "download-artifact" in s and "gate-worker-windows-" in s]
-    parts = sorted(
-        n
-        for n in "0123456789"
+    parts = [
+        str(n)
+        for n in range(100)
         for s in worker_downloads
-        if f"gate-worker-windows-${{{{ matrix.python }}}}-part-{n}" in s
-        and f"agg-workers-${{{{ matrix.python }}}}/part-{n}" in s
-    )
-    assert parts == ["0", "1", "2", "3", "4", "5", "6", "7", "8"] and len(worker_downloads) == 9, (
-        f"aggregate must download exactly the nine worker partitions: parts={parts}, steps={len(worker_downloads)}"
+        if _ci_line(s, "name", f"gate-worker-windows-${{{{ matrix.python }}}}-part-{n}")
+        and _ci_line(s, "path", f"${{{{ runner.temp }}}}/agg-workers-${{{{ matrix.python }}}}/part-{n}")
+    ]
+    assert parts == [str(i) for i in range(11)] and len(worker_downloads) == 11, (
+        f"aggregate must download exactly the eleven worker partitions: parts={parts}, steps={len(worker_downloads)}"
     )
     agg_bench_at = next((i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s), None)
     assert agg_bench_at is not None and agg_bench_at > agg_at
@@ -1608,7 +1615,7 @@ def test_ci_three_jobs_workflow_contract() -> None:
     assert any("gate-evidence" in s for s in agg_uploads), "Aggregate job must upload gate-evidence"
 
 
-# Canonical gate jobs (owner decisions 2026-12-21: Ubuntu 2, Windows 9, macOS 3 partitions), kept in ci_gate_jobs.txt.
+# Canonical gate jobs (owner decisions 2026-12-21: Ubuntu 2, Windows 11, macOS 3 partitions), kept in ci_gate_jobs.txt.
 # Every platform's worker and aggregate job must equal them once the placeholders are filled and full-line comments
 # and blank lines are dropped, so a disabled, soft-failing, redirected or reordered step anywhere fails the contract.
 _CI_GATE_JOBS_FILE = Path(__file__).with_name("ci_gate_jobs.txt")
@@ -1622,7 +1629,7 @@ def _ci_template(section: str) -> str:
     assert set(found) == {"header", "worker", "aggregate", "download", "windows_m1"}, sorted(found)
     return found[section]
 
-_CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9), ("macos", "macos-latest", 3))
+_CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 11), ("macos", "macos-latest", 3))
 
 
 def _ci_significant(text: str) -> list[str]:
@@ -1756,7 +1763,7 @@ def _ci_line(step: str, key: str, value: str) -> bool:
 
 @pytest.mark.parametrize(
     ("os_name", "runs_on", "count"),
-    [("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9), ("macos", "macos-latest", 3)],
+    [("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 11), ("macos", "macos-latest", 3)],
 )
 def test_ci_worker_aggregate_wiring_is_exact_on_every_platform(os_name: str, runs_on: str, count: int) -> None:
     """Each aggregate depends on its own workers and downloads exactly their artifacts, one per partition and path."""

@@ -4,6 +4,9 @@ Date: 2026-12-21. Branch `sp4_review_promotion`, PR #4. Owner decisions:
 - Split `test_apply_backup_mode.py` and move Windows to nine partitions ("Ok").
 - Partition Ubuntu into two workers plus an aggregate, and macOS into three ("Ok").
 
+> Superseded in part by `2026-12-21-sp4-hosted-rerun-fix-note.md`: Windows now has eleven partitions, and the weights
+> and reconstruction script there replace the ones below, which describe the nine-partition table sealed at `57f2fd9e`.
+
 ## Finding (hosted run [50712261905](https://github.com/letruongdan/Super-brain2/actions/runs/50712261905) at `3f7e41e0`)
 
 Several jobs spent the 300 s budget. The worst cell per platform:

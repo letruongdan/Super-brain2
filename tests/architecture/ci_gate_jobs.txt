@@ -111,6 +111,7 @@ env:
           name: gate-worker-@OS@-${{ matrix.python }}-part-${{ matrix.partition }}
           path: ${{ runner.temp }}/gate-evidence
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Upload seal check evidence
         if: always()
@@ -119,6 +120,7 @@ env:
           name: seal-evidence-@OS@-${{ matrix.python }}-part-${{ matrix.partition }}
           path: ${{ runner.temp }}/seal-evidence
           if-no-files-found: error
+          overwrite: true
 === aggregate ===
   gate-@OS@-aggregate:
     name: gate (@RUNS@, python ${{ matrix.python }}, aggregate)
@@ -217,6 +219,7 @@ env:
           name: gate-receipt-@RUNS@-${{ matrix.python }}
           path: .gate/
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Upload aggregate gate evidence
         if: always()
@@ -225,6 +228,7 @@ env:
           name: gate-evidence-@RUNS@-${{ matrix.python }}
           path: ${{ runner.temp }}/gate-evidence
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Upload benchmark evidence
         if: always()
@@ -233,6 +237,7 @@ env:
           name: perf-evidence-@RUNS@-${{ matrix.python }}
           path: ${{ runner.temp }}/perf-evidence
           if-no-files-found: ignore
+          overwrite: true
 
       - name: Upload seal check evidence
         if: always()
@@ -241,6 +246,7 @@ env:
           name: seal-evidence-@RUNS@-${{ matrix.python }}
           path: ${{ runner.temp }}/seal-evidence
           if-no-files-found: error
+          overwrite: true
 === download ===
       - name: Download worker partition @P@ evidence
         continue-on-error: true
