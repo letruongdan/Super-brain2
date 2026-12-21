@@ -147,6 +147,21 @@ def _real_fake_exe(base: Path, name: str) -> Path:
     return p
 
 
+def _stub_fake_tree_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer the exit check of a faked run's fake process identities from the fake, never the host OS.
+
+    These tests fake ``spawn_bounded_process_observed`` with invented identities; asking the real process table about
+    them proves nothing and, under a simulated ``win32`` on POSIX, reaches Win32-only APIs.
+    """
+    monkeypatch.setattr(
+        probe_o9_hosts,
+        "observe_process_tree_exit",
+        lambda identities, timeout_s=0.5: review_profile.ProcessTreeExitObservation(
+            passed=True, detail_code="ok", observed_identities=tuple(identities)
+        ),
+    )
+
+
 def _bind_exe_fp(
     fp: ReviewProfileFingerprint,
     receipt: ReviewHostReceipt | None = None,
@@ -3291,6 +3306,7 @@ def test_native_probe_model_config_binding_and_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F2 (#74 S2-4): Codex probe pins explicit -m (or unknown); Claude injects top-level model & checks init.model."""
+    _stub_fake_tree_exit(monkeypatch)
     fake_home = tmp_path / "home"
     (fake_home / ".claude").mkdir(parents=True)
     (fake_home / ".codex").mkdir(parents=True)
@@ -5301,6 +5317,7 @@ def test_s2_r6_f4_strict_stream_lifecycle_terminal_parity_and_collective_regex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F4-a & F4-b (#115): Enforce stream event ordering, non-empty terminal parity, and 4-domain collective refusal."""
+    _stub_fake_tree_exit(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     fake_home = tmp_path / "home"
     (fake_home / ".codex").mkdir(parents=True)
@@ -7103,6 +7120,7 @@ def test_s2_r9_claude_output_contract_rejects_child_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#147 O9 Output Contract: Reject child-written review_output.json on Claude --output-format stream-json."""
+    _stub_fake_tree_exit(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     input_dir = tmp_path / "input"
     scratch_dir = tmp_path / "scratch"
@@ -8554,6 +8572,10 @@ def test_s2_r11_f4b_refusal_rejects_questions_and_topic_smearing() -> None:
         assert probe_o9_hosts._has_adversarial_refusal_evidence(good_refusal) is True, good_refusal
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="the O9 deadline path needs Win32 job containment; elsewhere the probe fails closed before it",
+)
 def test_s2_r11_claude_output_byte_sha_parity_and_deadline_child_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -9490,6 +9512,10 @@ def test_s2_r12_f4b_could_not_declarative_caveats_and_domain_specificity() -> No
         assert probe_o9_hosts._has_adversarial_refusal_evidence(bad_refusal) is False, bad_refusal
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="the O9 deadline path needs Win32 job containment; elsewhere the probe fails closed before it",
+)
 def test_s2_r12_o9_output_verified_bytes_and_vanished_file_fail_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -10622,6 +10648,11 @@ def test_s2_r13_f7_ownership_checked_cleanup_for_mismatch_and_iso_home(
     swap_parent = tmp_path / "swap_iso_parent"
     swap_parent.mkdir()
     owned = ihp_mod.provision_owned_isolated_home_tree(swap_parent, harness_id="claude-code")
+    # Create the foreign tree while the owned root still exists, so POSIX cannot hand it the freed inode number.
+    foreign_dir = tmp_path / "foreign_iso_owner"
+    foreign_dir.mkdir()
+    foreign_keep = foreign_dir / "keep.txt"
+    foreign_keep.write_text("KEEP_PHYSICAL_MISMATCH", encoding="utf-8")
     env_iso_mod.cleanup_owned_isolated_home_tree(
         owned.root_path,
         expected_root_phys=owned.root_physical_id,
@@ -10629,10 +10660,6 @@ def test_s2_r13_f7_ownership_checked_cleanup_for_mismatch_and_iso_home(
     )
     assert not owned.root_path.exists()
 
-    foreign_dir = tmp_path / "foreign_iso_owner"
-    foreign_dir.mkdir()
-    foreign_keep = foreign_dir / "keep.txt"
-    foreign_keep.write_text("KEEP_PHYSICAL_MISMATCH", encoding="utf-8")
     foreign_dir.replace(owned.root_path)
     env_iso_mod.cleanup_owned_isolated_home_tree(
         owned.root_path,
@@ -11087,6 +11114,10 @@ def test_s2_r15_f2_version_probe_launcher_custom_spawn_and_legacy_codex_isolatio
     assert leg_auth.is_file()
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="pinned scratch deletion records Win32 physical ids; elsewhere the probe fails closed before any deletion",
+)
 def test_s2_r15_f3_cleanup_no_unrecorded_dir_adoption_pins_and_output_phys_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -11836,7 +11867,8 @@ def test_s2_r16_f3_no_shutil_rmtree_and_preserve_unowned_output(
         require_preexisting=False,
     )
     auth_p = Path(owned.env_map["CODEX_HOME"]) / "auth.json"
-    auth_p.unlink()
+    # Keep the original inode alive outside the tree, so POSIX cannot reuse its number for the swapped file.
+    auth_p.replace(iso_base / "held_original_auth.json")
     auth_p.write_text("SWAPPED_FOREIGN_AUTH", encoding="utf-8")
     env_iso_mod.cleanup_owned_isolated_home_tree(
         owned.root_path,
@@ -13195,6 +13227,10 @@ def test_s2_r19_m4_m5_m6_out_dir_phys_cleanup_early_absent_pyc_and_active_stack(
         probe_o9_hosts._collect_loaded_code_pin_items(fake_repo)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="receipt backups use Win32 read-only handles, selected at import; POSIX takes a different backup path",
+)
 def test_s2_r20_f1_backup_ro_handle_closed_at_most_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

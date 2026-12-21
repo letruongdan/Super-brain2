@@ -27,6 +27,7 @@ from tests.integration.test_sp4_review_host_profile import (
     _MODEL_DIGEST,
     _OPENROUTER_PROVIDER_DIGEST,
     _real_fake_exe,
+    _stub_fake_tree_exit,
 )
 
 
@@ -737,6 +738,7 @@ def test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F3 + M1 + M2 (#74 S2-4): Claude init.tools/mcp_servers/order, Codex pos_stream/web_search, fixture win32."""
+    _stub_fake_tree_exit(monkeypatch)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(probe_o9_hosts, "find_host_executable", lambda name: _real_fake_exe(tmp_path, name))
     monkeypatch.setattr(
