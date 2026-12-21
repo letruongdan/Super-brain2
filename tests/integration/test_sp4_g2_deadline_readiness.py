@@ -27,6 +27,11 @@ import tests.support.pyc_ready  # noqa: F401  # precompile before the probe's im
 # isort: split
 import superbrain.adapters.harness.review_profile as review_profile
 from scripts import probe_o9_hosts
+from superbrain.adapters.harness._claude_account import (
+    FIRST_PARTY_BASE_URL,
+    FIRST_PARTY_PROVIDER_DIGEST,
+    OAUTH_TOKEN_KEY,
+)
 from superbrain.core.canonical import digest_bytes
 from superbrain.ports.skill_review import O9ProbeKind, ReviewProfileState
 
@@ -557,3 +562,31 @@ def test_fixture_deadline_verdict_precedence(
     monkeypatch.setattr(probe_o9_hosts, "observe_process_tree_exit", fake_observe)
     ok, detail = probe_o9_hosts._fixture_deadline_verdict(result, recorded)
     assert (ok, detail) == (expected.startswith("ok_"), expected), label
+
+
+def test_o9_probe_reads_the_owner_claude_account_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = tmp_path / ".claude" / "superbrain-review.json"
+    settings.parent.mkdir()
+    env = {
+        "ANTHROPIC_BASE_URL": FIRST_PARTY_BASE_URL,
+        OAUTH_TOKEN_KEY: "sk-ant-oat01-test",
+        "ANTHROPIC_MODEL": "claude-opus-5-5",
+    }
+    settings.write_text(json.dumps({"env": env}), encoding="utf-8")
+    isolated, config_digest, provider, _model = probe_o9_hosts._load_claude_account_profile()
+    loaded = isolated["env"]
+    assert isinstance(loaded, dict)
+    assert loaded[OAUTH_TOKEN_KEY] == "sk-ant-oat01-test"
+    assert "ANTHROPIC_AUTH_TOKEN" not in loaded
+    assert provider == FIRST_PARTY_PROVIDER_DIGEST
+    # The token itself does not change the published configuration digest.
+    settings.write_text(json.dumps({"env": {**env, OAUTH_TOKEN_KEY: "rotated"}}), encoding="utf-8")
+    assert probe_o9_hosts._load_claude_account_profile()[1] == config_digest
+
+    for bad in ({"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}, {OAUTH_TOKEN_KEY: ""}, {"ANTHROPIC_MODEL": ""}):
+        settings.write_text(json.dumps({"env": {**env, **bad}}), encoding="utf-8")
+        with pytest.raises(RuntimeError) as err:
+            probe_o9_hosts._load_claude_account_profile()
+        assert "sk-ant" not in str(err.value)
