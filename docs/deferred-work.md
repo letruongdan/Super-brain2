@@ -40,12 +40,12 @@ Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa
 
 ## B. Tốc độ và lỗi thời gian (sau khi dự án cơ bản hoàn thành)
 
-Danh sách từng lần lỗi (T1 đến T10) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
+Danh sách từng lần lỗi (T1 đến T11) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
 Mọi giới hạn hiện giữ nguyên.
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9) | Giai đoạn tối ưu | backlog thời gian |
+| [ ] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9, T11) | Giai đoạn tối ưu | backlog thời gian |
 | [ ] | B2 | Vừa | Giảm chi phí kiểm tra và lọc yêu cầu 1 MiB, hoặc đổi cách đo mẫu (T4, T5, T10; trước đây là T9-OPEN-W1) | Vùng quét độ sâu JSON đã hết ba vòng, cần duyệt riêng | backlog thời gian; sổ SP1 đợt 2, Task 8 |
 | [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3, T6, T8) | Giai đoạn tối ưu | backlog thời gian |
 | [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
