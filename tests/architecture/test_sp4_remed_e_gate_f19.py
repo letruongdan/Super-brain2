@@ -709,7 +709,7 @@ def test_budget_critical_weights_cover_the_in_gate_scheduling_floor(monkeypatch:
         return {
             path: (gate._estimated_file_cost_ms(path, REFERENCE_CALIBRATION[path][1]), floor)
             for path, floor in HOSTED_SCHEDULING_FLOOR.items()
-            if gate._estimated_file_cost_ms(path, REFERENCE_CALIBRATION[path][1]) < floor - REFERENCE_TOLERANCE_MS
+            if gate._estimated_file_cost_ms(path, REFERENCE_CALIBRATION[path][1]) < floor  # deterministic: no tolerance
         }
 
     assert set(HOSTED_SCHEDULING_FLOOR) <= set(REFERENCE_CALIBRATION)
@@ -723,6 +723,15 @@ def test_budget_critical_weights_cover_the_in_gate_scheduling_floor(monkeypatch:
     with monkeypatch.context() as mp:
         mp.delitem(gate._HEAVY_FILE_COST_MS, split)
         assert split in _low()
+    # Boundaries: one millisecond under any floor fails; so does a uniform 2 s cut that G1's tolerance would absorb.
+    for path, floor in HOSTED_SCHEDULING_FLOOR.items():
+        with monkeypatch.context() as mp:
+            mp.setitem(gate._HEAVY_FILE_COST_MS, path, floor - 1)
+            assert set(_low()) == {path}
+    with monkeypatch.context() as mp:
+        for path, floor in HOSTED_SCHEDULING_FLOOR.items():
+            mp.setitem(gate._HEAVY_FILE_COST_MS, path, floor - REFERENCE_TOLERANCE_MS)
+        assert set(_low()) == set(HOSTED_SCHEDULING_FLOOR)
 
 
 def test_calibration_discovery_follows_the_pinned_pytest_file_patterns(tmp_path: Path) -> None:

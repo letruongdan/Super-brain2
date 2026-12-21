@@ -22,8 +22,10 @@ shard's timeout, and that the cell count per platform gives each partition room 
 
 ## Fix
 
-1. **Split `test_apply_backup_mode.py`.** Its 78 test functions go into two time-balanced halves (109 s each, by the
-   local in-gate max): 35 stay, 43 move verbatim to `test_apply_backup_mode_part2.py`.
+1. **Split `test_apply_backup_mode.py`.** Its 78 test functions go into two time-balanced halves: 35 stay, 43 move
+   verbatim to `test_apply_backup_mode_part2.py`. Measured local in-gate sums at cf4541dd, max over 3.11 and 3.14:
+   104.1 s and 100.6 s (inputs and weights in item 4). The split was planned on per-test estimates of about 109 s each;
+   that planning estimate is superseded by these measurements.
    - The new file imports the 24 module-level helpers it needs from the original, plus the `e2e` fixture from the
      copied header.
    - All 99 definitions are byte-identical; there are 288 cases in total (119 + 169).
@@ -77,7 +79,7 @@ shard's timeout, and that the cell count per platform gives each partition room 
 
 ## Verification
 
-- `pytest tests/architecture`: 407 passed, 4 skipped on Windows 3.14 and on 3.11 (after the R1 fixes).
+- `pytest tests/architecture`: 407 passed, 4 skipped on Windows 3.14 and on 3.11 (after the R1 and R2 fixes).
 - WSL Linux, on the changed test files plus the gate/CI architecture tests: 507 passed, 171 skipped on 3.14 and on
   3.11.
 - Both `apply_backup_mode` files standalone on Windows:
@@ -99,46 +101,88 @@ shard's timeout, and that the cell count per platform gives each partition room 
 ## Reconstruction script
 
 ```python
-"""Rebuild scripts/gate.py _HEAVY_FILE_COST_MS (2026-12-21 hosted recalibration).
+"""Rebuild scripts/gate.py _HEAVY_FILE_COST_MS (2026-12-21 hosted recalibration). Fails closed on incomplete inputs.
 
-Usage: python calibrate.py <repo> <local-3B-evidence-dir> <hosted-artifacts-dir>
-- local: <dir>/py{311,314}/workers/part-*/attempt-*/junit-shard-*.xml from the 3B run at cf4541dd
-- hosted: <dir>/win{3.11,3.14}-*/**/junit-shard-*.xml from `gh run download 50712261905` (gate-worker-windows-*)
+Usage: python calibrate.py <repo> <local-dir> <hosted-dir>
+- <local-dir>: the local 3B evidence of cf4541dd, laid out py311/ and py314/ with workers/part-<p>/attempt-*/
+  (junit-shard-0..3.xml, collected-partition.json), p = 0..6.
+- <hosted-dir>: the gate-worker-windows-<py>-part-<p> artifacts of CI run 50712261905, each extracted into its own
+  directory named win<py>-<p> (for example win3.11-0), p = 0..6, holding one attempt-*/ directory.
 Per interpreter, sum JUnit testcase time per file (testcases of test_apply_backup_mode.py whose function was moved
-are attributed to test_apply_backup_mode_part2.py by function name). For each interpreter take the hosted sum, or,
-if the file has no hosted JUnit (its shard timed out), the local sum x 1.35. Weight = ceil_100(max(reference ms,
-max over interpreters of that value, max over interpreters of the local sum)). Files absent from the reference
-table, or with no parallel cases, keep their current weight.
+are attributed to test_apply_backup_mode_part2.py by function name). The hosted term is the hosted sum when the file
+has hosted testcases (a measured zero counts), or the local sum x 1.35 only when the file's hosted partition is
+missing a shard JUnit (a timed-out shard); any other absence is an error. Weight = ceil_100(max(reference ms, max over
+interpreters of the hosted term, max over interpreters of the local sum)). Files without parallel cases keep their
+current weight (they are not emitted).
 """
-import ast, collections, glob, json, math, re, sys, xml.etree.ElementTree as ET
+import ast, collections, glob, json, math, os, sys, xml.etree.ElementTree as ET
 
 repo, local_dir, hosted_dir = sys.argv[1:4]
+PARTS, SHARDS, PYS = 7, 4, ("3.11", "3.14")
 A = "tests/integration/test_apply_backup_mode.py"; P2 = "tests/integration/test_apply_backup_mode_part2.py"
 moved = {n.name for n in ast.parse(open(f"{repo}/{P2}", encoding="utf-8").read()).body
          if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
 
-def sums(pattern):
-    m = collections.Counter()
-    for x in glob.glob(pattern, recursive=True):
+def fail(msg):
+    sys.exit(f"calibrate: {msg}")
+
+def attempt(path):
+    found = glob.glob(f"{path}/attempt-*/")
+    if len(found) != 1:
+        fail(f"{path}: expected exactly one attempt-*/ directory, found {len(found)}")
+    return found[0]
+
+def file_of(case_id):
+    f, name = case_id.split("::", 1)
+    return P2 if f == A and name.split("[")[0] in moved else f
+
+def read(att):
+    m = {}
+    for x in sorted(glob.glob(f"{att}/junit-shard-*.xml")):
         for c in ET.parse(x).iter("testcase"):
             f = "tests/" + "/".join(c.get("classname").split(".")[1:3]) + ".py"
-            if f == A and c.get("name").split("[")[0] in moved:
-                f = P2
-            m[f] += float(c.get("time")) * 1000
-    return m
+            f = file_of(f"{f}::{c.get('name')}")
+            m[f] = m.get(f, 0.0) + float(c.get("time")) * 1000
+    shards = len(glob.glob(f"{att}/junit-shard-*.xml"))
+    files = {file_of(i) for i in json.load(open(f"{att}/collected-partition.json", encoding="utf-8"))}
+    return m, shards, files
 
 src = open(f"{repo}/tests/architecture/test_sp4_remed_e_gate_f19.py", encoding="utf-8").read()
 i = src.index("REFERENCE_CALIBRATION: dict"); j = src.index("\n}\n", i)
 ref = eval(src[src.index("{", i):j + 2])
 hosted_term, local_term = collections.Counter(), collections.Counter()
-for py in ("311", "314"):
-    loc = sums(f"{local_dir}/py{py}/workers/part-*/attempt-*/junit-shard-*.xml")
-    host = sums(f"{hosted_dir}/win{py[0]}.{py[1:]}-*/**/junit-shard-*.xml")
-    for f in set(loc) | set(host):
-        hosted_term[f] = max(hosted_term[f], host[f] if host.get(f) else loc[f] * 1.35)
+fallbacks = []
+for py in PYS:
+    loc, host, timed_out_files = {}, {}, set()
+    for p in range(PARTS):
+        lm, lshards, _ = read(attempt(os.path.join(local_dir, f"py{py.replace('.', '')}", "workers", f"part-{p}")))
+        if lshards != SHARDS:
+            fail(f"local {py} part {p}: {lshards} shard JUnit files, expected {SHARDS}")
+        hm, hshards, hfiles = read(attempt(os.path.join(hosted_dir, f"win{py}-{p}")))
+        if not 0 < hshards <= SHARDS:
+            fail(f"hosted {py} part {p}: {hshards} shard JUnit files")
+        if hshards < SHARDS:
+            timed_out_files |= hfiles - set(hm)
+        for d, src_m in ((loc, lm), (host, hm)):
+            for f, v in src_m.items():
+                d[f] = d.get(f, 0.0) + v
+    for f, (par, cases, _s, _c) in ref.items():
+        if not cases:
+            continue
+        if f not in loc:
+            fail(f"{f}: no local {py} measurement")
+        if f in host:
+            h = host[f]
+        elif f in timed_out_files:
+            h = loc[f] * 1.35
+            fallbacks.append((py, f))
+        else:
+            fail(f"{f}: no hosted {py} measurement and not in a timed-out hosted shard")
+        hosted_term[f] = max(hosted_term[f], h)
         local_term[f] = max(local_term[f], loc[f])
 out = {f: math.ceil(max(par, hosted_term[f], local_term[f]) / 100) * 100
        for f, (par, cases, _s, _c) in ref.items() if cases}
+print(f"calibrate: {len(out)} weights; local x 1.35 fallback for {sorted(fallbacks)}", file=sys.stderr)
 json.dump(out, sys.stdout, indent=0, sort_keys=True)
 ```
 
@@ -271,3 +315,119 @@ standalone floor.
 | 9. The world outside the daemon | holds | The qualification names the estimate explicitly. |
 | 10. Evidence and oracles | fixed here | The claims now match the code and the measurements. |
 | 11. The document agrees with itself | fixed here | No active text contradicts the current values. |
+
+## Codex CI R2 response (`docs/reviews/2026-12-21-sp4-ci-codex-r2-review.md`)
+
+### R2-F1 (P2): CI contract still accepted missing execution
+
+**Invariant:** Every declared matrix cell runs its worker and aggregate acceptance steps, and its evidence flows from
+the command that writes it to the upload that ships it.
+
+**Sibling sweep:** `test_ci_worker_aggregate_wiring_is_exact_on_every_platform` now also checks, on all three
+platforms:
+- Each worker and aggregate `strategy` block is exactly `fail-fast: false` plus the declared matrix lines, so there
+  is no `include` or `exclude`.
+- In every step of both jobs, the only allowed condition is `if: always()`, and only on uploads and the after-seal
+  check. Every other step, including the gate, aggregate, downloads, before-seal check and benchmark, has no `if:`.
+- `continue-on-error: true` is allowed only on the worker downloads, because the aggregate itself refuses a missing
+  partition.
+- The gate and aggregate steps each assign `ev` exactly once, to `${{ runner.temp }}/gate-evidence`, and pass it
+  exactly once. Exactly one upload in each job ships that path.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | The same rules apply to the worker and aggregate jobs of ubuntu, windows and macOS. The seal steps keep their own order checks in test_t9_ci_seal.py. |
+| 5. Concurrency, shutdown, cutoffs | holds | The aggregate still runs after a failed worker (`always()` is pinned) and refuses missing partitions. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | A step disabled by a condition, a soft-failing acceptance step, an excluded or extra cell, or redirected evidence each fails the contract. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Workflow text only. |
+| 10. Evidence and oracles | fixed here | All 18 mutations are caught: the 7 from R1, Codex's 5 from R2, plus 6 more (gate `continue-on-error`, a Windows aggregate `if`, a macOS `include`, a benchmark condition, an upload changed to `success()`, a moved evidence upload path). |
+| 11. The document agrees with itself | holds | The fix note lists the rules and mutations. |
+
+### R2-F2 (P2): reconstruction silently accepted missing evidence
+
+**Invariant:** Calibration refuses absent, misplaced or incomplete inputs, and estimates only for files the evidence
+shows were in a timed-out hosted shard.
+
+**Sibling sweep:** The reconstruction script above now:
+- documents the exact layout of both inputs;
+- requires exactly one attempt directory per interpreter and partition (7 x 2 local, 7 x 2 hosted), and all four
+  shard JUnit files locally;
+- treats a measured zero as a measurement;
+- applies the x 1.35 fallback only to a file in the collected partition of a hosted run that is missing a shard
+  JUnit, and lists every such file;
+- exits non-zero on any other missing measurement.
+
+On the real inputs it reproduces the committed table exactly. With empty local or hosted directories it exits 1 with
+the missing path named.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both inputs, both interpreters and all partitions are validated before any weight is computed. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | A missing interpreter, duplicate attempts, partial local shards, or a file absent outside a timed-out shard each stop the script. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | fixed here | The script reads the layout `gh run download` produces once each artifact is extracted into `win<py>-<p>`, as documented. |
+| 10. Evidence and oracles | fixed here | Its stderr lists the fallback files, so the estimate is visible per file. |
+| 11. The document agrees with itself | fixed here | The note embeds the exact script that produced the table. |
+
+### R2-F3 (P3): the scheduling floor tolerated deterministic cuts
+
+**Invariant:** A pinned scheduling floor compares deterministic weights exactly.
+
+**Sibling sweep:**
+- The floor oracle no longer uses `REFERENCE_TOLERANCE_MS`; G1 keeps it for measured references.
+- The self-check now asserts that each critical weight at `floor - 1` fails alone.
+- It also asserts that a uniform `floor - 2000` cut fails for all 24 weights.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Every floor row is checked at its boundary. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Any reduction below a pinned weight now fails. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Table data only. |
+| 10. Evidence and oracles | fixed here | Boundary mutations are part of the test. |
+| 11. The document agrees with itself | holds | G1 and the floor oracle are each described by their own comment. |
+
+### R2-F4 (P3): split timing contradicted the input table
+
+**Invariant:** Active timing statements match the identified measurements.
+
+**Sibling sweep:**
+- Fix item 1 now gives the measured maxima (104.1 s and 100.6 s) and marks the 109 s figure as a superseded planning
+  estimate.
+- A search for 109 finds no other timing statement; the remaining hits are an unrelated weight.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Every active timing statement for the split files was checked. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | not applicable | Documentation only. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Documentation only. |
+| 10. Evidence and oracles | holds | The numbers come from item 4's table. |
+| 11. The document agrees with itself | fixed here | No active text contradicts the inputs. |
+
+## R2 verification
+
+- `pytest tests/architecture`: 407 passed, 4 skipped on Windows 3.14 and on 3.11.
+- `ruff check scripts tests` clean.
+- CI contract mutation battery: 18 of 18 caught.
+- The reconstruction script reproduces the committed table exactly, and exits 1 on empty inputs.

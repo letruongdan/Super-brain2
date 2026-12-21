@@ -1612,6 +1612,21 @@ _CI_CELL_GUARD = (
 )
 
 
+def _ci_job_block(job: str, key: str) -> list[str]:
+    """The stripped lines of a job's top-level ``key:`` block (e.g. strategy), excluding the key line itself."""
+    lines = CI_FILE.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])), len(lines))
+    head = next(i for i in range(start, end) if lines[i] == f"    {key}:")
+    block = []
+    for line in lines[head + 1 : end]:
+        if line.strip() and not line.startswith("      "):
+            break
+        if line.strip():
+            block.append(line.strip())
+    return block
+
+
 def _ci_line(step: str, key: str, value: str) -> bool:
     return re.search(rf"^\s+{re.escape(key)}:\s*{re.escape(value)}\s*$", step, re.M) is not None
 
@@ -1656,6 +1671,28 @@ def test_ci_worker_aggregate_wiring_is_exact_on_every_platform(os_name: str, run
         assert len(matching) == 1, (n, downloads)
     agg_step = next(s for s in agg_steps if "scripts/gate.py aggregate" in s)
     assert f'workers="${{{{ runner.temp }}}}/agg-workers-{py}"' in agg_step, agg_step
+
+    # Every cell runs, and every acceptance step runs in it: the matrix is exactly the declared one (no include/
+    # exclude), only uploads and the after-seal check carry a condition (always()), only downloads may soft-fail
+    # (the aggregate itself refuses a missing partition), and each evidence dir is assigned once and uploaded.
+    for job_name, matrix_lines in (
+        (worker_name, ['python: ["3.11", "3.14"]', f"partition: {json.dumps(parts)}".replace("'", '"')]),
+        (agg_name, ['python: ["3.11", "3.14"]']),
+    ):
+        strategy = _ci_job_block(job_name, "strategy")
+        assert strategy == ["fail-fast: false", "matrix:", *matrix_lines], (job_name, strategy)
+        for step in ci_steps(job_name):
+            name = re.search(r"^\s*-\s*name:\s*(.+)$", step, re.M)
+            label = name.group(1).strip() if name else step
+            conditions = re.findall(r"^\s+if:\s*(.*?)\s*$", step, re.M)
+            soft = re.findall(r"^\s+continue-on-error:\s*(.*?)\s*$", step, re.M)
+            may_be_conditional = label.startswith(("Upload ", "Verify sealed test oracle after"))
+            assert conditions == (["always()"] if may_be_conditional else []), (job_name, label, conditions)
+            assert soft == (["true"] if label.startswith("Download worker partition") else []), (job_name, label)
+    for steps, step in ((worker_steps, gate_step), (agg_steps, agg_step)):
+        assert re.findall(r"^\s+ev=.*$", step, re.M) == ['          ev="${{ runner.temp }}/gate-evidence"'], step
+        assert step.count('--evidence-dir "$ev"') == 1, step
+        assert sum("${{ runner.temp }}/gate-evidence" in s and "upload-artifact" in s for s in steps) == 1
     assert (
         f'--python {py} --partition-count {count} --workers-dir "$workers" --expected-commit "${{{{ github.sha }}}}"'
         in agg_step
