@@ -125,7 +125,12 @@ These need their own investigation:
 - `ruff` clean; `mypy` clean on win32, linux and darwin; `lint-imports` 2 contracts kept.
 - CI mutation battery: 26 of 26 caught, including a dropped or false `overwrite`, a missing `part-10` download and a
   matrix back at nine; both comment controls pass.
-- Pending: Codex review, reseal, local 3B with eleven partitions on 3.11 and 3.14, push, and the CI variable update.
+- Codex rerun R3 approved with two P3 wording findings, which stay open for the owner (see the R3 section).
+- Reseal: `efd228c4`, 341 files, digest `sha256:7db8715f83d55ed627f3bfaa2541ad0a8f086ded31297d81d78e6ba76dadbcd4`.
+- Local 3B at `efd228c4` in a clean checkout, eleven partitions: accepted on 3.11 and 3.14, 5356 passed and 60 skipped on
+  each. Aggregate and benchmark accepted; the seal check passed before and after. The slowest partition step took 219 s on
+  3.11 (part 10) and 235 s on 3.14 (part 6), on the local machine only.
+- Not yet shown: the hosted run with eleven partitions, and `overwrite` on a real rerun.
 
 ## Codex R1 response (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r1-review.md`)
 
