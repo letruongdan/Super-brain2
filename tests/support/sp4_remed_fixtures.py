@@ -198,18 +198,27 @@ def make_openrouter_profile_and_receipt(
     receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
     probes: tuple[O9ProbeObservation, ...] | None = None,
     use_user_home_placeholder: bool = True,
+    first_party: bool = False,
 ) -> tuple[ReviewHostReceipt, dict[str, str], bytes, bytes]:
-    """Create ``~/.claude/settings.json``, isolated settings/mcp bytes, and matching O9 receipt."""
+    """Create the Claude settings file, isolated settings/mcp bytes, and matching O9 receipt."""
+    token_key = "ANTHROPIC_AUTH_TOKEN"
+    settings_name = "settings.json"
+    if first_party:
+        token_key, settings_name, endpoint_url = (
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "superbrain-review.json",
+            "https://api.anthropic.com",
+        )
     claude_dir = home_dir / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True)
     env_cfg = {
         "ANTHROPIC_BASE_URL": endpoint_url,
-        "ANTHROPIC_AUTH_TOKEN": auth_token,
+        token_key: auth_token,
         "ANTHROPIC_MODEL": model_name,
         "ANTHROPIC_SMALL_FAST_MODEL": model_name,
         "CLAUDE_CODE_SUBAGENT_MODEL": model_name,
     }
-    (claude_dir / "settings.json").write_bytes(canonical_json({"env": env_cfg}))
+    (claude_dir / settings_name).write_bytes(canonical_json({"env": env_cfg}))
 
     settings_bytes = canonical_json({"env": env_cfg})
     empty_mcp_bytes = b'{"mcpServers":{}}'
@@ -248,7 +257,7 @@ def make_openrouter_profile_and_receipt(
         harness_id="claude-code",
         provider_endpoint_digest=digest_bytes(endpoint_url.encode("utf-8")),
         model_config_digest=digest_bytes(model_name.encode("utf-8")),
-        account_digest=digest_bytes(f"openrouter-account:{auth_token}".encode()),
+        account_digest=digest_bytes(f"{'claude' if first_party else 'openrouter'}-account:{auth_token}".encode()),
     )
     fp = ReviewProfileFingerprint(
         os_name="win32",

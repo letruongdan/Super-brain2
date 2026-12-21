@@ -7,6 +7,7 @@ import stat
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from superbrain.adapters.harness._claude_account import CLAUDE_TOKEN_KEYS, claude_tokens_match
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates, validate_clean_codex_home_dir
 from superbrain.adapters.harness._scratch_pin import (
     is_reparse_or_symlink,
@@ -62,12 +63,11 @@ _HARNESS_PRIMARY_MODEL_KEYS = {
 _BUDGET_ENV_KEYS = frozenset({"CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"})
 MAX_BUDGET_TOKENS = 10_000_000
 _MAX_BUDGET_TOKEN_DIGITS = 8
-_SECRET_ENV_KEYS = frozenset({"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"})
+_SECRET_ENV_KEYS = frozenset({*CLAUDE_TOKEN_KEYS, "OPENAI_API_KEY"})
 _ALLOWED_SETTINGS_ENV_KEYS = frozenset(
     {
         "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_API_KEY",
+        *CLAUDE_TOKEN_KEYS,
         "ANTHROPIC_MODEL",
         "ANTHROPIC_SMALL_FAST_MODEL",
         "CLAUDE_CODE_SUBAGENT_MODEL",
@@ -369,15 +369,9 @@ def check_env_mapping_against_recipient(
         if not primary_model_seen:
             return "recipient_env_mismatch"
 
-    claude_auth_seen = False
-    for auth_key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
-        val = lookup_case_insensitive(env_map, auth_key)
-        if val is not None:
-            if fp.harness_id != "claude-code":
-                return "recipient_env_mismatch"
-            claude_auth_seen = True
-            if not val.strip() or digest_bytes(f"openrouter-account:{val.strip()}".encode()) != rp.account_digest:
-                return "recipient_env_mismatch"
+    claude_tokens_ok = claude_tokens_match(env_map, account_digest=rp.account_digest)
+    if claude_tokens_ok is False or (claude_tokens_ok and fp.harness_id != "claude-code"):
+        return "recipient_env_mismatch"
 
     openai_key = lookup_case_insensitive(env_map, "OPENAI_API_KEY")
     if openai_key is not None:
@@ -387,7 +381,7 @@ def check_env_mapping_against_recipient(
             return "recipient_env_mismatch"
 
     if require_complete and fp.harness_id == "claude-code":
-        if not endpoint_seen or not primary_model_seen or not claude_auth_seen:
+        if not endpoint_seen or not primary_model_seen or not claude_tokens_ok:
             return "recipient_env_mismatch"
 
     for raw_k, raw_v in env_map.items():

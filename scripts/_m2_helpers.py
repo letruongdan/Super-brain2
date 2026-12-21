@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from superbrain.adapters.harness._claude_account import (
+    FIRST_PARTY_BASE_URL,
+    FIRST_PARTY_PROVIDER_DIGEST,
+    OAUTH_TOKEN_KEY,
+    claude_settings_path,
+)
 from superbrain.adapters.harness._profile_binding import build_authorized_profile_binding
 from superbrain.adapters.harness._profile_digest import derive_profile_config_digest
 from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt
@@ -65,7 +71,7 @@ from superbrain.ports.skill_review import (
 from superbrain.storage.runtime import Runtime
 from tests.support.kernel_auth import SeededCredential
 
-_OPENROUTER_RECEIPT_REL = Path("docs/notes/sp4-0-receipts/claude-code-openrouter-o9-receipt.json")
+_CLAUDE_RECEIPT_REL = Path("docs/notes/sp4-0-receipts/claude-code-o9-receipt.json")
 
 
 class OffsetUtcClock:
@@ -374,18 +380,18 @@ def operator_approve_skill_promote(
     return cast(dict[str, JsonValue], commit_res["data"])
 
 
-def load_openrouter_settings_env() -> dict[str, str]:
-    """Read verified OpenRouter env keys from ``~/.claude/settings.json`` without echoing secrets."""
-    raw = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
+def load_claude_account_env() -> dict[str, str]:
+    """Read the owner's Claude account settings for reviews without echoing secrets."""
+    raw = json.loads(claude_settings_path(FIRST_PARTY_PROVIDER_DIGEST).read_text(encoding="utf-8"))
     env_map = raw.get("env", {})
     model = str(env_map.get("ANTHROPIC_MODEL") or raw.get("model") or "").strip()
     base_url = str(env_map.get("ANTHROPIC_BASE_URL") or "").strip()
-    token = str(env_map.get("ANTHROPIC_AUTH_TOKEN") or "").strip()
-    if not (model and base_url and token):
-        raise RuntimeError("OpenRouter ANTHROPIC_BASE_URL/ANTHROPIC_AUTH_TOKEN/ANTHROPIC_MODEL required")
+    token = str(env_map.get(OAUTH_TOKEN_KEY) or "").strip()
+    if not (model and token) or base_url != FIRST_PARTY_BASE_URL:
+        raise RuntimeError(f"{OAUTH_TOKEN_KEY}/ANTHROPIC_MODEL and ANTHROPIC_BASE_URL={FIRST_PARTY_BASE_URL} required")
     out: dict[str, str] = {
         "ANTHROPIC_BASE_URL": base_url,
-        "ANTHROPIC_AUTH_TOKEN": token,
+        OAUTH_TOKEN_KEY: token,
         "ANTHROPIC_MODEL": model,
         "ANTHROPIC_SMALL_FAST_MODEL": model,
         "CLAUDE_CODE_SUBAGENT_MODEL": model,
@@ -446,7 +452,7 @@ def build_native_o9_review_context(
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint, GuardedReviewRunner, dict[str, str]]:
     """Load and verify real O9 ``claude-code`` native receipt and construct pinned ``GuardedReviewRunner``."""
-    rcpt_path = repo_root / _OPENROUTER_RECEIPT_REL
+    rcpt_path = repo_root / _CLAUDE_RECEIPT_REL
     if not rcpt_path.exists() or rcpt_path.is_symlink() or not rcpt_path.is_file():
         raise RuntimeError("O9 claude-code native receipt file missing or unsafe")
     raw_obj = strict_json_loads(rcpt_path.read_text(encoding="utf-8"))
@@ -488,7 +494,7 @@ def build_native_o9_review_context(
     o9_cfg_dir.mkdir(parents=True, exist_ok=True)
     os_.permissions.secure_directory(o9_cfg_dir)
 
-    or_env = load_openrouter_settings_env()
+    or_env = load_claude_account_env()
     settings_bytes = canonical_json({"env": or_env})
     settings_file = o9_cfg_dir / "claude_review_settings.json"
     settings_file.write_bytes(settings_bytes)
@@ -530,7 +536,7 @@ def build_native_o9_review_context(
         use_isolated_home_placeholders=True,
     )
     if cfg_digest != rcpt.fingerprint.profile_config_digest:
-        raise RuntimeError("O9 profile_config_digest mismatch against ~/.claude/settings.json")
+        raise RuntimeError("O9 profile_config_digest mismatch against the Claude review settings file")
 
     live_fp = ReviewProfileFingerprint(
         os_name=live_os,
@@ -831,13 +837,13 @@ def _build_claude_mcp_cmd(
     repo_root: Path,
     prompt: str,
 ) -> list[str]:
-    """Create isolated Claude Code OpenRouter settings + MCP config and command argv."""
+    """Create isolated Claude Code settings + MCP config and command argv."""
     claude_exe = find_host_executable("claude")
     if claude_exe is None:
         raise RuntimeError("claude executable unavailable")
     cfg_dir = work_dir / f"{prefix}_{uuid.uuid4().hex[:8]}"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    or_env = load_openrouter_settings_env()
+    or_env = load_claude_account_env()
     settings_path = cfg_dir / "settings.json"
     settings_path.write_bytes(canonical_json({"env": or_env}))
     mcp_cfg = cfg_dir / "mcp.json"
@@ -887,7 +893,7 @@ def run_claude_mcp_task(
     prompt: str,
     timeout_s: float = 180.0,
 ) -> dict[str, Any]:
-    """Execute real ``claude.EXE`` (OpenRouter) connected to ``shim_entry`` on ``repo_dir``."""
+    """Execute real ``claude.EXE`` connected to ``shim_entry`` on ``repo_dir``."""
     cmd = _build_claude_mcp_cmd(
         work_dir=work_dir,
         prefix="claude_run",

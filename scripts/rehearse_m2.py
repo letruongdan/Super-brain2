@@ -34,8 +34,8 @@ from scripts._m2_helpers import (
     generate_ssh_operator_key,
     is_synthetic_or_fixture_receipt_label,
     live_m2_daemon,
+    load_claude_account_env,
     load_native_real_task_spec,
-    load_openrouter_settings_env,
     operator_approve_skill_promote,
     resolve_independent_accepted_build_digests,
     run_claude_kill_mid_task,
@@ -56,6 +56,7 @@ from superbrain.adapters.harness import (
     NativeHostReceipt,
     compute_harness_config_digest,
 )
+from superbrain.adapters.harness._claude_account import CLAUDE_TOKEN_KEYS
 from superbrain.adapters.harness.host_version import probe_installed_host_version
 from superbrain.adapters.harness.review_profile import GuardedReviewRunner
 from superbrain.adapters.harness_config.bootstrap_templates import (
@@ -3538,13 +3539,13 @@ def _run_m2_rehearsal_inner(
         (cred_codex.token, "<CRED_TOKEN>"),
         (cred_cli.token, "<CRED_TOKEN>"),
     ]
-    for env_key in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
+    for env_key in ("OPENROUTER_API_KEY", *CLAUDE_TOKEN_KEYS, "OPENAI_API_KEY"):
         env_val = os.environ.get(env_key, "").strip()
         if env_val:
             redact_pairs.append((env_val, "<API_TOKEN>"))
     try:
-        or_cfg = load_openrouter_settings_env()
-        for k in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+        or_cfg = load_claude_account_env()
+        for k in CLAUDE_TOKEN_KEYS:
             tok = or_cfg.get(k, "").strip()
             if tok:
                 redact_pairs.append((tok, "<API_TOKEN>"))

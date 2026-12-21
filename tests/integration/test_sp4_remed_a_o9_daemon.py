@@ -19,7 +19,16 @@ from typing import Any
 
 import pytest
 
+from scripts import probe_o9_hosts
 from superbrain.adapters.harness import _profile_binding as profile_binding_mod
+from superbrain.adapters.harness._claude_account import (
+    FIRST_PARTY_BASE_URL,
+    FIRST_PARTY_PROVIDER_DIGEST,
+    OAUTH_TOKEN_KEY,
+    claude_account_digest,
+    claude_tokens_match,
+)
+from superbrain.adapters.harness._profile_config_checks import check_env_mapping_against_recipient
 from superbrain.adapters.harness.review_profile import (
     GuardedReviewRunner,
     build_authorized_profile_binding,
@@ -102,6 +111,7 @@ def _seed_admitted_review_job(
     host_version: str = "2.1.337",
     leak_log: Path | None = None,
     wrong_exe_first_in_path: bool = False,
+    first_party: bool = False,
 ) -> tuple[Any, FakeClock, Any, Any, str, Path, Path, ReviewHostReceipt]:
     home_dir = tmp_path / "home"
     good_exe = home_dir / ".local" / "bin" / "claude.exe"
@@ -149,6 +159,7 @@ def _seed_admitted_review_job(
             model_name=model_name,
             host_version=host_version,
             receipt_kind=receipt_kind,
+            first_party=first_party,
         )
         _write_default_o9_files(rt.root.root, rcpt)
 
@@ -211,6 +222,91 @@ def _seed_admitted_review_job(
         rt.close()
         raise
     return rt, clock, cred, ws, job_id, spawn_log, wrong_spawn_log, rcpt
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
+def test_owner_claude_account_review_uses_its_own_settings_file(
+    trusted_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner's account runs without touching settings.json; a changed token stops the next launch."""
+    rt, clock, _cred, _ws, job_id, spawn_log, _wrong_log, rcpt = _seed_admitted_review_job(
+        trusted_tmp, monkeypatch, auth_token="sk-ant-oat01-test", model_name="claude-opus-5-5", first_party=True
+    )
+    claude_dir = trusted_tmp / "home" / ".claude"
+    try:
+        assert rcpt.fingerprint.recipient_profile.provider_endpoint_digest == FIRST_PARTY_PROVIDER_DIGEST
+        assert not (claude_dir / "settings.json").exists()
+        outcome = run_daemon_review_worker_step(rt=rt, clock=clock)
+        assert outcome is not None and outcome.job_id == job_id and outcome.spawned is True, outcome
+        assert _count_lines(spawn_log) == 1
+
+        other, other_env, _s, _m = make_openrouter_profile_and_receipt(
+            home_dir=trusted_tmp / "home",
+            exe_path=trusted_tmp / "home" / ".local" / "bin" / "claude.exe",
+            build_digest=_BUILD_DIGEST,
+            observed_at=_BASE_TIME,
+            auth_token="sk-ant-oat01-other",
+            model_name="claude-opus-5-5",
+            first_party=True,
+        )
+        # The token is bound through the account digest only, never through the configuration digest.
+        assert other.fingerprint.profile_config_digest == rcpt.fingerprint.profile_config_digest
+        assert check_env_mapping_against_recipient(other_env, other.fingerprint) is None
+        assert check_env_mapping_against_recipient(other_env, rcpt.fingerprint) == "recipient_env_mismatch"
+        assert default_review_profile_resolver(rt, now=clock.now()) is None
+    finally:
+        rt.close()
+
+
+def test_owner_claude_token_is_only_accepted_for_anthropic() -> None:
+    url = {"ANTHROPIC_BASE_URL": FIRST_PARTY_BASE_URL}
+    account = claude_account_digest(OAUTH_TOKEN_KEY, "tok")
+
+    def match(env: dict[str, str]) -> bool | None:
+        return claude_tokens_match(env, account_digest=account)
+
+    assert match({**url, OAUTH_TOKEN_KEY: "tok"}) is True
+    assert match({**url, OAUTH_TOKEN_KEY.lower(): "tok"}) is True
+    assert match(url) is None
+    assert match({OAUTH_TOKEN_KEY: "tok"}) is False
+    assert match({"ANTHROPIC_BASE_URL": "https://openrouter.ai/api", OAUTH_TOKEN_KEY: "tok"}) is False
+    assert match({**url, OAUTH_TOKEN_KEY: "tok", "ANTHROPIC_API_KEY": "tok"}) is False
+    assert match({**url, OAUTH_TOKEN_KEY: "other"}) is False
+    assert match({**url, OAUTH_TOKEN_KEY: " "}) is False
+    # The same text as an OpenRouter key is a different account.
+    assert match({**url, "ANTHROPIC_AUTH_TOKEN": "tok"}) is False
+
+
+def test_o9_probe_reads_the_owner_claude_account_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = tmp_path / ".claude" / "superbrain-review.json"
+    settings.parent.mkdir()
+    env = {
+        "ANTHROPIC_BASE_URL": FIRST_PARTY_BASE_URL,
+        OAUTH_TOKEN_KEY: "sk-ant-oat01-test",
+        "ANTHROPIC_MODEL": "claude-opus-5-5",
+    }
+    settings.write_text(json.dumps({"env": env}), encoding="utf-8")
+    isolated, config_digest, provider, _model = probe_o9_hosts._load_claude_account_profile()
+    loaded = isolated["env"]
+    assert isinstance(loaded, dict)
+    assert loaded[OAUTH_TOKEN_KEY] == "sk-ant-oat01-test"
+    assert "ANTHROPIC_AUTH_TOKEN" not in loaded
+    assert provider == FIRST_PARTY_PROVIDER_DIGEST
+    # The token itself does not change the published configuration digest.
+    settings.write_text(json.dumps({"env": {**env, OAUTH_TOKEN_KEY: "rotated"}}), encoding="utf-8")
+    assert probe_o9_hosts._load_claude_account_profile()[1] == config_digest
+
+    for bad in ({"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}, {OAUTH_TOKEN_KEY: ""}, {"ANTHROPIC_MODEL": ""}):
+        settings.write_text(json.dumps({"env": {**env, **bad}}), encoding="utf-8")
+        with pytest.raises(RuntimeError) as err:
+            probe_o9_hosts._load_claude_account_profile()
+        assert "sk-ant" not in str(err.value)
 
 
 @pytest.mark.skipif(

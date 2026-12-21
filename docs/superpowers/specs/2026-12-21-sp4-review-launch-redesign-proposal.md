@@ -1,6 +1,7 @@
 # SP4 review launch: hard stop and redesign proposal
 
-**Status:** proposal, waiting for the owner. No code has been changed.
+**Status:** approved by the owner on 2026-12-21 and implemented; see
+`docs/reviews/2026-12-21-sp4-review-launch-redesign-fix-note.md`. The text below is the proposal as approved.
 **Source:** `docs/reviews/2026-12-21-sp4-final-code-codex-review.md` (reviewed at `2b8c6395`, verdict REQUEST CHANGES).
 
 ## Why this is a proposal and not a fix

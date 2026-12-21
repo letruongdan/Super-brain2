@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from superbrain.adapters.harness._claude_account import claude_settings_path
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
 from superbrain.adapters.harness._o9_config_store import (
     ensure_o9_config_file,
@@ -169,8 +170,8 @@ def verify_review_host_receipt(
     return ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified")
 
 
-def _build_openrouter_claude_settings_bytes(fp: ReviewProfileFingerprint) -> bytes | None:
-    settings_path = Path.home() / ".claude" / "settings.json"
+def _build_claude_settings_bytes(fp: ReviewProfileFingerprint) -> bytes | None:
+    settings_path = claude_settings_path(fp.recipient_profile.provider_endpoint_digest)
     try:
         _, raw_bytes = resolve_pinned_file_and_bytes(settings_path, error_msg="invalid settings.json")
         parsed = strict_json_loads(raw_bytes.decode("utf-8"))
@@ -287,7 +288,7 @@ def verify_o9_runtime_spec(fp: ReviewProfileFingerprint) -> O9PreparedRuntimeSpe
         tok = tokens[idx]
         prev = tokens[idx - 1]
         if tok == "<ISOLATED_SETTINGS_JSON>" or tok.startswith("--settings=<ISOLATED_SETTINGS_JSON>"):
-            s_bytes = _build_openrouter_claude_settings_bytes(fp)
+            s_bytes = _build_claude_settings_bytes(fp)
             if s_bytes is None:
                 return None
             prefix = "" if tok == "<ISOLATED_SETTINGS_JSON>" else "--settings="

@@ -105,6 +105,10 @@ Full 3-part 11-lens fix notes, sibling sweeps, dual-Python run logs, and behavio
 - **Verification & Mutants:** `126 + 1 + 12` passed dual-Python (`5/5` Round-5 mutants killed `rc=1`) and `394 passed, 4 skipped` `tests/architecture/` + `138 passed` host/daemon dual-Python + `pid_is_alive_os` mutant killed (`rc=1`). Dual review: `#670`/`#671` and `#723`/`#726`.
 
 ### Stream B · Review Admission, Provenance & Outcome Convergence (`F04`–`F10` + Step 4 `A+B`)
+
+> **2026-12-21:** the final Codex review reopened the launch part of `F04`, `F08` and `F09` (S2-01 to S2-05). The owner
+> approved a redesign that replaces the worker's separate launch check. Current behaviour and evidence:
+> `docs/reviews/2026-12-21-sp4-review-launch-redesign-fix-note.md`. Not closed until its independent review.
 - **Note:** [`docs/notes/2026-12-11-sp4-remed-stream-b.md`](2026-12-11-sp4-remed-stream-b.md)
 - **Commits:** `6b354a1b` (merged `15cf3b03`), plus Step 4 `A+B` `prelaunch_gate` wire `71359b22` (merged `1a5b9c77`)
 - **Summary (`F04`–`F10`):**

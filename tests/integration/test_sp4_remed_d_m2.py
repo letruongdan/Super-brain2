@@ -43,8 +43,8 @@ def _setup_native_context_inputs(
     observer_channel_id: str = DEFAULT_OBSERVER_CHANNEL_ID,
     observed_offset_s: int = 0,
     receipt_kind: ReviewReceiptKind = ReviewReceiptKind.NATIVE,
-    auth_token: str = "sk-or-v1-remed-m2-native-0001",
-    model_name: str = "z-ai/glm-5.3-flash",
+    auth_token: str = "sk-ant-oat01-remed-m2-native-0001",
+    model_name: str = "claude-opus-5-5",
     approve_build_digest: bool = True,
     unset_accepted_build_digests: bool = False,
 ) -> tuple[FakeClock, Any, Path, ReviewHostReceipt, Path]:
@@ -56,7 +56,7 @@ def _setup_native_context_inputs(
     claude_dir.mkdir(parents=True, exist_ok=True)
     bin_dir.mkdir(parents=True, exist_ok=True)
     fake_repo = base_dir / "repo_root"
-    rcpt_rel = Path("docs/notes/sp4-0-receipts/claude-code-openrouter-o9-receipt.json")
+    rcpt_rel = Path("docs/notes/sp4-0-receipts/claude-code-o9-receipt.json")
     (fake_repo / rcpt_rel.parent).mkdir(parents=True, exist_ok=True)
 
     exe_path = build_compiled_test_host_exe(
@@ -75,6 +75,7 @@ def _setup_native_context_inputs(
         receipt_kind=receipt_kind,
         auth_token=auth_token,
         model_name=model_name,
+        first_party=True,
     )
     rcpt_custom = ReviewHostReceipt.build(
         receipt_id=rcpt.receipt_id,

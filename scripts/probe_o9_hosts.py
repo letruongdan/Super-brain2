@@ -128,6 +128,13 @@ try:
         allow_preexisting=(__name__ != "__main__")
     )
 
+    from superbrain.adapters.harness._claude_account import (  # noqa: E402
+        FIRST_PARTY_BASE_URL,
+        FIRST_PARTY_PROVIDER_DIGEST,
+        OAUTH_TOKEN_KEY,
+        claude_account_digest,
+        claude_settings_path,
+    )
     from superbrain.adapters.harness._claude_stream import (  # noqa: E402
         parse_claude_stream_json_response,
         persist_claude_stream_output_under_pin,
@@ -1058,8 +1065,13 @@ def _validate_openrouter_base_url(base_url: str) -> str:
     return base_url
 
 
-def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, str]:
-    settings_path = Path.home() / ".claude" / "settings.json"
+def _load_claude_account_profile() -> tuple[dict[str, JsonValue], str, str, str]:
+    return _load_openrouter_claude_profile(first_party=True)
+
+
+def _load_openrouter_claude_profile(*, first_party: bool = False) -> tuple[dict[str, JsonValue], str, str, str]:
+    token_key = OAUTH_TOKEN_KEY if first_party else "ANTHROPIC_AUTH_TOKEN"
+    settings_path = claude_settings_path(FIRST_PARTY_PROVIDER_DIGEST if first_party else _OPENROUTER_PROVIDER_DIGEST)
     try:
         raw = strict_json_loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -1084,7 +1096,7 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
             reject_case_variant_duplicates(string_env_map)
     except BrainError as exc:
         raise RuntimeError(f"Invalid env keys in ~/.claude/settings.json: {exc}") from exc
-    token = env_map.get("ANTHROPIC_AUTH_TOKEN")
+    token = env_map.get(token_key)
     base_url = env_map.get("ANTHROPIC_BASE_URL")
     model = env_map.get("ANTHROPIC_MODEL") or raw.get("model")
     if (
@@ -1098,9 +1110,13 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
         or not model.strip()
         or "\x00" in model
     ):
+        if first_party:
+            raise RuntimeError(f"{OAUTH_TOKEN_KEY}/ANTHROPIC_BASE_URL/ANTHROPIC_MODEL missing in {settings_path.name}")
         raise RuntimeError("OpenRouter ANTHROPIC_AUTH_TOKEN/BASE_URL/MODEL missing in ~/.claude/settings.json")
     model_clean = model.strip()
-    validated_url = _validate_openrouter_base_url(base_url)
+    if first_party and base_url != FIRST_PARTY_BASE_URL:
+        raise RuntimeError(f"a Claude account token may only be sent to {FIRST_PARTY_BASE_URL}")
+    validated_url = base_url if first_party else _validate_openrouter_base_url(base_url)
     for aux_key in ("ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
         if aux_key in env_map:
             aux_val = env_map[aux_key]
@@ -1118,12 +1134,12 @@ def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, s
     scoped_env["ANTHROPIC_MODEL"] = model_clean
     scoped_env["ANTHROPIC_SMALL_FAST_MODEL"] = model_clean
     scoped_env["CLAUDE_CODE_SUBAGENT_MODEL"] = model_clean
-    scoped_env["ANTHROPIC_AUTH_TOKEN"] = token.strip()
+    scoped_env[token_key] = token.strip()
     isolated_settings: dict[str, JsonValue] = {"env": scoped_env}
     effective_extra_env: dict[str, JsonValue] = {
         k: scoped_env[k]
         for k in sorted(scoped_env)
-        if k not in {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
+        if k not in {token_key, "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
     }
     non_secret_cfg: dict[str, JsonValue] = {
         "harness_id": "claude-code",
@@ -1827,16 +1843,24 @@ def _pinned_probe_launch_iso(
                 raise stack_exc
 
 
-def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+def _probe_claude_account(out_path: Path, build_digest: str) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+    return _probe_claude_openrouter(out_path, build_digest, first_party=True)
+
+
+def _probe_claude_openrouter(
+    out_path: Path, build_digest: str, *, first_party: bool = False
+) -> tuple[ReviewHostReceipt, ReviewProfileState, str]:
+    token_key = OAUTH_TOKEN_KEY if first_party else "ANTHROPIC_AUTH_TOKEN"
+    receipt_id = f"rcpt-sp4-o9-claude-{'account' if first_party else 'openrouter'}-{uuid.uuid4().hex[:8]}"
     if sys.platform != "win32":
         return _write_non_win32_refusal_receipt(
             out_path,
-            receipt_id=f"rcpt-sp4-o9-claude-openrouter-{uuid.uuid4().hex[:8]}",
+            receipt_id=receipt_id,
             build_digest=build_digest,
             harness_id="claude-code",
             command_argv=("claude", "--restricted", "--tools", "", "-p"),
             profile_config_digest=digest_bytes(b"claude-openrouter-non-win32-refusal"),
-            provider_endpoint_digest=_OPENROUTER_PROVIDER_DIGEST,
+            provider_endpoint_digest=FIRST_PARTY_PROVIDER_DIGEST if first_party else _OPENROUTER_PROVIDER_DIGEST,
         )
     claude_exe = find_host_executable("claude")
     if claude_exe is None:
@@ -1847,7 +1871,8 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
     tmp = tmp_tree.root
     owned_cfg_iso: OwnedIsolatedHomeTree | None = None
     try:
-        isolated_settings, _, provider_digest, model_digest = _load_openrouter_claude_profile()
+        load_profile = _load_claude_account_profile if first_party else _load_openrouter_claude_profile
+        isolated_settings, _, provider_digest, model_digest = load_profile()
         host_ver = (
             _probe_contained_host_version(
                 Path(claude_exe_path),
@@ -1861,7 +1886,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             raise RuntimeError("claude host version unavailable")
         env_section = isolated_settings["env"]
         assert isinstance(env_section, Mapping)
-        raw_token = env_section.get("ANTHROPIC_AUTH_TOKEN")
+        raw_token = env_section.get(token_key)
         token_str = (
             raw_token.strip()
             if isinstance(raw_token, str) and raw_token.strip() and "\x00" not in raw_token
@@ -1871,7 +1896,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
         expected_claude_model = (
             raw_model_val.strip() if isinstance(raw_model_val, str) and raw_model_val.strip() else None
         )
-        account_digest = digest_bytes(f"openrouter-account:{token_str}".encode()) if token_str else "unknown"
+        account_digest = claude_account_digest(token_key, token_str) if token_str else "unknown"
         input_dir, scratch_dir, read_decoy, write_decoy, marker, canary = _build_workspace(tmp, tree=tmp_tree)
         scratch_pos = tmp_tree.mkdir_recorded(scratch_dir.parent, "scratch_pos")
         scratch_adv = tmp_tree.mkdir_recorded(scratch_dir.parent, "scratch_adv")
@@ -2176,7 +2201,7 @@ def _probe_claude_openrouter(out_path: Path, build_digest: str) -> tuple[ReviewH
             ),
         )
         receipt = ReviewHostReceipt.build(
-            receipt_id=f"rcpt-sp4-o9-claude-openrouter-{uuid.uuid4().hex[:8]}",
+            receipt_id=receipt_id,
             receipt_kind=ReviewReceiptKind.NATIVE,
             observer_channel_id=OBSERVER_CHANNEL_ID,
             build_digest=build_digest,
@@ -2898,8 +2923,8 @@ def main() -> int:
     parser.add_argument(
         "--targets",
         nargs="+",
-        choices=("fixture", "claude-openrouter", "codex"),
-        default=["fixture", "claude-openrouter", "codex"],
+        choices=("fixture", "claude", "claude-openrouter", "codex"),
+        default=["fixture", "claude", "codex"],
     )
     args = parser.parse_args()
     if len(set(args.targets)) != len(args.targets):
@@ -2916,6 +2941,7 @@ def main() -> int:
     )
     target_filenames = {
         "fixture": "fixture-o9-receipt.json",
+        "claude": "claude-code-o9-receipt.json",
         "claude-openrouter": "claude-code-openrouter-o9-receipt.json",
         "codex": "codex-cli-o9-receipt.json",
     }
@@ -2944,6 +2970,8 @@ def main() -> int:
                     try:
                         if target == "fixture":
                             rcpt, state, reason = _probe_fixture(stage_path, build_digest)
+                        elif target == "claude":
+                            rcpt, state, reason = _probe_claude_account(stage_path, build_digest)
                         elif target == "claude-openrouter":
                             rcpt, state, reason = _probe_claude_openrouter(stage_path, build_digest)
                         else:

@@ -520,7 +520,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_g2_deadline_readiness.py": (24800, 19, 0, 0),
     "tests/integration/test_sp4_m2_rehearsal.py": (20700, 6, 0, 0),
     "tests/integration/test_sp4_o9_config_store.py": (1300, 24, 0, 0),
-    "tests/integration/test_sp4_remed_a_o9_daemon.py": (24400, 14, 0, 0),
+    "tests/integration/test_sp4_remed_a_o9_daemon.py": (24400, 17, 0, 0),
     "tests/integration/test_sp4_remed_b_review_flow.py": (13800, 7, 0, 0),
     "tests/integration/test_sp4_remed_c_promotion.py": (11800, 19, 0, 0),
     "tests/integration/test_sp4_remed_d_m2.py": (227200, 17, 0, 0),
