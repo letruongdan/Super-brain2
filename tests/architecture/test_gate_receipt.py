@@ -1628,17 +1628,21 @@ _CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9),
 def _ci_significant(text: str) -> list[str]:
     """Lines that carry meaning, for comparison with the canonical jobs.
 
-    On YAML structure lines, blank lines, full-line ``#`` comments and trailing spaces carry no meaning and are
-    dropped. Inside a block scalar (``run: |`` and the like) every character can matter to the shell, so its lines
-    are kept verbatim (only blank lines at the block's end are dropped, as YAML clips them).
+    Lines are split on ``\\n`` only, and only the ASCII space counts as YAML indentation or padding. On YAML structure
+    lines, blank lines, full-line ``#`` comments and trailing spaces carry no meaning and are dropped. Inside a block
+    scalar (``run: |`` and the like) every character can matter to the shell, so its lines are kept verbatim (only
+    space-only lines at the block's end are dropped, as YAML clips them). Any other whitespace survives into the
+    comparison, and the jobs-section test also requires that section to be printable ASCII.
     """
     out: list[str] = []
     block_indent: int | None = None  # indentation of the key that opened the current block scalar
     pending_blank: list[str] = []
-    for line in text.splitlines():
-        indent = len(line) - len(line.lstrip(" "))
+    for line in text.split("\n"):
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        blank = not line.strip(" ")
         if block_indent is not None:
-            if not line.strip():
+            if blank:
                 pending_blank.append(line)
                 continue
             if indent > block_indent:
@@ -1647,10 +1651,10 @@ def _ci_significant(text: str) -> list[str]:
                 out.append(line)
                 continue
             block_indent, pending_blank = None, []
-        if not line.strip() or line.lstrip().startswith("#"):
+        if blank or body.startswith("#"):
             continue
-        out.append(line.rstrip())
-        if re.search(r":\s*[|>][-+0-9]*\s*$", line):
+        out.append(line.rstrip(" "))
+        if re.search(r":[ ]*[|>][-+0-9]*[ ]*$", line):
             block_indent = indent
     return out
 
@@ -1690,6 +1694,8 @@ def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
     """
     text = CI_FILE.read_text(encoding="utf-8")
     head, sep, body = text.partition("\njobs:\n")
+    odd = sorted({f"U+{ord(c):04X}" for c in body if not (c == "\n" or " " <= c <= "~")})
+    assert not odd, f"the jobs section must be printable ASCII; found {odd}"
     assert sep and "\njobs:" not in body, "exactly one top-level jobs: section"
     top_level = [line.split(":", 1)[0] for line in head.splitlines() if line and not line.startswith((" ", "#"))]
     assert top_level == ["name", "on", "env"], f"top-level keys before jobs: {top_level}"

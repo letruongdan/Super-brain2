@@ -110,7 +110,8 @@ Usage: python calibrate.py <repo> <local-dir> <hosted-dir>
 Every partition directory holds exactly one attempt-*/ with the gate's receipt.json. Before any arithmetic the
 script checks, per receipt: interpreter, partition index and count; an accepted environment, a clean tree whose
 commit and tracked, config and lock digests are unchanged from start to end, and a CPython of the requested minor
-version importing the package from the gate's own superbrain-gate-* checkout; that every reason is one the gate
+version whose executable and package are exactly the .venv python and src package of the one superbrain-gate-*
+checkout that every step ran in and uv synced (--project); that every reason is one the gate
 writes for test failures, report-free timeouts or the spent budget (ALLOWED_REASONS); the commit (local: cf4541dd, accepted, no
 reasons; hosted: win32 at 88fcb497, GitHub's merge of 3f7e41e0 into main that run 50712261905 tested); and that
 every pytest shard step either exited 0 (no reason naming it) or 1 (only "exited with 1") (its junit-shard-<k>.xml
@@ -124,7 +125,7 @@ local sum x 1.35 only for a file named on the command line of a timed-out hosted
 Weight = ceil_100(max(reference ms, max over interpreters of the hosted term, max over interpreters of the local
 sum)). Files without parallel cases keep their current weight (they are not emitted).
 """
-import ast, collections, glob, hashlib, json, math, os, re, sys, xml.etree.ElementTree as ET
+import ast, collections, glob, hashlib, json, math, ntpath, os, re, sys, xml.etree.ElementTree as ET
 
 repo, local_dir, hosted_dir = sys.argv[1:4]
 PARTS, PYS, LOCAL_COMMIT = 7, ("3.11", "3.14"), "cf4541dd10b4f6d481835ccbe9dc035de483c1d4"
@@ -172,13 +173,19 @@ def attempt(where, py, p, local):
             and start["commit"] == end["commit"] == r["resolved_commit"]
             and all(start[key] == end[key] for key in ("tracked_digest", "config_digest", "lock_digest"))):
         fail(f"{tag}: environment or source identity not verified unchanged")
-    worktree = os.path.dirname(os.path.dirname(os.path.dirname(interp["package_file"])))
-    if (r["implementation"] != "cpython" or not r["python"].startswith(py + ".")
-            or not interp["version"].startswith(r["python"] + " ")
-            or not os.path.basename(worktree).startswith("superbrain-gate-")
-            or not interp["package_file"].endswith(os.sep.join(("src", "superbrain", "__init__.py")) if local
-                                                   else "src\\superbrain\\__init__.py")
-            or not interp["executable"].startswith(worktree)):
+    # The gate's checkout is the one directory every step ran in and uv synced (--project); the interpreter and the
+    # imported package must be exactly its .venv python and its src package, compared as normalized Windows paths.
+    norm = lambda path: ntpath.normcase(ntpath.normpath(path))  # noqa: E731
+    cwds = {norm(st["cwd"]) for st in r["steps"]}
+    sync = [st["command"] for st in r["steps"] if st["name"] == "uv-sync"]
+    checkout = cwds.pop() if len(cwds) == 1 else None
+    if (checkout is None or len(sync) != 1 or sync[0].count("--project") != 1
+            or norm(sync[0][sync[0].index("--project") + 1]) != checkout
+            or not ntpath.basename(checkout).startswith("superbrain-gate-")
+            or norm(interp["executable"]) != norm(ntpath.join(checkout, ".venv", "Scripts", "python.exe"))
+            or norm(interp["package_file"]) != norm(ntpath.join(checkout, "src", "superbrain", "__init__.py"))
+            or r["implementation"] != "cpython" or not r["python"].startswith(py + ".")
+            or not interp["version"].startswith(r["python"] + " ")):
         fail(f"{tag}: interpreter {r['python']} or its package is not the gate's sealed checkout")
     manifest = r["evidence"]["manifest"]
     shards = {}  # k -> (ran: bool, files named on its command line)
@@ -828,3 +835,67 @@ one top-level `jobs:`.
 - `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
 - CI mutation battery: 34 of 34 caught, and both YAML-comment controls pass.
 - Calibration: 22 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.
+
+## Codex CI R6 response (`docs/reviews/2026-12-21-sp4-ci-codex-r6-review.md`)
+
+### R6-F1 (P3): interpreter containment used a string prefix
+
+**Invariant:** The interpreter and imported package are exactly those of the single checkout the gate ran in.
+
+**Sibling sweep:**
+- The checkout is now the one directory recorded as the `cwd` of every step, which must also be the single
+  `--project` argument of the `uv sync` step.
+- The interpreter executable must equal `<checkout>\.venv\Scripts\python.exe`, and the package file
+  `<checkout>\src\superbrain\__init__.py`, both compared after `ntpath.normcase(ntpath.normpath(...))`.
+- These negative cases each exit 1: a prefix-sharing sibling, another checkout for both paths, parent traversal, one
+  step in another directory, and `uv sync` of another project.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | The working directory of every step, the sync project and both interpreter paths are bound to one checkout. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | fixed here | Path identity is exact equality of normalized paths, not a prefix. |
+| 7. Fail closed at limits | fixed here | Any inconsistency in the recorded locations stops the script. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | Both the hosted (`D:\a\_temp`) and local (`%TEMP%`) gate layouts satisfy the rule unchanged. |
+| 10. Evidence and oracles | fixed here | Five negative cases were added; 27 negative cases now exit 1. |
+| 11. The document agrees with itself | fixed here | The script docstring states the binding. |
+
+### R6-F2 (P3): Unicode whitespace survived the canonical comparison
+
+**Invariant:** The canonical comparison treats only the ASCII space and `\n` as YAML layout, so every other character
+reaches the comparison.
+
+**Sibling sweep:**
+- `_ci_significant` now splits on `\n` only. It strips and detects blank lines with the ASCII space only, and treats
+  only that space as indentation.
+- `test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs` also requires the jobs section to be printable ASCII,
+  and names any other code point it finds.
+- These mutations each fail:
+  - a non-breaking-space line in a run block;
+  - a non-breaking space after an inline command;
+  - a narrow non-breaking space after a continuation;
+  - a Unicode line separator.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | The same normalization applies to every job and to the canonical template. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Unexpected characters fail the comparison or the ASCII check. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | The workflow is pure ASCII today (checked), so the new requirement changes nothing for it. |
+| 10. Evidence and oracles | fixed here | All 38 mutations fail, and both comment controls pass. |
+| 11. The document agrees with itself | fixed here | The helper docstring states exactly what is normalized. |
+
+## R6 verification
+
+- `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
+- CI mutation battery: 38 of 38 caught, and both YAML-comment controls pass.
+- Calibration: 27 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.
