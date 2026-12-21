@@ -1456,9 +1456,9 @@ def ci_jobs() -> dict[str, dict[str, Any]]:
 def ci_steps(job: str | None = None) -> list[str]:
     """Each step of a job as raw text (the ``- `` items directly under ``steps:``).
 
-    If ``job`` is None, defaults to the primary ``gate`` job for backwards compatibility.
+    If ``job`` is None, defaults to the Ubuntu worker job.
     """
-    target_job = job if job is not None else "gate"
+    target_job = job if job is not None else "gate-ubuntu-worker"
     text = CI_FILE.read_text(encoding="utf-8")
     lines = text.splitlines()
     job_starts: list[tuple[str, int]] = []
@@ -1493,7 +1493,7 @@ def ci_steps(job: str | None = None) -> list[str]:
     return ["\n".join(job_lines[s:e]) for s, e in zip(starts, ends, strict=True)]
 
 
-def ci_matrix_list(name: str, job: str = "gate") -> list[str]:
+def ci_matrix_list(name: str, job: str = "gate-ubuntu-worker") -> list[str]:
     text = CI_FILE.read_text(encoding="utf-8")
     lines = text.splitlines()
     job_starts: list[tuple[str, int]] = []
@@ -1521,40 +1521,43 @@ def ci_matrix_list(name: str, job: str = "gate") -> list[str]:
 
 
 def test_ci_three_jobs_workflow_contract() -> None:
-    """CI workflow: gate (Ubuntu), partitioned workers plus an aggregate for Windows and for macOS."""
+    """CI workflow: partitioned workers plus an aggregate for Ubuntu, for Windows and for macOS."""
     jobs = ci_jobs()
     expected_jobs = {
-        "gate", "gate-windows-worker", "gate-windows-aggregate", "gate-macos-worker", "gate-macos-aggregate"
+        "gate-ubuntu-worker",
+        "gate-ubuntu-aggregate",
+        "gate-windows-worker",
+        "gate-windows-aggregate",
+        "gate-macos-worker",
+        "gate-macos-aggregate",
     }
     assert set(jobs.keys()) == expected_jobs, f"Expected jobs {expected_jobs}, found {set(jobs.keys())}"
 
-    # 1. POSIX gate job
+    # 1. POSIX partitioned workers and aggregates
     # Owner decision 2026-11-28: macOS moved to its own partitioned workers (serial deadline phase, 300 s budget).
-    assert set(ci_matrix_list("os", "gate")) == {"ubuntu-latest"}
-    for os_name, job_os, parts in (("macos", "macos-latest", ["0", "1"]),):
+    # Owner decision 2026-12-21 (SP4 closure, first hosted run over budget): Ubuntu moved to two partitioned workers
+    # plus an aggregate, and macOS to three.
+    posix_workers = (("ubuntu", "ubuntu-latest", ["0", "1"]), ("macos", "macos-latest", ["0", "1", "2"]))
+    for os_name, job_os, parts in posix_workers:
         assert jobs[f"gate-{os_name}-worker"].get("runs-on") == job_os
         assert ci_matrix_list("partition", f"gate-{os_name}-worker") == parts
         assert ci_matrix_list("python", f"gate-{os_name}-worker") == ["3.11", "3.14"]
         m_worker = next(s for s in ci_steps(f"gate-{os_name}-worker") if "scripts/gate.py" in s)
+        locked_gate = rf"uv run --locked --python {MATRIX_PY} python scripts/gate\.py --python {MATRIX_PY}"
+        assert re.search(locked_gate, m_worker), m_worker
         assert f"--partition ${{{{ matrix.partition }}}}/{len(parts)}" in m_worker, m_worker
+        assert "--evidence-dir" in m_worker and "runner.temp" in m_worker
         m_agg_job = jobs[f"gate-{os_name}-aggregate"]
         assert m_agg_job.get("runs-on") == job_os and "always()" in str(m_agg_job.get("if", ""))
+        assert ci_matrix_list("python", f"gate-{os_name}-aggregate") == ["3.11", "3.14"]
         m_agg_steps = ci_steps(f"gate-{os_name}-aggregate")
         m_agg = next(s for s in m_agg_steps if "scripts/gate.py aggregate" in s)
         assert f"--partition-count {len(parts)}" in m_agg, m_agg
         m_downloads = [s for s in m_agg_steps if "download-artifact" in s and f"gate-worker-{os_name}-" in s]
         assert len(m_downloads) == len(parts)
+        assert sorted(n for n in "0123456789" for s in m_downloads if f"part-{n}" in s) == parts
         m_bench = next(i for i, s in enumerate(m_agg_steps) if "tests.integration.test_kernel_performance" in s)
         assert m_bench > m_agg_steps.index(m_agg)
-    assert ci_matrix_list("python", "gate") == ["3.11", "3.14"]
-    gate_steps = ci_steps("gate")
-    gate_at = next((i for i, s in enumerate(gate_steps) if "scripts/gate.py" in s), None)
-    assert gate_at is not None
-    gate_step = gate_steps[gate_at]
-    assert re.search(rf"uv run --locked --python {MATRIX_PY} python scripts/gate\.py --python {MATRIX_PY}", gate_step)
-    assert "--evidence-dir" in gate_step and "runner.temp" in gate_step
-    bench_at = next((i for i, s in enumerate(gate_steps) if "tests.integration.test_kernel_performance" in s), None)
-    assert bench_at is not None and bench_at > gate_at
 
     # 2. Windows partitioned worker job
     worker_job = jobs["gate-windows-worker"]
@@ -1604,8 +1607,9 @@ def test_ci_three_jobs_workflow_contract() -> None:
     assert any("gate-evidence" in s for s in agg_uploads), "Aggregate job must upload gate-evidence"
 
 
-def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always() -> None:
-    steps = ci_steps("gate")
+@pytest.mark.parametrize("os_name", ["ubuntu", "windows", "macos"])
+def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always(os_name: str) -> None:
+    steps = ci_steps(f"gate-{os_name}-worker")
     gate_at = next((i for i, s in enumerate(steps) if "scripts/gate.py" in s), None)
     assert gate_at is not None
     step = steps[gate_at]
@@ -1617,10 +1621,16 @@ def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always() -> None:
     assert re.search(r"^\s*exit\s+\S", step, re.M), "the saved exit code is not returned"
     uploads = [s for s in steps if "upload-artifact" in s]
     assert uploads and all(re.search(r"if:\s*always\(\)", s) for s in uploads), uploads
-    assert any(".gate/" in s for s in uploads) and any("runner.temp" in s for s in uploads), uploads
-    bench_at = next((i for i, s in enumerate(steps) if "tests.integration.test_kernel_performance" in s), None)
-    assert bench_at is not None and bench_at > gate_at, "no benchmark step after the gate"
-    bench = steps[bench_at]
+    assert any("runner.temp" in s and "gate-evidence" in s for s in uploads), uploads
+    agg_steps = ci_steps(f"gate-{os_name}-aggregate")
+    agg_at = next((i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s), None)
+    assert agg_at is not None
+    agg_uploads = [s for s in agg_steps if "upload-artifact" in s]
+    assert agg_uploads and all(re.search(r"if:\s*always\(\)", s) for s in agg_uploads), agg_uploads
+    assert any(".gate/" in s for s in agg_uploads), agg_uploads
+    bench_at = next((i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s), None)
+    assert bench_at is not None and bench_at > agg_at, "no benchmark step after the aggregate"
+    bench = agg_steps[bench_at]
     assert re.search(r"python -m tests\.integration\.test_kernel_performance --evidence-dir", bench), bench
     assert "--locked" in bench and not re.search(r"always\(\)|failure\(\)|cancelled\(\)", bench), bench
 
