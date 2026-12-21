@@ -92,7 +92,25 @@ other files and runs shards concurrently): from the 392f6c23 junit per-file time
 - Done (010a1c38): `.verification/task9-seal.json` resealed over 339 selectors (the new one added, none removed),
   digest `sha256:d458d4bfb87fd801395fd4036505598109a1261a08578e82686507215134fb31`; `test_lock.py check` passes. Only
   the four expected file hashes changed.
-- Pending: the dual-interpreter 3B run on this candidate, then the `T9_TEST_SEAL_R19_SHA256` CI variable update.
+- Done: the 3B run at `cf4541dd` (clean detached checkout, 0 dirty files before and after, seal checked before and
+  after) passed on CPython 3.11.9 and 3.14.3. All seven partitions, the aggregate (ACCEPTED, 5344 passed, 60 skipped)
+  and the bench returned rc=0. Gate-measured job seconds and worst shard / shard timeout per partition:
+
+  | Partition | 3.11 job | 3.11 worst shard | 3.14 job | 3.14 worst shard |
+  |---|---|---|---|---|
+  | 0 | 225 | 171 / 246 (30%) | 268 | 216 / 248 (13%) |
+  | 1 | 207 | 142 / 246 (42%) | 219 | 150 / 245 (39%) |
+  | 2 | 253 | 200 / 246 (19%) | 264 | 210 / 246 (15%) |
+  | 3 | 175 | 84 / 244 (66%) | 182 | 92 / 246 (63%) |
+  | 4 | 198 | 72 / 242 (70%) | 196 | 72 / 246 (71%) |
+  | 5 | 277 | 210 / 244 (14%) | 246 | 180 / 246 (27%) |
+  | 6 | 216 | 153 / 244 (37%) | 239 | 179 / 247 (28%) |
+
+  Every shard keeps at least 13% margin, so the 10% invariant holds as measured. The worst job falls from 299 s to 277 s.
+  In the gate, `test_sp4_review_host_profile.py` took 187 s (3.11), about 1.75x its standalone time and above its 1.4x
+  weight. That is within the invariant, but it is the file to watch if the suite grows.
+- Done (2026-12-21, after the 3B pass): CI variable `T9_TEST_SEAL_R19_SHA256` set to `d458d4bf…fb31`. Previously it was
+  `f51d2e68…13c2`.
 
 ## Codex R1 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r1-review.md`)
 
