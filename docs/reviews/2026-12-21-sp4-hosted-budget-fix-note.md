@@ -108,9 +108,12 @@ Usage: python calibrate.py <repo> <local-dir> <hosted-dir>
 - <hosted-dir>: the gate-worker-windows-<py>-part-<p> artifacts of CI run 50712261905, each extracted into its own
   directory named win<py>-<p> (for example win3.11-0), p = 0..6.
 Every partition directory holds exactly one attempt-*/ with the gate's receipt.json. Before any arithmetic the
-script checks, per receipt: interpreter, partition index and count; the commit (local: cf4541dd, accepted, no
+script checks, per receipt: interpreter, partition index and count; an accepted environment, a clean tree whose
+commit and tracked, config and lock digests are unchanged from start to end, and a CPython of the requested minor
+version importing the package from the gate's own superbrain-gate-* checkout; that every reason is one the gate
+writes for test failures, report-free timeouts or the spent budget (ALLOWED_REASONS); the commit (local: cf4541dd, accepted, no
 reasons; hosted: win32 at 88fcb497, GitHub's merge of 3f7e41e0 into main that run 50712261905 tested); and that
-every pytest shard step either exited with no receipt reason about it beyond its exit code (its junit-shard-<k>.xml
+every pytest shard step either exited 0 (no reason naming it) or 1 (only "exited with 1") (its junit-shard-<k>.xml
 present and equal to the receipt's evidence manifest digest; the gate's own inventory check passed), or is a
 report-free timeout: exit code null, exactly the receipt reasons "timed out", "pytest wrote no JUnit report" and
 "inventory ... differ", and no junit-shard-<k>.xml on disk or in the manifest.
@@ -121,12 +124,26 @@ local sum x 1.35 only for a file named on the command line of a timed-out hosted
 Weight = ceil_100(max(reference ms, max over interpreters of the hosted term, max over interpreters of the local
 sum)). Files without parallel cases keep their current weight (they are not emitted).
 """
-import ast, collections, glob, hashlib, json, math, os, sys, xml.etree.ElementTree as ET
+import ast, collections, glob, hashlib, json, math, os, re, sys, xml.etree.ElementTree as ET
 
 repo, local_dir, hosted_dir = sys.argv[1:4]
 PARTS, PYS, LOCAL_COMMIT = 7, ("3.11", "3.14"), "cf4541dd10b4f6d481835ccbe9dc035de483c1d4"
 # CI run 50712261905 (pull_request, head 3f7e41e0) tested GitHub's merge of 3f7e41e0 into main 25d22f23:
 HOSTED_COMMIT = "88fcb497a459cb7bfd997cf3aadcc25aae38b39d"
+# Every receipt reason the gate may write without voiding the timings it accepts; anything else stops the script.
+ALLOWED_REASONS = (
+    r"phase pytest-shard-[0-3] exited with 1", r"phase pytest exited with 1", r"\d+ tests did not pass, first: .*",
+    r"phase pytest-shard-[0-3] timed out", r"phase pytest timed out",
+    r"junit pytest-shard-[0-3]: pytest wrote no JUnit report",
+    r"inventory pytest-shard-[0-3]: JUnit node IDs differ from this shard's collected IDs",
+    r"phase pytest-serial not started: the 300s test-job budget was spent",
+    r"the test job took [\d.]+s, at or over the 300\.0s aggregate budget",
+)
+# Consequences of a missing timed-out report, allowed only in a partition that has a report-free timeout.
+TIMEOUT_CONSEQUENCES = (
+    r"JUnit test IDs do not match the collected inventory", r"outcome counts sum to \d+, inventory has \d+",
+    r"outcome keys differ from the inventory \(missing .*\)",
+)
 A = "tests/integration/test_apply_backup_mode.py"; P2 = "tests/integration/test_apply_backup_mode_part2.py"
 moved = {n.name for n in ast.parse(open(f"{repo}/{P2}", encoding="utf-8").read()).body
          if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
@@ -150,6 +167,19 @@ def attempt(where, py, p, local):
         fail(f"{tag}: local receipt not accepted at {LOCAL_COMMIT}")
     if not local and (r["resolved_commit"] != HOSTED_COMMIT or r["platform"] != "win32"):
         fail(f"{tag}: hosted receipt is not win32 at {HOSTED_COMMIT}")
+    start, end, interp = r["start"], r["end"], r["interpreter"]
+    if not (r["environment"]["accepted"] and start["tree_clean"] and end["tree_clean"]
+            and start["commit"] == end["commit"] == r["resolved_commit"]
+            and all(start[key] == end[key] for key in ("tracked_digest", "config_digest", "lock_digest"))):
+        fail(f"{tag}: environment or source identity not verified unchanged")
+    worktree = os.path.dirname(os.path.dirname(os.path.dirname(interp["package_file"])))
+    if (r["implementation"] != "cpython" or not r["python"].startswith(py + ".")
+            or not interp["version"].startswith(r["python"] + " ")
+            or not os.path.basename(worktree).startswith("superbrain-gate-")
+            or not interp["package_file"].endswith(os.sep.join(("src", "superbrain", "__init__.py")) if local
+                                                   else "src\\superbrain\\__init__.py")
+            or not interp["executable"].startswith(worktree)):
+        fail(f"{tag}: interpreter {r['python']} or its package is not the gate's sealed checkout")
     manifest = r["evidence"]["manifest"]
     shards = {}  # k -> (ran: bool, files named on its command line)
     for s in r["steps"]:
@@ -170,9 +200,10 @@ def attempt(where, py, p, local):
                 fail(f"{tag}: shard {k} has no exit code but is not a recorded report-free timeout")
             shards[k] = (False, files)
         else:
-            # A completed shard may only have failed tests; any inventory, report or runner reason voids its timing.
-            if shard_reasons - {f"phase pytest-shard-{k} exited with {s['exit_code']}"}:
-                fail(f"{tag}: shard {k} timing is void: {sorted(shard_reasons)}")
+            # A completed shard may only pass (0) or have failed tests (1); any other status or reason voids it.
+            expected = {0: set(), 1: {f"phase pytest-shard-{k} exited with 1"}}.get(s["exit_code"])
+            if shard_reasons != expected:
+                fail(f"{tag}: shard {k} exit {s['exit_code']} with reasons {sorted(shard_reasons)} voids its timing")
             if not os.path.exists(junit):
                 fail(f"{tag}: shard {k} exited but junit-shard-{k}.xml is missing")
             digest = "sha256:" + hashlib.sha256(open(junit, "rb").read()).hexdigest()
@@ -181,7 +212,11 @@ def attempt(where, py, p, local):
             shards[k] = (True, files)
     if sorted(shards) != [0, 1, 2, 3] or (local and not all(ran for ran, _ in shards.values())):
         fail(f"{tag}: shard steps {sorted(shards)} incomplete")
-    return att, r["resolved_commit"], shards
+    allowed = ALLOWED_REASONS + (TIMEOUT_CONSEQUENCES if not all(ran for ran, _ in shards.values()) else ())
+    unexplained = [x for x in r["reasons"] if not any(re.fullmatch(a, x) for a in allowed)]
+    if unexplained:
+        fail(f"{tag}: receipt reasons void its timings: {unexplained}")
+    return att, (r["resolved_commit"], r["python"]), shards
 
 def junit_sums(path):
     m = {}
@@ -196,7 +231,7 @@ def run_sums(where, py, local):
         d = os.path.join(where, f"py{py.replace('.', '')}", "workers", f"part-{p}") if local \
             else os.path.join(where, f"win{py}-{p}")
         att, commit, shards = attempt(d, py, p, local)
-        commits.add(commit)
+        commits.add(commit)  # (commit, exact interpreter version): one per run
         for k, (ran, files) in shards.items():
             if not ran:
                 timed_out |= {file_of(f + "::x") for f in files}
@@ -208,8 +243,8 @@ def run_sums(where, py, local):
             for f, v in m.items():
                 sums[f] = sums.get(f, 0.0) + v
     if len(commits) != 1:
-        fail(f"{'local' if local else 'hosted'} {py}: mixed commits {sorted(commits)}")
-    return sums, timed_out, commits.pop()
+        fail(f"{'local' if local else 'hosted'} {py}: mixed commits or interpreters {sorted(commits)}")
+    return sums, timed_out, commits.pop()[0]
 
 src = open(f"{repo}/tests/architecture/test_sp4_remed_e_gate_f19.py", encoding="utf-8").read()
 i = src.index("REFERENCE_CALIBRATION: dict"); j = src.index("\n}\n", i)
@@ -697,3 +732,99 @@ verified.
 - `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
 - CI mutation battery: 29 of 29 caught, and both comment controls pass.
 - Calibration: 12 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.
+
+## Codex CI R5 response (`docs/reviews/2026-12-21-sp4-ci-codex-r5-review.md`)
+
+### R5-F1 (P2): hosted measurements survived source and interpreter rejection
+
+**Invariant:** A measurement counts only from a receipt whose source snapshot and interpreter the gate verified, and
+whose every reason is one known not to void accepted timings.
+
+**Sibling sweep:** The reconstruction script now checks each receipt as a whole, not only per shard:
+- The environment is accepted, and the tree is clean at start and end.
+- The start and end commits equal the resolved commit, and the tracked, config and lock digests are unchanged.
+- The interpreter is CPython of the requested minor version. Its exact version is the receipt's `python`, and it is
+  the same across all partitions of a run.
+- The package and executable come from the gate's own `superbrain-gate-*` checkout.
+- Every reason fully matches `ALLOWED_REASONS`: test failures (exit 1), report-free timeouts, and the spent budget
+  with the serial phase not started.
+- The gate's aggregate-inventory consequences of a missing report (`TIMEOUT_CONSEQUENCES`) are allowed only in a
+  partition with a report-free timeout.
+- Any other reason, including interpreter mismatch, source change or another phase failure, stops the script.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | The same receipt-wide checks apply to every receipt of both runs. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | fixed here | Receipts the gate rejected for source or interpreter reasons can no longer contribute. |
+| 7. Fail closed at limits | fixed here | The reason check is an allow-list, so an unknown reason fails closed. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | fixed here | The hosted checkout path and runner interpreter are checked against the gate's own layout. |
+| 10. Evidence and oracles | fixed here | Negative cases, each exiting 1: interpreter mismatch reason, changed tracked digest, dirty end tree, unaccepted environment, package outside the gate checkout, another minor version, mixed patch versions, unknown reason, and a timeout consequence without a timeout. |
+| 11. The document agrees with itself | fixed here | The script docstring lists every check. |
+
+### R5-F2 (P3): any numeric exit code qualified as a test-failure exit
+
+**Invariant:** Only exit 0 (passed) or exit 1 (failed tests, complete inventory) yields a measured timing.
+
+**Sibling sweep:**
+- A completed shard must be either exit 0 with no reason naming it, or exit 1 with exactly `phase pytest-shard-<k>
+  exited with 1`.
+- Exit 2 to 5 (interrupted, internal error, usage error, no tests collected), any other code, or an inconsistent
+  exit/reason pair voids the timing.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | One rule covers every completed shard. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Unknown statuses fail closed. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Evidence files only. |
+| 10. Evidence and oracles | fixed here | Negative case: exit 3 with a matching reason exits 1. |
+| 11. The document agrees with itself | fixed here | The docstring states the two permitted statuses. |
+
+### R5-F3 (P3): canonical normalization discarded meaningful shell syntax
+
+**Invariant:** The canonical comparison keeps every character that can affect execution, and the workflow has exactly
+one top-level `jobs:`.
+
+**Sibling sweep:**
+- `_ci_significant` now normalizes only YAML structure lines (blank lines, full-line comments, trailing spaces).
+  Lines inside a block scalar (`run: |` and the like) are compared verbatim, including trailing spaces, tabs and shell
+  comments; only blank lines at the block's end are dropped, as YAML clips them.
+- `test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs` also pins the top-level keys before `jobs:` to
+  `name`, `on`, `env`, so a prepended `jobs: {}` fails.
+- New mutations, each failing:
+  - a space after a continuation backslash;
+  - a tab after a continuation backslash;
+  - a comment inside a continued command;
+  - a shell comment inside a run block;
+  - a prepended `jobs: {}`.
+- A YAML comment at the start of `jobs:` and one inside `strategy` still pass.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Every run block in all six jobs is compared byte for byte, line by line. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Whitespace or comment changes that alter what the shell runs now fail. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | Only YAML-level comments and blank lines remain free; the workflow file is sealed besides. |
+| 10. Evidence and oracles | fixed here | All 34 mutations fail, and both comment controls pass. |
+| 11. The document agrees with itself | fixed here | The helper docstring states what is normalized and what is not. |
+
+## R5 verification
+
+- `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
+- CI mutation battery: 34 of 34 caught, and both YAML-comment controls pass.
+- Calibration: 22 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.

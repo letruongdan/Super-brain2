@@ -1626,8 +1626,33 @@ _CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9),
 
 
 def _ci_significant(text: str) -> list[str]:
-    """Lines that carry meaning: trailing spaces stripped; blank lines and full-line ``#`` comments dropped."""
-    return [line.rstrip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    """Lines that carry meaning, for comparison with the canonical jobs.
+
+    On YAML structure lines, blank lines, full-line ``#`` comments and trailing spaces carry no meaning and are
+    dropped. Inside a block scalar (``run: |`` and the like) every character can matter to the shell, so its lines
+    are kept verbatim (only blank lines at the block's end are dropped, as YAML clips them).
+    """
+    out: list[str] = []
+    block_indent: int | None = None  # indentation of the key that opened the current block scalar
+    pending_blank: list[str] = []
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        if block_indent is not None:
+            if not line.strip():
+                pending_blank.append(line)
+                continue
+            if indent > block_indent:
+                out.extend(pending_blank)
+                pending_blank = []
+                out.append(line)
+                continue
+            block_indent, pending_blank = None, []
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        out.append(line.rstrip())
+        if re.search(r":\s*[|>][-+0-9]*\s*$", line):
+            block_indent = indent
+    return out
 
 
 def _ci_job_text(job: str) -> str:
@@ -1666,6 +1691,8 @@ def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
     text = CI_FILE.read_text(encoding="utf-8")
     head, sep, body = text.partition("\njobs:\n")
     assert sep and "\njobs:" not in body, "exactly one top-level jobs: section"
+    top_level = [line.split(":", 1)[0] for line in head.splitlines() if line and not line.startswith((" ", "#"))]
+    assert top_level == ["name", "on", "env"], f"top-level keys before jobs: {top_level}"
     assert all(not line or line.startswith((" ", "#")) for line in body.splitlines()), "jobs: must be the last key"
     expected = [
         line
