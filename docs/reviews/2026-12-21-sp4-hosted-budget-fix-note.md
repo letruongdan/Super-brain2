@@ -104,21 +104,25 @@ shard's timeout, and that the cell count per platform gives each partition room 
 """Rebuild scripts/gate.py _HEAVY_FILE_COST_MS (2026-12-21 hosted recalibration). Fails closed on incomplete inputs.
 
 Usage: python calibrate.py <repo> <local-dir> <hosted-dir>
-- <local-dir>: the local 3B evidence of cf4541dd, laid out py311/ and py314/ with workers/part-<p>/attempt-*/
-  (junit-shard-0..3.xml, collected-partition.json), p = 0..6.
+- <local-dir>: the local 3B evidence of cf4541dd, laid out py311/ and py314/ with workers/part-<p>/attempt-*/, p = 0..6.
 - <hosted-dir>: the gate-worker-windows-<py>-part-<p> artifacts of CI run 50712261905, each extracted into its own
-  directory named win<py>-<p> (for example win3.11-0), p = 0..6, holding one attempt-*/ directory.
-Per interpreter, sum JUnit testcase time per file (testcases of test_apply_backup_mode.py whose function was moved
-are attributed to test_apply_backup_mode_part2.py by function name). The hosted term is the hosted sum when the file
-has hosted testcases (a measured zero counts), or the local sum x 1.35 only when the file's hosted partition is
-missing a shard JUnit (a timed-out shard); any other absence is an error. Weight = ceil_100(max(reference ms, max over
-interpreters of the hosted term, max over interpreters of the local sum)). Files without parallel cases keep their
-current weight (they are not emitted).
+  directory named win<py>-<p> (for example win3.11-0), p = 0..6.
+Every partition directory holds exactly one attempt-*/ with the gate's receipt.json. Before any arithmetic the
+script checks, per receipt: interpreter, partition index and count, one commit per run (cf4541dd locally, one
+shared commit hosted), and that every pytest shard step either exited (its junit-shard-<k>.xml is present and its
+sha256 matches the receipt's evidence manifest) or is a shard the receipt itself reports as timed out ("phase
+pytest-shard-<k> timed out", exit code null, no JUnit). Local receipts must be accepted, with every shard exited.
+Per interpreter, JUnit testcase time is summed per file (testcases of test_apply_backup_mode.py whose function was
+moved are attributed to test_apply_backup_mode_part2.py by function name). A file named on the command line of an
+exited shard must have testcases in that shard's JUnit. The hosted term is the hosted sum (a measured zero counts);
+local sum x 1.35 only for a file named on the command line of a timed-out hosted shard; anything else is an error.
+Weight = ceil_100(max(reference ms, max over interpreters of the hosted term, max over interpreters of the local
+sum)). Files without parallel cases keep their current weight (they are not emitted).
 """
-import ast, collections, glob, json, math, os, sys, xml.etree.ElementTree as ET
+import ast, collections, glob, hashlib, json, math, os, sys, xml.etree.ElementTree as ET
 
 repo, local_dir, hosted_dir = sys.argv[1:4]
-PARTS, SHARDS, PYS = 7, 4, ("3.11", "3.14")
+PARTS, PYS, LOCAL_COMMIT = 7, ("3.11", "3.14"), "cf4541dd10b4f6d481835ccbe9dc035de483c1d4"
 A = "tests/integration/test_apply_backup_mode.py"; P2 = "tests/integration/test_apply_backup_mode_part2.py"
 moved = {n.name for n in ast.parse(open(f"{repo}/{P2}", encoding="utf-8").read()).body
          if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
@@ -126,46 +130,81 @@ moved = {n.name for n in ast.parse(open(f"{repo}/{P2}", encoding="utf-8").read()
 def fail(msg):
     sys.exit(f"calibrate: {msg}")
 
-def attempt(path):
-    found = glob.glob(f"{path}/attempt-*/")
-    if len(found) != 1:
-        fail(f"{path}: expected exactly one attempt-*/ directory, found {len(found)}")
-    return found[0]
-
 def file_of(case_id):
     f, name = case_id.split("::", 1)
     return P2 if f == A and name.split("[")[0] in moved else f
 
-def read(att):
+def attempt(where, py, p, local):
+    found = glob.glob(f"{where}/attempt-*/")
+    if len(found) != 1:
+        fail(f"{where}: expected exactly one attempt-*/ directory, found {len(found)}")
+    att = found[0]; r = json.load(open(f"{att}/receipt.json", encoding="utf-8"))
+    tag = f"{'local' if local else 'hosted'} {py} part {p}"
+    if (r["requested_python"], r["partition"]["index"], r["partition"]["count"]) != (py, p, PARTS):
+        fail(f"{tag}: receipt is for {r['requested_python']} part {r['partition']['index']}/{r['partition']['count']}")
+    if local and (not r["accepted"] or r["resolved_commit"] != LOCAL_COMMIT):
+        fail(f"{tag}: local receipt not accepted at {LOCAL_COMMIT}")
+    manifest = r["evidence"]["manifest"]
+    shards = {}  # k -> (ran: bool, files named on its command line)
+    for s in r["steps"]:
+        if not s["name"].startswith("pytest-shard-"):
+            continue
+        k = int(s["name"].rsplit("-", 1)[1])
+        files = {c for c in s["command"] if c.startswith("tests/") and c.endswith(".py")}
+        junit = f"{att}/junit-shard-{k}.xml"
+        if s["exit_code"] is None:
+            if local or f"phase pytest-shard-{k} timed out" not in r["reasons"] or os.path.exists(junit):
+                fail(f"{tag}: shard {k} has no exit code without a recorded timeout")
+            shards[k] = (False, files)
+        else:
+            if not os.path.exists(junit):
+                fail(f"{tag}: shard {k} exited but junit-shard-{k}.xml is missing")
+            digest = "sha256:" + hashlib.sha256(open(junit, "rb").read()).hexdigest()
+            if manifest.get(f"junit-shard-{k}.xml") != digest:
+                fail(f"{tag}: junit-shard-{k}.xml does not match the receipt manifest")
+            shards[k] = (True, files)
+    if sorted(shards) != [0, 1, 2, 3] or (local and not all(ran for ran, _ in shards.values())):
+        fail(f"{tag}: shard steps {sorted(shards)} incomplete")
+    return att, r["resolved_commit"], shards
+
+def junit_sums(path):
     m = {}
-    for x in sorted(glob.glob(f"{att}/junit-shard-*.xml")):
-        for c in ET.parse(x).iter("testcase"):
-            f = "tests/" + "/".join(c.get("classname").split(".")[1:3]) + ".py"
-            f = file_of(f"{f}::{c.get('name')}")
-            m[f] = m.get(f, 0.0) + float(c.get("time")) * 1000
-    shards = len(glob.glob(f"{att}/junit-shard-*.xml"))
-    files = {file_of(i) for i in json.load(open(f"{att}/collected-partition.json", encoding="utf-8"))}
-    return m, shards, files
+    for c in ET.parse(path).iter("testcase"):
+        f = file_of("tests/" + "/".join(c.get("classname").split(".")[1:3]) + ".py::" + c.get("name"))
+        m[f] = m.get(f, 0.0) + float(c.get("time")) * 1000
+    return m
+
+def run_sums(where, py, local):
+    sums, timed_out, commits = {}, set(), set()
+    for p in range(PARTS):
+        d = os.path.join(where, f"py{py.replace('.', '')}", "workers", f"part-{p}") if local \
+            else os.path.join(where, f"win{py}-{p}")
+        att, commit, shards = attempt(d, py, p, local)
+        commits.add(commit)
+        for k, (ran, files) in shards.items():
+            if not ran:
+                timed_out |= {file_of(f + "::x") for f in files}
+                continue
+            m = junit_sums(f"{att}/junit-shard-{k}.xml")
+            missing = {file_of(f + "::x") for f in files} - set(m) - {P2}
+            if missing:
+                fail(f"{'local' if local else 'hosted'} {py} part {p} shard {k}: no testcases for {sorted(missing)}")
+            for f, v in m.items():
+                sums[f] = sums.get(f, 0.0) + v
+    if len(commits) != 1:
+        fail(f"{'local' if local else 'hosted'} {py}: mixed commits {sorted(commits)}")
+    return sums, timed_out, commits.pop()
 
 src = open(f"{repo}/tests/architecture/test_sp4_remed_e_gate_f19.py", encoding="utf-8").read()
 i = src.index("REFERENCE_CALIBRATION: dict"); j = src.index("\n}\n", i)
 ref = eval(src[src.index("{", i):j + 2])
-hosted_term, local_term = collections.Counter(), collections.Counter()
-fallbacks = []
+hosted_term, local_term, fallbacks, hosted_commits = collections.Counter(), collections.Counter(), [], set()
 for py in PYS:
-    loc, host, timed_out_files = {}, {}, set()
-    for p in range(PARTS):
-        lm, lshards, _ = read(attempt(os.path.join(local_dir, f"py{py.replace('.', '')}", "workers", f"part-{p}")))
-        if lshards != SHARDS:
-            fail(f"local {py} part {p}: {lshards} shard JUnit files, expected {SHARDS}")
-        hm, hshards, hfiles = read(attempt(os.path.join(hosted_dir, f"win{py}-{p}")))
-        if not 0 < hshards <= SHARDS:
-            fail(f"hosted {py} part {p}: {hshards} shard JUnit files")
-        if hshards < SHARDS:
-            timed_out_files |= hfiles - set(hm)
-        for d, src_m in ((loc, lm), (host, hm)):
-            for f, v in src_m.items():
-                d[f] = d.get(f, 0.0) + v
+    loc, _none, _c = run_sums(local_dir, py, True)
+    host, timed_out, hc = run_sums(hosted_dir, py, False)
+    hosted_commits.add(hc)
+    if timed_out & {A}:
+        timed_out.add(P2)  # the split half shares the original file's timed-out command-line entry
     for f, (par, cases, _s, _c) in ref.items():
         if not cases:
             continue
@@ -173,13 +212,15 @@ for py in PYS:
             fail(f"{f}: no local {py} measurement")
         if f in host:
             h = host[f]
-        elif f in timed_out_files:
+        elif f in timed_out:
             h = loc[f] * 1.35
             fallbacks.append((py, f))
         else:
-            fail(f"{f}: no hosted {py} measurement and not in a timed-out hosted shard")
+            fail(f"{f}: no hosted {py} measurement and not named by a timed-out hosted shard")
         hosted_term[f] = max(hosted_term[f], h)
         local_term[f] = max(local_term[f], loc[f])
+if len(hosted_commits) != 1:
+    fail(f"hosted runs on mixed commits {sorted(hosted_commits)}")
 out = {f: math.ceil(max(par, hosted_term[f], local_term[f]) / 100) * 100
        for f, (par, cases, _s, _c) in ref.items() if cases}
 print(f"calibrate: {len(out)} weights; local x 1.35 fallback for {sorted(fallbacks)}", file=sys.stderr)
@@ -431,3 +472,99 @@ the missing path named.
 - `ruff check scripts tests` clean.
 - CI contract mutation battery: 18 of 18 caught.
 - The reconstruction script reproduces the committed table exactly, and exits 1 on empty inputs.
+
+## Codex CI R3 response (`docs/reviews/2026-12-21-sp4-ci-codex-r3-review.md`)
+
+### R3-F1 (P2): CI contract still accepted disabled or ineffective validation
+
+**Invariant:** Every gate job is exactly the reviewed job for its platform, so no step can be disabled, soft-failed,
+redirected, reordered or made to return success after a failure without the contract failing.
+
+**Sibling sweep:**
+- As Codex recommended, the accumulated textual guards are now backed by one structured contract.
+  `test_ci_gate_jobs_equal_the_canonical_contract` renders the canonical worker and aggregate jobs from
+  `tests/architecture/ci_gate_jobs.txt` for each platform (ubuntu 2, windows 9, macos 3 partitions) and requires the
+  workflow's jobs to equal them line for line. Blank lines and full-line comments are ignored.
+- `test_ci_gate_jobs_are_the_only_jobs` pins the job list to the six gate jobs.
+- The six jobs were identical across platforms apart from the OS name, runner, partition count and the number of
+  download steps, so one template covers them all; this was checked before the template was written.
+- The strategy-block helper now ignores comments too, so a harmless comment passes every CI test (249 passed with
+  one inserted).
+- The earlier textual tests stay as targeted diagnostics.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Every line of all six gate jobs is pinned: job-level keys, step keys whatever their quoting, command arguments, exit propagation and upload paths. |
+| 5. Concurrency, shutdown, cutoffs | holds | The aggregate job keeps `if: always() && <guard>` and `exit $code`, both now pinned exactly. |
+| 6. Authority, identity, scope | not applicable | No authority path; seal steps are inside the pinned jobs and also ordered by test_t9_ci_seal.py. |
+| 7. Fail closed at limits | fixed here | Any deviation from the reviewed job fails, including job-level `continue-on-error`, quoted `'if'`, an extra `--evidence-dir`, an upload into a subdirectory and `exit 0`. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | Comments and blank lines are the only formatting freedom; the workflow is sealed, so any other change is a reviewed change to the template as well. |
+| 10. Evidence and oracles | fixed here | All 24 mutations (R1 7, R2 11, R3 6: Codex's five plus an extra job) fail; a strategy comment passes. |
+| 11. The document agrees with itself | holds | The template file names the test that reads it. |
+
+### R3-F2 (P2): missing hosted JUnit was treated as proof of timeout
+
+**Invariant:** An estimate replaces a measurement only for a file that the worker receipt shows ran in a shard the
+gate itself reported as timed out.
+
+**Sibling sweep:** The reconstruction script now reads each worker's `receipt.json` and requires, before any
+arithmetic:
+- The receipt's interpreter, partition index and count match the directory.
+- Every hosted partition shares one commit. Local receipts are accepted at cf4541dd.
+- Each pytest shard step either exited, with its `junit-shard-<k>.xml` present and its sha256 equal to the
+  receipt's evidence manifest, or is reported by the receipt as `phase pytest-shard-<k> timed out` with exit code
+  null and no JUnit.
+- Every file named on an exited shard's command line has testcases in that shard's JUnit.
+
+The x 1.35 fallback now applies only to files named on a timed-out shard's command line. Eight negative cases each
+exit 1 naming the cause: an omitted XML of an exited shard, a truncated XML, an XML added for a timed-out shard, a
+missing partition, a duplicate attempt, a removed timeout reason, a mixed commit, and the wrong interpreter's
+receipt. The unmodified inputs reproduce the committed table exactly.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both runs, both interpreters, all partitions and all shards pass the same receipt checks. |
+| 5. Concurrency, shutdown, cutoffs | holds | Timed-out shards are recognised only from the gate's own timeout record. |
+| 6. Authority, identity, scope | not applicable | No authority path. The receipt is trusted as the gate wrote it; the threat here is incomplete extraction, not forgery, and its JUnit files are bound to it by digest. |
+| 7. Fail closed at limits | fixed here | Any absent, extra, truncated, mismatched or unexplained input stops the script. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | fixed here | The documented layout matches `gh run download` output extracted per artifact. |
+| 10. Evidence and oracles | fixed here | The eight negative cases and the control were run, and their outcomes are listed here. |
+| 11. The document agrees with itself | fixed here | The embedded script is the one that produced the table. |
+
+### R3-F3 (P3): floor membership could silently shrink
+
+**Invariant:** The set of budget-critical files is pinned apart from their floor values.
+
+**Sibling sweep:**
+- `REVIEWED_CRITICAL_FILES` in f19 lists the 24 reviewed files independently of `HOSTED_SCHEDULING_FLOOR`.
+- The floor rows must equal that set.
+- Every file the gate weighs at 60 s or more must belong to it.
+- Codex's combined mutation (drop the `test_doctor_fix.py` row and lower its weight to 134 900 ms) now fails.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Deleted rows, newly critical files and renames each break one of the two set checks. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Dropping protection now takes a visible edit to the reviewed set. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Table data only. |
+| 10. Evidence and oracles | fixed here | Codex's combined mutation was run and fails. |
+| 11. The document agrees with itself | holds | The comment above the set states its role. |
+
+## R3 verification
+
+- `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` and `mypy` (win32, linux) clean.
+- CI mutation battery: 24 of 24 caught, and the strategy comment is accepted.
+- Calibration negative cases: 8 of 8 exit 1, and the control reproduces the table.

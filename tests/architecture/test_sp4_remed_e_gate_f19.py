@@ -702,6 +702,40 @@ HOSTED_SCHEDULING_FLOOR: dict[str, int] = {
 }
 
 
+# Reviewed membership of the scheduling floor (2026-12-21), kept apart from the floor values so that dropping a row
+# cannot also drop its protection: the floor rows must be exactly these files, and every file the gate weighs at
+# 60 s or more must be among them.
+REVIEWED_CRITICAL_FILES: frozenset[str] = frozenset(
+    {
+        "tests/integration/test_apply_backup_mode.py",
+        "tests/integration/test_apply_backup_mode_part2.py",
+        "tests/integration/test_apply_journal_crash_matrix.py",
+        "tests/integration/test_doctor_cli.py",
+        "tests/integration/test_doctor_fix.py",
+        "tests/integration/test_i3_rereview_init_and_accounting.py",
+        "tests/integration/test_i4_a1_a2_job_lifecycle.py",
+        "tests/integration/test_i4_f4_f8_remediation.py",
+        "tests/integration/test_i4_r3_remediation.py",
+        "tests/integration/test_i4_r4_remediation.py",
+        "tests/integration/test_i4_r5_legacy_job_replay.py",
+        "tests/integration/test_i4_r6_job_payload_holder.py",
+        "tests/integration/test_i4_rereview_remediation.py",
+        "tests/integration/test_kernel_crash_recovery.py",
+        "tests/integration/test_sp4_remed_d_m2.py",
+        "tests/integration/test_sp4_review_admission.py",
+        "tests/integration/test_sp4_review_host_native_probe.py",
+        "tests/integration/test_sp4_review_host_profile.py",
+        "tests/integration/test_sp4_skill_promotion.py",
+        "tests/integration/test_sp4_skill_promotion_content_gate.py",
+        "tests/integration/test_sp4_skill_promotion_content_wrappers.py",
+        "tests/integration/test_sp4_skill_promotion_defaults.py",
+        "tests/storage/test_kernel_migration.py",
+        "tests/storage/test_sp3_skill_restore.py",
+    }
+)
+CRITICAL_WEIGHT_MS = 60_000
+
+
 def test_budget_critical_weights_cover_the_in_gate_scheduling_floor(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hosted budget oracle: a budget-critical weight may not drop below the in-gate time the partitions rely on."""
 
@@ -713,6 +747,10 @@ def test_budget_critical_weights_cover_the_in_gate_scheduling_floor(monkeypatch:
         }
 
     assert set(HOSTED_SCHEDULING_FLOOR) <= set(REFERENCE_CALIBRATION)
+    floor_rows = set(HOSTED_SCHEDULING_FLOOR)
+    assert floor_rows == REVIEWED_CRITICAL_FILES, floor_rows ^ REVIEWED_CRITICAL_FILES
+    heavy = {path for path, ms in gate._HEAVY_FILE_COST_MS.items() if ms >= CRITICAL_WEIGHT_MS}
+    assert heavy <= REVIEWED_CRITICAL_FILES, f"needs a reviewed floor row: {heavy - REVIEWED_CRITICAL_FILES}"
     assert not _low(), f"weights below the in-gate scheduling floor (estimate, floor): {_low()}"
     # Oracle strength: the standalone reference alone, or a deleted entry, falls below the in-gate floor.
     split = "tests/integration/test_apply_backup_mode.py"

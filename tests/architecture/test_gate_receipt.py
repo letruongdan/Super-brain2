@@ -4,6 +4,7 @@ import ast
 import builtins
 import contextlib
 import ctypes
+import difflib
 import errno
 import importlib
 import inspect
@@ -1607,6 +1608,63 @@ def test_ci_three_jobs_workflow_contract() -> None:
     assert any("gate-evidence" in s for s in agg_uploads), "Aggregate job must upload gate-evidence"
 
 
+# Canonical gate jobs (owner decisions 2026-12-21: Ubuntu 2, Windows 9, macOS 3 partitions), kept in ci_gate_jobs.txt.
+# Every platform's worker and aggregate job must equal them once the placeholders are filled and full-line comments
+# and blank lines are dropped, so a disabled, soft-failing, redirected or reordered step anywhere fails the contract.
+_CI_GATE_JOBS_FILE = Path(__file__).with_name("ci_gate_jobs.txt")
+
+
+def _ci_template(section: str) -> str:
+    """One section of ci_gate_jobs.txt (the canonical gate jobs), without its header line."""
+    text = _CI_GATE_JOBS_FILE.read_text(encoding="utf-8")
+    sections = re.split(r"^=== (\w+) ===\n", text, flags=re.M)
+    found = dict(zip(sections[1::2], sections[2::2], strict=True))
+    assert set(found) == {"worker", "aggregate", "download"}, sorted(found)
+    return found[section]
+
+_CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9), ("macos", "macos-latest", 3))
+
+
+def _ci_significant(text: str) -> list[str]:
+    """Lines that carry meaning: trailing spaces stripped; blank lines and full-line ``#`` comments dropped."""
+    return [line.rstrip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
+def _ci_job_text(job: str) -> str:
+    lines = CI_FILE.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _ci_render(template: str, os_name: str, runs_on: str, count: int) -> str:
+    downloads = "".join(_ci_template("download").replace("@P@", str(i)) for i in range(count))
+    parts = "[" + ", ".join(f'"{i}"' for i in range(count)) + "]"
+    for key, value in (("@DOWNLOADS@", downloads), ("@PARTS@", parts), ("@N@", str(count))):
+        template = template.replace(key, value)
+    return template.replace("@OS@", os_name).replace("@RUNS@", runs_on)
+
+
+@pytest.mark.parametrize(("os_name", "runs_on", "count"), _CI_PLATFORMS)
+def test_ci_gate_jobs_equal_the_canonical_contract(os_name: str, runs_on: str, count: int) -> None:
+    """Structured contract: each gate job is exactly the canonical job for its platform (comments aside)."""
+    pairs = (
+        (_ci_template("worker"), f"gate-{os_name}-worker"),
+        (_ci_template("aggregate"), f"gate-{os_name}-aggregate"),
+    )
+    for template, job in pairs:
+        expected = _ci_significant(_ci_render(template, os_name, runs_on, count))
+        actual = _ci_significant(_ci_job_text(job))
+        assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", job, lineterm=""))
+
+
+def test_ci_gate_jobs_are_the_only_jobs() -> None:
+    """No other job may join, replace or shadow the six gate jobs."""
+    body = CI_FILE.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+    jobs = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", body, re.M)
+    assert jobs == [f"gate-{o}-{k}" for o, _r, _c in _CI_PLATFORMS for k in ("worker", "aggregate")], jobs
+
+
 _CI_CELL_GUARD = (
     "(github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)"
 )
@@ -1622,7 +1680,7 @@ def _ci_job_block(job: str, key: str) -> list[str]:
     for line in lines[head + 1 : end]:
         if line.strip() and not line.startswith("      "):
             break
-        if line.strip():
+        if line.strip() and not line.lstrip().startswith("#"):
             block.append(line.strip())
     return block
 
