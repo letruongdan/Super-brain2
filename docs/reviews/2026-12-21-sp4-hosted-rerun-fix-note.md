@@ -103,7 +103,7 @@ still, that file must be split; more partitions cannot help it.
 | 7. Fail closed at limits | holds | The gate still refuses any job at or over 300 s. |
 | 8. What actually left | not applicable | No outbound data. |
 | 9. The world outside the daemon | fixed here | Weights take the slowest of two hosted runs, rerun attempts included, and two local runs. |
-| 10. Evidence and oracles | fixed here | The reconstruction script reproduces the table exactly. Thirty negative input cases exit 1, including a missing partition, a wrong commit and an incomplete shard file list in the second hosted run. |
+| 10. Evidence and oracles | fixed here | The reconstruction script reproduces the table exactly. Forty negative input cases exit 1 (after Codex R1), including missing rerun attempts, duplicate measurements and an incomplete shard file list. |
 | 11. The document agrees with itself | fixed here | The `gate.py` comment and the floor comments name the four runs and eleven partitions. |
 
 ## Out of scope, not claimed fixed
@@ -127,6 +127,89 @@ These need their own investigation:
   matrix back at nine; both comment controls pass.
 - Pending: Codex review, reseal, local 3B with eleven partitions on 3.11 and 3.14, push, and the CI variable update.
 
+## Codex R1 response (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r1-review.md`)
+
+All three findings are in the reconstruction script below. The corrected script still reproduces the committed table
+exactly, so no weight changed.
+
+### R1-F1 (P2): missing rerun attempts were silently accepted
+
+**Invariant:** A run contributes only when its complete, expected attempt inventory is present, each attempt once.
+
+**Sibling sweep:**
+- Each of the four runs now declares its expected directories, and the directories on disk must equal that set.
+- For run 50741890732 the 21 artifact ids GitHub lists are pinned per Python and partition.
+- The other three runs have exactly one attempt per partition; the first hosted run had a single attempt.
+- An attempt name may be read only once per run, so a copied attempt under another id is refused.
+- Negative cases: attempt 1 missing, attempt 2 missing, an unexpected id, one attempt under both ids, and a flat
+  directory beside the attempt directories.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 3. Old binaries, old data | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 4. Every path to the same invariant | fixed here | The same inventory check runs for every run, before any arithmetic. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | fixed here | Attempts are identified by GitHub artifact id and by attempt name. |
+| 7. Fail closed at limits | fixed here | A missing or extra directory stops the script. |
+| 8. What actually left | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 9. The world outside the daemon | fixed here | The pinned ids come from the GitHub artifact listing of the run. |
+| 10. Evidence and oracles | fixed here | Five negative cases exit 1. |
+| 11. The document agrees with itself | fixed here | The script docstring states the inventory rule. |
+
+### R1-F2 (P2): shard coverage accepted duplicate measurements
+
+**Invariant:** Each parallel file and each testcase contributes exactly once per attempt, through one shard.
+
+**Sibling sweep:**
+- A repeated shard index, or a file named by two shards, is refused.
+- A shard's JUnit must hold testcases of exactly the files on its command line, each testcase once.
+- No shard report may be on disk beyond those of the exited shards.
+- Partitions with fewer than four shards stay valid (indices 0..n-1).
+- Negative cases: a duplicated shard step, a file on two shards, an unexpected report, and a testcase reported twice.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 3. Old binaries, old data | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 4. Every path to the same invariant | fixed here | Shard index, file, testcase and report are each checked for uniqueness. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Any duplicate or unmatched measurement stops the script. |
+| 8. What actually left | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 9. The world outside the daemon | not applicable | Evidence files only. |
+| 10. Evidence and oracles | fixed here | Four negative cases exit 1. |
+| 11. The document agrees with itself | fixed here | The script docstring states the exact-match rule. |
+
+### R1-F3 (P2): the backup-mode split exception applied to post-split runs
+
+**Invariant:** File attribution follows the source layout of the measured revision.
+
+**Sibling sweep:**
+- Each run declares whether it predates the split: cf4541dd and 50712261905 do; 57f2fd9e and 50741890732 do not.
+- Moved-function attribution and shared timeout attribution apply only to the two pre-split runs.
+- The exemption that let a part2 shard lack part2 testcases is gone; the exact-match rule of R1-F2 covers both files.
+- `test_sp4_review_host_native_probe.py`, the other split file, was already separate in all four runs, so it needs no
+  rule.
+- Checks: a part2 shard holding only original-file testcases exits 1, and the timeout attribution line yields both
+  files for a pre-split run and only the named file for a later one.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 3. Old binaries, old data | fixed here | Old-layout handling is limited to the revisions that had the old layout. |
+| 4. Every path to the same invariant | fixed here | Both the measurement and the timeout path use the same per-run flag. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | After the split, a file without its own measurement or timeout is an error. |
+| 8. What actually left | not applicable | Offline evidence script and documentation only; no durable state, store or outbound data. |
+| 9. The world outside the daemon | not applicable | Evidence files only. |
+| 10. Evidence and oracles | fixed here | One negative case and one direct check of the attribution line. |
+| 11. The document agrees with itself | fixed here | The script docstring names the two pre-split runs. |
+
 ## Reconstruction script
 
 ```python
@@ -139,18 +222,22 @@ Usage: python calibrate.py <repo> <local-cf4541dd> <local-57f2fd9e> <hosted-5071
 - hosted run 50712261905: gate-worker-windows-<py>-part-<p> artifacts, each extracted into win<py>-<p> (7 partitions).
 - hosted run 50741890732: every Windows worker artifact of its attempts 1 and 2, each extracted into
   gate-worker-windows-<py>-part-<p>-<artifact id> (9 partitions, one or more attempts per partition).
+Each run's directories must be exactly its expected attempt inventory (for run 50741890732, the pinned artifact ids),
+and no attempt may appear twice in a run.
 Every attempt directory holds the gate's receipt.json. Before any arithmetic, per receipt: interpreter, partition index
 and count; an accepted environment; a clean tree whose commit and tracked, config and lock digests are unchanged from
 start to end; the run's pinned commit (hosted: GitHub's merge of the PR head into main) on win32 for hosted runs;
 CPython of the requested minor version, one exact version per run, whose executable and package are exactly the .venv
 python and src package of the one superbrain-gate-* checkout every step ran in and uv synced (--project); and every
 reason in the allow-list below. Local receipts must be accepted with no reasons.
-The shard steps are numbered 0..n-1 and together name exactly the partition's files that have parallel cases. Every
-pytest shard step either exited 0 (no reason naming it) or 1 (only "exited with 1"), with its junit-shard-<k>.xml
-present, equal to the manifest digest, and holding testcases of every file named on its command line; or is a
-report-free timeout (exit code null, exactly the three timeout reasons, no JUnit on disk or in the manifest).
-Per interpreter and attempt, JUnit testcase time is summed per file (testcases of test_apply_backup_mode.py whose
-function was moved are attributed to test_apply_backup_mode_part2.py by function name). Within a run a file takes the
+The shard steps are numbered 0..n-1, no file is on two shards, and together they name exactly the partition's files that
+have parallel cases. Every pytest shard step either exited 0 (no reason naming it) or 1 (only "exited with 1"), with its
+junit-shard-<k>.xml present, equal to the manifest digest, and holding testcases of exactly the files on its command
+line, each testcase once; or is a report-free timeout (exit code null, exactly the three timeout reasons, no JUnit on
+disk or in the manifest). No other shard report may be on disk.
+Per interpreter and attempt, JUnit testcase time is summed per file. Only in the two runs that predate the split
+(cf4541dd and 50712261905) are testcases of test_apply_backup_mode.py whose function was moved, and a timeout of that
+file, attributed to test_apply_backup_mode_part2.py too; later runs must cover both files independently. Within a run a file takes the
 largest sum of any attempt that measured it; a file never measured in that run is an error unless a timed-out shard
 named it, in which case its hosted value is the local sum x 1.35. Weight = ceil_100(max(reference ms, max over local
 runs and interpreters, max over hosted runs and interpreters)). Files without parallel cases are not emitted.
@@ -181,25 +268,62 @@ src = open(f"{repo}/tests/architecture/test_sp4_remed_e_gate_f19.py", encoding="
 i = src.index("REFERENCE_CALIBRATION: dict"); j = src.index("\n}\n", i)
 ref = eval(src[src.index("{", i):j + 2])
 
-class Run:
-    def __init__(self, name, local, where, commit, parts):
-        self.name, self.local, self.where, self.commit, self.parts = name, local, where, commit, parts
+# Every Windows worker artifact GitHub lists for run 50741890732 (attempts 1 and 2): (python, partition) -> ids.
+HOSTED_B_ARTIFACTS = {
+    ("3.11", 0): (17413480049,),
+    ("3.11", 1): (17413495904,),
+    ("3.11", 2): (17412518872,),
+    ("3.11", 3): (17413019343, 17413445971),
+    ("3.11", 4): (17412023988,),
+    ("3.11", 5): (17412119743,),
+    ("3.11", 6): (17413475356,),
+    ("3.11", 7): (17412607899,),
+    ("3.11", 8): (17412747891, 17413428336),
+    ("3.14", 0): (17413166286, 17414372504),
+    ("3.14", 1): (17412937051,),
+    ("3.14", 2): (17413431018,),
+    ("3.14", 3): (17412694136,),
+    ("3.14", 4): (17412542501,),
+    ("3.14", 5): (17412492536,),
+    ("3.14", 6): (17413261548,),
+    ("3.14", 7): (17412513430,),
+    ("3.14", 8): (17413331278,),
+}
 
-    def dirs(self, py, p):
+
+class Run:
+    """One measured run. ``presplit``: its revision still had test_apply_backup_mode.py as a single file."""
+
+    def __init__(self, name, local, where, commit, parts, presplit, artifacts=None):
+        self.name, self.local, self.where, self.commit = name, local, where, commit
+        self.parts, self.presplit, self.artifacts = parts, presplit, artifacts
+        self.seen = set()  # attempt names already read, so one attempt cannot be counted under two directories
+
+    def expected(self):
+        """{(python, partition): [directory relative to where]}: the run's complete attempt inventory."""
+        cells = [(py, p) for py in PYS for p in range(self.parts)]
         if self.local:
-            return [f"{self.where}/py{py.replace('.', '')}/workers/part-{p}"]
-        flat = f"{self.where}/win{py}-{p}"
-        if os.path.isdir(flat):
-            return [flat]
-        return sorted(glob.glob(f"{self.where}/gate-worker-windows-{py}-part-{p}-*/"))
+            return {(py, p): [f"py{py.replace('.', '')}/workers/part-{p}"] for py, p in cells}
+        if self.artifacts is None:
+            return {(py, p): [f"win{py}-{p}"] for py, p in cells}
+        return {(py, p): [f"gate-worker-windows-{py}-part-{p}-{i}" for i in self.artifacts[py, p]] for py, p in cells}
+
+    def check_inventory(self):
+        want = {d for dirs in self.expected().values() for d in dirs}
+        patterns = ("py31[14]/workers/*",) if self.local else ("win*", "gate-worker-windows-*")
+        have = {os.path.relpath(d, self.where).replace(os.sep, "/")
+                for pattern in patterns for d in glob.glob(f"{self.where}/{pattern}") if os.path.isdir(d)}
+        if have != want:
+            fail(f"{self.name}: attempt inventory differs: missing {sorted(want - have)}, extra {sorted(have - want)}")
 
 
 # Hosted commits are GitHub's merges of the PR heads 3f7e41e0 and b6ef9bf7 into main 25d22f23.
 RUNS = (
-    Run("local 3B cf4541dd", True, local_a, "cf4541dd10b4f6d481835ccbe9dc035de483c1d4", 7),
-    Run("local 3B 57f2fd9e", True, local_b, "57f2fd9e05493de7bea19ad3a775204e90fc9cba", 9),
-    Run("hosted run 50712261905", False, hosted_a, "88fcb497a459cb7bfd997cf3aadcc25aae38b39d", 7),
-    Run("hosted run 50741890732", False, hosted_b, "43558a1b22ead94b820c81f11dcb84aeee39cdba", 9),
+    Run("local 3B cf4541dd", True, local_a, "cf4541dd10b4f6d481835ccbe9dc035de483c1d4", 7, True),
+    Run("local 3B 57f2fd9e", True, local_b, "57f2fd9e05493de7bea19ad3a775204e90fc9cba", 9, False),
+    Run("hosted run 50712261905", False, hosted_a, "88fcb497a459cb7bfd997cf3aadcc25aae38b39d", 7, True),
+    Run("hosted run 50741890732", False, hosted_b, "43558a1b22ead94b820c81f11dcb84aeee39cdba", 9, False,
+        HOSTED_B_ARTIFACTS),
 )
 
 
@@ -207,9 +331,9 @@ def fail(msg):
     sys.exit(f"calibrate: {msg}")
 
 
-def file_of(case_id):
-    f, name = case_id.split("::", 1)
-    return P2 if f == A and name.split("[")[0] in moved else f
+def weight_file(run, f, name):
+    """The current file a testcase belongs to: only a pre-split revision's moved functions change file."""
+    return P2 if run.presplit and f == A and name.split("[")[0] in moved else f
 
 
 def norm(path):
@@ -223,6 +347,10 @@ def attempt(run, where, py, p):
     if len(found) != 1:
         fail(f"{tag}: expected exactly one attempt-*/ directory, found {len(found)}")
     att = found[0]
+    attempt_name = os.path.basename(os.path.normpath(att))
+    if attempt_name in run.seen:
+        fail(f"{tag}: attempt {attempt_name} already counted for this run")
+    run.seen.add(attempt_name)
     r = json.load(open(f"{att}/receipt.json", encoding="utf-8"))
     if (r["requested_python"], r["partition"]["index"], r["partition"]["count"]) != (py, p, run.parts):
         fail(f"{tag}: receipt is for {r['requested_python']} part {r['partition']['index']}/{r['partition']['count']}")
@@ -247,14 +375,15 @@ def attempt(run, where, py, p):
             or not interp["version"].startswith(r["python"] + " ")):
         fail(f"{tag}: interpreter {r['python']} or its package is not the gate's sealed checkout")
     manifest = r["evidence"]["manifest"]
-    measured, timed_out, shards, on_shards = {}, set(), {}, set()
+    measured, timed_out, shards, on_shards, reported = {}, set(), {}, set(), {}
     for s in r["steps"]:
         if not s["name"].startswith("pytest-shard-"):
             continue
         k = int(s["name"].rsplit("-", 1)[1])
         named = {c for c in s["command"] if c.startswith("tests/") and c.endswith(".py")}
+        if k in shards or on_shards & named:
+            fail(f"{tag}: shard {k} repeats a shard index or a file of another shard")
         on_shards |= named
-        files = {file_of(c + "::x") for c in named}
         junit = f"{att}/junit-shard-{k}.xml"
         shard_reasons = {x for x in r["reasons"] if f"pytest-shard-{k}" in x}
         if s["exit_code"] is None:
@@ -267,7 +396,7 @@ def attempt(run, where, py, p):
                     or f"junit-shard-{k}.xml" in manifest):
                 fail(f"{tag}: shard {k} has no exit code but is not a recorded report-free timeout")
             shards[k] = False
-            timed_out |= files
+            timed_out |= named | ({P2} if run.presplit and A in named else set())
             continue
         expected = {0: set(), 1: {f"phase pytest-shard-{k} exited with 1"}}.get(s["exit_code"])
         if shard_reasons != expected:
@@ -278,15 +407,15 @@ def attempt(run, where, py, p):
         if manifest.get(f"junit-shard-{k}.xml") != digest:
             fail(f"{tag}: junit-shard-{k}.xml does not match the receipt manifest")
         shards[k] = True
-        shard_sums = {}
+        ran = collections.Counter()
         for c in ET.parse(junit).iter("testcase"):
-            f = file_of("tests/" + "/".join(c.get("classname").split(".")[1:3]) + ".py::" + c.get("name"))
-            shard_sums[f] = shard_sums.get(f, 0.0) + float(c.get("time")) * 1000
-        missing = files - set(shard_sums) - {P2}
-        if missing:
-            fail(f"{tag} shard {k}: no testcases for {sorted(missing)}")
-        for f, v in shard_sums.items():
-            measured[f] = measured.get(f, 0.0) + v
+            f = "tests/" + "/".join(c.get("classname").split(".")[1:3]) + ".py"
+            ran[c.get("classname"), c.get("name")] += 1
+            reported.setdefault(k, set()).add(f)
+            target = weight_file(run, f, c.get("name"))
+            measured[target] = measured.get(target, 0.0) + float(c.get("time")) * 1000
+        if reported.get(k, set()) != named or max(ran.values()) != 1:
+            fail(f"{tag} shard {k}: JUnit testcases do not match its command line exactly, once each")
     # The gate makes min(4, files) shards; together they must name exactly the partition's files, apart from files
     # that have no parallel cases (serial-only), which run in the serial phase.
     planned = set(r["partition"]["files"])
@@ -294,6 +423,9 @@ def attempt(run, where, py, p):
     if (not shards or sorted(shards) != list(range(len(shards))) or on_shards != planned - serial_only
             or (run.local and not all(shards.values()))):
         fail(f"{tag}: shard steps {sorted(shards)} do not cover the partition's files")
+    on_disk = {os.path.basename(x) for x in glob.glob(f"{att}/junit-shard-*.xml")}
+    if on_disk != {f"junit-shard-{k}.xml" for k, ran_to_end in shards.items() if ran_to_end}:
+        fail(f"{tag}: unexpected shard reports {sorted(on_disk)}")
     allowed = ALLOWED_REASONS + (() if all(shards.values()) else TIMEOUT_CONSEQUENCES)
     unexplained = [x for x in r["reasons"] if not any(re.fullmatch(a, x) for a in allowed)]
     if unexplained:
@@ -305,23 +437,20 @@ def run_sums(run, py):
     """{file: largest measured ms over attempts}, files named by a timed-out shard, for one run and interpreter."""
     measured, timed_out, versions = {}, set(), set()
     for p in range(run.parts):
-        dirs = run.dirs(py, p)
-        if not dirs or (run.local and len(dirs) != 1):
-            fail(f"{run.name} {py} part {p}: expected attempt directories, found {len(dirs)}")
-        for d in dirs:
-            version, sums, late = attempt(run, d, py, p)
+        for d in run.expected()[py, p]:
+            version, sums, late = attempt(run, f"{run.where}/{d}", py, p)
             versions.add(version)
             timed_out |= late
             for f, v in sums.items():
                 measured[f] = max(measured.get(f, 0.0), v)
     if len(versions) != 1:
         fail(f"{run.name} {py}: mixed interpreters {sorted(versions)}")
-    if A in timed_out:
-        timed_out.add(P2)  # the moved half shares the original file's timed-out command-line entry
     return measured, timed_out
 
 
 files = [f for f, (_par, cases, _s, _c) in ref.items() if cases]
+for run in RUNS:
+    run.check_inventory()
 local_term, hosted_term, fallbacks = collections.Counter(), collections.Counter(), []
 for run in (r for r in RUNS if r.local):
     for py in PYS:
