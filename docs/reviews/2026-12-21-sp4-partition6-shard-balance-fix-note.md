@@ -89,49 +89,106 @@ other files and runs shards concurrently): from the 392f6c23 junit per-file time
   contracts kept.
 - Standalone runs: 147 passed and 3 passed on both interpreters.
 - `pytest tests/architecture`: 400 passed, 4 skipped on 3.14 and 3.11.
-- Pending: reseal `.verification/task9-seal.json` with the new selector and rerun 3B on 3.11 and 3.14.
+- Done (010a1c38): `.verification/task9-seal.json` resealed over 339 selectors (the new one added, none removed),
+  digest `sha256:d458d4bfb87fd801395fd4036505598109a1261a08578e82686507215134fb31`; `test_lock.py check` passes. Only
+  the four expected file hashes changed.
+- Pending: the dual-interpreter 3B run on this candidate, then the `T9_TEST_SEAL_R19_SHA256` CI variable update.
 
 ## Codex R1 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r1-review.md`)
 
 ### R1-P2: frozen test manifest stale
 
-- **Invariant:** Every acceptance input must be covered by the independently resealed manifest whose digest CI expects.
-- **Sibling sweep:**
-  - The new selector `tests/integration/test_sp4_review_host_native_probe.py` is added.
-  - The three changed files (`scripts/gate.py`, the f19 architecture test, the host_profile test) are rehashed by
-    resealing over the full selector list.
-  - No selector was removed or renamed.
-  - The retained CI variable `T9_TEST_SEAL_R19_SHA256` changes only after the 3B passes on both interpreters, per the
-    owner's earlier "Cập nhật khi pass".
-- **Lens table:**
-  - Fail closed (7): fixed here. The reseal is a separate commit, and CI refuses a mismatch until the variable is
-    synchronized.
-  - Evidence (10): fixed here. `test_lock.py check` is run against the new digest.
-  - Every other lens: not applicable, because only manifest bytes change.
+**Invariant:** Every acceptance input must be covered by the independently resealed manifest whose digest CI expects.
+
+**Sibling sweep:**
+- The new selector `tests/integration/test_sp4_review_host_native_probe.py` is added.
+- Resealing over the full selector list rehashes the three changed files (`scripts/gate.py`, the f19 architecture test
+  and the host_profile test).
+- No selector was removed or renamed. Comparing the old and new manifests shows exactly four changed file entries.
+- `docs/reviews/` is outside the manifest, so later fix-note edits do not stale it.
+- The retained CI variable `T9_TEST_SEAL_R19_SHA256` is the external authority record. It still names the old
+  digest. It changes only after the 3B passes on both interpreters, per the owner's "Cập nhật khi pass". Until then CI
+  refuses this candidate, which is the intended fail-closed state.
+
+**Lens table:**
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | The manifest is one committed file. A partial write is caught by `check`, never by a later step. |
+| 2. Restore, rollback, migration | not applicable | No store. Reverting the commit restores the previous manifest, which then mismatches the checkout and fails closed. |
+| 3. Old binaries, old data | holds | Schema version unchanged; the same `test_lock.py` writes and checks it. |
+| 4. Every path to the same invariant | holds | Both consumers use the same digest: the local `test_lock.py check` and the CI seal step (`.github/workflows/ci.yml`). Selector completeness is checked against the old manifest plus the new file. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No concurrent writer. |
+| 6. Authority, identity, scope | pending (by design) | The digest is approved only when the CI variable names it. That update waits for the 3B pass and is not claimed here. |
+| 7. Fail closed at limits | holds | A stale or missing variable makes CI refuse the candidate before any test runs. |
+| 8. What actually left | not applicable | Nothing leaves the machine. Nothing was pushed. |
+| 9. The world outside the daemon | holds | The seal hashes the bytes on disk at seal time, and `check` re-reads them. |
+| 10. Evidence and oracles | fixed here | `check` passes against `sha256:d458d4bf…fb31` (339 files), and Codex R2 reproduced it independently. |
+| 11. The document agrees with itself | fixed here | The Verification section records the reseal as done and the 3B and CI update as pending. |
 
 ### R1-P3a: calibration rounding
 
-- **Invariant:** Each published reference is the measured maximum rounded up to 100 ms, and each weight is reproducible
-  from it.
-- **Sibling sweep:**
-  - `host_profile` changes to 107 000 ms / 149 800 ms. `native_probe` stays at 62 100 ms / 86 940 ms, since
-    62 098 rounds up to 62 100.
-  - G2 (24 800 ms / 34 720 ms) was rechecked and holds.
-  - The provenance comment now names this standalone exception.
-- **Lens table:**
-  - Evidence (10) and Document (11): fixed here.
-  - Every other lens: not applicable, because only constants and comments change.
+**Invariant:** Each published reference is the measured maximum rounded up to 100 ms, and each weight is reproducible
+from it.
+
+**Sibling sweep:**
+- `host_profile`: 106 905 → 107 000 ms, weight 149 800 ms.
+- `native_probe`: 62 098 → 62 100 ms, weight 86 940 ms.
+- G2: 24 800 → 34 720 ms, rechecked and holds.
+- The provenance comment now names this standalone exception, and the `gate.py` comment quotes the same references.
+
+**Lens table:**
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Constants only. |
+| 2. Restore, rollback, migration | not applicable | No store. |
+| 3. Old binaries, old data | not applicable | No format change. |
+| 4. Every path to the same invariant | holds | The gate weight, the reference table, the provenance comment and this note were all updated. The G1 oracle reads the same table. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | The weights change placement only, and timing is claimed under R1-P3b. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | holds | The G1 oracle still fails a weight below its reference by more than 2 000 ms. Its 43 000 ms oracle-strength probe still trips. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | No external state. |
+| 10. Evidence and oracles | fixed here | Values are derived from the junit sums. f19 passes on 3.11 and 3.14. |
+| 11. The document agrees with itself | fixed here | The comment, the table and the note agree. |
 
 ### R1-P3b: unverified timing marked as fixed
 
-- **Invariant:** A runtime-margin claim is made only from gate receipts of the candidate under the gate's own
-  scheduling.
-- **Sibling sweep:**
-  - The sweep row for partition 6 and lenses 5 and 10 now separate the structural split (done) from the measured
-    margin (pending).
-  - The prediction paragraph is labelled as a prediction.
-  - The other six partitions are likewise claimed only after the fresh 3B, because the new weights may move files
-    between them.
-- **Lens table:**
-  - Evidence (10), Concurrency (5) and Document (11): fixed here.
-  - Every other lens: not applicable, because this is a documentation-only change.
+**Invariant:** A runtime-margin claim is made only from gate receipts of the candidate under the gate's own
+scheduling.
+
+**Sibling sweep:**
+- The partition 6 sweep row and lenses 5 and 10 now separate the structural split (done) from the measured margin
+  (pending).
+- The prediction paragraph is labelled as a prediction.
+- All seven partitions on both interpreters are claimed only after the fresh 3B, because the new weights may move
+  files between them.
+
+**Lens table:**
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only. |
+| 2. Restore, rollback, migration | not applicable | Documentation only. |
+| 3. Old binaries, old data | not applicable | Documentation only. |
+| 4. Every path to the same invariant | fixed here | Every place that states a margin now waits for the 3B: the sweep row, lenses 5 and 10, the prediction and the Verification section. |
+| 5. Concurrency, shutdown, cutoffs | fixed here | Concurrent shard contention is named as the reason standalone times cannot prove the margin. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | holds | Until measured, the margin is reported as pending, not met. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | Receipts from the clean checkout of this candidate are the only evidence accepted. |
+| 10. Evidence and oracles | fixed here | The claim is bound to the fresh 3B receipts. |
+| 11. The document agrees with itself | fixed here | No section claims the margin as met. |
+
+## Codex R2 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r2-review.md`)
+
+- **R2-P3a, stale Verification status.**
+  - Invariant: every verification status reflects the reviewed candidate.
+  - Fixed: the Verification section now records the reseal as done and the 3B and CI update as pending.
+  - Sibling sweep: the R1-P2 lens 11 row and the R1-P3b sweep say the same thing.
+- **R2-P3b, collapsed lens tables.**
+  - Invariant: each finding accounts for all eleven lenses individually, each with a reason.
+  - Fixed: each R1 response now has a full table, and R1-P2 lens 6 addresses the CI authority record explicitly.
+  - Sibling sweep: the main lens table already had eleven rows, and these R2 items are documentation-only.
+- **CRLF.** The note is normalised to LF, so `git diff --check` passes.
