@@ -108,10 +108,12 @@ Usage: python calibrate.py <repo> <local-dir> <hosted-dir>
 - <hosted-dir>: the gate-worker-windows-<py>-part-<p> artifacts of CI run 50712261905, each extracted into its own
   directory named win<py>-<p> (for example win3.11-0), p = 0..6.
 Every partition directory holds exactly one attempt-*/ with the gate's receipt.json. Before any arithmetic the
-script checks, per receipt: interpreter, partition index and count, one commit per run (cf4541dd locally, one
-shared commit hosted), and that every pytest shard step either exited (its junit-shard-<k>.xml is present and its
-sha256 matches the receipt's evidence manifest) or is a shard the receipt itself reports as timed out ("phase
-pytest-shard-<k> timed out", exit code null, no JUnit). Local receipts must be accepted, with every shard exited.
+script checks, per receipt: interpreter, partition index and count; the commit (local: cf4541dd, accepted, no
+reasons; hosted: win32 at 88fcb497, GitHub's merge of 3f7e41e0 into main that run 50712261905 tested); and that
+every pytest shard step either exited with no receipt reason about it beyond its exit code (its junit-shard-<k>.xml
+present and equal to the receipt's evidence manifest digest; the gate's own inventory check passed), or is a
+report-free timeout: exit code null, exactly the receipt reasons "timed out", "pytest wrote no JUnit report" and
+"inventory ... differ", and no junit-shard-<k>.xml on disk or in the manifest.
 Per interpreter, JUnit testcase time is summed per file (testcases of test_apply_backup_mode.py whose function was
 moved are attributed to test_apply_backup_mode_part2.py by function name). A file named on the command line of an
 exited shard must have testcases in that shard's JUnit. The hosted term is the hosted sum (a measured zero counts);
@@ -123,6 +125,8 @@ import ast, collections, glob, hashlib, json, math, os, sys, xml.etree.ElementTr
 
 repo, local_dir, hosted_dir = sys.argv[1:4]
 PARTS, PYS, LOCAL_COMMIT = 7, ("3.11", "3.14"), "cf4541dd10b4f6d481835ccbe9dc035de483c1d4"
+# CI run 50712261905 (pull_request, head 3f7e41e0) tested GitHub's merge of 3f7e41e0 into main 25d22f23:
+HOSTED_COMMIT = "88fcb497a459cb7bfd997cf3aadcc25aae38b39d"
 A = "tests/integration/test_apply_backup_mode.py"; P2 = "tests/integration/test_apply_backup_mode_part2.py"
 moved = {n.name for n in ast.parse(open(f"{repo}/{P2}", encoding="utf-8").read()).body
          if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")}
@@ -142,8 +146,10 @@ def attempt(where, py, p, local):
     tag = f"{'local' if local else 'hosted'} {py} part {p}"
     if (r["requested_python"], r["partition"]["index"], r["partition"]["count"]) != (py, p, PARTS):
         fail(f"{tag}: receipt is for {r['requested_python']} part {r['partition']['index']}/{r['partition']['count']}")
-    if local and (not r["accepted"] or r["resolved_commit"] != LOCAL_COMMIT):
+    if local and (not r["accepted"] or r["resolved_commit"] != LOCAL_COMMIT or r["reasons"]):
         fail(f"{tag}: local receipt not accepted at {LOCAL_COMMIT}")
+    if not local and (r["resolved_commit"] != HOSTED_COMMIT or r["platform"] != "win32"):
+        fail(f"{tag}: hosted receipt is not win32 at {HOSTED_COMMIT}")
     manifest = r["evidence"]["manifest"]
     shards = {}  # k -> (ran: bool, files named on its command line)
     for s in r["steps"]:
@@ -152,11 +158,21 @@ def attempt(where, py, p, local):
         k = int(s["name"].rsplit("-", 1)[1])
         files = {c for c in s["command"] if c.startswith("tests/") and c.endswith(".py")}
         junit = f"{att}/junit-shard-{k}.xml"
+        shard_reasons = {x for x in r["reasons"] if f"pytest-shard-{k}" in x}
         if s["exit_code"] is None:
-            if local or f"phase pytest-shard-{k} timed out" not in r["reasons"] or os.path.exists(junit):
-                fail(f"{tag}: shard {k} has no exit code without a recorded timeout")
+            report_free_timeout = {
+                f"phase pytest-shard-{k} timed out",
+                f"junit pytest-shard-{k}: pytest wrote no JUnit report",
+                f"inventory pytest-shard-{k}: JUnit node IDs differ from this shard's collected IDs",
+            }
+            if (local or shard_reasons != report_free_timeout or os.path.exists(junit)
+                    or f"junit-shard-{k}.xml" in manifest):
+                fail(f"{tag}: shard {k} has no exit code but is not a recorded report-free timeout")
             shards[k] = (False, files)
         else:
+            # A completed shard may only have failed tests; any inventory, report or runner reason voids its timing.
+            if shard_reasons - {f"phase pytest-shard-{k} exited with {s['exit_code']}"}:
+                fail(f"{tag}: shard {k} timing is void: {sorted(shard_reasons)}")
             if not os.path.exists(junit):
                 fail(f"{tag}: shard {k} exited but junit-shard-{k}.xml is missing")
             digest = "sha256:" + hashlib.sha256(open(junit, "rb").read()).hexdigest()
@@ -485,7 +501,8 @@ redirected, reordered or made to return success after a failure without the cont
   `test_ci_gate_jobs_equal_the_canonical_contract` renders the canonical worker and aggregate jobs from
   `tests/architecture/ci_gate_jobs.txt` for each platform (ubuntu 2, windows 9, macos 3 partitions) and requires the
   workflow's jobs to equal them line for line. Blank lines and full-line comments are ignored.
-- `test_ci_gate_jobs_are_the_only_jobs` pins the job list to the six gate jobs.
+- `test_ci_gate_jobs_are_the_only_jobs` pinned the job list to the six gate jobs (superseded in R4-F3 by
+  `test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs`).
 - The six jobs were identical across platforms apart from the OS name, runner, partition count and the number of
   download steps, so one template covers them all; this was checked before the template was written.
 - The strategy-block helper now ignores comments too, so a harmless comment passes every CI test (249 passed with
@@ -568,3 +585,115 @@ receipt. The unmodified inputs reproduce the committed table exactly.
 - `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` and `mypy` (win32, linux) clean.
 - CI mutation battery: 24 of 24 caught, and the strategy comment is accepted.
 - Calibration negative cases: 8 of 8 exit 1, and the control reproduces the table.
+
+## Codex CI R4 response (`docs/reviews/2026-12-21-sp4-ci-codex-r4-review.md`)
+
+### R4-F1 (P2): reconstruction accepted measurements reported as incomplete
+
+**Invariant:** A measured weight comes only from a shard whose complete testcase inventory ran, as the gate itself
+verified.
+
+**Sibling sweep:**
+- An exited shard is accepted only if the receipt has no reason naming it apart from `phase pytest-shard-<k> exited
+  with <code>`, the test-failure exit. Any other reason voids its timing: an inventory mismatch, a missing or
+  unreadable report, duplicated node IDs, a runner error, or a kill hang.
+- Local receipts must have no reasons at all.
+- The gate's own inventory check (`set(ids) != expected[index]`) is the completeness oracle; the script relies on it
+  rather than re-deriving shard inventories.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both runs, all partitions and all shards are subject to the same rule. |
+| 5. Concurrency, shutdown, cutoffs | holds | A shard with failed tests but a complete inventory is still a valid timing; the hosted 3.11 partition 0 is one (one test failed, inventory complete). |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Any receipt evidence of an incomplete or broken shard stops the script. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Evidence files only. |
+| 10. Evidence and oracles | fixed here | Negative case: an exited shard reporting an inventory mismatch exits 1. |
+| 11. The document agrees with itself | fixed here | The script docstring states the rule. |
+
+### R4-F2 (P2): hosted evidence was not bound to its revision
+
+**Invariant:** Calibration inputs come from the designated run, revision and platform.
+
+**Sibling sweep:**
+- Hosted receipts must be `win32` at `88fcb497a459cb7bfd997cf3aadcc25aae38b39d`.
+- GitHub confirms that commit is the merge of `3f7e41e0` into main `25d22f23`, which `pull_request` run 50712261905
+  (head `3f7e41e0`, attempt 1) tested.
+- Local receipts stay pinned to cf4541dd.
+- Local evidence copied into the hosted layout fails both the commit and the platform check.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both evidence sources are now pinned to their own commit. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | fixed here | Evidence from any other revision or platform is refused. |
+| 7. Fail closed at limits | fixed here | A whole hosted set at another commit, or one receipt from another platform, each exit 1. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | fixed here | The merge commit was identified from the GitHub API rather than assumed equal to the head. |
+| 10. Evidence and oracles | fixed here | Both negative cases were run. |
+| 11. The document agrees with itself | fixed here | The script docstring names both commits and the run. |
+
+### R4-F3 (P3): extra jobs could evade the six-job contract
+
+**Invariant:** The workflow's whole `jobs:` section is exactly the six canonical gate jobs.
+
+**Sibling sweep:**
+- `test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs` replaces the key-regex job list. It compares every
+  significant line from `jobs:` to the end of the file with the six rendered jobs in order, and requires `jobs:` to
+  be the single, last top-level key.
+- Five new mutations each fail: a quoted job before the first one, a commented key, a flow-style job between jobs, a
+  trailing quoted job, and a top-level key after `jobs:`.
+- A comment at the start of `jobs:` passes all 249 CI tests.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Everything in the jobs section is compared, whatever its key spelling. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Any unreviewed content in the jobs section fails. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Workflow text only. |
+| 10. Evidence and oracles | fixed here | The 29 mutations fail (24 earlier, 5 new), and the comment control passes. |
+| 11. The document agrees with itself | fixed here | The R3 entry names its superseded test. |
+
+### R4-F4 (P3): timeout classification ignored manifest evidence
+
+**Invariant:** The report-free timeout exception needs the report to be absent on disk and in the receipt manifest.
+
+**Sibling sweep:**
+- A null-exit shard qualifies only if all of these hold:
+  - its receipt reasons are exactly the three the gate writes for a report-free timeout: timed out, no JUnit report,
+    and inventory differs;
+  - no `junit-shard-<k>.xml` exists on disk;
+  - the manifest has no entry for it.
+- A manifest-only report, an extra report on disk, or any other reason fails.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both physical and recorded absence are required. |
+| 5. Concurrency, shutdown, cutoffs | holds | A timeout that left a partial report is no longer report-free, so it is not given the fallback. |
+| 6. Authority, identity, scope | not applicable | No authority path. |
+| 7. Fail closed at limits | fixed here | Negative case: a manifest JUnit digest for a timed-out shard exits 1. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | not applicable | Evidence files only. |
+| 10. Evidence and oracles | fixed here | Twelve negative cases exit 1 and the control reproduces the table. |
+| 11. The document agrees with itself | fixed here | The docstring lists the three reasons. |
+
+## R4 verification
+
+- `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
+- CI mutation battery: 29 of 29 caught, and both comment controls pass.
+- Calibration: 12 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.

@@ -1658,11 +1658,23 @@ def test_ci_gate_jobs_equal_the_canonical_contract(os_name: str, runs_on: str, c
         assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", job, lineterm=""))
 
 
-def test_ci_gate_jobs_are_the_only_jobs() -> None:
-    """No other job may join, replace or shadow the six gate jobs."""
-    body = CI_FILE.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
-    jobs = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", body, re.M)
-    assert jobs == [f"gate-{o}-{k}" for o, _r, _c in _CI_PLATFORMS for k in ("worker", "aggregate")], jobs
+def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
+    """The whole ``jobs:`` section, from its first line to the end of the file, is the six canonical jobs in order.
+
+    Nothing may precede, follow or sit between them, whatever its key spelling (quoted, commented, flow style).
+    """
+    text = CI_FILE.read_text(encoding="utf-8")
+    head, sep, body = text.partition("\njobs:\n")
+    assert sep and "\njobs:" not in body, "exactly one top-level jobs: section"
+    assert all(not line or line.startswith((" ", "#")) for line in body.splitlines()), "jobs: must be the last key"
+    expected = [
+        line
+        for os_name, runs_on, count in _CI_PLATFORMS
+        for kind in ("worker", "aggregate")
+        for line in _ci_significant(_ci_render(_ci_template(kind), os_name, runs_on, count))
+    ]
+    actual = _ci_significant(body)
+    assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", "jobs:", lineterm=""))
 
 
 _CI_CELL_GUARD = (
