@@ -97,3 +97,13 @@ unknown recipient still refuses. 1, 2, 3: not applicable, no product code, store
 
 **Verification.** 3.14: Stream D 17; M2, G2 and launch 61; Stream A, B and admission 62; architecture 412 passed, 4 skipped.
 3.11: Stream A, launch and M2 58. `ruff` and `mypy --strict` clean.
+
+## Outcome
+
+The last Codex confirmation (`2026-12-21-sp4-last-round-codex-confirmation.md`) closed R4-01 to R4-04 and R4-07 and found no
+new P1 or P2 in the product code. Its verdict stays REQUEST CHANGES because of R4-05.
+
+**R4-05, accepted by the owner on 2026-12-21 as a known test gap.** The wiring in `rehearse_m2` is correct by inspection,
+but no test would notice if one of its two Claude task calls were given other settings. Whoever changes those two calls
+(`run_claude_mcp_task`, `run_claude_kill_mid_task`) must check by reading that both still get `claude_env` from
+`build_native_o9_review_context`.
