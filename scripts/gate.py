@@ -353,7 +353,7 @@ _WHEEL_FIXTURE_FILES: frozenset[str] = frozenset(
 # wheel suites carry max(hosted duration, measured), and the wheel shard prefix follows _wheel_shard_count.
 # G2 (2026-12-20): test_sp4_g2_deadline_readiness.py carries exactly 1.4x its standalone max (24 800 ms).
 # Shard balance (2026-12-21): the three slowest native-probe tests moved from test_sp4_review_host_profile.py
-# to test_sp4_review_host_native_probe.py; each file carries exactly 1.4x its standalone max (106 900 / 62 100 ms).
+# to test_sp4_review_host_native_probe.py; each file carries exactly 1.4x its standalone max (107 000 / 62 100 ms).
 _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_apply_backup_mode.py": 240000,
     "tests/integration/test_sp4_remed_d_m2.py": 236600,
@@ -385,7 +385,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_kernel_native_receipt_contract.py": 49800,
     "tests/integration/test_kernel_receipts.py": 28894,
     "tests/integration/test_sp4_review_commit_restore.py": 43217,
-    "tests/integration/test_sp4_review_host_profile.py": 149660,
+    "tests/integration/test_sp4_review_host_profile.py": 149800,
     "tests/integration/test_sp4_review_host_native_probe.py": 86940,
     "tests/integration/test_i4_r6_job_payload_holder.py": 40692,
     "tests/integration/test_sp2_store_v7_shape_and_refs.py": 40107,

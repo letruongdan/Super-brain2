@@ -335,6 +335,9 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # two Pythons rounded up to 100 ms, and the collected case counts after split_serial. A file at 0 ms ran under 50 ms.
 # Exception: tests/integration/test_sp4_g2_deadline_readiness.py (added after 819ae93d) is measured standalone on
 # both Pythons at its own commit (sum of call times, max 24 800 ms; 19 cases); its gate weight is exactly 1.4x that.
+# Exception: tests/integration/test_sp4_review_host_profile.py and test_sp4_review_host_native_probe.py (split at
+# 17e9713b for shard balance) are measured standalone on both Pythons at that commit (JUnit sum, max rounded up to
+# 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases); each gate weight is exactly 1.4x that.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/adapters/test_approval_verifiers.py": (1400, 8, 0, 0),
@@ -503,7 +506,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_review_admission.py": (46300, 38, 0, 0),
     "tests/integration/test_sp4_review_commit_restore.py": (25400, 11, 0, 0),
     "tests/integration/test_sp4_review_host_native_probe.py": (62100, 3, 0, 0),  # standalone max; 3 cases
-    "tests/integration/test_sp4_review_host_profile.py": (106900, 147, 0, 0),  # standalone max; 147 cases
+    "tests/integration/test_sp4_review_host_profile.py": (107000, 147, 0, 0),  # standalone max; 147 cases
     "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
     "tests/integration/test_sp4_skill_promotion.py": (62500, 78, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_gate.py": (87500, 229, 0, 0),
