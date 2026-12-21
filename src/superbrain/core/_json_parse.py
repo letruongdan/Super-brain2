@@ -15,32 +15,22 @@ MAX_WIRE_TEXT_BYTES = 65_536
 MAX_WIRE_ARRAY_LEN = 1_024
 MAX_WIRE_DEPTH = 32
 
-_OUTSIDE_JSON_TOKEN_RE = re.compile(r'["{}\[\]]')
-_STRING_JSON_TOKEN_RE = re.compile(r'\\.|"', re.DOTALL)
+# One match skips everything before the next bracket, string literals included (an unclosed one runs to the end).
+# Every match ends at a bracket or at the end of the text: a match that could fail would be retried from each
+# character, which is quadratic.
+_JSON_BRACKET_RE = re.compile(r'(?:[^"{}\[\]]++|"(?:[^"\\]++|\\.)*+(?:"|\\?\Z))*+([{}\[\]]|\Z)', re.DOTALL)
 
 
 def json_nesting_depth_exceeded(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -> bool:
     """Return True when raw JSON text nests ``{`` or ``[`` deeper than ``max_depth`` outside string literals."""
     if max_depth < 0:
         raise ValueError("max_depth must be non-negative")
-    pos = 0
+    if text.count("{") + text.count("[") <= max_depth:
+        return False  # depth never exceeds the number of openers; large text payloads skip the scan
     depth = 0
-    length = len(text)
-    while pos < length:
-        match = _OUTSIDE_JSON_TOKEN_RE.search(text, pos)
-        if match is None:
-            return False
-        token = match.group(0)
-        pos = match.end()
-        if token == '"':
-            while True:
-                str_match = _STRING_JSON_TOKEN_RE.search(text, pos)
-                if str_match is None:
-                    return False
-                pos = str_match.end()
-                if str_match.group(0) == '"':
-                    break
-        elif token in "{[":
+    for match in _JSON_BRACKET_RE.finditer(text):
+        token = match[1]
+        if token in ("{", "["):
             depth += 1
             if depth > max_depth:
                 return True

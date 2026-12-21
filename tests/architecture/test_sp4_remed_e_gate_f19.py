@@ -353,6 +353,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases).
 # Exception: tests/integration/test_apply_backup_mode.py and test_apply_backup_mode_part2.py (split 2026-12-21 for the
 # hosted budget) are measured the same way (73 800 ms, 119 cases; 66 300 ms, 169 cases).
+# Exception: tests/core/test_json_nesting_depth.py (added 2026-12-21) is measured the same way (400 ms, 17 cases).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -445,6 +446,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/core/test_canonical.py": (100, 17, 0, 0),
     "tests/core/test_faults.py": (1100, 10, 0, 0),
     "tests/core/test_ids.py": (400, 5, 0, 0),
+    "tests/core/test_json_nesting_depth.py": (400, 17, 0, 0),
     "tests/core/test_t8_closure_normalize.py": (100, 12, 0, 0),
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),

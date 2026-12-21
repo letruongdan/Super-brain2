@@ -130,7 +130,12 @@ These need their own investigation:
 - Local 3B at `efd228c4` in a clean checkout, eleven partitions: accepted on 3.11 and 3.14, 5356 passed and 60 skipped on
   each. Aggregate and benchmark accepted; the seal check passed before and after. The slowest partition step took 219 s on
   3.11 (part 10) and 235 s on 3.14 (part 6), on the local machine only.
-- Not yet shown: the hosted run with eleven partitions, and `overwrite` on a real rerun.
+- Hosted run 50767382188 at `247354ab`: attempt 1 failed on one Windows 3.11 test
+  (`test_a1_1_lost_lease_ack_wakes_idle_doctor_daemon_and_settles`, 5 s wait) and on two macOS jobs that got no runner.
+  With the owner's approval the failed jobs were rerun without a code change, and all of them passed except the macOS 3.11
+  benchmark. That test stays an open intermittent risk; the slowest Windows gate step took 272 s.
+- `overwrite` worked on the rerun: the artifact `gate-worker-windows-3.11-part-7` was replaced under the same name.
+- The macOS benchmark is handled in `2026-12-21-sp4-json-depth-scan-cost-fix-note.md`.
 
 ## Codex R1 response (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r1-review.md`)
 
