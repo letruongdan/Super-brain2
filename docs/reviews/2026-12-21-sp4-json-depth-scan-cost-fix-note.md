@@ -147,4 +147,17 @@ Each finding's invariant:
 - `tests/architecture`: 412 passed, 4 skipped on 3.14. Core, wire, contract and shard-table tests: 185 passed on 3.11.
 - `ruff`, `mypy` (688 files) and `lint-imports` clean.
 - The new test file is registered in the reference table (300 ms, 24 cases).
-- Pending: Codex re-review, reseal, local 3B with the benchmark on both Pythons, push, CI variable, hosted run.
+- Codex R2: all five R1 findings closed; two P2 and three P3 are open (next section). Work stopped for the owner.
+- Pending: owner decision, reseal, local 3B with the benchmark on both Pythons, push, CI variable, hosted run.
+
+## Codex R2: open, no fix written (`docs/reviews/2026-12-21-sp4-json-depth-scan-codex-r2-review.md`)
+
+The approved extra round is used, so nothing was patched. The owner decides.
+
+| Finding | Assessment |
+|---|---|
+| R2-F1 (P2) an `int` subclass passed as `max_depth` can defeat the early return | Reproduced by the reviewer. Every caller in `src` and `scripts` passes an `int` constant or the default; only code inside the process could pass such an object. |
+| R2-F2 (P2) the call-count test does not reject a Python character loop | Correct. The previous implementation is rejected; a new loop without C calls is not. |
+| R2-F3 (P3) a garbage-collection callback can inflate the call count | Correct for a process that installs such a callback. |
+| R2-F4 (P3) `check_json_nesting_depth` trusts an overridden `__iter__` | Existed before this change; needs a `bytes` subclass created inside the process. |
+| R2-F5 (P3) "one regex call per string" is imprecise | Correct: two searches per complete string and one per escape. "Same verdict" also needs the qualifier "for built-in strings". |
