@@ -117,7 +117,7 @@ other files and runs shards concurrently): from the 392f6c23 junit per-file time
 | 1. Crash between two durable steps | not applicable | The manifest is one committed file. A partial write is caught by `check`, never by a later step. |
 | 2. Restore, rollback, migration | not applicable | No store. Reverting the commit restores the previous manifest, which then mismatches the checkout and fails closed. |
 | 3. Old binaries, old data | holds | Schema version unchanged; the same `test_lock.py` writes and checks it. |
-| 4. Every path to the same invariant | holds | Both consumers use the same digest: the local `test_lock.py check` and the CI seal step (`.github/workflows/ci.yml`). Selector completeness is checked against the old manifest plus the new file. |
+| 4. Every path to the same invariant | holds | Both consumers run the same mechanism (`test_lock.py check`): locally with the new digest `d458d4bf…fb31` (passes), and in the CI seal step (`.github/workflows/ci.yml`) with the retained variable, which still names the previous digest `7dbfb432…163e` (fails against this manifest) until the post-3B update. Selector completeness is checked against the old manifest plus the new file. |
 | 5. Concurrency, shutdown, cutoffs | not applicable | No concurrent writer. |
 | 6. Authority, identity, scope | pending (by design) | The digest is approved only when the CI variable names it. That update waits for the 3B pass and is not claimed here. |
 | 7. Fail closed at limits | holds | A stale or missing variable makes CI refuse the candidate before any test runs. |
@@ -183,12 +183,100 @@ scheduling.
 
 ## Codex R2 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r2-review.md`)
 
-- **R2-P3a, stale Verification status.**
-  - Invariant: every verification status reflects the reviewed candidate.
-  - Fixed: the Verification section now records the reseal as done and the 3B and CI update as pending.
-  - Sibling sweep: the R1-P2 lens 11 row and the R1-P3b sweep say the same thing.
-- **R2-P3b, collapsed lens tables.**
-  - Invariant: each finding accounts for all eleven lenses individually, each with a reason.
-  - Fixed: each R1 response now has a full table, and R1-P2 lens 6 addresses the CI authority record explicitly.
-  - Sibling sweep: the main lens table already had eleven rows, and these R2 items are documentation-only.
-- **CRLF.** The note is normalised to LF, so `git diff --check` passes.
+### R2-P3a: Verification section listed the completed reseal as pending
+
+**Invariant:** Every verification status reflects the reviewed candidate, and done operations are kept apart from
+pending gates.
+
+**Sibling sweep:**
+- The Verification section now records the reseal as done (010a1c38, digest and `check` result), with the 3B run and the
+  CI update pending.
+- The R1-P2 sweep and lens 11 row, and the R1-P3b sweep, say the same thing.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only; no state, process or data path changes. |
+| 2. Restore, rollback, migration | not applicable | Documentation only; no state, process or data path changes. |
+| 3. Old binaries, old data | not applicable | Documentation only; no state, process or data path changes. |
+| 4. Every path to the same invariant | fixed here | Every status statement was checked: the Verification section, the R1-P2 sibling sweep and lens 11, and the R1-P3b sweep. The reseal is done everywhere; the 3B run and CI update are pending everywhere. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | Documentation only; no state, process or data path changes. |
+| 6. Authority, identity, scope | holds | The CI variable is still reported as the old, pending authority record. |
+| 7. Fail closed at limits | holds | Pending gates are not reported as met. |
+| 8. What actually left | not applicable | Nothing pushed or sent. |
+| 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
+| 10. Evidence and oracles | fixed here | The reseal status cites the commit and digest that `check` verified. |
+| 11. The document agrees with itself | fixed here | No section calls the reseal pending. |
+
+### R2-P3b: per-finding lens tables were collapsed
+
+**Invariant:** Each finding response accounts for all eleven lenses individually, each with a reason.
+
+**Sibling sweep:**
+- Each R1 response has a full table, and R1-P2 lens 6 addresses the CI authority record explicitly.
+- The main lens table already had eleven rows.
+- These R2 responses and the R3 responses below now carry their own tables. In round 2 they did not; that is R3-P3b.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only; no state, process or data path changes. |
+| 2. Restore, rollback, migration | not applicable | Documentation only; no state, process or data path changes. |
+| 3. Old binaries, old data | not applicable | Documentation only; no state, process or data path changes. |
+| 4. Every path to the same invariant | fixed here | Every finding response in this note now carries its own table, these R2 and R3 responses included. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | Documentation only; no state, process or data path changes. |
+| 6. Authority, identity, scope | fixed here | R1-P2 lens 6 names the CI variable as the external authority record, pending. |
+| 7. Fail closed at limits | not applicable | Documentation only; no state, process or data path changes. |
+| 8. What actually left | not applicable | Nothing pushed or sent. |
+| 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
+| 10. Evidence and oracles | fixed here | Each row gives a disposition and a reason. |
+| 11. The document agrees with itself | fixed here | No response claims coverage that it lacks. |
+
+**CRLF.** The note is normalised to LF, so `git diff --check` passes.
+
+## Codex R3 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r3-review.md`)
+
+### R3-P3a: contradictory digest claims
+
+**Invariant:** Verification text separates the locally verified digest from the digest CI currently enforces.
+
+**Sibling sweep:**
+- R1-P2 lens 4 now says both consumers run the same mechanism, with different expected digests until the post-3B
+  update.
+- The R1-P2 sweep and lens 6 already say so.
+- The Verification section keeps the CI update pending.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only; no state, process or data path changes. |
+| 2. Restore, rollback, migration | not applicable | Documentation only; no state, process or data path changes. |
+| 3. Old binaries, old data | not applicable | Documentation only; no state, process or data path changes. |
+| 4. Every path to the same invariant | fixed here | Every digest mention was checked: the R1-P2 sweep, lenses 4, 6 and 10, and the Verification section. Each separates the local digest `d458d4bf…fb31` from the CI-retained `7dbfb432…163e`. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | Documentation only; no state, process or data path changes. |
+| 6. Authority, identity, scope | fixed here | The CI-retained digest is named as the enforced authority until the post-3B update. |
+| 7. Fail closed at limits | holds | CI is stated to refuse this candidate until the update. |
+| 8. What actually left | not applicable | Nothing pushed; the CI variable is not changed here. |
+| 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
+| 10. Evidence and oracles | fixed here | Codex R3 reproduced both outcomes: the new digest passes, the old one fails with exit 1. |
+| 11. The document agrees with itself | fixed here | Lens 4 no longer contradicts the sweep or lens 6. |
+
+### R3-P3b: R2 responses lacked their own lens tables
+
+**Invariant:** Every finding response, documentation-only ones included, carries its invariant, sibling sweep and
+eleven reasoned lens dispositions.
+
+**Sibling sweep:**
+- R2-P3a and R2-P3b now have tables, and so do both R3 responses.
+- The self-found partition 6 finding has the main table, and each R1 finding has its own.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only; no state, process or data path changes. |
+| 2. Restore, rollback, migration | not applicable | Documentation only; no state, process or data path changes. |
+| 3. Old binaries, old data | not applicable | Documentation only; no state, process or data path changes. |
+| 4. Every path to the same invariant | fixed here | R2-P3a, R2-P3b, R3-P3a and R3-P3b each have their own table. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | Documentation only; no state, process or data path changes. |
+| 6. Authority, identity, scope | not applicable | No authority statement changes beyond R3-P3a. |
+| 7. Fail closed at limits | not applicable | Documentation only; no state, process or data path changes. |
+| 8. What actually left | not applicable | Nothing pushed or sent. |
+| 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
+| 10. Evidence and oracles | fixed here | Each row gives a disposition and a reason. |
+| 11. The document agrees with itself | fixed here | Every response follows the same three-part structure. |
