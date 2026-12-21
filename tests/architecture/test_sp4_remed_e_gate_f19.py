@@ -502,7 +502,8 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_remed_d_m2.py": (227200, 17, 0, 0),
     "tests/integration/test_sp4_review_admission.py": (46300, 38, 0, 0),
     "tests/integration/test_sp4_review_commit_restore.py": (25400, 11, 0, 0),
-    "tests/integration/test_sp4_review_host_profile.py": (226400, 149, 0, 0),
+    "tests/integration/test_sp4_review_host_native_probe.py": (62100, 3, 0, 0),  # standalone max; 3 cases
+    "tests/integration/test_sp4_review_host_profile.py": (106900, 147, 0, 0),  # standalone max; 147 cases
     "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
     "tests/integration/test_sp4_skill_promotion.py": (62500, 78, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_gate.py": (87500, 229, 0, 0),
