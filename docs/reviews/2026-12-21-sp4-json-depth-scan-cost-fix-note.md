@@ -147,12 +147,13 @@ Each finding's invariant:
 - `tests/architecture`: 412 passed, 4 skipped on 3.14. Core, wire, contract and shard-table tests: 185 passed on 3.11.
 - `ruff`, `mypy` (688 files) and `lint-imports` clean.
 - The new test file is registered in the reference table (300 ms, 24 cases).
-- Codex R2: all five R1 findings closed; two P2 and three P3 are open (next section). Work stopped for the owner.
-- Pending: owner decision, reseal, local 3B with the benchmark on both Pythons, push, CI variable, hosted run.
+- Codex R2: all five R1 findings closed; two P2 and three P3 are open and accepted by the owner (next section).
+- Pending: reseal, local 3B with the benchmark on both Pythons, push, CI variable, hosted run.
 
-## Codex R2: open, no fix written (`docs/reviews/2026-12-21-sp4-json-depth-scan-codex-r2-review.md`)
+## Codex R2: risk accepted by the owner, no fix written (`docs/reviews/2026-12-21-sp4-json-depth-scan-codex-r2-review.md`)
 
-The approved extra round is used, so nothing was patched. The owner decides.
+The approved extra round is used, so nothing was patched. On 2026-12-21 the owner accepted these five open points and
+approved reseal, 3B, push and the CI variable update. The Codex verdict stays "Request changes"; this is not an approval.
 
 | Finding | Assessment |
 |---|---|
