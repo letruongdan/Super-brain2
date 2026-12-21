@@ -948,3 +948,20 @@ running on code changes.
 - `pytest tests/architecture`: 412 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
 - CI mutation battery: 46 of 46 caught on `ci.yml` and 2 of 2 on `windows-m1.yml`, and all comment controls pass.
 - Calibration is unchanged since R6.
+
+## Approval, reseal and local 3B
+
+- Codex CI R8 approved the whole range `3f7e41e0..e6063cd7` with no remaining finding
+  (`docs/reviews/2026-12-21-sp4-ci-codex-r8-review.md`).
+- Reseal at `57f2fd9e`: manifest digest `sha256:da73fea72e113a01548a30a2f93ee4fc83132921e139a4af7a78ffbabf2ffb54`,
+  341 files; `test_lock.py check` passes.
+- Local 3B at `57f2fd9e`, clean detached checkout, nine Windows partitions, both seal checks rc 0:
+
+  | Python | Worker test-job seconds (parts 0-8) | Worst | Aggregate |
+  |---|---|---|---|
+  | 3.11.9 | 217.1, 217.0, 202.9, 241.1, 232.6, 210.4, 183.1, 207.1, 164.3 | 241.1 | ACCEPTED, 5356 passed, 60 skipped |
+  | 3.14.3 | 199.7, 195.1, 185.9, 213.8, 200.9, 223.4, 181.7, 203.9, 167.2 | 223.4 | ACCEPTED, 5356 passed, 60 skipped |
+
+  Every worker receipt is accepted with no reasons. The 300 s budget and per-test deadlines are unchanged.
+- Still pending: the next hosted run (all three platforms), which decides the hosted timing claim, and whether the two
+  one-off failures of run 50712261905 recur.
