@@ -148,7 +148,11 @@ Each finding's invariant:
 - `ruff`, `mypy` (688 files) and `lint-imports` clean.
 - The new test file is registered in the reference table (300 ms, 24 cases).
 - Codex R2: all five R1 findings closed; two P2 and three P3 are open and accepted by the owner (next section).
-- Pending: reseal, local 3B with the benchmark on both Pythons, push, CI variable, hosted run.
+- Reseal `000d7406`: 342 files, manifest digest
+  `sha256:e404883c4cd2fd1164b1968f4a546ed126e7355ac3eaa93ef55cf1e114036ce6`; two entries changed, none removed.
+- Local 3B at `000d7406` (eleven partitions, sequential, clean checkout): 5380 passed, 60 skipped on 3.11.9 and on 3.14.3;
+  aggregate and benchmark accepted, seal unchanged before and after. Slowest partition 214 s on 3.11 and 242 s on 3.14.
+- Pending: the hosted run. The local benchmark ran on Windows only, so it does not prove the macOS benchmark.
 
 ## Codex R2: risk accepted by the owner, no fix written (`docs/reviews/2026-12-21-sp4-json-depth-scan-codex-r2-review.md`)
 
