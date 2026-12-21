@@ -19,10 +19,14 @@ lines. It was then deleted and replaced by write-once files. See
 
 ## While fixing review findings
 
-3. **Count rounds.** Keep a line in the fix note: `<area> / <lens>: round N`. Renaming the finding, the task or the
-   branch does not reset the count.
-4. **Hard stop at round 3.** When a third round finds the same class of defect in the same area, stop. Do not write
-   another fix, even if it looks small. Give the owner these options and wait for the decision:
+3. **Count rounds.** Keep a line in the fix note: `<area> / <lens>: round N (area total: M)`. Renaming the finding,
+   switching the lens label, changing the task or branch, or receiving a follow-up finding introduced by the previous
+   fix in the same area does not reset `N` or `M`.
+4. **Hard stop at round 3.** Trigger when a third round finds the same class of defect in the same area (`N >= 3`)
+   **or** when three rounds hit the same area even under different lenses (`M >= 3`). Stop. Do not write another fix,
+   even if it looks small. In a `/swarm` or multi-agent session, both the worker and the coordinator track these
+   counts; hitting the hard stop requires halting further fix dispatch and escalating directly to the owner instead of
+   spawning another fix cycle. Give the owner these options and wait for the decision:
    - a simpler design;
    - removing the feature;
    - accepting the risk, stated plainly.
