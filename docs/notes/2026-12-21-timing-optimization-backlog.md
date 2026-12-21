@@ -23,6 +23,12 @@ Evidence: PR #4, hosted run 50796551746 attempt 1 at `a9eea262`, unless another 
 | T5 | macOS benchmark, 3.11, run 50767382188 | wire sample cut 101 ms after the read (admission 62.9 ms) | time |
 | T6 | Windows 3.11, part 7/11, `test_a1_1_lost_lease_ack_wakes_idle_doctor_daemon_and_settles`, run 50767382188 attempt 1 | 5 s wait expired; passed on the rerun | time |
 | T7 | Windows 3.14, part 6/11, `test_sp4_remed_d_m2.py::test_f18_read_ack_positive_control_and_behavior_claim_separation` | `daemon exited uncleanly: [1]` with a 2 s shutdown grace | **not proven** |
+| T8 | Windows 3.11, part 4/11, `test_capture_envelope_and_privacy.py::test_hook_entry_backlog_stays_within_budget_and_preserves_idempotency`, run 50801977144 | `run_hook` on 2,000 frames took 0.765 s against 0.5 s | time |
+| T9 | same part and run | second pytest shard timed out; 300.06 s against 300 s, 170 tests without a result | time |
+| T10 | macOS benchmark, 3.14, run 50801977144 | wire sample `deadline_exceeded`: admission 53.0 ms, filter 45.6 ms, filter end 103.0 ms after the read (as T5) | time |
+
+Run 50801977144 at `2b8c6395` also has two macOS 3.11 parts (0/3, 2/3) that GitHub never gave a runner ("not acquired by
+Runner of type hosted"), so that aggregate is red without having run those tests. This is runner capacity, not a result.
 
 T7 is listed so that it is not lost, but it is not classified as time. `serve` returns 1 for a shutdown overrun, for an
 endpoint that was not removed and for a transport that did not finish, and the log does not say which one happened. The
