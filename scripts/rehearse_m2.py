@@ -35,7 +35,6 @@ from scripts._m2_helpers import (
     is_synthetic_or_fixture_receipt_label,
     live_m2_daemon,
     load_native_real_task_spec,
-    load_verified_claude_env,
     operator_approve_skill_promote,
     resolve_independent_accepted_build_digests,
     run_claude_kill_mid_task,
@@ -2299,14 +2298,13 @@ def _run_m2_rehearsal_inner(
         eff_native_builds = resolve_independent_accepted_build_digests(
             repo_root=_REPO_ROOT, accepted_build_digests=accepted_build_digests
         )
-        rcpt, native_fp, _real_runner, o9_meta = build_native_o9_review_context(
+        rcpt, _fp, _real_runner, o9_meta, claude_env = build_native_o9_review_context(
             work_dir=work_dir,
             repo_root=_REPO_ROOT,
             clock=clock,
             os_=os_,
             accepted_build_digests=eff_native_builds,
         )
-        claude_env = load_verified_claude_env(native_fp)
         codex_ver = probe_installed_host_version("codex")
         if not codex_ver:
             raise RuntimeError("codex host version unavailable for native M2")

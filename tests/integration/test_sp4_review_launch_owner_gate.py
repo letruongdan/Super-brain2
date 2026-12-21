@@ -57,6 +57,7 @@ class _Case:
         self.worker = DaemonReviewWorker()
         self.job_id = ""
         self._on_owner: Callable[[], None] = lambda: None
+        self._changes_due = 0
 
     def admit(self) -> None:
         self.job_id = _admit_manual(self.rt, self.clock, self.cred, self.ws, self.tid, self.rcpt)
@@ -84,9 +85,11 @@ class _Case:
             self._on_owner()
             self.step()
             time.sleep(0.005)
+        assert self._changes_due == 0, "the job ended before the change was made at the intended check"
 
     def change_at(self, when: str, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
         """Apply ``change`` on the owner thread, after the send is prepared and before the given check."""
+        self._changes_due += 1
         if when == "last_check":
             reached, changed = threading.Event(), threading.Event()
 
@@ -97,6 +100,7 @@ class _Case:
             def on_owner() -> None:
                 if reached.is_set() and not changed.is_set():
                     change()
+                    self._changes_due -= 1
                     changed.set()
 
             self.runner.before_gate = pause
@@ -107,6 +111,7 @@ class _Case:
         def prepared_then_changed(*args: Any, **kwargs: Any) -> Any:
             res = real(*args, **kwargs)
             change()
+            self._changes_due -= 1
             return res
 
         monkeypatch.setattr(worker_mod, "prepare_daemon_review_worker_run", prepared_then_changed)
@@ -196,10 +201,18 @@ def test_recipient_authority_lost_after_preparation_blocks_the_send(
 
 @_AT_EACH_CHECK
 @pytest.mark.parametrize(
-    "change", ["manual_off", "review_off", "receipt_old", "session_active", "source_quarantined", "quota_off"]
+    ("change", "reason"),
+    [
+        ("manual_off", "blocked_by_policy"),
+        ("review_off", "post_session_review_disabled"),
+        ("receipt_old", "profile_unverified"),
+        ("session_active", "session_still_active"),
+        ("source_quarantined", "source_unavailable"),
+        ("quota_off", "quota_exhausted"),
+    ],
 )
 def test_every_other_launch_condition_is_still_checked(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, when: str
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, reason: str, when: str
 ) -> None:
     """The conditions of the removed worker-side SQL copy hold through the one remaining decision."""
     case = _Case(trusted_tmp, _spy())
@@ -229,6 +242,7 @@ def test_every_other_launch_condition_is_still_checked(
         case.change_at(when, monkeypatch, apply)
         case.drive()
         assert case.runner.calls == 0
+        assert case.window()[1] == reason
     finally:
         case.rt.close()
 
@@ -244,6 +258,7 @@ def test_utc_midnight_after_the_reservation_refuses_the_launch(
         case.change_at(when, monkeypatch, lambda: case.clock.advance(dt.timedelta(hours=11)))
         case.drive()
         assert case.runner.calls == 0
+        assert case.window()[1] == "quota_exhausted"
         inv = case.invocation()
         assert (inv["spawned"], inv["counted"]) == (0, 0), "yesterday's unused reservation must be released"
     finally:
@@ -352,8 +367,8 @@ def test_declared_shutdown_never_grants_a_waiting_launch(trusted_tmp: Path) -> N
 
 
 @_AT_EACH_CHECK
-@pytest.mark.parametrize("change", ["left_the_task", "other_model_call"])
-def test_one_prepared_item_that_no_longer_matches_blocks_the_whole_send(
+@pytest.mark.parametrize("change", ["left_the_task", "other_model_call", "nothing"])
+def test_a_send_needs_every_prepared_item_to_be_unchanged(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, when: str
 ) -> None:
     """R3-03: every prepared item must still be loaded, unchanged, for this task; another valid item is not enough."""
@@ -374,6 +389,8 @@ def test_one_prepared_item_that_no_longer_matches_blocks_the_whole_send(
         case.admit()
 
         def apply() -> None:
+            if change == "nothing":
+                return
             with case.rt.store._immediate() as db:
                 if change == "left_the_task":
                     cur = db.execute("DELETE FROM session_task_events WHERE event_id = ?", (second,))
@@ -386,6 +403,11 @@ def test_one_prepared_item_that_no_longer_matches_blocks_the_whole_send(
 
         case.change_at(when, monkeypatch, apply)
         case.drive()
-        assert case.runner.calls == 0
+        if change == "nothing":
+            assert case.runner.calls == 1
+            assert "error_fixed" in case.runner.prompts[0] and "second_item" in case.runner.prompts[0]
+        else:
+            assert case.runner.calls == 0
+            assert case.window()[1] == "source_unavailable"
     finally:
         case.rt.close()

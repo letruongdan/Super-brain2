@@ -375,14 +375,6 @@ def operator_approve_skill_promote(
     return cast(dict[str, JsonValue], commit_res["data"])
 
 
-def load_verified_claude_env(fp: ReviewProfileFingerprint) -> dict[str, str]:
-    """The owner's Claude account settings, only if they are the account and model the O9 receipt names."""
-    env = read_claude_account_settings()
-    if check_env_mapping_against_recipient(env, fp, require_complete=True) is not None:
-        raise RuntimeError("Claude review settings do not match the O9 receipt recipient")
-    return env
-
-
 def _claude_child_env() -> dict[str, str]:
     """The parent environment without anything that could select another account, provider or model."""
     return {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC", "CLAUDE"))}
@@ -436,8 +428,8 @@ def build_native_o9_review_context(
     clock: Clock,
     os_: OsAdapters,
     accepted_build_digests: AbstractSet[str] | None = None,
-) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint, GuardedReviewRunner, dict[str, str]]:
-    """Load and verify real O9 ``claude-code`` native receipt and construct pinned ``GuardedReviewRunner``."""
+) -> tuple[ReviewHostReceipt, ReviewProfileFingerprint, GuardedReviewRunner, dict[str, str], dict[str, str]]:
+    """Verify the native O9 receipt; the last item is the verified settings every M2 Claude task must use."""
     rcpt_path = repo_root / _CLAUDE_RECEIPT_REL
     if not rcpt_path.exists() or rcpt_path.is_symlink() or not rcpt_path.is_file():
         raise RuntimeError("O9 claude-code native receipt file missing or unsafe")
@@ -480,8 +472,10 @@ def build_native_o9_review_context(
     o9_cfg_dir.mkdir(parents=True, exist_ok=True)
     os_.permissions.secure_directory(o9_cfg_dir)
 
-    or_env = load_verified_claude_env(rcpt.fingerprint)
-    settings_bytes = canonical_json({"env": or_env})
+    claude_env = read_claude_account_settings()
+    if check_env_mapping_against_recipient(claude_env, rcpt.fingerprint, require_complete=True) is not None:
+        raise RuntimeError("Claude review settings do not match the O9 receipt recipient")
+    settings_bytes = canonical_json({"env": dict(claude_env)})
     settings_file = o9_cfg_dir / "claude_review_settings.json"
     settings_file.write_bytes(settings_bytes)
     os_.permissions.secure_file(settings_file)
@@ -561,10 +555,10 @@ def build_native_o9_review_context(
         "build_digest": rcpt.build_digest,
         "observer_channel_id": rcpt.observer_channel_id,
         "host_version": live_ver,
-        "model": or_env["ANTHROPIC_MODEL"],
+        "model": claude_env["ANTHROPIC_MODEL"],
         "receipt_kind_for_gate": "native",
     }
-    return rcpt, live_fp, runner, meta
+    return rcpt, live_fp, runner, meta, claude_env
 
 
 def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
@@ -851,7 +845,7 @@ def _build_claude_mcp_cmd(
         "--settings",
         str(settings_path),
         "--setting-sources",
-        "local",
+        "",
         "--strict-mcp-config",
         "--mcp-config",
         str(mcp_cfg),

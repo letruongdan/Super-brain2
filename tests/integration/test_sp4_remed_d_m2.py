@@ -121,13 +121,27 @@ def test_f16_m2_native_observer_config_separation_and_fixture_controls(
     """F16: native mode validates registered observer, TTL, build/config & strictly separates fixture proofs."""
     # 1. Positive native context twin
     clock, os_, work_dir, rcpt_ok, fake_repo = _setup_native_context_inputs(trusted_tmp / "nat_ok", monkeypatch)
-    rcpt, fp, runner, meta = m2_helpers.build_native_o9_review_context(
+    rcpt, fp, runner, meta, claude_env = m2_helpers.build_native_o9_review_context(
         work_dir=work_dir, repo_root=fake_repo, clock=clock, os_=os_
     )
     assert isinstance(fp, ReviewProfileFingerprint)
     assert rcpt.receipt_kind is ReviewReceiptKind.NATIVE
     assert meta["host_version"] == "2.1.337"
     _ = runner
+
+    # A task launched after the owner's file changed still gets exactly the settings the receipt was checked with.
+    account_file = trusted_tmp / "nat_ok" / "home" / ".claude" / "superbrain-review.json"
+    changed = json.loads(account_file.read_text(encoding="utf-8"))
+    changed["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "8192"
+    account_file.write_text(json.dumps(changed), encoding="utf-8")
+    cmd = m2_helpers._build_claude_mcp_cmd(
+        work_dir=work_dir, prefix="after_change", profile_path=work_dir / "p.json", python_exe=Path(sys.executable),
+        repo_root=fake_repo, prompt="x", claude_env=claude_env,
+    )
+    staged = Path(cmd[cmd.index("--settings") + 1]).read_bytes()
+    assert staged == (work_dir / "o9_review_cfg" / "claude_review_settings.json").read_bytes()
+    with pytest.raises(RuntimeError, match="profile_config_digest mismatch"):
+        m2_helpers.build_native_o9_review_context(work_dir=work_dir, repo_root=fake_repo, clock=clock, os_=os_)
 
     # 2. Fixture rehearsal receipt MUST NOT label synthetic driver O9 profile as NATIVE gate proof
     fix_receipt = rehearse_m2.run_m2_rehearsal(trusted_tmp / "fix_sep", mode="fixture")

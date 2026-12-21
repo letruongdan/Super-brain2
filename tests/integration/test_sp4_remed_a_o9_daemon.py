@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from superbrain.adapters.harness import _profile_binding as profile_binding_mod
+from superbrain.adapters.harness import review_profile as review_profile_mod
 from superbrain.adapters.harness._claude_account import (
     FIRST_PARTY_BASE_URL,
     FIRST_PARTY_PROVIDER_DIGEST,
@@ -27,7 +28,10 @@ from superbrain.adapters.harness._claude_account import (
     claude_account_digest,
     claude_tokens_match,
 )
-from superbrain.adapters.harness._profile_config_checks import check_env_mapping_against_recipient
+from superbrain.adapters.harness._profile_config_checks import (
+    check_env_mapping_against_recipient,
+    verify_pinned_input_dir_identity,
+)
 from superbrain.adapters.harness.review_profile import (
     GuardedReviewRunner,
     build_authorized_profile_binding,
@@ -257,6 +261,35 @@ def test_owner_claude_account_review_uses_its_own_settings_file(
         assert check_env_mapping_against_recipient(other_env, other.fingerprint) is None
         assert check_env_mapping_against_recipient(other_env, rcpt.fingerprint) == "recipient_env_mismatch"
         assert default_review_profile_resolver(rt, now=clock.now()) is None
+    finally:
+        rt.close()
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="O9 native review host uses Win32 Job Object and csc.exe compiled hosts",
+)
+def test_real_runner_asks_again_directly_before_it_spawns(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R4-03: state that changes inside ``GuardedReviewRunner``, after the first check, still stops the spawn."""
+    rt, clock, _cred, ws, _job_id, spawn_log, _wrong_log, _rcpt = _seed_admitted_review_job(trusted_tmp, monkeypatch)
+    try:
+        real = verify_pinned_input_dir_identity
+        reached: list[bool] = []
+
+        def withdraw_then_verify(*args: Any, **kwargs: Any) -> bool:
+            reached.append(True)
+            rt.policy.set_repo_policy(
+                ws.repo_id, provider_egress_enabled=True, automatic_capture_enabled=True,
+                manual_submission_enabled=False, post_session_review_enabled=True,
+            )
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(review_profile_mod, "verify_pinned_input_dir_identity", withdraw_then_verify)
+        outcome = run_daemon_review_worker_step(rt=rt, clock=clock)
+        assert reached, "the runner was not entered, so the last check was not tested"
+        assert outcome is not None and outcome.spawned is False
+        assert outcome.reason_code == "blocked_by_policy"
+        assert _count_lines(spawn_log) == 0
     finally:
         rt.close()
 

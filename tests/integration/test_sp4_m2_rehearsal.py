@@ -274,6 +274,7 @@ def test_m2_claude_tasks_run_only_on_the_verified_account(
 
     def capture(cmd: list[str], **kwargs: Any) -> Any:
         seen["settings"] = json.loads(Path(cmd[cmd.index("--settings") + 1]).read_text(encoding="utf-8"))
+        seen["sources"] = cmd[cmd.index("--setting-sources") + 1]
         seen["env"] = kwargs["env"]
         raise Launched
 
@@ -289,5 +290,6 @@ def test_m2_claude_tasks_run_only_on_the_verified_account(
             repo_root=tmp_path, prompt="x", claude_env=verified,
         )
     assert seen["settings"] == {"env": verified}
+    assert seen["sources"] == "", "settings inside the task repository must not be read"
     assert not [k for k in seen["env"] if k.upper().startswith(("ANTHROPIC", "CLAUDE"))]
     assert "PATH" in {k.upper() for k in seen["env"]}
