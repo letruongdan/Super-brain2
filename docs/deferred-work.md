@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 6 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 5 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 6 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 15 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **46** | **15** |
+| **Tổng** | **47** | **15** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -32,22 +32,23 @@ Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
 | [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Sau khi push bản đã chạy toàn bộ test tại máy | kế hoạch đóng SP4, bước 3C |
-| [ ] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Chủ dự án tự chạy `claude setup-token` | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
-| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Sau A2 và khi chủ dự án đồng ý gửi nội dung repo | kế hoạch đóng SP4, 1A và 3A |
+| [x] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Xong 2026-12-21: chủ dự án đã tạo token | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
+| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; O9 chưa đạt, chờ quyết định sửa ([lượt O9 đầu tiên](reviews/2026-12-21-sp4-first-native-o9-run.md)) | kế hoạch đóng SP4, 1A và 3A |
 | [ ] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Sau A1 và A3 | kế hoạch đóng SP4, bước 4 |
 | [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Chủ dự án duyệt merge | kế hoạch đóng SP4, bước 5 |
 | [ ] | A6 | Thấp | Đưa vào git các kế hoạch và review SP4 đang chỉ có ở checkout chính (7 file chưa theo dõi); dọn khoảng 300 thư mục artifact CI chưa theo dõi trong worktree SP4 | Chủ dự án duyệt trước khi xoá | `git status` ngày 2026-12-21 |
+| [ ] | A7 | Thấp | Dọn khoảng 1.050 thư mục tạm `sp4_o9_*` (963 MB) do test và probe để lại trong thư mục Temp; sửa để probe tự dọn hết | Chủ dự án duyệt trước khi xoá | đếm ngày 2026-12-21 |
 
 ## B. Tốc độ và lỗi thời gian (sau khi dự án cơ bản hoàn thành)
 
-Danh sách từng lần lỗi (T1 đến T11) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
+Danh sách từng lần lỗi (T1 đến T13) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
 Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản phẩm giữ nguyên ([quy định](superpowers/plans/2026-11-10-super-brain2-parallel-development.md)).
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
 | [x] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9, T11). Không cần nữa: từ 300 giây chỉ là cảnh báo | Quyết định 2026-12-21, cùng commit với dòng này | backlog thời gian |
 | [ ] | B2 | Vừa | Giảm chi phí kiểm tra và lọc yêu cầu 1 MiB, hoặc đổi cách đo mẫu (T4, T5, T10; trước đây là T9-OPEN-W1) | Vùng quét độ sâu JSON đã hết ba vòng, cần duyệt riêng | backlog thời gian; sổ SP1 đợt 2, Task 8 |
-| [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3; đã xong T6 và T8) | Giai đoạn tối ưu | backlog thời gian |
+| [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3, T12; đã xong T6 và T8) | Giai đoạn tối ưu | backlog thời gian |
 | [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | B5 | Vừa | Tách `test_sp4_remed_d_m2.py` (khoảng 170 đến 230 giây một file) | Cần quyết định của chủ dự án | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | B6 | Thấp | Cân nhắc viết lại phần lọc riêng tư bằng Rust (T9-OPEN-W2) | Chỉ khi B2 không đủ; duyệt riêng | sổ SP1 đợt 2, Task 8 |
@@ -62,6 +63,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
 | [ ] | C5 | Vừa | `test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli` lỗi một lần trên Ubuntu 3.11 | Gặp lại | như trên |
+| [ ] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, một lần trên Windows 3.14. Có thể do hạn bắt tay 1 giây của máy chủ | Gặp lại | backlog thời gian |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 

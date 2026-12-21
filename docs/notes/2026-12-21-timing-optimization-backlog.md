@@ -33,6 +33,8 @@ Evidence: PR #4, hosted run 50796551746 attempt 1 at `a9eea262`, unless another 
 | T9 | same part and run | second pytest shard timed out; 300.06 s against 300 s, 170 tests without a result | time |
 | T10 | macOS benchmark, 3.14, run 50801977144 | wire sample `deadline_exceeded`: admission 53.0 ms, filter 45.6 ms, filter end 103.0 ms after the read (as T5) | time |
 | T11 | local full run at `f3039016`, 3.11, part 10/11 | 300.3 s against 300 s (202.7 s at `000d7406`); the `test_sp4_review_host_profile.py` shard was cut two tests before its end. Alone it passes: 185 s now, and 184 s now on the old code `000d7406`, which took 138 s in its own full run. The machine was slower; no test hung. One retry of part 10 stopped at 300 s again. Python 3.14 passed the full run at the same commit (part 10: 266 s) | time |
+| T12 | Windows 3.14, part 10/11, `test_kernel_receipts.py::test_writable_shim_observes_commit_unknown_before_release`, run 50838805814 | error frame at 1,580 ms against 1,500 ms | time |
+| T13 | same part and run, `test_sp3_skill_submission.py::test_sp3_skill_activation_validation_daemon_startup_and_episode_replay_authz` | client `daemon unavailable`: connection aborted (10053) while reading the identity reply. The test took 9.0 s (2.3 s locally). The server closes a connection after its 1 s handshake budget; shrinking that budget locally gives the same abort, one step earlier | **not proven** |
 
 Run 50801977144 at `2b8c6395` also has two macOS 3.11 parts (0/3, 2/3) that GitHub never gave a runner ("not acquired by
 Runner of type hosted"), so that aggregate is red without having run those tests. This is runner capacity, not a result.
