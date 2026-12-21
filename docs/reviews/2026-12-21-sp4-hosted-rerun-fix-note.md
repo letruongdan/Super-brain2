@@ -263,6 +263,22 @@ needs its own check of the new evidence before pinning it.
 | 10. Evidence and oracles | fixed here | 42 altered-evidence cases exit 1, and the table and fallback list equal those of the full validator. |
 | 11. The document agrees with itself | fixed here | The script docstring, `gate.py` comment and this section state the same rule. |
 
+## Codex R3: approved (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r3-review.md`)
+
+`calibration reconstruction script / 11. The document agrees with itself: round 9 (area total: 9)`
+
+`b6ef9bf7..2eb401e5` is approved with two P3 wording findings. Because of the hard stop, the script is left as approved
+and both findings stay open for the owner. Read the text with these two limits:
+
+- **R3-F1.** Invariant: a verification claim covers only the entries compared. Exit 0 means the 265 parallel weights
+  match. The one other table entry, serial-only `test_hook_deadline_gap.py`, is not compared. Sweep: the counts in this
+  note already say 265.
+- **R3-F2.** Invariant: the text states when evidence is checked. Each run's digest is checked before that run is
+  processed, so a mismatch in a later run exits 1 after earlier runs were summed. No comparison is printed in that
+  case. Sweep: the lens 7 row above ("before arithmetic") holds per run only.
+
+Lenses 1 to 10 are unaffected, because neither finding changes behaviour; lens 11 is the one left open.
+
 ## Reconstruction script
 
 ```python
