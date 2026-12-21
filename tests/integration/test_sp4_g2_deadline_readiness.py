@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -585,8 +586,33 @@ def test_o9_probe_reads_the_owner_claude_account_file(tmp_path: Path, monkeypatc
     settings.write_text(json.dumps({"env": {**env, OAUTH_TOKEN_KEY: "rotated"}}), encoding="utf-8")
     assert probe_o9_hosts._load_claude_account_profile()[1] == config_digest
 
-    for bad in ({"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}, {OAUTH_TOKEN_KEY: ""}, {"ANTHROPIC_MODEL": ""}):
-        settings.write_text(json.dumps({"env": {**env, **bad}}), encoding="utf-8")
+    refused: tuple[dict[str, object], ...] = (
+        {"env": {**env, "ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}},
+        {"env": {**env, OAUTH_TOKEN_KEY: ""}},
+        {"env": {**env, "ANTHROPIC_MODEL": ""}},
+        {"env": {**env, "ANTHROPIC_MODEL": " claude-opus-5-5"}},
+        {"env": {**env, "ANTHROPIC_API_KEY": "sk-ant-second"}},
+        {"env": {**env, "anthropic_auth_token": "sk-ant-second"}},
+        {"env": {**env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "0"}},
+        {"env": {**env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": 5}},
+        {"env": {k: v for k, v in env.items() if k != "ANTHROPIC_MODEL"}, "model": "claude-opus-5-5"},
+    )
+    for bad in refused:
+        settings.write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(RuntimeError) as err:
             probe_o9_hosts._load_claude_account_profile()
         assert "sk-ant" not in str(err.value)
+
+    # A linked file or folder is refused, as in the product.
+    settings.unlink()
+    settings.parent.rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / settings.name).write_text(json.dumps({"env": env}), encoding="utf-8")
+    if sys.platform == "win32":
+        mklink = ["cmd", "/c", "mklink", "/J", str(settings.parent), str(elsewhere)]
+        subprocess.run(mklink, check=True, capture_output=True)
+    else:
+        settings.parent.symlink_to(elsewhere, target_is_directory=True)
+    with pytest.raises(RuntimeError):
+        probe_o9_hosts._load_claude_account_profile()

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
+from scripts import _m2_helpers as m2_helpers
 from scripts._m2_helpers import redact_text, sanitize_json
 from scripts.rehearse_m2 import main, run_m2_rehearsal
 
@@ -256,3 +260,34 @@ def test_native_kill_provenance_fails_closed_without_live_kill_and_session_id(tm
                 python_exe=tmp_path / "python.exe",
             )
 
+
+@pytest.mark.parametrize("launch", ["run_claude_mcp_task", "run_claude_kill_mid_task"])
+def test_m2_claude_tasks_run_only_on_the_verified_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str
+) -> None:
+    """R3-05: both host launches use the settings they are given and inherit no other account or provider."""
+
+    class Launched(Exception):
+        pass
+
+    seen: dict[str, Any] = {}
+
+    def capture(cmd: list[str], **kwargs: Any) -> Any:
+        seen["settings"] = json.loads(Path(cmd[cmd.index("--settings") + 1]).read_text(encoding="utf-8"))
+        seen["env"] = kwargs["env"]
+        raise Launched
+
+    for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDECODE"):
+        monkeypatch.setenv(key, "ambient")
+    monkeypatch.setattr(m2_helpers, "find_host_executable", lambda _name: tmp_path / "claude.exe")
+    monkeypatch.setattr(subprocess, "run", capture)
+    monkeypatch.setattr(subprocess, "Popen", capture)
+    verified = {"CLAUDE_CODE_OAUTH_TOKEN": "tok-verified", "ANTHROPIC_MODEL": "claude-opus-5-5"}
+    with pytest.raises(Launched):
+        getattr(m2_helpers, launch)(
+            work_dir=tmp_path, repo_dir=tmp_path, profile_path=tmp_path / "p.json", python_exe=tmp_path / "python.exe",
+            repo_root=tmp_path, prompt="x", claude_env=verified,
+        )
+    assert seen["settings"] == {"env": verified}
+    assert not [k for k in seen["env"] if k.upper().startswith(("ANTHROPIC", "CLAUDE"))]
+    assert "PATH" in {k.upper() for k in seen["env"]}

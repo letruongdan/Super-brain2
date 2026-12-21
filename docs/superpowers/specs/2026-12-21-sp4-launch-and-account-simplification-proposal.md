@@ -1,6 +1,7 @@
 # SP4 launch decision and Claude settings: second hard stop, simplification proposal
 
-**Status:** proposal, waiting for the owner. No fix for R3-01 to R3-08 has been written.
+**Status:** approved by the owner on 2026-12-21 for both parts and implemented; see
+`docs/reviews/2026-12-21-sp4-launch-and-account-simplification-fix-note.md`. The text below is the proposal as approved.
 **Source:** `docs/reviews/2026-12-21-sp4-launch-and-account-codex-review.md` (reviewed at `94aed3af`, REQUEST CHANGES).
 
 `background review launch and accounting / 5. Concurrency and shutdown: round >= 6 (area total: >= 6)`

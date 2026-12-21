@@ -4,6 +4,9 @@
 **Kind:** owner-requested change, not a review finding. It replaces "Anthropic direct: not probed, not authorised" in
 `docs/notes/2026-12-05-sp4-0-o9-and-decisions.md`. It does not authorise a run: a native run still needs the owner's yes.
 
+**Superseded in part:** Codex found R3-05 to R3-08 in this version: M2 tasks were not bound to the receipt, and the probe and
+M2 loaders did not refuse a second token or a linked file. Current behaviour is in `2026-12-21-sp4-launch-and-account-simplification-fix-note.md`.
+
 **Adversary:** none new. Mistakes to prevent: the account token going to another host, a review running on another
 account than the one approved, and the token reaching a receipt or a log.
 
@@ -52,9 +55,9 @@ token has not been done.
 | 4. Every path to the invariant | fixed here | One function decides for all callers; see the sweep. |
 | 5. Concurrency and shutdown | not applicable | No thread or lock is involved. |
 | 6. Authority, identity, scope | fixed here | A distinct account identity; approval stays per recipient. |
-| 7. Fail closed | fixed here | Missing file, token, URL or model, or a second token, refuses before a launch. |
+| 7. Fail closed | fixed here | Missing file, token, URL or model, or a second token, refuses before a launch (true for all three readers since R3-07). |
 | 8. What left, and to whom | fixed here | The endpoint digest names Anthropic; the old approval for OpenRouter does not cover it. |
-| 9. World outside the daemon | holds | The settings file is read by the existing pinned reader; links are refused. |
+| 9. World outside the daemon | holds | The settings file is read by the existing pinned reader; links are refused (in all three readers since R3-08). |
 | 10. Evidence and oracles | fixed here | Three tests, one with a real compiled host; seven broken variants are caught. |
 | 11. Documents agree | fixed here | The decision note and the redesign proposal are updated. |
 

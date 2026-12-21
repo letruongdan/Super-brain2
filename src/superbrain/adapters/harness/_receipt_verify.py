@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from superbrain.adapters.harness._claude_account import claude_settings_path
+from superbrain.adapters.harness._claude_account import (
+    FIRST_PARTY_BASE_URL,
+    FIRST_PARTY_PROVIDER_DIGEST,
+    OAUTH_TOKEN_KEY,
+    claude_settings_path,
+)
 from superbrain.adapters.harness._env_isolation import reject_case_variant_duplicates
 from superbrain.adapters.harness._o9_config_store import (
     ensure_o9_config_file,
@@ -26,16 +31,18 @@ from superbrain.adapters.harness._profile_binding import (
 )
 from superbrain.adapters.harness._profile_config_checks import (
     _ALLOWED_SETTINGS_ENV_KEYS,
+    _BUDGET_ENV_KEYS,
     check_env_mapping_against_recipient,
     check_mcp_config_bytes_and_path,
     check_settings_file_binding,
     cli_flag_values,
     is_pinned_regular_file,
+    parse_positive_budget_tokens,
     resolve_pinned_file_and_bytes,
 )
 from superbrain.adapters.harness._scratch_pin import strict_json_loads
 from superbrain.core.canonical import canonical_json, digest_bytes
-from superbrain.core.errors import BrainError
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.skill_review import (
     REVIEW_HOST_RECEIPT_SCHEMA_VERSION,
     O9ProbeKind,
@@ -47,6 +54,8 @@ from superbrain.ports.skill_review import (
     ReviewReceiptKind,
 )
 
+_ACCOUNT_KEYS = frozenset({OAUTH_TOKEN_KEY, "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"})
+_MAX_ACCOUNT_SETTINGS_BYTES = 64 * 1024
 REQUIRED_O9_PROBES: tuple[O9ProbeKind, ...] = tuple(O9ProbeKind)
 _MAX_FUTURE_SKEW_S = 60.0
 
@@ -170,7 +179,36 @@ def verify_review_host_receipt(
     return ReviewProfileVerdict(ReviewProfileState.VERIFIED, "verified")
 
 
+def read_claude_account_settings() -> dict[str, str]:
+    """The environment every launch on the owner's Claude account uses: probe, product and M2 read it here only."""
+    path = claude_settings_path(FIRST_PARTY_PROVIDER_DIGEST)
+    refused = BrainError(ErrorCode.INVALID_INPUT, f"invalid Claude review settings file {path.name}")
+    try:
+        _, raw = resolve_pinned_file_and_bytes(path, error_msg=refused.message, max_bytes=_MAX_ACCOUNT_SETTINGS_BYTES)
+        parsed = strict_json_loads(raw.decode("utf-8"))
+        env = parsed["env"] if isinstance(parsed, Mapping) and set(parsed) == {"env"} else None
+        if not isinstance(env, Mapping) or not _ACCOUNT_KEYS <= set(env) <= _ACCOUNT_KEYS | _BUDGET_ENV_KEYS:
+            raise refused
+        values = {str(k): v for k, v in env.items() if isinstance(v, str) and v and v == v.strip() and "\x00" not in v}
+        if len(values) != len(env) or values["ANTHROPIC_BASE_URL"] != FIRST_PARTY_BASE_URL:
+            raise refused
+        for key in _BUDGET_ENV_KEYS & set(values):
+            values[key] = str(parse_positive_budget_tokens(values[key], key_name=key))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise refused from exc
+    model = values["ANTHROPIC_MODEL"]
+    return {**values, "ANTHROPIC_SMALL_FAST_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL": model}
+
+
 def _build_claude_settings_bytes(fp: ReviewProfileFingerprint) -> bytes | None:
+    if fp.recipient_profile.provider_endpoint_digest == FIRST_PARTY_PROVIDER_DIGEST:
+        try:
+            account_env = read_claude_account_settings()
+        except BrainError:
+            return None
+        if check_env_mapping_against_recipient(account_env, fp, require_complete=True) is not None:
+            return None
+        return canonical_json({"env": dict(account_env)})
     settings_path = claude_settings_path(fp.recipient_profile.provider_endpoint_digest)
     try:
         _, raw_bytes = resolve_pinned_file_and_bytes(settings_path, error_msg="invalid settings.json")

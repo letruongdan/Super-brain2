@@ -34,8 +34,8 @@ from scripts._m2_helpers import (
     generate_ssh_operator_key,
     is_synthetic_or_fixture_receipt_label,
     live_m2_daemon,
-    load_claude_account_env,
     load_native_real_task_spec,
+    load_verified_claude_env,
     operator_approve_skill_promote,
     resolve_independent_accepted_build_digests,
     run_claude_kill_mid_task,
@@ -2294,17 +2294,19 @@ def _run_m2_rehearsal_inner(
     # Build O9 review context
     eff_native_builds: frozenset[str] = frozenset()
     hooks: DaemonTestHooks | None = None
+    claude_env: dict[str, str] = {}
     if is_native:
         eff_native_builds = resolve_independent_accepted_build_digests(
             repo_root=_REPO_ROOT, accepted_build_digests=accepted_build_digests
         )
-        rcpt, _fp, _real_runner, o9_meta = build_native_o9_review_context(
+        rcpt, native_fp, _real_runner, o9_meta = build_native_o9_review_context(
             work_dir=work_dir,
             repo_root=_REPO_ROOT,
             clock=clock,
             os_=os_,
             accepted_build_digests=eff_native_builds,
         )
+        claude_env = load_verified_claude_env(native_fp)
         codex_ver = probe_installed_host_version("codex")
         if not codex_ver:
             raise RuntimeError("codex host version unavailable for native M2")
@@ -2543,6 +2545,7 @@ def _run_m2_rehearsal_inner(
                 lambda: run_claude_mcp_task(
                     work_dir=work_dir, repo_dir=repo_x, profile_path=prof_claude_x,
                     python_exe=python_exe, repo_root=_REPO_ROOT, prompt=a_prompt,
+                    claude_env=claude_env,
                 ),
             )
             _require(a_run["returncode"] == 0, f"Harness A repo_x failed: rc={a_run['returncode']}")
@@ -3371,6 +3374,7 @@ def _run_m2_rehearsal_inner(
                     profile_path=prof_claude_x,
                     python_exe=python_exe,
                     repo_root=_REPO_ROOT,
+                    claude_env=claude_env,
                     prompt=(
                         "Execute these steps in strict order:\n"
                         f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
@@ -3543,14 +3547,7 @@ def _run_m2_rehearsal_inner(
         env_val = os.environ.get(env_key, "").strip()
         if env_val:
             redact_pairs.append((env_val, "<API_TOKEN>"))
-    try:
-        or_cfg = load_claude_account_env()
-        for k in CLAUDE_TOKEN_KEYS:
-            tok = or_cfg.get(k, "").strip()
-            if tok:
-                redact_pairs.append((tok, "<API_TOKEN>"))
-    except (OSError, ValueError, RuntimeError):
-        pass
+    redact_pairs.extend((claude_env[k], "<API_TOKEN>") for k in CLAUDE_TOKEN_KEYS if k in claude_env)
     sanitized = cast(dict[str, JsonValue], sanitize_json(receipt, redact_pairs))
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)

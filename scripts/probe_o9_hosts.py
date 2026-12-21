@@ -129,11 +129,9 @@ try:
     )
 
     from superbrain.adapters.harness._claude_account import (  # noqa: E402
-        FIRST_PARTY_BASE_URL,
         FIRST_PARTY_PROVIDER_DIGEST,
         OAUTH_TOKEN_KEY,
         claude_account_digest,
-        claude_settings_path,
     )
     from superbrain.adapters.harness._claude_stream import (  # noqa: E402
         parse_claude_stream_json_response,
@@ -155,6 +153,7 @@ try:
         is_pinned_regular_file,
         parse_positive_budget_tokens,
     )
+    from superbrain.adapters.harness._receipt_verify import read_claude_account_settings  # noqa: E402
     from superbrain.adapters.harness._scratch_pin import (  # noqa: E402
         MAX_REVIEW_OUTPUT_BYTES,
         PinnedScratchDir,
@@ -1066,12 +1065,21 @@ def _validate_openrouter_base_url(base_url: str) -> str:
 
 
 def _load_claude_account_profile() -> tuple[dict[str, JsonValue], str, str, str]:
-    return _load_openrouter_claude_profile(first_party=True)
+    try:
+        env = read_claude_account_settings()
+    except BrainError as exc:
+        raise RuntimeError(str(exc)) from exc
+    non_secret: dict[str, JsonValue] = {k: v for k, v in env.items() if k != OAUTH_TOKEN_KEY}
+    return (
+        {"env": dict(env)},
+        digest_bytes(canonical_json(non_secret)),
+        FIRST_PARTY_PROVIDER_DIGEST,
+        digest_bytes(env["ANTHROPIC_MODEL"].encode("utf-8")),
+    )
 
 
-def _load_openrouter_claude_profile(*, first_party: bool = False) -> tuple[dict[str, JsonValue], str, str, str]:
-    token_key = OAUTH_TOKEN_KEY if first_party else "ANTHROPIC_AUTH_TOKEN"
-    settings_path = claude_settings_path(FIRST_PARTY_PROVIDER_DIGEST if first_party else _OPENROUTER_PROVIDER_DIGEST)
+def _load_openrouter_claude_profile() -> tuple[dict[str, JsonValue], str, str, str]:
+    settings_path = Path.home() / ".claude" / "settings.json"
     try:
         raw = strict_json_loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
@@ -1096,7 +1104,7 @@ def _load_openrouter_claude_profile(*, first_party: bool = False) -> tuple[dict[
             reject_case_variant_duplicates(string_env_map)
     except BrainError as exc:
         raise RuntimeError(f"Invalid env keys in ~/.claude/settings.json: {exc}") from exc
-    token = env_map.get(token_key)
+    token = env_map.get("ANTHROPIC_AUTH_TOKEN")
     base_url = env_map.get("ANTHROPIC_BASE_URL")
     model = env_map.get("ANTHROPIC_MODEL") or raw.get("model")
     if (
@@ -1110,13 +1118,9 @@ def _load_openrouter_claude_profile(*, first_party: bool = False) -> tuple[dict[
         or not model.strip()
         or "\x00" in model
     ):
-        if first_party:
-            raise RuntimeError(f"{OAUTH_TOKEN_KEY}/ANTHROPIC_BASE_URL/ANTHROPIC_MODEL missing in {settings_path.name}")
         raise RuntimeError("OpenRouter ANTHROPIC_AUTH_TOKEN/BASE_URL/MODEL missing in ~/.claude/settings.json")
     model_clean = model.strip()
-    if first_party and base_url != FIRST_PARTY_BASE_URL:
-        raise RuntimeError(f"a Claude account token may only be sent to {FIRST_PARTY_BASE_URL}")
-    validated_url = base_url if first_party else _validate_openrouter_base_url(base_url)
+    validated_url = _validate_openrouter_base_url(base_url)
     for aux_key in ("ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
         if aux_key in env_map:
             aux_val = env_map[aux_key]
@@ -1134,12 +1138,12 @@ def _load_openrouter_claude_profile(*, first_party: bool = False) -> tuple[dict[
     scoped_env["ANTHROPIC_MODEL"] = model_clean
     scoped_env["ANTHROPIC_SMALL_FAST_MODEL"] = model_clean
     scoped_env["CLAUDE_CODE_SUBAGENT_MODEL"] = model_clean
-    scoped_env[token_key] = token.strip()
+    scoped_env["ANTHROPIC_AUTH_TOKEN"] = token.strip()
     isolated_settings: dict[str, JsonValue] = {"env": scoped_env}
     effective_extra_env: dict[str, JsonValue] = {
         k: scoped_env[k]
         for k in sorted(scoped_env)
-        if k not in {token_key, "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
+        if k not in {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"}
     }
     non_secret_cfg: dict[str, JsonValue] = {
         "harness_id": "claude-code",

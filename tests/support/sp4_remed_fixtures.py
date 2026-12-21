@@ -218,7 +218,11 @@ def make_openrouter_profile_and_receipt(
         "ANTHROPIC_SMALL_FAST_MODEL": model_name,
         "CLAUDE_CODE_SUBAGENT_MODEL": model_name,
     }
-    (claude_dir / settings_name).write_bytes(canonical_json({"env": env_cfg}))
+    # The owner's file holds the three documented keys; the readers derive the auxiliary models.
+    written = {k: v for k, v in env_cfg.items() if not first_party or k in {
+        token_key, "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
+    }}
+    (claude_dir / settings_name).write_bytes(canonical_json({"env": written}))
 
     settings_bytes = canonical_json({"env": env_cfg})
     empty_mcp_bytes = b'{"mcpServers":{}}'
@@ -527,6 +531,7 @@ class SpyReviewRunner(ReviewRunnerPort):
         self.prompts: list[str] = []
         self.started_evt = threading.Event()
         self.release_evt: threading.Event | None = None
+        self.before_gate: Callable[[], None] | None = None
         self._outputs: dict[Path, bytes] = {}
         self._read_errors: dict[Path, BrainError] = {}
 
@@ -539,6 +544,22 @@ class SpyReviewRunner(ReviewRunnerPort):
         now: dt.datetime | None = None,
     ) -> ReviewRunResult:
         _ = receipt, now
+        # Like the real runner: the request's gate decides last, and ``calls`` counts only what was launched.
+        if self.before_gate is not None:
+            self.before_gate()
+        try:
+            allowed = request.prelaunch_gate is None or request.prelaunch_gate() is True
+        except BrainError:
+            allowed = False
+        if not allowed:
+            return ReviewRunResult(
+                spawned=False,
+                verdict=ReviewProfileVerdict(ReviewProfileState.UNKNOWN, "prelaunch_gate_blocked"),
+                exit_code=None,
+                timed_out=False,
+                output_path=None,
+                fallback_reason="prelaunch_gate_blocked",
+            )
         self.calls += 1
         self.prompts.append(request.prompt_text)
         self.started_evt.set()

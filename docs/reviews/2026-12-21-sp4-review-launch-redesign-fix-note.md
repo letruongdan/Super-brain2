@@ -8,6 +8,9 @@ after the round-3 hard stop.
 
 Any further finding in this area goes to the owner first; no fix is written without a decision.
 
+**Superseded in part:** Codex found R3-01 to R3-04 in this version. The 30-second limit described below no longer exists;
+current behaviour is in `2026-12-21-sp4-launch-and-account-simplification-fix-note.md`.
+
 **Adversary:** none. The races are between time, policy changes and the daemon's own threads.
 
 ## What changed
@@ -68,7 +71,7 @@ All five were reproduced first: 8 of the 16 new tests failed on the old code for
 | 2. Restore, rollback, migration | holds | A restore changes the generation, wakes the worker and refuses the launch. No schema change. |
 | 3. Version fences | not applicable | No stored format, wire format or schema changed. |
 | 4. Every path to the invariant | fixed here | One gate for the worker and the synchronous path; the second implementation is gone. |
-| 5. Concurrency and shutdown | fixed here | Stop and restore wake the waiting worker, so the owner can join it. No answer in 30 s refuses, and a late answer has no effect. |
+| 5. Concurrency and shutdown | fixed here | Stop and restore wake the waiting worker, so the owner can join it. The 30 s limit was wrong about late answers (R3-01) and is removed. |
 | 6. Authority, identity, scope | fixed here | Recipient approval, egress lineage and the running lease are checked at launch. |
 | 7. Fail closed | fixed here | Other day, missing reservation, failed check or no answer all refuse. |
 | 8. What left, and to whom | fixed here | Nothing is passed to the runner before the answer; what may have left is counted. |

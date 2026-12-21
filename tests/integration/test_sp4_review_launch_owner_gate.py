@@ -1,4 +1,4 @@
-"""The daemon review worker launches only on the owner thread's complete, current decision (S2-01..S2-05)."""
+"""The daemon review worker launches only on the owner's complete, current decision (S2-01..S2-05, R3-01..R3-04)."""
 
 from __future__ import annotations
 
@@ -26,9 +26,16 @@ from superbrain.storage.runtime import Runtime
 from superbrain.storage.skill_review import SkillReviewStoreAdapter
 from tests.integration.test_sp4_remed_b_review_flow import _admit_manual, _draft_output, _setup_review_case
 from tests.support.clock import FakeClock
-from tests.support.sp4_remed_fixtures import SpyReviewRunner, SpyRunnerStep
+from tests.support.sp4_remed_fixtures import (
+    SpyReviewRunner,
+    SpyRunnerStep,
+    end_review_session,
+    record_exposed_event,
+)
 
 _DRIVE_LIMIT_S = 10.0
+# A change of state is made before the first check, or between it and the runner's last one before the launch.
+_AT_EACH_CHECK = pytest.mark.parametrize("when", ["first_check", "last_check"])
 
 
 class _Case:
@@ -49,11 +56,12 @@ class _Case:
         )
         self.worker = DaemonReviewWorker()
         self.job_id = ""
+        self._on_owner: Callable[[], None] = lambda: None
 
     def admit(self) -> None:
         self.job_id = _admit_manual(self.rt, self.clock, self.cred, self.ws, self.tid, self.rcpt)
 
-    def step(self) -> bool:
+    def step(self, *, is_stopping: bool = False) -> bool:
         return self.worker.step(
             rt=self.rt,
             job_store=self.kernel,
@@ -65,7 +73,7 @@ class _Case:
             ),
             allow_new_jobs=True,
             can_start_job=True,
-            is_stopping=False,
+            is_stopping=is_stopping,
         )
 
     def drive(self) -> None:
@@ -73,11 +81,27 @@ class _Case:
         limit = time.monotonic() + _DRIVE_LIMIT_S
         while not self.worker.is_drained:
             assert time.monotonic() < limit, "review worker did not finish"
+            self._on_owner()
             self.step()
             time.sleep(0.005)
 
-    def after_prepare(self, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
-        """Apply ``change`` once the owner has prepared the send, before the worker thread exists."""
+    def change_at(self, when: str, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
+        """Apply ``change`` on the owner thread, after the send is prepared and before the given check."""
+        if when == "last_check":
+            reached, changed = threading.Event(), threading.Event()
+
+            def pause() -> None:
+                reached.set()
+                assert changed.wait(_DRIVE_LIMIT_S)
+
+            def on_owner() -> None:
+                if reached.is_set() and not changed.is_set():
+                    change()
+                    changed.set()
+
+            self.runner.before_gate = pause
+            self._on_owner = on_owner
+            return
         real = factory_mod.prepare_daemon_review_worker_run
 
         def prepared_then_changed(*args: Any, **kwargs: Any) -> Any:
@@ -131,9 +155,10 @@ def test_unchanged_job_is_sent_once_and_commits(trusted_tmp: Path) -> None:
         case.rt.close()
 
 
+@_AT_EACH_CHECK
 @pytest.mark.parametrize("change", ["approval_expires", "approval_revoked", "egress_withdrawn"])
 def test_recipient_authority_lost_after_preparation_blocks_the_send(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, when: str
 ) -> None:
     """S2-01: material shown to one recipient may go to another only while the approval and egress still hold."""
     case = _Case(trusted_tmp, _spy())
@@ -160,7 +185,7 @@ def test_recipient_authority_lost_after_preparation_blocks_the_send(
                 _set_policy(case, provider_egress_enabled=False)
 
         case.admit()
-        case.after_prepare(monkeypatch, lose_authority)
+        case.change_at(when, monkeypatch, lose_authority)
         case.drive()
         assert case.runner.calls == 0
         inv = case.invocation()
@@ -169,11 +194,12 @@ def test_recipient_authority_lost_after_preparation_blocks_the_send(
         case.rt.close()
 
 
+@_AT_EACH_CHECK
 @pytest.mark.parametrize(
     "change", ["manual_off", "review_off", "receipt_old", "session_active", "source_quarantined", "quota_off"]
 )
 def test_every_other_launch_condition_is_still_checked(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, when: str
 ) -> None:
     """The conditions of the removed worker-side SQL copy hold through the one remaining decision."""
     case = _Case(trusted_tmp, _spy())
@@ -200,21 +226,22 @@ def test_every_other_launch_condition_is_still_checked(
                 )
 
         case.admit()
-        case.after_prepare(monkeypatch, apply)
+        case.change_at(when, monkeypatch, apply)
         case.drive()
         assert case.runner.calls == 0
     finally:
         case.rt.close()
 
 
+@_AT_EACH_CHECK
 def test_utc_midnight_after_the_reservation_refuses_the_launch(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
     """S2-02: a launch may only use a reservation of its own UTC day, so today's count can never miss one."""
     case = _Case(trusted_tmp, _spy(), max_reviews_per_day=1)
     try:
         case.admit()
-        case.after_prepare(monkeypatch, lambda: case.clock.advance(dt.timedelta(hours=11)))
+        case.change_at(when, monkeypatch, lambda: case.clock.advance(dt.timedelta(hours=11)))
         case.drive()
         assert case.runner.calls == 0
         inv = case.invocation()
@@ -268,7 +295,10 @@ def test_worker_thread_that_cannot_start_leaves_nothing_to_join(
         case.rt.close()
 
 
-def test_job_cancelled_after_preparation_is_not_sent(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@_AT_EACH_CHECK
+def test_job_cancelled_after_preparation_is_not_sent(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
     """S2-05: the launch needs the running lease, not only the job id and attempt."""
     case = _Case(trusted_tmp, _spy())
     try:
@@ -278,7 +308,7 @@ def test_job_cancelled_after_preparation_is_not_sent(trusted_tmp: Path, monkeypa
         def cancel() -> None:
             case.jobs.cancel(case.job_id, case.cred.principal, selected_scope=scope)
 
-        case.after_prepare(monkeypatch, cancel)
+        case.change_at(when, monkeypatch, cancel)
         case.drive()
         assert case.runner.calls == 0
     finally:
@@ -302,14 +332,59 @@ def test_stop_releases_a_worker_waiting_for_the_owner(trusted_tmp: Path) -> None
         case.rt.close()
 
 
-def test_unanswered_launch_request_is_refused(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An owner that never answers cannot leave the worker blocked, and a late answer launches nothing."""
-    monkeypatch.setattr(worker_mod, "_LAUNCH_ANSWER_TIMEOUT_S", 0.05, raising=False)
+def test_declared_shutdown_never_grants_a_waiting_launch(trusted_tmp: Path) -> None:
+    """R3-02: the owner knows of the stop before the worker is told, and must not answer in between."""
     case = _Case(trusted_tmp, _spy())
     try:
         case.admit()
         assert case.step() is True
+        limit = time.monotonic() + _DRIVE_LIMIT_S
+        while case.worker._launch is None:
+            assert time.monotonic() < limit, "worker did not ask"
+            time.sleep(0.005)
+        case.step(is_stopping=True)
         assert case.worker.join(5.0) is True
+        assert case.runner.calls == 0
+        case.worker.discard_on_teardown()
+        assert case.worker.is_drained
+    finally:
+        case.rt.close()
+
+
+@_AT_EACH_CHECK
+@pytest.mark.parametrize("change", ["left_the_task", "other_model_call"])
+def test_one_prepared_item_that_no_longer_matches_blocks_the_whole_send(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str, when: str
+) -> None:
+    """R3-03: every prepared item must still be loaded, unchanged, for this task; another valid item is not enough."""
+    case = _Case(trusted_tmp, _spy(), end_session=False)
+    try:
+        ids: dict[str, Any] = {
+            "repo_id": case.ws.repo_id, "checkout_id": case.ws.checkout_id,
+            "session_ref": case.sref, "task_id": case.tid,
+        }
+        segment = case.rt.store._db.execute(
+            "SELECT segment_id FROM session_segments WHERE session_ref = ?", (case.sref,)
+        ).fetchone()[0]
+        second = record_exposed_event(
+            case.rt, case.clock, principal_id=case.cred.principal.principal_id, segment_id=str(segment),
+            stream="stream-b", seq=2, payload={"command": "ruff", "exit_code": 0, "signal": "second_item"}, **ids,
+        )
+        end_review_session(case.rt, case.clock, **ids)
+        case.admit()
+
+        def apply() -> None:
+            with case.rt.store._immediate() as db:
+                if change == "left_the_task":
+                    cur = db.execute("DELETE FROM session_task_events WHERE event_id = ?", (second,))
+                else:
+                    cur = db.execute(
+                        "UPDATE capture_exposure SET completed_model_call_id = 'mcall-other' WHERE event_id = ?",
+                        (second,),
+                    )
+                assert cur.rowcount >= 1
+
+        case.change_at(when, monkeypatch, apply)
         case.drive()
         assert case.runner.calls == 0
     finally:

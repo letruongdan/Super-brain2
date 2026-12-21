@@ -331,6 +331,8 @@ def prepare_review_job_op(
         if gate_snap.session_record is None:
             return "binding_mismatch"
         gate_cands = tuple(to_review_candidate_item(r) for r in gate_snap.candidates)
+        if any(selected.candidate not in gate_cands for selected in prep_job_obj.selected_items):
+            return "source_unavailable"  # what was prepared is no longer exactly what this task holds
         gate_live = build_live_context(
             win=win, snap=gate_snap, session_record=gate_snap.session_record, principal=eff_principal,
             policy=policy, review_store=review_store, host_receipt=host_receipt, current_fingerprint=eff_fp,

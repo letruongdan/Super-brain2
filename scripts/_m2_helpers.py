@@ -21,15 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from superbrain.adapters.harness._claude_account import (
-    FIRST_PARTY_BASE_URL,
-    FIRST_PARTY_PROVIDER_DIGEST,
-    OAUTH_TOKEN_KEY,
-    claude_settings_path,
-)
 from superbrain.adapters.harness._profile_binding import build_authorized_profile_binding
+from superbrain.adapters.harness._profile_config_checks import check_env_mapping_against_recipient
 from superbrain.adapters.harness._profile_digest import derive_profile_config_digest
-from superbrain.adapters.harness._receipt_verify import verify_review_host_receipt
+from superbrain.adapters.harness._receipt_verify import read_claude_account_settings, verify_review_host_receipt
 from superbrain.adapters.harness._strict_json import strict_json_loads
 from superbrain.adapters.harness.host_version import probe_installed_host_version
 from superbrain.adapters.harness.review_profile import GuardedReviewRunner
@@ -380,26 +375,17 @@ def operator_approve_skill_promote(
     return cast(dict[str, JsonValue], commit_res["data"])
 
 
-def load_claude_account_env() -> dict[str, str]:
-    """Read the owner's Claude account settings for reviews without echoing secrets."""
-    raw = json.loads(claude_settings_path(FIRST_PARTY_PROVIDER_DIGEST).read_text(encoding="utf-8"))
-    env_map = raw.get("env", {})
-    model = str(env_map.get("ANTHROPIC_MODEL") or raw.get("model") or "").strip()
-    base_url = str(env_map.get("ANTHROPIC_BASE_URL") or "").strip()
-    token = str(env_map.get(OAUTH_TOKEN_KEY) or "").strip()
-    if not (model and token) or base_url != FIRST_PARTY_BASE_URL:
-        raise RuntimeError(f"{OAUTH_TOKEN_KEY}/ANTHROPIC_MODEL and ANTHROPIC_BASE_URL={FIRST_PARTY_BASE_URL} required")
-    out: dict[str, str] = {
-        "ANTHROPIC_BASE_URL": base_url,
-        OAUTH_TOKEN_KEY: token,
-        "ANTHROPIC_MODEL": model,
-        "ANTHROPIC_SMALL_FAST_MODEL": model,
-        "CLAUDE_CODE_SUBAGENT_MODEL": model,
-    }
-    for k in ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
-        if k in env_map and str(env_map[k]).strip():
-            out[k] = str(env_map[k]).strip()
-    return out
+def load_verified_claude_env(fp: ReviewProfileFingerprint) -> dict[str, str]:
+    """The owner's Claude account settings, only if they are the account and model the O9 receipt names."""
+    env = read_claude_account_settings()
+    if check_env_mapping_against_recipient(env, fp, require_complete=True) is not None:
+        raise RuntimeError("Claude review settings do not match the O9 receipt recipient")
+    return env
+
+
+def _claude_child_env() -> dict[str, str]:
+    """The parent environment without anything that could select another account, provider or model."""
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith(("ANTHROPIC", "CLAUDE"))}
 
 
 def is_synthetic_or_fixture_receipt_label(value: object) -> bool:
@@ -494,7 +480,7 @@ def build_native_o9_review_context(
     o9_cfg_dir.mkdir(parents=True, exist_ok=True)
     os_.permissions.secure_directory(o9_cfg_dir)
 
-    or_env = load_claude_account_env()
+    or_env = load_verified_claude_env(rcpt.fingerprint)
     settings_bytes = canonical_json({"env": or_env})
     settings_file = o9_cfg_dir / "claude_review_settings.json"
     settings_file.write_bytes(settings_bytes)
@@ -836,6 +822,7 @@ def _build_claude_mcp_cmd(
     python_exe: Path,
     repo_root: Path,
     prompt: str,
+    claude_env: Mapping[str, str],
 ) -> list[str]:
     """Create isolated Claude Code settings + MCP config and command argv."""
     claude_exe = find_host_executable("claude")
@@ -843,9 +830,8 @@ def _build_claude_mcp_cmd(
         raise RuntimeError("claude executable unavailable")
     cfg_dir = work_dir / f"{prefix}_{uuid.uuid4().hex[:8]}"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    or_env = load_claude_account_env()
     settings_path = cfg_dir / "settings.json"
-    settings_path.write_bytes(canonical_json({"env": or_env}))
+    settings_path.write_bytes(canonical_json({"env": dict(claude_env)}))
     mcp_cfg = cfg_dir / "mcp.json"
     mcp_cfg.write_bytes(
         canonical_json(
@@ -891,6 +877,7 @@ def run_claude_mcp_task(
     python_exe: Path,
     repo_root: Path,
     prompt: str,
+    claude_env: Mapping[str, str],
     timeout_s: float = 180.0,
 ) -> dict[str, Any]:
     """Execute real ``claude.EXE`` connected to ``shim_entry`` on ``repo_dir``."""
@@ -901,10 +888,12 @@ def run_claude_mcp_task(
         python_exe=python_exe,
         repo_root=repo_root,
         prompt=prompt,
+        claude_env=claude_env,
     )
     proc = subprocess.run(
         cmd,
         cwd=str(repo_dir),
+        env=_claude_child_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -971,6 +960,7 @@ def run_claude_kill_mid_task(
     python_exe: Path,
     repo_root: Path,
     prompt: str,
+    claude_env: Mapping[str, str],
     timeout_s: float = 90.0,
 ) -> dict[str, Any]:
     """Start real ``claude.EXE`` with MCP, wait until ``prepare_task`` completes, then kill mid-task."""
@@ -981,10 +971,12 @@ def run_claude_kill_mid_task(
         python_exe=python_exe,
         repo_root=repo_root,
         prompt=prompt,
+        claude_env=claude_env,
     )
     proc = subprocess.Popen(
         cmd,
         cwd=str(repo_dir),
+        env=_claude_child_env(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

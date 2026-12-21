@@ -355,7 +355,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # hosted budget) are measured the same way (73 800 ms, 119 cases; 66 300 ms, 169 cases).
 # Exception: tests/core/test_json_nesting_depth.py (added 2026-12-21) is measured the same way (300 ms, 24 cases).
 # Exception: tests/integration/test_sp4_review_launch_owner_gate.py (added 2026-12-21) is measured the same way
-# (6 900 ms, 16 cases).
+# (15 500 ms, 31 cases).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -518,7 +518,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp3_skill_submission.py": (40900, 6, 0, 0),
     "tests/integration/test_sp3_skill_usage.py": (7500, 6, 0, 0),
     "tests/integration/test_sp4_g2_deadline_readiness.py": (24800, 20, 0, 0),
-    "tests/integration/test_sp4_m2_rehearsal.py": (20700, 6, 0, 0),
+    "tests/integration/test_sp4_m2_rehearsal.py": (20700, 8, 0, 0),
     "tests/integration/test_sp4_o9_config_store.py": (1300, 24, 0, 0),
     "tests/integration/test_sp4_remed_a_o9_daemon.py": (24400, 16, 0, 0),
     "tests/integration/test_sp4_remed_b_review_flow.py": (13800, 7, 0, 0),
@@ -529,7 +529,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_review_host_native_probe.py": (62100, 3, 0, 0),  # standalone max; 3 cases
     "tests/integration/test_sp4_review_host_profile.py": (107000, 147, 0, 0),  # standalone max; 147 cases
     "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
-    "tests/integration/test_sp4_review_launch_owner_gate.py": (6900, 16, 0, 0),
+    "tests/integration/test_sp4_review_launch_owner_gate.py": (15500, 31, 0, 0),
     "tests/integration/test_sp4_skill_promotion.py": (62500, 78, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_gate.py": (87500, 229, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_wrappers.py": (76500, 192, 0, 0),

@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from superbrain.composition._daemon_session import DaemonTestHooks
 
 _LOGGER = logging.getLogger(__name__)
-_LAUNCH_ANSWER_TIMEOUT_S = 30.0
 _STOPPED = "worker_stopped_or_rebound"
 
 
@@ -85,7 +84,7 @@ class DaemonReviewWorker:
             self._lock.notify_all()
 
     def _ask_owner_to_launch(self, run_gen: int, gate: Callable[[], str | None]) -> str | None:
-        """Worker thread: wait for the owner's decision; a stop, a restore or no answer in time refuses."""
+        """Worker thread: wait for the owner's decision; a stop or a restore ends the wait and refuses."""
         request = _LaunchRequest(run_gen, gate)
         with self._lock:
             if run_gen != self._generation or self._stopping:
@@ -94,14 +93,11 @@ class DaemonReviewWorker:
         if self._notify_work is not None:
             self._notify_work()
         with self._lock:
-            self._lock.wait_for(
-                lambda: request.answered or run_gen != self._generation or self._stopping,
-                timeout=_LAUNCH_ANSWER_TIMEOUT_S,
-            )
+            self._lock.wait_for(lambda: request.answered or run_gen != self._generation or self._stopping)
             self._launch = None
             if run_gen != self._generation or self._stopping:
                 return _STOPPED
-            return request.refusal if request.answered else "owner_did_not_answer"
+            return request.refusal
 
     def _answer_launch_request(self) -> bool:
         """Owner thread: run the complete gate for a waiting worker."""
@@ -161,6 +157,8 @@ class DaemonReviewWorker:
         is_stopping: bool,
     ) -> bool:
         """Answer a waiting launch, finalize a completed review, or start at most one queued review off-thread."""
+        if is_stopping:
+            self.begin_stop()  # the daemon declares the stop before it tells this worker
         if self._answer_launch_request():
             return True
         completed_item: tuple[int, PreparedReviewExecution, ReviewRunResult, bytes | None] | None = None
@@ -186,7 +184,7 @@ class DaemonReviewWorker:
             if thr is not None:
                 thr.join(timeout=0.05)
             item_gen, prep, run_res, raw_output = completed_item
-            if item_gen != gen_now or stopping_now or is_stopping:
+            if item_gen != gen_now or stopping_now:
                 prep.stack.close()
                 return False
             try:
@@ -199,7 +197,6 @@ class DaemonReviewWorker:
 
         if (
             not allow_new_jobs
-            or is_stopping
             or stopping_now
             or not hooks.review_worker_enabled
             or not can_start_job
