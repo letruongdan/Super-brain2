@@ -230,6 +230,7 @@ def test_windows_m1_workflow_merge_base_scope_portability_and_seal() -> None:
     required_core_suites = (
         "tests/adapters",
         "tests/integration/test_apply_backup_mode.py",
+        "tests/integration/test_apply_backup_mode_part2.py",
         "tests/application/test_i3_2_journal_regressions.py",
         "tests/application/test_i3_2_rollback_and_schema_regressions.py",
         "tests/application/test_i3_3_review_regressions.py",

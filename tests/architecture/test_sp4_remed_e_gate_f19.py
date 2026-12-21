@@ -298,6 +298,17 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
         "tests/integration/test_doctor_fix.py::t1",
     ]
     assert len(gate.split_serial(ids)[1]) == 2, "the inventory must really contain serial nodes"
+    # Pin the parallel weights this placement was derived from, so the oracle tests the algorithm, not calibration.
+    def _pin_weights() -> None:
+        for path, weight in (
+            ("tests/integration/test_apply_backup_mode.py", 240_000),
+            ("tests/integration/test_doctor_fix.py", 134_900),
+            ("tests/integration/test_i4_a1_a2_job_lifecycle.py", 123_920),
+            ("tests/integration/test_sp2_5_production_wiring.py", 90_483),
+        ):
+            monkeypatch.setitem(gate._HEAVY_FILE_COST_MS, path, weight)
+
+    _pin_weights()
     buckets = [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)]
     # Wheel files are placed first; the two serial-only files then share the bucket without a parallel peak.
     assert buckets == [
@@ -308,9 +319,11 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
     monkeypatch.setattr(gate, "split_serial", lambda nodes: (list(nodes), []))
     assert [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)] != buckets
     monkeypatch.undo()
+    _pin_weights()
     monkeypatch.setattr(gate, "_estimated_serial_cost_ms", lambda _f, _n: 0)
     assert [gate.partition_files(ids, (i, 2), shards=4) for i in range(2)] != buckets
     monkeypatch.undo()
+    _pin_weights()
 
     # A file with both parallel and serial nodes carries its serial cost too (multi-shard path).
     sp2_5 = "tests/integration/test_sp2_5_production_wiring.py"
@@ -337,7 +350,10 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # both Pythons at its own commit (sum of call times, max 24 800 ms; 19 cases); its gate weight is exactly 1.4x that.
 # Exception: tests/integration/test_sp4_review_host_profile.py and test_sp4_review_host_native_probe.py (split at
 # 17e9713b for shard balance) are measured standalone on both Pythons at that commit (JUnit sum, max rounded up to
-# 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases); each gate weight is exactly 1.4x that.
+# 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases).
+# Exception: tests/integration/test_apply_backup_mode.py and test_apply_backup_mode_part2.py (split 2026-12-21 for the
+# hosted budget) are measured the same way (73 800 ms, 119 cases; 66 300 ms, 169 cases).
+# Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/adapters/test_approval_verifiers.py": (1400, 8, 0, 0),
@@ -433,7 +449,8 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
-    "tests/integration/test_apply_backup_mode.py": (199600, 288, 0, 0),
+    "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
+    "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
     "tests/integration/test_apply_journal_e2e.py": (4600, 3, 0, 0),
     "tests/integration/test_capture_ack_and_crash_matrix.py": (50000, 14, 0, 0),
