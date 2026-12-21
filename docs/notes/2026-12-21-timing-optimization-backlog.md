@@ -1,0 +1,52 @@
+# Timing failures deferred to post-completion optimisation
+
+**Owner decision (2026-12-21):** failures caused by exceeded time are recorded here and optimised after the project is
+basically complete. They are open, not fixed.
+
+What the decision does not change:
+
+- Every limit stays as it is: the 300 s test-job budget, the 100 ms local budget and every per-test deadline.
+- A red gate stays red. This note is not an acceptance of a red run or a permission to merge on one.
+- Only a failure shown to be about time belongs here. A wrong result, or a failure whose cause is unknown, is
+  investigated when it appears.
+
+## Open items
+
+Evidence: PR #4, hosted run 50796551746 attempt 1 at `a9eea262`, unless another run is named.
+
+| ID | Where | Observed | Classification |
+|---|---|---|---|
+| T1 | Windows 3.11, part 0/11 | 300.25 s against 300 s; 26 of 208 tests in the written reports. Its pytest phase took 199 s in run 50767382188; the same part on 3.14 passed in 204 s. | time |
+| T2 | Windows 3.14, part 8/11, `test_sp2_5_production_wiring.py::test_r4_finding1_malformed_host_version_and_resolver_error_fail_closed` | client `deadline exceeded`; the test took 18.6 s, 4.0 s in run 50767382188 | time |
+| T3 | Windows 3.14, part 10/11, `test_kernel_receipts.py::test_commit_cutoff_is_single_terminal_transition` | client `deadline exceeded` | time |
+| T4 | macOS benchmark, 3.14 | direct 1 MiB filter samples: median 45 ms, two of 30 at 167 and 289 ms; wire sample: 33 ms between admission and filter, filter cut 101 ms after the read | time |
+| T5 | macOS benchmark, 3.11, run 50767382188 | wire sample cut 101 ms after the read (admission 62.9 ms) | time |
+| T6 | Windows 3.11, part 7/11, `test_a1_1_lost_lease_ack_wakes_idle_doctor_daemon_and_settles`, run 50767382188 attempt 1 | 5 s wait expired; passed on the rerun | time |
+| T7 | Windows 3.14, part 6/11, `test_sp4_remed_d_m2.py::test_f18_read_ack_positive_control_and_behavior_claim_separation` | `daemon exited uncleanly: [1]` with a 2 s shutdown grace | **not proven** |
+
+T7 is listed so that it is not lost, but it is not classified as time. `serve` returns 1 for a shutdown overrun, for an
+endpoint that was not removed and for a transport that did not finish, and the log does not say which one happened. The
+part was not slower than in the previous run. If it fails again it is investigated as a real defect, not deferred.
+
+## What the measurements show
+
+- T1 to T3: in the red Windows jobs `ruff` and `mypy` were not slower than in run 50767382188, while pytest was up to
+  about 1.5 times slower and single tests 4 to 9 times slower. Other parts of the same run were faster than before. This points to
+  a slow runner; it does not prove it.
+- T2, T3 and T7 passed 4 of 4 local repetitions on 3.14, and the local 3B passed on both Pythons.
+- T4, T5: 2 of the 14 older macOS benchmark reports at hand, from 2026-11-26 to 2026-12-06 and so before the JSON depth
+  check was added (`a3564c14`), were red for the same reason. The benchmark sends one 1 MiB request through the daemon, so
+  one stall is enough to fail it.
+
+## Work for the optimisation phase
+
+Candidates, not decisions. Changing a limit or how something is measured needs the owner's approval first.
+
+1. Log why `serve` returns 1, so that T7 can be classified.
+2. T4, T5: lower the admission and filter cost for a 1 MiB request, or measure several wire samples with a stated rule.
+   The `JSON depth scan` area is at its three-round stop and needs the owner's explicit approval for any further change.
+3. T1: more headroom under 300 s for the slowest Windows parts. Slowest passing gate step in this run: 275 s.
+4. T2, T3, T6: separate the time a test needs to observe an event from the product deadline it checks.
+
+Done means: ten consecutive hosted runs of unchanged code with no failure from T1 to T6, with every limit unchanged or
+changed only by a recorded owner decision. The number ten is a proposal for the owner to confirm.
