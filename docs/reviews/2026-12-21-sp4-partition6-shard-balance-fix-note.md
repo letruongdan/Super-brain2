@@ -75,12 +75,12 @@ other files and runs shards concurrently): from the 392f6c23 junit per-file time
 | 2. Restore, rollback, migration | not applicable | No store touched. |
 | 3. Old binaries, old data | not applicable | No payload or schema change. |
 | 4. Every path to the same invariant | holds | Every partition and shard on both interpreters is checked in the sweep above, and the serial phase too. |
-| 5. Concurrency, shutdown, cutoffs | pending | Shard timeouts and per-test deadlines are unchanged. New weights reshuffle files across partitions and shards, and concurrent contention changes durations, so the margin is claimed only from the fresh 3B receipts. |
+| 5. Concurrency, shutdown, cutoffs | holds | Shard timeouts and per-test deadlines are unchanged, so no cutoff is relaxed. The new weights reshuffle files across partitions and shards, and concurrent contention changes durations. So the 10% margin itself is not claimed here: it waits for the fresh dual-interpreter 3B receipts. |
 | 6. Authority, identity, scope | not applicable | No authority path. |
 | 7. Fail closed at limits | holds | The gate still refuses a job over 300 s. A missing calibration entry for the new file fails the G1 oracle. |
 | 8. What actually left | not applicable | No outbound data. |
 | 9. The world outside the daemon | not applicable | No filesystem or host interaction changed. The moved tests run byte-identical bodies. |
-| 10. Evidence and oracles | fixed here (structure), pending (timing) | Case count preserved (150). Both files pass standalone on 3.11 and 3.14. Architecture suite 400 passed / 4 skipped on both. The budget claim rests only on a fresh 3B run after reseal. |
+| 10. Evidence and oracles | fixed here | Fixed here: the structural split. Case count preserved (150). Both files pass standalone on 3.11 and 3.14. Architecture suite 400 passed / 4 skipped on both. Still open: the timing margin, which rests only on the fresh 3B run of this candidate. |
 | 11. The document agrees with itself | holds | The `gate.py` comment, the calibration comment and this note quote the same numbers. |
 
 ## Verification
@@ -119,7 +119,7 @@ other files and runs shards concurrently): from the 392f6c23 junit per-file time
 | 3. Old binaries, old data | holds | Schema version unchanged; the same `test_lock.py` writes and checks it. |
 | 4. Every path to the same invariant | holds | Both consumers run the same mechanism (`test_lock.py check`): locally with the new digest `d458d4bf…fb31` (passes), and in the CI seal step (`.github/workflows/ci.yml`) with the retained variable, which still names the previous digest `7dbfb432…163e` (fails against this manifest) until the post-3B update. Selector completeness is checked against the old manifest plus the new file. |
 | 5. Concurrency, shutdown, cutoffs | not applicable | No concurrent writer. |
-| 6. Authority, identity, scope | pending (by design) | The digest is approved only when the CI variable names it. That update waits for the 3B pass and is not claimed here. |
+| 6. Authority, identity, scope | holds | The authority record stays external and is not touched here. The CI variable still names `7dbfb432…163e`, so CI refuses this candidate. Changing it to `d458d4bf…fb31` waits for the 3B pass on both interpreters ("Cập nhật khi pass"). |
 | 7. Fail closed at limits | holds | A stale or missing variable makes CI refuse the candidate before any test runs. |
 | 8. What actually left | not applicable | Nothing leaves the machine. Nothing was pushed. |
 | 9. The world outside the daemon | holds | The seal hashes the bytes on disk at seal time, and `check` re-reads them. |
@@ -280,3 +280,28 @@ eleven reasoned lens dispositions.
 | 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
 | 10. Evidence and oracles | fixed here | Each row gives a disposition and a reason. |
 | 11. The document agrees with itself | fixed here | Every response follows the same three-part structure. |
+
+## Codex R4 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r4-review.md`)
+
+### R4-P3: nonconforming lens dispositions
+
+**Invariant:** Every lens row uses only `holds`, `fixed here` or `not applicable`, and open operational gates are kept
+in the reason.
+
+**Sibling sweep:**
+- Three rows are normalised: main table lens 5 (`holds`), main table lens 10 (`fixed here`) and R1-P2 lens 6 (`holds`).
+- Every lens row in all nine tables was scanned with a script. No other value remains.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Documentation only; no state, process or data path changes. |
+| 2. Restore, rollback, migration | not applicable | Documentation only; no state, process or data path changes. |
+| 3. Old binaries, old data | not applicable | Documentation only; no state, process or data path changes. |
+| 4. Every path to the same invariant | fixed here | All 99 lens rows in this note (9 tables) were scanned mechanically. Every disposition is `holds`, `fixed here` or `not applicable`. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | Documentation only; no state, process or data path changes. |
+| 6. Authority, identity, scope | holds | R1-P2 lens 6 keeps the CI digest update open in its reason, and CI still refuses the candidate until then. |
+| 7. Fail closed at limits | holds | Open gates (3B timing, CI update) are kept open in reasons, never reported as met. |
+| 8. What actually left | not applicable | Nothing pushed or sent. |
+| 9. The world outside the daemon | not applicable | Documentation only; no state, process or data path changes. |
+| 10. Evidence and oracles | fixed here | The mechanical scan is the oracle: it fails on any other disposition value. |
+| 11. The document agrees with itself | fixed here | The coverage claims in the R2/R3 responses are now true. |
