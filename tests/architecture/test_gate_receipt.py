@@ -1619,7 +1619,7 @@ def _ci_template(section: str) -> str:
     text = _CI_GATE_JOBS_FILE.read_text(encoding="utf-8")
     sections = re.split(r"^=== (\w+) ===\n", text, flags=re.M)
     found = dict(zip(sections[1::2], sections[2::2], strict=True))
-    assert set(found) == {"worker", "aggregate", "download"}, sorted(found)
+    assert set(found) == {"header", "worker", "aggregate", "download", "windows_m1"}, sorted(found)
     return found[section]
 
 _CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 9), ("macos", "macos-latest", 3))
@@ -1687,18 +1687,38 @@ def test_ci_gate_jobs_equal_the_canonical_contract(os_name: str, runs_on: str, c
         assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", job, lineterm=""))
 
 
+def test_windows_m1_workflow_is_canonical() -> None:
+    """The whole Windows M1 workflow (triggers, permissions, its external SEAL digest, every step) is canonical."""
+    text = (CI_FILE.parent / "windows-m1.yml").read_text(encoding="utf-8")
+    odd = sorted({f"U+{ord(c):04X}" for c in text if not (c == "\n" or " " <= c <= "~")})
+    assert not odd, f"windows-m1.yml must be printable ASCII; found {odd}"
+    expected = _ci_significant(_ci_template("windows_m1"))
+    actual = _ci_significant(text)
+    diff = difflib.unified_diff(expected, actual, "canonical", "windows-m1.yml", lineterm="")
+    assert actual == expected, "\n".join(diff)
+    assert "      SEAL: ${{ vars.SP2_M1_TEST_SEAL_SHA256 }}" in expected
+
+
 def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
     """The whole ``jobs:`` section, from its first line to the end of the file, is the six canonical jobs in order.
 
-    Nothing may precede, follow or sit between them, whatever its key spelling (quoted, commented, flow style).
+    Nothing may precede, follow or sit between them, whatever its key spelling (quoted, commented, flow style), and
+    the header before ``jobs:`` (triggers, workflow env, the external seal digest) equals the canonical header.
     """
     text = CI_FILE.read_text(encoding="utf-8")
     head, sep, body = text.partition("\njobs:\n")
-    odd = sorted({f"U+{ord(c):04X}" for c in body if not (c == "\n" or " " <= c <= "~")})
-    assert not odd, f"the jobs section must be printable ASCII; found {odd}"
+    odd = sorted({f"U+{ord(c):04X}" for c in text if not (c == "\n" or " " <= c <= "~")})
+    assert not odd, f"the workflow must be printable ASCII; found {odd}"
     assert sep and "\njobs:" not in body, "exactly one top-level jobs: section"
     top_level = [line.split(":", 1)[0] for line in head.splitlines() if line and not line.startswith((" ", "#"))]
     assert top_level == ["name", "on", "env"], f"top-level keys before jobs: {top_level}"
+    # The header (triggers, workflow env and the externally supplied seal digest) is canonical too.
+    expected_head = _ci_significant(_ci_template("header"))
+    actual_head = _ci_significant(head)
+    assert actual_head == expected_head, "\n".join(
+        difflib.unified_diff(expected_head, actual_head, "canonical", "header", lineterm="")
+    )
+    assert "  T9_TEST_SEAL_R19_SHA256: ${{ vars.T9_TEST_SEAL_R19_SHA256 }}" in expected_head
     assert all(not line or line.startswith((" ", "#")) for line in body.splitlines()), "jobs: must be the last key"
     expected = [
         line

@@ -899,3 +899,52 @@ reaches the comparison.
 - `pytest tests/architecture`: 411 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
 - CI mutation battery: 38 of 38 caught, and both YAML-comment controls pass.
 - Calibration: 27 negative cases exit 1, and the unmodified inputs reproduce the committed table exactly.
+
+## Codex CI R7 response (`docs/reviews/2026-12-21-sp4-ci-codex-r7-review.md`)
+
+### R7-F1 (P2): the workflow header escaped canonical validation
+
+**Invariant:** Every acceptance workflow is canonical as a whole, including its triggers, its workflow environment and
+the external variable that supplies its seal digest, so no workflow can supply its own expected digest or stop
+running on code changes.
+
+**Sibling sweep:**
+- `ci.yml`: the canonical template file `tests/architecture/ci_gate_jobs.txt` gains a `header` section (everything
+  before `jobs:`). `test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs` now requires the header to equal it,
+  with the same comment-only normalization, and the whole workflow to be printable ASCII.
+- The canonical header holds `T9_TEST_SEAL_R19_SHA256: ${{ vars.T9_TEST_SEAL_R19_SHA256 }}`, and the test asserts
+  that line is present.
+- `windows-m1.yml`, the other acceptance workflow, carries the same defect class: its `SEAL:` anchor was checked
+  only by a regex that also matches comments. The new `test_windows_m1_workflow_is_canonical` pins that whole
+  workflow to a `windows_m1` section of the same template file.
+- The older regex anchors in `test_t9_ci_seal.py` stay as diagnostics.
+- New `ci.yml` mutations, each failing:
+  - a commented seal line plus a literal digest;
+  - a seal taken from another variable;
+  - a `paths` filter on `pull_request`;
+  - restricted `types`;
+  - a dropped push branch;
+  - workflow-level `UV_OFFLINE` or `PYTHONOPTIMIZE`;
+  - a non-breaking space in the header.
+- `windows-m1.yml`: a commented `SEAL` plus a literal, and a `paths` filter, both fail.
+- YAML comments in the header, at the start of `jobs:` and in `strategy`, and in `windows-m1.yml`, all pass.
+
+| Lens | Status | Reason |
+|---|---|---|
+| 1. Crash between two durable steps | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 2. Restore, rollback, migration | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 3. Old binaries, old data | not applicable | Test, CI or documentation change only; no durable state, store, format or outbound data. |
+| 4. Every path to the same invariant | fixed here | Both workflows under `.github/workflows` are now canonical end to end; there is no third workflow. |
+| 5. Concurrency, shutdown, cutoffs | not applicable | No timing change. |
+| 6. Authority, identity, scope | fixed here | The seal digest of each workflow must come from its reviewer-controlled repository variable; a commented or shadowed assignment fails. |
+| 7. Fail closed at limits | fixed here | Any trigger, environment or seal change fails the contract. |
+| 8. What actually left | not applicable | No outbound data. |
+| 9. The world outside the daemon | holds | Both workflows are pure ASCII today, so the new requirement changes nothing for them. |
+| 10. Evidence and oracles | fixed here | All 46 `ci.yml` mutations and 2 `windows-m1.yml` mutations fail; 4 comment controls pass. |
+| 11. The document agrees with itself | fixed here | The template file header names both tests that read it. |
+
+## R7 verification
+
+- `pytest tests/architecture`: 412 passed, 4 skipped on Windows 3.14 and on 3.11; `ruff` clean.
+- CI mutation battery: 46 of 46 caught on `ci.yml` and 2 of 2 on `windows-m1.yml`, and all comment controls pass.
+- Calibration is unchanged since R6.
