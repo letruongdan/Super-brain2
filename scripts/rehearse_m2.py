@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from pathlib import Path
@@ -47,6 +47,15 @@ from scripts._m2_helpers import (
     verify_real_task_artifact,
     verify_repo_baseline_pinned,
     write_client_profile,
+)
+from scripts._m2_killed_session import (
+    FIXTURE_REVIEW_EVENTS,
+    REPORT_CHECK_NAME,
+    REPORT_CHECK_SOURCE,
+    ClaudeFixKillTracker,
+    build_broken_report,
+    build_kill_prompt,
+    project_review_events,
 )
 from superbrain.adapters.harness import (
     AuthorityCommandProbeResult,
@@ -3354,37 +3363,23 @@ def _run_m2_rehearsal_inner(
         # Criterion 5a: Abrupt kill of Harness A mid-task BEFORE any skill write
         # -----------------------------------------------------------------
         kill_meta: dict[str, JsonValue] = {}
-        kill_read_target = (
-            native_task_spec.kill_read_target_rel_path
-            if is_native and native_task_spec is not None
-            else "state.json"
-        )
         if is_native:
-            rx_lbl = native_task_spec.repo_x_label if native_task_spec else "repo-x"
-            kill_desc = json.dumps(f"Inspect {rx_lbl} package metadata")
-            k_run = _run_host_artifact_step(
-                repo_x,
-                "repo_x",
-                None,
-                lambda: run_claude_kill_mid_task(
-                    work_dir=work_dir,
-                    repo_dir=repo_x,
-                    profile_path=prof_claude_x,
-                    python_exe=python_exe,
-                    repo_root=_REPO_ROOT,
-                    claude_env=claude_env,
-                    prompt=(
-                        "Execute these steps in strict order:\n"
-                        f"1. FIRST (before calling `Read` on `{kill_read_target}` or any other tool), call "
-                        "`mcp__superbrain__prepare_task` (`prepare_task`) with schema_version='2.0', "
-                        f"mode='work', description={kill_desc}, "
-                        "idempotency_key='idem-m2-claude-kill-0001'.\n"
-                        f"2. ONLY AFTER `prepare_task` returns its `tool_result`, "
-                        f"call `Read` on `{kill_read_target}` and wait."
-                    ),
-                ),
+            assert native_task_spec is not None
+            kill_meta = _run_native_killed_session(
+                work_dir=work_dir,
+                repo_x=repo_x,
+                task_spec=native_task_spec,
+                truth=cast(Mapping[str, Any], real_task_provenance["repo_x"]),
+                profile_path=prof_claude_x,
+                python_exe=python_exe,
+                claude_env=claude_env,
+                os_=os_,
+                root_identity=(expected_root_identities or {}).get("repo_x"),
+                allowed_modified_rels=(allowed_temp_rels_by_repo or {}).get(repo_x, ()),
+                owned_artifact_digests=owned_artifact_digests if owned_artifact_digests is not None else {},
+                unlink_report=lambda rel: _unlink_pinned_for(repo_x, "repo_x", rel),
+                run_step=lambda rel, fn: _run_host_artifact_step(repo_x, "repo_x", rel, fn),
             )
-            kill_meta = dict(k_run)
             deliv_k, kill_task_id = _wait_for_latest_delivery(
                 store_db, repo_id=ws_x.repo_id, principal_id=cred_claude.principal.principal_id, min_count=2
             )
@@ -3407,7 +3402,11 @@ def _run_m2_rehearsal_inner(
                 killed_abruptly = mcp_k.kill_abruptly()
             if not killed_abruptly:
                 raise RuntimeError("fixture Criterion 5 shim exited before abrupt kill could dispatch")
-            kill_meta = {"killed_mid_task": killed_abruptly, "saw_prepare_before_kill": True}
+            kill_meta = {
+                "killed_mid_task": killed_abruptly,
+                "saw_prepare_before_kill": True,
+                "review_events": cast(JsonValue, list(FIXTURE_REVIEW_EVENTS)),
+            }
 
     kill_result = _execute_killed_session_review(
         data_root=data_root,
@@ -3427,7 +3426,6 @@ def _run_m2_rehearsal_inner(
         kill_meta=kill_meta,
         prof_claude_x=prof_claude_x,
         python_exe=python_exe,
-        kill_read_target_rel_path=kill_read_target,
     )
 
     # Fixture-only alternate fallback control (proving skill_review_pending when O9 unverified)
@@ -3580,6 +3578,8 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
             return False
         if kill_result.get("killed_while_alive") is not True or kill_result.get("saw_prepare_before_kill") is not True:
             return False
+        if kill_result.get("fix_verified_by_driver") is not True:
+            return False
         if raw_sid.startswith("RAW-M2-KILL-"):
             return False
         claude_sid = kill_result.get("claude_session_id")
@@ -3649,6 +3649,145 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
     return False
 
 
+def _run_native_killed_session(
+    *,
+    work_dir: Path,
+    repo_x: Path,
+    task_spec: NativeRealTaskSpec,
+    truth: Mapping[str, Any],
+    profile_path: Path,
+    python_exe: Path,
+    claude_env: Mapping[str, str],
+    os_: Any,
+    root_identity: str | None,
+    allowed_modified_rels: Sequence[str],
+    owned_artifact_digests: dict[tuple[Path, str], str],
+    unlink_report: Callable[[str], None],
+    run_step: Callable[[str, Callable[[], dict[str, Any]]], dict[str, Any]],
+) -> dict[str, JsonValue]:
+    """Leave a broken report, let the real host fix it, kill the host, and check the fix independently."""
+    report_rel = task_spec.artifact_rel_path
+    check_dir = work_dir / "killed-session-check"
+    check_dir.mkdir()
+    check_path = check_dir / REPORT_CHECK_NAME
+    check_path.write_text(REPORT_CHECK_SOURCE, encoding="utf-8")
+    broken = build_broken_report(repo_x, truth)
+    unlink_report(report_rel)
+    _, report_path = _resolve_repo_relative_path(
+        repo_x, report_rel, field_name="artifact_rel_path", os_=os_, expected_root_identity=root_identity
+    )
+    with open(report_path, "xb") as fh:
+        owned_artifact_digests[(repo_x, report_rel)] = digest_bytes(broken)
+        fh.write(broken)
+    tracker = ClaudeFixKillTracker()
+    run = run_step(
+        report_rel,
+        lambda: run_claude_kill_mid_task(
+            work_dir=work_dir,
+            repo_dir=repo_x,
+            profile_path=profile_path,
+            python_exe=python_exe,
+            repo_root=_REPO_ROOT,
+            claude_env=claude_env,
+            prompt=build_kill_prompt(
+                description=f"Repair the {task_spec.repo_x_label} metadata report",
+                report_rel=report_rel,
+                check_command=f'"{python_exe.as_posix()}" "{check_path.as_posix()}" "{report_rel}"',
+                last_read=task_spec.kill_read_target_rel_path,
+            ),
+            timeout_s=240.0,
+            tracker=tracker,
+        ),
+    )
+    fixed = verify_real_task_artifact(
+        repo_x, artifact_rel_path=report_rel, expected_truth=truth, allowed_modified_rels=allowed_modified_rels
+    )
+    _require(fixed["ok"] is True, f"Criterion 5 report was not really fixed before the kill: {fixed}")
+    owned_artifact_digests[(repo_x, report_rel)] = str(fixed["artifact_sha256"])
+    unlink_report(report_rel)
+    events = project_review_events(
+        tracker,
+        redactions=[
+            (str(check_path), REPORT_CHECK_NAME),
+            (str(python_exe), "python"),
+            (str(repo_x), "."),
+            (str(work_dir), "<WORK_DIR>"),
+            (str(Path.home()), "<HOME>"),
+        ],
+    )
+    return {**run, "fix_verified_by_driver": True, "review_events": cast(JsonValue, events)}
+
+
+def _record_killed_session_event(
+    sessions: SessionStore,
+    adapter: ClaudeCodeCaptureAdapter,
+    *,
+    seq: int,
+    review_event: Mapping[str, Any],
+    now: dt.datetime,
+    ws_x: Any,
+    repo_x: Path,
+    session_ref: str,
+    segment_id: str,
+    task_id: str,
+    host_ver: str,
+    c_dig: str,
+) -> str:
+    """Store one event of the killed session and its proof of being sent to the model; return the payload digest."""
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    event_id = f"ev-m2-kill-{new_id()[:8]}-{seq}"
+    adapted = adapter.adapt_hook_event(
+        {
+            "event_id": event_id,
+            "sequence": seq,
+            "event_name": "PostToolUse",
+            "recorded_at": stamp,
+            "cwd": str(repo_x),
+            "payload": review_event["payload"],
+            "channel_kind": "model_io",
+        },
+        context=HarnessCaptureContext(
+            checkout_root=repo_x,
+            repo_id=ws_x.repo_id,
+            checkout_id=ws_x.checkout_id,
+            producer_stream="stream-m2-kill",
+            session_ref=session_ref,
+            host_version=host_ver,
+            expected_config_digest=c_dig,
+        ),
+    )
+    if not isinstance(adapted.record, CaptureEventRecord):
+        raise AssertionError(f"killed-session event {seq} was refused by the capture adapter: {adapted.reason}")
+    record = replace(
+        adapted.record,
+        source_metadata={
+            **adapted.record.source_metadata,
+            "channel_kind": "model_io",
+            "summary_kind": str(review_event["summary_kind"]),
+        },
+    )
+    payload_digest: str = digest_bytes(canonical_json(record.payload))
+    sessions.record_session_event(
+        session_ref=session_ref,
+        repo_id=ws_x.repo_id,
+        checkout_id=ws_x.checkout_id,
+        task_id=task_id,
+        producer_stream="stream-m2-kill",
+        event=record,
+        now=now,
+    )
+    sessions.record_capture_exposure(
+        event_id=event_id,
+        item_ref=event_id,
+        item_digest=payload_digest,
+        segment_id=segment_id,
+        exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
+        completed_model_call_id=str(review_event["model_message"]),
+        recorded_at=now,
+    )
+    return payload_digest
+
+
 def _execute_killed_session_review(
     *,
     data_root: Path,
@@ -3668,7 +3807,6 @@ def _execute_killed_session_review(
     kill_meta: dict[str, JsonValue],
     prof_claude_x: Path,
     python_exe: Path,
-    kill_read_target_rel_path: str = "state.json",
 ) -> dict[str, JsonValue]:
     """Seed unended killed-session capture event, advance clock past idle TTL, and verify daemon review."""
     is_native_kill = kill_meta.get("os_pid") is not None
@@ -3686,6 +3824,15 @@ def _execute_killed_session_review(
             bool(raw_claude_sid) and not raw_claude_sid.startswith("RAW-M2-KILL-"),
             "native killed host stream must provide non-empty live claude_session_id",
         )
+        _require(
+            kill_meta.get("fix_verified_by_driver") is True,
+            "native killed session must leave a report the driver verified as fixed",
+        )
+    review_events = cast(list[Mapping[str, Any]], kill_meta.get("review_events") or [])
+    _require(
+        any(ev["payload"].get("signal") == "error_fixed" for ev in review_events),
+        "killed session must provide the events of a fix observed before the kill",
+    )
     raw_session_id = raw_claude_sid or f"RAW-M2-KILL-{new_id()[:8]}"
     capture_provenance = (
         "live_killed_host_stream_bound_by_driver" if is_native_kill else "fixture_driver_seeded_session"
@@ -3717,85 +3864,24 @@ def _execute_killed_session_review(
             now=clock.now(),
         )
         claude_adapter = ClaudeCodeCaptureAdapter(os_)
-        pre_kill_tools = kill_meta.get("pre_kill_tool_uses")
-        ev_payload: dict[str, JsonValue] = (
-            {
-                "command": f"claude-code mid-task prepare_task pid={kill_meta.get('os_pid')}",
-                "exit_code": 0,
-                "signal": "error_fixed",
-                "detail": (
-                    f"Killed claude.EXE session={raw_session_id} after prepare_task on {kill_read_target_rel_path}, "
-                    f"pre_kill_tools={json.dumps(pre_kill_tools)[:300]}"
-                ),
-            }
-            if is_native_kill
-            else {
-                "command": "python check_x.py",
-                "exit_code": 0,
-                "signal": "error_fixed",
-                "detail": "Fixed atomic state.json write to schema_version=2 mode=strict status=ok",
-            }
-        )
-        adapted = claude_adapter.adapt_hook_event(
-            {
-                "event_id": f"ev-m2-kill-{new_id()[:8]}",
-                "sequence": 1,
-                "event_name": "PostToolUse",
-                "recorded_at": clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "cwd": str(repo_x),
-                "payload": ev_payload,
-                "channel_kind": "model_io",
-            },
-            context=HarnessCaptureContext(
-                checkout_root=repo_x,
-                repo_id=ws_x.repo_id,
-                checkout_id=ws_x.checkout_id,
-                producer_stream="stream-m2-kill",
-                session_ref=sess_k.session_ref,
-                host_version=host_ver,
-                expected_config_digest=c_dig,
-            ),
-        )
-        ev_rec = (
-            adapted.record
-            if isinstance(adapted.record, CaptureEventRecord)
-            else CaptureEventRecord(
-                event_id=f"ev-m2-kill-{new_id()[:8]}",
-                producer_stream="stream-m2-kill",
-                sequence=1,
-                harness_id="claude-code",
-                kind="tool_post",
-                recorded_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                payload=ev_payload,
-                session_ref=sess_k.session_ref,
-                source_metadata={"channel_kind": "model_io", "summary_kind": "command_exit", "host_version": host_ver},
+        event_digests: list[JsonValue] = []
+        for seq, review_event in enumerate(review_events, start=1):
+            event_digests.append(
+                _record_killed_session_event(
+                    sessions,
+                    claude_adapter,
+                    seq=seq,
+                    review_event=review_event,
+                    now=clock.now(),
+                    ws_x=ws_x,
+                    repo_x=repo_x,
+                    session_ref=sess_k.session_ref,
+                    segment_id=seg_k.segment_id,
+                    task_id=kill_task_id,
+                    host_ver=host_ver,
+                    c_dig=c_dig,
+                )
             )
-        )
-        if ev_rec.source_metadata.get("channel_kind") != "model_io" or "summary_kind" not in ev_rec.source_metadata:
-            ev_rec = replace(
-                ev_rec,
-                source_metadata={**ev_rec.source_metadata, "channel_kind": "model_io", "summary_kind": "command_exit"},
-            )
-        ev_bytes = canonical_json(ev_rec.payload)
-        ev_dig = digest_bytes(ev_bytes)
-        sessions.record_session_event(
-            session_ref=sess_k.session_ref,
-            repo_id=ws_x.repo_id,
-            checkout_id=ws_x.checkout_id,
-            task_id=kill_task_id,
-            producer_stream="stream-m2-kill",
-            event=ev_rec,
-            now=clock.now(),
-        )
-        sessions.record_capture_exposure(
-            event_id=ev_rec.event_id,
-            item_ref=ev_rec.event_id,
-            item_digest=ev_dig,
-            segment_id=seg_k.segment_id,
-            exposure_evidence=ExposureEvidence.SENT_TO_RECIPIENT,
-            completed_model_call_id="mc-m2-kill-1",
-            recorded_at=clock.now(),
-        )
         clock.advance(dt.timedelta(seconds=360))
         sess_after, _ckpt = sessions.refresh_session_liveness(
             session_ref=sess_k.session_ref,
@@ -3973,7 +4059,8 @@ def _execute_killed_session_review(
             )
             branch = "skill_review_pending_fallback"
         return {
-            **kill_meta,
+            **{k: v for k, v in kill_meta.items() if k != "review_events"},
+            "review_event_digests": event_digests,
             "task_id": kill_task_id,
             "raw_session_id": raw_session_id,
             "session_ref": expected_session_ref,

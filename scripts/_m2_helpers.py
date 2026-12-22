@@ -19,7 +19,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from superbrain.adapters.harness._profile_binding import build_authorized_profile_binding
 from superbrain.adapters.harness._profile_config_checks import check_env_mapping_against_recipient
@@ -580,6 +580,7 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
     tool_uses: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
     msg = evt.get("message")
+    message_id = msg["id"] if isinstance(msg, dict) and isinstance(msg.get("id"), str) else ""
     if isinstance(msg, dict) and isinstance(msg.get("content"), list):
         for block in msg["content"]:
             if not isinstance(block, dict):
@@ -600,6 +601,7 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
     return {
         "type": evt_type,
         "session_id": session_id,
+        "message_id": message_id,
         "final_result": final_result,
         "tool_uses": tool_uses,
         "tool_results": tool_results,
@@ -890,7 +892,8 @@ def run_claude_mcp_task(
         env=_claude_child_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_s,
         check=False,
     )
@@ -946,6 +949,39 @@ def _killed_by_signal_or_win32(proc: subprocess.Popen[Any], rc: int) -> bool:
     return True
 
 
+
+class KillTracker(Protocol):
+    """Watches a host stream and decides when the driver kills the host."""
+
+    @property
+    def saw_prepare(self) -> bool: ...
+
+    def observe_line(self, raw_line: str) -> bool: ...
+
+
+def _read_until_kill(
+    proc: subprocess.Popen[str], tracker: KillTracker, timed_out: threading.Event, deadline: float
+) -> tuple[list[str], bool, bool, int | None]:
+    """Feed the stream to ``tracker``; kill on its signal. Returns lines, signal seen, killed while alive, exit code."""
+    assert proc.stdout is not None
+    lines: list[str] = []
+    while time.monotonic() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+            continue
+        lines.append(line)
+        if tracker.observe_line(line):
+            if timed_out.is_set() or not _terminate_if_alive(proc):
+                return lines, False, False, None
+            rc_kill = proc.wait(timeout=10)
+            killed = _killed_by_signal_or_win32(proc, rc_kill)
+            return lines, killed, killed, rc_kill
+    return lines, False, False, None
+
+
 def run_claude_kill_mid_task(
     *,
     work_dir: Path,
@@ -956,8 +992,9 @@ def run_claude_kill_mid_task(
     prompt: str,
     claude_env: Mapping[str, str],
     timeout_s: float = 90.0,
+    tracker: KillTracker | None = None,
 ) -> dict[str, Any]:
-    """Start real ``claude.EXE`` with MCP, wait until ``prepare_task`` completes, then kill mid-task."""
+    """Start real ``claude.EXE`` with MCP and kill it mid-task when ``tracker`` says so (default: after prepare)."""
     cmd = _build_claude_mcp_cmd(
         work_dir=work_dir,
         prefix="claude_kill",
@@ -974,35 +1011,30 @@ def run_claude_kill_mid_task(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
-    lines: list[str] = []
-    tracker = ClaudePrepareKillTracker()
-    saw_prepare = False
-    killed_while_alive = False
-    reaped_rc: int | None = None
+    if tracker is None:
+        tracker = ClaudePrepareKillTracker()
     deadline = time.monotonic() + timeout_s
     if proc.stdout is None:
         _terminate_if_alive(proc)
         proc.wait(timeout=10)
         raise RuntimeError("missing stdout pipe on claude.EXE subprocess")
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                break
-            time.sleep(0.05)
-            continue
-        lines.append(line)
-        if tracker.observe_line(line):
-            # Kill abruptly after prepare_task returns, BEFORE skill write or clean session-end event.
-            if _terminate_if_alive(proc):
-                rc_kill = proc.wait(timeout=10)
-                reaped_rc = rc_kill
-                if _killed_by_signal_or_win32(proc, rc_kill):
-                    saw_prepare = True
-                    killed_while_alive = True
-            break
+    # ``readline`` blocks without a limit, so a silent host is ended from here; that never counts as the planned kill.
+    timed_out = threading.Event()
+
+    def _end_silent_host() -> None:
+        timed_out.set()
+        _terminate_if_alive(proc)
+
+    watchdog = threading.Timer(timeout_s, _end_silent_host)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        lines, saw_prepare, killed_while_alive, reaped_rc = _read_until_kill(proc, tracker, timed_out, deadline)
+    finally:
+        watchdog.cancel()
     if not saw_prepare:
         if reaped_rc is None:
             _terminate_if_alive(proc)
@@ -1027,7 +1059,8 @@ def run_claude_kill_mid_task(
         )
         err_results = sum(1 for r in raw_results if r.get("is_error"))
         raise RuntimeError(
-            f"claude.EXE did not complete prepare_task while alive before timeout/exit "
+            f"claude.EXE did not reach the planned kill point while alive before timeout/exit "
+            f"(prepared={tracker.saw_prepare}) "
             f"(rc={rc_fail} events={len(lines)} "
             f"tool_use_count={len(raw_uses)} tool_names={allowed_tool_names} "
             f"unknown_tool_count={unknown_tool_count} "
@@ -1046,7 +1079,7 @@ def run_claude_kill_mid_task(
         "returncode": rc,
         "captured_events_count": len(lines),
         "claude_session_id": claude_session_id,
-        "pre_kill_tool_uses": parsed_stream.get("tool_uses", []),
+        "pre_kill_tool_names": [str(u.get("name")) for u in parsed_stream.get("tool_uses", [])],
     }
 
 
@@ -1092,7 +1125,8 @@ def run_codex_mcp_task(
         cwd=str(repo_dir),
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout_s,
         check=False,
     )
