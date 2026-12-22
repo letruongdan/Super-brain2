@@ -38,8 +38,12 @@ def _is_name(run: str) -> bool:
 
 def is_code_token(token: str) -> bool:
     """Whether every letter or digit run of ``token`` is a name and at least half of them sit in solid names."""
-    runs = _RUN.findall(token)
-    if not all(_is_name(run) for run in runs):
-        return False
-    solid = sum(len(run) for run in runs if len(run) >= _SOLID_RUN_MIN and not run.isdigit())
-    return solid > 0 and 2 * solid >= sum(map(len, runs))
+    solid = total = 0
+    for match in _RUN.finditer(token):
+        run = match.group()
+        if not _is_name(run):
+            return False
+        total += len(run)
+        if len(run) >= _SOLID_RUN_MIN and not run.isdigit():
+            solid += len(run)
+    return solid > 0 and 2 * solid >= total

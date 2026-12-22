@@ -25,6 +25,7 @@ CODE = (
     "docs/superpowers/plans/2026-12-20-sp4-final-closure.md",
     "tests/integration/test_sp4_remed_d_m2.py::test_case_name_long",
     "`print(json.dumps(report,indent=2,sort_keys=True))`",
+    "write.report('/state/report/run/state';fd=1,os[0],cd=1,io=1,-1[0],re[0],z())",  # refused once its path is hidden
     "Path('GUIDE.md').write(json_blob)",  # nearly every character differs: decided by the distinct-count shortcut
 )
 # one part of each is not a plain name: a long number, a long number in a name, an over-long word, mostly short pieces
@@ -97,7 +98,10 @@ def test_code_is_saved_promoted_and_not_reported_by_doctor(code: str) -> None:
         verification="Run the check",
         harness_notes=None,
     )
-    assert KernelPrivacyScanner().scan_bytes(skill_md) == ()
+    assert KernelPrivacyScanner().scan_stored_bytes(skill_md) == ()
+    # text doctor is about to print is not a skill and keeps the old rule (OS paths were always allowed there)
+    if "/state/" not in code and "docs/" not in code and "tests/" not in code:
+        assert KernelPrivacyScanner().scan_bytes(skill_md) == ("privacy_filter_redacted",)
 
 
 @pytest.mark.parametrize("secret", FIXED_SECRETS)
@@ -110,6 +114,7 @@ def test_known_secret_shapes_are_refused_everywhere(secret: str, shape: str) -> 
         _save(resource=text)
     assert privacy_filter_check(PrivacyFilter(), {"resources": {"SKILL.md": text}}, {})[0] > 0
     assert KernelPrivacyScanner().scan_bytes(text.encode()) != ()
+    assert KernelPrivacyScanner().scan_stored_bytes(text.encode()) != ()
 
 
 @pytest.mark.parametrize("name", RANDOM_SECRETS)
@@ -162,3 +167,10 @@ def test_a_refusal_logs_the_field_and_never_the_text(caplog: pytest.LogCaptureFi
         _save(resource=f"Use {secret} here")
     assert "resources" in caplog.text
     assert secret not in caplog.text and "notes.md" not in caplog.text
+
+
+@pytest.mark.parametrize("text", ("api_key=[redacted] here", "an unclosed <private> block"))
+def test_every_refusal_names_its_field(caplog: pytest.LogCaptureFixture, text: str) -> None:
+    with caplog.at_level(logging.WARNING), pytest.raises(BrainError, match="privacy filter rejected"):
+        _save(text)
+    assert caplog.messages == ["privacy filter rejected skill fields: procedure"]

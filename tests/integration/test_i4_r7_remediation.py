@@ -1200,6 +1200,9 @@ class _RecordingPrivacyScanner(PrivacyScannerPort):
         self.calls.append(data)
         return ("canary_rule",) if b"SECRET" in data else ()
 
+    def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
+        return self.scan_bytes(data)
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL + DirEntry.stat race controls")
 @pytest.mark.parametrize("wrap_is_symlink", [False, True])

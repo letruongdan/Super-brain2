@@ -225,6 +225,10 @@ class PrivacyScannerPort(Protocol):
 
     def scan_bytes(self, data: bytes) -> tuple[str, ...]: ...
 
+    def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
+        """Scan a stored blob or log, which may be a skill holding ordinary code."""
+        ...
+
 
 @dataclass(frozen=True)
 class CaptureDoctorProbeResult:

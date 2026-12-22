@@ -76,6 +76,14 @@ def parse_skill_proposal_ref(proposal_id: str) -> tuple[str, int, int] | None:
     return skill_id, ep, rev
 
 
+def _is_clean(privacy: PrivacyFilter, payload: dict[str, JsonValue], fpolicy: FilterPolicy) -> bool:
+    try:
+        safe = privacy.apply(payload, fpolicy)
+    except BrainError:
+        return False
+    return safe.redacted_count == 0 and safe.stripped_keys_count == 0
+
+
 def apply_skill_privacy_op(
     privacy: PrivacyFilter,
     *,
@@ -106,11 +114,9 @@ def apply_skill_privacy_op(
         "capabilities": list(capabilities),
         "resource_names": [r.name for r in resources],
     }
-    safe = privacy.apply(payload, fpolicy)
-    if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
-        kept = safe.value if isinstance(safe.value, dict) else {}
-        fields = ", ".join(name for name in payload if kept.get(name) != payload[name])
-        _LOGGER.warning("privacy filter rejected skill fields: %s", fields)
+    if not _is_clean(privacy, payload, fpolicy):
+        fields = [name for name, value in payload.items() if not _is_clean(privacy, {name: value}, fpolicy)]
+        _LOGGER.warning("privacy filter rejected skill fields: %s", ", ".join(fields) or "total size")
         raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill")
     for res in resources:
         raw = res.decoded_bytes()
@@ -120,8 +126,7 @@ def apply_skill_privacy_op(
             raise BrainError(
                 ErrorCode.INVALID_INPUT, "privacy filter requires valid utf-8 resource content"
             ) from err
-        res_safe = privacy.apply({"resource_name": res.name, "content": text}, fpolicy)
-        if res_safe.redacted_count > 0 or res_safe.stripped_keys_count > 0:
+        if not _is_clean(privacy, {"resource_name": res.name, "content": text}, fpolicy):
             _LOGGER.warning("privacy filter rejected skill fields: resources")
             raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
 
