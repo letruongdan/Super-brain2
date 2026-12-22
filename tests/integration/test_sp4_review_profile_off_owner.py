@@ -25,9 +25,11 @@ from superbrain.composition import daemon_entry
 from superbrain.composition._daemon_review_profile import CheckedReviewProfile, ReviewProfileChecker
 from superbrain.composition._daemon_session import DaemonTestHooks
 from superbrain.core.canonical import canonical_json, digest_bytes
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import DaemonConfig, Ready, Scope, ToolCommand
 from superbrain.core.wire import SCHEMA_VERSION
 from superbrain.ports.skill_review import ReviewHostReceipt
+from superbrain.storage.backup import create_store_backup
 from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime
 from tests.support.inc2_transport import FakeMonotonicClock
@@ -53,6 +55,8 @@ class _Daemon:
     stop: threading.Event
     thread: threading.Thread
     task_id: str
+    restore: Callable[[], None]
+    clock: FakeClock
     exits: list[int] = field(default_factory=list)
 
 
@@ -81,16 +85,19 @@ def _daemon(
             expires_at=clock.now() + dt.timedelta(hours=4), destination=tls_dir,
         )
         tls = create_store_tls(store_id, tls_dir, auth, clock, adapters)
+        backup = create_store_backup(rt.store, adapters, clock.now())
         before_serve(rt.root.root)
     finally:
         rt.close()
 
     box: list[Ready] = []
+    loops: list[Any] = []
     ready_evt, stop = threading.Event(), threading.Event()
     exits: list[int] = []
 
-    def on_ready(ready: Ready, _loop: Any) -> None:
+    def on_ready(ready: Ready, loop: Any) -> None:
         box.append(ready)
+        loops.append(loop)
         ready_evt.set()
 
     thread = threading.Thread(
@@ -107,12 +114,24 @@ def _daemon(
     try:
         assert ready_evt.wait(_WAIT_S), f"daemon did not become ready: exits={exits}"
         client = LoopbackClient(monotonic_ns=mono.monotonic_ns)
-        target = LoopbackTarget(
-            endpoint=box[0].endpoint, expected_store_id=store_id,
-            ca_pem=tls.ca_cert_path.read_text(encoding="utf-8"), leaf_cert_sha256=box[0].leaf_cert_sha256,
-        )
+
+        def restore() -> None:
+            """The daemon's own store restore on its owner thread, from the approved step onwards."""
+
+            def on_owner() -> None:
+                session = loops[0]._session
+                handler = session._operator.service()._restore_handler
+                session.begin_restore_doctor_fence()
+                handler._execute_store_restore(session.rt, backup, clock.now())
+                box[0] = session.ready
+
+            loops[0].run_owner_action(on_owner).result(timeout=_WAIT_S)
 
         def call(tool: str, **arguments: Any) -> dict[str, Any]:
+            target = LoopbackTarget(
+                endpoint=box[0].endpoint, expected_store_id=store_id,
+                ca_pem=tls.ca_cert_path.read_text(encoding="utf-8"), leaf_cert_sha256=box[0].leaf_cert_sha256,
+            )
             scope = Scope(ws.repo_id, ws.checkout_id) if arguments else None
             if arguments:
                 arguments["workspace_id"] = ws.repo_id
@@ -123,7 +142,7 @@ def _daemon(
             )
             return dict(client.call(target, command))
 
-        yield _Daemon(box[0], call, stop, thread, tid, exits)
+        yield _Daemon(box[0], call, stop, thread, tid, restore, clock, exits)
     finally:
         stop.set()
         thread.join(_WAIT_S)
@@ -278,8 +297,65 @@ def test_serving_owner_thread_never_reads_the_host_binary(trusted_tmp: Path, mon
         prepared = daemon.call("prepare_task", mode="work", description="first", idempotency_key="binary-reads-0001")
         assert prepared["ok"] is True, prepared
         assert runner.started_evt.wait(_WAIT_S), "the default profile was not accepted, so nothing was measured"
+        daemon.restore()
+        prepared = daemon.call("prepare_task", mode="work", description="next", idempotency_key="binary-reads-0002")
+        assert prepared["ok"] is True, prepared
     assert probed.is_set() and readers
     assert set(readers) == {"superbrain-review-profile"}
+
+
+def test_a_restore_drops_the_check_that_was_running_and_asks_for_a_new_one(trusted_tmp: Path) -> None:
+    rcpt = load_sample_openrouter_receipt(_NOW)
+    runner = SpyReviewRunner()
+    serving = threading.Event()
+    entered, release = (threading.Event(), threading.Event()), (threading.Event(), threading.Event())
+    checks: list[int] = []
+
+    def resolver(_rt: object) -> Any:
+        if serving.is_set():
+            turn = min(len(checks), 1)
+            checks.append(turn)
+            entered[turn].set()
+            release[turn].wait(_WAIT_S)
+        return rcpt, rcpt.fingerprint
+
+    try:
+        with _daemon(
+            trusted_tmp, rcpt, review_profile_resolver=resolver, review_runner=runner,
+            before_endpoint_publish=lambda _endpoint: serving.set(),
+        ) as daemon:
+            assert entered[0].wait(_WAIT_S)
+            daemon.restore()
+            release[0].set()
+            deadline = time.monotonic() + _WAIT_S
+            while not entered[1].is_set() and time.monotonic() < deadline:
+                daemon.clock.advance(dt.timedelta(seconds=1))
+                daemon.call("get_health")
+                time.sleep(0.02)
+            assert entered[1].is_set(), "the restored daemon never asked for a new check"
+            assert runner.calls == 0, "a profile checked before the restore started a review"
+            release[1].set()
+            assert runner.started_evt.wait(_WAIT_S), "the review never ran after the restore"
+    finally:
+        for event in release:
+            event.set()
+
+
+@pytest.mark.parametrize("error", [BrainError(ErrorCode.IO_ERROR, "secret-path"), OSError("secret-path")])
+def test_a_failing_startup_check_leaves_the_daemon_serving(
+    trusted_tmp: Path, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    def resolver(_rt: object) -> Any:
+        raise error
+
+    runner = SpyReviewRunner()
+    with _daemon(
+        trusted_tmp, load_sample_openrouter_receipt(_NOW), review_profile_resolver=resolver, review_runner=runner
+    ) as daemon:
+        prepared = daemon.call("prepare_task", mode="work", description="n", idempotency_key="startup-error-0001")
+        assert prepared["ok"] is True, prepared
+    assert runner.calls == 0
+    assert "startup review profile check failed" in caplog.text and "secret-path" not in caplog.text
 
 
 class _Checks:
@@ -318,11 +394,27 @@ def test_a_finished_check_is_used_once_and_an_expensive_one_is_not_repeated_at_o
     assert checks.started == 2
 
 
+def test_a_check_that_seems_to_last_hours_does_not_switch_reviews_off() -> None:
+    """A laptop that sleeps during a check makes the check look as long as the sleep."""
+    checks = _Checks()
+    checks.cost = 8 * 3600.0
+    checks.request()
+    assert checks.checker.take() is checks.result
+    checks.now += 299.0
+    checks.request()
+    assert checks.started == 1
+    checks.now += 1.0
+    checks.request()
+    assert checks.started == 2
+
+
 @pytest.mark.parametrize("when", ["while_running", "while_waiting"])
 def test_a_check_from_before_a_restore_or_stop_is_never_used(when: str) -> None:
     checks = _Checks()
+    checks.cost = 6.0
 
     def check() -> CheckedReviewProfile:
+        checks.now += checks.cost
         if when == "while_running":
             checks.checker.discard()
         return checks.result

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 # A task that stays refused keeps asking, so rest this many times as long as the last check ran (about 9 % of a core).
 _REST_FACTOR = 10
+_MAX_REST_S = 300.0  # the measured time is not ours to trust: it includes a laptop's sleep or a virus scan
 
 
 @dataclass(frozen=True)
@@ -43,9 +44,16 @@ def resolve_startup_review_profile(rt: Runtime, clock: Clock, hooks: DaemonTestH
     """Profile for the handoff tools, read once before the daemon serves; reviews are launched only from a check."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return None
-    if hooks.review_profile_resolver is not None:
-        return hooks.review_profile_resolver(rt)
-    return default_review_profile_resolver(rt, now=clock.now(), probe_host_version=False)
+    try:
+        if hooks.review_profile_resolver is not None:
+            return hooks.review_profile_resolver(rt)
+        return default_review_profile_resolver(rt, now=clock.now(), probe_host_version=False)
+    except BrainError as err:
+        code = err.code.value
+    except Exception:  # noqa: BLE001 - reviews are optional: no profile, but the daemon still serves
+        code = "unexpected"
+    _LOGGER.warning("startup review profile check failed (code=%s)", code)
+    return None
 
 
 def check_review_profile(rt: Runtime, clock: Clock, hooks: DaemonTestHooks) -> CheckedReviewProfile:
@@ -103,9 +111,9 @@ class ReviewProfileChecker:
         finished = self._monotonic()
         with self._lock:
             self._running = False
-            self._not_before = finished + _REST_FACTOR * (finished - started)
             if generation != self._generation:
                 return
+            self._not_before = finished + min(_REST_FACTOR * (finished - started), _MAX_REST_S)
             self._result = result
         if result is not None and self._notify_work is not None:
             self._notify_work()
@@ -117,7 +125,8 @@ class ReviewProfileChecker:
             return result
 
     def discard(self) -> None:
-        """A restore or a stop: whatever was checked before it is never used."""
+        """A restore or a stop: whatever was checked before it is never used, nor does it delay the next check."""
         with self._lock:
             self._generation += 1
+            self._not_before = float("-inf")
             self._result = None
