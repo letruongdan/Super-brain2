@@ -33,7 +33,7 @@ Test dùng hạn thời gian thật của sản phẩm phải đặt dữ liệu
 ## 2. Sibling sweep
 
 - Sáu job của `ci.yml` dùng chung một khuôn, nên cùng có bước này; Ubuntu và macOS bỏ qua phần Windows.
-- `gate-windows-aggregate`: có cùng thay đổi, vì benchmark cũng ghi kho dữ liệu. Chưa chạy thử job này.
+- `gate-windows-aggregate`: có cùng thay đổi. Benchmark đặt dữ liệu qua `make_trusted_test_dir` (`scripts/perf_probe.py`), nên cũng chuyển sang `D:`. Trước khi sửa, benchmark Windows 3.11 đã đỏ vì một `COMMIT` chưa xong sau 1,46 giây (lượt 51018997997). Chưa chạy thử job này.
 - `trusted_tmp`, `make_trusted_test_dir`, `inc2_fixture`, `test_kernel_daemon`, `test_restore`, `test_apply_backup_mode`, `scripts/gate.py`: đều đọc `LOCALAPPDATA`, nên đều chuyển theo.
 - `TEMP`, `TMP`, `TMPDIR`: đã nằm trên `D:` từ trước.
 - `windows-m1.yml`: vẫn đặt dữ liệu trên `C:`. Chưa đổi vì nó có niêm phong riêng (`SP2_M1_TEST_SEAL_SHA256`) và chưa gặp hai lỗi này.
@@ -64,4 +64,4 @@ Test dùng hạn thời gian thật của sản phẩm phải đặt dữ liệu
 - 44 job sạch không chứng minh lỗi đã hết hẳn. Gặp lại trên Windows thì mở lại C1 hoặc C6.
 - Lượt 44 job không ghi quyền gốc của từng máy, nên việc có máy kiểu thứ hai trong đó là suy ra từ tỉ lệ 3 trên 18.
 - Chưa chạy `graphify update .` vì container không có lệnh `graphify`.
-- Niêm phong: chờ PR #9 ghép rồi niêm phong lại. Đến lúc đó CI của PR này đỏ ở bước kiểm niêm phong.
+- Đã niêm phong lại sau khi PR #9 ghép (`4e7f6c85`), giữ nguyên danh sách selector; chỉ `ci.yml` và `ci_gate_jobs.txt` khác digest. Giá trị mới của `T9_TEST_SEAL_R19_SHA256` là `sha256:01dea99e352f84b50409023df76c9a1057722638f49f72c002d75a22c84771b8`, chờ chủ dự án duyệt. Đến lúc đó CI của PR này đỏ ở bước kiểm niêm phong.
