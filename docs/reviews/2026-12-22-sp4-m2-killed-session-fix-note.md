@@ -92,6 +92,7 @@ Lens cho phần thêm vào: 1, 2, 3, 6, 9 không đổi. 4: hai chế độ dùn
 - Phán quyết native vẫn từ chối `succeeded_no_candidate`.
 - Lượt đầu trên Windows (`2e2266dc`) trượt một test: đường dẫn chỉ được che phần thư mục người dùng, phần còn lại vẫn mang tên tài khoản, nên bộ lọc riêng tư của sản phẩm bỏ mất sự kiện sửa file. Sản phẩm làm đúng; script giờ thay cả đường dẫn trước khi che. Test đã được sửa để tái hiện lỗi này trên mọi hệ điều hành.
 - Lượt hai trên Windows (`cdea7f45`): 21/21 ca đạt trên Python 3.11 và 3.14, mỗi bản hai lượt; lâu nhất 19454 ms.
+- Sau hai lượt review, trên Windows (`79a16ac7`): 30/30 ca đạt trên Python 3.11 và 3.14, mỗi bản hai lượt; lâu nhất 50263 ms, đo lúc máy chạy chậm hơn bình thường.
 
 ## Giới hạn
 
