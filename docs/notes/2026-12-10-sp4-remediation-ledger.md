@@ -9,7 +9,9 @@
 - **Integration Coordinator:** `coordinator`
 - **Independent Test Author:** `sp4-test-author`
 - **Independent Reviewers:** `sp4-reviewer` (Stage-1 + test-seal custody; pre-remediation `reviewer`) & `sp4-codex` (Stage-2 Codex CLI `codex exec --sandbox read-only`; pre-remediation `codex-reviewer`)
-- **Status:** Remediation complete on `CANDIDATE_SHA = 149250e7`; all `F01`–`F19` `closed`, full Step 5 gates & live M2 passed; submitted on docs-only `FINAL_HEAD` for final SP4-6 dual re-acceptance sign-off.
+- **Status (2026-12-14, historical):** Remediation complete on `CANDIDATE_SHA = 149250e7`; all `F01`–`F19` `closed`, full Step 5 gates & live M2 passed; submitted on docs-only `FINAL_HEAD` for final SP4-6 dual re-acceptance sign-off.
+
+- **2026-12-22:** candidate cuối là `dff0b8cd` trên `main`. Trạng thái hiện tại của `F01`–`F19`, O9, M2 và CI: [hồ sơ ký cuối](2026-12-22-sp4-6-final-signoff.md). Các số liệu `149250e7` bên dưới là lịch sử.
 
 ---
 
@@ -108,7 +110,7 @@ Full 3-part 11-lens fix notes, sibling sweeps, dual-Python run logs, and behavio
 
 > **2026-12-21:** the final Codex review reopened the launch part of `F04`, `F08` and `F09` (S2-01 to S2-05). The owner
 > approved a redesign that replaces the worker's separate launch check. Current behaviour and evidence:
-> `docs/reviews/2026-12-21-sp4-review-launch-redesign-fix-note.md`. Not closed until its independent review.
+> `docs/reviews/2026-12-21-sp4-review-launch-redesign-fix-note.md`. Closed 2026-12-22: the final code review of `5f372f2e` accepted this part.
 - **Note:** [`docs/notes/2026-12-11-sp4-remed-stream-b.md`](2026-12-11-sp4-remed-stream-b.md)
 - **Commits:** `6b354a1b` (merged `15cf3b03`), plus Step 4 `A+B` `prelaunch_gate` wire `71359b22` (merged `1a5b9c77`)
 - **Summary (`F04`–`F10`):**

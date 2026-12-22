@@ -16,29 +16,28 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
-| A. Đóng SP4 | 6 | 0 |
+| A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **49** | **18** |
+| **Tổng** | **45** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
 ## A. Đóng SP4
 
-**Trạng thái SP4 từ 2026-12-22: đã ghép, chưa nghiệm thu.** Chủ dự án quyết định ghép PR #4 (`8a1ee72d`) trước khi xong A1, A3 và A4,
-để bắt đầu SP5 đến SP7. CI vẫn bật. Nên xong A3 trước khi SP5 ghép vào phần dùng chung với SP4.
+**SP4 đã nghiệm thu ngày 2026-12-22 trên `dff0b8cd`.** Chủ dự án đã ký; xem [hồ sơ ký](notes/2026-12-22-sp4-6-final-signoff.md).
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Windows và Ubuntu đạt trên `b27a4791` (Ubuntu 3.14 đạt ở lần chạy lại); macOS bị huỷ vì GitHub không cấp được máy. Còn: một lượt xanh đủ ba hệ điều hành trên `main` | kế hoạch đóng SP4, bước 3C; [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993) |
+| [x] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Đóng 2026-12-22: CI của PR #12 xanh 30/30 trên Windows và Ubuntu. Chủ dự án chấp nhận ký khi macOS chưa có lượt xanh trên `dff0b8cd`; phần macOS chuyển sang E5 ([hồ sơ ký](notes/2026-12-22-sp4-6-final-signoff.md)) | kế hoạch đóng SP4, bước 3C; [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993) |
 | [x] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Xong 2026-12-21: chủ dự án đã tạo token | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
-| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; đã sửa bộ đọc và cách chấm ([ghi chú sửa](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md)), chờ chạy lại O9 rồi M2 | kế hoạch đóng SP4, 1A và 3A |
-| [ ] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Sau A1 và A3 | kế hoạch đóng SP4, bước 4 |
-| [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Đã ghép 2026-12-22 (`8a1ee72d`). Còn: CI trên `main`, báo cáo đóng và bàn giao SP5 | kế hoạch đóng SP4, bước 5 |
+| [x] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Xong 2026-12-22 trên `dff0b8cd`: O9 7/7, M2 đạt cả 5 tiêu chí ([hồ sơ ký](notes/2026-12-22-sp4-6-final-signoff.md)) | kế hoạch đóng SP4, 1A và 3A |
+| [x] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Xong 2026-12-22 ([hồ sơ ký](notes/2026-12-22-sp4-6-final-signoff.md)) | kế hoạch đóng SP4, bước 4 |
+| [x] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Xong 2026-12-22: PR #4 đã ghép (`8a1ee72d`), đã có [báo cáo đóng và bàn giao SP5](reviews/2026-12-22-sp4-final-closure.md) | kế hoạch đóng SP4, bước 5 |
 | [ ] | A6 | Thấp | Đưa vào git các kế hoạch và review SP4 đang chỉ có ở checkout chính (7 file chưa theo dõi); dọn khoảng 300 thư mục artifact CI chưa theo dõi trong worktree SP4 | Chủ dự án duyệt trước khi xoá | `git status` ngày 2026-12-21 |
 | [ ] | A7 | Thấp | Dọn khoảng 1.050 thư mục tạm `sp4_o9_*` (963 MB) do test và probe để lại trong thư mục Temp; sửa để probe tự dọn hết | Chủ dự án duyệt trước khi xoá | đếm ngày 2026-12-21 |
 
@@ -55,7 +54,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | B5 | Vừa | Tách `test_sp4_remed_d_m2.py` (khoảng 170 đến 230 giây một file) | Cần quyết định của chủ dự án | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | B6 | Thấp | Cân nhắc viết lại phần lọc riêng tư bằng Rust (T9-OPEN-W2) | Chỉ khi B2 không đủ; duyệt riêng | sổ SP1 đợt 2, Task 8 |
-| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Đã gặp 2026-12-22: `html_2000_quoted_attrs` mất 0,309 giây so với mốc 0,25 giây, 1 trong 4 lần chạy ([lượt](https://github.com/letruongdan/Super-brain2/actions/runs/51012320106)). Cùng ngày: `test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline` quá hạn 100 ms ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11 (PR #11 và `main` `5f372f2e`), nhưng đạt 60/60 khi chạy riêng. Lời gọi mất 29–43 ms khi máy rảnh và 46–72 ms khi máy bận, nên mốc quá sát khi cả bộ test chạy song song; đã giãn hạn và độ trễ giả cùng tỉ lệ ([ghi chú, mục 6](reviews/2026-12-22-skill-privacy-code-tokens-fix-note.md)). Cần chủ dự án duyệt trước khi nới | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
+| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Đã gặp 2026-12-22: `html_2000_quoted_attrs` mất 0,309 giây so với mốc 0,25 giây, 1 trong 4 lần chạy ([lượt](https://github.com/letruongdan/Super-brain2/actions/runs/51012320106)). Cùng ngày: `test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline` quá hạn 100 ms ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11 (PR #11 và `main` `5f372f2e`), nhưng đạt 60/60 khi chạy riêng. Lời gọi mất 29–43 ms khi máy rảnh và 46–72 ms khi máy bận, nên mốc quá sát khi cả bộ test chạy song song; đã giãn hạn và độ trễ giả cùng tỉ lệ ([ghi chú, mục 6](reviews/2026-12-22-skill-privacy-code-tokens-fix-note.md)). Cùng ngày, trên `main` `dff0b8cd`: `test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_imports_minimal` mất 181 ms so với mốc 100 ms trên Ubuntu 3.14, một lần ([lượt](https://github.com/letruongdan/Super-brain2/actions/runs/51060255845)); cùng cây mã đạt trong CI của PR #12. Cần chủ dự án duyệt trước khi nới | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
 
 ## C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay)
 
@@ -102,7 +101,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | E2 | Vừa | O9 trên Linux: như E1 | Cuối SP6 | như trên |
 | [ ] | E3 | Vừa | Codex CLI làm bộ review: đang `unsupported` vì không tắt được shell | Khi Codex CLI có chế độ không tool | như trên |
 | [ ] | E4 | Vừa | `find_host_executable` bỏ qua thư mục junction trên PATH và tìm bản `codex.exe` thật phía sau. Mã hiện chưa xử lý | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
-| [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12) | Cuối SP6, sau ít nhất 3 lần dùng lại skill thành công | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
+| [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12); gồm lượt CI macOS xanh trên `main` chuyển từ A1 | Cuối SP6, sau ít nhất 3 lần dùng lại skill thành công | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
 | [ ] | E6 | Thấp | Đo thời gian macOS với cách chia phần hiện tại | Có máy macOS chạy đủ | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | đặc tả O3; kế hoạch SP7 |
 | [ ] | E8 | Thấp | Adapter Cursor | Khi Cursor được cài | đặc tả Q4 |
