@@ -25,7 +25,7 @@ Chỉ khi kiểm nội dung skill, một chuỗi bị quy tắc entropy đánh d
 
 4. Dòng chứa chuỗi đó không có một trong các mẩu sau ở bất kỳ đâu, không phân biệt hoa thường: `pass`, `pwd`, `secret`, `token`, `cred`, `key`, `auth`, `bearer`, `cookie`, `mật khẩu`. Danh sách phủ mọi tên trong `sensitive_keys` mặc định. Nó cố ý thô: `sort_keys`, `author` hay "tests passed" cũng làm dòng giữ quy tắc cũ. Đã thử loại trừ các từ vô hại đó, tỉ lệ chặn nhầm chỉ giảm khoảng 2 điểm phần trăm, không đáng thêm ngoại lệ.
 
-Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều kiện 4 không đọc cú pháp gán: trên một dòng có một trong các mẩu trên, kết quả y hệt quy tắc cũ.
+Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều kiện 4 không đọc cú pháp gán: trên một dòng có một trong các mẩu trên, dòng nào quy tắc cũ chặn thì vẫn bị chặn. Nếu tên nằm trong phần đã bị che trước đó (`~/.ssh/id_key ...`), chuỗi còn lại có thể không bị che thêm, nhưng skill vẫn bị loại vì đã có một chỗ bị che.
 
 **Giữ nguyên:** các mẫu bí mật cố định (GitHub, AWS, Slack, Google, OpenAI, JWT, khoá PEM), `password=...`, header đăng nhập, mật khẩu trong URL, khối `<private>` và đường dẫn cấm. Bộ lọc cho sự kiện phiên, bàn giao và dữ liệu gửi cho lượt review cũng không đổi.
 
@@ -50,22 +50,22 @@ Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều ki�
 
 Bảng này là cho dòng **không** có mẩu nào ở điều kiện 4.
 
-Tỉ lệ dòng bị che, quy tắc cũ rồi quy tắc mới, tính trên các dòng không trống: 10,6% / 1,1% (`src`), 12,8% / 1,7% (`scripts`), 24,5% / 4,5% (tài liệu).
+Tỉ lệ dòng bị che, quy tắc cũ rồi quy tắc mới, tính trên các dòng không trống: 10,2% / 1,1% (`src`), 12,8% / 1,7% (`scripts`), 19,8% / 4,9% (tài liệu). Phạm vi đo: mọi file `src/**/*.py`, `scripts/**/*.py` và `docs/**/*.md`; đoạn là 12 dòng liền nhau trong một file. Số do lượt duyệt độc lập đo trên `0f90f9d`.
 
 Skill bị loại khi có một dòng bị che, nên con số theo đoạn 12 dòng sát thực tế hơn:
 
 | Đoạn 12 dòng bị chặn nhầm | `src` | `scripts` | Tài liệu |
 |---|---|---|---|
-| Quy tắc cũ | 55,5% | 60,8% | 67,6% |
-| Nới, chưa có điều kiện 4 | 2,7% | 7,1% | 12,1% |
-| Nới, có điều kiện 4 | 8,1% | 12,4% | 25,7% |
+| Quy tắc cũ | 54,5% | 60,7% | 65,5% |
+| Nới, chưa có điều kiện 4 | 2,5% | 7,1% | 13,2% |
+| Nới, có điều kiện 4 | 8,3% | 12,4% | 26,8% |
 
 Skill dài hơn 12 dòng thì tỉ lệ cao hơn.
 
 ## Rủi ro đã chấp nhận
 
 - **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi cùng dòng có một mẩu ở điều kiện 4. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
-- **Tên và giá trị ở hai dòng khác nhau** (giá trị YAML xuống dòng, lệnh ngắt bằng `\`), và tên không chứa mẩu nào ở điều kiện 4 (`pin`, `otp`, `mã truy cập`) không được điều kiện 4 bảo vệ.
+- **Tên và giá trị ở hai dòng khác nhau** (giá trị YAML xuống dòng, lệnh ngắt bằng `\`), và tên không chứa mẩu nào ở điều kiện 4 (`pin`, `otp`, `DB_PW`, `JWT`, `CONNECTION_STRING`, `mã truy cập`, `mat khau` không dấu), hoặc viết bằng chữ toàn khổ hay chữ kiểu Unicode, không được điều kiện 4 bảo vệ.
 - **Doctor báo thiếu với dữ liệu JSON.** Doctor tách blob hoặc log JSON thành từng chuỗi, và cắt dữ liệu dài thành khối 32 KiB, nên tên và giá trị có thể rời nhau và không bị báo. Đường lưu skill không bị ảnh hưởng.
 - **Số chia nhóm** như số thẻ hoặc số điện thoại trong chuỗi code dài: từ bị chặn thành lọt gần hết. Số liền 9 chữ số trở lên vẫn bị chặn.
 - Khoá dài của các dịch vụ vẫn bị chặn: lượt duyệt độc lập thử hơn mười loại, phần lớn lọt 0%, cao nhất là Hugging Face 1,5% (đo trước khi siết).

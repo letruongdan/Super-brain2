@@ -60,7 +60,7 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 
 `bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. Đã dừng và đưa chủ dự án ba hướng: sửa theo tên biến, chấp nhận rủi ro, bỏ phần nới. Chủ dự án chọn **sửa theo tên biến** (thẻ trả lời 18:36 giờ Việt Nam).
 
-`bộ lọc bí mật cho skill / lens 4: round 4 (area total: 4)`. Lượt duyệt bản sửa đầu (`f68511f`) thấy cơ chế đúng (29.247 ca ngẫu nhiên, không lệch), nhưng `API_KEYS=`, `ACCESS_KEY=`, `MYTOKEN=`, `DB_PASS_PROD=` và `token=limit-...` vẫn lọt. Đã dừng và hỏi lại; chủ dự án chọn **nhận tên rộng hơn** (18:50), thay vì giữ nguyên hoặc bỏ phần nới. Có lỗi mới nữa ở vùng này thì lại dừng và hỏi.
+`bộ lọc bí mật cho skill / lens 4: round 4 (area total: 4)`. Lượt duyệt bản sửa đầu (`f68511f`) thấy cơ chế đúng (29.247 ca ngẫu nhiên, không lệch), nhưng `API_KEYS=`, `ACCESS_KEY=`, `MYTOKEN=`, `DB_PASS_PROD=` và `token=limit-...` vẫn lọt. Đã dừng và hỏi lại; chủ dự án chọn **nhận tên rộng hơn** (18:50), thay vì giữ nguyên hoặc bỏ phần nới. Lượt duyệt độc lập trên `0f90f9d` chấp nhận: 125.138 dòng ngẫu nhiên không lệch, 30.000 văn bản khớp cách tính ranh giới dòng thô. Bốn góp ý nhỏ đều về tài liệu và đã sửa; tên viết bằng chữ toàn khổ được ghi vào rủi ro, không vá. Có lỗi mới nữa ở vùng này thì lại dừng và hỏi.
 
 **Lỗi.** `DB_PASSWORD=RiverStone2026Garden` trước khi nới thì bị chặn, sau khi nới thì được lưu. Mẫu `key=value` cần ranh giới từ ngay trước tên, mà `_` được tính là chữ. Lỗ hổng của mẫu có từ trước, quy tắc entropy từng che nó.
 
