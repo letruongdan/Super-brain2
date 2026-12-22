@@ -11,6 +11,7 @@ on:
     branches:
       - main
       - sp1-increment3
+  workflow_dispatch:
 
 env:
   T9_TEST_SEAL_R19_SHA256: ${{ vars.T9_TEST_SEAL_R19_SHA256 }}
@@ -562,7 +563,7 @@ jobs:
           overwrite: true
 
   gate-macos-worker:
-    if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
+    if: (github.event_name != 'pull_request')
     name: gate-worker (macos-latest, python ${{ matrix.python }}, part ${{ matrix.partition }}/3)
     runs-on: macos-latest
     timeout-minutes: 45
@@ -665,7 +666,7 @@ jobs:
   gate-macos-aggregate:
     name: gate (macos-latest, python ${{ matrix.python }}, aggregate)
     needs: [gate-macos-worker]
-    if: always() && (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
+    if: always() && (github.event_name != 'pull_request')
     runs-on: macos-latest
     timeout-minutes: 15
     env:
