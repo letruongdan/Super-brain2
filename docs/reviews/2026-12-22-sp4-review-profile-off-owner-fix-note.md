@@ -25,7 +25,7 @@ Lần chạy M2 native thứ hai (bản `b27a4791`) hỏng vì `prepare_task` tr
 - Luồng chủ chỉ yêu cầu kiểm tra khi có phiên đã kết thúc đang chờ review, hoặc có job `skill_review` đang xếp hàng. Kết quả dùng cho một lượt (quét rồi chạy job) và bỏ ngay.
 - Sau mỗi lượt, nghỉ gấp 10 lần thời gian lượt đó. Task bị từ chối mãi thì tốn khoảng 9 % một lõi, thay vì liên tục. Cái giá: lượt review kế tiếp có thể đợi khoảng một phút với tệp 311 MB.
 - Hồ sơ cho công cụ handoff (`prepare_task`, `request_improvement`) được kiểm một lần **trước khi daemon công bố endpoint**. Trước đây việc này xảy ra ở lệnh handoff đầu tiên, trên luồng chủ. Restore dùng lại hồ sơ này; biên lai không nằm trong hai kho được restore.
-- Service dùng cho quét và handoff không còn gắn runner chạy được: nó không bao giờ khởi chạy gì.
+- Quét và handoff nhận một runner không gắn hồ sơ: không đọc tệp chạy và từ chối mọi lần khởi chạy. `build_default_skill_review_service` gọi trực tiếp mà không truyền runner thì vẫn gắn hồ sơ như cũ.
 
 Trạng thái mới: số thế hệ, cờ đang chạy, mốc nghỉ và một ô kết quả. Tất cả chỉ ở bộ nhớ, không cái nào cấp quyền.
 
@@ -62,7 +62,7 @@ Luồng chủ của daemon đang phục vụ không bao giờ thực hiện vi�
 | 7. Fail closed | giữ nguyên | Lỗi khi kiểm hoặc chưa có kết quả nghĩa là không nhận, không chạy |
 | 8. Dữ liệu ra ngoài | giữ nguyên | Log chỉ ghi mã tĩnh, không ghi nội dung lỗi |
 | 9. Thế giới ngoài daemon | giữ nguyên | Tệp chạy đổi sau khi kiểm vẫn bị chặn ở lần kiểm trước khi chạy |
-| 10. Bằng chứng | sửa ở đây | Test đi qua daemon thật và đỏ trên mã cũ với `deadline_exceeded`; 10 biến thể phá bản sửa đều bị bắt, bản đối chứng xanh |
+| 10. Bằng chứng | sửa ở đây | Test đi qua daemon thật và đỏ trên mã cũ với `deadline_exceeded`; 11 biến thể phá bản sửa đều bị bắt, bản đối chứng xanh |
 | 11. Tài liệu khớp nhau | sửa ở đây | `docs/deferred-work.md` không có câu nào nói quét chạy hồ sơ trên luồng chủ |
 
 ## Giới hạn cần biết
