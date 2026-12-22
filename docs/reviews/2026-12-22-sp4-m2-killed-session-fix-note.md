@@ -85,6 +85,8 @@ Lens cho phần thêm vào: 1, 2, 3, 6, 9 không đổi. 4: hai chế độ dùn
 
 Đây là lượt thứ hai có điểm chặn ở lens 10. Bản sửa không thêm lớp chặn mới mà thay phép so id bằng phép so đúng nội dung. Reviewer đã tự thử điều kiện `filtered_turn`; phần còn lại của lượt sửa này chưa được review lại.
 
+Đếm vòng theo `.agents/rules/stop-patching-redesign.md`: `M2 tiêu chí 5 / lens 10: round 2 (area total: 2)`, tính từ thiết kế mới mà chủ dự án chọn ngày 2026-12-22. Nếu lượt review hay lượt chạy M2 tới lại tìm ra lỗi ở khu vực này thì dừng và hỏi chủ dự án, không vá tiếp.
+
 ## Kiểm tra
 
 - Host giả thật sự chạy script kiểm tra và sửa file, trên một git checkout thật. Bảy biến thể xấu đều bị từ chối: không thấy trượt trước, kiểm tra trước `prepare_task`, chỉ in mã nguồn script, không sửa, không chạy lại, ghi skill trước, thoát trước khi nhận kết quả.
