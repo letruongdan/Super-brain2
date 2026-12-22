@@ -100,8 +100,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
-    """Replace private paths and secrets deterministically in serialized strings."""
+def replace_literals(text: str, replacements: Sequence[tuple[str, str]]) -> str:
+    """Replace each given string, longest first, in any letter case and with either slash."""
     out = text
     for raw, tag in sorted(replacements, key=lambda item: len(item[0]), reverse=True):
         if not raw:
@@ -116,6 +116,12 @@ def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
             while idx != -1:
                 out = out[:idx] + tag + out[idx + len(raw) :]
                 idx = out.lower().find(low, idx + len(tag))
+    return out
+
+
+def redact_text(text: str, replacements: Sequence[tuple[str, str]]) -> str:
+    """Replace private paths and secrets deterministically in serialized strings."""
+    out = replace_literals(text, replacements)
     for pat, repl in _SECRET_PATTERNS:
         out = pat.sub(repl, out)
     return out

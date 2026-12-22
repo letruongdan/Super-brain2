@@ -354,8 +354,9 @@ def _run_fake_killed_host(
 ) -> tuple[dict[str, Any], Any, Path]:
     from scripts import _m2_killed_session as killed
 
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    # The folder carries the owner id "dan": the product drops any review event that still contains it.
+    repo = tmp_path / "home" / "dan" / "repo"
+    repo.mkdir(parents=True)
     (repo / "uv.lock").write_bytes(b"version = 1\n")
     truth = {"project_name": "p", "requires_python": ">=3.11", "git_head": "a" * 40, "tracked_src_py_count": 1}
     (repo / ".report.json").write_bytes(killed.build_broken_report(repo, truth))
@@ -394,7 +395,7 @@ def test_killed_session_review_gets_the_fix_the_host_really_made(
     assert passed["exit_code"] == 0 and "REPORT CHECK PASSED" in passed["output"]
     assert [p.get("signal") for p in (failed, edit, passed)] == [None, None, "error_fixed"]
     assert [e["model_message"] for e in events] == ["msg_3", "msg_4", "msg_5"], "the message sent after each result"
-    assert str(tmp_path) not in json.dumps(events).replace("\\\\", "\\")
+    assert edit["file"] == "<PATH>" and str(tmp_path) not in json.dumps(events).replace("\\\\", "\\")
 
     prompts: list[str] = []
     original = rehearse_m2._FixtureReviewRunner.run
@@ -500,6 +501,8 @@ def test_killed_session_event_limits_and_driver_check() -> None:
     assert killed._clean("x" * 5000, ()).endswith(" [truncated]")
     cleaned = killed._clean('cat "/c/Users/someone/a.txt" C:\\Users\\someone\\b /home/someone/c D:/work/x', ())
     assert "someone" not in cleaned and "work" not in cleaned
+    assert killed._clean_path("C:\\Users\\First Last\\a.txt", ()) == "<PATH>"
+    assert killed._clean_path("C:\\r\\x\\a.txt", [("C:\\r\\x", ".")]) == ".\\a.txt"
     fail_and_pass = "REPORT CHECK FAILED\nREPORT CHECK PASSED\n"
     tracker = killed.ClaudeFixKillTracker()
     for i in range(killed.MAX_REVIEW_EVENTS + 1):

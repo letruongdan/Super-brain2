@@ -64,6 +64,8 @@ Bằng chứng mà M2 đưa vào review chỉ chứa việc host đã thật s�
 - 18 cách cố ý phá bản sửa đều bị test bắt; bản đối chứng xanh.
 - Phán quyết native vẫn từ chối `succeeded_no_candidate`.
 
+- Lượt đầu trên Windows (`2e2266dc`) trượt một test: đường dẫn chỉ được che phần thư mục người dùng, phần còn lại vẫn mang tên tài khoản, nên bộ lọc riêng tư của sản phẩm bỏ mất sự kiện sửa file. Sản phẩm làm đúng; script giờ thay cả đường dẫn trước khi che. Test đã được sửa để tái hiện lỗi này trên mọi hệ điều hành.
+
 ## Giới hạn
 
 - Kết quả vẫn tuỳ Claude: người review vẫn có thể kết luận không có skill, và khi đó M2 hỏng đúng như tiêu chí đòi.

@@ -3711,8 +3711,6 @@ def _run_native_killed_session(
             (str(check_path), REPORT_CHECK_NAME),
             (str(python_exe), "python"),
             (str(repo_x), "."),
-            (str(work_dir), "<WORK_DIR>"),
-            (str(Path.home()), "<HOME>"),
         ],
     )
     return {**run, "fix_verified_by_driver": True, "review_events": cast(JsonValue, events)}

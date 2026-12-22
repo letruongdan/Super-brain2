@@ -18,6 +18,7 @@ from scripts._m2_helpers import (
     ClaudePrepareKillTracker,
     _extract_claude_stream_event_fields,
     redact_text,
+    replace_literals,
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.jsonvalue import JsonValue
@@ -182,8 +183,15 @@ class ClaudeFixKillTracker:
 
 
 def _clean(text: str, redactions: Sequence[tuple[str, str]]) -> str:
-    out = _ABSOLUTE_PATH.sub("<PATH>", redact_text(text, redactions))
+    # Whole paths go first: the home-folder rule keeps the rest of the path, which can still name the user.
+    out = redact_text(_ABSOLUTE_PATH.sub("<PATH>", replace_literals(text, redactions)), ())
     return out if len(out) <= MAX_EVENT_TEXT else out[:MAX_EVENT_TEXT] + " [truncated]"
+
+
+def _clean_path(path: str, redactions: Sequence[tuple[str, str]]) -> str:
+    """Like ``_clean`` for a field that is one path, so spaces in it cannot leave a part behind."""
+    out = replace_literals(path, redactions)
+    return "<PATH>" if _ABSOLUTE_PATH.match(out) else _clean(out, ())
 
 
 def project_review_events(
@@ -206,7 +214,7 @@ def project_review_events(
             kind = "command_exit"
         elif call.name in ("Edit", "Write") and not call.is_error:
             payload = {
-                "file": _clean(str(call.tool_input.get("file_path", "")), redactions),
+                "file": _clean_path(str(call.tool_input.get("file_path", "")), redactions),
                 "before": _clean(str(call.tool_input.get("old_string", "")), redactions),
                 "after": _clean(str(call.tool_input.get("new_string", call.tool_input.get("content", ""))), redactions),
             }
