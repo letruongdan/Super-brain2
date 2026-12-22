@@ -1,6 +1,6 @@
 # M2 tiêu chí 5: phiên bị ngắt phải thật sự sửa một lỗi (thiết kế ngắn và ghi chú sửa lỗi)
 
-Trạng thái: chưa review độc lập, chưa chạy với Claude và Codex thật. Chủ dự án đã chọn "sửa kịch bản M2, giữ tiêu chí" ngày 2026-12-22. Khu vực M2 đã quá mốc dừng ba vòng, nên bản này đổi cách dựng cảnh thay vì thêm một lớp chặn.
+Trạng thái: đã qua một lượt review độc lập (yêu cầu sửa, xem mục 4), chưa chạy với Claude và Codex thật. Chủ dự án đã chọn "sửa kịch bản M2, giữ tiêu chí" ngày 2026-12-22. Khu vực M2 đã quá mốc dừng ba vòng, nên bản này đổi cách dựng cảnh thay vì thêm một lớp chặn.
 
 ## Lỗi
 
@@ -18,11 +18,11 @@ Lần chạy M2 native thứ ba (`bcf46bce`) qua tiêu chí 1 đến 4 và dừn
 ## Thiết kế
 
 - Script đặt vào bản sao repo X một báo cáo sai đúng một chỗ: mã băm `uv.lock` tính từ văn bản đã cắt khoảng trắng thay vì từ byte gốc. File nằm ở đường dẫn báo cáo mà chủ dự án đã duyệt.
-- Claude gọi `prepare_task`, chạy một script kiểm tra (thấy lỗi), tự tìm nguyên nhân, sửa, rồi chạy lại cho đạt. Lời nhắc chỉ nêu triệu chứng, không nêu cách sửa.
+- Claude gọi `prepare_task`, chạy một script kiểm tra (thấy lỗi), tự tìm nguyên nhân, sửa, rồi chạy lại cho đạt. Lời nhắc chỉ nêu triệu chứng. Script kiểm tra thì có in nguyên nhân (giá trị được tính từ văn bản đã cắt), nên Claude không phải tự đoán ra nó, và người review cũng đọc được dòng đó.
 - Script ngắt Claude khi đã thấy kiểm tra **trượt rồi đạt**, và một tin nhắn sau đó của model cho thấy nó đã nhận kết quả đạt. Nếu Claude ghi skill hay gọi lệnh ghi nào của brain trước đó thì không ngắt theo kế hoạch và lượt chạy hỏng.
 - Sau khi ngắt, script tự đối chiếu báo cáo với git, rồi mới coi là đã sửa. Nó gỡ báo cáo khỏi bản sao như các bước khác.
 - Review nhận đúng các lệnh Bash và sửa file mà model đã nhận kết quả, theo thứ tự, đã bỏ đường dẫn máy. Nhãn `error_fixed` chỉ gắn vào lần kiểm tra đạt sau một lần trượt. Mỗi sự kiện gắn với tin nhắn thật của model đã nhận nó.
-- Bộ đếm giờ dừng Claude nếu nó im lặng quá 240 giây. Trước đây việc đọc luồng không có hạn.
+- Cả phiên có tối đa 240 giây, kể cả khi Claude vẫn đang làm việc. Hết giờ thì cả cây tiến trình bị dừng và lượt chạy hỏng. Trước đây việc đọc luồng không có hạn.
 
 **Không đổi:** tiêu chí 5, mã sản phẩm trong `src/`, lời nhắc cho người review, phạm vi quyền và nơi nhận dữ liệu.
 
@@ -58,10 +58,25 @@ Bằng chứng mà M2 đưa vào review chỉ chứa việc host đã thật s�
 | 10. Bằng chứng | fixed here: xem dưới |
 | 11. Tài liệu khớp nhau | holds: đặc tả mục 19 không đổi |
 
+## 4. Trả lời review độc lập (`cb4ca084`)
+
+| Điểm | Invariant | Đã sửa và đã rà chỗ tương tự |
+| --- | --- | --- |
+| 1 (chặn). Bản nháp soạn từ một phần sự kiện vẫn đạt | Bằng chứng được tính vào phán quyết phải là bằng chứng người review đã nhận | Script đọc lại bằng chứng mà sản phẩm lưu cùng bản nháp và đòi đủ **mọi** sự kiện; phán quyết đòi `verified_events_reviewed`. Mã chủ sở hữu `dan` trùng với từ thường ("guidance") nên đổi thành `m2-rehearsal-owner` ở mọi chỗ. Vượt 32 KiB thì sản phẩm không gửi và không có bản nháp. Nhánh `skill_review_pending` không gửi gì nên không đòi |
+| 2 (chặn). Dòng do client tự in được tính là model đã nhận | Chỉ tin nhắn của chính cuộc hội thoại model đó mới chứng minh đã nhận | Bỏ qua model `<synthetic>`, trường `error`, dòng của subagent và tin nhắn thiếu tên model. Riêng lệnh ghi brain vẫn tính từ mọi nguồn |
+| 3. Hạn giờ không chặn được việc đọc | Mọi lối ra đều kết thúc cả cây tiến trình trong hạn | Luồng riêng đọc ống, nên không cần bộ đếm giờ. Host chạy trong Job Object (Windows) hoặc phiên riêng (POSIX), và luôn bị kết thúc trong `finally`, kể cả khi có lỗi hay Ctrl-C. `stderr` không ai đọc nên bỏ, tránh treo khi đầy ống |
+| 4. Dữ liệu riêng lọt vào sự kiện | Mọi bản gửi ra dùng cùng một bộ che | Thêm UNC, `/c/...`, chữ thường, đường dẫn có dấu cách trong ngoặc, tên tài khoản, email, token đang dùng, `ghp_`, `TÊN_TOKEN=...`. **Còn lại:** đường dẫn có dấu cách không nằm trong ngoặc chỉ bị che tới dấu cách |
+| 5. Che làm hỏng bằng chứng | Che phải giữ lại sự kiện mà nhãn dựa vào | Chữ cái ổ đĩa phải đứng riêng; văn bản dài giữ cả đầu lẫn cuối; nếu kết quả kiểm tra bị mất sau khi che thì dừng |
+| 6. Tài liệu lệch mã | Tài liệu mô tả đúng mã | Sửa ở trên: hạn 240 giây, và chỗ script in nguyên nhân |
+| 7 (ghi chú). Thứ tự theo lời gọi | Đạt phải đến sau khi model đã thấy trượt | Lần kiểm tra đạt phải được gọi sau khi model nhận kết quả trượt; một lệnh in cả hai kết quả không được tính |
+| 8 (ghi chú). Báo cáo có thể bị để lại khi tiêu chí 5 hỏng | Không xoá file không chắc là của mình | Giữ nguyên, đã nêu ở lens 1 |
+
+Lens cho phần thêm vào: 1, 2, 3, 6, 9 không đổi. 4: hai chế độ dùng chung bước đối chiếu bằng chứng. 5: có test cho tiến trình con giữ ống, cho cả cây bị dừng và cho Ctrl-C. 7: thiếu bằng chứng thì hỏng. 8: xem điểm 4. 10: xem dưới. 11: xem điểm 6.
+
 ## Kiểm tra
 
 - Host giả thật sự chạy script kiểm tra và sửa file, trên một git checkout thật. Bảy biến thể xấu đều bị từ chối: không thấy trượt trước, kiểm tra trước `prepare_task`, chỉ in mã nguồn script, không sửa, không chạy lại, ghi skill trước, thoát trước khi nhận kết quả.
-- 18 cách cố ý phá bản sửa đều bị test bắt; bản đối chứng xanh.
+- Sau review: 32 cách cố ý phá, đều bị test bắt; bản đối chứng xanh. Con số này chỉ nói về 32 chỗ đó.
 - Phán quyết native vẫn từ chối `succeeded_no_candidate`.
 - Lượt đầu trên Windows (`2e2266dc`) trượt một test: đường dẫn chỉ được che phần thư mục người dùng, phần còn lại vẫn mang tên tài khoản, nên bộ lọc riêng tư của sản phẩm bỏ mất sự kiện sửa file. Sản phẩm làm đúng; script giờ thay cả đường dẫn trước khi che. Test đã được sửa để tái hiện lỗi này trên mọi hệ điều hành.
 - Lượt hai trên Windows (`cdea7f45`): 21/21 ca đạt trên Python 3.11 và 3.14, mỗi bản hai lượt; lâu nhất 19454 ms.

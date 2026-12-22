@@ -113,6 +113,7 @@ from superbrain.ports.skill_review import (
     ReviewRunRequest,
     ReviewRunResult,
 )
+from superbrain.storage.cas import blob_path
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.sessions import SessionStore
 from tests.support.clock import FakeClock
@@ -121,6 +122,9 @@ from tests.support.inc2_transport import FakeMonotonicClock, register_workspace_
 from tests.support.kernel_auth import make_bootstrap_auth, seed_principal_and_credential, seed_repo_grant
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+# The product drops any review event whose text contains the owner id, so it must not occur in ordinary output
+# (the earlier ``dan`` is part of "guidance").
+_OWNER_ID = "m2-rehearsal-owner"
 _CLAIM_SCOPE = (
     "This M2 receipt proves only the specific observed runs recorded herein; "
     "it does not establish general skill utility or broader generalization."
@@ -2018,7 +2022,7 @@ def _verify_criterion4_vu_invocation_and_receipts(
         expected_principal_id=principal_id,
         expected_skill_ref=s_var_ref,
         expected_resource_digests=exp_vu_res,
-        expected_owner_id="dan",
+        expected_owner_id=_OWNER_ID,
     )
     _require(vu_ok, f"Criterion 4 variant ReadAck failed: {vu_errs}")
     return vu_ok, vu_errs
@@ -2297,7 +2301,7 @@ def _run_m2_rehearsal_inner(
     _require(c_dig is not None and x_dig is not None, "missing harness config digest on repo_x")
     assert c_dig is not None and x_dig is not None
 
-    ssh_key = generate_ssh_operator_key(ssh_dir, "dan", os_)
+    ssh_key = generate_ssh_operator_key(ssh_dir, _OWNER_ID, os_)
 
     # Build O9 review context
     eff_native_builds: frozenset[str] = frozenset()
@@ -2361,13 +2365,13 @@ def _run_m2_rehearsal_inner(
     rt = open_kernel_job_runtime(data_root, os_, role=f"m2-{mode}")
     try:
         cred_claude = seed_principal_and_credential(
-            rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m2-win"
+            rt.policy, owner_id=_OWNER_ID, harness_id="claude-code", machine_id="m2-win"
         )
         cred_codex = seed_principal_and_credential(
-            rt.policy, owner_id="dan", harness_id="codex", machine_id="m2-win"
+            rt.policy, owner_id=_OWNER_ID, harness_id="codex", machine_id="m2-win"
         )
         cred_cli = seed_principal_and_credential(
-            rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m2-win"
+            rt.policy, owner_id=_OWNER_ID, harness_id=CLI_HARNESS_ID, machine_id="m2-win"
         )
         ws_x = register_workspace_direct(
             rt, clock, cred_claude.principal,
@@ -2383,7 +2387,7 @@ def _run_m2_rehearsal_inner(
         )
         for ws in (ws_x, ws_y):
             seed_repo_grant(
-                rt.policy, principal_id=cred_codex.principal.principal_id, repo_id=ws.repo_id, owner_id="dan"
+                rt.policy, principal_id=cred_codex.principal.principal_id, repo_id=ws.repo_id, owner_id=_OWNER_ID
             )
             rt.policy.set_repo_policy(
                 ws.repo_id,
@@ -2393,7 +2397,7 @@ def _run_m2_rehearsal_inner(
                 post_session_review_enabled=True,
             )
             rt.policy.set_skill_review_quota_config(
-                owner_id="dan", repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
+                owner_id=_OWNER_ID, repo_id=ws.repo_id, enabled=True, max_reviews_per_day=20
             )
         signer_rec = rt.policy.enroll_first_signer(ssh_key.enrollment)
 
@@ -2441,7 +2445,7 @@ def _run_m2_rehearsal_inner(
             tls_dir,
             make_bootstrap_auth(
                 store_id=store_id,
-                owner_id="dan",
+                owner_id=_OWNER_ID,
                 action="provision_tls",
                 subject_id=store_id,
                 trust_generation=1,
@@ -2662,7 +2666,7 @@ def _run_m2_rehearsal_inner(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_x_ref,
                 expected_resource_digests=exp_x_res,
-                expected_owner_id="dan",
+                expected_owner_id=_OWNER_ID,
             )
             bx_ack_raw = cast(dict[str, Any] | None, bx_ev.get("read_ack"))
             bx_ack_json: JsonValue = (
@@ -2716,7 +2720,7 @@ def _run_m2_rehearsal_inner(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_x_ref,
                 expected_resource_digests=exp_x_res,
-                expected_owner_id="dan",
+                expected_owner_id=_OWNER_ID,
             )
             bx_ack_raw = cast(dict[str, Any] | None, bx_ev.get("read_ack"))
             bx_ack_json = (
@@ -2810,7 +2814,7 @@ def _run_m2_rehearsal_inner(
         manifest = CanonicalPromotionManifest(
             schema_version=1,
             store_id=store_id,
-            owner_id="dan",
+            owner_id=_OWNER_ID,
             source_repo_id=ws_x.repo_id,
             target_scope=SkillScope.OWNER,
             items=(
@@ -2826,7 +2830,7 @@ def _run_m2_rehearsal_inner(
         prop_ref = f"skill_promote.batch.{manifest.manifest_digest()}"
         man_payload: dict[str, JsonValue] = {
             "schema_version": 1,
-            "owner_id": "dan",
+            "owner_id": _OWNER_ID,
             "source_repo_id": ws_x.repo_id,
             "target_scope": "owner",
             "items": [
@@ -2924,7 +2928,7 @@ def _run_m2_rehearsal_inner(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_owner_ref,
                 expected_resource_digests=exp_y_res,
-                expected_owner_id="dan",
+                expected_owner_id=_OWNER_ID,
             )
             by_ack_raw = cast(dict[str, Any] | None, by_ev.get("read_ack"))
             levels_y: dict[str, JsonValue] = {
@@ -2988,7 +2992,7 @@ def _run_m2_rehearsal_inner(
                 expected_principal_id=cred_codex.principal.principal_id,
                 expected_skill_ref=s_owner_ref,
                 expected_resource_digests=exp_y_res,
-                expected_owner_id="dan",
+                expected_owner_id=_OWNER_ID,
             )
             by_ack_raw = cast(dict[str, Any] | None, by_ev.get("read_ack"))
             levels_y = {
@@ -3608,6 +3612,7 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
             and bool(r_job)
             and kill_result.get("verified_revision_linked") is True
             and kill_result.get("verified_episode_linked") is True
+            and kill_result.get("verified_events_reviewed") is True
         )
     if branch == "skill_review_pending_fallback":
         codes = kill_result.get("degraded_codes")
@@ -3647,6 +3652,11 @@ def evaluate_m2_criterion5_result(kill_result: Mapping[str, JsonValue], *, is_na
                 return False
         return w_status in (None, "cancelled")
     return False
+
+
+def _local_account_names() -> tuple[str, ...]:
+    """Names that identify this machine's user in command output such as ``ls -l``."""
+    return tuple({n for n in (Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", "")) if n})
 
 
 def _run_native_killed_session(
@@ -3711,7 +3721,9 @@ def _run_native_killed_session(
             (str(check_path), REPORT_CHECK_NAME),
             (str(python_exe), "python"),
             (str(repo_x), "."),
+            *((claude_env[k], "<API_TOKEN>") for k in CLAUDE_TOKEN_KEYS if claude_env.get(k)),
         ],
+        names=_local_account_names(),
     )
     return {**run, "fix_verified_by_driver": True, "review_events": cast(JsonValue, events)}
 
@@ -3730,8 +3742,8 @@ def _record_killed_session_event(
     task_id: str,
     host_ver: str,
     c_dig: str,
-) -> str:
-    """Store one event of the killed session and its proof of being sent to the model; return the payload digest."""
+) -> tuple[str, str]:
+    """Store one event of the killed session and its proof of being sent to the model; return its id and digest."""
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     event_id = f"ev-m2-kill-{new_id()[:8]}-{seq}"
     adapted = adapter.adapt_hook_event(
@@ -3783,7 +3795,25 @@ def _record_killed_session_event(
         completed_model_call_id=str(review_event["model_message"]),
         recorded_at=now,
     )
-    return payload_digest
+    return event_id, payload_digest
+
+
+def _reviewed_event_ids(store_db: Path, cas_dir: Path, *, task_id: str, session_ref: str) -> set[str]:
+    """Ids of the captured events the reviewer was sent, from the evidence the product saved with the draft."""
+    with contextlib.closing(sqlite3.connect(store_db)) as conn:
+        rows = conn.execute(
+            "SELECT ev.digest FROM episode_evidence AS ev JOIN episodes AS ep ON ep.episode_id = ev.episode_id "
+            "WHERE ep.task_id = ? AND ep.session_ref = ? AND ep.principal_id = 'system:worker:skill-review'",
+            (task_id, session_ref),
+        ).fetchall()
+    ids: set[str] = set()
+    for (digest,) in rows:
+        raw = blob_path(cas_dir, str(digest)).read_bytes()
+        _require(digest_bytes(raw) == digest, "killed-session review evidence does not match its digest")
+        doc = json.loads(raw)
+        if doc.get("kind") == "skill_review_provenance":
+            ids.add(str(doc["source_ref"]["id"]))
+    return ids
 
 
 def _execute_killed_session_review(
@@ -3862,9 +3892,9 @@ def _execute_killed_session_review(
             now=clock.now(),
         )
         claude_adapter = ClaudeCodeCaptureAdapter(os_)
-        event_digests: list[JsonValue] = []
+        recorded: list[tuple[str, str]] = []
         for seq, review_event in enumerate(review_events, start=1):
-            event_digests.append(
+            recorded.append(
                 _record_killed_session_event(
                     sessions,
                     claude_adapter,
@@ -4001,6 +4031,7 @@ def _execute_killed_session_review(
         fallback_window_digest: str | None = None
         verified_revision_linked = False
         verified_episode_linked = False
+        verified_events_reviewed = False
         r_jid: str | None
         r_status: str | None
         r_reason: str | None
@@ -4036,6 +4067,16 @@ def _execute_killed_session_review(
                 )
                 verified_revision_linked = True
                 verified_episode_linked = True
+                # The product drops an event that carries an internal id; a draft from the rest proves nothing.
+                sent_ids = _reviewed_event_ids(
+                    store_db, DataRoot.at(data_root).cas_dir, task_id=kill_task_id, session_ref=expected_session_ref
+                )
+                missing = [seq for seq, (event_id, _d) in enumerate(recorded, start=1) if event_id not in sent_ids]
+                _require(
+                    not missing,
+                    f"Criterion 5 reviewer was not sent events {missing} of {len(recorded)} of the killed session",
+                )
+                verified_events_reviewed = True
                 branch = "post_session_review_draft" if r_status == "succeeded_draft" else "post_session_review_patch"
             elif r_status == "cancelled":
                 fallback_codes, fallback_seam, fallback_window_digest = _verify_pending_fallback_seam(
@@ -4058,7 +4099,7 @@ def _execute_killed_session_review(
             branch = "skill_review_pending_fallback"
         return {
             **{k: v for k, v in kill_meta.items() if k != "review_events"},
-            "review_event_digests": event_digests,
+            "review_event_digests": [digest for _event_id, digest in recorded],
             "task_id": kill_task_id,
             "raw_session_id": raw_session_id,
             "session_ref": expected_session_ref,
@@ -4072,6 +4113,7 @@ def _execute_killed_session_review(
             "result_skill_id": r_skill_id,
             "verified_revision_linked": verified_revision_linked,
             "verified_episode_linked": verified_episode_linked,
+            "verified_events_reviewed": verified_events_reviewed,
             "branch_taken": branch,
             "degraded_codes": fallback_codes,
             "skill_review_seam": fallback_seam,
@@ -4094,7 +4136,9 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
 
     rt = open_kernel_job_runtime(data_root, os_, role="m2-fb-ctrl")
     try:
-        cred = seed_principal_and_credential(rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m2-fb")
+        cred = seed_principal_and_credential(
+            rt.policy, owner_id=_OWNER_ID, harness_id="claude-code", machine_id="m2-fb"
+        )
         ws_z = register_workspace_direct(
             rt, clock, cred.principal, alias="repo-z", checkout_dir=repo_z,
             remote="https://github.example/dan/m2-repo-z.git",
@@ -4118,7 +4162,7 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             post_session_review_enabled=False,
         )
         rt.policy.set_skill_review_quota_config(
-            owner_id="dan", repo_id=ws_z.repo_id, enabled=True, max_reviews_per_day=20
+            owner_id=_OWNER_ID, repo_id=ws_z.repo_id, enabled=True, max_reviews_per_day=20
         )
         rt.store.reconcile_policy()
         rcpt_unver = _make_fixture_driver_o9_receipt(
@@ -4202,7 +4246,7 @@ def _run_fixture_pending_fallback_control(work_dir: Path, *, python_exe: Path) -
             tls_dir,
             make_bootstrap_auth(
                 store_id=rt.store.store_id,
-                owner_id="dan",
+                owner_id=_OWNER_ID,
                 action="provision_tls",
                 subject_id=rt.store.store_id,
                 trust_generation=1,

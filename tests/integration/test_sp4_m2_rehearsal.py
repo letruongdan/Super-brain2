@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -298,7 +299,7 @@ def test_m2_claude_tasks_run_only_on_the_verified_account(
 
 
 _FAKE_KILLED_HOST = r'''
-import json, subprocess, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 mode, check, report = sys.argv[1:4]
 count = 0
@@ -307,7 +308,7 @@ def emit(event):
 def say(*blocks):
     global count
     count += 1
-    emit({"type": "assistant", "message": {"id": f"msg_{count}", "content": list(blocks)}})
+    emit({"type": "assistant", "message": {"id": f"msg_{count}", "model": "claude-test", "content": list(blocks)}})
 def tool(use_id, name, tool_input, text, is_error=False):
     say({"type": "tool_use", "id": use_id, "name": name, "input": tool_input})
     result = {"type": "tool_result", "tool_use_id": use_id, "is_error": is_error,
@@ -315,6 +316,7 @@ def tool(use_id, name, tool_input, text, is_error=False):
     emit({"type": "user", "message": {"content": [result]}})
 def run_check(use_id):
     done = subprocess.run([sys.executable, check, report], capture_output=True, text=True)
+    done.stdout = os.environ.get("M2_FAKE_NOTE", "") + done.stdout
     text = done.stdout if done.returncode == 0 else f"Exit code {done.returncode}\n{done.stdout}"
     tool(use_id, "Bash", {"command": f'"{sys.executable}" "{check}" "{report}"'}, text, done.returncode != 0)
 def fix():
@@ -328,6 +330,11 @@ def fix():
                            "new_string": data["uv_lock_sha256"]}, "ok")
 if mode == "silent":
     time.sleep(60)
+if mode in ("child_keeps_pipe", "child_then_fixes"):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"])
+    Path("child.pid").write_text(str(child.pid), encoding="utf-8")
+if mode == "child_keeps_pipe":
+    sys.exit(0)
 if mode == "check_before_prepare":
     run_check("t-early")
 tool("t-prep", "mcp__superbrain__prepare_task", {}, json.dumps({"ok": True, "data": {"delivery_id": "d-1"}}))
@@ -343,8 +350,12 @@ if mode != "no_second_check":
     run_check("t-pass")
 if mode == "exits_after_check":
     sys.exit(0)
+if mode == "api_error_after_check":
+    emit({"type": "assistant", "error": "server_error", "message": {
+        "id": "local", "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529"}]}})
+    time.sleep(60)
 say({"type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "uv.lock"}})
-if mode == "fixes":
+if mode in ("fixes", "child_then_fixes"):
     time.sleep(60)
 '''
 
@@ -354,7 +365,7 @@ def _run_fake_killed_host(
 ) -> tuple[dict[str, Any], Any, Path]:
     from scripts import _m2_killed_session as killed
 
-    # The folder carries the owner id "dan": the product drops any review event that still contains it.
+    # The folder names a local user, whose name must not reach the review.
     repo = tmp_path / "home" / "dan" / "repo"
     repo.mkdir(parents=True)
     (repo / "uv.lock").write_bytes(b"version = 1\n")
@@ -383,6 +394,7 @@ def test_killed_session_review_gets_the_fix_the_host_really_made(
     from scripts import _m2_killed_session as killed
     from scripts import rehearse_m2
 
+    monkeypatch.setenv("M2_FAKE_NOTE", "guidance\n")  # ordinary words must not cost the reviewer an event
     run, tracker, check = _run_fake_killed_host(tmp_path, monkeypatch, "fixes")
     assert run["killed_while_alive"] is True and run["claude_session_id"] == "sid-live"
     events = killed.project_review_events(
@@ -447,7 +459,8 @@ def test_native_killed_session_step_on_a_real_checkout(tmp_path: Path, monkeypat
         return cast(dict[str, Any], rehearse_m2._run_native_killed_session(
             work_dir=work, repo_x=repo, truth=truth, profile_path=tmp_path / "p.json", python_exe=Path(sys.executable),
             task_spec=m2_helpers.NativeRealTaskSpec(repo, tmp_path / "y", artifact_rel_path=".report.json"),
-            claude_env={}, os_=None, root_identity=None, allowed_modified_rels=(), owned_artifact_digests=owned,
+            claude_env={"CLAUDE_CODE_OAUTH_TOKEN": "live-token-value"}, os_=None, root_identity=None,
+            allowed_modified_rels=(), owned_artifact_digests=owned,
             unlink_report=lambda rel: rehearse_m2._unlink_pinned_repo_artifact(
                 repo, artifact_rel_path=rel, os_=None, expected_digest=owned.pop((repo, rel), None),
                 enforce_ownership=True,
@@ -455,12 +468,27 @@ def test_native_killed_session_step_on_a_real_checkout(tmp_path: Path, monkeypat
             run_step=lambda _rel, fn: fn(),
         ))
 
+    monkeypatch.setenv("M2_FAKE_NOTE", "live-token-value\n")
     monkeypatch.setattr(m2_helpers, "_build_claude_mcp_cmd", fake_cmd("fixes"))
     meta = step()
     assert meta["fix_verified_by_driver"] is True and len(meta["review_events"]) == 3
+    assert seen["prompt"].count(".report.json") >= 3 and "then `Read` on `.report.json`" in seen["prompt"]
     assert "trimmed" not in seen["prompt"] and "raw bytes" not in seen["prompt"], "the prompt must not give the fix"
     status = subprocess.run([*git, "status", "--porcelain"], cwd=repo, check=True, capture_output=True, text=True)
     assert status.stdout == "" and owned == {}
+
+    sent = json.dumps(meta["review_events"])
+    assert "live-token-value" not in sent and "<API_TOKEN>" in sent
+    assert str(repo) not in sent and "m2_report_check.py" in sent
+
+    # A report that is already there and is not ours is never overwritten.
+    (work / "killed-session-check" / "m2_report_check.py").unlink()
+    (work / "killed-session-check").rmdir()
+    (repo / ".report.json").write_bytes(b"theirs")
+    with pytest.raises(m2_helpers.NativeTaskSpecError, match="unowned file"):
+        step()
+    assert (repo / ".report.json").read_bytes() == b"theirs" and owned == {}
+    (repo / ".report.json").unlink()
 
     # A host that also changes a tracked file did not do the approved task.
     (repo / "src" / "a.py").write_bytes(b"A = 2\n")
@@ -493,20 +521,120 @@ def test_killed_session_silent_host_ends_at_the_time_limit(tmp_path: Path, monke
     assert time.monotonic() - started < 20.0
 
 
+def _gone(pid: int) -> bool:
+    if sys.platform == "win32":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True)
+        return str(pid) not in listed.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return state == "" or state.startswith("Z")
+
+
+def _wait_gone(pid: int) -> bool:
+    until = time.monotonic() + 10.0
+    while time.monotonic() < until:
+        if _gone(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_killed_session_api_error_line_does_not_prove_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error line that the client writes itself is not the model, so the kill point is not reached."""
+    with pytest.raises(RuntimeError, match="planned kill point"):
+        _run_fake_killed_host(tmp_path, monkeypatch, "api_error_after_check", timeout_s=3.0)
+
+
+def test_killed_session_child_cannot_hold_the_time_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that keeps the output pipe open neither delays the limit nor survives the step."""
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="planned kill point"):
+        _run_fake_killed_host(tmp_path, monkeypatch, "child_keeps_pipe", timeout_s=2.0)
+    assert time.monotonic() - started < 20.0
+    assert _wait_gone(int((tmp_path / "home" / "dan" / "repo" / "child.pid").read_text(encoding="utf-8")))
+
+
+def test_killed_session_kill_ends_the_whole_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, _tracker, _check = _run_fake_killed_host(tmp_path, monkeypatch, "child_then_fixes")
+    assert run["killed_while_alive"] is True
+    assert _wait_gone(int((tmp_path / "home" / "dan" / "repo" / "child.pid").read_text(encoding="utf-8")))
+
+
+def test_killed_session_host_does_not_survive_a_driver_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error, or Ctrl-C, while the stream is read ends the host before it reaches the caller."""
+    from scripts import _m2_killed_session as killed
+
+    started: list[subprocess.Popen[str]] = []
+    original = m2_helpers._start_contained_host
+
+    def start(cmd: Any, *, cwd: Path) -> Any:
+        proc, job = original(cmd, cwd=cwd)
+        started.append(proc)
+        return proc, job
+
+    def interrupt(_self: Any, _line: str) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(m2_helpers, "_start_contained_host", start)
+    monkeypatch.setattr(killed.ClaudeFixKillTracker, "observe_line", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run_fake_killed_host(tmp_path, monkeypatch, "fixes")
+    assert len(started) == 1 and started[0].returncode is not None
+
+
+def test_killed_session_draft_from_part_of_the_events_is_refused(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The product drops an event that carries an internal id; a draft made from the others does not pass."""
+    from scripts import _m2_killed_session as killed
+    from scripts import rehearse_m2
+
+    events = json.loads(json.dumps(killed.FIXTURE_REVIEW_EVENTS))
+    events[1]["payload"]["after"] += f" {rehearse_m2._OWNER_ID}"
+    monkeypatch.setattr(rehearse_m2, "FIXTURE_REVIEW_EVENTS", tuple(events))
+    with pytest.raises(AssertionError, match=r"was not sent events \[2\] of 3"):
+        run_m2_rehearsal(trusted_tmp / "m2", mode="fixture")
+
+
+def test_killed_session_events_hide_paths_names_and_secrets_but_keep_the_text() -> None:
+    from scripts import _m2_killed_session as killed
+
+    hidden = [
+        "\\\\server\\share\\someone\\a", "\\\\?\\UNC\\server\\share\\someone", "\\\\?\\C:\\Users\\someone\\a",
+        "/c/users/someone/a", "/d/work/someone/a", "/Users/someone/a", "//server/share/someone",
+        '"/c/Users/some one/repo/a.txt"', "'C:\\Users\\some one\\a.txt'", '{"p": "C:\\\\Users\\\\someone\\\\a"}',
+        "Author: X <someone@example.invalid>",
+        "ANTHROPIC_AUTH_TOKEN=abc-someone", "MY_API_KEY='abc someone'", "ghp_someone0123456789abcdef",
+    ]
+    for text in hidden:
+        out = killed._clean(f"run {text} end", ())
+        assert "someone" not in out.lower() and "some one" not in out.lower() and " one" not in out, (text, out)
+        assert out.startswith("run ") and out.endswith(" end"), (text, out)
+    assert killed._clean("-rw-r--r-- 1 SomeOne staff a", (), ("someone",)) == "-rw-r--r-- 1 <USER> staff a"
+    for text in ('print("got:\\n", x)', "https://example.invalid/a/b", "a/b/c.py", "standard guidance", "x = d[k]"):
+        assert killed._clean(text, (), ("dan",)) == text
+    assert killed._clean_path("\\\\server\\share\\some one\\a.txt", ()) == "<PATH>"
+    long = killed._clean("start " + "x" * 5000 + "\nREPORT CHECK PASSED\n", ())
+    assert long.startswith("start ") and "[truncated]" in long and long.endswith("REPORT CHECK PASSED\n")
+    assert len(long) < killed.MAX_EVENT_TEXT + 20
+
+
 def test_killed_session_event_limits_and_driver_check() -> None:
     """Too many calls are refused, long text is marked as cut, and an unverified fix never reaches the review."""
     from scripts import _m2_killed_session as killed
     from scripts.rehearse_m2 import _execute_killed_session_review
 
-    assert killed._clean("x" * 5000, ()).endswith(" [truncated]")
     cleaned = killed._clean('cat "/c/Users/someone/a.txt" C:\\Users\\someone\\b /home/someone/c D:/work/x', ())
     assert "someone" not in cleaned and "work" not in cleaned
     assert killed._clean_path("C:\\Users\\First Last\\a.txt", ()) == "<PATH>"
     assert killed._clean_path("C:\\r\\x\\a.txt", [("C:\\r\\x", ".")]) == ".\\a.txt"
-    fail_and_pass = "REPORT CHECK FAILED\nREPORT CHECK PASSED\n"
     tracker = killed.ClaudeFixKillTracker()
     for i in range(killed.MAX_REVIEW_EVENTS + 1):
-        call = killed._ToolCall(f"t{i}", "Bash", {"command": killed.REPORT_CHECK_NAME}, "m0", fail_and_pass)
+        text = "REPORT CHECK FAILED\n" if i == 0 else "REPORT CHECK PASSED\n"
+        call = killed._ToolCall(f"t{i}", "Bash", {"command": killed.REPORT_CHECK_NAME}, "m0", i > 0, text)
         call.has_result, call.received_by = True, "m1"
         tracker._calls[call.use_id] = call
     with pytest.raises(RuntimeError, match="more than"):
@@ -528,8 +656,9 @@ def test_a_result_is_not_sent_until_a_later_message_exists() -> None:
 
     tracker = killed.ClaudeFixKillTracker()
 
-    def line(kind: str, message_id: str, *blocks: dict[str, Any]) -> bool:
-        return tracker.observe_line(json.dumps({"type": kind, "message": {"id": message_id, "content": list(blocks)}}))
+    def line(kind: str, message_id: str, *blocks: dict[str, Any], model: str = "claude-test", **extra: Any) -> bool:
+        message = {"id": message_id, "model": model, "content": list(blocks)}
+        return tracker.observe_line(json.dumps({"type": kind, "message": message, **extra}))
 
     def use(use_id: str, name: str = "Bash") -> dict[str, Any]:
         return {"type": "tool_use", "id": use_id, "name": name, "input": {"command": killed.REPORT_CHECK_NAME}}
@@ -544,7 +673,51 @@ def test_a_result_is_not_sent_until_a_later_message_exists() -> None:
     line("assistant", "m3", use("b"))
     assert line("user", "", result("b", "REPORT CHECK PASSED")) is False
     assert line("assistant", "m3", {"type": "text", "text": "more"}) is False
-    assert line("assistant", "m4", {"type": "text", "text": "fixed"}) is True
+    note = {"type": "text", "text": "fixed"}
+    assert line("assistant", "x1", note, model="<synthetic>") is False
+    assert line("assistant", "x2", note, error="server_error") is False
+    assert line("assistant", "x3", note, parent_tool_use_id="t-sub") is False
+    assert line("assistant", "x4", note, model="") is False
+    assert line("assistant", "m4", note) is True
+
+    # Two checks in one message, or one command that prints both verdicts, do not show a fix in between.
+    tracker = killed.ClaudeFixKillTracker()
+    line("assistant", "m1", use("p", "mcp__superbrain__prepare_task"))
+    line("user", "", result("p", '{"ok": true, "delivery_id": "d"}'))
+    line("assistant", "m2", use("a"), use("b"), use("c"))
+    line("user", "", result("b", "REPORT CHECK PASSED"), result("c", "REPORT CHECK FAILED\nREPORT CHECK PASSED"))
+    line("user", "", result("a", "REPORT CHECK FAILED"))
+    assert line("assistant", "m3", note) is False
+    # A brain write by a subagent also ends the plan.
+    line("assistant", "s1", use("w", "mcp__superbrain__submit_episode"), parent_tool_use_id="t-sub")
+    assert tracker.brain_write_seen is True
+
+
+def test_killed_session_events_skip_failed_edits_and_unrelated_checks() -> None:
+    from scripts import _m2_killed_session as killed
+
+    def tracker_with(*calls: tuple[str, dict[str, Any], bool, str, bool]) -> Any:
+        tracker = killed.ClaudeFixKillTracker()
+        for i, (name, tool_input, after_failed, text, is_error) in enumerate(calls):
+            call = killed._ToolCall(f"t{i}", name, tool_input, "m0", after_failed, text, is_error, True, f"m{i + 1}")
+            tracker._calls[call.use_id] = call
+        return tracker
+
+    check = {"command": f"python {killed.REPORT_CHECK_NAME}"}
+    failed = ("Bash", check, False, "REPORT CHECK FAILED\n", True)
+    passed = ("Bash", check, True, "REPORT CHECK PASSED\n", False)
+    bad_edit = ("Edit", {"file_path": "a", "old_string": "1", "new_string": "2"}, True, "no match", True)
+    write = ("Write", {"file_path": "a", "content": "whole file"}, True, "ok", False)
+    events = killed.project_review_events(tracker_with(failed, bad_edit, write, passed))
+    assert [e["summary_kind"] for e in events] == ["command_exit", "file_changed", "command_exit"]
+    payloads = [cast(dict[str, Any], e["payload"]) for e in events]
+    assert payloads[0]["exit_code"] == 1, "an error without an exit code line is still a failure"
+    assert payloads[1]["after"] == "whole file"
+    echo = ("Bash", {"command": "echo REPORT CHECK PASSED"}, True, "REPORT CHECK PASSED\n", False)
+    assert tracker_with(failed, echo).fix_use_id() is None
+    both = ("Bash", check, True, "REPORT CHECK PASSED\nREPORT CHECK FAILED\n", True)
+    assert tracker_with(failed, both).fix_use_id() is None
+    assert tracker_with(failed, ("Read", check, True, "REPORT CHECK PASSED\n", False)).fix_use_id() is None
 
 
 def test_native_criterion5_needs_a_fix_the_driver_verified() -> None:
@@ -557,8 +730,10 @@ def test_native_criterion5_needs_a_fix_the_driver_verified() -> None:
         "killed_while_alive": True, "saw_prepare_before_kill": True, "fix_verified_by_driver": True,
         "branch_taken": "post_session_review_draft", "window_status": "succeeded_draft", "result_skill_id": "s-1",
         "review_job_id": "j-1", "task_id": "t-1", "verified_revision_linked": True, "verified_episode_linked": True,
+        "verified_events_reviewed": True,
     }
     assert evaluate_m2_criterion5_result(good, is_native=True) is True
     assert evaluate_m2_criterion5_result({**good, "fix_verified_by_driver": False}, is_native=True) is False
+    assert evaluate_m2_criterion5_result({**good, "verified_events_reviewed": False}, is_native=True) is False
     no_candidate = {**good, "branch_taken": None, "window_status": "succeeded_no_candidate"}
     assert evaluate_m2_criterion5_result(no_candidate, is_native=True) is False

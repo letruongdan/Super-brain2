@@ -7,6 +7,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import queue
 import re
 import signal
 import stat
@@ -26,6 +27,12 @@ from superbrain.adapters.harness._profile_config_checks import check_env_mapping
 from superbrain.adapters.harness._profile_digest import derive_profile_config_digest
 from superbrain.adapters.harness._receipt_verify import read_claude_account_settings, verify_review_host_receipt
 from superbrain.adapters.harness._strict_json import strict_json_loads
+from superbrain.adapters.harness._win32_job import (
+    WIN32_CREATE_SUSPENDED,
+    win32_assign_kill_job,
+    win32_close_job,
+    win32_resume_process,
+)
 from superbrain.adapters.harness.host_version import probe_installed_host_version
 from superbrain.adapters.harness.review_profile import GuardedReviewRunner
 from superbrain.adapters.os import find_ssh_keygen
@@ -93,6 +100,7 @@ class OffsetUtcClock:
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"sk-or-v1-[A-Za-z0-9_-]{8,}"), "<API_TOKEN>"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "<API_TOKEN>"),
+    (re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"), "<API_TOKEN>"),
     (re.compile(r"\bsb_tok_[A-Za-z0-9_.-]+"), "<CRED_TOKEN>"),
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9_.+/=-]{12,}"), r"\1<CRED_TOKEN>"),
     (re.compile(r"(?i)[A-Za-z]:[/\\]Users[/\\](?:[^/\\\"\'\r\n\t,;]+(?=[/\\])|[^/\\\"\'\s,;]+)"), "<USER_HOME>"),
@@ -587,6 +595,15 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
     tool_results: list[dict[str, Any]] = []
     msg = evt.get("message")
     message_id = msg["id"] if isinstance(msg, dict) and isinstance(msg.get("id"), str) else ""
+    # The client writes its own assistant lines (model ``<synthetic>``, or an ``error``) and those of subagents.
+    model = msg.get("model") if isinstance(msg, dict) else None
+    from_main_model = (
+        isinstance(model, str)
+        and bool(model)
+        and not model.startswith("<")
+        and evt.get("parent_tool_use_id") is None
+        and not evt.get("error")
+    )
     if isinstance(msg, dict) and isinstance(msg.get("content"), list):
         for block in msg["content"]:
             if not isinstance(block, dict):
@@ -608,6 +625,7 @@ def _extract_claude_stream_event_fields(raw_line: str) -> dict[str, Any] | None:
         "type": evt_type,
         "session_id": session_id,
         "message_id": message_id,
+        "from_main_model": from_main_model,
         "final_result": final_result,
         "tool_uses": tool_uses,
         "tool_results": tool_results,
@@ -965,27 +983,83 @@ class KillTracker(Protocol):
     def observe_line(self, raw_line: str) -> bool: ...
 
 
+def _start_contained_host(cmd: Sequence[str], *, cwd: Path) -> tuple[subprocess.Popen[str], list[int | None]]:
+    """Start a host whose whole process tree can be ended: a Win32 kill-job, or a session of its own on POSIX."""
+    job: list[int | None] = [None]
+    windows = os.name == "nt"
+    # On Windows the host starts suspended, so it cannot start a child before it is inside the job.
+    proc = subprocess.Popen(
+        list(cmd),
+        cwd=str(cwd),
+        env=_claude_child_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=WIN32_CREATE_SUSPENDED if windows else 0,
+        start_new_session=not windows,
+    )
+    if windows:
+        try:
+            win32_assign_kill_job(int(cast(Any, proc)._handle), job_slot=job)
+            if job[0] is None or not win32_resume_process(proc.pid):
+                raise RuntimeError("claude.EXE could not be started inside a kill-on-close job")
+        except BaseException:
+            _end_host_tree(proc, job)
+            raise
+    return proc, job
+
+
+def _end_host_tree(proc: subprocess.Popen[str], job: list[int | None]) -> None:
+    """End the host and everything it started; safe to call when all of it is already gone."""
+    if os.name == "nt":
+        try:
+            if job[0] is not None:
+                win32_close_job(job[0], terminate=True, job_slot=job)
+        finally:
+            with contextlib.suppress(OSError):
+                proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            cast(Any, os).killpg(proc.pid, cast(Any, signal).SIGKILL)
+    proc.wait(timeout=10)
+
+
 def _read_until_kill(
-    proc: subprocess.Popen[str], tracker: KillTracker, timed_out: threading.Event, deadline: float
-) -> tuple[list[str], bool, bool, int | None]:
-    """Feed the stream to ``tracker``; kill on its signal. Returns lines, signal seen, killed while alive, exit code."""
-    assert proc.stdout is not None
+    proc: subprocess.Popen[str], tracker: KillTracker, deadline: float
+) -> tuple[list[str], bool, int | None]:
+    """Feed the stream to ``tracker``; kill on its signal. Returns lines, killed while alive, exit code of that kill.
+
+    A thread reads the pipe, so neither a silent host nor a child that keeps the pipe open can hold this past
+    ``deadline``. Reaching the deadline or the end of the stream is never the planned kill.
+    """
+    stdout = proc.stdout
+    assert stdout is not None
+    incoming: queue.Queue[str | None] = queue.Queue()
+
+    def _pump() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            for line in stdout:
+                incoming.put(line)
+        incoming.put(None)
+
+    threading.Thread(target=_pump, name="m2-host-stdout", daemon=True).start()
     lines: list[str] = []
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                break
-            time.sleep(0.05)
-            continue
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            line = incoming.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if line is None:
+            break
         lines.append(line)
         if tracker.observe_line(line):
-            if timed_out.is_set() or not _terminate_if_alive(proc):
-                return lines, False, False, None
+            if not _terminate_if_alive(proc):
+                break
             rc_kill = proc.wait(timeout=10)
-            killed = _killed_by_signal_or_win32(proc, rc_kill)
-            return lines, killed, killed, rc_kill
-    return lines, False, False, None
+            return lines, _killed_by_signal_or_win32(proc, rc_kill), rc_kill
+    return lines, False, None
 
 
 def run_claude_kill_mid_task(
@@ -1010,43 +1084,15 @@ def run_claude_kill_mid_task(
         prompt=prompt,
         claude_env=claude_env,
     )
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(repo_dir),
-        env=_claude_child_env(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-    )
     if tracker is None:
         tracker = ClaudePrepareKillTracker()
-    deadline = time.monotonic() + timeout_s
-    if proc.stdout is None:
-        _terminate_if_alive(proc)
-        proc.wait(timeout=10)
-        raise RuntimeError("missing stdout pipe on claude.EXE subprocess")
-    # ``readline`` blocks without a limit, so a silent host is ended from here; that never counts as the planned kill.
-    timed_out = threading.Event()
-
-    def _end_silent_host() -> None:
-        timed_out.set()
-        _terminate_if_alive(proc)
-
-    watchdog = threading.Timer(timeout_s, _end_silent_host)
-    watchdog.daemon = True
-    watchdog.start()
+    proc, job = _start_contained_host(cmd, cwd=repo_dir)
     try:
-        lines, saw_prepare, killed_while_alive, reaped_rc = _read_until_kill(proc, tracker, timed_out, deadline)
+        lines, killed_while_alive, reaped_rc = _read_until_kill(proc, tracker, time.monotonic() + timeout_s)
     finally:
-        watchdog.cancel()
-    if not saw_prepare:
-        if reaped_rc is None:
-            _terminate_if_alive(proc)
-            rc_fail = proc.wait(timeout=10)
-        else:
-            rc_fail = reaped_rc
+        _end_host_tree(proc, job)
+    if not killed_while_alive:
+        rc_fail = reaped_rc if reaped_rc is not None else proc.returncode
         diag = _parse_claude_stream_json("\n".join(lines))
         raw_uses = cast(list[dict[str, Any]], diag.get("tool_uses", []))
         raw_results = cast(list[dict[str, Any]], diag.get("tool_results", []))
@@ -1072,7 +1118,6 @@ def run_claude_kill_mid_task(
             f"unknown_tool_count={unknown_tool_count} "
             f"tool_result_count={len(raw_results)} tool_result_error_count={err_results})"
         )
-    rc = reaped_rc if reaped_rc is not None else proc.wait(timeout=10)
     parsed_stream = _parse_claude_stream_json("\n".join(lines))
     claude_session_id = str(parsed_stream.get("session_id") or "").strip()
     if not claude_session_id:
@@ -1081,8 +1126,8 @@ def run_claude_kill_mid_task(
         "os_pid": proc.pid,
         "killed_mid_task": True,
         "killed_while_alive": killed_while_alive,
-        "saw_prepare_before_kill": saw_prepare,
-        "returncode": rc,
+        "saw_prepare_before_kill": tracker.saw_prepare,
+        "returncode": reaped_rc,
         "captured_events_count": len(lines),
         "claude_session_id": claude_session_id,
         "pre_kill_tool_names": [str(u.get("name")) for u in parsed_stream.get("tool_uses", [])],

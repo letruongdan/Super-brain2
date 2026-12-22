@@ -47,7 +47,21 @@ sys.exit(0 if ok else 1)
 
 _VERDICT_LINE = re.compile(r"^REPORT CHECK (PASSED|FAILED)\s*$", re.MULTILINE)
 _EXIT_CODE_LINE = re.compile(r"\AExit code (\d{1,10})\b")
-_ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/(?:[a-z]/)?(?:Users|home|root|tmp|private|var|mnt)/)[^\s\"'`<>|;]*")
+# Drive, UNC, MSYS (``/c/...``) and common POSIX roots. A drive letter never follows a letter, so ``got:\\n`` and
+# ``https://`` stay as they are.
+_PATH_START = (
+    r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]"
+    r"|\\\\(?:\?\\)?[\w.$-]+\\"
+    r"|(?<![\w:/])//[\w.$-]+/"
+    r"|(?<![\w./:-])/[A-Za-z]/"
+    r"|/(?:[Uu]sers|home|root|tmp|private|var|mnt)/)"
+)
+_ABSOLUTE_PATH = re.compile(_PATH_START + r"[^\s\"'`<>|;]*")
+_QUOTED_PATH = re.compile(r"([\"'`])" + _PATH_START + r"[^\"'`\r\n]*\1")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_SECRET_ASSIGNMENT = re.compile(r"\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY))=(?:\"[^\"]*\"|'[^']*'|\S+)")
+_TRUNCATED = " [truncated] "
+_TAIL_TEXT = 300
 _READ_ONLY_BRAIN_TOOLS = frozenset(
     {
         "mcp__superbrain__prepare_task",
@@ -96,6 +110,7 @@ class _ToolCall:
     name: str
     tool_input: Mapping[str, Any]
     issued_by: str
+    after_failed_check: bool = False
     text: str = ""
     is_error: bool = False
     has_result: bool = False
@@ -115,8 +130,8 @@ def _result_text(content: Any) -> str:
 class ClaudeFixKillTracker:
     """Follow one Claude stream and say when it can be killed: the error is fixed and the model has seen the proof.
 
-    A tool result counts as sent to the model only once a later assistant message exists, because the client prints
-    the result before it sends it.
+    A tool result counts as sent to the model only once a later message of the same model conversation exists: the
+    client prints the result before it sends it, and it can print messages of its own (API errors, subagents).
     """
 
     def __init__(self) -> None:
@@ -132,23 +147,21 @@ class ClaudeFixKillTracker:
         return tuple(c for c in self._calls.values() if c.has_result and c.received_by is not None)
 
     def verdicts(self) -> tuple[tuple[str, str], ...]:
-        """``(tool_use_id, verdict)`` for each check verdict the model received, in order."""
-        return tuple(
-            (call.use_id, verdict)
-            for call in self.received_calls()
-            if call.name == "Bash" and REPORT_CHECK_NAME in str(call.tool_input.get("command", ""))
-            for verdict in _VERDICT_LINE.findall(call.text)
-        )
+        """``(tool_use_id, verdict)`` for each run of the check that the model received; one call proves one verdict."""
+        found: list[tuple[str, str]] = []
+        for call in self.received_calls():
+            if call.name == "Bash" and REPORT_CHECK_NAME in str(call.tool_input.get("command", "")):
+                printed = _VERDICT_LINE.findall(call.text)
+                if len(printed) == 1:
+                    found.append((call.use_id, printed[0]))
+        return tuple(found)
 
     def fix_use_id(self) -> str | None:
-        """The call whose check passed after an earlier check failed, or ``None``."""
-        failed = False
-        for use_id, verdict in self.verdicts():
-            if verdict == "FAILED":
-                failed = True
-            elif failed:
-                return use_id
-        return None
+        """The first passing check that the model started after it had received a failing one, or ``None``."""
+        return next(
+            (uid for uid, verdict in self.verdicts() if verdict == "PASSED" and self._calls[uid].after_failed_check),
+            None,
+        )
 
     def observe_line(self, raw_line: str) -> bool:
         """Observe one ``stream-json`` line; return True only when it is time to kill the host."""
@@ -158,19 +171,25 @@ class ClaudeFixKillTracker:
         was_prepared = self._prepare.saw_prepare
         self._prepare.observe_line(raw_line)
         message_id = parsed["message_id"]
-        if parsed["type"] == "assistant" and message_id:
+        if parsed["type"] == "assistant":
+            names = [block.get("name") for block in parsed["tool_uses"]]
+            if any(
+                isinstance(n, str) and n.startswith("mcp__superbrain__") and n not in _READ_ONLY_BRAIN_TOOLS
+                for n in names
+            ):
+                self.brain_write_seen = True
+        if parsed["type"] == "assistant" and message_id and parsed["from_main_model"]:
             for call in self._calls.values():
                 if call.has_result and call.received_by is None and call.issued_by != message_id:
                     call.received_by = message_id
+            failed_before = any(verdict == "FAILED" for _uid, verdict in self.verdicts())
             for block in parsed["tool_uses"]:
                 name, use_id, tool_input = block.get("name"), block.get("id"), block.get("input")
                 if not isinstance(name, str) or not isinstance(use_id, str) or not use_id:
                     continue
-                if name.startswith("mcp__superbrain__") and name not in _READ_ONLY_BRAIN_TOOLS:
-                    self.brain_write_seen = True
                 if was_prepared and use_id not in self._calls:
                     self._calls[use_id] = _ToolCall(
-                        use_id, name, tool_input if isinstance(tool_input, Mapping) else {}, message_id
+                        use_id, name, tool_input if isinstance(tool_input, Mapping) else {}, message_id, failed_before
                     )
         elif parsed["type"] == "user":
             for block in parsed["tool_results"]:
@@ -182,20 +201,29 @@ class ClaudeFixKillTracker:
         return self.saw_prepare and not self.brain_write_seen and self.fix_use_id() is not None
 
 
-def _clean(text: str, redactions: Sequence[tuple[str, str]]) -> str:
+def _clean(text: str, redactions: Sequence[tuple[str, str]], names: Sequence[str] = ()) -> str:
+    """Remove local paths, account names and secrets, then keep the start and the end of long text."""
     # Whole paths go first: the home-folder rule keeps the rest of the path, which can still name the user.
-    out = redact_text(_ABSOLUTE_PATH.sub("<PATH>", replace_literals(text, redactions)), ())
-    return out if len(out) <= MAX_EVENT_TEXT else out[:MAX_EVENT_TEXT] + " [truncated]"
+    out = _QUOTED_PATH.sub(r"\1<PATH>\1", replace_literals(text, redactions))
+    out = redact_text(_ABSOLUTE_PATH.sub("<PATH>", out), ())
+    out = _SECRET_ASSIGNMENT.sub(r"\1=<API_TOKEN>", _EMAIL.sub("<EMAIL>", out))
+    for name in sorted(set(names), key=len, reverse=True):
+        if len(name) > 1:
+            out = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "<USER>", out, flags=re.IGNORECASE)
+    if len(out) <= MAX_EVENT_TEXT:
+        return out
+    # Commands print their verdict last, so the end matters as much as the start.
+    return out[: MAX_EVENT_TEXT - _TAIL_TEXT] + _TRUNCATED + out[-_TAIL_TEXT:]
 
 
-def _clean_path(path: str, redactions: Sequence[tuple[str, str]]) -> str:
+def _clean_path(path: str, redactions: Sequence[tuple[str, str]], names: Sequence[str] = ()) -> str:
     """Like ``_clean`` for a field that is one path, so spaces in it cannot leave a part behind."""
     out = replace_literals(path, redactions)
-    return "<PATH>" if _ABSOLUTE_PATH.match(out) else _clean(out, ())
+    return "<PATH>" if _ABSOLUTE_PATH.match(out) else _clean(out, (), names)
 
 
 def project_review_events(
-    tracker: ClaudeFixKillTracker, *, redactions: Sequence[tuple[str, str]] = ()
+    tracker: ClaudeFixKillTracker, *, redactions: Sequence[tuple[str, str]] = (), names: Sequence[str] = ()
 ) -> list[dict[str, JsonValue]]:
     """Turn the commands and edits the model received into review events, in order, without local paths."""
     fix_id = tracker.fix_use_id()
@@ -207,16 +235,18 @@ def project_review_events(
         if call.name == "Bash":
             code = _EXIT_CODE_LINE.match(call.text)
             payload = {
-                "command": _clean(str(call.tool_input.get("command", "")), redactions),
+                "command": _clean(str(call.tool_input.get("command", "")), redactions, names),
                 "exit_code": int(code.group(1)) if code else (1 if call.is_error else 0),
-                "output": _clean(call.text, redactions),
+                "output": _clean(call.text, redactions, names),
             }
             kind = "command_exit"
         elif call.name in ("Edit", "Write") and not call.is_error:
             payload = {
-                "file": _clean_path(str(call.tool_input.get("file_path", "")), redactions),
-                "before": _clean(str(call.tool_input.get("old_string", "")), redactions),
-                "after": _clean(str(call.tool_input.get("new_string", call.tool_input.get("content", ""))), redactions),
+                "file": _clean_path(str(call.tool_input.get("file_path", "")), redactions, names),
+                "before": _clean(str(call.tool_input.get("old_string", "")), redactions, names),
+                "after": _clean(
+                    str(call.tool_input.get("new_string", call.tool_input.get("content", ""))), redactions, names
+                ),
             }
             kind = "file_changed"
         else:
@@ -224,6 +254,11 @@ def project_review_events(
         if call.use_id == fix_id:
             payload["signal"] = "error_fixed"
         events.append({"payload": payload, "summary_kind": kind, "model_message": call.received_by})
+    outputs = {c.use_id: _clean(c.text, redactions, names) for c in tracker.received_calls()}
+    if not any(v == "FAILED" and "REPORT CHECK FAILED" in outputs[uid] for uid, v in tracker.verdicts()) or (
+        "REPORT CHECK PASSED" not in outputs[fix_id]
+    ):
+        raise RuntimeError("cleaning removed the check verdicts that the review events rely on")
     if len(events) > MAX_REVIEW_EVENTS:
         raise RuntimeError(f"killed session made {len(events)} reviewable calls, more than {MAX_REVIEW_EVENTS}")
     return events
