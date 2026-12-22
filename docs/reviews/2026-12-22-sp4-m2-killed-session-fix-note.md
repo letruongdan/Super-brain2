@@ -63,8 +63,8 @@ Bằng chứng mà M2 đưa vào review chỉ chứa việc host đã thật s�
 - Host giả thật sự chạy script kiểm tra và sửa file, trên một git checkout thật. Bảy biến thể xấu đều bị từ chối: không thấy trượt trước, kiểm tra trước `prepare_task`, chỉ in mã nguồn script, không sửa, không chạy lại, ghi skill trước, thoát trước khi nhận kết quả.
 - 18 cách cố ý phá bản sửa đều bị test bắt; bản đối chứng xanh.
 - Phán quyết native vẫn từ chối `succeeded_no_candidate`.
-
 - Lượt đầu trên Windows (`2e2266dc`) trượt một test: đường dẫn chỉ được che phần thư mục người dùng, phần còn lại vẫn mang tên tài khoản, nên bộ lọc riêng tư của sản phẩm bỏ mất sự kiện sửa file. Sản phẩm làm đúng; script giờ thay cả đường dẫn trước khi che. Test đã được sửa để tái hiện lỗi này trên mọi hệ điều hành.
+- Lượt hai trên Windows (`cdea7f45`): 21/21 ca đạt trên Python 3.11 và 3.14, mỗi bản hai lượt; lâu nhất 19454 ms.
 
 ## Giới hạn
 
