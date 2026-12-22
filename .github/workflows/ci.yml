@@ -40,10 +40,17 @@ jobs:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
           PY
+      - name: local app data on the work drive
+        run: |
+          MSYS_NO_PATHCONV=1 icacls 'D:\'
+          MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$LOCALAPPDATA")"
+          mkdir -p /d/sb2-local
+          MSYS_NO_PATHCONV=1 icacls 'D:\sb2-local'
+          echo 'LOCALAPPDATA=D:\sb2-local' >> "$GITHUB_ENV"
       - run: uv sync --locked --python ${{ matrix.python }}
       - name: gate with probes
         run: |
-          python .github/diag/machine_probe.py &
+          REAL_LOCAL="$USERPROFILE\\AppData\\Local" python .github/diag/machine_probe.py &
           set +e
           uv run --locked --python ${{ matrix.python }} python scripts/gate.py --python ${{ matrix.python }} --partition ${{ matrix.partition }}/11 --evidence-dir "$RUNNER_TEMP/ev" > "$RUNNER_TEMP/gate.log" 2>&1
           code=$?

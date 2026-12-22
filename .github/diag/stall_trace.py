@@ -119,7 +119,8 @@ def _patch() -> None:
         k.setdefault("factory", Conn)
         return real_connect(*a, **k)  # type: ignore[call-overload]
 
-    sqlite3.connect = connect  # type: ignore[assignment]
+    if os.environ.get('DIAG_SQL'):
+        sqlite3.connect = connect  # type: ignore[assignment]
 
 
 def pytest_runtest_logstart(nodeid: str, location: object) -> None:

@@ -35,7 +35,7 @@ def disk(root: Path, kind: str) -> None:
 
 
 threading.Thread(target=disk, args=(Path(os.environ["RUNNER_TEMP"]), "flush_temp"), daemon=True).start()
-threading.Thread(target=disk, args=(Path(os.environ["LOCALAPPDATA"]), "flush_localappdata"), daemon=True).start()
+threading.Thread(target=disk, args=(Path(os.environ["REAL_LOCAL"]), "flush_c_drive"), daemon=True).start()
 last = time.perf_counter()
 emit("machine_start", 0.0)
 while True:
