@@ -2343,7 +2343,10 @@ def _run_m2_rehearsal_inner(
                     "kind": "draft",
                     "title": "Post-Session Killed Recovery Skill",
                     "when_to_use": "When atomic state writes prevent interrupted config corruption",
-                    "procedure": "Write temp file, fsync, and atomically replace target state.json.",
+                    "procedure": (
+                        "Write temp file, fsync, and atomically replace target state.json. Compare "
+                        "`hashlib.sha256(Path('state.json').read_bytes()).hexdigest()` before and after."
+                    ),
                     "pitfalls": "Do not truncate state.json in place.",
                     "verification": "Run check_fix.py and confirm PASS.",
                     "tags": ["atomic-write", "recovery"],

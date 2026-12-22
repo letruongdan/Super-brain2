@@ -170,7 +170,7 @@ def privacy_filter_check(
     privacy: PrivacyFilter, payload: dict[str, JsonValue], _extra: dict[str, JsonValue]
 ) -> tuple[int, int]:
     """Run ``PrivacyFilter.apply`` returning ``(redacted_count, stripped_keys_count)``."""
-    safe = privacy.apply(payload, FilterPolicy())
+    safe = privacy.apply(payload, FilterPolicy(allow_code_tokens=True))
     return safe.redacted_count, safe.stripped_keys_count
 
 

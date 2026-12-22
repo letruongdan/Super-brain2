@@ -279,6 +279,8 @@ FIXTURE_REVIEW_EVENTS: tuple[dict[str, JsonValue], ...] = (
     {
         "payload": {
             "file": "state.json",
+            # the session filter hides this long argument; the event must still count as reviewed
+            "command": "sed -i 's/hashlib.sha256(path.read_text().encode()).hexdigest()/digest/' state.json",
             "before": '{"schema_version": 1}',
             "after": '{"schema_version": 2, "mode": "strict", "status": "ok"}',
         },

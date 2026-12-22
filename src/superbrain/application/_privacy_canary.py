@@ -23,6 +23,8 @@ from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
 
 _CONTROL_CLEANUP_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _NO_ENTROPY_POLICY = FilterPolicy(entropy_min_length=4096)
+# Stored skills may hold code, and a stored blob does not say whether it is a skill.
+_AT_REST_POLICY = FilterPolicy(allow_code_tokens=True)
 _FS_PATH_TOKEN_RE = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"'<>@:|?*]+[\\/][^\s\"'<>@:|?*]+"
     r"|(?<![A-Za-z0-9+.-]:)/(?!/)[^\s\"'<>@]+/[^\s\"'<>@]+)"
@@ -133,7 +135,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 "privacy_filter_redacted" not in rules
             ):
                 rules.append("privacy_filter_redacted")
-            entropy_safe = self._filter.apply(_mask_fs_paths(payload), FilterPolicy())
+            entropy_safe = self._filter.apply(_mask_fs_paths(payload), _AT_REST_POLICY)
             if (entropy_safe.redacted_count > 0 or entropy_safe.stripped_keys_count > 0) and (
                 "privacy_filter_redacted" not in rules
             ):

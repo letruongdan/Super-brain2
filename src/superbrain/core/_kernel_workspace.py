@@ -226,6 +226,7 @@ class FilterPolicy:
     entropy_min_bits: float = 4.0
     manual_submission: bool = True
     structural_id_fields: frozenset[str] = DEFAULT_STRUCTURAL_ID_FIELDS
+    allow_code_tokens: bool = False  # skill text only: see application/_privacy_code_tokens.py
 
     def __post_init__(self) -> None:
         for name in ("blocked_path_patterns", "sensitive_keys", "structural_id_fields"):
@@ -246,6 +247,7 @@ class FilterPolicy:
         if not (0.0 < float(bits) <= 8.0):
             raise _invalid()
         _require_bool(self.manual_submission)
+        _require_bool(self.allow_code_tokens)
 
 
 @dataclass(frozen=True)

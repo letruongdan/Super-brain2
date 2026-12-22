@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
+import logging
 import mimetypes
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
@@ -47,6 +49,8 @@ from superbrain.ports._skill_ports import (
 from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelTx
 
+_LOGGER = logging.getLogger(__name__)
+
 
 def guess_mime(name: str) -> str:
     guessed, _ = mimetypes.guess_type(name)
@@ -86,7 +90,11 @@ def apply_skill_privacy_op(
     resources: tuple[SkillResourceInput, ...],
     fpolicy: FilterPolicy,
 ) -> None:
-    """Fail-closed privacy filter covering all metadata, text sections, resource names & UTF-8 bytes (C2)."""
+    """Fail-closed privacy filter covering all metadata, text sections, resource names & UTF-8 bytes (C2).
+
+    Code and paths made of plain names are kept (``allow_code_tokens``). A refusal logs field names, never text.
+    """
+    fpolicy = dataclasses.replace(fpolicy, allow_code_tokens=True)
     payload: dict[str, JsonValue] = {
         "title": title,
         "when_to_use": when_to_use,
@@ -100,6 +108,9 @@ def apply_skill_privacy_op(
     }
     safe = privacy.apply(payload, fpolicy)
     if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
+        kept = safe.value if isinstance(safe.value, dict) else {}
+        fields = ", ".join(name for name in payload if kept.get(name) != payload[name])
+        _LOGGER.warning("privacy filter rejected skill fields: %s", fields)
         raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill")
     for res in resources:
         raw = res.decoded_bytes()
@@ -111,6 +122,7 @@ def apply_skill_privacy_op(
             ) from err
         res_safe = privacy.apply({"resource_name": res.name, "content": text}, fpolicy)
         if res_safe.redacted_count > 0 or res_safe.stripped_keys_count > 0:
+            _LOGGER.warning("privacy filter rejected skill fields: resources")
             raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
 
 

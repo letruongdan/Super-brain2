@@ -1,6 +1,6 @@
 # Nới bộ lọc bí mật cho skill: nhận ra code và đường dẫn
 
-**Trạng thái:** đề xuất, chờ chủ dự án duyệt. Chưa sửa mã.
+**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam).
 **Nguồn:** lượt M2 thật ngày 2026-12-22 trên `4e7f6c85`. Tiêu chí 5 trượt với `privacy_filter_rejected`. Chủ dự án chọn hướng "Nới bộ lọc bí mật" cùng ngày.
 
 ## Vấn đề
