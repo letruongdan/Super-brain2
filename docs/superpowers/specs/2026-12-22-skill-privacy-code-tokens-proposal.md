@@ -1,6 +1,6 @@
 # Nới bộ lọc bí mật cho skill: nhận ra code và đường dẫn
 
-**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam). Sau lượt duyệt độc lập, chủ dự án chọn siết thêm quy tắc (17:24 cùng ngày); quy tắc và số đo bên dưới là bản sau khi siết. Lượt duyệt cuối tìm ra bí mật đứng sau tên như `DB_PASSWORD=` vẫn lọt; chủ dự án chọn "Sửa theo tên biến" (18:36 cùng ngày), thành điều kiện 4.
+**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam). Sau lượt duyệt độc lập, chủ dự án chọn siết thêm quy tắc (17:24 cùng ngày); quy tắc và số đo bên dưới là bản sau khi siết. Lượt duyệt cuối tìm ra bí mật đứng sau tên như `DB_PASSWORD=` vẫn lọt; chủ dự án chọn "Sửa theo tên biến" (18:36 cùng ngày). Lượt duyệt bản sửa đó thấy các tên như `API_KEYS`, `ACCESS_KEY` còn sót; chủ dự án chọn "Nhận tên rộng hơn" (18:50 cùng ngày), thành điều kiện 4 dưới đây.
 **Nguồn:** lượt M2 thật ngày 2026-12-22 trên `4e7f6c85`. Tiêu chí 5 trượt với `privacy_filter_rejected`. Chủ dự án chọn hướng "Nới bộ lọc bí mật" cùng ngày.
 
 ## Vấn đề
@@ -23,9 +23,9 @@ Chỉ khi kiểm nội dung skill, một chuỗi bị quy tắc entropy đánh d
 2. Mỗi từ ngắn hơn 16 chữ cái; từ dài từ 4 chữ cái phải có nguyên âm, trừ vài từ quen thuộc như `http`, `https`, `html`; mảnh ghép từ nhiều từ có trung bình từ 3,5 chữ cái mỗi từ.
 3. Ít nhất một nửa số ký tự chữ và số nằm trong mảnh dài từ 4 ký tự.
 
-4. Dòng chứa chuỗi đó không nhắc tới tên nhạy cảm nào trong danh sách của bộ lọc (`password`, `secret`, `token`, `api_key`...), kể cả khi tên nằm trong tên dài như `DB_PASSWORD` hoặc `dbPassword`. `pass` và `passcode` chỉ tính khi đứng ngay trước dấu gán, vì "tests pass" là câu thường gặp.
+4. Dòng chứa chuỗi đó không có một trong các mẩu sau ở bất kỳ đâu, không phân biệt hoa thường: `pass`, `pwd`, `secret`, `token`, `cred`, `key`, `auth`, `bearer`, `cookie`, `mật khẩu`. Danh sách phủ mọi tên trong `sensitive_keys` mặc định. Nó cố ý thô: `sort_keys`, `author` hay "tests passed" cũng làm dòng giữ quy tắc cũ. Đã thử loại trừ các từ vô hại đó, tỉ lệ chặn nhầm chỉ giảm khoảng 2 điểm phần trăm, không đáng thêm ngoại lệ.
 
-Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều kiện 4 không đọc cú pháp gán: trên một dòng có tên nhạy cảm, kết quả y hệt quy tắc cũ.
+Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều kiện 4 không đọc cú pháp gán: trên một dòng có một trong các mẩu trên, kết quả y hệt quy tắc cũ.
 
 **Giữ nguyên:** các mẫu bí mật cố định (GitHub, AWS, Slack, Google, OpenAI, JWT, khoá PEM), `password=...`, header đăng nhập, mật khẩu trong URL, khối `<private>` và đường dẫn cấm. Bộ lọc cho sự kiện phiên, bàn giao và dữ liệu gửi cho lượt review cũng không đổi.
 
@@ -48,14 +48,25 @@ Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều ki�
 | Số 8 chữ số | 100% / 100% | 81% / **100%** |
 | Cụm 5 từ nối bằng gạch ngang | 100% / 100% | 53% / **100%** |
 
-Bảng này là cho dòng **không** nhắc tên nhạy cảm.
+Bảng này là cho dòng **không** có mẩu nào ở điều kiện 4.
 
-Tỉ lệ dòng bị che, quy tắc cũ rồi quy tắc mới, tính trên các dòng không trống: 10,2% / 0,5% (`src`), 12,8% / 1,1% (`scripts`), 19,9% / 2,5% (tài liệu). Điều kiện 4 làm số đoạn 12 dòng bị chặn nhầm tăng từ 2,7% lên 3,9% (`src`), từ 7,1% lên 8,1% (`scripts`) và từ 12,1% lên 13,9% (tài liệu).
+Tỉ lệ dòng bị che, quy tắc cũ rồi quy tắc mới, tính trên các dòng không trống: 10,6% / 1,1% (`src`), 12,8% / 1,7% (`scripts`), 24,5% / 4,5% (tài liệu).
+
+Skill bị loại khi có một dòng bị che, nên con số theo đoạn 12 dòng sát thực tế hơn:
+
+| Đoạn 12 dòng bị chặn nhầm | `src` | `scripts` | Tài liệu |
+|---|---|---|---|
+| Quy tắc cũ | 55,5% | 60,8% | 67,6% |
+| Nới, chưa có điều kiện 4 | 2,7% | 7,1% | 12,1% |
+| Nới, có điều kiện 4 | 8,1% | 12,4% | 25,7% |
+
+Skill dài hơn 12 dòng thì tỉ lệ cao hơn.
 
 ## Rủi ro đã chấp nhận
 
-- **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi cùng dòng có tên nhạy cảm. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
-- **Tên và giá trị ở hai dòng khác nhau** (giá trị YAML xuống dòng, lệnh ngắt bằng `\`), tên lạ (`pin`, `mã truy cập`) và `getenv("DB_PASS", "...")` không được điều kiện 4 bảo vệ.
+- **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi cùng dòng có một mẩu ở điều kiện 4. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
+- **Tên và giá trị ở hai dòng khác nhau** (giá trị YAML xuống dòng, lệnh ngắt bằng `\`), và tên không chứa mẩu nào ở điều kiện 4 (`pin`, `otp`, `mã truy cập`) không được điều kiện 4 bảo vệ.
+- **Doctor báo thiếu với dữ liệu JSON.** Doctor tách blob hoặc log JSON thành từng chuỗi, và cắt dữ liệu dài thành khối 32 KiB, nên tên và giá trị có thể rời nhau và không bị báo. Đường lưu skill không bị ảnh hưởng.
 - **Số chia nhóm** như số thẻ hoặc số điện thoại trong chuỗi code dài: từ bị chặn thành lọt gần hết. Số liền 9 chữ số trở lên vẫn bị chặn.
 - Khoá dài của các dịch vụ vẫn bị chặn: lượt duyệt độc lập thử hơn mười loại, phần lớn lọt 0%, cao nhất là Hugging Face 1,5% (đo trước khi siết).
 - Skill vẫn có thể bị loại nếu chứa biểu thức chính quy, mã commit trong chuỗi code, link có mã định danh, tên có hai cụm số (`e2e4x`, `ed25519`) hoặc tên viết tắt dày đặc.
@@ -89,4 +100,4 @@ Quy tắc nằm ở một hàm duy nhất, bật bằng một trường mới tr
 
 Viết test và mã trên nhánh mới, một lượt duyệt độc lập, mở PR. Đổi biến CI, ghép, chạy O9 và chạy M2 vẫn hỏi chủ dự án từng bước.
 
-Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 1 (area total: 1)`, tính từ thiết kế này. Bộ lọc gốc từng qua nhiều vòng sửa ở SP1, và tiêu chí 5 của M2 đã ở mốc dừng. Vì vậy, nếu lượt duyệt hoặc M2 tìm ra lỗi mới của chính quy tắc này thì dừng và hỏi, không vá tiếp.
+Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 1 (area total: 1)`, tính từ thiết kế này. Bộ lọc gốc từng qua nhiều vòng sửa ở SP1, và tiêu chí 5 của M2 đã ở mốc dừng. Vì vậy, nếu lượt duyệt hoặc M2 tìm ra lỗi mới của chính quy tắc này thì dừng và hỏi, không vá tiếp. Lịch sử vòng sau đó nằm ở ghi chú sửa lỗi, mục 5.

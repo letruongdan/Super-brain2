@@ -31,7 +31,7 @@ def _entropy(self: _m._Run, text: str) -> str:
     is_structural = _is_structural_id
     edge = _ENTROPY_EDGE
     redacted_sentinel = REDACTED
-    lines = CredentialLines(masked, self._sensitive_key) if self.policy.allow_code_tokens else None
+    lines = CredentialLines(masked) if self.policy.allow_code_tokens else None
 
     if masked.isascii():
         mb = masked.encode("ascii")

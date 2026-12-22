@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from superbrain.application import _privacy_code_tokens
 from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application._privacy_code_tokens import CredentialLines, is_code_token
 from superbrain.application._skill_promotion_eval import privacy_filter_check
@@ -19,7 +20,7 @@ from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
-from superbrain.core.kernel import FilterPolicy
+from superbrain.core.kernel import DEFAULT_SENSITIVE_KEYS, FilterPolicy
 from superbrain.domain.skills.model import SkillResourceInput, render_skill_md
 from superbrain.ports.doctor import DoctorScanLimits
 from superbrain.storage._doctor_probes import run_privacy_rescan
@@ -31,7 +32,7 @@ CODE = (
     "json.loads(Path('report.json').read_text(encoding='utf-8'))",
     "docs/superpowers/plans/2026-12-20-sp4-final-closure.md",
     "tests/integration/test_sp4_remed_d_m2.py::test_case_name_long",
-    "`print(json.dumps(report,indent=2,sort_keys=True))`",
+    "`print(json.dumps(report,indent=2,ensure_ascii=False))`",
     "write.report('/state/report/run/state';fd=1,os[0],cd=1,io=1,-1[0],re[0],z())",  # refused once its path is hidden
     "https://docs.python.org/3/library/hashlib.html",
     "Path('GUIDE.md').write(json_blob)",  # nearly every character differs: decided by the distinct-count shortcut
@@ -245,6 +246,20 @@ NAMED_SECRET_LINES = (
     'env["DB_PASS"] = "service/account/{}"',
     'dbPass = "service/account/{}"',
     'login(user="bob",passcode="{}")',
+    "API_KEYS=service/{}",
+    "api_keys: service/account/{}",
+    "GITHUB_TOKENS=service/{}",
+    "MYTOKEN=service/{}",
+    "S3_ACCESS_KEY=service/{}",
+    "CREDS=service/{}",
+    "DB_PASS_PROD=service/{}",
+    "DB_PASS1=service/{}",
+    "SSHPASS=service/{}",
+    "--pass service/account/{}",
+    'getenv("DB_PASS","service/{}")',
+    "SLACK_TOKEN=count/{}",
+    "m\u1eadt kh\u1ea9u: service/account/{}",
+    "Ma\u0323\u0302t kha\u0302\u0309u: service/account/{}",
 )
 
 
@@ -286,30 +301,32 @@ def test_the_same_token_is_judged_by_the_line_it_is_on(prefix: str, newline: str
         assert out.value == newline.join(hidden if line == named else line for line in lines)
 
 
-@pytest.mark.parametrize(
-    "line",
-    (
-        "All tests pass, then run tests/integration/test_sp4_remed_d_m2.py::test_case_name_long",
-        "A compass: bypassed=documents/reports/monthly/summary-table.md",
-        "The token count is in documents/reports/monthly/summary-table.md",
-        "Ask the secretary for documents/reports/monthly/summary-table.md",
-    ),
-)
-def test_words_that_only_look_like_a_credential_name_keep_code(line: str) -> None:
-    assert PrivacyFilter().apply(line, FilterPolicy()).redacted_count == 1
-    _save(line)
+@pytest.mark.parametrize("name", sorted(DEFAULT_SENSITIVE_KEYS))
+def test_every_name_the_filter_treats_as_sensitive_marks_its_line(name: str) -> None:
+    for text in (name, name.upper(), f"my{name}s"):
+        assert CredentialLines(f"{text} x").named_at(len(text) + 1)
 
 
-def test_one_very_long_line_is_scanned_once() -> None:
-    calls = 0
+@pytest.mark.parametrize("line", ("All tests passed: {}", "json.dumps(report, sort_keys=True); {}"))
+def test_a_name_inside_an_ordinary_word_also_keeps_the_strict_rule(line: str) -> None:
+    # accepted cost of the plain list; the measured share is in the design document
+    with pytest.raises(BrainError, match="privacy filter rejected"):
+        _save(line.format("documents/reports/monthly/summary-table.md"))
+    _save(line.format("the report"))
 
-    def sensitive(line: str) -> bool:
-        nonlocal calls
-        calls += 1
-        return "password" in line
 
-    text = "docs/plans/notes.md " * 5000 + "\n" + "password docs/plans/notes.md " * 5000
-    lines = CredentialLines(text, sensitive)
+def test_one_very_long_line_is_scanned_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    spans: list[tuple[int, int]] = []
+
+    class Counting:
+        def search(self, text: str, start: int, end: int) -> bool | None:
+            spans.append((start, end))
+            return "password" in text[start:end] or None
+
+    monkeypatch.setattr(_privacy_code_tokens, "_CREDENTIAL_NAME", Counting())
+    plain, named = "docs/plans/notes.md " * 5000, "password docs/plans/notes.md " * 5000
+    text = f"{plain}\n{named}"
+    lines = CredentialLines(text)
     starts = [m.start() for m in re.finditer("docs", text)]
     assert [lines.named_at(start) for start in starts] == [False] * 5000 + [True] * 5000
-    assert calls == 2
+    assert spans == [(0, len(plain)), (len(plain) + 1, len(text))]

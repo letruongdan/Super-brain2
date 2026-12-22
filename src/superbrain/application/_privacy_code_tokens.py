@@ -1,8 +1,8 @@
 """Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill text only).
 
 ``FilterPolicy.allow_code_tokens`` turns this on. It only lifts the entropy rule: known secret shapes, ``key=value``
-secrets, private blocks and blocked paths are redacted before this is asked, and a line that names a credential
-(``DB_PASSWORD``, ``token``) keeps the strict rule. Accepted limit: short random strings and passwords made of plain
+secrets, private blocks and blocked paths are redacted before this is asked, and a line holding a credential name
+(``API_KEYS``, ``dbPass``) keeps the strict rule. Accepted limit: short random strings and passwords made of plain
 words pass on a line that does not name them; the measured rates are in
 ``docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md``.
 """
@@ -10,7 +10,6 @@ words pass on a line that does not name them; the measured rates are in
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 
 _RUN = re.compile(r"[A-Za-z0-9]+")
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
@@ -22,8 +21,13 @@ _VOWEL_WORD_MIN = 4
 _WORDS_WITHOUT_VOWEL = frozenset({"ctrl", "grpc", "html", "http", "https", "httpx", "tmpl", "xhtml", "xmlns"})
 _MIN_MEAN_WORD = 3.5
 _SOLID_RUN_MIN = 4
-# ``pass`` is an everyday word ("tests pass"), so unlike the policy's sensitive names it counts only before a value.
-_ASSIGNED_PASS = re.compile(r"(?:(?<![A-Za-z])(?i:pass)|(?<=[a-z0-9])Pass)(?i:code)?[\"'\])]{0,4}[ \t]{0,16}[=:]")
+# Deliberately plain: any line holding one of these, even inside another word (``sort_keys``, "tests passed"), keeps
+# the strict rule. Every default ``FilterPolicy.sensitive_keys`` name holds one. The last two are "password" in
+# Vietnamese, in composed and decomposed form.
+_CREDENTIAL_NAME = re.compile(
+    "pass|pwd|secret|token|cred|key|auth|bearer|cookie|m\u1eadt kh\u1ea9u|ma\u0323\u0302t kha\u0302\u0309u",
+    re.IGNORECASE,
+)
 
 
 def _is_name(run: str) -> bool:
@@ -58,11 +62,10 @@ def is_code_token(token: str) -> bool:
 
 
 class CredentialLines:
-    """Whether a position in ``text`` is on a line that names a credential; ask in increasing order of position."""
+    """Whether a position in ``text`` is on a line that holds a credential name; ask in increasing order of position."""
 
-    def __init__(self, text: str, sensitive: Callable[[str], bool]) -> None:
+    def __init__(self, text: str) -> None:
         self._text = text.replace("\r", "\n")
-        self._sensitive = sensitive
         self._end = -1
         self._named = False
 
@@ -71,6 +74,5 @@ class CredentialLines:
             start = max(self._text.rfind("\n", self._end + 1, position), self._end) + 1
             end = self._text.find("\n", position)
             self._end = end if end >= 0 else len(self._text)
-            line = self._text[start : self._end]
-            self._named = _ASSIGNED_PASS.search(line) is not None or self._sensitive(line)
+            self._named = _CREDENTIAL_NAME.search(self._text, start, self._end) is not None
         return self._named

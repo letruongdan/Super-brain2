@@ -58,13 +58,15 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 
 ## 5. Lượt duyệt cuối trên `5f372f2e`: bí mật đứng sau tên nhạy cảm
 
-`bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. Đã dừng và đưa chủ dự án ba hướng: sửa theo tên biến, chấp nhận rủi ro, bỏ phần nới. Chủ dự án chọn **sửa theo tên biến** (thẻ trả lời 18:36 giờ Việt Nam). Có lỗi mới nữa ở vùng này thì lại dừng và hỏi.
+`bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. Đã dừng và đưa chủ dự án ba hướng: sửa theo tên biến, chấp nhận rủi ro, bỏ phần nới. Chủ dự án chọn **sửa theo tên biến** (thẻ trả lời 18:36 giờ Việt Nam).
+
+`bộ lọc bí mật cho skill / lens 4: round 4 (area total: 4)`. Lượt duyệt bản sửa đầu (`f68511f`) thấy cơ chế đúng (29.247 ca ngẫu nhiên, không lệch), nhưng `API_KEYS=`, `ACCESS_KEY=`, `MYTOKEN=`, `DB_PASS_PROD=` và `token=limit-...` vẫn lọt. Đã dừng và hỏi lại; chủ dự án chọn **nhận tên rộng hơn** (18:50), thay vì giữ nguyên hoặc bỏ phần nới. Có lỗi mới nữa ở vùng này thì lại dừng và hỏi.
 
 **Lỗi.** `DB_PASSWORD=RiverStone2026Garden` trước khi nới thì bị chặn, sau khi nới thì được lưu. Mẫu `key=value` cần ranh giới từ ngay trước tên, mà `_` được tính là chữ. Lỗ hổng của mẫu có từ trước, quy tắc entropy từng che nó.
 
-**Sửa.** Phần nới không áp dụng cho dòng nhắc tới tên nhạy cảm. Tên được nhận bằng `_sensitive_key` có sẵn, nên không có danh sách thứ hai; riêng `pass` và `passcode` có một mẫu nhỏ. Đã đo ba cách và chọn cách không phải đọc cú pháp gán: ít mã nhất, và phủ cả `getenv("DB_PASSWORD","...")`, YAML, tham số dòng lệnh.
+**Sửa.** Phần nới không áp dụng cho dòng nhắc tới tên nhạy cảm. Tên được nhận bằng một mẫu tìm chuỗi con duy nhất (`_CREDENTIAL_NAME`), thay cho `_sensitive_key` cộng một mẫu riêng cho `pass` ở bản đầu. Không đọc cú pháp gán, không tách từ, không có ngoại lệ, nên số nhiều, tiền tố dính liền và hậu tố đều được phủ. Cái giá là chặn nhầm nhiều hơn, số đo ở thiết kế.
 
-**Invariant.** Trên một dòng nhắc tới tên của thông tin đăng nhập, bộ lọc skill không được cho qua thứ mà quy tắc cũ chặn.
+**Invariant.** Trên một dòng có mẩu tên của thông tin đăng nhập, bộ lọc skill không được cho qua thứ mà quy tắc cũ chặn.
 
 **Sibling sweep.**
 
@@ -72,7 +74,8 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 |---|---|
 | Bốn chỗ hỏi `is_code_token` (kết quả đã nhớ, đường tắt theo số ký tự, tính entropy đầy đủ, đường dự phòng) | Sửa cả bốn; phá từng chỗ thì test đỏ |
 | Bộ nhớ kết quả theo token | Sửa: nay nhớ kết quả entropy, còn tên trên dòng được hỏi lại mỗi lần, vì cùng một token có thể nằm ở hai dòng khác loại |
-| Lưu skill, file kèm theo, thăng hạng, doctor quét blob và log | Dùng chung một hàm; có test cho cả bốn |
+| Lưu skill, file kèm theo, thăng hạng, doctor quét blob và log | Dùng chung một hàm; có test cho cả bốn. Riêng doctor tách JSON thành từng chuỗi và cắt khối 32 KiB, nên tên và giá trị có thể rời nhau và doctor báo thiếu: đã ghi vào rủi ro của thiết kế |
+| Tên trong `sensitive_keys` mặc định | Có test: mọi tên, viết hoa và số nhiều, đều được mẫu mới nhận. `sensitive_keys` tuỳ chỉnh không được đọc ở đây; hiện không nơi nào trong `src` đặt giá trị khác mặc định |
 | Dữ liệu ngoài skill | Không đổi: trường `allow_code_tokens` vẫn mặc định tắt |
 | Xuống dòng kiểu `\n`, `\r\n`, `\r` | Có test |
 | Mẫu `key=value` dùng chung cho mọi dữ liệu | Không đổi. Mẫu này vẫn không nhận `DB_PASSWORD=` ngắn; quy tắc cũ cũng vậy |
@@ -89,7 +92,7 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 | 7. Fail closed | holds: chỉ thu hẹp phần được cho qua |
 | 8. Dữ liệu gửi ra | holds: không thêm log |
 | 9. Thế giới bên ngoài | not applicable |
-| 10. Bằng chứng | fixed here: 17 dạng dòng, 100 giá trị mỗi dạng, so từng dòng với quy tắc cũ; 13 cách cố ý phá đều bị bắt sau khi thêm ca `env["DB_PASS"]` |
+| 10. Bằng chứng | fixed here: 31 dạng dòng, 100 giá trị mỗi dạng, so từng dòng với quy tắc cũ; bỏ từng mẩu trong danh sách, bỏ so không phân biệt hoa thường hoặc bỏ xử lý `\r` thì test đều đỏ |
 | 11. Tài liệu | fixed here: thiết kế, docstring và ghi chú này; đính chính câu về sự kiện `sed` ở mục 2 |
 
 ## 6. Bài 100 ms trên Ubuntu
