@@ -54,12 +54,15 @@ _PATH_START = (
     r"|\\\\(?:\?\\)?[\w.$-]+\\"
     r"|(?<![\w:/])//[\w.$-]+/"
     r"|(?<![\w./:-])/[A-Za-z]/"
-    r"|/(?:[Uu]sers|home|root|tmp|private|var|mnt)/)"
+    r"|(?<![\w.])/(?:[Uu]sers|home|root|tmp|private|var|mnt|cygdrive|Volumes|<USER>)/)"
 )
-_ABSOLUTE_PATH = re.compile(_PATH_START + r"[^\s\"'`<>|;]*")
+_ABSOLUTE_PATH = re.compile(_PATH_START + r"(?:<USER>|[^\s\"'`<>|;])*")
 _QUOTED_PATH = re.compile(r"([\"'`])" + _PATH_START + r"[^\"'`\r\n]*\1")
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_SECRET_ASSIGNMENT = re.compile(r"\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY))=(?:\"[^\"]*\"|'[^']*'|\S+)")
+_EMAIL = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}")
+_SECRET_ASSIGNMENT = re.compile(r"\b([A-Z][A-Z0-9_]{0,60}(?:TOKEN|SECRET|PASSWORD|KEY))=(?:\"[^\"]*\"|'[^']*'|\S+)")
+_SECRET_FIELD = re.compile(
+    r"(?i)((?:token|secret|password|api[_-]?key)[\"']?\s{0,4}[:=]\s{0,4}[\"'])[^\"'\r\n]{8,}([\"'])"
+)
 _TRUNCATED = " [truncated] "
 _TAIL_TEXT = 300
 _READ_ONLY_BRAIN_TOOLS = frozenset(
@@ -203,13 +206,16 @@ class ClaudeFixKillTracker:
 
 def _clean(text: str, redactions: Sequence[tuple[str, str]], names: Sequence[str] = ()) -> str:
     """Remove local paths, account names and secrets, then keep the start and the end of long text."""
-    # Whole paths go first: the home-folder rule keeps the rest of the path, which can still name the user.
-    out = _QUOTED_PATH.sub(r"\1<PATH>\1", replace_literals(text, redactions))
-    out = redact_text(_ABSOLUTE_PATH.sub("<PATH>", out), ())
-    out = _SECRET_ASSIGNMENT.sub(r"\1=<API_TOKEN>", _EMAIL.sub("<EMAIL>", out))
+    out = replace_literals(text, redactions)
+    # Names go before paths, because a name with a space in it would end an unquoted path halfway.
     for name in sorted(set(names), key=len, reverse=True):
         if len(name) > 1:
             out = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "<USER>", out, flags=re.IGNORECASE)
+    # Whole paths go before the home-folder rule, which keeps the rest of the path.
+    out = _QUOTED_PATH.sub(r"\1<PATH>\1", out)
+    out = redact_text(_ABSOLUTE_PATH.sub("<PATH>", out), ())
+    out = _SECRET_ASSIGNMENT.sub(r"\1=<API_TOKEN>", _EMAIL.sub("<EMAIL>", out))
+    out = _SECRET_FIELD.sub(r"\1<API_TOKEN>\2", out)
     if len(out) <= MAX_EVENT_TEXT:
         return out
     # Commands print their verdict last, so the end matters as much as the start.

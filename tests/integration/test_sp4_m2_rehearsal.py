@@ -468,7 +468,8 @@ def test_native_killed_session_step_on_a_real_checkout(tmp_path: Path, monkeypat
             run_step=lambda _rel, fn: fn(),
         ))
 
-    monkeypatch.setenv("M2_FAKE_NOTE", "live-token-value\n")
+    monkeypatch.setenv("USER", "zoe-local")
+    monkeypatch.setenv("M2_FAKE_NOTE", "live-token-value zoe-local\n")
     monkeypatch.setattr(m2_helpers, "_build_claude_mcp_cmd", fake_cmd("fixes"))
     meta = step()
     assert meta["fix_verified_by_driver"] is True and len(meta["review_events"]) == 3
@@ -479,6 +480,7 @@ def test_native_killed_session_step_on_a_real_checkout(tmp_path: Path, monkeypat
 
     sent = json.dumps(meta["review_events"])
     assert "live-token-value" not in sent and "<API_TOKEN>" in sent
+    assert "zoe-local" not in sent and "<USER>" in sent
     assert str(repo) not in sent and "m2_report_check.py" in sent
 
     # A report that is already there and is not ours is never overwritten.
@@ -585,17 +587,19 @@ def test_killed_session_host_does_not_survive_a_driver_error(tmp_path: Path, mon
     assert len(started) == 1 and started[0].returncode is not None
 
 
+@pytest.mark.parametrize(("position", "field", "token"), [(0, "output", "owner"), (1, "after", "owner"),
+                                                          (2, "output", "m2-win")])
 def test_killed_session_draft_from_part_of_the_events_is_refused(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, position: int, field: str, token: str
 ) -> None:
-    """The product drops an event that carries an internal id; a draft made from the others does not pass."""
+    """The product drops an event that carries an internal id, or sends a stand-in without its output."""
     from scripts import _m2_killed_session as killed
     from scripts import rehearse_m2
 
     events = json.loads(json.dumps(killed.FIXTURE_REVIEW_EVENTS))
-    events[1]["payload"]["after"] += f" {rehearse_m2._OWNER_ID}"
+    events[position]["payload"][field] += f" {rehearse_m2._OWNER_ID if token == 'owner' else token}"
     monkeypatch.setattr(rehearse_m2, "FIXTURE_REVIEW_EVENTS", tuple(events))
-    with pytest.raises(AssertionError, match=r"was not sent events \[2\] of 3"):
+    with pytest.raises(AssertionError, match=rf"was not sent events \[{position + 1}\] of 3"):
         run_m2_rehearsal(trusted_tmp / "m2", mode="fixture")
 
 
@@ -605,6 +609,7 @@ def test_killed_session_events_hide_paths_names_and_secrets_but_keep_the_text() 
     hidden = [
         "\\\\server\\share\\someone\\a", "\\\\?\\UNC\\server\\share\\someone", "\\\\?\\C:\\Users\\someone\\a",
         "/c/users/someone/a", "/d/work/someone/a", "/Users/someone/a", "//server/share/someone",
+        "/cygdrive/d/someone/a", "/Volumes/someone/a", '"token": "abc-someone"', "api_key = 'abc-someone'",
         '"/c/Users/some one/repo/a.txt"', "'C:\\Users\\some one\\a.txt'", '{"p": "C:\\\\Users\\\\someone\\\\a"}',
         "Author: X <someone@example.invalid>",
         "ANTHROPIC_AUTH_TOKEN=abc-someone", "MY_API_KEY='abc someone'", "ghp_someone0123456789abcdef",
@@ -613,8 +618,16 @@ def test_killed_session_events_hide_paths_names_and_secrets_but_keep_the_text() 
         out = killed._clean(f"run {text} end", ())
         assert "someone" not in out.lower() and "some one" not in out.lower() and " one" not in out, (text, out)
         assert out.startswith("run ") and out.endswith(" end"), (text, out)
+    for text in ("cd C:\\Users\\Some One\\repo",
+                 'x "--file=/home/Some One/a"', "/c/Users/Some One/repo", "/home/Some One/a"):
+        out = killed._clean(text, (), ("some one",))
+        assert " one" not in out.lower() and "repo" not in out, (text, out)
+    started = time.monotonic()
+    killed._clean("a" * 100_000 + " " + "A" * 100_000, ())
+    assert time.monotonic() - started < 5.0
     assert killed._clean("-rw-r--r-- 1 SomeOne staff a", (), ("someone",)) == "-rw-r--r-- 1 <USER> staff a"
-    for text in ('print("got:\\n", x)', "https://example.invalid/a/b", "a/b/c.py", "standard guidance", "x = d[k]"):
+    for text in ('print("got:\\n", x)', "https://example.invalid/a/b", "a/b/c.py", "standard guidance", "x = d[k]",
+                 "src/var/x.py", "token = read()"):
         assert killed._clean(text, (), ("dan",)) == text
     assert killed._clean_path("\\\\server\\share\\some one\\a.txt", ()) == "<PATH>"
     long = killed._clean("start " + "x" * 5000 + "\nREPORT CHECK PASSED\n", ())
@@ -713,6 +726,8 @@ def test_killed_session_events_skip_failed_edits_and_unrelated_checks() -> None:
     payloads = [cast(dict[str, Any], e["payload"]) for e in events]
     assert payloads[0]["exit_code"] == 1, "an error without an exit code line is still a failure"
     assert payloads[1]["after"] == "whole file"
+    with pytest.raises(RuntimeError, match="removed the check verdicts"):
+        killed.project_review_events(tracker_with(failed, write, passed), names=("check",))
     echo = ("Bash", {"command": "echo REPORT CHECK PASSED"}, True, "REPORT CHECK PASSED\n", False)
     assert tracker_with(failed, echo).fix_use_id() is None
     both = ("Bash", check, True, "REPORT CHECK PASSED\nREPORT CHECK FAILED\n", True)

@@ -1012,7 +1012,10 @@ def _start_contained_host(cmd: Sequence[str], *, cwd: Path) -> tuple[subprocess.
 
 
 def _end_host_tree(proc: subprocess.Popen[str], job: list[int | None]) -> None:
-    """End the host and everything it started; safe to call when all of it is already gone."""
+    """End the host and what it started; safe to call when all of it is already gone.
+
+    On Windows the job holds every descendant. On POSIX a child that moved to a session of its own is not reached.
+    """
     if os.name == "nt":
         try:
             if job[0] is not None:

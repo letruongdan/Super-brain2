@@ -1,6 +1,6 @@
 # M2 tiêu chí 5: phiên bị ngắt phải thật sự sửa một lỗi (thiết kế ngắn và ghi chú sửa lỗi)
 
-Trạng thái: đã qua một lượt review độc lập (yêu cầu sửa, xem mục 4), chưa chạy với Claude và Codex thật. Chủ dự án đã chọn "sửa kịch bản M2, giữ tiêu chí" ngày 2026-12-22. Khu vực M2 đã quá mốc dừng ba vòng, nên bản này đổi cách dựng cảnh thay vì thêm một lớp chặn.
+Trạng thái: đã qua hai lượt review độc lập (đều yêu cầu sửa, xem mục 4 và 5), chưa chạy với Claude và Codex thật. Chủ dự án đã chọn "sửa kịch bản M2, giữ tiêu chí" ngày 2026-12-22. Khu vực M2 đã quá mốc dừng ba vòng, nên bản này đổi cách dựng cảnh thay vì thêm một lớp chặn.
 
 ## Lỗi
 
@@ -64,8 +64,8 @@ Bằng chứng mà M2 đưa vào review chỉ chứa việc host đã thật s�
 | --- | --- | --- |
 | 1 (chặn). Bản nháp soạn từ một phần sự kiện vẫn đạt | Bằng chứng được tính vào phán quyết phải là bằng chứng người review đã nhận | Script đọc lại bằng chứng mà sản phẩm lưu cùng bản nháp và đòi đủ **mọi** sự kiện; phán quyết đòi `verified_events_reviewed`. Mã chủ sở hữu `dan` trùng với từ thường ("guidance") nên đổi thành `m2-rehearsal-owner` ở mọi chỗ. Vượt 32 KiB thì sản phẩm không gửi và không có bản nháp. Nhánh `skill_review_pending` không gửi gì nên không đòi |
 | 2 (chặn). Dòng do client tự in được tính là model đã nhận | Chỉ tin nhắn của chính cuộc hội thoại model đó mới chứng minh đã nhận | Bỏ qua model `<synthetic>`, trường `error`, dòng của subagent và tin nhắn thiếu tên model. Riêng lệnh ghi brain vẫn tính từ mọi nguồn |
-| 3. Hạn giờ không chặn được việc đọc | Mọi lối ra đều kết thúc cả cây tiến trình trong hạn | Luồng riêng đọc ống, nên không cần bộ đếm giờ. Host chạy trong Job Object (Windows) hoặc phiên riêng (POSIX), và luôn bị kết thúc trong `finally`, kể cả khi có lỗi hay Ctrl-C. `stderr` không ai đọc nên bỏ, tránh treo khi đầy ống |
-| 4. Dữ liệu riêng lọt vào sự kiện | Mọi bản gửi ra dùng cùng một bộ che | Thêm UNC, `/c/...`, chữ thường, đường dẫn có dấu cách trong ngoặc, tên tài khoản, email, token đang dùng, `ghp_`, `TÊN_TOKEN=...`. **Còn lại:** đường dẫn có dấu cách không nằm trong ngoặc chỉ bị che tới dấu cách |
+| 3. Hạn giờ không chặn được việc đọc | Mọi lối ra đều kết thúc cả cây tiến trình trong hạn | Luồng riêng đọc ống, nên không cần bộ đếm giờ. Host chạy trong Job Object (Windows) hoặc phiên riêng (POSIX), và luôn bị kết thúc trong `finally`, kể cả khi có lỗi hay Ctrl-C. Trên POSIX, tiến trình con tự chuyển sang phiên khác thì không bị với tới; M2 thật chạy trên Windows. `stderr` không ai đọc nên bỏ, tránh treo khi đầy ống |
+| 4. Dữ liệu riêng lọt vào sự kiện | Mọi bản gửi ra dùng cùng một bộ che | Thêm UNC, `/c/...`, chữ thường, đường dẫn có dấu cách trong ngoặc, tên tài khoản, email, token đang dùng, `ghp_`, `TÊN_TOKEN=...`. **Còn lại:** đường dẫn có dấu cách không nằm trong ngoặc chỉ bị che tới dấu cách, trừ khi dấu cách nằm trong tên tài khoản |
 | 5. Che làm hỏng bằng chứng | Che phải giữ lại sự kiện mà nhãn dựa vào | Chữ cái ổ đĩa phải đứng riêng; văn bản dài giữ cả đầu lẫn cuối; nếu kết quả kiểm tra bị mất sau khi che thì dừng |
 | 6. Tài liệu lệch mã | Tài liệu mô tả đúng mã | Sửa ở trên: hạn 240 giây, và chỗ script in nguyên nhân |
 | 7 (ghi chú). Thứ tự theo lời gọi | Đạt phải đến sau khi model đã thấy trượt | Lần kiểm tra đạt phải được gọi sau khi model nhận kết quả trượt; một lệnh in cả hai kết quả không được tính |
@@ -73,10 +73,22 @@ Bằng chứng mà M2 đưa vào review chỉ chứa việc host đã thật s�
 
 Lens cho phần thêm vào: 1, 2, 3, 6, 9 không đổi. 4: hai chế độ dùng chung bước đối chiếu bằng chứng. 5: có test cho tiến trình con giữ ống, cho cả cây bị dừng và cho Ctrl-C. 7: thiếu bằng chứng thì hỏng. 8: xem điểm 4. 10: xem dưới. 11: xem điểm 6.
 
+## 5. Trả lời lượt review thứ hai (`5ca42fa7`)
+
+| Điểm | Invariant | Đã sửa và đã rà chỗ tương tự |
+| --- | --- | --- |
+| 1 (chặn). Bản rút gọn được tính như sự kiện đầy đủ | Chỉ đúng nội dung đã ghi, được gửi nguyên vẹn, mới là bằng chứng | Khi đầu ra chứa mã nội bộ, sản phẩm có thể gửi bản thay thế chỉ có lệnh và mã thoát, mang cùng id. Script giờ so cả id, mã băm nội dung và loại `filtered_turn`. Test làm bẩn cả ba vị trí, với mã chủ sở hữu và mã máy. Bản nháp và bản vá dùng chung bước này |
+| N1. Tiến trình con tách phiên trên POSIX | Như điểm 3 ở mục 4 | Thu hẹp lời khẳng định |
+| N2. Lộ một nửa tên tài khoản có dấu cách | Che đủ trước khi gửi | Che tên trước khi che đường dẫn; thêm `/cygdrive`, `/Volumes`, `"token": "..."` |
+| N3. Regex chậm trên văn bản dài | Mọi bước có hạn | Giới hạn độ dài lặp; có test với 200.000 ký tự |
+| N4. Che thừa | Che không làm hỏng bằng chứng | `src/var/x.py` giữ nguyên; `awk /x/` vẫn bị che, vô hại |
+
+Đây là lượt thứ hai có điểm chặn ở lens 10. Bản sửa không thêm lớp chặn mới mà thay phép so id bằng phép so đúng nội dung. Reviewer đã tự thử điều kiện `filtered_turn`; phần còn lại của lượt sửa này chưa được review lại.
+
 ## Kiểm tra
 
 - Host giả thật sự chạy script kiểm tra và sửa file, trên một git checkout thật. Bảy biến thể xấu đều bị từ chối: không thấy trượt trước, kiểm tra trước `prepare_task`, chỉ in mã nguồn script, không sửa, không chạy lại, ghi skill trước, thoát trước khi nhận kết quả.
-- Sau review: 32 cách cố ý phá, đều bị test bắt; bản đối chứng xanh. Con số này chỉ nói về 32 chỗ đó.
+- Sau hai lượt review: 37 cách cố ý phá đã được thử; kết quả chỉ nói về 37 chỗ đó. Test bắt được 36; chỗ còn lại (bỏ riêng điều kiện `filtered_turn`) không đổi kết quả vì phép so mã băm đã loại cùng trường hợp, và bỏ cả hai thì test bắt được. Bản đối chứng xanh.
 - Phán quyết native vẫn từ chối `succeeded_no_candidate`.
 - Lượt đầu trên Windows (`2e2266dc`) trượt một test: đường dẫn chỉ được che phần thư mục người dùng, phần còn lại vẫn mang tên tài khoản, nên bộ lọc riêng tư của sản phẩm bỏ mất sự kiện sửa file. Sản phẩm làm đúng; script giờ thay cả đường dẫn trước khi che. Test đã được sửa để tái hiện lỗi này trên mọi hệ điều hành.
 - Lượt hai trên Windows (`cdea7f45`): 21/21 ca đạt trên Python 3.11 và 3.14, mỗi bản hai lượt; lâu nhất 19454 ms.

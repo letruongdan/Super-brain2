@@ -3798,22 +3798,26 @@ def _record_killed_session_event(
     return event_id, payload_digest
 
 
-def _reviewed_event_ids(store_db: Path, cas_dir: Path, *, task_id: str, session_ref: str) -> set[str]:
-    """Ids of the captured events the reviewer was sent, from the evidence the product saved with the draft."""
+def _reviewed_events(store_db: Path, cas_dir: Path, *, task_id: str, session_ref: str) -> set[tuple[str, str]]:
+    """``(event id, content digest)`` of each captured event the reviewer was sent in full.
+
+    Read from the evidence the product saved with the draft. A reduced stand-in (``observed_handoff_item``) carries
+    the id of the event it replaces but not its output, so it does not count.
+    """
     with contextlib.closing(sqlite3.connect(store_db)) as conn:
         rows = conn.execute(
             "SELECT ev.digest FROM episode_evidence AS ev JOIN episodes AS ep ON ep.episode_id = ev.episode_id "
             "WHERE ep.task_id = ? AND ep.session_ref = ? AND ep.principal_id = 'system:worker:skill-review'",
             (task_id, session_ref),
         ).fetchall()
-    ids: set[str] = set()
+    sent: set[tuple[str, str]] = set()
     for (digest,) in rows:
         raw = blob_path(cas_dir, str(digest)).read_bytes()
         _require(digest_bytes(raw) == digest, "killed-session review evidence does not match its digest")
         doc = json.loads(raw)
-        if doc.get("kind") == "skill_review_provenance":
-            ids.add(str(doc["source_ref"]["id"]))
-    return ids
+        if doc.get("kind") == "skill_review_provenance" and doc.get("content_kind") == "filtered_turn":
+            sent.add((str(doc["source_ref"]["id"]), str(doc["digest"])))
+    return sent
 
 
 def _execute_killed_session_review(
@@ -4067,11 +4071,11 @@ def _execute_killed_session_review(
                 )
                 verified_revision_linked = True
                 verified_episode_linked = True
-                # The product drops an event that carries an internal id; a draft from the rest proves nothing.
-                sent_ids = _reviewed_event_ids(
+                # The product drops or reduces an event that carries an internal id; the rest proves nothing.
+                sent = _reviewed_events(
                     store_db, DataRoot.at(data_root).cas_dir, task_id=kill_task_id, session_ref=expected_session_ref
                 )
-                missing = [seq for seq, (event_id, _d) in enumerate(recorded, start=1) if event_id not in sent_ids]
+                missing = [seq for seq, event in enumerate(recorded, start=1) if event not in sent]
                 _require(
                     not missing,
                     f"Criterion 5 reviewer was not sent events {missing} of {len(recorded)} of the killed session",
