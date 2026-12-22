@@ -350,7 +350,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # both Pythons at its own commit (sum of call times, max 24 800 ms; 19 cases).
 # Exception: tests/integration/test_sp4_review_host_profile.py and test_sp4_review_host_native_probe.py (split at
 # 17e9713b for shard balance) are measured standalone on both Pythons at that commit (JUnit sum, max rounded up to
-# 100 ms: 107 000 ms, 147 cases; 62 100 ms, 3 cases).
+# 100 ms: 107 000 ms, 147 cases; 65 400 ms, 6 cases, the latter remeasured 2026-12-22 after its cases changed).
 # Exception: tests/integration/test_apply_backup_mode.py and test_apply_backup_mode_part2.py (split 2026-12-21 for the
 # hosted budget) are measured the same way (73 800 ms, 119 cases; 66 300 ms, 169 cases).
 # Exception: tests/core/test_json_nesting_depth.py (added 2026-12-21) is measured the same way (300 ms, 24 cases).
@@ -526,7 +526,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_remed_d_m2.py": (227200, 17, 0, 0),
     "tests/integration/test_sp4_review_admission.py": (46300, 38, 0, 0),
     "tests/integration/test_sp4_review_commit_restore.py": (25400, 11, 0, 0),
-    "tests/integration/test_sp4_review_host_native_probe.py": (62100, 3, 0, 0),  # standalone max; 3 cases
+    "tests/integration/test_sp4_review_host_native_probe.py": (65400, 6, 0, 0),  # standalone max; 6 cases
     "tests/integration/test_sp4_review_host_profile.py": (107000, 147, 0, 0),  # standalone max; 147 cases
     "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
     "tests/integration/test_sp4_review_launch_owner_gate.py": (17000, 33, 0, 0),
