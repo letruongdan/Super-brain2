@@ -52,12 +52,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance
@@ -153,12 +164,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance
@@ -293,12 +315,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance
@@ -394,12 +427,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance
@@ -597,12 +641,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance
@@ -698,12 +753,23 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import subprocess
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"]).resolve()
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
               for var in ("TMPDIR", "TEMP", "TMP"):
                   output.write(f"{var}={temporary}\n")
+              if os.name == "nt":
+                  # Test stores live under LOCALAPPDATA. The runner's C: drive can stall for over a second on a flush,
+                  # longer than the 1 s and 2 s limits under test, so keep them on the work drive. The product's own
+                  # ancestor check wants a trusted owner there and no modify rights for Authenticated Users.
+                  root = temporary.anchor
+                  subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+                  subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+                  local = Path(root) / "sb2-local"
+                  local.mkdir()
+                  output.write(f"LOCALAPPDATA={local}\n")
           PY
 
       - name: Verify sealed test oracle before acceptance

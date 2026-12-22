@@ -43,6 +43,10 @@ T7 is listed so that it is not lost, but it is not classified as time. `serve` r
 endpoint that was not removed and for a transport that did not finish, and the log does not say which one happened. The
 part was not slower than in the previous run. If it fails again it is investigated as a real defect, not deferred.
 
+**Update 2026-12-22.** T7 (on Windows) and T13 were reproduced with probes: the hosted runner's C: drive stalls for over a second on a
+flush, and the test stores lived there. CI now keeps them on the work drive:
+[fix note](../reviews/2026-12-22-ci-windows-work-drive-fix-note.md). T2, T3 and T12 may share the cause; that is not proven.
+
 ## What the measurements show
 
 - T1 to T3: in the red Windows jobs `ruff` and `mypy` were not slower than in run 50767382188, while pytest was up to

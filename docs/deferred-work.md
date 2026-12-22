@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 6 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 7 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 6 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **48** | **18** |
+| **Tổng** | **47** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -55,18 +55,18 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | B5 | Vừa | Tách `test_sp4_remed_d_m2.py` (khoảng 170 đến 230 giây một file) | Cần quyết định của chủ dự án | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | B6 | Thấp | Cân nhắc viết lại phần lọc riêng tư bằng Rust (T9-OPEN-W2) | Chỉ khi B2 không đủ; duyệt riêng | sổ SP1 đợt 2, Task 8 |
-| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Khi một test trong nhóm đỏ vì máy chậm, hoặc giai đoạn tối ưu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
+| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Đã gặp 2026-12-22: `html_2000_quoted_attrs` mất 0,309 giây so với mốc 0,25 giây, 1 trong 4 lần chạy ([lượt](https://github.com/letruongdan/Super-brain2/actions/runs/51012320106)). Cần chủ dự án duyệt trước khi nới | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
 
 ## C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay)
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1. Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. | Đã gặp lại 2026-12-22 trên Ubuntu 3.14: 6 test trong một job, đạt khi chạy lại. Điều tra ngay | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1. Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. Trên Windows, nguyên nhân là ổ `C:` của máy CI khựng; đã chuyển dữ liệu test sang `D:` ([ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md)). | Còn mở cho Ubuntu: 2026-12-22, Ubuntu 3.14, 6 test trong một job, đạt khi chạy lại, chưa rõ nguyên nhân. Gặp lại trên Windows sau khi sửa thì điều tra tiếp | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
 | [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
 | [ ] | C5 | Vừa | `test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli` lỗi một lần trên Ubuntu 3.11 | Gặp lại | như trên |
-| [ ] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, một lần trên Windows 3.14. Có thể do hạn bắt tay 1 giây của máy chủ | Gặp lại | backlog thời gian |
+| [x] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, gặp nhiều lần trên Windows. Máy chủ hết hạn bắt tay 1 giây khi máy CI khựng; đã chuyển dữ liệu test sang `D:` | Mở lại nếu gặp lại trên Windows sau khi sửa | [ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md) |
 | [ ] | C7 | Vừa | Ổ đĩa của máy chạy CI Windows bị khựng khi ghi: bước đo tốc độ trượt vì 1 trong 200 mẫu commit chưa xong sau 1,46 giây (Python 3.11, `a2620438`), đạt khi chạy lại. Cùng dạng với lần trượt trên Python 3.14 ở `b9459f0e`. Dữ liệu đo nằm trên ổ C: của máy CI. Chủ dự án quyết định ngày 2026-12-22: ghi lại, kiểm tra sau, không chặn bước tiếp theo của SP4 | Kiểm tra lại sau khi PR #10 chuyển dữ liệu test sang ổ D: | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51018997997); [PR #9](https://github.com/letruongdan/Super-brain2/pull/9#issuecomment-7945405515) |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
