@@ -19,6 +19,7 @@ from superbrain.application.dispatch import KernelToolDomain
 from superbrain.application.owner_loop import AuthGate, OwnerLoop, OwnerSession
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.composition._daemon_doctor import DaemonDoctorRunner
+from superbrain.composition._daemon_review_profile import resolve_startup_review_profile
 from superbrain.composition._daemon_session import (
     DaemonTestHooks,
     _AdmittedOwnerSession,
@@ -218,6 +219,7 @@ def _open_owner_session(
         resolved_hv_resolver = (
             hooks.host_version_resolver if hooks.host_version_resolver is not None else probe_installed_host_version
         )
+        startup_profile = resolve_startup_review_profile(rt, resolved_clock, hooks) if domain is None else None
         composite_domain = _DaemonCompositeDomain(
             job_service, domain,
             fallback_factory=(
@@ -225,7 +227,7 @@ def _open_owner_session(
                     rt=rt,
                     clock=resolved_clock,
                     writer_epoch=rt.lease.epoch,
-                    review_profile_resolver=hooks.review_profile_resolver,
+                    review_profile_resolver=lambda _rt: startup_profile,
                 ) if domain is None else None
             ),
         )
@@ -371,7 +373,7 @@ def _open_owner_session(
                 composite_domain=composite_domain, instance_id=instance_id, operator=operator,
                 review_apply_cls=ReviewApplyService, seen_configured_layer2=seen_configured_layer2,
                 layer2_apply=l2_apply,
-                host_version_resolver=resolved_hv_resolver,
+                host_version_resolver=resolved_hv_resolver, review_profile=startup_profile,
             )
             operator.bind(
                 build_operator_service(
@@ -571,6 +573,14 @@ def serve(
                 transport_ok = False
             if report.state is ShutdownState.OVERRUN:
                 loop.wait_closed()
-        return 0 if (report.state is ShutdownState.STOPPED and report.endpoint_removed and transport_ok) else 1
+        if report.state is ShutdownState.STOPPED and report.endpoint_removed and transport_ok:
+            return 0
+        _LOGGER.error(
+            "daemon stop unclean (state=%s, code=%s, worker_drained=%s, endpoint_removed=%s, "
+            "transport_ok=%s, late_s=%.3f)",
+            report.state.value, report.error_code.value if report.error_code is not None else "none",
+            report.worker_drained, report.endpoint_removed, transport_ok, time.perf_counter() - stop_deadline,
+        )
+        return 1
 
 

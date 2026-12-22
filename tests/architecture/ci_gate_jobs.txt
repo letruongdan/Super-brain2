@@ -1,7 +1,7 @@
 # Canonical CI workflow for tests/architecture/test_gate_receipt.py: the header (everything before jobs:) and the gate
 # jobs (test_ci_gate_jobs_equal_the_canonical_contract, test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs).
 # The windows_m1 section is the whole of .github/workflows/windows-m1.yml (test_windows_m1_workflow_is_canonical).
-# Placeholders: @OS@ @RUNS@ @N@ @PARTS@ @DOWNLOADS@ @P@. Sections start with a line "=== <name> ===".
+# Placeholders: @OS@ @RUNS@ @GUARD@ @N@ @PARTS@ @DOWNLOADS@ @P@. Sections start with a line "=== <name> ===".
 === header ===
 name: ci
 
@@ -16,13 +16,14 @@ on:
     branches:
       - main
       - sp1-increment3
+  workflow_dispatch:
 
 env:
   T9_TEST_SEAL_R19_SHA256: ${{ vars.T9_TEST_SEAL_R19_SHA256 }}
 
 === worker ===
   gate-@OS@-worker:
-    if: (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
+    if: @GUARD@
     name: gate-worker (@RUNS@, python ${{ matrix.python }}, part ${{ matrix.partition }}/@N@)
     runs-on: @RUNS@
     timeout-minutes: 45
@@ -125,7 +126,7 @@ env:
   gate-@OS@-aggregate:
     name: gate (@RUNS@, python ${{ matrix.python }}, aggregate)
     needs: [gate-@OS@-worker]
-    if: always() && (github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)
+    if: always() && @GUARD@
     runs-on: @RUNS@
     timeout-minutes: 15
     env:
