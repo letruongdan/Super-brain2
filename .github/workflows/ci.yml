@@ -44,6 +44,7 @@ jobs:
         run: |
           MSYS_NO_PATHCONV=1 icacls 'D:\'
           MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$LOCALAPPDATA")"
+          MSYS_NO_PATHCONV=1 icacls 'D:\' /setowner '*S-1-5-32-544'
           mkdir -p /d/sb2-local
           MSYS_NO_PATHCONV=1 icacls 'D:\sb2-local'
           echo 'LOCALAPPDATA=D:\sb2-local' >> "$GITHUB_ENV"
