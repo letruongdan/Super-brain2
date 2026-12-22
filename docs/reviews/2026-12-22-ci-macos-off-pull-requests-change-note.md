@@ -45,4 +45,4 @@ Mỗi ô CI chỉ được bỏ qua theo đúng điều kiện đã duyệt cho 
 - Bốn đột biến đều bị test bắt: macOS worker dùng điều kiện cũ; macOS aggregate bỏ điều kiện; Ubuntu bỏ qua pull request; thiếu `workflow_dispatch`.
 - Chưa chạy: CI trên GitHub, Windows, Python 3.14. Chưa chạy `graphify update .` vì container không có lệnh `graphify`.
 
-Việc còn lại: niêm phong lại `.verification/task9-seal.json` sau khi PR #7 ghép, rồi chủ dự án duyệt đổi biến `T9_TEST_SEAL_R19_SHA256`.
+Đã niêm phong lại sau khi PR #7 ghép (`bcf46bce`), giữ nguyên danh sách selector; chỉ ba file ở mục Thay đổi khác digest. Giá trị mới của `T9_TEST_SEAL_R19_SHA256` là `sha256:01dea99e352f84b50409023df76c9a1057722638f49f72c002d75a22c84771b8`, chờ chủ dự án duyệt.
