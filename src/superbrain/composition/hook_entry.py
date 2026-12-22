@@ -128,6 +128,8 @@ def run_hook(
                 producer_stream=producer_stream,
                 sequence=sequence,
                 raw_session_id=raw_session_id,
+                deadline_ns=work_deadline_ns,
+                monotonic_ns=monotonic_ns,
             )
             effective_raw_sid = prep.raw_session_id
             if prep.build_record is None:

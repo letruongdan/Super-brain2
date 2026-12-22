@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,12 @@ from superbrain.adapters.harness._common import (
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.capture.command_proof import (
+    COMMAND_OBSERVATION_KEY,
+    is_observable_command,
+    observe_command,
+)
 from superbrain.ports.capture import CaptureEventRecord, ProducerCaptureGap, require_iso_utc_timestamp
 from superbrain.ports.os import OsAdapters
 
@@ -193,6 +200,35 @@ def _compute_dedup_key(
     return None
 
 
+_SNAPSHOT_BUDGET_NS = 800_000_000
+"""Most of the hook's 2 s cap a source snapshot may use; past it the event is still captured, without a snapshot."""
+_SNAPSHOT_RESERVE_NS = 400_000_000
+"""Left before the hook's work deadline for the privacy filter and the durable write."""
+
+
+def _observe_command(
+    parsed: Mapping[str, Any],
+    event_name: str | None,
+    *,
+    harness_id: str,
+    checkout_root: Path,
+    deadline_ns: int | None,
+    monotonic_ns: Callable[[], int],
+) -> dict[str, JsonValue] | None:
+    """The command observation for a shell tool event of a host that reports outcomes, else ``None``."""
+    if event_name is None or not is_observable_command(harness_id, event_name, parsed):
+        return None
+    from superbrain.adapters.os.source_snapshot import source_snapshot
+
+    budget_ns = monotonic_ns() + _SNAPSHOT_BUDGET_NS
+    if deadline_ns is not None:
+        budget_ns = min(budget_ns, deadline_ns - _SNAPSHOT_RESERVE_NS)
+    digest, error = source_snapshot(checkout_root, deadline_ns=budget_ns, monotonic_ns=monotonic_ns)
+    cwd = os.path.normcase(os.path.realpath(str(parsed.get("cwd") or checkout_root)))
+    return observe_command(event_name, parsed, cwd_digest=digest_bytes(cwd.encode("utf-8", "surrogatepass")),
+                           source_snapshot=digest, snapshot_error=error)
+
+
 def prepare_native_hook(
     parsed: Mapping[str, Any],
     *,
@@ -203,6 +239,8 @@ def prepare_native_hook(
     producer_stream: str | None = None,
     sequence: int | None = None,
     raw_session_id: str | None = None,
+    deadline_ns: int | None = None,
+    monotonic_ns: Callable[[], int] = time.monotonic_ns,
 ) -> PreparedNativeHook:
     """Validate host context/scope and prepare an adapter builder for native Claude Code or Codex hook payloads."""
     raw_hid = default_harness_id or parsed.get("harness_id")
@@ -317,6 +355,9 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         if adapted.status is not AdapterCaptureStatus.OK or adapted.record is None:
             raise BrainError(ErrorCode.INVALID_INPUT, adapted.reason or adapted.status.value)
+        if observation is not None and isinstance(adapted.record, CaptureEventRecord):
+            meta = {**adapted.record.source_metadata, COMMAND_OBSERVATION_KEY: observation}
+            return replace(adapted.record, source_metadata=meta)
         return adapted.record
 
     # Probe once synchronously for status errors (WORKSPACE_MISMATCH, unsupported_event, etc.) when seq unknown
@@ -340,6 +381,9 @@ def prepare_native_hook(
             probe_res.reason or probe_res.status.value,
             None,
         )
+    # taken once, before the spool lock: ``_build`` runs under it
+    observation = _observe_command(parsed, raw_ev_name, harness_id=harness_id, checkout_root=resolved_checkout,
+                                   deadline_ns=deadline_ns, monotonic_ns=monotonic_ns)
 
     return PreparedNativeHook(
         producer_stream=eff_stream,

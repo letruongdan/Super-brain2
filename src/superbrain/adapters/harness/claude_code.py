@@ -20,6 +20,7 @@ CLAUDE_EVENT_KIND_MAP: dict[str, str] = {
     "UserPromptSubmit": "user_prompt",
     "PreToolUse": "tool_use",
     "PostToolUse": "command_result",
+    "PostToolUseFailure": "command_result",
     "Notification": "notification",
     "Stop": "session_end",
     "SubagentStop": "subagent_stop",

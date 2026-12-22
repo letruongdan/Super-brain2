@@ -16,6 +16,7 @@ from superbrain.adapters.harness_config.bootstrap_templates import (
     MANAGED_HOOK_EVENTS,
     _checkout_capture_paths,
     build_capture_hook_command,
+    managed_hook_events,
     plan_claude_bootstrap,
     plan_codex_bootstrap,
 )
@@ -26,7 +27,8 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.proposals import ManagedFormat
 
 # Documented schemas (code.claude.com/docs/en/hooks, learn.chatgpt.com/docs/hooks, read 2026-11-28).
-_CLAUDE_EVENTS = {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd", "Notification"}
+_CLAUDE_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SessionStart",
+                  "SessionEnd", "Notification"}
 _CODEX_EVENTS = {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd"}
 _CLAUDE_HANDLER = {"type", "command", "args", "timeout", "statusMessage", "if", "async", "shell", "onFailure"}
 _CODEX_HANDLER = {"type", "command", "commandWindows", "timeout", "statusMessage", "async"}
@@ -83,8 +85,10 @@ def test_claude_settings_use_matcher_groups_with_exec_form_handlers(trusted_tmp:
     chk, prof = _checkout(trusted_tmp, "chk-claude")
     doc = _preview(plan_claude_bootstrap(checkout_root=chk, profile_path=prof), ".claude/settings.local.json")
     handlers = _validate(doc, _CLAUDE_EVENTS, _CLAUDE_HANDLER)
-    assert set(doc["hooks"]) == set(MANAGED_HOOK_EVENTS) == {"PreToolUse", "PostToolUse"}  # tool use and its result
-    assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in MANAGED_HOOK_EVENTS} == {("*",)}
+    # tool use, its result, and the separate event Claude Code sends when a tool call fails
+    assert set(doc["hooks"]) == set(managed_hook_events("claude-code")) == {
+        "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+    assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in doc["hooks"]} == {("*",)}
     # exec form: what Claude Code spawns is exactly the capture hook argv, no shell in between
     assert handlers and all([h["command"], *h["args"]] == _expected_argv("claude-code", chk, prof) for h in handlers)
 
@@ -93,7 +97,7 @@ def test_codex_hooks_json_uses_matcher_groups_with_command_strings(trusted_tmp: 
     chk, prof = _checkout(trusted_tmp, "chk-codex")
     doc = _preview(plan_codex_bootstrap(checkout_root=chk, profile_path=prof), ".codex/hooks.json")
     handlers = _validate(doc, _CODEX_EVENTS, _CODEX_HANDLER)
-    assert set(doc["hooks"]) == set(MANAGED_HOOK_EVENTS)
+    assert set(doc["hooks"]) == set(MANAGED_HOOK_EVENTS) == set(managed_hook_events("codex"))
     # the shell string and the Windows string both parse back to exactly the capture hook argv
     assert handlers
     for h in handlers:
@@ -222,6 +226,25 @@ def test_a_fully_applied_legacy_claude_bootstrap_upgrades_with_its_stored_digest
                    ".claude/settings.local.json")
     assert _validate(doc, _CLAUDE_EVENTS, _CLAUDE_HANDLER)
     assert "super_brain" not in json.dumps(doc["hooks"])
+
+
+def test_a_checkout_bootstrapped_before_the_failure_event_gains_it_on_the_next_bootstrap(trusted_tmp: Path) -> None:
+    from superbrain.adapters.harness_config._common import digest_json_value
+
+    chk, prof = _checkout(trusted_tmp, "chk-two-events")
+    settings = chk / ".claude" / "settings.local.json"
+    target = next(t for t in plan_claude_bootstrap(checkout_root=chk, profile_path=prof).targets
+                  if t.rel_path == ".claude/settings.local.json")
+    doc = json.loads(target.preview_text)
+    del doc["hooks"]["PostToolUseFailure"]  # what the previous version applied and recorded
+    applied = digest_json_value({"permissions.ask": doc["permissions"]["ask"], HOOK_GROUPS_SLICE: doc["hooks"]})
+    doc["hooks"]["PostToolUseFailure"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]
+    _write(settings, json.dumps(doc))
+    again = _preview(plan_claude_bootstrap(checkout_root=chk, profile_path=prof, expected_slice_digests={
+        (".claude/settings.local.json", target.slice_id): applied}), ".claude/settings.local.json")
+    mine, ours = again["hooks"]["PostToolUseFailure"]
+    assert mine["hooks"][0]["command"] == "echo mine" and is_managed_group(ours)
+    assert [len(again["hooks"][e]) for e in MANAGED_HOOK_EVENTS] == [1, 1]
 
 
 def test_a_drifted_legacy_claude_bootstrap_is_a_conflict(trusted_tmp: Path) -> None:

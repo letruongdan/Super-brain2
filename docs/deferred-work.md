@@ -12,7 +12,7 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 **Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
 **Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
 
-## Thống kê (2026-12-22)
+## Thống kê (2026-12-23)
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 14 | 0 |
+| F. Sản phẩm và quyết định còn mở | 15 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **45** | **18** |
+| **Tổng** | **46** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -125,6 +125,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F12 | Thấp | Đặc tả chưa nêu trần độ dài mẫu lọc riêng tư (T9-OPEN-W3) | Chủ dự án quyết | sổ SP1 đợt 2, Task 8 |
 | [ ] | F13 | Thấp | Chỉ mở rộng capture theo báo cáo TokenEconomizer khi ma trận dữ liệu chứng minh thiếu trường | Sau SP6 A1 và SP7 | review TokenEconomizer ngày 2026-12-19 |
 | [ ] | F14 | Thấp | Đường "connect harness" hiện chỉ đủ cho buổi diễn tập M1, chưa phải tính năng cho người dùng cuối | Trước khi public | quyết định SP2-5 ngày 2026-11-29 |
+| [ ] | F15 | Cao | Hook không ghi `host_version`, nên sự kiện thật không bao giờ được gán `verified_host`. Chặn việc tự xác minh bài học sửa lỗi từ cặp đỏ → xanh. | Chủ dự án chọn cách gán trước bước 4 của SP5 | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
