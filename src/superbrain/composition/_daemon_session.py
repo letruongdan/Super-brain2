@@ -28,6 +28,7 @@ from superbrain.composition._daemon_handoff_factory import (
     make_default_handoff_domain_factory as make_default_handoff_domain_factory,
 )
 from superbrain.composition._daemon_job_recovery import LeasedAttempts
+from superbrain.composition._daemon_review_profile import ReviewProfileChecker
 from superbrain.composition._daemon_review_worker import DaemonReviewWorker
 from superbrain.composition._endpoint import BoundLoopbackListener
 from superbrain.composition.kernel_bridge import KernelBridge
@@ -305,6 +306,7 @@ class _AdmittedOwnerSession(OwnerSession):
         self._operator = operator
         self._doctor_runner = doctor_runner
         self._review_worker = DaemonReviewWorker(notify_work=notify_work)
+        self._review_profile = ReviewProfileChecker(notify_work=notify_work)
         self._claim_lock = threading.Lock()
         self._claim_closed = False
         self._metrics_lock = threading.Lock()
@@ -381,6 +383,7 @@ class _AdmittedOwnerSession(OwnerSession):
         self._bridge.rebind_stores(store=rt.store, policy=rt.policy, writer_epoch=rt.lease.epoch)
         self._continuity_worker.rebind(rt=rt, job_service=job_service)
         self._review_worker.rebind_after_restore()
+        self._review_profile.discard()
         if self._doctor_runner is not None:
             self._doctor_runner.rebind_after_restore(
                 rt=rt,
@@ -522,6 +525,7 @@ class _AdmittedOwnerSession(OwnerSession):
         if self._doctor_runner is not None:
             self._doctor_runner.begin_stop()
         self._review_worker.begin_stop()
+        self._review_profile.discard()
 
     def join_worker(self, timeout_s: float) -> bool:
         deadline_mono = time.monotonic() + max(0.0, timeout_s)

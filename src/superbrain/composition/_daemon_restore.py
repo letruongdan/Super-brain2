@@ -21,6 +21,7 @@ from superbrain.application.maintenance import (
     validate_restore_approval_target,
 )
 from superbrain.application.review_apply import ReviewApplyService
+from superbrain.composition._daemon_handoff_factory import ReviewProfile
 from superbrain.composition._daemon_session import _AdmittedOwnerSession, _DaemonCompositeDomain
 from superbrain.composition._endpoint import publish_endpoint
 from superbrain.composition._layer2_live import Layer2ApplyTracker
@@ -146,8 +147,10 @@ class DaemonRestoreHandler(RestoreHandler):
         seen_configured_layer2: set[tuple[str, str]] | None = None,
         layer2_apply: Layer2ApplyTracker | None = None,
         host_version_resolver: Callable[[str], str | None] | None = None,
+        review_profile: ReviewProfile | None = None,
     ) -> None:
         self._session = session
+        self._review_profile = review_profile  # verified before serving: a rebind must not read the host binary
         self._adapters = adapters
         self._clock = clock
         self._executor = executor
@@ -376,7 +379,7 @@ class DaemonRestoreHandler(RestoreHandler):
                 rt=rt,
                 clock=self._clock,
                 writer_epoch=new_epoch,
-                review_profile_resolver=self._session._hooks.review_profile_resolver,
+                review_profile_resolver=lambda _rt: self._review_profile,
             )
         )
         new_ready: Ready | None = None

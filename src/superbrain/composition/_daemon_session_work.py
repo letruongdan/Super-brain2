@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from dataclasses import replace
 
 from superbrain.application._future_notify import safe_set_result
 from superbrain.application.deadlines import Reservation
@@ -11,13 +12,16 @@ from superbrain.composition._daemon_handoff_factory import build_default_handoff
 from superbrain.composition._daemon_handoff_factory import (
     make_default_handoff_domain_factory as make_default_handoff_domain_factory,
 )
+from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
 from superbrain.composition._daemon_health import DOCTOR_JOB_KIND
 from superbrain.composition._daemon_job_recovery import UNREADABLE
+from superbrain.composition._daemon_review_profile import check_review_profile
 from superbrain.composition._endpoint import remove_own_endpoint
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import (
     AuthGrantStamp,
     CallResult,
+    JobState,
     OwnerReply,
     SendAttemptCompletion,
     ShutdownReport,
@@ -28,6 +32,7 @@ from superbrain.core.kernel import (
 )
 from superbrain.domain.improvement.admission import SKILL_REVIEW_JOB_KIND
 from superbrain.ports.continuity import CONTINUITY_REFRESH_JOB_KIND
+from superbrain.storage.skill_review import SkillReviewStoreAdapter
 from superbrain.workers.executor import WorkItem
 
 
@@ -209,35 +214,66 @@ def schedule_continuity_tasks(self: _m._AdmittedOwnerSession, task_ids: tuple[st
 
 
 def scan_continuity_if_due(self: _m._AdmittedOwnerSession) -> None:
-    """Durable wake: committed events & ended/unknown sessions run continuity and SP4 review scans."""
+    """Durable wake: committed events run continuity; ended/unknown sessions ask for a review profile check."""
     now = self._clock.now()
     if self._next_continuity_scan is not None and now < self._next_continuity_scan:
         return
     self._next_continuity_scan = now + _m._CONTINUITY_SCAN_INTERVAL
     try:
         self._continuity_worker.enqueue_due(now=now)
-        from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
-
-        run_daemon_review_scan(
-            rt=self._rt,
-            clock=self._clock,
-            profile_resolver=self._hooks.review_profile_resolver,
-            scan_cursor=self._review_scan_cursor,
-            accepted_build_digests=self._hooks.accepted_build_digests,
-        )
+        if _review_supported(self) and SkillReviewStoreAdapter(
+            self._rt.store, self._rt.policy
+        ).list_pending_auto_review_tasks(limit=1):
+            _request_review_profile(self)
     except BrainError as err:
         _m._LOGGER.warning("continuity scan failed (code=%s)", err.code.value)
 
 
+def _review_supported(self: _m._AdmittedOwnerSession) -> bool:
+    return self._rt.store.schema_version >= 14 and self._rt.policy.schema_version >= 11
+
+
+def _request_review_profile(self: _m._AdmittedOwnerSession) -> None:
+    rt, clock, hooks = self._rt, self._clock, self._hooks
+    self._review_profile.request(lambda: check_review_profile(rt, clock, hooks))
+
+
+def _review_job_waits(self: _m._AdmittedOwnerSession) -> bool:
+    if not self._hooks.review_worker_enabled or not self._review_worker.is_drained:
+        return False
+    try:
+        jobs = self._job_store.transact(lambda tx: tx.active_jobs_by_kinds((SKILL_REVIEW_JOB_KIND,), 16))
+    except BrainError:
+        return False
+    return any(job.state is JobState.QUEUED for job in jobs)
+
+
 def step_skill_review_worker(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool = True) -> bool:
-    """Poll completed off-thread ``skill_review`` work or start at most one queued job non-blockingly."""
+    """Poll completed ``skill_review`` work; admit and start new work only with a profile checked off this thread."""
+    can_start = self._can_start_claimed_job()
+    hooks = self._hooks
+    checked = self._review_profile.take() if allow_new_jobs else None
+    if checked is not None:
+        hooks = replace(hooks, review_profile_resolver=lambda _rt: checked.profile, review_runner=checked.runner)
+        try:
+            run_daemon_review_scan(
+                rt=self._rt,
+                clock=self._clock,
+                profile_resolver=hooks.review_profile_resolver,
+                scan_cursor=self._review_scan_cursor,
+                accepted_build_digests=hooks.accepted_build_digests,
+            )
+        except BrainError as err:
+            _m._LOGGER.warning("review scan failed (code=%s)", err.code.value)
+    elif allow_new_jobs and can_start and _review_job_waits(self):
+        _request_review_profile(self)
     return self._review_worker.step(
         rt=self._rt,
         job_store=self._job_store,
         clock=self._clock,
-        hooks=self._hooks,
-        allow_new_jobs=allow_new_jobs,
-        can_start_job=self._can_start_claimed_job(),
+        hooks=hooks,
+        allow_new_jobs=allow_new_jobs and checked is not None,
+        can_start_job=can_start,
         is_stopping=self._is_stopping(),
     )
 

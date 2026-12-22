@@ -38,7 +38,8 @@ if TYPE_CHECKING:
         ReviewRunResult,
     )
 
-ProfileResolver = Callable[[Runtime], "tuple[ReviewHostReceipt, ReviewProfileFingerprint] | None"]
+ReviewProfile = tuple["ReviewHostReceipt", "ReviewProfileFingerprint"]
+ProfileResolver = Callable[[Runtime], ReviewProfile | None]
 
 
 def resolve_accepted_build_digests(
@@ -208,6 +209,20 @@ def default_review_profile_resolver(
     return rcpt, live_fp
 
 
+def build_bound_review_runner(
+    rt: Runtime, profile: ReviewProfile | None, *, accepted_build_digests: AbstractSet[str] | None = None
+) -> ReviewRunnerPort:
+    """The runner that may launch a review. Binding reads the whole host binary, so never on the owner thread."""
+    from superbrain.adapters.harness._receipt_verify import build_default_o9_profile_binding
+    from superbrain.adapters.harness.review_profile import GuardedReviewRunner
+
+    return GuardedReviewRunner(
+        registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
+        accepted_build_digests=resolve_accepted_build_digests(rt, accepted_build_digests=accepted_build_digests),
+        profile_binding=None if profile is None else build_default_o9_profile_binding(*profile),
+    )
+
+
 def build_default_skill_review_service(
     *,
     rt: Runtime,
@@ -220,11 +235,10 @@ def build_default_skill_review_service(
     review_runner: ReviewRunnerPort | None = None,
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> SkillReviewService | None:
-    """Build the production SP4-1..3 ``SkillReviewService`` when store v14 and policy v11 are admitted."""
+    """Build the ``SkillReviewService`` when store v14 and policy v11 are admitted; no runner: it cannot launch."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return None
     from superbrain.adapters.harness._profile_seal import match_receipt_command_argv
-    from superbrain.adapters.harness._receipt_verify import build_default_o9_profile_binding
     from superbrain.adapters.harness.review_profile import GuardedReviewRunner
     from superbrain.application.skill_review import SkillReviewService
     from superbrain.storage.skills import SkillStore
@@ -260,19 +274,9 @@ def build_default_skill_review_service(
     )
     eff_builds = resolve_accepted_build_digests(rt, accepted_build_digests=accepted_build_digests)
     eff_skill_store = skill_store if skill_store is not None else SkillStore(rt.store, rt.policy)
-    if review_runner is not None:
-        eff_runner: ReviewRunnerPort = review_runner
-    else:
-        binding = (
-            build_default_o9_profile_binding(resolved_rcpt, resolved_fp)
-            if resolved_rcpt is not None and resolved_fp is not None
-            else None
-        )
-        eff_runner = GuardedReviewRunner(
-            registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}),
-            accepted_build_digests=eff_builds,
-            profile_binding=binding,
-        )
+    eff_runner = review_runner if review_runner is not None else GuardedReviewRunner(
+        registered_observer_channels=frozenset({DEFAULT_OBSERVER_CHANNEL_ID}), accepted_build_digests=eff_builds
+    )
     eff_fp = resolved_fp if resolved_fp is not None else _unverified_profile_fingerprint()
     return SkillReviewService(
         review_store=SkillReviewStoreAdapter(rt.store, rt.policy),
@@ -425,6 +429,12 @@ def reconcile_skill_review_for_runtime(*, rt: Runtime, clock: Clock) -> int:
     return int(settled) + int(recovered) + reconcile_dead_review_windows(rt.store, now=clock.now())
 
 
+def _live_profile_resolver(clock: Clock, accepted_build_digests: AbstractSet[str] | None) -> ProfileResolver:
+    return lambda r: default_review_profile_resolver(
+        r, now=clock.now(), probe_host_version=True, accepted_build_digests=accepted_build_digests
+    )
+
+
 def run_daemon_review_scan(
     *,
     rt: Runtime,
@@ -435,18 +445,7 @@ def run_daemon_review_scan(
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> int:
     """Run one automatic SP4-1 post-session review admission pass inside the daemon continuity scan."""
-    resolver = (
-        (
-            lambda r: default_review_profile_resolver(
-                r,
-                now=clock.now(),
-                probe_host_version=True,
-                accepted_build_digests=accepted_build_digests,
-            )
-        )
-        if profile_resolver is None
-        else profile_resolver
-    )
+    resolver = profile_resolver or _live_profile_resolver(clock, accepted_build_digests)
     svc = build_default_skill_review_service(
         rt=rt,
         clock=clock,
@@ -477,18 +476,11 @@ def _build_worker_review_service(
     review_runner: ReviewRunnerPort | None = None,
     accepted_build_digests: AbstractSet[str] | None = None,
 ) -> SkillReviewService | None:
-    resolver = (
-        (
-            lambda r: default_review_profile_resolver(
-                r,
-                now=clock.now(),
-                probe_host_version=True,
-                accepted_build_digests=accepted_build_digests,
-            )
-        )
-        if profile_resolver is None
-        else profile_resolver
-    )
+    resolver = profile_resolver or _live_profile_resolver(clock, accepted_build_digests)
+    if review_runner is None:
+        profile = resolver(rt)
+        review_runner = build_bound_review_runner(rt, profile, accepted_build_digests=accepted_build_digests)
+        resolver = lambda _rt: profile  # noqa: E731 - the service gets the profile its runner is bound to
     return build_default_skill_review_service(
         rt=rt,
         clock=clock,
