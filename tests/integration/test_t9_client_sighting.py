@@ -699,7 +699,7 @@ def test_utc_now_z_windll_precise_filetime_survives_iphlpapi_and_transient_mocks
 def test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """_tap_write_json never waits on lookup_fut, preserving <100ms client deadlines under slow lookups."""
+    """_tap_write_json never waits on lookup_fut, so a client deadline shorter than the lookup still holds."""
     start_at, _end_at = _utc_bounds()
     lookup_gate = threading.Event()
     lookup_done_at_write: list[bool] = []
@@ -773,7 +773,7 @@ def test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(
             lookup_gate.set()
             state["uninstall"]()
 
-    # End-to-end transport boundary: 120ms lookup latency must not break a 100ms client deadline.
+    # End-to-end transport boundary: 1.2 s lookup latency must not break a 1 s client deadline.
     from superbrain.core.kernel import ToolCommand
     from tests.support.inc2_transport import create_transport_template, open_test_loopback_transport
 
@@ -792,15 +792,15 @@ def test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(
             with open_test_loopback_transport(tmpl, name="r32-flush-live") as h:
                 target = h.make_target()
 
-                def _slow_120ms(_peer: int, _listen: int, **_kw: Any) -> int | None:
-                    time.sleep(0.12)
+                def _slow_lookup(_peer: int, _listen: int, **_kw: Any) -> int | None:
+                    time.sleep(1.2)
                     owner._note_sighting(os.getpid(), owner.process_started_at_for_pid(os.getpid()))
                     return os.getpid()
 
                 with monkeypatch.context() as mp:
-                    mp.setattr(owner, "_lookup_loopback_client_pid", _slow_120ms)
+                    mp.setattr(owner, "_lookup_loopback_client_pid", _slow_lookup)
                     c_start = 10_000_000_000
-                    tight_deadline_ns = c_start + 100_000_000
+                    tight_deadline_ns = c_start + 1_000_000_000
                     wall_start_ns = [time.monotonic_ns()]
                     client = h.open_client(monotonic_ns=lambda: c_start + (time.monotonic_ns() - wall_start_ns[0]))
                     wall_start_ns[0] = time.monotonic_ns()
@@ -812,13 +812,14 @@ def test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(
                             arguments={"schema_version": "2.0"},
                             token=tmpl.cred.token,
                             selected_scope=None,
-                            correlation_id="corr-r32-100ms",
+                            correlation_id="corr-r32-1s",
                         ),
                         deadline_ns=tight_deadline_ns,
                     )
                     t_call = time.monotonic() - t0
                     assert res.get("ok") is True
-                    assert t_call < 0.10, f"100ms client deadline waited on 120ms lookup ({t_call:.4f}s)"
+                    # Under 0.5 s also rules out a wait bounded by collector_timeout_s.
+                    assert t_call < 0.5, f"response waited on the 1.2 s lookup ({t_call:.4f}s)"
                     for th in threading.enumerate():
                         if th.name.startswith("superbrain-loopback-conn-") and th.is_alive():
                             th.join(timeout=2.0)

@@ -393,7 +393,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
     "tests/application/test_remediation_i2_t4bc.py": (2200, 5, 0, 0),
     "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
-    "tests/application/test_skill_code_tokens.py": (700, 63, 0, 0),
+    "tests/application/test_skill_code_tokens.py": (700, 168, 0, 0),
     "tests/application/test_t8_closure_prequeue.py": (100, 13, 0, 0),
     "tests/application/test_t8_closure_privacy.py": (1500, 21, 0, 0),
     "tests/application/test_t8_closure_privacy_r2.py": (1200, 39, 0, 0),

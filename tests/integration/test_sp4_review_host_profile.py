@@ -14310,7 +14310,9 @@ def test_probe_snapshot_rejects_a_late_cache_only_when_it_was_missing_at_snapsho
 
     src_repo = Path(probe_o9_hosts.__file__).resolve().parents[1]
     repo = tmp_path / "copy"
-    shutil.copytree(src_repo / "src" / "superbrain", repo / "src" / "superbrain")
+    # On Windows the lock file cannot be read while another test process prepares its caches.
+    skip_lock = shutil.ignore_patterns(".precompile.lock")
+    shutil.copytree(src_repo / "src" / "superbrain", repo / "src" / "superbrain", ignore=skip_lock)
     for pkg in ("composition", "cli"):
         shutil.rmtree(repo / "src" / "superbrain" / pkg / "__pycache__")
     (repo / "scripts").mkdir()

@@ -1,6 +1,6 @@
 # Nới bộ lọc bí mật cho skill: nhận ra code và đường dẫn
 
-**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam). Sau lượt duyệt độc lập, chủ dự án chọn siết thêm quy tắc (17:24 cùng ngày); quy tắc và số đo bên dưới là bản sau khi siết.
+**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam). Sau lượt duyệt độc lập, chủ dự án chọn siết thêm quy tắc (17:24 cùng ngày); quy tắc và số đo bên dưới là bản sau khi siết. Lượt duyệt cuối tìm ra bí mật đứng sau tên như `DB_PASSWORD=` vẫn lọt; chủ dự án chọn "Sửa theo tên biến" (18:36 cùng ngày). Lượt duyệt bản sửa đó thấy các tên như `API_KEYS`, `ACCESS_KEY` còn sót; chủ dự án chọn "Nhận tên rộng hơn" (18:50 cùng ngày), thành điều kiện 4 dưới đây.
 **Nguồn:** lượt M2 thật ngày 2026-12-22 trên `4e7f6c85`. Tiêu chí 5 trượt với `privacy_filter_rejected`. Chủ dự án chọn hướng "Nới bộ lọc bí mật" cùng ngày.
 
 ## Vấn đề
@@ -23,7 +23,9 @@ Chỉ khi kiểm nội dung skill, một chuỗi bị quy tắc entropy đánh d
 2. Mỗi từ ngắn hơn 16 chữ cái; từ dài từ 4 chữ cái phải có nguyên âm, trừ vài từ quen thuộc như `http`, `https`, `html`; mảnh ghép từ nhiều từ có trung bình từ 3,5 chữ cái mỗi từ.
 3. Ít nhất một nửa số ký tự chữ và số nằm trong mảnh dài từ 4 ký tự.
 
-Chuỗi không đạt vẫn làm skill bị loại như hiện nay.
+4. Dòng chứa chuỗi đó không có một trong các mẩu sau ở bất kỳ đâu, không phân biệt hoa thường: `pass`, `pwd`, `secret`, `token`, `cred`, `key`, `auth`, `bearer`, `cookie`, `mật khẩu`. Danh sách phủ mọi tên trong `sensitive_keys` mặc định. Nó cố ý thô: `sort_keys`, `author` hay "tests passed" cũng làm dòng giữ quy tắc cũ. Đã thử loại trừ các từ vô hại đó, tỉ lệ chặn nhầm chỉ giảm khoảng 2 điểm phần trăm, không đáng thêm ngoại lệ.
+
+Chuỗi không đạt vẫn làm skill bị loại như hiện nay. Điều kiện 4 không đọc cú pháp gán: trên một dòng có một trong các mẩu trên, dòng nào quy tắc cũ chặn thì vẫn bị chặn. Nếu tên nằm trong phần đã bị che trước đó (`~/.ssh/id_key ...`), chuỗi còn lại có thể không bị che thêm, nhưng skill vẫn bị loại vì đã có một chỗ bị che.
 
 **Giữ nguyên:** các mẫu bí mật cố định (GitHub, AWS, Slack, Google, OpenAI, JWT, khoá PEM), `password=...`, header đăng nhập, mật khẩu trong URL, khối `<private>` và đường dẫn cấm. Bộ lọc cho sự kiện phiên, bàn giao và dữ liệu gửi cho lượt review cũng không đổi.
 
@@ -46,11 +48,26 @@ Chuỗi không đạt vẫn làm skill bị loại như hiện nay.
 | Số 8 chữ số | 100% / 100% | 81% / **100%** |
 | Cụm 5 từ nối bằng gạch ngang | 100% / 100% | 53% / **100%** |
 
-Số dòng bị che nhầm giảm từ 16,3% còn 0,4% (`src`), từ 20,7% còn 1,1% (`scripts`) và từ 22,6% còn 2,4% (tài liệu).
+Bảng này là cho dòng **không** có mẩu nào ở điều kiện 4.
+
+Tỉ lệ dòng bị che, quy tắc cũ rồi quy tắc mới, tính trên các dòng không trống: 10,2% / 1,1% (`src`), 12,8% / 1,7% (`scripts`), 19,8% / 4,9% (tài liệu). Phạm vi đo: mọi file `src/**/*.py`, `scripts/**/*.py` và `docs/**/*.md`; đoạn là 12 dòng liền nhau trong một file. Số do lượt duyệt độc lập đo trên `0f90f9d`.
+
+Skill bị loại khi có một dòng bị che, nên con số theo đoạn 12 dòng sát thực tế hơn:
+
+| Đoạn 12 dòng bị chặn nhầm | `src` | `scripts` | Tài liệu |
+|---|---|---|---|
+| Quy tắc cũ | 54,5% | 60,7% | 65,5% |
+| Nới, chưa có điều kiện 4 | 2,5% | 7,1% | 13,2% |
+| Nới, có điều kiện 4 | 8,3% | 12,4% | 26,8% |
+
+Skill dài hơn 12 dòng thì tỉ lệ cao hơn.
 
 ## Rủi ro đã chấp nhận
 
-- **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi đi kèm tên như `password=`. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
+- **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi cùng dòng có một mẩu ở điều kiện 4. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
+- **Tên và giá trị ở hai dòng khác nhau** (giá trị YAML xuống dòng, lệnh ngắt bằng `\`), và tên không chứa mẩu nào ở điều kiện 4 (`pin`, `otp`, `DB_PW`, `JWT`, `CONNECTION_STRING`, `mã truy cập`, `mat khau` không dấu), hoặc viết bằng chữ toàn khổ hay chữ kiểu Unicode, không được điều kiện 4 bảo vệ.
+- **Doctor báo thiếu với dữ liệu JSON.** Doctor tách blob hoặc log JSON thành từng chuỗi, và cắt dữ liệu dài thành khối 32 KiB, nên tên và giá trị có thể rời nhau và không bị báo. Đường lưu skill không bị ảnh hưởng.
+- **Số chia nhóm** như số thẻ hoặc số điện thoại trong chuỗi code dài: từ bị chặn thành lọt gần hết. Số liền 9 chữ số trở lên vẫn bị chặn.
 - Khoá dài của các dịch vụ vẫn bị chặn: lượt duyệt độc lập thử hơn mười loại, phần lớn lọt 0%, cao nhất là Hugging Face 1,5% (đo trước khi siết).
 - Skill vẫn có thể bị loại nếu chứa biểu thức chính quy, mã commit trong chuỗi code, link có mã định danh, tên có hai cụm số (`e2e4x`, `ed25519`) hoặc tên viết tắt dày đặc.
 
@@ -83,4 +100,4 @@ Quy tắc nằm ở một hàm duy nhất, bật bằng một trường mới tr
 
 Viết test và mã trên nhánh mới, một lượt duyệt độc lập, mở PR. Đổi biến CI, ghép, chạy O9 và chạy M2 vẫn hỏi chủ dự án từng bước.
 
-Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 1 (area total: 1)`, tính từ thiết kế này. Bộ lọc gốc từng qua nhiều vòng sửa ở SP1, và tiêu chí 5 của M2 đã ở mốc dừng. Vì vậy, nếu lượt duyệt hoặc M2 tìm ra lỗi mới của chính quy tắc này thì dừng và hỏi, không vá tiếp.
+Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 1 (area total: 1)`, tính từ thiết kế này. Bộ lọc gốc từng qua nhiều vòng sửa ở SP1, và tiêu chí 5 của M2 đã ở mốc dừng. Vì vậy, nếu lượt duyệt hoặc M2 tìm ra lỗi mới của chính quy tắc này thì dừng và hỏi, không vá tiếp. Lịch sử vòng sau đó nằm ở ghi chú sửa lỗi, mục 5.
