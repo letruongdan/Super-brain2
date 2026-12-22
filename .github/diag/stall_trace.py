@@ -18,6 +18,7 @@ OUT = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "diag"
 OUT.mkdir(parents=True, exist_ok=True)
 FILE = open(OUT / f"pytest-{os.getpid()}.jsonl", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
 CURRENT = {"test": ""}
+_SLEEP = time.sleep  # tests patch time.sleep
 
 
 def emit(kind: str, **data: object) -> None:
@@ -41,7 +42,7 @@ def _stacks() -> dict[str, list[str]]:
 def _heartbeat() -> None:
     last, last_cpu = time.perf_counter(), time.process_time()
     while True:
-        time.sleep(0.02)
+        _SLEEP(0.02)
         now, cpu = time.perf_counter(), time.process_time()
         if now - last > 0.3:
             emit("gil_gap", gap_s=round(now - last, 3), cpu_s=round(cpu - last_cpu, 3), stacks=_stacks())
