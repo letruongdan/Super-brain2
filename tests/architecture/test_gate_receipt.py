@@ -1644,6 +1644,13 @@ def _ci_template(section: str) -> str:
     return found[section]
 
 _CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 11), ("macos", "macos-latest", 3))
+_CI_CELL_GUARD = (
+    "(github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)"
+)
+# Owner decision 2026-12-22 (Windows first): pull requests skip the macOS cells. They run on every push the workflow
+# listens to (main included) and on a manual workflow_dispatch run.
+_CI_MACOS_GUARD = "(github.event_name != 'pull_request')"
+_CI_GUARDS = {"ubuntu": _CI_CELL_GUARD, "windows": _CI_CELL_GUARD, "macos": _CI_MACOS_GUARD}
 
 
 def _ci_significant(text: str) -> list[str]:
@@ -1690,7 +1697,8 @@ def _ci_job_text(job: str) -> str:
 def _ci_render(template: str, os_name: str, runs_on: str, count: int) -> str:
     downloads = "".join(_ci_template("download").replace("@P@", str(i)) for i in range(count))
     parts = "[" + ", ".join(f'"{i}"' for i in range(count)) + "]"
-    for key, value in (("@DOWNLOADS@", downloads), ("@PARTS@", parts), ("@N@", str(count))):
+    guard = _CI_GUARDS[os_name]
+    for key, value in (("@DOWNLOADS@", downloads), ("@PARTS@", parts), ("@N@", str(count)), ("@GUARD@", guard)):
         template = template.replace(key, value)
     return template.replace("@OS@", os_name).replace("@RUNS@", runs_on)
 
@@ -1751,11 +1759,6 @@ def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
     assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", "jobs:", lineterm=""))
 
 
-_CI_CELL_GUARD = (
-    "(github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)"
-)
-
-
 def _ci_job_block(job: str, key: str) -> list[str]:
     """The stripped lines of a job's top-level ``key:`` block (e.g. strategy), excluding the key line itself."""
     lines = CI_FILE.read_text(encoding="utf-8").splitlines()
@@ -1785,9 +1788,9 @@ def test_ci_worker_aggregate_wiring_is_exact_on_every_platform(os_name: str, run
     worker_name, agg_name = f"gate-{os_name}-worker", f"gate-{os_name}-aggregate"
     worker, agg = jobs[worker_name], jobs[agg_name]
     assert worker.get("runs-on") == runs_on and agg.get("runs-on") == runs_on
-    assert worker.get("if") == _CI_CELL_GUARD, worker.get("if")
+    assert worker.get("if") == _CI_GUARDS[os_name], worker.get("if")
     assert agg.get("needs") == [worker_name], agg.get("needs")
-    assert agg.get("if") == f"always() && {_CI_CELL_GUARD}", agg.get("if")
+    assert agg.get("if") == f"always() && {_CI_GUARDS[os_name]}", agg.get("if")
     parts = [str(i) for i in range(count)]
     assert ci_matrix_list("partition", worker_name) == parts
     assert ci_matrix_list("python", worker_name) == ["3.11", "3.14"] == ci_matrix_list("python", agg_name)
