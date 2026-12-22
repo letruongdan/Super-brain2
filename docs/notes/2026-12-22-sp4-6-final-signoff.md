@@ -91,7 +91,7 @@ Sau `0f90f9d` chỉ có câu chữ tài liệu (`a0c2fc0`) và một dòng trong
 
 ## 6. Quyết định của chủ dự án
 
-Trạng thái: **chờ chủ dự án ký.** Khi ký, chủ dự án chấp nhận hai điểm lệch so với kế hoạch đóng:
+**Chủ dự án đã ký ngày 2026-12-22, 20:13 (giờ Việt Nam)**, qua thẻ quyết định trong thread dự án, và chấp nhận hai điểm lệch so với kế hoạch đóng:
 
 1. Gate Windows ở bước 3B chạy trên máy CI thay cho máy local.
 2. Ký khi chưa có lượt macOS xanh trên C. Phần macOS của A1 chuyển sang E5, làm ở cuối SP6.

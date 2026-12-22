@@ -2,7 +2,7 @@
 
 **Kết quả:** SP4 đã nằm trên `main` tại `dff0b8cd`. O9 đạt 7/7, M2 thật đạt cả 5 tiêu chí, CI đạt trên Windows và Ubuntu với Python 3.11 và 3.14. Bằng chứng, giới hạn và kết luận duyệt: [hồ sơ ký](../notes/2026-12-22-sp4-6-final-signoff.md).
 
-**Trạng thái ký:** chờ chủ dự án ký, xem [mục 6 của hồ sơ ký](../notes/2026-12-22-sp4-6-final-signoff.md).
+**Trạng thái ký:** chủ dự án đã ký ngày 2026-12-22, xem [mục 6 của hồ sơ ký](../notes/2026-12-22-sp4-6-final-signoff.md).
 
 ## 1. Các bước của kế hoạch đóng
 
@@ -11,7 +11,7 @@
 | 1. Chuẩn bị task thật, oracle, phân loại CI cũ | Xong |
 | 2. Khóa candidate | C là `dff0b8cd` |
 | 3A. M2 trên hai checkout thật | Đạt ở lượt thứ sáu |
-| 3B. Gate Windows hai bản Python | Đạt trên máy CI (11 phần mỗi bản). **Lệch kế hoạch:** kế hoạch đòi chạy trên máy local. Chờ chủ dự án chấp nhận, xem mục 6 của hồ sơ ký |
+| 3B. Gate Windows hai bản Python | Đạt trên máy CI (11 phần mỗi bản). **Lệch kế hoạch:** kế hoạch đòi chạy trên máy local. Chủ dự án đã chấp nhận, xem mục 6 của hồ sơ ký |
 | 3C. CI trên PR | PR #12, 30/30 |
 | 4. Duyệt độc lập và ký | Xem hồ sơ ký |
 | 5. Ghép và kiểm sau ghép | PR #4, #5, #6, #7, #8, #9, #11 (gồm #10), #12 đã ghép; #8 bỏ macOS khỏi CI của PR. Đến 20:01 (giờ Việt Nam): 11/11 phần test Windows đạt trên mỗi bản Python; Ubuntu trượt đúng 1 bài đo thời gian (181 ms so với mốc 100 ms, Python 3.14, mục B7), cùng cây mã đã đạt trong CI của PR #12; macOS mới xong 1/6 phần (đạt), 3 phần bị hủy vì GitHub không cấp được máy. |
