@@ -200,6 +200,7 @@ def open_inc2_installed_env(scratch: Path) -> Iterator[InstalledEnv]:
             "--offline",
             "--no-dev",
             "--no-install-project",
+            "--link-mode=copy",  # Windows Server cannot delete a hard link to a DLL this process has mapped.
             "--python",
             sys.executable,
         ],

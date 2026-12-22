@@ -358,6 +358,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (17 000 ms, 33 cases).
 # Exception: tests/integration/test_sp4_review_profile_off_owner.py (added 2026-12-22) is measured the same way
 # (4 100 ms, 13 cases, remeasured 2026-12-22 after the review added cases).
+# Exception: tests/application/test_skill_code_tokens.py (added 2026-12-22) is measured the same way
+# (700 ms, 63 cases).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -391,6 +393,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
     "tests/application/test_remediation_i2_t4bc.py": (2200, 5, 0, 0),
     "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
+    "tests/application/test_skill_code_tokens.py": (700, 63, 0, 0),
     "tests/application/test_t8_closure_prequeue.py": (100, 13, 0, 0),
     "tests/application/test_t8_closure_privacy.py": (1500, 21, 0, 0),
     "tests/application/test_t8_closure_privacy_r2.py": (1200, 39, 0, 0),
@@ -435,7 +438,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/architecture/test_t8_review_w02_canonical_payload_source.py": (4500, 3, 0, 0),
     "tests/architecture/test_t9_ci_checkout_bytes.py": (7500, 7, 0, 0),
     "tests/architecture/test_t9_ci_seal.py": (11000, 4, 0, 0),
-    "tests/architecture/test_t9_gate_environment_isolation.py": (500, 13, 0, 0),
+    "tests/architecture/test_t9_gate_environment_isolation.py": (500, 14, 0, 0),
     "tests/architecture/test_t9_gate_job_drain.py": (500, 21, 0, 0),
     "tests/cli_api/test_i3_5_review_web_regressions.py": (2400, 5, 0, 0),
     "tests/cli_api/test_loopback_client.py": (1200, 9, 0, 0),

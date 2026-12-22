@@ -314,7 +314,7 @@ def run_privacy_rescan(
             continue
         if bsize > limits.max_privacy_item_bytes:
             truncated = True
-        rules = scanner.scan_bytes(chunk)
+        rules = scanner.scan_stored_bytes(chunk)
         for rule_id in rules[:4]:
             if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
                 findings.append(PrivacyScanFinding(holder_kind="cas", holder_id=dig[:19], digest=dig, rule_id=rule_id))
@@ -349,7 +349,7 @@ def run_privacy_rescan(
             log_dig = digest_bytes(chunk)
             if int(lst.st_size) > read_len:
                 truncated = True
-            rules = scanner.scan_bytes(chunk)
+            rules = scanner.scan_stored_bytes(chunk)
             for rule_id in rules[:4]:
                 if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
                     findings.append(

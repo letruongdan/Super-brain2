@@ -1387,7 +1387,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 - index context.
 
 Filter xử lý:
-- secret và token theo mẫu, chuỗi có entropy cao;
+- secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill: code và đường dẫn gồm toàn từ ngữ được giữ, xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
 - nội dung trong `<private>…</private>`;
 - danh sách đường dẫn cấm.
 

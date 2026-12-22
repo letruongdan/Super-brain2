@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
+import logging
 import mimetypes
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
@@ -47,6 +49,8 @@ from superbrain.ports._skill_ports import (
 from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelTx
 
+_LOGGER = logging.getLogger(__name__)
+
 
 def guess_mime(name: str) -> str:
     guessed, _ = mimetypes.guess_type(name)
@@ -72,6 +76,14 @@ def parse_skill_proposal_ref(proposal_id: str) -> tuple[str, int, int] | None:
     return skill_id, ep, rev
 
 
+def _is_clean(privacy: PrivacyFilter, payload: dict[str, JsonValue], fpolicy: FilterPolicy) -> bool:
+    try:
+        safe = privacy.apply(payload, fpolicy)
+    except BrainError:
+        return False
+    return safe.redacted_count == 0 and safe.stripped_keys_count == 0
+
+
 def apply_skill_privacy_op(
     privacy: PrivacyFilter,
     *,
@@ -86,7 +98,11 @@ def apply_skill_privacy_op(
     resources: tuple[SkillResourceInput, ...],
     fpolicy: FilterPolicy,
 ) -> None:
-    """Fail-closed privacy filter covering all metadata, text sections, resource names & UTF-8 bytes (C2)."""
+    """Fail-closed privacy filter covering all metadata, text sections, resource names & UTF-8 bytes (C2).
+
+    Code and paths made of plain names are kept (``allow_code_tokens``). A refusal logs field names, never text.
+    """
+    fpolicy = dataclasses.replace(fpolicy, allow_code_tokens=True)
     payload: dict[str, JsonValue] = {
         "title": title,
         "when_to_use": when_to_use,
@@ -98,8 +114,9 @@ def apply_skill_privacy_op(
         "capabilities": list(capabilities),
         "resource_names": [r.name for r in resources],
     }
-    safe = privacy.apply(payload, fpolicy)
-    if safe.redacted_count > 0 or safe.stripped_keys_count > 0:
+    if not _is_clean(privacy, payload, fpolicy):
+        fields = [name for name, value in payload.items() if not _is_clean(privacy, {name: value}, fpolicy)]
+        _LOGGER.warning("privacy filter rejected skill fields: %s", ", ".join(fields) or "total size")
         raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill")
     for res in resources:
         raw = res.decoded_bytes()
@@ -109,8 +126,8 @@ def apply_skill_privacy_op(
             raise BrainError(
                 ErrorCode.INVALID_INPUT, "privacy filter requires valid utf-8 resource content"
             ) from err
-        res_safe = privacy.apply({"resource_name": res.name, "content": text}, fpolicy)
-        if res_safe.redacted_count > 0 or res_safe.stripped_keys_count > 0:
+        if not _is_clean(privacy, {"resource_name": res.name, "content": text}, fpolicy):
+            _LOGGER.warning("privacy filter rejected skill fields: resources")
             raise BrainError(ErrorCode.INVALID_INPUT, "privacy filter rejected secret material in skill resource")
 
 
