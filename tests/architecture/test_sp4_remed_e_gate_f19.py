@@ -438,7 +438,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/architecture/test_t8_review_w02_canonical_payload_source.py": (4500, 3, 0, 0),
     "tests/architecture/test_t9_ci_checkout_bytes.py": (7500, 7, 0, 0),
     "tests/architecture/test_t9_ci_seal.py": (11000, 4, 0, 0),
-    "tests/architecture/test_t9_gate_environment_isolation.py": (500, 13, 0, 0),
+    "tests/architecture/test_t9_gate_environment_isolation.py": (500, 14, 0, 0),
     "tests/architecture/test_t9_gate_job_drain.py": (500, 21, 0, 0),
     "tests/cli_api/test_i3_5_review_web_regressions.py": (2400, 5, 0, 0),
     "tests/cli_api/test_loopback_client.py": (1200, 9, 0, 0),

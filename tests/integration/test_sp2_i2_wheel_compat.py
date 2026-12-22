@@ -155,6 +155,7 @@ def frozen_i2_installed_env(tmp_path_factory: pytest.TempPathFactory) -> Iterato
                 "--offline",
                 "--no-dev",
                 "--no-install-project",
+                "--link-mode=copy",
                 "--python",
                 sys.executable,
             ],
