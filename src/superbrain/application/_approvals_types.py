@@ -23,6 +23,7 @@ from superbrain.core._kernel_approval import (
     SignerRecord,
     strict_b64url_decode,
 )
+from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import Principal, SkillRef
@@ -125,6 +126,8 @@ class PendingApprovalCall:
     skill_ref: SkillRef | None = None
     restore_target: Literal["store", "policy"] | None = None
     restore_backup: Path | None = None
+    promotion_ref: str | None = None
+    promotion_payload: Mapping[str, JsonValue] | None = None
 
 
 class SkillActivationOperatorPort(Protocol):
@@ -199,6 +202,69 @@ def prepare_skill_proposal_challenge(
         expires_at=issued.expires_at,
     )
     return PreparedOperatorCall(immediate={"challenge": msg.to_dict(), "proposal": skill_proposal_json(rev)})
+
+
+class SkillPromotionOperatorPort(Protocol):
+    """Sub-protocol of ``SkillPromotionService`` exposed to ``OperatorService`` for ``skill_promote.*``."""
+
+    def list_pending_promotion_views(self, *, owner_id: str) -> tuple[dict[str, JsonValue], ...]: ...
+
+    def find_promotion_proposal_view(
+        self, proposal_ref: str, *, owner_id: str, payload: Mapping[str, JsonValue] | None = None
+    ) -> dict[str, JsonValue] | None: ...
+
+    def commit_operator_promotion(
+        self,
+        *,
+        proposal_ref: str,
+        owner_id: str,
+        actor: Principal,
+        approval: ApprovalMessage,
+        signer_id: str,
+        channel: ApprovalChannel,
+        payload: Mapping[str, JsonValue],
+        new_sign_count: int | None = None,
+        verified_proof: object | None = None,
+        reject: bool = False,
+    ) -> dict[str, JsonValue]: ...
+
+
+def prepare_skill_promotion_challenge(
+    policy: ApprovalPolicyPort,
+    view: Mapping[str, JsonValue],
+    *,
+    action: ApprovalAction = ApprovalAction.APPROVE,
+) -> PreparedOperatorCall:
+    """Issue ``SKILL_PROMOTE`` or ``REJECT`` challenge bound to canonical digest & closure digests."""
+    subj_id = str(view["subject_id"])
+    raw_digs = view["resource_digests"]
+    assert isinstance(raw_digs, list)
+    res_digests = tuple(
+        ResourceDigest(name=str(d["name"]), digest=str(d["digest"])) for d in raw_digs if isinstance(d, Mapping)
+    )
+    eff_action = ApprovalAction.REJECT if action is ApprovalAction.REJECT else ApprovalAction.SKILL_PROMOTE
+    eff_risk = (
+        RiskLevel.HIGH
+        if eff_action is ApprovalAction.REJECT
+        else RiskLevel(str(view.get("risk_level", RiskLevel.HIGH.value)))
+    )
+    issued = policy.issue_nonce(action=eff_action, subject_id=subj_id, risk_level=eff_risk)
+    msg = ApprovalMessage(
+        store_id=policy.store_id,
+        owner_id=str(view["owner_id"]),
+        trust_generation=issued.trust_generation,
+        action=eff_action,
+        subject_id=subj_id,
+        subject_revision=int(view["subject_revision"]) if isinstance(view["subject_revision"], int) else 1,
+        resource_digests=res_digests,
+        target_files=(),
+        risk_level=issued.risk_level,
+        risk_policy_version=RISK_POLICY_VERSION,
+        recovery_scope=RecoveryScope.NONE,
+        nonce=issued.nonce,
+        expires_at=issued.expires_at,
+    )
+    return PreparedOperatorCall(immediate={"challenge": msg.to_dict(), "proposal": dict(view)})
 
 
 class RestoreHandler(Protocol):

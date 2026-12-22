@@ -480,3 +480,118 @@ class LocalSelectionTraceDTO:
     token_budget_used: int
     token_budget_limit: int
     provider_invocations: int = 0
+
+
+@dataclass(frozen=True)
+class SkillVariantMergeRecord:
+    """Durable SP4-4 ``skill_variant_merges`` row binding canonical diffs, lineage, and approval."""
+
+    proposal_id: str
+    owner_id: str
+    group_id: str
+    source_a_ref: SkillRef
+    source_b_ref: SkillRef
+    new_skill_id: str
+    new_variant_id: str
+    merged_ref_digest: str
+    closure_resource_digests_json: str
+    diff_vs_a: str
+    diff_vs_b: str
+    merged_lineage_json: str
+    merged_resources_json: str
+    proposal_digest: str
+    status: str
+    approval_id: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class SkillDormantStateRecord:
+    """Durable SP4-4 ``skill_dormant_states`` row tracking 90-day inactivity and owner recovery."""
+
+    owner_id: str
+    group_id: str
+    variant_key: str
+    status: str
+    last_activity_at: str
+    marked_dormant_at: str | None
+    recovered_at: str | None
+    recovered_by: str | None
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class SkillDefaultProposalRecord:
+    """Durable SP4-4 ``skill_default_proposals`` row recording section 19 threshold counts and approval."""
+
+    proposal_id: str
+    owner_id: str
+    group_id: str
+    current_default_variant: str | None
+    current_default_ref: SkillRef | None
+    candidate_variant: str
+    candidate_ref: SkillRef
+    candidate_closure_digests_json: str
+    valid_read_ack_count: int
+    distinct_repos: int
+    distinct_tasks: int
+    candidate_succeeded_count: int
+    candidate_total_count: int
+    default_succeeded_count: int
+    default_total_count: int
+    proposal_digest: str
+    status: str
+    approval_id: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class SkillDefaultMetricsSummary:
+    """Aggregated SQLite telemetry for verified MCP ReadAcks, exclusions, and task success counts."""
+
+    valid_read_ack_count: int
+    distinct_repos: int
+    distinct_tasks: int
+    ignored_served_only_count: int
+    ignored_local_file_count: int
+    ignored_explicit_read_count: int
+    candidate_succeeded_count: int
+    candidate_total_count: int
+    default_succeeded_count: int
+    default_total_count: int
+
+
+@dataclass(frozen=True)
+class SkillPromotionGrantItemRecord:
+    """One item inside an atomic policy-store ``skill_promotion_grants`` record."""
+
+    item_order: int
+    skill_id: str
+    revision_epoch: int
+    revision: int
+    head_digest: str
+    closure_digest: str
+    expected_owner_head: SkillRef | None
+
+
+@dataclass(frozen=True)
+class SkillPromotionGrantRecord:
+    """Policy v11 atomic promotion grant (``skill_promotion_grants`` + items)."""
+
+    grant_id: str
+    owner_id: str
+    source_repo_id: str
+    target_scope: str
+    grant_action: str
+    manifest_digest: str
+    approval_id: str
+    signer_id: str
+    trust_generation: int
+    restore_epoch: int
+    status: str
+    opened_at: str
+    ended_at: str | None
+    items: tuple[SkillPromotionGrantItemRecord, ...] = ()
+

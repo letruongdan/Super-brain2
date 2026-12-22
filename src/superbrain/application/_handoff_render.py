@@ -203,6 +203,11 @@ def _render_delivery(
             degraded_codes.append("skill_revocation_history_unknown")
     else:
         skill_items = self._skills.read_delivered_l0_items(delivery_id, owner_id=principal.owner_id)
+        extra_fn = getattr(self._skills, "delivery_degraded_codes", None)
+        if callable(extra_fn):
+            for code in extra_fn(delivery_id, owner_id=principal.owner_id, repo_id=rec.repo_id):
+                if code not in degraded_codes:
+                    degraded_codes.append(code)
     if continuity_items:
         effective_budget = (
             rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
@@ -214,7 +219,20 @@ def _render_delivery(
             or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > effective_budget
         ):
             continuity_items = []
-    return {
+    review_seam: dict[str, JsonValue] | None = None
+    if self._skill_review is not None:
+        review_codes, review_seam = self._skill_review.query_prepare_task_seam(
+            owner_id=principal.owner_id,
+            repo_id=rec.repo_id,
+            checkout_id=rec.checkout_id,
+            task_id=rec.task_id,
+            now=self._clock.now(),
+            principal=principal,
+        )
+        for code in review_codes:
+            if code not in degraded_codes:
+                degraded_codes.append(code)
+    result: dict[str, JsonValue] = {
         "workspace_id": rec.repo_id,
         "checkout_id": rec.checkout_id,
         "source_snapshot_id": rec.source_snapshot_id,
@@ -230,6 +248,9 @@ def _render_delivery(
         "context": [],
         "finishing_gates": [],
     }
+    if review_seam is not None:
+        result["skill_review"] = review_seam
+    return result
 
 
 def _render_episode(

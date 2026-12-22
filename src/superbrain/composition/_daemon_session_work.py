@@ -22,9 +22,11 @@ from superbrain.core.kernel import (
     SendAttemptCompletion,
     ShutdownReport,
     ShutdownState,
+    WorkerCommand,
     WorkerCompleted,
     WorkerFailed,
 )
+from superbrain.domain.improvement.admission import SKILL_REVIEW_JOB_KIND
 from superbrain.ports.continuity import CONTINUITY_REFRESH_JOB_KIND
 from superbrain.workers.executor import WorkItem
 
@@ -37,6 +39,8 @@ def teardown_on_owner(self: _m._AdmittedOwnerSession, *, overrun: bool, cancelle
     self._close_claim_gate()
     if self._doctor_runner is not None:
         self._doctor_runner.cancel_on_teardown()
+    self._review_worker.begin_stop()
+    self._review_worker.discard_on_teardown()
     drained, worker_drained = self.shutdown_metrics()
     removed = False
     try:
@@ -98,9 +102,9 @@ def _claim_and_submit_job(self: _m._AdmittedOwnerSession) -> bool:
     if not self._is_claim_open():
         return False
     try:
-        # system.doctor jobs belong to the doctor runner; the generic executor must never lease them
+        # system.doctor & skill_review jobs belong to specialized runners; generic executor must never lease them
         lease = self._job_service.lease_next_for_kinds(
-            self._rt.lease.epoch, self._clock.now(), (DOCTOR_JOB_KIND,), exclude=True
+            self._rt.lease.epoch, self._clock.now(), (DOCTOR_JOB_KIND, SKILL_REVIEW_JOB_KIND), exclude=True
         )
     except BrainError as err:
         if err.code is ErrorCode.POLICY_UNAVAILABLE:
@@ -175,7 +179,7 @@ def step_owner_work(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool) -> 
             if self._bridge.reservations.expire_shutdown_if_due():
                 break
             try:
-                self._dispatch_worker_command(wcmd)
+                dispatch_worker_command(self, wcmd)
             except BrainError as err:
                 # The command is consumed: without a fenced retry the job would stay running with no work.
                 _m._LOGGER.warning("daemon job completion failed (code=%s)", err.code.value)
@@ -183,8 +187,9 @@ def step_owner_work(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool) -> 
                     self._leased.retry(wcmd.lease)
             did_work = True
         if allow_new_jobs:
-            self._scan_continuity_if_due()
+            scan_continuity_if_due(self)
             did_work = self._claim_and_submit_job() or did_work
+        did_work = step_skill_review_worker(self, allow_new_jobs=allow_new_jobs) or did_work
     if self._doctor_runner is not None and self._doctor_runner.step(allow_new_jobs=allow_new_jobs):
         did_work = True
     if self._bridge.process_next_queued(block=False):
@@ -192,3 +197,59 @@ def step_owner_work(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool) -> 
         if allow_new_jobs and self._doctor_runner is not None:
             did_work = self._doctor_runner.claim_pending_if_idle() or did_work
     return did_work
+
+
+def schedule_continuity_tasks(self: _m._AdmittedOwnerSession, task_ids: tuple[str, ...]) -> None:
+    now = self._clock.now()
+    for task_id in task_ids:
+        try:
+            self._continuity_worker.enqueue_if_due(task_id=task_id, now=now)
+        except BrainError as err:
+            _m._LOGGER.warning("continuity schedule failed (code=%s)", err.code.value)
+
+
+def scan_continuity_if_due(self: _m._AdmittedOwnerSession) -> None:
+    """Durable wake: committed events & ended/unknown sessions run continuity and SP4 review scans."""
+    now = self._clock.now()
+    if self._next_continuity_scan is not None and now < self._next_continuity_scan:
+        return
+    self._next_continuity_scan = now + _m._CONTINUITY_SCAN_INTERVAL
+    try:
+        self._continuity_worker.enqueue_due(now=now)
+        from superbrain.composition._daemon_handoff_factory import run_daemon_review_scan
+
+        run_daemon_review_scan(
+            rt=self._rt,
+            clock=self._clock,
+            profile_resolver=self._hooks.review_profile_resolver,
+            scan_cursor=self._review_scan_cursor,
+            accepted_build_digests=self._hooks.accepted_build_digests,
+        )
+    except BrainError as err:
+        _m._LOGGER.warning("continuity scan failed (code=%s)", err.code.value)
+
+
+def step_skill_review_worker(self: _m._AdmittedOwnerSession, *, allow_new_jobs: bool = True) -> bool:
+    """Poll completed off-thread ``skill_review`` work or start at most one queued job non-blockingly."""
+    return self._review_worker.step(
+        rt=self._rt,
+        job_store=self._job_store,
+        clock=self._clock,
+        hooks=self._hooks,
+        allow_new_jobs=allow_new_jobs,
+        can_start_job=self._can_start_claimed_job(),
+        is_stopping=self._is_stopping(),
+    )
+
+
+def dispatch_worker_command(self: _m._AdmittedOwnerSession, cmd: WorkerCommand) -> None:
+    if isinstance(cmd, (WorkerCompleted, WorkerFailed)):
+        row = self._job_store.transact(lambda tx: tx.read_job(cmd.lease.job_id))
+        if row is not None and row.kind == CONTINUITY_REFRESH_JOB_KIND:
+            spec = self._leased.take_spec(cmd.lease) or self._job_service.job_spec(cmd.lease)
+            if isinstance(cmd, WorkerCompleted):
+                self._continuity_worker.commit_worker_completed(cmd, now=self._clock.now(), spec=spec)
+            else:
+                self._continuity_worker.handle_worker_failed(cmd, now=self._clock.now(), spec=spec)
+            return
+    self._job_service.apply_command(cmd)

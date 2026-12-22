@@ -299,7 +299,7 @@ def test_claude_and_codex_scoped_transcript_reader_isolates_checkout_session_and
             "cwd": str(chk_a),
             "session_ref": sref_1,
             "raw_session_id": "RAW_SHOULD_NOT_LEAK",
-            "payload": {"role": "user", "text": "Approved checkout A msg"},
+            "payload": {"role": "user", "text": "Approved checkout A msg\u2028second line"},
             "channel_kind": "model_io",
             "model_call": {"id": "mc-1", "completed": True},
             "recipient": {
@@ -342,7 +342,8 @@ def test_claude_and_codex_scoped_transcript_reader_isolates_checkout_session_and
             },
         },
     ]
-    transcript_file.write_text("\n".join(json.dumps(x) for x in raw_lines) + "\n", encoding="utf-8")
+    transcript = "\n".join(json.dumps(x, ensure_ascii=False) for x in raw_lines) + "\n"
+    transcript_file.write_text(transcript, encoding="utf-8")
     os_.permissions.secure_file(transcript_file)
 
     adapter = ClaudeCodeCaptureAdapter(os_) if harness_id == "claude-code" else CodexCaptureAdapter(os_)

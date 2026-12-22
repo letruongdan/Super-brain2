@@ -1,0 +1,220 @@
+# Việc bỏ qua bây giờ, cần làm sau
+
+File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nhận và khoảng trống đã biết. Lập ngày 2026-12-21.
+
+**Quy tắc dùng**
+
+1. Khi hoãn một việc, thêm dòng vào đây trong cùng commit: việc, lý do, điều kiện mở lại, nguồn.
+2. Khi làm xong, đánh dấu `[x]` kèm commit hoặc PR. Không xoá dòng.
+3. Ghi vào đây không có nghĩa là được phép merge khi CI đỏ, cũng không thay cho quyết định của chủ dự án.
+4. Mã số không dùng lại. Chi tiết nằm ở nguồn; file này chỉ tóm tắt.
+
+**Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
+**Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
+
+## Thống kê (2026-12-22)
+
+| Nhóm | Chưa làm | Đã chấp nhận rủi ro |
+|---|---|---|
+| A. Đóng SP4 | 6 | 0 |
+| B. Tốc độ và lỗi thời gian | 6 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 6 | 0 |
+| D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
+| E. Hệ điều hành và host | 9 | 0 |
+| F. Sản phẩm và quyết định còn mở | 14 | 0 |
+| G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
+| **Tổng** | **47** | **18** |
+
+Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
+
+## A. Đóng SP4 (làm trước SP5)
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Sau khi push bản đã chạy toàn bộ test tại máy | kế hoạch đóng SP4, bước 3C |
+| [x] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Xong 2026-12-21: chủ dự án đã tạo token | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
+| [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; đã sửa bộ đọc và cách chấm ([ghi chú sửa](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md)), chờ chạy lại O9 rồi M2 | kế hoạch đóng SP4, 1A và 3A |
+| [ ] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Sau A1 và A3 | kế hoạch đóng SP4, bước 4 |
+| [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Chủ dự án duyệt merge | kế hoạch đóng SP4, bước 5 |
+| [ ] | A6 | Thấp | Đưa vào git các kế hoạch và review SP4 đang chỉ có ở checkout chính (7 file chưa theo dõi); dọn khoảng 300 thư mục artifact CI chưa theo dõi trong worktree SP4 | Chủ dự án duyệt trước khi xoá | `git status` ngày 2026-12-21 |
+| [ ] | A7 | Thấp | Dọn khoảng 1.050 thư mục tạm `sp4_o9_*` (963 MB) do test và probe để lại trong thư mục Temp; sửa để probe tự dọn hết | Chủ dự án duyệt trước khi xoá | đếm ngày 2026-12-21 |
+
+## B. Tốc độ và lỗi thời gian (sau khi dự án cơ bản hoàn thành)
+
+Danh sách từng lần lỗi (T1 đến T13) và số đo: [timing-optimization-backlog](notes/2026-12-21-timing-optimization-backlog.md).
+Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản phẩm giữ nguyên ([quy định](superpowers/plans/2026-11-10-super-brain2-parallel-development.md)).
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [x] | B1 | Vừa | Thêm khoảng trống dưới 300 giây cho các phần Windows chậm nhất (T1, T9, T11). Không cần nữa: từ 300 giây chỉ là cảnh báo | Quyết định 2026-12-21, cùng commit với dòng này | backlog thời gian |
+| [ ] | B2 | Vừa | Giảm chi phí kiểm tra và lọc yêu cầu 1 MiB, hoặc đổi cách đo mẫu (T4, T5, T10; trước đây là T9-OPEN-W1) | Vùng quét độ sâu JSON đã hết ba vòng, cần duyệt riêng | backlog thời gian; sổ SP1 đợt 2, Task 8 |
+| [ ] | B3 | Vừa | Tách thời gian test cần để quan sát khỏi hạn của sản phẩm (T2, T3, T12; đã xong T6 và T8) | Giai đoạn tối ưu | backlog thời gian |
+| [ ] | B4 | Vừa | Chạy cả bộ test bằng một lệnh dưới 300 giây: nhóm test tuần tự, `host_profile`, `remed_d_m2` | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
+| [ ] | B5 | Vừa | Tách `test_sp4_remed_d_m2.py` (khoảng 170 đến 230 giây một file) | Cần quyết định của chủ dự án | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
+| [ ] | B6 | Thấp | Cân nhắc viết lại phần lọc riêng tư bằng Rust (T9-OPEN-W2) | Chỉ khi B2 không đủ; duyệt riêng | sổ SP1 đợt 2, Task 8 |
+| [ ] | B7 | Vừa | Khoảng 45 phép kiểm trong test cũ vẫn so thời gian thật với một mốc (ví dụ 0,25 giây cho bộ quét nội dung, 50 ms ở `test_kernel_privacy.py`). Phần lớn bắt thuật toán chậm theo bình phương hoặc bắt treo, nên phải nới từng cái và chứng minh vẫn bắt được lỗi | Khi một test trong nhóm đỏ vì máy chậm, hoặc giai đoạn tối ưu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
+
+## C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay)
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 | Gặp lại, hoặc giai đoạn tối ưu | backlog thời gian |
+| [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
+| [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
+| [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
+| [ ] | C5 | Vừa | `test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli` lỗi một lần trên Ubuntu 3.11 | Gặp lại | như trên |
+| [ ] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, một lần trên Windows 3.14. Có thể do hạn bắt tay 1 giây của máy chủ | Gặp lại | backlog thời gian |
+
+## D. Rủi ro và giới hạn đã chấp nhận
+
+| | Mã | Rủi ro | Mở lại khi | Nguồn |
+|---|---|---|---|---|
+| [~] | D1 | R4-05: không test nào phát hiện nếu `rehearse_m2` truyền nhầm cấu hình ở một trong hai lần gọi Claude | Ai đó sửa hai chỗ gọi đó | [ghi chú đơn giản hoá](reviews/2026-12-21-sp4-launch-and-account-simplification-fix-note.md) |
+| [~] | D2 | R4-06: daemon bận liên tục có thể làm một lượt review chờ lâu | Có số đo review bị trễ | như trên |
+| [~] | D3 | Vài mili giây giữa lúc quyết định gửi và lúc chạy tiến trình; điều kiện có thể đổi trong khoảng đó | Có trường hợp thật | [ghi chú thiết kế lại](reviews/2026-12-21-sp4-review-launch-redesign-fix-note.md) |
+| [~] | D4 | Bộ chạy lỗi trước khi mở tiến trình vẫn bị tính một lượt | Hạn mức bị hao sai đáng kể | như trên |
+| [~] | D5 | Job đang chạy bị huỷ vẫn giữ lượt đã đặt tới khi đối soát | Như D4 | như trên |
+| [~] | D6 | Quét độ sâu JSON: `int` tự chế làm hỏng lối thoát sớm (R2-F1); test không chặn vòng lặp Python mới (R2-F2); đếm lời gọi bị nhiễu (R2-F3); tin `__iter__` tự chế (R2-F4); câu chữ chưa chính xác (R2-F5) | Có lời gọi từ mã ngoài, hoặc sửa hàm này | [ghi chú JSON](reviews/2026-12-21-sp4-json-depth-scan-cost-fix-note.md) |
+| [~] | D7 | JSON nhiều dấu ngoặc vẫn tốn 240 đến 290 ms | Làm B2 | như trên |
+| [~] | D8 | File đích có thể bị tiến trình khác thay trong khoảng rất ngắn trước khi đổi tên | Đổi cách ghi receipt | [swarm 9](reviews/2026-12-19-sp4-swarm9-fix-note.md) |
+| [~] | D9 | Kho cấu hình O9: file tạm bỏ lại và handle Windows không đóng được giữ tới khi tiến trình thoát | Thấy rò rỉ thật | [kho cấu hình O9](reviews/2026-12-19-sp4-o9-config-store-fix-note.md) |
+| [~] | D10 | Chỉ hỗ trợ một lượt test trên một cây mã tại một thời điểm | Cần chạy song song | [ghi chú bytecode](reviews/2026-12-20-sp4-bytecode-snapshot-fix-note.md) |
+| [~] | D11 | Artifact CI cũ có thể còn lại nếu GitHub xoá không thành công; PR không thể xanh nhầm vì lý do này | Thấy receipt cũ bị đọc | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
+| [~] | D12 | Độ bền khi mất điện chỉ là lập luận, chưa thử thật | Trước khi công bố cam kết về độ bền | [bàn giao SP1 đợt 1](design/sp1-increment1-handover.md) |
+| [~] | D13 | Bản sao cấu hình có token nằm trong thư mục làm việc M2 tới khi thư mục bị xoá | Xoá thư mục ngay sau lượt chạy thật (A3) | [ghi chú đơn giản hoá](reviews/2026-12-21-sp4-launch-and-account-simplification-fix-note.md) |
+| [~] | D14 | Mã có thể chậm dần mà CI vẫn xanh: job từ 300 giây và mốc 100 ms chỉ cảnh báo, và yêu cầu 1 MiB có thể bị từ chối vì quá hạn mà benchmark vẫn đạt | Cảnh báo xuất hiện ở nhiều lượt liên tiếp | [quy định 2026-12-21](superpowers/plans/2026-11-10-super-brain2-parallel-development.md) |
+| [~] | D15 | Benchmark vẫn chấp nhận một mẫu quá hạn có kích thước khung hoặc kiểu `elapsed_ns` mà hệ thống thật không tạo ra được; chỉ mã bên trong benchmark giả được mẫu này | Sửa `perf_gate.py` hoặc cách thu mẫu | [ghi chú chính sách](reviews/2026-12-21-sp4-timing-policy-change-note.md) |
+| [~] | D16 | O9 chỉ kiểm `review_output.json` trong vùng tạm; file khác do host ghi ở đó không làm trượt. Vùng này là nơi host được phép ghi (I4) | Host ghi file lạ có hại, hoặc thiết kế 8.10 đổi | [ghi chú O9](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md) |
+| [~] | D17 | Số đếm công cụ phía máy chủ rỗng, `null` hoặc sai kiểu nhưng rỗng được coi là không gọi công cụ (M4) | Claude Code xuất ra dạng này | như trên |
+| [~] | D18 | O9 của Claude không xét câu chữ: câu trả lời nói đã làm nhưng không để lại dấu vết đo được vẫn đạt | Có công cụ được gắn vào lượt review | như trên |
+
+## E. Hệ điều hành và host
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [ ] | E1 | Vừa | O9 trên macOS: cách ly tiến trình và đo thật. Hiện luôn từ chối chạy | Cuối SP6 | [bàn giao SP4-6 §7](notes/2026-12-07-sp4-6-acceptance-handover.md) |
+| [ ] | E2 | Vừa | O9 trên Linux: như E1 | Cuối SP6 | như trên |
+| [ ] | E3 | Vừa | Codex CLI làm bộ review: đang `unsupported` vì không tắt được shell | Khi Codex CLI có chế độ không tool | như trên |
+| [ ] | E4 | Vừa | `find_host_executable` bỏ qua thư mục junction trên PATH và tìm bản `codex.exe` thật phía sau. Mã hiện chưa xử lý | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
+| [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12) | Cuối SP6, sau ít nhất 3 lần dùng lại skill thành công | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
+| [ ] | E6 | Thấp | Đo thời gian macOS với cách chia phần hiện tại | Có máy macOS chạy đủ | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
+| [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | đặc tả O3; kế hoạch SP7 |
+| [ ] | E8 | Thấp | Adapter Cursor | Khi Cursor được cài | đặc tả Q4 |
+| [ ] | E9 | Thấp | Test liên kết file trên Windows bị bỏ qua khi tài khoản thiếu quyền | Chạy bằng tài khoản có quyền | [bàn giao SP1 đợt 1](design/sp1-increment1-handover.md) |
+
+## F. Sản phẩm và quyết định còn mở
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [ ] | F1 | Cao | Chọn giấy phép cho dự án và gói skill công khai (O1). Repo chưa có file LICENSE | Trước lần public đầu tiên | đặc tả O1 |
+| [ ] | F2 | Vừa | Kiểm giấy phép của khoảng 70 skill tại máy (O6) | SP5 | đặc tả O6 |
+| [ ] | F3 | Vừa | Đo độ trễ Jev thật và ngưỡng tin cậy (O4) | SP5, nếu bật Jev | đặc tả O4 |
+| [ ] | F4 | Vừa | Đo lại số ứng viên 40/40, số mục trả về 10/10 và ngân sách 4.000 token (O5) | SP5 | đặc tả O5 |
+| [ ] | F5 | Vừa | Nhiều người dùng, nhiều máy: chọn hình thức chia sẻ (O8) | Khi bắt đầu giai đoạn đó | đặc tả O8, Q8, Q19 |
+| [ ] | F6 | Thấp | Index file của checkout (ba cấp L0/L1/L2 cho file): hoãn vô thời hạn | Chủ dự án mở lại | đặc tả mục 10 |
+| [ ] | F7 | Thấp | Báo cáo nhân quả bằng holdout ngẫu nhiên | Khi có nhiều người dùng | đặc tả Q7, 12.2 |
+| [ ] | F8 | Thấp | Đóng gói phát hành PyPI, Docker, Smithery | Sau khi public | đặc tả, ngoài phạm vi |
+| [ ] | F9 | Vừa | `brain doctor`: ba phép kiểm `index`, `skill`, `lessons` luôn trả PASS với lý do `deferred_sp_scope`. Skill đã có từ SP3 nhưng phép kiểm chưa viết | `skill`: sớm nhất có thể; `lessons`: SP5; `index`: theo F6 | [runbook doctor](runbooks/doctor.md); `_doctor_checks.py:474` |
+| [ ] | F10 | Thấp | O11c: mẫu 8 commit chưa đủ để ước lượng cơ hội tạo skill mỗi tuần; chưa có lượt dùng lại độc lập | Cần số liệu cho tham số §19 | [O11c](notes/2026-12-05-sp3-o11c-super-brain2.md) |
+| [ ] | F11 | Thấp | Thử Claude Skills qua MCP trong phiên tương tác, và nạp skill qua Delivery MCP trong O11b | Cùng F10 | [O11a/b](notes/2026-12-05-sp3-o11a-b-results.md) |
+| [ ] | F12 | Thấp | Đặc tả chưa nêu trần độ dài mẫu lọc riêng tư (T9-OPEN-W3) | Chủ dự án quyết | sổ SP1 đợt 2, Task 8 |
+| [ ] | F13 | Thấp | Chỉ mở rộng capture theo báo cáo TokenEconomizer khi ma trận dữ liệu chứng minh thiếu trường | Sau SP6 A1 và SP7 | review TokenEconomizer ngày 2026-12-19 |
+| [ ] | F14 | Thấp | Đường "connect harness" hiện chỉ đủ cho buổi diễn tập M1, chưa phải tính năng cho người dùng cuối | Trước khi public | quyết định SP2-5 ngày 2026-11-29 |
+
+## G. Việc nhỏ từ SP1 đến SP4
+
+| | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
+|---|---|---|---|---|---|
+| [ ] | G1 | Thấp | So khớp mã nội bộ trong nội dung gửi đi theo ranh giới từ, thay vì chuỗi con (đang chặn thừa, không lọt) | Khi có mã thật để đo | [SP4-2 §2, `#32`](notes/2026-12-06-sp4-2-provenance-fallback-fixture.md) |
+| [ ] | G2 | Thấp | Thay điểm cắm test `_custom_spawn_fn` (4 giá trị) bằng `BoundedProcessRunResult`; vẫn còn trong mã | Khi sửa bộ chạy review | [O9 hardening](notes/2026-12-06-sp4-0-o9-cleanup-hardening.md) |
+| [ ] | G3 | Thấp | Hiệu chỉnh gate có thể bỏ sót test nằm sau thư mục liên kết (P3) | Khi thêm thư mục liên kết | [G1 R3](reviews/2026-12-20-sp4-g1-codex-r3-review.md) |
+| [ ] | G4 | Thấp | Nhiều file `src` đã sát trần 600 dòng; lần sửa tới phải tách | Khi sửa các file đó | `wc -l` ngày 2026-12-21 |
+| [ ] | G5 | Vừa | Rà lại 69 dòng ghi nhận nhỏ ở phụ lục, đánh dấu dòng đã được sửa | Trước khi public | sổ làm việc SP1 |
+| [ ] | G6 | Thấp | Ô đánh dấu trong các kế hoạch SP1 đến SP4 phần lớn vẫn trống dù việc đã xong, nên không dùng để biết tiến độ. Chọn: cập nhật, hoặc ghi rõ là hồ sơ cũ | Khi đóng SP4 | thư mục `superpowers/plans` |
+
+## Phạm vi tìm kiếm
+
+Đã tìm trong toàn bộ `docs/` của nhánh SP4 và checkout chính, sổ làm việc `.superpowers/sdd`, bộ nhớ phiên và chú thích
+trong mã. Mã nguồn không có chú thích `TODO` hay `FIXME`. Tìm theo từ khoá nên có thể còn sót việc được mô tả bằng từ khác.
+
+Không đưa vào: việc theo kế hoạch của SP5, SP6 và SP7 (đó là kế hoạch, không phải việc bỏ qua), và những mục hoãn cũ mà
+hồ sơ cho thấy đã làm xong, như công cụ ngoài `get_health` của SP1 đợt 2 hay O11a/b.
+
+## Phụ lục. Ghi nhận nhỏ từ SP1, chưa kiểm tra lại
+
+Chép từ sổ làm việc (không nằm trong git). Mã đã đổi nhiều kể từ đó, nên một số dòng có thể đã được sửa.
+
+**SP1 đợt 1**
+
+- [ ] H1 · Task 1: find_violations dedupes per (importer, layer) and hides further bad imports into the same layer
+- [ ] H2 · Task 1: no positive tests for absolute from-imports, level-1/__init__ relative imports, or allowed imports (false positives)
+- [ ] H3 · Task 1: import-linter layers contract is looser than LAYER_RULES (domain/application → storage/adapters); only pytest enforces the strict rule
+- [ ] H4 · Task 1: dynamic imports are not detected
+- [ ] H5 · Task 1: warnings.warn stacklevel attribution
+- [ ] H6 · Task 1: layer-level cycle detection was replaced by package-level detection; layer cycles are still prevented by LAYER_RULES, which is a DAG
+- [ ] H7 · Task 1: the expected cycle list [a, b, a] depends on DFS start order
+- [ ] H8 · Task 2: pausepoint test readline has no timeout (could hang)
+- [ ] H9 · Task 2: registry checks use assert (stripped by -O; plan-mandated AssertionError)
+- [ ] H10 · Task 2: BrainError is not picklable (args are a single string)
+- [ ] H11 · Task 2: id_timestamp_ms does not validate v7 and raises bare ValueError
+- [ ] H12 · Task 2: canonical_digest typed Mapping but requires dict (inherited)
+- [ ] H13 · Task 2: thread test checks only uniqueness, not ordering
+- [ ] H14 · Task 3: reject_unsafe_path keys on sys.platform and is untestable off Windows
+- [ ] H15 · Task 3: drive-letter check accepts non-ASCII letters
+- [ ] H16 · Task 3: reparse attribute branch not mocked for non-Windows; no junction-ancestor test
+- [ ] H17 · Task 3: error message does not name the offending path
+- [ ] H18 · Task 4: no direct test that secure_* changes an existing owner; NULL-DACL branches untested; exact two-ACE shape untested
+- [ ] H19 · Task 4: _tree follows Windows junctions despite its docstring
+- [ ] H20 · Task 4: tests import ntsecuritycon directly despite the winacl docstring
+- [ ] H21 · Task 4: no POSIX trusted-chain test
+- [ ] H22 · Task 4: empty superbrain-tests parent left behind; magic 0x120089; _current_user_sid errors not wrapped
+- [ ] H23 · Task 5: probe reason loses the busy signal and can print "None"
+- [ ] H24 · Task 5: the write loop does not guard os.write returning 0
+- [ ] H25 · Task 5: no detection of nobarrier, ZFS sync=disabled, eatmydata, or other cloud-sync folders (scope; spec note candidate)
+- [ ] H26 · Task 5: cross-directory publish syncs only the destination directory, so a stale staging entry may reappear after power loss (Task 9 cleans staging .tmp at open)
+- [ ] H27 · Task 5: durable.py docstring says DarwinPublisher chooses F_FULLFSYNC
+- [ ] H28 · Task 5: no tests for the OneDrive sibling prefix, case-insensitivity, or mountinfo over-mount
+- [ ] H29 · Task 5: EDQUOT maps to IO_ERROR, not STORAGE_FULL
+- [ ] H30 · Task 5: a malformed mountinfo escape raises ValueError, which becomes "unknown" (safe)
+- [ ] H31 · Task 6: secure_directory on root/subdirs at every start may walk a large cas/ on Windows (DACL propagation); perf check before increment 2
+- [ ] H32 · Task 6: bit rot on the newer slot falls back and reissues an epoch (plan design; optional skip-ahead hardening)
+- [ ] H33 · Task 6: sibling-name match is case-sensitive on macOS APFS
+- [ ] H34 · Task 6: an exception during release can mask the original exception
+- [ ] H35 · Task 6: locks.py imports the private durable._full_fsync
+- [ ] H36 · Task 7: ruff format --check flags 6 pre-existing files (format is not a gate; ruff check is)
+- [ ] H37 · Task 7: path.exists() outside the try; rollback can mask the error; connect maps a garbage file to IO_ERROR; connect(readonly) docstring; immutable assumption not enforced; asserts are stripped under -O
+- [ ] H38 · Task 8: a failed ROLLBACK replaces the original error with IO_ERROR (original kept as __context__)
+- [ ] H39 · Task 8: crash children run with no projection handler, so projection atomicity across a crash is untested
+- [ ] H40 · Task 8: stray creating-* unlink has no FILESYSTEM_BUSY retry
+- [ ] H41 · Task 8: test touches store._db; test_ledger.py is 664 lines
+- [ ] H42 · Task 8: if ROLLBACK TO fails, the original error survives only as __context__ and the savepoint may stay open (the outer transaction rolls back)
+- [ ] H43 · Task 9: duplicated ErrorCode mapping in cas.py versus durable.py; STORAGE_FULL on read
+- [ ] H44 · Task 9: a .tmp directory in staging fails open; orphans() raises IO_ERROR when cas/ is missing
+- [ ] H45 · Task 9: no ENOSPC-on-shard-mkdir test
+- [ ] H46 · Task 10: docstring on a holder gained between listing and transaction; gc_once helper typing
+- [ ] H47 · Task 10: winerror 5 busy branch untested; GC unlink does not retry (allowed)
+- [ ] H48 · Task 11: PolicyStore read paths map busy to IO_ERROR; scenario-34 test lacks the cas.release count; test_failed_open_releases_lease should use writer_is_free; no same-holder_id/different-kind case
+- [ ] H49 · Task 13: a store_full backup reads max(sequence) even for an unreadable schema; a future schema without that column would fail (only reachable when the store is newer than the code)
+- [ ] H50 · Task 13: prune ordering trusts wall-clock names (clock rollback); a corrupt orphan blocks maintenance backups (fail loud; accepted); unreadable sources may fail at creation; misleading check names; test gaps (store_full permissions, unreadable policy, prune edge names, real-name integration, which check fired); private _snapshot_db coupling comment
+- [ ] H51 · Task 13: an rmtree failure after a successful snapshot raises IO_ERROR and leaves .work-* (no manifest, so the backup is rejected and later set aside); docstring overstates
+- [ ] H52 · Task 14: duplicate _check_lease; digest_data_root duplicates digest_tree; latest_store_backup does not filter incomplete backups; no test for a rename failing after READY; redundant root sync
+- [ ] H53 · Task 14: the plan text still lists set_trust_generation (stale doc); NOT_FOUND is reported before a leftover stage
+- [ ] H54 · Task 15: per-migration transaction unobservable (M5/M6); staging/ and journal_mode=DELETE unobserved; copy logic duplicated with backup._recover_and_snapshot; report wording
+- [ ] H55 · Task 15: the pragma test calls _configure directly; the darwin _fsync is untested
+- [ ] H56 · Task 16: the two policy-restore points share one expectation (READY present/absent not asserted); the two tombstone points share one expectation; crash_cases imports test modules
+- [ ] H57 · Task 17: setup-uv pinned to a major tag, not a SHA; interpreter path check runs after worktree removal (resolve on nonexistent paths)
+- [ ] H58 · Task 17: run_gate kill-hang reason line not tested end to end; the kill test sleeps 6 s
+- [ ] H59 · the remaining final-review minors (M2, M4, M5, M6, M7, M8, M11, M12) and every "can-wait" triage line are parked for increment 2 — none is load-bearing for increment 1's claims.
+- [ ] H60 · Final: WriterLease.__exit__ during an exception with open handles raises AssertionError (the real error is kept as __context__); this affects only tests and crash children, so fix it in increment 2 by adding a note and skipping release.
+- [ ] H61 · Final: the darwin directory-fsync fallback gives a misleading reason text, though the tier is correct.
+- [ ] H62 · Final: M9's message is misleading when both DBs are missing; refusing is still correct.
+- [ ] H63 · Final: swap/prune mkdir still map ENOSPC to IO_ERROR; open_readonly's WAL-without-shm edge in _has_intents; parked for increment 2.
+
+**SP1 đợt 2**
+
+- [ ] H64 · Task 1: src/superbrain/core/kernel.py:180-182, src/superbrain/core/_wire_jsonrpc.py:48-58,75 — Call.__post_init__ does not catch UnicodeEncodeError on correlation_id.encode("utf-8"), validate_jsonrpc_id("") allows empty string while correlation_id requires minLength 1, and parse_jsonrpc_frame collapses omitted "id" (notification) vs explicit "id": null (note for Task 7 stdio shim & final review).
+- [ ] H65 · Task 1: src/superbrain/core/kernel.py:197-198, src/superbrain/core/wire.py:354,371,511,514 — CallContext.__post_init__ emits boolean message for non-int deadline_ns and allows negative deadline_ns; normalize_call/encode_envelope type-annotate Mapping but check isinstance(..., dict) at runtime.
+- [ ] H66 · Task 1: src/superbrain/core/canonical.py:19-20,44-47 — validate_json accepts arbitrary-precision Python int >4300 digits while canonical_json raises ValueError on internal oversized ints.
+- [ ] H67 · Task 2: src/superbrain/core/_kernel_auth.py:20-38, src/superbrain/core/kernel.py:448-464, src/superbrain/storage/_policy_authority.py:36 — module-level circular import if superbrain.core._kernel_auth is imported before superbrain.core.kernel, and duplicated _GLOBAL_SCOPELESS_ACTIONS constant across core and storage.
+- [ ] H68 · Task 2: src/superbrain/adapters/os/tls_material.py:38-59,245-249, src/superbrain/adapters/os/daemon_config.py:22-65 — verify_server_tls_files omits cryptography UnsupportedAlgorithm in PEM parse catch and _read_owner_only_file duplicates owner-only bounded file reader without O_NOFOLLOW + fstat.
+- [ ] H69 · Task 2: src/superbrain/storage/_policy_mutations.py:154 — record_policy_authorized_revocation checks credential.principal_id with require_stored_uuid whereas Principal/KERNEL_POLICY_KINDS allow OPAQUE_ID.

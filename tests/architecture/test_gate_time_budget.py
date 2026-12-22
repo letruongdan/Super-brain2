@@ -1,8 +1,9 @@
 """The local gate's test-job budget is an explicit, recorded option (owner decision 2026-11-25, I4 handoff section C).
 
 Requirement: ``scripts/gate.py --time-budget-s <float>`` sets the single test-job deadline (interpreter preflight
-through the end of pytest). Omitted, it is 300 s exactly as before. It is refused (exit 2, ``gate refused:``) before
-any worktree or evidence work when non-finite, <= 0, > 600, or combined with ``--partition`` (hosted workers stay on
+through the end of pytest). Omitted, it is 1200 s (owner decision
+2026-12-21: the limit only stops a hang). It is refused (exit 2, ``gate refused:``) before
+any worktree or evidence work when non-finite, <= 0, > 1200, or combined with ``--partition`` (hosted workers stay on
 the default). Collect and every pytest step (single or shard) may run up to that deadline; the other per-phase caps
 are unchanged. The receipt records ``time_budget_s`` and judges the job against it, and budget-spent reasons name the
 budget actually used. The ``aggregate`` subcommand is out of scope.
@@ -24,8 +25,9 @@ from scripts import gate
 from scripts.gate import build_receipt
 from tests.architecture.test_gate_receipt import GREEN_STEPS, ClockRunner, clean_environment, ok
 
-DEFAULT_BUDGET_S = 300.0
+DEFAULT_BUDGET_S = 1200.0
 LOCAL_BUDGET_S = 420.0
+PHASE_CAP_S = 300.0  # the static collect and pytest caps, which a larger budget must lift
 # Short phases before pytest so the remaining 420 s budget at collect and at each pytest step is still over 300 s.
 LIGHT_STEPS: dict[str, tuple[float, float]] = {**GREEN_STEPS, "mypy": (1.0, 10.0), "pytest": (1.0, 5.0)}
 
@@ -94,14 +96,16 @@ class _TwoFileRunner(ClockRunner):
 # ---------------------------------------------------------------------------
 
 
-def test_cli_default_budget_is_300(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Control: without the option ``run_gate`` runs on the 300 s budget, exactly as before."""
+def test_cli_default_budget_is_the_hang_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: without the option ``run_gate`` runs on the default hang limit."""
     _code, _err, reached = _cli(monkeypatch, capsys)
     assert len(reached.run_gate) == 1, "precondition: run_gate was reached"
     assert reached.run_gate[0].get("time_budget_s", DEFAULT_BUDGET_S) == DEFAULT_BUDGET_S, reached.run_gate
 
 
-@pytest.mark.parametrize("value", ["420", "600", "0.5"])
+@pytest.mark.parametrize("value", ["420", "1200", "0.5"])
 def test_cli_time_budget_is_passed_to_run_gate(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: str
 ) -> None:
@@ -118,11 +122,11 @@ def test_cli_time_budget_is_passed_to_run_gate(
         ["--time-budget-s=-inf"],  # "=" form: argparse would read a bare "-inf" as an option
         ["--time-budget-s", "0"],
         ["--time-budget-s", "-1"],
-        ["--time-budget-s", "600.001"],
-        ["--time-budget-s", "601"],
+        ["--time-budget-s", "1200.001"],
+        ["--time-budget-s", "1201"],
         ["--time-budget-s", "420", "--partition", "0/2"],
     ],
-    ids=["nan", "inf", "neg-inf", "zero", "negative", "just-over-600", "over-600", "with-partition"],
+    ids=["nan", "inf", "neg-inf", "zero", "negative", "just-over-max", "over-max", "with-partition"],
 )
 def test_cli_refuses_invalid_budget_before_any_work(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]
@@ -138,8 +142,8 @@ def test_cli_refuses_invalid_budget_before_any_work(
 # ---------------------------------------------------------------------------
 
 
-def test_run_gate_default_budget_keeps_300_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control: no budget argument -> every job timeout <= 300 and the receipt records 300."""
+def test_run_gate_default_budget_is_the_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control: no budget argument -> every job timeout is within it and the receipt records it."""
     runner = ClockRunner(steps=GREEN_STEPS)
     receipt = _drive(tmp_path, monkeypatch, runner)
     assert receipt["time_budget_s"] == DEFAULT_BUDGET_S
@@ -157,7 +161,7 @@ def test_run_gate_budget_lifts_collect_and_pytest_timeouts_past_300(
     for key in ("collect", "pytest"):
         remaining = LOCAL_BUDGET_S - (calls[key].clock - start)
         assert calls[key].timeout_s == pytest.approx(remaining), f"{key} must get the remaining budget"
-        assert calls[key].timeout_s > DEFAULT_BUDGET_S, f"{key} still capped at 300s: {calls[key].timeout_s}"
+        assert calls[key].timeout_s > PHASE_CAP_S, f"{key} still capped at 300s: {calls[key].timeout_s}"
     # The other per-phase caps are unchanged.
     for key in ("ruff", "mypy", "lint-imports"):
         assert calls[key].timeout_s == pytest.approx(gate.PHASE_TIMEOUTS_S[key]), (key, calls[key].timeout_s)
@@ -172,7 +176,7 @@ def test_run_gate_budget_lifts_every_pytest_shard_timeout_past_300(
     _drive(tmp_path, monkeypatch, runner, time_budget_s=LOCAL_BUDGET_S, shards=2)
     shard_timeouts = _timeouts(runner, "pytest")
     assert len(shard_timeouts) == 2, f"precondition: two pytest shards ran: {shard_timeouts}"
-    assert all(t > DEFAULT_BUDGET_S for t in shard_timeouts), f"shard timeouts capped at 300s: {shard_timeouts}"
+    assert all(t > PHASE_CAP_S for t in shard_timeouts), f"shard timeouts capped at 300s: {shard_timeouts}"
     assert all(t <= LOCAL_BUDGET_S for t in shard_timeouts), shard_timeouts
 
 
@@ -189,18 +193,18 @@ def test_run_gate_350s_job_accepted_with_420_budget(tmp_path: Path, monkeypatch:
     runner = ClockRunner(steps=_slow_steps(150.0))  # job = 198 + 151 = 349 s plus the default gaps
     receipt = _drive(tmp_path, monkeypatch, runner, time_budget_s=LOCAL_BUDGET_S)
     job = receipt["timing"]["test_job_s"]
-    assert DEFAULT_BUDGET_S < job < LOCAL_BUDGET_S, f"precondition: job between budgets: {job}"
+    assert PHASE_CAP_S < job < LOCAL_BUDGET_S, f"precondition: job between budgets: {job}"
     assert receipt["time_budget_s"] == LOCAL_BUDGET_S
     assert receipt["accepted"] is True, receipt["reasons"]
 
 
-def test_run_gate_350s_job_refused_with_default_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control: the same job on the default budget is refused and the reason names 300."""
-    runner = ClockRunner(steps=_slow_steps(150.0))
-    receipt = _drive(tmp_path, monkeypatch, runner)
-    assert receipt["timing"]["test_job_s"] > DEFAULT_BUDGET_S
-    assert receipt["accepted"] is False
-    assert any("300" in str(r) for r in receipt["reasons"]), receipt["reasons"]
+def test_run_gate_350s_job_is_accepted_with_a_warning_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receipt = _drive(tmp_path, monkeypatch, ClockRunner(steps=_slow_steps(150.0)))
+    assert receipt["timing"]["test_job_s"] > gate.SLOW_JOB_WARNING_S
+    assert receipt["accepted"] is True, receipt["reasons"]
+    assert len(receipt["warnings"]) == 1 and "300s slow-job mark" in receipt["warnings"][0], receipt["warnings"]
 
 
 def test_run_gate_budget_spent_reasons_name_the_budget_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,9 +219,9 @@ def test_run_gate_budget_spent_reasons_name_the_budget_used(tmp_path: Path, monk
 
 
 def test_build_receipt_judges_job_against_given_budget() -> None:
-    """Control (existing parameter): 350 s is accepted under 420 and refused under the default 300."""
-    under = build_receipt(**ok(test_job_seconds=350.0), time_budget_s=LOCAL_BUDGET_S)
-    default = build_receipt(**ok(test_job_seconds=350.0))
-    assert under["accepted"] is True and under["time_budget_s"] == LOCAL_BUDGET_S, under["reasons"]
-    assert default["accepted"] is False and default["time_budget_s"] == DEFAULT_BUDGET_S
-    assert any("300" in str(r) for r in cast(list[Any], default["reasons"])), default["reasons"]
+    """Control (existing parameter): 450 s is refused under 420 and accepted under the default."""
+    local = build_receipt(**ok(test_job_seconds=450.0), time_budget_s=LOCAL_BUDGET_S)
+    default = build_receipt(**ok(test_job_seconds=450.0))
+    assert default["accepted"] is True and default["time_budget_s"] == DEFAULT_BUDGET_S, default["reasons"]
+    assert local["accepted"] is False and local["time_budget_s"] == LOCAL_BUDGET_S
+    assert any("420" in str(r) for r in cast(list[Any], local["reasons"])), local["reasons"]

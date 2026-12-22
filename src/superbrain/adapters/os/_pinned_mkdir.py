@@ -156,6 +156,8 @@ def _check_child_identity(
     return child_id
 
 
+_HAS_WIN32_MKDIR = sys.platform == "win32"
+
 if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
@@ -239,7 +241,7 @@ def ensure_dir_on_volume_impl(
     parent, name = _validate_child_name(path)
     if expected_parent_id is None:
         raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
-    if sys.platform == "win32":
+    if _HAS_WIN32_MKDIR and sys.platform == "win32":
         p_handle = _CREATE_FILE_W(
             os.fspath(parent), _DIR_ACCESS, _SHARE_ALL, None, _OPEN_EXISTING, _OPEN_NOFOLLOW_DIR, None
         )
