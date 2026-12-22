@@ -27,15 +27,18 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
-## A. Đóng SP4 (làm trước SP5)
+## A. Đóng SP4
+
+**Trạng thái SP4 từ 2026-12-22: đã ghép, chưa nghiệm thu.** Chủ dự án quyết định ghép PR #4 (`8a1ee72d`) trước khi xong A1, A3 và A4,
+để bắt đầu SP5 đến SP7. CI vẫn bật. Nên xong A3 trước khi SP5 ghép vào phần dùng chung với SP4.
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Sau khi push bản đã chạy toàn bộ test tại máy | kế hoạch đóng SP4, bước 3C |
+| [ ] | A1 | Cao | Lấy một lượt CI xanh cho PR #4 trên bản cuối | Windows và Ubuntu đạt trên `b27a4791` (Ubuntu 3.14 đạt ở lần chạy lại); macOS bị huỷ vì GitHub không cấp được máy. Còn: một lượt xanh đủ ba hệ điều hành trên `main` | kế hoạch đóng SP4, bước 3C; [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993) |
 | [x] | A2 | Cao | Tạo token Claude riêng cho review và file `~/.claude/superbrain-review.json` | Xong 2026-12-21: chủ dự án đã tạo token | [ghi chú tài khoản](reviews/2026-12-21-sp4-claude-default-account-change-note.md) |
 | [ ] | A3 | Cao | Chạy O9 và M2 thật bằng tài khoản Claude Code mặc định, trên hai repo thật (F16) | Đã được duyệt chạy; đã sửa bộ đọc và cách chấm ([ghi chú sửa](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md)), chờ chạy lại O9 rồi M2 | kế hoạch đóng SP4, 1A và 3A |
 | [ ] | A4 | Cao | Hai kết luận review cuối, cập nhật ledger và hồ sơ ký SP4-6 | Sau A1 và A3 | kế hoạch đóng SP4, bước 4 |
-| [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Chủ dự án duyệt merge | kế hoạch đóng SP4, bước 5 |
+| [ ] | A5 | Cao | Merge PR #4, kiểm CI trên `main`, viết báo cáo đóng và bàn giao SP5 | Đã ghép 2026-12-22 (`8a1ee72d`). Còn: CI trên `main`, báo cáo đóng và bàn giao SP5 | kế hoạch đóng SP4, bước 5 |
 | [ ] | A6 | Thấp | Đưa vào git các kế hoạch và review SP4 đang chỉ có ở checkout chính (7 file chưa theo dõi); dọn khoảng 300 thư mục artifact CI chưa theo dõi trong worktree SP4 | Chủ dự án duyệt trước khi xoá | `git status` ngày 2026-12-21 |
 | [ ] | A7 | Thấp | Dọn khoảng 1.050 thư mục tạm `sp4_o9_*` (963 MB) do test và probe để lại trong thư mục Temp; sửa để probe tự dọn hết | Chủ dự án duyệt trước khi xoá | đếm ngày 2026-12-21 |
 
@@ -58,7 +61,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 | Gặp lại, hoặc giai đoạn tối ưu | backlog thời gian |
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 | Đã gặp lại 2026-12-22 trên Ubuntu 3.14: 6 test trong một job, đạt khi chạy lại. Điều tra ngay | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
 | [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
