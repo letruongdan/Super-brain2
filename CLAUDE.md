@@ -25,6 +25,24 @@ byte-identical with `skills/review-lens/SKILL.md`. Installed guidance is not
 proof of native loading or application.
 <!-- review-lens:rules:end -->
 
+<!-- stop-patching-redesign:rules:start -->
+## Stop patching and redesign (hard stop at round 3)
+
+Follow `.agents/rules/stop-patching-redesign.md` before building any protection or
+cleanup mechanism and whenever fixing review findings:
+- Name the adversary first; do not build defences against an adversary who already
+  has the same access, and prefer a design that eliminates the problem (write-once,
+  no per-run deletion, fewest failure states).
+- Track `<area> / <lens>: round N (area total: M)` in every fix note. Renaming the
+  finding, changing lenses, switching branches, or introducing a follow-up finding
+  from the previous fix does not reset the count.
+- **Hard stop at round 3** (`N >= 3` or `M >= 3` on the same area, or a second new
+  marker/guard/registry/retry state/flag in the area): stop patching, halt any
+  `/swarm` fix dispatch (both coordinator and workers enforce this), and present
+  the owner with a simpler design, feature removal, or explicit risk acceptance.
+  "Fix until there are no findings" does not override this hard stop.
+<!-- stop-patching-redesign:rules:end -->
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
