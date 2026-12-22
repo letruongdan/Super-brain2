@@ -98,3 +98,9 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 ## 6. Bài 100 ms trên Ubuntu
 
 `test_tap_write_json_…` trượt ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11. Lời gọi thật mất 29–43 ms khi máy rảnh, 46–72 ms khi máy bận, so với hạn 100 ms. Hạn và độ trễ giả của phép tra cứu tăng cùng nhau, từ 100/120 ms lên 1/1,2 giây, nên bài vẫn đòi lời gọi xong trước khi tra cứu xong. Lời gọi còn phải xong dưới 0,5 giây, bằng `collector_timeout_s` của bài, để bắt cả trường hợp đường phản hồi chờ tra cứu có giới hạn thời gian (lượt duyệt độc lập nêu).
+
+## 7. File khoá biên dịch trên Windows
+
+`test_probe_snapshot_rejects_a_late_cache_…` trượt hai lần liền ở Windows 3.11 phần 10 của PR #12, cùng một chỗ. Bài chép cả cây `src/superbrain`, trong đó có `__pycache__/.precompile.lock`. Mỗi tiến trình pytest khoá file này khi chuẩn bị bytecode, và hai tiến trình chạy song song trên cùng cây; trên Windows, đọc vùng đang khoá báo `Permission denied`. PR này không sửa hai file đó.
+
+**Invariant.** Test chép cây mã nguồn đang dùng chung thì không được đọc file khoá của tiến trình khác. **Sửa:** bỏ `.precompile.lock` khỏi bản chép; tiến trình con tự tạo file khoá của nó. **Sibling sweep:** chỗ chép cây nguồn còn lại trong cùng file đã bỏ cả `__pycache__`; các `copytree` khác trong `tests` và `scripts` chép kho dữ liệu tạm, không chép cây nguồn. **Lens:** 5 và 9 fixed here; 10 holds (các khẳng định của bài không đổi); còn lại not applicable vì chỉ đổi test. `cây nguồn dùng chung của test / lens 5: round 1 (area total: 1)`.

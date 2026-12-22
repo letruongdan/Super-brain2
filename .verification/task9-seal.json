@@ -198,7 +198,7 @@
     "tests/integration/test_sp4_review_admission.py": "sha256:fa346bd0b612856b490f944d3bd469c41bd091441c1ff4effb8b46d0ab11a706",
     "tests/integration/test_sp4_review_commit_restore.py": "sha256:b0c49fe1fe8a5bc522c66290f4527d877ef85db28bc33621bee69c01bdda7e35",
     "tests/integration/test_sp4_review_host_native_probe.py": "sha256:a0a28b8533eea2aa52c052d53a455a0da691c78c6e00310cbd29e1184712f068",
-    "tests/integration/test_sp4_review_host_profile.py": "sha256:98b5f078522598af6619ee29da90aa2acbecbc53de251a52221c8fd441666bb8",
+    "tests/integration/test_sp4_review_host_profile.py": "sha256:d7e54257480036738d4c6f59f094163e6556cd5d4d84a52fd310fa145884fd06",
     "tests/integration/test_sp4_review_input.py": "sha256:7e4fed8c60c4689387ac5126e2a9a2ef433f931c6cab4978e92b1b385bd30991",
     "tests/integration/test_sp4_review_launch_owner_gate.py": "sha256:5159415342ed38f3fda14a833f116d644c8ac38ba2fe58b9d3a3f3b1ead1631f",
     "tests/integration/test_sp4_review_profile_off_owner.py": "sha256:e325434afdc8bd6fb28d0be6390fd93c74189f6a5f7bb5782c105416f88a37dd",
