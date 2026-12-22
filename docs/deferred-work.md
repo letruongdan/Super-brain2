@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 6 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 6 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 7 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **47** | **18** |
+| **Tổng** | **48** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -67,6 +67,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
 | [ ] | C5 | Vừa | `test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli` lỗi một lần trên Ubuntu 3.11 | Gặp lại | như trên |
 | [ ] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, một lần trên Windows 3.14. Có thể do hạn bắt tay 1 giây của máy chủ | Gặp lại | backlog thời gian |
+| [ ] | C7 | Vừa | Ổ đĩa của máy chạy CI Windows bị khựng khi ghi: bước đo tốc độ trượt vì 1 trong 200 mẫu commit chưa xong sau 1,46 giây (Python 3.11, `a2620438`), đạt khi chạy lại. Cùng dạng với lần trượt trên Python 3.14 ở `b9459f0e`. Dữ liệu đo nằm trên ổ C: của máy CI. Chủ dự án quyết định ngày 2026-12-22: ghi lại, kiểm tra sau, không chặn bước tiếp theo của SP4 | Kiểm tra lại sau khi PR #10 chuyển dữ liệu test sang ổ D: | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51018997997); [PR #9](https://github.com/letruongdan/Super-brain2/pull/9#issuecomment-7945405515) |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
