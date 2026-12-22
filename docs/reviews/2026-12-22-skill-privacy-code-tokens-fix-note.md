@@ -94,4 +94,4 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 
 ## 6. Bài 100 ms trên Ubuntu
 
-`test_tap_write_json_…` trượt ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11. Lời gọi thật mất 29–43 ms khi máy rảnh, 46–72 ms khi máy bận, so với hạn 100 ms. Hạn và độ trễ giả của phép tra cứu tăng cùng nhau, từ 100/120 ms lên 1/1,2 giây, nên bài vẫn đòi lời gọi xong trước khi tra cứu xong. Cố ý cho đường ghi phản hồi chờ tra cứu thì phần này vẫn đỏ.
+`test_tap_write_json_…` trượt ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11. Lời gọi thật mất 29–43 ms khi máy rảnh, 46–72 ms khi máy bận, so với hạn 100 ms. Hạn và độ trễ giả của phép tra cứu tăng cùng nhau, từ 100/120 ms lên 1/1,2 giây, nên bài vẫn đòi lời gọi xong trước khi tra cứu xong. Lời gọi còn phải xong dưới 0,5 giây, bằng `collector_timeout_s` của bài, để bắt cả trường hợp đường phản hồi chờ tra cứu có giới hạn thời gian (lượt duyệt độc lập nêu).

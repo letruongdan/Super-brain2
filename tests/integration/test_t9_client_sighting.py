@@ -818,7 +818,8 @@ def test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(
                     )
                     t_call = time.monotonic() - t0
                     assert res.get("ok") is True
-                    assert t_call < 1.0, f"1 s client deadline waited on 1.2 s lookup ({t_call:.4f}s)"
+                    # Under 0.5 s also rules out a wait bounded by collector_timeout_s.
+                    assert t_call < 0.5, f"response waited on the 1.2 s lookup ({t_call:.4f}s)"
                     for th in threading.enumerate():
                         if th.name.startswith("superbrain-loopback-conn-") and th.is_alive():
                             th.join(timeout=2.0)
