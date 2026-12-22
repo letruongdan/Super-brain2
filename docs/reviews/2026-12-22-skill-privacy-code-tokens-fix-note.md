@@ -1,7 +1,7 @@
 # Ghi chú sửa lỗi: bộ lọc bí mật loại skill chứa code thường
 
 Thiết kế đã được chủ dự án duyệt: `docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md`.
-Trạng thái: đã qua một lượt duyệt độc lập (yêu cầu sửa, xem mục 4). Phần sửa sau lượt duyệt chưa được duyệt lại. Chưa chạy lại O9 và M2 thật.
+Trạng thái: đã ghép (`5f372f2e`); O9 đạt 7/7 và M2 đạt cả 5 tiêu chí trên commit đó. Lượt duyệt cuối tìm thấy một lỗi chặn (mục 5), đang chờ chủ dự án quyết định.
 
 **Lỗi.** Lượt M2 thật trên `4e7f6c85` trượt tiêu chí 5 với `discarded / privacy_filter_rejected`. Quy tắc entropy che code và đường dẫn thường, và chỉ một chỗ bị che là cả skill bị loại. Nội dung skill không được lưu, nên đây là nguyên nhân có khả năng nhất. Khi thêm một câu lệnh Python thường vào skill của host giả, M2 giả trượt với đúng thông báo đó trên bộ lọc cũ và đạt trên bộ lọc mới.
 
@@ -20,7 +20,7 @@ Một phép kiểm chỉ được loại nội dung khi có dấu hiệu của b
 | Hai đường quét entropy (ASCII nhanh và đường dự phòng) | Cả hai dùng `is_code_token`; có test cho từng đường |
 | Sự kiện phiên (`privacy_gate`), bàn giao (`_handoff_prepare`), lineage, tên trường, ID có cấu trúc | Không đổi: trường mới mặc định tắt, có test giữ hành vi cũ |
 | Mẫu cố định, `key=value`, header đăng nhập, URL có mật khẩu, `<private>`, PEM, đường dẫn cấm | Không đổi: chạy trước quy tắc entropy; có test khi chúng nằm trong code |
-| Kiểm "review nhận đủ sự kiện" của M2 khi sự kiện bị che một phần | Đã ổn: sự kiện giả nay có một lệnh `sed` bị bộ lọc phiên che, và vẫn được tính là đã gửi |
+| Kiểm "review nhận đủ sự kiện" của M2 khi sự kiện bị che một phần | **Chưa được M2 kiểm.** Bản đầu của ghi chú này nói lệnh `sed` trong sự kiện giả bị bộ lọc phiên che; điều đó sai. Kịch bản M2 ghi sự kiện thẳng vào kho (`rehearse_m2.py`), không đi qua `CapturePrivacyGate`. Người duyệt cuối đã chạy thử M2 giả với bộ lọc này: sự kiện bị che vẫn tới review và vẫn được tính. Chú thích sai còn trong `_m2_killed_session.py`, sửa ở lần đổi script kế tiếp (C8) |
 
 **Bảo vệ bị nới.** Bí mật ngắn hoặc ghép từ các từ thường dễ lọt hơn khi nằm trong code; tỉ lệ từng loại nằm trong bảng của thiết kế. Chủ dự án đã chấp nhận trong thiết kế. Người cố tình giấu bí mật nằm ngoài phạm vi: chỉ cần thêm khoảng trắng là qua được quy tắc cũ.
 
@@ -55,3 +55,24 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 | F7: trường hợp xấu nhất chậm hơn đã ghi | Chấp nhận, ghi số đo xấu nhất ở lens 5. Token có mảnh không đạt nay dừng sớm hơn |
 
 Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 2 (area total: 2)`. Lần tới có lỗi mới của chính quy tắc này thì dừng hẳn và hỏi chủ dự án.
+
+## 5. Lượt duyệt cuối trên `5f372f2e`
+
+`bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. **Dừng vá, chờ chủ dự án chọn.**
+
+**Lỗi.** Bí mật ghép từ các từ thường đứng sau một tên nhạy cảm vẫn lọt khi tên đó không nằm đúng trong danh sách của mẫu `key=value`. Ví dụ `DB_PASSWORD=RiverStone2026Garden` trước đây bị chặn, nay được lưu. Thiết kế viết rằng tên như `password=` vẫn bảo vệ, nên tài liệu nói quá mức thật.
+
+**Nguyên nhân.** Mẫu `key=value` cần ranh giới từ ngay trước tên, mà `_` được tính là chữ. Lỗ hổng này có từ trước, và quy tắc entropy từng che nó.
+
+**Các hướng đưa cho chủ dự án.** (1) Token có gán giá trị cho tên nhạy cảm thì giữ quy tắc cũ, dùng lại `_sensitive_key`. (2) Chấp nhận rủi ro và sửa tài liệu. (3) Bỏ phần nới.
+
+Bản thử của hướng 1, 150 mẫu mỗi ô, chưa nằm trong mã:
+
+| Dạng | Tỉ lệ lọt hiện nay | Với hướng 1 |
+|---|---|---|
+| `DB_PASSWORD=`, `SECRET_KEY=`, `GITHUB_TOKEN=`, `environ["DB_PASSWORD"]=`, `token="…"` với 5 từ thường | 100% | 0–4% |
+| `dbPassword="…"` với 5 từ thường | 100% | 31% |
+| `passcode="…"`, và `db_password: …` có khoảng trắng trước giá trị | 98–100% | không đổi |
+| Đoạn 12 dòng bị chặn nhầm trong `src` / `scripts` / `docs` | 2,7 / 7,1 / 12,1% | 2,8 / 7,2 / 12,2% |
+
+**Lỗi nhỏ đi kèm.** Số ghép theo nhóm (số thẻ, số điện thoại) trong token dài cũng lọt mà bảng rủi ro chưa nêu.
