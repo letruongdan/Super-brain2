@@ -1,0 +1,24 @@
+diff --git a/tests/integration/test_sp2_i2_wheel_compat.py b/tests/integration/test_sp2_i2_wheel_compat.py
+index 433d028..0a7232b 100644
+--- a/tests/integration/test_sp2_i2_wheel_compat.py
++++ b/tests/integration/test_sp2_i2_wheel_compat.py
+@@ -155,6 +155,7 @@ def frozen_i2_installed_env(tmp_path_factory: pytest.TempPathFactory) -> Iterato
+                 "--offline",
+                 "--no-dev",
+                 "--no-install-project",
++                "--link-mode=copy",
+                 "--python",
+                 sys.executable,
+             ],
+diff --git a/tests/support/inc2_fixture.py b/tests/support/inc2_fixture.py
+index e0aa752..163dac7 100644
+--- a/tests/support/inc2_fixture.py
++++ b/tests/support/inc2_fixture.py
+@@ -200,6 +200,7 @@ def open_inc2_installed_env(scratch: Path) -> Iterator[InstalledEnv]:
+             "--offline",
+             "--no-dev",
+             "--no-install-project",
++            "--link-mode=copy",  # Windows Server cannot delete a hard link to a DLL this process has mapped.
+             "--python",
+             sys.executable,
+         ],

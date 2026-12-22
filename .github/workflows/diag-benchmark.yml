@@ -1,0 +1,75 @@
+name: diag-benchmark
+on:
+  push:
+    branches: ["claude/project-thread-egcrjw"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env: {GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: core.autocrlf, GIT_CONFIG_VALUE_0: "false"}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.14"]
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          git config core.autocrlf false
+          git checkout-index --force --all
+      - uses: astral-sh/setup-uv@v6
+        with: {version: "0.12.15"}
+      - run: |
+          python - <<'PY'
+          import os, subprocess
+          from pathlib import Path
+          t = Path(os.environ["RUNNER_TEMP"]).resolve()
+          root = t.anchor
+          subprocess.run(["icacls", root, "/setowner", "*S-1-5-32-544"], check=True)
+          subprocess.run(["icacls", root, "/remove:g", "*S-1-5-11"], check=True)
+          local = Path(root) / "sb2-local"
+          local.mkdir()
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write("".join(f"{v}={t}\n" for v in ("TMPDIR", "TEMP", "TMP")) + f"LOCALAPPDATA={local}\n")
+          PY
+          cat > "$RUNNER_TEMP/run_bench.py" <<'PY'
+          import sys, traceback
+          sys.path.insert(0, ".")
+          from scripts import perf_gate
+          real = perf_gate._measure
+          def traced(*a):
+              try:
+                  return real(*a)
+              except BaseException:
+                  traceback.print_exc()
+                  raise
+          perf_gate._measure = traced
+          raise SystemExit(perf_gate.main(["--evidence-dir", sys.argv[1]]))
+          PY
+      - run: uv sync --locked --python ${{ matrix.python }}
+      - name: A without the fix
+        continue-on-error: true
+        run: uv run --locked --python ${{ matrix.python }} python "$RUNNER_TEMP/run_bench.py" "${{ runner.temp }}/a"
+      - name: B with the fix
+        run: |
+          git apply .github/link.patch
+          git -c user.name=diag -c user.email=diag@example.invalid commit -qam "diag: apply the fix"
+          uv run --locked --python ${{ matrix.python }} python "$RUNNER_TEMP/run_bench.py" "${{ runner.temp }}/b"
+  ubuntu-deadline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {version: "0.12.15"}
+      - run: uv sync --locked --python 3.11
+      - name: Repeat the 100 ms deadline test 60 times
+        run: |
+          bad=0
+          for i in $(seq 60); do
+            uv run --locked --python 3.11 python -m pytest -q -p no:cacheprovider tests/integration/test_t9_client_sighting.py -k test_tap_write_json_flushes_immediately > out.txt 2>&1 || { bad=$((bad+1)); grep -m2 "^E  " out.txt || true; }
+          done
+          echo "failed $bad of 60"
