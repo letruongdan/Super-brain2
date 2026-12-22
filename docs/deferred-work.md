@@ -61,7 +61,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 | Đã gặp lại 2026-12-22 trên Ubuntu 3.14: 6 test trong một job, đạt khi chạy lại. Điều tra ngay | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1. Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. | Đã gặp lại 2026-12-22 trên Ubuntu 3.14: 6 test trong một job, đạt khi chạy lại. Điều tra ngay | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
 | [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |

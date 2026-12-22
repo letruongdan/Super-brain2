@@ -356,6 +356,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Exception: tests/core/test_json_nesting_depth.py (added 2026-12-21) is measured the same way (300 ms, 24 cases).
 # Exception: tests/integration/test_sp4_review_launch_owner_gate.py (added 2026-12-21) is measured the same way
 # (17 000 ms, 33 cases).
+# Exception: tests/integration/test_sp4_review_profile_off_owner.py (added 2026-12-22) is measured the same way
+# (4 100 ms, 13 cases, remeasured 2026-12-22 after the review added cases).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -530,6 +532,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_sp4_review_host_profile.py": (107000, 147, 0, 0),  # standalone max; 147 cases
     "tests/integration/test_sp4_review_input.py": (5800, 23, 0, 0),
     "tests/integration/test_sp4_review_launch_owner_gate.py": (17000, 33, 0, 0),
+    "tests/integration/test_sp4_review_profile_off_owner.py": (4100, 13, 0, 0),
     "tests/integration/test_sp4_skill_promotion.py": (62500, 78, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_gate.py": (87500, 229, 0, 0),
     "tests/integration/test_sp4_skill_promotion_content_wrappers.py": (76500, 192, 0, 0),
