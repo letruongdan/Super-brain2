@@ -536,6 +536,7 @@ class _AdmittedOwnerSession(OwnerSession):
         rev_ok = self._review_worker.join(rem_rev)
         drained = exec_ok and doc_ok and rev_ok
         if not drained:
+            _LOGGER.warning("worker join timed out (executor=%s, doctor=%s, review=%s)", exec_ok, doc_ok, rev_ok)
             with self._metrics_lock:
                 self._worker_join_failed = True
         return drained

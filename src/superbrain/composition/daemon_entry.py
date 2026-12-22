@@ -573,6 +573,14 @@ def serve(
                 transport_ok = False
             if report.state is ShutdownState.OVERRUN:
                 loop.wait_closed()
-        return 0 if (report.state is ShutdownState.STOPPED and report.endpoint_removed and transport_ok) else 1
+        if report.state is ShutdownState.STOPPED and report.endpoint_removed and transport_ok:
+            return 0
+        _LOGGER.error(
+            "daemon stop unclean (state=%s, code=%s, worker_drained=%s, endpoint_removed=%s, "
+            "transport_ok=%s, late_s=%.3f)",
+            report.state.value, report.error_code.value if report.error_code is not None else "none",
+            report.worker_drained, report.endpoint_removed, transport_ok, time.perf_counter() - stop_deadline,
+        )
+        return 1
 
 
