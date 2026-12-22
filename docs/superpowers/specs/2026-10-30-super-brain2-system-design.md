@@ -1556,7 +1556,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 
 | Gate | Gồm | Chạy ở đâu | Điều kiện |
 |---|---|---|---|
-| **Mặc định** | Unit + integration (SQLite thật, daemon thật dạng subprocess, fixtures contract v2) | CI ma trận 3 OS × 2 Python, và tại máy | Mỗi job dưới 5 phút. Kèm import-linter + test AST, không vòng phụ thuộc, `mypy --strict`, `ruff` cho `src` và `tests`, cấm nuốt lỗi, cảnh báo file vượt 600 dòng |
+| **Mặc định** | Unit + integration (SQLite thật, daemon thật dạng subprocess, fixtures contract v2) | CI ma trận 3 OS × 2 Python, và tại máy | Mỗi job từ 5 phút trở lên chỉ bị cảnh báo; hạn chống treo là 20 phút (chủ dự án quyết định 2026-12-21). Kèm import-linter + test AST, không vòng phụ thuộc, `mypy --strict`, `ruff` cho `src` và `tests`, cấm nuốt lỗi, cảnh báo file vượt 600 dòng |
 | **Canary Jev** | Một request thật | Tại máy, khi chủ dự án cho phép | Tốn tiền; chạy riêng |
 | **Native** | Kiểm chứng với host thật, gồm lớp 2 | Tại máy, khi chủ dự án đồng ý | Tạo NativeHostReceipt |
 | **Xác thực phần cứng** | Passkey thật, khóa SSH FIDO thật | Tại máy, khi chủ dự án thao tác | Gate thủ công; CI dùng authenticator giả và ghi rõ là giả |

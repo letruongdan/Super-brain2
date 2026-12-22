@@ -10,6 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.pyc_precompile import precompile_tracked_sources
+
+# Before any test, plugin or subprocess can write a cache the probe's import snapshot would later call tampering.
+precompile_tracked_sources()
+
 pytest_plugins = ["tests.support.inc2_fixture"]
 
 
@@ -35,3 +40,14 @@ def trusted_tmp(tmp_path: Path) -> Iterator[Path]:
                 warnings.warn(f"could not remove test directory {root}: {err}", stacklevel=1)
     else:
         yield tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_sp4_promotion_stores() -> Iterator[None]:
+    """Close per-test SP4 promotion stores/FDs immediately after each test instead of leaking until exit."""
+    yield
+    mod = sys.modules.get("tests.support.sp4_promotion_fixtures")
+    if mod is not None:
+        cleanup = getattr(mod, "cleanup_runtime_promotion_stores", None)
+        if callable(cleanup):
+            cleanup()

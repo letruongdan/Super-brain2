@@ -48,6 +48,7 @@ from superbrain.core.kernel import (
     require_aware_utc,
     require_opaque_id,
     require_positive_int,
+    require_uuid,
     retry_backoff,
 )
 from superbrain.ports.clock import Clock
@@ -140,15 +141,15 @@ class JobService:
 
     # --- enqueue, lease, run ------------------------------------------------------------------------------------
 
-    def enqueue(self, tx: KernelTx, request: JobSpec) -> JobRef:
+    def enqueue(self, tx: KernelTx, request: JobSpec, *, job_id: str | None = None) -> JobRef:
         """Record a new queued job (attempt 1, due now) in the caller's transaction; the payload must be staged."""
         if not isinstance(request, JobSpec):
             raise _invalid()
-        job_id = new_id()
+        resolved_id = new_id() if job_id is None else require_uuid(job_id)
         _, now = require_aware_utc(self._clock.now())
-        payload_digest = tx.hold_blob(request.payload, holder_id=job_id)
+        payload_digest = tx.hold_blob(request.payload, holder_id=resolved_id)
         meta: dict[str, JsonValue] = {
-            "job_id": job_id,
+            "job_id": resolved_id,
             "owner_id": request.owner_id,
             "repo_id": request.repo_id,
             "checkout_id": request.checkout_id,
@@ -158,7 +159,7 @@ class JobService:
             "retry_at": now,
         }
         tx.append_record(KernelRecord("job.queued", meta))
-        return JobRef(job_id=job_id, state=JobState.QUEUED, attempt=1)
+        return JobRef(job_id=resolved_id, state=JobState.QUEUED, attempt=1)
 
     def lease_next(self, epoch: int, now: datetime) -> JobLease | None:
         """Lease the first due queued job in ``(retry_at, job_id)`` order; leasing never changes ``attempt``."""

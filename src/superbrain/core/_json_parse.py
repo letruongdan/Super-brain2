@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import cast
 
 from superbrain.core.errors import BrainError, ErrorCode
@@ -13,6 +14,31 @@ MAX_WIRE_BODY_BYTES = 1_048_576
 MAX_WIRE_TEXT_BYTES = 65_536
 MAX_WIRE_ARRAY_LEN = 1_024
 MAX_WIRE_DEPTH = 32
+
+# One match skips everything before the next bracket, string literals included (an unclosed one runs to the end).
+# Every match ends at a bracket or at the end of the text: a match that could fail would be retried from each
+# character, which is quadratic.
+_JSON_BRACKET_RE = re.compile(r'(?:[^"{}\[\]]++|"(?:[^"\\]++|\\.)*+(?:"|\\?\Z))*+([{}\[\]]|\Z)', re.DOTALL)
+
+
+def json_nesting_depth_exceeded(text: str, *, max_depth: int = MAX_WIRE_DEPTH) -> bool:
+    """Return True when raw JSON text nests ``{`` or ``[`` deeper than ``max_depth`` outside string literals."""
+    if max_depth < 0:
+        raise ValueError("max_depth must be non-negative")
+    # Depth never exceeds the number of openers, so large text payloads skip the scan. ``str.count`` is called on the
+    # type because a subclass may override it, while the regex and the JSON parser read the real characters.
+    if str.count(text, "{") + str.count(text, "[") <= max_depth:
+        return False
+    depth = 0
+    for match in _JSON_BRACKET_RE.finditer(text):
+        token = match[1]
+        if token in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif depth > 0:
+            depth -= 1
+    return False
 
 
 def _encode_wire_str(value: str, *, max_bytes: int = MAX_WIRE_TEXT_BYTES) -> bytes:
@@ -125,6 +151,9 @@ def parse_json(raw: bytes) -> JsonValue:
 
     def reject_nonfinite(_token: str) -> float:
         raise BrainError(ErrorCode.INVALID_INPUT, "non-finite number")
+
+    if json_nesting_depth_exceeded(text, max_depth=MAX_WIRE_DEPTH):
+        raise BrainError(ErrorCode.INVALID_INPUT, "nesting depth exceeded")
 
     try:
         parsed: JsonValue = json.loads(

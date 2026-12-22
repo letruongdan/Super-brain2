@@ -4,6 +4,7 @@ import ast
 import builtins
 import contextlib
 import ctypes
+import difflib
 import errno
 import importlib
 import inspect
@@ -129,8 +130,8 @@ def test_timeout_is_not_accepted() -> None:
 
 
 def test_over_budget_is_not_accepted() -> None:
-    assert accepted(phases=with_pytest(duration_s=300.0))
-    assert not accepted(phases=with_pytest(duration_s=301))
+    assert accepted(phases=with_pytest(duration_s=1200.0))
+    assert not accepted(phases=with_pytest(duration_s=1201))
 
 
 def test_junit_not_matching_inventory_is_not_accepted() -> None:
@@ -856,7 +857,8 @@ def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypa
 # T8.5 - aggregate budget, locked environment, attempt evidence and CI
 #
 # Requirement: plan 2026-11-11-sp1-increment2-task8 section 8.5 and Global Constraints ("from interpreter preflight
-# to the end of pytest is < 300 s"), review T8-P04, spec 17.2-17.5. Oracle derived from that text, not from the
+# to the end of pytest is < 300 s"; the owner decision of 2026-12-21 made it 1200 s),
+# review T8-P04, spec 17.2-17.5. Oracle derived from that text, not from the
 # current gate. Seams this suite fixes (test author's rulings where the plan leaves the shape open):
 #
 # * ``gate.run(cmd, *, cwd, timeout_s) -> (exit | None, output, seconds)`` stays the only process seam (every older
@@ -872,7 +874,8 @@ def test_run_does_not_wait_forever_for_a_killed_process(tmp_path: Path, monkeypa
 #   its terminal outcome.
 # =========================================================================================================
 
-BUDGET_S = 300.0
+BUDGET_S = 1200.0  # owner decision 2026-12-21: stops a hang only; 300 s and more is a warning
+SLOW_S = 300.0
 STEP_KEYS = {"command", "cwd", "pid", "started_at", "exit_code", "duration_s"}
 BUDGET_WORDS = ("budget", "deadline", "skip", "not started", "cutoff")
 
@@ -882,11 +885,20 @@ BUDGET_WORDS = ("budget", "deadline", "skip", "not started", "cutoff")
 
 @pytest.mark.parametrize(
     ("test_job_seconds", "accepted"),
-    [(299.999, True), (300.0, False), (300.001, False)],
+    [(BUDGET_S - 0.001, True), (BUDGET_S, False), (BUDGET_S + 0.001, False)],
 )
 def test_gate_rejects_aggregate_budget_at_and_above_limit(test_job_seconds: float, accepted: bool) -> None:
     receipt = build_receipt(**ok(test_job_seconds=test_job_seconds))
     assert receipt["accepted"] is accepted
+
+
+@pytest.mark.parametrize(("seconds", "warned"), [(SLOW_S - 0.001, False), (SLOW_S, True), (BUDGET_S - 0.001, True)])
+def test_gate_warns_about_a_slow_job_without_refusing_it(seconds: float, warned: bool) -> None:
+    receipt = build_receipt(**ok(test_job_seconds=seconds))
+    assert receipt["accepted"] is True, receipt["reasons"]
+    warnings = receipt["warnings"]
+    assert isinstance(warnings, list) and bool(warnings) is warned, warnings
+    assert all("300s slow-job mark" in str(w) for w in warnings)
 
 
 @pytest.mark.parametrize(
@@ -1127,7 +1139,8 @@ def test_run_gate_measures_the_test_job_and_bounds_each_phase_by_the_remaining_b
     receipt = gate_run(tmp_path, monkeypatch, runner, use_clock=True)
     calls = {c.key: c for c in runner.calls if c.key != "git"}
     start = calls["preflight"].clock
-    caps: dict[str, float] = {"collect": gate.COLLECT_TIMEOUT_S, **gate.PHASE_TIMEOUTS_S}
+    caps: dict[str, float] = {**gate.PHASE_TIMEOUTS_S}
+    caps |= {k: BUDGET_S for k in ("collect", "pytest")}  # these two may use the whole budget
     timeouts = {k: calls[k].timeout_s for k in caps}
     expected = {k: min(caps[k], BUDGET_S - (calls[k].clock - start)) for k in caps}
     assert timeouts == pytest.approx(expected), f"timeout per phase must be min(cap, remaining): {timeouts}"
@@ -1147,7 +1160,9 @@ def test_run_gate_measures_the_test_job_and_bounds_each_phase_by_the_remaining_b
 def test_run_gate_starts_no_phase_after_the_budget_is_spent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hog: str
 ) -> None:
-    runner = ClockRunner(steps=GREEN_STEPS, hog=hog)
+    # mypy has its own 300 s cap, so it can only spend the budget after a long collect.
+    steps = GREEN_STEPS if hog == "collect" else {**GREEN_STEPS, "collect": (1.0, 1000.0)}
+    runner = ClockRunner(steps=steps, hog=hog)
     receipt = gate_run(tmp_path, monkeypatch, runner, use_clock=True)
     later = REQUIRED_PHASES[REQUIRED_PHASES.index(hog) + 1 :] if hog in REQUIRED_PHASES else REQUIRED_PHASES
     started = [k for k in later if k in runner.keys()]
@@ -1456,9 +1471,9 @@ def ci_jobs() -> dict[str, dict[str, Any]]:
 def ci_steps(job: str | None = None) -> list[str]:
     """Each step of a job as raw text (the ``- `` items directly under ``steps:``).
 
-    If ``job`` is None, defaults to the primary ``gate`` job for backwards compatibility.
+    If ``job`` is None, defaults to the Ubuntu worker job.
     """
-    target_job = job if job is not None else "gate"
+    target_job = job if job is not None else "gate-ubuntu-worker"
     text = CI_FILE.read_text(encoding="utf-8")
     lines = text.splitlines()
     job_starts: list[tuple[str, int]] = []
@@ -1493,7 +1508,7 @@ def ci_steps(job: str | None = None) -> list[str]:
     return ["\n".join(job_lines[s:e]) for s, e in zip(starts, ends, strict=True)]
 
 
-def ci_matrix_list(name: str, job: str = "gate") -> list[str]:
+def ci_matrix_list(name: str, job: str = "gate-ubuntu-worker") -> list[str]:
     text = CI_FILE.read_text(encoding="utf-8")
     lines = text.splitlines()
     job_starts: list[tuple[str, int]] = []
@@ -1521,53 +1536,65 @@ def ci_matrix_list(name: str, job: str = "gate") -> list[str]:
 
 
 def test_ci_three_jobs_workflow_contract() -> None:
-    """CI workflow: gate (Ubuntu), partitioned workers plus an aggregate for Windows and for macOS."""
+    """CI workflow: partitioned workers plus an aggregate for Ubuntu, for Windows and for macOS."""
     jobs = ci_jobs()
     expected_jobs = {
-        "gate", "gate-windows-worker", "gate-windows-aggregate", "gate-macos-worker", "gate-macos-aggregate"
+        "gate-ubuntu-worker",
+        "gate-ubuntu-aggregate",
+        "gate-windows-worker",
+        "gate-windows-aggregate",
+        "gate-macos-worker",
+        "gate-macos-aggregate",
     }
     assert set(jobs.keys()) == expected_jobs, f"Expected jobs {expected_jobs}, found {set(jobs.keys())}"
 
-    # 1. POSIX gate job
+    # 1. POSIX partitioned workers and aggregates
     # Owner decision 2026-11-28: macOS moved to its own partitioned workers (serial deadline phase, 300 s budget).
-    assert set(ci_matrix_list("os", "gate")) == {"ubuntu-latest"}
-    for os_name, job_os, parts in (("macos", "macos-latest", ["0", "1"]),):
+    # Owner decision 2026-12-21 (SP4 closure, first hosted run over budget): Ubuntu moved to two partitioned workers
+    # plus an aggregate, and macOS to three.
+    posix_workers = (("ubuntu", "ubuntu-latest", ["0", "1"]), ("macos", "macos-latest", ["0", "1", "2"]))
+    for os_name, job_os, parts in posix_workers:
         assert jobs[f"gate-{os_name}-worker"].get("runs-on") == job_os
         assert ci_matrix_list("partition", f"gate-{os_name}-worker") == parts
         assert ci_matrix_list("python", f"gate-{os_name}-worker") == ["3.11", "3.14"]
         m_worker = next(s for s in ci_steps(f"gate-{os_name}-worker") if "scripts/gate.py" in s)
+        locked_gate = rf"uv run --locked --python {MATRIX_PY} python scripts/gate\.py --python {MATRIX_PY}"
+        assert re.search(locked_gate, m_worker), m_worker
         assert f"--partition ${{{{ matrix.partition }}}}/{len(parts)}" in m_worker, m_worker
+        assert "--evidence-dir" in m_worker and "runner.temp" in m_worker
         m_agg_job = jobs[f"gate-{os_name}-aggregate"]
         assert m_agg_job.get("runs-on") == job_os and "always()" in str(m_agg_job.get("if", ""))
+        assert ci_matrix_list("python", f"gate-{os_name}-aggregate") == ["3.11", "3.14"]
         m_agg_steps = ci_steps(f"gate-{os_name}-aggregate")
         m_agg = next(s for s in m_agg_steps if "scripts/gate.py aggregate" in s)
         assert f"--partition-count {len(parts)}" in m_agg, m_agg
         m_downloads = [s for s in m_agg_steps if "download-artifact" in s and f"gate-worker-{os_name}-" in s]
         assert len(m_downloads) == len(parts)
+        named = [
+            str(n)
+            for n in range(100)
+            for s in m_downloads
+            if _ci_line(s, "name", f"gate-worker-{os_name}-${{{{ matrix.python }}}}-part-{n}")
+        ]
+        assert named == parts, named
         m_bench = next(i for i, s in enumerate(m_agg_steps) if "tests.integration.test_kernel_performance" in s)
         assert m_bench > m_agg_steps.index(m_agg)
-    assert ci_matrix_list("python", "gate") == ["3.11", "3.14"]
-    gate_steps = ci_steps("gate")
-    gate_at = next((i for i, s in enumerate(gate_steps) if "scripts/gate.py" in s), None)
-    assert gate_at is not None
-    gate_step = gate_steps[gate_at]
-    assert re.search(rf"uv run --locked --python {MATRIX_PY} python scripts/gate\.py --python {MATRIX_PY}", gate_step)
-    assert "--evidence-dir" in gate_step and "runner.temp" in gate_step
-    bench_at = next((i for i, s in enumerate(gate_steps) if "tests.integration.test_kernel_performance" in s), None)
-    assert bench_at is not None and bench_at > gate_at
 
     # 2. Windows partitioned worker job
     worker_job = jobs["gate-windows-worker"]
     assert worker_job.get("runs-on") == "windows-2022"
     assert ci_matrix_list("python", "gate-windows-worker") == ["3.11", "3.14"]
     # Owner decision 2026-11-26 (I4 handoff section C) set four hosted Windows workers; owner decision 2026-11-28
-    # (SP2-5 integration, serial deadline phase) raised it to six so each cell stays under the 300 s budget.
-    assert ci_matrix_list("partition", "gate-windows-worker") == ["0", "1", "2", "3", "4", "5"]
+    # (SP2-5 integration, serial deadline phase) raised it to six so each cell stays under the 300 s budget; owner
+    # decision 2026-12-20 (SP4 G1, measured host_profile weight) raised it to seven for the same budget; owner decision
+    # 2026-12-21 (SP4 closure, first hosted run over budget on windows-2022) raised it to nine, and the
+    # owner decision of 2026-12-21 after the second hosted run (289-290 s on two 3.11 cells) raised it to eleven.
+    assert ci_matrix_list("partition", "gate-windows-worker") == [str(i) for i in range(11)]
     worker_steps = ci_steps("gate-windows-worker")
     w_gate_at = next((i for i, s in enumerate(worker_steps) if "scripts/gate.py" in s), None)
     assert w_gate_at is not None
     w_step = worker_steps[w_gate_at]
-    assert "--partition ${{ matrix.partition }}/6" in w_step, w_step
+    assert "--partition ${{ matrix.partition }}/11" in w_step, w_step
     w_uploads = [s for s in worker_steps if "upload-artifact" in s]
     assert any("gate-worker-windows-" in s and "if: always()" in s for s in w_uploads), (
         "Windows worker must upload partition evidence artifact unconditionally"
@@ -1583,17 +1610,17 @@ def test_ci_three_jobs_workflow_contract() -> None:
     agg_at = next((i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s), None)
     assert agg_at is not None
     agg_step = agg_steps[agg_at]
-    assert "--partition-count 6" in agg_step, agg_step
+    assert "--partition-count 11" in agg_step, agg_step
     worker_downloads = [s for s in agg_steps if "download-artifact" in s and "gate-worker-windows-" in s]
-    parts = sorted(
-        n
-        for n in "0123456789"
+    parts = [
+        str(n)
+        for n in range(100)
         for s in worker_downloads
-        if f"gate-worker-windows-${{{{ matrix.python }}}}-part-{n}" in s
-        and f"agg-workers-${{{{ matrix.python }}}}/part-{n}" in s
-    )
-    assert parts == ["0", "1", "2", "3", "4", "5"] and len(worker_downloads) == 6, (
-        f"aggregate must download exactly the six worker partitions: parts={parts}, steps={len(worker_downloads)}"
+        if _ci_line(s, "name", f"gate-worker-windows-${{{{ matrix.python }}}}-part-{n}")
+        and _ci_line(s, "path", f"${{{{ runner.temp }}}}/agg-workers-${{{{ matrix.python }}}}/part-{n}")
+    ]
+    assert parts == [str(i) for i in range(11)] and len(worker_downloads) == 11, (
+        f"aggregate must download exactly the eleven worker partitions: parts={parts}, steps={len(worker_downloads)}"
     )
     agg_bench_at = next((i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s), None)
     assert agg_bench_at is not None and agg_bench_at > agg_at
@@ -1602,8 +1629,223 @@ def test_ci_three_jobs_workflow_contract() -> None:
     assert any("gate-evidence" in s for s in agg_uploads), "Aggregate job must upload gate-evidence"
 
 
-def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always() -> None:
-    steps = ci_steps("gate")
+# Canonical gate jobs (owner decisions 2026-12-21: Ubuntu 2, Windows 11, macOS 3 partitions), kept in ci_gate_jobs.txt.
+# Every platform's worker and aggregate job must equal them once the placeholders are filled and full-line comments
+# and blank lines are dropped, so a disabled, soft-failing, redirected or reordered step anywhere fails the contract.
+_CI_GATE_JOBS_FILE = Path(__file__).with_name("ci_gate_jobs.txt")
+
+
+def _ci_template(section: str) -> str:
+    """One section of ci_gate_jobs.txt (the canonical gate jobs), without its header line."""
+    text = _CI_GATE_JOBS_FILE.read_text(encoding="utf-8")
+    sections = re.split(r"^=== (\w+) ===\n", text, flags=re.M)
+    found = dict(zip(sections[1::2], sections[2::2], strict=True))
+    assert set(found) == {"header", "worker", "aggregate", "download", "windows_m1"}, sorted(found)
+    return found[section]
+
+_CI_PLATFORMS = (("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 11), ("macos", "macos-latest", 3))
+
+
+def _ci_significant(text: str) -> list[str]:
+    """Lines that carry meaning, for comparison with the canonical jobs.
+
+    Lines are split on ``\\n`` only, and only the ASCII space counts as YAML indentation or padding. On YAML structure
+    lines, blank lines, full-line ``#`` comments and trailing spaces carry no meaning and are dropped. Inside a block
+    scalar (``run: |`` and the like) every character can matter to the shell, so its lines are kept verbatim (only
+    space-only lines at the block's end are dropped, as YAML clips them). Any other whitespace survives into the
+    comparison, and the jobs-section test also requires that section to be printable ASCII.
+    """
+    out: list[str] = []
+    block_indent: int | None = None  # indentation of the key that opened the current block scalar
+    pending_blank: list[str] = []
+    for line in text.split("\n"):
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        blank = not line.strip(" ")
+        if block_indent is not None:
+            if blank:
+                pending_blank.append(line)
+                continue
+            if indent > block_indent:
+                out.extend(pending_blank)
+                pending_blank = []
+                out.append(line)
+                continue
+            block_indent, pending_blank = None, []
+        if blank or body.startswith("#"):
+            continue
+        out.append(line.rstrip(" "))
+        if re.search(r":[ ]*[|>][-+0-9]*[ ]*$", line):
+            block_indent = indent
+    return out
+
+
+def _ci_job_text(job: str) -> str:
+    lines = CI_FILE.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _ci_render(template: str, os_name: str, runs_on: str, count: int) -> str:
+    downloads = "".join(_ci_template("download").replace("@P@", str(i)) for i in range(count))
+    parts = "[" + ", ".join(f'"{i}"' for i in range(count)) + "]"
+    for key, value in (("@DOWNLOADS@", downloads), ("@PARTS@", parts), ("@N@", str(count))):
+        template = template.replace(key, value)
+    return template.replace("@OS@", os_name).replace("@RUNS@", runs_on)
+
+
+@pytest.mark.parametrize(("os_name", "runs_on", "count"), _CI_PLATFORMS)
+def test_ci_gate_jobs_equal_the_canonical_contract(os_name: str, runs_on: str, count: int) -> None:
+    """Structured contract: each gate job is exactly the canonical job for its platform (comments aside)."""
+    pairs = (
+        (_ci_template("worker"), f"gate-{os_name}-worker"),
+        (_ci_template("aggregate"), f"gate-{os_name}-aggregate"),
+    )
+    for template, job in pairs:
+        expected = _ci_significant(_ci_render(template, os_name, runs_on, count))
+        actual = _ci_significant(_ci_job_text(job))
+        assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", job, lineterm=""))
+
+
+def test_windows_m1_workflow_is_canonical() -> None:
+    """The whole Windows M1 workflow (triggers, permissions, its external SEAL digest, every step) is canonical."""
+    text = (CI_FILE.parent / "windows-m1.yml").read_text(encoding="utf-8")
+    odd = sorted({f"U+{ord(c):04X}" for c in text if not (c == "\n" or " " <= c <= "~")})
+    assert not odd, f"windows-m1.yml must be printable ASCII; found {odd}"
+    expected = _ci_significant(_ci_template("windows_m1"))
+    actual = _ci_significant(text)
+    diff = difflib.unified_diff(expected, actual, "canonical", "windows-m1.yml", lineterm="")
+    assert actual == expected, "\n".join(diff)
+    assert "      SEAL: ${{ vars.SP2_M1_TEST_SEAL_SHA256 }}" in expected
+
+
+def test_ci_jobs_section_is_exactly_the_six_canonical_gate_jobs() -> None:
+    """The whole ``jobs:`` section, from its first line to the end of the file, is the six canonical jobs in order.
+
+    Nothing may precede, follow or sit between them, whatever its key spelling (quoted, commented, flow style), and
+    the header before ``jobs:`` (triggers, workflow env, the external seal digest) equals the canonical header.
+    """
+    text = CI_FILE.read_text(encoding="utf-8")
+    head, sep, body = text.partition("\njobs:\n")
+    odd = sorted({f"U+{ord(c):04X}" for c in text if not (c == "\n" or " " <= c <= "~")})
+    assert not odd, f"the workflow must be printable ASCII; found {odd}"
+    assert sep and "\njobs:" not in body, "exactly one top-level jobs: section"
+    top_level = [line.split(":", 1)[0] for line in head.splitlines() if line and not line.startswith((" ", "#"))]
+    assert top_level == ["name", "on", "env"], f"top-level keys before jobs: {top_level}"
+    # The header (triggers, workflow env and the externally supplied seal digest) is canonical too.
+    expected_head = _ci_significant(_ci_template("header"))
+    actual_head = _ci_significant(head)
+    assert actual_head == expected_head, "\n".join(
+        difflib.unified_diff(expected_head, actual_head, "canonical", "header", lineterm="")
+    )
+    assert "  T9_TEST_SEAL_R19_SHA256: ${{ vars.T9_TEST_SEAL_R19_SHA256 }}" in expected_head
+    assert all(not line or line.startswith((" ", "#")) for line in body.splitlines()), "jobs: must be the last key"
+    expected = [
+        line
+        for os_name, runs_on, count in _CI_PLATFORMS
+        for kind in ("worker", "aggregate")
+        for line in _ci_significant(_ci_render(_ci_template(kind), os_name, runs_on, count))
+    ]
+    actual = _ci_significant(body)
+    assert actual == expected, "\n".join(difflib.unified_diff(expected, actual, "canonical", "jobs:", lineterm=""))
+
+
+_CI_CELL_GUARD = (
+    "(github.head_ref != 'sp2-5-integration' || github.event.pull_request.head.repo.full_name != github.repository)"
+)
+
+
+def _ci_job_block(job: str, key: str) -> list[str]:
+    """The stripped lines of a job's top-level ``key:`` block (e.g. strategy), excluding the key line itself."""
+    lines = CI_FILE.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {job}:")
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])), len(lines))
+    head = next(i for i in range(start, end) if lines[i] == f"    {key}:")
+    block = []
+    for line in lines[head + 1 : end]:
+        if line.strip() and not line.startswith("      "):
+            break
+        if line.strip() and not line.lstrip().startswith("#"):
+            block.append(line.strip())
+    return block
+
+
+def _ci_line(step: str, key: str, value: str) -> bool:
+    return re.search(rf"^\s+{re.escape(key)}:\s*{re.escape(value)}\s*$", step, re.M) is not None
+
+
+@pytest.mark.parametrize(
+    ("os_name", "runs_on", "count"),
+    [("ubuntu", "ubuntu-latest", 2), ("windows", "windows-2022", 11), ("macos", "macos-latest", 3)],
+)
+def test_ci_worker_aggregate_wiring_is_exact_on_every_platform(os_name: str, runs_on: str, count: int) -> None:
+    """Each aggregate depends on its own workers and downloads exactly their artifacts, one per partition and path."""
+    jobs = ci_jobs()
+    worker_name, agg_name = f"gate-{os_name}-worker", f"gate-{os_name}-aggregate"
+    worker, agg = jobs[worker_name], jobs[agg_name]
+    assert worker.get("runs-on") == runs_on and agg.get("runs-on") == runs_on
+    assert worker.get("if") == _CI_CELL_GUARD, worker.get("if")
+    assert agg.get("needs") == [worker_name], agg.get("needs")
+    assert agg.get("if") == f"always() && {_CI_CELL_GUARD}", agg.get("if")
+    parts = [str(i) for i in range(count)]
+    assert ci_matrix_list("partition", worker_name) == parts
+    assert ci_matrix_list("python", worker_name) == ["3.11", "3.14"] == ci_matrix_list("python", agg_name)
+
+    py, part = "${{ matrix.python }}", "${{ matrix.partition }}"
+    worker_steps = ci_steps(worker_name)
+    gate_step = next(s for s in worker_steps if "scripts/gate.py" in s)
+    assert f"--python {py} --partition {part}/{count} --evidence-dir" in gate_step, gate_step
+    uploads = [s for s in worker_steps if "upload-artifact" in s and f"gate-worker-{os_name}-" in s]
+    assert len(uploads) == 1, uploads
+    assert _ci_line(uploads[0], "name", f"gate-worker-{os_name}-{py}-part-{part}"), uploads[0]
+    assert _ci_line(uploads[0], "path", "${{ runner.temp }}/gate-evidence"), uploads[0]
+    assert _ci_line(uploads[0], "if", "always()"), uploads[0]
+
+    agg_steps = ci_steps(agg_name)
+    downloads = [s for s in agg_steps if "download-artifact" in s]
+    assert len(downloads) == count, downloads
+    for n in parts:
+        matching = [
+            s
+            for s in downloads
+            if _ci_line(s, "name", f"gate-worker-{os_name}-{py}-part-{n}")
+            and _ci_line(s, "path", f"${{{{ runner.temp }}}}/agg-workers-{py}/part-{n}")
+        ]
+        assert len(matching) == 1, (n, downloads)
+    agg_step = next(s for s in agg_steps if "scripts/gate.py aggregate" in s)
+    assert f'workers="${{{{ runner.temp }}}}/agg-workers-{py}"' in agg_step, agg_step
+
+    # Every cell runs, and every acceptance step runs in it: the matrix is exactly the declared one (no include/
+    # exclude), only uploads and the after-seal check carry a condition (always()), only downloads may soft-fail
+    # (the aggregate itself refuses a missing partition), and each evidence dir is assigned once and uploaded.
+    for job_name, matrix_lines in (
+        (worker_name, ['python: ["3.11", "3.14"]', f"partition: {json.dumps(parts)}".replace("'", '"')]),
+        (agg_name, ['python: ["3.11", "3.14"]']),
+    ):
+        strategy = _ci_job_block(job_name, "strategy")
+        assert strategy == ["fail-fast: false", "matrix:", *matrix_lines], (job_name, strategy)
+        for step in ci_steps(job_name):
+            name = re.search(r"^\s*-\s*name:\s*(.+)$", step, re.M)
+            label = name.group(1).strip() if name else step
+            conditions = re.findall(r"^\s+if:\s*(.*?)\s*$", step, re.M)
+            soft = re.findall(r"^\s+continue-on-error:\s*(.*?)\s*$", step, re.M)
+            may_be_conditional = label.startswith(("Upload ", "Verify sealed test oracle after"))
+            assert conditions == (["always()"] if may_be_conditional else []), (job_name, label, conditions)
+            assert soft == (["true"] if label.startswith("Download worker partition") else []), (job_name, label)
+    for steps, step in ((worker_steps, gate_step), (agg_steps, agg_step)):
+        assert re.findall(r"^\s+ev=.*$", step, re.M) == ['          ev="${{ runner.temp }}/gate-evidence"'], step
+        assert step.count('--evidence-dir "$ev"') == 1, step
+        assert sum("${{ runner.temp }}/gate-evidence" in s and "upload-artifact" in s for s in steps) == 1
+    assert (
+        f'--python {py} --partition-count {count} --workers-dir "$workers" --expected-commit "${{{{ github.sha }}}}"'
+        in agg_step
+    ), agg_step
+
+
+@pytest.mark.parametrize("os_name", ["ubuntu", "windows", "macos"])
+def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always(os_name: str) -> None:
+    steps = ci_steps(f"gate-{os_name}-worker")
     gate_at = next((i for i, s in enumerate(steps) if "scripts/gate.py" in s), None)
     assert gate_at is not None
     step = steps[gate_at]
@@ -1615,10 +1857,16 @@ def test_ci_runs_the_locked_gate_with_evidence_and_uploads_it_always() -> None:
     assert re.search(r"^\s*exit\s+\S", step, re.M), "the saved exit code is not returned"
     uploads = [s for s in steps if "upload-artifact" in s]
     assert uploads and all(re.search(r"if:\s*always\(\)", s) for s in uploads), uploads
-    assert any(".gate/" in s for s in uploads) and any("runner.temp" in s for s in uploads), uploads
-    bench_at = next((i for i, s in enumerate(steps) if "tests.integration.test_kernel_performance" in s), None)
-    assert bench_at is not None and bench_at > gate_at, "no benchmark step after the gate"
-    bench = steps[bench_at]
+    assert any("runner.temp" in s and "gate-evidence" in s for s in uploads), uploads
+    agg_steps = ci_steps(f"gate-{os_name}-aggregate")
+    agg_at = next((i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s), None)
+    assert agg_at is not None
+    agg_uploads = [s for s in agg_steps if "upload-artifact" in s]
+    assert agg_uploads and all(re.search(r"if:\s*always\(\)", s) for s in agg_uploads), agg_uploads
+    assert any(".gate/" in s for s in agg_uploads), agg_uploads
+    bench_at = next((i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s), None)
+    assert bench_at is not None and bench_at > agg_at, "no benchmark step after the aggregate"
+    bench = agg_steps[bench_at]
     assert re.search(r"python -m tests\.integration\.test_kernel_performance --evidence-dir", bench), bench
     assert "--locked" in bench and not re.search(r"always\(\)|failure\(\)|cancelled\(\)", bench), bench
 
@@ -1990,9 +2238,9 @@ class ShardRunner(ClockRunner):
     """Synthetic subprocess results at the gate's command seam, with two files in the same collected inventory."""
 
     def __init__(self, *, behavior: str = "ok", measure_overlap: bool = False, spent: bool = False) -> None:
-        steps = {"mypy": (0.0, 200.0), "lint-imports": (0.0, 100.0)} if spent else {}
+        steps = {"collect": (0.0, 1000.0), "mypy": (0.0, 200.0)} if spent else {}
         if measure_overlap:
-            steps = {"preflight": (0.0, 2.0), "collect": (0.0, 3.0), "lint-imports": (0.0, 287.0)}
+            steps = {"preflight": (0.0, 2.0), "collect": (0.0, 1100.0), "lint-imports": (0.0, 90.0)}
         super().__init__(steps=steps)
         self.behavior = behavior
         self.overlap = threading.Barrier(2, timeout=3.0) if measure_overlap else None
@@ -2194,7 +2442,7 @@ def test_shards_share_the_remaining_deadline_and_measure_wall_time(
     calls = _pytest_calls(runner)
     assert len(calls) == 2 and all(call.timeout_s == 8.0 for call in calls)
     assert _pytest_phase(receipt)["duration_s"] == 7.0
-    assert receipt["timing"]["test_job_s"] == 299.0
+    assert receipt["timing"]["test_job_s"] == 1199.0
 
 
 def test_no_shard_starts_when_the_preceding_phases_spend_the_deadline(
@@ -2205,7 +2453,7 @@ def test_no_shard_starts_when_the_preceding_phases_spend_the_deadline(
     assert receipt["accepted"] is False
     assert not _pytest_calls(runner)
     assert budget_reason(receipt, "pytest")
-    assert receipt["timing"]["test_job_s"] == 300.0
+    assert receipt["timing"]["test_job_s"] == BUDGET_S
 
 
 def test_cli_shards_one_retains_the_serial_attempt_contract(
@@ -2504,10 +2752,50 @@ def _extract_usefixtures_names(node: ast.Call) -> Iterator[str]:
                 yield item.value
 
 
+def scheduled_test_file_patterns(pyproject: Path | None = None) -> list[str]:
+    """pytest ``python_files`` patterns; the repository must pin them (pytest's default also collects *_test.py)."""
+    import tomllib
+
+    path = pyproject if pyproject is not None else Path(__file__).resolve().parents[2] / "pyproject.toml"
+    options = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("pytest", {}).get("ini_options", {})
+    patterns = options.get("python_files")
+    if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p for p in patterns):
+        raise AssertionError(f"{path}: [tool.pytest.ini_options] python_files must be pinned to a non-empty list")
+    if options.get("testpaths") != ["tests"]:
+        testpaths = options.get("testpaths")
+        raise AssertionError(f"{path}: scheduled discovery assumes testpaths == ['tests'], got {testpaths}")
+    return list(patterns)
+
+
+def _is_linked_directory(path: Path) -> bool:
+    """A symlink, or on Windows any reparse point (junctions included), that pytest would traverse and rglob not."""
+    if path.is_symlink():
+        return True
+    attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def scheduled_test_files(tests_root: Path, patterns: Sequence[str] | None = None) -> list[Path]:
+    """Every file under ``tests_root`` pytest collects as a test module, sorted and without duplicates.
+
+    Linked directories are refused: pytest follows them while ``rglob`` does not, so a suite behind one would be
+    collected and scheduled without being calibrated.
+    """
+    # Raise on the first link, before os.walk resumes: it would descend into a junction (not islink) and a linked root.
+    if _is_linked_directory(tests_root):
+        raise AssertionError(f"linked directory in the scheduled test tree: {tests_root}")
+    for dirpath, dirnames, _ in os.walk(tests_root, followlinks=False):
+        for name in dirnames:
+            if _is_linked_directory(Path(dirpath, name)):
+                raise AssertionError(f"linked directory in the scheduled test tree: {Path(dirpath, name)}")
+    found = {path for pattern in (patterns or scheduled_test_file_patterns()) for path in tests_root.rglob(pattern)}
+    return sorted(found)
+
+
 def _discover_wheel_fixture_files(tests_root: Path, *, repo_root: Path | None = None) -> set[str]:
     base = repo_root if repo_root is not None else tests_root.parent
     discovered: set[str] = set()
-    for path in sorted(tests_root.rglob("test_*.py")):
+    for path in scheduled_test_files(tests_root):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         rel = path.relative_to(base).as_posix()
         for node in ast.walk(tree):
@@ -2536,7 +2824,7 @@ def _assert_wheel_fixture_files_aligned(
 
 
 def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: Path) -> None:
-    assert gate.TEST_JOB_BUDGET_S == 300.0
+    assert (gate.TEST_JOB_BUDGET_S, gate.SLOW_JOB_WARNING_S) == (BUDGET_S, SLOW_S)
     repo_root = Path(__file__).resolve().parents[2]
     tests_root = repo_root / "tests"
     wheel_cfg = getattr(gate, "_WHEEL_FIXTURE_FILES", None)
@@ -2577,40 +2865,54 @@ def test_gate_wheel_fixture_files_and_weights_stay_aligned_with_tests(tmp_path: 
     for rel_path in configured | set(heavy_cfg):
         assert (repo_root / rel_path).is_file(), f"stale gate shard config entry: {rel_path}"
 
-    # Verify full-repository 4-shard adaptive LPT plan distributes wheel suites onto Shards [0, 1], spreads
-    # top-2 wheel & top-2 non-wheel files, accepts overflow on 0 & 1, staggers IO, and stays within 5_000 ms.
-    all_inventory = [
-        f"{path.relative_to(repo_root).as_posix()}::test_case" for path in sorted(tests_root.rglob("test_*.py"))
+    # Verify the full-repository 4-shard adaptive LPT plan on a synthetic one-case-per-file inventory and on the
+    # reference parallel case counts: wheel suites fill exactly the minimal prefix _wheel_shard_count derives from the
+    # estimates (a consequence of measured costs, not a pinned shard count), top-2 wheel and non-wheel files are spread,
+    # shard 0 accepts overflow, I/O is staggered, and loads stay within 5_000 ms.
+    from tests.architecture.test_sp4_remed_e_gate_f19 import reference_parallel_inventory
+
+    one_case_per_file = [
+        f"{path.relative_to(repo_root).as_posix()}::test_case" for path in scheduled_test_files(tests_root)
     ]
-    four_groups = gate.shard_files(all_inventory, 4)
-    assert len(four_groups) == 4 and all(four_groups)
-    wheel_shard_indices = [idx for idx, g in enumerate(four_groups) if configured & set(g)]
-    assert wheel_shard_indices == [0, 1], wheel_shard_indices
-    assert set(four_groups[0]) - configured, "shard 0 must accept non-wheel overflow on full 4-shard LPT plan"
-    assert set(four_groups[1]) - configured, "shard 1 must accept non-wheel overflow on full 4-shard LPT plan"
-    ranked_wheel = sorted(
-        ((rel_path, heavy_cfg.get(rel_path, 0)) for rel_path in configured),
-        key=lambda item: (-item[1], item[0]),
-    )
-    top_two_wheel = {rel_path for rel_path, _cost in ranked_wheel[:2]}
-    ranked_non_wheel = sorted(
-        ((rel_path, cost) for rel_path, cost in heavy_cfg.items() if rel_path not in configured),
-        key=lambda item: (-item[1], item[0]),
-    )
-    top_two_non_wheel = {rel_path for rel_path, _cost in ranked_non_wheel[:2]}
-    for worker_group in four_groups:
-        assert len(set(worker_group) & top_two_wheel) <= 1, f"top-2 heavy wheel stacked: {worker_group}"
-        assert len(set(worker_group) & top_two_non_wheel) <= 1, f"top-2 heavy non-wheel stacked: {worker_group}"
-    loads = [
-        sum(gate._estimated_file_cost_ms(rel_path, 1) for rel_path in group)
-        + (gate._WHEEL_SETUP_COST_MS if idx in wheel_shard_indices else 0)
-        for idx, group in enumerate(four_groups)
-    ]
-    assert max(loads) - min(loads) <= 5_000, f"4-shard LPT load imbalance > 5_000 ms: loads={loads}"
-    assert four_groups[0][0] in configured, four_groups[0][:3]
-    assert four_groups[1][0].startswith("tests/storage/") and four_groups[1][-1] in configured, four_groups[1]
-    assert not four_groups[2][0].startswith("tests/storage/"), four_groups[2][:3]
-    assert not four_groups[3][0].startswith("tests/storage/"), four_groups[3][:3]
+    for label, inventory in (("one case per file", one_case_per_file), ("reference", reference_parallel_inventory())):
+        counts = Counter(node.split("::", 1)[0] for node in inventory)
+        costs = {rel_path: gate._estimated_file_cost_ms(rel_path, n) for rel_path, n in counts.items()}
+        wheel_total = sum(cost for rel_path, cost in costs.items() if rel_path in configured)
+        # Independent statement of the minimal-prefix rule: wheel suites share one shard while they and the session
+        # wheel setup fit a single shard's fair share, else they take just enough shards to fit it.
+        fair_share = (sum(costs.values()) + gate._WHEEL_SETUP_COST_MS) // 4
+        wheel_need = wheel_total + gate._WHEEL_SETUP_COST_MS
+        prefix = 1 if wheel_need <= fair_share else min(4, len(configured & set(costs)), -(-wheel_need // fair_share))
+        four_groups = gate.shard_files(inventory, 4)
+        assert len(four_groups) == 4 and all(four_groups), label
+        allocated = Counter(rel_path for group in four_groups for rel_path in group)
+        expected_files = Counter(set(counts))
+        assert allocated == expected_files, (label, allocated - expected_files, expected_files - allocated)
+        wheel_shard_indices = [idx for idx, g in enumerate(four_groups) if configured & set(g)]
+        assert wheel_shard_indices == list(range(prefix)), (label, wheel_shard_indices, prefix)
+        assert set(four_groups[0]) - configured, f"{label}: shard 0 must accept non-wheel overflow"
+        ranked_wheel = sorted(((p, costs[p]) for p in configured if p in costs), key=lambda item: (-item[1], item[0]))
+        top_two_wheel = {rel_path for rel_path, _cost in ranked_wheel[:2]}
+        ranked_non_wheel = sorted(
+            ((p, cost) for p, cost in costs.items() if p not in configured), key=lambda item: (-item[1], item[0])
+        )
+        top_two_non_wheel = {rel_path for rel_path, _cost in ranked_non_wheel[:2]}
+        for worker_group in four_groups:
+            if prefix >= 2:  # a one-shard prefix holds every wheel suite by construction
+                assert len(set(worker_group) & top_two_wheel) <= 1, f"{label}: top-2 wheel stacked: {worker_group}"
+            assert len(set(worker_group) & top_two_non_wheel) <= 1, f"{label}: top-2 non-wheel stacked: {worker_group}"
+        loads = [
+            sum(costs[rel_path] for rel_path in group)
+            + (gate._WHEEL_SETUP_COST_MS if idx in wheel_shard_indices else 0)
+            for idx, group in enumerate(four_groups)
+        ]
+        assert max(loads) - min(loads) <= 5_000, f"{label}: 4-shard LPT load imbalance > 5_000 ms: loads={loads}"
+        assert four_groups[0][0] in configured, (label, four_groups[0][:3])
+        assert four_groups[1][0].startswith("tests/storage/"), (label, four_groups[1][:3])
+        if prefix >= 2:
+            assert four_groups[1][-1] in configured, (label, four_groups[1][-3:])
+        assert not four_groups[2][0].startswith("tests/storage/"), (label, four_groups[2][:3])
+        assert not four_groups[3][0].startswith("tests/storage/"), (label, four_groups[3][:3])
     assert gate.shard_files(ALL_SHARD_IDS, 2) == [["t/test_a.py"], ["t/test_b.py"]]
 
 
@@ -3336,7 +3638,7 @@ def test_aggregate_partition_receipts_success_and_approved_timing_contract(
     )
     assert receipt["accepted"] is True
     assert receipt["test_job_seconds"] == 145.0, "Aggregate test_job_seconds must be max(w0, w1)"
-    assert receipt["timing_contract"] == "parallel_max_per_worker_bounded_300s"
+    assert receipt["timing_contract"] == "parallel_max_per_worker_bounded_1200s"
     assert receipt["worker_test_job_seconds"] == [120.5, 145.0]
     assert receipt["worker_sum_seconds"] == 265.5
     assert receipt["counts"]["passed"] == 20
@@ -3437,13 +3739,24 @@ def test_aggregate_partition_receipts_refuses_budget_exceeded(tmp_path: Path) ->
     tc1 = ["tests/test_b.py::t1"]
     full = tc0 + tc1
     _make_worker_attempt(workers_dir, 0, 2, 150.0, tc0, full_inventory=full)
-    _make_worker_attempt(workers_dir, 1, 2, 300.5, tc1, full_inventory=full)
+    _make_worker_attempt(workers_dir, 1, 2, 1200.5, tc1, full_inventory=full)
     receipt, _ = aggregate_partition_receipts(
         workers_dir, python="3.14", partition_count=2, evidence_dir=tmp_path / "ev_b"
     )
     assert receipt["accepted"] is False
-    assert receipt["test_job_seconds"] == 300.5
-    assert any("budget" in r.lower() or "300" in r or "time" in r.lower() for r in receipt.get("reasons", []))
+    assert receipt["test_job_seconds"] == 1200.5
+    assert any("1200.0s budget" in r for r in receipt["reasons"]), receipt["reasons"]
+
+
+def test_aggregate_accepts_a_slow_worker_with_a_warning(tmp_path: Path) -> None:
+    tc0, tc1 = ["tests/test_a.py::t0"], ["tests/test_b.py::t1"]
+    _make_worker_attempt(tmp_path / "w", 0, 2, 299.9, tc0, full_inventory=tc0 + tc1)
+    _make_worker_attempt(tmp_path / "w", 1, 2, 300.5, tc1, full_inventory=tc0 + tc1)
+    receipt, _ = gate.aggregate_partition_receipts(
+        tmp_path / "w", python="3.14", partition_count=2, evidence_dir=tmp_path / "ev"
+    )
+    assert receipt["accepted"] is True, receipt["reasons"]
+    assert receipt["warnings"] == ["partition 1 took 300.500s, at or over the 300s slow-job mark"]
 
 
 def test_aggregate_partition_receipts_refuses_mismatched_commit_or_inventory(tmp_path: Path) -> None:

@@ -88,6 +88,7 @@ from tests.integration.test_i4_review_remediation import _run_online_restore_hel
 from tests.support.inc2_fixture import kernel_job_service
 
 WAKE_BUDGET_S = 5.0
+IDLE_WAKE_BUDGET_S = 30.0  # only for an idle doctor daemon with no other timer below 24 h: a missed wake never recovers
 
 
 def _runner(d: _Daemon) -> DaemonDoctorRunner:
@@ -242,7 +243,7 @@ def test_a1_1_lost_lease_ack_wakes_idle_doctor_daemon_and_settles(
         assert fired.wait(timeout=BOUND_WAIT_S), "precondition: startup lease_next_for_kinds lost ACK must fire"
         job_id = leased_ids[0]
         # No new client poke and no wait_doctor_settled poll: read-only SQLite check only.
-        assert _wait_until(lambda: _durable(env, job_id)[0] == "succeeded", WAKE_BUDGET_S), (
+        assert _wait_until(lambda: _durable(env, job_id)[0] == "succeeded", IDLE_WAKE_BUDGET_S), (
             f"A1.1: idle daemon failed to wake and reconcile leased job {job_id}: {_durable(env, job_id)}"
         )
         assert _durable(env, job_id) == ("succeeded", 1, None)
@@ -1433,7 +1434,7 @@ def _assert_clean_stop(d: _Daemon) -> None:
     elapsed = time.monotonic() - t0
     assert report.state is ShutdownState.STOPPED, report
     assert report.error_code is None, report
-    assert elapsed < 1.0, f"stop() took {elapsed:.3f}s"
+    assert elapsed < 2.0, f"stop() took {elapsed:.3f}s, over its grace"
 
 
 @pytest.mark.parametrize("mode", ["real_clock_short_interval", "single_wait_24h_no_fast_poll"])

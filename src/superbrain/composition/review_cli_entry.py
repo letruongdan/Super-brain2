@@ -31,6 +31,8 @@ class _ParsedReviewCli:
     proposal_id: str | None
     profile_path: Path
     approval_file: Path | None
+    promotion_file: Path | None
+    challenge_only: bool
     as_json: bool
 
 
@@ -41,6 +43,8 @@ def _is_abs(raw: str) -> bool:
 def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
     if not args:
         return None
+    challenge_only = False
+    challenge_action: str | None = None
     if args[0] == "review":
         if len(args) < 2:
             return None
@@ -53,6 +57,11 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
             endpoint = f"/v2/operator/proposal/{sub}"
             rest = args[2:]
             needs_id = True
+        elif sub == "challenge":
+            endpoint = "/v2/operator/proposal/approve"
+            rest = args[2:]
+            needs_id = True
+            challenge_only = True
         else:
             return None
     elif args[0] in ("apply", "rollback"):
@@ -64,6 +73,7 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
 
     profile_raw: str | None = None
     approval_raw: str | None = None
+    promotion_raw: str | None = None
     as_json = False
     pos: list[str] = []
     i = 0
@@ -84,6 +94,17 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
                 return None
             approval_raw = rest[i + 1]
             i += 2
+        elif tok == "--promotion-file":
+            if promotion_raw is not None or i + 1 >= len(rest) or not _is_abs(rest[i + 1]):
+                return None
+            promotion_raw = rest[i + 1]
+            i += 2
+        elif tok == "--action" and challenge_only:
+            if challenge_action is not None or i + 1 >= len(rest) or rest[i + 1] not in ("approve", "reject"):
+                return None
+            challenge_action = rest[i + 1]
+            endpoint = f"/v2/operator/proposal/{challenge_action}"
+            i += 2
         elif tok.startswith("-"):
             return None
         else:
@@ -100,10 +121,21 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
         if pos:
             return None
         proposal_id = None
-    if approval_raw is not None and endpoint in (
+    if approval_raw is not None and (
+        challenge_only
+        or endpoint
+        in (
+            "/v2/operator/proposal/list",
+            "/v2/operator/proposal/show",
+            "/v2/operator/proposal/continue",
+        )
+    ):
+        return None
+    if promotion_raw is not None and endpoint in (
         "/v2/operator/proposal/list",
-        "/v2/operator/proposal/show",
         "/v2/operator/proposal/continue",
+        "/v2/operator/proposal/apply",
+        "/v2/operator/proposal/rollback",
     ):
         return None
     return _ParsedReviewCli(
@@ -111,6 +143,8 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
         proposal_id=proposal_id,
         profile_path=Path(profile_raw),
         approval_file=Path(approval_raw) if approval_raw is not None else None,
+        promotion_file=Path(promotion_raw) if promotion_raw is not None else None,
+        challenge_only=challenge_only,
         as_json=as_json,
     )
 
@@ -132,6 +166,19 @@ def run_review_cli(args: list[str], *, os_: OsAdapters | None = None) -> int:
     if not os.path.lexists(parsed.profile_path):
         _write_err(ErrorCode.NOT_FOUND)
         return 1
+    if (
+        not parsed.challenge_only
+        and parsed.approval_file is None
+        and parsed.endpoint_path
+        in (
+            "/v2/operator/proposal/approve",
+            "/v2/operator/proposal/reject",
+            "/v2/operator/proposal/apply",
+            "/v2/operator/proposal/rollback",
+        )
+    ):
+        _write_err(ErrorCode.INVALID_INPUT)
+        return 1
     try:
         profile: ClientProfile = read_client_profile(parsed.profile_path, adapters)
         ca_pem = read_client_ca(profile.ca_file, adapters)
@@ -148,6 +195,8 @@ def run_review_cli(args: list[str], *, os_: OsAdapters | None = None) -> int:
             body["proposal_id"] = parsed.proposal_id
         if parsed.approval_file is not None:
             body["approval"] = read_owner_json_object(parsed.approval_file, adapters)
+        if parsed.promotion_file is not None:
+            body["promotion"] = read_owner_json_object(parsed.promotion_file, adapters)
         result = LoopbackClient(monotonic_ns=adapters.monotonic.monotonic_ns).call_operator(
             target,
             parsed.endpoint_path,

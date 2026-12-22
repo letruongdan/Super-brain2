@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from typing import cast
 
 from superbrain.core._kernel_skills import extract_sections_strict
 from superbrain.core.canonical import digest_bytes
@@ -35,6 +36,7 @@ from superbrain.storage._skill_models import (
     decode_head_row,
     decode_revision_row,
     encode_sections_json,
+    txn_of,
 )
 from superbrain.storage._skill_ops import (
     activate_pending_in_tx,
@@ -47,7 +49,7 @@ from superbrain.storage._skill_ops import (
     reject_pending_in_tx,
     upsert_pin_in_tx,
 )
-from superbrain.storage._skill_queries import SkillQueryMixin, verify_closure_blobs_in_tx
+from superbrain.storage._skill_queries import SkillPromotionStoreMixin, SkillQueryMixin, verify_closure_blobs_in_tx
 from superbrain.storage._skill_restore import (
     PIN_COLS,
     SkillPinLossRecord,
@@ -81,7 +83,7 @@ def _derive_strict_sections_json(
     return encode_sections_json(parsed)
 
 
-class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
+class SkillStore(SkillPromotionStoreMixin, SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
     """Storage repository for skill families, immutable revisions, heads, pins & outcomes over ``store v12``."""
 
     def __init__(self, store: Store, policy: PolicyStore) -> None:
@@ -306,9 +308,16 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
                 sections_json=sections_json,
             )
 
+    def _hold_revision_blob(self, tx: object, raw: bytes, *, holder_id: str) -> str:
+        if hasattr(tx, "hold_blob"):
+            return cast(KernelTx, tx).hold_blob(raw, holder_id=holder_id, retention=RetentionClass.DURABLE)
+        dig = self._store.cas.put(raw)
+        txn_of(tx).hold(dig, "event", holder_id, RetentionClass.DURABLE, None)
+        return dig
+
     def tx_create_revision(
         self,
-        tx: KernelTx,
+        tx: object,
         *,
         skill_id: str,
         family_id: str,
@@ -340,13 +349,13 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
         db = db_of(tx)
         sections_json = _derive_strict_sections_json(skill_md_bytes, sections)
         l1_holder_id = new_id()
-        l1_ref = tx.hold_blob(skill_md_bytes, holder_id=l1_holder_id, retention=RetentionClass.DURABLE)
+        l1_ref = self._hold_revision_blob(tx, skill_md_bytes, holder_id=l1_holder_id)
         res_meta: list[dict[str, object]] = []
         for item in resources:
             relpath, raw_res, mime = item[0], item[1], item[2]
             is_exec = bool(item[3]) if len(item) > 3 else False
             rhid = new_id()
-            rdig = tx.hold_blob(raw_res, holder_id=rhid, retention=RetentionClass.DURABLE)
+            rdig = self._hold_revision_blob(tx, raw_res, holder_id=rhid)
             res_meta.append(
                 {
                     "relpath": relpath, "digest": rdig, "holder_id": rhid,
@@ -552,6 +561,23 @@ class SkillStore(SkillDeliveryMixin, SkillUsageMixin, SkillQueryMixin):
     @property
     def os_name(self) -> str:
         return self._store._os.traits.platform
+
+    def list_owner_variant_revisions(
+        self, *, owner_id: str, group_id: str, variant_key: str
+    ) -> tuple[SkillRevisionRow, ...]:
+        conn = self._read_conn()
+        try:
+            if not has_table(conn, "skill_revisions"):
+                return ()
+            rows = conn.execute(
+                f"SELECT {REV_COLS} FROM skill_revisions "
+                "WHERE owner_id = ? AND family_id = ? AND variant_key = ? AND scope = 'owner' "
+                "ORDER BY revision_epoch ASC, revision ASC",
+                (owner_id, group_id, variant_key),
+            ).fetchall()
+            return tuple(decode_revision_row(tuple(r)) for r in rows)
+        finally:
+            conn.close()
 
 
 __all__ = [

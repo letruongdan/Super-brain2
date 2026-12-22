@@ -21,7 +21,8 @@ def test_ci_checks_externally_anchored_seal_before_and_after_acceptance() -> Non
     """A reviewer-owned anchor must guard all cells across all 3 CI jobs and still check a failed acceptance run."""
     jobs = ci_jobs()
     expected_jobs = {
-        "gate", "gate-windows-worker", "gate-windows-aggregate", "gate-macos-worker", "gate-macos-aggregate"
+        "gate-ubuntu-worker", "gate-ubuntu-aggregate", "gate-windows-worker", "gate-windows-aggregate",
+        "gate-macos-worker", "gate-macos-aggregate",
     }
     assert set(jobs.keys()) == expected_jobs, (
         f"CI workflow must define exactly jobs {expected_jobs}, found {set(jobs.keys())}"
@@ -34,7 +35,8 @@ def test_ci_checks_externally_anchored_seal_before_and_after_acceptance() -> Non
     assert ".verification/test_lock.py seal" not in workflow, "CI must not approve its own input bytes"
 
     for job_name in (
-        "gate", "gate-windows-worker", "gate-windows-aggregate", "gate-macos-worker", "gate-macos-aggregate"
+        "gate-ubuntu-worker", "gate-ubuntu-aggregate", "gate-windows-worker", "gate-windows-aggregate",
+        "gate-macos-worker", "gate-macos-aggregate",
     ):
         steps = ci_steps(job_name)
         checks = [(i, step) for i, step in enumerate(steps) if ".verification/test_lock.py check" in step]
@@ -82,52 +84,33 @@ def test_ci_checks_externally_anchored_seal_before_and_after_acceptance() -> Non
         assert "if-no-files-found: error" in uploads[0], f"Job {job_name!r}: seal evidence must error if no files found"
 
     # Specific sequencing per job
-    gate_steps = ci_steps("gate")
-    gate_at = next(i for i, s in enumerate(gate_steps) if "scripts/gate.py" in s)
-    bench_at = next(i for i, s in enumerate(gate_steps) if "tests.integration.test_kernel_performance" in s)
-    gate_before = next(
-        i
-        for i, s in enumerate(gate_steps)
-        if ".verification/test_lock.py check" in s and not re.search(r"^\s*if:", s, re.M)
-    )
-    gate_after = next(
-        i
-        for i, s in enumerate(gate_steps)
-        if ".verification/test_lock.py check" in s and re.search(r"^\s*if:\s*always\(\)", s, re.M)
-    )
-    assert gate_before < gate_at < bench_at < gate_after, "gate job must sequence: before < gate < benchmark < after"
+    def _seal_checks(steps: list[str]) -> tuple[int, int]:
+        before = next(
+            i
+            for i, s in enumerate(steps)
+            if ".verification/test_lock.py check" in s and not re.search(r"^\s*if:", s, re.M)
+        )
+        after = next(
+            i
+            for i, s in enumerate(steps)
+            if ".verification/test_lock.py check" in s and re.search(r"^\s*if:\s*always\(\)", s, re.M)
+        )
+        return before, after
 
-    worker_steps = ci_steps("gate-windows-worker")
-    worker_gate_at = next(i for i, s in enumerate(worker_steps) if "scripts/gate.py" in s)
-    worker_before = next(
-        i
-        for i, s in enumerate(worker_steps)
-        if ".verification/test_lock.py check" in s and not re.search(r"^\s*if:", s, re.M)
-    )
-    worker_after = next(
-        i
-        for i, s in enumerate(worker_steps)
-        if ".verification/test_lock.py check" in s and re.search(r"^\s*if:\s*always\(\)", s, re.M)
-    )
-    assert worker_before < worker_gate_at < worker_after, "gate-windows-worker job must sequence: before < gate < after"
-
-    agg_steps = ci_steps("gate-windows-aggregate")
-    agg_at = next(i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s)
-    agg_bench_at = next(i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s)
-    agg_before = next(
-        i
-        for i, s in enumerate(agg_steps)
-        if ".verification/test_lock.py check" in s and not re.search(r"^\s*if:", s, re.M)
-    )
-    agg_after = next(
-        i
-        for i, s in enumerate(agg_steps)
-        if ".verification/test_lock.py check" in s and re.search(r"^\s*if:\s*always\(\)", s, re.M)
-    )
-    assert agg_before < agg_at < agg_bench_at < agg_after, (
-        "gate-windows-aggregate job must sequence: before < aggregate < benchmark < after"
-    )
-
+    for os_name in ("ubuntu", "windows", "macos"):
+        worker_steps = ci_steps(f"gate-{os_name}-worker")
+        worker_gate_at = next(i for i, s in enumerate(worker_steps) if "scripts/gate.py" in s)
+        worker_before, worker_after = _seal_checks(worker_steps)
+        assert worker_before < worker_gate_at < worker_after, (
+            f"gate-{os_name}-worker job must sequence: before < gate < after"
+        )
+        agg_steps = ci_steps(f"gate-{os_name}-aggregate")
+        agg_at = next(i for i, s in enumerate(agg_steps) if "scripts/gate.py aggregate" in s)
+        agg_bench_at = next(i for i, s in enumerate(agg_steps) if "tests.integration.test_kernel_performance" in s)
+        agg_before, agg_after = _seal_checks(agg_steps)
+        assert agg_before < agg_at < agg_bench_at < agg_after, (
+            f"gate-{os_name}-aggregate job must sequence: before < aggregate < benchmark < after"
+        )
 
 def test_ci_seal_helper_rejects_changed_input_and_changed_manifest(tmp_path: Path) -> None:
     """Real CLI positive control and two attacks, using a digest computed independently."""
@@ -230,6 +213,7 @@ def test_windows_m1_workflow_merge_base_scope_portability_and_seal() -> None:
     required_core_suites = (
         "tests/adapters",
         "tests/integration/test_apply_backup_mode.py",
+        "tests/integration/test_apply_backup_mode_part2.py",
         "tests/application/test_i3_2_journal_regressions.py",
         "tests/application/test_i3_2_rollback_and_schema_regressions.py",
         "tests/application/test_i3_3_review_regressions.py",

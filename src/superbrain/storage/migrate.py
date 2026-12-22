@@ -96,6 +96,7 @@ def migrate_staged_file(
     platform: str | None = None,
     *,
     flush: bool = True,
+    restore_epoch: int = 0,
 ) -> None:
     """Recover the WAL of the staged copy ``path``, apply ``pending`` and leave one self-contained file, made durable
     with ``os_.publisher.flush_file`` when ``flush`` is true."""
@@ -106,6 +107,19 @@ def migrate_staged_file(
         if str(mode).lower() != "delete":
             raise BrainError(ErrorCode.IO_ERROR, f"{path.name}: journal_mode is {mode!r}, DELETE did not take effect")
         _apply(db, pending)
+        if restore_epoch > 0 and any(m.to_version == 14 for m in pending):
+            has_ep = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'skill_review_task_epochs'"
+            ).fetchone()
+            if has_ep is not None:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    db.execute("UPDATE skill_review_task_epochs SET born_restore_epoch = ?", (restore_epoch,))
+                    db.execute("COMMIT")
+                except BaseException:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    raise
         result = _integrity_report(db)
         if result != "ok":
             raise BrainError(
@@ -178,7 +192,7 @@ def migrate_database(
             if copied.exists():
                 os_.permissions.secure_file(copied)
         try:
-            migrate_staged_file(staged_db, pending, os_)
+            migrate_staged_file(staged_db, pending, os_, restore_epoch=existing_epoch)
         except sqlite3.Error as exc:
             raise sqlite_error(f"cannot migrate the {target} database", exc) from exc
         if target == "store":

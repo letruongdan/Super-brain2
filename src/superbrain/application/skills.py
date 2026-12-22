@@ -20,6 +20,7 @@ from superbrain.application._skills_activate import (
 from superbrain.application._skills_delivery import SkillDeliveryServiceMixin
 from superbrain.application._skills_usage import SkillUsageServiceMixin, authorize_stored_outcome_scope
 from superbrain.application.privacy import PrivacyFilter, filter_policy_for
+from superbrain.application.skill_promotion import SkillPromotionDeliveryMixin
 from superbrain.core._kernel_approval import (
     ApprovalChannel,
     ApprovalMessage,
@@ -67,7 +68,7 @@ def _resource_bytes_tuples(resources: Sequence[SkillResourceInput]) -> tuple[tup
     return tuple((r.name, r.decoded_bytes(), guess_mime(r.name), r.executable) for r in resources)
 
 
-class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
+class SkillService(SkillPromotionDeliveryMixin, SkillDeliveryServiceMixin, SkillUsageServiceMixin):
     """Orchestrates SP3 skill submissions, privacy/risk gating, activation approvals & reconciliation."""
 
     def __init__(
@@ -517,6 +518,15 @@ class SkillService(SkillDeliveryServiceMixin, SkillUsageServiceMixin):
         return frozenset(), False
 
     def find_proposal_revision(self, proposal_ref: str, *, owner_id: str) -> SkillRevisionView | None:
+        if proposal_ref.startswith("skill_activate.") and len(parts := proposal_ref.split(".")) == 2:
+            matches = [r for r in self._skills.list_pending_revisions(owner_id=owner_id) if r.ref.skill_id == parts[1]]
+            if not matches:
+                matches = list(self._skills.list_revisions_by_skill_id(parts[1], owner_id=owner_id))
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "ambiguous skill proposal ref")
+            raise BrainError(ErrorCode.NOT_FOUND, "skill proposal not found")
         parsed = parse_skill_proposal_ref(proposal_ref)
         if parsed is None:
             return None

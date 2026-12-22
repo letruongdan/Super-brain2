@@ -1626,8 +1626,8 @@ def test_shallow_health_bypasses_blocked_write_queue(
                 "ready": True,
                 "store_id": _daemon_template.store_id,
                 "writer_epoch": ready.endpoint.writer_epoch,
-                "schema_version": 13,
-                "policy_schema_version": 10,
+                "schema_version": 14,
+                "policy_schema_version": 11,
                 "degraded_codes": [],
             },
         }

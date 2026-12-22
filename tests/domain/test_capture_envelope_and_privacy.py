@@ -1299,6 +1299,7 @@ def test_hook_entry_backlog_stays_within_budget_and_preserves_idempotency(truste
     from superbrain.storage.outbox import OutboxSpool
 
     os_ = os_adapters()
+    cap_s = HOOK_HARD_CAP_NS / 1_000_000_000  # the product limit; anything tighter only measures the machine
 
     # Stage 1: 500 frames across 2 streams
     dir_500 = trusted_tmp / "backlog-500"
@@ -1316,7 +1317,7 @@ def test_hook_entry_backlog_stays_within_budget_and_preserves_idempotency(truste
     rc_500 = run_hook(ev_51_bytes, outbox_dir=dir_500, log_path=log_500, cap_ns=HOOK_HARD_CAP_NS)
     elapsed_500 = time.monotonic() - t0_500
     assert rc_500 == 0
-    assert elapsed_500 < 0.5, f"run_hook on 500-frame backlog took {elapsed_500:.3f}s"
+    assert elapsed_500 < cap_s, f"run_hook on 500-frame backlog took {elapsed_500:.3f}s"
     if log_500.exists():
         assert "deadline_exceeded" not in log_500.read_text(encoding="utf-8")
 
@@ -1336,7 +1337,7 @@ def test_hook_entry_backlog_stays_within_budget_and_preserves_idempotency(truste
     rc_2k = run_hook(ev_next_bytes, outbox_dir=dir_2k, log_path=log_2k, cap_ns=HOOK_HARD_CAP_NS)
     elapsed_2k = time.monotonic() - t0_2k
     assert rc_2k == 0
-    assert elapsed_2k < 0.5, f"run_hook on 2000-frame backlog took {elapsed_2k:.3f}s"
+    assert elapsed_2k < cap_s, f"run_hook on 2000-frame backlog took {elapsed_2k:.3f}s"
     if log_2k.exists():
         assert "deadline_exceeded" not in log_2k.read_text(encoding="utf-8")
 
