@@ -64,4 +64,4 @@ Test dùng hạn thời gian thật của sản phẩm phải đặt dữ liệu
 - 44 job sạch không chứng minh lỗi đã hết hẳn. Gặp lại trên Windows thì mở lại C1 hoặc C6.
 - Lượt 44 job không ghi quyền gốc của từng máy, nên việc có máy kiểu thứ hai trong đó là suy ra từ tỉ lệ 3 trên 18.
 - Chưa chạy `graphify update .` vì container không có lệnh `graphify`.
-- Đã niêm phong lại sau khi PR #9 ghép (`4e7f6c85`), giữ nguyên danh sách selector; chỉ `ci.yml` và `ci_gate_jobs.txt` khác digest. Giá trị mới của `T9_TEST_SEAL_R19_SHA256` là `sha256:01dea99e352f84b50409023df76c9a1057722638f49f72c002d75a22c84771b8`, chờ chủ dự án duyệt. Đến lúc đó CI của PR này đỏ ở bước kiểm niêm phong.
+- Đã niêm phong lại sau khi PR #9 ghép (`4e7f6c85`), giữ nguyên danh sách selector; chỉ `ci.yml` và `ci_gate_jobs.txt` khác digest. Giá trị mới của `T9_TEST_SEAL_R19_SHA256` là `sha256:ed1b7ad2b4333c98babbadd19b144a037f981bc847bb4f3a6eeba2014f89b16d`, chờ chủ dự án duyệt. Đến lúc đó CI của PR này đỏ ở bước kiểm niêm phong.
