@@ -7,16 +7,22 @@ import logging
 import random
 import string
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
+from superbrain.application._privacy_code_tokens import is_code_token
 from superbrain.application._skill_promotion_eval import privacy_filter_check
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.core.kernel import FilterPolicy
 from superbrain.domain.skills.model import SkillResourceInput, render_skill_md
+from superbrain.ports.doctor import DoctorScanLimits
+from superbrain.storage._doctor_probes import run_privacy_rescan
+from superbrain.storage.layout import DataRoot
 
 CODE = (
     "hashlib.sha256(Path('uv.lock').read_bytes()).hexdigest()",
@@ -26,6 +32,7 @@ CODE = (
     "tests/integration/test_sp4_remed_d_m2.py::test_case_name_long",
     "`print(json.dumps(report,indent=2,sort_keys=True))`",
     "write.report('/state/report/run/state';fd=1,os[0],cd=1,io=1,-1[0],re[0],z())",  # refused once its path is hidden
+    "https://docs.python.org/3/library/hashlib.html",
     "Path('GUIDE.md').write(json_blob)",  # nearly every character differs: decided by the distinct-count shortcut
 )
 # one part of each is not a plain name: a long number, a long number in a name, an over-long word, mostly short pieces
@@ -61,6 +68,13 @@ RANDOM_SECRETS: dict[str, tuple[Callable[[random.Random], str], int]] = {
     "base64-24-bytes": (lambda r: base64.b64encode(r.randbytes(24)).decode(), 4),
     "base64-32-bytes": (lambda r: base64.b64encode(r.randbytes(32)).decode(), 1),
     "hex-40": (lambda r: _pick(r, "0123456789abcdef", 40), 4),
+    "groups-4x4": (lambda r: "-".join(_pick(r, string.ascii_lowercase, 4) for _ in range(4)), 600),
+    "groups-5x4": (lambda r: "-".join(_pick(r, string.ascii_lowercase, 4) for _ in range(5)), 400),
+    "groups-4x4-upper-digit": (
+        lambda r: "-".join(_pick(r, string.ascii_uppercase + string.digits, 4) for _ in range(4)),
+        220,
+    ),
+    "base32-16": (lambda r: _pick(r, string.ascii_uppercase + "234567", 16), 320),
     "symbols-24": (lambda r: _pick(r, _ALNUM + "!@#$%^&*()-_=+[]{};:,.<>?/|~", 24), 70),
     "symbols-32": (lambda r: _pick(r, _ALNUM + "!@#$%^&*()-_=+[]{};:,.<>?/|~", 32), 24),
 }
@@ -99,9 +113,20 @@ def test_code_is_saved_promoted_and_not_reported_by_doctor(code: str) -> None:
         harness_notes=None,
     )
     assert KernelPrivacyScanner().scan_stored_bytes(skill_md) == ()
-    # text doctor is about to print is not a skill and keeps the old rule (OS paths were always allowed there)
-    if "/state/" not in code and "docs/" not in code and "tests/" not in code:
-        assert KernelPrivacyScanner().scan_bytes(skill_md) == ("privacy_filter_redacted",)
+
+
+def test_only_the_scan_of_stored_data_uses_the_skill_rule(tmp_path: Path) -> None:
+    text = f"1. Run {CODE[0]} in the checkout.".encode()
+    blob = tmp_path / "blob"
+    blob.write_bytes(text)
+    root = DataRoot.at(tmp_path / "root")
+    root.logs_dir.mkdir(parents=True)
+    (root.logs_dir / "daemon.log").write_bytes(text)
+    digest = digest_bytes(text)
+    summary = run_privacy_rescan(root, [(digest, blob, len(text))], DoctorScanLimits(), KernelPrivacyScanner())
+    assert summary.scanned_items == 2 and summary.findings == ()
+    # doctor uses this one on text it is about to print, which is not a skill
+    assert KernelPrivacyScanner().scan_bytes(text) == ("privacy_filter_redacted",)
 
 
 @pytest.mark.parametrize("secret", FIXED_SECRETS)
@@ -137,6 +162,24 @@ def test_random_secrets_inside_code_stay_refused(name: str) -> None:
 def test_a_part_that_is_not_a_name_keeps_the_token_refused(text: str) -> None:
     with pytest.raises(BrainError, match="privacy filter rejected"):
         _save(f"1. Run {text} in the checkout.")
+
+
+@pytest.mark.parametrize(
+    ("kept", "refused"),
+    (
+        ("documents/12345678", "documents/123456789"),  # digits of a number
+        ("Report1234", "Report12345"),  # digits of a number inside a name
+        ("reportandtables", "reportsandtables"),  # letters of a word
+        ("documents/bcd", "documents/bcdf"),  # letters of a word without a vowel
+        ("https", "httpq"),
+        ("AbcDefg", "AbDefg"),  # mean length of the words in a name
+        ("docs/ab/cd", "docs/ab/cde"),  # share of solid names
+        ("docs.ab", "doc.ab"),  # letters of a solid name
+        ("docs/1234", "docs/12345"),  # digits are never solid
+    ),
+)
+def test_each_limit_has_a_case_on_both_sides(kept: str, refused: str) -> None:
+    assert is_code_token(kept) and not is_code_token(refused)
 
 
 def test_other_data_is_filtered_as_before() -> None:

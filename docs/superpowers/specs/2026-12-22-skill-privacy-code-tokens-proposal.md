@@ -1,6 +1,6 @@
 # Nới bộ lọc bí mật cho skill: nhận ra code và đường dẫn
 
-**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam).
+**Trạng thái:** chủ dự án duyệt ngày 2026-12-22 (17:11 giờ Việt Nam). Sau lượt duyệt độc lập, chủ dự án chọn siết thêm quy tắc (17:24 cùng ngày); quy tắc và số đo bên dưới là bản sau khi siết.
 **Nguồn:** lượt M2 thật ngày 2026-12-22 trên `4e7f6c85`. Tiêu chí 5 trượt với `privacy_filter_rejected`. Chủ dự án chọn hướng "Nới bộ lọc bí mật" cùng ngày.
 
 ## Vấn đề
@@ -20,7 +20,7 @@ Bộ lọc này phòng việc bí mật bị chép nhầm vào skill rồi lưu 
 Chỉ khi kiểm nội dung skill, một chuỗi bị quy tắc entropy đánh dấu được cho qua nếu nó **gồm toàn từ ngữ**. Tách chuỗi tại mọi ký tự không phải chữ hoặc số, rồi yêu cầu tất cả điều kiện sau:
 
 1. Mỗi mảnh là số dài tối đa 8 chữ số, hoặc gồm các từ (`readBytes`, `sha256`) kèm nhiều nhất một cụm số dài tối đa 4.
-2. Mỗi từ ngắn hơn 16 chữ cái; từ dài từ 5 chữ cái phải có nguyên âm; mảnh ghép từ nhiều từ có trung bình từ 3,5 chữ cái mỗi từ.
+2. Mỗi từ ngắn hơn 16 chữ cái; từ dài từ 4 chữ cái phải có nguyên âm, trừ vài từ quen thuộc như `http`, `https`, `html`; mảnh ghép từ nhiều từ có trung bình từ 3,5 chữ cái mỗi từ.
 3. Ít nhất một nửa số ký tự chữ và số nằm trong mảnh dài từ 4 ký tự.
 
 Chuỗi không đạt vẫn làm skill bị loại như hiện nay.
@@ -29,26 +29,30 @@ Chuỗi không đạt vẫn làm skill bị loại như hiện nay.
 
 ## Số đo
 
-Bản thử, 2.000 chuỗi ngẫu nhiên cho mỗi ô; "trong code" là `client.connect("...")`. Số là tỉ lệ **lọt qua** bộ lọc, trước và sau.
+1.000 chuỗi ngẫu nhiên cho mỗi ô; "trong code" là `client.connect("...")`. Số là tỉ lệ **lọt qua** bộ lọc, quy tắc cũ rồi quy tắc mới.
 
 | Loại bí mật ngẫu nhiên | Đứng riêng | Trong code |
 |---|---|---|
-| Chữ và số, 24 ký tự | 6,5% / 6,7% | 0% / 0,25% |
-| Chữ và số, 32 ký tự | 0,05% / 0,05% | 0% / 0,05% |
-| Chữ và số, 40 ký tự | 0% / 0% | 0% / 0% |
-| Khoá kiểu AWS, 40 ký tự | 0% / 0% | 0% / 0% |
-| Base64 của 24 byte | 0% / 0% | 0% / 0,05% |
-| Mật khẩu có ký hiệu, 24 ký tự | 0,9% / 1,25% | 0% / **2,25%** |
-| Mật khẩu có ký hiệu, 32 ký tự | 0% / 0,2% | 0% / 0,6% |
-| Cụm 5 từ nối bằng gạch ngang | 100% / 100% | 52% / **100%** |
+| Chữ và số, 24 ký tự | 6,9% / 7,0% | 0% / 0% |
+| Chữ và số, 32 ký tự | 0% / 0,1% | 0% / 0,1% |
+| Chữ và số 40 ký tự, khoá kiểu AWS, base64 của 24 và 32 byte | 0% / 0% | 0% / 0% |
+| Mật khẩu có ký hiệu, 24 ký tự | 0,6% / 1,0% | 0% / 2,6% |
+| Mật khẩu có ký hiệu, 12 ký tự | 100% / 100% | 2% / 19% |
+| 4 nhóm 4 chữ thường (`abcd-efgh-ijkl-mnop`) | 100% / 100% | 8% / 22% |
+| 5 nhóm 4 chữ thường | 96% / 96% | 1% / 9% |
+| 4 nhóm 6 chữ thường | 71% / 83% | 0,4% / **41%** |
+| 15 chữ thường liền nhau | 100% / 100% | 25% / **99%** |
+| Base32, 16 ký tự (mã hai lớp) | 100% / 100% | 0% / 13% |
+| Số 8 chữ số | 100% / 100% | 81% / **100%** |
+| Cụm 5 từ nối bằng gạch ngang | 100% / 100% | 53% / **100%** |
 
-Số dòng bị che nhầm giảm từ 16,4% còn 0,5% (`src`), từ 21,1% còn 1,3% (`scripts`) và từ 23,6% còn 2,4% (tài liệu).
+Số dòng bị che nhầm giảm từ 16,3% còn 0,4% (`src`), từ 20,7% còn 1,1% (`scripts`) và từ 22,6% còn 2,4% (tài liệu).
 
-## Rủi ro cần chấp nhận
+## Rủi ro đã chấp nhận
 
-- **Mật khẩu ghép từ các từ thường** nằm trong code sẽ lọt, trừ khi đi kèm tên như `password=`. Đứng riêng thì hiện nay nó cũng đã lọt.
-- Mật khẩu 24 ký tự có ký hiệu lọt khoảng 2 đến 3% khi nằm trong code.
-- Skill vẫn có thể bị loại nếu chứa biểu thức chính quy, mã commit trong chuỗi code hoặc tên biến viết tắt dày đặc.
+- **Bí mật ngắn hoặc ghép từ các từ thường** nằm trong code dễ lọt hơn trước, theo bảng trên, trừ khi đi kèm tên như `password=`. Đứng riêng thì quy tắc cũ cũng đã để lọt hầu hết.
+- Khoá dài của các dịch vụ vẫn bị chặn: lượt duyệt độc lập thử hơn mười loại, phần lớn lọt 0%, cao nhất là Hugging Face 1,5% (đo trước khi siết).
+- Skill vẫn có thể bị loại nếu chứa biểu thức chính quy, mã commit trong chuỗi code, link có mã định danh, tên có hai cụm số (`e2e4x`, `ed25519`) hoặc tên viết tắt dày đặc.
 
 ## Nơi phải dùng chung quy tắc
 
@@ -56,7 +60,7 @@ Số dòng bị che nhầm giảm từ 16,4% còn 0,5% (`src`), từ 21,1% còn 
 |---|---|
 | Lưu skill từ review và do agent gửi (`apply_skill_privacy_op`) | Dùng quy tắc mới |
 | Kiểm khi thăng hạng skill (`privacy_filter_check`) | Dùng quy tắc mới, nếu không skill lưu được sẽ không thăng hạng được |
-| Quét dữ liệu đã lưu của doctor (`KernelPrivacyScanner`) | Dùng quy tắc mới, nếu không doctor báo rò rỉ với skill hợp lệ. Doctor không biết blob nào là skill, nên phần báo cáo này nới cho mọi blob và log |
+| Quét dữ liệu đã lưu của doctor (`scan_stored_bytes`) | Dùng quy tắc mới, nếu không doctor báo rò rỉ với skill hợp lệ. Doctor không biết blob nào là skill, nên phần báo cáo này nới cho mọi blob và log. Chữ doctor in ra vẫn theo quy tắc cũ |
 | Sự kiện phiên, bàn giao, dữ liệu gửi review | Không đổi |
 
 Quy tắc nằm ở một hàm duy nhất, bật bằng một trường mới trong `FilterPolicy`, mặc định tắt. Không thêm bảng hay trạng thái lưu trữ. Khi loại skill, log ghi thêm tên trường bị loại (ví dụ `procedure`), không ghi nội dung.

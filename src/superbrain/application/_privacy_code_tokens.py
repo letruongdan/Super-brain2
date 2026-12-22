@@ -1,8 +1,9 @@
 """Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill text only).
 
 ``FilterPolicy.allow_code_tokens`` turns this on. It only lifts the entropy rule: known secret shapes, ``key=value``
-secrets, private blocks and blocked paths are redacted before this is asked. Accepted limit: a password made of plain
-words passes unless its name gives it away (``password=``).
+secrets, private blocks and blocked paths are redacted before this is asked. Accepted limit: short random strings and
+passwords made of plain words pass unless a name gives them away (``password=``); the measured rates are in
+``docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md``.
 """
 
 from __future__ import annotations
@@ -15,7 +16,8 @@ _VOWELS = frozenset("aeiouyAEIOUY")
 _MAX_NUMBER = 8
 _MAX_NUMBER_IN_NAME = 4
 _MAX_WORD = 15
-_VOWEL_WORD_MIN = 5
+_VOWEL_WORD_MIN = 4
+_WORDS_WITHOUT_VOWEL = frozenset({"ctrl", "grpc", "html", "http", "https", "httpx", "tmpl", "xhtml", "xmlns"})
 _MIN_MEAN_WORD = 3.5
 _SOLID_RUN_MIN = 4
 
@@ -32,7 +34,9 @@ def _is_name(run: str) -> bool:
     if len(words) > 1 and sum(map(len, words)) < _MIN_MEAN_WORD * len(words):
         return False
     return all(
-        len(word) <= _MAX_WORD and (len(word) < _VOWEL_WORD_MIN or not _VOWELS.isdisjoint(word)) for word in words
+        len(word) <= _MAX_WORD
+        and (len(word) < _VOWEL_WORD_MIN or not _VOWELS.isdisjoint(word) or word.lower() in _WORDS_WITHOUT_VOWEL)
+        for word in words
     )
 
 
