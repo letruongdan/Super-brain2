@@ -5,20 +5,22 @@ from __future__ import annotations
 import base64
 import logging
 import random
+import re
 import string
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from superbrain.application import _privacy_code_tokens
 from superbrain.application._privacy_canary import KernelPrivacyScanner
-from superbrain.application._privacy_code_tokens import is_code_token
+from superbrain.application._privacy_code_tokens import CredentialLines, is_code_token
 from superbrain.application._skill_promotion_eval import privacy_filter_check
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError
-from superbrain.core.kernel import FilterPolicy
+from superbrain.core.kernel import DEFAULT_SENSITIVE_KEYS, FilterPolicy
 from superbrain.domain.skills.model import SkillResourceInput, render_skill_md
 from superbrain.ports.doctor import DoctorScanLimits
 from superbrain.storage._doctor_probes import run_privacy_rescan
@@ -30,7 +32,7 @@ CODE = (
     "json.loads(Path('report.json').read_text(encoding='utf-8'))",
     "docs/superpowers/plans/2026-12-20-sp4-final-closure.md",
     "tests/integration/test_sp4_remed_d_m2.py::test_case_name_long",
-    "`print(json.dumps(report,indent=2,sort_keys=True))`",
+    "`print(json.dumps(report,indent=2,ensure_ascii=False))`",
     "write.report('/state/report/run/state';fd=1,os[0],cd=1,io=1,-1[0],re[0],z())",  # refused once its path is hidden
     "https://docs.python.org/3/library/hashlib.html",
     "Path('GUIDE.md').write(json_blob)",  # nearly every character differs: decided by the distinct-count shortcut
@@ -217,3 +219,114 @@ def test_every_refusal_names_its_field(caplog: pytest.LogCaptureFixture, text: s
     with caplog.at_level(logging.WARNING), pytest.raises(BrainError, match="privacy filter rejected"):
         _save(text)
     assert caplog.messages == ["privacy filter rejected skill fields: procedure"]
+
+
+_WORDS = "correct horse battery staple river stone happy garden silver monkey planet window".split()
+PLAIN_SECRETS: tuple[Callable[[random.Random], str], ...] = (
+    lambda r: "-".join(r.choice(_WORDS) for _ in range(5)),
+    lambda r: r.choice(_WORDS).title() + r.choice(_WORDS).title() + _pick(r, string.digits, 4),
+    lambda r: _pick(r, string.ascii_lowercase, 15),
+    lambda r: "-".join(_pick(r, string.ascii_lowercase, 4) for _ in range(4)),
+)
+NAMED_SECRET_LINES = (
+    "export DB_PASSWORD={}",
+    "MYSQL_ROOT_PASSWORD={}",
+    "SECRET_KEY={}",
+    "GITHUB_TOKEN={}",
+    'os.environ["DB_PASSWORD"]="{}"',
+    'os.getenv("DB_PASSWORD","{}")',
+    'connect(token="{}",check=True)',
+    'dbPassword="{}"',
+    'settings.password.value="{}"',
+    'DB_PASSWORD = "service/{}"',
+    "db_password: service/account/{}",
+    "--db-password service/account/{}",
+    "The password is service/account/{} here",
+    "DB_PASS=service/{}",
+    'env["DB_PASS"] = "service/account/{}"',
+    'dbPass = "service/account/{}"',
+    'login(user="bob",passcode="{}")',
+    "API_KEYS=service/{}",
+    "api_keys: service/account/{}",
+    "GITHUB_TOKENS=service/{}",
+    "MYTOKEN=service/{}",
+    "S3_ACCESS_KEY=service/{}",
+    "CREDS=service/{}",
+    "DB_PASS_PROD=service/{}",
+    "DB_PASS1=service/{}",
+    "SSHPASS=service/{}",
+    "--pass service/account/{}",
+    'getenv("DB_PASS","service/{}")',
+    "SLACK_TOKEN=count/{}",
+    "m\u1eadt kh\u1ea9u: service/account/{}",
+    "Ma\u0323\u0302t kha\u0302\u0309u: service/account/{}",
+)
+
+
+@pytest.mark.parametrize("prefix", ("", "é "))
+@pytest.mark.parametrize("line", NAMED_SECRET_LINES)
+def test_a_line_that_names_a_credential_keeps_the_strict_rule(line: str, prefix: str) -> None:
+    rnd = random.Random(20261222)
+    values = [make(rnd) for make in PLAIN_SECRETS for _ in range(25)]
+    texts: list[str] = [f"Run {CODE[0]}\n{prefix}{line.format(value)}\nthen {CODE[3]}" for value in values]
+    strict = PrivacyFilter().apply(list(texts), FilterPolicy()).value
+    skill = PrivacyFilter().apply(list(texts), FilterPolicy(allow_code_tokens=True)).value
+    assert isinstance(strict, list) and isinstance(skill, list)
+    named = [str(text).split("\n")[1] for text in strict]
+    assert sum("[redacted]" in text for text in named) >= len(values) // 4  # the strict rule has work to do here
+    for text, before, after in zip(texts, named, skill, strict=True):
+        first, _, last = text.split("\n")
+        assert after == f"{first}\n{before}\n{last}"  # strict on that line only
+
+
+def test_a_named_secret_is_refused_by_every_skill_check() -> None:
+    text = "1. Run it.\nexport DB_PASSWORD=RiverStone2026Garden"
+    with pytest.raises(BrainError, match="privacy filter rejected"):
+        _save(text)
+    with pytest.raises(BrainError, match="privacy filter rejected"):
+        _save(resource=text)
+    assert privacy_filter_check(PrivacyFilter(), {"resources": {"SKILL.md": text}}, {}) != (0, 0)
+    assert KernelPrivacyScanner().scan_stored_bytes(text.encode()) != ()
+
+
+@pytest.mark.parametrize("newline", ("\n", "\r\n", "\r"))
+@pytest.mark.parametrize("prefix", ("", "é "))
+def test_the_same_token_is_judged_by_the_line_it_is_on(prefix: str, newline: str) -> None:
+    token = "client.connect('RiverStone2026Garden')"
+    policy = FilterPolicy(allow_code_tokens=True)
+    plain, named = f"{prefix}run {token} now", f"{prefix}password for {token} now"
+    hidden = named.replace(token, "[redacted]")
+    for lines in ([plain, named, plain], [named, plain, named], [named, named, plain, plain]):
+        out = PrivacyFilter().apply(newline.join(lines), policy)
+        assert out.value == newline.join(hidden if line == named else line for line in lines)
+
+
+@pytest.mark.parametrize("name", sorted(DEFAULT_SENSITIVE_KEYS))
+def test_every_name_the_filter_treats_as_sensitive_marks_its_line(name: str) -> None:
+    for text in (name, name.upper(), f"my{name}s"):
+        assert CredentialLines(f"{text} x").named_at(len(text) + 1)
+
+
+@pytest.mark.parametrize("line", ("All tests passed: {}", "json.dumps(report, sort_keys=True); {}"))
+def test_a_name_inside_an_ordinary_word_also_keeps_the_strict_rule(line: str) -> None:
+    # accepted cost of the plain list; the measured share is in the design document
+    with pytest.raises(BrainError, match="privacy filter rejected"):
+        _save(line.format("documents/reports/monthly/summary-table.md"))
+    _save(line.format("the report"))
+
+
+def test_one_very_long_line_is_scanned_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    spans: list[tuple[int, int]] = []
+
+    class Counting:
+        def search(self, text: str, start: int, end: int) -> bool | None:
+            spans.append((start, end))
+            return "password" in text[start:end] or None
+
+    monkeypatch.setattr(_privacy_code_tokens, "_CREDENTIAL_NAME", Counting())
+    plain, named = "docs/plans/notes.md " * 5000, "password docs/plans/notes.md " * 5000
+    text = f"{plain}\n{named}"
+    lines = CredentialLines(text)
+    starts = [m.start() for m in re.finditer("docs", text)]
+    assert [lines.named_at(start) for start in starts] == [False] * 5000 + [True] * 5000
+    assert spans == [(0, len(plain)), (len(plain) + 1, len(text))]

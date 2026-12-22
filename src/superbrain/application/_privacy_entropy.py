@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from superbrain.application import privacy as _m
-from superbrain.application._privacy_code_tokens import is_code_token
+from superbrain.application._privacy_code_tokens import CredentialLines, is_code_token
 from superbrain.application._privacy_rules import (
     _BENIGN_CONTAINING_WORDS,
     _BENIGN_NEXT_WORDS,
@@ -31,7 +31,7 @@ def _entropy(self: _m._Run, text: str) -> str:
     is_structural = _is_structural_id
     edge = _ENTROPY_EDGE
     redacted_sentinel = REDACTED
-    allow_code = self.policy.allow_code_tokens
+    lines = CredentialLines(masked) if self.policy.allow_code_tokens else None
 
     if masked.isascii():
         mb = masked.encode("ascii")
@@ -65,7 +65,9 @@ def _entropy(self: _m._Run, text: str) -> str:
                     cached = verdict_get(token_b)
                     if cached is not None:
                         self._verdict_hits += 1
-                        if cached:
+                        if cached and not (
+                            lines is not None and is_code_token(token_b.decode("ascii")) and not lines.named_at(idx)
+                        ):
                             append(text[cursor:idx])
                             append(redacted_sentinel)
                             cursor = search_pos
@@ -86,12 +88,10 @@ def _entropy(self: _m._Run, text: str) -> str:
                         verdict_b[token_b] = False
                     continue
                 if total <= 256 and distinct >= min_u_table[total]:
-                    if allow_code and is_code_token(token_b.decode("ascii")):
-                        if use_verdict and s_len(verdict_b) < 512:
-                            verdict_b[token_b] = False
-                        continue
                     if use_verdict and s_len(verdict_b) < 512:
                         verdict_b[token_b] = True
+                    if lines is not None and is_code_token(token_b.decode("ascii")) and not lines.named_at(idx):
+                        continue
                     append(text[cursor:idx])
                     append(redacted_sentinel)
                     cursor = search_pos
@@ -112,11 +112,11 @@ def _entropy(self: _m._Run, text: str) -> str:
                     redact_token = True
                 else:
                     redact_token = shannon_from_counts(counts_b, total) >= min_bits
-                if redact_token and allow_code and is_code_token(token_b.decode("ascii")):
-                    redact_token = False
                 if use_verdict and s_len(verdict_b) < 512:
                     verdict_b[token_b] = redact_token
-                if redact_token:
+                if redact_token and not (
+                    lines is not None and is_code_token(token_b.decode("ascii")) and not lines.named_at(idx)
+                ):
                     append(text[cursor:idx])
                     append(redacted_sentinel)
                     cursor = search_pos
@@ -140,7 +140,9 @@ def _entropy(self: _m._Run, text: str) -> str:
             if is_structural(clean):
                 continue
         distinct = len(set(token))
-        if distinct < min_distinct or (allow_code and is_code_token(token)):
+        if distinct < min_distinct:
+            continue
+        if lines is not None and is_code_token(token) and not lines.named_at(match.start()):
             continue
         if total <= 256 and distinct >= min_u_table[total]:
             start, end = match.span()
