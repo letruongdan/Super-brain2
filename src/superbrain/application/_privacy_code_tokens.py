@@ -1,14 +1,16 @@
 """Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill text only).
 
 ``FilterPolicy.allow_code_tokens`` turns this on. It only lifts the entropy rule: known secret shapes, ``key=value``
-secrets, private blocks and blocked paths are redacted before this is asked. Accepted limit: short random strings and
-passwords made of plain words pass unless a name gives them away (``password=``); the measured rates are in
+secrets, private blocks and blocked paths are redacted before this is asked, and a line that names a credential
+(``DB_PASSWORD``, ``token``) keeps the strict rule. Accepted limit: short random strings and passwords made of plain
+words pass on a line that does not name them; the measured rates are in
 ``docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md``.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 _RUN = re.compile(r"[A-Za-z0-9]+")
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
@@ -20,6 +22,8 @@ _VOWEL_WORD_MIN = 4
 _WORDS_WITHOUT_VOWEL = frozenset({"ctrl", "grpc", "html", "http", "https", "httpx", "tmpl", "xhtml", "xmlns"})
 _MIN_MEAN_WORD = 3.5
 _SOLID_RUN_MIN = 4
+# ``pass`` is an everyday word ("tests pass"), so unlike the policy's sensitive names it counts only before a value.
+_ASSIGNED_PASS = re.compile(r"(?:(?<![A-Za-z])(?i:pass)|(?<=[a-z0-9])Pass)(?i:code)?[\"'\])]{0,4}[ \t]{0,16}[=:]")
 
 
 def _is_name(run: str) -> bool:
@@ -51,3 +55,22 @@ def is_code_token(token: str) -> bool:
         if len(run) >= _SOLID_RUN_MIN and not run.isdigit():
             solid += len(run)
     return solid > 0 and 2 * solid >= total
+
+
+class CredentialLines:
+    """Whether a position in ``text`` is on a line that names a credential; ask in increasing order of position."""
+
+    def __init__(self, text: str, sensitive: Callable[[str], bool]) -> None:
+        self._text = text.replace("\r", "\n")
+        self._sensitive = sensitive
+        self._end = -1
+        self._named = False
+
+    def named_at(self, position: int) -> bool:
+        if position > self._end:
+            start = max(self._text.rfind("\n", self._end + 1, position), self._end) + 1
+            end = self._text.find("\n", position)
+            self._end = end if end >= 0 else len(self._text)
+            line = self._text[start : self._end]
+            self._named = _ASSIGNED_PASS.search(line) is not None or self._sensitive(line)
+        return self._named

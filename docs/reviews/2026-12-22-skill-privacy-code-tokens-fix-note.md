@@ -1,7 +1,7 @@
 # Ghi chú sửa lỗi: bộ lọc bí mật loại skill chứa code thường
 
 Thiết kế đã được chủ dự án duyệt: `docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md`.
-Trạng thái: đã ghép (`5f372f2e`); O9 đạt 7/7 và M2 đạt cả 5 tiêu chí trên commit đó. Lượt duyệt cuối tìm thấy một lỗi chặn (mục 5), đang chờ chủ dự án quyết định.
+Trạng thái: đã ghép (`5f372f2e`); O9 đạt 7/7 và M2 đạt cả 5 tiêu chí trên commit đó. Lượt duyệt cuối tìm thấy một lỗi chặn; chủ dự án chọn cách sửa ở mục 5. O9 và M2 phải chạy lại trên commit có bản sửa.
 
 **Lỗi.** Lượt M2 thật trên `4e7f6c85` trượt tiêu chí 5 với `discarded / privacy_filter_rejected`. Quy tắc entropy che code và đường dẫn thường, và chỉ một chỗ bị che là cả skill bị loại. Nội dung skill không được lưu, nên đây là nguyên nhân có khả năng nhất. Khi thêm một câu lệnh Python thường vào skill của host giả, M2 giả trượt với đúng thông báo đó trên bộ lọc cũ và đạt trên bộ lọc mới.
 
@@ -20,7 +20,7 @@ Một phép kiểm chỉ được loại nội dung khi có dấu hiệu của b
 | Hai đường quét entropy (ASCII nhanh và đường dự phòng) | Cả hai dùng `is_code_token`; có test cho từng đường |
 | Sự kiện phiên (`privacy_gate`), bàn giao (`_handoff_prepare`), lineage, tên trường, ID có cấu trúc | Không đổi: trường mới mặc định tắt, có test giữ hành vi cũ |
 | Mẫu cố định, `key=value`, header đăng nhập, URL có mật khẩu, `<private>`, PEM, đường dẫn cấm | Không đổi: chạy trước quy tắc entropy; có test khi chúng nằm trong code |
-| Kiểm "review nhận đủ sự kiện" của M2 khi sự kiện bị che một phần | **Chưa được M2 kiểm.** Bản đầu của ghi chú này nói lệnh `sed` trong sự kiện giả bị bộ lọc phiên che; điều đó sai. Kịch bản M2 ghi sự kiện thẳng vào kho (`rehearse_m2.py`), không đi qua `CapturePrivacyGate`. Người duyệt cuối đã chạy thử M2 giả với bộ lọc này: sự kiện bị che vẫn tới review và vẫn được tính. Chú thích sai còn trong `_m2_killed_session.py`, sửa ở lần đổi script kế tiếp (C8) |
+| Kiểm "review nhận đủ sự kiện" của M2 khi sự kiện bị che một phần | **Chưa được M2 kiểm.** Bản đầu của ghi chú này nói lệnh `sed` trong sự kiện giả bị bộ lọc phiên che; điều đó sai. Kịch bản M2 ghi sự kiện thẳng vào kho (`rehearse_m2.py`), không đi qua `CapturePrivacyGate`. Người duyệt cuối đã chạy thử M2 giả với bộ lọc này: sự kiện bị che vẫn tới review và vẫn được tính. Chú thích sai trong `_m2_killed_session.py` đã sửa; phần chưa kiểm là C8 |
 
 **Bảo vệ bị nới.** Bí mật ngắn hoặc ghép từ các từ thường dễ lọt hơn khi nằm trong code; tỉ lệ từng loại nằm trong bảng của thiết kế. Chủ dự án đã chấp nhận trong thiết kế. Người cố tình giấu bí mật nằm ngoài phạm vi: chỉ cần thêm khoảng trắng là qua được quy tắc cũ.
 
@@ -56,23 +56,42 @@ Trường mới `allow_code_tokens` là một lựa chọn trong policy, không 
 
 Đếm vòng: `bộ lọc bí mật cho skill / lens 4 và 10: round 2 (area total: 2)`. Lần tới có lỗi mới của chính quy tắc này thì dừng hẳn và hỏi chủ dự án.
 
-## 5. Lượt duyệt cuối trên `5f372f2e`
+## 5. Lượt duyệt cuối trên `5f372f2e`: bí mật đứng sau tên nhạy cảm
 
-`bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. **Dừng vá, chờ chủ dự án chọn.**
+`bộ lọc bí mật cho skill / lens 4: round 3 (area total: 3)`. Đã dừng và đưa chủ dự án ba hướng: sửa theo tên biến, chấp nhận rủi ro, bỏ phần nới. Chủ dự án chọn **sửa theo tên biến** (thẻ trả lời 18:36 giờ Việt Nam). Có lỗi mới nữa ở vùng này thì lại dừng và hỏi.
 
-**Lỗi.** Bí mật ghép từ các từ thường đứng sau một tên nhạy cảm vẫn lọt khi tên đó không nằm đúng trong danh sách của mẫu `key=value`. Ví dụ `DB_PASSWORD=RiverStone2026Garden` trước đây bị chặn, nay được lưu. Thiết kế viết rằng tên như `password=` vẫn bảo vệ, nên tài liệu nói quá mức thật.
+**Lỗi.** `DB_PASSWORD=RiverStone2026Garden` trước khi nới thì bị chặn, sau khi nới thì được lưu. Mẫu `key=value` cần ranh giới từ ngay trước tên, mà `_` được tính là chữ. Lỗ hổng của mẫu có từ trước, quy tắc entropy từng che nó.
 
-**Nguyên nhân.** Mẫu `key=value` cần ranh giới từ ngay trước tên, mà `_` được tính là chữ. Lỗ hổng này có từ trước, và quy tắc entropy từng che nó.
+**Sửa.** Phần nới không áp dụng cho dòng nhắc tới tên nhạy cảm. Tên được nhận bằng `_sensitive_key` có sẵn, nên không có danh sách thứ hai; riêng `pass` và `passcode` có một mẫu nhỏ. Đã đo ba cách và chọn cách không phải đọc cú pháp gán: ít mã nhất, và phủ cả `getenv("DB_PASSWORD","...")`, YAML, tham số dòng lệnh.
 
-**Các hướng đưa cho chủ dự án.** (1) Token có gán giá trị cho tên nhạy cảm thì giữ quy tắc cũ, dùng lại `_sensitive_key`. (2) Chấp nhận rủi ro và sửa tài liệu. (3) Bỏ phần nới.
+**Invariant.** Trên một dòng nhắc tới tên của thông tin đăng nhập, bộ lọc skill không được cho qua thứ mà quy tắc cũ chặn.
 
-Bản thử của hướng 1, 150 mẫu mỗi ô, chưa nằm trong mã:
+**Sibling sweep.**
 
-| Dạng | Tỉ lệ lọt hiện nay | Với hướng 1 |
-|---|---|---|
-| `DB_PASSWORD=`, `SECRET_KEY=`, `GITHUB_TOKEN=`, `environ["DB_PASSWORD"]=`, `token="…"` với 5 từ thường | 100% | 0–4% |
-| `dbPassword="…"` với 5 từ thường | 100% | 31% |
-| `passcode="…"`, và `db_password: …` có khoảng trắng trước giá trị | 98–100% | không đổi |
-| Đoạn 12 dòng bị chặn nhầm trong `src` / `scripts` / `docs` | 2,7 / 7,1 / 12,1% | 2,8 / 7,2 / 12,2% |
+| Nơi | Kết quả |
+|---|---|
+| Bốn chỗ hỏi `is_code_token` (kết quả đã nhớ, đường tắt theo số ký tự, tính entropy đầy đủ, đường dự phòng) | Sửa cả bốn; phá từng chỗ thì test đỏ |
+| Bộ nhớ kết quả theo token | Sửa: nay nhớ kết quả entropy, còn tên trên dòng được hỏi lại mỗi lần, vì cùng một token có thể nằm ở hai dòng khác loại |
+| Lưu skill, file kèm theo, thăng hạng, doctor quét blob và log | Dùng chung một hàm; có test cho cả bốn |
+| Dữ liệu ngoài skill | Không đổi: trường `allow_code_tokens` vẫn mặc định tắt |
+| Xuống dòng kiểu `\n`, `\r\n`, `\r` | Có test |
+| Mẫu `key=value` dùng chung cho mọi dữ liệu | Không đổi. Mẫu này vẫn không nhận `DB_PASSWORD=` ngắn; quy tắc cũ cũng vậy |
+| Tên và giá trị khác dòng, tên lạ, số chia nhóm | Không sửa, đã ghi vào phần rủi ro của thiết kế |
 
-**Lỗi nhỏ đi kèm.** Số ghép theo nhóm (số thẻ, số điện thoại) trong token dài cũng lọt mà bảng rủi ro chưa nêu.
+**Lens table.**
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 3. Crash, restore, bản cũ | not applicable: không đổi dữ liệu lưu; skill đã lưu không bị kiểm lại khi đọc |
+| 4. Mọi đường tới invariant | fixed here: xem bảng trên |
+| 5. Đồng thời, thời gian | holds: mỗi dòng chỉ xét một lần, có test đếm số lần |
+| 6. Quyền | not applicable |
+| 7. Fail closed | holds: chỉ thu hẹp phần được cho qua |
+| 8. Dữ liệu gửi ra | holds: không thêm log |
+| 9. Thế giới bên ngoài | not applicable |
+| 10. Bằng chứng | fixed here: 17 dạng dòng, 100 giá trị mỗi dạng, so từng dòng với quy tắc cũ; 13 cách cố ý phá đều bị bắt sau khi thêm ca `env["DB_PASS"]` |
+| 11. Tài liệu | fixed here: thiết kế, docstring và ghi chú này; đính chính câu về sự kiện `sed` ở mục 2 |
+
+## 6. Bài 100 ms trên Ubuntu
+
+`test_tap_write_json_…` trượt ở 2 trong 3 lượt CI đầy đủ trên Ubuntu 3.11. Lời gọi thật mất 29–43 ms khi máy rảnh, 46–72 ms khi máy bận, so với hạn 100 ms. Hạn và độ trễ giả của phép tra cứu tăng cùng nhau, từ 100/120 ms lên 1/1,2 giây, nên bài vẫn đòi lời gọi xong trước khi tra cứu xong. Cố ý cho đường ghi phản hồi chờ tra cứu thì phần này vẫn đỏ.
