@@ -126,8 +126,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F13 | Thấp | Chỉ mở rộng capture theo báo cáo TokenEconomizer khi ma trận dữ liệu chứng minh thiếu trường | Sau SP6 A1 và SP7 | review TokenEconomizer ngày 2026-12-19 |
 | [ ] | F14 | Thấp | Đường "connect harness" hiện chỉ đủ cho buổi diễn tập M1, chưa phải tính năng cho người dùng cuối | Trước khi public | quyết định SP2-5 ngày 2026-11-29 |
 | [ ] | F15 | Cao | Hook không ghi `host_version`, nên sự kiện thật không bao giờ được gán `verified_host`. Chặn việc tự xác minh bài học sửa lỗi từ cặp đỏ → xanh. | Chủ dự án chọn cách gán trước bước 4 của SP5 | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
-| [ ] | F16 | Vừa | Bộ lọc riêng tư không che mật khẩu ngắn viết cách bằng dấu trắng (`--password abc`) trong lệnh và trong đầu ra. Có từ trước SP5; `PostToolUseFailure` thêm một nơi văn bản này đi vào kho. | Chủ dự án quyết trước khi bật capture ở repo có bí mật | [duyệt SP5 bước 1, F10](reviews/2026-12-23-sp5-step1-codex-review-fix-note.md) |
-| [ ] | F17 | Thấp | Sự kiện bị bộ lọc riêng tư từ chối (ví dụ một chuỗi dài hơn 64 KiB) chỉ để lại log tĩnh, không có CaptureGap. Có từ trước SP5. | Sửa cùng lần đụng tới `run_hook` tiếp theo | [duyệt SP5 bước 1, F10](reviews/2026-12-23-sp5-step1-codex-review-fix-note.md) |
+| [ ] | F16 | Cao | Bộ lọc riêng tư không che mật khẩu ngắn truyền qua tham số lệnh (`--password abc`) trong lệnh và trong đầu ra. Có từ trước SP5; `PostToolUseFailure` thêm một nơi văn bản này đi vào kho. | Chủ dự án chọn ngày 2026-12-23: sửa ở PR riêng, ghép trước PR 14 | [duyệt SP5 bước 1, vòng 2](reviews/2026-12-23-sp5-step1-codex-review-r2-fix-note.md) |
+| [ ] | F17 | Thấp | Thông báo lớn hơn trần một bản ghi capture (khoảng 1 MiB) bị từ chối trước khi có slot, nên chỉ để lại log tĩnh, không có CaptureGap. Có từ trước SP5. | Sửa cùng lần đụng tới `prepare_native_hook` tiếp theo | [duyệt SP5 bước 1, vòng 2](reviews/2026-12-23-sp5-step1-codex-review-r2-fix-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

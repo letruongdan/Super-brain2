@@ -458,7 +458,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/core/test_json_nesting_depth.py": (300, 24, 0, 0),
     "tests/core/test_t8_closure_normalize.py": (100, 12, 0, 0),
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
-    "tests/domain/test_command_proof.py": (300, 81, 0, 0),
+    "tests/domain/test_command_proof.py": (300, 107, 0, 0),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
@@ -474,7 +474,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_doctor_fix.py": (134900, 16, 0, 0),
     "tests/integration/test_doctor_jobs.py": (21600, 7, 0, 0),
     "tests/integration/test_doctor_sp2_probes.py": (19600, 6, 4900, 1),
-    "tests/integration/test_failed_command_capture.py": (8000, 6, 0, 0),
+    "tests/integration/test_failed_command_capture.py": (8000, 11, 0, 0),
     "tests/integration/test_handoff_lifecycle_and_takeover.py": (19600, 17, 0, 0),
     "tests/integration/test_hook_deadline_gap.py": (0, 0, 5900, 5),
     "tests/integration/test_i2_close_01_canonical_compat.py": (5500, 14, 0, 0),

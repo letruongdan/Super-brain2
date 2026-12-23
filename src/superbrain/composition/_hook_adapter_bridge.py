@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -92,6 +92,8 @@ class PreparedNativeHook:
     fallback_recorded_at: str
     skip_code: str | None
     build_record: Callable[[int, str, str], CaptureEventRecord | ProducerCaptureGap] | None
+    observations: Mapping[str, JsonValue] = field(default_factory=dict)
+    """Derived ``source_metadata`` entries, kept apart because the event must be captured with or without them."""
 
 
 def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None) -> str | None:
@@ -202,28 +204,28 @@ def _compute_dedup_key(
 
 
 def _observations(
-    parsed: Mapping[str, Any], event_name: str | None, *, harness_id: str, checkout_root: Path, session_ref: str | None
+    payload: object, event_name: str | None, *, cwd: object, harness_id: str, checkout_root: Path,
+    session_ref: str | None,
 ) -> dict[str, JsonValue]:
-    """Command and edit observations of one notification.
+    """Command and edit observations of one notification, from the payload that is stored.
 
     Only text the notification carries is used, and paths are compared as text: a value read from the disk could
-    differ on a retry, and the outbox would then refuse the retry of a reserved slot.
+    differ on a retry. Without a session there is no edit observation, since nothing could tie it to a command.
     """
-
-    def _path(raw: object) -> str | None:
-        return os.path.normcase(os.path.normpath(raw)) if isinstance(raw, str) and os.path.isabs(raw) else None
-
+    if not isinstance(payload, Mapping):
+        return {}
     found: dict[str, JsonValue] = {}
-    cwd = _path(parsed.get("cwd"))
     command = observe_command(
-        harness_id, event_name, parsed, session_ref=session_ref,
-        cwd_digest=None if cwd is None else digest_bytes(cwd.encode("utf-8", "surrogatepass")),
+        harness_id, event_name, payload, session_ref=session_ref,
+        cwd_digest=digest_bytes(cwd.encode("utf-8", "surrogatepass")) if isinstance(cwd, str) and cwd else None,
     )
     if command is not None:
         found[COMMAND_OBSERVATION_KEY] = command
-    edited, root = _path(edited_path(harness_id, event_name, parsed)), _path(os.fspath(checkout_root))
-    if edited is not None and root is not None and edited.startswith(root.rstrip(os.sep) + os.sep):
-        found[SOURCE_EDIT_KEY] = {"version": OBSERVATION_VERSION}
+    path = edited_path(harness_id, event_name, payload)
+    if session_ref is not None and path is not None and os.path.isabs(path) and path.isprintable():
+        root = os.path.normcase(os.path.normpath(checkout_root)).rstrip(os.sep) + os.sep
+        if os.path.normcase(os.path.normpath(path)).startswith(root):
+            found[SOURCE_EDIT_KEY] = {"version": OBSERVATION_VERSION}
     return found
 
 
@@ -341,9 +343,6 @@ def prepare_native_hook(
         explicit_event_id=explicit_ev_id,
     )
 
-    observed = _observations(parsed, raw_ev_name, harness_id=harness_id, checkout_root=resolved_checkout,
-                             session_ref=None if eff_raw_sid is None else session_ref)
-
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)
         candidate["sequence"] = seq_val
@@ -354,8 +353,6 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         if adapted.status is not AdapterCaptureStatus.OK or adapted.record is None:
             raise BrainError(ErrorCode.INVALID_INPUT, adapted.reason or adapted.status.value)
-        if observed and isinstance(adapted.record, CaptureEventRecord):
-            return replace(adapted.record, source_metadata={**adapted.record.source_metadata, **observed})
         return adapted.record
 
     # Probe once synchronously for status errors (WORKSPACE_MISMATCH, unsupported_event, etc.) when seq unknown
@@ -389,6 +386,10 @@ def prepare_native_hook(
         fallback_recorded_at=recorded_at_default,
         skip_code=None,
         build_record=_build,
+        observations=_observations(
+            hook_base.get("payload"), raw_ev_name, cwd=parsed.get("cwd"), harness_id=harness_id,
+            checkout_root=resolved_checkout, session_ref=None if eff_raw_sid is None else session_ref,
+        ),
     )
 
 

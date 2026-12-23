@@ -40,7 +40,7 @@ class _Stream:
         observed = observe_command(harness, name, payload, session_ref=None if session is None else ref,
                                    cwd_digest=None if cwd is None else digest_bytes(cwd.encode()))
         meta: dict[str, Any] = {} if observed is None else {COMMAND_OBSERVATION_KEY: observed}
-        if edited_path(harness, name, payload) is not None:
+        if session is not None and edited_path(harness, name, payload) is not None:
             meta[SOURCE_EDIT_KEY] = {"version": 1}
         record = CaptureEventRecord(
             event_id=f"ev-{self.seq}", producer_stream="hook-1", sequence=self.seq, harness_id=harness,
@@ -70,12 +70,12 @@ class _Stream:
         self.add(name, {"tool_name": tool, "tool_use_id": "toolu_edit", "tool_input": {"file_path": "/r/calc.py"}},
                  **kw)
 
-    def tamper(self, index: int, **fields: Any) -> None:
+    def tamper(self, index: int, *, key: str = COMMAND_OBSERVATION_KEY, drop: str = "", **fields: Any) -> None:
         """Change stored observation fields, as an older or damaged record could hold them."""
         record = self.events[index].record
-        observed = {**record.source_metadata[COMMAND_OBSERVATION_KEY], **fields}  # type: ignore[dict-item]
-        self.events[index] = replace(
-            self.events[index], record=replace(record, source_metadata={COMMAND_OBSERVATION_KEY: observed}))
+        observed = {**record.source_metadata[key], **fields}  # type: ignore[dict-item]
+        observed.pop(drop, None)
+        self.events[index] = replace(self.events[index], record=replace(record, source_metadata={key: observed}))
 
 
 def _pairs(stream: _Stream) -> int:
@@ -127,6 +127,8 @@ def test_an_unverified_host_is_reported_on_the_pair(unverified: str) -> None:
         pytest.param(_RED, {"tool_response": "check ok"}, id="response-not-an-object"),
         pytest.param(_RED, {"tool_response": {"stdout": "ok"}}, id="response-without-interrupted"),
         pytest.param(_RED, {"tool_response": {"interrupted": False}}, id="response-missing-fields"),
+        pytest.param(_RED, {"tool_response": {**_OK, "stdout": None}}, id="response-wrong-type"),
+        pytest.param(_RED, {"tool_response": {**_OK, "isImage": 42}}, id="response-wrong-flag"),
         pytest.param(_RED, {}, id="no-response"),
     ],
 )
@@ -162,6 +164,14 @@ def _edit_during_the_check(s: _Stream) -> None:
     call = s.start()
     s.edit(session="s2")
     s.finish(call, _GREEN)
+
+
+def _edit_during_the_failed_check(s: _Stream) -> None:
+    call = s.start()
+    s.edit()
+    s.finish(call, _RED)
+    s.edit()
+    s.run(_GREEN)
 
 
 def _between(s: _Stream, green: dict[str, Any] | None = None, **kw: Any) -> None:
@@ -313,23 +323,85 @@ def _pass_with_an_exit_code(s: _Stream) -> None:
     s.tamper(4, exit_code=1)
 
 
+def _edit_without_a_session(s: _Stream) -> None:
+    s.run(_RED, session="anonymous")
+    s.edit(session=None)
+    s.run(_GREEN, session="anonymous")
+
+
+def _run_around_the_pair(s: _Stream) -> None:
+    outer = s.start(call_id="toolu_outer")
+    _between(s)
+    s.finish(outer, _RED)
+
+
+def _late_result_without_a_start(s: _Stream) -> None:
+    _between(s)
+    s.finish({"tool_name": "Bash", "tool_use_id": "toolu_x", "tool_input": {"command": "python check.py"}}, _RED)
+
+
+def _one_call_id_for_both(s: _Stream) -> None:
+    s.run(_RED, call_id="toolu_same")
+    s.edit()
+    s.run(_GREEN, call_id="toolu_same")
+
+
+def _background_only_at_the_start(s: _Stream) -> None:
+    s.run(_RED)
+    s.edit()
+    call = s.start(extra_input={"run_in_background": True})
+    s.finish({**call, "tool_input": {"command": "python check.py"}}, _GREEN)
+
+
+def _background_flag_is_zero(s: _Stream) -> None:
+    _between(s, extra_input={"run_in_background": 0})
+
+
+def _missing_exit_code(s: _Stream) -> None:
+    _between(s)
+    s.tamper(4, drop="exit_code")
+
+
+def _empty_digests(s: _Stream) -> None:
+    _between(s)
+    for i in (0, 1):
+        s.tamper(i, call_digest="", cwd_digest="")
+
+
+def _unreadable_edit_during_the_check(s: _Stream) -> None:
+    s.run(_RED)
+    s.edit()
+    call = s.start()
+    s.edit()
+    s.finish(call, _GREEN)
+    s.tamper(4, key=SOURCE_EDIT_KEY, version=2)
+
+
+def _unreadable_edit_only(s: _Stream) -> None:
+    _between(s)
+    s.tamper(2, key=SOURCE_EDIT_KEY, version=2)
+
+
 @pytest.mark.parametrize(
     "build",
-    [_no_edit, _refused_edit, _edit_in_another_session, _edit_during_the_check, _other_command, _other_shell,
+    [_no_edit, _refused_edit, _edit_in_another_session, _edit_during_the_check, _edit_during_the_failed_check,
+     _other_command, _other_shell,
      _other_cwd, _unknown_cwd, _other_session, _no_session, _green_first, _unknown_between, _background_between,
      _denied_between, _call_without_id_between, _overlapping_run, _late_result_of_an_earlier_run,
      _results_of_other_calls, _results_without_a_start, _result_from_the_other_shell,
      _numeric_call_ids, _background, _capture_gap, _denied, _codex, _other_version,
-     _boolean_version, _pass_with_an_exit_code],
+     _boolean_version, _pass_with_an_exit_code, _edit_without_a_session, _run_around_the_pair,
+     _late_result_without_a_start, _one_call_id_for_both, _background_only_at_the_start, _background_flag_is_zero,
+     _missing_exit_code, _empty_digests, _unreadable_edit_during_the_check, _unreadable_edit_only],
     ids=lambda f: f.__name__.strip("_"),
 )
 def test_a_broken_link_between_the_two_runs_is_not_a_pair(build: Any) -> None:
     s = _Stream()
     build(s)
     assert _pairs(s) == 0
-    s.run(_RED)  # the same stream still yields a pair afterwards: the rejection was not for lack of input
-    s.edit()
-    s.run(_GREEN)
+    s.run(_RED, session="s9")  # the same stream still yields a pair: the rejection was not for lack of input
+    s.edit(session="s9")
+    s.run(_GREEN, session="s9")
     assert _pairs(s) == 1
 
 
@@ -337,8 +409,11 @@ def test_a_broken_link_between_the_two_runs_is_not_a_pair(build: Any) -> None:
     "command",
     ["python check.py | cat", "cd x && pytest", "pytest || true", "pytest; true", "pytest &", "pytest > out.txt",
      "pytest < in.txt", "pytest $(cat args)", "pytest `cat args`", "pytest\ntrue", "! pytest", " ", "",
-     f"pytest --key {REDACTED}", 'pytest -k "a|b"', "time ! pytest", "(pytest)", "@(pytest)", "Write-Output (pytest)",
-     "if pytest {}", "pytest $ARGS", "coproc pytest", "pytest \u2018a\u2019"],
+     f"pytest --key {REDACTED}", f'pytest --key "{REDACTED}"', 'pytest -k "a|b"', "time ! pytest",
+     "(pytest)", "@(pytest)", "Write-Output (pytest)",
+     "if pytest {}", "pytest $ARGS", "coproc pytest", "time coproc pytest", "python @args", "python check*.py",
+     "pytest ~", "-not 1", "CI=1 npm test", "bash -c pytest", "Write-Output pytest", "pytest 'a'", 'pytest "a',
+     "pytest \u2018a\u2019"],
 )
 def test_a_compound_or_redacted_command_is_never_evidence(command: str) -> None:
     assert not is_plain_command(command)
@@ -352,7 +427,7 @@ def test_a_compound_or_redacted_command_is_never_evidence(command: str) -> None:
 @pytest.mark.parametrize(
     "command",
     ["python check.py", 'pytest -k "not slow" "tests/a.py::test_b[1-x]"', r'.venv\Scripts\python.exe -m pytest',
-     "CI=1 npm test", "go test ./..."],
+     "/usr/bin/python3.14 check.py", "npm test", "go test ./...", "./gradlew test"],
 )
 def test_a_single_command_is_plain(command: str) -> None:
     assert is_plain_command(command)

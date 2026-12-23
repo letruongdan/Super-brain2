@@ -18,12 +18,13 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from superbrain.core._kernel_base import is_strict_int
+from superbrain.core._kernel_base import SHA256_DIGEST_RE, is_strict_int
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import StagedCaptureEvent
 
 COMMAND_OBSERVATION_KEY = "command_observation"
+_OBSERVATION_FIELDS = frozenset({"version", "phase", "outcome", "exit_code", "call_digest", "cwd_digest"})
 SOURCE_EDIT_KEY = "source_edit"
 OBSERVATION_VERSION = 1
 
@@ -36,28 +37,34 @@ _CHECK_FAILED_EXIT_CODE = 1
 _EXIT_CODE_RE = re.compile(r"Exit code (-?[0-9]{1,10})(?:\r?\n|\Z)")
 # A finished foreground command carries exactly these. A background task, a timeout or a reinterpreted exit code adds
 # a field, so any other set of fields means the outcome is unknown.
-_PLAIN_RESPONSE_KEYS = frozenset({"stdout", "stderr", "interrupted", "isImage", "noOutputExpected"})
-# The only characters a plain command may hold, inside quotes or not. None of them can pipe, list, redirect, negate,
-# group, substitute or expand in Bash or PowerShell, so the reported status is the command's own.
-_PLAIN_COMMAND_RE = re.compile(r"[\w \t./\\:=@%+,~^*?\[\]'\"-]+")
-_BACKGROUND_WORD_RE = re.compile(r"\s*coproc\b")
+_PLAIN_RESPONSE: dict[str, type] = {
+    "stdout": str, "stderr": str, "interrupted": bool, "isImage": bool, "noOutputExpected": bool
+}
+# Programs whose exit status states a check's result, by file name without directory, version or Windows extension.
+# Anything else, a shell keyword or builtin included, gives no evidence.
+_CHECK_PROGRAMS = frozenset(
+    "python py pytest uv tox nox ruff mypy node npm npx pnpm yarn bun deno jest vitest tsc eslint go cargo make ctest "
+    "dotnet mvn mvnw gradle gradlew bundle rake rspec phpunit".split()
+)
+_PROGRAM_RE = re.compile(r"(?:.*[/\\])?([a-z]+)[0-9.]*?(?:\.exe|\.cmd|\.bat)?")
+# Arguments: characters that neither Bash nor PowerShell expands, bare or between double quotes. No pipe, list,
+# redirection, negation, group, variable, glob, tilde or splat can be written with them.
+_ARGUMENT = r"(?:[\w./\\:=+,-]|\"[\w ./:=+,\[\]-]*\")+"
+_PLAIN_COMMAND_RE = re.compile(rf"([A-Za-z0-9_./\\:-]+)(?: +{_ARGUMENT})* *")
 _REDACTED = "[redacted]"  # the privacy filter's marker: two commands that differ only in a secret look the same
 
 
 def is_plain_command(command: object) -> bool:
-    """One simple command whose reported outcome is its own. Quoted operators are refused too, on purpose."""
-    return (
-        isinstance(command, str)
-        and bool(command.strip())
-        and _PLAIN_COMMAND_RE.fullmatch(command) is not None
-        and _BACKGROUND_WORD_RE.match(command) is None
-        and _REDACTED not in command
-    )
+    """One run of a known check program with literal arguments, so the reported outcome is that program's own."""
+    match = _PLAIN_COMMAND_RE.fullmatch(command) if isinstance(command, str) and _REDACTED not in command else None
+    program = None if match is None else _PROGRAM_RE.fullmatch(match.group(1).lower())
+    return program is not None and program.group(1) in _CHECK_PROGRAMS
 
 
 def _outcome(event_name: str, payload: Mapping[str, object], tool_input: Mapping[str, object]
              ) -> tuple[str, int | None]:
-    if tool_input.get("run_in_background") not in (None, False):
+    background = tool_input.get("run_in_background")
+    if background is not None and background is not False:
         return "unknown", None
     if event_name == "PostToolUseFailure":
         error = payload.get("error")
@@ -70,7 +77,8 @@ def _outcome(event_name: str, payload: Mapping[str, object], tool_input: Mapping
         event_name == "PostToolUse"
         and isinstance(response, Mapping)
         and response.get("interrupted") is False
-        and set(response) == _PLAIN_RESPONSE_KEYS
+        and set(response) == set(_PLAIN_RESPONSE)
+        and all(isinstance(response[key], kind) for key, kind in _PLAIN_RESPONSE.items())
     ):
         return "passed", None  # the host sends no exit code with a success
     return "unknown", None
@@ -111,7 +119,8 @@ def observe_command(
 
 
 def edited_path(harness_id: str, event_name: str | None, payload: Mapping[str, object]) -> str | None:
-    """The file a finished Edit or Write names, or ``None``. The host reports a refused edit as another event."""
+    """The path a finished Edit or Write names, or ``None``: text from the host, not a checked file. The host reports
+    a refused edit as another event."""
     tool_input = payload.get("tool_input")
     if (
         harness_id != _HARNESS_ID
@@ -126,12 +135,14 @@ def edited_path(harness_id: str, event_name: str | None, payload: Mapping[str, o
 
 @dataclass(frozen=True)
 class CommandRun:
-    """One finished command: two consecutive events of the same call."""
+    """One finished command whose outcome the host stated: two consecutive events of the same call."""
 
     before: StagedCaptureEvent
     after: StagedCaptureEvent
     outcome: str
     exit_code: int | None
+    call_digest: str
+    cwd_digest: str
 
 
 @dataclass(frozen=True)
@@ -170,53 +181,74 @@ def _shell_command(event: StagedCaptureEvent) -> str | None:
 
 def _run(before: StagedCaptureEvent, after: StagedCaptureEvent) -> CommandRun | None:
     b, a = _observation(before, COMMAND_OBSERVATION_KEY), _observation(after, COMMAND_OBSERVATION_KEY)
-    if b is None or a is None or (b.get("phase"), a.get("phase")) != ("before", "after"):
+    if b is None or a is None or set(b) != _OBSERVATION_FIELDS or set(a) != _OBSERVATION_FIELDS:
         return None
-    if before.record.payload.get("tool_name") != after.record.payload.get("tool_name"):
+    if (b["phase"], b["outcome"], b["exit_code"], a["phase"]) != ("before", "unknown", None, "after"):
         return None
-    if any(not isinstance(b.get(k), str) or b.get(k) != a.get(k) for k in ("call_digest", "cwd_digest")):
+    if any(before.record.payload.get(k) != after.record.payload.get(k) for k in ("tool_name", "tool_input")):
         return None
-    outcome, exit_code = a.get("outcome"), a.get("exit_code")
-    if outcome == "failed" and is_strict_int(exit_code) and exit_code == _CHECK_FAILED_EXIT_CODE:
-        return CommandRun(before, after, "failed", _CHECK_FAILED_EXIT_CODE)
+    call, cwd, outcome, exit_code = a["call_digest"], a["cwd_digest"], a["outcome"], a["exit_code"]
+    if (b["call_digest"], b["cwd_digest"]) != (call, cwd) or not (_is_digest(call) and _is_digest(cwd)):
+        return None
+    if outcome == "failed" and isinstance(exit_code, int) and is_strict_int(exit_code) and exit_code != 0:
+        return CommandRun(before, after, "failed", exit_code, str(call), str(cwd))
     if outcome == "passed" and exit_code is None:
-        return CommandRun(before, after, "passed", None)
-    return None
+        return CommandRun(before, after, "passed", None, str(call), str(cwd))
+    return None  # the host did not state how it ended, so it may still be running
 
 
-def _same_place(red: CommandRun, green: CommandRun) -> bool:
-    def _place(run: CommandRun) -> tuple[object, object]:
-        obs = _observation(run.before, COMMAND_OBSERVATION_KEY) or {}
-        return run.before.record.payload.get("tool_name"), obs.get("cwd_digest")
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and SHA256_DIGEST_RE.fullmatch(value) is not None
 
-    return _place(red) == _place(green)
+
+def _serial_runs(seen: Sequence[StagedCaptureEvent]) -> list[CommandRun]:
+    """The runs of one command from its first event on, while each start is directly followed by its own result.
+
+    The first event that breaks this (a denied, unfinished, background or overlapping run, or one that cannot be
+    read) ends the evidence for this command: that run may still be going on, so nothing after it stands alone. A
+    result without its start also discards the runs before it, because it may have overlapped them.
+    """
+    runs: list[CommandRun] = []
+    for i in range(0, len(seen), 2):
+        run = _run(seen[i], seen[i + 1]) if i + 1 < len(seen) else None
+        if run is None or any(run.call_digest == earlier.call_digest for earlier in runs):
+            started = _observation(seen[i], COMMAND_OBSERVATION_KEY)
+            return runs if started is not None and started.get("phase") == "before" else []
+        runs.append(run)
+    return runs
 
 
 def _segment_pairs(events: Sequence[StagedCaptureEvent]) -> Iterable[RedGreenPair]:
-    """Pairs in a stretch without a missing sequence number.
-
-    A pair is four consecutive events of one command in one session. Any other event of that command between them,
-    whatever it reports, means another run came in between or overlapped, and there is no pair.
-    """
-    edits = [ev for ev in events if _observation(ev, SOURCE_EDIT_KEY) is not None]
+    """Pairs in a stretch without a missing sequence number."""
+    edits = [ev for ev in events if ev.record.payload.get("tool_name") in _EDIT_TOOLS]
     checks: dict[tuple[str, str], list[StagedCaptureEvent]] = {}
     for event in events:
         command = _shell_command(event)
         if command is not None and event.record.session_ref is not None:
             checks.setdefault((event.record.session_ref, command), []).append(event)
     for (session, _), seen in checks.items():
-        for i in range(len(seen) - 3):
-            red, green = _run(seen[i], seen[i + 1]), _run(seen[i + 2], seen[i + 3])
-            if red is None or green is None or (red.outcome, green.outcome) != ("failed", "passed"):
+        runs = _serial_runs(seen)
+        for red, green in zip(runs, runs[1:], strict=False):
+            if (red.outcome, red.exit_code, green.outcome) != ("failed", _CHECK_FAILED_EXIT_CODE, "passed"):
                 continue
-            first, failed, started, last = (ev.record.sequence for ev in seen[i : i + 4])
-            near = [ev for ev in edits if first < ev.record.sequence < last]
-            between = tuple(ev for ev in near if failed < ev.record.sequence < started)
-            if len(between) != len(near):
-                continue  # a file changed while the check ran: which version it saw is unknown
-            own = tuple(ev for ev in between if ev.record.session_ref == session)
-            if own and _same_place(red, green):
-                yield RedGreenPair(red=red, edits=own, green=green)
+            if red.cwd_digest != green.cwd_digest or red.before.record.payload.get(
+                "tool_name"
+            ) != green.before.record.payload.get("tool_name"):
+                continue
+            if any(_within(ev, red.before, red.after) or _within(ev, green.before, green.after) for ev in edits):
+                continue  # a file may have changed while the check ran: which version it saw is unknown
+            between = tuple(
+                ev for ev in edits
+                if _within(ev, red.after, green.before)
+                and ev.record.session_ref == session
+                and _observation(ev, SOURCE_EDIT_KEY) is not None
+            )
+            if between:
+                yield RedGreenPair(red=red, edits=between, green=green)
+
+
+def _within(event: StagedCaptureEvent, start: StagedCaptureEvent, end: StagedCaptureEvent) -> bool:
+    return start.record.sequence < event.record.sequence < end.record.sequence
 
 
 def find_red_green_pairs(events: Iterable[StagedCaptureEvent]) -> tuple[RedGreenPair, ...]:

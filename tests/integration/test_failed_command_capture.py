@@ -13,10 +13,11 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
 from superbrain.application._privacy_rules import REDACTED
+from superbrain.composition import _hook_adapter_bridge
 from superbrain.composition.hook_entry import run_hook
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.domain.capture.command_proof import COMMAND_OBSERVATION_KEY, SOURCE_EDIT_KEY, find_red_green_pairs
-from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
+from superbrain.ports.capture import MAX_CAPTURE_ENTRY_BYTES, CaptureEventRecord, StagedCaptureEvent
 from superbrain.storage.outbox import OutboxSpool
 from tests.integration.test_capture_ack_and_crash_matrix import _setup_capture_and_cli
 from tests.support.inc2_cli import get_shared_t7_transport_template
@@ -159,22 +160,91 @@ def test_calls_the_privacy_filter_makes_look_alike_are_still_told_apart(trusted_
     assert None not in calls and len(set(calls)) == 2
 
 
+def test_a_slot_reserved_by_the_hook_before_sp5_is_completed(
+    trusted_tmp: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier hook built the same record without an observation; its reservation must survive the upgrade."""
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-upgrade")
+    body = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}}
+    log = trusted_tmp / "hook.log"
+    with monkeypatch.context() as m:
+        def _die(*_a: object, **_k: object) -> None:
+            raise BrainError(ErrorCode.IO_ERROR, "crash before publish")
+
+        m.setattr(_hook_adapter_bridge, "_observations", lambda *_a, **_k: {})
+        host.send("PostToolUse", {**body, "tool_response": _OK}, "toolu_0")
+        m.setattr(OutboxSpool, "_atomic_publish_frame", _die)
+        host.send("PreToolUse", body, "toolu_1")
+    assert len(host.spool().read_pending(limit=5)) == 1
+    host.send("PreToolUse", body, "toolu_1", log=log)
+    host.send("PostToolUse", {**body, "tool_response": _OK}, "toolu_0", log=log)
+    entries = host.spool().read_pending(limit=5)
+    assert [(e.sequence, e.record_kind) for e in entries] == [(1, "event"), (2, "event")]
+    assert all(json.loads(e.payload_json)["source_metadata"] == {} for e in entries)
+    assert not log.exists()
+    host.send("PreToolUse", {**body, "tool_input": {"command": "python other.py"}}, "toolu_1", log=log)
+    assert "idempotency_conflict" in log.read_text()
+
+
+@pytest.mark.parametrize("why", ["size", "session"])
+def test_an_observation_that_cannot_be_stored_never_costs_the_event(
+    trusted_tmp: Path, repo: Path, why: str
+) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-optional")
+    body: dict[str, Any] = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}}
+    if why == "session":
+        body["session_id"] = "before"  # the privacy gate refuses a record that holds the session id anywhere
+    else:
+        host.send("PreToolUse", {**body, "pad": []}, "toolu_0")
+        size = len(host.spool().read_pending(limit=1)[0].payload_json)
+        plain = size - len('"command_observation":') - 250
+        body["pad"] = ["x" * 60_000] * ((MAX_CAPTURE_ENTRY_BYTES - plain) // 60_003)
+        body["pad"].append("x" * ((MAX_CAPTURE_ENTRY_BYTES - plain) % 60_003 - 60))
+    host.send("PreToolUse", body, "toolu_1")
+    entry = host.spool().read_pending(limit=5)[-1]
+    assert entry.record_kind == "event"
+    assert COMMAND_OBSERVATION_KEY not in json.loads(entry.payload_json)["source_metadata"]
+
+
+def test_a_notification_the_privacy_filter_refuses_leaves_a_gap(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-refused")
+    body = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}, "is_interrupt": False}
+    host.send("PostToolUseFailure", {**body, "error": "Exit code 1\n" + "x" * 65_536}, "toolu_1")
+    host.send("PreToolUse", {**body, "tool_input": {"command": "python check.py"}}, "toolu_2")
+    entries = host.spool().read_pending(limit=5)
+    assert [(e.sequence, e.record_kind) for e in entries] == [(1, "capture_gap"), (2, "event")]
+    assert json.loads(entries[0].payload_json)["reason"] == "privacy_rejected"
+    assert "xxxx" not in entries[0].payload_json
+
+
+def test_the_observation_describes_the_payload_that_is_stored(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-nested")
+    shell = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}, "tool_response": _OK}
+    host.send("PostToolUse", {**shell, "payload": {"tool_name": "Read", "tool_input": {}}}, "toolu_1")
+    [entry] = host.spool().read_pending(limit=5)
+    assert json.loads(entry.payload_json)["source_metadata"] == {}
+
+
 def test_a_call_without_a_session_has_no_identity(trusted_tmp: Path, repo: Path) -> None:
     host = _Host(repo, trusted_tmp / "outbox", "sp5-anon")
     body = {"session_id": None, "tool_name": "Bash", "tool_input": {"command": "python check.py"}}
     host.send("PreToolUse", body, "toolu_1")
-    [entry] = host.spool().read_pending(limit=5)
-    assert json.loads(entry.payload_json)["source_metadata"][COMMAND_OBSERVATION_KEY]["call_digest"] is None
+    host.send("PostToolUse", {"session_id": None, "tool_name": "Write",
+                              "tool_input": {"file_path": str(repo / "a.py")}}, "toolu_2")
+    command, edit = [json.loads(e.payload_json)["source_metadata"] for e in host.spool().read_pending(limit=5)]
+    assert command[COMMAND_OBSERVATION_KEY]["call_digest"] is None
+    assert SOURCE_EDIT_KEY not in edit
 
 
 def test_only_a_file_inside_the_checkout_counts_as_an_edit(trusted_tmp: Path, repo: Path) -> None:
     host = _Host(repo, trusted_tmp / "outbox", "sp5-edits")
     sibling = Path(f"{repo}-other")
-    paths = [repo / "sub" / "a.py", sibling / "a.py", Path(f"{repo}{os.sep}..{os.sep}a.py"), Path("a.py")]
+    paths = [repo / "sub" / "a.py", sibling / "a.py", Path(f"{repo}{os.sep}..{os.sep}a.py"), Path("a.py"),
+             Path(f"{repo}{os.sep}a\x01.py")]
     for i, path in enumerate(paths):
         host.send("PostToolUse", {"tool_name": "Write", "tool_input": {"file_path": str(path)}}, f"toolu_{i}")
     records = [json.loads(e.payload_json) for e in host.spool().read_pending(limit=9)]
-    assert [SOURCE_EDIT_KEY in r["source_metadata"] for r in records] == [True, False, False, False]
+    assert [SOURCE_EDIT_KEY in r["source_metadata"] for r in records] == [True, False, False, False, False]
 
 
 def test_an_event_with_a_malformed_tool_name_is_still_captured(trusted_tmp: Path, repo: Path) -> None:
