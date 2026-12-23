@@ -16,6 +16,6 @@ Bảng yêu cầu digest mã nguồn trước và sau mỗi lệnh. Chủ dự �
 
 - Checkout đã bootstrap từ trước cần một lượt bootstrap mới qua cổng duyệt.
 - Tên sự kiện của host không được lưu. Một lượt công cụ thất bại chỉ nhận ra qua `error` hoặc `is_interrupt`.
-- Văn bản lỗi của lệnh nay đi vào kho qua bộ lọc riêng tư. PR 15 (F16) phải ghép trước.
+- Văn bản lỗi của lệnh nay đi vào kho qua bộ lọc riêng tư. Sau khi ghép PR 15 (F16), test đi hết đường này xác nhận `--password hunter` trong văn bản lỗi được lưu thành `--password [redacted]`, còn phần lỗi khác giữ nguyên. Bộ lọc chỉ cố gắng che; các dạng còn sót ở D19.
 - Các giới hạn có sẵn của đường thu áp dụng cho cả sự kiện này: F15, F17, F18, F19, F20.
 - Chưa chạy với một phiên Claude Code thật; host trong test là giả lập theo dữ liệu khảo sát bước 0.

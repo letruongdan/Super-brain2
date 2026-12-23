@@ -6,6 +6,7 @@ import json
 import re
 from typing import cast
 
+from superbrain.application._privacy_commands import redact_named_secrets
 from superbrain.application._privacy_rules import (
     _AUTH_HEADER,
     _AUTH_SCHEME,
@@ -183,6 +184,8 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         except ValueError:
             pass
 
+        if redact_named_secrets(sanitized)[1]:  # whole text: a name and its value may sit in two chunks
+            rules.append("command_secret")
         chunk_size = 32 * 1024
         for offset in range(0, len(sanitized), chunk_size):
             chunk = sanitized[offset : offset + chunk_size]

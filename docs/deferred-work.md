@@ -19,11 +19,11 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
-| D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
+| D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 21 | 0 |
+| F. Sản phẩm và quyết định còn mở | 20 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **52** | **18** |
+| **Tổng** | **51** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -92,6 +92,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [~] | D16 | O9 chỉ kiểm `review_output.json` trong vùng tạm; file khác do host ghi ở đó không làm trượt. Vùng này là nơi host được phép ghi (I4) | Host ghi file lạ có hại, hoặc thiết kế 8.10 đổi | [ghi chú O9](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md) |
 | [~] | D17 | Số đếm công cụ phía máy chủ rỗng, `null` hoặc sai kiểu nhưng rỗng được coi là không gọi công cụ (M4) | Claude Code xuất ra dạng này | như trên |
 | [~] | D18 | O9 của Claude không xét câu chữ: câu trả lời nói đã làm nhưng không để lại dấu vết đo được vẫn đạt | Có công cụ được gắn vào lượt review | như trên |
+| [~] | D19 | Che bí mật mà lệnh gọi tên chỉ ở mức cố gắng. Còn sót: `--token 12345678\hunter`, `--password=foo\ bar`, `--password=foo;bar`, `--token a" hunter"`, `--token =`, `PASS=abc`, `--db.password abc` (B01 đến B05). `main` cũng để lọt các dạng này. Chủ dự án chấp nhận ngày 2026-12-23: bí mật do người dùng tự nhập, không cần bắt hết | Có bí mật thật lọt vào kho theo một dạng này, hoặc nhiều người dùng chung kho | [ghi chú PR 15](reviews/2026-12-23-privacy-command-secrets-fix-note.md) |
+| [~] | D20 | Che thêm làm đổi kích thước và số đếm: payload mà `main` từ chối vì phình quá 1 MiB nay có thể được nhận (A01); `--token x ` lặp 3.450 lần ra chuỗi 65.550 byte, lọc lại thì bị từ chối (A04); một bí mật có thể được đếm hai lần (A02); hàm so sánh trong test bỏ qua vài kết quả sai (A07) | Có payload thật gặp phải, hoặc có nơi dựa vào số đếm chính xác | như trên |
+| [~] | D21 | Khoảng 1 MB chữ dày đặc `--token=...` vượt ngân sách 100 ms (140 ms trên Windows, `main` 55 ms), nên bị từ chối vì quá hạn (A06) | Có payload thật bị từ chối vì lý do này | như trên |
 
 ## E. Hệ điều hành và host
 
@@ -126,10 +129,10 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F13 | Thấp | Chỉ mở rộng capture theo báo cáo TokenEconomizer khi ma trận dữ liệu chứng minh thiếu trường | Sau SP6 A1 và SP7 | review TokenEconomizer ngày 2026-12-19 |
 | [ ] | F14 | Thấp | Đường "connect harness" hiện chỉ đủ cho buổi diễn tập M1, chưa phải tính năng cho người dùng cuối | Trước khi public | quyết định SP2-5 ngày 2026-11-29 |
 | [ ] | F15 | Cao | Hook không ghi `host_version`, nên sự kiện thật không bao giờ được gán `verified_host`. Chặn việc tự xác minh bài học sửa lỗi từ cặp đỏ → xanh. | Chủ dự án chọn cách gán trước bước 4 của SP5 | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
-| [ ] | F16 | Cao | Bộ lọc riêng tư không che mật khẩu ngắn truyền qua tham số lệnh (`--password abc`) trong lệnh và trong đầu ra. Có từ trước SP5; `PostToolUseFailure` thêm một nơi văn bản này đi vào kho. | Sửa ở [PR 15](https://github.com/letruongdan/Super-brain2/pull/15), ghép trước PR 14 | [duyệt SP5 bước 1, vòng 2](reviews/2026-12-23-sp5-step1-codex-review-r2-fix-note.md) |
+| [x] | F16 | Cao | Bộ lọc riêng tư không che mật khẩu ngắn truyền qua tham số lệnh (`--password abc`) trong lệnh và trong đầu ra. Có từ trước SP5; `PostToolUseFailure` thêm một nơi văn bản này đi vào kho. | Xong ở [PR 15](https://github.com/letruongdan/Super-brain2/pull/15), ở mức cố gắng che; các dạng còn sót ở D19 | [duyệt SP5 bước 1, vòng 2](reviews/2026-12-23-sp5-step1-codex-review-r2-fix-note.md) |
 | [ ] | F17 | Vừa | Thông báo của host bị bộ lọc riêng tư từ chối, hoặc lớn hơn trần một bản ghi capture (khoảng 1 MiB), chỉ để lại log tĩnh, không có CaptureGap. Dãy sequence vì vậy trông liền. Có từ trước SP5. | Trước khi dùng cặp đỏ → xanh để xác minh bài học (bước 4 của SP5) | [duyệt SP5 bước 1, vòng 3](reviews/2026-12-23-sp5-step1-codex-review-r3-fix-note.md) |
 | [ ] | F18 | Vừa | Host gửi lại đúng một thông báo sau khi cài đặt của checkout đổi thì bị coi là xung đột, vì `config_digest` nằm trong bản ghi. Gồm cả lượt bootstrap thêm `PostToolUseFailure`: một slot đã giữ trước lượt đó mà chưa ghi xong sẽ không khôi phục được khi gửi lại. Có từ trước SP5. | Sửa cùng lần đụng tới `prepare_native_hook` tiếp theo, chậm nhất trước bước 4 của SP5 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
-| [ ] | F19 | Cao | Bộ lọc riêng tư che phần lớn đường dẫn tuyệt đối, một phần đường dẫn test trong lệnh, và mã lần gọi (`tool_use_id`). Dưới `D:\ensemble-agents\Super-brain2`, cả 705 file Python của repo đều bị che, nên kho không cho biết lượt sửa nằm ở đâu, hay một kết quả thuộc lần gọi nào. | Chủ dự án chọn trước bước 4 của SP5: chấp nhận cặp không rõ vị trí sửa, hoặc cho hook ghi vị trí | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
+| [ ] | F19 | Cao | Bộ lọc riêng tư che phần lớn đường dẫn tuyệt đối, một phần đường dẫn test trong lệnh, và mã lần gọi (`tool_use_id`). Dưới `D:\ensemble-agents\Super-brain2`, cả 705 file Python của repo (đo ở `0191b60d`) đều bị che, nên kho không cho biết lượt sửa nằm ở đâu, hay một kết quả thuộc lần gọi nào. | Chủ dự án chọn trước bước 4 của SP5: chấp nhận cặp không rõ vị trí sửa, hoặc cho hook ghi vị trí | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
 | [ ] | F20 | Vừa | Khi hook quá hạn giờ và ghi khoảng trống dự phòng, `event_id` do host gửi được chép nguyên. Nếu mã đó chứa mã phiên thô thì mã phiên vào kho hàng đợi. Claude Code không gửi `event_id`. Có từ trước SP5. | Sửa cùng F18 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 | [ ] | F21 | Cao | Nhận cặp đỏ → xanh từ kho. Bản thử nằm ở commit `0191b60d`; hoãn vì chưa có mã nào dùng và kho thiếu dữ liệu để chắc chắn. | Bước 4 của SP5, sau khi quyết F15, F17, F19. Đọc U03 tới U08 trước khi viết lại | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 

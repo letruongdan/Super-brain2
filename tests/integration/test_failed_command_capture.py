@@ -19,7 +19,8 @@ from tests.support.inc2_transport import TransportTestDomain, open_test_loopback
 
 _SESSION = "11111111-2222-3333-4444-555555555555"
 _OK = {"stdout": "check ok", "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False}
-_RED = {"error": "Exit code 1\nAssertionError: add(2, 3) must be 5", "is_interrupt": False, "duration_ms": 600}
+_FAILURE = "Exit code 1\nAssertionError: add(2, 3) must be 5\ncheck --password "
+_RED = {"error": _FAILURE + "hunter", "is_interrupt": False, "duration_ms": 600}
 _BROKEN, _FIXED = "def add(a, b):\n    return a - b\n", "def add(a, b):\n    return a + b\n"
 
 
@@ -104,7 +105,7 @@ def test_a_failed_command_reaches_the_store_through_the_real_capture_path(truste
     assert [(e.sequence, e.kind) for e in stored] == [
         (1, "tool_use"), (2, "command_result"), (3, "command_result"), (4, "tool_use"), (5, "command_result")]
     failed, passed = stored[1].payload, stored[4].payload
-    assert (failed["error"], failed["is_interrupt"]) == (_RED["error"], False)
+    assert (failed["error"], failed["is_interrupt"]) == (_FAILURE + "[redacted]", False)
     assert failed["tool_input"] == passed["tool_input"]
     assert "tool_response" not in failed and "error" not in passed
     assert _SESSION not in json.dumps([e.to_dict() for e in stored])
