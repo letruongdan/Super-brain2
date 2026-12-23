@@ -58,9 +58,12 @@ def apply_lesson_store_v15(db: sqlite3.Connection) -> None:
 
 
 def apply_lesson_store_v16(db: sqlite3.Connection) -> None:
-    """The lesson that replaced a superseded one, as ``[lesson_id, revision_epoch, revision, digest]``."""
-    if "replaced_by_json" not in {str(row[1]) for row in db.execute("PRAGMA table_info(lessons)")}:
-        db.execute("ALTER TABLE lessons ADD COLUMN replaced_by_json TEXT")
+    """``replaced_by_json`` is the lesson that replaced a superseded one: ``[lesson_id, revision_epoch, revision,
+    digest]``. ``claim_key`` is empty for a row not written since v15; no such lesson has been decided on."""
+    present = {str(row[1]) for row in db.execute("PRAGMA table_info(lessons)")}
+    for column in ("replaced_by_json", "claim_key"):
+        if column not in present:
+            db.execute(f"ALTER TABLE lessons ADD COLUMN {column} TEXT")
 
 
 def _policy_v12(db: sqlite3.Connection) -> None:

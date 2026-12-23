@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from superbrain.core._kernel_approval import (
     ApprovalAction,
@@ -15,6 +16,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.lesson_store import LessonRevocation
 from superbrain.ports.lessons import LessonRef
 from superbrain.storage import _policy_approvals as approvals
+from superbrain.storage.sqlite import open_readonly
 
 _COLUMNS = "lesson_id, owner_id, revision_epoch, revision, digest, claim_key, approval_id, revoked_at"
 
@@ -82,4 +84,30 @@ def carry_forward_lesson_revocations(live_db: sqlite3.Connection, staged_db: sql
     )
 
 
-__all__ = ["PolicyLessonMixin", "carry_forward_lesson_revocations"]
+def recover_lesson_revocations(store_path: Path, staged_db: sqlite3.Connection) -> None:
+    """Restoring without a readable live policy store takes the revocations from the live main store.
+
+    What the main store does not know either (it is damaged too, or the process died between the two stores) is as
+    lost as everything else written after the last backup.
+    """
+    if staged_db.execute("SELECT 1 FROM sqlite_master WHERE name = 'lesson_revocations'").fetchone() is None:
+        return
+    try:
+        store_db = open_readonly(store_path)
+        try:
+            if "claim_key" not in {str(row[1]) for row in store_db.execute("PRAGMA table_info(lessons)")}:
+                return
+            rows = store_db.execute(
+                "SELECT lesson_id, owner_id, revision_epoch, revision, digest, claim_key, 'from_main_store', updated_at"
+                " FROM lessons WHERE state = 'revoked' AND claim_key IS NOT NULL"
+            ).fetchall()
+        finally:
+            store_db.close()
+    except (BrainError, sqlite3.Error):
+        return
+    staged_db.executemany(
+        f"INSERT OR IGNORE INTO lesson_revocations ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows
+    )
+
+
+__all__ = ["PolicyLessonMixin", "carry_forward_lesson_revocations", "recover_lesson_revocations"]

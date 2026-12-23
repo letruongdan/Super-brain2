@@ -36,6 +36,7 @@ from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.restore import restore_policy, restore_store
 from superbrain.storage.runtime import Runtime, admit_existing_pair
+from superbrain.storage.sqlite import db_files
 from tests.storage.conftest import maintenance_lease
 from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
@@ -100,13 +101,20 @@ class Rig:
         self._bind()
         return report.new_epoch
 
-    def restore_policy(self, backup: Path) -> None:
+    def lose_policy(self, how: str) -> None:
+        self.rt.close()
+        for path in db_files(self.data / "policy" / "policy.db"):
+            path.unlink(missing_ok=True)
+        if how == "corrupt":
+            (self.data / "policy" / "policy.db").write_bytes(b"not a database" * 512)
+
+    def restore_policy(self, backup: Path, *, disaster: bool = False) -> None:
         self.rt.close()
         self.clock.advance(dt.timedelta(seconds=5))
         with maintenance_lease(self.data, self.os) as (root, lease):
             restore_policy(
                 root, lease, self.os, backup, store_id=self.store_id, now=self.clock.now(),
-                migrations=KERNEL_POLICY_MIGRATIONS,
+                migrations=KERNEL_POLICY_MIGRATIONS, allow_corrupt_live=disaster,
             )
         self.rt = reopen_kernel_job_runtime(self.data, self.store_id, self.os)
         self._bind()
@@ -522,7 +530,7 @@ def test_a_lesson_from_the_previous_schema_survives_the_upgrade() -> None:
     before = db.execute("SELECT * FROM lessons").fetchall()
     for _ in range(2):  # a crash can make the migration run again
         apply_lesson_store_v16(db)
-    assert db.execute("SELECT * FROM lessons").fetchall() == [(*before[0], None)]
+    assert db.execute("SELECT * FROM lessons").fetchall() == [(*before[0], None, None)]
     db.close()
 
 

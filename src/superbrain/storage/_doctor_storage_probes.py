@@ -447,6 +447,7 @@ def probe_storage_and_retention(
                     str(state)
                     for lesson_id, body, state in sdb.execute("SELECT lesson_id, body_digest, state FROM lessons")
                     if lesson_id not in closed_lessons
+                    and ("lesson", lesson_id) in held_holders_set
                     and ("lesson", lesson_id) not in tombstone_set
                     and body not in quarantine_set
                 )

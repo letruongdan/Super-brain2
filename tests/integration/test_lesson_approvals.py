@@ -10,6 +10,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -35,11 +36,12 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.lessons import LessonState, OwnerApproval
+from superbrain.ports.lessons import LessonState, OsFamily, OwnerApproval
 from superbrain.ports.policy import IntentKind
 from superbrain.review_web.assets import render_review_html
 from superbrain.storage._doctor_reader import StorageDoctorReader
 from superbrain.storage.backup import create_policy_backup, create_store_backup
+from superbrain.storage.cas import blob_path
 from superbrain.storage.lessons import LessonStore
 from tests.cli_api.test_review_web import _SyntheticPasskey
 from tests.integration.test_lesson_store import LESSON, Rig
@@ -164,7 +166,7 @@ def test_the_owner_sees_the_whole_lesson_before_signing_and_looking_changes_noth
         assert shown["lesson"]["conditions"] == {
             "repo_id": None, "os_families": ["linux"], "tools": ["git"], "topics": ["storage"], "other": [],
         }
-        assert shown["outcome"] == {"state": "active", "also_activated": []}
+        assert shown["outcome"] == {"state": "active"}
         assert desk.state(lesson_id) == "candidate"
 
 
@@ -284,8 +286,10 @@ def test_long_lessons_in_the_way_never_make_the_answer_too_large_to_send(
         assert shown["related_total"] == 4
         assert [item["title"] for item in shown["related"]] == ["t0", "t1", "t2"]
         assert ["content" in item for item in shown["related"]] == [True, True, False]
-        # The text left out is one command away, and the approval still covers every lesson.
+        # The text left out is one command away, but nobody signs away a lesson that was not even named.
         assert desk.ask("/v2/operator/lesson/show", {"lesson_id": shown["related"][2]["lesson_id"]})
+        assert _code(lambda: desk.challenge(f"lesson.not_conflicting.{last}")) is ErrorCode.INVALID_INPUT
+        desk.decide(f"lesson.suspend.{shown['related'][0]['lesson_id']}")
         assert desk.decide(f"lesson.not_conflicting.{last}")["lesson"]["state"] == "active"
 
 
@@ -313,20 +317,36 @@ def test_a_conflict_is_recorded_and_can_be_reopened(trusted_tmp: Path) -> None:
 def test_a_new_lesson_replaces_the_one_that_held_it_back(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         first, second = _waiting(desk)
-        pid = f"lesson.supersede.{first}.{second}"
-        assert desk.challenge(pid)["proposal"]["outcome"] == {"state": "superseded", "also_activated": [second]}
-        assert desk.decide(pid)["outcome"] == {"state": "superseded", "also_activated": [second]}
+        assert desk.decide(f"lesson.supersede.{first}.{second}")["outcome"] == {"state": "superseded"}
         desk.restart()
         old = desk.read(first)
         assert old.state is LessonState.SUPERSEDED and old.replaced_by == desk.read(second).ref
-        assert desk.state(second) == "active"
+        assert desk.decide(f"lesson.not_conflicting.{second}")["lesson"]["state"] == "active"
 
 
-def test_withdrawing_a_lesson_lets_the_one_behind_it_through(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize("decision", ["suspend", "revoke"])
+def test_a_decision_changes_only_the_lesson_it_names(trusted_tmp: Path, decision: str) -> None:
     with _desk(trusted_tmp) as desk:
         first, second = _waiting(desk)
-        assert desk.decide(f"lesson.suspend.{first}")["outcome"]["also_activated"] == [second]
-        assert (desk.state(first), desk.state(second)) == ("suspended", "active")
+        desk.decide(f"lesson.{decision}.{first}")
+        # Nothing holds the second one any more, but its own approval is still needed, and still possible.
+        assert desk.state(second) == "pending_conflict_check"
+        assert desk.ask("/v2/operator/lesson/show", {"lesson_id": second})["related"] == []
+        assert desk.decide(f"lesson.not_conflicting.{second}")["lesson"]["state"] == "active"
+
+
+@pytest.mark.parametrize("change", ["obstacle_gone", "obstacle_new"])
+def test_an_approval_covers_the_outcome_the_owner_saw(trusted_tmp: Path, change: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.active("a", _text("first"))
+        if change == "obstacle_new":
+            desk.decide(f"lesson.suspend.{first}")
+        second = desk.candidate("b", _text("second"))
+        pid = f"lesson.confirm.{second}"
+        challenge = desk.challenge(pid)
+        desk.decide(f"lesson.suspend.{first}" if change == "obstacle_gone" else f"lesson.reopen.{first}")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert desk.state(second) == "candidate"
 
 
 def test_narrowing_makes_a_new_revision_that_no_longer_overlaps(trusted_tmp: Path) -> None:
@@ -342,6 +362,46 @@ def test_narrowing_makes_a_new_revision_that_no_longer_overlaps(trusted_tmp: Pat
         assert after.revision == before.revision + 1 and after.ref.digest != before.ref.digest
         assert after.conditions.to_dict()["os_families"] == ["windows"]
         assert (after.title, after.content, after.state) == (before.title, before.content, LessonState.ACTIVE)
+
+
+@pytest.mark.parametrize("twin", ["candidate", "revoked", "erased"])
+def test_narrowing_never_makes_a_second_lesson_with_the_same_text_and_conditions(
+    trusted_tmp: Path, twin: str
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.active("a", WINDOWS)
+        broad = desk.candidate("b", {"title": LINUX["title"], "content": LINUX["content"]})
+        assert desk.decide(f"lesson.confirm.{broad}")["lesson"]["state"] == "pending_conflict_check"
+        pid = narrow_request(broad, {"os_families": ["linux"]})
+        challenge = desk.challenge(pid)
+        other = desk.candidate("c", LINUX)
+        assert other != broad
+        if twin == "revoked":
+            desk.decide(f"lesson.revoke.{other}")
+        elif twin == "erased":
+            desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": other})
+            desk.rt.store.reconcile_policy()
+        before = desk.rows("SELECT lesson_id, duplicate_key FROM lessons ORDER BY lesson_id")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.INVALID_INPUT
+        assert _code(lambda: desk.challenge(pid)) is ErrorCode.INVALID_INPUT
+        assert desk.rows("SELECT lesson_id, duplicate_key FROM lessons ORDER BY lesson_id") == before
+
+
+def test_narrowing_does_not_write_quarantined_text_again(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.active("a", WINDOWS)
+        broad = desk.candidate("b", {"title": LINUX["title"], "content": LINUX["content"]})
+        desk.decide(f"lesson.confirm.{broad}")
+        pid = narrow_request(broad, {"os_families": ["linux"]})
+        challenge = desk.challenge(pid)
+        old = desk.read(broad)
+        body = replace(old, conditions=replace(old.conditions, os_families=(OsFamily.LINUX,))).body_digest
+        desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
+        desk.rt.store.reconcile_policy()
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.INVALID_INPUT
+        assert _code(lambda: desk.challenge(pid)) is ErrorCode.INVALID_INPUT
+        assert not blob_path(desk.rt.store.root.cas_dir, body).exists()
+        assert desk.state(broad) == "pending_conflict_check"
 
 
 def test_a_decision_the_state_does_not_allow_spends_no_approval(trusted_tmp: Path) -> None:
@@ -389,6 +449,25 @@ def test_a_revocation_survives_a_restore(trusted_tmp: Path, which: str) -> None:
         assert desk.state(lesson_id) == "revoked"
         listed = desk.ask("/v2/operator/lesson/list", {"state": "revoked"})["lessons"]
         assert [item["lesson_id"] for item in listed] == [lesson_id]
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "lost"])
+def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, damage: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        kept = desk.active("a", LINUX)
+        empty_backup, _ = _backups(desk)
+        lesson_id = desk.active("b", WINDOWS)
+        store_backup, policy_backup = _backups(desk)
+        desk.decide(f"lesson.revoke.{lesson_id}")
+        desk.lose_policy(damage)
+        desk.restore_policy(policy_backup, disaster=True)
+        assert desk.state(lesson_id) == "revoked"
+        desk.restore(store_backup)
+        assert (desk.state(kept), desk.state(lesson_id)) == ("active", "revoked")
+        desk.restore(empty_backup)
+        again = desk.candidate("again", {**WINDOWS, "conditions": ["elsewhere"]})
+        related = desk.decide(f"lesson.confirm.{again}")["related"]
+        assert lesson_id in [item["lesson_id"] for item in related], "the claim is remembered too"
 
 
 def test_a_claim_revoked_after_the_backup_still_waits_for_the_owner(trusted_tmp: Path) -> None:
@@ -580,3 +659,14 @@ def test_doctor_does_not_count_a_lesson_only_the_policy_store_has_closed(
                 patch.setattr(LessonStore, "tx_apply", _fail)
                 assert _code(lambda: desk.decide(f"lesson.revoke.{second}")) is ErrorCode.IO_ERROR
         assert "0 pending_conflict_check" in _doctor(desk)[2]
+
+
+def test_doctor_does_not_count_erased_text_after_the_policy_store_alone_is_restored(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        _first, second = _waiting(desk)
+        _store_backup, policy_backup = _backups(desk)
+        desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": second})
+        desk.rt.store.reconcile_policy()
+        desk.restore_policy(policy_backup, disaster=True)
+        listed = desk.ask("/v2/operator/lesson/list", {"state": "pending_conflict_check"})
+        assert listed["total"] == 0 and "0 pending_conflict_check" in _doctor(desk)[2]

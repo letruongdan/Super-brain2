@@ -62,6 +62,10 @@ class LessonDecisionStorePort(Protocol):
 
     def transaction(self) -> AbstractContextManager[object]: ...
 
+    def tx_check_new_text(self, tx: object, lesson: Lesson) -> None:
+        """Refuse a new revision whose text is quarantined, or that repeats another lesson, readable or not."""
+        ...
+
     def stage_body(self, lesson: Lesson) -> None:
         """Write the text blob of a new revision before the transaction that stores it."""
         ...

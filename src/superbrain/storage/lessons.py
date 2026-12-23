@@ -139,6 +139,13 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def transaction(self) -> AbstractContextManager[Txn]:
         return self._store.transaction()
 
+    def tx_check_new_text(self, tx: object, lesson: Lesson) -> None:
+        if self._policy.is_quarantined(lesson.body_digest):
+            raise invalid_lesson("this text is quarantined")
+        taken = self.tx_find_identical(tx, lesson)
+        if taken is not None and taken.ref.lesson_id != lesson.lesson_id:
+            raise invalid_lesson("an identical lesson already exists")
+
     def stage_body(self, lesson: Lesson) -> None:
         self._store.cas.put(lesson.body)
 
@@ -159,11 +166,11 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         txn.hold(lesson.body_digest, _HOLDER_KIND, lesson.lesson_id, RetentionClass.DURABLE, None)
         self._write(
             txn,
-            f"INSERT INTO lessons ({_COLUMNS}, created_at, updated_at) VALUES ({', '.join('?' * 14)})",
+            f"INSERT INTO lessons ({_COLUMNS}, claim_key, created_at, updated_at) VALUES ({', '.join('?' * 15)})",
             (
                 lesson.lesson_id, lesson.owner_id, lesson.kind.value, lesson.state.value, lesson.revision_epoch,
                 lesson.revision, lesson.ref.digest, lesson.duplicate_key, lesson.body_digest, evidence, merged,
-                None, stamp, stamp,
+                None, lesson.claim_key, stamp, stamp,
             ),
         )
         for step in change.steps:
@@ -194,13 +201,14 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         changed = self._write(
             txn,
             "UPDATE lessons SET state = ?, revision_epoch = ?, revision = ?, digest = ?, duplicate_key = ?,"
-            " body_digest = ?, evidence_json = ?, merged_from_json = ?, replaced_by_json = ?, updated_at = ?"
+            " body_digest = ?, evidence_json = ?, merged_from_json = ?, replaced_by_json = ?, claim_key = ?,"
+            " updated_at = ?"
             " WHERE lesson_id = ? AND revision_epoch = ? AND revision = ? AND digest = ? AND evidence_json = ?"
             " AND merged_from_json = ? AND (state = ? OR ?)",
             (
                 after.state.value, after.revision_epoch, after.revision, after.ref.digest, after.duplicate_key,
                 after.body_digest, _evidence_json(after), _merged_json(after), _replaced_json(after),
-                utc_timestamp(now),
+                after.claim_key, utc_timestamp(now),
                 before.lesson_id, before.revision_epoch, before.revision, before.ref.digest, _evidence_json(before),
                 _merged_json(before), before.state.value, before.state is LessonState.REVOKED,
             ),

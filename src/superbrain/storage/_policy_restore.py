@@ -17,7 +17,7 @@ from superbrain.ports.os import OsAdapters
 from superbrain.storage import _policy_approvals as approvals
 from superbrain.storage._policy_accounting import ensure_accounting_schema
 from superbrain.storage._policy_layer2 import SIGNER_RESET_META_KEY, mark_restored_layer2_stale
-from superbrain.storage._policy_lessons import carry_forward_lesson_revocations
+from superbrain.storage._policy_lessons import carry_forward_lesson_revocations, recover_lesson_revocations
 from superbrain.storage._policy_skills import (
     carry_forward_skill_policy_from_live,
     stage_skill_dr_lock_if_needed,
@@ -255,6 +255,8 @@ def stage_policy_restore_effects(
                 )
             if live_carry_forward and live_path is not None:
                 _carry_forward_from_live(live_path, staged_db)
+            if not live_carry_forward:
+                recover_lesson_revocations(root.store_db, staged_db)
             stage_skill_dr_lock_if_needed(
                 staged_db,
                 live_carry_forward=live_carry_forward,

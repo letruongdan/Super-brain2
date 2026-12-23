@@ -775,8 +775,8 @@ candidate → verified → pending_conflict_check → active
 | mọi trạng thái trừ `superseded` và `revoked` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
 
   `superseded` và `revoked` là trạng thái cuối. Dòng `conflicted` → `pending_conflict_check` được thêm khi viết code: thiếu nó thì bài học mới không thể thay bài học cũ sau khi đã bị đánh dấu mâu thuẫn. `dormant` và các chuyển của nó làm ở SP6 (mục 8.4).
-- **Quyết định của người dùng** đi qua `brain lesson <confirm|revoke|suspend|reopen|not-conflicting|conflicting|supersede|narrow>`, ký bằng passkey hoặc khóa SSH; kênh terminal bị từ chối. Mọi quyết định dùng action `lesson_confirm`; `subject_id` của thông điệp ký chứa quyết định và tham số, digest chứa ref đầy đủ của mọi bài học liên quan. Bài học nào đổi sau khi xin thông điệp thì chữ ký bị từ chối. Sau mỗi quyết định, mọi bài học đang chờ được xét mâu thuẫn lại, nên bài học bị giữ bởi một bài vừa bị rút không chờ mãi.
-- **Thu hồi** được ghi ở policy store trước, và chỉ riêng bản ghi đó đủ làm bài học bị thu hồi; restore kho nào về bản cũ cũng không làm nó sống lại. Thu hồi không xóa câu chữ.
+- **Quyết định của người dùng** đi qua `brain lesson <confirm|revoke|suspend|reopen|not-conflicting|conflicting|supersede|narrow>`, ký bằng passkey hoặc khóa SSH; kênh terminal bị từ chối. Mọi quyết định dùng action `lesson_confirm`; `subject_id` của thông điệp ký chứa quyết định và tham số, digest chứa ref đầy đủ của mọi bài học liên quan và trạng thái sẽ đạt được. Một trong các mục đó đổi sau khi xin thông điệp thì chữ ký bị từ chối. Mỗi quyết định chỉ đổi đúng bài học được nêu tên: bài học đang chờ mà không còn bị giữ thì người dùng quyết định riêng bằng `not-conflicting`. Không ký được `not-conflicting` hay `conflicting` khi nó liên quan tới hơn 200 bài học, vì không hiện hết được. Thu hẹp điều kiện bị từ chối nếu tạo ra bài y hệt một bài đã có, hoặc câu chữ đang bị cách ly.
+- **Thu hồi** được ghi ở policy store trước, và chỉ riêng bản ghi đó đủ làm bài học bị thu hồi; restore kho nào về bản cũ cũng không làm nó sống lại. Khi policy store đang có bị mất hoặc hỏng, restore lấy lại các bản ghi thu hồi từ main store. Thu hồi không xóa câu chữ.
 - **Chồng điều kiện:** so repo, hệ điều hành, công cụ kèm phiên bản, và chủ đề. Hai bài học chỉ được coi là không chồng khi cả hai cùng nêu một mục và hai giá trị không có phần chung. Mục bỏ trống, phiên bản không so được và điều kiện viết tự do đều được coi là chồng. Phép so theo chữ, nên hai tên gọi khác nhau của cùng một chủ đề hay công cụ bị coi là khác nhau.
 
 ### 8.4 Hạ hạng
@@ -1172,7 +1172,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 - kích hoạt một revision skill có script (`skill_activate`, mục 8.6);
 - xuất skill ra gói công khai (`skill_publish`); chỉ định harness dự phòng cho lượt rà soát; cấu hình lệnh gọi harness của lượt rà soát (mục 8.10).
 
-Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, `brain lesson confirm`, thăng hạng skill thuần văn bản lên phạm vi `owner` (`skill_promote`). Quy tắc xếp hạng có `risk_policy_version`.
+Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, mọi quyết định `brain lesson` (vẫn phải ký, kênh terminal bị từ chối; mục 8.3), thăng hạng skill thuần văn bản lên phạm vi `owner` (`skill_promote`). Quy tắc xếp hạng có `risk_policy_version`.
 
 **Kênh xác nhận và mức bảo đảm:**
 

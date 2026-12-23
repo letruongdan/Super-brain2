@@ -2,7 +2,8 @@
 
 A request is one string, ``lesson.<decision>.<lesson_id>[.<argument>...]``. It is the ``subject_id`` of the approval, so
 the signature covers the decision and its arguments; the digests of the approval cover the exact lesson revisions it is
-about. Terminal approvals are refused, because no agent-side rule blocks every one of these commands.
+about and the outcome shown. A decision changes the lesson it names and no other. Terminal approvals are refused,
+because no agent-side rule blocks every one of these commands.
 """
 
 from __future__ import annotations
@@ -129,12 +130,8 @@ class _Plan:
     approval: OwnerApproval
     before: Lesson
     after: Lesson
-    changes: tuple[tuple[Lesson, LessonChange], ...]
+    change: LessonChange
     related: tuple[LessonRef, ...]
-
-
-def _joined(first: LessonChange, second: LessonChange | None) -> LessonChange:
-    return first if second is None else LessonChange(second.lesson, (*first.steps, *second.steps))
 
 
 class LessonDecisions:
@@ -186,7 +183,7 @@ class LessonDecisions:
             action=ApprovalAction.LESSON_CONFIRM,
             subject_id=proposal_id,
             subject_revision=plan.approval.subject.revision,
-            resource_digests=_digests(plan.approval),
+            resource_digests=_digests(plan),
             target_files=(),
             risk_level=RiskLevel.LOW,
             risk_policy_version=RISK_POLICY_VERSION,
@@ -210,9 +207,9 @@ class LessonDecisions:
             self._store.stage_body(self._preview(owner_id, request)[0].after)
         with self._store.transaction() as tx:
             lessons = self._store.tx_owned(tx, owner_id)
-            plan_for = self._planner(request, lessons)
+            plan_for = self._planner(tx, request, lessons)
             draft = plan_for(_UNSIGNED)
-            _check_message(message, owner_id, proposal_id, draft.approval)
+            _check_message(message, owner_id, proposal_id, draft)
             revocation = None
             if request.decision is _D.REVOKE:
                 revocation = LessonRevocation(draft.before.ref, draft.before.claim_key)
@@ -220,9 +217,7 @@ class LessonDecisions:
                 message, signer_id=signer_id, channel=channel, new_sign_count=new_sign_count, revocation=revocation
             )
             plan = plan_for(receipt.approval_id)
-            now = self._clock.now()
-            for before, change in plan.changes:
-                self._store.tx_apply(tx, before, change, now=now)
+            self._store.tx_apply(tx, plan.before, plan.change, now=self._clock.now())
         return _view(proposal_id, plan, lessons)
 
     # --- internals ---------------------------------------------------------------------------------------------------
@@ -233,22 +228,27 @@ class LessonDecisions:
     def _preview(self, owner_id: str, request: _Request) -> tuple[_Plan, tuple[Lesson, ...]]:
         with self._store.transaction() as tx:
             lessons = self._store.tx_owned(tx, owner_id)
-        return self._planner(request, lessons)(_UNSIGNED), lessons
+            return self._planner(tx, request, lessons)(_UNSIGNED), lessons
 
-    def _planner(self, request: _Request, lessons: tuple[Lesson, ...]) -> Callable[[str], _Plan]:
+    def _planner(self, tx: object, request: _Request, lessons: tuple[Lesson, ...]) -> Callable[[str], _Plan]:
         """A pure function of the approval ID. The revoked claims are read here, before a revocation is recorded."""
         lesson = _find(lessons, request.lesson_id)
-        revoked = {item.lesson_id: self._revoked(item) for item in lessons if item.state in _MAY_ACTIVATE}
+        revoked = self._revoked(lesson)
         epoch = self._store.current_restore_epoch()
 
         def plan(approval_id: str) -> _Plan:
-            approval, change = _decide(request, lesson, lessons, revoked.get(lesson.lesson_id, ()), epoch, approval_id)
-            return _settle(approval, lesson, change, lessons, revoked)
+            approval, change = _decide(request, lesson, lessons, revoked, epoch, approval_id)
+            if change.lesson.state is not _S.PENDING_CONFLICT_CHECK:
+                return _Plan(approval, lesson, change.lesson, change, approval.others)
+            if change.lesson.body_digest != lesson.body_digest:
+                self._store.tx_check_new_text(tx, change.lesson)
+            others = tuple(item for item in lessons if item.lesson_id != lesson.lesson_id)
+            result = review(change.lesson, others, revoked)
+            if result.change is not None:
+                change = LessonChange(result.change.lesson, (*change.steps, *result.change.steps))
+            return _Plan(approval, lesson, change.lesson, change, result.waiting_on)
 
         return plan
-
-
-_MAY_ACTIVATE = frozenset({_S.CANDIDATE, _S.PENDING_CONFLICT_CHECK, _S.CONFLICTED, _S.SUSPENDED})
 
 
 def _find(lessons: Sequence[Lesson], lesson_id: str) -> Lesson:
@@ -265,6 +265,8 @@ def _decide(
     decision = request.decision
 
     def approve(others: tuple[LessonRef, ...] = (), subject: LessonRef = lesson.ref) -> OwnerApproval:
+        if len(others) > MAX_LISTED_LESSONS:
+            raise invalid_lesson("this decision is about more lessons than can be shown")
         return OwnerApproval(approval_id, decision, subject, others)
 
     if decision is _D.CONFIRM:
@@ -291,49 +293,31 @@ def _decide(
     return approval, simple[decision](lesson, approval)
 
 
-def _settle(
-    approval: OwnerApproval, lesson: Lesson, change: LessonChange, lessons: tuple[Lesson, ...],
-    revoked: Mapping[str, tuple[LessonRef, ...]],
-) -> _Plan:
-    """Run the conflict review again for every waiting lesson, oldest first, now that ``change`` applies.
+def _digests(plan: _Plan) -> tuple[ResourceDigest, ...]:
+    """``lesson`` is the text the owner agrees to; ``decision`` binds every revision involved, whatever their number,
+    and the outcome they were shown."""
+    subject = plan.approval.subject
 
-    Without this, a lesson whose only obstacle was just withdrawn would wait for ever with nothing left to decide.
-    """
-    now = {item.lesson_id: item for item in lessons} | {lesson.lesson_id: change.lesson}
-    changes = {lesson.lesson_id: (lesson, change)}
-    related = approval.others
-    for lesson_id in tuple(now):
-        item = now[lesson_id]
-        if item.state is not _S.PENDING_CONFLICT_CHECK:
-            continue
-        result = review(item, tuple(now.values()), revoked.get(lesson_id, ()))
-        if result.change is None:
-            if lesson_id == lesson.lesson_id:
-                related = result.waiting_on
-            continue
-        before, first = changes.get(lesson_id, (item, None))
-        changes[lesson_id] = (before, result.change if first is None else _joined(first, result.change))
-        now[lesson_id] = result.change.lesson
-    return _Plan(approval, lesson, now[lesson.lesson_id], tuple(changes.values()), related)
+    def rows(refs: tuple[LessonRef, ...]) -> list[JsonValue]:
+        return [[ref.lesson_id, ref.revision_epoch, ref.revision, ref.digest] for ref in refs]
+
+    bound = canonical_json(
+        {
+            "decision": plan.approval.decision.value, "lessons": rows((subject, *plan.approval.others)),
+            "outcome": plan.after.state.value, "related": rows(plan.related),
+        }
+    )
+    return (ResourceDigest("lesson", subject.digest), ResourceDigest("decision", digest_bytes(bound)))
 
 
-def _digests(approval: OwnerApproval) -> tuple[ResourceDigest, ...]:
-    """``lesson`` is the text the owner agrees to; ``decision`` binds every revision involved, whatever their number."""
-    refs: list[JsonValue] = [
-        [ref.lesson_id, ref.revision_epoch, ref.revision, ref.digest] for ref in (approval.subject, *approval.others)
-    ]
-    bound = digest_bytes(canonical_json({"decision": approval.decision.value, "lessons": refs}))
-    return (ResourceDigest("lesson", approval.subject.digest), ResourceDigest("decision", bound))
-
-
-def _check_message(message: ApprovalMessage, owner_id: str, proposal_id: str, approval: OwnerApproval) -> None:
+def _check_message(message: ApprovalMessage, owner_id: str, proposal_id: str, plan: _Plan) -> None:
     signed = (
         message.action, message.owner_id, message.subject_id, message.subject_revision, message.target_files,
         message.risk_level, message.recovery_scope, frozenset(message.resource_digests),
     )
     current = (
-        ApprovalAction.LESSON_CONFIRM, owner_id, proposal_id, approval.subject.revision, (),
-        RiskLevel.LOW, RecoveryScope.NONE, frozenset(_digests(approval)),
+        ApprovalAction.LESSON_CONFIRM, owner_id, proposal_id, plan.approval.subject.revision, (),
+        RiskLevel.LOW, RecoveryScope.NONE, frozenset(_digests(plan)),
     )
     if signed != current:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "the lessons changed since this approval was asked for")
@@ -385,10 +369,6 @@ def _related(refs: Sequence[LessonRef], lessons: Sequence[Lesson]) -> dict[str, 
 
 
 def _view(proposal_id: str, plan: _Plan, lessons: Sequence[Lesson]) -> dict[str, JsonValue]:
-    activated: list[JsonValue] = [
-        before.lesson_id for before, change in plan.changes
-        if before.lesson_id != plan.before.lesson_id and change.lesson.state is _S.ACTIVE
-    ]
     return {
         "proposal_id": proposal_id,
         "owner_id": plan.before.owner_id,
@@ -399,7 +379,7 @@ def _view(proposal_id: str, plan: _Plan, lessons: Sequence[Lesson]) -> dict[str,
         "risk_level": RiskLevel.LOW.value,
         "lesson": _full(plan.after),
         **_related(plan.related, lessons),
-        "outcome": {"state": plan.after.state.value, "also_activated": activated},
+        "outcome": {"state": plan.after.state.value},
     }
 
 
