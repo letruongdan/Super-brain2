@@ -26,6 +26,11 @@ if TYPE_CHECKING:
     from superbrain.storage.outbox import OutboxSpool
 
 _MAX_STDIN_BYTES = 2 * 1024 * 1024
+_GAP_REASONS = {
+    ErrorCode.DEADLINE_EXCEEDED: "hook_timeout",
+    ErrorCode.STORAGE_FULL: "outbox_full",
+    ErrorCode.INVALID_INPUT: "privacy_rejected",  # refused by the privacy filter, or too large for one record
+}
 
 
 def _write_static_log(
@@ -104,6 +109,7 @@ def run_hook(
     slot_known = False  # True once ``normalized.sequence`` is the slot the spool assigned or the producer chose
     slot_dedup_key: str | None = None
     slot_event_id: str | None = None  # the producer's own event_id, kept by a fallback reservation
+    lost: tuple[str, int | None, str] | None = None  # stream, sequence and time of an event no record can hold
     effective_raw_sid = raw_session_id
     try:
         if not isinstance(raw_bytes, bytes) or len(raw_bytes) > _MAX_STDIN_BYTES:
@@ -123,7 +129,7 @@ def run_hook(
         )
         if is_native:
             assert isinstance(parsed, dict)
-            from superbrain.composition._hook_adapter_bridge import prepare_native_hook
+            from superbrain.composition._hook_adapter_bridge import INVALID_EVENT_FIELDS, prepare_native_hook
 
             prep = prepare_native_hook(
                 parsed,
@@ -136,11 +142,14 @@ def run_hook(
                 raw_session_id=raw_session_id,
             )
             effective_raw_sid = prep.raw_session_id
+            slot_dedup_key = prep.dedup_key
+            slot_event_id = prep.explicit_event_id
+            if prep.skip_code == INVALID_EVENT_FIELDS:
+                lost = (prep.producer_stream, prep.explicit_sequence, prep.fallback_recorded_at)
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
             if prep.build_record is None:
                 _write_static_log(log_path, phase="hook_adapter", code=prep.skip_code or "unavailable")
                 return 0
-            slot_dedup_key = prep.dedup_key
-            slot_event_id = prep.explicit_event_id
             if int(monotonic_ns()) >= work_deadline_ns:
                 normalized = prep.build_record(
                     prep.explicit_sequence if prep.explicit_sequence is not None else 1,
@@ -171,8 +180,9 @@ def run_hook(
                 return 0
 
             def _build_sanitized(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord:
-                nonlocal normalized, slot_known
+                nonlocal normalized, slot_known, lost
                 assert prep.build_record is not None
+                lost = (prep.producer_stream, seq_val, rec_at_val)
                 built = prep.build_record(seq_val, ev_id_val, rec_at_val)
                 assert isinstance(built, CaptureEventRecord)
                 normalized = built
@@ -225,27 +235,26 @@ def run_hook(
         return 0
     except BrainError as err:
         # the CaptureGap comes first: a slow or locked diagnostic log must not spend the gap's reserve (spec 7.1)
-        raw_ok = effective_raw_sid is None or (
-            isinstance(effective_raw_sid, str)
-            and isinstance(normalized, CaptureEventRecord)
-            and effective_raw_sid not in normalized.producer_stream
-        )
+        if isinstance(normalized, CaptureEventRecord):
+            lost = (normalized.producer_stream, normalized.sequence if slot_known else None, normalized.recorded_at)
+        reason = _GAP_REASONS.get(err.code)
+        raw_sid = effective_raw_sid or None
         cur_ns = int(monotonic_ns())
         if (
-            err.code in (ErrorCode.DEADLINE_EXCEEDED, ErrorCode.STORAGE_FULL)
-            and isinstance(normalized, CaptureEventRecord)
-            and raw_ok
+            reason is not None
+            and lost is not None
+            and (raw_sid is None or raw_sid not in lost[0])
             and cur_ns < hard_deadline_ns
         ):
-            reason = "hook_timeout" if err.code is ErrorCode.DEADLINE_EXCEEDED else "outbox_full"
             duration_ms = max(0, (cur_ns - start_ns) // 1_000_000)
-            event: CaptureEventRecord = normalized
+            if raw_sid is not None and slot_event_id is not None and raw_sid in slot_event_id:
+                slot_event_id = None  # a notification under this id is always refused, so no retry needs it
             try:
                 spool = _make_spool(outbox_dir, spool_factory)
                 # One spool lock covers the slot decision, its reservation and the gap write.
                 written = spool.enqueue_fallback_gap(
-                    producer_stream=event.producer_stream, sequence=event.sequence if slot_known else None,
-                    dedup_key=slot_dedup_key, reason=reason, recorded_at=event.recorded_at, duration_ms=duration_ms,
+                    producer_stream=lost[0], sequence=lost[1],
+                    dedup_key=slot_dedup_key, reason=reason, recorded_at=lost[2], duration_ms=duration_ms,
                     event_id=slot_event_id,
                     deadline_ns=hard_deadline_ns,
                 )

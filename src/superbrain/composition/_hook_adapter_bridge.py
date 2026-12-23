@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,10 +18,12 @@ from superbrain.adapters.harness._common import (
     AdapterCaptureStatus,
     HarnessCaptureContext,
     strip_forbidden_client_keys,
+    verify_checkout_containment,
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import CaptureEventRecord, ProducerCaptureGap, require_iso_utc_timestamp
 from superbrain.ports.os import OsAdapters
 
@@ -70,6 +72,32 @@ _ENVELOPE_OR_ROUTING_KEYS: frozenset[str] = frozenset(
         *_STRIPPED_HOOK_KEYS,
     }
 )
+INVALID_EVENT_FIELDS = "invalid_event_fields"
+"""``skip_code`` of an event the brain collects but cannot record, for example because it is too large."""
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_EDIT_PATHS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def _call_facts(
+    parsed: Mapping[str, Any], event_name: str | None, *, session_ref: str, checkout: Path, os_: OsAdapters
+) -> dict[str, JsonValue]:
+    """What the privacy filter would hide but a reader needs: which call a command result belongs to, whether two
+    commands ran in the same directory, and whether an edit landed in the checkout. No name or path is kept."""
+    tool, call = parsed.get("tool_name"), parsed.get("tool_use_id")
+    if not isinstance(tool, str) or not isinstance(call, str) or not call:
+        return {}
+
+    def ref(what: str, value: str) -> str:
+        return digest_bytes(canonical_json([what, session_ref, value]))
+
+    if tool in _SHELL_TOOLS:
+        cwd = os.path.normcase(os.path.normpath(str(parsed.get("cwd"))))
+        return {"call_ref": ref("call", call), "cwd_ref": ref("cwd", cwd)}
+    if tool in _EDIT_PATHS and event_name == "PostToolUse":
+        tool_input = parsed.get("tool_input")
+        path = tool_input.get(_EDIT_PATHS[tool]) if isinstance(tool_input, Mapping) else None
+        return {"call_ref": ref("call", call), "edit_inside": verify_checkout_containment(path, checkout, os_)}
+    return {}
 
 
 @dataclass(frozen=True)
@@ -307,6 +335,10 @@ def prepare_native_hook(
         explicit_event_id=explicit_ev_id,
     )
 
+    facts: dict[str, JsonValue] = {}
+    if harness_id == "claude-code" and eff_raw_sid is not None:
+        facts = _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
+
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)
         candidate["sequence"] = seq_val
@@ -317,6 +349,8 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         if adapted.status is not AdapterCaptureStatus.OK or adapted.record is None:
             raise BrainError(ErrorCode.INVALID_INPUT, adapted.reason or adapted.status.value)
+        if facts and isinstance(adapted.record, CaptureEventRecord):
+            return replace(adapted.record, source_metadata={**adapted.record.source_metadata, **facts})
         return adapted.record
 
     # Probe once synchronously for status errors (WORKSPACE_MISMATCH, unsupported_event, etc.) when seq unknown
@@ -383,4 +417,4 @@ def adapt_native_hook_payload(
     return rec, prep.raw_session_id, None
 
 
-__all__ = ["PreparedNativeHook", "adapt_native_hook_payload", "prepare_native_hook"]
+__all__ = ["INVALID_EVENT_FIELDS", "PreparedNativeHook", "adapt_native_hook_payload", "prepare_native_hook"]

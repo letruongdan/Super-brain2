@@ -495,13 +495,14 @@ def test_hook_entry_privacy_rejection_exits_zero_with_zero_leaks_and_static_log(
     from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
     from superbrain.storage.outbox import OutboxSpool
 
-    if outbox_dir.exists():
-        assert OutboxSpool(
-            outbox_dir, permissions=os_adapters().permissions, file_lock=OUTBOX_FILE_LOCK
-        ).read_pending(limit=10) == []
-        for fpath in outbox_dir.rglob("*"):
-            if fpath.is_file():
-                assert secret_bait.encode() not in fpath.read_bytes()
+    assert outbox_dir.exists()
+    [gap] = OutboxSpool(
+        outbox_dir, permissions=os_adapters().permissions, file_lock=OUTBOX_FILE_LOCK
+    ).read_pending(limit=10)
+    assert (gap.record_kind, json.loads(gap.payload_json)["reason"]) == ("capture_gap", "privacy_rejected")
+    for fpath in outbox_dir.rglob("*"):
+        if fpath.is_file():
+            assert secret_bait.encode() not in fpath.read_bytes()
 
     assert log_path.is_file()
     log_text = log_path.read_text(encoding="utf-8")

@@ -11,7 +11,7 @@ import stat
 import threading
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from superbrain.core._kernel_base import require_sha256_digest
@@ -495,6 +495,12 @@ def _write_fence(
                 pass
         if not committed and staging_cleanup_allowed(check_deadline):
             tmp.unlink(missing_ok=True)
+
+
+def replay_digest(record_dict: Mapping[str, JsonValue]) -> str:
+    """Digest of what the producer sent. ``source_metadata`` is what the hook observed around it, such as the digest of
+    the settings files, so it may differ when the same notification comes again."""
+    return digest_bytes(canonical_json({k: v for k, v in record_dict.items() if k != "source_metadata"}))
 
 
 def prepare_outbox_frame_bytes(

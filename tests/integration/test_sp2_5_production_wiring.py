@@ -2037,7 +2037,7 @@ def test_r4_finding3_hook_session_sanitization_and_minimal_imports(trusted_tmp: 
     assert len(set(seen_refs)) == len(secrets)
 
     # Variant A2: Poisoned payload containing raw_session_id/sessionId/conversation_id secret in tool payload ->
-    # PrivacyGate must fail closed (0 enqueued records) and NEVER leak the secret into outbox frames or logs.
+    # PrivacyGate must fail closed (only a gap in its place) and NEVER leak the secret into outbox frames or logs.
     for idx, (key_name, secret_val) in enumerate(secrets, start=1):
         poisoned_payload = {
             "event_id": f"ev-r4-f3-leak-{idx}",
@@ -2059,7 +2059,8 @@ def test_r4_finding3_hook_session_sanitization_and_minimal_imports(trusted_tmp: 
             )
             == 0
         )
-    assert spool.read_pending(limit=20, producer_stream="stream-r4-f3-leak") == []
+    refused = spool.read_pending(limit=20, producer_stream="stream-r4-f3-leak")
+    assert [(e.record_kind, e.sequence) for e in refused] == [("capture_gap", n) for n in range(1, len(secrets) + 1)]
 
     # Raw secret must NEVER appear anywhere in outbox frame bytes or log file across both clean & poisoned calls.
     for frame in (outbox_dir / "streams").rglob("*"):

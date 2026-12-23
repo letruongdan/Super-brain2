@@ -986,7 +986,10 @@ def test_outbox_and_hook_log_handle_concurrent_cold_creation_under_loose_parent_
         pending = OutboxSpool(cold_outbox, permissions=os_.permissions, file_lock=OUTBOX_FILE_LOCK).read_pending(
             limit=100, producer_stream="cold-r2-stream"
         )
-        assert sorted(e.sequence for e in pending) == [1, 2, 3, 4, 5, 6]
+        # the refused event leaves a gap in its own place
+        assert [(e.sequence, e.record_kind) for e in sorted(pending, key=lambda e: e.sequence)] == [
+            *((n, "event") for n in range(1, 7)), (99, "capture_gap")
+        ]
         assert cold_log.is_file()
         log_text = cold_log.read_text(encoding="utf-8")
         assert log_text.count("error.code=invalid_input") == 2

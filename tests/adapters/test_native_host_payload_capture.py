@@ -92,3 +92,112 @@ def test_a_timed_out_native_event_keeps_its_explicit_event_id_through_the_fallba
     assert _hook(lambda d: OutboxSpool(d, permissions=perms)) == 0  # the retry of the same notification
     [event] = spool.read_pending(limit=5)
     assert (event.record_kind, event.sequence, event.entry_id) == ("event", 1, "ev-native-explicit-1")
+
+
+class _Hook:
+    """Claude Code notifications sent to the hook of one checkout."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.checkout, _transcript, self.profile, self.outbox = _setup(tmp, "claude-code")
+
+    def spool(self) -> OutboxSpool:
+        return OutboxSpool(self.outbox, permissions=os_adapters().permissions)
+
+    def send(self, name: str, tool: str, call: str, body: dict[str, Any]) -> None:
+        payload = {"session_id": "sess-facts", "cwd": str(self.checkout), "hook_event_name": name, "tool_name": tool,
+                   "tool_use_id": call, "timestamp": "2026-12-23T09:00:00Z", **body}
+        assert run_hook(json.dumps(payload).encode(), outbox_dir=self.outbox, default_harness_id="claude-code",
+                        checkout_root=self.checkout, profile_path=self.profile, cap_ns=20_000_000_000,
+                        spool_factory=lambda _d: self.spool()) == 0
+
+    def records(self) -> list[dict[str, Any]]:
+        return [json.loads(e.payload_json) for e in self.spool().read_pending(limit=50)]
+
+
+def test_a_command_and_its_result_share_a_call_reference_and_edits_say_if_they_were_inside(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    command = {"tool_input": {"command": "pytest -q"}}
+    hook.send("PreToolUse", "Bash", "toolu_one", command)
+    hook.send("PostToolUseFailure", "Bash", "toolu_one", {**command, "error": "Exit code 1", "is_interrupt": False})
+    hook.send("PreToolUse", "PowerShell", "toolu_two", {**command, "cwd": str(hook.checkout / "sub")})
+    hook.send("PostToolUse", "Edit", "toolu_3", {"tool_input": {"file_path": str(hook.checkout / "new" / "a.py")}})
+    hook.send("PostToolUse", "Write", "toolu_4", {"tool_input": {"file_path": str(trusted_tmp / "b.py")}})
+    hook.send("PostToolUse", "NotebookEdit", "toolu_5",
+              {"tool_input": {"notebook_path": str(hook.checkout / "c.ipynb")}})
+    hook.send("PostToolUse", "Edit", "toolu_6", {"tool_input": {"file_path": "relative.py"}})
+    hook.send("PostToolUse", "Read", "toolu_7", {"tool_input": {"file_path": str(hook.checkout / "a.py")}})
+    found = hook.records()
+    facts = [r["source_metadata"] for r in found]
+
+    assert facts[0]["call_ref"] == facts[1]["call_ref"] != facts[2]["call_ref"]
+    assert facts[0]["cwd_ref"] == facts[1]["cwd_ref"] != facts[2]["cwd_ref"]
+    assert [f.get("edit_inside") for f in facts] == [None, None, None, True, False, True, False, None]
+    assert "call_ref" not in facts[7]
+    assert all(str(f.get("call_ref", "sha256:")).startswith("sha256:") for f in facts)
+    assert "toolu_one" not in json.dumps(facts) and str(hook.checkout) not in json.dumps(facts)
+
+
+def test_events_without_a_session_carry_no_call_reference(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    hook.send("PreToolUse", "Bash", "toolu_one", {"tool_input": {"command": "pytest"}, "session_id": None})
+    [record] = hook.records()
+    assert "call_ref" not in record["source_metadata"]
+
+
+@pytest.mark.parametrize("output", ["<private>never closed", "id sess-facts", "x" * 1_200_000],
+                         ids=["filter", "raw-session", "oversized"])
+def test_a_refused_notification_leaves_a_gap_in_its_own_place(trusted_tmp: Path, output: str) -> None:
+    hook = _Hook(trusted_tmp)
+    hook.send("PreToolUse", "Bash", "toolu_one", {"tool_input": {"command": "pytest"}})
+    for _ in range(2):  # a repeat of the same notification changes nothing
+        hook.send("PostToolUse", "Bash", "toolu_one", {"tool_response": {"stdout": output}})
+    hook.send("PreToolUse", "Bash", "toolu_two", {"tool_input": {"command": "pytest"}})
+    found = hook.records()
+    assert [(r["record_kind"], r["sequence"]) for r in found] == [("event", 1), ("capture_gap", 2), ("event", 3)]
+    assert found[1]["reason"] == "privacy_rejected"
+    assert "never closed" not in json.dumps(found) and "sess-facts" not in json.dumps(found)
+
+
+def test_a_notification_the_brain_does_not_collect_leaves_no_gap(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    hook.send("PreCompact", "Bash", "toolu_one", {})
+    assert not hook.outbox.exists() or hook.records() == []
+
+
+def test_a_gap_never_carries_a_host_event_id_that_holds_the_session(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    hook.send("PreToolUse", "Bash", "toolu_one", {"tool_input": {"command": "x"}, "event_id": "ev-sess-facts-1"})
+    assert [r["record_kind"] for r in hook.records()] == ["capture_gap"]
+    assert not [p for p in hook.outbox.rglob("*") if p.is_file() and b"sess-facts" in p.read_bytes()]
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_a_repeat_after_the_settings_changed_is_the_same_notification(trusted_tmp: Path, acknowledged: bool) -> None:
+    from superbrain.ports.capture import CaptureBatchAck
+
+    hook = _Hook(trusted_tmp)
+    log = trusted_tmp / "hook.log"
+
+    def send(command: str) -> None:
+        payload = {"session_id": "s-1", "cwd": str(hook.checkout), "hook_event_name": "PreToolUse",
+                   "tool_name": "Bash", "tool_use_id": "toolu_one", "tool_input": {"command": command},
+                   "timestamp": "2026-12-23T09:00:00Z"}
+        assert run_hook(json.dumps(payload).encode(), outbox_dir=hook.outbox, default_harness_id="claude-code",
+                        checkout_root=hook.checkout, profile_path=hook.profile, cap_ns=20_000_000_000, log_path=log,
+                        spool_factory=lambda _d: hook.spool()) == 0
+
+    send("pytest")
+    [first] = hook.records()
+    if acknowledged:
+        hook.spool().apply_ack(CaptureBatchAck(
+            producer_stream=first["producer_stream"], repo_id="r", checkout_id="c", committed_event_sequences=(1,),
+            contiguous_event_acked_through=1, acked_producer_gap_sequences=(), accepted_count=1, deduped_count=0))
+    settings = hook.checkout / ".claude"
+    settings.mkdir()
+    os_adapters().permissions.secure_directory(settings)
+    (settings / "settings.json").write_bytes(b'{"hooks": {}}')
+    send("pytest")
+    assert hook.records() == ([] if acknowledged else [first])
+    assert not log.exists()
+    send("another command")  # the same id for something else is still refused
+    assert "idempotency_conflict" in log.read_text()

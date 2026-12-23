@@ -4,6 +4,7 @@ Every ``tx_`` call belongs to the caller's write transaction."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -17,8 +18,9 @@ from superbrain.core._kernel_approval import (
     IssuedNonce,
     RiskLevel,
 )
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.kernel import KernelTx
-from superbrain.ports.lessons import Lesson, LessonChange, LessonRef
+from superbrain.ports.lessons import AgentReport, Lesson, LessonChange, LessonRef
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,30 @@ class LessonRevocation:
     text_key: str
 
 
+@dataclass(frozen=True)
+class CapturedCall:
+    """One captured notification about a shell command or a file edit, as the hook saw it."""
+
+    producer_stream: str
+    sequence: int
+    session_ref: str | None
+    finished: bool
+    """False for the start of a call, True for its result."""
+    recorded_at: str
+    payload: Mapping[str, JsonValue] | None
+    """``None`` when the text is no longer kept."""
+    facts: Mapping[str, JsonValue]
+
+
+@dataclass(frozen=True)
+class CapturedGap:
+    """Notifications known to be missing from a stream, from ``sequence`` on."""
+
+    producer_stream: str
+    sequence: int
+    count: int
+
+
 class LessonDecisionStorePort(Protocol):
     """What deciding about lessons needs from the main store. Unreadable lessons are never returned."""
 
@@ -76,6 +102,13 @@ class LessonDecisionStorePort(Protocol):
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
         """Store the result of a decision; ``REVISION_CONFLICT`` when ``before`` is not current."""
+        ...
+
+    def tx_work_on(
+        self, tx: object, reports: Sequence[AgentReport], owner_id: str
+    ) -> tuple[tuple[CapturedCall, ...], tuple[CapturedGap, ...]]:
+        """What the hook captured in the checkout of each report's task, from the start of the task to the last
+        submission of that session. Only the newest part when there is a lot."""
         ...
 
 
