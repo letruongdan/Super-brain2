@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +23,9 @@ from superbrain.adapters.os.physical_fs import atomic_append_no_follow
 from superbrain.application import deadlines
 from superbrain.application._log_rotate import rotate_logs
 from superbrain.application._privacy_canary import KernelPrivacyScanner
-from superbrain.composition import _incident_log, owner_entry
+from superbrain.composition import _incident_log, _stderr_incidents, owner_entry
 from superbrain.composition._incident_log import IncidentLog
+from superbrain.composition._line_drain import LineDrain
 from superbrain.composition.daemon_entry import serve
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
@@ -94,7 +95,7 @@ def _handler_with_a_new_bug() -> None:
 
 def test_an_unforeseen_tool_failure_is_traceable_without_its_text(
     trusted_tmp: Path, _daemon_template: _DaemonTemplate,  # noqa: F811
-    capfd: pytest.CaptureFixture[str],
+    capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, _, cfg = _instantiate_case(trusted_tmp, "incident", _daemon_template)
     ws = _daemon_template.ws_a
@@ -125,10 +126,20 @@ def test_an_unforeseen_tool_failure_is_traceable_without_its_text(
         def now(self) -> dt.datetime:
             return clock_now
 
+    leases: list[Callable[[], bool]] = []
+    bind = IncidentLog.bind
+
+    def _bind(self: IncidentLog, logs: Path, *, writer_epoch: int, holds_lease: Callable[[], bool]) -> None:
+        assert holds_lease(), "the daemon is running"
+        leases.append(holds_lease)
+        bind(self, logs, writer_epoch=writer_epoch, holds_lease=holds_lease)
+
+    monkeypatch.setattr(IncidentLog, "bind", _bind)
     codes.append(serve(
         cfg, os_=os_adapters(clock=_Clock()), clock=_Clock(), domain=domain, stop_event=stop, on_ready=_on_ready,
     ))
     assert codes == [0]
+    assert [lease() for lease in leases] == [False], "a stopped daemon must not move files"
     assert [r["ok"] for r in results] == [True, False, False]
     assert results[1]["error"] == {"code": "integrity_failure", "message": "integrity failure"}
 
@@ -246,7 +257,7 @@ def test_the_log_rotates_itself_expires_old_files_and_yields_to_doctor(logs_dir:
     month_ago = time.time() - _incident_log.ROTATED_LOG_KEEP_S - 60
     os.utime(old, (month_ago, month_ago))
     os.utime(foreign, (month_ago, month_ago))
-    with _bound(logs_dir, max_bytes=2000) as sink:
+    with _bound(logs_dir, max_bytes=2000):
         _until(logs_dir, "daemon ready")
         assert not old.exists() and recent.exists() and foreign.exists()
         for _ in range(12):
@@ -256,6 +267,7 @@ def test_the_log_rotates_itself_expires_old_files_and_yields_to_doctor(logs_dir:
         while not (logs_dir / "brain.log.1").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert (logs_dir / "brain.log.1").exists()
+    with _bound(logs_dir) as sink:  # a file far from its own limit, so that only doctor rotates it
         with logged_suppress("before_doctor"):
             _handler_with_a_new_bug()
         _until(logs_dir, "phase=before_doctor")
@@ -402,7 +414,10 @@ def test_the_number_of_rotated_files_is_bounded(logs_dir: Path) -> None:
 
 def test_an_active_file_is_moved_aside_before_its_lines_are_too_old(logs_dir: Path) -> None:
     path = logs_dir / "brain.log"
-    for age, moved in ((_incident_log.ACTIVE_LOG_AGE_S - 3600, False), (_incident_log.ACTIVE_LOG_AGE_S + 60, True)):
+    old = _incident_log.ACTIVE_LOG_AGE_S
+    for age, moved in ((old - 3600, False), (old + 60, True), (-60, False), (-400 * 24 * 3600, True)):
+        for name in _log_names(logs_dir):
+            (logs_dir / name).unlink()
         stamp = dt.datetime.fromtimestamp(time.time() - age, dt.UTC).isoformat(timespec="milliseconds")[:23] + "Z"
         path.write_text(json.dumps({"time": stamp, "message": "old"}) + "\n", encoding="ascii")
         os_adapters().permissions.secure_file(path)
@@ -430,10 +445,14 @@ def test_a_log_that_cannot_be_rotated_stops_growing(logs_dir: Path, monkeypatch:
     monkeypatch.setattr(_incident_log, "rotate_logs", _refuse)
     limit = 4000
     with _bound(logs_dir, max_bytes=limit):
-        for _ in range(60):
+        _until(logs_dir, "daemon ready")
+        path, deadline = logs_dir / "brain.log", time.monotonic() + WAIT_S
+        while path.stat().st_size < limit and time.monotonic() < deadline:
             _fill(1)
-            time.sleep(0.002)
-    assert limit <= (logs_dir / "brain.log").stat().st_size <= 2 * limit
+            time.sleep(0.01)
+        assert path.stat().st_size >= limit
+        _fill(60)
+    assert path.stat().st_size <= 2 * limit
     assert len(attempts) == 1, "a failing rotation is retried once a minute, not on every line"
     monkeypatch.undo()
     with _bound(logs_dir, max_bytes=limit):
@@ -476,7 +495,9 @@ with IncidentLog(os_adapters()) as sink:
                 bug()
             except RuntimeError:
                 log_failure("stalled")
-        time.sleep(0.3)
+        deadline = time.monotonic() + 30
+        while sink._file._items.qsize() and time.monotonic() < deadline:
+            time.sleep(0.01)
 print("finished", flush=True)
 """
 
@@ -506,6 +527,47 @@ def test_a_console_nobody_reads_holds_up_nothing(logs_dir: Path) -> None:
         process.communicate()
     lines = _lines(logs_dir)
     assert sum("stalled" in x["message"] for x in lines) + sum(x.get("count", 0) for x in lines) == 3000
+
+
+def test_losses_add_up_and_counting_them_may_be_re_entered() -> None:
+    seen: list[tuple[int, int]] = []
+    done = threading.Event()
+
+    def _write(lines: Sequence[bytes], lost: int) -> None:
+        seen.append((len(lines), lost))
+        if len(seen) < 3:
+            raise OSError(28, "no space")
+        done.set()
+
+    drain = LineDrain("test-drain", _write, max_records=10)
+    drain.start()
+    for expected in (1, 2, 3):
+        drain.offer(b"x\n")
+        deadline = time.monotonic() + WAIT_S
+        while len(seen) < expected and time.monotonic() < deadline:
+            time.sleep(0.005)
+    assert done.wait(WAIT_S) and seen == [(1, 0), (1, 1), (1, 2)]
+
+    def _finalizer_fails_while_counting() -> None:
+        with drain._lost_lock:
+            drain.count_lost(1)
+
+    thread = threading.Thread(target=_finalizer_fails_while_counting, daemon=True)
+    thread.start()
+    thread.join(WAIT_S)
+    assert not thread.is_alive()
+    drain.close()
+    drain.join(WAIT_S)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a non-blocking pipe")
+def test_a_console_that_refuses_a_write_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    with os.fdopen(reader, "rb"), os.fdopen(writer, "w") as stream:
+        monkeypatch.setattr(sys, "stderr", stream)
+        with pytest.raises(BlockingIOError):
+            _stderr_incidents._write_console([b"x" * 1024] * 4096, 0)
 
 
 def test_an_unknown_tool_name_is_not_repeated() -> None:

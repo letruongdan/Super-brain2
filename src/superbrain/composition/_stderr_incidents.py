@@ -54,9 +54,8 @@ def _write_console(lines: Sequence[bytes], lost: int) -> None:
             stream.flush()
         return
     # Past the stream's buffer: a thread stuck in it when nobody reads the pipe would abort the interpreter at exit.
-    with contextlib.suppress(OSError):
-        while data:
-            data = data[os.write(descriptor, data):]
+    while data:
+        data = data[os.write(descriptor, data):]
 
 
 def console_drain() -> LineDrain:

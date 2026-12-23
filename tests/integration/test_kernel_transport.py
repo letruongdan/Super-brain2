@@ -571,8 +571,10 @@ class TestTransportAdmission:
     def test_active_connection_cap_includes_handshakes(
         self,
         transport_template: TransportTemplate,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         """Holding 32 active slots rejects slot 33 without store_busy, and slot release unblocks calls."""
+        caplog.set_level("INFO", logger="superbrain")
         with open_test_loopback_transport(transport_template, name="active-cap") as h:
             port = h.ready.endpoint.port
             client = LoopbackClient(monotonic_ns=h.mono_clock.monotonic_ns)
@@ -603,6 +605,7 @@ class TestTransportAdmission:
                     assert data == b""
                 finally:
                     s_33.close()
+                assert "connection refused at the connection limit" in caplog.messages
 
                 with pytest.raises(LoopbackTransportError) as exc_info:
                     client.call(target, command)

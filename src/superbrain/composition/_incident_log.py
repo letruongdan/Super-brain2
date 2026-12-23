@@ -60,6 +60,7 @@ _CLOSE_WAIT_S = 1.0
 _QUIESCE_WAIT_S = 5.0
 _RETRY_S = 60.0
 _IDLE_S = 3600.0
+_CLOCK_SLACK_S = 3600.0
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -209,7 +210,7 @@ class IncidentLog:
             atomic_append_no_follow(self._path, data)
             if os.lstat(self._path).st_size >= self._max_bytes:
                 self._rotate()
-        if time.time() - self._active_since >= ACTIVE_LOG_AGE_S:
+        if self._is_old():
             self._maintain()
 
     def _would_overflow(self, added: int) -> bool:
@@ -217,10 +218,15 @@ class IncidentLog:
         size = os.lstat(self._path).st_size
         return size > 0 and size + added > 2 * self._max_bytes
 
+    def _is_old(self) -> bool:
+        age = time.time() - self._active_since
+        # Dated well ahead of now: the clock was wrong then, so the true age is unknown.
+        return age >= ACTIVE_LOG_AGE_S or age < -_CLOCK_SLACK_S
+
     def _maintain(self) -> None:
         """Move an old active file aside and delete rotated files past their time."""
         with self._io_lock:
-            if time.time() - self._active_since >= ACTIVE_LOG_AGE_S:
+            if self._is_old():
                 self._rotate()
             self._sweep_old()
 
