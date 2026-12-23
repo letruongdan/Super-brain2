@@ -11,7 +11,9 @@
 | Shim MCP | stderr, do công cụ lập trình (Claude Code, Codex) giữ |
 | Lệnh `brain …` | stderr: dòng đầu là mã lỗi, dòng `detail:` chỉ hiện khi chạy trong terminal |
 
-Daemon tự xoay file ở 4 MiB và xoá bản cũ quá 30 ngày hoặc quá 20 bản. Việc xoá chạy lúc khởi động và sau mỗi lần xoay.
+Daemon tự xoay file ở 4 MiB hoặc khi dòng đầu đã được 5 ngày, và xoá bản cũ sau 25 ngày nữa hoặc khi quá 20 bản. Vì vậy không dòng nào nằm lại quá 30 ngày khi daemon đang chạy. Việc này được xét lúc khởi động, khi ghi, và mỗi giờ lúc rảnh.
+
+Trong lúc daemon chạy, bản trên stderr không có câu báo lỗi. Nếu chính tiến trình chết vì một lỗi không ai bắt, Python tự in câu báo lỗi ra stderr; file log thì không có.
 
 ## 2. Đọc một dòng
 
@@ -40,6 +42,7 @@ Mức `ERROR` là lỗi không ai lường trước. `WARNING` là lỗi của b
 
 | Dấu hiệu | Nghĩa |
 |---|---|
-| `log records lost`, `count: N` | Đĩa lỗi hoặc quá nhiều dòng cùng lúc; đã mất N dòng ở ngay trước đó |
+| `log records lost`, `count: N` | Đĩa lỗi, quá nhiều dòng cùng lúc, hoặc file đã đầy 8 MiB mà không xoay được; đã mất N dòng ở ngay trước đó |
+| `phase=log_rotation` | Không xoay được file, thường vì có link lạ hoặc file xoay dở trong `logs/`. Sửa xong thì daemon tự thử lại sau tối đa một phút |
 | Có `daemon ready` mới mà trước đó không có `daemon stopped` | Tiến trình bị tắt đột ngột: mất điện, bị kill, hoặc trình thông dịch sập |
 | Không có `daemon ready` | Daemon bị từ chối trước khi được giữ kho; lý do nằm trên stderr, không ghi vào kho |

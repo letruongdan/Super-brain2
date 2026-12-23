@@ -190,6 +190,7 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
                 if shutting_down:
                     _m._abort_socket(raw_sock)
                     break
+                _m._LOGGER.info("connection refused at the connection limit")
                 _m._graceful_reject_socket(raw_sock)
                 ready_signaled = self._signal_accept_ready(ready_signaled)
                 continue

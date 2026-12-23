@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ import pytest
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.physical_fs import atomic_append_no_follow
+from superbrain.application import deadlines
 from superbrain.application._log_rotate import rotate_logs
 from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.composition import _incident_log, owner_entry
@@ -29,6 +30,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.incidents import (
     code_location,
+    current_scope,
     describe_failure,
     incident_scope,
     log_failure,
@@ -37,7 +39,7 @@ from superbrain.core.incidents import (
 )
 from superbrain.core.kernel import TOTAL_REQUEST_BUDGET_NS, JobErrorCode, JobLease, JobSpec, Scope, ToolCommand
 from superbrain.core.wire import make_error_envelope
-from superbrain.ports.doctor import DoctorScanLimits
+from superbrain.ports.doctor import DoctorScanLimits, PrivacyRescanSummary
 from superbrain.storage._doctor_probes import run_privacy_rescan
 from superbrain.storage.layout import DataRoot
 from superbrain.workers.executor import JobExecutor, WorkItem
@@ -77,9 +79,9 @@ def logs_dir(trusted_tmp: Path) -> Path:
 
 
 @contextlib.contextmanager
-def _bound(logs: Path, **options: Any) -> Iterator[IncidentLog]:
+def _bound(logs: Path, *, holds_lease: Callable[[], bool] = lambda: True, **options: Any) -> Iterator[IncidentLog]:
     with IncidentLog(os_adapters(), **options) as sink:
-        sink.bind(logs, writer_epoch=7)
+        sink.bind(logs, writer_epoch=7, holds_lease=holds_lease)
         yield sink
 
 
@@ -131,7 +133,7 @@ def test_an_unforeseen_tool_failure_is_traceable_without_its_text(
     assert results[1]["error"] == {"code": "integrity_failure", "message": "integrity failure"}
 
     lines = _lines(root / "logs")
-    assert lines[0]["message"].startswith("daemon ready") and lines[-1]["message"] == "daemon stopped"
+    assert any(x["message"].startswith("daemon ready") for x in lines) and lines[-1]["message"] == "daemon stopped"
     faults = [x for x in lines if x["level"] == "ERROR"]
     assert len(faults) == 1, faults
     fault = faults[0]
@@ -231,8 +233,8 @@ def test_a_flood_is_counted_instead_of_blocking(logs_dir: Path, monkeypatch: pyt
     monkeypatch.setattr(_incident_log, "_QUEUE_RECORDS", 4)
     with IncidentLog(os_adapters()) as sink:
         for _ in range(20):
-            sink.offer(b'{"message":"x"}\n')
-        sink.bind(logs_dir, writer_epoch=1)
+            sink._file.offer(b'{"message":"x"}\n')
+        sink.bind(logs_dir, writer_epoch=1, holds_lease=lambda: True)
         assert _until(logs_dir, "log records lost")["count"] == 17  # 16 above, and the full queue's "daemon ready"
 
 
@@ -241,7 +243,7 @@ def test_the_log_rotates_itself_expires_old_files_and_yields_to_doctor(logs_dir:
     for path in (old, recent, foreign):
         path.write_text("{}\n", encoding="ascii")
         os_adapters().permissions.secure_file(path)
-    month_ago = time.time() - _incident_log.LOG_RETENTION_S - 60
+    month_ago = time.time() - _incident_log.ROTATED_LOG_KEEP_S - 60
     os.utime(old, (month_ago, month_ago))
     os.utime(foreign, (month_ago, month_ago))
     with _bound(logs_dir, max_bytes=2000) as sink:
@@ -300,8 +302,6 @@ def test_references_and_scopes_never_repeat_caller_text() -> None:
     assert safe_reference(SECRET).startswith("sha256:") and SECRET not in safe_reference(SECRET)
     assert code_location() == []  # tests are outside the package
     with incident_scope(tool="get_health"), incident_scope(request="r1", correlation=None):
-        from superbrain.core.incidents import current_scope
-
         assert current_scope() == {"tool": "get_health", "request": "r1"}
     assert current_scope() == {}
 
@@ -347,6 +347,173 @@ def test_the_privacy_rescan_finds_nothing_in_our_own_log(logs_dir: Path) -> None
     with path.open("ab") as fh:
         fh.write(b'{"logger": "superbrain.x", "message": "password=hunter2-canary-value"}\n')
     assert len(_findings()) >= 1, "a secret that does reach the log is still found"
+
+
+def _rescan(logs: Path) -> PrivacyRescanSummary:
+    return run_privacy_rescan(DataRoot.at(logs.parent), [], DoctorScanLimits(), KernelPrivacyScanner())
+
+
+def test_a_busy_log_is_read_whole_and_hides_no_secret(logs_dir: Path) -> None:
+    line = {
+        "time": "2026-12-23T10:53:13.497Z", "level": "ERROR", "message": "error reply built (code=integrity_failure)",
+        "logger": "superbrain.core.incidents", "pid": 2, "thread": "superbrain-loopback-conn-7", "tool": "get_job",
+        "request": new_id(), "failure": {"error": "KeyError", "frames": ["superbrain.x line 1 in f"], "causes": []},
+        "logged_from": ["superbrain.core.wire line 407 in make_error_envelope"],
+    }
+    own = json.dumps(line).encode("ascii") + b"\n"
+    path = logs_dir / "brain.log"
+    path.write_bytes(own * (3 * 1024 * 1024 // len(own)))
+    clean = _rescan(logs_dir)
+    assert clean.findings == () and not clean.truncated, "a busy week must not leave doctor at WARN"
+    secret = "password=hunter2-canary-value"
+    hidden = [
+        secret.encode(), json.dumps({**line, "message": secret}).encode(),
+        json.dumps({**line, "extra": secret}).encode(),
+        json.dumps({**line, "thread": secret}).encode(), json.dumps({**line, "tool": secret}).encode(),
+        json.dumps({**line, "failure": {"error": secret, "frames": [], "causes": []}}).encode(),
+        json.dumps({**line, "logged_from": [secret]}).encode(),
+        b'{"message": "' + secret.encode() + b'", "message": "x"}',
+        b"x" * 100 + b"\n" + secret.encode() + b" " * 70_000,
+    ]
+    for entry in hidden:
+        path.write_bytes(own * 3000 + entry + b"\n" + own)
+        assert _rescan(logs_dir).findings, entry[:200]
+    path.write_bytes(b"plain words\n" * 10_000)
+    assert _rescan(logs_dir).truncated, "foreign text past the cap is still announced"
+
+
+def _fill(count: int) -> None:
+    for _ in range(count):
+        with logged_suppress("filler"):
+            _handler_with_a_new_bug()
+
+
+def _log_names(logs: Path) -> set[str]:
+    return {p.name for p in logs.iterdir() if p.name.startswith("brain.log")}
+
+
+def test_the_number_of_rotated_files_is_bounded(logs_dir: Path) -> None:
+    for index in (20, 21, 300):
+        (logs_dir / f"brain.log.{index}").write_text("{}\n", encoding="ascii")
+    with _bound(logs_dir):
+        _until(logs_dir, "daemon ready")
+    assert _log_names(logs_dir) == {"brain.log", "brain.log.20"}
+
+
+def test_an_active_file_is_moved_aside_before_its_lines_are_too_old(logs_dir: Path) -> None:
+    path = logs_dir / "brain.log"
+    for age, moved in ((_incident_log.ACTIVE_LOG_AGE_S - 3600, False), (_incident_log.ACTIVE_LOG_AGE_S + 60, True)):
+        stamp = dt.datetime.fromtimestamp(time.time() - age, dt.UTC).isoformat(timespec="milliseconds")[:23] + "Z"
+        path.write_text(json.dumps({"time": stamp, "message": "old"}) + "\n", encoding="ascii")
+        os_adapters().permissions.secure_file(path)
+        with _bound(logs_dir):
+            _until(logs_dir, "daemon ready")
+        assert ("brain.log.1" in _log_names(logs_dir)) is moved
+    assert _incident_log.ACTIVE_LOG_AGE_S + _incident_log.ROTATED_LOG_KEEP_S == 30 * 24 * 3600, "spec 5.6"
+
+
+def test_files_are_moved_or_deleted_only_under_the_lease(logs_dir: Path) -> None:
+    (logs_dir / "brain.log.21").write_text("{}\n", encoding="ascii")
+    with _bound(logs_dir, max_bytes=2000, holds_lease=lambda: False):
+        _fill(3)
+        _until(logs_dir, "phase=filler")
+    assert _log_names(logs_dir) == {"brain.log", "brain.log.21"}
+
+
+def test_a_log_that_cannot_be_rotated_stops_growing(logs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[int] = []
+
+    def _refuse(*_args: Any, **_kw: Any) -> tuple[bool, str]:
+        attempts.append(1)
+        raise BrainError(ErrorCode.UNSAFE_PATH, SECRET)
+
+    monkeypatch.setattr(_incident_log, "rotate_logs", _refuse)
+    limit = 4000
+    with _bound(logs_dir, max_bytes=limit):
+        for _ in range(60):
+            _fill(1)
+            time.sleep(0.002)
+    assert limit <= (logs_dir / "brain.log").stat().st_size <= 2 * limit
+    assert len(attempts) == 1, "a failing rotation is retried once a minute, not on every line"
+    monkeypatch.undo()
+    with _bound(logs_dir, max_bytes=limit):
+        _fill(1)
+    assert "brain.log.1" in _log_names(logs_dir), "it recovers once rotation works"
+
+
+def test_doctor_rotation_waits_for_the_writer(logs_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_incident_log, "_QUIESCE_WAIT_S", 0.05)
+    with _bound(logs_dir) as sink:
+        _until(logs_dir, "daemon ready")
+        with sink.quiesce():
+            _fill(1)
+            time.sleep(0.1)
+            assert all("filler" not in x["message"] for x in _lines(logs_dir))
+            with pytest.raises(BrainError), sink.quiesce():
+                pass
+        _until(logs_dir, "phase=filler")
+
+
+_STANDALONE = """
+import os, pathlib, sys, threading, time
+from superbrain.adapters.os import os_adapters
+from superbrain.composition._incident_log import IncidentLog
+from superbrain.core.incidents import log_failure
+logs = pathlib.Path(sys.argv[1])
+class Broken:
+    def __del__(self):
+        raise RuntimeError(sys.argv[3])
+def bug():
+    raise RuntimeError(sys.argv[3])
+with IncidentLog(os_adapters()) as sink:
+    sink.bind(logs, writer_epoch=1, holds_lease=lambda: True)
+    if sys.argv[2] == "hooks":
+        thread = threading.Thread(target=bug); thread.start(); thread.join()
+        Broken()
+    else:
+        for _ in range(3000):
+            try:
+                bug()
+            except RuntimeError:
+                log_failure("stalled")
+        time.sleep(0.3)
+print("finished", flush=True)
+"""
+
+
+def _standalone(logs: Path, mode: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-c", _STANDALONE, str(logs), mode, SECRET], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
+def test_the_interpreter_hooks_name_the_place_without_the_text(logs_dir: Path) -> None:
+    out, err = _standalone(logs_dir, "hooks").communicate(timeout=60)
+    assert out.split() == [b"finished"] and SECRET.encode() not in err
+    assert err.count(b"RuntimeError at __main__ line") == 2
+    messages = [x["message"] for x in _lines(logs_dir) if x["level"] == "ERROR"]
+    assert messages == ["uncaught exception in a thread", "exception that could not be raised"]
+
+
+def test_a_console_nobody_reads_holds_up_nothing(logs_dir: Path) -> None:
+    process = _standalone(logs_dir, "stalled")
+    try:
+        assert process.stdout is not None
+        assert process.wait(timeout=60) == 0, "stderr is a full pipe with no reader"
+        assert process.stdout.read().split() == [b"finished"]
+    finally:
+        process.kill()
+        process.communicate()
+    lines = _lines(logs_dir)
+    assert sum("stalled" in x["message"] for x in lines) + sum(x.get("count", 0) for x in lines) == 3000
+
+
+def test_an_unknown_tool_name_is_not_repeated() -> None:
+    with deadlines._request_scope(SECRET, SECRET, None):
+        scope = current_scope()
+    assert scope == {"tool": "unknown", "correlation": safe_reference(SECRET)}
+    with deadlines._request_scope("get_health", None, None):
+        assert current_scope() == {"tool": "get_health"}
 
 
 def test_a_client_process_without_a_sink_stays_quiet(capfd: pytest.CaptureFixture[str]) -> None:

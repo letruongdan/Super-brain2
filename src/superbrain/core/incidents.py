@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
-import re
 import sys
 import uuid
 from collections import deque
@@ -34,7 +33,6 @@ __all__ = [
     "note_settled_reply",
     "print_failure_detail",
     "safe_reference",
-    "without_code_locations",
 ]
 
 PACKAGE_LOGGER = "superbrain"
@@ -50,12 +48,6 @@ _FAULT_CODES = frozenset({
     ErrorCode.IO_ERROR, ErrorCode.POLICY_UNAVAILABLE, ErrorCode.STORAGE_FULL,
 })
 """Refusals that point at the brain or its host rather than at the caller's request."""
-
-# Exactly what ``_frame_label`` and the logger name produce: identifiers from this program, never data.
-_LOCATION_RE = re.compile(
-    rb'"[A-Za-z_][A-Za-z0-9_.]* line [0-9]+ in [A-Za-z0-9_.<>]+"'
-    rb'|"logger": "' + PACKAGE_LOGGER.encode() + rb'[a-z0-9_.]*"'
-)
 
 _scope: ContextVar[Mapping[str, str] | None] = ContextVar("superbrain_incident_scope", default=None)
 
@@ -134,11 +126,6 @@ def code_location(depth: int = 1) -> list[JsonValue]:
             kept.appendleft(_frame_label(frame, frame.f_lineno))
         frame = frame.f_back
     return list(kept)
-
-
-def without_code_locations(data: bytes) -> bytes:
-    """``data`` with the locations blanked: long code names look like random secrets to the privacy rescan."""
-    return _LOCATION_RE.sub(b'"location"', data)
 
 
 def safe_reference(value: str) -> str:

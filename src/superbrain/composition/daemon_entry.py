@@ -513,7 +513,10 @@ def serve(
     effective_stop = stop_event if stop_event is not None else threading.Event()
     with incidents, _signal_stop_guard(effective_stop) as signalled:
         ready = loop.start(config)
-        incidents.bind(config.data_root / "logs", writer_epoch=ready.identity.writer_epoch)
+        incidents.bind(
+            config.data_root / "logs", writer_epoch=ready.identity.writer_epoch,
+            holds_lease=lambda: not loop.is_stopping,
+        )
         server: LoopbackServer | None = None
         try:
             if len(bound_listeners) != 1:

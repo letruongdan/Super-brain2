@@ -1,7 +1,8 @@
 """The daemon's ``logs/brain.log``: one JSON object per line, written off the threads that serve requests (spec 13).
 
-Records are formatted where they happen and queued; one writer thread appends them. A full queue or a failing disk
-loses records, counts them and says so on the next line that is written. It never blocks or fails the daemon.
+Records are formatted where they happen and queued; one writer thread appends them to the file and another copies
+warnings and errors to the console, so neither can hold up the other. A full queue, a failing disk or a log that cannot
+be rotated loses records, counts them and says so on the next line that is written. It never blocks or fails the daemon.
 """
 
 from __future__ import annotations
@@ -10,21 +11,22 @@ import contextlib
 import json
 import logging
 import os
-import queue
 import re
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 from superbrain.adapters.os.physical_fs import atomic_append_no_follow
-from superbrain.application._log_rotate import rotate_logs
+from superbrain.application._log_rotate import RotationStopped, rotate_logs
+from superbrain.composition._line_drain import LineDrain
 from superbrain.composition._stderr_incidents import (
-    StderrHandler,
+    ConsoleHandler,
+    console_drain,
     record_failure,
     record_message,
     record_timestamp,
@@ -35,6 +37,7 @@ from superbrain.core.incidents import (
     code_location,
     current_scope,
     describe_failure,
+    log_failure,
 )
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
@@ -44,14 +47,19 @@ __all__ = ["IncidentLog"]
 
 LOG_NAME = "brain.log"
 MAX_ACTIVE_LOG_BYTES = 4 * 1024 * 1024
-"""Above the 1 MiB at which an owner may ask doctor to rotate, so the two never compete for the same file."""
-LOG_RETENTION_S = 30 * 24 * 3600
+"""Above the 1 MiB at which an owner may ask doctor to rotate, so the two never compete for the same file. Appending
+stops at twice this size, which is also as much of a log as doctor's privacy rescan reads."""
+ACTIVE_LOG_AGE_S = 5 * 24 * 3600
+ROTATED_LOG_KEEP_S = 25 * 24 * 3600
+"""Together the 30 days of spec 5.6: a rotated file is dated by its last line."""
 MAX_ROTATED_LOGS = 20
 _ROTATED_RE = re.compile(r"^brain\.log\.([1-9][0-9]*)$")
+_FIRST_TIME_RE = re.compile(rb'\{"time": "([0-9T:.-]{23})Z"')
 _QUEUE_RECORDS = 4096
 _CLOSE_WAIT_S = 1.0
 _QUIESCE_WAIT_S = 5.0
 _RETRY_S = 60.0
+_IDLE_S = 3600.0
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -73,35 +81,37 @@ def _encode(record: logging.LogRecord) -> bytes:
 
 
 class _QueueHandler(logging.Handler):
-    def __init__(self, sink: IncidentLog) -> None:
+    def __init__(self, drain: LineDrain) -> None:
         super().__init__(level=logging.INFO)
-        self._sink = sink
+        self._drain = drain
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            self._sink.offer(_encode(record))
+            self._drain.offer(_encode(record))
         except Exception:  # noqa: BLE001 - logging must never fail its caller; the gap is reported as a lost record
-            self._sink.count_lost(1)
+            self._drain.count_lost(1)
 
 
 class IncidentLog:
     """Collects the package's records while the daemon runs; ``bind`` starts writing them to a data root.
 
-    Until ``bind``, records wait in memory: a daemon that was refused its data root must not write into it.
+    Until ``bind``, records wait in memory and reach only the console: a daemon that was refused its data root must
+    not write into it.
     """
 
     def __init__(self, os_: OsAdapters, *, max_bytes: int = MAX_ACTIVE_LOG_BYTES) -> None:
         self._os = os_
         self._max_bytes = max_bytes
-        self._items: queue.Queue[bytes | None] = queue.Queue(maxsize=_QUEUE_RECORDS)
-        self._lost = 0
-        self._lost_lock = threading.Lock()
+        self._file = LineDrain(
+            "superbrain-incident-log", self._append, max_records=_QUEUE_RECORDS, idle_s=_IDLE_S, on_idle=self._maintain,
+        )
+        self._console = console_drain()
         self._io_lock = threading.Lock()
-        self._closing = threading.Event()
         self._path: Path | None = None
-        self._writer: threading.Thread | None = None
+        self._holds_lease: Callable[[], bool] = lambda: False
+        self._active_since = time.time()
         self._next_rotation = 0.0
-        self._handlers: tuple[logging.Handler, ...] = (_QueueHandler(self), StderrHandler(level=logging.WARNING))
+        self._handlers: tuple[logging.Handler, ...] = (_QueueHandler(self._file), ConsoleHandler(self._console))
         self._saved_level = logging.NOTSET
         self._saved_thread_hook = threading.excepthook
         self._saved_unraisable_hook = sys.unraisablehook
@@ -113,6 +123,7 @@ class IncidentLog:
         self._saved_level = logger.level
         if logger.level == logging.NOTSET or logger.level > logging.INFO:
             logger.setLevel(logging.INFO)
+        self._console.start()
         for handler in self._handlers:
             logger.addHandler(handler)
         self._saved_thread_hook, threading.excepthook = threading.excepthook, self._on_thread_exception
@@ -136,108 +147,105 @@ class IncidentLog:
         for handler in self._handlers:
             logger.removeHandler(handler)
         logger.setLevel(self._saved_level)
-        self._closing.set()
-        with contextlib.suppress(queue.Full):
-            self._items.put_nowait(None)
-        if self._writer is not None:
-            self._writer.join(_CLOSE_WAIT_S)
+        deadline = time.monotonic() + _CLOSE_WAIT_S
+        for drain in (self._file, self._console):
+            drain.close()
+        for drain in (self._file, self._console):
+            drain.join(deadline - time.monotonic())
 
     def _on_thread_exception(self, args: threading.ExceptHookArgs) -> None:
-        if args.exc_value is not None:
+        if args.exc_value is not None and not isinstance(args.exc_value, SystemExit):
             _LOGGER.error("uncaught exception in a thread", extra={"failure": args.exc_value})
-        self._saved_thread_hook(args)
+        # The interpreter's own hook would print the exception text this log leaves out.
+        if self._saved_thread_hook is not threading.__excepthook__:
+            self._saved_thread_hook(args)
 
     def _on_unraisable(self, args: Any) -> None:
         if isinstance(args.exc_value, BaseException):
             _LOGGER.error("exception that could not be raised", extra={"failure": args.exc_value})
-        self._saved_unraisable_hook(args)
-
-    def offer(self, line: bytes) -> None:
-        try:
-            self._items.put_nowait(line)
-        except queue.Full:
-            self.count_lost(1)
-
-    def count_lost(self, count: int) -> None:
-        with self._lost_lock:
-            self._lost += count
+        if self._saved_unraisable_hook is not sys.__unraisablehook__:
+            self._saved_unraisable_hook(args)
 
     # -- writing ------------------------------------------------------------------------------------------------
 
-    def bind(self, logs_dir: Path, *, writer_epoch: int) -> None:
-        """Start appending to ``logs_dir``, which the caller has just verified and holds the writer lease for."""
+    def bind(self, logs_dir: Path, *, writer_epoch: int, holds_lease: Callable[[], bool]) -> None:
+        """Start appending to ``logs_dir``, which the caller has just verified and holds the writer lease for.
+
+        Files are rotated and deleted only while ``holds_lease``; the last lines of a stopping daemon are appended.
+        """
         self._path = logs_dir / LOG_NAME
+        self._holds_lease = holds_lease
+        self._active_since = self._first_record_time()
         _LOGGER.info(
             "daemon ready (writer_epoch=%d, python=%d.%d.%d)", writer_epoch, *sys.version_info[:3],
         )
-        writer = threading.Thread(target=self._write_loop, name="superbrain-incident-log", daemon=True)
-        try:
-            writer.start()
-        except RuntimeError:
+        self._maintain()
+        if not self._file.start():
             _LOGGER.error("incident log writer could not start; records stay on the console")
-            return
-        self._writer = writer
 
-    def _write_loop(self) -> None:
+    def _first_record_time(self) -> float:
         assert self._path is not None
-        with self._io_lock:
-            self._sweep_old()
-        while True:
-            first = self._items.get()
-            batch: list[bytes] = []
-            stop = first is None
-            if first is not None:
-                batch.append(first)
-            while len(batch) < 256 and not stop:
-                try:
-                    item = self._items.get_nowait()
-                except queue.Empty:
-                    break
-                if item is None:
-                    stop = True
-                else:
-                    batch.append(item)
-            self._write(batch)
-            if stop or (self._closing.is_set() and self._items.empty()):
-                return
+        with contextlib.suppress(OSError, ValueError):
+            with open(self._path, "rb") as fh:
+                match = _FIRST_TIME_RE.match(fh.read(64))
+            if match is not None:
+                return datetime.fromisoformat(match.group(1).decode("ascii")).replace(tzinfo=UTC).timestamp()
+            return os.lstat(self._path).st_mtime
+        return time.time()
 
-    def _write(self, batch: list[bytes]) -> None:
-        with self._lost_lock:
-            lost, self._lost = self._lost, 0
+    def _append(self, lines: Sequence[bytes], lost: int) -> None:
+        assert self._path is not None
+        data = b"".join(lines)
         if lost:
             now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
             gap = {"time": now, "level": "WARNING", "message": "log records lost", "count": lost}
-            batch = [json.dumps(gap).encode("ascii") + b"\n", *batch]
-        if not batch:
-            return
-        assert self._path is not None
-        try:
-            with self._io_lock:
-                ensure_secure_regular_file_atomic(self._path, self._os.permissions)
-                atomic_append_no_follow(self._path, b"".join(batch))
-                self._rotate_if_large()
-        except Exception:  # noqa: BLE001 - reported as lost records once the disk accepts a line again
-            self.count_lost(lost + len(batch) - (1 if lost else 0))
+            data = json.dumps(gap).encode("ascii") + b"\n" + data
+        with self._io_lock:
+            ensure_secure_regular_file_atomic(self._path, self._os.permissions)
+            if self._would_overflow(len(data)):
+                self._rotate()
+                if self._would_overflow(len(data)):
+                    raise BrainError(ErrorCode.STORAGE_FULL, "incident log is full and cannot be rotated")
+            atomic_append_no_follow(self._path, data)
+            if os.lstat(self._path).st_size >= self._max_bytes:
+                self._rotate()
+        if time.time() - self._active_since >= ACTIVE_LOG_AGE_S:
+            self._maintain()
 
-    def _rotate_if_large(self) -> None:
-        # The daemon is told to stop: rotating would outlive the lease that makes this process the only rotator.
+    def _would_overflow(self, added: int) -> bool:
         assert self._path is not None
-        if self._closing.is_set() or time.monotonic() < self._next_rotation:
-            return
-        if os.lstat(self._path).st_size < self._max_bytes:
+        size = os.lstat(self._path).st_size
+        return size > 0 and size + added > 2 * self._max_bytes
+
+    def _maintain(self) -> None:
+        """Move an old active file aside and delete rotated files past their time."""
+        with self._io_lock:
+            if time.time() - self._active_since >= ACTIVE_LOG_AGE_S:
+                self._rotate()
+            self._sweep_old()
+
+    def _rotate(self) -> None:
+        assert self._path is not None
+        if time.monotonic() < self._next_rotation:
             return
         try:
-            rotate_logs(self._path.parent, self._os, max_bytes=self._max_bytes)
-        except (BrainError, OSError):
-            self._next_rotation = time.monotonic() + _RETRY_S
-            _LOGGER.warning("log rotation failed; it is retried later")
+            rotated, _ = rotate_logs(self._path.parent, self._os, force=True, may_write=self._holds_lease)
+        except RotationStopped:
             return
-        self._sweep_old()
+        except Exception:  # noqa: BLE001 - the records wait in the active file; a stray entry in logs/ is enough
+            self._next_rotation = time.monotonic() + _RETRY_S
+            log_failure("log_rotation", level=logging.WARNING)
+            return
+        if rotated:
+            self._active_since = time.time()
+            self._sweep_old()
 
     def _sweep_old(self) -> None:
-        """Delete this log's own rotated files past the 30 days of spec 5.6, or past the count that bounds a storm."""
+        """Delete this log's own rotated files past their time, or past the count that bounds a storm."""
         assert self._path is not None
-        cutoff = time.time() - LOG_RETENTION_S
+        if not self._holds_lease():
+            return
+        cutoff = time.time() - ROTATED_LOG_KEEP_S
         with contextlib.suppress(OSError), os.scandir(self._path.parent) as entries:
             for entry in entries:
                 match = _ROTATED_RE.fullmatch(entry.name)
