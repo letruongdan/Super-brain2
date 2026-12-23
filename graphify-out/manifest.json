@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798021262.092261,
-    "seen": 1798021440.4692063,
-    "ast_hash": "a5fb3637c8b2b65be30e4b7b95f3ba0b",
+    "mtime": 1798021443.2647915,
+    "seen": 1798022071.6212263,
+    "ast_hash": "e94495831c595a0e1952129b30d10912",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -402,9 +402,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_handoff_prepare.py": {
-    "mtime": 1798021314.4062116,
-    "seen": 1798021440.4694116,
-    "ast_hash": "113e78265297f6fa0ab8a56ec1af52e0",
+    "mtime": 1798021892.0691025,
+    "seen": 1798022071.6213846,
+    "ast_hash": "4ff7a198cbff2ae2780c82f2d6e76e47",
     "semantic_hash": ""
   },
   "src/superbrain/application/_handoff_render.py": {
@@ -4080,9 +4080,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md": {
-    "mtime": 1798021314.4098337,
-    "seen": 1798021440.4706347,
-    "ast_hash": "6000da80ccdf6e8ff1d08e0380649a63",
+    "mtime": 1798021892.0741951,
+    "seen": 1798022071.6225402,
+    "ast_hash": "367b654c77d05942907deafa40d9b469",
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-11-04-sp1-increment2-kernel-decisions.md": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798021314.4121742,
-    "seen": 1798021440.4699028,
-    "ast_hash": "f65fecbaaa1b5c10c8b0d5a145d27f08",
+    "mtime": 1798021945.2143207,
+    "seen": 1798022071.6219292,
+    "ast_hash": "3d78d826d8151d960702c943fbeca410",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5766,15 +5766,15 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/lessons.py": {
-    "mtime": 1798021314.4048753,
-    "seen": 1798021440.469491,
-    "ast_hash": "c9b109d2e40d665c6dba88566abc7216",
+    "mtime": 1798021892.0677395,
+    "seen": 1798022071.6214614,
+    "ast_hash": "98771543b413373df4eb36b3ffad40fa",
     "semantic_hash": ""
   },
   "src/superbrain/ports/lesson_store.py": {
-    "mtime": 1798019999.9920852,
-    "seen": 1798020514.40186,
-    "ast_hash": "6d303bb8820dcf2682920b75343b36a6",
+    "mtime": 1798021892.0627048,
+    "seen": 1798022071.6216486,
+    "ast_hash": "abdb89b318994302669e5af1d5d2e23d",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_lesson_schema.py": {
@@ -5784,27 +5784,27 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/lessons.py": {
-    "mtime": 1798021096.220343,
-    "seen": 1798021247.1865947,
-    "ast_hash": "ace875a1fc751d369b9f090df58d07c6",
+    "mtime": 1798021938.552354,
+    "seen": 1798022071.621768,
+    "ast_hash": "6d3bd8c108986e278a13974137bc6c5e",
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_store.py": {
-    "mtime": 1798021293.5280945,
-    "seen": 1798021440.470005,
-    "ast_hash": "fa489e7344ae9f523104acb732bb6648",
+    "mtime": 1798021938.554736,
+    "seen": 1798022071.6220388,
+    "ast_hash": "b4f28e4f55790a3a176e5a23a5b934a8",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-sp5-step3-storage-note.md": {
-    "mtime": 1798021314.4111483,
-    "seen": 1798021440.470613,
-    "ast_hash": "fff27283bdb5cca56b5ffe5d6298c14a",
+    "mtime": 1798021945.219381,
+    "seen": 1798022071.6225183,
+    "ast_hash": "2de64a5c36c0a5beba875f282906b080",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-sp5-step3-review-r1-fix-note.md": {
-    "mtime": 1798021314.4116018,
-    "seen": 1798021440.470612,
-    "ast_hash": "85f32904327b31d0e652e30c29636b56",
+    "mtime": 1798021938.5557404,
+    "seen": 1798022071.622517,
+    "ast_hash": "01513e9006afaa05c27a8f703456ee3a",
     "semantic_hash": ""
   }
 }

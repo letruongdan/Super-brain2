@@ -82,7 +82,7 @@ def _prepare_lesson(
     if self._lessons is None or not stored or "candidate_lesson" not in args:
         return (), lambda _tx: ()
     try:
-        body, apply_lesson = prepare_lesson(
+        blobs, apply_lesson = prepare_lesson(
             self._lessons, self._privacy, args["candidate_lesson"], policy=fpolicy,
             owner_id=ctx.principal.owner_id, task_id=task_id, session_ref=session_ref, now=now,
         )
@@ -95,7 +95,7 @@ def _prepare_lesson(
         ref = apply_lesson(tx)
         return () if ref is None else (ref,)
 
-    return (body,), _refs
+    return blobs, _refs
 
 
 def _prepare_submit_episode(

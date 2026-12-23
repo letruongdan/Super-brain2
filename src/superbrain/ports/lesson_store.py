@@ -21,6 +21,10 @@ class StoredLesson:
 class LessonStorePort(Protocol):
     def current_restore_epoch(self) -> int: ...
 
+    def needs_no_blob(self, lesson: Lesson) -> bool:
+        """True iff submitting ``lesson`` cannot store new text: an identical one exists, or its text is quarantined."""
+        ...
+
     def tx_find_identical(self, tx: KernelTx, lesson: Lesson) -> StoredLesson | None:
         """The oldest lesson of the same owner with the same ``duplicate_key``."""
         ...

@@ -28,10 +28,11 @@ Chống tai nạn: tiến trình chết giữa chừng, gửi lại, restore b�
 | 7. Giới hạn và điều chưa biết | Đạt. Loại không khai được lưu là `world`, không tự xác minh được. Dòng không khớp câu chữ là `integrity_failure`. Danh sách báo cáo của một bài không có trần: mỗi cặp task và phiên thêm một mục nhỏ |
 | 8. Điều gì đã ra ngoài | Đạt. Câu chữ qua bộ lọc riêng tư trước khi lưu; kết quả chỉ có ID; sổ cái không chứa câu chữ |
 | 9. Bên ngoài daemon | Không áp dụng: không đọc hay ghi file của người dùng |
-| 10. Bằng chứng | 34 ca trong `tests/integration/test_lesson_store.py`, đi qua đúng đường dispatch của daemon; đã thấy trượt trước khi có code |
+| 10. Bằng chứng | 43 ca trong `tests/integration/test_lesson_store.py`, đi qua đúng đường dispatch của daemon; đã thấy trượt trước khi có code |
 | 11. Tài liệu | Đặc tả 8.5, F22 và F23 đã cập nhật |
 
 ## Giới hạn
 
 - Bài học không dùng được (điều kiện dài hơn 256 ký tự, tiêu đề dài ra sau khi lọc, câu chữ đang bị cách ly) bị bỏ, phần còn lại vẫn lưu. Agent chỉ thấy thiếu mã bài học, không thấy lý do. Kho hỏng thì cả lần gửi báo lỗi.
-- Bài đã bị xóa mà được gửi lại thì trả ID cũ và vẫn không đọc được.
+- Bài đã bị xóa hay cách ly mà được gửi lại thì bị bỏ như bài không dùng được; câu chữ không được ghi lại xuống đĩa.
+- Hai lần gửi cùng bài chen nhau có thể để lại một blob không ai giữ; bộ dọn rác xóa sau thời gian chờ.

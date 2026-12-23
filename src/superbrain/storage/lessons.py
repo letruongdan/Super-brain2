@@ -27,6 +27,7 @@ from superbrain.ports.lessons import (
 )
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import txn_of
+from superbrain.storage.cas import held_digests
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import Txn, utc_timestamp
@@ -83,6 +84,12 @@ class LessonStore(LessonStorePort):
         with self._store.transaction() as txn:
             found = self._select(txn, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
         return None if found is None else found.lesson
+
+    def needs_no_blob(self, lesson: Lesson) -> bool:
+        if self._policy.is_quarantined(lesson.body_digest):
+            return True
+        with self._store.transaction() as txn:
+            return self.tx_find_identical(txn, lesson) is not None
 
     def tx_find_identical(self, tx: object, lesson: Lesson) -> StoredLesson | None:
         return self._select(txn_of(tx), "owner_id = ? AND duplicate_key = ?", (lesson.owner_id, lesson.duplicate_key))
@@ -157,7 +164,13 @@ class LessonStore(LessonStorePort):
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
             if raw is None:
-                if self._policy.is_tombstoned(_HOLDER_KIND, lesson_id) or self._policy.is_quarantined(body_digest):
+                # Lesson text never expires, so only an erasure releases it. This store remembers the release even when
+                # the policy store is restored to a time before the erasure.
+                if (
+                    self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
+                    or self._policy.is_quarantined(body_digest)
+                    or body_digest not in held_digests(txn.db, _HOLDER_KIND, lesson_id)
+                ):
                     return StoredLesson(ref, None)
                 raise _corrupt(str(lesson_id))
             body = json.loads(raw)

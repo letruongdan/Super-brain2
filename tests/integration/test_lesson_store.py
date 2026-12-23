@@ -28,12 +28,12 @@ from superbrain.domain.lessons.lifecycle import propose, revoke_by_policy
 from superbrain.ports.lessons import AgentReport, Lesson, LessonConditions, LessonKind, LessonState
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import IntentKind
-from superbrain.storage.backup import create_store_backup
+from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
-from superbrain.storage.restore import restore_store
+from superbrain.storage.restore import restore_policy, restore_store
 from superbrain.storage.runtime import Runtime, admit_existing_pair
 from tests.storage.conftest import maintenance_lease
 from tests.support.clock import FakeClock
@@ -46,6 +46,8 @@ LESSON: dict[str, JsonValue] = {
     "content": "json.loads keeps lone surrogates, so encode UTF-8 strictly.",
     "conditions": ["JSON wire ingress"],
 }
+
+LESSON_MARK = b"json.loads keeps lone surrogates"
 
 
 class Rig:
@@ -96,6 +98,17 @@ class Rig:
         self.rt = reopen_kernel_job_runtime(self.data, self.store_id, self.os)
         self._bind()
         return report.new_epoch
+
+    def restore_policy(self, backup: Path) -> None:
+        self.rt.close()
+        self.clock.advance(dt.timedelta(seconds=5))
+        with maintenance_lease(self.data, self.os) as (root, lease):
+            restore_policy(
+                root, lease, self.os, backup, store_id=self.store_id, now=self.clock.now(),
+                migrations=KERNEL_POLICY_MIGRATIONS,
+            )
+        self.rt = reopen_kernel_job_runtime(self.data, self.store_id, self.os)
+        self._bind()
 
     def call(self, tool: str, args: dict[str, JsonValue]) -> dict[str, Any]:
         principal = self.cred.principal
@@ -291,6 +304,7 @@ HANDOFF: dict[str, JsonValue] = {
     "change",
     [
         {"title": "  "}, {"content": " \n"}, {"conditions": ["x" * 300]}, {"conditions": ["*"]},
+        {"conditions": ["\u200b"]}, {"content": "<private>never closed"},
         {"title": "x" * 246 + " pwd=ab."},  # within the limit as sent, longer than it once the password is masked
     ],
 )
@@ -351,8 +365,37 @@ def test_erased_lesson_text_stays_erased_after_restore_and_after_resubmission(tr
         rig.restore(backup)
 
         assert rig.lessons.read(gone, owner_id="dan") is None
-        assert rig.lesson_id(rig.task("two"), "two", lesson=LESSON) == gone
+        env = rig.submit(rig.task("two"), "two", lesson=LESSON)
+        assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
         assert rig.lessons.read(gone, owner_id="dan") is None
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(1,)]
+
+
+def _lesson_blobs(rig: Rig) -> int:
+    root = rig.rt.store.root.cas_dir
+    return sum(LESSON_MARK in path.read_bytes() for path in root.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("state", ["stored", "erased", "quarantined"])
+@pytest.mark.parametrize("spacing", ["", "  "])
+def test_text_already_known_is_not_written_to_disk_again(trusted_tmp: Path, state: str, spacing: str) -> None:
+    with _rig(trusted_tmp / "z") as rig:
+        first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        ((body,),) = rig.rows("SELECT body_digest FROM lessons")
+        if state == "erased":
+            rig.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": first})
+        elif state == "quarantined":
+            rig.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
+        rig.rt.store.reconcile_policy()
+        rig.rt.store.cas.collect_garbage(now=dt.datetime.now(dt.UTC) + dt.timedelta(days=3))
+        before = _lesson_blobs(rig)
+        assert before == (0 if state == "erased" else 1)
+
+        env = rig.submit(rig.task("two"), "two", lesson={**LESSON, "content": f"{LESSON['content']}{spacing}"})
+
+        assert env["ok"] is True
+        assert env["data"].get("candidate_lesson_id") == (first if state == "stored" else None)
+        assert _lesson_blobs(rig) == before
 
 
 def test_quarantined_lesson_text_is_not_stored_again(trusted_tmp: Path) -> None:
@@ -367,6 +410,36 @@ def test_quarantined_lesson_text_is_not_stored_again(trusted_tmp: Path) -> None:
         env = rig.submit(rig.task("two"), "two", lesson=LESSON, extra=HANDOFF)
         assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
         assert rig.rows("SELECT COUNT(*) FROM lessons") == count
+
+
+def test_erased_text_is_not_called_damaged_after_the_policy_store_alone_is_restored(trusted_tmp: Path) -> None:
+    """The restored policy store has no record of the erasure, but the main store released the text because of it."""
+    with _rig(trusted_tmp / "pr") as rig:
+        task = rig.task("one")
+        gone = rig.lesson_id(task, "one", lesson=LESSON)
+        backup = create_policy_backup(rig.rt.policy, rig.os, rig.clock.now())
+        rig.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": gone})
+        rig.rt.store.reconcile_policy()
+
+        rig.restore_policy(backup)
+
+        assert rig.lessons.read(gone, owner_id="dan") is None
+        env = rig.submit(task, "two", lesson=LESSON)
+        assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
+
+
+def test_quarantine_outlives_a_restore_to_before_the_lesson(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "qr") as rig:
+        task = rig.task("one")
+        backup = create_store_backup(rig.rt.store, rig.os, rig.clock.now())
+        rig.lesson_id(task, "one", lesson=LESSON)
+        ((body,),) = rig.rows("SELECT body_digest FROM lessons")
+        rig.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
+        rig.rt.store.reconcile_policy()
+        rig.restore(backup)
+        blob_path(rig.rt.store.root.cas_dir, body).unlink(missing_ok=True)
+        assert "candidate_lesson_id" not in rig.submit(task, "one", lesson=LESSON)["data"]
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)] and _lesson_blobs(rig) == 0
 
 
 def test_an_older_binary_refuses_the_store_before_writing(trusted_tmp: Path) -> None:
@@ -419,27 +492,24 @@ def test_a_row_filed_under_another_duplicate_key_is_an_integrity_failure(trusted
         assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
 
 
-@pytest.mark.parametrize("damage", ["blob_missing", "blob_changed", "hold_missing"])
+@pytest.mark.parametrize("damage", ["missing", "changed"])
 def test_damaged_text_is_never_reported_as_erased(trusted_tmp: Path, damage: str) -> None:
-    """Only a tombstone or a quarantine means that the text may not be read; anything else is damage."""
+    """Text that is still held, not erased and not quarantined must be readable; anything else is damage."""
     with _rig(trusted_tmp / damage) as rig:
         first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
         ((body,),) = rig.rows("SELECT body_digest FROM lessons")
         path = blob_path(rig.rt.store.root.cas_dir, body)
-        if damage == "hold_missing":
-            with rig.rt.store.transaction() as txn:
-                txn.release(body, "lesson", first, reason="expired")
-        else:
+        path.chmod(0o600)
+        path.unlink()
+        if damage == "changed":
+            path.write_bytes(b"{}")
             path.chmod(0o600)
-            path.unlink()
-            if damage == "blob_changed":
-                path.write_bytes(b"{}")
-                path.chmod(0o600)
         with pytest.raises(BrainError) as broken:
             rig.lessons.read(first, owner_id="dan")
         assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
-        env = rig.submit(rig.task("two"), "two", lesson={**LESSON, "content": f" {LESSON['content']}"})
-        assert env["ok"] is False and env["error"]["code"] == ErrorCode.INTEGRITY_FAILURE.value
+        for key, content in (("two", LESSON["content"]), ("three", f" {LESSON['content']}")):
+            env = rig.submit(rig.task(key), key, lesson={**LESSON, "content": content})
+            assert env["ok"] is False and env["error"]["code"] == ErrorCode.INTEGRITY_FAILURE.value
 
 
 def test_store_only_accepts_what_this_version_can_read_back(trusted_tmp: Path) -> None:

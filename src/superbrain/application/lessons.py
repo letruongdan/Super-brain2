@@ -38,11 +38,12 @@ def _object_ref(ref: LessonRef) -> ObjectRef:
 def prepare_lesson(
     store: LessonStorePort, privacy: PrivacyFilter, raw: JsonValue, *,
     policy: FilterPolicy, owner_id: str, task_id: str, session_ref: str, now: datetime,
-) -> tuple[bytes, ApplyLesson]:
-    """The text blob to stage, and what to do in the submission's transaction. ``owner_id``, ``task_id`` and
+) -> tuple[tuple[bytes, ...], ApplyLesson]:
+    """The text blob to stage, if any, and what to do in the submission's transaction. ``owner_id``, ``task_id`` and
     ``session_ref`` come from the server; through the task the lesson keeps the lineage of everything served there.
 
-    A lesson that breaks a rule is ``INVALID_INPUT``; one whose exact text is quarantined is left out by ``apply``."""
+    A lesson that breaks a rule is ``INVALID_INPUT``; one whose text was erased or quarantined is left out
+    by ``apply``. Text that will not be stored is not staged either, so erased words do not return to the disk."""
     filtered = privacy.apply(raw, policy).value
     if not isinstance(filtered, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
@@ -69,11 +70,13 @@ def prepare_lesson(
         if found is None:
             store.tx_add(tx, change, now=now)
             return _object_ref(proposed.ref)
-        if found.lesson is not None and report not in found.lesson.evidence:
+        if found.lesson is None:
+            return None
+        if report not in found.lesson.evidence:
             store.tx_merge(tx, found.lesson, absorb_duplicate(found.lesson, proposed), now=now)
         return _object_ref(found.ref)
 
-    return proposed.body, apply
+    return (() if store.needs_no_blob(proposed) else (proposed.body,)), apply
 
 
 __all__ = ["LESSON_REF_KIND", "ApplyLesson", "prepare_lesson"]
