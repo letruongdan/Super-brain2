@@ -41,8 +41,8 @@ _START = rf"(?=\S)(?:(?={_QUOTED})|(?!{_CLOSING})){_DONE}"
 _BLANK = r"(?:[ \t]|[\\`^]\r?\n)"  # over a line continued with ``\``, a backtick or ``^``
 
 _OPTION = re.compile(
-    rf"({_OPTION_NAME}(?:[\"'](?=[\s=:,]))?"
-    rf"(?:{_BLANK}*+[=:][ \t]*+|{_BLANK}++(?![=:]|[\"']?-)|(?<=[\"'])[ \t]*+,\s*+(?=[\"'](?!-)))){_START}{_VALUE}"
+    rf"({_OPTION_NAME}(?:[\"'](?=[\s=:]))?"
+    rf"(?:{_BLANK}*+[=:][ \t]*+|{_BLANK}++(?![=:]|[\"']?-))){_START}{_VALUE}"
 )
 _VARIABLES = re.compile(rf"({_VARIABLE}){_START}{_VALUE}")
 _POWERSHELL = re.compile(rf"(\$(?i:env):{_NAME}[ \t]*+=[ \t]*+){_START}{_VALUE}")

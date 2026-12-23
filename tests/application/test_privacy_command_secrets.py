@@ -133,7 +133,6 @@ def test_an_unterminated_quote_is_redacted_to_the_end_of_the_line(value: str) ->
         (f'tool "--token={SECRET}" x', 'tool "--token=[redacted]" x'),
         (f"--password --token={SECRET}", "--password --token=[redacted]"),
         (f"--password --token {SECRET}", "--password --token [redacted]"),
-        (f'run(["tool", "--password", "{SECRET}"])', 'run(["tool", "--password", [redacted]'),
         (f"--token {SECRET} --password {SECRET}", "--token [redacted] --password [redacted]"),
         (f"é tool --password {SECRET}", "é tool --password [redacted]"),
         (f"tool --pa\u017f\u017fword {SECRET}", "tool --pa\u017f\u017fword [redacted]"),
@@ -181,6 +180,11 @@ def test_the_value_of_a_secret_environment_variable_is_redacted(head: str) -> No
         "pass --password, or --token.",
         'the option "--password" is unsafe'.replace('" is', '", is'),
         'run(["--token", "-v"])',
+        # Items of a serialized list or object are told apart only once it is parsed: the next one may be a key.
+        '{"cmd":"--token","other":"keep me"}',
+        '{"cmd":"tool --password","other":"keep me","a":"b"}',
+        '["--token","abc","keep"]',
+        '["--token", "abc", "keep"]',
         "tool --opwd cache --bypass cache --compass north --monkey banana --key name",
         "GITHUB_TOKEN= tool",
         "if GITHUB_TOKEN == other",
@@ -312,7 +316,6 @@ def test_the_store_scan_sees_a_value_across_its_chunks(head: str, before: int) -
         f"tool --password {SECRET}",
         f"GITHUB_TOKEN={SECRET} tool",
         json.dumps({"command": f'tool --password "{SECRET} two"'}),
-        json.dumps({"args": ["--password", SECRET]}),
     ),
 )
 def test_the_store_scan_reports_what_the_filter_would_redact(text: str) -> None:

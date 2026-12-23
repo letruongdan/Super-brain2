@@ -19,11 +19,11 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
-| D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
+| D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 14 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **45** | **18** |
+| **Tổng** | **45** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -92,6 +92,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [~] | D16 | O9 chỉ kiểm `review_output.json` trong vùng tạm; file khác do host ghi ở đó không làm trượt. Vùng này là nơi host được phép ghi (I4) | Host ghi file lạ có hại, hoặc thiết kế 8.10 đổi | [ghi chú O9](reviews/2026-12-22-sp4-o9-claude-evidence-fix-note.md) |
 | [~] | D17 | Số đếm công cụ phía máy chủ rỗng, `null` hoặc sai kiểu nhưng rỗng được coi là không gọi công cụ (M4) | Claude Code xuất ra dạng này | như trên |
 | [~] | D18 | O9 của Claude không xét câu chữ: câu trả lời nói đã làm nhưng không để lại dấu vết đo được vẫn đạt | Có công cụ được gắn vào lượt review | như trên |
+| [~] | D19 | Che bí mật mà lệnh gọi tên chỉ ở mức cố gắng. Còn sót: `--token 12345678\hunter`, `--password=foo\ bar`, `--token a" hunter"`, `--token =`, `PASS=abc`, `--db.password abc` (B01 đến B05). `main` cũng để lọt các dạng này. Chủ dự án chấp nhận ngày 2026-12-23: bí mật do người dùng tự nhập, không cần bắt hết | Có bí mật thật lọt vào kho theo một dạng này, hoặc nhiều người dùng chung kho | [ghi chú PR 15](reviews/2026-12-23-privacy-command-secrets-fix-note.md) |
+| [~] | D20 | Che thêm làm đổi kích thước và số đếm: payload mà `main` từ chối vì phình quá 1 MiB nay có thể được nhận (A01); `--token x ` lặp 3.450 lần ra chuỗi 65.550 byte, lọc lại thì bị từ chối (A04); một bí mật có thể được đếm hai lần (A02); lọc lại có thể mất thêm một dấu nháy (A05); hàm so sánh trong test bỏ qua vài kết quả sai (A07) | Có payload thật gặp phải, hoặc có nơi dựa vào số đếm chính xác | như trên |
+| [~] | D21 | Khoảng 1 MB chữ dày đặc `--token=...` vượt ngân sách 100 ms (140 ms trên Windows, `main` 55 ms), nên bị từ chối vì quá hạn (A06) | Có payload thật bị từ chối vì lý do này | như trên |
 
 ## E. Hệ điều hành và host
 
