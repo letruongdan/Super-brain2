@@ -360,8 +360,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (4 100 ms, 13 cases, remeasured 2026-12-22 after the review added cases).
 # Exception: tests/application/test_skill_code_tokens.py (added 2026-12-22) is measured the same way
 # (700 ms, 63 cases).
-# Provisional: tests/domain/test_command_proof.py and tests/integration/test_failed_command_capture.py (added
-# 2026-12-23) are whole-process Windows medians of an earlier version with 107 and 11 cases, to be remeasured.
+# Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
+# median of an earlier, larger version, to be remeasured.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -458,7 +458,6 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/core/test_json_nesting_depth.py": (300, 24, 0, 0),
     "tests/core/test_t8_closure_normalize.py": (100, 12, 0, 0),
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
-    "tests/domain/test_command_proof.py": (1900, 146, 0, 0),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
@@ -474,7 +473,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_doctor_fix.py": (134900, 16, 0, 0),
     "tests/integration/test_doctor_jobs.py": (21600, 7, 0, 0),
     "tests/integration/test_doctor_sp2_probes.py": (19600, 6, 4900, 1),
-    "tests/integration/test_failed_command_capture.py": (4800, 3, 0, 0),
+    "tests/integration/test_failed_command_capture.py": (4800, 1, 0, 0),
     "tests/integration/test_handoff_lifecycle_and_takeover.py": (19600, 17, 0, 0),
     "tests/integration/test_hook_deadline_gap.py": (0, 0, 5900, 5),
     "tests/integration/test_i2_close_01_canonical_compat.py": (5500, 14, 0, 0),

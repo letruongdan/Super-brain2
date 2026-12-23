@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 18 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 19 | 0 |
+| F. Sản phẩm và quyết định còn mở | 21 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **50** | **18** |
+| **Tổng** | **52** | **18** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -128,8 +128,10 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F15 | Cao | Hook không ghi `host_version`, nên sự kiện thật không bao giờ được gán `verified_host`. Chặn việc tự xác minh bài học sửa lỗi từ cặp đỏ → xanh. | Chủ dự án chọn cách gán trước bước 4 của SP5 | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
 | [ ] | F16 | Cao | Bộ lọc riêng tư không che mật khẩu ngắn truyền qua tham số lệnh (`--password abc`) trong lệnh và trong đầu ra. Có từ trước SP5; `PostToolUseFailure` thêm một nơi văn bản này đi vào kho. | Sửa ở [PR 15](https://github.com/letruongdan/Super-brain2/pull/15), ghép trước PR 14 | [duyệt SP5 bước 1, vòng 2](reviews/2026-12-23-sp5-step1-codex-review-r2-fix-note.md) |
 | [ ] | F17 | Vừa | Thông báo của host bị bộ lọc riêng tư từ chối, hoặc lớn hơn trần một bản ghi capture (khoảng 1 MiB), chỉ để lại log tĩnh, không có CaptureGap. Dãy sequence vì vậy trông liền. Có từ trước SP5. | Trước khi dùng cặp đỏ → xanh để xác minh bài học (bước 4 của SP5) | [duyệt SP5 bước 1, vòng 3](reviews/2026-12-23-sp5-step1-codex-review-r3-fix-note.md) |
-| [ ] | F18 | Thấp | Host gửi lại đúng một thông báo sau khi cài đặt của checkout đổi thì bị coi là xung đột, vì `config_digest` nằm trong bản ghi. Có từ trước SP5. | Sửa cùng lần đụng tới `prepare_native_hook` tiếp theo | [duyệt SP5 bước 1, vòng 3](reviews/2026-12-23-sp5-step1-codex-review-r3-fix-note.md) |
-| [ ] | F19 | Cao | Bộ lọc riêng tư che phần lớn đường dẫn tuyệt đối và một phần đường dẫn test trong lệnh. Dưới `D:\ensemble-agents\Super-brain2`, cả 705 file Python của repo đều bị che, nên không cặp đỏ → xanh nào ở đó biết chắc lượt sửa nằm trong checkout. | Chủ dự án chọn trước bước 4 của SP5: chấp nhận cặp không rõ vị trí sửa, hoặc cho hook ghi vị trí | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
+| [ ] | F18 | Vừa | Host gửi lại đúng một thông báo sau khi cài đặt của checkout đổi thì bị coi là xung đột, vì `config_digest` nằm trong bản ghi. Gồm cả lượt bootstrap thêm `PostToolUseFailure`: một slot đã giữ trước lượt đó mà chưa ghi xong sẽ không khôi phục được khi gửi lại. Có từ trước SP5. | Sửa cùng lần đụng tới `prepare_native_hook` tiếp theo, chậm nhất trước bước 4 của SP5 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
+| [ ] | F19 | Cao | Bộ lọc riêng tư che phần lớn đường dẫn tuyệt đối, một phần đường dẫn test trong lệnh, và mã lần gọi (`tool_use_id`). Dưới `D:\ensemble-agents\Super-brain2`, cả 705 file Python của repo đều bị che, nên kho không cho biết lượt sửa nằm ở đâu, hay một kết quả thuộc lần gọi nào. | Chủ dự án chọn trước bước 4 của SP5: chấp nhận cặp không rõ vị trí sửa, hoặc cho hook ghi vị trí | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
+| [ ] | F20 | Vừa | Khi hook quá hạn giờ và ghi khoảng trống dự phòng, `event_id` do host gửi được chép nguyên. Nếu mã đó chứa mã phiên thô thì mã phiên vào kho hàng đợi. Claude Code không gửi `event_id`. Có từ trước SP5. | Sửa cùng F18 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
+| [ ] | F21 | Cao | Nhận cặp đỏ → xanh từ kho. Bản thử nằm ở commit `0191b60d`; hoãn vì chưa có mã nào dùng và kho thiếu dữ liệu để chắc chắn. | Bước 4 của SP5, sau khi quyết F15, F17, F19. Đọc U03 tới U08 trước khi viết lại | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
