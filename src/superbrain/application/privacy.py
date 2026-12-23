@@ -24,6 +24,7 @@ from functools import lru_cache
 from typing import TypeVar
 
 from superbrain.application import _privacy_entropy
+from superbrain.application._privacy_commands import is_option_value, is_secret_option
 from superbrain.application._privacy_rules import (
     _CONTAINMENT_MIN,
     _DOTTED_PATH_TOKEN,
@@ -296,10 +297,25 @@ class _Run(_TextScans):
         if type(item) is list:
             if len(item) > MAX_ARRAY_ITEMS:
                 raise _Reject
-            return [self.value(child, depth + 1) for child in item]
+            return self._array(item, depth)
         if type(item) is dict:
             return self._object(item, depth)
         raise _Reject
+
+    def _array(self, item: list[object], depth: int) -> JsonValue:
+        """An argument list reads like a command line: the item after a secret option is its value."""
+        out: list[JsonValue] = []
+        after_secret_option = False
+        for child in item:
+            if after_secret_option and type(child) is str and is_option_value(child):
+                self._measure(child, depth + 1)
+                self.redacted += 1
+                out.append(REDACTED)
+                after_secret_option = False
+                continue
+            out.append(self.value(child, depth + 1))
+            after_secret_option = is_secret_option(child)
+        return out
 
     def _sensitive_key(self, key: str) -> bool:
         """A key is sensitive when, over its NFKC/casefold words:

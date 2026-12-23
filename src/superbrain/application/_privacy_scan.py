@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from superbrain.application._privacy_commands import redact_command_secrets
 from superbrain.application._privacy_rules import (
     _AUTH_HEADER,
     _AUTH_SCHEME,
@@ -90,6 +91,11 @@ class _TextScans:
 
     def _sub(self, pattern: re.Pattern[str], repl: str | Callable[[re.Match[str]], str], text: str) -> str:
         new, count = pattern.subn(repl, text)
+        self.redacted += count
+        return new
+
+    def _commands(self, text: str, lowered: str | None) -> str:
+        new, count = redact_command_secrets(text, lowered)
         self.redacted += count
         return new
 
@@ -234,6 +240,12 @@ class _TextScans:
         fast = self._fast
         reusable = self._reusable_lower
         lowered = text.lower()
+        new = self._commands(text, lowered)
+        if new != text:
+            text = new
+            lowered = new.lower()
+        if has_deadline:
+            self.tick()
         if "authorization" in lowered:
             new = self._sub(_AUTH_HEADER, rf"\1\2{REDACTED}", text)
             if new != text:
@@ -347,6 +359,12 @@ class _TextScans:
 
     def _redact_generic(self, text: str, fold_safe: bool, has_deadline: bool) -> str:
         lowered: str | None = text.lower() if fold_safe else None
+        new = self._commands(text, lowered)
+        if new != text:
+            text = new
+            lowered = new.lower() if fold_safe else None
+        if has_deadline:
+            self.tick()
         reusable = self._reusable_lower if fold_safe else True
         if _gate_open(_AUTH_HEADER, text, lowered):
             new = self._sub(_AUTH_HEADER, rf"\1\2{REDACTED}", text)
