@@ -15,7 +15,7 @@ Nguồn: phát hiện B1 khi duyệt bước 3 của SP5. Lỗi có sẵn từ t
 | Nơi | Kết quả |
 |---|---|
 | `HolderProjection.apply` (`storage/cas.py`) | Nơi duy nhất còn ghi vào bảng dòng giữ; tìm toàn bộ `src` không còn câu ghi thẳng nào khác |
-| `Store.reconcile_policy` | Đúng sẵn: ghi `cas.release`. Sau restore nó chỉ thả thứ còn giữ, nên không thả hai lần |
+| `Store.reconcile_policy` | Ghi `cas.release` cho thứ còn trong bảng (trường hợp dòng giữ đã mất trước đó: F25). Sau restore nó chỉ thả thứ còn giữ, nên không thả hai lần |
 | `expire_due` và nhánh hết hạn khi restore | Đúng sẵn. Dữ liệu vừa bị xóa vừa hết hạn được thả một lần với lý do `tombstoned`, không vào danh sách `expired_holders`, như trước |
 | Restore về schema cũ hơn 5 | Không chạy đoạn này; `reconcile_policy` thả khi mở lại, nên phải mở kho trước khi restore policy store. Sản phẩm luôn restore về schema mới nhất, chỉ test truyền danh sách migration ngắn mới gặp |
 | Restore policy store trước, main store sau | Cả hai kho đều quay về trước lệnh xóa, nên dữ liệu có lại. Đây là hành vi của spec 5.7, không đổi |
@@ -27,7 +27,7 @@ Nguồn: phát hiện B1 khi duyệt bước 3 của SP5. Lỗi có sẵn từ t
 |---|---|
 | 1. Sập giữa hai bước | Giữ: mọi thay đổi nằm trong một giao dịch trên bản tạm, trước khi tráo thư mục |
 | 2. Restore quay lui | Sửa ở đây: sau restore main store, sổ cái tự nhớ việc đã thả. Đường khác còn dựa vào policy store: F25 |
-| 3. Bản cũ, dữ liệu cũ | Giữ: `cas.release` với lý do `tombstoned` đã có sẵn, không đổi định dạng. Giới hạn: kho đã restore bằng bản cũ vẫn thiếu dòng này, bản sửa không vá ngược |
+| 3. Bản cũ, dữ liệu cũ | Giữ: `cas.release` với lý do `tombstoned` đã có sẵn, không đổi định dạng. Giới hạn: kho đã restore bằng bản cũ vẫn thiếu dòng này, bản sửa không vá ngược. Bản sao lưu có `handler_version` mới hơn: F26 |
 | 4. Mọi đường tới cùng quy tắc | Sửa ở đây: hai nhánh dùng chung một hàm; xem bảng trên |
 | 5. Chạy song song | Giữ: vẫn cần khóa ghi và kho đang đóng |
 | 6. Quyền | Không áp dụng: không đổi ai được restore |
@@ -43,7 +43,9 @@ Nguồn: phát hiện B1 khi duyệt bước 3 của SP5. Lỗi có sẵn từ t
 
 Một Claude mới duyệt `7f2fdfbd`: **đồng ý**, không có lỗi chặn. Năm bản làm hỏng code đều bị test bắt. Hai phát hiện mức thấp, đều có từ trước:
 
-- Dòng giữ ghi vào sổ cái khi chủ của nó đã bị xóa, hoặc dựng lại projection trước khi áp lệnh xóa, vẫn thiếu dòng thả. Hiện không có đường nào trong sản phẩm đi tới đây; ghi thành F25, phải xử lý trước khi bước 4 thêm lệnh xóa.
+- Dòng giữ ghi vào sổ cái khi chủ của nó đã bị xóa, hoặc dựng lại projection trước khi áp lệnh xóa, vẫn thiếu dòng thả. Ghi thành F25, phải xử lý trước khi bước 4 thêm lệnh xóa.
 - Restore về schema cũ hơn 5: đã ghi rõ giới hạn trong bảng trên.
 
-Người duyệt cũng chỉ ra ba câu quá mạnh trong ghi chú này; đã sửa.
+`agy` (Gemini Neon XHigh) đọc cùng commit: **đồng ý**, không có lỗi mới. Hai lỗi có từ trước đã được tái hiện trên cả `main` và nhánh này: F25, và F26 (mức thấp).
+
+Hai người duyệt cũng chỉ ra vài câu quá mạnh trong ghi chú này; đã sửa.

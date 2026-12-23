@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798023193.7650797,
-    "seen": 1798023908.342911,
-    "ast_hash": "f13a03d6b3be23b847311136bd0bbedc",
+    "mtime": 1798023937.0507507,
+    "seen": 1798025204.5166903,
+    "ast_hash": "c2bf0693d58fb84ecb4fba90eb1e22b6",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798023823.5862975,
-    "seen": 1798023908.3454225,
-    "ast_hash": "1f08dbfc2c18832ebbe36f309cc47ac2",
+    "mtime": 1798025141.3166313,
+    "seen": 1798025204.5177221,
+    "ast_hash": "0cd90d78f8b65bfb976015d70ad4b024",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -5784,9 +5784,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/lessons.py": {
-    "mtime": 1798023170.4376426,
-    "seen": 1798023908.3442123,
-    "ast_hash": "0ecac0193ad813f3ca4c3ca5a80cb179",
+    "mtime": 1798025141.3137639,
+    "seen": 1798025204.5172317,
+    "ast_hash": "1b1efc2e01fec29c53adfb9655407175",
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_store.py": {
@@ -5808,9 +5808,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-f24-restore-release-fix-note.md": {
-    "mtime": 1798023823.5736814,
-    "seen": 1798023908.3459873,
-    "ast_hash": "6de618755db6bb4105b402b80c63c151",
+    "mtime": 1798025141.3169644,
+    "seen": 1798025204.517958,
+    "ast_hash": "35a71101f45c8450264049d853abb5ef",
     "semantic_hash": ""
   }
 }

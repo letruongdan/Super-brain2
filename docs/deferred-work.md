@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 21 | 0 |
+| F. Sản phẩm và quyết định còn mở | 24 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **52** | **21** |
+| **Tổng** | **55** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -138,7 +138,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F22 | Cao | Code vòng đời bài học (`domain/lessons`) chỉ là quy tắc thuần, tin vào dữ liệu nơi gọi đưa vào. Nơi gọi phải: đưa đủ mọi bài học của chủ đang `active` hoặc đã bị rút, và ghi kết quả trong cùng giao dịch đã đọc; tìm bài y hệt trước khi thêm bài mới; giữ lineage của cả hai bản khi gộp; ghi thu hồi vào policy store; đưa loại quyết định, ref đầy đủ (kèm `revision_epoch`) và danh sách bài học liên quan vào thông điệp được ký (mục 11.3 mới chỉ có `lesson_confirm`); truyền restore epoch hiện tại khi thu hẹp; chỉ gắn proof đã có kết luận cuối, vì cùng cặp lệnh ghi khác đi sẽ bị từ chối; tự kết luận lệnh đơn, khoảng trống và host đã xác minh. **Bước 3 đã làm:** tìm bài y hệt và ghi trong một giao dịch; lineage của mọi bản đã gộp tra được qua `task_id` của từng báo cáo. **Còn cho bước 4:** bảng thu hồi ở policy store (policy v13 cùng store v16), lưu các trạng thái và evidence khác, gắn mã evidence vào sổ cái, các việc về phê duyệt, và mục `lessons` của doctor (đếm `pending_conflict_check`, `conflicted`). | Bước 3 (kho) và bước 4 (lệnh duyệt, tìm cặp) của SP5 | đặc tả 8.2, 8.3, 8.5 |
 | [ ] | F23 | Cao | `candidate_lesson` chỉ có tiêu đề, nội dung và điều kiện dạng chữ tự do. Agent không nói được loại bài học hay hệ điều hành, công cụ, chủ đề. Vì vậy mọi bài gửi lên được lưu là loại `world`, không tự xác minh được, và bài nào cũng bị coi là có thể chồng với bài khác. Cần chọn: thêm trường tùy chọn vào tool, hoặc để chủ khai khi duyệt. | Trước bước 4 của SP5, chủ dự án quyết định | đặc tả 8.1, 8.2, 8.5 |
 | [x] | F24 | Vừa | Restore main store xóa thẳng dòng giữ của dữ liệu đã bị xóa mà không ghi `cas.release` vào sổ cái (`storage/_restore_epoch.py`, nhánh tombstone). Sau đó restore policy store về trước lệnh xóa rồi dựng lại projection (`brain doctor --fix`) thì dữ liệu đã xóa đọc lại được, hoặc báo kho hỏng nếu đã dọn rác. Có sẵn từ trước SP5, áp dụng cho mọi loại dữ liệu. Hướng sửa: dùng `txn.release(..., "tombstoned")` như nhánh hết hạn. | Sửa 2026-12-23 ([ghi chú](reviews/2026-12-23-f24-restore-release-fix-note.md)) | [duyệt bước 3, B1](reviews/2026-12-23-sp5-step3-review-r1-fix-note.md) |
-| [ ] | F25 | Vừa | Sổ cái vẫn có thể thiếu `cas.release` cho dữ liệu đã xóa ở hai trường hợp: ghi `cas.hold` cho chủ đã bị xóa, và gọi `rebuild_projections` trước `reconcile_policy` (`HolderProjection.apply`, `storage/cas.py`). Sau đó restore policy store về trước lệnh xóa thì dòng giữ quay lại. Hiện không có đường nào trong sản phẩm đi tới; `KernelBridge.record_policy_intent` sẽ tới nếu dùng làm lệnh xóa. | Trước khi bước 4 của SP5 thêm lệnh xóa hoặc thu hồi | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
+| [ ] | F25 | Vừa | Sổ cái vẫn có thể thiếu `cas.release` cho dữ liệu đã xóa ở hai trường hợp: ghi `cas.hold` cho chủ đã bị xóa, và gọi `rebuild_projections` trước `reconcile_policy` (`HolderProjection.apply`, `storage/cas.py`). Sau đó restore policy store về trước lệnh xóa thì dòng giữ quay lại. Hiện chỉ thấy một đường hẹp, suy ra từ code: `expire_due` ghi lệnh xóa, bước áp bị lỗi, rồi `doctor --fix` dựng lại trước; đó là dữ liệu đã hết hạn nên lúc đọc vẫn bị chặn. `KernelBridge.record_policy_intent` cũng sẽ tới nếu dùng làm lệnh xóa. | Trước khi bước 4 của SP5 thêm lệnh xóa hoặc thu hồi | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
+| [ ] | F26 | Thấp | `restore_store` không từ chối bản sao lưu có `handler_version` của `cas.*` mới hơn bản đang chạy. Hiện chưa xảy ra được vì `cas.*` mới có phiên bản 1. | Trước khi tăng phiên bản `cas.*` mà không tăng schema | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
