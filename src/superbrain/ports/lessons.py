@@ -18,6 +18,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     check_utf8_strict,
+    require_non_negative_int,
     require_opaque_id,
     require_positive_int,
     require_sha256_digest,
@@ -182,7 +183,7 @@ class LessonRef:
 
     def __post_init__(self) -> None:
         require_opaque_id(self.lesson_id, label="lesson_id")
-        require_positive_int(self.revision_epoch)
+        require_non_negative_int(self.revision_epoch)
         require_positive_int(self.revision)
         require_sha256_digest(self.digest)
 
@@ -302,7 +303,7 @@ class Lesson:
 
     def __post_init__(self) -> None:
         require_opaque_id(self.lesson_id, label="lesson_id")
-        require_positive_int(self.revision_epoch)
+        require_non_negative_int(self.revision_epoch)
         require_positive_int(self.revision)
         require_opaque_id(self.owner_id, label="owner_id")
         _require_enum(self.kind, LessonKind)

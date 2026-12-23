@@ -586,6 +586,38 @@ def test_narrowed_revision_carries_the_restore_epoch_it_was_written_in() -> None
     _refused(lambda: narrow(earlier, conditions, 1, _approval(D.NARROW, back, earlier)))
 
 
+def test_other_lessons_in_an_approval_must_be_the_exact_revisions_the_owner_saw() -> None:
+    lesson, other, conditions = _pending(), _active("lesson-2", title="Other"), LessonConditions(repo_id="repo-1")
+    target, new = replace(lesson, revision=2, conditions=conditions), _active("lesson-new")
+
+    def decide(decision: LessonDecision, subject: Lesson, seen: LessonRef) -> OwnerApproval:
+        return replace(_approval(decision, subject), others=(seen,))
+
+    decisions: list[tuple[LessonRef, Callable[[LessonRef], object]]] = [
+        (other.ref, lambda seen: clear_overlap(lesson, decide(D.NOT_CONFLICTING, lesson, seen), (other,))),
+        (other.ref, lambda seen: declare_conflict(lesson, decide(D.CONFLICTING, lesson, seen), (other,))),
+        (lesson.ref, lambda seen: narrow(lesson, conditions, 1, decide(D.NARROW, target, seen))),
+        (new.ref, lambda seen: supersede(other, new, decide(D.SUPERSEDE, other, seen))),
+    ]
+    for seen, act in decisions:
+        act(seen)
+        for stale in (
+            replace(seen, revision=7), replace(seen, revision_epoch=7), replace(seen, digest=DIGEST_B),
+            replace(seen, lesson_id="lesson-7"),
+        ):
+            _refused(lambda act=act, stale=stale: act(stale))  # type: ignore[misc]
+
+
+def test_lessons_of_a_store_that_was_never_restored_carry_epoch_zero() -> None:
+    """A new store writes ``restore_epoch`` 0, so the first lesson and its next revisions are all born in epoch 0."""
+    lesson, conditions = _pending(revision_epoch=0), LessonConditions(repo_id="repo-1")
+    assert lesson.ref.revision_epoch == 0
+    target = replace(lesson, revision=2, conditions=conditions)
+    assert narrow(lesson, conditions, 0, _approval(D.NARROW, target, lesson)).lesson.ref == target.ref
+    after = replace(target, revision_epoch=1)
+    assert narrow(lesson, conditions, 1, _approval(D.NARROW, after, lesson)).lesson.ref == after.ref
+
+
 # --- superseding and revoking ----------------------------------------------------------------------------------------
 
 
@@ -704,6 +736,8 @@ def test_malformed_values_are_refused() -> None:
         lambda: replace(lesson, title=" "), lambda: replace(lesson, title="x" * 257),
         lambda: replace(lesson, content="\ud800"), lambda: replace(lesson, content="x" * 65_537),
         lambda: replace(lesson, revision=0), lambda: replace(lesson, revision_epoch=True),
+        lambda: replace(lesson, revision_epoch=-1), lambda: replace(lesson.ref, revision_epoch=-1),
+        lambda: replace(lesson.ref, revision_epoch=False), lambda: replace(lesson.ref, revision=0),
         lambda: replace(lesson, kind="bugfix"), lambda: replace(lesson, state="active"),
         lambda: replace(lesson, evidence=[REPORT]), lambda: replace(lesson, evidence=("x",)),
         lambda: replace(lesson, state=S.SUPERSEDED, replaced_by="lesson-2"),

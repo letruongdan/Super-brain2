@@ -211,7 +211,7 @@ Mọi bản ghi mang `owner_id`, `actor` (principal hoặc tác nhân hệ thố
 | Evidence | Bằng chứng có kiểu (lần chạy lệnh, exit code, digest output, diff); `source` do server gán theo kênh nhận (mục 8.2) | capture, `submit_episode`, CLI |
 | Episode | Một task (hoặc một phần task) kèm các evidence; trạng thái `open`, `checkpointed`, `closed` | `submit_episode`, capture |
 | Handoff | Sổ bàn giao của một task trên một checkout, có revision; gồm hai ref bất biến tới phần agent khai và phần quan sát (mục 7.4). Phần agent khai nằm trong CAS; phần quan sát chỉ chứa ref tới Event nguồn | `submit_episode`, worker capture |
-| Lesson | Bài học có phiên bản: nội dung, `kind ∈ {world, experience, belief}`, `claim_type ∈ {technical, preference}`, điều kiện áp dụng, nguồn gốc (lineage), trạng thái (mục 8.3), proof lineage | reflection |
+| Lesson | Bài học có phiên bản: nội dung, `kind ∈ {bugfix, preference, world, strategy}` (`preference` là `claim_type=preference`, ba loại kia là `technical`), điều kiện áp dụng, nguồn gốc (lineage), trạng thái (mục 8.3), proof lineage | reflection |
 | Artifact | Skill, persona, rule… gắn `component ∈ {c1..c8}`. Có revision; nội dung và **toàn bộ resource đi kèm** nằm trong CAS; ghi nguồn gốc và license | catalog, improvement |
 | Skill | Một Artifact `component=c6` có thêm: phạm vi (`project`, `owner`, `public`), nhóm skill và biến thể, nhãn nguồn, lineage, trạng thái (mục 8.6–8.8). Mỗi phiên bản có ref bất biến `(skill_id, revision_epoch, revision, digest)` (mục 8.8) | `submit_episode`, rà soát sau phiên, catalog |
 | SkillPin | Phiên bản và biến thể mà một repo đang ghim cho một nhóm skill (mục 8.8) | `submit_episode`, review |
@@ -772,7 +772,7 @@ candidate → verified → pending_conflict_check → active
 | `conflicted`, `suspended` | `pending_conflict_check` | người dùng | Xét mâu thuẫn lại từ đầu |
 | `active` | `suspended` | người dùng | |
 | `active` | `superseded` | người dùng | Có bài học thay thế đã xác minh, kể cả khi nó còn đang chờ vì chính bài học này |
-| mọi trạng thái trừ `superseded` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
+| mọi trạng thái trừ `superseded` và `revoked` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
 
   `superseded` và `revoked` là trạng thái cuối. Dòng `conflicted` → `pending_conflict_check` được thêm khi viết code: thiếu nó thì bài học mới không thể thay bài học cũ sau khi đã bị đánh dấu mâu thuẫn. `dormant` và các chuyển của nó làm ở SP6 (mục 8.4).
 - **Chồng điều kiện:** so repo, hệ điều hành, công cụ kèm phiên bản, và chủ đề. Hai bài học chỉ được coi là không chồng khi cả hai cùng nêu một mục và hai giá trị không có phần chung. Mục bỏ trống, phiên bản không so được và điều kiện viết tự do đều được coi là chồng. Phép so theo chữ, nên hai tên gọi khác nhau của cùng một chủ đề hay công cụ bị coi là khác nhau.
