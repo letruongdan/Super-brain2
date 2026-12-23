@@ -13,19 +13,24 @@ Người duyệt: `agy` 1.6.3 với model `gemini-4-neon-xhigh`, chế độ ch�
 | F7 | Xác nhận của chủ chỉ tính cho đúng câu chữ đã ký | Đã sửa ở vòng 1 (M2) | |
 | F8 | | Không sửa: chỉ xảy ra khi code tự dựng một bài học sai trạng thái, nằm ngoài đối thủ đã định | |
 
-**Giới hạn giữ lại, chưa sửa:** `python@3.11` và `python@03.11` là hai cách viết của một phiên bản, và mỗi cách được coi là hẹp hơn cách kia. Hậu quả: chủ có thể duyệt một lần "thu hẹp" không đổi phạm vi. Bài học vẫn bị coi là chồng nhau, nên không lọt qua xét mâu thuẫn. Đây là lỗi thứ ba ở khu vực điều kiện áp dụng, nên theo quy tắc dừng vá, chủ dự án quyết định.
+**Sửa sau khi dừng ở vòng 3 (chủ dự án chọn sửa, 2026-12-23):** `python@3.11` và `python@03.11` từng được coi là hẹp hơn lẫn nhau.
+
+- **Invariant:** "hẹp hơn" là quan hệ một chiều; hai bộ điều kiện cùng phạm vi thì không bộ nào hẹp hơn bộ nào.
+- **Cách sửa:** không vá riêng số 0 ở đầu. `is_narrower` nay đòi bộ cũ phủ bộ mới và bộ mới không phủ bộ cũ, dùng chung một phép phủ. Không thêm trạng thái hay cờ. Không viết lại giá trị đã lưu, vì `ubuntu@24.04` phải giữ nguyên chữ.
+- **Nơi cùng quy tắc đã xem:** bộ công cụ `python` cùng `python@3.11` so với chỉ `python` cũng mắc lỗi này và được đóng theo; repo, hệ điều hành, chủ đề, điều kiện khác là phép so tập hợp nên đã đúng; `conditions_may_overlap` đối xứng sẵn.
 
 **Đếm vòng**
 - Revision / lens 2: vòng 2 (tổng khu vực 2).
-- Điều kiện áp dụng / lens 7: vòng 3 (tổng khu vực 3), đã dừng, không vá thêm.
+- Điều kiện áp dụng / lens 7: vòng 3 (tổng khu vực 3). Đã dừng và hỏi; chủ dự án chọn sửa. Lỗi kế tiếp ở đây cũng phải dừng và hỏi.
 - Phê duyệt / lens 6 và xét mâu thuẫn / lens 4: vẫn vòng 1.
 
 **Lens trên phần vừa thêm**
 
 | Lens | Kết quả |
 |---|---|
-| 1, 3, 4, 5, 6, 8, 9 | Không áp dụng: chỉ nới cận dưới của một số nguyên, không thêm trạng thái, quyền, luồng, tiến trình hay thông báo |
+| 1, 3, 5, 6, 8, 9 | Không áp dụng: chỉ nới cận dưới của một số nguyên và siết một phép so, không thêm trạng thái, quyền, luồng, tiến trình hay thông báo |
 | 2 | Sửa ở đây (F1) |
-| 7 | Giữ nguyên: số âm và `bool` vẫn bị từ chối, có test |
+| 4 | Giữ nguyên: `narrow` là nơi duy nhất dùng `is_narrower` |
+| 7 | Giữ nguyên: số âm và `bool` vẫn bị từ chối, có test; phép so mới chỉ từ chối thêm |
 | 10 | Sửa ở đây (F6); test kho chưa từng khôi phục đã trượt trước khi sửa |
 | 11 | Sửa ở đây (F5) |

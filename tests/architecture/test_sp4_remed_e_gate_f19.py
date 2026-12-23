@@ -465,7 +465,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
-    "tests/domain/test_lesson_lifecycle.py": (2039, 173, 0, 0),
+    "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),

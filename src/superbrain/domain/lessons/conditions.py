@@ -63,14 +63,23 @@ def conditions_may_overlap(a: LessonConditions, b: LessonConditions) -> bool:
 
 
 def is_narrower(old: LessonConditions, new: LessonConditions) -> bool:
-    """True when ``new`` differs from ``old`` and applies nowhere that ``old`` did not."""
+    """True when ``new`` applies nowhere that ``old`` did not, and not the other way round.
+
+    Two spellings of the same conditions, such as ``python@3.11`` and ``python@03.11``, are therefore not narrower.
+    """
+    return _covers(old, new) and not _covers(new, old)
+
+
+def _covers(wide: LessonConditions, narrow: LessonConditions) -> bool:
     return (
-        new != old
-        and (old.repo_id is None or new.repo_id == old.repo_id)
-        and _subset(old.os_families, new.os_families)
-        and _subset(old.topics, new.topics)
-        and set(old.other) <= set(new.other)
-        and (not old.tools or (bool(new.tools) and all(any(_tool_covers(o, n) for o in old.tools) for n in new.tools)))
+        (wide.repo_id is None or narrow.repo_id == wide.repo_id)
+        and _subset(wide.os_families, narrow.os_families)
+        and _subset(wide.topics, narrow.topics)
+        and set(wide.other) <= set(narrow.other)
+        and (
+            not wide.tools
+            or (bool(narrow.tools) and all(any(_tool_covers(w, n) for w in wide.tools) for n in narrow.tools))
+        )
     )
 
 
