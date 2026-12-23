@@ -73,6 +73,7 @@ def teardown_on_owner(self: _m._AdmittedOwnerSession, *, overrun: bool, cancelle
             error_code=err.code,
         )
     except Exception:  # noqa: BLE001
+        _m._LOGGER.error("runtime close failed (phase=teardown)")
         return ShutdownReport(
             state=ShutdownState.CLOSE_FAILED,
             drained_requests=drained,

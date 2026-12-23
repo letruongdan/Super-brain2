@@ -19,6 +19,7 @@ from superbrain.composition._daemon_handoff_factory import (
     default_review_profile_resolver,
 )
 from superbrain.core.errors import BrainError
+from superbrain.core.incidents import log_failure
 from superbrain.ports.clock import Clock
 from superbrain.storage.runtime import Runtime
 
@@ -51,6 +52,7 @@ def resolve_startup_review_profile(rt: Runtime, clock: Clock, hooks: DaemonTestH
     except BrainError as err:
         code = err.code.value
     except Exception:  # noqa: BLE001 - reviews are optional: no profile, but the daemon still serves
+        log_failure("startup_review_profile")
         code = "unexpected"
     _LOGGER.warning("startup review profile check failed (code=%s)", code)
     return None

@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from superbrain.adapters.os import os_adapters
+from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import print_failure_detail
 from superbrain.mcp.stdio import run_stdio
 
 __all__ = ["main"]
@@ -48,12 +50,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller = build_tool_caller(profile_path, launch_cwd, os_adapters())
     except BrainError as err:
         _write_stderr(err.code.value)
+        print_failure_detail(always=True)
         return 1
     except OSError:
         _write_stderr(ErrorCode.IO_ERROR.value)
+        print_failure_detail(always=True)
         return 1
 
-    return run_stdio(sys.stdin.buffer, sys.stdout.buffer, caller)
+    with stderr_incidents():
+        return run_stdio(sys.stdin.buffer, sys.stdout.buffer, caller)
 
 
 if __name__ == "__main__":

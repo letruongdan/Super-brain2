@@ -20,6 +20,7 @@ from superbrain.composition._operator_client import load_operator_client, write_
 from superbrain.composition.review_web_entry import serve_review_page, unwrap_operator_data
 from superbrain.core._kernel_approval import ApprovalAction
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
 
@@ -136,6 +137,7 @@ def run_lesson_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int
         return 0
     except BrainError as err:
         write_error_code(err.code)
+        print_failure_detail()
         return 1
 
 

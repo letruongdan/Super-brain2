@@ -260,6 +260,7 @@ class DaemonReviewWorker:
             try:
                 run_res, raw_out = run_prepared_review_subprocess(run_prep)
             except Exception:  # noqa: BLE001 - the runner's own failures are results; this is before it was called
+                _LOGGER.error("skill review runner failed before launch")
                 run_res = _not_spawned("runner_failed", "runner_failed")
                 raw_out = None
             with self._lock:

@@ -48,6 +48,7 @@ from superbrain.core.errors import (
     brain_error_wire_message,
     is_safe_wire_message,
 )
+from superbrain.core.incidents import note_error_reply
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     IDEMPOTENCY_KEY_RE,
@@ -400,7 +401,10 @@ def make_success_envelope(data: JsonValue) -> dict[str, JsonValue]:
     return {"ok": True, "data": data}
 
 
-def make_error_envelope(error: BrainError) -> dict[str, JsonValue]:
+def make_error_envelope(error: BrainError, *, note: bool = True) -> dict[str, JsonValue]:
+    """Build the error envelope and record it; ``note=False`` is for a template that may never be sent."""
+    if note:
+        note_error_reply(error)
     return {
         "ok": False,
         "error": {

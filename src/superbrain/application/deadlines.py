@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections import deque
 from collections.abc import Callable, Mapping
-from contextlib import suppress
+from contextlib import AbstractContextManager
 from dataclasses import replace
 
 from superbrain.application._prequeue import (
@@ -24,7 +24,9 @@ from superbrain.application._reservation import (
     reserve,
 )
 from superbrain.application.idempotency import compute_canonical_payload_hmac
+from superbrain.core._wire_catalog import EXPECTED_TOOL_ORDER
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import incident_scope, logged_suppress, safe_reference
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     LOCAL_PHASE_BUDGET_NS,
@@ -63,6 +65,17 @@ __all__ = [
     "reconstruct_queued_call",
     "reserve",
 ]
+
+
+def _request_scope(
+    tool: str, correlation_id: str | None, reservation: Reservation | None
+) -> AbstractContextManager[None]:
+    """Tie every record of one request together; caller-chosen text is reduced to a known name or a reference."""
+    return incident_scope(
+        tool=tool if tool in EXPECTED_TOOL_ORDER else "unknown",
+        correlation=safe_reference(correlation_id) if isinstance(correlation_id, str) else None,
+        request=reservation.reservation_id if reservation is not None else None,
+    )
 
 
 class SubmittedKernelRequest:
@@ -151,7 +164,7 @@ class KernelDeadlineCoordinator:
             self._closed = True
             self._queue_cv.notify_all()
         if self._on_queue_wake is not None:
-            with suppress(Exception):
+            with logged_suppress("queue_wake"):
                 self._on_queue_wake()
 
     def prepare_cancel_uncommitted_for_shutdown(
@@ -161,7 +174,7 @@ class KernelDeadlineCoordinator:
             self._closed = True
             self._queue.clear()
             self._queue_cv.notify_all()
-        err_env = make_checked_error(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
+        err_env = make_checked_error(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable", note=False)
         return self._reservations.prepare_cancel_all_uncommitted(err_env)
 
     def cancel_uncommitted_for_shutdown(self) -> int:
@@ -239,12 +252,13 @@ class KernelDeadlineCoordinator:
                 self._queue.append((queued, reservation))
                 self._queue_cv.notify_all()
             if self._on_queue_wake is not None:
-                with suppress(Exception):
+                with logged_suppress("queue_wake"):
                     self._on_queue_wake()
 
             return SubmittedKernelRequest(queued=queued, reservation=reservation)
         except BrainError as err:
-            err_env = make_checked_error(err.code, err.message)
+            with _request_scope(tool, correlation_id, reservation):
+                err_env = make_checked_error(err.code, err.message)
             if reservation is not None:
                 settled_env = self._reservations.abort_before_enqueue(reservation, err_env)
                 return SubmittedKernelRequest(immediate_response=settled_env)
@@ -291,15 +305,20 @@ class KernelDeadlineCoordinator:
             return False
 
         queued, reservation = item
+        with _request_scope(queued.tool, queued.correlation_id, reservation):
+            self._run_on_owner(queued, reservation)
+        return True
+
+    def _run_on_owner(self, queued: QueuedKernelRequest, reservation: Reservation) -> None:
         now_ns = self._monotonic_clock.monotonic_ns()
         if not self._reservations.try_claim_for_owner(reservation, now_ns):
-            return True
+            return
         owner_local_deadline_ns = min(
             now_ns + queued.remaining_local_budget_ns,
             queued.deadlines.handler_deadline_ns,
         )
 
-        response: CallResult = make_checked_error(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
+        response: CallResult = make_checked_error(ErrorCode.INTEGRITY_FAILURE, "integrity failure", note=False)
         try:
             call = reconstruct_queued_call(queued)
             ctx = CallContext(
@@ -326,9 +345,8 @@ class KernelDeadlineCoordinator:
                 now_ns=self._monotonic_clock.monotonic_ns(),
             )
             if self._on_owner_finished is not None:
-                with suppress(Exception):
+                with logged_suppress("owner_finished"):
                     self._on_owner_finished(reservation, won)
             if not won and self._on_unsent_owner_response is not None:
-                with suppress(Exception):
+                with logged_suppress("unsent_response"):
                     self._on_unsent_owner_response(response)
-        return True

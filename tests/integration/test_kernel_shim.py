@@ -706,7 +706,10 @@ def test_shim_invalid_launch_refuses_before_trust_and_transport(
             )
             assert proc_res.returncode == 1
             assert proc_res.stdout == b""
-            assert proc_res.stderr.decode("utf-8", errors="replace").strip() == "identity_mismatch"
+            err_lines = proc_res.stderr.decode("utf-8", errors="replace").splitlines()
+            assert err_lines[0] == "identity_mismatch"
+            assert len(err_lines) == 2 and err_lines[1].startswith("detail: identity_mismatch at superbrain.")
+            assert str(wrong_cwd) not in err_lines[1]
 
         assert spy_srv.accept_count == 0
         assert not absent_ca.exists()

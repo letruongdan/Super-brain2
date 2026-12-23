@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 
@@ -16,6 +17,7 @@ from superbrain.application._future_notify import (
 )
 from superbrain.application._reservation import make_checked_error
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.kernel import (
     TOTAL_REQUEST_BUDGET_NS,
     CallResult,
@@ -91,8 +93,10 @@ def _enqueue_internal(self: _m.OwnerLoop, fn: Callable[[_m.OwnerSession], _m._T]
             try:
                 res = fn(session)
             except BrainError as err:
+                log_failure("owner_task", level=logging.INFO)
                 safe_set_exception(fut, BrainError(err.code, err.message))
             except Exception:  # noqa: BLE001
+                log_failure("owner_task")
                 safe_set_exception(fut, BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure"))
             else:
                 safe_set_result(fut, res)

@@ -339,15 +339,17 @@ def _assert_log_rotate_stage_crash(ctx: KernelCrashContext, case: I44CrashCase, 
     state_obj = cast(dict[str, Any], json.loads(state_file.read_bytes().decode("utf-8")))
     assert state_obj.get("phase") == "pending_move", state_obj
 
-    expected_sha256 = hashlib.sha256(seed.orig_log_bytes).hexdigest()
+    # The daemon appends its own records to the seeded log, so the seeded bytes are a prefix of what was rotated.
+    rotating_file = logs_dir / f".brain.log.rotating-{rot_id}"
+    assert rotating_file.is_file(), f"missing staged rotating log {rotating_file}"
+    staged_bytes = rotating_file.read_bytes()
+    assert staged_bytes.startswith(seed.orig_log_bytes)
+    expected_sha256 = hashlib.sha256(staged_bytes).hexdigest()
     raw_size = state_obj.get("size") if "size" in state_obj else state_obj.get("byte_size")
-    assert raw_size == len(seed.orig_log_bytes), state_obj
+    assert raw_size == len(staged_bytes), state_obj
     raw_digest = state_obj.get("sha256") if "sha256" in state_obj else state_obj.get("digest")
     assert isinstance(raw_digest, str) and raw_digest.removeprefix("sha256:") == expected_sha256, state_obj
 
-    rotating_file = logs_dir / f".brain.log.rotating-{rot_id}"
-    assert rotating_file.is_file(), f"missing staged rotating log {rotating_file}"
-    assert rotating_file.read_bytes() == seed.orig_log_bytes
     assert (logs_dir / "brain.log.1").read_bytes() == seed.prior_rot1_bytes
     assert not (logs_dir / "brain.log.2").exists()
     active_log = logs_dir / "brain.log"
@@ -376,8 +378,8 @@ def _assert_log_rotate_stage_crash(ctx: KernelCrashContext, case: I44CrashCase, 
     # Zero bytes lost, no double-shift, state & staging files cleaned up.
     assert (logs_dir / "brain.log.2").read_bytes() == seed.prior_rot1_bytes
     assert not (logs_dir / "brain.log.3").exists()
-    assert (logs_dir / "brain.log.1").read_bytes() == seed.orig_log_bytes
-    assert active_log.read_bytes() == newer_bytes
+    assert (logs_dir / "brain.log.1").read_bytes() == staged_bytes
+    assert active_log.read_bytes().startswith(newer_bytes)
     assert list(logs_dir.glob(".rotate-state-*")) == []
     assert list(logs_dir.glob(".brain.log.rotating-*")) == []
 
@@ -395,8 +397,8 @@ def _assert_log_rotate_stage_crash(ctx: KernelCrashContext, case: I44CrashCase, 
     again_actions = _action_map(cast(dict[str, Any], again_data["fix"]))
     assert again_actions["rotate_logs"]["status"] == "noop", again_actions
     assert (logs_dir / "brain.log.2").read_bytes() == seed.prior_rot1_bytes
-    assert (logs_dir / "brain.log.1").read_bytes() == seed.orig_log_bytes
-    assert active_log.read_bytes() == newer_bytes
+    assert (logs_dir / "brain.log.1").read_bytes() == staged_bytes
+    assert active_log.read_bytes().startswith(newer_bytes)
 
 
 def run_i44_crash_case(ctx: KernelCrashContext, case: I44CrashCase) -> I44Seed:

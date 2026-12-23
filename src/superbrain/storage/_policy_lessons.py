@@ -13,6 +13,7 @@ from superbrain.core._kernel_approval import (
     canonical_utc,
 )
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.ports.lesson_store import LessonRevocation
 from superbrain.ports.lessons import LessonRef
 from superbrain.storage import _policy_approvals as approvals
@@ -104,6 +105,7 @@ def recover_lesson_revocations(store_path: Path, staged_db: sqlite3.Connection) 
         finally:
             store_db.close()
     except (BrainError, sqlite3.Error):
+        log_failure("lesson_revocation_recovery")
         return
     staged_db.executemany(
         f"INSERT OR IGNORE INTO lesson_revocations ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows

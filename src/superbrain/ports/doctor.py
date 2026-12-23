@@ -17,6 +17,7 @@ MAX_PRIVACY_RESCAN_ITEM_BYTES = 64 * 1024
 MAX_PRIVACY_RESCAN_TOTAL_BYTES = 1024 * 1024
 MAX_LOG_INSPECT_FILES = 16
 MAX_LOG_BYTES = 1024 * 1024
+MAX_LOG_SCAN_BYTES = 8 * 1024 * 1024  # the size at which the daemon stops appending to an active log
 MAX_CHECKOUT_SCAN_FILES = 256
 WAL_WARN_BYTES = 64 * 1024 * 1024
 DISK_WARN_FREE_BYTES = 256 * 1024 * 1024
@@ -62,6 +63,7 @@ __all__ = [
     "MAX_DOCTOR_RUN_BLOB_BYTES",
     "MAX_LIST_FINDINGS_PER_GROUP",
     "MAX_LOG_BYTES",
+    "MAX_LOG_SCAN_BYTES",
     "MAX_LOG_INSPECT_FILES",
     "MAX_PRIVACY_RESCAN_ITEMS",
     "MAX_PRIVACY_RESCAN_ITEM_BYTES",
@@ -92,6 +94,7 @@ class DoctorScanLimits:
     max_privacy_item_bytes: int = MAX_PRIVACY_RESCAN_ITEM_BYTES
     max_log_files: int = MAX_LOG_INSPECT_FILES
     max_log_bytes: int = MAX_LOG_BYTES
+    max_log_scan_bytes: int = MAX_LOG_SCAN_BYTES
     wal_warn_bytes: int = WAL_WARN_BYTES
     disk_warn_free_bytes: int = DISK_WARN_FREE_BYTES
     disk_fail_free_bytes: int = DISK_FAIL_FREE_BYTES

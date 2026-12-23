@@ -24,6 +24,7 @@ from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
 from superbrain.core.errors import BrainError
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import OUTBOX_RECORD_EVENT, OUTBOX_RECORD_GAP
 from superbrain.ports.continuity import SessionState, decide_session_liveness
@@ -338,6 +339,7 @@ def probe_sp2_layer2_readonly(
                     try:
                         raw_obs_ver = eff_resolver(hid)
                     except Exception:  # noqa: BLE001
+                        log_failure("host_version_probe")
                         raw_obs_ver = None
                 obs_ver = (
                     raw_obs_ver

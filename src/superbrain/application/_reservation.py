@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hmac
 import threading
 import time
@@ -10,6 +9,7 @@ from collections.abc import Callable
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.incidents import logged_suppress, note_settled_reply
 from superbrain.core.kernel import (
     CallResult,
     RequestDeadlines,
@@ -31,8 +31,8 @@ def _coerce_scope_key(scope_key: ReservationScopeKey | tuple[str, str, str]) -> 
     raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
-def make_checked_error(code: ErrorCode, message: str) -> CallResult:
-    envelope = make_error_envelope(BrainError(code, message))
+def make_checked_error(code: ErrorCode, message: str, *, note: bool = True) -> CallResult:
+    envelope = make_error_envelope(BrainError(code, message), note=note)
     encode_envelope(envelope)
     return envelope
 
@@ -41,7 +41,7 @@ def invoke_response_callback(cb: Callable[[CallResult], None] | None, response: 
     """Invoke transport response callback outside the state lock, isolating socket/client errors."""
     if cb is None:
         return
-    with contextlib.suppress(Exception):
+    with logged_suppress("response_callback"):
         cb(response)
 
 
@@ -51,6 +51,7 @@ def _deliver_settled(
     cb: Callable[[CallResult], None] | None,
 ) -> None:
     reservation._response_event.set()
+    note_settled_reply(reservation.reservation_id, response)
     invoke_response_callback(cb, response)
 
 
@@ -259,7 +260,7 @@ class ReservationTable:
             self._active[key] = reservation
             self._tracked[reservation.reservation_id] = reservation
         if self._on_change is not None:
-            with contextlib.suppress(Exception):
+            with logged_suppress("reservation_change"):
                 self._on_change()
         return reservation
 
@@ -279,7 +280,7 @@ class ReservationTable:
             )
             self._tracked[ticket.reservation_id] = ticket
         if self._on_change is not None:
-            with contextlib.suppress(Exception):
+            with logged_suppress("reservation_change"):
                 self._on_change()
         return ticket
 
@@ -367,7 +368,7 @@ class ReservationTable:
         """Claim ``reservation`` on the owner thread if still queued and before ``handler_deadline_ns``."""
         if not isinstance(reservation, Reservation) or not is_strict_int(now_ns):
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-        expired_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
+        expired_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded", note=False)
         deliver_cb: Callable[[CallResult], None] | None = None
         settled_here = False
 
@@ -417,7 +418,7 @@ class ReservationTable:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if reservation._state_lock is not self._lock:
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
-        expired_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
+        expired_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded", note=False)
         deliver_cb: Callable[[CallResult], None] | None = None
         settled_here = False
 
@@ -448,8 +449,8 @@ class ReservationTable:
         """Sweep tracked executions outside the owner thread and settle expired/cutoff responses once."""
         if not is_strict_int(now_ns):
             raise BrainError(ErrorCode.INVALID_INPUT, "boolean not allowed for integer")
-        deadline_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
-        unknown_env = make_checked_error(ErrorCode.COMMIT_OUTCOME_UNKNOWN, "commit outcome unknown")
+        deadline_env = make_checked_error(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded", note=False)
+        unknown_env = make_checked_error(ErrorCode.COMMIT_OUTCOME_UNKNOWN, "commit outcome unknown", note=False)
         to_deliver: list[tuple[Reservation, CallResult, Callable[[CallResult], None] | None]] = []
 
         with self._lock:

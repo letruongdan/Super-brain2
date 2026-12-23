@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import math
 import threading
@@ -24,6 +23,7 @@ from superbrain.application._future_notify import (
 )
 from superbrain.application._reservation import make_checked_error
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure, logged_suppress
 from superbrain.core.kernel import (
     DEFAULT_SHUTDOWN_GRACE_S,
     ArtifactSendAttempt,
@@ -434,7 +434,7 @@ class OwnerLoop:
         while not self._arbiter_stop:
             self._arbiter_wake.clear()
             next_dl: int | None = None
-            with contextlib.suppress(Exception):
+            with logged_suppress("deadline_arbiter"):
                 session.arbitrate_deadlines()
                 next_dl = session.next_deadline_ns()
             if self._arbiter_stop:
@@ -471,6 +471,7 @@ class OwnerLoop:
                 raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable") from err
             arbiter_started = True
         except BaseException as err:  # noqa: BLE001
+            log_failure("daemon_startup", level=logging.INFO)  # raised again by ``start``
             self._arbiter_stop = True
             self._arbiter_wake.set()
             if arbiter_started and arbiter is not None:
@@ -478,7 +479,7 @@ class OwnerLoop:
             self._arbiter_thread = None
             self._notifier.close()
             if session is not None:
-                with contextlib.suppress(Exception):
+                with logged_suppress("startup_teardown"):
                     session.mark_stopping()
                     session.begin_stop()
                     session.teardown_on_owner(overrun=False, cancelled_requests=0)
@@ -541,7 +542,7 @@ class OwnerLoop:
                 self._ready_value = None
                 self._drain_expired = True
                 session.mark_stopping()
-            with contextlib.suppress(Exception):
+            with logged_suppress("begin_stop"):
                 session.begin_stop()
             self._trigger_overrun(session)
         finally:
@@ -554,7 +555,7 @@ class OwnerLoop:
                 session.mark_stopping()
             if unplanned_exit and unexpected_error_code is None:
                 unexpected_error_code = ErrorCode.INTEGRITY_FAILURE
-                with contextlib.suppress(Exception):
+                with logged_suppress("begin_stop"):
                     session.begin_stop()
                 self._trigger_overrun(session)
             with self._overrun_lock:
