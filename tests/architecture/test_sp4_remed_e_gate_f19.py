@@ -530,7 +530,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_layer2_invalidation.py": (4900, 10, 0, 0),
     "tests/integration/test_layer2_runtime_intents_applied.py": (7300, 4, 0, 0),
     "tests/integration/test_lesson_approvals.py": (40000, 90, 0, 0),
-    "tests/integration/test_lesson_evidence.py": (8000, 14, 0, 0),
+    "tests/integration/test_lesson_evidence.py": (9200, 16, 0, 0),
     "tests/integration/test_lesson_store.py": (17000, 62, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
     "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),

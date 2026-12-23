@@ -1,9 +1,9 @@
 # SP5 bước 4 phần 2: hiện "lệnh lỗi, sửa, chạy đạt" cho chủ, ghi chú tự kiểm
 
 - **Chủ dự án chọn (2026-12-23):** hệ thống hiện bằng chứng, chủ vẫn ký từng bài. Không tự xác minh, không tự kích hoạt.
-- **Phạm vi:** dữ kiện mới của hook, `domain/lessons/observed_fixes.py`, `storage/_lesson_work.py`, mục `observed_fixes` trong `brain lesson show` và khi xin ký `confirm`; F17, F18, F19, F20, F21.
+- **Phạm vi:** dữ kiện mới của hook, `domain/lessons/observed_fixes.py`, `storage/_lesson_work.py`, mục `observed_fixes` trong `brain lesson show`, khi xin ký `confirm` và trên trang duyệt bằng passkey; F17, F18, F19, F20, F21.
 - **Không gồm:** proof `tool_observed` (F15), nối phiên của hook với task (F33, PR riêng).
-- **Vòng:** xem ghi chú sửa [vòng 1](2026-12-23-sp5-step4b-review-r1-fix-note.md) và [vòng 2](2026-12-23-sp5-step4b-review-r2-fix-note.md). Khu vực cũ `capture / command proof` đã dừng ở vòng 4; phần viết lại này nhỏ hơn: không kết luận, không lưu trạng thái, không đọc cú pháp shell.
+- **Vòng:** xem ghi chú sửa [vòng 1](2026-12-23-sp5-step4b-review-r1-fix-note.md), [vòng 2](2026-12-23-sp5-step4b-review-r2-fix-note.md) và [vòng 3](2026-12-23-sp5-step4b-review-r3-fix-note.md). Khu vực cũ `capture / command proof` đã dừng ở vòng 4; phần viết lại này nhỏ hơn: không kết luận, không lưu trạng thái, không đọc cú pháp shell.
 
 ## Đối thủ và điều được tin
 

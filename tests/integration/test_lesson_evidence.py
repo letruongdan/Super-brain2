@@ -16,6 +16,7 @@ from superbrain.adapters.os import os_adapters
 from superbrain.application.capture_ingest import CaptureIngestService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.composition.hook_entry import run_hook
+from superbrain.composition.review_web_entry import DaemonReviewBackend, open_review_session
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
@@ -24,7 +25,7 @@ from superbrain.storage import _lesson_work
 from superbrain.storage.capture_events import KernelCaptureStore
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.outbox import OutboxSpool
-from tests.integration.test_lesson_approvals import Desk, _desk
+from tests.integration.test_lesson_approvals import Desk, _Client, _desk
 from tests.integration.test_lesson_store import LESSON
 
 SHOW = "/v2/operator/lesson/show"
@@ -119,6 +120,35 @@ def test_the_owner_sees_the_fix_when_looking_and_when_confirming_and_still_has_t
         assert desk.sign(challenge, request)["lesson"]["state"] == "active"
         revoke = desk.ask(SHOW, {"proposal_id": f"lesson.revoke.{lesson_id}"})["proposal"]
         assert "observed_fixes" not in revoke
+
+
+def _page(desk: Desk, request: str) -> dict[str, Any]:
+    """What the passkey page of ``brain lesson confirm`` gets to draw."""
+    state: dict[str, Any] = open_review_session(DaemonReviewBackend(_Client(desk)), request).render_state()
+    return state
+
+
+def test_the_passkey_page_shows_the_same_evidence_outside_the_signature(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = _submitted(desk, Host(desk, trusted_tmp))
+        state = _page(desk, f"lesson.confirm.{lesson_id}")
+        assert state["subject_summary"]["observed_fixes"] == _seen(desk, lesson_id)
+        assert state["subject_summary"]["observed_fixes"]["total"] == 1
+        assert COMMAND not in json.dumps([state["challenge"], state["webauthn_options"]])
+        assert "observed_fixes" not in _page(desk, f"lesson.revoke.{lesson_id}")["subject_summary"]
+
+
+def test_the_passkey_page_says_when_the_evidence_cannot_be_read(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> JsonValue:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "damaged")
+
+    with _desk(trusted_tmp) as desk:
+        lesson_id = _submitted(desk, Host(desk, trusted_tmp))
+        monkeypatch.setattr(LessonStore, "tx_work_on", broken)
+        summary = _page(desk, f"lesson.confirm.{lesson_id}")["subject_summary"]
+        assert summary["observed_fixes"] == {"status": "unavailable"}
 
 
 def test_only_what_happened_while_the_lesson_was_worked_on_counts(trusted_tmp: Path) -> None:
