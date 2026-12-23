@@ -12,7 +12,6 @@ import time
 
 _PROCESS_T0_NS = time.monotonic_ns()  # as close to process entry as Python allows: the cap is the harness's view
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -96,7 +95,6 @@ def run_hook(
     reserve_ns = max(1, min(cap_ns // 2, _GAP_RESERVE_NS))
     work_deadline_ns = start_ns + max(1, cap_ns - reserve_ns)
     normalized: CaptureEventRecord | ProducerCaptureGap | None = None
-    native = False
     slot_known = False  # True once ``normalized.sequence`` is the slot the spool assigned or the producer chose
     slot_dedup_key: str | None = None
     slot_event_id: str | None = None  # the producer's own event_id, kept by a fallback reservation
@@ -132,7 +130,6 @@ def run_hook(
                 raw_session_id=raw_session_id,
             )
             effective_raw_sid = prep.raw_session_id
-            native = True
             if prep.build_record is None:
                 _write_static_log(log_path, phase="hook_adapter", code=prep.skip_code or "unavailable")
                 return 0
@@ -167,8 +164,6 @@ def run_hook(
                 spool.enqueue_gap(validated_gap, deadline_ns=work_deadline_ns)
                 return 0
 
-            observe = bool(prep.observations)
-
             def _build_sanitized(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord:
                 nonlocal normalized, slot_known
                 assert prep.build_record is not None
@@ -176,8 +171,6 @@ def run_hook(
                 assert isinstance(built, CaptureEventRecord)
                 normalized = built
                 slot_known = True
-                if observe:
-                    built = replace(built, source_metadata={**built.source_metadata, **prep.observations})
                 return gate.sanitize_event(
                     built,
                     raw_session_id=effective_raw_sid,
@@ -185,24 +178,16 @@ def run_hook(
                 )
 
             spool = _make_spool(outbox_dir, spool_factory)
-            while True:
-                try:
-                    spool.enqueue_hook_event(
-                        producer_stream=prep.producer_stream,
-                        build_event=_build_sanitized,
-                        explicit_sequence=prep.explicit_sequence,
-                        explicit_event_id=prep.explicit_event_id,
-                        dedup_key=prep.dedup_key,
-                        fallback_recorded_at=prep.fallback_recorded_at,
-                        deadline_ns=work_deadline_ns,
-                    )
-                    return 0
-                except BrainError as err:
-                    # The observation is optional and the event is not. A record refused with it (over a limit, or a
-                    # slot an older hook reserved without it) is offered once more as that older hook would build it.
-                    if not observe or err.code not in (ErrorCode.INVALID_INPUT, ErrorCode.IDEMPOTENCY_CONFLICT):
-                        raise
-                    observe = False
+            spool.enqueue_hook_event(
+                producer_stream=prep.producer_stream,
+                build_event=_build_sanitized,
+                explicit_sequence=prep.explicit_sequence,
+                explicit_event_id=prep.explicit_event_id,
+                dedup_key=prep.dedup_key,
+                fallback_recorded_at=prep.fallback_recorded_at,
+                deadline_ns=work_deadline_ns,
+            )
+            return 0
 
         from superbrain.application.privacy import PrivacyFilter
         from superbrain.domain.capture.envelope import normalize_capture_record
@@ -241,16 +226,12 @@ def run_hook(
         )
         cur_ns = int(monotonic_ns())
         if (
-            (err.code in (ErrorCode.DEADLINE_EXCEEDED, ErrorCode.STORAGE_FULL)
-             # a host notification that may not be stored still leaves a hole in the sequence, never false continuity
-             or (native and err.code is ErrorCode.INVALID_INPUT))
+            err.code in (ErrorCode.DEADLINE_EXCEEDED, ErrorCode.STORAGE_FULL)
             and isinstance(normalized, CaptureEventRecord)
             and raw_ok
             and cur_ns < hard_deadline_ns
         ):
-            reason = {ErrorCode.DEADLINE_EXCEEDED: "hook_timeout", ErrorCode.STORAGE_FULL: "outbox_full"}.get(
-                err.code, "privacy_rejected"
-            )
+            reason = "hook_timeout" if err.code is ErrorCode.DEADLINE_EXCEEDED else "outbox_full"
             duration_ms = max(0, (cur_ns - start_ns) // 1_000_000)
             event: CaptureEventRecord = normalized
             try:
