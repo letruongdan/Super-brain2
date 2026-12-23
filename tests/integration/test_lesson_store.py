@@ -432,6 +432,28 @@ def test_erased_text_is_not_called_damaged_after_the_policy_store_alone_is_resto
         assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
 
 
+@pytest.mark.parametrize("collected", [False, True])
+def test_erasure_survives_restoring_both_stores_and_a_rebuild(trusted_tmp: Path, collected: bool) -> None:
+    """Restoring the main store releases the text because of the tombstone; the ledger must say so."""
+    with _rig(trusted_tmp / "both") as rig:
+        task = rig.task("one")
+        gone = rig.lesson_id(task, "one", lesson=LESSON)
+        store_backup = create_store_backup(rig.rt.store, rig.os, rig.clock.now())
+        policy_backup = create_policy_backup(rig.rt.policy, rig.os, rig.clock.now())
+        rig.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": gone})
+        rig.rt.store.reconcile_policy()
+
+        rig.restore(store_backup)
+        if collected:
+            rig.rt.store.cas.collect_garbage(now=dt.datetime.now(dt.UTC) + dt.timedelta(days=3))
+        rig.restore_policy(policy_backup)
+        rig.rt.store.rebuild_projections()
+
+        assert rig.lessons.read(gone, owner_id="dan") is None
+        env = rig.submit(task, "two", lesson=LESSON)
+        assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
+
+
 def test_quarantine_outlives_a_restore_to_before_the_lesson(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp / "qr") as rig:
         task = rig.task("one")
