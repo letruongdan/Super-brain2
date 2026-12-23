@@ -60,3 +60,24 @@
 | 9. Bên ngoài daemon | Không áp dụng |
 | 10. Bằng chứng | Ca mới trong `test_lesson_approvals.py`; hàm trên trang duyệt đã chạy thử bằng Node, chưa chạy trên trình duyệt thật |
 | 11. Tài liệu | Đặc tả 8.3 |
+
+## Kiểm lại trên `9fdab30f`: lỗi 5 mới đóng một phần
+
+- **Người duyệt:** một Claude mới, đồng ý ghép, còn một phát hiện low: 267 ký tự ẩn thuộc nhóm chữ, dấu (ví dụ U+3164, U+FE00 tới U+FE0F) và ô trống Braille U+2800 vẫn được in thô.
+- **Đếm vòng:** quyết định về bài học / lens 6: vòng 3 (tổng vùng: 3), dừng cứng. Chủ dự án chọn "Bổ sung vào danh sách, sửa ngay" ngày 2026-12-23.
+- **Đối thủ:** agent viết bài học để chủ ký một câu chữ không nhìn thấy hết.
+- **Invariant:** mọi ký tự không vẽ ra gì đều phải hiện thành mã trước khi chủ ký.
+- **Sửa:** thêm toàn bộ `Default_Ignorable_Code_Point` của Unicode nằm ngoài các nhóm đã lọc, và năm ký hiệu trống. Trang duyệt lấy cùng một danh sách, nên hai bên không lệch nhau. Không thêm trạng thái nào.
+- **Quét:** lệnh `brain lesson`, dòng `Reason` và phần chi tiết của trang duyệt (sửa ở đây, cùng một danh sách). Dấu cách rộng, hẹp (nhóm Zs) vẫn in thô vì hiện ra như khoảng trắng. Chữ trông giống nhau giữa các bảng chữ không nằm trong phạm vi này.
+- **Tác dụng phụ:** emoji có ký tự chọn kiểu U+FE0F hiện kèm `\ufe0f`.
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 3, 5, 8, 9 | Không áp dụng: chỉ đổi cách hiện chữ, không đổi dữ liệu lưu, chữ ký hay đường ghi |
+| 4. Mọi đường | Đạt: ba chỗ hiện chữ dùng chung danh sách |
+| 6. Quyền | Sửa ở đây |
+| 7. Giới hạn | Đạt: chỉ đổi ở phía hiện chữ, sau khi câu trả lời đã qua đường truyền |
+| 10. Bằng chứng | Ca mới thấy trượt trước khi sửa; hàm trên trang chạy bằng Node và Chromium với mọi điểm mã Unicode |
+| 11. Tài liệu | Ghi chú này |
+
+`agy` kiểm lại cùng bản: đồng ý ghép. Còn giới hạn low đã nêu ở trên: `narrow` với chữ ký hết hạn hoặc đã dùng để lại một blob không ai giữ, bộ dọn rác xóa sau.

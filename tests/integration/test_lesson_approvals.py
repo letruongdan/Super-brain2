@@ -8,7 +8,9 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import re
 import sqlite3
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -40,6 +42,7 @@ from superbrain.core._kernel_approval import (
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.visible_text import visible_text
 from superbrain.ports.lessons import (
     Lesson,
     LessonConditions,
@@ -646,6 +649,23 @@ def test_the_review_page_shows_characters_that_could_hide_text() -> None:
     assert "visible(JSON.stringify(data.subject_summary || {}, null, 2))" in REVIEW_JS
     page = render_review_html({"reason": "safe\u202eevil"}, default_action="lesson_confirm")
     assert "\u202e" not in page and "safe\\u202eevil" in page
+
+
+def test_letters_marks_and_symbols_that_draw_nothing_are_shown_too() -> None:
+    """Default_Ignorable_Code_Point of Unicode outside the control and format categories, and the blank symbols."""
+    ranges = [(0x34F, 0x34F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2800, 0x2800)]
+    ranges += [(0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0), (0x13441, 0x13442), (0x16FE4, 0x16FE4)]
+    ranges += [(0x1D159, 0x1D159), (0xE0100, 0xE01EF)]
+    marks = [chr(code) for low, high in ranges for code in range(low, high + 1)]
+    assert [hex(ord(mark)) for mark in marks if mark in visible_text(mark)] == []
+    assert all(json.loads(f'"{visible_text(mark)}"') == mark for mark in marks)
+    page = re.search(r"text\.replace\(/\[(.*?)\]/gu", REVIEW_JS)
+    assert page is not None
+    drawn_by_page = re.sub(r"\\p\{\w+\}", "", page[1])
+    shown = re.compile("[" + re.sub(r"\\u\{(\w+)\}", lambda code: chr(int(code[1], 16)), drawn_by_page) + "]")
+    named = {mark for mark in marks if unicodedata.category(mark) not in {"Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"}}
+    assert [hex(ord(mark)) for mark in sorted(named) if not shown.match(mark)] == []
+    assert visible_text("Sửa lỗi 日本語 한국어 ไทย हिन्दी 🙂") == "Sửa lỗi 日本語 한국어 ไทย हिन्दी 🙂"
 
 
 def test_erased_text_is_neither_listed_nor_decided_on(trusted_tmp: Path) -> None:

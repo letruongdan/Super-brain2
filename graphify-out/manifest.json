@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798037830.6982074,
-    "seen": 1798038320.6800244,
-    "ast_hash": "cb2826f5ed6a96e792426fc26d9af036",
+    "mtime": 1798038323.227985,
+    "seen": 1798039409.2489002,
+    "ast_hash": "c49d9c0e2c2d5a518984d035ccfc1780",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -1404,9 +1404,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/review_web/assets.py": {
-    "mtime": 1798037557.174518,
-    "seen": 1798037827.7091162,
-    "ast_hash": "b0ea0864f8f38b6c72fab8c30df479a5",
+    "mtime": 1798039265.158281,
+    "seen": 1798039409.2495298,
+    "ast_hash": "80f72032149c976b086636fe1a531f21",
     "semantic_hash": ""
   },
   "src/superbrain/review_web/server.py": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798038219.0825593,
-    "seen": 1798038320.6807544,
-    "ast_hash": "c2b7e3641a539f0c35262451b85c758d",
+    "mtime": 1798039252.4410465,
+    "seen": 1798039409.2498274,
+    "ast_hash": "5686ed679cb208315ccdb1707d8f72fa",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5844,9 +5844,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_approvals.py": {
-    "mtime": 1798038219.0797281,
-    "seen": 1798038320.6808667,
-    "ast_hash": "39bda00c1e6762eeda48191a9ffe9a01",
+    "mtime": 1798039252.4394858,
+    "seen": 1798039409.2499466,
+    "ast_hash": "bc9444fcba54ac8b04a6a8917360fe13",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-sp5-step4a-owner-decisions-note.md": {
@@ -5922,15 +5922,15 @@
     "semantic_hash": ""
   },
   "src/superbrain/core/visible_text.py": {
-    "mtime": 1798037545.309553,
-    "seen": 1798037827.7089856,
-    "ast_hash": "477a27439d27626b7f86ef526ea56647",
+    "mtime": 1798039265.156458,
+    "seen": 1798039409.2494273,
+    "ast_hash": "d5269c0eca18c07c62079c697c2192ff",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-sp5-step4a-review-r2-fix-note.md": {
-    "mtime": 1798038219.0722373,
-    "seen": 1798038320.6818213,
-    "ast_hash": "03c2016fa52be60056c04f2decc49430",
+    "mtime": 1798039342.0803905,
+    "seen": 1798039409.2505708,
+    "ast_hash": "ef9c1462f2b034a46a1e05e62c98ff19",
     "semantic_hash": ""
   }
 }

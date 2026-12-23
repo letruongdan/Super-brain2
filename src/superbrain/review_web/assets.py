@@ -6,7 +6,7 @@ import html
 from collections.abc import Mapping
 
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.visible_text import visible_text
+from superbrain.core.visible_text import BLANK_RANGES, visible_text
 
 __all__ = ["REVIEW_CSS", "REVIEW_JS", "render_review_html"]
 
@@ -72,7 +72,7 @@ REVIEW_JS = """(function () {
 
   // Characters that could hide or reorder text are shown as JSON escapes; the only raw line breaks are stringify's.
   function visible(text) {
-    return text.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cs}\\p{Cn}]/gu, function (c) {
+    return text.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cs}\\p{Cn}__BLANK__]/gu, function (c) {
       if (c === "\\n") {
         return c;
       }
@@ -241,7 +241,7 @@ REVIEW_JS = """(function () {
     setStatus("Session initialization failed.");
   });
 }());
-"""
+""".replace("__BLANK__", "".join(f"\\u{{{low:x}}}-\\u{{{high:x}}}" for low, high in BLANK_RANGES))
 
 
 def _esc(val: object) -> str:
