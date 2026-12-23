@@ -362,6 +362,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (700 ms, 63 cases).
 # Exception: tests/application/test_privacy_command_secrets.py (added 2026-12-23) is measured the same way
 # (2 849 ms, 547 cases).
+# Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
+# median of an earlier, larger version, to be remeasured.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -370,7 +372,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/adapters/test_client_profile.py": (2400, 2, 0, 0),
     "tests/adapters/test_durable.py": (6000, 66, 0, 0),
     "tests/adapters/test_i3_2_hygiene_regressions.py": (100, 5, 0, 0),
-    "tests/adapters/test_native_hook_config_schema.py": (400, 11, 0, 0),
+    "tests/adapters/test_native_hook_config_schema.py": (400, 12, 0, 0),
     "tests/adapters/test_native_host_payload_capture.py": (700, 3, 0, 0),
     "tests/adapters/test_paths.py": (200, 21, 0, 0),
     "tests/adapters/test_permissions.py": (100, 21, 0, 0),
@@ -474,6 +476,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_doctor_fix.py": (134900, 16, 0, 0),
     "tests/integration/test_doctor_jobs.py": (21600, 7, 0, 0),
     "tests/integration/test_doctor_sp2_probes.py": (19600, 6, 4900, 1),
+    "tests/integration/test_failed_command_capture.py": (4800, 1, 0, 0),
     "tests/integration/test_handoff_lifecycle_and_takeover.py": (19600, 17, 0, 0),
     "tests/integration/test_hook_deadline_gap.py": (0, 0, 5900, 5),
     "tests/integration/test_i2_close_01_canonical_compat.py": (5500, 14, 0, 0),

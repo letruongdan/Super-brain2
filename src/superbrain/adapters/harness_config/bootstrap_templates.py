@@ -35,6 +35,7 @@ __all__ = [
     "build_capture_hook_command",
     "codex_layer2_rules_text",
     "evaluate_takeover_edit_gate",
+    "managed_hook_events",
     "plan_claude_bootstrap",
     "plan_codex_bootstrap",
 ]
@@ -290,7 +291,14 @@ def _checkout_capture_paths(
 
 # Host hook events the capture adapters map (tool use and tool result); one matcher group per event, all tools.
 MANAGED_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse")
+# Claude Code reports a failed tool call on its own event; Codex reports it on PostToolUse and has no such event
+_EXTRA_HOOK_EVENTS: dict[str, tuple[str, ...]] = {"claude-code": ("PostToolUseFailure",)}
 _HOOK_TIMEOUT_S = 10  # seconds: the hook stops itself at its 2 s hard cap; this only bounds interpreter start-up
+
+
+def managed_hook_events(harness_id: str) -> tuple[str, ...]:
+    """Every host event the managed capture hook is registered for."""
+    return MANAGED_HOOK_EVENTS + _EXTRA_HOOK_EVENTS.get(harness_id, ())
 
 
 def _capture_handler(harness_id: str, argv: tuple[str, ...]) -> dict[str, JsonValue]:
@@ -323,7 +331,7 @@ def _managed_hook_groups(
         profile_path=profile_path,
     )
     handler = _capture_handler(harness_id, hook_cmd)
-    return {event: [{"matcher": "*", "hooks": [handler]}] for event in MANAGED_HOOK_EVENTS}
+    return {event: [{"matcher": "*", "hooks": [handler]}] for event in managed_hook_events(harness_id)}
 
 
 def _adopt_legacy(
