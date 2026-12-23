@@ -1,13 +1,10 @@
-"""SP5 step 1: a failed command travels hook -> privacy filter -> outbox -> daemon -> store, with a source snapshot
-that sees content changes and nothing else."""
+"""SP5 step 1: a failed command travels hook -> privacy filter -> outbox -> daemon -> store, and a retried
+notification gives the same record whatever happened to the checkout in between."""
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +12,10 @@ import pytest
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
-from superbrain.adapters.os.source_snapshot import source_snapshot
+from superbrain.application._privacy_rules import REDACTED
 from superbrain.composition.hook_entry import run_hook
-from superbrain.domain.capture.command_proof import COMMAND_OBSERVATION_KEY, find_red_green_pairs
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.domain.capture.command_proof import COMMAND_OBSERVATION_KEY, SOURCE_EDIT_KEY, find_red_green_pairs
 from superbrain.ports.capture import CaptureEventRecord, StagedCaptureEvent
 from superbrain.storage.outbox import OutboxSpool
 from tests.integration.test_capture_ack_and_crash_matrix import _setup_capture_and_cli
@@ -29,11 +27,6 @@ _OK = {"stdout": "check ok", "stderr": "", "interrupted": False, "isImage": Fals
 _BROKEN, _FIXED = "def add(a, b):\n    return a - b\n", "def add(a, b):\n    return a + b\n"
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=repo, check=True,
-                   capture_output=True, timeout=30)
-
-
 def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode())
 
@@ -43,94 +36,8 @@ def repo(trusted_tmp: Path) -> Path:
     root = trusted_tmp / "checkout"
     root.mkdir()
     os_adapters().permissions.secure_directory(root)
-    _write(root / ".gitignore", "ignored.txt\n")
     _write(root / "calc.py", _BROKEN)
-    _write(root / "other.py", "x = 1\n")
-    _git(root, "init", "-q")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "fixture")
     return root
-
-
-def _snap(root: Path, budget_s: float = 20.0) -> tuple[str | None, str | None]:
-    return source_snapshot(root, deadline_ns=time.monotonic_ns() + int(budget_s * 1e9))
-
-
-def test_the_snapshot_follows_content_and_not_git_bookkeeping(repo: Path) -> None:
-    start, error = _snap(repo)
-    assert start is not None and error is None
-    _write(repo / "ignored.txt", "noise\n")
-    os.utime(repo / "other.py", (1, 1))
-    assert _snap(repo) == (start, None)
-
-    _write(repo / "calc.py", _FIXED)
-    _write(repo / "new.py", "y = 2\n")
-    fixed, _ = _snap(repo)
-    assert fixed not in (None, start)
-    _git(repo, "add", "-A")
-    assert _snap(repo) == (fixed, None)  # staging and committing change no content
-    _git(repo, "commit", "-qm", "fix")
-    assert _snap(repo) == (fixed, None)
-
-    (repo / "new.py").unlink()
-    without_new, _ = _snap(repo)
-    assert without_new not in (None, fixed)
-    _write(repo / "calc.py", _BROKEN)
-    assert _snap(repo) == (start, None)  # the same content again has the same digest
-
-
-def test_committing_a_crlf_file_under_autocrlf_changes_nothing(repo: Path) -> None:
-    _git(repo, "config", "core.autocrlf", "true")
-    _write(repo / "calc.py", _FIXED.replace("\n", "\r\n"))
-    dirty, error = _snap(repo)
-    assert dirty is not None and error is None
-    _git(repo, "commit", "-qam", "fix")
-    assert _snap(repo) == (dirty, None)
-
-
-def test_content_that_cannot_be_read_exactly_gives_a_reason_and_no_digest(repo: Path, trusted_tmp: Path) -> None:
-    assert _snap(repo, budget_s=-1) == (None, "timeout")
-    plain = trusted_tmp / "not-a-repo"
-    plain.mkdir()
-    assert _snap(plain) == (None, "git_failed")
-    nested = repo / "vendored"
-    nested.mkdir()
-    _write(nested / "a.txt", "a\n")
-    _git(nested, "init", "-q")
-    _git(nested, "add", "-A")
-    _git(nested, "commit", "-qm", "nested")
-    assert _snap(repo) == (None, "nested_repository")
-
-
-def test_git_is_never_taken_from_the_checkout_or_from_inherited_git_variables(
-    repo: Path, trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    expected = _snap(repo)
-    planted = repo / ("git.exe" if sys.platform == "win32" else "git")
-    _write(repo / ".gitignore", f"ignored.txt\n{planted.name}\n")
-    expected = _snap(repo)
-    _write(planted, "#!/bin/sh\nexit 0\n")
-    planted.chmod(0o755)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(repo), ".", "", os.environ["PATH"]]))
-    monkeypatch.setenv("GIT_DIR", str(trusted_tmp / "elsewhere"))
-    monkeypatch.chdir(repo)
-    assert expected[0] is not None
-    assert _snap(repo) == expected
-    monkeypatch.setenv("PATH", str(repo))
-    assert _snap(repo) == (None, "git_unavailable")
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="creating a symlink needs a privilege on Windows")
-def test_an_untracked_link_is_hashed_as_a_link(repo: Path, trusted_tmp: Path) -> None:
-    outside = trusted_tmp / "outside.txt"
-    _write(outside, "one\n")
-    (repo / "link").symlink_to(outside)
-    linked, error = _snap(repo)
-    assert linked is not None and error is None
-    _write(outside, "two\n")
-    assert _snap(repo) == (linked, None)
-    _git(repo, "add", "-A")
-    assert _snap(repo) == (linked, None)
 
 
 class _Host:
@@ -142,12 +49,12 @@ class _Host:
     def spool(self) -> OutboxSpool:
         return OutboxSpool(self.outbox, permissions=os_adapters().permissions, file_lock=OUTBOX_FILE_LOCK)
 
-    def send(self, name: str, body: dict[str, Any], call_id: str) -> None:
+    def send(self, name: str, body: dict[str, Any], call_id: str, *, log: Path | None = None) -> None:
         payload = {"session_id": _SESSION, "cwd": str(self.repo), "hook_event_name": name,
                    "permission_mode": "default", "tool_use_id": call_id, **body}
         assert run_hook(json.dumps(payload).encode(), outbox_dir=self.outbox, default_harness_id="claude-code",
                         checkout_root=self.repo, producer_stream=self.stream, spool_factory=lambda _d: self.spool(),
-                        cap_ns=20_000_000_000) == 0
+                        cap_ns=20_000_000_000, log_path=log) == 0
 
     def command(self, command: str, result: dict[str, Any], *, tool: str = "Bash") -> None:
         self.calls += 1
@@ -207,53 +114,70 @@ def test_a_red_to_green_pair_reaches_the_store_through_the_real_capture_path(tru
     assert pair.red.after.record.payload["error"] == red["error"]
     assert (pair.red.after.record.sequence, pair.green.after.record.sequence) == (4, 9)
     observed = [e.record.source_metadata.get(COMMAND_OBSERVATION_KEY) for e in stored]
-    assert [o is not None for o in observed] == [False, False, True, True, False, False, False, True, True]
+    assert [o is not None for o in observed] == [True, True, True, True, False, True, True, True, True]
+    assert [e.record.sequence for e in pair.edits] == [5]
     # No Claude Code hook event carries a host version today, so the daemon cannot call the host verified.
     assert not pair.host_verified
     assert _SESSION not in json.dumps([e.record.to_dict() for e in stored])
 
 
-def test_a_retried_notification_keeps_its_first_observation(trusted_tmp: Path, repo: Path) -> None:
+def test_a_retry_after_a_crash_completes_the_reserved_event(
+    trusted_tmp: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot is reserved, the frame is never published, the checkout changes, and the host sends it again."""
     host = _Host(repo, trusted_tmp / "outbox", "sp5-retry")
     body = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}, "error": "Exit code 1\n",
             "is_interrupt": False}
-    host.send("PostToolUseFailure", body, "toolu_1")
+    with monkeypatch.context() as m:
+        def _die(*_a: object, **_k: object) -> None:
+            raise BrainError(ErrorCode.IO_ERROR, "crash before publish")
+
+        m.setattr(OutboxSpool, "_atomic_publish_frame", _die)
+        host.send("PostToolUseFailure", body, "toolu_1")
+    assert host.spool().read_pending(limit=5) == []
     _write(repo / "calc.py", _FIXED)
-    host.send("PostToolUseFailure", body, "toolu_1")
+    log = trusted_tmp / "hook.log"
+    host.send("PostToolUseFailure", body, "toolu_1", log=log)
     [entry] = host.spool().read_pending(limit=5)
-    observation = json.loads(entry.payload_json)["source_metadata"][COMMAND_OBSERVATION_KEY]
-    _write(repo / "calc.py", _BROKEN)
-    assert observation["source_snapshot"] == _snap(repo)[0]
+    assert entry.sequence == 1
+    host.send("PostToolUseFailure", body, "toolu_1", log=log)  # and once more after it was published
+    assert host.spool().read_pending(limit=5) == [entry]
+    assert not log.exists()  # neither retry was refused as a conflict
+    host.send("PostToolUseFailure", {**body, "error": "Exit code 2\n"}, "toolu_1", log=log)
+    assert "idempotency_conflict" in log.read_text()  # a different notification still is
+    assert host.spool().read_pending(limit=5) == [entry]
 
 
-def test_a_snapshot_that_runs_out_of_time_still_captures_the_failure(
-    trusted_tmp: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from superbrain.composition import _hook_adapter_bridge as bridge
-
-    monkeypatch.setattr(bridge, "_SNAPSHOT_BUDGET_NS", 0)
-    host = _Host(repo, trusted_tmp / "outbox", "sp5-slow")
-    host.command("python check.py", {"error": "Exit code 1\n", "is_interrupt": False})
-    entries = host.spool().read_pending(limit=5)
-    assert [e.record_kind for e in entries] == ["event", "event"]
-    observation = json.loads(entries[1].payload_json)["source_metadata"][COMMAND_OBSERVATION_KEY]
-    assert (observation["outcome"], observation["exit_code"]) == ("failed", 1)
-    assert (observation["source_snapshot"], observation["snapshot_error"]) == (None, "timeout")
+def test_calls_the_privacy_filter_makes_look_alike_are_still_told_apart(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-ids")
+    body = {"tool_name": "Bash", "tool_input": {"command": "python check.py"}}
+    host.send("PreToolUse", body, "toolu_01WLWYMikJ9pPB9vGH6gEet1")
+    host.send("PostToolUse", {**body, "tool_response": _OK}, "toolu_01WLWYMikJ9pPB9vGH6gEet2")
+    records = [json.loads(e.payload_json) for e in host.spool().read_pending(limit=5)]
+    assert [r["payload"]["tool_use_id"] for r in records] == [REDACTED, REDACTED]
+    calls = [r["source_metadata"][COMMAND_OBSERVATION_KEY]["call_digest"] for r in records]
+    assert None not in calls and len(set(calls)) == 2
 
 
-def test_the_snapshot_never_uses_the_time_kept_for_the_durable_write(repo: Path) -> None:
-    from superbrain.composition._hook_adapter_bridge import _SNAPSHOT_RESERVE_NS, prepare_native_hook
+def test_a_call_without_a_session_has_no_identity(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-anon")
+    body = {"session_id": None, "tool_name": "Bash", "tool_input": {"command": "python check.py"}}
+    host.send("PreToolUse", body, "toolu_1")
+    [entry] = host.spool().read_pending(limit=5)
+    assert json.loads(entry.payload_json)["source_metadata"][COMMAND_OBSERVATION_KEY]["call_digest"] is None
 
-    payload = {"session_id": _SESSION, "cwd": str(repo), "hook_event_name": "PreToolUse", "tool_use_id": "toolu_1",
-               "tool_name": "Bash", "tool_input": {"command": "python check.py"}}
 
-    def _observed(left_ns: int) -> Any:
-        prep = prepare_native_hook(payload, os_=os_adapters(), default_harness_id="claude-code", checkout_root=repo,
-                                   deadline_ns=time.monotonic_ns() + left_ns)
-        assert prep.build_record is not None
-        record = prep.build_record(1, "ev-1", prep.fallback_recorded_at)
-        assert isinstance(record, CaptureEventRecord)
-        return record.source_metadata[COMMAND_OBSERVATION_KEY]
+def test_only_a_file_inside_the_checkout_counts_as_an_edit(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-edits")
+    sibling = Path(f"{repo}-other")
+    paths = [repo / "sub" / "a.py", sibling / "a.py", Path(f"{repo}{os.sep}..{os.sep}a.py"), Path("a.py")]
+    for i, path in enumerate(paths):
+        host.send("PostToolUse", {"tool_name": "Write", "tool_input": {"file_path": str(path)}}, f"toolu_{i}")
+    records = [json.loads(e.payload_json) for e in host.spool().read_pending(limit=9)]
+    assert [SOURCE_EDIT_KEY in r["source_metadata"] for r in records] == [True, False, False, False]
 
-    assert _observed(_SNAPSHOT_RESERVE_NS)["snapshot_error"] == "timeout"
-    assert _observed(60_000_000_000)["snapshot_error"] is None
+
+def test_an_event_with_a_malformed_tool_name_is_still_captured(trusted_tmp: Path, repo: Path) -> None:
+    host = _Host(repo, trusted_tmp / "outbox", "sp5-odd")
+    host.send("PostToolUse", {"tool_name": ["Bash"], "tool_input": {"command": "x"}}, "toolu_1")
+    assert len(host.spool().read_pending(limit=5)) == 1

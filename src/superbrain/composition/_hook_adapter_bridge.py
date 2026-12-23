@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -26,7 +25,9 @@ from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.capture.command_proof import (
     COMMAND_OBSERVATION_KEY,
-    is_observable_command,
+    OBSERVATION_VERSION,
+    SOURCE_EDIT_KEY,
+    edited_path,
     observe_command,
 )
 from superbrain.ports.capture import CaptureEventRecord, ProducerCaptureGap, require_iso_utc_timestamp
@@ -200,33 +201,30 @@ def _compute_dedup_key(
     return None
 
 
-_SNAPSHOT_BUDGET_NS = 800_000_000
-"""Most of the hook's 2 s cap a source snapshot may use; past it the event is still captured, without a snapshot."""
-_SNAPSHOT_RESERVE_NS = 400_000_000
-"""Left before the hook's work deadline for the privacy filter and the durable write."""
+def _observations(
+    parsed: Mapping[str, Any], event_name: str | None, *, harness_id: str, checkout_root: Path, session_ref: str | None
+) -> dict[str, JsonValue]:
+    """Command and edit observations of one notification.
 
+    Only text the notification carries is used, and paths are compared as text: a value read from the disk could
+    differ on a retry, and the outbox would then refuse the retry of a reserved slot.
+    """
 
-def _observe_command(
-    parsed: Mapping[str, Any],
-    event_name: str | None,
-    *,
-    harness_id: str,
-    checkout_root: Path,
-    deadline_ns: int | None,
-    monotonic_ns: Callable[[], int],
-) -> dict[str, JsonValue] | None:
-    """The command observation for a shell tool event of a host that reports outcomes, else ``None``."""
-    if event_name is None or not is_observable_command(harness_id, event_name, parsed):
-        return None
-    from superbrain.adapters.os.source_snapshot import source_snapshot
+    def _path(raw: object) -> str | None:
+        return os.path.normcase(os.path.normpath(raw)) if isinstance(raw, str) and os.path.isabs(raw) else None
 
-    budget_ns = monotonic_ns() + _SNAPSHOT_BUDGET_NS
-    if deadline_ns is not None:
-        budget_ns = min(budget_ns, deadline_ns - _SNAPSHOT_RESERVE_NS)
-    digest, error = source_snapshot(checkout_root, deadline_ns=budget_ns, monotonic_ns=monotonic_ns)
-    cwd = os.path.normcase(os.path.realpath(str(parsed.get("cwd") or checkout_root)))
-    return observe_command(event_name, parsed, cwd_digest=digest_bytes(cwd.encode("utf-8", "surrogatepass")),
-                           source_snapshot=digest, snapshot_error=error)
+    found: dict[str, JsonValue] = {}
+    cwd = _path(parsed.get("cwd"))
+    command = observe_command(
+        harness_id, event_name, parsed, session_ref=session_ref,
+        cwd_digest=None if cwd is None else digest_bytes(cwd.encode("utf-8", "surrogatepass")),
+    )
+    if command is not None:
+        found[COMMAND_OBSERVATION_KEY] = command
+    edited, root = _path(edited_path(harness_id, event_name, parsed)), _path(os.fspath(checkout_root))
+    if edited is not None and root is not None and edited.startswith(root.rstrip(os.sep) + os.sep):
+        found[SOURCE_EDIT_KEY] = {"version": OBSERVATION_VERSION}
+    return found
 
 
 def prepare_native_hook(
@@ -239,8 +237,6 @@ def prepare_native_hook(
     producer_stream: str | None = None,
     sequence: int | None = None,
     raw_session_id: str | None = None,
-    deadline_ns: int | None = None,
-    monotonic_ns: Callable[[], int] = time.monotonic_ns,
 ) -> PreparedNativeHook:
     """Validate host context/scope and prepare an adapter builder for native Claude Code or Codex hook payloads."""
     raw_hid = default_harness_id or parsed.get("harness_id")
@@ -345,6 +341,9 @@ def prepare_native_hook(
         explicit_event_id=explicit_ev_id,
     )
 
+    observed = _observations(parsed, raw_ev_name, harness_id=harness_id, checkout_root=resolved_checkout,
+                             session_ref=None if eff_raw_sid is None else session_ref)
+
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)
         candidate["sequence"] = seq_val
@@ -355,9 +354,8 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         if adapted.status is not AdapterCaptureStatus.OK or adapted.record is None:
             raise BrainError(ErrorCode.INVALID_INPUT, adapted.reason or adapted.status.value)
-        if observation is not None and isinstance(adapted.record, CaptureEventRecord):
-            meta = {**adapted.record.source_metadata, COMMAND_OBSERVATION_KEY: observation}
-            return replace(adapted.record, source_metadata=meta)
+        if observed and isinstance(adapted.record, CaptureEventRecord):
+            return replace(adapted.record, source_metadata={**adapted.record.source_metadata, **observed})
         return adapted.record
 
     # Probe once synchronously for status errors (WORKSPACE_MISMATCH, unsupported_event, etc.) when seq unknown
@@ -381,9 +379,6 @@ def prepare_native_hook(
             probe_res.reason or probe_res.status.value,
             None,
         )
-    # taken once, before the spool lock: ``_build`` runs under it
-    observation = _observe_command(parsed, raw_ev_name, harness_id=harness_id, checkout_root=resolved_checkout,
-                                   deadline_ns=deadline_ns, monotonic_ns=monotonic_ns)
 
     return PreparedNativeHook(
         producer_stream=eff_stream,

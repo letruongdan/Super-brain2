@@ -1,40 +1,23 @@
 # SP5 bước 1: thu lệnh thất bại và nhận cặp đỏ → xanh
 
-Trạng thái: chờ duyệt độc lập. Phạm vi đã được chủ dự án duyệt ngày 2026-12-23 cùng bảng quyết định của bước 0.
+Trạng thái: đã viết lại sau lượt duyệt độc lập thứ nhất (từ chối), chờ duyệt lại. Từng phát hiện và cách sửa nằm trong [ghi chú sửa lỗi](2026-12-23-sp5-step1-codex-review-fix-note.md).
 
-## Thay đổi
+## Thay đổi so với `main`
 
 - Bootstrap của Claude Code đăng ký thêm `PostToolUseFailure`; adapter ánh xạ nó thành `command_result`. Codex không đổi.
-- Hook ghi `command_observation` vào `source_metadata` cho lệnh đơn của Bash và PowerShell (đặc tả §7.1).
-- `adapters/os/source_snapshot.py` tính digest nội dung mã nguồn bằng một hoặc hai lệnh git, có hạn thời gian.
+- Hook ghi `command_observation` và `source_edit` vào `source_metadata` (đặc tả §7.1). Cả hai chỉ tính từ chính thông báo.
 - `domain/capture/command_proof.py` tìm cặp đỏ → xanh từ các sự kiện đã lưu. Chưa có đường production nào gọi hàm này; bước 3 và 4 sẽ dùng.
 
-## Khác với bảng đã duyệt
+## Khác với bảng đã duyệt ở bước 0
 
-Bảng ghi digest gồm HEAD, phần chưa commit và file chưa theo dõi. Bản này bỏ HEAD. Nếu giữ HEAD thì chỉ một lượt `git commit` giữa lần trượt và lần đạt cũng bị coi là đổi mã nguồn, và một test chập chờn sẽ thành bằng chứng.
+Bảng yêu cầu digest mã nguồn trước và sau mỗi lệnh. Ngày 2026-12-23 chủ dự án chọn dựa vào các lượt Edit và Write đã thu. Đặc tả §8.2 đã sửa theo.
 
 ## Giới hạn
 
-- **Host chưa bao giờ được xác minh trên đường thật.** Daemon chỉ gán `verified_host` khi sự kiện mang `host_version`, nhưng hook không ghi trường này. Vì vậy mọi cặp thu được có `host_verified` là false và chưa đủ để xác minh bài học. Theo dõi ở F15 trong [deferred-work](../deferred-work.md).
+- **Host chưa bao giờ được xác minh trên đường thật** (F15 trong [deferred-work](../deferred-work.md)), nên mọi cặp hiện có `host_verified` là false và chưa đủ để xác minh bài học.
 - Kiểm cùng task chưa có; hiện ràng theo cùng phiên. Bước 4 thêm điều kiện này.
-- Mỗi hook của lệnh đủ điều kiện chậm thêm khoảng 80 ms trên Linux (trung vị 221 ms lên 302 ms, 15 lượt). Chưa đo trên Windows.
-- Repo có repo lồng nhau chưa bị ignore, hoặc đang merge, thì không có digest nên không có cặp.
+- Lượt sửa file bất kỳ trong checkout đều được tính, kể cả tài liệu, file bị ignore, hay một lượt sửa rồi hoàn lại. Test chập chờn vẫn có thể lọt.
+- Sửa ngoài Edit và Write không được nhận ra, nên không có cặp.
+- Đường dẫn được so theo chữ. File sửa qua một tên khác của checkout (symlink, tên ngắn 8.3) không được tính là lượt sửa.
 - Trọng số của hai file test mới trong `scripts/gate.py` là ước lượng, cần đo lại trên Windows.
-
-## Kiểm tra theo 11 lens
-
-| Lens | Kết quả |
-|---|---|
-| 1. Sập giữa hai bước | holds: chỉ một bản ghi outbox cho mỗi sự kiện; có `PreToolUse` mà không có sự kiện sau thì không thành cặp |
-| 2. Restore | not applicable: không thêm trạng thái bền; quan sát nằm trong sự kiện đã có |
-| 3. Bản cũ | holds: `source_metadata` vốn nhận khóa mới nên không đổi schema; quan sát có `version`; checkout cũ được nâng qua bootstrap, giữ hook của người dùng (có test) |
-| 4. Mọi đường tới cùng quy tắc | holds: gửi lại giữ quan sát đầu tiên; gap và lượt ghi muộn không ghép cặp. Transcript không tạo quan sát |
-| 5. Đồng thời, hạn chót | holds: digest tính trước khi giữ khóa spool, tối đa 800 ms, luôn chừa 400 ms; hết giờ thì sự kiện vẫn được ghi |
-| 6. Danh tính | holds với giới hạn F15: quan sát do hook lập, trường cùng tên trong payload của host bị bỏ qua |
-| 7. Không rõ thì từ chối | holds: trường lạ trong kết quả, mã khác 1, không có digest, thiếu sequence đều không thành cặp |
-| 8. Dữ liệu rời máy | holds: chỉ thêm digest và lý do tĩnh; `error` đi qua bộ lọc riêng tư như mọi payload |
-| 9. Thế giới bên ngoài | holds: không chạy `git` nằm trong checkout, bỏ biến `GIT_*`, không theo symlink. Git vẫn chạy clean filter của chính repo như `git add`; người có quyền ghi cấu hình đó đã có quyền của người dùng |
-| 10. Bằng chứng | holds: mỗi ca bị loại có ca đối chứng đạt; 20 đột biến, 19 bị phát hiện (một ca thêm test sau khi sống sót), ca còn lại là lớp chặn PATH tương đối trùng với lớp chặn checkout |
-| 11. Tài liệu khớp nhau | fixed here: đặc tả §7.1 và sổ việc hoãn |
-
-`capture / command proof`: round 0 (area total: 0).
+- Chưa chạy với một phiên Claude Code thật; host trong test là giả lập theo dữ liệu khảo sát bước 0.
