@@ -29,7 +29,7 @@ Thêm `conflicted` → `pending_conflict_check` do chủ quyết định. Thiế
 | 4. Mọi đường tới cùng quy tắc | Đạt. Tới `active` có `review` và `clear_overlap`, đều qua `_activate`. Test chạy mọi thao tác từ mọi trạng thái tới được |
 | 5. Đồng thời | Không có khóa hay luồng. Đọc danh sách `active` và ghi trong một giao dịch là việc của nơi gọi (F22) |
 | 6. Quyền và danh tính | Đạt. Sai loại quyết định, revision, epoch, digest hoặc danh sách bài học đi kèm đều bị từ chối |
-| 7. Đóng khi không rõ | Đạt. `RunOutcome.UNKNOWN` không được tính; điều kiện thiếu hoặc không so được coi là chồng; `*`, `python==3.11`, `python 3.11` bị từ chối; ký tự vô hình bị bỏ trước khi so |
+| 7. Đóng khi không rõ | Đạt. `RunOutcome.UNKNOWN` không được tính; điều kiện thiếu hoặc không so được coi là chồng; `*`, `python==3.11`, `python 3.11` bị từ chối; ký tự định dạng Unicode (nhóm Cf, như U+200B) bị bỏ trước khi so |
 | 8. Dữ liệu đi ra | Không gửi gì. Thông báo lỗi là chuỗi tĩnh; proof chỉ giữ digest của lệnh và thư mục |
 | 9. Thế giới bên ngoài | Không áp dụng: không đọc file hay tiến trình |
 | 10. Evidence và test | Đạt. Cố ý làm hỏng 230 điều kiện, 5 bản còn sống ở lượt cuối: 3 đã thêm test, 2 là phép kiểm thừa đã bỏ |
@@ -39,6 +39,7 @@ Thêm `conflicted` → `pending_conflict_check` do chủ quyết định. Thiế
 
 - Cặp đỏ → xanh cho biết thứ tự, không chứng minh nguyên nhân.
 - So chủ đề và công cụ theo chữ. Hai tên gọi khác nhau cho cùng một thứ sẽ lọt qua phép so chồng.
+- Phép so chỉ bỏ nhóm Cf. Ký tự khó thấy khác (U+FE0F, U+3164) hay chữ trông giống nhau vẫn làm hai chủ đề khác nhau, như khi dùng hai từ khác nhau.
 - Proof không kiểm được công cụ, chủ đề hay điều kiện viết tự do mà agent khai.
 - Hai bài chỉ khác thụt đầu dòng được coi là y hệt, theo định nghĩa đã duyệt; với đoạn Python hay YAML, thụt dòng có thể đổi nghĩa.
 - Khi chủ thay bài học cũ bằng một bài học còn đang chờ, có thể có lúc không bài nào được đưa ra.
