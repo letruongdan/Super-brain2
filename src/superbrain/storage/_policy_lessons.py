@@ -19,7 +19,7 @@ from superbrain.ports.lessons import LessonRef
 from superbrain.storage import _policy_approvals as approvals
 from superbrain.storage.sqlite import open_readonly
 
-_COLUMNS = "lesson_id, owner_id, revision_epoch, revision, digest, claim_key, approval_id, revoked_at"
+_COLUMNS = "lesson_id, owner_id, revision_epoch, revision, digest, text_key, approval_id, revoked_at"
 
 
 class PolicyLessonMixin:
@@ -29,11 +29,11 @@ class PolicyLessonMixin:
         sql = "SELECT 1 FROM lesson_revocations WHERE lesson_id = ?"
         return bool(self._query(sql, (lesson_id,)))  # type: ignore[attr-defined]
 
-    def revoked_with_claim(self: object, owner_id: str, claim_key: str) -> tuple[LessonRef, ...]:
+    def revoked_with_text(self: object, owner_id: str, text_key: str) -> tuple[LessonRef, ...]:
         rows = self._query(  # type: ignore[attr-defined]
             "SELECT lesson_id, revision_epoch, revision, digest FROM lesson_revocations"
-            " WHERE owner_id = ? AND claim_key = ? ORDER BY lesson_id",
-            (owner_id, claim_key),
+            " WHERE owner_id = ? AND text_key = ? ORDER BY lesson_id",
+            (owner_id, text_key),
         )
         return tuple(LessonRef(*row) for row in rows)
 
@@ -68,7 +68,7 @@ class PolicyLessonMixin:
                     f"INSERT INTO lesson_revocations ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ref.lesson_id, approval.owner_id, ref.revision_epoch, ref.revision, ref.digest,
-                        revocation.claim_key, receipt.approval_id, canonical_utc(now),
+                        revocation.text_key, receipt.approval_id, canonical_utc(now),
                     ),
                 )
         return receipt
@@ -96,11 +96,11 @@ def recover_lesson_revocations(store_path: Path, staged_db: sqlite3.Connection) 
     try:
         store_db = open_readonly(store_path)
         try:
-            if "claim_key" not in {str(row[1]) for row in store_db.execute("PRAGMA table_info(lessons)")}:
+            if "text_key" not in {str(row[1]) for row in store_db.execute("PRAGMA table_info(lessons)")}:
                 return
             rows = store_db.execute(
-                "SELECT lesson_id, owner_id, revision_epoch, revision, digest, claim_key, 'from_main_store', updated_at"
-                " FROM lessons WHERE state = 'revoked' AND claim_key IS NOT NULL"
+                "SELECT lesson_id, owner_id, revision_epoch, revision, digest, text_key, 'from_main_store', updated_at"
+                " FROM lessons WHERE state = 'revoked' AND text_key IS NOT NULL"
             ).fetchall()
         finally:
             store_db.close()

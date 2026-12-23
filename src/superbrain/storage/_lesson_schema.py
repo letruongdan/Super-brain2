@@ -59,9 +59,9 @@ def apply_lesson_store_v15(db: sqlite3.Connection) -> None:
 
 def apply_lesson_store_v16(db: sqlite3.Connection) -> None:
     """``replaced_by_json`` is the lesson that replaced a superseded one: ``[lesson_id, revision_epoch, revision,
-    digest]``. ``claim_key`` is empty for a row not written since v15; no such lesson has been decided on."""
+    digest]``. ``text_key`` is empty for a row not written since v15; no such lesson has been decided on."""
     present = {str(row[1]) for row in db.execute("PRAGMA table_info(lessons)")}
-    for column in ("replaced_by_json", "claim_key"):
+    for column in ("replaced_by_json", "text_key"):
         if column not in present:
             db.execute(f"ALTER TABLE lessons ADD COLUMN {column} TEXT")
 
@@ -73,7 +73,7 @@ def _policy_v12(db: sqlite3.Connection) -> None:
 def apply_lesson_policy_v13(db: sqlite3.Connection) -> None:
     """Revoked lessons, written once and never changed. This row alone makes the lesson revoked, whatever state the
     main store has, so neither a crash between the two stores nor a restore of the main store can revive it.
-    ``claim_key`` recognizes the same claim under a new lesson ID."""
+    ``text_key`` recognizes the same claim under a new lesson ID."""
     db.execute(
         "CREATE TABLE IF NOT EXISTS lesson_revocations ("
         "lesson_id TEXT PRIMARY KEY, "
@@ -81,7 +81,7 @@ def apply_lesson_policy_v13(db: sqlite3.Connection) -> None:
         "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
         "revision INTEGER NOT NULL CHECK (revision >= 1), "
         "digest TEXT NOT NULL, "
-        "claim_key TEXT NOT NULL, "
+        "text_key TEXT NOT NULL, "
         "approval_id TEXT NOT NULL, "
         "revoked_at TEXT NOT NULL)"
     )

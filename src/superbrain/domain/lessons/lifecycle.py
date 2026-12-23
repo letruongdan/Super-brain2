@@ -237,7 +237,7 @@ def _withdrawn_twins(lesson: Lesson, lessons: Sequence[Lesson]) -> tuple[Lesson,
     """Lessons with this very claim that the owner or a policy took out of use, whatever their conditions."""
     return tuple(
         other for other in lessons
-        if other.state in _WITHDRAWN and other.claim_key == lesson.claim_key
+        if other.state in _WITHDRAWN and other.text_key == lesson.text_key
     )
 
 

@@ -30,9 +30,10 @@ def _prepare_lesson(
     if lessons is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     if path == LESSON_LIST_PATH:
-        if not set(body) <= {"state"}:
+        if not set(body) <= {"state", "after"}:
             raise _invalid()
-        return PreparedOperatorCall(immediate=lessons.list_lessons(owner_id, body.get("state")))
+        after = _text(body, "after") if "after" in body else None
+        return PreparedOperatorCall(immediate=lessons.list_lessons(owner_id, body.get("state"), after))
     if path == LESSON_SHOW_PATH:
         if set(body) == {"lesson_id"}:
             return PreparedOperatorCall(immediate=lessons.show_lesson(owner_id, _text(body, "lesson_id")))

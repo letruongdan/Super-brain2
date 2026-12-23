@@ -335,6 +335,12 @@ class Lesson:
         )
 
     @property
+    def text_key(self) -> str:
+        """The words alone, spacing ignored: this recognizes a withdrawn text whatever kind or conditions an agent
+        declares for it now."""
+        return _digest("lesson_text", self.owner_id, _collapse_spaces(self.title), _collapse_spaces(self.content))
+
+    @property
     def duplicate_key(self) -> str:
         """Equal exactly for the lessons that merge automatically: same claim and same conditions."""
         return _digest("lesson_duplicate", self.claim_key, self.conditions.to_dict())

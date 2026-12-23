@@ -6,6 +6,7 @@ import html
 from collections.abc import Mapping
 
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.visible_text import visible_text
 
 __all__ = ["REVIEW_CSS", "REVIEW_JS", "render_review_html"]
 
@@ -69,6 +70,18 @@ REVIEW_JS = """(function () {
     }
   }
 
+  // Characters that could hide or reorder text are shown as JSON escapes; the only raw line breaks are stringify's.
+  function visible(text) {
+    return text.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\\p{Cs}\\p{Cn}]/gu, function (c) {
+      if (c === "\\n") {
+        return c;
+      }
+      return c.split("").map(function (unit) {
+        return "\\\\u" + ("000" + unit.charCodeAt(0).toString(16)).slice(-4);
+      }).join("");
+    });
+  }
+
   function b64uToBytes(value) {
     var padded = value.replace(/-/g, "+").replace(/_/g, "/");
     while (padded.length % 4 !== 0) {
@@ -94,7 +107,7 @@ REVIEW_JS = """(function () {
   function renderState(data) {
     currentState = data;
     if (detailsEl) {
-      detailsEl.textContent = JSON.stringify(data.subject_summary || {}, null, 2);
+      detailsEl.textContent = visible(JSON.stringify(data.subject_summary || {}, null, 2));
     }
     if (signerSelect) {
       while (signerSelect.firstChild) {
@@ -232,7 +245,7 @@ REVIEW_JS = """(function () {
 
 
 def _esc(val: object) -> str:
-    return html.escape("" if val is None else str(val), quote=True)
+    return html.escape("" if val is None else visible_text(str(val), keep=""), quote=True)
 
 
 def render_review_html(summary: Mapping[str, JsonValue], *, default_action: str = "approve") -> str:

@@ -18,7 +18,7 @@
 
 **Lỗi 4.**
 - **Invariant:** việc thu hồi không được mất khi còn một kho biết về nó.
-- **Sửa:** restore policy store mà không đọc được bản đang có thì lấy các dòng `revoked` từ main store đang có. Cột `claim_key` ở store v16 cho biết nội dung đã thu hồi.
+- **Sửa:** restore policy store mà không đọc được bản đang có thì lấy các dòng `revoked` từ main store đang có. Cột `claim_key` (vòng 2 đổi tên thành `text_key`) ở store v16 cho biết nội dung đã thu hồi.
 - **Quét:** restore bình thường (đạt, có mang theo); restore main store (đạt); policy store mất hẳn hoặc hỏng (sửa ở đây); bản sao lưu policy v12 (đạt, được nâng cấp trước khi lấy lại).
 
 **Lỗi 5.**
@@ -54,4 +54,4 @@
 
 ## Giới hạn còn lại
 
-- Tiến trình chết đúng giữa hai kho lúc thu hồi, rồi policy store hỏng trước khi quyết định đó được làm lại: việc thu hồi mất. Tương tự khi cả hai kho cùng hỏng, hoặc main store được restore về bản cũ trước rồi policy store mới hỏng: chỉ còn những gì có trong hai bản sao lưu.
+- Tiến trình chết đúng giữa hai kho lúc thu hồi, rồi policy store hỏng: việc thu hồi mất (F28; vòng 2 cho thấy làm lại lệnh không chữa được dòng cũ). Tương tự khi cả hai kho cùng hỏng, hoặc main store được restore về bản cũ trước rồi policy store mới hỏng: chỉ còn những gì có trong hai bản sao lưu.

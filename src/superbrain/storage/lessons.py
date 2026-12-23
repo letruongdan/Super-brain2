@@ -166,11 +166,11 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         txn.hold(lesson.body_digest, _HOLDER_KIND, lesson.lesson_id, RetentionClass.DURABLE, None)
         self._write(
             txn,
-            f"INSERT INTO lessons ({_COLUMNS}, claim_key, created_at, updated_at) VALUES ({', '.join('?' * 15)})",
+            f"INSERT INTO lessons ({_COLUMNS}, text_key, created_at, updated_at) VALUES ({', '.join('?' * 15)})",
             (
                 lesson.lesson_id, lesson.owner_id, lesson.kind.value, lesson.state.value, lesson.revision_epoch,
                 lesson.revision, lesson.ref.digest, lesson.duplicate_key, lesson.body_digest, evidence, merged,
-                None, lesson.claim_key, stamp, stamp,
+                None, lesson.text_key, stamp, stamp,
             ),
         )
         for step in change.steps:
@@ -201,14 +201,14 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         changed = self._write(
             txn,
             "UPDATE lessons SET state = ?, revision_epoch = ?, revision = ?, digest = ?, duplicate_key = ?,"
-            " body_digest = ?, evidence_json = ?, merged_from_json = ?, replaced_by_json = ?, claim_key = ?,"
+            " body_digest = ?, evidence_json = ?, merged_from_json = ?, replaced_by_json = ?, text_key = ?,"
             " updated_at = ?"
             " WHERE lesson_id = ? AND revision_epoch = ? AND revision = ? AND digest = ? AND evidence_json = ?"
             " AND merged_from_json = ? AND (state = ? OR ?)",
             (
                 after.state.value, after.revision_epoch, after.revision, after.ref.digest, after.duplicate_key,
                 after.body_digest, _evidence_json(after), _merged_json(after), _replaced_json(after),
-                after.claim_key, utc_timestamp(now),
+                after.text_key, utc_timestamp(now),
                 before.lesson_id, before.revision_epoch, before.revision, before.ref.digest, _evidence_json(before),
                 _merged_json(before), before.state.value, before.state is LessonState.REVOKED,
             ),

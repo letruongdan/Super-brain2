@@ -6,25 +6,28 @@ Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-desig
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import sqlite3
+import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from superbrain.application import lesson_decisions
 from superbrain.application.approvals import OperatorService
 from superbrain.application.doctor import inspect_doctor_snapshot
-from superbrain.application.lesson_decisions import narrow_request
+from superbrain.application.lesson_decisions import LessonDecisions, narrow_request
 from superbrain.composition import lesson_entry
 from superbrain.composition._lesson_wiring import build_lesson_decisions
 from superbrain.composition.operator_entry import _LocalhostWebAuthnVerifier
 from superbrain.composition.review_web_entry import DaemonReviewBackend, open_review_session
+from superbrain.core._json_parse import MAX_WIRE_BODY_BYTES
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
     ApprovalChannel,
@@ -34,17 +37,27 @@ from superbrain.core._kernel_approval import (
     SignerRecord,
     assurance_for,
 )
+from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.lessons import LessonState, OsFamily, OwnerApproval
+from superbrain.ports.lessons import (
+    Lesson,
+    LessonConditions,
+    LessonKind,
+    LessonRef,
+    LessonState,
+    OsFamily,
+    OwnerApproval,
+)
 from superbrain.ports.policy import IntentKind
-from superbrain.review_web.assets import render_review_html
+from superbrain.review_web.assets import REVIEW_JS, render_review_html
 from superbrain.storage._doctor_reader import StorageDoctorReader
 from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
 from superbrain.storage.lessons import LessonStore
 from tests.cli_api.test_review_web import _SyntheticPasskey
 from tests.integration.test_lesson_store import LESSON, Rig
+from tests.support.clock import FakeClock
 from tests.support.kernel_auth import SeededCredential, seed_principal_and_credential
 from tests.support.rereview_1d666f5 import ssh_enrollment
 
@@ -293,6 +306,40 @@ def test_long_lessons_in_the_way_never_make_the_answer_too_large_to_send(
         assert desk.decide(f"lesson.not_conflicting.{last}")["lesson"]["state"] == "active"
 
 
+def test_the_largest_lessons_still_fit_in_one_answer() -> None:
+    """Characters that JSON writes as six bytes, in every field, with as many lessons in the way as are shown."""
+    hostile = "\x01" * 250
+    many = tuple(f"{n}{hostile}" for n in range(64))
+    basis = [
+        Lesson(
+            lesson_id=str(uuid.uuid4()), owner_id="dan", kind=LessonKind.WORLD, title=f"{index}{hostile}",
+            content="c" if index else "\x01" * 43_000, conditions=LessonConditions(), state=LessonState.ACTIVE,
+            revision=1, revision_epoch=0, evidence=(),
+        )
+        for index in range(lesson_decisions.MAX_LISTED_LESSONS + 1)
+    ]
+    last = replace(
+        basis[0], lesson_id=str(uuid.uuid4()), content="\x01" * 65_500, state=LessonState.PENDING_CONFLICT_CHECK,
+        conditions=LessonConditions(topics=many, other=many),
+    )
+
+    class Store:
+        def transaction(self) -> AbstractContextManager[None]:
+            return nullcontext()
+
+        def tx_owned(self, _tx: object, _owner_id: str) -> tuple[Lesson, ...]:
+            return (*basis, last)
+
+    class Policy:
+        def revoked_with_text(self, _owner_id: str, _text_key: str) -> tuple[LessonRef, ...]:
+            return ()
+
+    decisions = LessonDecisions(cast(Any, Store()), cast(Any, Policy()), FakeClock(dt.datetime.now(dt.UTC)))
+    answer = decisions.show_lesson("dan", last.lesson_id)
+    assert answer["related_total"] == len(basis)
+    assert 900_000 < len(canonical_json(answer)) < MAX_WIRE_BODY_BYTES - 65_536
+
+
 def test_a_lesson_that_became_active_after_the_challenge_is_not_covered_by_it(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         _first, second = _waiting(desk)
@@ -347,6 +394,48 @@ def test_an_approval_covers_the_outcome_the_owner_saw(trusted_tmp: Path, change:
         desk.decide(f"lesson.suspend.{first}" if change == "obstacle_gone" else f"lesson.reopen.{first}")
         assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
         assert desk.state(second) == "candidate"
+
+
+def test_an_approval_covers_the_state_of_every_lesson_it_showed(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.active("a", LINUX)
+        desk.decide(f"lesson.suspend.{first}")
+        second = desk.candidate("b", {**LINUX, "os_families": ["windows"]})
+        desk.decide(f"lesson.confirm.{second}")
+        pid = f"lesson.not_conflicting.{second}"
+        challenge = desk.challenge(pid)
+        assert [item["state"] for item in challenge["proposal"]["related"]] == ["suspended"]
+        desk.decide(f"lesson.revoke.{first}")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert desk.state(second) == "pending_conflict_check"
+
+
+def test_a_replacement_that_became_conflicted_needs_a_new_approval(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        pid = f"lesson.supersede.{first}.{second}"
+        challenge = desk.challenge(pid)
+        desk.decide(f"lesson.conflicting.{second}.{first}")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert desk.state(first) == "active"
+
+
+@pytest.mark.parametrize("decision", ["suspend", "revoke"])
+@pytest.mark.parametrize("restored", [False, True])
+def test_another_declared_kind_does_not_hide_that_the_text_was_withdrawn(
+    trusted_tmp: Path, decision: str, restored: bool
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        store_backup, _policy_backup = _backups(desk)
+        first = desk.active("a", LESSON)
+        desk.decide(f"lesson.{decision}.{first}")
+        if restored and decision == "revoke":
+            desk.restore(store_backup)
+        again = desk.candidate("again", {**LESSON, "kind": "strategy"})
+        assert again != first
+        done = desk.decide(f"lesson.confirm.{again}")
+        assert done["lesson"]["state"] == "pending_conflict_check"
+        assert [item["lesson_id"] for item in done["related"]] == [first]
 
 
 def test_narrowing_makes_a_new_revision_that_no_longer_overlaps(trusted_tmp: Path) -> None:
@@ -515,6 +604,37 @@ def test_the_list_filters_by_state_and_show_returns_one_lesson(trusted_tmp: Path
         assert shown["lesson"]["content"] == "text of second"
         assert [item["lesson_id"] for item in shown["related"]] == [first]
         assert _code(lambda: desk.ask("/v2/operator/lesson/list", {"state": "lost"})) is ErrorCode.INVALID_INPUT
+
+
+def test_the_list_continues_after_a_lesson(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lesson_decisions, "MAX_LISTED_LESSONS", 2)
+    with _desk(trusted_tmp) as desk:
+        ids = [desk.candidate(str(index), _text(f"t{index}")) for index in range(5)]
+        seen: list[str] = []
+        body: dict[str, JsonValue] = {}
+        for _ in range(3):
+            page = desk.ask("/v2/operator/lesson/list", body)
+            assert page["total"] == 5
+            seen += [item["lesson_id"] for item in page["lessons"]]
+            body = {"after": seen[-1]}
+        assert sorted(seen) == sorted(ids) and len(seen) == 5
+        assert _code(lambda: desk.ask("/v2/operator/lesson/list", {"after": "unknown"})) is ErrorCode.NOT_FOUND
+
+
+@pytest.mark.parametrize("mark", ["\x7f", "\x9b", "\u200b", "\u202e", "\u2028", "\ufeff"])
+def test_the_command_line_shows_characters_that_could_hide_text(
+    capfd: pytest.CaptureFixture[str], mark: str
+) -> None:
+    lesson_entry._print({"content": f"Sửa{mark}lỗi"})
+    out = capfd.readouterr().out
+    assert mark not in out and "Sửa" in out
+    assert json.loads(out) == {"content": f"Sửa{mark}lỗi"}
+
+
+def test_the_review_page_shows_characters_that_could_hide_text() -> None:
+    assert "visible(JSON.stringify(data.subject_summary || {}, null, 2))" in REVIEW_JS
+    page = render_review_html({"reason": "safe\u202eevil"}, default_action="lesson_confirm")
+    assert "\u202e" not in page and "safe\\u202eevil" in page
 
 
 def test_erased_text_is_neither_listed_nor_decided_on(trusted_tmp: Path) -> None:

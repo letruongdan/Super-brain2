@@ -22,6 +22,7 @@ from superbrain.core._kernel_approval import ApprovalAction
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.visible_text import visible_text
 from superbrain.ports.os import OsAdapters
 
 _PLAIN = frozenset({"confirm", "revoke", "suspend", "reopen", "not-conflicting"})
@@ -35,6 +36,7 @@ class ParsedLessonCli:
     lesson_id: str | None = None
     proposal_id: str | None = None
     state: str | None = None
+    after: str | None = None
     challenge_only: bool = False
     approval_file: Path | None = None
 
@@ -55,7 +57,7 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
     for token in rest:
         if token == "--challenge" and not challenge_only:
             challenge_only = True
-        elif token in ("--profile", "--approval-file", "--state", "--with", *_CONDITIONS):
+        elif token in ("--profile", "--approval-file", "--state", "--after", "--with", *_CONDITIONS):
             value = next(rest, "")
             if not value:
                 return None
@@ -64,7 +66,7 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
             return None
         else:
             names.append(token)
-    once = ("--profile", "--approval-file", "--state")
+    once = ("--profile", "--approval-file", "--state", "--after")
     if any(len(given.get(name, [])) > 1 for name in once) or "--profile" not in given:
         return None
     profile = _absolute(given.pop("--profile")[0])
@@ -74,8 +76,8 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
         return None
     signing = challenge_only or approval is not None
     if command == "list":
-        state = given.pop("--state", [None])[0]
-        return None if names or given or signing else ParsedLessonCli(profile, command, state=state)
+        state, after = (given.pop(name, [None])[0] for name in ("--state", "--after"))
+        return None if names or given or signing else ParsedLessonCli(profile, command, state=state, after=after)
     if len(names) != 1:
         return None
     lesson_id = names[0]
@@ -97,13 +99,15 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
         proposal_id = ".".join(("lesson", command.replace("-", "_"), lesson_id, *others))
     else:
         return None
-    return ParsedLessonCli(profile, command, lesson_id, proposal_id, None, challenge_only, approval)
+    return ParsedLessonCli(
+        profile, command, lesson_id, proposal_id, challenge_only=challenge_only, approval_file=approval
+    )
 
 
 def _print(data: object) -> None:
-    """Readable text in any language; a console that cannot show a character gets its escape instead."""
+    """Readable text in any language; a character that is invisible or that the console lacks is escaped."""
     encoding = sys.stdout.encoding or "utf-8"
-    text = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    text = visible_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)) + "\n"
     sys.stdout.write(text.encode(encoding, "backslashreplace").decode(encoding))
     sys.stdout.flush()
 
@@ -124,6 +128,8 @@ def run_lesson_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int
             path = LESSON_LIST_PATH
             if parsed.state is not None:
                 body["state"] = parsed.state
+            if parsed.after is not None:
+                body["after"] = parsed.after
         elif parsed.command == "show":
             path = LESSON_SHOW_PATH
             body["lesson_id"] = parsed.lesson_id

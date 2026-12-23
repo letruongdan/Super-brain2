@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 27 | 0 |
+| F. Sản phẩm và quyết định còn mở | 29 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **58** | **21** |
+| **Tổng** | **60** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -141,6 +141,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F25 | Vừa | Sổ cái vẫn có thể thiếu `cas.release` cho dữ liệu đã xóa ở hai trường hợp: ghi `cas.hold` cho chủ đã bị xóa, và gọi `rebuild_projections` trước `reconcile_policy` (`HolderProjection.apply`, `storage/cas.py`). Sau đó restore policy store về trước lệnh xóa thì dòng giữ quay lại. Hiện chỉ thấy một đường hẹp, suy ra từ code: `expire_due` ghi lệnh xóa, bước áp bị lỗi, rồi `doctor --fix` dựng lại trước; đó là dữ liệu đã hết hạn nên lúc đọc vẫn bị chặn. `KernelBridge.record_policy_intent` cũng sẽ tới nếu dùng làm lệnh xóa. | Trước khi có lệnh xóa bài học. Lệnh thu hồi ở bước 4 không xóa câu chữ nên không đi vào đường này | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
 | [ ] | F26 | Thấp | `restore_store` không từ chối bản sao lưu có `handler_version` của `cas.*` mới hơn bản đang chạy. Hiện chưa xảy ra được vì `cas.*` mới có phiên bản 1. | Trước khi tăng phiên bản `cas.*` mà không tăng schema | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
 | [ ] | F27 | Vừa | Trang duyệt bằng passkey không duyệt được việc kích hoạt hay đưa skill lên phạm vi rộng hơn: `ReviewSession.submit_passkey` đòi `action` của thông điệp trùng với action chọn trên trang, nhưng thông điệp đó là `skill_activate` hoặc `skill_promote`. Duyệt bằng chữ ký SSH vẫn được. Suy ra từ code, có từ trước SP5. | Lần sửa trang duyệt tiếp theo | [ghi chú bước 4 phần 1](reviews/2026-12-23-sp5-step4a-owner-decisions-note.md) |
+| [ ] | F28 | Vừa | Tiến trình chết đúng lúc thu hồi bài học: policy store đã ghi, dòng ở main store giữ trạng thái cũ mãi, và làm lại lệnh bị từ chối. Bài vẫn bị coi là đã thu hồi, trừ khi sau đó policy store hỏng hoặc mất. Tương tự sau khi restore main store về bản cũ. | Trước bước 5 của SP5 (chủ dự án chọn 2026-12-23) | [duyệt bước 4 phần 1, vòng 2](reviews/2026-12-23-sp5-step4a-review-r2-fix-note.md) |
+| [ ] | F29 | Vừa | Câu chữ của một bài học bị hỏng trên đĩa thì mọi lệnh `brain lesson` báo `integrity_failure`, kể cả thu hồi bài khác, và doctor không nêu bài nào hỏng. | Trước bước 5 của SP5 (chủ dự án chọn 2026-12-23) | [duyệt bước 4 phần 1, vòng 2](reviews/2026-12-23-sp5-step4a-review-r2-fix-note.md) |
 | [ ] | F30 | Vừa | Lỗi của hook có trong `capture-logs/` nhưng chưa hiện trong `get_health`, trái với đặc tả §7.1 và §14.3. Các file này cũng chưa được xoay hay xoá sau 30 ngày (§5.6). Cần đổi contract của `get_health` | Quyết cùng F17 | [ghi chú log](reviews/2026-12-23-incident-log-note.md) |
 | [ ] | F31 | Thấp | Log không nói được nguyên nhân khi trình thông dịch sập, bị kill hay mất điện; chỉ thấy thiếu `daemon stopped`. Có thể thêm `faulthandler` ghi vào file riêng | Gặp một lần sập thật | như trên |
 | [ ] | F32 | Thấp | Các chỗ bắt lỗi hẹp đã lường trước (`except OSError`, `suppress(OSError)`…) có thể vẫn im lặng; test chỉ cấm bắt mọi lỗi mà không ghi. Hook và shim chưa gửi `correlation_id`, nên phải nối log của chúng với daemon theo giờ | Gặp một lỗi thật mà log không đủ | như trên |

@@ -1054,7 +1054,7 @@
           "type": "array",
           "maxItems": 64,
           "items": {"type": "string", "minLength": 1, "maxLength": 256},
-          "description": "Tools it is about, as name or name@version, for example python@3.11."
+          "description": "Tools it is about, as name or name@version without spaces, for example python@3.11. A lesson with another form is not stored."
         },
         "topics": {
           "type": "array",

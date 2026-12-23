@@ -52,7 +52,7 @@ class LessonStorePort(Protocol):
 @dataclass(frozen=True)
 class LessonRevocation:
     ref: LessonRef
-    claim_key: str
+    text_key: str
 
 
 class LessonDecisionStorePort(Protocol):
@@ -85,7 +85,7 @@ class LessonPolicyPort(Protocol):
 
     def issue_nonce(self, *, action: ApprovalAction, subject_id: str, risk_level: RiskLevel) -> IssuedNonce: ...
 
-    def revoked_with_claim(self, owner_id: str, claim_key: str) -> tuple[LessonRef, ...]:
+    def revoked_with_text(self, owner_id: str, text_key: str) -> tuple[LessonRef, ...]:
         """Revoked lessons with this claim, also when the main store no longer has them."""
         ...
 
