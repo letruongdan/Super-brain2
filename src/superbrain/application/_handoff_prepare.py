@@ -75,14 +75,27 @@ def _prepare_lesson(
     self: _m.HandoffKernelDomain, args: Mapping[str, JsonValue], ctx: CallContext, *,
     stored: bool, fpolicy: FilterPolicy, task_id: str, session_ref: str, now: datetime,
 ) -> tuple[tuple[bytes, ...], Callable[[KernelTx], tuple[ObjectRef, ...]]]:
-    """Blobs to stage and the extra result refs: none unless a lesson came in and the repo lets it be stored."""
+    """Blobs to stage and the extra result refs: none unless a lesson came in and the repo lets it be stored.
+
+    An unusable lesson is left out and the rest of the submission is kept (owner's decision, spec 8.5).
+    """
     if self._lessons is None or not stored or "candidate_lesson" not in args:
         return (), lambda _tx: ()
-    body, apply_lesson = prepare_lesson(
-        self._lessons, self._privacy, args["candidate_lesson"], policy=fpolicy,
-        owner_id=ctx.principal.owner_id, task_id=task_id, session_ref=session_ref, now=now,
-    )
-    return (body,), lambda tx: (apply_lesson(tx),)
+    try:
+        body, apply_lesson = prepare_lesson(
+            self._lessons, self._privacy, args["candidate_lesson"], policy=fpolicy,
+            owner_id=ctx.principal.owner_id, task_id=task_id, session_ref=session_ref, now=now,
+        )
+    except BrainError as exc:
+        if exc.code is not ErrorCode.INVALID_INPUT:
+            raise
+        return (), lambda _tx: ()
+
+    def _refs(tx: KernelTx) -> tuple[ObjectRef, ...]:
+        ref = apply_lesson(tx)
+        return () if ref is None else (ref,)
+
+    return (body,), _refs
 
 
 def _prepare_submit_episode(

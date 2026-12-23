@@ -19,7 +19,7 @@ LESSON_REF_KIND = "lesson"
 _UNDECLARED_KIND = LessonKind.WORLD
 """The wire cannot say what kind of lesson it is. This kind needs the owner's word, so nothing verifies by accident."""
 
-ApplyLesson = Callable[[KernelTx], ObjectRef]
+ApplyLesson = Callable[[KernelTx], ObjectRef | None]
 
 
 def _text(value: object) -> str:
@@ -40,7 +40,9 @@ def prepare_lesson(
     policy: FilterPolicy, owner_id: str, task_id: str, session_ref: str, now: datetime,
 ) -> tuple[bytes, ApplyLesson]:
     """The text blob to stage, and what to do in the submission's transaction. ``owner_id``, ``task_id`` and
-    ``session_ref`` come from the server; through the task the lesson keeps the lineage of everything served there."""
+    ``session_ref`` come from the server; through the task the lesson keeps the lineage of everything served there.
+
+    A lesson that breaks a rule is ``INVALID_INPUT``; one whose exact text is quarantined is left out by ``apply``."""
     filtered = privacy.apply(raw, policy).value
     if not isinstance(filtered, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
@@ -60,9 +62,9 @@ def prepare_lesson(
     )
     proposed = change.lesson
 
-    def apply(tx: KernelTx) -> ObjectRef:
+    def apply(tx: KernelTx) -> ObjectRef | None:
         if tx.blob_restricted(proposed.body_digest):
-            raise BrainError(ErrorCode.QUARANTINED, "quarantined")
+            return None
         found = store.tx_find_identical(tx, proposed)
         if found is None:
             store.tx_add(tx, change, now=now)

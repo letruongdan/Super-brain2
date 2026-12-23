@@ -281,14 +281,30 @@ def test_lesson_text_passes_the_privacy_filter(trusted_tmp: Path) -> None:
         assert secret not in lesson.content
 
 
-@pytest.mark.parametrize("change", [{"title": "  "}, {"content": " \n"}, {"conditions": ["x" * 300]}])
-def test_an_unusable_lesson_is_refused_with_the_whole_submission(
+HANDOFF: dict[str, JsonValue] = {
+    "base_revision": 0, "fence": {"restore_epoch": 0, "writer_generation": 0},
+    "handoff": {"next_action": {"summary": "continue"}},
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"title": "  "}, {"content": " \n"}, {"conditions": ["x" * 300]}, {"conditions": ["*"]},
+        {"title": "x" * 246 + " pwd=ab."},  # within the limit as sent, longer than it once the password is masked
+    ],
+)
+def test_an_unusable_lesson_is_left_out_and_the_handoff_is_kept(
     trusted_tmp: Path, change: dict[str, JsonValue]
 ) -> None:
+    """Owner's decision, 2026-12-23: a handoff is never lost because of the lesson sent with it."""
     with _rig(trusted_tmp / "bad") as rig:
-        env = rig.submit(rig.task("one"), "one", lesson={**LESSON, **change})
-        assert env["ok"] is False and env["error"]["code"] == ErrorCode.INVALID_INPUT.value
-        assert rig.rows("SELECT COUNT(*) FROM episodes") == [(0,)]
+        task = rig.task("one")
+        for _attempt in ("first", "retry"):
+            env = rig.submit(task, "one", lesson={**LESSON, **change}, extra=HANDOFF)
+            assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
+        assert rig.rows("SELECT COUNT(*) FROM handoff_revisions") == [(1,)]
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)] and _steps(rig) == []
 
 
 def test_restart_keeps_the_lesson_and_still_recognizes_it(trusted_tmp: Path) -> None:
@@ -339,7 +355,7 @@ def test_erased_lesson_text_stays_erased_after_restore_and_after_resubmission(tr
         assert rig.lessons.read(gone, owner_id="dan") is None
 
 
-def test_quarantined_lesson_text_cannot_be_submitted_again(trusted_tmp: Path) -> None:
+def test_quarantined_lesson_text_is_not_stored_again(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp / "q") as rig:
         task = rig.task("one")
         first = rig.lesson_id(task, "one", lesson=LESSON)
@@ -348,8 +364,8 @@ def test_quarantined_lesson_text_cannot_be_submitted_again(trusted_tmp: Path) ->
         rig.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
         rig.rt.store.reconcile_policy()
         assert rig.lessons.read(first, owner_id="dan") is None
-        env = rig.submit(rig.task("two"), "two", lesson=LESSON)
-        assert env["ok"] is False and env["error"]["code"] == ErrorCode.QUARANTINED.value
+        env = rig.submit(rig.task("two"), "two", lesson=LESSON, extra=HANDOFF)
+        assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
         assert rig.rows("SELECT COUNT(*) FROM lessons") == count
 
 
