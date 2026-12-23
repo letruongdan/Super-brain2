@@ -211,7 +211,7 @@ Mọi bản ghi mang `owner_id`, `actor` (principal hoặc tác nhân hệ thố
 | Evidence | Bằng chứng có kiểu (lần chạy lệnh, exit code, digest output, diff); `source` do server gán theo kênh nhận (mục 8.2) | capture, `submit_episode`, CLI |
 | Episode | Một task (hoặc một phần task) kèm các evidence; trạng thái `open`, `checkpointed`, `closed` | `submit_episode`, capture |
 | Handoff | Sổ bàn giao của một task trên một checkout, có revision; gồm hai ref bất biến tới phần agent khai và phần quan sát (mục 7.4). Phần agent khai nằm trong CAS; phần quan sát chỉ chứa ref tới Event nguồn | `submit_episode`, worker capture |
-| Lesson | Bài học có phiên bản: nội dung, `kind ∈ {world, experience, belief}`, `claim_type ∈ {technical, preference}`, điều kiện áp dụng, nguồn gốc (lineage), trạng thái (mục 8.3), proof lineage | reflection |
+| Lesson | Bài học có phiên bản: nội dung, `kind ∈ {bugfix, preference, world, strategy}` (`preference` là `claim_type=preference`, ba loại kia là `technical`), điều kiện áp dụng, nguồn gốc (lineage), trạng thái (mục 8.3), proof lineage | reflection |
 | Artifact | Skill, persona, rule… gắn `component ∈ {c1..c8}`. Có revision; nội dung và **toàn bộ resource đi kèm** nằm trong CAS; ghi nguồn gốc và license | catalog, improvement |
 | Skill | Một Artifact `component=c6` có thêm: phạm vi (`project`, `owner`, `public`), nhóm skill và biến thể, nhãn nguồn, lineage, trạng thái (mục 8.6–8.8). Mỗi phiên bản có ref bất biến `(skill_id, revision_epoch, revision, digest)` (mục 8.8) | `submit_episode`, rà soát sau phiên, catalog |
 | SkillPin | Phiên bản và biến thể mà một repo đang ghim cho một nhóm skill (mục 8.8) | `submit_episode`, review |
@@ -728,7 +728,9 @@ Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt
    - trạng thái kết thúc, digest output;
    - phạm vi kết luận.
 
-   Phân loại proof cho các loại bài học khác (world, chiến lược thành công) chốt trước SP5.
+   Chỉ bài học sửa lỗi có đường proof này. Bài học `world` và chiến lược thành công chưa tự xác minh được trong SP5; chúng cần người dùng xác nhận (chủ dự án chọn ngày 2026-12-23).
+
+   Proof chỉ được tính khi nó thuộc một task đã báo cáo bài học đó, host đã xác minh, không có khoảng trống capture ở giữa, lệnh là một lệnh đơn và lần thất bại có mã thoát 1. Nếu bài học nêu repo hoặc hệ điều hành thì proof phải được quan sát đúng ở đó. Bài học không nêu thì vẫn được xác minh; proof ghi lại nơi đã quan sát. Proof không nói gì về công cụ, chủ đề hay điều kiện viết tự do; các mục đó vẫn là lời agent khai.
 2. **ApprovalReceipt `user_confirmed`** cho đúng revision bài học.
    - Dùng cho `claim_type=preference`.
    - Với `claim_type=technical` thì chỉ xác nhận người dùng đồng ý, không ghi là "đã đo hiệu quả".
@@ -736,14 +738,14 @@ Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt
 Thêm vào đó:
 - **Lặp lại** ở các episode độc lập (khác task, khác phiên, mỗi episode đều có proof loại 1) chỉ **tăng độ tin cậy**, không tự đủ để xác minh.
 - `agent_reported` không bao giờ đủ, dù lặp lại bao nhiêu lần.
-- Độc lập xét theo task, phiên và nguồn, không theo số ID. Cùng một proof không được đếm hai lần, kể cả sau khi gộp bài học.
+- Độc lập xét theo task, phiên và nguồn, không theo số ID. Phép đếm này được làm khi có nơi dùng đầu tiên (SP6). Cùng một proof không được đếm hai lần, kể cả sau khi gộp bài học.
 
 ### 8.3 Trạng thái
 
 ```
 candidate → verified → pending_conflict_check → active
                                │                  │
-                               └→ conflicted ─────┤→ suspended → active
+                               └→ conflicted      ├→ suspended → pending_conflict_check
                                   (chờ duyệt)     ├→ superseded
                                                   ├→ revoked
                                                   └→ dormant → (evidence mới) → pending_conflict_check
@@ -756,7 +758,24 @@ candidate → verified → pending_conflict_check → active
   - Không gọi được Jev, hoặc policy cấm → dùng rules: không có bài học nào chồng điều kiện thì qua; có thì giữ ở `pending_conflict_check`. Không bao giờ coi như đã qua.
   - Phát hiện mâu thuẫn: **chỉ bài học mới** sang `conflicted` chờ duyệt. Bài học cũ đang `active` giữ nguyên, trừ khi người dùng quyết định khác.
 - Mỗi chuyển trạng thái ghi actor, lý do và evidence vào ledger.
-- Bảng chuyển trạng thái đầy đủ (suspend, supersede, revoke, reactivate, merge) chốt trước SP5 (mục 19).
+- **Bảng chuyển trạng thái** (chủ dự án duyệt ngày 2026-12-23; cặp không có trong bảng thì không tồn tại):
+
+| Từ | Sang | Ai | Điều kiện |
+|---|---|---|---|
+| mới | `candidate` | agent | Qua bộ lọc riêng tư; repo cho phép lưu |
+| `candidate` | `verified` | hệ thống hoặc người dùng | Mục 8.2 |
+| `verified` | `pending_conflict_check` | hệ thống | Luôn đi tiếp trong cùng lần ghi |
+| `pending_conflict_check` | `active` | hệ thống | Không chồng điều kiện với bài học `active` nào, và không trùng nội dung với bài học đã bị rút (`conflicted`, `suspended`, `superseded`, `revoked`) |
+| `pending_conflict_check` | `active` | người dùng | Đồng ý với từng bài học đang giữ nó lại, theo đúng revision đã xem |
+| `pending_conflict_check` | `pending_conflict_check` | người dùng | Thu hẹp điều kiện: tạo revision mới rồi xét lại |
+| `pending_conflict_check` | `conflicted` | người dùng | Nêu bài học `active` bị mâu thuẫn; bài học đó giữ nguyên |
+| `conflicted`, `suspended` | `pending_conflict_check` | người dùng | Xét mâu thuẫn lại từ đầu |
+| `active` | `suspended` | người dùng | |
+| `active` | `superseded` | người dùng | Có bài học thay thế đã xác minh, kể cả khi nó còn đang chờ vì chính bài học này |
+| mọi trạng thái trừ `superseded` và `revoked` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
+
+  `superseded` và `revoked` là trạng thái cuối. Dòng `conflicted` → `pending_conflict_check` được thêm khi viết code: thiếu nó thì bài học mới không thể thay bài học cũ sau khi đã bị đánh dấu mâu thuẫn. `dormant` và các chuyển của nó làm ở SP6 (mục 8.4).
+- **Chồng điều kiện:** so repo, hệ điều hành, công cụ kèm phiên bản, và chủ đề. Hai bài học chỉ được coi là không chồng khi cả hai cùng nêu một mục và hai giá trị không có phần chung. Mục bỏ trống, phiên bản không so được và điều kiện viết tự do đều được coi là chồng. Phép so theo chữ, nên hai tên gọi khác nhau của cùng một chủ đề hay công cụ bị coi là khác nhau.
 
 ### 8.4 Hạ hạng
 
@@ -765,7 +784,8 @@ candidate → verified → pending_conflict_check → active
 
 ### 8.5 Gộp trùng và thư viện kinh nghiệm
 
-- Bài học gần giống được gộp lại, giữ đủ nguồn gốc, lineage và proof lineage của từng bản.
+- Chỉ bài học **y hệt** được tự gộp: cùng loại, cùng nội dung sau khi chuẩn hóa khoảng trắng, cùng điều kiện (chủ dự án chọn ngày 2026-12-22). Bài học gần giống được đưa cho người dùng quyết định.
+- Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Xác nhận của người dùng cho bản mới không được tính cho câu chữ của bản cũ. Đề xuất lại một bài học đã thu hồi không làm nó sống lại; cùng nội dung với điều kiện khác thì phải chờ người dùng.
 - **Thư viện kinh nghiệm** (từ harness2): mỗi bài học và mỗi phiên bản skill giữ hồ sơ Delivery → lý do chọn → ServedReceipt/ReadAck → Outcome. Bộ chọn và reflection dùng hồ sơ này.
 
 ### 8.6 Skill (Q22)
@@ -1621,7 +1641,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 | Plan SP1 đợt 3 | Bản ghi recovery grant trong policy store và thứ tự ghi `ended` (R17-01); thuật toán định danh vật lý của đích ghi theo từng OS và trình tự dời bản gốc sang backup (R17-02); ba pha của journal, ý định dời, publish với điều kiện đích vắng, định danh của bản thay thế và các pha của rollback (R18-01); ý định publish ghim sẵn định danh bản thay thế, `direction`, nhánh `original=absent` và vị trí nơi dựng cùng volume (R20-01); intent hướng của cả lượt, kiểm backup và tổng hợp theo hướng khi phục hồi (R21-01); danh sách hết hạn và dấu mất pin ghi cùng bản đang dựng, điểm công bố snapshot và thứ tự hoàn tất intent sau đó (R18-04); điểm ghép dấu rà soát ở SP4 (R21-04); áp lại hạn gốc của holder khi restore, theo mọi thứ tự restore (R17-07); tầng accounting trong policy store và quy trình đối soát sau restore policy (R17-11); các điểm crash mới trong bảng crash |
 | SP3 | Ref đầy đủ của skill trong mọi schema và fixture, kể cả subject của approval theo lô (R17-03, R18-05); cách chọn khi mất pin và thời hạn của dấu mất pin (R18-05); revision chờ duyệt tách khỏi head phục vụ và action `skill_activate` (R18-06); hai cách đọc skill qua `get_artifact`, cặp `delivery_id` và `skill_ref` khi nạp, trạng thái `no_longer_eligible` và ba nhánh result của `submit_episode` (R20-03, R20-04, R21-03); tập dấu mất pin qua các lần restore lặp (R20-05); head theo phạm vi, quy tắc `adopt` và `skill_pin`, lọc phạm vi trước gộp trùng (R17-08); trạng thái `pending_approval` và proposal của draft có script (R17-09); kết quả ba thí nghiệm ở O11; giới hạn kích thước của skill; bảng trạng thái đầy đủ của skill; quy tắc gộp trùng và nhận nhóm; quy tắc ghim và nhận bản mới; schema chi tiết của `skill_draft` và `skill_patch`; luật kiểm tra nội dung riêng của dự án; số mục trả về khi Jev tắt |
 | SP4 | Khảo sát O9; admission, reservation và điều kiện commit của job rà soát (R17-10); slot theo task, digest cửa sổ nguồn, dấu thành công và các trường `skill_review` trên wire (R18-07); một kết quả rà thành công cho mỗi task, giữ dấu qua restore và xử lý Job được restore (R20-06, R21-04); hai nhánh gửi, cách ghim approval cho đúng đích và xử lý hồ sơ `unknown` (R20-02, R21-02); cách dựng đầu vào theo đúng phiên và cách so hồ sơ người nhận (R17-04); hồ sơ chạy chỉ-đọc và các phép kiểm của nó (R17-05); prompt và định dạng đầu ra của lượt rà soát; trần số lượt mỗi ngày; ngưỡng đủ dữ liệu để đề xuất đổi bản mặc định; ngưỡng `dormant` của biến thể; thủ tục duyệt gộp |
-| SP5 | Bảng chuyển trạng thái đầy đủ của bài học (actor, evidence), taxonomy proof cho từng loại bài học, chi tiết proof độc lập, so điều kiện áp dụng, gộp/merge giữ lineage, lan truyền lineage khi gộp; review artifact kèm resource closure; nếu bật Jev: payload Jev chính xác theo allowlist, cách gộp tập chỉ-tại-máy với kết quả Jev, cache/policy, accounting lời gọi đang chạy, canary đo độ trễ; tập task, cách gán nhãn độc lập, metric và ngưỡng của phép so sánh offline (R17-12); định nghĩa cơ hội, bằng chứng hữu ích, trọng số và tiêu chí giữ chất lượng trước replay §12.4 |
+| SP5 | Đã chốt ở mục 8.2–8.5: bảng chuyển trạng thái, loại proof, so điều kiện áp dụng, gộp bài y hệt. Còn lại: lan truyền lineage khi gộp; review artifact kèm resource closure; nếu bật Jev: payload Jev chính xác theo allowlist, cách gộp tập chỉ-tại-máy với kết quả Jev, cache/policy, accounting lời gọi đang chạy, canary đo độ trễ; tập task, cách gán nhãn độc lập, metric và ngưỡng của phép so sánh offline (R17-12); định nghĩa cơ hội, bằng chứng hữu ích, trọng số và tiêu chí giữ chất lượng trước replay §12.4 |
 | SP6 | Thuật toán holdout (mục 12.2), estimand, missing/carryover, quy tắc CI và `dormant`, quy trình tự sinh proposal; manifest của gói công khai, kiểm tra quyền phân phối từng resource, danh sách thu hồi trong gói và thủ tục lọc (R17-13); dạng của định danh công khai, hồ sơ xuất và thủ tục đối soát sau restore (R18-08); intent xuất ghi trước khi trả gói, trạng thái có thể đã xuất, ánh xạ theo từng resource và kiểm danh sách thu hồi trước publish (R20-07); giấy phép (O1); quy tắc phân bổ chi phí, độ phủ tối thiểu và tiêu chí đánh giá cảnh báo sai trước phép đo §12.4 |
 | Hoãn (mục 10) | Thuật toán ranh giới filesystem trên từng OS, phát hiện file đổi trong lúc đọc, parser, chi tiết index |
 | SP7 | Khảo sát native từng adapter và receipt cho các khả năng thực sự được tuyên bố, gồm lớp 2; ghim phiên bản, ngữ nghĩa bộ đếm, phạm vi parent/child và bằng chứng cho mỗi trường §12.4 |
