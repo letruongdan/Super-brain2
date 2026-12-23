@@ -708,7 +708,7 @@ Mục 8.1–8.5 nói về bài học. Mục 8.6–8.11 nói về vòng skill (Q2
 2. Lời người dùng sửa agent.
 3. Chiến lược thành công lặp lại.
 
-Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt đầu ở `candidate` và mang lineage do server lập (mục 14.2). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
+Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Agent được khai thêm loại bài học, hệ điều hành, công cụ và chủ đề trong `candidate_lesson`; đó chỉ là lời khai, không xác minh điều gì, và người dùng thấy các mục này khi duyệt (chủ dự án chọn ngày 2026-12-23). Không khai loại thì bài học là `world`. Mọi bài học bắt đầu ở `candidate` và mang lineage do server lập (mục 14.2). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
 
 ### 8.2 Nguồn evidence và điều kiện xác minh
 
@@ -765,7 +765,7 @@ candidate → verified → pending_conflict_check → active
 | mới | `candidate` | agent | Qua bộ lọc riêng tư; repo cho phép lưu |
 | `candidate` | `verified` | hệ thống hoặc người dùng | Mục 8.2 |
 | `verified` | `pending_conflict_check` | hệ thống | Luôn đi tiếp trong cùng lần ghi |
-| `pending_conflict_check` | `active` | hệ thống | Không chồng điều kiện với bài học `active` nào, và không trùng nội dung với bài học đã bị rút (`conflicted`, `suspended`, `superseded`, `revoked`) |
+| `pending_conflict_check` | `active` | hệ thống | Không chồng điều kiện với bài học `active` nào, và không trùng câu chữ, dù khai loại hay điều kiện khác, với bài học đã bị rút (`conflicted`, `suspended`, `superseded`, `revoked`) |
 | `pending_conflict_check` | `active` | người dùng | Đồng ý với từng bài học đang giữ nó lại, theo đúng revision đã xem |
 | `pending_conflict_check` | `pending_conflict_check` | người dùng | Thu hẹp điều kiện: tạo revision mới rồi xét lại |
 | `pending_conflict_check` | `conflicted` | người dùng | Nêu bài học `active` bị mâu thuẫn; bài học đó giữ nguyên |
@@ -775,6 +775,8 @@ candidate → verified → pending_conflict_check → active
 | mọi trạng thái trừ `superseded` và `revoked` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
 
   `superseded` và `revoked` là trạng thái cuối. Dòng `conflicted` → `pending_conflict_check` được thêm khi viết code: thiếu nó thì bài học mới không thể thay bài học cũ sau khi đã bị đánh dấu mâu thuẫn. `dormant` và các chuyển của nó làm ở SP6 (mục 8.4).
+- **Quyết định của người dùng** đi qua `brain lesson <confirm|revoke|suspend|reopen|not-conflicting|conflicting|supersede|narrow>`, ký bằng passkey hoặc khóa SSH; kênh terminal bị từ chối. Mọi quyết định dùng action `lesson_confirm`; `subject_id` của thông điệp ký chứa quyết định và tham số, digest chứa ref và trạng thái hiện tại của mọi bài học liên quan, cùng trạng thái sẽ đạt được. Một trong các mục đó đổi sau khi xin thông điệp thì chữ ký bị từ chối. Mỗi quyết định chỉ đổi đúng bài học được nêu tên: bài học đang chờ mà không còn bị giữ thì người dùng quyết định riêng bằng `not-conflicting`. Không ký được `not-conflicting` hay `conflicting` khi nó liên quan tới nhiều bài học hơn mức hiện được (200 bài, hoặc vừa một thông điệp 1 MiB). Ký tự ẩn hoặc đổi chiều chữ được hiện thành mã, ở cả terminal và trang duyệt. Thu hẹp điều kiện bị từ chối nếu tạo ra bài y hệt một bài đã có, hoặc câu chữ đang bị cách ly.
+- **Thu hồi** được ghi ở policy store trước, và chỉ riêng bản ghi đó đủ làm bài học bị thu hồi; restore kho nào về bản cũ cũng không làm nó sống lại. Khi policy store đang có bị mất hoặc hỏng, restore lấy lại các bản ghi thu hồi từ main store. Thu hồi không xóa câu chữ.
 - **Chồng điều kiện:** so repo, hệ điều hành, công cụ kèm phiên bản, và chủ đề. Hai bài học chỉ được coi là không chồng khi cả hai cùng nêu một mục và hai giá trị không có phần chung. Mục bỏ trống, phiên bản không so được và điều kiện viết tự do đều được coi là chồng. Phép so theo chữ, nên hai tên gọi khác nhau của cùng một chủ đề hay công cụ bị coi là khác nhau.
 
 ### 8.4 Hạ hạng
@@ -1170,7 +1172,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 - kích hoạt một revision skill có script (`skill_activate`, mục 8.6);
 - xuất skill ra gói công khai (`skill_publish`); chỉ định harness dự phòng cho lượt rà soát; cấu hình lệnh gọi harness của lượt rà soát (mục 8.10).
 
-Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, `brain lesson confirm`, thăng hạng skill thuần văn bản lên phạm vi `owner` (`skill_promote`). Quy tắc xếp hạng có `risk_policy_version`.
+Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, mọi quyết định `brain lesson` (vẫn phải ký, kênh terminal bị từ chối; mục 8.3), thăng hạng skill thuần văn bản lên phạm vi `owner` (`skill_promote`). Quy tắc xếp hạng có `risk_policy_version`.
 
 **Kênh xác nhận và mức bảo đảm:**
 

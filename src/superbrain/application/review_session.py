@@ -24,7 +24,13 @@ from superbrain.core.jsonvalue import JsonValue
 __all__ = ["ReviewOperatorBackendPort", "ReviewSession"]
 
 _ALLOWED_ACTIONS = frozenset(
-    {ApprovalAction.APPROVE, ApprovalAction.REJECT, ApprovalAction.APPLY, ApprovalAction.ROLLBACK}
+    {
+        ApprovalAction.APPROVE,
+        ApprovalAction.REJECT,
+        ApprovalAction.APPLY,
+        ApprovalAction.ROLLBACK,
+        ApprovalAction.LESSON_CONFIRM,
+    }
 )
 _MAX_RESPONSE_CHARS = 64 * 1024
 
@@ -185,6 +191,9 @@ class ReviewSession:
             "reason": prop.get("reason"),
             "status": prop.get("status"),
         }
+        for name in ("lesson", "related", "related_total", "outcome"):
+            if name in prop:
+                subject_summary[name] = prop[name]
         webauthn_options: dict[str, JsonValue] = {
             "challenge": _b64u(msg.canonical_bytes()),
             "rpId": self._rp_id,

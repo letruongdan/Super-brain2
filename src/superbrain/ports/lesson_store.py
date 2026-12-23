@@ -1,11 +1,22 @@
-"""Port of the lesson repository (spec 8.5). Every ``tx_`` call belongs to the caller's write transaction."""
+"""Ports of the lesson repository and of the policy store's part in lesson decisions (spec 8.3, 8.5, 11.3).
+
+Every ``tx_`` call belongs to the caller's write transaction."""
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from superbrain.core._kernel_approval import (
+    ApprovalAction,
+    ApprovalChannel,
+    ApprovalMessage,
+    ApprovalReceipt,
+    IssuedNonce,
+    RiskLevel,
+)
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.lessons import Lesson, LessonChange, LessonRef
 
@@ -35,4 +46,52 @@ class LessonStorePort(Protocol):
 
     def tx_merge(self, tx: KernelTx, before: Lesson, merged: Lesson, *, now: datetime) -> None:
         """Add the origins of a duplicate to ``before``; ``REVISION_CONFLICT`` when ``before`` is not current."""
+        ...
+
+
+@dataclass(frozen=True)
+class LessonRevocation:
+    ref: LessonRef
+    text_key: str
+
+
+class LessonDecisionStorePort(Protocol):
+    """What deciding about lessons needs from the main store. Unreadable lessons are never returned."""
+
+    def current_restore_epoch(self) -> int: ...
+
+    def transaction(self) -> AbstractContextManager[object]: ...
+
+    def tx_check_new_text(self, tx: object, lesson: Lesson) -> None:
+        """Refuse a new revision whose text is quarantined, or that repeats another lesson, readable or not."""
+        ...
+
+    def stage_body(self, lesson: Lesson) -> None:
+        """Write the text blob of a new revision before the transaction that stores it."""
+        ...
+
+    def tx_owned(self, tx: object, owner_id: str) -> tuple[Lesson, ...]:
+        """Every readable lesson of the owner, oldest first."""
+        ...
+
+    def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
+        """Store the result of a decision; ``REVISION_CONFLICT`` when ``before`` is not current."""
+        ...
+
+
+class LessonPolicyPort(Protocol):
+    @property
+    def store_id(self) -> str: ...
+
+    def issue_nonce(self, *, action: ApprovalAction, subject_id: str, risk_level: RiskLevel) -> IssuedNonce: ...
+
+    def revoked_with_text(self, owner_id: str, text_key: str) -> tuple[LessonRef, ...]:
+        """Revoked lessons with this claim, also when the main store no longer has them."""
+        ...
+
+    def consume_lesson_approval(
+        self, approval: ApprovalMessage, *, signer_id: str | None, channel: ApprovalChannel,
+        new_sign_count: int | None = None, revocation: LessonRevocation | None = None,
+    ) -> ApprovalReceipt:
+        """Spend the approval once; ``revocation`` is recorded in the same transaction."""
         ...

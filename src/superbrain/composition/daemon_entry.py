@@ -362,6 +362,7 @@ def _open_owner_session(
                 build_default_skill_promotion_service,
                 build_default_skill_service,
             )
+            from superbrain.composition._lesson_wiring import build_lesson_decisions
 
             review_apply = build_review_apply_service(
                 rt.store,
@@ -386,6 +387,7 @@ def _open_owner_session(
                     doctor_handler=doctor_runner,
                     skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
                     skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
+                    lessons=build_lesson_decisions(rt=rt, clock=resolved_clock),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,
                     server_cert_path=verified_tls.cert_path,

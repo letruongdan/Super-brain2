@@ -36,6 +36,9 @@ PROPOSAL_OPERATOR_PATHS = (
     "/v2/operator/proposal/reject",
     "/v2/operator/proposal/apply",
     "/v2/operator/proposal/rollback",
+    "/v2/operator/lesson/list",
+    "/v2/operator/lesson/show",
+    "/v2/operator/lesson/confirm",
 )
 
 
@@ -100,6 +103,7 @@ def test_cli_review_apply_rollback_dispatch_and_operator_proposal_gate(
         ["review", "reject", "p1", "--profile", "relative/profile.json"],
         ["apply", "p1", "--profile", "relative/profile.json"],
         ["rollback", "p1", "--profile", "relative/profile.json"],
+        ["lesson", "list", "--profile", "relative/profile.json"],
     ):
         capfd.readouterr()
         assert brain_main(bad_argv) == 2, bad_argv
@@ -111,6 +115,8 @@ def test_cli_review_apply_rollback_dispatch_and_operator_proposal_gate(
         ["review", "show", "p1", "--profile", str(missing_profile)],
         ["apply", "p1", "--profile", str(missing_profile)],
         ["rollback", "p1", "--profile", str(missing_profile)],
+        ["lesson", "list", "--profile", str(missing_profile)],
+        ["lesson", "confirm", "p1", "--profile", str(missing_profile)],
     ):
         capfd.readouterr()
         assert brain_main(missing_argv) == 1, missing_argv

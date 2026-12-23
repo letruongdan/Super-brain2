@@ -337,6 +337,8 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         return _parse_doctor_args(args)
     if args[0] in ("review", "apply", "rollback"):
         return _parse_review_args(args)
+    if args[0] == "lesson":
+        return ("superbrain.composition.lesson_entry", args)
     return None
 
 

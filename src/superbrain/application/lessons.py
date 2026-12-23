@@ -13,11 +13,11 @@ from superbrain.core.kernel import FilterPolicy, ObjectRef
 from superbrain.domain.lessons.lifecycle import absorb_duplicate, propose
 from superbrain.ports.kernel import KernelTx
 from superbrain.ports.lesson_store import LessonStorePort
-from superbrain.ports.lessons import AgentReport, LessonConditions, LessonKind, LessonRef
+from superbrain.ports.lessons import AgentReport, LessonConditions, LessonKind, LessonRef, OsFamily
 
 LESSON_REF_KIND = "lesson"
 _UNDECLARED_KIND = LessonKind.WORLD
-"""The wire cannot say what kind of lesson it is. This kind needs the owner's word, so nothing verifies by accident."""
+"""For an agent that did not say. This kind needs the owner's word, so nothing verifies by accident."""
 
 ApplyLesson = Callable[[KernelTx], ObjectRef | None]
 
@@ -26,6 +26,26 @@ def _text(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise BrainError(ErrorCode.INVALID_INPUT, "candidate_lesson needs a title and content")
     return value
+
+
+def _texts(raw: Mapping[str, JsonValue], name: str) -> tuple[str, ...]:
+    values = raw.get(name, [])
+    if not isinstance(values, list):
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
+    return tuple(_text(value) for value in values)
+
+
+def _declared(raw: Mapping[str, JsonValue]) -> tuple[LessonKind, LessonConditions]:
+    """What the agent says the lesson is and where it applies. It is only a claim: the owner sees it before
+    confirming, and it verifies nothing."""
+    try:
+        kind = LessonKind(_text(raw["kind"])) if "kind" in raw else _UNDECLARED_KIND
+        families = tuple(OsFamily(item) for item in _texts(raw, "os_families"))
+    except ValueError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson") from err
+    return kind, LessonConditions(
+        os_families=families, tools=_texts(raw, "tools"), topics=_texts(raw, "topics"), other=_texts(raw, "conditions")
+    )
 
 
 def _object_ref(ref: LessonRef) -> ObjectRef:
@@ -47,18 +67,16 @@ def prepare_lesson(
     filtered = privacy.apply(raw, policy).value
     if not isinstance(filtered, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
-    conditions = filtered.get("conditions", [])
-    if not isinstance(conditions, list):
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
+    kind, conditions = _declared(filtered)
     report = AgentReport(task_id, session_ref.removeprefix("sha256:"))
     change = propose(
         lesson_id=new_id(),
         revision_epoch=store.current_restore_epoch(),
         owner_id=owner_id,
-        kind=_UNDECLARED_KIND,
+        kind=kind,
         title=_text(filtered.get("title")),
         content=_text(filtered.get("content")),
-        conditions=LessonConditions(other=tuple(_text(item) for item in conditions)),
+        conditions=conditions,
         report=report,
     )
     proposed = change.lesson

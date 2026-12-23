@@ -10,7 +10,7 @@ import webbrowser
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 from superbrain.application.review_session import ReviewOperatorBackendPort, ReviewSession
 from superbrain.composition._operator_client import OperatorEndpointClient, write_error_code
@@ -26,10 +26,18 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
 from superbrain.review_web.server import ReviewWebServer
 
-__all__ = ["DaemonReviewBackend", "main", "open_review_web_server", "run_review_web_cli"]
+__all__ = [
+    "DaemonReviewBackend",
+    "main",
+    "open_review_session",
+    "open_review_web_server",
+    "run_review_web_cli",
+    "serve_review_page",
+    "unwrap_operator_data",
+]
 
 
-def _unwrap_data(env: dict[str, JsonValue]) -> dict[str, JsonValue]:
+def unwrap_operator_data(env: dict[str, JsonValue]) -> dict[str, JsonValue]:
     if env.get("ok") is not True:
         err_obj = env.get("error")
         if isinstance(err_obj, Mapping):
@@ -46,14 +54,28 @@ def _unwrap_data(env: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return data
 
 
+def _family(proposal_id: str) -> str:
+    return "lesson" if proposal_id.startswith("lesson.") else "proposal"
+
+
+def _action_path(action: ApprovalAction) -> str:
+    if action is ApprovalAction.LESSON_CONFIRM:
+        return "/v2/operator/lesson/confirm"
+    return f"/v2/operator/proposal/{action.value}"
+
+
+class _OperatorCaller(Protocol):
+    def call(self, path: str, body: Mapping[str, object]) -> dict[str, JsonValue]: ...
+
+
 class DaemonReviewBackend(ReviewOperatorBackendPort):
     """Loopback daemon adapter implementing ``ReviewOperatorBackendPort`` via ``OperatorEndpointClient``."""
 
-    def __init__(self, client: OperatorEndpointClient) -> None:
+    def __init__(self, client: _OperatorCaller) -> None:
         self._client = client
 
     def list_signers(self) -> tuple[SignerRecord, ...]:
-        data = _unwrap_data(self._client.call("/v2/operator/signer/list", {}))
+        data = unwrap_operator_data(self._client.call("/v2/operator/signer/list", {}))
         raw_signers = data.get("signers")
         if not isinstance(raw_signers, list):
             return ()
@@ -76,7 +98,8 @@ class DaemonReviewBackend(ReviewOperatorBackendPort):
         return tuple(out)
 
     def show_proposal(self, proposal_id: str) -> Mapping[str, JsonValue]:
-        data = _unwrap_data(self._client.call("/v2/operator/proposal/show", {"proposal_id": proposal_id}))
+        path = f"/v2/operator/{_family(proposal_id)}/show"
+        data = unwrap_operator_data(self._client.call(path, {"proposal_id": proposal_id}))
         prop = data.get("proposal")
         if not isinstance(prop, Mapping):
             raise BrainError(ErrorCode.IO_ERROR, "missing proposal in show response")
@@ -89,13 +112,10 @@ class DaemonReviewBackend(ReviewOperatorBackendPort):
         action: ApprovalAction,
         recovery_scope: RecoveryScope,
     ) -> tuple[ApprovalMessage, Mapping[str, JsonValue]]:
-        path = f"/v2/operator/proposal/{action.value}"
-        data = _unwrap_data(
-            self._client.call(
-                path,
-                {"proposal_id": proposal_id, "recovery_scope": recovery_scope.value},
-            )
-        )
+        body: dict[str, object] = {"proposal_id": proposal_id}
+        if action is not ApprovalAction.LESSON_CONFIRM:
+            body["recovery_scope"] = recovery_scope.value
+        data = unwrap_operator_data(self._client.call(_action_path(action), body))
         raw_ch = data.get("challenge")
         raw_prop = data.get("proposal")
         if not isinstance(raw_ch, Mapping) or not isinstance(raw_prop, Mapping):
@@ -109,13 +129,26 @@ class DaemonReviewBackend(ReviewOperatorBackendPort):
         action: ApprovalAction,
         raw_approval: Mapping[str, JsonValue],
     ) -> Mapping[str, JsonValue]:
-        path = f"/v2/operator/proposal/{action.value}"
-        return _unwrap_data(
+        return unwrap_operator_data(
             self._client.call(
-                path,
+                _action_path(action),
                 {"proposal_id": proposal_id, "approval": dict(raw_approval)},
             )
         )
+
+
+def open_review_session(
+    backend: ReviewOperatorBackendPort, proposal_id: str, action: ApprovalAction | None = None
+) -> ReviewSession:
+    """The page session of one proposal; a lesson request has a single action."""
+    lesson = _family(proposal_id) == "lesson"
+    return ReviewSession(
+        backend=backend,
+        proposal_id=proposal_id,
+        rp_id="localhost",
+        expected_origin="http://localhost:0",
+        default_action=ApprovalAction.LESSON_CONFIRM if lesson else action or ApprovalAction.APPROVE,
+    )
 
 
 def open_review_web_server(
@@ -129,13 +162,7 @@ def open_review_web_server(
     """Create and bind a ``ReviewWebServer`` backed by the live daemon configured by ``profile_path``."""
     client = OperatorEndpointClient(profile_path, os_=os_)
     backend = DaemonReviewBackend(client)
-    session = ReviewSession(
-        backend=backend,
-        proposal_id=proposal_id,
-        rp_id="localhost",
-        expected_origin="http://localhost:0",
-        default_action=action,
-    )
+    session = open_review_session(backend, proposal_id, action)
     server = ReviewWebServer(session, host="127.0.0.1", port=port)
     session.bind_origin(server.origin)
     return server
@@ -207,30 +234,43 @@ def run_review_web_cli(args: list[str], *, os_: OsAdapters | None = None) -> int
         write_error_code(ErrorCode.INVALID_INPUT)
         return 2
     try:
-        with open_review_web_server(
+        return serve_review_page(
             parsed.profile_path,
             proposal_id=parsed.proposal_id,
             action=parsed.action,
             os_=os_,
-        ) as srv:
-            sys.stdout.write(json.dumps({"ok": True, "data": {"launch_url": srv.launch_url}}, sort_keys=True) + "\n")
-            sys.stdout.flush()
-            if parsed.print_url_only:
-                return 0
-            webbrowser.open(srv.launch_url)
-            stop = threading.Event()
-            for sig_name in ("SIGINT", "SIGTERM"):
-                sig = getattr(signal, sig_name, None)
-                if isinstance(sig, signal.Signals):
-                    try:
-                        signal.signal(sig, lambda _s, _f: stop.set())
-                    except (OSError, ValueError):
-                        pass
-            stop.wait()
-            return 0
+            print_url_only=parsed.print_url_only,
+        )
     except BrainError as err:
         write_error_code(err.code)
         return 1
+
+
+def serve_review_page(
+    profile_path: Path,
+    *,
+    proposal_id: str,
+    action: ApprovalAction,
+    os_: OsAdapters | None = None,
+    print_url_only: bool = False,
+) -> int:
+    """Open the page in the browser and serve it until the user stops the command."""
+    with open_review_web_server(profile_path, proposal_id=proposal_id, action=action, os_=os_) as srv:
+        sys.stdout.write(json.dumps({"ok": True, "data": {"launch_url": srv.launch_url}}, sort_keys=True) + "\n")
+        sys.stdout.flush()
+        if print_url_only:
+            return 0
+        webbrowser.open(srv.launch_url)
+        stop = threading.Event()
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, sig_name, None)
+            if isinstance(sig, signal.Signals):
+                try:
+                    signal.signal(sig, lambda _s, _f: stop.set())
+                except (OSError, ValueError):
+                    pass
+        stop.wait()
+        return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

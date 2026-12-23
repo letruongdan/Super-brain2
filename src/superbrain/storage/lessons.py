@@ -1,7 +1,7 @@
-"""Lesson repository over store v15: one row per lesson, its text as a held blob, each state change in the ledger.
+"""Lesson repository over store v16: one row per lesson, its text as a held blob, each state change in the ledger.
 
-This version stores what step 3 of SP5 can produce: candidates with agent reports. Any other state or evidence is
-refused, because it needs records that do not exist yet (an approval, and a revocation that survives a restore).
+A lesson that the policy store lists as revoked is read as revoked, whatever its row says. Evidence from tools is
+refused until something captures it.
 """
 
 from __future__ import annotations
@@ -9,20 +9,28 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
+from dataclasses import replace
 from datetime import datetime
+from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.lesson_store import LessonStorePort, StoredLesson
+from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonStorePort, StoredLesson
 from superbrain.ports.lessons import (
     AgentReport,
     Lesson,
+    LessonActor,
     LessonChange,
     LessonConditions,
+    LessonDecision,
+    LessonEvidence,
     LessonKind,
     LessonRef,
     LessonState,
+    LessonStep,
     OsFamily,
+    OwnerApproval,
     invalid_lesson,
 )
 from superbrain.storage._restore_epoch import read_restore_epoch
@@ -37,7 +45,7 @@ from superbrain.storage.store import Store
 _HOLDER_KIND = "lesson"
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
-    " evidence_json, merged_from_json"
+    " evidence_json, merged_from_json, replaced_by_json"
 )
 
 
@@ -45,17 +53,60 @@ def _corrupt(lesson_id: str) -> BrainError:
     return BrainError(ErrorCode.INTEGRITY_FAILURE, f"stored lesson {lesson_id} is not consistent")
 
 
+def _ref_list(ref: LessonRef) -> list[str | int]:
+    return [ref.lesson_id, ref.revision_epoch, ref.revision, ref.digest]
+
+
 def _evidence_json(lesson: Lesson) -> str:
-    reports: list[dict[str, str]] = []
+    items: list[dict[str, object]] = []
     for item in lesson.evidence:
-        if not isinstance(item, AgentReport):
+        if isinstance(item, AgentReport):
+            items.append({"task_id": item.task_id, "session_id": item.session_id})
+        elif isinstance(item, OwnerApproval):
+            items.append(
+                {
+                    "approval_id": item.approval_id,
+                    "decision": item.decision.value,
+                    "subject": _ref_list(item.subject),
+                    "others": [_ref_list(ref) for ref in item.others],
+                }
+            )
+        else:
             raise invalid_lesson("this kind of lesson evidence cannot be stored yet")
-        reports.append({"task_id": item.task_id, "session_id": item.session_id})
-    return json.dumps(reports)
+    return json.dumps(items)
+
+
+def _evidence(item: Mapping[str, Any]) -> LessonEvidence:
+    if "approval_id" not in item:
+        return AgentReport(item["task_id"], item["session_id"])
+    return OwnerApproval(
+        item["approval_id"], LessonDecision(item["decision"]), LessonRef(*item["subject"]),
+        tuple(LessonRef(*ref) for ref in item["others"]),
+    )
 
 
 def _merged_json(lesson: Lesson) -> str:
-    return json.dumps([[ref.lesson_id, ref.revision_epoch, ref.revision, ref.digest] for ref in lesson.merged_from])
+    return json.dumps([_ref_list(ref) for ref in lesson.merged_from])
+
+
+def _replaced_json(lesson: Lesson) -> str | None:
+    return None if lesson.replaced_by is None else json.dumps(_ref_list(lesson.replaced_by))
+
+
+def _append_step(txn: Txn, step: LessonStep, body_digest: str) -> None:
+    meta: dict[str, JsonValue] = {
+        "lesson_id": step.subject.lesson_id,
+        "revision_epoch": step.subject.revision_epoch,
+        "revision": step.subject.revision,
+        "digest": step.subject.digest,
+        "from_state": None if step.from_state is None else step.from_state.value,
+        "to_state": step.to_state.value,
+        "actor": step.actor.value,
+        "reason": step.reason,
+    }
+    if step.actor is LessonActor.OWNER:
+        meta["approval_id"] = step.evidence_ids[0]
+    txn.append("lesson.step", actor="system:kernel", owner_id=None, meta=meta, refs=(body_digest,))
 
 
 def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
@@ -71,7 +122,7 @@ def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
     )
 
 
-class LessonStore(LessonStorePort):
+class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def __init__(self, store: Store, policy: PolicyStore) -> None:
         self._store = store
         self._policy = policy
@@ -85,6 +136,19 @@ class LessonStore(LessonStorePort):
             found = self._select(txn, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
         return None if found is None else found.lesson
 
+    def transaction(self) -> AbstractContextManager[Txn]:
+        return self._store.transaction()
+
+    def tx_check_new_text(self, tx: object, lesson: Lesson) -> None:
+        if self._policy.is_quarantined(lesson.body_digest):
+            raise invalid_lesson("this text is quarantined")
+        taken = self.tx_find_identical(tx, lesson)
+        if taken is not None and taken.ref.lesson_id != lesson.lesson_id:
+            raise invalid_lesson("an identical lesson already exists")
+
+    def stage_body(self, lesson: Lesson) -> None:
+        self._store.cas.put(lesson.body)
+
     def needs_no_blob(self, lesson: Lesson) -> bool:
         if self._policy.is_quarantined(lesson.body_digest):
             return True
@@ -97,47 +161,56 @@ class LessonStore(LessonStorePort):
     def tx_add(self, tx: object, change: LessonChange, *, now: datetime) -> None:
         lesson, txn, stamp = change.lesson, txn_of(tx), utc_timestamp(now)
         if lesson.state is not LessonState.CANDIDATE:
-            raise invalid_lesson("a lesson in this state cannot be stored yet")
+            raise invalid_lesson("a new lesson starts as a candidate")
         evidence, merged = _evidence_json(lesson), _merged_json(lesson)
         txn.hold(lesson.body_digest, _HOLDER_KIND, lesson.lesson_id, RetentionClass.DURABLE, None)
         self._write(
             txn,
-            f"INSERT INTO lessons ({_COLUMNS}, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO lessons ({_COLUMNS}, text_key, created_at, updated_at) VALUES ({', '.join('?' * 15)})",
             (
                 lesson.lesson_id, lesson.owner_id, lesson.kind.value, lesson.state.value, lesson.revision_epoch,
                 lesson.revision, lesson.ref.digest, lesson.duplicate_key, lesson.body_digest, evidence, merged,
-                stamp, stamp,
+                None, lesson.text_key, stamp, stamp,
             ),
         )
         for step in change.steps:
-            txn.append(
-                "lesson.step",
-                actor="system:kernel",
-                owner_id=None,
-                meta={
-                    "lesson_id": step.subject.lesson_id,
-                    "revision_epoch": step.subject.revision_epoch,
-                    "revision": step.subject.revision,
-                    "digest": step.subject.digest,
-                    "from_state": None if step.from_state is None else step.from_state.value,
-                    "to_state": step.to_state.value,
-                    "actor": step.actor.value,
-                    "reason": step.reason,
-                },
-                refs=(lesson.body_digest,),
-            )
+            _append_step(txn, step, lesson.body_digest)
 
     def tx_merge(self, tx: object, before: Lesson, merged: Lesson, *, now: datetime) -> None:
-        txn = txn_of(tx)
         if (merged.ref, merged.state, merged.owner_id) != (before.ref, before.state, before.owner_id):
             raise invalid_lesson("a merge keeps the text and the state")
+        self._replace(txn_of(tx), before, merged, now)
+
+    def tx_owned(self, tx: object, owner_id: str) -> tuple[Lesson, ...]:
+        found = self._select_all(txn_of(tx), "owner_id = ?", (owner_id,))
+        return tuple(item.lesson for item in found if item.lesson is not None)
+
+    def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
+        after, txn = change.lesson, txn_of(tx)
+        if (after.lesson_id, after.owner_id, after.kind) != (before.lesson_id, before.owner_id, before.kind):
+            raise invalid_lesson("a decision keeps the identity of the lesson")
+        if after.body_digest != before.body_digest:
+            # The text of the earlier revision stays held, so nothing is erased by narrowing.
+            txn.hold(after.body_digest, _HOLDER_KIND, after.lesson_id, RetentionClass.DURABLE, None)
+        self._replace(txn, before, after, now)
+        for step in change.steps:
+            _append_step(txn, step, after.body_digest)
+
+    def _replace(self, txn: Txn, before: Lesson, after: Lesson, now: datetime) -> None:
+        """Compare and set. A lesson revoked by the policy store may still have an older state in its row."""
         changed = self._write(
             txn,
-            "UPDATE lessons SET evidence_json = ?, merged_from_json = ?, updated_at = ?"
-            " WHERE lesson_id = ? AND digest = ? AND state = ? AND evidence_json = ? AND merged_from_json = ?",
+            "UPDATE lessons SET state = ?, revision_epoch = ?, revision = ?, digest = ?, duplicate_key = ?,"
+            " body_digest = ?, evidence_json = ?, merged_from_json = ?, replaced_by_json = ?, text_key = ?,"
+            " updated_at = ?"
+            " WHERE lesson_id = ? AND revision_epoch = ? AND revision = ? AND digest = ? AND evidence_json = ?"
+            " AND merged_from_json = ? AND (state = ? OR ?)",
             (
-                _evidence_json(merged), _merged_json(merged), utc_timestamp(now),
-                before.lesson_id, before.ref.digest, before.state.value, _evidence_json(before), _merged_json(before),
+                after.state.value, after.revision_epoch, after.revision, after.ref.digest, after.duplicate_key,
+                after.body_digest, _evidence_json(after), _merged_json(after), _replaced_json(after),
+                after.text_key, utc_timestamp(now),
+                before.lesson_id, before.revision_epoch, before.revision, before.ref.digest, _evidence_json(before),
+                _merged_json(before), before.state.value, before.state is LessonState.REVOKED,
             ),
         )
         if changed != 1:
@@ -151,15 +224,25 @@ class LessonStore(LessonStorePort):
             raise sqlite_error("cannot write the lesson", exc) from exc
 
     def _select(self, txn: Txn, where: str, params: tuple[object, ...]) -> StoredLesson | None:
+        return next(iter(self._select_all(txn, where, params, limit=1)), None)
+
+    def _select_all(
+        self, txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1
+    ) -> tuple[StoredLesson, ...]:
         try:
-            row = txn.db.execute(
-                f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT 1", params
-            ).fetchone()
+            rows = txn.db.execute(
+                f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT ?",
+                (*params, limit),
+            ).fetchall()
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read the lessons", exc) from exc
-        if row is None:
-            return None
-        lesson_id, owner_id, kind, state, epoch, revision, digest, duplicate_key, body_digest, evidence, merged = row
+        return tuple(self._decode(txn, row) for row in rows)
+
+    def _decode(self, txn: Txn, row: tuple[Any, ...]) -> StoredLesson:
+        (
+            lesson_id, owner_id, kind, state, epoch, revision, digest, duplicate_key, body_digest, evidence, merged,
+            replaced_by,
+        ) = row
         try:
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
@@ -184,8 +267,9 @@ class LessonStore(LessonStorePort):
                 content=body["content"],
                 conditions=_conditions(body["conditions"]),
                 state=LessonState(state),
-                evidence=tuple(AgentReport(item["task_id"], item["session_id"]) for item in json.loads(evidence)),
+                evidence=tuple(_evidence(item) for item in json.loads(evidence)),
                 merged_from=tuple(LessonRef(*item) for item in json.loads(merged)),
+                replaced_by=None if replaced_by is None else LessonRef(*json.loads(replaced_by)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise _corrupt(str(lesson_id)) from exc
@@ -195,6 +279,8 @@ class LessonStore(LessonStorePort):
             raise
         if lesson.ref != ref or lesson.duplicate_key != duplicate_key:
             raise _corrupt(str(lesson_id))
+        if self._policy.is_lesson_revoked(lesson.lesson_id):
+            lesson = replace(lesson, state=LessonState.REVOKED, replaced_by=None)
         return StoredLesson(ref, lesson)
 
 

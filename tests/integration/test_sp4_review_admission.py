@@ -305,12 +305,12 @@ def test_store_v14_and_policy_v11_migration_restore_fences_and_sp4_4_tables(trus
     """Bumping brain.db->v14 & policy.db->v11 migrates from v1..v13/v1..v10, enforces pairing, and seeds SP4-4 DDL."""
     from superbrain.composition.kernel_projections import kernel_store_extensions
 
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 15
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 12
-    assert KERNEL_STORE_MIGRATIONS[-1].to_version == 15
-    assert KERNEL_STORE_MIGRATIONS[-1].min_reader_version == 15
-    assert KERNEL_POLICY_MIGRATIONS[-1].to_version == 12
-    assert KERNEL_POLICY_MIGRATIONS[-1].min_reader_version == 12
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 16
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 13
+    assert KERNEL_STORE_MIGRATIONS[-1].to_version == 16
+    assert KERNEL_STORE_MIGRATIONS[-1].min_reader_version == 16
+    assert KERNEL_POLICY_MIGRATIONS[-1].to_version == 13
+    assert KERNEL_POLICY_MIGRATIONS[-1].min_reader_version == 13
 
     clock = FakeClock(_BASE_TIME)
     adapters = os_adapters(clock=clock)
@@ -336,14 +336,14 @@ def test_store_v14_and_policy_v11_migration_restore_fences_and_sp4_4_tables(trus
         rep_p = migrate_database(
             root, lease, adapters, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now()
         )
-        assert rep_p.from_version == 10 and rep_p.to_version == 12
+        assert rep_p.from_version == 10 and rep_p.to_version == 13
         rep_s = migrate_database(
             root, lease, adapters, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
         )
-        assert rep_s.from_version == 13 and rep_s.to_version == 15
+        assert rep_s.from_version == 13 and rep_s.to_version == 16
 
-    assert read_schema_info(DataRoot.at(root_path).store_db) == SchemaInfo(15, 15, store_id)
-    assert read_schema_info(DataRoot.at(root_path).policy_db) == SchemaInfo(12, 12, store_id)
+    assert read_schema_info(DataRoot.at(root_path).store_db) == SchemaInfo(16, 16, store_id)
+    assert read_schema_info(DataRoot.at(root_path).policy_db) == SchemaInfo(13, 13, store_id)
 
     # Also test migrating from v1 (initial schema) all the way to v14 / v11
     root_v1 = trusted_tmp / "mig-1-1"
@@ -358,8 +358,8 @@ def test_store_v14_and_policy_v11_migration_restore_fences_and_sp4_4_tables(trus
     with maintenance_lease(root_v1, adapters) as (r1, l1):
         migrate_database(r1, l1, adapters, target="policy", migrations=KERNEL_POLICY_MIGRATIONS, now=clock.now())
         migrate_database(r1, l1, adapters, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now())
-    assert read_schema_info(DataRoot.at(root_v1).store_db) == SchemaInfo(15, 15, v1_sid)
-    assert read_schema_info(DataRoot.at(root_v1).policy_db) == SchemaInfo(12, 12, v1_sid)
+    assert read_schema_info(DataRoot.at(root_v1).store_db) == SchemaInfo(16, 16, v1_sid)
+    assert read_schema_info(DataRoot.at(root_v1).policy_db) == SchemaInfo(13, 13, v1_sid)
 
     # Version fences: pre-v14 / pre-v11 binaries must refuse opening or restoring v14 / v11
     with pytest.raises(BrainError) as exc_s:
@@ -447,7 +447,7 @@ def test_store_v14_and_policy_v11_migration_restore_fences_and_sp4_4_tables(trus
         )
 
     doc = read_doctor_snapshot(root_path, adapters)
-    assert doc.schema.store_version == 15 and doc.schema.policy_version == 12
+    assert doc.schema.store_version == 16 and doc.schema.policy_version == 13
 
 
 def test_auto_manual_share_task_slot_and_reservation(trusted_tmp: Path) -> None:
@@ -2136,7 +2136,7 @@ def test_f6_v13_to_v14_migration_preserves_restore_epoch(trusted_tmp: Path) -> N
         mig_s = migrate_database(
             root, lease, os_, target="store", migrations=KERNEL_STORE_MIGRATIONS, now=clock.now()
         )
-        assert mig_p.to_version == 12 and mig_s.to_version == 15
+        assert mig_p.to_version == 13 and mig_s.to_version == 16
 
     rt_v14 = reopen_kernel_job_runtime(root_path, store_id, os_)
     try:

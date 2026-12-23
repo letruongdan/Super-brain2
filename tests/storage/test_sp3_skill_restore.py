@@ -198,8 +198,8 @@ def _enroll_ssh_signer(policy: PolicyStore, *, owner_id: str) -> str:
 
 
 def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path) -> None:
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 15
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 12
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 16
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 13
     assert "restoring.store.after_pin_loss_stage" in KNOWN_CRASHPOINTS
 
     clock = FakeClock(dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC))
@@ -229,7 +229,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_POLICY_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_pol.from_version == 8 and rep_pol.to_version == 12
+        assert rep_pol.from_version == 8 and rep_pol.to_version == 13
 
         pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
         create_policy_backup(pol, adapters, clock.now())
@@ -243,7 +243,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_STORE_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_store.from_version == 11 and rep_store.to_version == 15
+        assert rep_store.from_version == 11 and rep_store.to_version == 16
 
     # Pre-v13 / pre-v10 binaries (both (11, 8) and (12, 9)) cannot admit the upgraded pair.
     for old_s, old_p in ((11, 10), (12, 10)):
@@ -1509,7 +1509,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                     _ex_snap(overlong_conn, expected_store_id=store_id, epoch_root=rt_dr.root)
                 assert exc_over_sv.value.code is ErrorCode.IDENTITY_MISMATCH, repr(bad_sv[:32])
         finally:
-            overlong_conn.execute("UPDATE meta SET value = '15' WHERE key = 'schema_version'")
+            overlong_conn.execute("UPDATE meta SET value = '16' WHERE key = 'schema_version'")
             overlong_conn.close()
 
         # C1: Concurrent uncommitted writer holding write lock on brain.db -> immediate REVISION_CONFLICT
@@ -2460,7 +2460,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         from superbrain.storage.workspaces import KernelWorkspaceStore as _KWS
 
         kws_lin = _KWS(rt_lin.store, rt_lin.policy)
-        assert rt_lin.store.schema_version == 15 and rt_lin.policy.schema_version == 12
+        assert rt_lin.store.schema_version == 16 and rt_lin.policy.schema_version == 13
         lin_set, _ = kws_lin.transact(lambda tx: tx.read_task_lineage("t-lin-bd"))
         assert len(lin_set) == 1
         assert rt_lin.store.rebuild_projections() is not None
@@ -2499,10 +2499,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     finally:
         rt_cf_13.close()
     with _closing_sb(sqlite3.connect(str(cur_fence_14_10 / "store" / "brain.db"))) as _c14:
-        _c14.execute("UPDATE meta SET value='16' WHERE key IN ('schema_version','min_reader_version')")
+        _c14.execute("UPDATE meta SET value='17' WHERE key IN ('schema_version','min_reader_version')")
         _c14.commit()
     with _closing_sb(sqlite3.connect(str(cur_fence_13_11 / "policy" / "policy.db"))) as _c11:
-        _c11.execute("UPDATE meta SET value='13' WHERE key IN ('schema_version','min_reader_version')")
+        _c11.execute("UPDATE meta SET value='14' WHERE key IN ('schema_version','min_reader_version')")
         _c11.commit()
 
     def _full_dir_snap(d: Path) -> list[tuple[str, str | _UnreadableTarget]]:
@@ -2529,7 +2529,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
 
     class _FakePol10:
         store_id = lin_sid
-        schema_version = 12
+        schema_version = 13
 
     dr11 = _HeadDR.at(cur_fence_13_11)
     with _head_aw(dr11, adapters) as l11:
@@ -2574,41 +2574,41 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         _cw13.commit()
     with closing(sqlite3.connect(str(dr_w14 / "store" / "brain.db"))) as _cw14:
         _cw14.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
-        _cw14.execute("UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')")
+        _cw14.execute("UPDATE meta SET value = '17' WHERE key IN ('schema_version', 'min_reader_version')")
         _cw14.commit()
     with closing(sqlite3.connect(str(dr_s14_r13_same / "store" / "brain.db"))) as _cs14r13:
-        _cs14r13.execute("UPDATE meta SET value = '16' WHERE key = 'schema_version'")
-        _cs14r13.execute("UPDATE meta SET value = '15' WHERE key = 'min_reader_version'")
+        _cs14r13.execute("UPDATE meta SET value = '17' WHERE key = 'schema_version'")
+        _cs14r13.execute("UPDATE meta SET value = '16' WHERE key = 'min_reader_version'")
         _cs14r13.commit()
     with closing(sqlite3.connect(str(dr_s14_r13_other / "store" / "brain.db"))) as _cs14r13o:
         _cs14r13o.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
-        _cs14r13o.execute("UPDATE meta SET value = '16' WHERE key = 'schema_version'")
-        _cs14r13o.execute("UPDATE meta SET value = '15' WHERE key = 'min_reader_version'")
+        _cs14r13o.execute("UPDATE meta SET value = '17' WHERE key = 'schema_version'")
+        _cs14r13o.execute("UPDATE meta SET value = '16' WHERE key = 'min_reader_version'")
         _cs14r13o.commit()
     with closing(sqlite3.connect(str(dr_s14_r14_same / "store" / "brain.db"))) as _cs14r14:
-        _cs14r14.execute("UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')")
+        _cs14r14.execute("UPDATE meta SET value = '17' WHERE key IN ('schema_version', 'min_reader_version')")
         _cs14r14.commit()
     with closing(sqlite3.connect(str(dr_s13_r14_inc / "store" / "brain.db"))) as _cs13r14:
-        _cs13r14.execute("UPDATE meta SET value = '15' WHERE key = 'schema_version'")
-        _cs13r14.execute("UPDATE meta SET value = '16' WHERE key = 'min_reader_version'")
+        _cs13r14.execute("UPDATE meta SET value = '16' WHERE key = 'schema_version'")
+        _cs13r14.execute("UPDATE meta SET value = '17' WHERE key = 'min_reader_version'")
         _cs13r14.commit()
     # Verify symmetric UNSUPPORTED_VERSION before store_id across BOTH check_store_restore_fences and
-    # check_policy_restore_fences (including separated schema=16/reader=15 vs schema=16/reader=16),
+    # check_policy_restore_fences (including separated schema=17/reader=16 vs schema=17/reader=17),
     # plus inconsistent min_reader > schema_version -> INTEGRITY_FAILURE and target=13/10 reader fences.
     for _sym_dir in (dr_s14_r13_same, dr_s14_r13_other, dr_s14_r14_same, dr_w14):
         _sym_dr = _HeadDR.at(_sym_dir)
         with pytest.raises(BrainError) as _ex_sf:
-            _check_st_f(_sym_dr, sb_v13, store_id=lin_sid, policy_schema=12, target=15)
+            _check_st_f(_sym_dr, sb_v13, store_id=lin_sid, policy_schema=13, target=16)
         assert _ex_sf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_sf.value.code)
         with pytest.raises(BrainError) as _ex_pf:
-            _check_pol_dr(_sym_dr, store_id=lin_sid, target=12, allow_corrupt_live=False)
+            _check_pol_dr(_sym_dr, store_id=lin_sid, target=13, allow_corrupt_live=False)
         assert _ex_pf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_pf.value.code)
-    # Inconsistent meta (schema=15 < min_reader=16): _meta raises INTEGRITY_FAILURE;
+    # Inconsistent meta (schema=16 < min_reader=17): _meta raises INTEGRITY_FAILURE;
     # check_store_restore_fences(target>=3) tolerates corrupt target brain.db while
     # check_policy_restore_fences(allow_corrupt_live=False) rejects with INTEGRITY_FAILURE.
-    _check_st_f(_HeadDR.at(dr_s13_r14_inc), sb_v13, store_id=lin_sid, policy_schema=12, target=15)
+    _check_st_f(_HeadDR.at(dr_s13_r14_inc), sb_v13, store_id=lin_sid, policy_schema=13, target=16)
     with pytest.raises(BrainError) as _ex_inc_pol:
-        _check_pol_dr(_HeadDR.at(dr_s13_r14_inc), store_id=lin_sid, target=12, allow_corrupt_live=False)
+        _check_pol_dr(_HeadDR.at(dr_s13_r14_inc), store_id=lin_sid, target=13, allow_corrupt_live=False)
     assert _ex_inc_pol.value.code is ErrorCode.INTEGRITY_FAILURE
     with pytest.raises(BrainError) as _ex_t12:
         _check_st_f(_HeadDR.at(dr_ok_miss_pol), sb_v13, store_id=lin_sid, policy_schema=10, target=13)
@@ -2636,7 +2636,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     ):
         dr_neg = _HeadDR.at(dr_neg_dir)
         with pytest.raises(BrainError) as exc_dr_n:
-            _check_pol_dr(dr_neg, store_id=lin_sid, target=12, allow_corrupt_live=True)
+            _check_pol_dr(dr_neg, store_id=lin_sid, target=13, allow_corrupt_live=True)
         assert exc_dr_n.value.code is exp_err, (dr_neg_dir.name, exc_dr_n.value.code)
         with _head_aw(dr_neg, adapters) as l_dr_n:
             with pytest.raises(BrainError) as exc_dr_rp:
@@ -2684,7 +2684,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             for p_rm in (dr_pos_dir / "policy").glob("policy.db*"):
                 p_rm.unlink()
         dr_pos = _HeadDR.at(dr_pos_dir)
-        gen_p, pub_p = _check_pol_dr(dr_pos, store_id=lin_sid, target=12, allow_corrupt_live=True)
+        gen_p, pub_p = _check_pol_dr(dr_pos, store_id=lin_sid, target=13, allow_corrupt_live=True)
         assert gen_p == 0 and pub_p is exp_pub, (dr_pos_dir.name, gen_p, pub_p, exp_pub)
         with _head_aw(dr_pos, adapters) as l_dr_p:
             rep_p = _head_rp(
@@ -2730,7 +2730,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     for op_lbl, op_sql_target, op_sql, op_params, op_err in (
         (
             "store-v16", "store",
-            "UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            "UPDATE meta SET value = '17' WHERE key IN ('schema_version', 'min_reader_version')", (),
             ErrorCode.UNSUPPORTED_VERSION,
         ),
         (
@@ -2740,7 +2740,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         ),
         (
             "policy-v13", "policy",
-            "UPDATE meta SET value = '13' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            "UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')", (),
             ErrorCode.UNSUPPORTED_VERSION,
         ),
     ):
@@ -2795,7 +2795,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         for mut_lbl, mut_rel, mut_sql, mut_args, mut_err in (
             (
                 "store-v16", Path("store") / "brain.db",
-                "UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                "UPDATE meta SET value = '17' WHERE key IN ('schema_version', 'min_reader_version')", (),
                 ErrorCode.UNSUPPORTED_VERSION,
             ),
             (
@@ -2805,7 +2805,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             ),
             (
                 "policy-v13", Path("policy") / "policy.db",
-                "UPDATE meta SET value = '13' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                "UPDATE meta SET value = '14' WHERE key IN ('schema_version', 'min_reader_version')", (),
                 ErrorCode.UNSUPPORTED_VERSION,
             ),
         ):
@@ -3366,14 +3366,14 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     report = migrate_offline(cfg, adapters)
     assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
-        "migrated", 11, 15
+        "migrated", 11, 16
     )
     assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
-        "migrated", 8, 12
+        "migrated", 8, 13
     )
-    assert read_schema_info(root.store_db) == SchemaInfo(15, 15, cfg.expected_store_id)
-    assert read_schema_info(root.policy_db) == SchemaInfo(12, 12, cfg.expected_store_id)
-    assert read_restore_epoch(root, schema_version=15, os_=adapters) == restore_epoch
+    assert read_schema_info(root.store_db) == SchemaInfo(16, 16, cfg.expected_store_id)
+    assert read_schema_info(root.policy_db) == SchemaInfo(13, 13, cfg.expected_store_id)
+    assert read_restore_epoch(root, schema_version=16, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     with closing(sqlite3.connect(root.store_db)) as sdb:
@@ -3412,9 +3412,9 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     no_op = migrate_offline(cfg, adapters)
     assert no_op.noop
-    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (15, 12)
+    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (16, 13)
     assert set(root.backups_dir.iterdir()) == backups
-    assert read_restore_epoch(root, schema_version=15, os_=adapters) == restore_epoch
+    assert read_restore_epoch(root, schema_version=16, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     admitted = admit_existing_pair(cfg.data_root, cfg.expected_store_id, adapters, purpose="serve")
@@ -3436,7 +3436,7 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
             rep = migrate_database(
                 m_adm.root, m_adm.lease, adapters, target=new_target, migrations=migs, now=adapters.clock.now()
             )
-            assert rep.to_version == (15 if new_target == "store" else 12)
+            assert rep.to_version == (16 if new_target == "store" else 13)
             assert read_schema_info(tgt_db) == SchemaInfo(rep.to_version, rep.to_version, m_cfg.expected_store_id)
         finally:
             m_adm.release()
@@ -3804,7 +3804,7 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
             )
     assert _cur_tree(cur_m13_9) == m13_9_before
     assert _cur_tree(cur_m12_10) == m12_10_before
-    assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(15, 15, cur_sid)
+    assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(16, 16, cur_sid)
 
     # 2) Build exact Round-1 (12, 9) DB pair lacking source_revision_epoch, context_budget_tokens & grant_action
     r1_root = trusted_tmp / "r1-v12-root"
@@ -4033,10 +4033,10 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     r1_cert.write_bytes(b"c")
     r1_key.write_bytes(b"k")
     mig_r1 = migrate_offline(DaemonConfig(1, r1_root, r1_sid, r1_cert, r1_key), adapters)
-    assert (mig_r1.store_report.from_version, mig_r1.store_report.to_version) == (12, 15)
-    assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 12)
-    assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(15, 15, r1_sid)
-    assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(12, 12, r1_sid)
+    assert (mig_r1.store_report.from_version, mig_r1.store_report.to_version) == (12, 16)
+    assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 13)
+    assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(16, 16, r1_sid)
+    assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(13, 13, r1_sid)
     r1_up_probe = trusted_tmp / "r1-up-04e-probe"
     shutil.copytree(r1_root, r1_up_probe)
 
@@ -4330,6 +4330,6 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     assert rt_13_9_res.returncode == 0 and "OK:04e-r1-m13-9-rt" in rt_13_9_res.stdout, (
         rt_13_9_res.stderr + rt_13_9_res.stdout
     )
-    assert read_schema_info(r1_m13_9 / "store" / "brain.db") == SchemaInfo(15, 15, r1_sid)
+    assert read_schema_info(r1_m13_9 / "store" / "brain.db") == SchemaInfo(16, 16, r1_sid)
     assert read_schema_info(r1_m13_9 / "policy" / "policy.db") == SchemaInfo(9, 9, r1_sid)
     _ = json, canonical_json

@@ -369,8 +369,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Provisional: tests/integration/test_incident_log.py (23 cases) and tests/architecture/
 # test_failures_leave_a_record.py (32 cases), both added 2026-12-23, carry whole-process Linux times, doubled;
 # to be remeasured on Windows.
-# Provisional: tests/integration/test_lesson_store.py (added 2026-12-23, 48 cases) is an estimate until it
-# is measured on Windows.
+# Provisional: tests/integration/test_lesson_store.py and test_lesson_approvals.py (added 2026-12-23) are
+# estimates until they are measured on Windows.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -527,7 +527,8 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_kernel_transport.py": (11300, 12, 1300, 1),
     "tests/integration/test_layer2_invalidation.py": (4900, 10, 0, 0),
     "tests/integration/test_layer2_runtime_intents_applied.py": (7300, 4, 0, 0),
-    "tests/integration/test_lesson_store.py": (13000, 48, 0, 0),
+    "tests/integration/test_lesson_approvals.py": (40000, 90, 0, 0),
+    "tests/integration/test_lesson_store.py": (17000, 62, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
     "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),
     "tests/integration/test_sp2_5_production_wiring.py": (44700, 9, 68400, 4),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -361,6 +362,7 @@ class DoctorStorageStats:
     ledger_projection_match: bool | None = None
     ledger_projection_detail: str = "not checked"
     unapplied_policy_intents: int | None = None
+    lessons_by_state: Mapping[str, int] | None = None
     disk_free_bytes: int | None = None
     disk_warn_free_bytes: int = DISK_WARN_FREE_BYTES
     disk_fail_free_bytes: int = DISK_FAIL_FREE_BYTES
