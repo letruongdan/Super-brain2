@@ -563,7 +563,8 @@ def test_losses_add_up_and_counting_them_may_be_re_entered() -> None:
 @pytest.mark.skipif(os.name == "nt", reason="needs a non-blocking pipe")
 def test_a_console_that_refuses_a_write_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
     reader, writer = os.pipe()
-    os.set_blocking(writer, False)
+    if sys.platform != "win32":  # always true here; mypy for Windows 3.11 does not know os.set_blocking
+        os.set_blocking(writer, False)
     with os.fdopen(reader, "rb"), os.fdopen(writer, "w") as stream:
         monkeypatch.setattr(sys, "stderr", stream)
         with pytest.raises(BlockingIOError):

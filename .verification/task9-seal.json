@@ -169,7 +169,7 @@
     "tests/integration/test_i4_rereview_remediation.py": "sha256:0b908182cdd65905cf9d0fb12468f0322143eb3949936c0a3eca0302eaa81ea7",
     "tests/integration/test_i4_review_remediation.py": "sha256:c59a0733325515e2ccbcc3d7deef08c0842747222a6bb501dc7dd40f08586d12",
     "tests/integration/test_i4_vanished_entry_walk.py": "sha256:a2c0929bd9611caeaf12f694a4e7972852ffba49af063aa62ea0396f051b23c1",
-    "tests/integration/test_incident_log.py": "sha256:60a15277d531e285a54f86c186dadd29532092255d5320f8e87ecee8689486e1",
+    "tests/integration/test_incident_log.py": "sha256:1e244ab7732105d0c7d0bfd50aeec8e10077524b557a19ce58c63fbaf07c1bd0",
     "tests/integration/test_kernel_cli.py": "sha256:b1c0aa889625ac005a922c6dd1364b5b13829767ddbb7433ce53eb9a2c1259aa",
     "tests/integration/test_kernel_crash_recovery.py": "sha256:ac18d511afa9302d70ceebf6ba4e4b4b0d4cbf64e9ff51f2d81e1254fbf1c8f0",
     "tests/integration/test_kernel_daemon.py": "sha256:3a2efb7578046e925bb10b0fbdc6359a8e329b642ea6314abe78015a34edcc58",
