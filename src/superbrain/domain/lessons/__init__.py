@@ -1,0 +1,45 @@
+"""Lifecycle of standalone lessons (spec 8.1-8.5)."""
+
+from superbrain.domain.lessons.conditions import conditions_may_overlap
+from superbrain.domain.lessons.lifecycle import (
+    ALLOWED_TRANSITIONS,
+    TERMINAL_STATES,
+    ReviewResult,
+    VerifyResult,
+    absorb_duplicate,
+    add_evidence,
+    clear_overlap,
+    declare_conflict,
+    narrow,
+    propose,
+    reopen,
+    review,
+    revoke_by_owner,
+    revoke_by_policy,
+    supersede,
+    suspend,
+    verification_basis,
+    verify,
+)
+
+__all__ = [
+    "ALLOWED_TRANSITIONS",
+    "TERMINAL_STATES",
+    "ReviewResult",
+    "VerifyResult",
+    "absorb_duplicate",
+    "add_evidence",
+    "clear_overlap",
+    "conditions_may_overlap",
+    "declare_conflict",
+    "narrow",
+    "propose",
+    "reopen",
+    "review",
+    "revoke_by_owner",
+    "revoke_by_policy",
+    "supersede",
+    "suspend",
+    "verification_basis",
+    "verify",
+]

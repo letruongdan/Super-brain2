@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 20 | 0 |
+| F. Sản phẩm và quyết định còn mở | 21 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **51** | **21** |
+| **Tổng** | **52** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -135,6 +135,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F19 | Cao | Bộ lọc riêng tư che phần lớn đường dẫn tuyệt đối, một phần đường dẫn test trong lệnh, và mã lần gọi (`tool_use_id`). Dưới `D:\ensemble-agents\Super-brain2`, cả 705 file Python của repo (đo ở `0191b60d`) đều bị che, nên kho không cho biết lượt sửa nằm ở đâu, hay một kết quả thuộc lần gọi nào. | Chủ dự án chọn trước bước 4 của SP5: chấp nhận cặp không rõ vị trí sửa, hoặc cho hook ghi vị trí | [ghi chú SP5 bước 1](reviews/2026-12-23-sp5-step1-command-capture-note.md) |
 | [ ] | F20 | Vừa | Khi hook quá hạn giờ và ghi khoảng trống dự phòng, `event_id` do host gửi được chép nguyên. Nếu mã đó chứa mã phiên thô thì mã phiên vào kho hàng đợi. Claude Code không gửi `event_id`. Có từ trước SP5. | Sửa cùng F18 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 | [ ] | F21 | Cao | Nhận cặp đỏ → xanh từ kho. Bản thử nằm ở commit `0191b60d`; hoãn vì chưa có mã nào dùng và kho thiếu dữ liệu để chắc chắn. | Bước 4 của SP5, sau khi quyết F15, F17, F19. Đọc U03 tới U08 trước khi viết lại | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
+| [ ] | F22 | Cao | Code vòng đời bài học (`domain/lessons`) chỉ là quy tắc thuần, tin vào dữ liệu nơi gọi đưa vào. Nơi gọi phải: đưa đủ mọi bài học `active` của chủ và ghi kết quả trong cùng giao dịch đã đọc; tìm bài y hệt trước khi thêm bài mới; giữ lineage của cả hai bản khi gộp; ghi thu hồi vào policy store; đưa loại quyết định và ref đầy đủ (kèm `revision_epoch`) vào thông điệp được ký; tự kết luận lệnh đơn, khoảng trống và host đã xác minh. | Bước 3 (kho) và bước 4 (lệnh duyệt, tìm cặp) của SP5 | đặc tả 8.2, 8.3, 8.5 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
