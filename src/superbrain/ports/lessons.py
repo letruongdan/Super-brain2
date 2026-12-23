@@ -339,6 +339,15 @@ class Lesson:
         """Equal exactly for the lessons that merge automatically: same claim and same conditions."""
         return _digest("lesson_duplicate", self.claim_key, self.conditions.to_dict())
 
+    @property
+    def body(self) -> bytes:
+        """The text and conditions of this revision, as storage keeps them."""
+        return canonical_json({"title": self.title, "content": self.content, "conditions": self.conditions.to_dict()})
+
+    @property
+    def body_digest(self) -> str:
+        return digest_bytes(self.body)
+
 
 def _digest(*parts: JsonValue) -> str:
     return digest_bytes(canonical_json(list(parts)))

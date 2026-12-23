@@ -459,32 +459,26 @@ def _store_v8(db: sqlite3.Connection) -> None:
 
 def _policy_v6(db: sqlite3.Connection) -> None:
     """Policy store v6 capability fence paired with store v9 for cross-store restore protection."""
-    _ = db
 
 
 def _store_v9(db: sqlite3.Connection) -> None:
     """Main store v9 capability fence for DACL-bound rollback journals (``journal.*`` v2)."""
-    _ = db
 
 
 def _policy_v7(db: sqlite3.Connection) -> None:
     """Policy store v7 capability fence paired with store v10 for cross-store restore protection."""
-    _ = db
 
 
 def _store_v10(db: sqlite3.Connection) -> None:
     """Main store v10 capability fence for ``base_acl``-persisted rollback journals (``journal.*`` v3)."""
-    _ = db
 
 
 def _policy_v8(db: sqlite3.Connection) -> None:
     """Policy store v8 capability fence paired with store v11 for cross-store restore protection."""
-    _ = db
 
 
 def _store_v11(db: sqlite3.Connection) -> None:
     """Main store v11 capability fence for explicit ``hold_required`` rollback journals (``journal.*`` v4)."""
-    _ = db
 
 
 POLICY_V9_TABLES: frozenset[str] = frozenset(
@@ -510,6 +504,10 @@ def _policy_v11(db: sqlite3.Connection) -> None:
     apply_policy_v11(db)
 
 
+def _policy_v12(db: sqlite3.Connection) -> None:
+    """Policy store v12 capability fence paired with store v15 for cross-store restore protection."""
+
+
 def _store_v12(db: sqlite3.Connection) -> None:
     from superbrain.storage._skill_schema import apply_skill_store_v12
 
@@ -528,6 +526,12 @@ def _store_v14(db: sqlite3.Connection) -> None:
     apply_store_v14(db)
 
 
+def _store_v15(db: sqlite3.Connection) -> None:
+    from superbrain.storage._lesson_schema import apply_lesson_store_v15
+
+    apply_lesson_store_v15(db)
+
+
 POLICY_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_policy_v2)
 POLICY_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_policy_v3)
 POLICY_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_policy_v4)
@@ -538,6 +542,7 @@ POLICY_V8_MIGRATION = Migration(to_version=8, min_reader_version=8, apply=_polic
 POLICY_V9_MIGRATION = Migration(to_version=9, min_reader_version=9, apply=_policy_v9)
 POLICY_V10_MIGRATION = Migration(to_version=10, min_reader_version=10, apply=_policy_v10)
 POLICY_V11_MIGRATION = Migration(to_version=11, min_reader_version=11, apply=_policy_v11)
+POLICY_V12_MIGRATION = Migration(to_version=12, min_reader_version=12, apply=_policy_v12)
 STORE_V2_MIGRATION = Migration(to_version=2, min_reader_version=2, apply=_store_v2)
 STORE_V3_MIGRATION = Migration(to_version=3, min_reader_version=3, apply=_store_v3)
 STORE_V4_MIGRATION = Migration(to_version=4, min_reader_version=4, apply=_store_v4)
@@ -558,6 +563,7 @@ STORE_V12_MIGRATION = Migration(to_version=12, min_reader_version=12, apply=_sto
 # Store v13: v12 lineage repair, deliveries budget col, sections_json & immutable outcome checkout_id (_skill_schema).
 STORE_V13_MIGRATION = Migration(to_version=13, min_reader_version=13, apply=_store_v13)
 STORE_V14_MIGRATION = Migration(to_version=14, min_reader_version=14, apply=_store_v14)
+STORE_V15_MIGRATION = Migration(to_version=15, min_reader_version=15, apply=_store_v15)
 
 KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     *POLICY_MIGRATIONS,
@@ -571,6 +577,7 @@ KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     POLICY_V9_MIGRATION,
     POLICY_V10_MIGRATION,
     POLICY_V11_MIGRATION,
+    POLICY_V12_MIGRATION,
 )
 KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     *STORE_MIGRATIONS,
@@ -587,4 +594,5 @@ KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     STORE_V12_MIGRATION,
     STORE_V13_MIGRATION,
     STORE_V14_MIGRATION,
+    STORE_V15_MIGRATION,
 )

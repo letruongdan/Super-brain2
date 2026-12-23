@@ -957,7 +957,7 @@ def test_doctor_schema_newer_fails_without_query_or_write(trusted_tmp: Path) -> 
     store_db2 = DataRoot.at(root_s2).store_db
     conn2 = sqlite3.connect(store_db2)
     try:
-        conn2.execute("UPDATE meta SET value = '15' WHERE key = 'schema_version'")
+        conn2.execute("UPDATE meta SET value = '16' WHERE key = 'schema_version'")
         conn2.execute("UPDATE meta SET value = '5' WHERE key = 'min_reader_version'")
         conn2.commit()
         conn2.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -977,7 +977,7 @@ def test_doctor_schema_newer_fails_without_query_or_write(trusted_tmp: Path) -> 
     policy_db2 = DataRoot.at(root_p2).policy_db
     pconn2 = sqlite3.connect(policy_db2)
     try:
-        pconn2.execute("UPDATE meta SET value = '12' WHERE key = 'schema_version'")
+        pconn2.execute("UPDATE meta SET value = '13' WHERE key = 'schema_version'")
         pconn2.execute("UPDATE meta SET value = '4' WHERE key = 'min_reader_version'")
         pconn2.commit()
         pconn2.execute("PRAGMA wal_checkpoint(TRUNCATE)")

@@ -132,7 +132,7 @@ def check_store_restore_fences(
             else next(
                 (
                     s
-                    for p, s in ((11, 14), (10, 13), (9, 12), (8, 11), (7, 10), (6, 9))
+                    for p, s in ((12, 15), (11, 14), (10, 13), (9, 12), (8, 11), (7, 10), (6, 9))
                     if target < s and policy_schema >= p
                 ),
                 None,
@@ -468,7 +468,7 @@ def _check_live_store_fence(
             else next(
                 (
                     p
-                    for s, p in ((14, 11), (13, 10), (12, 9), (11, 8), (10, 7), (9, 6))
+                    for s, p in ((15, 12), (14, 11), (13, 10), (12, 9), (11, 8), (10, 7), (9, 6))
                     if target < p and max_sv >= s
                 ),
                 None,
