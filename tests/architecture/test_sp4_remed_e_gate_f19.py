@@ -366,7 +366,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # median of an earlier, larger version, to be remeasured.
 # Exception: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is measured the same way (2 039 ms with 148
 # cases; 171 cases now, the added ones only check values).
-# Provisional: tests/integration/test_lesson_store.py (added 2026-12-23, 46 cases) is an estimate until it
+# Provisional: tests/integration/test_lesson_store.py (added 2026-12-23, 48 cases) is an estimate until it
 # is measured on Windows.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
@@ -522,7 +522,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_kernel_transport.py": (11300, 12, 1300, 1),
     "tests/integration/test_layer2_invalidation.py": (4900, 10, 0, 0),
     "tests/integration/test_layer2_runtime_intents_applied.py": (7300, 4, 0, 0),
-    "tests/integration/test_lesson_store.py": (13000, 46, 0, 0),
+    "tests/integration/test_lesson_store.py": (13000, 48, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
     "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),
     "tests/integration/test_sp2_5_production_wiring.py": (44700, 9, 68400, 4),
@@ -626,7 +626,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/storage/test_remediation_i2_t5.py": (10800, 7, 0, 0),
     "tests/storage/test_remediation_i2_t5_residual.py": (1500, 3, 0, 0),
     "tests/storage/test_restore.py": (21200, 24, 0, 0),
-    "tests/storage/test_restore_epoch_and_expiry.py": (6500, 13, 0, 0),
+    "tests/storage/test_restore_epoch_and_expiry.py": (6500, 14, 0, 0),
     "tests/storage/test_retention.py": (1700, 19, 0, 0),
     "tests/storage/test_runtime.py": (19200, 21, 0, 0),
     "tests/storage/test_schema.py": (2200, 45, 0, 0),
