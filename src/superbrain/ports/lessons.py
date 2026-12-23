@@ -27,8 +27,8 @@ MAX_LESSON_TITLE_CHARS = 256
 MAX_LESSON_CONTENT_BYTES = 65_536
 MAX_CONDITION_VALUES = 64
 MAX_CONDITION_CHARS = 256
-_BAD_TOOL_NAME_RE = re.compile(r"@?[^@]*[=<>]")
-"""``python==3.11`` would read as a tool of its own; a version goes after ``@``."""
+_BAD_TOOL_NAME_RE = re.compile(r"@?[^@]*(?:[=<>]| v?[0-9])")
+"""``python==3.11`` or ``python 3.11`` would read as a tool of its own; a version goes after ``@``."""
 
 
 def invalid_lesson(message: str = "invalid input") -> BrainError:
@@ -122,8 +122,9 @@ def _condition_values(values: object) -> tuple[str, ...]:
         raise invalid_lesson()
     normalized: set[str] = set()
     for value in values:
-        text = _collapse_spaces(unicodedata.normalize("NFKC", check_utf8_strict(value)).casefold())
-        if len(text) > MAX_CONDITION_CHARS or "*" in text.split("@"):
+        visible = "".join(char for char in check_utf8_strict(value) if unicodedata.category(char) != "Cf")
+        text = _collapse_spaces(unicodedata.normalize("NFKC", visible).casefold())
+        if not text or len(text) > MAX_CONDITION_CHARS or "*" in text.split("@"):
             raise invalid_lesson()
         normalized.add(text)
     return tuple(sorted(normalized))

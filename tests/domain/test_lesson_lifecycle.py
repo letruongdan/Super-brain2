@@ -355,6 +355,8 @@ def test_same_evidence_is_kept_once_and_a_changed_copy_is_refused() -> None:
         ({"os_families": (OsFamily.WINDOWS,)}, {"os_families": (OsFamily.LINUX,)}, False),
         ({"os_families": (OsFamily.WINDOWS, OsFamily.MACOS)}, {"os_families": (OsFamily.MACOS,)}, True),
         ({"topics": ("Locking",)}, {"topics": (" locking ",)}, True),
+        ({"topics": ("lock\u200bing",)}, {"topics": ("locking\u2060",)}, True),
+        ({"tools": ("py\u00adthon@3.11",)}, {"tools": ("python@\ufeff3.11",)}, True),
         ({"topics": ("locking",)}, {"topics": ("fonts",)}, False),
         ({"tools": ("pytest",)}, {"tools": ("ruff",)}, False),
         ({"tools": ("python@3.11",)}, {"tools": ("Python",)}, True),
@@ -378,13 +380,13 @@ def test_conditions_overlap_unless_a_known_dimension_differs(
 
 
 @pytest.mark.parametrize("field", ["tools", "topics", "other"])
-@pytest.mark.parametrize("value", ["", "  ", "*", "x" * 257, "a\x00b", "\ud800", 3])
+@pytest.mark.parametrize("value", ["", "  ", "\u200b", "*", "x" * 257, "a\x00b", "\ud800", 3])
 def test_meaningless_condition_values_are_refused(field: str, value: object) -> None:
     _refused(lambda: LessonConditions(**{field: (value,)}))  # type: ignore[arg-type]
 
 
 def test_other_malformed_conditions_are_refused() -> None:
-    for tool in ("python@", "python==3.11", "python>=3", "@scope/pkg<2"):
+    for tool in ("python@", "python==3.11", "python>=3", "@scope/pkg<2", "python 3.11", "python v3"):
         _refused(lambda tool=tool: LessonConditions(tools=(tool,)))  # type: ignore[misc]
     _refused(lambda: LessonConditions(repo_id="not an id"))
     _refused(lambda: LessonConditions(topics="locking"))  # type: ignore[arg-type]

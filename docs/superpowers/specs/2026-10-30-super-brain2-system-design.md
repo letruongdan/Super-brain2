@@ -730,7 +730,7 @@ Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt
 
    Chỉ bài học sửa lỗi có đường proof này. Bài học `world` và chiến lược thành công chưa tự xác minh được trong SP5; chúng cần người dùng xác nhận (chủ dự án chọn ngày 2026-12-23).
 
-   Proof chỉ được tính khi host đã xác minh, không có khoảng trống capture ở giữa, lệnh là một lệnh đơn và lần thất bại có mã thoát 1. Nếu bài học nêu repo hoặc hệ điều hành thì proof phải được quan sát đúng ở đó. Bài học không nêu thì vẫn được xác minh; proof ghi lại nơi đã quan sát.
+   Proof chỉ được tính khi host đã xác minh, không có khoảng trống capture ở giữa, lệnh là một lệnh đơn và lần thất bại có mã thoát 1. Nếu bài học nêu repo hoặc hệ điều hành thì proof phải được quan sát đúng ở đó. Bài học không nêu thì vẫn được xác minh; proof ghi lại nơi đã quan sát. Proof không nói gì về công cụ, chủ đề hay điều kiện viết tự do; các mục đó vẫn là lời agent khai.
 2. **ApprovalReceipt `user_confirmed`** cho đúng revision bài học.
    - Dùng cho `claim_type=preference`.
    - Với `claim_type=technical` thì chỉ xác nhận người dùng đồng ý, không ghi là "đã đo hiệu quả".

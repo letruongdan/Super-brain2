@@ -364,8 +364,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (2 849 ms, 547 cases).
 # Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
 # median of an earlier, larger version, to be remeasured.
-# Provisional: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is a Linux figure rounded up (whole process
-# under 1 000 ms, 148 cases), to be remeasured on Windows.
+# Exception: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is measured the same way (2 039 ms with 148
+# cases; 153 cases now, the added ones only check values).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -465,7 +465,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
-    "tests/domain/test_lesson_lifecycle.py": (1000, 148, 0, 0),
+    "tests/domain/test_lesson_lifecycle.py": (2039, 153, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
