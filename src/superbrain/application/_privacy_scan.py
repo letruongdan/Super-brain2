@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from superbrain.application._privacy_commands import redact_command_secrets
 from superbrain.application._privacy_rules import (
     _AUTH_HEADER,
     _AUTH_SCHEME,
@@ -91,11 +90,6 @@ class _TextScans:
 
     def _sub(self, pattern: re.Pattern[str], repl: str | Callable[[re.Match[str]], str], text: str) -> str:
         new, count = pattern.subn(repl, text)
-        self.redacted += count
-        return new
-
-    def _commands(self, text: str, lowered: str | None) -> str:
-        new, count = redact_command_secrets(text, lowered)
         self.redacted += count
         return new
 
@@ -320,12 +314,6 @@ class _TextScans:
             text = new
             if not reusable or len(new) < (len(lowered) >> 1):
                 lowered = new.lower()
-        new = self._commands(text, lowered)
-        if new != text:
-            text = new
-            lowered = new.lower()
-        if has_deadline:
-            self.tick()
         if "=" in lowered or ":" in lowered:
             has_stem = False
             for word in _KV_WORDS:
@@ -388,13 +376,6 @@ class _TextScans:
             text = new
             if fold_safe and not reusable:
                 lowered = new.lower()
-        new = self._commands(text, lowered)
-        if new != text:
-            text = new
-            if fold_safe:
-                lowered = new.lower()
-        if has_deadline:
-            self.tick()
         if _gate_open(_KEY_VALUE_SECRET, text, lowered):
             new = self._sub(_KEY_VALUE_SECRET, rf"\1\2{REDACTED}", text)
             if new != text:

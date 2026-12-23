@@ -39,18 +39,13 @@ _HELPERS = frozenset(
         "_KEY_WORD_SPLIT",
         "_ASCII_WORD_SPLIT",
         "_ID_SEGMENTS",
-        # F16: command rules. Their cheap check on the lowercase text is covered by
-        # ``test_the_cheap_check_on_lowercase_text_never_skips_a_rule``.
-        "_WHOLE",
-        "_LISTED",
+        # F16: named command secrets. Their cheap check is covered by ``test_privacy_command_secrets.py``.
         "_OPTION",
-        "_BOUND",
-        "_MAY_LACK_A_VALUE",
         "_VARIABLES",
-        "_ARGUMENT",
+        "_POWERSHELL",
+        "_RULES",
         "_OPTION_ONLY",
-        "_KEPT",
-        "_OTHER_OPTION",
+        "_BOUND_ARGUMENT",
     }
 )
 

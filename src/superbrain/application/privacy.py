@@ -24,7 +24,7 @@ from functools import lru_cache
 from typing import TypeVar
 
 from superbrain.application import _privacy_entropy
-from superbrain.application._privacy_commands import is_secret_option, redact_argument
+from superbrain.application._privacy_commands import is_secret_option, redact_argument, redact_named_secrets
 from superbrain.application._privacy_rules import (
     _CONTAINMENT_MIN,
     _DOTTED_PATH_TOKEN,
@@ -293,7 +293,7 @@ class _Run(_TextScans):
                 return item
             exempt = structural and _exempt_structural(str(key), item, self._min_segment)
             # A typed structural ID is exempt from the entropy rule only, never from the fixed patterns.
-            return self.redact(item, entropy=not exempt)
+            return self._named(redact_named_secrets(self.redact(item, entropy=not exempt)))
         if type(item) is list:
             if len(item) > MAX_ARRAY_ITEMS:
                 raise _Reject
@@ -302,22 +302,18 @@ class _Run(_TextScans):
             return self._object(item, depth)
         raise _Reject
 
-    def _array(self, item: list[object], depth: int) -> JsonValue:
-        """An argument list reads like a command line: the item after a secret option is its value.
+    def _named(self, result: tuple[str, int]) -> str:
+        self.redacted += result[1]
+        self.tick()
+        return result[0]
 
-        Each item goes through the ordinary filter first, so whatever refuses the payload still does.
-        """
+    def _array(self, item: list[object], depth: int) -> JsonValue:
+        """An argument list reads like a command line: the item after a secret option is its value."""
         out: list[JsonValue] = []
         after_secret_option = False
         for child in item:
-            before = self.redacted
             clean = self.value(child, depth + 1)
-            if type(child) is str:
-                whole = redact_argument(child, after_secret_option)
-                if whole is not None:
-                    clean = whole
-                    self.redacted = before + 1
-            out.append(clean)
+            out.append(self._named(redact_argument(clean, after_secret_option)) if type(clean) is str else clean)
             after_secret_option = is_secret_option(child)
         return out
 
