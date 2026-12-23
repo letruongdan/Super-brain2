@@ -318,8 +318,8 @@ def build_default_handoff_domain(
         return None
     from superbrain.application.handoff_service import HandoffKernelDomain
     from superbrain.application.skills import SkillService
+    from superbrain.composition._lesson_wiring import build_lesson_store
     from superbrain.storage.handoffs import HandoffStore
-    from superbrain.storage.lessons import LessonStore
     from superbrain.storage.send_attempts import KernelSendAttemptStore
     from superbrain.storage.skills import SkillStore
 
@@ -361,7 +361,7 @@ def build_default_handoff_domain(
         send_attempts=KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=writer_epoch),
         skills=skills_svc,
         skill_review=review_svc,
-        lessons=LessonStore(rt.store, rt.policy) if rt.store.schema_version >= 15 else None,
+        lessons=build_lesson_store(rt),
     )
 
 

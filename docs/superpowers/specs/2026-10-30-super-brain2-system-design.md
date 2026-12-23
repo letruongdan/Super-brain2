@@ -708,7 +708,7 @@ Mục 8.1–8.5 nói về bài học. Mục 8.6–8.11 nói về vòng skill (Q2
 2. Lời người dùng sửa agent.
 3. Chiến lược thành công lặp lại.
 
-Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt đầu ở `candidate` và mang lineage do server lập (mục 14.2). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
+Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Agent được khai thêm loại bài học, hệ điều hành, công cụ và chủ đề trong `candidate_lesson`; đó chỉ là lời khai, không xác minh điều gì, và người dùng thấy các mục này khi duyệt (chủ dự án chọn ngày 2026-12-23). Không khai loại thì bài học là `world`. Mọi bài học bắt đầu ở `candidate` và mang lineage do server lập (mục 14.2). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
 
 ### 8.2 Nguồn evidence và điều kiện xác minh
 
@@ -775,6 +775,8 @@ candidate → verified → pending_conflict_check → active
 | mọi trạng thái trừ `superseded` và `revoked` | `revoked` | người dùng hoặc policy | Có hiệu lực ngay, không đảo ngược |
 
   `superseded` và `revoked` là trạng thái cuối. Dòng `conflicted` → `pending_conflict_check` được thêm khi viết code: thiếu nó thì bài học mới không thể thay bài học cũ sau khi đã bị đánh dấu mâu thuẫn. `dormant` và các chuyển của nó làm ở SP6 (mục 8.4).
+- **Quyết định của người dùng** đi qua `brain lesson <confirm|revoke|suspend|reopen|not-conflicting|conflicting|supersede|narrow>`, ký bằng passkey hoặc khóa SSH; kênh terminal bị từ chối. Mọi quyết định dùng action `lesson_confirm`; `subject_id` của thông điệp ký chứa quyết định và tham số, digest chứa ref đầy đủ của mọi bài học liên quan. Bài học nào đổi sau khi xin thông điệp thì chữ ký bị từ chối. Sau mỗi quyết định, mọi bài học đang chờ được xét mâu thuẫn lại, nên bài học bị giữ bởi một bài vừa bị rút không chờ mãi.
+- **Thu hồi** được ghi ở policy store trước, và chỉ riêng bản ghi đó đủ làm bài học bị thu hồi; restore kho nào về bản cũ cũng không làm nó sống lại. Thu hồi không xóa câu chữ.
 - **Chồng điều kiện:** so repo, hệ điều hành, công cụ kèm phiên bản, và chủ đề. Hai bài học chỉ được coi là không chồng khi cả hai cùng nêu một mục và hai giá trị không có phần chung. Mục bỏ trống, phiên bản không so được và điều kiện viết tự do đều được coi là chồng. Phép so theo chữ, nên hai tên gọi khác nhau của cùng một chủ đề hay công cụ bị coi là khác nhau.
 
 ### 8.4 Hạ hạng

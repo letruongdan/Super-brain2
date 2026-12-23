@@ -1,0 +1,582 @@
+"""SP5 step 4a: the owner confirms, withdraws and sorts out lessons through the approval gate.
+
+Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-design.md (8.1-8.5, 11.3, 14.2).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from superbrain.application import lesson_decisions
+from superbrain.application.approvals import OperatorService
+from superbrain.application.doctor import inspect_doctor_snapshot
+from superbrain.application.lesson_decisions import narrow_request
+from superbrain.composition import lesson_entry
+from superbrain.composition._lesson_wiring import build_lesson_decisions
+from superbrain.composition.operator_entry import _LocalhostWebAuthnVerifier
+from superbrain.composition.review_web_entry import DaemonReviewBackend, open_review_session
+from superbrain.core._kernel_approval import (
+    CLI_HARNESS_ID,
+    ApprovalChannel,
+    ApprovalMessage,
+    AssuranceLevel,
+    SignerEnrollment,
+    SignerRecord,
+    assurance_for,
+)
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.lessons import LessonState, OwnerApproval
+from superbrain.ports.policy import IntentKind
+from superbrain.review_web.assets import render_review_html
+from superbrain.storage._doctor_reader import StorageDoctorReader
+from superbrain.storage.backup import create_policy_backup, create_store_backup
+from superbrain.storage.lessons import LessonStore
+from tests.cli_api.test_review_web import _SyntheticPasskey
+from tests.integration.test_lesson_store import LESSON, Rig
+from tests.support.kernel_auth import SeededCredential, seed_principal_and_credential
+from tests.support.rereview_1d666f5 import ssh_enrollment
+
+CONFIRM = "/v2/operator/lesson/confirm"
+LINUX: dict[str, JsonValue] = {
+    "title": "Linux only", "content": "Use fsync on the directory.", "os_families": ["linux"],
+}
+WINDOWS: dict[str, JsonValue] = {
+    "title": "Windows only", "content": "Close the file first.", "os_families": ["windows"],
+}
+
+
+class _Keygen:
+    """Stands in for ``ssh-keygen -Y verify``: the bytes ``good`` are the only valid signature."""
+
+    def verify(
+        self, message: ApprovalMessage, *, channel: ApprovalChannel, public_key: str, signature: bytes
+    ) -> AssuranceLevel:
+        return assurance_for(channel) if signature == b"good" else AssuranceLevel.CONFIRM_ONLY
+
+
+class Desk(Rig):
+    """The rig of step 3 plus the owner's command line."""
+
+    cli: SeededCredential
+    signer: SignerRecord
+
+    def __init__(self, base: Path, enrollment: SignerEnrollment | None = None) -> None:
+        super().__init__(base)
+        self.cli = seed_principal_and_credential(
+            self.rt.policy, owner_id="dan", harness_id=CLI_HARNESS_ID, machine_id="m1"
+        )
+        self.signer = self.rt.policy.enroll_first_signer(enrollment or ssh_enrollment("dan"))
+
+    def _bind(self) -> None:
+        super()._bind()
+        self.operator = OperatorService(
+            self.rt.policy, ssh_verifier=_Keygen, webauthn_verifier=_LocalhostWebAuthnVerifier(),
+            lessons=build_lesson_decisions(rt=self.rt, clock=self.clock),
+        )
+
+    def ask(self, path: str, body: dict[str, JsonValue], *, cred: SeededCredential | None = None) -> dict[str, Any]:
+        caller = self.cli if cred is None else cred
+        return self.operator.handle(path, caller.principal, body, token=caller.token)
+
+    def challenge(self, proposal_id: str) -> dict[str, Any]:
+        return self.ask(CONFIRM, {"proposal_id": proposal_id})
+
+    def sign(self, challenge: dict[str, Any], proposal_id: str, *, signature: bytes = b"good") -> dict[str, Any]:
+        approval: dict[str, JsonValue] = {
+            "message": challenge["challenge"],
+            "channel": self.signer.channel.value,
+            "signer_id": self.signer.signer_id,
+            "signature": base64.b64encode(signature).decode(),
+        }
+        return self.ask(CONFIRM, {"proposal_id": proposal_id, "approval": approval})
+
+    def decide(self, proposal_id: str) -> dict[str, Any]:
+        return self.sign(self.challenge(proposal_id), proposal_id)
+
+    def candidate(self, tag: str, lesson: dict[str, JsonValue]) -> str:
+        return self.lesson_id(self.task(tag), tag, lesson=lesson)
+
+    def active(self, tag: str, lesson: dict[str, JsonValue]) -> str:
+        lesson_id = self.candidate(tag, lesson)
+        assert self.decide(f"lesson.confirm.{lesson_id}")["lesson"]["state"] == "active"
+        return lesson_id
+
+    def state(self, lesson_id: str) -> str:
+        return self.read(lesson_id).state.value
+
+
+@contextmanager
+def _desk(base: Path, enrollment: SignerEnrollment | None = None) -> Iterator[Desk]:
+    desk = Desk(base, enrollment)
+    try:
+        yield desk
+    finally:
+        desk.rt.close()
+
+
+def _fail(*args: object, **kwargs: object) -> None:
+    raise BrainError(ErrorCode.IO_ERROR, "disk")
+
+
+def _code(call: Callable[[], object]) -> ErrorCode:
+    with pytest.raises(BrainError) as err:
+        call()
+    return err.value.code
+
+
+def _text(name: str) -> dict[str, JsonValue]:
+    return {"title": name, "content": f"text of {name}"}
+
+
+# --- confirm ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_owner_confirms_a_lesson_and_it_stays_active(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        done = desk.decide(f"lesson.confirm.{lesson_id}")
+        assert done["lesson"]["state"] == "active"
+        desk.restart()
+        lesson = desk.read(lesson_id)
+        assert lesson.state is LessonState.ACTIVE
+        approvals = [item for item in lesson.evidence if isinstance(item, OwnerApproval)]
+        assert [item.subject for item in approvals] == [lesson.ref]
+        steps = desk.rows("SELECT meta FROM ledger WHERE kind = 'lesson.step' ORDER BY sequence")
+        assert len(steps) == 4 and approvals[0].approval_id in str(steps[1][0])
+
+
+def test_the_owner_sees_the_whole_lesson_before_signing_and_looking_changes_nothing(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", {**LINUX, "kind": "bugfix", "tools": ["Git"], "topics": ["storage"]})
+        shown = desk.challenge(f"lesson.confirm.{lesson_id}")["proposal"]
+        assert (shown["lesson"]["title"], shown["lesson"]["content"]) == (LINUX["title"], LINUX["content"])
+        assert shown["lesson"]["kind"] == "bugfix"
+        assert shown["lesson"]["conditions"] == {
+            "repo_id": None, "os_families": ["linux"], "tools": ["git"], "topics": ["storage"], "other": [],
+        }
+        assert shown["outcome"] == {"state": "active", "also_activated": []}
+        assert desk.state(lesson_id) == "candidate"
+
+
+@pytest.mark.parametrize("signature", [b"bad", b""])
+def test_a_wrong_signature_changes_nothing(trusted_tmp: Path, signature: bytes) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        pid = f"lesson.confirm.{lesson_id}"
+        challenge = desk.challenge(pid)
+        assert _code(lambda: desk.sign(challenge, pid, signature=signature)) in (
+            ErrorCode.UNAUTHENTICATED, ErrorCode.INVALID_INPUT,
+        )
+        assert desk.state(lesson_id) == "candidate"
+
+
+def test_the_terminal_alone_cannot_decide(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        pid = f"lesson.confirm.{desk.candidate('a', LESSON)}"
+        approval: dict[str, JsonValue] = {"message": desk.challenge(pid)["challenge"], "channel": "terminal"}
+        assert _code(lambda: desk.ask(CONFIRM, {"proposal_id": pid, "approval": approval})) is (
+            ErrorCode.CAPABILITY_UNAVAILABLE
+        )
+
+
+def test_an_agent_cannot_reach_the_lesson_commands(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        pid = f"lesson.confirm.{desk.candidate('a', LESSON)}"
+        calls: list[tuple[str, dict[str, JsonValue]]] = [
+            (CONFIRM, {"proposal_id": pid}), ("/v2/operator/lesson/list", {}), ("/v2/operator/lesson/show", {}),
+        ]
+        for path, body in calls:
+            assert _code(partial(desk.ask, path, body, cred=desk.cred)) is ErrorCode.IDENTITY_MISMATCH
+
+
+def test_an_approval_works_once(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        pid = f"lesson.suspend.{lesson_id}"
+        challenge = desk.challenge(pid)
+        desk.sign(challenge, pid)
+        desk.decide(f"lesson.reopen.{lesson_id}")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.UNAUTHENTICATED
+        assert desk.state(lesson_id) == "active"
+
+
+def test_an_approval_is_only_good_for_its_decision_and_its_lesson(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = desk.candidate("a", LINUX), desk.candidate("b", WINDOWS)
+        challenge = desk.challenge(f"lesson.confirm.{first}")
+        for other in (f"lesson.revoke.{first}", f"lesson.confirm.{second}"):
+            assert _code(partial(desk.sign, challenge, other)) is ErrorCode.REVISION_CONFLICT
+        assert (desk.state(first), desk.state(second)) == ("candidate", "candidate")
+
+
+@pytest.mark.parametrize(
+    "proposal_id",
+    [
+        "lesson.confirm", "lesson.erase.{id}", "lesson.confirm.{id}.{id}", "lesson.supersede.{id}", "confirm.{id}",
+        "lesson.conflicting.{id}", "lesson.narrow.{id}", "lesson.narrow.{id}.%%%", "lesson.narrow.{id}.e30",
+        "lesson.supersede.{id}.{id}.{id}",
+    ],
+)
+def test_a_malformed_request_is_refused(trusted_tmp: Path, proposal_id: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        assert _code(lambda: desk.challenge(proposal_id.format(id=lesson_id))) is ErrorCode.INVALID_INPUT
+
+
+def test_an_unknown_lesson_or_one_of_another_owner_is_not_found(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        assert _code(lambda: desk.challenge("lesson.confirm.00000000-0000-7000-8000-0000000000aa")) is (
+            ErrorCode.NOT_FOUND
+        )
+        with sqlite3.connect(desk.rt.root.store_db) as db:
+            db.execute("UPDATE lessons SET owner_id = 'eve'")
+        db.close()
+        assert _code(lambda: desk.challenge(f"lesson.confirm.{lesson_id}")) is ErrorCode.NOT_FOUND
+        assert desk.ask("/v2/operator/lesson/list", {})["lessons"] == []
+
+
+# --- lessons that wait -----------------------------------------------------------------------------------------------
+
+
+def _waiting(desk: Desk) -> tuple[str, str]:
+    """An active lesson and a confirmed one that waits because the two may overlap."""
+    first = desk.active("a", _text("first"))
+    second = desk.candidate("b", _text("second"))
+    done = desk.decide(f"lesson.confirm.{second}")
+    assert done["lesson"]["state"] == "pending_conflict_check"
+    assert [item["lesson_id"] for item in done["related"]] == [first]
+    return first, second
+
+
+def test_the_owner_says_two_lessons_do_not_conflict(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        shown = desk.challenge(f"lesson.not_conflicting.{second}")["proposal"]
+        assert [(item["title"], item["content"]) for item in shown["related"]] == [("first", "text of first")]
+        desk.decide(f"lesson.not_conflicting.{second}")
+        assert (desk.state(first), desk.state(second)) == ("active", "active")
+
+
+def test_long_lessons_in_the_way_never_make_the_answer_too_large_to_send(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lesson_decisions, "MAX_RELATED_TEXT_BYTES", 3_600)
+    monkeypatch.setattr(lesson_decisions, "MAX_LISTED_LESSONS", 3)
+    with _desk(trusted_tmp) as desk:
+        for index in range(4):
+            lesson_id = desk.candidate(str(index), {"title": f"t{index}", "content": f"{index}" * 1_000})
+            desk.decide(f"lesson.confirm.{lesson_id}")
+            if index:
+                desk.decide(f"lesson.not_conflicting.{lesson_id}")
+        last = desk.candidate("last", LESSON)
+        shown = desk.decide(f"lesson.confirm.{last}")
+        assert shown["related_total"] == 4
+        assert [item["title"] for item in shown["related"]] == ["t0", "t1", "t2"]
+        assert ["content" in item for item in shown["related"]] == [True, True, False]
+        # The text left out is one command away, and the approval still covers every lesson.
+        assert desk.ask("/v2/operator/lesson/show", {"lesson_id": shown["related"][2]["lesson_id"]})
+        assert desk.decide(f"lesson.not_conflicting.{last}")["lesson"]["state"] == "active"
+
+
+def test_a_lesson_that_became_active_after_the_challenge_is_not_covered_by_it(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        _first, second = _waiting(desk)
+        third = desk.candidate("c", _text("third"))
+        desk.decide(f"lesson.confirm.{third}")
+        pid = f"lesson.not_conflicting.{second}"
+        challenge = desk.challenge(pid)
+        desk.decide(f"lesson.not_conflicting.{third}")
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert desk.state(second) == "pending_conflict_check"
+
+
+def test_a_conflict_is_recorded_and_can_be_reopened(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        assert desk.decide(f"lesson.conflicting.{second}.{first}")["lesson"]["state"] == "conflicted"
+        desk.restart()
+        assert (desk.state(first), desk.state(second)) == ("active", "conflicted")
+        assert desk.decide(f"lesson.reopen.{second}")["lesson"]["state"] == "pending_conflict_check"
+
+
+def test_a_new_lesson_replaces_the_one_that_held_it_back(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        pid = f"lesson.supersede.{first}.{second}"
+        assert desk.challenge(pid)["proposal"]["outcome"] == {"state": "superseded", "also_activated": [second]}
+        assert desk.decide(pid)["outcome"] == {"state": "superseded", "also_activated": [second]}
+        desk.restart()
+        old = desk.read(first)
+        assert old.state is LessonState.SUPERSEDED and old.replaced_by == desk.read(second).ref
+        assert desk.state(second) == "active"
+
+
+def test_withdrawing_a_lesson_lets_the_one_behind_it_through(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        assert desk.decide(f"lesson.suspend.{first}")["outcome"]["also_activated"] == [second]
+        assert (desk.state(first), desk.state(second)) == ("suspended", "active")
+
+
+def test_narrowing_makes_a_new_revision_that_no_longer_overlaps(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.active("a", LINUX)
+        second = desk.candidate("b", _text("second"))
+        assert desk.decide(f"lesson.confirm.{second}")["lesson"]["state"] == "pending_conflict_check"
+        before = desk.read(second)
+        done = desk.decide(narrow_request(second, {"os_families": ["windows"]}))
+        assert done["lesson"]["state"] == "active"
+        desk.restart()
+        after = desk.read(second)
+        assert after.revision == before.revision + 1 and after.ref.digest != before.ref.digest
+        assert after.conditions.to_dict()["os_families"] == ["windows"]
+        assert (after.title, after.content, after.state) == (before.title, before.content, LessonState.ACTIVE)
+
+
+def test_a_decision_the_state_does_not_allow_spends_no_approval(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        assert _code(lambda: desk.challenge(f"lesson.suspend.{lesson_id}")) is ErrorCode.INVALID_INPUT
+        assert desk.ask("/v2/operator/lesson/show", {"lesson_id": lesson_id})["lesson"]["decisions"] == [
+            "confirm", "revoke",
+        ]
+
+
+# --- revoke ----------------------------------------------------------------------------------------------------------
+
+
+def test_a_revoked_lesson_is_final_and_a_new_copy_does_not_revive_it(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        assert desk.decide(f"lesson.revoke.{lesson_id}")["lesson"]["state"] == "revoked"
+        assert desk.candidate("again", LESSON) == lesson_id
+        assert desk.state(lesson_id) == "revoked"
+        for decision in ("confirm", "reopen", "suspend", "revoke"):
+            assert _code(partial(desk.challenge, f"lesson.{decision}.{lesson_id}")) is ErrorCode.INVALID_INPUT
+
+
+def _backups(desk: Desk) -> tuple[Path, Path]:
+    now = desk.clock.now()
+    return (
+        create_store_backup(desk.rt.store, desk.os, now),
+        create_policy_backup(desk.rt.policy, desk.os, now),
+    )
+
+
+@pytest.mark.parametrize("which", ["store", "policy", "both"])
+def test_a_revocation_survives_a_restore(trusted_tmp: Path, which: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        store_backup, policy_backup = _backups(desk)
+        desk.decide(f"lesson.revoke.{lesson_id}")
+        if which != "store":
+            desk.restore_policy(policy_backup)
+        if which != "policy":
+            desk.restore(store_backup)
+        assert desk.state(lesson_id) == "revoked"
+        assert desk.candidate("again", LESSON) == lesson_id, "an identical proposal still joins the revoked lesson"
+        assert desk.state(lesson_id) == "revoked"
+        listed = desk.ask("/v2/operator/lesson/list", {"state": "revoked"})["lessons"]
+        assert [item["lesson_id"] for item in listed] == [lesson_id]
+
+
+def test_a_claim_revoked_after_the_backup_still_waits_for_the_owner(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        store_backup, _policy_backup = _backups(desk)
+        revoked = desk.active("a", LESSON)
+        desk.decide(f"lesson.revoke.{revoked}")
+        desk.restore(store_backup)
+        again = desk.candidate("again", {**LESSON, "conditions": ["somewhere else"]})
+        assert again != revoked
+        done = desk.decide(f"lesson.confirm.{again}")
+        assert done["lesson"]["state"] == "pending_conflict_check"
+        assert [(item["lesson_id"], item["state"]) for item in done["related"]] == [(revoked, "revoked")]
+        assert desk.decide(f"lesson.not_conflicting.{again}")["lesson"]["state"] == "active"
+
+
+def test_a_crash_after_the_policy_write_still_leaves_the_lesson_revoked(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id, confirmed = desk.active("a", LINUX), desk.candidate("b", WINDOWS)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(LessonStore, "tx_apply", _fail)
+            assert _code(lambda: desk.decide(f"lesson.revoke.{lesson_id}")) is ErrorCode.IO_ERROR
+            assert _code(lambda: desk.decide(f"lesson.confirm.{confirmed}")) is ErrorCode.IO_ERROR
+        desk.restart()
+        assert desk.state(lesson_id) == "revoked"
+        assert desk.state(confirmed) == "candidate"
+        assert desk.decide(f"lesson.confirm.{confirmed}")["lesson"]["state"] == "active", "the owner can ask again"
+
+
+# --- looking ---------------------------------------------------------------------------------------------------------
+
+
+def test_the_list_filters_by_state_and_show_returns_one_lesson(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        everything = desk.ask("/v2/operator/lesson/list", {})
+        assert {item["lesson_id"] for item in everything["lessons"]} == {first, second}
+        assert everything["total"] == 2
+        waiting = desk.ask("/v2/operator/lesson/list", {"state": "pending_conflict_check"})["lessons"]
+        assert [(item["lesson_id"], item["title"]) for item in waiting] == [(second, "second")]
+        shown = desk.ask("/v2/operator/lesson/show", {"lesson_id": second})
+        assert shown["lesson"]["content"] == "text of second"
+        assert [item["lesson_id"] for item in shown["related"]] == [first]
+        assert _code(lambda: desk.ask("/v2/operator/lesson/list", {"state": "lost"})) is ErrorCode.INVALID_INPUT
+
+
+def test_erased_text_is_neither_listed_nor_decided_on(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", LESSON)
+        desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+        desk.rt.store.reconcile_policy()
+        assert desk.ask("/v2/operator/lesson/list", {})["lessons"] == []
+        assert _code(lambda: desk.challenge(f"lesson.confirm.{lesson_id}")) is ErrorCode.NOT_FOUND
+
+
+# --- the owner's commands --------------------------------------------------------------------------------------------
+
+
+class _Client:
+    """The loopback client without the socket: the same paths and bodies reach the same service."""
+
+    def __init__(self, desk: Desk) -> None:
+        self._desk = desk
+
+    def call(self, path: str, body: Mapping[str, object]) -> dict[str, JsonValue]:
+        return {"ok": True, "data": self._desk.ask(path, json.loads(json.dumps(body)))}
+
+
+def test_the_owner_decides_with_a_passkey_on_the_review_page(trusted_tmp: Path) -> None:
+    passkey = _SyntheticPasskey()
+    origin = "http://localhost:4321"
+    with _desk(trusted_tmp, passkey.enrollment) as desk:
+        lesson_id = desk.candidate("a", LINUX)
+        session = open_review_session(DaemonReviewBackend(_Client(desk)), f"lesson.confirm.{lesson_id}")
+        session.bind_origin(origin)
+        state: dict[str, Any] = session.render_state()
+        summary = state["subject_summary"]
+        assert summary["lesson"]["content"] == LINUX["content"] and summary["outcome"]["state"] == "active"
+        challenge = ApprovalMessage.from_dict(state["challenge"])
+        response = passkey.sign_assertion(challenge.canonical_bytes(), origin=origin)
+        session.submit_passkey(
+            action=session.default_action, signer_id=desk.signer.signer_id,
+            challenge_message=state["challenge"], response_json=response,
+        )
+        assert desk.state(lesson_id) == "active"
+
+
+def test_the_review_page_of_a_lesson_offers_only_that_decision(trusted_tmp: Path) -> None:
+    page = render_review_html({"proposal_id": "lesson.revoke.x", "reason": "<b>"}, default_action="lesson_confirm")
+    assert page.count("<option") == 1 and 'value="lesson_confirm" selected' in page and "<b>" not in page
+
+
+def _brain(desk: Desk, monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+    monkeypatch.setattr(lesson_entry, "load_operator_client", lambda path, os_=None: _Client(desk))
+    return lesson_entry.main(["lesson", *args, "--profile", str(desk.base / "profile.json")])
+
+
+def test_the_owner_decides_from_the_command_line_with_a_signed_file(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.candidate("a", {**LESSON, "title": "Gi\u1eef k\u1ebft qu\u1ea3"})
+        assert _brain(desk, monkeypatch, "list", "--state", "candidate") == 0
+        assert [item["lesson_id"] for item in json.loads(capfd.readouterr().out)["lessons"]] == [lesson_id]
+        assert _brain(desk, monkeypatch, "show", lesson_id) == 0
+        assert json.loads(capfd.readouterr().out)["lesson"]["title"] == "Gi\u1eef k\u1ebft qu\u1ea3"
+        assert _brain(desk, monkeypatch, "confirm", lesson_id, "--challenge") == 0
+        challenge = json.loads(capfd.readouterr().out)["challenge"]
+        signed = {
+            "message": challenge, "channel": desk.signer.channel.value, "signer_id": desk.signer.signer_id,
+            "signature": base64.b64encode(b"good").decode(),
+        }
+        monkeypatch.setattr(lesson_entry, "read_owner_json_object", lambda path, os_: signed)
+        approval_file = str(desk.base / "approval.json")
+        assert _brain(desk, monkeypatch, "confirm", lesson_id, "--approval-file", approval_file) == 0
+        assert json.loads(capfd.readouterr().out)["outcome"]["state"] == "active"
+        assert desk.state(lesson_id) == "active"
+
+
+@pytest.mark.parametrize(
+    ("args", "proposal_id"),
+    [
+        (["confirm", "L"], "lesson.confirm.L"),
+        (["not-conflicting", "L"], "lesson.not_conflicting.L"),
+        (["conflicting", "L", "--with", "A", "--with", "B"], "lesson.conflicting.L.A.B"),
+        (["supersede", "L", "--with", "N"], "lesson.supersede.L.N"),
+        (
+            ["narrow", "L", "--os", "windows", "--tool", "python@3.11", "--topic", "x", "--topic", "y"],
+            narrow_request("L", {"os_families": ["windows"], "tools": ["python@3.11"], "topics": ["x", "y"]}),
+        ),
+    ],
+)
+def test_each_command_names_one_decision(tmp_path: Path, args: list[str], proposal_id: str) -> None:
+    parsed = lesson_entry.parse_args(["lesson", *args, "--profile", str(tmp_path / "p.json")])
+    assert parsed is not None and parsed.proposal_id == proposal_id
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [], ["erase", "L"], ["confirm"], ["confirm", "L", "M"], ["show"], ["list", "L"], ["supersede", "L"],
+        ["conflicting", "L"], ["confirm", "L", "--with", "A"], ["narrow", "L"], ["confirm", "L", "--os", "windows"],
+        ["confirm", "L", "--challenge", "--approval-file", "/a"], ["list", "--challenge"], ["confirm", "L.M"],
+        ["confirm", "L", "--approval-file", "relative.json"], ["list", "--state"],
+    ],
+)
+def test_a_wrong_command_line_is_refused(tmp_path: Path, args: list[str]) -> None:
+    assert lesson_entry.parse_args(["lesson", *args, "--profile", str(tmp_path / "p.json")]) is None
+    assert lesson_entry.parse_args(["lesson", "list"]) is None
+
+
+# --- doctor ----------------------------------------------------------------------------------------------------------
+
+
+def _doctor(desk: Desk) -> tuple[str, str, str, str | None]:
+    snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data)
+    check = next(item for item in inspect_doctor_snapshot(snapshot).checks if item.name == "lessons.status")
+    return check.status, check.reason, check.detail, check.remediation
+
+
+def test_doctor_counts_the_lessons_that_wait_for_the_owner(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        assert _doctor(desk)[:2] == ("PASS", "ok")
+        first, second = _waiting(desk)
+        desk.candidate("c", _text("third"))
+        status, reason, detail, remediation = _doctor(desk)
+        assert (status, reason) == ("WARN", "lessons_waiting")
+        assert "1 pending_conflict_check" in detail and "0 conflicted" in detail and "1 candidate" in detail
+        assert remediation is not None and "brain lesson list" in remediation
+        desk.decide(f"lesson.conflicting.{second}.{first}")
+        assert "1 conflicted" in _doctor(desk)[2]
+        desk.decide(f"lesson.revoke.{second}")
+        assert _doctor(desk)[:2] == ("PASS", "ok")
+
+
+@pytest.mark.parametrize("how", ["revoked", "erased"])
+def test_doctor_does_not_count_a_lesson_only_the_policy_store_has_closed(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        _first, second = _waiting(desk)
+        if how == "erased":
+            desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": second})
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(LessonStore, "tx_apply", _fail)
+                assert _code(lambda: desk.decide(f"lesson.revoke.{second}")) is ErrorCode.IO_ERROR
+        assert "0 pending_conflict_check" in _doctor(desk)[2]

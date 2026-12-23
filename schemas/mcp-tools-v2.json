@@ -1038,6 +1038,28 @@
           "type": "array",
           "maxItems": 64,
           "items": {"$ref": "#/$defs/NonEmptyBoundedText"}
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["bugfix", "preference", "world", "strategy"],
+          "description": "What the lesson claims. The owner sees it when confirming; it does not verify the lesson."
+        },
+        "os_families": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {"type": "string", "enum": ["windows", "linux", "macos"]},
+          "description": "Where the lesson applies. Leave out what you do not know."
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"type": "string", "minLength": 1, "maxLength": 256},
+          "description": "Tools it is about, as name or name@version, for example python@3.11."
+        },
+        "topics": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"type": "string", "minLength": 1, "maxLength": 256}
         }
       }
     },

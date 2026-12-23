@@ -254,7 +254,9 @@ def render_review_html(summary: Mapping[str, JsonValue], *, default_action: str 
     targets_html = "\n        ".join(target_items) if target_items else "<li>None</li>"
     options_html = "\n".join(
         f'        <option value="{act}"{" selected" if act == default_action else ""}>{act}</option>'
-        for act in ("approve", "reject", "apply", "rollback")
+        for act in (
+            (default_action,) if default_action == "lesson_confirm" else ("approve", "reject", "apply", "rollback")
+        )
     )
     return (
         "<!DOCTYPE html>\n"

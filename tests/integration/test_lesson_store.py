@@ -28,6 +28,7 @@ from superbrain.domain.lessons.lifecycle import propose, revoke_by_policy
 from superbrain.ports.lessons import AgentReport, Lesson, LessonConditions, LessonKind, LessonState
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import IntentKind
+from superbrain.storage._lesson_schema import apply_lesson_store_v15, apply_lesson_store_v16
 from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
@@ -371,6 +372,35 @@ def test_erased_lesson_text_stays_erased_after_restore_and_after_resubmission(tr
         assert rig.rows("SELECT COUNT(*) FROM lessons") == [(1,)]
 
 
+def test_an_agent_can_say_what_the_lesson_is_and_where_it_applies(trusted_tmp: Path) -> None:
+    said: dict[str, JsonValue] = {
+        "kind": "bugfix", "os_families": ["windows"], "tools": ["Python@3.11"], "topics": ["Encoding"],
+    }
+    with _rig(trusted_tmp) as rig:
+        lesson = rig.read(rig.lesson_id(rig.task("a"), "k1", lesson={**LESSON, **said}))
+        assert lesson.kind is LessonKind.BUGFIX and lesson.state is LessonState.CANDIDATE
+        assert lesson.conditions.to_dict() == {
+            "repo_id": None, "os_families": ["windows"], "tools": ["python@3.11"], "topics": ["encoding"],
+            "other": ["json wire ingress"],
+        }
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"kind": "fact"}, {"kind": None}, {"kind": ["bugfix"]}, {"os_families": ["beos"]}, {"os_families": "linux"},
+        {"os_families": ["linux"] * 4}, {"tools": [""]}, {"tools": ["x" * 257]}, {"topics": [1]},
+        {"topics": ["t"] * 65}, {"repo_id": "r1"}, {"verified": True},
+    ],
+)
+def test_the_wire_refuses_a_malformed_statement_about_a_lesson(trusted_tmp: Path, said: dict[str, JsonValue]) -> None:
+    with _rig(trusted_tmp) as rig:
+        task = rig.task("a")
+        with pytest.raises(BrainError) as err:
+            rig.submit(task, "k1", lesson={**LESSON, **said})
+        assert err.value.code is ErrorCode.INVALID_INPUT
+
+
 def _lesson_blobs(rig: Rig) -> int:
     root = rig.rt.store.root.cas_dir
     return sum(LESSON_MARK in path.read_bytes() for path in root.rglob("*") if path.is_file())
@@ -481,6 +511,19 @@ def test_an_older_binary_refuses_the_store_before_writing(trusted_tmp: Path) -> 
             )
         assert refused.value.code is ErrorCode.UNSUPPORTED_VERSION
         assert db.read_bytes() == before
+
+
+def test_a_lesson_from_the_previous_schema_survives_the_upgrade() -> None:
+    db = sqlite3.connect(":memory:")
+    apply_lesson_store_v15(db)
+    db.execute(
+        "INSERT INTO lessons VALUES ('id', 'dan', 'world', 'candidate', 0, 1, 'd', 'k', 'b', '[]', '[]', 't', 't')"
+    )
+    before = db.execute("SELECT * FROM lessons").fetchall()
+    for _ in range(2):  # a crash can make the migration run again
+        apply_lesson_store_v16(db)
+    assert db.execute("SELECT * FROM lessons").fetchall() == [(*before[0], None)]
+    db.close()
 
 
 def test_failed_submission_leaves_no_lesson(trusted_tmp: Path) -> None:

@@ -23,6 +23,7 @@ from superbrain.application.approvals import (
     SkillActivationOperatorPort,
     SkillPromotionOperatorPort,
 )
+from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.owner_loop import OwnerLoop
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.cli_api.operator import OperatorExecutor, OperatorRequest
@@ -152,6 +153,7 @@ def build_operator_service(
     live_layer2_check: Callable[[], None] | None = None,
     skill_activation: SkillActivationOperatorPort | None = None,
     skill_promotion: SkillPromotionOperatorPort | None = None,
+    lessons: LessonDecisions | None = None,
 ) -> OperatorService:
     """The operator service over ``policy`` with real SSH, localhost WebAuthn, and bootstrap wiring."""
     return OperatorService(
@@ -164,6 +166,7 @@ def build_operator_service(
         doctor_handler=doctor_handler,
         skill_activation=skill_activation,
         skill_promotion=skill_promotion,
+        lessons=lessons,
         bootstrap_handler=(
             bootstrap_handler
             if bootstrap_handler is not None

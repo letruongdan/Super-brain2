@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import stat
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -393,6 +394,7 @@ def probe_storage_and_retention(
     tombstone_set: set[tuple[str, str]] = set()
     quarantine_set: set[str] = set()
     policy_intent_ids: list[str] = []
+    closed_lessons: set[str] = set()
     if policy_readable and os.path.exists(root.policy_db):
         opened_pdb: sqlite3.Connection | None = None
         try:
@@ -403,6 +405,8 @@ def probe_storage_and_retention(
                 opened_pdb = None
                 pdb = policy_conn
             tombstone_set, quarantine_set = _read_policy_blocks(pdb)
+            if table_exists(pdb, "lesson_revocations"):
+                closed_lessons = {str(i) for (i,) in pdb.execute("SELECT lesson_id FROM lesson_revocations").fetchall()}
             if table_exists(pdb, "intents"):
                 policy_intent_ids = [
                     str(i)
@@ -422,6 +426,7 @@ def probe_storage_and_retention(
     ledger_match: bool | None = None
     ledger_detail = "skipped (schema unreadable)"
     last_gc_at: str | None = None
+    lessons_by_state: Counter[str] | None = None
     expired_due = 0
     if store_readable and os.path.exists(root.store_db):
         opened_sdb: sqlite3.Connection | None = None
@@ -437,6 +442,14 @@ def probe_storage_and_retention(
                     held_holders_set.add((str(hk), str(hid)))
                     if exp is not None and str(exp) <= now_iso:
                         expired_due += 1
+            if policy_readable and table_exists(sdb, "lessons"):
+                lessons_by_state = Counter(
+                    str(state)
+                    for lesson_id, body, state in sdb.execute("SELECT lesson_id, body_digest, state FROM lessons")
+                    if lesson_id not in closed_lessons
+                    and ("lesson", lesson_id) not in tombstone_set
+                    and body not in quarantine_set
+                )
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}
             if table_exists(sdb, "ledger"):
@@ -533,6 +546,7 @@ def probe_storage_and_retention(
         ledger_projection_match=ledger_match,
         ledger_projection_detail=ledger_detail,
         unapplied_policy_intents=unapplied_count,
+        lessons_by_state=lessons_by_state,
         disk_free_bytes=disk_free,
         disk_warn_free_bytes=limits.disk_warn_free_bytes,
         disk_fail_free_bytes=limits.disk_fail_free_bytes,

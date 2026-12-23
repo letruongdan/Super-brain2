@@ -169,7 +169,7 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> tuple[int, ...]
         _m._check_keys(
             lesson,
             required=frozenset({"title", "content"}),
-            optional=frozenset({"conditions"}),
+            optional=frozenset({"conditions", "kind", "os_families", "tools", "topics"}),
         )
         title = _m._require_nonempty_text(lesson["title"])
         if len(title) > 256:
@@ -181,6 +181,17 @@ def _normalize_submit_episode(business: dict[str, JsonValue]) -> tuple[int, ...]
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
             for cond in conds:
                 _m._require_nonempty_text(cond)
+        if "kind" in lesson and lesson["kind"] not in ("bugfix", "preference", "world", "strategy"):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        for name, limit in (("os_families", 3), ("tools", 64), ("topics", 64)):
+            values = lesson.get(name, [])
+            if not isinstance(values, list) or len(values) > limit:
+                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            for value in values:
+                if name == "os_families" and value not in ("windows", "linux", "macos"):
+                    raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+                if len(_m._require_nonempty_text(value)) > 256:
+                    raise BrainError(ErrorCode.INVALID_INPUT, "string exceeds size limit")
 
     explicit_indices: tuple[int, ...] = ()
     if "read_acks" in business:

@@ -247,24 +247,33 @@ def _activate(lesson: Lesson, step: LessonStep) -> LessonChange:
     return LessonChange(replace(lesson, state=_S.ACTIVE), (step,))
 
 
-def review(lesson: Lesson, lessons: Sequence[Lesson]) -> ReviewResult:
+def _held_by(lesson: Lesson, lessons: Sequence[Lesson], revoked: Sequence[LessonRef]) -> tuple[LessonRef, ...]:
+    known = [other.ref for other in _overlapping(lesson, lessons) + _withdrawn_twins(lesson, lessons)]
+    seen = {lesson.lesson_id, *(ref.lesson_id for ref in known)}
+    return (*known, *(ref for ref in revoked if ref.lesson_id not in seen))
+
+
+def review(lesson: Lesson, lessons: Sequence[Lesson], revoked: Sequence[LessonRef] = ()) -> ReviewResult:
     """Conflict review without a model: no overlap passes, any overlap waits for the owner.
 
-    A claim that was withdrawn before waits too, so that new conditions alone cannot bring it back.
+    A claim that was withdrawn before waits too, so that new conditions alone cannot bring it back. ``revoked`` names
+    the revoked lessons with this very claim that the caller remembers although ``lessons`` may no longer hold them.
     """
     step = _step(lesson, _S.ACTIVE, LessonActor.SYSTEM, "no_overlap")
-    held_by = _overlapping(lesson, lessons) + _withdrawn_twins(lesson, lessons)
+    held_by = _held_by(lesson, lessons, revoked)
     if held_by:
-        return ReviewResult(None, tuple(other.ref for other in held_by))
+        return ReviewResult(None, held_by)
     return ReviewResult(_activate(lesson, step), ())
 
 
-def clear_overlap(lesson: Lesson, approval: OwnerApproval, lessons: Sequence[Lesson]) -> LessonChange:
+def clear_overlap(
+    lesson: Lesson, approval: OwnerApproval, lessons: Sequence[Lesson], revoked: Sequence[LessonRef] = ()
+) -> LessonChange:
     """The owner says the lessons ``review`` named, each at the revision they were shown, do not stand in the way."""
     _require_decision(approval, LessonDecision.NOT_CONFLICTING, lesson.ref, None)
+    if not set(_held_by(lesson, lessons, revoked)) <= set(approval.others):
+        raise invalid_lesson("a lesson that holds this one up was not part of the approval")
     for other in _overlapping(lesson, lessons) + _withdrawn_twins(lesson, lessons):
-        if other.ref not in approval.others:
-            raise invalid_lesson("a lesson that holds this one up was not part of the approval")
         if other.duplicate_key == lesson.duplicate_key:
             raise invalid_lesson("an identical lesson already exists")
     return _activate(lesson, _by_owner(lesson, _S.ACTIVE, approval))

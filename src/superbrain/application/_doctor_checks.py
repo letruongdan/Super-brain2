@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
@@ -358,6 +359,23 @@ def check_permissions_privacy_retention(
         )
 
 
+def _check_lessons(counts: Mapping[str, int] | None, b: CheckBuilder) -> None:
+    """Lessons that go no further until the owner decides (spec 13)."""
+    if counts is None:
+        b.add("lessons", "lessons.status", "WARN", reason="schema_unreadable", detail="lessons could not be counted")
+        return
+    waiting = counts.get("pending_conflict_check", 0) + counts.get("conflicted", 0)
+    names = ("pending_conflict_check", "conflicted", "candidate", "active")
+    detail = ", ".join(f"{counts.get(name, 0)} {name}" for name in names)
+    if waiting:
+        b.add(
+            "lessons", "lessons.status", "WARN", reason="lessons_waiting", detail=detail,
+            remediation="Run `brain lesson list --state pending_conflict_check` (or `conflicted`) and decide.",
+        )
+    else:
+        b.add("lessons", "lessons.status", "PASS", reason="ok", detail=detail)
+
+
 def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
     """Emit ``harness``, ``capture``, ``jev``, ``index``, ``lessons``, and ``skill`` checks."""
     if snap.terminal_channel_eligible:
@@ -472,5 +490,5 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
         )
 
     b.add("index", "index.status", "PASS", reason="deferred_sp_scope", detail="semantic index probes deferred to SP3")
-    b.add("lessons", "lessons.status", "PASS", reason="deferred_sp_scope", detail="lessons probes deferred to SP5")
+    _check_lessons(None if snap.storage_stats is None else snap.storage_stats.lessons_by_state, b)
     b.add("skill", "skill.status", "PASS", reason="deferred_sp_scope", detail="skill probes deferred to SP4")

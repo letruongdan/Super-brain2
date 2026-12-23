@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import TypeVar
 
-from superbrain.application import _approvals_actions
+from superbrain.application import _approvals_actions, _approvals_lessons
 from superbrain.application._approvals_types import (
     BootstrapProposalHandler,
     DoctorOperatorHandler,
@@ -41,6 +41,7 @@ from superbrain.application._approvals_types import (
 from superbrain.application._approvals_types import (
     _b64 as _b64,
 )
+from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
@@ -116,6 +117,7 @@ class OperatorService:
         doctor_handler: DoctorOperatorHandler | None = None,
         skill_activation: SkillActivationOperatorPort | None = None,
         skill_promotion: SkillPromotionOperatorPort | None = None,
+        lessons: LessonDecisions | None = None,
     ) -> None:
         self._policy = policy
         self._ssh_verifier = ssh_verifier
@@ -127,6 +129,7 @@ class OperatorService:
         self._doctor_handler = doctor_handler
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
+        self._lessons = lessons
         self._verified_promotions: set[tuple[bytes, str, str]] = set()
 
     def rebind_authorities(
@@ -137,12 +140,14 @@ class OperatorService:
         live_layer2_check: Callable[[], None] | None = None,
         skill_activation: SkillActivationOperatorPort | None = None,
         skill_promotion: SkillPromotionOperatorPort | None = None,
+        lessons: LessonDecisions | None = None,
     ) -> None:
         """Update the live policy authority and review-apply service after an online restore."""
         self._policy = policy
         self._review_apply = review_apply
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
+        self._lessons = lessons
         self._verified_promotions.clear()
         if live_layer2_check is not None:
             self._live_layer2_check = live_layer2_check
@@ -262,6 +267,8 @@ class OperatorService:
             return prepare_bootstrap_call(
                 principal, body, self._review_apply, self._bootstrap_handler, policy=self._policy
             )
+        if path in _approvals_lessons.LESSON_PATHS:
+            return _approvals_lessons._prepare_lesson(self, path, principal, token, body)
         if path == "/v2/operator/restore":
             return self._prepare_restore(principal, token, body)
         if path == "/v2/operator/doctor/report":
@@ -333,6 +340,10 @@ class OperatorService:
                 new_sign_count=new_sign_count,
             )
             return {"signer": _signer_json(record)}
+        if pending.path == _approvals_lessons.LESSON_CONFIRM_PATH:
+            return _approvals_lessons._commit_lesson(
+                self, pending, signer_id=signer_id, new_sign_count=new_sign_count
+            )
         if pending.proposal_id is not None:
             return self._commit_proposal_action(pending, signer_id=signer_id, new_sign_count=new_sign_count)
         if pending.restore_target is not None:
