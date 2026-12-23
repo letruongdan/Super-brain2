@@ -1333,6 +1333,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
   - Side effect duy nhất được công bố: ghi Job và DoctorRun.
 - **Kiểm tra Jev chủ động** (gửi request thật, tốn tiền) chỉ chạy khi gọi `brain doctor --jev`.
 - Daemon tự chạy doctor (không gọi Jev) khi khởi động và mỗi 24 giờ, lưu DoctorRun.
+- **Log sự cố:** daemon ghi `logs/brain.log`, mỗi dòng một JSON gồm giờ, mức, mã yêu cầu hoặc job, loại lỗi và vị trí trong code của cả chuỗi nguyên nhân. Mọi chỗ bắt mọi lỗi đều phải để lại một dòng; không ghi câu báo lỗi hay dữ liệu đầu vào (mục 14.2). Cách đọc: `docs/runbooks/logs.md`.
 
 | Nhóm | Kiểm tra |
 |---|---|

@@ -500,6 +500,8 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_remediation_c04_r8_backup_files.py": 9600,
     "tests/integration/test_sp4_review_launch_owner_gate.py": 23000,  # 1.35 x local 17 000 ms: no hosted run yet
     "tests/integration/test_sp4_review_profile_off_owner.py": 5600,  # 1.35 x local 4 100 ms
+    "tests/architecture/test_failures_leave_a_record.py": 5940,  # 1.35 x 4 400 ms, provisional (doubled Linux time)
+    "tests/integration/test_incident_log.py": 4460,  # 1.35 x 3 300 ms, provisional (doubled Linux time)
     "tests/integration/test_failed_command_capture.py": 6480,  # 1.35 x 4 800 ms, an earlier version on Windows
     "tests/integration/test_i2_close_01_wire_replay.py": 9000,
     "tests/storage/test_remediation_c01_wal_admission.py": 8900,

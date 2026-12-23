@@ -28,6 +28,7 @@ from superbrain.composition._doctor_sp2_eval import (
 )
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.doctor import (
     CaptureDoctorProbePort,
@@ -239,6 +240,7 @@ class Sp2CaptureProbeAdapter(CaptureDoctorProbePort):
                 remediation="Inspect capture daemon responsiveness and outbox spool.",
             )
         except Exception:  # noqa: BLE001 - fail closed without leaking provider trace text
+            log_failure("capture_probe")
             with self._lock:
                 self._last_snapshot = None
             return CaptureDoctorProbeResult(
@@ -565,8 +567,8 @@ def run_m1_handover_probe(
         if cap_snapshot is None and cap_res is not None and cap_res.available and not cap_res.timed_out:
             try:
                 cap_snapshot = capture_probe.probe_snapshot(data_root)
-            except Exception:  # noqa: BLE001
-                cap_snapshot = None
+            except Exception:  # noqa: BLE001 - ``cap_snapshot`` stays None
+                log_failure("capture_probe_snapshot")
     elif capture_probe is not None and cap_res is not None and cap_res.available and not cap_res.timed_out:
         probe_fn = getattr(capture_probe, "probe_snapshot", None)
         if callable(probe_fn):
@@ -574,8 +576,8 @@ def run_m1_handover_probe(
                 cand = probe_fn(data_root)
                 if isinstance(cand, CaptureDoctorSnapshot):
                     cap_snapshot = cand
-            except Exception:  # noqa: BLE001
-                cap_snapshot = None
+            except Exception:  # noqa: BLE001 - ``cap_snapshot`` stays None
+                log_failure("capture_probe_snapshot")
 
     applied_count: int | None = None
     expected_scope: Mapping[str, JsonValue] | None = None

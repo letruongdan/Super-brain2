@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from superbrain.core import canonical, jsonvalue, kernel
+from superbrain.core.incidents import log_failure
 from superbrain.domain.improvement._review_models import (
     ALLOWED_SOURCE_KINDS,
     ALLOWED_SUMMARY_KINDS,
@@ -591,6 +592,7 @@ def execute_prepared_review(
             fb = _fb(live, win_dig, res.fallback_reason or "runner_failed", True,
                      candidate_pool(job, fallback_candidates))
         except Exception:  # noqa: BLE001
+            log_failure("review_post_run_policy")
             fb = policy_read_failed_fallback(live.task_id, live.session_ref, win_dig)
             return ReviewSendExecutionOutcome(True, gate, res, fb, "post_run_policy_read_failed")
         return ReviewSendExecutionOutcome(True, gate, res, fb)

@@ -44,6 +44,7 @@ from superbrain.core._kernel_base import require_opaque_id
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.incidents import print_failure_detail
 from superbrain.core.kernel import BootstrapAuthorization, DaemonConfig, parse_bearer_token
 from superbrain.ports.os import OsAdapters
 from superbrain.storage._policy_approvals import store_owner
@@ -532,9 +533,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.flush()
     except BrainError as err:
         _write_stderr(err.code.value)
+        print_failure_detail()
         return 1
     except OSError:
         _write_stderr(ErrorCode.IO_ERROR.value)
+        print_failure_detail()
         return 1
     return 0
 

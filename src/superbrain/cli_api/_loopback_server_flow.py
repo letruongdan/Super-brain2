@@ -130,6 +130,7 @@ def _conn_worker(self: _m.LoopbackServer, conn_id: int, raw_sock: socket.socket,
         self._release_owner_reply(ssl_sock, reply, tool_deadline_ns)
         clean_done = True
     except (TimeoutError, ssl.SSLError, OSError):
+        _m._LOGGER.info("loopback connection ended early (phase=loopback_conn)")
         return
     except BrainError as err:
         _m._LOGGER.error("loopback connection failed (phase=loopback_conn, code=%s)", err.code.value)
@@ -356,10 +357,12 @@ def _abandon_reply_future(self: _m.LoopbackServer, reply_fut: Future[OwnerReply]
             if claimed:
                 return
             claimed = True
-        with contextlib.suppress(BaseException):
+        try:
             rep = fut.result()
             if rep.send_completion is not None:
                 self._interrupt_send(rep.send_completion)
+        except BaseException:  # noqa: BLE001 - nobody waits for this reply any more
+            _m._LOGGER.info("late reply dropped (phase=loopback_late_reply)")
 
     if reply_fut.done():
         _on_late_reply(reply_fut)

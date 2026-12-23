@@ -15,6 +15,7 @@ from superbrain.core._fs_walk import (
 )
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, describe_exception
+from superbrain.core.incidents import without_code_locations
 from superbrain.ports.doctor import (
     MAX_LIST_FINDINGS_PER_GROUP,
     CaptureDoctorProbePort,
@@ -349,7 +350,9 @@ def run_privacy_rescan(
             log_dig = digest_bytes(chunk)
             if int(lst.st_size) > read_len:
                 truncated = True
-            rules = scanner.scan_stored_bytes(chunk)
+            if int(lst.st_size) > read_len and b"\n" in chunk:
+                chunk = chunk[: chunk.rindex(b"\n") + 1]  # a line cut in half is not what was logged
+            rules = scanner.scan_stored_bytes(without_code_locations(chunk))
             for rule_id in rules[:4]:
                 if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
                     findings.append(

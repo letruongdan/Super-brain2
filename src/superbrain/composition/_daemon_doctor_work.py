@@ -213,6 +213,7 @@ def _claim_and_launch_worker(self: _m.DaemonDoctorRunner) -> bool:
             self._workers.add(thread)
         thread.start()
     except Exception:  # noqa: BLE001 - any launch failure (I/O, thread creation) ends the job, never the loop
+        _m._LOGGER.error("doctor worker could not start (phase=launch)")
         if thread is not None:
             with self._lock:
                 self._workers.discard(thread)

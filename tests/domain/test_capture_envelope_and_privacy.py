@@ -541,7 +541,8 @@ def test_hook_entry_static_log_preserves_concurrent_lines_without_stderr(
     assert not thread_errors
     thread_lines = thread_log.read_text(encoding="utf-8").splitlines()
     assert len(thread_lines) == 8, f"expected 8 lines, got: {thread_lines}"
-    assert set(thread_lines) == {f"phase=test_phase error.code=code_{i}" for i in range(8)}
+    without_time = {ln.partition(" time=")[0] for ln in thread_lines}
+    assert without_time == {f"phase=test_phase error.code=code_{i}" for i in range(8)}
     assert os_.permissions.object_problems(thread_log) == []
 
     # Part 2: Synchronized subprocesses on a cold log never overwrite each other and emit zero stderr.
@@ -590,7 +591,8 @@ def test_hook_entry_static_log_preserves_concurrent_lines_without_stderr(
                 p.wait(timeout=5.0)
     elapsed = time.monotonic() - t0
     proc_lines = proc_log.read_text(encoding="utf-8").splitlines()
-    assert proc_lines == ["phase=hook error.code=invalid_input"] * 104
+    assert [ln.partition(" time=")[0] for ln in proc_lines] == ["phase=hook error.code=invalid_input"] * 104
+    assert all(" failure=invalid_input at superbrain." in ln for ln in proc_lines)
     assert os_.permissions.object_problems(proc_log) == []
     assert elapsed < 10.0
 
@@ -611,7 +613,7 @@ def test_hook_entry_static_log_preserves_concurrent_lines_without_stderr(
     finally:
         OUTBOX_FILE_LOCK.unlock_fd(held_fd)
         os.close(held_fd)
-    assert held_log.read_text(encoding="utf-8").splitlines() == [
+    assert [ln.partition(" time=")[0] for ln in held_log.read_text(encoding="utf-8").splitlines()] == [
         "seed",
         "phase=hook error.code=invalid_input",
     ]
@@ -1537,7 +1539,8 @@ def test_hook_entry_hard_cap_covers_stdin_that_never_ends(trusted_tmp: Path) -> 
     assert elapsed < 3.5, f"hook waited {elapsed:.2f} s on an open stdin"
     # the diagnostic log is best effort inside the cap: a loaded machine may leave it out, but never a wrong outcome
     if log_path.exists():
-        assert log_path.read_text(encoding="utf-8").strip() == "phase=hook_watchdog error.code=deadline_exceeded"
+        line = log_path.read_text(encoding="utf-8").strip()
+        assert line.partition(" time=")[0] == "phase=hook_watchdog error.code=deadline_exceeded"
 
 
 def test_hook_entry_slow_input_with_normal_eof_is_still_enqueued(trusted_tmp: Path) -> None:

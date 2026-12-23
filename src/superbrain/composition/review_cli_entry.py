@@ -20,6 +20,7 @@ from superbrain.adapters.os.daemon_config import (
 from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
 from superbrain.core.client_profile import ClientProfile
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import print_failure_detail
 from superbrain.ports.os import OsAdapters
 
 __all__ = ["main", "run_review_cli"]
@@ -205,6 +206,7 @@ def run_review_cli(args: list[str], *, os_: OsAdapters | None = None) -> int:
         )
     except BrainError as err:
         _write_err(err.code)
+        print_failure_detail()
         return 1
 
     if result.get("ok") is not True:

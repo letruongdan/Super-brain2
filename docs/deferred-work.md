@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 21 | 0 |
+| F. Sản phẩm và quyết định còn mở | 24 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **52** | **21** |
+| **Tổng** | **55** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -60,7 +60,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1. Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. Trên Windows, nguyên nhân là ổ `C:` của máy CI khựng; đã chuyển dữ liệu test sang `D:` ([ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md)). | Còn mở cho Ubuntu: 2026-12-22, Ubuntu 3.14, 6 test trong một job, đạt khi chạy lại, chưa rõ nguyên nhân. Gặp lại trên Windows sau khi sửa thì điều tra tiếp | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 (từ 2026-12-23, `brain.log` ghi exception làm dừng `serve` và dòng `daemon stop unclean` nêu trạng thái, bước nào chưa xong và trễ bao lâu; còn thiếu việc CI giữ lại file này khi test đỏ). Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. Trên Windows, nguyên nhân là ổ `C:` của máy CI khựng; đã chuyển dữ liệu test sang `D:` ([ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md)). | Còn mở cho Ubuntu: 2026-12-22, Ubuntu 3.14, 6 test trong một job, đạt khi chạy lại, chưa rõ nguyên nhân. Gặp lại trên Windows sau khi sửa thì điều tra tiếp | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
 | [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
@@ -136,6 +136,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F20 | Vừa | Khi hook quá hạn giờ và ghi khoảng trống dự phòng, `event_id` do host gửi được chép nguyên. Nếu mã đó chứa mã phiên thô thì mã phiên vào kho hàng đợi. Claude Code không gửi `event_id`. Có từ trước SP5. | Sửa cùng F18 | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 | [ ] | F21 | Cao | Nhận cặp đỏ → xanh từ kho. Bản thử nằm ở commit `0191b60d`; hoãn vì chưa có mã nào dùng và kho thiếu dữ liệu để chắc chắn. | Bước 4 của SP5, sau khi quyết F15, F17, F19. Đọc U03 tới U08 trước khi viết lại | [duyệt SP5 bước 1, vòng 4](reviews/2026-12-23-sp5-step1-codex-review-r4-fix-note.md) |
 | [ ] | F22 | Cao | Code vòng đời bài học (`domain/lessons`) chỉ là quy tắc thuần, tin vào dữ liệu nơi gọi đưa vào. Nơi gọi phải: đưa đủ mọi bài học của chủ đang `active` hoặc đã bị rút, và ghi kết quả trong cùng giao dịch đã đọc; tìm bài y hệt trước khi thêm bài mới; giữ lineage của cả hai bản khi gộp; ghi thu hồi vào policy store; đưa loại quyết định, ref đầy đủ (kèm `revision_epoch`) và danh sách bài học liên quan vào thông điệp được ký (mục 11.3 mới chỉ có `lesson_confirm`); truyền restore epoch hiện tại khi thu hẹp; chỉ gắn proof đã có kết luận cuối, vì cùng cặp lệnh ghi khác đi sẽ bị từ chối; tự kết luận lệnh đơn, khoảng trống và host đã xác minh. | Bước 3 (kho) và bước 4 (lệnh duyệt, tìm cặp) của SP5 | đặc tả 8.2, 8.3, 8.5 |
+| [ ] | F30 | Vừa | Lỗi của hook có trong `capture-logs/` nhưng chưa hiện trong `get_health`, trái với đặc tả §7.1 và §14.3. Cần đổi contract của `get_health` | Quyết cùng F17 | [ghi chú log](reviews/2026-12-23-incident-log-note.md) |
+| [ ] | F31 | Thấp | Log không nói được nguyên nhân khi trình thông dịch sập, bị kill hay mất điện; chỉ thấy thiếu `daemon stopped`. Có thể thêm `faulthandler` ghi vào file riêng | Gặp một lần sập thật | như trên |
+| [ ] | F32 | Thấp | Các chỗ bắt lỗi hẹp đã lường trước (`except OSError`, `suppress(OSError)`…) có thể vẫn im lặng; test chỉ cấm bắt mọi lỗi mà không ghi. Hook và shim chưa gửi `correlation_id`, nên phải nối log của chúng với daemon theo giờ | Gặp một lỗi thật mà log không đủ | như trên |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

@@ -21,6 +21,7 @@ from superbrain.application._skill_review_lifecycle import (
 from superbrain.application.jobs import JobService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     JobErrorCode,
@@ -197,6 +198,7 @@ def run_prepared_review_subprocess(
             now=prepared.now,
         )
     except Exception:  # noqa: BLE001
+        log_failure("review_run")
         # The host may have run before this failed (e.g. in cleanup): never settle it as "not run, cost 0".
         return (
             ReviewRunResult(
@@ -223,6 +225,7 @@ def run_prepared_review_subprocess(
         try:
             raw_output = read_runner_output_bytes(prepared.review_runner, run_res)
         except Exception:  # noqa: BLE001 - it did run: unreadable output is a parse failure, not "not run"
+            log_failure("review_output_read")
             raw_output = None
     return run_res, raw_output
 
@@ -255,6 +258,7 @@ def _build_post_run_fallback(
         )
         return fb, None
     except Exception:  # noqa: BLE001
+        log_failure("review_post_run_policy")
         return (
             policy_read_failed_fallback(prepared.live_send.task_id, prepared.live_send.session_ref, win_dig),
             "post_run_policy_read_failed",
