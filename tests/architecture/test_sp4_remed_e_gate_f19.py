@@ -360,6 +360,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (4 100 ms, 13 cases, remeasured 2026-12-22 after the review added cases).
 # Exception: tests/application/test_skill_code_tokens.py (added 2026-12-22) is measured the same way
 # (700 ms, 63 cases).
+# Exception: tests/application/test_privacy_command_secrets.py (added 2026-12-23) is measured the same way
+# (2 849 ms, 547 cases).
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -390,6 +392,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_kernel_privacy.py": (400, 260, 0, 0),
     "tests/application/test_kernel_send_attempts.py": (43300, 23, 0, 0),
     "tests/application/test_operator_service_and_verifiers_r2.py": (1300, 5, 0, 0),
+    "tests/application/test_privacy_command_secrets.py": (3000, 547, 0, 0),
     "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
     "tests/application/test_remediation_i2_t4bc.py": (2200, 5, 0, 0),
     "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
