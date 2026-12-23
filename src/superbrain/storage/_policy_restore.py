@@ -255,7 +255,7 @@ def stage_policy_restore_effects(
                 )
             if live_carry_forward and live_path is not None:
                 _carry_forward_from_live(live_path, staged_db)
-            if not live_carry_forward:
+            else:
                 recover_lesson_revocations(root.store_db, staged_db)
             stage_skill_dr_lock_if_needed(
                 staged_db,

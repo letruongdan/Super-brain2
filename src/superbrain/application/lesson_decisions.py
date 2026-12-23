@@ -55,7 +55,7 @@ from superbrain.ports.lessons import (
 
 MAX_LISTED_LESSONS = 200
 MAX_RELATED_TEXT_BYTES = 262_144
-MAX_ANSWER_BYTES = 960_000
+MAX_ANSWER_BYTES = 850_000
 """Below the 1 MiB limit of one message, or the owner could never decide about the lesson."""
 _UNSIGNED = "not-signed-yet"
 _CONDITION_FIELDS = frozenset({"repo_id", "os_families", "tools", "topics", "other"})
@@ -209,7 +209,9 @@ class LessonDecisions:
         """
         request = _parse(proposal_id)
         if request.decision is _D.NARROW:
-            self._store.stage_body(self._preview(owner_id, request)[0].after)
+            draft, lessons = self._preview(owner_id, request)
+            _check_message(message, owner_id, proposal_id, draft, lessons)
+            self._store.stage_body(draft.after)
         with self._store.transaction() as tx:
             lessons = self._store.tx_owned(tx, owner_id)
             plan_for = self._planner(tx, request, lessons)

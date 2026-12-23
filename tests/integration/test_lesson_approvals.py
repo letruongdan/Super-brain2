@@ -337,7 +337,7 @@ def test_the_largest_lessons_still_fit_in_one_answer() -> None:
     decisions = LessonDecisions(cast(Any, Store()), cast(Any, Policy()), FakeClock(dt.datetime.now(dt.UTC)))
     answer = decisions.show_lesson("dan", last.lesson_id)
     assert answer["related_total"] == len(basis)
-    assert 900_000 < len(canonical_json(answer)) < MAX_WIRE_BODY_BYTES - 65_536
+    assert 800_000 < len(canonical_json(answer)) < MAX_WIRE_BODY_BYTES - 65_536
 
 
 def test_a_lesson_that_became_active_after_the_challenge_is_not_covered_by_it(trusted_tmp: Path) -> None:
@@ -476,6 +476,17 @@ def test_narrowing_never_makes_a_second_lesson_with_the_same_text_and_conditions
         assert desk.rows("SELECT lesson_id, duplicate_key FROM lessons ORDER BY lesson_id") == before
 
 
+def test_an_outdated_approval_to_narrow_writes_no_text(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        _first, second = _waiting(desk)
+        pid = narrow_request(second, {"topics": ["storage"]})
+        challenge = desk.challenge(pid)
+        desk.decide(f"lesson.suspend.{_first}")
+        before = sorted(desk.rt.store.root.cas_dir.rglob("*"))
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert sorted(desk.rt.store.root.cas_dir.rglob("*")) == before
+
+
 def test_narrowing_does_not_write_quarantined_text_again(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.active("a", WINDOWS)
@@ -540,8 +551,8 @@ def test_a_revocation_survives_a_restore(trusted_tmp: Path, which: str) -> None:
         assert [item["lesson_id"] for item in listed] == [lesson_id]
 
 
-@pytest.mark.parametrize("damage", ["corrupt", "lost"])
-def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, damage: str) -> None:
+@pytest.mark.parametrize(("damage", "disaster"), [("corrupt", True), ("lost", True), ("lost", False)])
+def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, damage: str, disaster: bool) -> None:
     with _desk(trusted_tmp) as desk:
         kept = desk.active("a", LINUX)
         empty_backup, _ = _backups(desk)
@@ -549,7 +560,7 @@ def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, d
         store_backup, policy_backup = _backups(desk)
         desk.decide(f"lesson.revoke.{lesson_id}")
         desk.lose_policy(damage)
-        desk.restore_policy(policy_backup, disaster=True)
+        desk.restore_policy(policy_backup, disaster=disaster)
         assert desk.state(lesson_id) == "revoked"
         desk.restore(store_backup)
         assert (desk.state(kept), desk.state(lesson_id)) == ("active", "revoked")

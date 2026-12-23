@@ -40,6 +40,12 @@
 - **Lỗi 2 (medium, F28).** Tiến trình chết đúng lúc thu hồi thì dòng ở main store không bao giờ được cập nhật, và làm lại lệnh thì bị từ chối. Bài vẫn bị coi là đã thu hồi, trừ khi sau đó policy store hỏng hoặc mất. Ghi chú vòng 1 nói "cho tới khi làm lại quyết định" là sai.
 - **Lỗi 4 (medium, F29).** Câu chữ của một bài bị hỏng trên đĩa thì mọi lệnh `brain lesson` đều báo `integrity_failure`, kể cả thu hồi bài khác.
 
+## Ba phát hiện của `agy` vòng 2 (cùng bản `48f72f9d`)
+
+- **High: policy store bị mất hẳn, restore không ở chế độ khẩn cấp thì không lấy lại bản ghi thu hồi.** Đây là phần sót của lỗi 4 vòng 1, thuộc lựa chọn "sửa cả 4 lỗi" của chủ dự án. Các lệnh thật hiện không đi vào đường này. **Invariant:** không mang theo được từ policy store đang có thì phải lấy từ main store. **Sửa:** hai nhánh nay là `if/else` nên không còn trường hợp thứ ba; ca test cũ che lỗi vì luôn bật chế độ khẩn cấp, nay chạy cả hai.
+- **Medium: vượt 1 MiB.** Trùng lỗi 6 ở trên. Trần hạ còn 850.000 byte để chừa chỗ cho mã yêu cầu `narrow` dài.
+- **Low: `narrow` đặt blob trước khi so thông điệp.** **Sửa:** so thông điệp trước. Chữ ký hết hạn hoặc đã dùng vẫn có thể để lại một blob không ai giữ, bộ dọn rác xóa; giống đường gửi bài ở bước 3.
+
 ## 11 lens cho phần sửa
 
 | Lens | Kết quả |
