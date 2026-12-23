@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Iterator, Sequence
 
-from superbrain.ports.lesson_store import CapturedCall, CapturedGap
+from superbrain.ports.lesson_store import CapturedCall, CapturedGap, CapturedStretch
 from superbrain.ports.lessons import AgentReport
 from superbrain.storage.ledger import Txn
 
@@ -29,47 +28,55 @@ _CALLS_SQL = (
     "AND kind IN ('tool_use', 'command_result') AND instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0 "
     "ORDER BY recorded_at DESC, sequence DESC LIMIT ?"
 )
+_STORED_SQL = (
+    "SELECT sequence FROM capture_events WHERE producer_stream = ? AND sequence > ? AND sequence < ? "
+    "AND instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0"
+)
 _GAPS_SQL = (
     "SELECT sequence, estimated_count FROM capture_gaps WHERE producer_stream = ? AND status != 'closed' "
     "AND sequence <= ? AND sequence + estimated_count > ?"
 )
 
 
-def captured_work(
-    txn: Txn, reports: Sequence[AgentReport], owner_id: str
-) -> tuple[tuple[CapturedCall, ...], tuple[CapturedGap, ...]]:
-    rows: dict[tuple[str, int], tuple[Any, ...]] = {}
-    for report in reports[-MAX_REPORTS:]:
-        window = txn.db.execute(_WINDOW_SQL, (report.task_id, owner_id, f"sha256:{report.session_id}")).fetchone()
-        if window is not None:
-            repo_id, checkout_id, start, end = window
-            for row in txn.db.execute(_CALLS_SQL, (repo_id, checkout_id, start, start, end, MAX_CALLS)):
-                rows[(row[0], row[1])] = tuple(row)
-    calls: list[CapturedCall] = []
+def captured_work(txn: Txn, reports: Sequence[AgentReport], owner_id: str) -> tuple[CapturedStretch, ...]:
+    """Newest report first, so that is what the size limit keeps."""
+    found: list[CapturedStretch] = []
     room = MAX_TEXT_BYTES
-    for row in sorted(rows.values(), key=lambda item: (item[4], item[1]), reverse=True)[:MAX_CALLS]:
-        if room <= 0:
-            break
-        stream, sequence, session_ref, kind, recorded_at, digest, holder, metadata = row
-        text = txn.read_held_blob(digest, holder_id=holder)
-        room -= len(text or b"")
-        calls.append(
-            CapturedCall(
-                producer_stream=stream, sequence=sequence, session_ref=session_ref, finished=kind == "command_result",
-                recorded_at=recorded_at, payload=None if text is None else json.loads(text),
-                facts=json.loads(metadata),
+    for report in reversed(reports[-MAX_REPORTS:]):
+        window = txn.db.execute(_WINDOW_SQL, (report.task_id, owner_id, f"sha256:{report.session_id}")).fetchone()
+        if window is None:
+            continue
+        repo_id, checkout_id, start, end = window
+        rows = txn.db.execute(_CALLS_SQL, (repo_id, checkout_id, start, start, end, MAX_CALLS)).fetchall()
+        calls: list[CapturedCall] = []
+        for stream, sequence, session_ref, kind, recorded_at, digest, holder, metadata in rows:
+            if room <= 0:
+                break
+            text = txn.read_held_blob(digest, holder_id=holder)
+            room -= len(text or b"")
+            calls.append(
+                CapturedCall(
+                    producer_stream=stream, sequence=sequence, session_ref=session_ref,
+                    finished=kind == "command_result", recorded_at=recorded_at,
+                    payload=None if text is None else json.loads(text), facts=json.loads(metadata),
+                )
             )
-        )
-    spans: dict[str, tuple[int, int]] = {}
+        found.append(CapturedStretch(tuple(calls), tuple(_missing(txn, calls))))
+    return tuple(found)
+
+
+def _missing(txn: Txn, calls: Sequence[CapturedCall]) -> Iterator[CapturedGap]:
+    """What the stream lost, and what it holds but was not read, for example because the clock was set back."""
+    read: dict[str, set[int]] = {}
     for call in calls:
-        low, high = spans.get(call.producer_stream, (call.sequence, call.sequence))
-        spans[call.producer_stream] = (min(low, call.sequence), max(high, call.sequence))
-    gaps = [
-        CapturedGap(stream, sequence, count)
-        for stream, (low, high) in spans.items()
-        for sequence, count in txn.db.execute(_GAPS_SQL, (stream, high, low))
-    ]
-    return tuple(calls), tuple(gaps)
+        read.setdefault(call.producer_stream, set()).add(call.sequence)
+    for stream, sequences in read.items():
+        low, high = min(sequences), max(sequences)
+        for sequence, count in txn.db.execute(_GAPS_SQL, (stream, high, low)):
+            yield CapturedGap(stream, sequence, count)
+        for (sequence,) in txn.db.execute(_STORED_SQL, (stream, low, high)):
+            if sequence not in sequences:
+                yield CapturedGap(stream, sequence, 1)
 
 
 __all__ = ["MAX_CALLS", "MAX_REPORTS", "MAX_TEXT_BYTES", "captured_work"]

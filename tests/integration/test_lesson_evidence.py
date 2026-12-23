@@ -207,6 +207,50 @@ def test_work_is_read_only_for_a_submission_this_owner_made(trusted_tmp: Path) -
         [report] = desk.read(lesson_id).evidence
         assert isinstance(report, AgentReport)
         with desk.rt.store.transaction() as tx:
-            assert desk.lessons.tx_work_on(tx, (report,), "dan")[0]
-            assert desk.lessons.tx_work_on(tx, (report,), "someone") == ((), ())
-            assert desk.lessons.tx_work_on(tx, (AgentReport(report.task_id, "0" * 64),), "dan") == ((), ())
+            assert desk.lessons.tx_work_on(tx, (report,), "dan")[0].calls
+            assert desk.lessons.tx_work_on(tx, (report,), "someone") == ()
+            assert desk.lessons.tx_work_on(tx, (AgentReport(report.task_id, "0" * 64),), "dan") == ()
+
+
+def test_two_stretches_of_work_are_never_read_as_one(trusted_tmp: Path) -> None:
+    """The same lesson from two tasks: what happened between them was not read, so nothing is concluded across it."""
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        first = desk.task("one")
+        host.command(RED)
+        lesson_id = desk.lesson_id(first, "one", lesson=LESSON)
+        host.command(GREEN)
+        desk.clock.advance(dt.timedelta(seconds=1))
+        second = desk.task("two")
+        host.edit()
+        host.command(GREEN)
+        assert desk.lesson_id(second, "two", lesson=LESSON) == lesson_id
+        host.deliver()
+        assert _seen(desk, lesson_id)["total"] == 0
+
+
+def test_a_fix_inside_two_overlapping_stretches_is_shown_once(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        tasks = [desk.task("one"), desk.task("two")]
+        host.fix()
+        assert len({desk.lesson_id(task, f"key-{task}"[:20], lesson=LESSON) for task in tasks}) == 1
+        lesson_id = desk.lesson_id(tasks[0], "again", lesson=LESSON)
+        host.deliver()
+        assert _seen(desk, lesson_id)["total"] == 1
+
+
+def test_a_notification_left_unread_inside_the_range_is_said(trusted_tmp: Path) -> None:
+    """The clock was set back while the work went on, so one result lies before the start of the task."""
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        task = desk.task("one")
+        host.command(RED)
+        host.edit()
+        host.send("PreToolUse", "Bash", "toolu_odd", {"tool_input": {"command": COMMAND},
+                                                      "timestamp": "2026-12-01T00:00:00+00:00"})
+        host.command(GREEN)
+        lesson_id = desk.lesson_id(task, "one", lesson=LESSON)
+        host.deliver()
+        [fix] = _seen(desk, lesson_id)["newest"]
+        assert fix["may_be_incomplete"] is True

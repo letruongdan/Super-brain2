@@ -254,8 +254,9 @@ class LessonDecisions:
         reports = tuple(item for item in lesson.evidence if isinstance(item, AgentReport))
         try:
             with self._store.transaction() as tx:
-                events, gaps = self._store.tx_work_on(tx, reports, lesson.owner_id)
-            found = find_observed_fixes(events, gaps)
+                stretches = self._store.tx_work_on(tx, reports, lesson.owner_id)
+            each = [fix for part in stretches for fix in find_observed_fixes(part.calls, part.gaps)]
+            found = sorted(dict.fromkeys(each), key=lambda fix: fix.passed_at, reverse=True)  # stretches may overlap
         except Exception:  # noqa: BLE001
             log_failure("lesson_observed_fixes")
             return {"status": "unavailable"}

@@ -109,6 +109,7 @@ def run_hook(
     slot_known = False  # True once ``normalized.sequence`` is the slot the spool assigned or the producer chose
     slot_dedup_key: str | None = None
     slot_event_id: str | None = None  # the producer's own event_id, kept by a fallback reservation
+    is_native = False
     lost: tuple[str, int | None, str] | None = None  # stream, sequence and time of an event no record can hold
     effective_raw_sid = raw_session_id
     try:
@@ -235,8 +236,17 @@ def run_hook(
         return 0
     except BrainError as err:
         # the CaptureGap comes first: a slow or locked diagnostic log must not spend the gap's reserve (spec 7.1)
-        if isinstance(normalized, CaptureEventRecord):
-            lost = (normalized.producer_stream, normalized.sequence if slot_known else None, normalized.recorded_at)
+        refused = err.code is ErrorCode.INVALID_INPUT
+        if refused:
+            # Nothing was reserved, so the sequence tried may belong to another hook by now: the gap takes the next free
+            # one. The refused event's own id is not kept. A producer that numbers its own events leaves a visible hole.
+            slot_event_id = None
+            lost = None if lost is None or not is_native else (lost[0], prep.explicit_sequence, lost[2])
+        elif isinstance(normalized, CaptureEventRecord):
+            tried = normalized.sequence if slot_known else None
+            if is_native and slot_dedup_key is not None:
+                tried = prep.explicit_sequence  # the binding knows the slot if one was reserved
+            lost = (normalized.producer_stream, tried, normalized.recorded_at)
         reason = _GAP_REASONS.get(err.code)
         raw_sid = effective_raw_sid or None
         cur_ns = int(monotonic_ns())

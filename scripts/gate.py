@@ -607,7 +607,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/mcp/test_stdio.py": 800,
     "tests/storage/test_layout.py": 800,
     "tests/storage/test_t9_checkout_spelling.py": 800,
-    "tests/adapters/test_native_host_payload_capture.py": 2400,
+    "tests/adapters/test_native_host_payload_capture.py": 3000,
     "tests/cli_api/test_loopback_frames.py": 700,
     "tests/core/test_ids.py": 700,
     "tests/storage/test_outbox_full_disk_mapping.py": 700,

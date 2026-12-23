@@ -402,12 +402,12 @@ class OutboxSpool:
                 explicit_event_id=explicit_event_id, dedup_key=dedup_key, fallback_recorded_at=fallback_recorded_at,
             )
             record = build_event(seq, ev_id, rec_at)
-            frame_digest, frame_bytes = _io.prepare_outbox_frame_bytes(record_kind=OUTBOX_RECORD_EVENT,
+            _, frame_bytes = _io.prepare_outbox_frame_bytes(record_kind=OUTBOX_RECORD_EVENT,
                 producer_stream=record.producer_stream, sequence=record.sequence,
                 entry_id=record.event_id, payload_dict=record.to_dict())
             payload_digest = sent_digest = _io.replay_digest(record.to_dict())
             if cached is not None and cached.payload_digest is not None:
-                if cached.payload_digest not in (sent_digest, frame_digest):  # an earlier binary kept the frame digest
+                if cached.payload_digest not in (sent_digest, _io.earlier_digest(record.to_dict())):
                     raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
                 payload_digest = cached.payload_digest
             target_suffix = f"_{OUTBOX_RECORD_EVENT}_{record.sequence:020d}{_io._FRAME_SUFFIX}"

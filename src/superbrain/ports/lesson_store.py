@@ -81,6 +81,14 @@ class CapturedGap:
     count: int
 
 
+@dataclass(frozen=True)
+class CapturedStretch:
+    """One stretch of work. What lies between two stretches was not read, so they are never joined."""
+
+    calls: tuple[CapturedCall, ...]
+    gaps: tuple[CapturedGap, ...]
+
+
 class LessonDecisionStorePort(Protocol):
     """What deciding about lessons needs from the main store. Unreadable lessons are never returned."""
 
@@ -106,9 +114,10 @@ class LessonDecisionStorePort(Protocol):
 
     def tx_work_on(
         self, tx: object, reports: Sequence[AgentReport], owner_id: str
-    ) -> tuple[tuple[CapturedCall, ...], tuple[CapturedGap, ...]]:
+    ) -> tuple[CapturedStretch, ...]:
         """What the hook captured in the checkout of each report's task, from the start of the task to the last
-        submission of that session. Only the newest part when there is a lot."""
+        submission of that session. Only the newest part when there is a lot. Anything stored but left out inside a
+        stretch counts as a gap."""
         ...
 
 

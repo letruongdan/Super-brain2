@@ -201,3 +201,57 @@ def test_a_repeat_after_the_settings_changed_is_the_same_notification(trusted_tm
     assert not log.exists()
     send("another command")  # the same id for something else is still refused
     assert "idempotency_conflict" in log.read_text()
+
+
+def test_a_refused_notification_leaves_its_gap_when_another_hook_took_the_slot_first(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    hook.send("PreToolUse", "Bash", "toolu_one", {"tool_input": {"command": "x"}})
+
+    class _Raced(OutboxSpool):
+        def enqueue_fallback_gap(self, **kwargs: Any) -> str | None:
+            hook.send("PreToolUse", "Bash", "toolu_two", {"tool_input": {"command": "y"}})
+            return super().enqueue_fallback_gap(**kwargs)
+
+    payload = {"session_id": "sess-facts", "cwd": str(hook.checkout), "hook_event_name": "PostToolUse",
+               "tool_name": "Bash", "tool_use_id": "toolu_one", "tool_response": {"stdout": "<private>open"}}
+    assert run_hook(json.dumps(payload).encode(), outbox_dir=hook.outbox, default_harness_id="claude-code",
+                    checkout_root=hook.checkout, profile_path=hook.profile, cap_ns=20_000_000_000,
+                    spool_factory=lambda d: _Raced(d, permissions=os_adapters().permissions)) == 0
+    assert [(r["record_kind"], r["sequence"]) for r in hook.records()] == [
+        ("event", 1), ("event", 2), ("capture_gap", 3)]
+
+
+def test_nothing_a_refused_notification_said_is_kept(trusted_tmp: Path) -> None:
+    hook = _Hook(trusted_tmp)
+    for name in ("password=hunter2secret", "ev-valid-hunter2secret"):
+        hook.send("PostToolUse", "Bash", name, {"tool_response": {"stdout": "<private>open"}, "event_id": name})
+    assert [r["record_kind"] for r in hook.records()] == ["capture_gap", "capture_gap"]
+    assert not [p for p in hook.outbox.rglob("*") if p.is_file() and b"hunter2secret" in p.read_bytes()]
+
+
+def test_a_repeat_of_what_the_previous_version_queued_is_accepted(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That version kept the digest of the whole record, which had no call reference."""
+    from superbrain.composition import _hook_adapter_bridge
+    from superbrain.core.canonical import canonical_json, digest_bytes
+    from superbrain.ports.capture import CaptureBatchAck
+    from superbrain.storage import _outbox_io
+
+    hook = _Hook(trusted_tmp)
+    body = {"tool_input": {"command": "x"}}
+    with monkeypatch.context() as earlier:
+        earlier.setattr(_hook_adapter_bridge, "_call_facts", lambda *_a, **_k: {})
+        earlier.setattr(_outbox_io, "replay_digest", lambda record: digest_bytes(canonical_json(dict(record))))
+        hook.send("PreToolUse", "Bash", "toolu_one", body)
+    [first] = hook.records()
+    hook.spool().apply_ack(CaptureBatchAck(
+        producer_stream=first["producer_stream"], repo_id="r", checkout_id="c", committed_event_sequences=(1,),
+        contiguous_event_acked_through=1, acked_producer_gap_sequences=(), accepted_count=1, deduped_count=0))
+    log = trusted_tmp / "hook.log"
+    payload = {"session_id": "sess-facts", "cwd": str(hook.checkout), "hook_event_name": "PreToolUse",
+               "tool_name": "Bash", "tool_use_id": "toolu_one", "timestamp": "2026-12-23T09:00:00Z", **body}
+    assert run_hook(json.dumps(payload).encode(), outbox_dir=hook.outbox, default_harness_id="claude-code",
+                    checkout_root=hook.checkout, profile_path=hook.profile, cap_ns=20_000_000_000, log_path=log,
+                    spool_factory=lambda _d: hook.spool()) == 0
+    assert hook.records() == [] and not log.exists()

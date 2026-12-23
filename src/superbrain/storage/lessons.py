@@ -17,8 +17,7 @@ from typing import Any
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.lesson_store import (
-    CapturedCall,
-    CapturedGap,
+    CapturedStretch,
     LessonDecisionStorePort,
     LessonStorePort,
     StoredLesson,
@@ -205,7 +204,7 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
 
     def tx_work_on(
         self, tx: object, reports: Sequence[AgentReport], owner_id: str
-    ) -> tuple[tuple[CapturedCall, ...], tuple[CapturedGap, ...]]:
+    ) -> tuple[CapturedStretch, ...]:
         return captured_work(txn_of(tx), reports, owner_id)
 
     def _replace(self, txn: Txn, before: Lesson, after: Lesson, now: datetime) -> None:
