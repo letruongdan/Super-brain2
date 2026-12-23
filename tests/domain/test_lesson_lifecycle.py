@@ -154,7 +154,7 @@ def _operations(lesson: Lesson, other: Lesson) -> dict[str, tuple[frozenset[S], 
         "review": (pending, lambda: review(lesson, ())),
         "clear": (pending, lambda: clear_overlap(lesson, _approval(D.NOT_CONFLICTING, lesson, other), (other,))),
         "conflict": (pending, lambda: declare_conflict(lesson, _approval(D.CONFLICTING, lesson, other), (other,))),
-        "narrow": (pending, lambda: narrow(lesson, narrower, _approval(D.NARROW, narrowed_ref, lesson))),
+        "narrow": (pending, lambda: narrow(lesson, narrower, 1, _approval(D.NARROW, narrowed_ref, lesson))),
         "suspend": (frozenset({S.ACTIVE}), lambda: suspend(lesson, _approval(D.SUSPEND, lesson))),
         "reopen": (frozenset({S.SUSPENDED, S.CONFLICTED}), lambda: reopen(lesson, _approval(D.REOPEN, lesson))),
         "supersede": (
@@ -259,7 +259,8 @@ def test_incomplete_red_green_proof_leaves_the_lesson_a_candidate(changes: dict[
 
 def test_an_incomplete_proof_does_not_spoil_a_complete_one() -> None:
     lesson = _lesson()
-    lesson = add_evidence(add_evidence(lesson, _proof(lesson, "1", capture_gap=True)), _proof(lesson, "2"))
+    lesson = add_evidence(lesson, _proof(lesson, "1", capture_gap=True))
+    lesson = add_evidence(lesson, _proof(lesson, "2", task_id="task-1"))
     change = verify(lesson).change
     assert change is not None and change.steps[0].evidence_ids == ("red-2", "green-2")
 
@@ -332,6 +333,26 @@ def test_unproven_lesson_outside_candidate_is_refused_not_reported_as_waiting() 
     _refused(lambda: verify(revoke_by_policy(_lesson(), "source_removed").lesson))
 
 
+def test_different_observations_are_all_kept() -> None:
+    lesson = _lesson()
+    proof = _proof(lesson)
+    others = (
+        AgentReport("task-1", "session-2"), AgentReport("task-2", "session-1"), proof,
+        replace(proof, green=replace(proof.green, event_id="green-2", sequence=16)),
+        replace(proof, red=replace(proof.red, event_id="red-2", sequence=11)),
+    )
+    for item in others:
+        lesson = add_evidence(lesson, item)
+    assert lesson.evidence == (REPORT, *others)
+
+
+def test_proof_from_a_task_that_never_reported_the_lesson_does_not_count() -> None:
+    lesson = _lesson()
+    lesson = add_evidence(lesson, _proof(lesson, "2"))
+    assert verify(lesson).reason == "proof_from_another_task"
+    assert verify(add_evidence(lesson, AgentReport("task-2", "session-9"))).change is not None
+
+
 def test_same_evidence_is_kept_once_and_a_changed_copy_is_refused() -> None:
     lesson = _lesson()
     once = add_evidence(lesson, _proof(lesson))
@@ -386,12 +407,32 @@ def test_meaningless_condition_values_are_refused(field: str, value: object) -> 
 
 
 def test_other_malformed_conditions_are_refused() -> None:
-    for tool in ("python@", "python==3.11", "python>=3", "@scope/pkg<2", "python 3.11", "python v3"):
+    for tool in (
+        "python@", "python==3.11", "python>=3", "@scope/pkg<2", "python 3.11", "python v3", "python @ *", "* @ 3.11",
+        "python@@3.11", "python@3.11@x", "@", "@@1", "python@3 11", "visual studio",
+    ):
         _refused(lambda tool=tool: LessonConditions(tools=(tool,)))  # type: ignore[misc]
     _refused(lambda: LessonConditions(repo_id="not an id"))
     _refused(lambda: LessonConditions(topics="locking"))  # type: ignore[arg-type]
     _refused(lambda: LessonConditions(os_families=("win32",)))  # type: ignore[arg-type]
     _refused(lambda: LessonConditions(topics=tuple(f"t{i}" for i in range(65))))
+
+
+@pytest.mark.parametrize(
+    "tool", ["Python @ 3.11", "@Scope/Pkg", "@scope/pkg@>=1", "c++", "c#", ".net@8", "node.js@v20", "python@3.*"]
+)
+def test_accepted_conditions_can_be_read_back_unchanged(tool: str) -> None:
+    once = LessonConditions(tools=(tool,), topics=("  File  LOCKING ",), other=("\uff21 only",))
+    assert LessonConditions(tools=once.tools, topics=once.topics, other=once.other) == once
+
+
+def test_condition_text_without_a_stable_spelling_is_refused() -> None:
+    _refused(lambda: LessonConditions(topics=("x\u0130\u035c\u0f7c\u0325",)))
+
+
+def test_order_of_condition_values_does_not_matter() -> None:
+    families = (OsFamily.WINDOWS, OsFamily.LINUX)
+    assert LessonConditions(os_families=families) == LessonConditions(os_families=families[::-1])
 
 
 def test_review_activates_without_overlap_and_waits_with_the_names_otherwise() -> None:
@@ -406,11 +447,21 @@ def test_review_activates_without_overlap_and_waits_with_the_names_otherwise() -
 
 
 @pytest.mark.parametrize("state", [s for s in REACHABLE if s is not S.ACTIVE])
-def test_only_active_lessons_of_the_same_owner_hold_up_a_review(state: LessonState) -> None:
+def test_other_claims_that_are_not_active_do_not_hold_up_a_review(state: LessonState) -> None:
     lesson = _pending("lesson-9", content="New advice.")
-    foreign = _active("lesson-8", owner_id="owner-2")
-    result = review(lesson, (_in_state(state), foreign, _active("lesson-9")))
+    foreign = _active("lesson-8", owner_id="owner-2", content="New advice.")
+    result = review(lesson, (_in_state(state), foreign, _active("lesson-9", content="New advice.")))
     assert result.change is not None
+
+
+@pytest.mark.parametrize("state", [S.CONFLICTED, S.SUSPENDED, S.SUPERSEDED, S.REVOKED])
+def test_withdrawn_claim_comes_back_only_through_the_owner(state: LessonState) -> None:
+    old = _in_state(state)
+    again = _pending("lesson-9", conditions=LessonConditions(other=("offline",)))
+    assert review(again, (old,)).waiting_on == (old.ref,)
+    _refused(lambda: clear_overlap(again, _approval(D.NOT_CONFLICTING, again), (old,)))
+    assert clear_overlap(again, _approval(D.NOT_CONFLICTING, again, old), (old,)).lesson.state is S.ACTIVE
+    _refused(lambda: declare_conflict(again, _approval(D.CONFLICTING, again, old), (old,)))
 
 
 def test_owner_clears_exactly_the_overlaps_they_saw() -> None:
@@ -438,6 +489,8 @@ def test_conflict_marks_only_the_new_lesson_and_names_a_real_overlap() -> None:
     change = declare_conflict(lesson, _approval(D.CONFLICTING, lesson, old), (old, apart))
     assert change.lesson.state is S.CONFLICTED and old.state is S.ACTIVE
     _refused(lambda: declare_conflict(lesson, _approval(D.CONFLICTING, lesson), (old,)))
+    _refused(lambda: declare_conflict(lesson, _approval(D.NOT_CONFLICTING, lesson, old), (old,)))
+    _refused(lambda: declare_conflict(lesson, _approval(D.CONFLICTING, _pending("lesson-7"), old), (old,)))
     _refused(lambda: declare_conflict(lesson, _approval(D.CONFLICTING, lesson, apart), (old, apart)))
 
 
@@ -454,7 +507,7 @@ def test_reopened_lesson_is_reviewed_again() -> None:
 
 def _narrowed(lesson: Lesson, conditions: LessonConditions) -> Lesson:
     target = replace(lesson, revision=lesson.revision + 1, conditions=conditions)
-    return narrow(lesson, conditions, _approval(D.NARROW, target, lesson)).lesson
+    return narrow(lesson, conditions, 1, _approval(D.NARROW, target, lesson)).lesson
 
 
 def test_narrowing_makes_a_new_revision_that_is_reviewed_again() -> None:
@@ -516,9 +569,21 @@ def test_narrowing_never_widens(old: dict[str, object], new: dict[str, object], 
 def test_narrowing_approval_must_name_the_new_and_the_old_revision() -> None:
     lesson, conditions = _pending(), LessonConditions(repo_id="repo-1")
     target = replace(lesson, revision=2, conditions=conditions)
-    _refused(lambda: narrow(lesson, conditions, _approval(D.NARROW, lesson, lesson)))
-    _refused(lambda: narrow(lesson, conditions, _approval(D.NARROW, target)))
-    _refused(lambda: narrow(lesson, LessonConditions(repo_id="repo-2"), _approval(D.NARROW, target, lesson)))
+    _refused(lambda: narrow(lesson, conditions, 1, _approval(D.NARROW, lesson, lesson)))
+    _refused(lambda: narrow(lesson, conditions, 1, _approval(D.NARROW, target)))
+    _refused(lambda: narrow(lesson, LessonConditions(repo_id="repo-2"), 1, _approval(D.NARROW, target, lesson)))
+
+
+def test_narrowed_revision_carries_the_restore_epoch_it_was_written_in() -> None:
+    """Otherwise a restore could give two different revisions one identity, and an old approval would fit both."""
+    lesson, conditions = _pending(), LessonConditions(repo_id="repo-1")
+    target = replace(lesson, revision_epoch=3, revision=2, conditions=conditions)
+    narrowed = narrow(lesson, conditions, 3, _approval(D.NARROW, target, lesson)).lesson
+    assert narrowed.ref == target.ref and verification_basis(narrowed) is LessonBasis.OWNER_CONFIRMED
+    _refused(lambda: narrow(lesson, conditions, 4, _approval(D.NARROW, target, lesson)))
+    earlier = replace(lesson, revision_epoch=2)
+    back = replace(earlier, revision_epoch=1, revision=2, conditions=conditions)
+    _refused(lambda: narrow(earlier, conditions, 1, _approval(D.NARROW, back, earlier)))
 
 
 # --- superseding and revoking ----------------------------------------------------------------------------------------
@@ -590,21 +655,24 @@ def test_absorbing_a_duplicate_keeps_both_origins_and_counts_nothing_twice() -> 
     first, second = add_evidence(first, _proof(first)), add_evidence(second, _proof(second))
     second = add_evidence(second, _proof(second, "2"))
     merged = absorb_duplicate(first, second)
-    assert [o.ref for o in merged.merged_from] == [second.ref] and merged.ref == first.ref
+    assert merged.merged_from == (second.ref,) and merged.ref == first.ref
     assert len(merged.evidence) == 4
     assert absorb_duplicate(merged, second) == merged
     assert verification_basis(merged) is LessonBasis.TOOL_OBSERVED
 
 
-def test_confirmation_given_to_the_absorbed_copy_still_counts_until_the_lesson_changes() -> None:
-    first, second = _lesson(), _lesson("lesson-2")
+def test_confirmation_of_the_absorbed_copy_does_not_move_to_the_other_text() -> None:
+    """The copies may differ in indentation, which can change what a snippet does; the owner signed only one."""
+    first = _lesson(content="if dry_run: log()\nwipe()")
+    second = _lesson("lesson-2", content="if dry_run: log()\n    wipe()")
     merged = absorb_duplicate(first, add_evidence(second, _approval(D.CONFIRM, second)))
-    change = verify(merged).change
-    assert change is not None
-    narrower = LessonConditions(repo_id="repo-1")
-    changed = replace(change.lesson, revision=2, conditions=narrower)
-    assert verification_basis(changed) is None
-    assert verification_basis(_narrowed(change.lesson, narrower)) is LessonBasis.OWNER_CONFIRMED
+    assert verification_basis(merged) is None
+
+
+def test_absorbing_keeps_every_earlier_origin_of_both_copies() -> None:
+    a, b, c, d = (_lesson(f"lesson-{name}") for name in "abcd")
+    merged = absorb_duplicate(absorb_duplicate(a, b), absorb_duplicate(c, d))
+    assert merged.merged_from == (b.ref, c.ref, d.ref)
 
 
 def test_only_a_new_identical_candidate_is_absorbed() -> None:
@@ -649,10 +717,10 @@ def test_malformed_values_are_refused() -> None:
         lambda: OwnerApproval("approval-1", D.CONFIRM, lesson.ref, (lesson.ref, lesson.ref)),
         lambda: add_evidence(lesson, "agent says so"),  # type: ignore[arg-type]
         lambda: _lesson(report=proof), lambda: replace(proof.red, exit_code="1"),
-        lambda: replace(lesson, merged_from=(lesson.ref,)), lambda: replace(lesson, conditions=None),
+        lambda: replace(lesson, merged_from=("lesson-2",)), lambda: replace(lesson, conditions=None),
         lambda: revoke_by_policy(lesson, 3),  # type: ignore[arg-type]
         lambda: revoke_by_owner(lesson, "yes"),  # type: ignore[arg-type]
-        lambda: narrow(lesson, None, _approval(D.NARROW, lesson)),  # type: ignore[arg-type]
+        lambda: narrow(lesson, None, 1, _approval(D.NARROW, lesson)),  # type: ignore[arg-type]
     ]
     for case in cases:
         _refused(case)

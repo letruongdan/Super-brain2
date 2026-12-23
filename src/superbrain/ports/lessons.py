@@ -27,8 +27,8 @@ MAX_LESSON_TITLE_CHARS = 256
 MAX_LESSON_CONTENT_BYTES = 65_536
 MAX_CONDITION_VALUES = 64
 MAX_CONDITION_CHARS = 256
-_BAD_TOOL_NAME_RE = re.compile(r"@?[^@]*(?:[=<>]| v?[0-9])")
-"""``python==3.11`` or ``python 3.11`` would read as a tool of its own; a version goes after ``@``."""
+_TOOL_RE = re.compile(r"@?[a-z0-9.][a-z0-9.+#/_-]*(?:@[^@\s]+)?")
+"""``name`` or ``name@version``, normalized. ``python==3.11`` and ``python 3.11`` would read as another tool."""
 
 
 def invalid_lesson(message: str = "invalid input") -> BrainError:
@@ -117,14 +117,19 @@ def _collapse_spaces(text: str) -> str:
     return " ".join(text.split())
 
 
+def _normal_spelling(text: str) -> str:
+    visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return _collapse_spaces(unicodedata.normalize("NFKC", visible).casefold())
+
+
 def _condition_values(values: object) -> tuple[str, ...]:
+    """Every accepted value is its own normal spelling, so a stored lesson always loads as the same lesson."""
     if not isinstance(values, tuple) or len(values) > MAX_CONDITION_VALUES:
         raise invalid_lesson()
     normalized: set[str] = set()
     for value in values:
-        visible = "".join(char for char in check_utf8_strict(value) if unicodedata.category(char) != "Cf")
-        text = _collapse_spaces(unicodedata.normalize("NFKC", visible).casefold())
-        if not text or len(text) > MAX_CONDITION_CHARS or "*" in text.split("@"):
+        text = _normal_spelling(check_utf8_strict(value))
+        if not text or text == "*" or len(text) > MAX_CONDITION_CHARS or _normal_spelling(text) != text:
             raise invalid_lesson()
         normalized.add(text)
     return tuple(sorted(normalized))
@@ -151,8 +156,8 @@ class LessonConditions:
         object.__setattr__(self, "os_families", tuple(sorted(set(self.os_families))))
         for name in ("tools", "topics", "other"):
             object.__setattr__(self, name, _condition_values(getattr(self, name)))
-        tools = {re.sub(r" ?@ ?", "@", tool) for tool in self.tools}
-        if any(tool.endswith("@") or _BAD_TOOL_NAME_RE.match(tool) for tool in tools):
+        tools = {tool.replace(" @", "@").replace("@ ", "@") for tool in self.tools}
+        if any(not _TOOL_RE.fullmatch(tool) or tool.endswith("@*") for tool in tools):
             raise invalid_lesson()
         object.__setattr__(self, "tools", tuple(sorted(tools)))
 
@@ -180,18 +185,6 @@ class LessonRef:
         require_positive_int(self.revision_epoch)
         require_positive_int(self.revision)
         require_sha256_digest(self.digest)
-
-
-@dataclass(frozen=True)
-class MergedOrigin:
-    """An exact duplicate that was folded in, with the ``duplicate_key`` it shared at that moment."""
-
-    ref: LessonRef
-    duplicate_key: str
-
-    def __post_init__(self) -> None:
-        _require_tuple_of((self.ref,), LessonRef)
-        require_sha256_digest(self.duplicate_key)
 
 
 @dataclass(frozen=True)
@@ -304,7 +297,7 @@ class Lesson:
     conditions: LessonConditions
     state: LessonState
     evidence: tuple[LessonEvidence, ...] = ()
-    merged_from: tuple[MergedOrigin, ...] = ()
+    merged_from: tuple[LessonRef, ...] = ()
     replaced_by: LessonRef | None = None
 
     def __post_init__(self) -> None:
@@ -319,7 +312,7 @@ class Lesson:
         _require_tuple_of((self.conditions,), LessonConditions)
         _require_enum(self.state, LessonState)
         _require_tuple_of(self.evidence, AgentReport, RedGreenProof, OwnerApproval)
-        _require_tuple_of(self.merged_from, MergedOrigin)
+        _require_tuple_of(self.merged_from, LessonRef)
         if self.replaced_by is not None:
             _require_tuple_of((self.replaced_by,), LessonRef)
         if (self.state is LessonState.SUPERSEDED) != (self.replaced_by is not None):

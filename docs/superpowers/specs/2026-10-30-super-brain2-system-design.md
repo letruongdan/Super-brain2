@@ -730,7 +730,7 @@ Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Mọi bài học bắt
 
    Chỉ bài học sửa lỗi có đường proof này. Bài học `world` và chiến lược thành công chưa tự xác minh được trong SP5; chúng cần người dùng xác nhận (chủ dự án chọn ngày 2026-12-23).
 
-   Proof chỉ được tính khi host đã xác minh, không có khoảng trống capture ở giữa, lệnh là một lệnh đơn và lần thất bại có mã thoát 1. Nếu bài học nêu repo hoặc hệ điều hành thì proof phải được quan sát đúng ở đó. Bài học không nêu thì vẫn được xác minh; proof ghi lại nơi đã quan sát. Proof không nói gì về công cụ, chủ đề hay điều kiện viết tự do; các mục đó vẫn là lời agent khai.
+   Proof chỉ được tính khi nó thuộc một task đã báo cáo bài học đó, host đã xác minh, không có khoảng trống capture ở giữa, lệnh là một lệnh đơn và lần thất bại có mã thoát 1. Nếu bài học nêu repo hoặc hệ điều hành thì proof phải được quan sát đúng ở đó. Bài học không nêu thì vẫn được xác minh; proof ghi lại nơi đã quan sát. Proof không nói gì về công cụ, chủ đề hay điều kiện viết tự do; các mục đó vẫn là lời agent khai.
 2. **ApprovalReceipt `user_confirmed`** cho đúng revision bài học.
    - Dùng cho `claim_type=preference`.
    - Với `claim_type=technical` thì chỉ xác nhận người dùng đồng ý, không ghi là "đã đo hiệu quả".
@@ -745,7 +745,7 @@ Thêm vào đó:
 ```
 candidate → verified → pending_conflict_check → active
                                │                  │
-                               └→ conflicted ─────┤→ suspended → active
+                               └→ conflicted      ├→ suspended → pending_conflict_check
                                   (chờ duyệt)     ├→ superseded
                                                   ├→ revoked
                                                   └→ dormant → (evidence mới) → pending_conflict_check
@@ -765,8 +765,8 @@ candidate → verified → pending_conflict_check → active
 | mới | `candidate` | agent | Qua bộ lọc riêng tư; repo cho phép lưu |
 | `candidate` | `verified` | hệ thống hoặc người dùng | Mục 8.2 |
 | `verified` | `pending_conflict_check` | hệ thống | Luôn đi tiếp trong cùng lần ghi |
-| `pending_conflict_check` | `active` | hệ thống | Không chồng điều kiện với bài học `active` nào |
-| `pending_conflict_check` | `active` | người dùng | Xác nhận không mâu thuẫn với từng bài học đang chồng, theo đúng revision đã xem |
+| `pending_conflict_check` | `active` | hệ thống | Không chồng điều kiện với bài học `active` nào, và không trùng nội dung với bài học đã bị rút (`conflicted`, `suspended`, `superseded`, `revoked`) |
+| `pending_conflict_check` | `active` | người dùng | Đồng ý với từng bài học đang giữ nó lại, theo đúng revision đã xem |
 | `pending_conflict_check` | `pending_conflict_check` | người dùng | Thu hẹp điều kiện: tạo revision mới rồi xét lại |
 | `pending_conflict_check` | `conflicted` | người dùng | Nêu bài học `active` bị mâu thuẫn; bài học đó giữ nguyên |
 | `conflicted`, `suspended` | `pending_conflict_check` | người dùng | Xét mâu thuẫn lại từ đầu |
@@ -785,7 +785,7 @@ candidate → verified → pending_conflict_check → active
 ### 8.5 Gộp trùng và thư viện kinh nghiệm
 
 - Chỉ bài học **y hệt** được tự gộp: cùng loại, cùng nội dung sau khi chuẩn hóa khoảng trắng, cùng điều kiện (chủ dự án chọn ngày 2026-12-22). Bài học gần giống được đưa cho người dùng quyết định.
-- Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Đề xuất lại một bài học đã thu hồi không làm nó sống lại.
+- Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Xác nhận của người dùng cho bản mới không được tính cho câu chữ của bản cũ. Đề xuất lại một bài học đã thu hồi không làm nó sống lại; cùng nội dung với điều kiện khác thì phải chờ người dùng.
 - **Thư viện kinh nghiệm** (từ harness2): mỗi bài học và mỗi phiên bản skill giữ hồ sơ Delivery → lý do chọn → ServedReceipt/ReadAck → Outcome. Bộ chọn và reflection dùng hồ sơ này.
 
 ### 8.6 Skill (Q22)

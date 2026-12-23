@@ -1,7 +1,8 @@
 """Lifecycle rules of standalone lessons (spec 8.2, 8.3, 8.5): pure functions, no storage, no clock, no provider.
 
 Every way to ``active`` passes ``_activate``, which needs a pending lesson, valid evidence and a finished overlap check.
-The caller supplies every active lesson of the owner and applies the result in the transaction that read them.
+The caller supplies every lesson of the owner that is active or was withdrawn, and applies the result in the transaction
+that read them.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from superbrain.ports.lessons import (
     LessonRef,
     LessonState,
     LessonStep,
-    MergedOrigin,
     OwnerApproval,
     RedGreenProof,
     RunOutcome,
@@ -55,6 +55,8 @@ ALLOWED_TRANSITIONS: Mapping[tuple[LessonState | None, LessonState], frozenset[L
 )
 """The whole state machine; a pair that is not here does not exist."""
 
+_WITHDRAWN = TERMINAL_STATES | {_S.SUSPENDED, _S.CONFLICTED}
+
 
 @dataclass(frozen=True)
 class VerifyResult:
@@ -66,7 +68,7 @@ class VerifyResult:
 
 @dataclass(frozen=True)
 class ReviewResult:
-    """``change`` is ``None`` while the lesson waits; ``waiting_on`` then names the active lessons it overlaps."""
+    """``change`` is ``None`` while the lesson waits; ``waiting_on`` then names the lessons the owner must look at."""
 
     change: LessonChange | None
     waiting_on: tuple[LessonRef, ...]
@@ -152,6 +154,8 @@ def _proof_problem(lesson: Lesson, proof: RedGreenProof) -> str | None:
         return "kind_needs_owner_confirmation"
     if proof.claim_key != lesson.claim_key:
         return "proof_of_another_claim"
+    if proof.task_id not in {item.task_id for item in lesson.evidence if isinstance(item, AgentReport)}:
+        return "proof_from_another_task"
     if not proof.host_verified:
         return "host_not_verified"
     if proof.capture_gap:
@@ -172,12 +176,7 @@ def _proof_problem(lesson: Lesson, proof: RedGreenProof) -> str | None:
 
 
 def _confirms(lesson: Lesson, approval: OwnerApproval) -> bool:
-    if approval.decision not in (LessonDecision.CONFIRM, LessonDecision.NARROW):
-        return False
-    return approval.subject == lesson.ref or any(
-        origin.ref == approval.subject and origin.duplicate_key == lesson.duplicate_key
-        for origin in lesson.merged_from
-    )
+    return approval.decision in (LessonDecision.CONFIRM, LessonDecision.NARROW) and approval.subject == lesson.ref
 
 
 def _judge(lesson: Lesson) -> tuple[LessonBasis | None, str, tuple[str, ...]]:
@@ -234,6 +233,14 @@ def _overlapping(lesson: Lesson, lessons: Sequence[Lesson]) -> tuple[Lesson, ...
     )
 
 
+def _withdrawn_twins(lesson: Lesson, lessons: Sequence[Lesson]) -> tuple[Lesson, ...]:
+    """Lessons with this very claim that the owner or a policy took out of use, whatever their conditions."""
+    return tuple(
+        other for other in lessons
+        if other.state in _WITHDRAWN and other.claim_key == lesson.claim_key
+    )
+
+
 def _activate(lesson: Lesson, step: LessonStep) -> LessonChange:
     if verification_basis(lesson) is None:
         raise invalid_lesson("lesson is not verified")
@@ -241,22 +248,25 @@ def _activate(lesson: Lesson, step: LessonStep) -> LessonChange:
 
 
 def review(lesson: Lesson, lessons: Sequence[Lesson]) -> ReviewResult:
-    """Conflict review without a model: no overlap passes, any overlap waits for the owner."""
+    """Conflict review without a model: no overlap passes, any overlap waits for the owner.
+
+    A claim that was withdrawn before waits too, so that new conditions alone cannot bring it back.
+    """
     step = _step(lesson, _S.ACTIVE, LessonActor.SYSTEM, "no_overlap")
-    overlapping = _overlapping(lesson, lessons)
-    if overlapping:
-        return ReviewResult(None, tuple(other.ref for other in overlapping))
+    held_by = _overlapping(lesson, lessons) + _withdrawn_twins(lesson, lessons)
+    if held_by:
+        return ReviewResult(None, tuple(other.ref for other in held_by))
     return ReviewResult(_activate(lesson, step), ())
 
 
 def clear_overlap(lesson: Lesson, approval: OwnerApproval, lessons: Sequence[Lesson]) -> LessonChange:
-    """The owner says the overlapping lessons they were shown do not contradict this one."""
+    """The owner says the lessons ``review`` named, each at the revision they were shown, do not stand in the way."""
     _require_decision(approval, LessonDecision.NOT_CONFLICTING, lesson.ref, None)
-    for other in _overlapping(lesson, lessons):
+    for other in _overlapping(lesson, lessons) + _withdrawn_twins(lesson, lessons):
         if other.ref not in approval.others:
-            raise invalid_lesson("an overlapping lesson was not part of the approval")
+            raise invalid_lesson("a lesson that holds this one up was not part of the approval")
         if other.duplicate_key == lesson.duplicate_key:
-            raise invalid_lesson("an identical lesson is already active")
+            raise invalid_lesson("an identical lesson already exists")
     return _activate(lesson, _by_owner(lesson, _S.ACTIVE, approval))
 
 
@@ -268,15 +278,20 @@ def declare_conflict(lesson: Lesson, approval: OwnerApproval, lessons: Sequence[
     return LessonChange(replace(lesson, state=_S.CONFLICTED), (_by_owner(lesson, _S.CONFLICTED, approval),))
 
 
-def narrow(lesson: Lesson, conditions: LessonConditions, approval: OwnerApproval) -> LessonChange:
+def narrow(
+    lesson: Lesson, conditions: LessonConditions, revision_epoch: int, approval: OwnerApproval
+) -> LessonChange:
     """The owner limits where a waiting lesson applies. The new revision still has to pass ``review``.
 
-    The approval names the new revision, so it also counts as the owner's confirmation of it. A tool-observed proof
-    keeps counting only while it was observed inside the new conditions.
+    ``revision_epoch`` is the restore epoch of the store now, so that a revision number reused after a restore does not
+    name the same revision. The approval names the new revision, so it also counts as the owner's confirmation of it.
+    A tool-observed proof keeps counting only while it was observed inside the new conditions.
     """
     if not isinstance(conditions, LessonConditions) or not is_narrower(lesson.conditions, conditions):
         raise invalid_lesson("new conditions must be narrower")
-    narrowed = replace(lesson, revision=lesson.revision + 1, conditions=conditions)
+    narrowed = replace(lesson, revision_epoch=revision_epoch, revision=lesson.revision + 1, conditions=conditions)
+    if revision_epoch < lesson.revision_epoch:
+        raise invalid_lesson("restore epoch cannot go back")
     _require_decision(approval, LessonDecision.NARROW, narrowed.ref, (lesson.ref,))
     step = _by_owner(lesson, _S.PENDING_CONFLICT_CHECK, approval)
     if lesson.state is not _S.PENDING_CONFLICT_CHECK:
@@ -335,6 +350,8 @@ def absorb_duplicate(lesson: Lesson, duplicate: Lesson) -> Lesson:
 
     The existing lesson keeps its text and its state, also when that state is final: proposing a revoked lesson again
     does not bring it back. Its origins and evidence grow by what the duplicate brought, each observation once.
+    An owner's confirmation of the duplicate stays on record but does not count for this text,
+    which may be spaced differently.
     """
     if (
         duplicate.lesson_id == lesson.lesson_id
@@ -342,7 +359,7 @@ def absorb_duplicate(lesson: Lesson, duplicate: Lesson) -> Lesson:
         or duplicate.duplicate_key != lesson.duplicate_key
     ):
         raise invalid_lesson("not a new identical lesson")
-    origins = (*lesson.merged_from, MergedOrigin(duplicate.ref, duplicate.duplicate_key), *duplicate.merged_from)
+    origins = (*lesson.merged_from, duplicate.ref, *duplicate.merged_from)
     return replace(
         lesson, merged_from=tuple(dict.fromkeys(origins)), evidence=_united(lesson.evidence, duplicate.evidence)
     )
