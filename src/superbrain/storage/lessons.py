@@ -164,8 +164,8 @@ class LessonStore(LessonStorePort):
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
             if raw is None:
-                # Lesson text never expires, so only an erasure releases it. This store remembers the release even when
-                # the policy store is restored to a time before the erasure.
+                # Lesson text never expires, so only an erasure releases it. This store remembers the release when the
+                # policy store alone is restored to a time before the erasure (after two restores: F24).
                 if (
                     self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
                     or self._policy.is_quarantined(body_digest)

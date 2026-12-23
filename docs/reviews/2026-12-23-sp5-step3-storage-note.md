@@ -28,7 +28,7 @@ Chống tai nạn: tiến trình chết giữa chừng, gửi lại, restore b�
 | 7. Giới hạn và điều chưa biết | Đạt. Loại không khai được lưu là `world`, không tự xác minh được. Dòng không khớp câu chữ là `integrity_failure`. Danh sách báo cáo của một bài không có trần: mỗi cặp task và phiên thêm một mục nhỏ |
 | 8. Điều gì đã ra ngoài | Đạt. Câu chữ qua bộ lọc riêng tư trước khi lưu; kết quả chỉ có ID; sổ cái không chứa câu chữ |
 | 9. Bên ngoài daemon | Không áp dụng: không đọc hay ghi file của người dùng |
-| 10. Bằng chứng | 43 ca trong `tests/integration/test_lesson_store.py`, đi qua đúng đường dispatch của daemon; đã thấy trượt trước khi có code |
+| 10. Bằng chứng | 46 ca trong `tests/integration/test_lesson_store.py`, đi qua đúng đường dispatch của daemon; đã thấy trượt trước khi có code |
 | 11. Tài liệu | Đặc tả 8.5, F22 và F23 đã cập nhật |
 
 ## Giới hạn

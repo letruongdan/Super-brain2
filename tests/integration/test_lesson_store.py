@@ -377,8 +377,12 @@ def _lesson_blobs(rig: Rig) -> int:
 
 
 @pytest.mark.parametrize("state", ["stored", "erased", "quarantined"])
-@pytest.mark.parametrize("spacing", ["", "  "])
-def test_text_already_known_is_not_written_to_disk_again(trusted_tmp: Path, state: str, spacing: str) -> None:
+@pytest.mark.parametrize(
+    "respelled", [{}, {"content": f"{LESSON['content']}  "}, {"title": "Encode  before\thashing"}]
+)
+def test_text_already_known_is_not_written_to_disk_again(
+    trusted_tmp: Path, state: str, respelled: dict[str, JsonValue]
+) -> None:
     with _rig(trusted_tmp / "z") as rig:
         first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
         ((body,),) = rig.rows("SELECT body_digest FROM lessons")
@@ -391,7 +395,7 @@ def test_text_already_known_is_not_written_to_disk_again(trusted_tmp: Path, stat
         before = _lesson_blobs(rig)
         assert before == (0 if state == "erased" else 1)
 
-        env = rig.submit(rig.task("two"), "two", lesson={**LESSON, "content": f"{LESSON['content']}{spacing}"})
+        env = rig.submit(rig.task("two"), "two", lesson={**LESSON, **respelled})
 
         assert env["ok"] is True
         assert env["data"].get("candidate_lesson_id") == (first if state == "stored" else None)
