@@ -103,7 +103,6 @@ def test_the_value_of_a_secret_option_is_redacted(name: str, separator: str) -> 
         "${HUNTER}",
         "@hunter",
         "{hunter}",
-        "[redacted],hunter",
         "x[redacted]",
         '\\"hunter two\\"',
         '\\"hunter two\\"x',
@@ -137,6 +136,10 @@ def test_an_unterminated_quote_is_redacted_to_the_end_of_the_line(value: str) ->
         (f"é tool --password {SECRET}", "é tool --password [redacted]"),
         (f"tool --pa\u017f\u017fword {SECRET}", "tool --pa\u017f\u017fword [redacted]"),
         ("--token=-abc x", "--token=[redacted] x"),
+        # An older rule already took the value and its closing quote, so what follows is not known to be the secret.
+        ('{"a":"tool --password=abc","b":"keep me"}', '{"a":"tool --password=[redacted],"b":"keep me"}'),
+        ('{"a":"tool --secret = abc","b":1}', '{"a":"tool --secret = [redacted],"b":1}'),
+        ("--token [redacted],next", "--token [redacted],next"),
         ("--password should be supplied", "--password [redacted] be supplied"),
     ),
 )

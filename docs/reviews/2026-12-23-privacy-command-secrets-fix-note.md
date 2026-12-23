@@ -13,13 +13,16 @@ Ngày 2026-12-23 chủ dự án chấp nhận bản thu gọn: che mật khẩu 
 | Mã | Kết quả |
 |---|---|
 | A03 mất trường khác trong chuỗi JSON | Sửa bằng cách bỏ mã: luật không còn đi qua dấu phẩy. Đổi lại, danh sách tham số nằm trong một chuỗi JSON không được che và quét kho không báo; danh sách thật vẫn được che |
-| A01, A02, A04, A05, A07 | Chấp nhận, D20 |
+| A01, A02, A04, A07 | Chấp nhận, D20 |
+| A05 lọc lại mất một dấu nháy | Hết ở hai ca được nêu, nhờ lần rút gọn thứ hai dưới đây |
 | A06 | Chấp nhận, D21 |
 | B01 đến B05 | Chấp nhận, D19; các dạng sót ghi ở đặc tả mục 14.2 |
 
-**Quét anh em của A03:** hai luật còn lại (`_VARIABLES`, `_POWERSHELL`) không đi qua dấu phẩy. Nháy đóng ngay sau tên tham số chỉ còn được nhận khi theo sau là khoảng trắng, `=` hoặc `:`. Giá trị không có nháy vẫn gồm cả dấu phẩy (`--token abc,def`), đúng định nghĩa giá trị.
+**Lần rút gọn thứ hai (chủ dự án duyệt ngày 2026-12-23).** Kiểm bản thu gọn trên Windows thấy A03 còn một đường khác: `{"a":"tool --password=abc","b":"keep me"}` mất trường `b`. Luật `key=value` cũ che `abc` và lấy luôn nháy đóng; luật mới coi phần sau `[redacted]` là đuôi của giá trị rồi che tiếp. Nay luật mới không che tiếp khi giá trị mở đầu bằng `[redacted]`. Trong 6.000 chuỗi JSON ngẫu nhiên dày đặc bí mật, số lần mất trường giảm từ 551 xuống 174, bằng đúng số của `main`. Đổi lại, đuôi của `--password=foo;bar` lộ như trên `main` (D19).
 
-**Lens của lần đổi này:** 4 và 9 sửa ở đây (A03); 7 chấp nhận rủi ro (D20, D21); 8 chấp nhận rủi ro (D19); 10 sửa ở đây (bốn ca mới trượt trước khi sửa); 11 sửa ở đây (đặc tả, bảng bất biến bên dưới); 5 giữ nguyên vì chỉ bỏ bớt mã, trừ D21; 1, 2, 3, 6 như bảng cuối.
+**Quét anh em của A03:** cả ba luật dùng chung `_START`, nên lần rút gọn thứ hai áp dụng cho cả ba. Phần tử của danh sách thật không đi qua `_START` và vẫn được che trọn; hai luật còn lại (`_VARIABLES`, `_POWERSHELL`) không đi qua dấu phẩy. Nháy đóng ngay sau tên tham số chỉ còn được nhận khi theo sau là khoảng trắng, `=` hoặc `:`. Giá trị không có nháy vẫn gồm cả dấu phẩy (`--token abc,def`), đúng định nghĩa giá trị.
+
+**Lens của lần đổi này:** 4 và 9 sửa ở đây (A03); 7 chấp nhận rủi ro (D20, D21); 8 chấp nhận rủi ro (D19); 10 sửa ở đây (bảy ca mới trượt trước khi sửa); 11 sửa ở đây (đặc tả, bảng bất biến bên dưới); 5 giữ nguyên vì chỉ bỏ bớt mã, trừ D21; 1, 2, 3, 6 như bảng cuối.
 
 Các mục dưới đây mô tả bản của vòng 2 và vẫn đúng, trừ chỗ được sửa ở trên.
 
@@ -90,7 +93,7 @@ Các phát hiện F01 đến F15 của vòng 1 nằm trong các dòng trên, tr�
 | 7. Đóng khi quá giới hạn | Sửa ở đây: R08, R12, R13 |
 | 8. Thứ thật sự rời máy | Đúng: nơi gửi ra dùng cùng bộ lọc |
 | 9. Thế giới ngoài daemon | Thu hẹp: đọc văn bản, không diễn giải cú pháp shell; phần không cam kết ghi ở đặc tả |
-| 10. Bằng chứng | Sửa ở đây: test so với bộ lọc không có luật mới, gồm 3.000 văn bản ngẫu nhiên; 45 đột biến, còn sống 2 ca không đổi kết quả (một bước lọc nhanh, một lần kiểm hạn). Trên Windows, bản `54b3b4d5` đạt 545 ca, trung vị 2.948 ms |
+| 10. Bằng chứng | Sửa ở đây: test so với bộ lọc không có luật mới, gồm 3.000 văn bản ngẫu nhiên; 45 đột biến, còn sống 2 ca không đổi kết quả (một bước lọc nhanh, một lần kiểm hạn). Trên Windows, bản `5c6a26be` đạt 547 ca, trung vị 2.849 ms |
 | 11. Tài liệu | Sửa ở đây: đặc tả mục 14.2 |
 
 ## Đo (máy Linux, lượt nhanh nhất trong 5, `main` rồi bản này)

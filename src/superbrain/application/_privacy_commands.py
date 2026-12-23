@@ -34,9 +34,10 @@ _VALUE = (
     r"(?:\\\"(?:[^\"\\]|\\(?!\"))*+\\\""  # a quoted value inside an escaped string: \"a b\"
     rf"|{_QUOTED}|(?!{_CLOSING})[\"'][^\r\n]*+)?+(?:(?!{_CLOSING})(?:{_QUOTED}|{_ESCAPED}|\S))*+"
 )
-# An earlier result: nothing is left of the value, so it is neither replaced nor counted again.
+# An earlier result is neither replaced nor counted again. What follows it stays: the older rule may have taken the
+# closing quote, and then the rest is other content.
 # The store scan cuts text into chunks, so a chunk may end inside the marker.
-_DONE = r"(?!\[redacted\](?:[\"'\\]|[.,:;)\]}`]*+(?:\s|\Z))|\[r?e?d?a?c?t?e?d?\Z)"
+_DONE = r"(?!\[redacted\]|\[r?e?d?a?c?t?e?d?\Z)"
 _START = rf"(?=\S)(?:(?={_QUOTED})|(?!{_CLOSING})){_DONE}"
 _BLANK = r"(?:[ \t]|[\\`^]\r?\n)"  # over a line continued with ``\``, a backtick or ``^``
 
