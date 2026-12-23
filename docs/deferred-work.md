@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 24 | 0 |
+| F. Sản phẩm và quyết định còn mở | 27 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **55** | **21** |
+| **Tổng** | **58** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -60,7 +60,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1. Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. Trên Windows, nguyên nhân là ổ `C:` của máy CI khựng; đã chuyển dữ liệu test sang `D:` ([ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md)). | Còn mở cho Ubuntu: 2026-12-22, Ubuntu 3.14, 6 test trong một job, đạt khi chạy lại, chưa rõ nguyên nhân. Gặp lại trên Windows sau khi sửa thì điều tra tiếp | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
+| [ ] | C1 | Vừa | T7: `daemon exited uncleanly: [1]`. Trước hết ghi log lý do `serve` trả về 1 (từ 2026-12-23, `brain.log` ghi exception làm dừng `serve` và dòng `daemon stop unclean` nêu trạng thái, bước nào chưa xong và trễ bao lâu; còn thiếu việc CI giữ lại file này khi test đỏ). Gặp thêm ngày 2026-12-22: `test_shutdown_keeps_lock_until_handles_close` dừng quá hạn 3 giây một lần trong CI của PR #5 (Windows, Python 3.11), đạt khi chạy lại. Trên Windows, nguyên nhân là ổ `C:` của máy CI khựng; đã chuyển dữ liệu test sang `D:` ([ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md)). | Còn mở cho Ubuntu: 2026-12-22, Ubuntu 3.14, 6 test trong một job, đạt khi chạy lại, chưa rõ nguyên nhân. Gặp lại trên Windows sau khi sửa thì điều tra tiếp | backlog thời gian; [job lỗi](https://github.com/letruongdan/Super-brain2/actions/runs/50944010993/job/157266872999) |
 | [ ] | C2 | Vừa | `test_f18_read_ack_single_field_mismatch_fails_across_x_and_y[ack_revision]` lỗi một lần trên Windows 3.11 | Gặp lại | [ghi chú chạy lại CI](reviews/2026-12-21-sp4-hosted-rerun-fix-note.md) |
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
@@ -140,6 +140,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [x] | F24 | Vừa | Restore main store xóa thẳng dòng giữ của dữ liệu đã bị xóa mà không ghi `cas.release` vào sổ cái (`storage/_restore_epoch.py`, nhánh tombstone). Sau đó restore policy store về trước lệnh xóa rồi dựng lại projection (`brain doctor --fix`) thì dữ liệu đã xóa đọc lại được, hoặc báo kho hỏng nếu đã dọn rác. Có sẵn từ trước SP5, áp dụng cho mọi loại dữ liệu. Hướng sửa: dùng `txn.release(..., "tombstoned")` như nhánh hết hạn. | Sửa 2026-12-23 ([ghi chú](reviews/2026-12-23-f24-restore-release-fix-note.md)) | [duyệt bước 3, B1](reviews/2026-12-23-sp5-step3-review-r1-fix-note.md) |
 | [ ] | F25 | Vừa | Sổ cái vẫn có thể thiếu `cas.release` cho dữ liệu đã xóa ở hai trường hợp: ghi `cas.hold` cho chủ đã bị xóa, và gọi `rebuild_projections` trước `reconcile_policy` (`HolderProjection.apply`, `storage/cas.py`). Sau đó restore policy store về trước lệnh xóa thì dòng giữ quay lại. Hiện chỉ thấy một đường hẹp, suy ra từ code: `expire_due` ghi lệnh xóa, bước áp bị lỗi, rồi `doctor --fix` dựng lại trước; đó là dữ liệu đã hết hạn nên lúc đọc vẫn bị chặn. `KernelBridge.record_policy_intent` cũng sẽ tới nếu dùng làm lệnh xóa. | Trước khi bước 4 của SP5 thêm lệnh xóa hoặc thu hồi | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
 | [ ] | F26 | Thấp | `restore_store` không từ chối bản sao lưu có `handler_version` của `cas.*` mới hơn bản đang chạy. Hiện chưa xảy ra được vì `cas.*` mới có phiên bản 1. | Trước khi tăng phiên bản `cas.*` mà không tăng schema | [F24, vòng 1](reviews/2026-12-23-f24-restore-release-fix-note.md) |
+| [ ] | F30 | Vừa | Lỗi của hook có trong `capture-logs/` nhưng chưa hiện trong `get_health`, trái với đặc tả §7.1 và §14.3. Các file này cũng chưa được xoay hay xoá sau 30 ngày (§5.6). Cần đổi contract của `get_health` | Quyết cùng F17 | [ghi chú log](reviews/2026-12-23-incident-log-note.md) |
+| [ ] | F31 | Thấp | Log không nói được nguyên nhân khi trình thông dịch sập, bị kill hay mất điện; chỉ thấy thiếu `daemon stopped`. Có thể thêm `faulthandler` ghi vào file riêng | Gặp một lần sập thật | như trên |
+| [ ] | F32 | Thấp | Các chỗ bắt lỗi hẹp đã lường trước (`except OSError`, `suppress(OSError)`…) có thể vẫn im lặng; test chỉ cấm bắt mọi lỗi mà không ghi. Hook và shim chưa gửi `correlation_id`, nên phải nối log của chúng với daemon theo giờ | Gặp một lỗi thật mà log không đủ | như trên |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

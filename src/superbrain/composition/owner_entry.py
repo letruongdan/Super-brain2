@@ -14,6 +14,7 @@ from superbrain.adapters.os.daemon_config import read_daemon_config
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import DaemonConfig
 from superbrain.ports.os import OsAdapters
@@ -242,9 +243,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_restore(parsed[1])
     except BrainError as err:
         _write_stderr(err.code.value)
+        print_failure_detail()
         return 1
     except OSError:
         _write_stderr(ErrorCode.IO_ERROR.value)
+        print_failure_detail()
         return 1
 
 

@@ -247,8 +247,14 @@ def _data(resp: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _logs_state(logs: Path) -> dict[str, str]:
+    """Digests of the log files; the live daemon's own records, appended after the seeded bytes, are left out."""
+
+    def _seeded(data: bytes) -> bytes:
+        end = data.rfind(LOG_MARKER)
+        return data if end < 0 else data[: end + len(LOG_MARKER)]
+
     return {
-        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+        p.name: hashlib.sha256(_seeded(p.read_bytes())).hexdigest()
         for p in sorted(logs.iterdir())
         if p.name.startswith(("brain.log", ".brain.log", ".rotate-state-"))
     }

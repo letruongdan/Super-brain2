@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 from superbrain.application.review_session import ReviewSession
 from superbrain.core._kernel_approval import ApprovalAction
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.review_web.assets import REVIEW_CSS, REVIEW_JS, render_review_html
 
@@ -262,6 +263,7 @@ class ReviewWebServer:
                         keep_alive=keep_alive,
                     )
                 except Exception:  # noqa: BLE001
+                    log_failure("review_web_request")
                     err_body = _json_bytes(
                         {"ok": False, "error": {"code": ErrorCode.IO_ERROR.value, "message": "internal error"}}
                     )

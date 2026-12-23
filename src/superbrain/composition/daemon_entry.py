@@ -34,11 +34,13 @@ from superbrain.composition._endpoint import (
     publish_endpoint,
     remove_own_endpoint,
 )
+from superbrain.composition._incident_log import IncidentLog
 from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.core._kernel_approval import canonical_utc
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
 from superbrain.core.ids import new_id
+from superbrain.core.incidents import log_failure, logged_suppress
 from superbrain.core.kernel import (
     DAEMON_QUEUE_DEPTH,
     DEFAULT_SHUTDOWN_GRACE_S,
@@ -488,6 +490,8 @@ def serve(
     resolved_mono = monotonic_clock if monotonic_clock is not None else adapters.monotonic
     bound_listeners: list[BoundLoopbackListener] = []
     operator_handle = OperatorHandle()
+    incidents = IncidentLog(adapters)
+    log_quiesce_hook = log_quiesce_hook if log_quiesce_hook is not None else incidents.quiesce
     fix_deps = (config_path, outbox_replay, supervisor_control, log_quiesce_hook, capture_probe)
     fix_hooks = (
         DoctorFixHooks(
@@ -507,8 +511,12 @@ def serve(
         doctor_fix_hooks=fix_hooks,
     )
     effective_stop = stop_event if stop_event is not None else threading.Event()
-    with _signal_stop_guard(effective_stop) as signalled:
+    with incidents, _signal_stop_guard(effective_stop) as signalled:
         ready = loop.start(config)
+        incidents.bind(
+            config.data_root / "logs", writer_epoch=ready.identity.writer_epoch,
+            holds_lease=lambda: not loop.is_stopping,
+        )
         server: LoopbackServer | None = None
         try:
             if len(bound_listeners) != 1:
@@ -535,13 +543,13 @@ def serve(
             _LOGGER.error("loopback server startup failed (phase=loopback_startup, code=%s)", code.value)
             stop_deadline = time.perf_counter() + float(shutdown_grace_s)
             if server is not None:
-                with contextlib.suppress(Exception):
+                with logged_suppress("server_quiesce"):
                     server.quiesce(stop_deadline)
             rep = None
             with contextlib.suppress(BrainError):
                 rep = loop.stop(grace_s=max(0.0, stop_deadline - time.perf_counter()))
             if server is not None:
-                with contextlib.suppress(Exception):
+                with logged_suppress("server_finish"):
                     server.finish(stop_deadline)
             if rep is not None and rep.state is ShutdownState.OVERRUN:
                 with contextlib.suppress(BrainError):
@@ -565,11 +573,13 @@ def serve(
             try:
                 server.quiesce(stop_deadline)
             except Exception:  # noqa: BLE001
+                log_failure("server_quiesce")
                 quiesce_ok = False
             report = loop.stop(grace_s=max(0.0, stop_deadline - time.perf_counter()))
             try:
                 transport_ok = server.finish(stop_deadline) and quiesce_ok
             except Exception:  # noqa: BLE001
+                log_failure("server_finish")
                 transport_ok = False
             if report.state is ShutdownState.OVERRUN:
                 loop.wait_closed()

@@ -989,7 +989,7 @@ def test_outbox_and_hook_log_handle_concurrent_cold_creation_under_loose_parent_
         assert sorted(e.sequence for e in pending) == [1, 2, 3, 4, 5, 6]
         assert cold_log.is_file()
         log_text = cold_log.read_text(encoding="utf-8")
-        assert log_text.count("invalid_input") == 2
+        assert log_text.count("error.code=invalid_input") == 2
         assert "insecure_permissions" not in log_text
         assert "UNCLOSED_R2_BAIT" not in log_text
         assert os_.permissions.problems(cold_outbox) == []
@@ -1058,7 +1058,7 @@ def test_outbox_and_hook_log_handle_concurrent_cold_creation_under_loose_parent_
     assert sorted(e.sequence for e in proc_pending) == [1, 2]
     assert proc_log.is_file()
     proc_log_text = proc_log.read_text(encoding="utf-8")
-    assert proc_log_text.count("invalid_input") == 2
+    assert proc_log_text.count("error.code=invalid_input") == 2
     assert "insecure_permissions" not in proc_log_text
     assert os_.permissions.problems(proc_outbox) == []
     assert os_.permissions.object_problems(proc_log) == []

@@ -1456,7 +1456,7 @@ def test_doctor_fix_rotate_logs_filesystem_busy_and_online_unblocked(
                 assert ErrorCode.FILESYSTEM_BUSY.value in norm, rot
 
             # Zero bytes lost while blocked.
-            assert log_file.read_bytes() == oversized_bytes
+            assert log_file.read_bytes().startswith(oversized_bytes)
             assert not (logs_dir / "brain.log.1").exists()
 
             # Unblocked: online rotation succeeds cleanly.
@@ -1467,8 +1467,8 @@ def test_doctor_fix_rotate_logs_filesystem_busy_and_online_unblocked(
                 ok_res.stdout, ok_res.stderr, ok_res.returncode, expected_store_id=store_id
             )
             assert ok_actions["rotate_logs"]["status"] == "applied", ok_actions
-            assert (logs_dir / "brain.log.1").read_bytes() == oversized_bytes
-            assert not log_file.exists() or log_file.stat().st_size == 0
+            assert (logs_dir / "brain.log.1").read_bytes().startswith(oversized_bytes)
+            assert not log_file.exists() or not log_file.read_bytes().startswith(oversized_bytes[:16])
 
             rc_srv, _, _, _ = srv_proc.signal_and_wait_exit()
             assert rc_srv == 0
@@ -1517,7 +1517,7 @@ def test_doctor_fix_rotate_logs_filesystem_busy_and_online_unblocked(
             rot = busy_actions["rotate_logs"]
             assert rot["status"] == "failed", rot
             assert ErrorCode.FILESYSTEM_BUSY.value in json.dumps(rot).lower().replace(" ", "_"), rot
-        assert log_file.read_bytes() == oversized_bytes
+        assert log_file.read_bytes().startswith(oversized_bytes)
 
         locked_flag[0] = False
         ok_env = _call_operator_json(
@@ -1533,7 +1533,7 @@ def test_doctor_fix_rotate_logs_filesystem_busy_and_online_unblocked(
         assert ok_env.get("ok") is True, ok_env
         ok_actions = {a["action"]: a for a in cast(list[dict[str, Any]], ok_env["data"]["fix"]["actions"])}
         assert ok_actions["rotate_logs"]["status"] == "applied", ok_actions
-        assert (logs_dir / "brain.log.1").read_bytes() == oversized_bytes
+        assert (logs_dir / "brain.log.1").read_bytes().startswith(oversized_bytes)
 
 
 # ---------------------------------------------------------------------------

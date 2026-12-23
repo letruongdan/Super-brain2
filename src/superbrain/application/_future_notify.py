@@ -11,6 +11,7 @@ from concurrent.futures import Future, InvalidStateError
 from typing import TypeVar
 
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import logged_suppress
 
 _T = TypeVar("_T")
 
@@ -251,7 +252,7 @@ class AsyncThunkNotifier:
                 if not self._queue or self._active_workers > 0:
                     return
                 fn = self._queue.popleft()
-            with contextlib.suppress(Exception):
+            with logged_suppress("notifier_task"):
                 fn()
 
     def close(self) -> None:
@@ -304,7 +305,7 @@ class AsyncThunkNotifier:
                     self._active_workers -= 1
                     return
                 fn = self._queue.popleft()
-            with contextlib.suppress(Exception):
+            with logged_suppress("notifier_task"):
                 fn()
 
     def _burst_worker(self) -> None:
@@ -314,7 +315,7 @@ class AsyncThunkNotifier:
                     self._active_workers -= 1
                     return
                 fn = self._queue.popleft()
-            with contextlib.suppress(Exception):
+            with logged_suppress("notifier_task"):
                 fn()
 
 
@@ -330,7 +331,7 @@ def settle_and_submit_callbacks(
             return
         notify_thunks: list[Callable[[], None]] = []
         for settle_fn in settle_thunks:
-            with collect_deferred_callbacks() as item_cbs, contextlib.suppress(Exception):
+            with collect_deferred_callbacks() as item_cbs, logged_suppress("future_settle"):
                 settle_fn()
             if item_cbs:
                 notify_thunks.extend(item_cbs)

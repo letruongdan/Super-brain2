@@ -366,6 +366,9 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # median of an earlier, larger version, to be remeasured.
 # Exception: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is measured the same way (2 039 ms with 148
 # cases; 171 cases now, the added ones only check values).
+# Provisional: tests/integration/test_incident_log.py (23 cases) and tests/architecture/
+# test_failures_leave_a_record.py (32 cases), both added 2026-12-23, carry whole-process Linux times, doubled;
+# to be remeasured on Windows.
 # Provisional: tests/integration/test_lesson_store.py (added 2026-12-23, 48 cases) is an estimate until it
 # is measured on Windows.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -428,6 +431,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_t8_review_w01_private_equivalence.py": (1000, 53, 0, 0),
     "tests/application/test_t8_review_w02_private_large_blocks.py": (1300, 14, 0, 0),
     "tests/application/test_t9_privacy_non_retention.py": (300, 25, 0, 0),
+    "tests/architecture/test_failures_leave_a_record.py": (6000, 32, 0, 0),
     "tests/architecture/test_gate_receipt.py": (36000, 228, 0, 0),
     "tests/architecture/test_gate_serial_phase.py": (2200, 23, 0, 0),
     "tests/architecture/test_gate_time_budget.py": (200, 19, 0, 0),
@@ -510,6 +514,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_i4_rereview_remediation.py": (29300, 23, 0, 0),
     "tests/integration/test_i4_review_remediation.py": (10800, 7, 0, 0),
     "tests/integration/test_i4_vanished_entry_walk.py": (1800, 27, 0, 0),
+    "tests/integration/test_incident_log.py": (8400, 23, 0, 0),
     "tests/integration/test_kernel_cli.py": (35600, 3, 0, 0),
     "tests/integration/test_kernel_crash_recovery.py": (90900, 15, 11600, 1),
     "tests/integration/test_kernel_daemon.py": (36800, 32, 4900, 5),

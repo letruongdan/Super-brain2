@@ -4,12 +4,13 @@ The worker holds no SQLite handle, ``Store`` or ``Runtime``: the owner side read
 and hands over a ``WorkItem``; the worker reports typed commands (``WorkerCompleted``, ``WorkerFailed``,
 ``WorkerUsage``) that the owner applies through ``JobService``. Cancellation is cooperative through a per-job event.
 Only a handler registered for the job's ``kind`` ever runs; the production registry is empty, so a client-chosen
-``kind`` can never select a test fixture. Failures become typed codes; exception text is never kept or logged.
+``kind`` can never select a test fixture.
+Failures become typed codes plus a log record of where they were raised; exception text is never kept or logged.
 """
 
 from __future__ import annotations
 
-import contextlib
+import logging
 import queue
 import threading
 from collections.abc import Callable, Mapping
@@ -18,6 +19,7 @@ from types import MappingProxyType
 
 from superbrain.application.continuity_worker import continuity_refresh_handler
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import incident_scope, log_failure, logged_suppress
 from superbrain.core.kernel import (
     JobErrorCode,
     JobLease,
@@ -248,7 +250,7 @@ class JobExecutor:
 
     def _notify_command(self) -> None:
         if self._on_command is not None:
-            with contextlib.suppress(Exception):
+            with logged_suppress("worker_notify"):
                 self._on_command()
 
     def _emit_usage_command(self, cmd: WorkerCommand) -> None:
@@ -286,7 +288,8 @@ class JobExecutor:
                 decremented = False
                 try:
                     if not is_closed and not cancelled.is_set():
-                        result_cmd = self._execute(item, cancelled)
+                        with incident_scope(job=item.lease.job_id, job_kind=item.spec.kind):
+                            result_cmd = self._execute(item, cancelled)
                         decremented = True
                         self._emit_terminal_command(result_cmd, decrement_in_flight=True)
                 finally:
@@ -308,6 +311,7 @@ class JobExecutor:
         try:
             start_ns = self._monotonic_ns()
         except Exception:  # noqa: BLE001
+            log_failure("job_clock")
             return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
         if not is_strict_int(start_ns):
             return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
@@ -318,15 +322,19 @@ class JobExecutor:
             refs = handler(item.spec, JobContext(item, cancelled, self._emit_usage_command))
             completed = WorkerCompleted(item.lease, refs)
         except JobHandlerError as err:
+            log_failure("job_handler", level=logging.WARNING)
             try:
                 return WorkerFailed(item.lease, err.retryable, err.code)
             except Exception:  # noqa: BLE001
+                log_failure("job_error_report")
                 return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
         except Exception:  # noqa: BLE001 - any other failure is a typed code; its text is never kept or logged
+            log_failure("job_handler")
             return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
         try:
             end_ns = self._monotonic_ns()
         except Exception:  # noqa: BLE001
+            log_failure("job_clock")
             return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
         if not is_strict_int(end_ns):
             return WorkerFailed(item.lease, False, JobErrorCode.HANDLER_FAILED)
