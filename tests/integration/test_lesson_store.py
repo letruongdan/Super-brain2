@@ -1,0 +1,414 @@
+"""SP5 step 3: a lesson an agent submits is stored once and survives retry, restart, restore and an old binary.
+
+Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-design.md (5.7, 5.8, 8.1-8.5, 14.2).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from superbrain.adapters.os import os_adapters
+from superbrain.composition._daemon_handoff_factory import build_default_handoff_domain
+from superbrain.composition.kernel_bridge import KernelBridge
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import HANDLER_RESERVE_NS, CallContext, Identity, PrivateRequestAuth, Scope
+from superbrain.core.wire import SCHEMA_VERSION, normalize_call
+from superbrain.domain.lessons.lifecycle import propose, revoke_by_policy
+from superbrain.ports.lessons import AgentReport, Lesson, LessonConditions, LessonKind, LessonState
+from superbrain.ports.os import OsAdapters
+from superbrain.ports.policy import IntentKind
+from superbrain.storage.backup import create_store_backup
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
+from superbrain.storage.lessons import LessonStore
+from superbrain.storage.policy_store import PolicyStore
+from superbrain.storage.restore import restore_store
+from superbrain.storage.runtime import Runtime, admit_existing_pair
+from tests.storage.conftest import maintenance_lease
+from tests.support.clock import FakeClock
+from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
+from tests.support.inc2_transport import register_workspace_direct
+from tests.support.kernel_auth import SeededCredential, seed_principal_and_credential
+
+LESSON: dict[str, JsonValue] = {
+    "title": "Encode before hashing",
+    "content": "json.loads keeps lone surrogates, so encode UTF-8 strictly.",
+    "conditions": ["JSON wire ingress"],
+}
+
+
+class Rig:
+    """One data root with one workspace, driven through the same dispatch path as the daemon."""
+
+    def __init__(self, base: Path) -> None:
+        self.base = base
+        self.data = base / "data"
+        self.clock = FakeClock(dt.datetime(2026, 12, 23, 9, 0, tzinfo=dt.UTC))
+        self.os: OsAdapters = os_adapters(clock=self.clock)
+        self.rt: Runtime = open_kernel_job_runtime(self.data, self.os, role="sp5-lessons")
+        self.store_id = self.rt.store.store_id
+        self.cred: SeededCredential = seed_principal_and_credential(
+            self.rt.policy, owner_id="dan", harness_id="claude-code", machine_id="m1"
+        )
+        ws = register_workspace_direct(
+            self.rt, self.clock, self.cred.principal, alias="ws", checkout_dir=base / "chk"
+        )
+        self.scope = Scope(ws.repo_id, ws.checkout_id)
+        self.rt.store.reconcile_policy()
+        self._bind()
+
+    def _bind(self) -> None:
+        domain = build_default_handoff_domain(rt=self.rt, clock=self.clock, writer_epoch=self.rt.lease.epoch)
+        assert domain is not None
+        self.bridge = KernelBridge(
+            store=self.rt.store, policy=self.rt.policy, clock=self.clock,
+            writer_epoch=self.rt.lease.epoch, domain=domain,
+        )
+        self.lessons = LessonStore(self.rt.store)
+
+    def restart(self) -> None:
+        self.rt.close()
+        self.rt = reopen_kernel_job_runtime(self.data, self.store_id, self.os)
+        self._bind()
+
+    def restore(self, backup: Path) -> int:
+        self.rt.close()
+        self.clock.advance(dt.timedelta(seconds=5))
+        with maintenance_lease(self.data, self.os) as (root, lease):
+            policy = PolicyStore.open(root, lease, self.os, migrations=KERNEL_POLICY_MIGRATIONS)
+            try:
+                report = restore_store(
+                    root, lease, self.os, backup, policy, self.clock.now(), migrations=KERNEL_STORE_MIGRATIONS
+                )
+            finally:
+                policy.close()
+        self.rt = reopen_kernel_job_runtime(self.data, self.store_id, self.os)
+        self._bind()
+        return report.new_epoch
+
+    def call(self, tool: str, args: dict[str, JsonValue]) -> dict[str, Any]:
+        principal = self.cred.principal
+        call = normalize_call(tool, {"schema_version": SCHEMA_VERSION, **args}, principal, selected_scope=self.scope)
+        ctx = CallContext(
+            principal=principal,
+            identity=Identity(self.store_id, self.rt.lease.epoch, "inst-sp5"),
+            deadline_ns=10_000_000_000 + HANDLER_RESERVE_NS + 1_500_000_000,
+            selected_scope=self.scope,
+        )
+        auth = PrivateRequestAuth(credential_id=self.cred.credential_id, principal=principal, token=self.cred.token)
+        result: dict[str, Any] = self.bridge.dispatch(call, ctx, auth=auth)
+        return result
+
+    def task(self, tag: str) -> str:
+        env = self.call(
+            "prepare_task",
+            {
+                "mode": "work", "workspace_id": self.scope.repo_id, "checkout_id": self.scope.checkout_id,
+                "description": f"work {tag}", "idempotency_key": f"sp5-prepare-{tag}-0001",
+            },
+        )
+        assert env.get("ok") is True, env
+        return str(env["data"]["task_id"])
+
+    def submit(
+        self, task_id: str, key: str, *, lesson: dict[str, JsonValue] | None = None, session: str = "session-one",
+        extra: dict[str, JsonValue] | None = None,
+    ) -> dict[str, Any]:
+        args: dict[str, JsonValue] = {
+            "task_id": task_id, "session_id": session, "evidence": [],
+            "idempotency_key": f"sp5-submit-{key}-000001", **(extra or {}),
+        }
+        if lesson is not None:
+            args["candidate_lesson"] = lesson
+        return self.call("submit_episode", args)
+
+    def lesson_id(self, *args: Any, **kwargs: Any) -> str:
+        env = self.submit(*args, **kwargs)
+        assert env.get("ok") is True, env
+        return str(env["data"]["candidate_lesson_id"])
+
+    def rows(self, sql: str, *params: object) -> list[tuple[Any, ...]]:
+        with self.rt.store.transaction() as txn:
+            return txn.db.execute(sql, params).fetchall()
+
+    def read(self, lesson_id: str) -> Lesson:
+        lesson = self.lessons.read(lesson_id, owner_id="dan")
+        assert lesson is not None
+        return lesson
+
+
+@contextmanager
+def _rig(base: Path) -> Iterator[Rig]:
+    rig = Rig(base)
+    try:
+        yield rig
+    finally:
+        if not rig.rt.store.closed:
+            rig.rt.close()
+
+
+def _steps(rig: Rig) -> list[dict[str, JsonValue]]:
+    return [dict(entry.meta) for entry in rig.rt.store.entries() if entry.kind == "lesson.step"]
+
+
+def _ephemeral(lesson_id: str = "00000000-0000-7000-8000-0000000000aa") -> Lesson:
+    return propose(
+        lesson_id=lesson_id, revision_epoch=0, owner_id="dan", kind=LessonKind.WORLD, title="t", content="c",
+        conditions=LessonConditions(), report=AgentReport("task-1", "session-1"),
+    ).lesson
+
+
+def test_submitted_lesson_is_stored_as_a_candidate_with_its_origin(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        task = rig.task("one")
+        lesson = rig.read(rig.lesson_id(task, "one", lesson=LESSON))
+
+        assert (lesson.title, lesson.content) == (LESSON["title"], LESSON["content"])
+        assert lesson.conditions == LessonConditions(other=("JSON wire ingress",))
+        assert lesson.state is LessonState.CANDIDATE and lesson.owner_id == "dan"
+        assert (lesson.revision_epoch, lesson.revision) == (0, 1)
+        report = lesson.evidence[0]
+        assert isinstance(report, AgentReport) and report.task_id == task
+        assert "session-one" not in report.session_id
+        assert _steps(rig) == [
+            {
+                "lesson_id": lesson.lesson_id, "revision_epoch": 0, "revision": 1, "digest": lesson.ref.digest,
+                "from_state": None, "to_state": "candidate", "actor": "agent", "reason": "agent_proposed",
+            }
+        ]
+        assert rig.lessons.read(lesson.lesson_id, owner_id="someone-else") is None
+
+
+def test_undeclared_kind_can_never_verify_itself(trusted_tmp: Path) -> None:
+    """The wire has no field for the kind, and only ``bugfix`` can be verified without the owner."""
+    with _rig(trusted_tmp / "k") as rig:
+        assert rig.read(rig.lesson_id(rig.task("one"), "one", lesson=LESSON)).kind is not LessonKind.BUGFIX
+
+
+@pytest.mark.parametrize("branch", ["plain", "handoff", "skill"])
+def test_every_submission_branch_returns_the_lesson_id_also_on_retry(trusted_tmp: Path, branch: str) -> None:
+    extra: dict[str, dict[str, JsonValue]] = {
+        "plain": {},
+        "handoff": {
+            "base_revision": 0, "fence": {"restore_epoch": 0, "writer_generation": 0},
+            "handoff": {"next_action": {"summary": "continue"}},
+        },
+        "skill": {
+            "skill_draft": {
+                "title": "Review a parser", "when_to_use": "When a parser changes",
+                "procedure": "Read the grammar, then the tests.", "pitfalls": "Skipping empty input.",
+                "verification": "Run the parser tests.",
+            }
+        },
+    }
+    with _rig(trusted_tmp / branch) as rig:
+        task = rig.task("one")
+        first = rig.submit(task, "one", lesson=LESSON, extra=extra[branch])
+        again = rig.submit(task, "one", lesson=LESSON, extra=extra[branch])
+        assert first["ok"] is True and again["ok"] is True, first
+        assert rig.read(first["data"]["candidate_lesson_id"]).title == LESSON["title"]
+        assert again["data"]["candidate_lesson_id"] == first["data"]["candidate_lesson_id"]
+        assert len(_steps(rig)) == 1
+
+
+def test_submission_without_a_lesson_names_none(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "n") as rig:
+        assert "candidate_lesson_id" not in rig.submit(rig.task("one"), "one")["data"]
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)]
+
+
+def test_identical_lesson_from_another_task_joins_the_first_one(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "d") as rig:
+        one, two = rig.task("one"), rig.task("two")
+        first = rig.lesson_id(one, "one", lesson=LESSON)
+        spaced = {**LESSON, "content": f"  {LESSON['content']}\n"}
+        assert rig.lesson_id(two, "two", lesson=spaced, session="session-two") == first
+
+        lesson = rig.read(first)
+        assert lesson.content == LESSON["content"]
+        assert [item.task_id for item in lesson.evidence if isinstance(item, AgentReport)] == [one, two]
+        assert len(lesson.merged_from) == 1
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(1,)] and len(_steps(rig)) == 1
+
+
+def test_the_same_report_again_changes_nothing(trusted_tmp: Path) -> None:
+    """A new idempotency key for the same words in the same session is not a new observation."""
+    with _rig(trusted_tmp / "s") as rig:
+        task = rig.task("one")
+        first = rig.lesson_id(task, "one", lesson=LESSON)
+        before = rig.read(first), rig.rows("SELECT * FROM lessons")
+        assert rig.lesson_id(task, "again", lesson=LESSON) == first
+        assert (rig.read(first), rig.rows("SELECT * FROM lessons")) == before
+
+
+@pytest.mark.parametrize(
+    "change", [{"content": "Another claim."}, {"title": "Another title"}, {"conditions": ["Windows only"]}]
+)
+def test_a_lesson_that_differs_is_kept_apart(trusted_tmp: Path, change: dict[str, JsonValue]) -> None:
+    with _rig(trusted_tmp / "x") as rig:
+        task = rig.task("one")
+        first = rig.lesson_id(task, "one", lesson=LESSON)
+        assert rig.lesson_id(task, "two", lesson={**LESSON, **change}) != first
+
+
+def test_policy_off_stores_no_lesson(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "off") as rig:
+        task = rig.task("one")
+        rig.rt.policy.set_repo_policy(rig.scope.repo_id, manual_submission_enabled=False)
+        env = rig.submit(task, "one", lesson=LESSON)
+        assert env["ok"] is True and "candidate_lesson_id" not in env["data"]
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)]
+
+
+def test_lesson_text_passes_the_privacy_filter(trusted_tmp: Path) -> None:
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    with _rig(trusted_tmp / "p") as rig:
+        lesson = rig.read(rig.lesson_id(rig.task("one"), "one", lesson={**LESSON, "content": f"Use {secret} here"}))
+        assert secret not in lesson.content
+
+
+@pytest.mark.parametrize("change", [{"title": "  "}, {"content": " \n"}, {"conditions": ["x" * 300]}])
+def test_an_unusable_lesson_is_refused_with_the_whole_submission(
+    trusted_tmp: Path, change: dict[str, JsonValue]
+) -> None:
+    with _rig(trusted_tmp / "bad") as rig:
+        env = rig.submit(rig.task("one"), "one", lesson={**LESSON, **change})
+        assert env["ok"] is False and env["error"]["code"] == ErrorCode.INVALID_INPUT.value
+        assert rig.rows("SELECT COUNT(*) FROM episodes") == [(0,)]
+
+
+def test_restart_keeps_the_lesson_and_still_recognizes_it(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "r") as rig:
+        one = rig.task("one")
+        first = rig.lesson_id(one, "one", lesson=LESSON)
+        before = rig.read(first)
+        rig.restart()
+        assert rig.read(first) == before
+        assert rig.lesson_id(one, "one", lesson=LESSON) == first  # the same request, retried after the restart
+        assert rig.lesson_id(rig.task("two"), "two", lesson=LESSON) == first
+
+
+def test_restore_returns_to_the_backup_and_a_retry_does_not_duplicate(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "b") as rig:
+        task = rig.task("one")
+        kept = rig.lesson_id(task, "one", lesson=LESSON)
+        before = rig.read(kept)
+        backup = create_store_backup(rig.rt.store, rig.os, rig.clock.now())
+        later = {**LESSON, "title": "After the backup"}
+        lost = rig.lesson_id(task, "two", lesson=later)
+
+        epoch = rig.restore(backup)
+
+        assert epoch >= 1 and rig.read(kept) == before
+        assert rig.lessons.read(lost, owner_id="dan") is None
+        assert rig.lesson_id(task, "one", lesson=LESSON) == kept
+        again = rig.read(rig.lesson_id(task, "two", lesson=later))
+        assert again.lesson_id != lost and again.revision_epoch == epoch
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(2,)]
+
+
+def test_erased_lesson_text_stays_erased_after_restore_and_after_resubmission(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "t") as rig:
+        task = rig.task("one")
+        gone = rig.lesson_id(task, "one", lesson=LESSON)
+        backup = create_store_backup(rig.rt.store, rig.os, rig.clock.now())
+        rig.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": gone})
+        rig.rt.store.reconcile_policy()
+        assert rig.lessons.read(gone, owner_id="dan") is None
+
+        rig.restore(backup)
+
+        assert rig.lessons.read(gone, owner_id="dan") is None
+        assert rig.lesson_id(rig.task("two"), "two", lesson=LESSON) == gone
+        assert rig.lessons.read(gone, owner_id="dan") is None
+
+
+def test_quarantined_lesson_text_cannot_be_submitted_again(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "q") as rig:
+        task = rig.task("one")
+        first = rig.lesson_id(task, "one", lesson=LESSON)
+        (body,) = rig.rows("SELECT body_digest FROM lessons")[0]
+        count = rig.rows("SELECT COUNT(*) FROM lessons")
+        rig.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
+        rig.rt.store.reconcile_policy()
+        assert rig.lessons.read(first, owner_id="dan") is None
+        env = rig.submit(rig.task("two"), "two", lesson=LESSON)
+        assert env["ok"] is False and env["error"]["code"] == ErrorCode.QUARANTINED.value
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == count
+
+
+def test_an_older_binary_refuses_the_store_before_writing(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "old") as rig:
+        rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        rig.rt.close()
+        db = rig.data / "store" / "brain.db"
+        before = db.read_bytes()
+        with pytest.raises(BrainError) as refused:
+            admit_existing_pair(
+                rig.data, rig.store_id, rig.os, purpose="serve",
+                store_migrations=KERNEL_STORE_MIGRATIONS[:14], policy_migrations=KERNEL_POLICY_MIGRATIONS[:11],
+            )
+        assert refused.value.code is ErrorCode.UNSUPPORTED_VERSION
+        assert db.read_bytes() == before
+
+
+def test_failed_submission_leaves_no_lesson(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "f") as rig:
+        task = rig.task("one")
+        env = rig.submit(
+            task, "one", lesson=LESSON,
+            extra={
+                "base_revision": 7, "fence": {"restore_epoch": 0, "writer_generation": 9},
+                "handoff": {"next_action": {"summary": "continue"}},
+            },
+        )
+        assert env["ok"] is False
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)] and _steps(rig) == []
+
+
+def test_a_row_that_does_not_match_its_text_is_an_integrity_failure(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "c") as rig:
+        first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        with rig.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE lessons SET revision = 2")
+            txn.db.execute("UPDATE lessons SET digest = ?", ("sha256:" + "0" * 64,))
+        with pytest.raises(BrainError) as broken:
+            rig.lessons.read(first, owner_id="dan")
+        assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
+
+
+def test_store_only_accepts_what_this_version_can_read_back(trusted_tmp: Path) -> None:
+    """Later states need the approval gate and a revocation record outside this store; neither exists yet."""
+    with _rig(trusted_tmp / "w") as rig:
+        lesson = _ephemeral(str(uuid.uuid4()))
+        digest = rig.rt.store.cas.put(lesson.body)
+        assert digest == lesson.body_digest
+        with pytest.raises(BrainError) as refused, rig.rt.store.transaction() as txn:
+            rig.lessons.tx_add(txn, revoke_by_policy(lesson, "test_policy"), now=rig.clock.now())
+        assert refused.value.code is ErrorCode.INVALID_INPUT
+        assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)]
+
+
+def test_a_merge_based_on_an_old_reading_is_refused(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "m") as rig:
+        first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        old = rig.read(first)
+        rig.lesson_id(rig.task("two"), "two", lesson=LESSON)
+        with pytest.raises(BrainError) as refused, rig.rt.store.transaction() as txn:
+            rig.lessons.tx_merge(txn, old, old, now=rig.clock.now())
+        assert refused.value.code is ErrorCode.REVISION_CONFLICT
+
+
+def test_the_database_itself_refuses_an_unknown_state(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "u") as rig:
+        rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        with pytest.raises(sqlite3.IntegrityError), rig.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE lessons SET state = 'approved'")

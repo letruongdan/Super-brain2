@@ -7,6 +7,7 @@ from datetime import datetime
 
 from superbrain.application import _handoff_prepare, _handoff_render
 from superbrain.application.dispatch import KernelToolDomain, PreparedEffect
+from superbrain.application.lessons import LESSON_REF_KIND
 from superbrain.application.lineage import resolve_binding
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.application.skill_review import SkillReviewService
@@ -40,6 +41,7 @@ from superbrain.ports.handoff import (
     SeenHandoffSpec,
 )
 from superbrain.ports.kernel import KernelPolicyPort, KernelSendAttemptPort
+from superbrain.ports.lesson_store import LessonStorePort
 
 _DEFAULT_BUDGET_TOKENS = 4000
 _UNAVAILABLE_SECTION_CODES: tuple[str, ...] = (
@@ -140,6 +142,12 @@ def _parse_seen_refs(raw: JsonValue | None) -> tuple[SeenHandoffSpec, ...]:
     return tuple(out)
 
 
+def _with_lesson_id(rendered: dict[str, JsonValue], result: StoredResult) -> dict[str, JsonValue]:
+    """Name the lesson this submission stored or joined. It is part of the stored result, so a retry repeats it."""
+    ids: list[JsonValue] = [ref.id for ref in result.refs if ref.kind == LESSON_REF_KIND]
+    return {**rendered, "candidate_lesson_id": ids[0]} if ids else rendered
+
+
 class HandoffKernelDomain(KernelToolDomain):
     """Production ``KernelToolDomain`` serving ``prepare_task``, ``get_artifact``, and ``submit_episode``."""
 
@@ -153,6 +161,7 @@ class HandoffKernelDomain(KernelToolDomain):
         privacy_filter: PrivacyFilter | None = None,
         skills: SkillService | None = None,
         skill_review: SkillReviewService | None = None,
+        lessons: LessonStorePort | None = None,
     ) -> None:
         self._handoffs = handoffs
         self._policy = policy
@@ -161,6 +170,7 @@ class HandoffKernelDomain(KernelToolDomain):
         self._privacy = privacy_filter if privacy_filter is not None else PrivacyFilter()
         self._skills = skills
         self._skill_review = skill_review
+        self._lessons = lessons
 
     def rebind(
         self,
@@ -170,6 +180,7 @@ class HandoffKernelDomain(KernelToolDomain):
         send_attempts: KernelSendAttemptPort | None = None,
         skills: SkillService | None = None,
         skill_review: SkillReviewService | None = None,
+        lessons: LessonStorePort | None = None,
     ) -> None:
         """Point subsequent operations at restored store/policy adapters."""
         self._handoffs = handoffs
@@ -179,6 +190,8 @@ class HandoffKernelDomain(KernelToolDomain):
             self._skills = skills
         if skill_review is not None:
             self._skill_review = skill_review
+        if lessons is not None:
+            self._lessons = lessons
 
     def supports_tool(self, tool: str, *, deep: bool = False) -> bool:
         # get_health(deep=true) belongs to the daemon doctor runner (SP1-I4), which also renders SP2-5 replays
@@ -310,11 +323,13 @@ class HandoffKernelDomain(KernelToolDomain):
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             return self._skills.render_get_artifact(result.result_id, principal, selected_scope=selected_scope)
         if kind == "episode_result":
-            return self._render_episode(result.result_id, principal, selected_scope=selected_scope)
+            rendered = self._render_episode(result.result_id, principal, selected_scope=selected_scope)
+            return _with_lesson_id(rendered, result)
         if kind == "skill_episode_result":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            return self._skills.render_episode_outcome(result.result_id, principal, selected_scope=selected_scope)
+            rendered = self._skills.render_episode_outcome(result.result_id, principal, selected_scope=selected_scope)
+            return _with_lesson_id(rendered, result)
         if kind == "outcome_result":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")

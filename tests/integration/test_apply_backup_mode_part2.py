@@ -6591,8 +6591,8 @@ def test_r22_02_hold_required_codec_legacy_and_v11_v8_v4_fence(
         if k.kind in ("journal.recorded", "journal.updated")
     }
     assert j_kinds == {"journal.recorded": 4, "journal.updated": 4}
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 14
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 11
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 15
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 12
 
     bak_s11 = create_store_backup(e2e.rt.store, e2e.os_, e2e.clock.now())
     migs_s10 = KERNEL_STORE_MIGRATIONS[:10]

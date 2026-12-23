@@ -786,6 +786,7 @@ candidate → verified → pending_conflict_check → active
 
 - Chỉ bài học **y hệt** được tự gộp: cùng loại, cùng nội dung sau khi chuẩn hóa khoảng trắng, cùng điều kiện (chủ dự án chọn ngày 2026-12-22). Bài học gần giống được đưa cho người dùng quyết định.
 - Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Xác nhận của người dùng cho bản mới không được tính cho câu chữ của bản cũ. Đề xuất lại một bài học đã thu hồi không làm nó sống lại; cùng nội dung với điều kiện khác thì phải chờ người dùng.
+- `submit_episode` có `candidate_lesson` thì bài học được lưu trong cùng giao dịch với episode và kết quả trả `candidate_lesson_id`; bài y hệt trả ID của bài có trước. Repo tắt lưu nội dung thì không lưu và không trả ID. Bài học không hợp lệ làm cả lần gửi bị từ chối.
 - **Thư viện kinh nghiệm** (từ harness2): mỗi bài học và mỗi phiên bản skill giữ hồ sơ Delivery → lý do chọn → ServedReceipt/ReadAck → Outcome. Bộ chọn và reflection dùng hồ sơ này.
 
 ### 8.6 Skill (Q22)

@@ -485,6 +485,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_capture_legacy_gap_replay.py": 13400,
     "tests/storage/test_outbox_durability_and_limits.py": 13400,
     "tests/integration/test_i3_2_operator_cli_regressions.py": 13200,
+    "tests/integration/test_lesson_store.py": 13000,
     "tests/integration/test_layer2_runtime_intents_applied.py": 12100,
     "tests/storage/test_remediation_i2_t4a.py": 12100,
     "tests/integration/test_capture_mcp_coexistence_r2.py": 12000,
