@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -254,3 +254,37 @@ def test_a_notification_left_unread_inside_the_range_is_said(trusted_tmp: Path) 
         host.deliver()
         [fix] = _seen(desk, lesson_id)["newest"]
         assert fix["may_be_incomplete"] is True
+
+
+def test_a_fix_read_twice_is_shown_once_from_the_stretch_that_read_all_of_it(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        first = desk.task("one")
+        early = desk.clock.now().isoformat()
+        desk.clock.advance(dt.timedelta(seconds=5))
+        second = desk.task("two")
+        host.command(RED)
+        host.send("PreToolUse", "Bash", "toolu_odd", {"tool_input": {"command": "ls"}, "timestamp": early})
+        host.edit()
+        host.command(GREEN)
+        lesson_id = desk.lesson_id(first, "one", lesson=LESSON)
+        assert desk.lesson_id(second, "two", lesson=LESSON) == lesson_id
+        host.deliver()
+        seen = _seen(desk, lesson_id)
+        assert (seen["total"], [fix["may_be_incomplete"] for fix in seen["newest"]]) == (1, [False])
+
+
+def test_the_newest_reports_are_the_ones_read(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        for number in range(4):
+            desk.clock.advance(dt.timedelta(seconds=1))
+            task = desk.task(f"t{number}")
+            host.fix(f"run-{number}")
+            lesson_id = desk.lesson_id(task, f"t{number}", lesson=LESSON)
+        host.deliver()
+        reports = tuple(item for item in desk.read(lesson_id).evidence if isinstance(item, AgentReport))
+        with desk.rt.store.transaction() as tx:
+            read = desk.lessons.tx_work_on(tx, reports, "dan")
+        commands = [next(c.payload["tool_input"] for c in part.calls if c.payload and not c.finished) for part in read]
+        assert [str(dict(item)["command"]) for item in cast(Any, commands)] == ["run-3", "run-2", "run-1"]

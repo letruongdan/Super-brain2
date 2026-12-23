@@ -256,7 +256,10 @@ class LessonDecisions:
             with self._store.transaction() as tx:
                 stretches = self._store.tx_work_on(tx, reports, lesson.owner_id)
             each = [fix for part in stretches for fix in find_observed_fixes(part.calls, part.gaps)]
-            found = sorted(dict.fromkeys(each), key=lambda fix: fix.passed_at, reverse=True)  # stretches may overlap
+            # Stretches may overlap: a fix read twice is told by the one that read all of it.
+            each.sort(key=lambda fix: fix.may_be_incomplete, reverse=True)
+            once = {(fix.tool, fix.command, fix.failed_at, fix.passed_at): fix for fix in each}
+            found = sorted(once.values(), key=lambda fix: fix.passed_at, reverse=True)
         except Exception:  # noqa: BLE001
             log_failure("lesson_observed_fixes")
             return {"status": "unavailable"}

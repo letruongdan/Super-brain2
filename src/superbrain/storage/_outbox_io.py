@@ -19,12 +19,12 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import (
-    HOOK_FACT_KEYS,
     MAX_CAPTURE_ENTRY_BYTES,
     OutboxDirRenamer,
     OutboxEntry,
     OutboxPermissionsPort,
 )
+from superbrain.ports.capture_slots import HOOK_FACT_KEYS
 from superbrain.storage._outbox_durable import (
     _ACTIVE_DEADLINE_CHECK as _ACTIVE_DEADLINE_CHECK,
 )

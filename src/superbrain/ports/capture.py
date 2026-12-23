@@ -52,9 +52,6 @@ CAPTURE_GAP_REASONS: frozenset[str] = frozenset(
     }
 )
 
-HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
-"""What the Claude Code hook adds to ``source_metadata`` about a shell command or a file edit since SP5."""
-
 EVENT_SOURCES: frozenset[str] = frozenset({"tool_observed", "unknown"})
 EVENT_SOURCE_VERIFICATIONS: frozenset[str] = frozenset({"verified_host", "unverified", "unavailable"})
 

@@ -255,3 +255,23 @@ def test_a_repeat_of_what_the_previous_version_queued_is_accepted(
                     checkout_root=hook.checkout, profile_path=hook.profile, cap_ns=20_000_000_000, log_path=log,
                     spool_factory=lambda _d: hook.spool()) == 0
     assert hook.records() == [] and not log.exists()
+
+
+@pytest.mark.parametrize("code", ["DEADLINE_EXCEEDED", "STORAGE_FULL"])
+def test_a_lost_event_leaves_its_gap_when_another_hook_took_the_slot_first(trusted_tmp: Path, code: str) -> None:
+    from superbrain.core.errors import BrainError, ErrorCode
+
+    hook = _Hook(trusted_tmp)
+
+    class _Raced(OutboxSpool):
+        def enqueue_hook_event(self, **kwargs: Any) -> Any:
+            kwargs["build_event"](1, "ev-tried", kwargs["fallback_recorded_at"])
+            hook.send("PreToolUse", "Bash", "toolu_two", {"tool_input": {"command": "y"}})
+            raise BrainError(ErrorCode[code], "stopped")
+
+    payload = {"session_id": "sess-facts", "cwd": str(hook.checkout), "hook_event_name": "PreToolUse",
+               "tool_name": "Bash", "tool_use_id": "toolu_one", "tool_input": {"command": "x"}}
+    assert run_hook(json.dumps(payload).encode(), outbox_dir=hook.outbox, default_harness_id="claude-code",
+                    checkout_root=hook.checkout, profile_path=hook.profile, cap_ns=20_000_000_000,
+                    spool_factory=lambda d: _Raced(d, permissions=os_adapters().permissions)) == 0
+    assert [(r["record_kind"], r["sequence"]) for r in hook.records()] == [("event", 1), ("capture_gap", 2)]
