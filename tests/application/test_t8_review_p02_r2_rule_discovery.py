@@ -41,12 +41,16 @@ _HELPERS = frozenset(
         "_ID_SEGMENTS",
         # F16: command rules. Their cheap check on the lowercase text is covered by
         # ``test_the_cheap_check_on_lowercase_text_never_skips_a_rule``.
+        "_WHOLE",
+        "_LISTED",
         "_OPTION",
-        "_ASSIGNMENT",
+        "_BOUND",
+        "_MAY_LACK_A_VALUE",
+        "_VARIABLES",
+        "_ARGUMENT",
         "_OPTION_ONLY",
-        "_VALUE_ONLY",
-        "_LOGICAL_LINE",
-        "_NEXT_COMMAND",
+        "_KEPT",
+        "_OTHER_OPTION",
     }
 )
 

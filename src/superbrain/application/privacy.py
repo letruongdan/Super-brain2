@@ -24,7 +24,7 @@ from functools import lru_cache
 from typing import TypeVar
 
 from superbrain.application import _privacy_entropy
-from superbrain.application._privacy_commands import is_option_value, is_secret_option
+from superbrain.application._privacy_commands import is_secret_option, redact_argument
 from superbrain.application._privacy_rules import (
     _CONTAINMENT_MIN,
     _DOTTED_PATH_TOKEN,
@@ -303,17 +303,21 @@ class _Run(_TextScans):
         raise _Reject
 
     def _array(self, item: list[object], depth: int) -> JsonValue:
-        """An argument list reads like a command line: the item after a secret option is its value."""
+        """An argument list reads like a command line: the item after a secret option is its value.
+
+        Each item goes through the ordinary filter first, so whatever refuses the payload still does.
+        """
         out: list[JsonValue] = []
         after_secret_option = False
         for child in item:
-            if after_secret_option and type(child) is str and is_option_value(child):
-                self._measure(child, depth + 1)
-                self.redacted += 1
-                out.append(REDACTED)
-                after_secret_option = False
-                continue
-            out.append(self.value(child, depth + 1))
+            before = self.redacted
+            clean = self.value(child, depth + 1)
+            if type(child) is str:
+                whole = redact_argument(child, after_secret_option)
+                if whole is not None:
+                    clean = whole
+                    self.redacted = before + 1
+            out.append(clean)
             after_secret_option = is_secret_option(child)
         return out
 

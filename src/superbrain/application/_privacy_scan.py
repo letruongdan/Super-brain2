@@ -240,12 +240,6 @@ class _TextScans:
         fast = self._fast
         reusable = self._reusable_lower
         lowered = text.lower()
-        new = self._commands(text, lowered)
-        if new != text:
-            text = new
-            lowered = new.lower()
-        if has_deadline:
-            self.tick()
         if "authorization" in lowered:
             new = self._sub(_AUTH_HEADER, rf"\1\2{REDACTED}", text)
             if new != text:
@@ -326,6 +320,12 @@ class _TextScans:
             text = new
             if not reusable or len(new) < (len(lowered) >> 1):
                 lowered = new.lower()
+        new = self._commands(text, lowered)
+        if new != text:
+            text = new
+            lowered = new.lower()
+        if has_deadline:
+            self.tick()
         if "=" in lowered or ":" in lowered:
             has_stem = False
             for word in _KV_WORDS:
@@ -359,12 +359,6 @@ class _TextScans:
 
     def _redact_generic(self, text: str, fold_safe: bool, has_deadline: bool) -> str:
         lowered: str | None = text.lower() if fold_safe else None
-        new = self._commands(text, lowered)
-        if new != text:
-            text = new
-            lowered = new.lower() if fold_safe else None
-        if has_deadline:
-            self.tick()
         reusable = self._reusable_lower if fold_safe else True
         if _gate_open(_AUTH_HEADER, text, lowered):
             new = self._sub(_AUTH_HEADER, rf"\1\2{REDACTED}", text)
@@ -394,6 +388,13 @@ class _TextScans:
             text = new
             if fold_safe and not reusable:
                 lowered = new.lower()
+        new = self._commands(text, lowered)
+        if new != text:
+            text = new
+            if fold_safe:
+                lowered = new.lower()
+        if has_deadline:
+            self.tick()
         if _gate_open(_KEY_VALUE_SECRET, text, lowered):
             new = self._sub(_KEY_VALUE_SECRET, rf"\1\2{REDACTED}", text)
             if new != text:

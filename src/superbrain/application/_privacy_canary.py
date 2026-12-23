@@ -6,6 +6,7 @@ import json
 import re
 from typing import cast
 
+from superbrain.application._privacy_commands import redact_command_secrets
 from superbrain.application._privacy_rules import (
     _AUTH_HEADER,
     _AUTH_SCHEME,
@@ -183,9 +184,16 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         except ValueError:
             pass
 
+        if redact_command_secrets(sanitized, None)[1]:  # whole text: a name and its value may sit in two chunks
+            rules.append("command_secret")
         chunk_size = 32 * 1024
-        for offset in range(0, len(sanitized), chunk_size):
-            chunk = sanitized[offset : offset + chunk_size]
-            self._apply_two_stage({"content": chunk}, rules, stored)
+        offset = 0
+        while offset < len(sanitized):
+            end = offset + chunk_size
+            if end < len(sanitized):  # end at a blank when one is near, so no word is cut in two
+                blank = max(sanitized.rfind(" ", end - 4096, end), sanitized.rfind("\n", end - 4096, end))
+                end = end if blank < 0 else blank + 1
+            self._apply_two_stage({"content": sanitized[offset:end]}, rules, stored)
+            offset = end
 
         return tuple(rules)

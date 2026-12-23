@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1797989125.7199001,
-    "seen": 1797989863.739262,
-    "ast_hash": "56664af8a5e563eff568a31d941e4c05",
+    "mtime": 1797989877.7065756,
+    "seen": 1797991272.8555207,
+    "ast_hash": "f5d243d1b1d395ffb1a6e170e1946a6e",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -450,9 +450,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_canary.py": {
-    "mtime": 1797989126.3877811,
-    "seen": 1797989863.739417,
-    "ast_hash": "e52a200f235c9c3b1e48071cf54fa2de",
+    "mtime": 1797991023.910001,
+    "seen": 1797991272.8556743,
+    "ast_hash": "b1185402afc4ad758029fe3dbfe178af",
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_entropy.py": {
@@ -474,9 +474,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_scan.py": {
-    "mtime": 1797989672.5432413,
-    "seen": 1797989863.7394247,
-    "ast_hash": "ec0dd4930aae832d0cd1584114ab8b8a",
+    "mtime": 1797990963.5139847,
+    "seen": 1797991272.8556828,
+    "ast_hash": "c5c7fa97e302c5a3aeabb2be31c782c9",
     "semantic_hash": ""
   },
   "src/superbrain/application/_reservation.py": {
@@ -642,9 +642,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/privacy.py": {
-    "mtime": 1797989672.543485,
-    "seen": 1797989863.7394922,
-    "ast_hash": "24d6d7f9e094b993e4aff7f968c78e42",
+    "mtime": 1797990963.5142663,
+    "seen": 1797991272.855741,
+    "ast_hash": "dca39ea392b4eaa85581a4434926c5e4",
     "semantic_hash": ""
   },
   "src/superbrain/application/review_apply.py": {
@@ -2214,9 +2214,9 @@
     "semantic_hash": ""
   },
   "tests/application/test_t8_review_p02_r2_rule_discovery.py": {
-    "mtime": 1797989757.756117,
-    "seen": 1797989863.7399285,
-    "ast_hash": "94257fc129a3fd764c18e48056f080f3",
+    "mtime": 1797991101.0733216,
+    "seen": 1797991272.8561976,
+    "ast_hash": "3c12d2968233bc7db10a4bf8a25ace0b",
     "semantic_hash": ""
   },
   "tests/application/test_t8_review_p02_rule_gates.py": {
@@ -4080,9 +4080,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md": {
-    "mtime": 1797989799.980986,
-    "seen": 1797989863.740564,
-    "ast_hash": "b560cc85d99afef704b554251fc7e05e",
+    "mtime": 1797991220.732781,
+    "seen": 1797991272.8567982,
+    "ast_hash": "a551719d768532ab38ec1b5b7196f377",
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-11-04-sp1-increment2-kernel-decisions.md": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1797989775.2952151,
-    "seen": 1797989863.739956,
-    "ast_hash": "5557c39791dbee2310ec95f3a78899ae",
+    "mtime": 1797991220.7425818,
+    "seen": 1797991272.856226,
+    "ast_hash": "09ad3dbffa3a6a08b2d8a806b6864517",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5094,9 +5094,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_commands.py": {
-    "mtime": 1797989732.312003,
-    "seen": 1797989863.7394197,
-    "ast_hash": "4fdb64658749ee8d4d3be5d647af4284",
+    "mtime": 1797991126.0989156,
+    "seen": 1797991272.8556778,
+    "ast_hash": "49f54c728d6277f6762af0e247a475fd",
     "semantic_hash": ""
   },
   "src/superbrain/composition/_daemon_review_profile.py": {
@@ -5106,9 +5106,9 @@
     "semantic_hash": ""
   },
   "tests/application/test_privacy_command_secrets.py": {
-    "mtime": 1797989799.97752,
-    "seen": 1797989863.7398987,
-    "ast_hash": "4fea00e4b8458157eef227c76aa9cf47",
+    "mtime": 1797991184.4048903,
+    "seen": 1797991272.8561685,
+    "ast_hash": "ee838a37e64201ef701789a5bf83118e",
     "semantic_hash": ""
   },
   "tests/application/test_skill_code_tokens.py": {
@@ -5610,9 +5610,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-privacy-command-secrets-fix-note.md": {
-    "mtime": 1797989799.9820309,
-    "seen": 1797989863.7405443,
-    "ast_hash": "cb2a749351c9356cd105c1747411d8d1",
+    "mtime": 1797991220.7335014,
+    "seen": 1797991272.856778,
+    "ast_hash": "4e625baad2db67dcd42b2f2231aba14e",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-05-sp4-review-promotion.md": {

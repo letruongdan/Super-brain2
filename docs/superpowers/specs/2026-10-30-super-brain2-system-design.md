@@ -1388,7 +1388,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 
 Filter xử lý:
 - secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill: code và đường dẫn gồm toàn từ ngữ được giữ, xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
-- giá trị mà lệnh gọi tên là mật khẩu hoặc token, dù ngắn tới đâu: sau tham số như `--password` hoặc `-ApiKey` (cả trong danh sách tham số), trong biến môi trường viết hoa như `DB_PASSWORD=...`, và sau tham số ngắn của các chương trình có trong `_PROGRAMS` (`curl -u`, `sshpass -p`, `docker login -p`, `mysql -p...`, `redis-cli -a`, nhóm `mongo -p`). Giữ lại tham chiếu tới biến môi trường viết hoa (`$DB_PASSWORD`), `$(...)` và tham số không nhận giá trị;
+- giá trị mà lệnh gọi tên là mật khẩu hoặc token, dù ngắn tới đâu, trong ba dạng được cam kết: tham số dài (`--password abc`, `--token=abc`, `-ApiKey abc`), biến môi trường viết hoa (`DB_PASSWORD=...`, `$env:DB_PASSWORD = ...`) và phần tử đứng sau tham số đó trong danh sách tham số. Che cả từ. Chỉ giữ khi toàn bộ giá trị là tham chiếu (`$DB_PASSWORD`, `$(...)`), hoặc, sau dấu cách, là một tham số khác. **Không cam kết:** tham số ngắn (`curl -u`, `sshpass -p`), biến viết thường có tiền tố, giá trị trông như tham số sau dấu cách (`--password -abc`), cách viết `/token:abc` của Windows;
 - nội dung trong `<private>…</private>`;
 - danh sách đường dẫn cấm.
 
