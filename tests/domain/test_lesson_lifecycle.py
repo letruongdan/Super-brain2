@@ -253,7 +253,7 @@ _GREEN = _proof(_lesson()).green
 )
 def test_incomplete_red_green_proof_leaves_the_lesson_a_candidate(changes: dict[str, object], reason: str) -> None:
     lesson = _lesson()
-    result = verify(add_evidence(lesson, _proof(lesson, **changes)))
+    result = verify(add_evidence(lesson, _proof(lesson, **changes)))  # type: ignore[arg-type]
     assert (result.change, result.reason) == (None, reason)
 
 
@@ -738,26 +738,27 @@ def test_absorbing_never_changes_state_so_a_revoked_lesson_stays_revoked(state: 
 
 def test_malformed_values_are_refused() -> None:
     lesson, proof = _lesson(), _proof(_lesson())
+    changed: Callable[..., object] = replace  # untyped on purpose: these values have the wrong types
     cases: list[Callable[[], object]] = [
-        lambda: replace(lesson, title=" "), lambda: replace(lesson, title="x" * 257),
-        lambda: replace(lesson, content="\ud800"), lambda: replace(lesson, content="x" * 65_537),
-        lambda: replace(lesson, revision=0), lambda: replace(lesson, revision_epoch=True),
-        lambda: replace(lesson, revision_epoch=-1), lambda: replace(lesson.ref, revision_epoch=-1),
-        lambda: replace(lesson.ref, revision_epoch=False), lambda: replace(lesson.ref, revision=0),
-        lambda: replace(lesson, kind="bugfix"), lambda: replace(lesson, state="active"),
-        lambda: replace(lesson, evidence=[REPORT]), lambda: replace(lesson, evidence=("x",)),
-        lambda: replace(lesson, state=S.SUPERSEDED, replaced_by="lesson-2"),
-        lambda: replace(lesson, state=S.SUPERSEDED), lambda: replace(lesson, replaced_by=lesson.ref),
-        lambda: replace(proof, host_verified=1), lambda: replace(proof, capture_gap=None),
-        lambda: replace(proof, single_command="yes"), lambda: replace(proof, edit_sequences=[12]),
-        lambda: replace(proof, os_family="windows"),
-        lambda: replace(proof.red, exit_code=0), lambda: replace(proof.red, exit_code=None),
-        lambda: replace(proof.green, exit_code=1), lambda: replace(proof.green, output_digest="x"),
+        lambda: changed(lesson, title=" "), lambda: changed(lesson, title="x" * 257),
+        lambda: changed(lesson, content="\ud800"), lambda: changed(lesson, content="x" * 65_537),
+        lambda: changed(lesson, revision=0), lambda: changed(lesson, revision_epoch=True),
+        lambda: changed(lesson, revision_epoch=-1), lambda: changed(lesson.ref, revision_epoch=-1),
+        lambda: changed(lesson.ref, revision_epoch=False), lambda: changed(lesson.ref, revision=0),
+        lambda: changed(lesson, kind="bugfix"), lambda: changed(lesson, state="active"),
+        lambda: changed(lesson, evidence=[REPORT]), lambda: changed(lesson, evidence=("x",)),
+        lambda: changed(lesson, state=S.SUPERSEDED, replaced_by="lesson-2"),
+        lambda: changed(lesson, state=S.SUPERSEDED), lambda: changed(lesson, replaced_by=lesson.ref),
+        lambda: changed(proof, host_verified=1), lambda: changed(proof, capture_gap=None),
+        lambda: changed(proof, single_command="yes"), lambda: changed(proof, edit_sequences=[12]),
+        lambda: changed(proof, os_family="windows"),
+        lambda: changed(proof.red, exit_code=0), lambda: changed(proof.red, exit_code=None),
+        lambda: changed(proof.green, exit_code=1), lambda: changed(proof.green, output_digest="x"),
         lambda: OwnerApproval("approval-1", "confirm", lesson.ref),  # type: ignore[arg-type]
         lambda: OwnerApproval("approval-1", D.CONFIRM, lesson.ref, (lesson.ref, lesson.ref)),
         lambda: add_evidence(lesson, "agent says so"),  # type: ignore[arg-type]
-        lambda: _lesson(report=proof), lambda: replace(proof.red, exit_code="1"),
-        lambda: replace(lesson, merged_from=("lesson-2",)), lambda: replace(lesson, conditions=None),
+        lambda: _lesson(report=proof), lambda: changed(proof.red, exit_code="1"),
+        lambda: changed(lesson, merged_from=("lesson-2",)), lambda: changed(lesson, conditions=None),
         lambda: revoke_by_policy(lesson, 3),  # type: ignore[arg-type]
         lambda: revoke_by_owner(lesson, "yes"),  # type: ignore[arg-type]
         lambda: narrow(lesson, None, 1, _approval(D.NARROW, lesson)),  # type: ignore[arg-type]

@@ -19,6 +19,8 @@ Người duyệt: `agy` 1.6.3 với model `gemini-4-neon-xhigh`, chế độ ch�
 - **Cách sửa:** không vá riêng số 0 ở đầu. `is_narrower` nay đòi bộ cũ phủ bộ mới và bộ mới không phủ bộ cũ, dùng chung một phép phủ. Không thêm trạng thái hay cờ. Không viết lại giá trị đã lưu, vì `ubuntu@24.04` phải giữ nguyên chữ.
 - **Nơi cùng quy tắc đã xem:** bộ công cụ `python` cùng `python@3.11` so với chỉ `python` cũng mắc lỗi này và được đóng theo; repo, hệ điều hành, chủ đề, điều kiện khác là phép so tập hợp nên đã đúng; `conditions_may_overlap` đối xứng sẵn.
 
+**Sửa sau lượt CI đầu tiên chạy đủ:** cổng kiểm chạy `mypy` cả trên `tests`, còn lượt tự kiểm trước chỉ chạy trên `src`, nên bỏ sót 14 lỗi kiểu trong file test mới. Đã sửa khai báo kiểu trong test, không đổi ca nào và không đổi `src`. Từ nay chạy `mypy` không tham số.
+
 **Đếm vòng**
 - Revision / lens 2: vòng 2 (tổng khu vực 2).
 - Điều kiện áp dụng / lens 7: vòng 3 (tổng khu vực 3). Đã dừng và hỏi; chủ dự án chọn sửa. Lỗi kế tiếp ở đây cũng phải dừng và hỏi.

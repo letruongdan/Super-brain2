@@ -121,7 +121,7 @@
     "tests/domain/test_capture_envelope_and_privacy.py": "sha256:036caeaf72010b295d52ff66a54664075cca2ad521c5de514adf046dff32a4d3",
     "tests/domain/test_exposure_and_worker_rules.py": "sha256:5895ac49f6d27892d918a38cc9eb1ad9c5b4b2ea961e04bb1ae1e42d5b64fad2",
     "tests/domain/test_handoff_limits_and_budget.py": "sha256:76928f2e6f2b8cef4f02e54428e72346ca0df7038bf0aac0df8c73a2b2efd347",
-    "tests/domain/test_lesson_lifecycle.py": "sha256:6e9db9e5a2c7a189d7c9e6b1cac40bda66d4fac843c56f4fb9969078f933d0e1",
+    "tests/domain/test_lesson_lifecycle.py": "sha256:29ce18c71bb727c591057b8e09e75398b487dd64ed266690702223340177783a",
     "tests/fixtures/mcp_v2/errors.json": "sha256:3d76aa8c56f6b0bbf04dc3ff1de23e533b9e5371efa545e40686dfa94a9e7e3e",
     "tests/fixtures/mcp_v2/requests.json": "sha256:d8b63829b42092ce34be993e6485c3a5d2cc1cea1a67b19a22866875dc8123b4",
     "tests/fixtures/mcp_v2/responses.json": "sha256:800763e61db9788b9041bce843d332585b6ba3fc3b6715e0f6fd38ab5c73876c",
