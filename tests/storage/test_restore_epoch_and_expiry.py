@@ -30,8 +30,9 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import ResourceDigest
 from superbrain.ports.os import OsAdapters
-from superbrain.storage.backup import create_store_backup
-from superbrain.storage.cas import RetentionClass, held_digests
+from superbrain.ports.policy import IntentKind
+from superbrain.storage.backup import create_policy_backup, create_store_backup
+from superbrain.storage.cas import HOLDERS_TABLE, RetentionClass, held_digests
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.kinds import KindRegistry
 from superbrain.storage.layout import RESERVED_ENTRIES, DataRoot
@@ -39,7 +40,7 @@ from superbrain.storage.migrate import migrate_database
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.restore import restore_policy, restore_store
 from superbrain.storage.retention import expire_due
-from superbrain.storage.runtime import admit_existing_pair, open_runtime
+from superbrain.storage.runtime import Runtime, admit_existing_pair, open_runtime
 from superbrain.storage.schema import Migration, SchemaInfo, code_version, read_schema_info
 from superbrain.storage.swap import recover_interrupted_swaps
 from superbrain.storage.writer import acquire_writer
@@ -420,6 +421,58 @@ def test_case_101_restore_orders_and_policy_only_block_expired_on_first_read(
         )
     finally:
         rt_after.close()
+
+
+def test_store_restore_records_every_release_so_losing_the_tombstone_changes_nothing(
+    trusted_tmp: Path, os_: OsAdapters, clock: FakeClock
+) -> None:
+    """Whatever kind the erased or expired holder has, the restored holder table is what the ledger says."""
+    root_path, store_id = _open_v5(trusted_tmp / "release-ledger", os_)
+    soon, later = clock.now() + timedelta(days=5), clock.now() + timedelta(days=500)
+    erased = (("event", new_id()), ("evidence", new_id()))
+    erased_and_due, due, kept = ("event", new_id()), ("evidence", new_id()), ("event", new_id())
+
+    def holders(rt: Runtime) -> list[tuple[str, str]]:
+        with rt.store.transaction() as txn:
+            rows = txn.db.execute(f"SELECT holder_kind, holder_id FROM {HOLDERS_TABLE}").fetchall()
+        return sorted((str(kind), str(holder_id)) for kind, holder_id in rows)
+
+    rt = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        for number, (kind, holder_id) in enumerate((*erased, kept)):
+            rt.store.store_content(b"own %d" % number, kind, holder_id, RetentionClass.EVIDENCE, later)
+        for (kind, holder_id), expiry in ((erased[0], later), (kept, later), (erased_and_due, soon), (due, soon)):
+            rt.store.store_content(b"shared", kind, holder_id, RetentionClass.EVIDENCE, expiry)
+        store_bak = create_store_backup(rt.store, os_, clock.now())
+        policy_bak = create_policy_backup(rt.policy, os_, clock.now())
+        for kind, holder_id in (*erased, erased_and_due):
+            rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": kind, "holder_id": holder_id})
+        rt.store.reconcile_policy()
+    finally:
+        rt.close()
+
+    clock.advance(timedelta(days=6))
+    with maintenance_lease(root_path) as (root, lease):
+        pol = PolicyStore.open(root, lease, os_, migrations=KERNEL_POLICY_MIGRATIONS)
+        try:
+            restore_store(root, lease, os_, store_bak, pol, clock.now(), migrations=KERNEL_STORE_MIGRATIONS)
+        finally:
+            pol.close()
+        restore_policy(
+            root, lease, os_, policy_bak, store_id=store_id, now=clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
+        )
+
+    rt = reopen_kernel_job_runtime(root_path, store_id, os_)
+    try:
+        with rt.store.transaction() as txn:
+            metas = [json.loads(m) for (m,) in txn.db.execute("SELECT meta FROM ledger WHERE kind = 'cas.release'")]
+        gone = [(holder_id, "tombstoned") for _, holder_id in (*erased, erased[0], erased_and_due)]
+        assert sorted((m["holder_id"], m["reason"]) for m in metas) == sorted([*gone, (due[1], "expired")])
+        assert holders(rt) == [kept, kept]
+        rt.store.rebuild_projections()
+        assert holders(rt) == [kept, kept]
+    finally:
+        rt.close()
 
 
 def test_case_101_pre_swap_crash_keeps_live_evidence_and_invokes_restore_stage_hook(

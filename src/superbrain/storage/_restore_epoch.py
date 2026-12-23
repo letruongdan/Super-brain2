@@ -21,7 +21,7 @@ from superbrain.ports.clock import Clock
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.backup import write_new_file
-from superbrain.storage.cas import HOLDERS_TABLE, HolderProjection
+from superbrain.storage.cas import HOLDERS_TABLE, HolderProjection, held_digests
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import CORE_KINDS, KindRegistry, RetentionClass
 from superbrain.storage.layout import DataRoot
@@ -157,6 +157,19 @@ def _due_holders(db: sqlite3.Connection, cutoff: str) -> tuple[tuple[str, str], 
     return tuple((str(k), str(h)) for k, h in rows)
 
 
+def _tombstoned_holders(db: sqlite3.Connection, policy: PolicyStore) -> tuple[tuple[str, str], ...]:
+    rows = db.execute(
+        f"SELECT DISTINCT holder_kind, holder_id FROM {HOLDERS_TABLE} ORDER BY holder_kind, holder_id"
+    ).fetchall()
+    return tuple((str(k), str(h)) for k, h in rows if policy.is_tombstoned(str(k), str(h)))
+
+
+def _release_holders(txn: Txn, db: sqlite3.Connection, holders: Sequence[tuple[str, str]], reason: str) -> None:
+    for holder_kind, holder_id in holders:
+        for digest in held_digests(db, holder_kind, holder_id):
+            txn.release(digest, holder_kind, holder_id, reason)
+
+
 def stage_store_restore_effects(
     stage: Path,
     staged_db_path: Path,
@@ -184,41 +197,25 @@ def stage_store_restore_effects(
         if _table_exists(staged_db, HOLDERS_TABLE):
             staged_db.execute("BEGIN IMMEDIATE")
             try:
-                existing_holders = staged_db.execute(
-                    f"SELECT DISTINCT holder_kind, holder_id FROM {HOLDERS_TABLE}"
-                ).fetchall()
-                for raw_kind, raw_id in existing_holders:
-                    hk, hid = str(raw_kind), str(raw_id)
-                    if policy.is_tombstoned(hk, hid):
-                        staged_db.execute(
-                            f"DELETE FROM {HOLDERS_TABLE} WHERE holder_kind = ? AND holder_id = ?",
-                            (hk, hid),
-                        )
-                expired_holders = _due_holders(staged_db, utc_timestamp(now))
-                if expired_holders:
-                    txn = Txn(
-                        staged_db,
-                        kinds=KindRegistry(CORE_KINDS),
-                        handlers=(HolderProjection(),),
-                        policy=policy,
-                        writer_epoch=restore_epoch,
-                        schema_version=target_schema,
-                        clock=_FixedClock(now),
-                        check_owner=lambda: None,
-                        blob_intact=lambda _dig: True,
-                        history_versions={},
-                    )
-                    try:
-                        for hk, hid in expired_holders:
-                            digs = staged_db.execute(
-                                f"SELECT digest FROM {HOLDERS_TABLE} "
-                                "WHERE holder_kind = ? AND holder_id = ? ORDER BY digest",
-                                (hk, hid),
-                            ).fetchall()
-                            for (dig,) in digs:
-                                txn.release(str(dig), hk, hid, "expired")
-                    finally:
-                        txn._end()
+                txn = Txn(
+                    staged_db,
+                    kinds=KindRegistry(CORE_KINDS),
+                    handlers=(HolderProjection(),),
+                    policy=policy,
+                    writer_epoch=restore_epoch,
+                    schema_version=target_schema,
+                    clock=_FixedClock(now),
+                    check_owner=lambda: None,
+                    blob_intact=lambda _dig: True,
+                    history_versions={},
+                )
+                try:
+                    # Both go through the ledger: a hold that only leaves the table comes back when it is rebuilt.
+                    _release_holders(txn, staged_db, _tombstoned_holders(staged_db, policy), "tombstoned")
+                    expired_holders = _due_holders(staged_db, utc_timestamp(now))
+                    _release_holders(txn, staged_db, expired_holders, "expired")
+                finally:
+                    txn._end()
                 staged_db.execute("COMMIT")
             except BaseException:
                 if staged_db.in_transaction:
