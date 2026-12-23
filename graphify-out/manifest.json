@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798018324.6133006,
-    "seen": 1798020514.4014187,
-    "ast_hash": "03b07e2b0fcdefbdc6cc20873da4b976",
+    "mtime": 1798020573.6870105,
+    "seen": 1798021247.185549,
+    "ast_hash": "3c354dd58fc155953edb8a30f2448c2e",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -114,9 +114,9 @@
     "semantic_hash": ""
   },
   "scripts/gate.py": {
-    "mtime": 1797991899.2462397,
-    "seen": 1797991954.253268,
-    "ast_hash": "c7ed11df51024d47e1ce7f6f88b9446c",
+    "mtime": 1798020554.406759,
+    "seen": 1798021247.1856165,
+    "ast_hash": "b719d0cb7249533ef8343e8e08483991",
     "semantic_hash": ""
   },
   "scripts/perf_gate.py": {
@@ -378,9 +378,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_doctor_checks.py": {
-    "mtime": 1797899186.886315,
-    "seen": 1797983266.1562436,
-    "ast_hash": "74b74359fc9dba6b8f28c3bc3919666a",
+    "mtime": 1798021096.2230146,
+    "seen": 1798021247.1857896,
+    "ast_hash": "84835764498c25c05713766715dcf4f5",
     "semantic_hash": ""
   },
   "src/superbrain/application/_doctor_fix.py": {
@@ -786,9 +786,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/composition/_daemon_handoff_factory.py": {
-    "mtime": 1798019999.964569,
-    "seen": 1798020514.4017003,
-    "ast_hash": "80b30f5bf6ae9ac4cc2f6d7107010b7a",
+    "mtime": 1798021096.2210243,
+    "seen": 1798021247.1860075,
+    "ast_hash": "51240ec815ca48d7a47af444c8445e94",
     "semantic_hash": ""
   },
   "src/superbrain/composition/_daemon_health.py": {
@@ -4032,9 +4032,9 @@
     "semantic_hash": ""
   },
   "docs/runbooks/doctor.md": {
-    "mtime": 1797899186.3806918,
-    "seen": 1797983266.157256,
-    "ast_hash": "36b1bc575bb714e9a6c32fd9664ab87d",
+    "mtime": 1798021096.2291732,
+    "seen": 1798021247.187947,
+    "ast_hash": "660a490542d8818bc21236df3031d09f",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-10-30-sp1-increment1-storage-foundation.md": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798020453.2653146,
-    "seen": 1798020514.402158,
-    "ast_hash": "6b83d6c0f4fb4117249d1485ab7e3c67",
+    "mtime": 1798021182.1223392,
+    "seen": 1798021247.1868134,
+    "ast_hash": "8d8ce33bb86da8c37511f7c98ce20f28",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798020453.2732096,
-    "seen": 1798020514.402532,
-    "ast_hash": "bb1d49059e804c496f78f3be348ef6a0",
+    "mtime": 1798021096.2237961,
+    "seen": 1798021247.1874645,
+    "ast_hash": "581f981017a2fb7e98bef7d5083a7bda",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -5784,21 +5784,27 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/lessons.py": {
-    "mtime": 1798019999.9920852,
-    "seen": 1798020514.40198,
-    "ast_hash": "647e2bfa810cb7e2a8d9b20cbcc8c420",
+    "mtime": 1798021096.220343,
+    "seen": 1798021247.1865947,
+    "ast_hash": "ace875a1fc751d369b9f090df58d07c6",
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_store.py": {
-    "mtime": 1798019999.9920852,
-    "seen": 1798020514.4023004,
-    "ast_hash": "6b3815d483060cb31d1faeb046fb5ee5",
+    "mtime": 1798021096.2218268,
+    "seen": 1798021247.1870134,
+    "ast_hash": "661c8eebec0188c631a983d478a895c5",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-23-sp5-step3-storage-note.md": {
-    "mtime": 1798020453.273795,
-    "seen": 1798020514.4027927,
-    "ast_hash": "a24ed1d6c1c4b91e46d96acde398886e",
+    "mtime": 1798021182.1227963,
+    "seen": 1798021247.1879447,
+    "ast_hash": "14b6ad0c05d4fb1d32d79ceee6442eb7",
+    "semantic_hash": ""
+  },
+  "docs/reviews/2026-12-23-sp5-step3-review-r1-fix-note.md": {
+    "mtime": 1798021182.130001,
+    "seen": 1798021247.1879416,
+    "ast_hash": "439aa7bbf449b7eac72cc5bf51d4e3ca",
     "semantic_hash": ""
   }
 }

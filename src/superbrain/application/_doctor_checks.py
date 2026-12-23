@@ -472,5 +472,5 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
         )
 
     b.add("index", "index.status", "PASS", reason="deferred_sp_scope", detail="semantic index probes deferred to SP3")
-    b.add("lessons", "lessons.status", "PASS", reason="deferred_sp_scope", detail="lessons probes deferred to SP4")
+    b.add("lessons", "lessons.status", "PASS", reason="deferred_sp_scope", detail="lessons probes deferred to SP5")
     b.add("skill", "skill.status", "PASS", reason="deferred_sp_scope", detail="skill probes deferred to SP4")

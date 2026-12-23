@@ -5,7 +5,9 @@ Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-desig
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import json
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -27,6 +29,7 @@ from superbrain.ports.lessons import AgentReport, Lesson, LessonConditions, Less
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.backup import create_store_backup
+from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
@@ -72,7 +75,7 @@ class Rig:
             store=self.rt.store, policy=self.rt.policy, clock=self.clock,
             writer_epoch=self.rt.lease.epoch, domain=domain,
         )
-        self.lessons = LessonStore(self.rt.store)
+        self.lessons = LessonStore(self.rt.store, self.rt.policy)
 
     def restart(self) -> None:
         self.rt.close()
@@ -178,6 +181,9 @@ def test_submitted_lesson_is_stored_as_a_candidate_with_its_origin(trusted_tmp: 
         report = lesson.evidence[0]
         assert isinstance(report, AgentReport) and report.task_id == task
         assert "session-one" not in report.session_id
+        with rig.rt.store.transaction() as txn:
+            found = rig.lessons.tx_find_identical(txn, lesson)
+        assert found is not None and found.ref == lesson.ref
         assert _steps(rig) == [
             {
                 "lesson_id": lesson.lesson_id, "revision_epoch": 0, "revision": 1, "digest": lesson.ref.digest,
@@ -312,6 +318,8 @@ def test_restore_returns_to_the_backup_and_a_retry_does_not_duplicate(trusted_tm
         assert rig.lesson_id(task, "one", lesson=LESSON) == kept
         again = rig.read(rig.lesson_id(task, "two", lesson=later))
         assert again.lesson_id != lost and again.revision_epoch == epoch
+        (raw,) = rig.rows("SELECT refs_json FROM idempotency WHERE refs_json LIKE ?", f"%{again.lesson_id}%")[0]
+        assert [ref for ref in json.loads(raw) if ref["kind"] == "lesson"][0]["revision_epoch"] == epoch
         assert rig.rows("SELECT COUNT(*) FROM lessons") == [(2,)]
 
 
@@ -385,6 +393,39 @@ def test_a_row_that_does_not_match_its_text_is_an_integrity_failure(trusted_tmp:
         assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
 
 
+def test_a_row_filed_under_another_duplicate_key_is_an_integrity_failure(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "ck") as rig:
+        first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        with rig.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE lessons SET duplicate_key = ?", ("sha256:" + "0" * 64,))
+        with pytest.raises(BrainError) as broken:
+            rig.lessons.read(first, owner_id="dan")
+        assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
+
+
+@pytest.mark.parametrize("damage", ["blob_missing", "blob_changed", "hold_missing"])
+def test_damaged_text_is_never_reported_as_erased(trusted_tmp: Path, damage: str) -> None:
+    """Only a tombstone or a quarantine means that the text may not be read; anything else is damage."""
+    with _rig(trusted_tmp / damage) as rig:
+        first = rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
+        ((body,),) = rig.rows("SELECT body_digest FROM lessons")
+        path = blob_path(rig.rt.store.root.cas_dir, body)
+        if damage == "hold_missing":
+            with rig.rt.store.transaction() as txn:
+                txn.release(body, "lesson", first, reason="expired")
+        else:
+            path.chmod(0o600)
+            path.unlink()
+            if damage == "blob_changed":
+                path.write_bytes(b"{}")
+                path.chmod(0o600)
+        with pytest.raises(BrainError) as broken:
+            rig.lessons.read(first, owner_id="dan")
+        assert broken.value.code is ErrorCode.INTEGRITY_FAILURE
+        env = rig.submit(rig.task("two"), "two", lesson={**LESSON, "content": f" {LESSON['content']}"})
+        assert env["ok"] is False and env["error"]["code"] == ErrorCode.INTEGRITY_FAILURE.value
+
+
 def test_store_only_accepts_what_this_version_can_read_back(trusted_tmp: Path) -> None:
     """Later states need the approval gate and a revocation record outside this store; neither exists yet."""
     with _rig(trusted_tmp / "w") as rig:
@@ -405,6 +446,15 @@ def test_a_merge_based_on_an_old_reading_is_refused(trusted_tmp: Path) -> None:
         with pytest.raises(BrainError) as refused, rig.rt.store.transaction() as txn:
             rig.lessons.tx_merge(txn, old, old, now=rig.clock.now())
         assert refused.value.code is ErrorCode.REVISION_CONFLICT
+
+
+@pytest.mark.parametrize("change", [{"title": "Other"}, {"owner_id": "someone-else"}])
+def test_a_merge_cannot_change_the_lesson_itself(trusted_tmp: Path, change: dict[str, Any]) -> None:
+    with _rig(trusted_tmp / "g") as rig:
+        before = rig.read(rig.lesson_id(rig.task("one"), "one", lesson=LESSON))
+        with pytest.raises(BrainError) as refused, rig.rt.store.transaction() as txn:
+            rig.lessons.tx_merge(txn, before, dataclasses.replace(before, **change), now=rig.clock.now())
+        assert refused.value.code is ErrorCode.INVALID_INPUT
 
 
 def test_the_database_itself_refuses_an_unknown_state(trusted_tmp: Path) -> None:

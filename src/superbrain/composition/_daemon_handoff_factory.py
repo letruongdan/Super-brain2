@@ -361,7 +361,7 @@ def build_default_handoff_domain(
         send_attempts=KernelSendAttemptStore(rt.store, rt.policy, writer_epoch=writer_epoch),
         skills=skills_svc,
         skill_review=review_svc,
-        lessons=LessonStore(rt.store) if rt.store.schema_version >= 15 else None,
+        lessons=LessonStore(rt.store, rt.policy) if rt.store.schema_version >= 15 else None,
     )
 
 

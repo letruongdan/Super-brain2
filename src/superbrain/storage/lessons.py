@@ -30,6 +30,7 @@ from superbrain.storage._skill_models import txn_of
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import Txn, utc_timestamp
+from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
@@ -70,14 +71,15 @@ def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
 
 
 class LessonStore(LessonStorePort):
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, policy: PolicyStore) -> None:
         self._store = store
+        self._policy = policy
 
     def current_restore_epoch(self) -> int:
         return read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
 
     def read(self, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        """The lesson, or ``None`` when this owner has none by that ID or its text is no longer readable."""
+        """The lesson, or ``None`` when this owner has none by that ID or its text was erased or quarantined."""
         with self._store.transaction() as txn:
             found = self._select(txn, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
         return None if found is None else found.lesson
@@ -155,7 +157,9 @@ class LessonStore(LessonStorePort):
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
             if raw is None:
-                return StoredLesson(ref, None)
+                if self._policy.is_tombstoned(_HOLDER_KIND, lesson_id) or self._policy.is_quarantined(body_digest):
+                    return StoredLesson(ref, None)
+                raise _corrupt(str(lesson_id))
             body = json.loads(raw)
             lesson = Lesson(
                 lesson_id=lesson_id,
