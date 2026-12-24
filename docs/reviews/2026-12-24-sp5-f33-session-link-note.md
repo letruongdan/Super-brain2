@@ -1,6 +1,6 @@
 # F33: nối phiên thật với task
 
-Chủ dự án chọn ngày 2026-12-24: hook tự điền đúng mã phiên. Khu vực `session to task link`, sau vòng 2 (area total: 2); phần sửa hai vòng ở cuối.
+Chủ dự án chọn ngày 2026-12-24: hook tự điền đúng mã phiên. Khu vực `session to task link`, sau vòng 3 (area total: 3); phần sửa từng vòng ở cuối.
 
 ## Nguyên nhân
 
@@ -19,7 +19,7 @@ Hook ghi `session_ref` là digest của mã phiên host. `submit_episode` lấy 
 ## Bằng chứng
 
 - Claude Code 2.1.357 thật, model giả chạy tại máy, hook thật của kho này: server MCP nhận `hook-session.fa291546…`, đúng bằng `session_ref` trong hai bản ghi của hàng đợi; mã gốc không có trong hàng đợi. Không có luật cho phép thì lượt gọi vẫn bị từ chối quyền.
-- `tests/integration/test_session_linking.py`, 35 ca, đi từ hook qua hàng đợi, dịch vụ nhận và kho. 26 đột biến đã chạy đều bị bắt.
+- `tests/integration/test_session_linking.py`, 37 ca, đi từ hook qua hàng đợi, dịch vụ nhận và kho. 26 đột biến đã chạy đều bị bắt.
 - Chi phí tìm task cho một sự kiện: khoảng 1 đến 1,6 ms khi kho có 20.000 lần gửi, trên luồng chủ (bảng không có chỉ mục theo phiên).
 - **Chưa có:** Codex thật (F44) và Windows ngoài CI.
 
@@ -40,7 +40,7 @@ Hook ghi `session_ref` là digest của mã phiên host. `submit_episode` lấy 
 | 8. Dữ liệu gửi đi | fixed here: mã gốc không còn tới daemon; test tìm mã gốc trong hàng đợi và câu trả lời |
 | 9. Bên ngoài daemon | holds: tên server lấy theo cấu hình do bootstrap ghi; người dùng đặt tên khác thì không nối, không sai |
 | 10. Bằng chứng | fixed here: có cặp ca dương và âm; giới hạn nêu ở trên |
-| 11. Tài liệu | fixed here: đặc tả 7.4, danh sách việc hoãn (F33 đóng, thêm F43 đến F46) |
+| 11. Tài liệu | fixed here: đặc tả 7.4, danh sách việc hoãn (F33 đóng, thêm F43 đến F51) |
 
 ## Sửa sau lượt duyệt 1
 
@@ -88,3 +88,27 @@ Một Claude mới khác duyệt `35d828dc` và **chấp nhận**, kèm 4 lỗi 
 - **Bất biến:** chỉ task đã xong hẳn mới ngừng nhận việc, và tài liệu nêu đủ các trường hợp nối sai còn lại.
 - **Đã rà:** `_handoff_reads.py` và `_handoff_rows.py` cũng coi `open` và `in_progress` là còn sống. Mỗi điều kiện trong ba câu truy vấn của `task_of_event` nay có ca âm và ca dương.
 - **Lens:** 2 (F46), 4, 10, 11 fixed here; 1, 3, 5, 6, 7, 8, 9 holds, không đổi so với bảng vòng 1 vì chỉ nới một phép so trạng thái, thêm test và sửa câu chữ.
+
+## Sửa sau lượt duyệt 3
+
+`agy` duyệt `35d828dc` và từ chối với 1 lỗi vừa, 6 lỗi thấp. `session to task link / lens 4, 6`: round 3 (area total: 3). Đã dừng và hỏi; chủ dự án chọn ngày 2026-12-24: **chỉ nối cho phiên đang giữ task**, các lỗi thấp ghi vào danh sách.
+
+| Phát hiện | Xử lý |
+|---|---|
+| 1. Phiên khác tiếp quản task thì việc của phiên cũ vẫn vào task đó | Sửa. Tái hiện được cả khi task đang mở lẫn khi đã xong rồi mở lại |
+| 2. Task `in_progress` không được nối | Đã sửa ở `58453a18` |
+| 3 đến 7 | Ghi F47 đến F51 |
+
+- **Bất biến:** một phiên chỉ góp việc vào một task khi, vào lúc việc xảy ra, không có phiên khác đang giữ sổ của task đó.
+- **Cách sửa:** câu truy vấn lịch sử `handoff_revision_headers` có sẵn đọc thêm `holder_session_ref`. Không thêm truy vấn, trạng thái hay cờ. Sổ chưa ai giữ thì nối như trước.
+- **Đã rà:** gửi không kèm sổ không đổi người giữ nên không lấy lại được task; tiếp quản lại thì được nối lại; sự kiện xảy ra trước lần tiếp quản nhưng đến muộn vẫn vào task. Phần quan sát do worker ghi giữ nguyên người giữ. Đường dự phòng không kiểm người giữ (F47). Phiên giữ sổ bằng mã tự đặt do hook lỡ (F45) hoặc từ trước nâng cấp thì không được nối cho tới khi tiếp quản: thiếu thì tốt hơn sai.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1, 5, 8, 9 | holds: chỉ đọc thêm một cột trong truy vấn đã có |
+| 2 | holds: người giữ và sự kiện lùi cùng nhau; restore không đổi người giữ trong lịch sử |
+| 3 | holds: cột có từ kho v8; giá trị trống được coi là chưa ai giữ |
+| 4, 6 | fixed here: tiếp quản khi mở, khi đã xong, gửi không kèm sổ, tiếp quản lại |
+| 7 | holds: không có lịch sử thì nối theo lần gửi như trước |
+| 10 | fixed here: hai ca mới trượt trước khi sửa; bỏ từng nửa điều kiện đều bị bắt. Các điều kiện cũ còn thiếu test ở F51 |
+| 11 | fixed here: đặc tả 7.4 và danh sách việc hoãn |

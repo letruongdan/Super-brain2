@@ -200,8 +200,8 @@ def task_of_event(db: sqlite3.Connection, session: SessionRecord, recorded_at: s
     """The task the session had last submitted for when the event happened, if that still says what it worked on.
 
     Only times are compared, never the order of arrival. The event stays unlinked when the task was finished by then,
-    or when a newer task had been opened in the checkout: nobody has said yet which of the two the work is for. A
-    session that never submitted may still be bound by a stored refresh state.
+    when another session held it, or when a newer task had been opened in the checkout: nobody has said yet which of
+    the two the work is for. A session that never submitted may still be bound by a stored refresh state.
     """
     at = utc_timestamp(parse_iso_utc(recorded_at))
     mine = (session.session_ref, session.principal_id, session.repo_id, session.checkout_id)
@@ -213,8 +213,8 @@ def task_of_event(db: sqlite3.Connection, session: SessionRecord, recorded_at: s
     ).fetchone()
     if row is not None:
         state = db.execute(
-            "SELECT task_state FROM handoff_revision_headers WHERE task_id = ? AND recorded_at <= ? "
-            "ORDER BY revision_epoch DESC, revision DESC LIMIT 1",
+            "SELECT task_state, holder_session_ref FROM handoff_revision_headers "
+            "WHERE task_id = ? AND recorded_at <= ? ORDER BY revision_epoch DESC, revision DESC LIMIT 1",
             (row[0], at),
         ).fetchone()
         newer = db.execute(
@@ -222,7 +222,8 @@ def task_of_event(db: sqlite3.Connection, session: SessionRecord, recorded_at: s
             (session.repo_id, session.checkout_id, row[1], at),
         ).fetchone()
         finished = state is not None and state[0] in ("done", "abandoned")
-        return None if finished or newer is not None else str(row[0])
+        taken = state is not None and state[1] not in (None, session.session_ref)
+        return None if finished or taken or newer is not None else str(row[0])
     if db.execute("SELECT 1 FROM episodes WHERE session_ref = ? AND principal_id = ? LIMIT 1", mine[:2]).fetchone():
         return None
     row = db.execute(

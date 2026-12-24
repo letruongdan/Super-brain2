@@ -28,6 +28,7 @@ from superbrain.composition.shim_entry import declare_codex_session
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
 from superbrain.mcp.stdio import ToolCaller, run_stdio
+from superbrain.storage._handoff_schema import record_v8_revision_header_in_tx
 from superbrain.storage._sessions_sources import task_of_event
 from superbrain.storage._sessions_sql import SESSION_SELECT_COLS, decode_session
 from superbrain.storage._skill_review_commit import SKILL_REVIEW_ACTOR
@@ -150,6 +151,14 @@ def test_a_submission_without_a_handoff_also_names_the_task(trusted_tmp: Path) -
         host.submit(task, "one")
         host.work()
         assert host.deliver() == [task]
+        with rig.rt.store.transaction() as txn:  # the worker writes the observed part; nobody holds the task yet
+            record_v8_revision_header_in_tx(
+                txn.db, task_id=task, next_revision=1, next_handoff_revision=0, next_task_state="open",
+                next_source="server", principal_id=None, session_ref=None, agent_ref=None, observed_ref=None,
+                agent_updated_at=None, observed_through=None, recorded_at=utc_timestamp(rig.clock.now()),
+            )
+        host.work()
+        assert host.deliver() == [task]
 
 
 def test_work_before_the_first_submission_and_of_another_session_is_not_linked(trusted_tmp: Path) -> None:
@@ -264,6 +273,35 @@ def test_the_task_does_not_depend_on_when_the_event_arrives(trusted_tmp: Path, d
         if not deliver_first:
             host.deliver()
         assert host.linked(task) == 1  # the command before the task was finished, not the one after
+
+
+def _take_over(rig: Rig, task: str, key: str, session: str = "another") -> None:
+    """Another session becomes the one that holds the task, and leaves it open."""
+    rig.clock.advance(dt.timedelta(seconds=1))
+    extra: dict[str, JsonValue] = {**_handoff(rig, task), "takeover": {"acknowledge_active": True}}
+    assert rig.submit(task, key, session=session, extra=extra).get("ok") is True
+
+
+@pytest.mark.parametrize("left", ["open", "done"])
+def test_work_after_another_session_took_the_task_is_not_linked(trusted_tmp: Path, left: str) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one", _handoff(rig, task, state=left))
+        before = 0 if left == "done" else 1
+        if before:
+            host.work()
+        _take_over(rig, task, "two")
+        host.work()
+        host.deliver()  # all of it arrives after the takeover
+        assert host.linked(task) == before
+        host.submit(task, "plain")  # a submission without a handoff does not take the task back
+        host.work()
+        assert host.deliver() == []
+        extra: dict[str, JsonValue] = {**_handoff(rig, task), "takeover": {"acknowledge_active": True}}
+        host.submit(task, "back", extra)
+        host.work()
+        assert host.deliver() == [task]
+        assert host.linked(task) == before + 1
 
 
 @pytest.mark.parametrize("state", ["done", "abandoned"])
