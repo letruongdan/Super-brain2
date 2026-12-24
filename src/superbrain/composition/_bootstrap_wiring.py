@@ -17,6 +17,7 @@ from superbrain.application._approvals_types import BootstrapProposalHandler
 from superbrain.application.bootstrap import create_bootstrap_proposal
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.composition._tls_identity import resolve_expected_identity, verify_profile_tls_identity
+from superbrain.core.client_profile import ClientProfile
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import Scope
 from superbrain.core.proposals import ChangeProposal
@@ -24,7 +25,17 @@ from superbrain.ports.approval import ApprovalPolicyPort
 from superbrain.ports.bootstrap import HarnessProfileValidatorPort
 from superbrain.ports.os import OsAdapters
 
-__all__ = ["PolicyHarnessProfileValidator", "make_default_bootstrap_handler"]
+__all__ = ["PolicyHarnessProfileValidator", "check_endpoint_path", "make_default_bootstrap_handler"]
+
+
+def check_endpoint_path(profile: ClientProfile, os_: OsAdapters) -> None:
+    """The path rules every client applies to the endpoint file, which exists only while the daemon runs."""
+    os_.paths.reject_unsafe_path(os.fspath(profile.endpoint_path))
+    if ".." in profile.endpoint_path.parts:
+        raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
+    os_.paths.reject_links(profile.endpoint_path)
+    if os_.permissions.check_ancestors(profile.endpoint_path):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
 
 class PolicyHarnessProfileValidator(HarnessProfileValidatorPort):
@@ -60,13 +71,7 @@ class PolicyHarnessProfileValidator(HarnessProfileValidatorPort):
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
 
         ca_pem = read_client_ca(profile.ca_file, self._os)
-        ep_raw = os.fspath(profile.endpoint_path)
-        self._os.paths.reject_unsafe_path(ep_raw)
-        if ".." in profile.endpoint_path.parts:
-            raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
-        self._os.paths.reject_links(profile.endpoint_path)
-        if self._os.permissions.check_ancestors(profile.endpoint_path):
-            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+        check_endpoint_path(profile, self._os)
 
         token = read_client_credential(profile.credential_file, self._os)
         snap = self._policy.snapshot()

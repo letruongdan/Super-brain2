@@ -96,13 +96,20 @@ brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>
 - Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.
 - Codex: `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/super-brain-layer2.rules`, `AGENTS.md`.
 
-Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần ghi, sandbox của Codex để lại quyền sửa cho tài khoản riêng của nó. Brain vẫn chạy trong repo đó, nhưng `apply` và `rollback` sẽ báo `insecure_permissions`. Khi cần cập nhật cấu hình về sau, đóng Codex, trả thư mục repo về quyền thừa hưởng rồi chạy lại:
+Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần ghi, sandbox của Codex để lại quyền sửa cho tài khoản riêng của nó. Brain vẫn chạy trong repo đó, nhưng `bootstrap`, `apply` và `rollback` sẽ báo `insecure_permissions`. Khi cần cập nhật cấu hình về sau, đóng Codex, trả thư mục repo về quyền thừa hưởng rồi chạy lại:
 
 ```powershell
 icacls <repo> /reset
 ```
 
-Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
+Nếu vẫn lỗi thì chính Codex đã tạo `.codex` hoặc `.claude`, nên thư mục đó thuộc tài khoản của sandbox. Lấy lại quyền sở hữu rồi chạy lại:
+
+```powershell
+takeown /f <repo>\.codex
+icacls <repo>\.codex /reset
+```
+
+Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
 Sau đó mở lại Claude Code và Codex trong repo. Công cụ có thể hỏi có tin server MCP và hook của repo không; chủ tự trả lời.
 
@@ -119,7 +126,7 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 
 | Lỗi | Thường là do |
 |---|---|
-| `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
+| `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
 | `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |

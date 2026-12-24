@@ -6,6 +6,7 @@ import base64
 import json
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 
-from superbrain.adapters.os import find_ssh_keygen, os_adapters
+from superbrain.adapters.os import find_ssh_keygen, os_adapters, workspaces
 from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_client_credential, read_client_profile
 from superbrain.cli.main import _parse_cli_args
 from superbrain.composition import _ssh_approval, connect_entry, lesson_entry, review_cli_entry
@@ -144,6 +145,35 @@ def test_an_interrupted_run_is_repeated_and_leaves_a_working_profile(
     report = home.connect("codex")
     profile = read_client_profile(report.harness_profile_path, home.os)
     assert read_client_credential(profile.credential_file, home.os)
+
+
+@pytest.mark.parametrize("remote", ["https://[host/repo", "not a remote", "https://host:port/repo", "ssh://[::1/repo"])
+def test_a_malformed_remote_is_an_input_error(home: Home, remote: str) -> None:
+    home.refused(ErrorCode.INVALID_INPUT, remote=remote)
+
+
+def test_an_operator_profile_through_a_link_is_refused_as_its_commands_would(home: Home) -> None:
+    report = home.connect("claude-code")
+    raw = json.loads(report.operator_profile_path.read_text("utf-8"))
+    link = home.base / "alias"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(home.base / "data"), str(link))
+    else:
+        link.symlink_to(home.base / "data", target_is_directory=True)
+    raw["endpoint_path"] = str(link / Path(raw["endpoint_path"]).name)
+    report.operator_profile_path.write_bytes(canonical_json(raw))
+    home.refused(ErrorCode.UNSAFE_PATH)
+
+
+def test_a_harness_may_start_in_a_folder_its_sandbox_made(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, made = home.folder("app"), home.folder("app/made")
+    monkeypatch.setattr(workspaces, "owned_by_current_user", lambda path: path != made)
+    workspaces.verify_launch_checkout(app, made, home.os)
+    with pytest.raises(BrainError) as err:
+        workspaces.verify_launch_checkout(made, made, home.os)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
 
 
 def test_a_profile_that_no_longer_works_is_reported_and_not_replaced(home: Home) -> None:
@@ -289,8 +319,17 @@ def _brain(module: str, *args: str) -> str:
     return done.stdout
 
 
-def _tool(profile: Path, name: str, arguments: dict[str, JsonValue], checkout: Path) -> dict[str, Any]:
-    """One tool call through the MCP shim a harness starts."""
+def _server(app: Path, harness: str) -> list[str]:
+    """The MCP server command a harness reads from its own configuration in the checkout."""
+    if harness == "claude-code":
+        entry = json.loads((app / ".mcp.json").read_text("utf-8"))["mcpServers"]["super-brain"]
+    else:
+        entry = tomllib.loads((app / ".codex" / "config.toml").read_text("utf-8"))["mcp_servers"]["super-brain"]
+    return [entry["command"], *entry["args"]]
+
+
+def _tool(server: list[str], name: str, arguments: dict[str, JsonValue], checkout: Path) -> dict[str, Any]:
+    """One tool call to the MCP server, started as a harness starts it: no shell, and ``brain`` is not on PATH."""
     call = {"name": name, "arguments": {"schema_version": SCHEMA_VERSION, **arguments}}
     frames: list[dict[str, Any]] = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -299,9 +338,9 @@ def _tool(profile: Path, name: str, arguments: dict[str, JsonValue], checkout: P
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call},
     ]
     done = subprocess.run(
-        [sys.executable, "-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile)],
+        server,
         input="".join(json.dumps(frame) + "\n" for frame in frames), capture_output=True, text=True, encoding="utf-8",
-        timeout=60, cwd=checkout, env=clean_installed_subprocess_env(), check=False,
+        timeout=60, cwd=checkout, env={**clean_installed_subprocess_env(), "PATH": ""}, check=False,
     )
     replies = [json.loads(line) for line in done.stdout.splitlines()]
     result: dict[str, Any] = replies[-1]["result"]["structuredContent"]
@@ -363,7 +402,7 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         refused = _run("review_cli_entry", "rollback", *sign)
         assert (refused.returncode, refused.stderr.splitlines()[-1]) == (1, "insecure_permissions")
         assert {path: path.read_bytes() for path in app.rglob("*") if path.is_file()} == files
-        write, read = Path(claude["harness_profile"]), Path(codex["harness_profile"])
+        write, read = _server(app, "claude-code"), _server(app, "codex")
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)
         lesson_id = _tool(write, "submit_episode", {

@@ -29,7 +29,7 @@ from superbrain.adapters.os.workspaces import (
     physical_checkout,
     verify_launch_checkout,
 )
-from superbrain.composition._bootstrap_wiring import PolicyHarnessProfileValidator
+from superbrain.composition._bootstrap_wiring import PolicyHarnessProfileValidator, check_endpoint_path
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition._operator_client import write_error_code
 from superbrain.composition._tls_identity import (
@@ -116,6 +116,7 @@ def _check_operator_profile(
     profile = read_client_profile(path, os_)
     if profile.workspace is not None or profile.expected_store_id != rt.store.store_id:
         raise _mismatch()
+    check_endpoint_path(profile, os_)
     principal = rt.policy.snapshot().resolve_credential(read_client_credential(profile.credential_file, os_))
     if (principal.owner_id, principal.machine_id, principal.harness_id) != (
         init.owner_id, init.machine_id, CLI_HARNESS_ID

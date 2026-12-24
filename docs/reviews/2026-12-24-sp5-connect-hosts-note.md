@@ -33,7 +33,7 @@ Trước thay đổi này, chỉ script diễn tập và test mới cấp đư�
 | 7. Không rõ | holds: khóa lạ, thiếu `.pub`, `ssh-keygen` lỗi đều dừng trước khi gửi approval |
 | 8. Dữ liệu gửi đi | holds: không in token. Mỗi file credential và hồ sơ chỉ chủ đọc được. Tên file chứa mã credential, không chứa phần bí mật |
 | 9. Bên ngoài daemon | holds: checkout được kiểm quyền và đường dẫn vật lý trước khi ghi. Đường dẫn của `ssh-keygen` do hàm có sẵn tìm |
-| 10. Bằng chứng | holds: 29 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 20 đột biến đều bị bắt |
+| 10. Bằng chứng | holds: 35 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 20 đột biến đều bị bắt |
 | 11. Tài liệu | holds: đặc tả 11.2, 11.3; runbook cài đặt; F60 đến F64 |
 
 ## Giới hạn
@@ -85,3 +85,31 @@ Chủ dự án chọn ngày 2026-12-24: "Nới khi dùng, chặt khi ghi cấu h
 | 9. Bên ngoài daemon | fixed here: quyền do sandbox của Codex thêm |
 | 10. Bằng chứng | fixed here: mỗi lỗi trong code có ca hỏng trước khi sửa; 9 đột biến mới đều bị bắt |
 | 11. Tài liệu | fixed here: đặc tả 5.9, 11.2, 11.3; runbook; F60 |
+
+## Sửa sau lượt duyệt 2
+
+Codex duyệt `55069757`: F1, F3, F5, F7 đã đóng; từ chối vì 1 lỗi cao, 3 lỗi vừa, 1 lỗi thấp. `owner setup commands / lens 9`: round 2 (area total: 2). Lượt sau còn lỗi thật trong khu vực này thì dừng và hỏi chủ dự án.
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| R2-1. Cao: cấu hình MCP ghi lệnh `brain`, mà host không thấy lệnh này | Mỗi lệnh ghi vào cấu hình host phải tự trỏ đúng bản đã cài | Ghi đường dẫn đầy đủ của Python, giống hook đã làm |
+| R2-2. Vừa: `bootstrap` bị từ chối sau khi Codex ghi file | Tài liệu nói đúng luật đang chạy | Giữ code: chủ dự án chọn "cài hoặc cập nhật cấu hình vẫn đòi khóa quyền repo", và báo ngay lúc đề nghị tốt hơn báo sau khi đã ký. Sửa đặc tả và runbook |
+| R2-3. Vừa: không mở được từ thư mục con do sandbox tạo | Trong checkout, ai sở hữu thư mục không quyết định việc dùng brain | Chỉ gốc checkout phải thuộc chủ |
+| R2-4. Vừa: hồ sơ của chủ đi qua link vẫn được nhận | Hồ sơ lệnh trả về phải qua đúng luật của lệnh sẽ dùng nó | Hai phép kiểm hồ sơ dùng chung `check_endpoint_path` |
+| R2-5. Thấp: `--remote` hỏng làm lệnh văng `ValueError` | Đầu vào sai là `invalid_input` | Bắt ngay trong `canonical_remote_locator` |
+
+- **Đã rà cho R2-1:** `.mcp.json`, `.codex/config.toml`, hook của cả hai công cụ (đã dùng đường dẫn đầy đủ). Ca đi hết đường nay chạy đúng lệnh đọc từ hai file cấu hình, với PATH rỗng. Cấu hình đã ghi bằng bản cũ vẫn chạy như trước cho tới lần `bootstrap` sau.
+- **Đã rà cho R2-3:** nơi gọi `physical_checkout` còn lại là gốc checkout (đăng ký, kiểm hồ sơ). Hook chỉ kiểm nằm trong checkout, không kiểm quyền.
+- **Đã rà cho R2-5:** ngoặc IPv6 hở ở `https` và `ssh`, cổng không phải số, chuỗi không phải URL.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1, 2, 5 | holds: không thêm bước ghi, trạng thái hay khóa nào |
+| 3 | holds: lệnh cũ trong cấu hình đã ghi vẫn hợp lệ; digest đã lưu so với chính nội dung đã ghi |
+| 4 | fixed here: cả hai harness; gốc và thư mục con |
+| 6 | holds: gốc checkout vẫn phải thuộc chủ, danh tính và link vẫn kiểm |
+| 7 | fixed here: remote hỏng |
+| 8 | holds: cấu hình chỉ thêm đường dẫn Python, hook đã có sẵn đường dẫn này |
+| 9 | fixed here: host không có PATH hay alias; thư mục do tài khoản sandbox sở hữu |
+| 10 | fixed here: ca cũ gọi thẳng module nên không thấy R2-1; nay chạy lệnh trong cấu hình |
+| 11 | fixed here: đặc tả 5.9, runbook mục 5 |
