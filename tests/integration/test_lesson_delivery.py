@@ -5,12 +5,16 @@ Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-desig
 
 from __future__ import annotations
 
+import ast
 import datetime as dt
+import inspect
 import json
 import sqlite3
 import sys
+import textwrap
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,13 +22,16 @@ from typing import Any
 import jsonschema
 import pytest
 
-from superbrain.application import _lessons_delivery, _skill_review_exec
+from superbrain.adapters.os.tls_material import create_store_tls
+from superbrain.application import _lessons_delivery, _skill_review_exec, handoff_service
 from superbrain.application._skill_review_context import SqliteReviewPolicyView
 from superbrain.application.lesson_decisions import narrow_request
+from superbrain.composition._daemon_session import _STORED_REF_TOOL
 from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import ObjectRef, Principal, Scope
+from superbrain.core.kernel import ObjectRef, Principal, Scope, ToolCommand
+from superbrain.core.wire import SCHEMA_VERSION
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.cas import ContentStore
 from superbrain.storage.lessons import LessonStore
@@ -33,8 +40,9 @@ from superbrain.storage.workspaces import KernelWorkspaceStore
 from tests.integration import test_sp4_remed_b_review_flow as review_flow
 from tests.integration.test_lesson_approvals import Desk, _damage
 from tests.integration.test_lesson_store import LESSON
-from tests.support.inc2_transport import register_workspace_direct
-from tests.support.kernel_auth import seed_principal_and_credential
+from tests.support.inc2_cli import get_shared_t7_transport_template
+from tests.support.inc2_transport import open_test_loopback_transport, register_workspace_direct
+from tests.support.kernel_auth import make_bootstrap_auth, seed_principal_and_credential
 from tests.support.rereview_1d666f5 import ssh_enrollment
 from tests.support.sp4_remed_fixtures import SpyReviewRunner, SpyRunnerStep
 
@@ -370,6 +378,51 @@ def test_reading_a_lesson_leaves_a_receipt_the_agent_can_acknowledge(trusted_tmp
             assert mislabelled["error"]["code"] == "invalid_input"
             assert office.submit(task_id, "ack", session="codex-one", extra={"read_acks": [ack]})["ok"] is True
         assert office.rows("SELECT served_receipt_id FROM artifact_read_ack") == [(receipt,)]
+
+
+def test_the_running_daemon_serves_the_whole_lesson(trusted_tmp: Path) -> None:
+    """The other tests call the domain directly; an agent goes through the daemon, which picks who renders a result."""
+    with _office(trusted_tmp) as office:
+        lesson_id = office.active("a", LESSON)
+        with office.codex():
+            args = office.get_args(office.prepare()["task_id"], lesson_id)
+        office.rt.close()
+        cred, scope = office.reader
+        auth = make_bootstrap_auth(
+            store_id=office.store_id, owner_id="dan", action="provision_tls", subject_id=office.store_id,
+            trust_generation=1, expires_at=office.clock.now() + dt.timedelta(hours=2), destination=office.base / "tls",
+        )
+        template = replace(
+            get_shared_t7_transport_template(), root=office.data, store_id=office.store_id, cred=cred,
+            tls=create_store_tls(office.store_id, office.base / "tls", auth, office.clock, office.os),
+            base_time=office.clock.now(),
+        )
+        with open_test_loopback_transport(template, name="sp5-lesson") as running:
+            command = ToolCommand("get_artifact", {"schema_version": SCHEMA_VERSION, **args}, cred.token, scope)
+            answers: list[dict[str, Any]] = [
+                running.open_client().call(running.make_target(), command) for _ in range(2)
+            ]
+            for env in answers:
+                assert env.get("ok") is True, env
+                [resource] = env["data"]["resources"]
+                assert str(LESSON["content"]) in resource["content"]
+            receipts = {env["data"]["served_receipt_id"] for env in answers}
+            assert len(receipts) == 2
+            assert all(running.get_send_attempt_state(receipt) for receipt in receipts)
+
+
+def test_the_daemon_knows_who_renders_every_kind_of_result() -> None:
+    source = textwrap.dedent(inspect.getsource(handoff_service.HandoffKernelDomain.render_stored))
+    compared = [
+        node.comparators[0] for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "kind"
+    ]
+    kinds = {
+        str(one.value) if isinstance(one, ast.Constant) else getattr(handoff_service, ast.unparse(one))
+        for one in compared
+    }
+    assert len(kinds) >= 8
+    assert kinds - set(_STORED_REF_TOOL) == set()
 
 
 @pytest.mark.parametrize("which", ["unknown", "another owner", "handoff"])

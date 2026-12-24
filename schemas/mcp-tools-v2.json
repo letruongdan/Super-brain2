@@ -8,7 +8,7 @@
   "x-resolution": "single-checkout-owner-profile-v1",
   "x-tools": {
     "prepare_task": {
-      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. To only list open handoffs, without starting a task or getting lessons: {\"schema_version\":\"2.0\",\"mode\":\"discover\"}.",
+      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
       "client_input_ref": "#/$defs/PrepareTaskClientArgs",
       "daemon_input_ref": "#/$defs/PrepareTaskDaemonArgs",
       "result_ref": "#/$defs/PrepareTaskResult",
