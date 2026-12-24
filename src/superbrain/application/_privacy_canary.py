@@ -130,7 +130,8 @@ class KernelPrivacyScanner(PrivacyScannerPort):
     def _apply_two_stage(self, payload: JsonValue, rules: list[str], stored: bool) -> None:
         """Run all deterministic rules unmasked, then entropy scoring with safe OS paths masked.
 
-        ``stored``: a blob does not say whether it is a skill, so text the skill check keeps is not reported.
+        ``stored``: a blob does not say whether it is a skill, so text the skill check keeps is not reported,
+        whether or not a path elsewhere in the blob looks random.
         """
         try:
             deterministic = self._filter.apply(payload, _NO_ENTROPY_POLICY)
@@ -140,7 +141,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 rules.append("privacy_filter_redacted")
             if stored and self._filter.apply(payload, _STORED_POLICY).redacted_count == 0:
                 return
-            entropy_safe = self._filter.apply(_mask_fs_paths(payload), FilterPolicy())
+            entropy_safe = self._filter.apply(_mask_fs_paths(payload), _STORED_POLICY if stored else FilterPolicy())
             if (entropy_safe.redacted_count > 0 or entropy_safe.stripped_keys_count > 0) and (
                 "privacy_filter_redacted" not in rules
             ):

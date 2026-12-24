@@ -372,7 +372,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Provisional: tests/integration/test_lesson_store.py and test_lesson_approvals.py (added 2026-12-23) are
 # estimates until they are measured on Windows. So are test_observed_fixes.py, test_lesson_evidence.py,
 # test_lesson_delivery.py (added 2026-12-24),
-# test_session_linking.py (added 2026-12-24) and the
+# test_session_linking.py, test_connect_harness.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
@@ -408,7 +408,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
     "tests/application/test_remediation_i2_t4bc.py": (2200, 5, 0, 0),
     "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
-    "tests/application/test_skill_code_tokens.py": (700, 168, 0, 0),
+    "tests/application/test_skill_code_tokens.py": (900, 169, 0, 0),
     "tests/application/test_t8_closure_prequeue.py": (100, 13, 0, 0),
     "tests/application/test_t8_closure_privacy.py": (1500, 21, 0, 0),
     "tests/application/test_t8_closure_privacy_r2.py": (1200, 39, 0, 0),
@@ -533,6 +533,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_layer2_runtime_intents_applied.py": (7300, 4, 0, 0),
     "tests/integration/test_lesson_approvals.py": (56000, 127, 0, 0),
     "tests/integration/test_lesson_delivery.py": (20500, 65, 0, 0),
+    "tests/integration/test_connect_harness.py": (19500, 38, 0, 0),
     "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),
     "tests/integration/test_lesson_store.py": (17000, 62, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),

@@ -548,12 +548,12 @@ def test_i3_wheel_synthetic_lifecycle_e2e(inc2_installed_env: InstalledEnv, trus
         # 4c. Parse installed MCP configs directly, run wheel shims in co_a & co_b, and check wrong-CWD refusal!
         mcp_json = json.loads((co_a / ".mcp.json").read_text(encoding="utf-8"))
         entry_a = mcp_json["mcpServers"]["super-brain"]
-        assert entry_a["command"] == "brain"
+        assert Path(entry_a["command"]) == inc2_installed_env.venv_python  # a host has no `brain` on PATH
         assert str(claude_a_profile) in entry_a["args"] and str(profile_path) not in entry_a["args"]
 
         codex_toml = tomlkit.parse((co_b / ".codex" / "config.toml").read_text(encoding="utf-8")).unwrap()
         entry_b = codex_toml["mcp_servers"]["super-brain"]
-        assert entry_b["command"] == "brain"
+        assert Path(entry_b["command"]) == inc2_installed_env.venv_python  # a host has no `brain` on PATH
         assert str(codex_b_profile) in entry_b["args"] and str(profile_path) not in entry_b["args"]
 
         for entry, harness_id, co_dir, expected_ws in (

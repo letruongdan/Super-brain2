@@ -94,7 +94,10 @@ def canonical_remote_locator(raw: object) -> TrustedLocator:
     lowered = raw.lower()
     for scheme in ("https", "ssh", "file"):
         if lowered.startswith(f"{scheme}://"):
-            parts = urlsplit(raw)
+            try:
+                parts = urlsplit(raw)
+            except ValueError as err:  # for example an IPv6 bracket that is never closed
+                raise _invalid() from err
             if scheme == "file":
                 if parts.netloc or parts.query or parts.fragment:
                     raise _invalid()
@@ -178,6 +181,14 @@ def physical_checkout(raw_path: object) -> PhysicalCheckout:
     Relative, UNC, device and alternate-data-stream spellings are refused; the directory must exist and be owned
     by the current user.
     """
+    physical = _physical_directory(raw_path)
+    if not owned_by_current_user(Path(physical.checkout_path)):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    return physical
+
+
+def _physical_directory(raw_path: object) -> PhysicalCheckout:
+    """``physical_checkout`` for a directory that anyone may own."""
     if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or len(raw_path) > 4096:
         raise _invalid()
     _reject_unsafe_spelling(raw_path)
@@ -202,8 +213,6 @@ def physical_checkout(raw_path: object) -> PhysicalCheckout:
         raise _invalid()
     if not same_directory:
         raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
-    if not owned_by_current_user(Path(resolved)):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     return PhysicalCheckout(checkout_path=resolved, path_identity=f"path:{resolved}")
 
 
@@ -251,7 +260,12 @@ def _is_within_checkout(chk_real: Path, cwd_real: Path) -> bool:
 
 
 def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapters) -> None:
-    """Verify that ``launch_cwd`` is an owner-only, link-free directory inside ``checkout_path``."""
+    """Verify that ``launch_cwd`` is a link-free directory inside ``checkout_path``.
+
+    The folders above the checkout must be the owner's. What is inside need not be: agents write there, and a harness
+    sandbox that runs as another account grants itself rights on the checkout and owns the folders it makes. Proposing
+    or writing configuration for a checkout asks for more (``verify_target``).
+    """
     raw_chk = _validate_dir_spelling(checkout_path, os_)
     raw_cwd = _validate_dir_spelling(launch_cwd, os_)
 
@@ -259,8 +273,6 @@ def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapter
     if os_.permissions.check_ancestors(checkout_path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     phys_chk = physical_checkout(raw_chk)
-    if os_.permissions.object_problems(checkout_path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
     os_.paths.reject_links(launch_cwd)
     try:
@@ -271,11 +283,7 @@ def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapter
         raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
     if not stat.S_ISDIR(cwd_st.st_mode):
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
-    if os_.permissions.check_ancestors(launch_cwd):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-    if os_.permissions.object_problems(launch_cwd):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-    phys_cwd = physical_checkout(raw_cwd)
+    phys_cwd = _physical_directory(raw_cwd)
 
     chk_real = Path(phys_chk.checkout_path)
     cwd_real = Path(phys_cwd.checkout_path)

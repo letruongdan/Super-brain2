@@ -1,0 +1,146 @@
+# Runbook · Cài brain và nối Claude Code, Codex
+
+Đặc tả §11.2, §11.3. Làm theo thứ tự từ trên xuống. Mọi đường dẫn trong lệnh `brain` phải là đường dẫn tuyệt đối. Ví dụ dùng PowerShell trên Windows; thay `<tên>` bằng tên thư mục của tài khoản trong `C:\Users` (có thể khác tên đăng nhập).
+
+## 1. Chọn chỗ đặt
+
+| Thứ | Đặt ở đâu | Không đặt ở đâu |
+|---|---|---|
+| Thư mục của brain | `C:\Users\<tên>\super-brain2` | `D:\…` và `%LOCALAPPDATA%` |
+| Repo muốn nối | Dưới `C:\Users\<tên>`, quyền mặc định là đủ | `D:\…`, trừ khi quyền ở gốc ổ đã siết |
+
+Brain từ chối (`insecure_permissions`) khi thư mục của nó, hoặc một thư mục cha của repo, cho tài khoản khác sửa. Riêng repo thì Codex được sửa. Windows mặc định cho mọi tài khoản sửa ở gốc ổ D:, và cho ứng dụng đóng gói toàn quyền ở một số chỗ trong `%LOCALAPPDATA%`.
+
+## 2. Tạo khóa để ký
+
+Mọi thay đổi cấu hình và mọi bài học đều cần chủ ký. Tạo một khóa riêng cho việc này và **đặt passphrase**: lệnh ký in đề nghị và toàn bộ nội dung sẽ ký (thư mục, file, digest) rồi ký luôn, passphrase là lúc duy nhất để dừng lại đọc. Lệnh ký phải chạy trong một cửa sổ dòng lệnh thật.
+
+```powershell
+ssh-keygen -t ed25519 -f C:\Users\<tên>\.ssh\super-brain2
+```
+
+Giữ file khóa riêng cho mình. Agent không cần khóa này và không nên biết passphrase.
+
+## 3. Cài và tạo kho
+
+```powershell
+cd <thư mục mã nguồn Super-brain2>
+uv sync --locked --no-dev --no-editable --python 3.14
+
+mkdir C:\Users\<tên>\super-brain2
+icacls C:\Users\<tên>\super-brain2 /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
+```
+
+Lệnh `brain` không nằm trên PATH. Trong **mỗi** cửa sổ PowerShell mới, chạy dòng này trước, để không gọi nhầm bản khác:
+
+```powershell
+Set-Alias brain "<thư mục mã nguồn Super-brain2>\.venv\Scripts\brain.exe"
+```
+
+Khóa quyền thư mục **trước** khi tạo file trong đó. File cấu hình của Claude Code và Codex sẽ trỏ tới bản cài này, nên đừng chuyển hay xóa nó.
+
+Tạo `C:\Users\<tên>\super-brain2\init.json` với đúng sáu trường. `owner_id` và `machine_id` là hai tên ngắn không dấu, không khoảng trắng do chủ tự đặt, và không đổi về sau. `public_key` là nguyên dòng trong file `.pub`.
+
+```json
+{
+  "version": 1,
+  "data_root": "C:\\Users\\<tên>\\super-brain2\\data",
+  "config_dir": "C:\\Users\\<tên>\\super-brain2",
+  "owner_id": "chu-kho",
+  "machine_id": "may-nha",
+  "signer": {"channel": "ssh_key", "public_key": "ssh-ed25519 AAAA…"}
+}
+```
+
+```powershell
+brain init --config C:\Users\<tên>\super-brain2\init.json
+```
+
+Giữ lại `init.json`: lệnh nối ở bước 4 cần nó.
+
+## 4. Nối từng công cụ với từng repo
+
+Lệnh này cần kho đang đóng, nên chạy khi `brain serve` **chưa** chạy.
+
+```powershell
+brain init --connect claude-code --config <init.json> --checkout <repo> --name <tên-repo>
+brain init --connect codex       --config <init.json> --checkout <repo> --name <tên-repo>
+```
+
+- `--name` là tên ngắn của repo. Một tên chỉ trỏ tới một repo.
+- `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Giá trị được chốt ở lần nối đầu; viết cùng một địa chỉ cho mọi bản clone.
+- Hai lệnh cho cùng một repo phải có cùng `--name`, và `--remote` phải chỉ tới cùng một địa chỉ. Brain so địa chỉ sau khi chuẩn hóa: chữ hoa ở tên máy chủ, cổng mặc định và đuôi `.git` không tính, còn dạng `https` và dạng `ssh` là hai địa chỉ khác nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
+- Chạy lại lệnh không đổi gì. Bị ngắt giữa chừng thì chạy lại.
+
+Mỗi lệnh in ra hai đường dẫn: `harness_profile` (của công cụ đó) và `operator_profile` (của chủ, dùng cho mọi lệnh ký).
+
+## 5. Chạy brain và ghi cấu hình
+
+Mở một cửa sổ riêng và để nó mở. Đóng cửa sổ là brain dừng.
+
+```powershell
+brain serve --config C:\Users\<tên>\super-brain2\daemon.json
+```
+
+Ở cửa sổ khác, làm lần lượt cho `claude-code` rồi `codex`:
+
+```powershell
+brain bootstrap --harness claude-code --checkout <repo> --profile <operator_profile> --harness-profile <harness_profile>
+brain review show <proposal_id> --profile <operator_profile>
+brain review approve <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>\.ssh\super-brain2
+brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>\.ssh\super-brain2
+```
+
+`bootstrap` chỉ đề nghị thay đổi và in `proposal_id`. File trong repo chỉ được ghi ở bước `apply`:
+
+- Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.
+- Codex: `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/super-brain-layer2.rules`, `AGENTS.md`.
+
+Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần ghi, sandbox của Codex để lại quyền sửa cho tài khoản riêng của nó. Brain vẫn chạy trong repo đó, nhưng `bootstrap`, `apply` và `rollback` sẽ báo `insecure_permissions`. Khi cần cập nhật cấu hình về sau, đóng Codex, trả thư mục repo về quyền thừa hưởng rồi chạy lại:
+
+```powershell
+icacls <repo> /reset
+```
+
+Nếu vẫn lỗi thì chính Codex đã tạo một thư mục chứa cấu hình, nên thư mục đó thuộc tài khoản của sandbox. Lấy lại quyền sở hữu của từng thư mục có mặt rồi chạy lại:
+
+```powershell
+foreach ($d in ".codex", ".codex\rules", ".claude") {
+  if (Test-Path -LiteralPath "<repo>\$d") { takeown /f "<repo>\$d"; icacls "<repo>\$d" /reset }
+}
+```
+
+Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
+
+Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi công cụ hỏi có tin repo, server MCP và hook không:
+
+- **Codex chỉ đọc `.codex` của repo đã được tin.** Chưa tin thì nó báo `Untrusted project-local configuration is disabled`, bỏ qua cấu hình của repo và chạy không có brain.
+- Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
+
+## 6. Kiểm tra và dùng hằng ngày
+
+```powershell
+brain doctor --profile <operator_profile>
+brain lesson list --profile <operator_profile>
+brain lesson show <lesson_id> --profile <operator_profile>
+brain lesson confirm <lesson_id> --profile <operator_profile> --ssh-key <khóa>
+```
+
+Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
+
+Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
+
+| Lỗi | Thường là do |
+|---|---|
+| `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
+| `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
+| `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
+| `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |
+| `unauthenticated` khi ký | Khóa chưa đăng ký, sai passphrase, hoặc quá 2 phút chưa gõ passphrase |
+| `invalid_input` ở `brain init` | `init.json` sai, hoặc kho đã tạo xong rồi: khi đó không cần chạy lại |
+| `integrity_failure` ở lần `brain init` đầu tiên | Lần tạo kho trước bị ngắt rất sớm. **Chỉ khi `brain init` chưa từng thành công**, xóa thư mục `data` rồi chạy lại. Kho đã dùng thì không xóa, xem [doctor](doctor.md) |
+| `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
+| `daemon_unavailable` | `brain serve` chưa chạy |
+| `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
+
+Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).

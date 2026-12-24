@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,12 +18,20 @@ from superbrain.adapters.os.daemon_config import (
     read_owner_json_object,
 )
 from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
+from superbrain.composition._ssh_approval import approve_with_ssh_key
+from superbrain.core._kernel_approval import ApprovalAction
 from superbrain.core.client_profile import ClientProfile
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
+from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
 
 __all__ = ["main", "run_review_cli"]
+
+_SIGNED_ACTIONS = {
+    f"/v2/operator/proposal/{action.value}": action
+    for action in (ApprovalAction.APPROVE, ApprovalAction.REJECT, ApprovalAction.APPLY, ApprovalAction.ROLLBACK)
+}
 
 
 @dataclass(frozen=True)
@@ -33,6 +41,7 @@ class _ParsedReviewCli:
     profile_path: Path
     approval_file: Path | None
     promotion_file: Path | None
+    ssh_key: Path | None
     challenge_only: bool
     as_json: bool
 
@@ -75,6 +84,7 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
     profile_raw: str | None = None
     approval_raw: str | None = None
     promotion_raw: str | None = None
+    key_raw: str | None = None
     as_json = False
     pos: list[str] = []
     i = 0
@@ -99,6 +109,11 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
             if promotion_raw is not None or i + 1 >= len(rest) or not _is_abs(rest[i + 1]):
                 return None
             promotion_raw = rest[i + 1]
+            i += 2
+        elif tok == "--ssh-key":
+            if key_raw is not None or i + 1 >= len(rest) or not _is_abs(rest[i + 1]):
+                return None
+            key_raw = rest[i + 1]
             i += 2
         elif tok == "--action" and challenge_only:
             if challenge_action is not None or i + 1 >= len(rest) or rest[i + 1] not in ("approve", "reject"):
@@ -132,6 +147,10 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
         )
     ):
         return None
+    if key_raw is not None and (
+        challenge_only or approval_raw is not None or promotion_raw is not None or endpoint not in _SIGNED_ACTIONS
+    ):
+        return None
     if promotion_raw is not None and endpoint in (
         "/v2/operator/proposal/list",
         "/v2/operator/proposal/continue",
@@ -145,6 +164,7 @@ def _parse_args(args: list[str]) -> _ParsedReviewCli | None:
         profile_path=Path(profile_raw),
         approval_file=Path(approval_raw) if approval_raw is not None else None,
         promotion_file=Path(promotion_raw) if promotion_raw is not None else None,
+        ssh_key=Path(key_raw) if key_raw is not None else None,
         challenge_only=challenge_only,
         as_json=as_json,
     )
@@ -156,6 +176,26 @@ def _write_err(code: ErrorCode) -> None:
         sys.stderr.flush()
     except OSError:
         pass
+
+
+def _approve(parsed: _ParsedReviewCli, proposal_id: str, key: Path, os_: OsAdapters) -> int:
+    def _show(data: Mapping[str, JsonValue]) -> None:
+        sys.stdout.write(json.dumps(data, sort_keys=True) + "\n")
+        sys.stdout.flush()
+
+    try:
+        _show(approve_with_ssh_key(
+            parsed.profile_path, proposal_id, _SIGNED_ACTIONS[parsed.endpoint_path], key, show=_show, os_=os_
+        ))
+    except BrainError as err:
+        _write_err(err.code)
+        print_failure_detail()
+        return 1
+    except OSError:
+        _write_err(ErrorCode.IO_ERROR)
+        print_failure_detail()
+        return 1
+    return 0
 
 
 def run_review_cli(args: list[str], *, os_: OsAdapters | None = None) -> int:
@@ -170,16 +210,13 @@ def run_review_cli(args: list[str], *, os_: OsAdapters | None = None) -> int:
     if (
         not parsed.challenge_only
         and parsed.approval_file is None
-        and parsed.endpoint_path
-        in (
-            "/v2/operator/proposal/approve",
-            "/v2/operator/proposal/reject",
-            "/v2/operator/proposal/apply",
-            "/v2/operator/proposal/rollback",
-        )
+        and parsed.ssh_key is None
+        and parsed.endpoint_path in _SIGNED_ACTIONS
     ):
         _write_err(ErrorCode.INVALID_INPUT)
         return 1
+    if parsed.ssh_key is not None and parsed.proposal_id is not None:
+        return _approve(parsed, parsed.proposal_id, parsed.ssh_key, adapters)
     try:
         profile: ClientProfile = read_client_profile(parsed.profile_path, adapters)
         ca_pem = read_client_ca(profile.ca_file, adapters)

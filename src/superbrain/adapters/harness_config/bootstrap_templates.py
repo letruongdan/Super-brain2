@@ -197,7 +197,12 @@ class BootstrapPlan:
 
 
 def _mcp_server_entry(profile_path: Path) -> dict[str, object]:
-    return {"command": "brain", "args": ["mcp", "--profile", str(profile_path)]}
+    """The interpreter by its full path, as for the capture hook: a host finds neither a virtual environment's
+    ``brain`` nor a shell alias, and another installation may be on PATH."""
+    return {
+        "command": sys.executable or "python",
+        "args": ["-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
+    }
 
 
 _REPARSE_POINT = 0x400

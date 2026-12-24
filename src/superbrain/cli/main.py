@@ -226,7 +226,7 @@ def _parse_review_args(args: list[str]) -> tuple[str, list[str]] | None:
                 return None
             has_profile = True
             i += 2
-        elif tok == "--approval-file":
+        elif tok in ("--approval-file", "--ssh-key"):
             if has_approval or i + 1 >= len(rest) or not _is_valid_abs_path(rest[i + 1]):
                 return None
             has_approval = True
@@ -321,6 +321,8 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         if _is_valid_abs_path(args[2]):
             return ("superbrain.composition.shim_entry", ["--profile", args[2]])
         return None
+    if args[:2] == ["init", "--connect"]:
+        return ("superbrain.composition.connect_entry", args)
     if len(args) >= 3 and args[0] == "init":
         rest = args[1:]
         reset = "--reset-signers" in rest
