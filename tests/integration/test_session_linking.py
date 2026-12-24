@@ -514,3 +514,17 @@ def test_an_id_the_agent_wrote_itself_is_still_hidden_behind_the_store_key(trust
             assert rig.submit(task, f"n{number}", session=session).get("ok") is True
         refs = [str(r[0]) for r in rig.rows("SELECT DISTINCT session_ref FROM episodes")]
         assert len(refs) == 3 and all(r.startswith("sha256:") and len(r) == 71 for r in refs)
+
+
+def test_an_update_that_repeats_a_saved_decision_says_so(trusted_tmp: Path) -> None:
+    def decisions(*ids: str) -> dict[str, JsonValue]:
+        return {"decisions": [{"id": one, "decision": "x", "reason": "y"} for one in ids]}
+
+    with _rig(trusted_tmp) as rig:
+        task = rig.task("one")
+        assert rig.submit(task, "one", extra={**_handoff(rig, task), "handoff": decisions("d1")})["ok"] is True
+        refused = rig.submit(task, "two", extra={**_handoff(rig, task), "handoff": decisions("d1", "d2")})
+        assert refused["error"] == {
+            "code": "invalid_input", "message": "a decision id is already used; send only new decisions",
+        }
+        assert rig.submit(task, "three", extra={**_handoff(rig, task), "handoff": decisions("d2")})["ok"] is True

@@ -104,6 +104,24 @@ _EXTRA_SAFE_WIRE_MESSAGES: frozenset[str] = frozenset(
         "shallow health forbids idempotency_key",
         "duplicate resource digest name",
         "forbidden client-supplied authority field",
+        # Why a handoff was refused: rules an agent can't see in the schema.
+        "a constraint_changes id is already used; send only new changes",
+        "a decision id is already used; send only new decisions",
+        "a rejected id is already used; send only new rejected options",
+        "a user_constraints id is already used; send only new constraints",
+        "active user_constraints exceed 16 KB UTF-8 limit",
+        "closed_changes must reference a pending constraint_change",
+        "handoff item exceeds 2 KB UTF-8 limit",
+        "handoff patch exceeds 16 KB UTF-8 limit",
+        "merges must reference active rejected options",
+        "next_action depends_on_change must reference a saved constraint_change",
+        "pending constraint_changes exceed 4 KB UTF-8 limit",
+        "plan depends_on_change must reference a saved constraint_change",
+        "reopens must reference an active rejected option",
+        "required handoff sections exceed 32 KB UTF-8 limit",
+        "supersedes must reference an active decision",
+        "target_constraint_id must reference an existing user constraint",
+        "working_goal exceeds 2 KB UTF-8 limit",
     }
 )
 

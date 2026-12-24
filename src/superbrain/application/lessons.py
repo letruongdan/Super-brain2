@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
@@ -64,7 +65,8 @@ def prepare_lesson(
 
     A lesson that breaks a rule is ``INVALID_INPUT``; one whose text was erased or quarantined is left out
     by ``apply``. Text that will not be stored is not staged either, so erased words do not return to the disk."""
-    filtered = privacy.apply(raw, policy).value
+    # names of functions and files are what a lesson is about, so it keeps them as skill text does
+    filtered = privacy.apply(raw, dataclasses.replace(policy, allow_code_tokens=True)).value
     if not isinstance(filtered, Mapping):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid candidate_lesson")
     kind, conditions = _declared(filtered)

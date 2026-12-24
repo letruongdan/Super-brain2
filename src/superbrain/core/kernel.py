@@ -206,6 +206,7 @@ from superbrain.core._kernel_workspace import (
     require_canonical_timestamp,
     require_uuid,
 )
+from superbrain.core._wire_call_schema import call_schema
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -366,11 +367,11 @@ class ToolSpec:
     output_schema: dict[str, JsonValue]
 
     def to_mcp_tool(self) -> dict[str, JsonValue]:
-        """Self-contained MCP ``tools/list`` entry with transitive ``$defs`` closure."""
+        """Self-contained MCP ``tools/list`` entry; its ``inputSchema`` is the form agents read (``call_schema``)."""
         return {
             "name": self.name,
             "description": self.description,
-            "inputSchema": copy.deepcopy(self.input_schema),
+            "inputSchema": call_schema(copy.deepcopy(self.input_schema)),
             "outputSchema": copy.deepcopy(self.output_schema),
             "x-contract": self.contract,
             "x-tokenizer": self.tokenizer,

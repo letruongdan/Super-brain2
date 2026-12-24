@@ -277,7 +277,7 @@ def test_stdio_lifecycle_lists_eight_tools_and_calls_fixture() -> None:
             schema_obj = tool_entry[schema_key]
             assert isinstance(schema_obj, dict)
             jsonschema.Draft202012Validator.check_schema(schema_obj)
-            defs = schema_obj.get("$defs")
+            defs = schema_obj.get("$defs", {})
             assert isinstance(defs, dict)
             assert set(defs) == _transitive_closure(schema_obj, defs)
 

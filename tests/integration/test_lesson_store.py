@@ -303,6 +303,23 @@ def test_lesson_text_passes_the_privacy_filter(trusted_tmp: Path) -> None:
         assert secret not in lesson.content
 
 
+def test_a_lesson_keeps_the_names_it_is_about(trusted_tmp: Path) -> None:
+    """Words of the first lesson a real host wrote (2026-12-24): four of its names were stored as ``[redacted]``."""
+    content = (
+        "Symptom: init_entry exits 1 and most tests in tests/integration/test_connect_harness.py ERROR. Cause: "
+        "WindowsPermissionGuard.check_ancestors treats inherited ACEs as takeover rights. Diagnose with "
+        "WindowsPermissionGuard().check_ancestors(path). Fix: call WindowsPermissionGuard().secure_directory on a new "
+        "folder. All 38 tests passed after that."
+    )
+    with _rig(trusted_tmp / "names") as rig:
+        sent: dict[str, JsonValue] = {
+            **LESSON, "content": content, "conditions": ["fixtures under LOCALAPPDATA/superbrain-tests"],
+        }
+        lesson = rig.read(rig.lesson_id(rig.task("one"), "one", lesson=sent))
+        assert lesson.content == content
+        assert "[redacted]" not in " ".join(lesson.conditions.other)
+
+
 HANDOFF: dict[str, JsonValue] = {
     "base_revision": 0, "fence": {"restore_epoch": 0, "writer_generation": 0},
     "handoff": {"next_action": {"summary": "continue"}},

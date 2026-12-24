@@ -8,7 +8,7 @@
   "x-resolution": "single-checkout-owner-profile-v1",
   "x-tools": {
     "prepare_task": {
-      "description": "Prepare a workspace-bound task delivery with bounded snapshot observation and holdout assignment.",
+      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. To only list open handoffs, without starting a task or getting lessons: {\"schema_version\":\"2.0\",\"mode\":\"discover\"}.",
       "client_input_ref": "#/$defs/PrepareTaskClientArgs",
       "daemon_input_ref": "#/$defs/PrepareTaskDaemonArgs",
       "result_ref": "#/$defs/PrepareTaskResult",
@@ -19,7 +19,7 @@
       "x-implemented-in": "sp2-4 (discover+work-narrow) / sp3 (skills-local) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "search_knowledge": {
-      "description": "Search workspace-eligible knowledge artifacts without invoking external providers.",
+      "description": "Search the lessons and skills that this repository may use. workspace_id comes from prepare_task. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"query\":\"<words to look for>\"}.",
       "client_input_ref": "#/$defs/SearchKnowledgeClientArgs",
       "daemon_input_ref": "#/$defs/SearchKnowledgeDaemonArgs",
       "result_ref": "#/$defs/SearchKnowledgeResult",
@@ -30,7 +30,7 @@
       "x-implemented-in": "sp3 (skills) / sp4 (full)"
     },
     "get_artifact": {
-      "description": "Read an artifact at level L0/L1/L2 and record a server-side send attempt.",
+      "description": "Read a lesson, skill or handoff named by prepare_task or search_knowledge. level is L0 (summary), L1 (main text) or L2 (all). Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"kind\":\"lesson\",\"artifact_id\":\"<its id>\",\"revision\":1,\"level\":\"L1\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. For a skill send kind \"skill\" and skill_ref, as it was given to you, in place of artifact_id and revision.",
       "client_input_ref": "#/$defs/GetArtifactClientArgs",
       "daemon_input_ref": "#/$defs/GetArtifactDaemonArgs",
       "result_ref": "#/$defs/GetArtifactResult",
@@ -41,7 +41,7 @@
       "x-implemented-in": "sp2-4 (handoff) / sp3 (skills) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "submit_episode": {
-      "description": "Record agent-reported task evidence, optional candidate lesson, and declared read acknowledgments.",
+      "description": "Record what was done in a task, a lesson worth keeping, or a handoff. Example: {\"schema_version\":\"2.0\",\"task_id\":\"<from prepare_task>\",\"session_id\":\"<any id for this session>\",\"evidence\":[{\"kind\":\"test_run\",\"data\":{\"command\":\"<what ran>\",\"result\":\"<what it showed>\"}}],\"candidate_lesson\":{\"title\":\"<one line>\",\"content\":\"<symptom, cause, fix>\",\"kind\":\"bugfix\"},\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. evidence may be [], the lesson may be left out. To hand over, add \"handoff\":{\"working_goal\":\"<goal>\",\"decisions\":[{\"id\":\"d1\",\"decision\":\"<what>\",\"reason\":\"<why>\"}],\"next_action\":{\"summary\":\"<next>\"},\"task_state\":\"open\"},\"base_revision\":0,\"fence\":{\"restore_epoch\":0,\"writer_generation\":0}, with the numbers from handoff_live. Later handoffs add only new decisions, rejected options and constraints; saved ones are kept.",
       "client_input_ref": "#/$defs/SubmitEpisodeClientArgs",
       "daemon_input_ref": "#/$defs/SubmitEpisodeDaemonArgs",
       "result_ref": "#/$defs/SubmitEpisodeResult",
@@ -52,7 +52,7 @@
       "x-implemented-in": "sp2-4 (handoff) / sp3 (skills+lessons)"
     },
     "record_outcome": {
-      "description": "Record a declared task delivery outcome together with applied refs and declared read acknowledgments.",
+      "description": "Say how a task ended after using what prepare_task gave. outcome is success, failure or unknown. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"delivery_id\":\"<from prepare_task>\",\"outcome\":\"success\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Name the lessons and skills you used in applied_refs.",
       "client_input_ref": "#/$defs/RecordOutcomeClientArgs",
       "daemon_input_ref": "#/$defs/RecordOutcomeDaemonArgs",
       "result_ref": "#/$defs/RecordOutcomeResult",
@@ -63,7 +63,7 @@
       "x-implemented-in": "sp3/sp6 (fixture-in-i2)"
     },
     "request_improvement": {
-      "description": "Enqueue an asynchronous reflection/improvement job for a workspace task.",
+      "description": "Ask for a background review of a task, such as drafting a skill from it. Read its progress with get_job. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"job_kind\":\"skill_review\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}.",
       "client_input_ref": "#/$defs/RequestImprovementClientArgs",
       "daemon_input_ref": "#/$defs/RequestImprovementDaemonArgs",
       "result_ref": "#/$defs/RequestImprovementResult",
@@ -74,7 +74,7 @@
       "x-implemented-in": "sp6"
     },
     "get_job": {
-      "description": "Read the current state, attempt count, typed result refs, and accounting status of an authorized job.",
+      "description": "Read the state and results of a background job. Example: {\"schema_version\":\"2.0\",\"job_id\":\"<from request_improvement>\"}.",
       "client_input_ref": "#/$defs/GetJobClientArgs",
       "daemon_input_ref": "#/$defs/GetJobDaemonArgs",
       "result_ref": "#/$defs/GetJobResult",
@@ -85,7 +85,7 @@
       "x-implemented-in": "sp1-i2"
     },
     "get_health": {
-      "description": "Read fast shallow daemon health or trigger/inspect deep doctor status.",
+      "description": "Check whether the brain is running well. Example: {\"schema_version\":\"2.0\",\"deep\":false}. A deep check needs \"deep\":true and an idempotency_key.",
       "client_input_ref": "#/$defs/GetHealthClientArgs",
       "daemon_input_ref": "#/$defs/GetHealthDaemonArgs",
       "result_ref": "#/$defs/GetHealthResult",
@@ -1140,13 +1140,24 @@
       "required": ["code", "message"],
       "properties": {
         "code": {"$ref": "#/$defs/ErrorCode"},
+        "hint": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "What was wrong with the arguments. Added by the local MCP process, never by the daemon."
+        },
         "message": {
           "type": "string",
           "enum": [
             "I/O error",
+            "a constraint_changes id is already used; send only new changes",
+            "a decision id is already used; send only new decisions",
+            "a rejected id is already used; send only new rejected options",
+            "a user_constraints id is already used; send only new constraints",
+            "active user_constraints exceed 16 KB UTF-8 limit",
             "array exceeds length limit",
             "boolean not allowed for integer",
             "capability unavailable",
+            "closed_changes must reference a pending constraint_change",
             "commit outcome unknown",
             "daemon unavailable",
             "deadline exceeded",
@@ -1155,6 +1166,8 @@
             "duplicate resource digest name",
             "filesystem busy",
             "forbidden client-supplied authority field",
+            "handoff item exceeds 2 KB UTF-8 limit",
+            "handoff patch exceeds 16 KB UTF-8 limit",
             "idempotency conflict",
             "identity mismatch",
             "insecure permissions",
@@ -1162,28 +1175,37 @@
             "invalid UTF-8 encoding",
             "invalid input",
             "malformed JSON",
+            "merges must reference active rejected options",
             "migration required",
             "missing required field",
             "mixed or invalid workspace selector",
             "nesting depth exceeded",
+            "next_action depends_on_change must reference a saved constraint_change",
             "non-finite number",
             "not found",
             "operation in progress",
             "payload exceeds size limit",
+            "pending constraint_changes exceed 4 KB UTF-8 limit",
+            "plan depends_on_change must reference a saved constraint_change",
             "policy unavailable",
             "principal identity mismatch",
             "quarantined",
+            "reopens must reference an active rejected option",
+            "required handoff sections exceed 32 KB UTF-8 limit",
             "revision conflict",
             "shallow health forbids idempotency_key",
             "storage full",
             "store busy",
             "string exceeds size limit",
+            "supersedes must reference an active decision",
+            "target_constraint_id must reference an existing user constraint",
             "unauthenticated",
             "unknown field",
             "unpaired surrogate",
             "unsafe path",
             "unsupported schema version",
             "unsupported version",
+            "working_goal exceeds 2 KB UTF-8 limit",
             "writer lock held"
           ]
         }
@@ -1223,14 +1245,20 @@
           "maxItems": 64,
           "items": {"$ref": "#/$defs/SeenHandoffRef"}
         },
-        "description": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "description": {
+          "$ref": "#/$defs/NonEmptyBoundedText",
+          "description": "What the task is, in one or two sentences. Required, except with mode discover, which does not take it."
+        },
         "context_budget_tokens": {
           "type": "integer",
           "minimum": 1,
           "maximum": 4000,
           "default": 4000
         },
-        "idempotency_key": {"$ref": "#/$defs/IdempotencyKey"},
+        "idempotency_key": {
+          "$ref": "#/$defs/IdempotencyKey",
+          "description": "New random text. Required, except with mode discover, which does not take it."
+        },
         "principal_id": {"$ref": "#/$defs/OpaqueId"},
         "owner_id": {"$ref": "#/$defs/OpaqueId"},
         "harness_id": {"$ref": "#/$defs/OpaqueId"},
@@ -1632,7 +1660,10 @@
           "type": "string",
           "enum": ["handoff", "lesson", "continuity", "context", "gate"]
         },
-        "artifact_id": {"$ref": "#/$defs/OpaqueId"},
+        "artifact_id": {
+          "$ref": "#/$defs/OpaqueId",
+          "description": "Required for everything but a skill, together with revision."
+        },
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "level": {
@@ -1665,7 +1696,10 @@
           "type": "string",
           "const": "skill"
         },
-        "skill_ref": {"$ref": "#/$defs/SkillRef"},
+        "skill_ref": {
+          "$ref": "#/$defs/SkillRef",
+          "description": "Required for a skill, in place of artifact_id and revision."
+        },
         "delivery_id": {"$ref": "#/$defs/OpaqueId"},
         "level": {
           "type": "string",
@@ -1857,8 +1891,14 @@
           "items": {"$ref": "#/$defs/ReadAckInput"}
         },
         "handoff": {"$ref": "#/$defs/HandoffPatchInput"},
-        "base_revision": {"$ref": "#/$defs/NonNegativeInt"},
-        "fence": {"$ref": "#/$defs/HandoffFence"},
+        "base_revision": {
+          "$ref": "#/$defs/NonNegativeInt",
+          "description": "Required with handoff or takeover, and only then. From handoff_live."
+        },
+        "fence": {
+          "$ref": "#/$defs/HandoffFence",
+          "description": "Required with handoff or takeover, and only then. From handoff_live."
+        },
         "takeover": {"$ref": "#/$defs/HandoffTakeoverInput"},
         "skill_draft": {"$ref": "#/$defs/SkillDraftInput"},
         "skill_patch": {"$ref": "#/$defs/SkillPatchInput"},

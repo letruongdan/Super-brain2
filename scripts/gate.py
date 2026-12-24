@@ -467,7 +467,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_migrate.py": 18700,
     "tests/storage/test_cas.py": 18200,
     "tests/integration/test_kernel_transport.py": 17800,
-    "tests/integration/test_lesson_store.py": 17000,
+    "tests/integration/test_lesson_store.py": 17300,
     "tests/integration/test_lesson_evidence.py": 15600,  # 1.35 x 11 500 ms, an estimate
     "tests/integration/test_lesson_delivery.py": 27700,  # 1.35 x 20 500 ms, an estimate
     "tests/integration/test_connect_harness.py": 26325,  # 1.35 x 19 500 ms, an estimate
@@ -607,6 +607,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_kinds.py": 900,
     "tests/storage/test_sp2_5_review_gap_retry.py": 900,
     "tests/cli_api/test_t8_closure_wire.py": 800,
+    "tests/mcp/test_call_hints.py": 1100,  # an estimate
     "tests/mcp/test_stdio.py": 800,
     "tests/storage/test_layout.py": 800,
     "tests/storage/test_t9_checkout_spelling.py": 800,

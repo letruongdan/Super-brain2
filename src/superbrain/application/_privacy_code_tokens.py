@@ -1,8 +1,9 @@
-"""Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill text only).
+"""Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill and lesson text).
 
 ``FilterPolicy.allow_code_tokens`` turns this on. It only lifts the entropy rule: known secret shapes, ``key=value``
 secrets, private blocks and blocked paths are redacted before this is asked, and a line holding a credential name
-(``API_KEYS``, ``dbPass``) keeps the strict rule. Accepted limit: short random strings and passwords made of plain
+(``API_KEYS``, ``dbPass``) keeps the strict rule. A lesson is often one long line, so a sentence counts as a line of its
+own. Accepted limit: short random strings and passwords made of plain
 words pass on a line that does not name them; the measured rates are in
 ``docs/superpowers/specs/2026-12-22-skill-privacy-code-tokens-proposal.md``.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 import re
 
 _RUN = re.compile(r"[A-Za-z0-9]+")
+_SENTENCE_GAP = re.compile(r"(?<=[.!?])[ \t](?=[A-Z])")
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
 _VOWELS = frozenset("aeiouyAEIOUY")
 _MAX_NUMBER = 8
@@ -62,10 +64,10 @@ def is_code_token(token: str) -> bool:
 
 
 class CredentialLines:
-    """Whether a position in ``text`` is on a line that holds a credential name; ask in increasing order of position."""
+    """Whether a position in ``text`` is in a line or sentence that holds a credential name; ask in increasing order."""
 
     def __init__(self, text: str) -> None:
-        self._text = text.replace("\r", "\n")
+        self._text = _SENTENCE_GAP.sub("\n", text.replace("\r", "\n"))
         self._end = -1
         self._named = False
 

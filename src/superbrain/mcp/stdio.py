@@ -42,6 +42,7 @@ SERVER_VERSION = "0.1.0"
 JSONRPC_INTERNAL_ERROR = -32603
 _READ_CHUNK_BYTES = 65_536
 _KNOWN_TOOLS: frozenset[str] | None = None
+_ARGUMENT_ERRORS = frozenset({ErrorCode.INVALID_INPUT.value, ErrorCode.UNSUPPORTED_VERSION.value})
 _UNCERTAIN_TEXT = (
     "daemon_unavailable: daemon unavailable; request_may_have_run=true; retry with the same idempotency_key"
 )
@@ -118,6 +119,22 @@ def _valid_tools_list_params(params: dict[str, JsonValue] | None) -> bool:
     return params.get("cursor") is None
 
 
+def _with_hint(tool: str, arguments: dict[str, JsonValue], result: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Add what was wrong with refused arguments. Codex shows its model ``structuredContent`` and not the text."""
+    envelope = result["structuredContent"]
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    if not isinstance(error, dict) or error.get("code") not in _ARGUMENT_ERRORS:
+        return result
+    from superbrain.core._wire_hint import describe_refused_call
+
+    hint = describe_refused_call(tool, arguments)
+    if hint is None:
+        return result
+    hinted: dict[str, JsonValue] = {"ok": False, "error": {**error, "hint": hint}}
+    text = canonical_json(hinted).decode("utf-8")
+    return {**result, "structuredContent": hinted, "content": [{"type": "text", "text": text}]}
+
+
 def _execute_tool_call(
     request_id: JsonRpcId,
     params: dict[str, JsonValue] | None,
@@ -148,7 +165,7 @@ def _execute_tool_call(
         return _encode_result(request_id, mcp_res)
 
     try:
-        mcp_res = make_mcp_tool_result(envelope)
+        mcp_res = _with_hint(tool_name, clean_args, make_mcp_tool_result(envelope))
     except BrainError:
         return _encode_internal_error(request_id)
     return _encode_result(request_id, mcp_res)

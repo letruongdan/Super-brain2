@@ -333,6 +333,17 @@ def test_a_name_inside_an_ordinary_word_also_keeps_the_strict_rule(line: str) ->
     _save(line.format("the report"))
 
 
+def test_a_sentence_is_judged_apart_from_the_next_one() -> None:
+    policy = FilterPolicy(allow_code_tokens=True)
+    name = "WindowsPermissionGuard().check_ancestors(path)"
+    kept = f"Call {name} first. All tests passed."
+    assert PrivacyFilter().apply(kept, policy).value == kept
+    named = f"The password goes to {name} first. Then stop."
+    assert PrivacyFilter().apply(named, policy).value == named.replace(name, "[redacted]")
+    # a full stop inside a name, or before a small letter, ends nothing
+    assert PrivacyFilter().apply(f"The password, e.g. for {name}, is new.", policy).redacted_count == 1
+
+
 def test_one_very_long_line_is_scanned_once(monkeypatch: pytest.MonkeyPatch) -> None:
     spans: list[tuple[int, int]] = []
 
