@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798081304.61524,
-    "seen": 1798081354.3725114,
-    "ast_hash": "6b586afc3f6805ede01b8bc90e33a109",
+    "mtime": 1798083142.6140683,
+    "seen": 1798083905.7454562,
+    "ast_hash": "7746b2b5f31b33998a871dc46b5d0f59",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798082887.6999488,
-    "seen": 1798082944.2605855,
-    "ast_hash": "8585d6cd00045fc30fadbafc5291eefe",
+    "mtime": 1798083845.6773427,
+    "seen": 1798083905.7464411,
+    "ast_hash": "058b4cc938821010206ad77ba28aac76",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -5772,9 +5772,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/ports/lesson_store.py": {
-    "mtime": 1798080794.359666,
-    "seen": 1798081354.372949,
-    "ast_hash": "f1a09f9ae200ec21ef5329270d7c7878",
+    "mtime": 1798083845.6720827,
+    "seen": 1798083905.7458646,
+    "ast_hash": "cf1e2d8aa58fe2eca5ae851512098be3",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_lesson_schema.py": {
@@ -5784,9 +5784,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/lessons.py": {
-    "mtime": 1798082766.5491986,
-    "seen": 1798082944.2601495,
-    "ast_hash": "d69328a75f86a7dbc7139220af77aa1c",
+    "mtime": 1798083845.675404,
+    "seen": 1798083905.7459774,
+    "ast_hash": "e16a69e068189434c3645214627e15c7",
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_store.py": {
@@ -5820,9 +5820,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/lesson_decisions.py": {
-    "mtime": 1798081015.2627356,
-    "seen": 1798081354.3727505,
-    "ast_hash": "004c1ba07e8929f0b4ad0fba5c53fb1e",
+    "mtime": 1798083845.6749516,
+    "seen": 1798083905.7456787,
+    "ast_hash": "38ef2ec5bd1359dc61d4387f4b89e154",
     "semantic_hash": ""
   },
   "src/superbrain/composition/_lesson_wiring.py": {
@@ -6000,9 +6000,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-four-fixes-note.md": {
-    "mtime": 1798082887.700331,
-    "seen": 1798082944.2608497,
-    "ast_hash": "21f3d553b91d27ead0397a6b6c3633c4",
+    "mtime": 1798083845.6776826,
+    "seen": 1798083905.7466877,
+    "ast_hash": "f947fec3b8a9c0bc5949134de6dfafcc",
     "semantic_hash": ""
   }
 }

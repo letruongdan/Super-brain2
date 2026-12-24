@@ -63,8 +63,8 @@ def _corrupt(lesson_id: str) -> BrainError:
 
 
 class _TextLost(BrainError):
-    """The row is sound, but the file with its text is missing or changed. Anything else that is wrong with a stored
-    lesson is damage to the database, and stops the command."""
+    """The lesson holds this text, but its file is missing or changed. The other columns are not checked then. A wrong
+    row whose text is there is damage to the database, and stops the command."""
 
 
 def _ref_list(ref: LessonRef) -> list[str | int]:

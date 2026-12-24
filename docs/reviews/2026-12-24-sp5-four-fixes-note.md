@@ -49,7 +49,7 @@ Phần F28 và F29 dưới đây là bản thu hẹp sau lượt duyệt 2; xem 
 | 8. Dữ liệu gửi đi | holds: chỉ thêm ID; doctor không ghi câu chữ |
 | 9. Bên ngoài daemon | fixed here: file câu chữ mất hoặc bị đổi trên đĩa |
 | 10. Bằng chứng | fixed here: các test tái hiện trượt trước khi sửa. Bản cuối: 14 đột biến ở F28 và F29, 12 bị bắt ngay, 2 bị bắt sau khi bổ sung test |
-| 11. Tài liệu | fixed here: đặc tả 8.3, runbook doctor, danh sách việc hoãn (đóng F28, F29, F35, F36; thêm F52, F53, F54) |
+| 11. Tài liệu | fixed here: đặc tả 8.3, runbook doctor, danh sách việc hoãn (đóng F28, F29, F35, F36; thêm F52, F53, F54, F55) |
 
 ## Lượt duyệt 1: từ chối
 
@@ -80,3 +80,7 @@ Một Claude mới duyệt `fde4fc9a`: 2 lỗi cao, 2 vừa, 1 thấp. Hai lỗi
 | 5. Ghi chú nói quá, thiếu test `cas_safe` | Lời trong ghi chú phải đúng với mã | Sửa dòng lens 5 và 7, thêm test |
 
 Bản này bỏ một trường hợp (dòng hỏng được nêu tên), không thêm trạng thái hay cờ.
+
+## Lượt duyệt 3: chấp thuận
+
+Một Claude mới duyệt `37f0f0b0`: không có lỗi cao hay vừa, 4 góp ý thấp. Đã hỏng thử 28 kiểu ở dòng main store và 7 kiểu ở policy store: kho luôn mở được. Ba lời chú thích trong mã còn tả bản cũ đã được sửa, không đổi mã chạy. Ba góp ý còn lại (thời gian chờ khi kho bị khóa, ghi đè `text_key`, bài `superseded` bị hỏng) ghi ở F53 và F55, không mở thêm vòng sửa. Chưa có lượt chạy Windows nào cho bản này: CI phải xanh sau khi đổi biến rồi mới ghép.

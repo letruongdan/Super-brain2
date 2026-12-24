@@ -33,7 +33,7 @@ class StoredLesson:
 
 @dataclass(frozen=True)
 class OwnedLessons:
-    """``damaged`` names the lessons whose stored row or text is lost or changed. A damaged lesson that was revoked, and
+    """``damaged`` names the lessons whose text file is missing or changed. A damaged lesson that was revoked, and
     one whose text was erased or quarantined, is in neither list: nothing is left to decide about it."""
 
     readable: tuple[Lesson, ...]

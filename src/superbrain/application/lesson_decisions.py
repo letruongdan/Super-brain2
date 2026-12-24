@@ -157,8 +157,8 @@ class LessonDecisions:
     # --- looking -----------------------------------------------------------------------------------------------------
 
     def list_lessons(self, owner_id: str, state: JsonValue = None, after: str | None = None) -> dict[str, JsonValue]:
-        """Newest first, continuing behind the lesson ``after``. ``total`` counts every match. The state of a damaged
-        lesson is not certain, so it is named whatever ``state`` asks for."""
+        """Newest first, continuing behind the lesson ``after``. ``total`` counts every match. A lesson whose
+        text is lost is named whatever ``state`` asks for."""
         try:
             wanted = None if state is None else LessonState(state)  # type: ignore[arg-type]
         except ValueError as err:
