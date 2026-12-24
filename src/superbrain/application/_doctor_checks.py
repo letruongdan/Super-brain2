@@ -307,7 +307,8 @@ def check_permissions_privacy_retention(
             "FAIL",
             reason="privacy_leak_detected",
             detail=f"{len(rescan.findings)} finding(s): {summary}",
-            remediation="Quarantine offending CAS/log holders immediately and purge leaked secrets.",
+            remediation="Look at each item first: it can be a false alarm. If it holds a real secret, replace that "
+            "secret, then quarantine and purge the item.",
         )
     elif rescan.truncated:
         b.add(

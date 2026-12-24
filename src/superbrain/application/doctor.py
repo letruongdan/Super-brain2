@@ -293,8 +293,11 @@ def format_doctor_dict_text(raw: Mapping[str, JsonValue]) -> str:
     checks = _as_list(raw, "checks")
     harnesses = _as_list(raw, "layer2_harnesses")
     rems = _as_list(raw, "remediations")
+    finished, reused = raw.get("scan_finished_at"), raw.get("reused") is True
+    again = " (stored report; add --rescan to scan again)" if reused else ""
     lines = [
         f"Overall status: {_format_str(raw.get('overall_status'), default='unknown')}",
+        *([f"Scan finished at: {_format_str(finished, default='unknown')}{again}"] if finished or reused else []),
         f"Data root: {_format_str(raw.get('data_root'))}",
         f"Store ID: {store_txt}",
         f"Schema: store={sch_map.get('store_version')}/{sch_map.get('expected_store_version')}, "

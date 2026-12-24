@@ -659,6 +659,9 @@ def test_doctor_privacy_canary_channels_and_rescan_no_secret_leak(trusted_tmp: P
 
     privacy_checks = _checks_in(rep_dirty, "privacy")
     assert any(c.status == "FAIL" for c in privacy_checks)
+    # a finding can be a false alarm, so the owner is told to look before anything is deleted
+    advice = [c.remediation or "" for c in privacy_checks if c.name == "privacy.rescan"]
+    assert len(advice) == 1 and advice[0].index("Look at each item first") < advice[0].index("purge")
     combined_privacy_detail = " ".join(c.detail for c in privacy_checks)
     assert d_ghp in combined_privacy_detail or d_bin in combined_privacy_detail
 

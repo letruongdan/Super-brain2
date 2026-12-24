@@ -542,9 +542,11 @@ class DaemonDoctorRunner(DoctorOperatorHandler):
     def _commit_completed(self, completed: _CompletedDoctorProbe) -> None:
         _daemon_doctor_work._commit_completed(self, completed)
 
-    def prepare_report(self, *, owner_id: str, checkout_root: Path | None = None) -> DoctorOperatorTicket:
+    def prepare_report(
+        self, *, owner_id: str, checkout_root: Path | None = None, rescan: bool = False
+    ) -> DoctorOperatorTicket:
         """Phase 1 (owner thread): reuse fresh ``DoctorRun`` or enqueue/join ``system.doctor`` for ``owner_id``."""
-        return _daemon_doctor_ops.prepare_report(self, owner_id=owner_id, checkout_root=checkout_root)
+        return _daemon_doctor_ops.prepare_report(self, owner_id=owner_id, checkout_root=checkout_root, rescan=rescan)
 
     def wait_report(self, job_id: str, *, generation: int, timeout_s: float) -> None:
         """Phase 2 (off owner thread): wait up to ``timeout_s`` for job finish, restore/fence, or shutdown."""

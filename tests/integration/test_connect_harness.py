@@ -503,6 +503,19 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         assert _queue_check(after) == []
         # the report above that said how long the events waited lies in the store now, and holds no secret
         assert [c["status"] for c in after["checks"] if c["name"] == "privacy.rescan"] == ["PASS"]
+        # a report stored a moment ago is shown again, and says so; the owner can ask for a new scan
+        again = json.loads(_brain("doctor_entry", *doctor))["data"]
+        assert (again["reused"], again["scan_finished_at"]) == (True, after["scan_finished_at"])
+        shown_again = _brain("doctor_entry", *doctor[:-1]).splitlines()
+        finished = f"Scan finished at: {after['scan_finished_at']}"
+        assert f"{finished} (stored report; add --rescan to scan again)" in shown_again
+        scan = json.loads(_brain("doctor_entry", *doctor, "--rescan"))["data"]
+        assert scan["reused"] is False and scan["scan_finished_at"] > after["scan_finished_at"]
+        assert scan["doctor_run_id"] != after["doctor_run_id"]
+        fresh_text = _brain("doctor_entry", *doctor[:-1], "--rescan")
+        assert "\nScan finished at: " in fresh_text and "stored report" not in fresh_text
+        assert json.loads(_brain("doctor_entry", *doctor, "--fix", "--rescan"))["ok"] is True  # it checks by itself
+        assert _run("doctor_entry", *doctor, "--rescan", "--rescan").returncode == 2
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)
         lesson_id = _tool(write, "submit_episode", {
