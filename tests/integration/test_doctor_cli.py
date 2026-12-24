@@ -568,6 +568,7 @@ def test_doctor_cli_flag_parsing_and_exit_output_contract(
         ["doctor", "--profile", str(prof_path), "--wait-ms", "abc"],
         ["doctor", "--profile", str(prof_path), "--wait-ms"],
         ["doctor", "--profile", str(prof_path), "--wait-ms", "50", "--wait-ms", "100"],
+        ["doctor", "--profile", str(prof_path), "--rescan", "--rescan"],
     )
     for base_args in invalid_cases:
         res_plain = run_installed_command(inc2_installed_env, "brain", base_args, cwd=cwd)
@@ -1422,6 +1423,8 @@ def test_operator_doctor_report_nonblocking_cutoff_and_cli_wait_ms(
                 {"wait_timeout_ms": 10001},
                 {"wait_timeout_ms": True},
                 {"wait_timeout_ms": "100"},
+                {"rescan": 1},
+                {"rescan": "true"},
                 {"owner_id": "dan"},
             ):
                 bad_res = _call_operator_json(

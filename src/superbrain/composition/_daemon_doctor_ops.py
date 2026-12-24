@@ -53,7 +53,7 @@ def _queue_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, J
 
 
 def prepare_report(
-    self: _m.DaemonDoctorRunner, *, owner_id: str, checkout_root: Path | None = None
+    self: _m.DaemonDoctorRunner, *, owner_id: str, checkout_root: Path | None = None, rescan: bool = False
 ) -> DoctorOperatorTicket:
     with self._lock:
         if self._stopping or self._closed:
@@ -66,7 +66,7 @@ def prepare_report(
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if os.path.lexists(checkout_root):
             self._adapters.paths.reject_links(checkout_root)
-    fresh = find_fresh_doctor_run_dto(
+    fresh = None if rescan else find_fresh_doctor_run_dto(
         self._rt, self._adapters, owner_id, self._clock.now(), checkout_root=checkout_root
     )
     if fresh is not None and not (
@@ -80,7 +80,7 @@ def prepare_report(
             generation=gen,
             writer_epoch=self._rt.lease.epoch,
             checkout_root=checkout_root,
-            immediate=fresh,
+            immediate={**fresh, "reused": True},
         )
     co_str = str(checkout_root) if checkout_root is not None else None
     job_id = _m.find_active_doctor_job(self._rt, self._job_store, owner_id=owner_id, checkout_root=co_str)

@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 9 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 76 | 0 |
+| F. Sản phẩm và quyết định còn mở | 72 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **108** | **21** |
+| **Tổng** | **104** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -194,15 +194,15 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F78 | Thấp | Mâu thuẫn trong báo cáo doctor: `capture.probe` vẫn báo `sp2_not_wired`, trong khi phần thu sự kiện đã chạy và số liệu thật nằm ở `sp2`. | Lần sửa doctor kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
 | [ ] | F79 | Thấp | Trong báo cáo của chính nó, doctor không còn phát hiện chuỗi ngẫu nhiên không tên và các dạng `token=…`, `key=…`, `dbPassword=…`, `password is …`, `mật khẩu: …`. Chủ dự án chấp nhận 2026-12-24. | Khi báo cáo doctor chứa chữ do người dùng hoặc host đưa vào | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
 | [ ] | F80 | Thấp | Brain chết sau khi lưu file báo cáo doctor mà chưa ghi sổ cái thì file mồ côi có thể làm doctor báo nhầm FAIL cho tới khi được dọn. Suy từ thứ tự trong mã, chưa dựng lại; agy nêu mốc 24 giờ, chưa kiểm. | Doctor lại báo `privacy_leak_detected` mà không có bí mật | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
-| [ ] | F81 | Vừa | Khi `privacy.rescan` FAIL, doctor khuyên cách ly rồi xóa ngay, kể cả lúc báo nhầm, nên người dùng có thể xóa nhầm dữ liệu tốt. Nên khuyên xem mục bị nghi trước. | Ưu tiên: lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
-| [ ] | F82 | Vừa | Một sự kiện thật của Claude Code trên máy chủ dự án bị bộ lọc riêng tư từ chối (`privacy_rejected`). **Đã rõ nguyên nhân 2026-12-24:** kết quả của công cụ `Write` chứa mã phiên thô (nhiều khả năng do Claude Code tự chèn khi ghi file ghi nhớ), và `CapturePrivacyGate.sanitize_event` bỏ cả sự kiện; không phải có mật khẩu. Có thể lặp lại mỗi lần Claude ghi file ghi nhớ. Hướng sửa: che mã phiên rồi giữ sự kiện, cần chủ dự án quyết định vì đổi luật riêng tư. Khoảng trống này làm `sp2.capture_gaps` cảnh báo mãi, vì chưa thấy cách đánh dấu đã xem. | Ưu tiên: chủ dự án quyết định cách sửa | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [x] | F81 | Vừa | Khi `privacy.rescan` FAIL, doctor khuyên cách ly rồi xóa ngay, kể cả lúc báo nhầm, nên người dùng có thể xóa nhầm dữ liệu tốt. Nên khuyên xem mục bị nghi trước. | Sửa 2026-12-24: doctor bảo xem từng mục trước | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
+| [x] | F82 | Vừa | Một sự kiện thật của Claude Code bị cổng riêng tư từ chối (`privacy_rejected`) vì kết quả của công cụ `Write` chứa mã phiên thô; không phải có mật khẩu. | Đã sửa từ PR 26 (`59d224e4`): hook thay mã phiên bằng `[session]` và giữ sự kiện. Sự kiện bị mất xảy ra trước bản đó; `sp2.capture_gaps` vẫn cảnh báo về nó và chưa có cách đánh dấu đã xem (xem F89) | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
 | [ ] | F83 | Thấp | Doctor khó đạt `pass` trên máy thật: `storage.cas_sample` cảnh báo khi kho quá 64 file, `harness.layer2` cảnh báo từ khi cài. Cảnh báo luôn có thì dễ bị bỏ qua. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
 | [ ] | F84 | Thấp | `doctor --offline` đỏ hai mục khi bản chép kho thiếu `writer.lock`, dễ tưởng kho hỏng. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
-| [ ] | F85 | Thấp | Chú thích của `build_doctor_run_bytes` nói báo cáo đã qua bộ lọc, trái với mã và runbook. | Cùng F72 | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [x] | F85 | Thấp | Chú thích của `build_doctor_run_bytes` nói báo cáo đã qua bộ lọc, trái với mã và runbook. | Sửa 2026-12-24: chú thích nói đúng là không lọc | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
 | [ ] | F86 | Thấp | Test đầu cuối trong `test_connect_harness.py` lấy mốc giờ thật, nên đôi khi mốc không đủ ngẫu nhiên để tái hiện lỗi doctor báo nhầm (27 trong 2.000 mốc đã thử). Test nhỏ dùng mốc cố định thì luôn bắt được. | Lần sửa test đó kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
 | [ ] | F87 | Thấp | Chưa thấy trong thực tế: Codex tự gọi công cụ của brain khi chạy `codex exec` (cần người bấm duyệt), và dòng log `capture_drain` khi một sự kiện thật bị từ chối. | Khi gặp trên máy thật | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
-| [ ] | F88 | Vừa | `brain doctor` lúc online có thể trả lại báo cáo cũ tới 24 giờ mà không nói, nên chạy lại sau khi sửa lỗi vẫn thấy kết quả cũ. Nên in giờ quét và có cách bắt quét lại. Gặp trên máy thật 2026-12-24; khởi động lại `serve` thì quét mới. | Ưu tiên: lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
-| [ ] | F89 | Thấp | Lý do `privacy_rejected` gộp nhiều nguyên nhân (bí mật, mã phiên, quá lớn), dễ tưởng có bí mật bị lộ. | Cùng F82 | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [x] | F88 | Vừa | `brain doctor` lúc daemon chạy dùng lại báo cáo đã lưu tới 15 phút mà không nói, nên chạy lại sau khi sửa lỗi vẫn thấy kết quả cũ. | Sửa 2026-12-24: in giờ quét, ghi rõ khi dùng lại, thêm `--rescan` | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
+| [ ] | F89 | Thấp | Lý do `privacy_rejected` gộp nhiều nguyên nhân (bí mật, mã phiên, quá lớn), dễ tưởng có bí mật bị lộ. Khoảng trống đã xem rồi vẫn làm doctor cảnh báo mãi, chưa có lệnh đánh dấu đã xem. | Lần sửa khoảng trống kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

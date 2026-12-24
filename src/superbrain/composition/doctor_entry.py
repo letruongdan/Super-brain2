@@ -30,6 +30,7 @@ class _ParsedDoctorCli:
     outbox_dir: Path | None
     offline: bool
     fix: bool
+    rescan: bool
     wait_timeout_ms: int
     as_json: bool
 
@@ -56,6 +57,7 @@ def _parse_args(args: list[str]) -> _ParsedDoctorCli | None:
     outbox_raw: str | None = None
     offline = False
     fix = False
+    rescan = False
     wait_ms: int | None = None
     as_json = False
     i = 1
@@ -75,6 +77,11 @@ def _parse_args(args: list[str]) -> _ParsedDoctorCli | None:
             if fix:
                 return None
             fix = True
+            i += 1
+        elif tok == "--rescan":
+            if rescan:
+                return None
+            rescan = True
             i += 1
         elif tok == "--wait-ms":
             if wait_ms is not None or i + 1 >= len(args):
@@ -115,6 +122,7 @@ def _parse_args(args: list[str]) -> _ParsedDoctorCli | None:
         outbox_dir=Path(outbox_raw) if outbox_raw is not None else None,
         offline=offline,
         fix=fix,
+        rescan=rescan,
         wait_timeout_ms=wait_ms if wait_ms is not None else _DEFAULT_WAIT_TIMEOUT_MS,
         as_json=as_json,
     )
@@ -234,6 +242,8 @@ def _call_online_doctor(
     body: dict[str, object] = {} if parsed.fix else {"wait_timeout_ms": parsed.wait_timeout_ms}
     if resolved_checkout is not None:
         body["checkout_root"] = str(resolved_checkout)
+    if parsed.rescan and not parsed.fix:  # a fix checks again by itself
+        body["rescan"] = True
     path = "/v2/operator/doctor/fix" if parsed.fix else "/v2/operator/doctor/report"
     env = call_operator_target(target, token, path, body, os_=adapters)
     if env.get("ok") is not True:

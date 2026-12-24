@@ -340,6 +340,7 @@ class DoctorOperatorHandler(Protocol):
         *,
         owner_id: str,
         checkout_root: Path | None = None,
+        rescan: bool = False,
     ) -> DoctorOperatorTicket: ...
 
     def wait_report(
@@ -395,7 +396,10 @@ def prepare_doctor_report_call(
     doctor_handler: DoctorOperatorHandler | None,
 ) -> PreparedOperatorCall:
     """Validate `/v2/operator/doctor/report` body and enqueue or reuse an owner-isolated ``DoctorRun``."""
-    if not set(body) <= {"wait_timeout_ms", "checkout_root"}:
+    if not set(body) <= {"wait_timeout_ms", "checkout_root", "rescan"}:
+        raise _invalid()
+    rescan = body.get("rescan", False)
+    if type(rescan) is not bool:
         raise _invalid()
     wait_timeout_ms = 10_000
     if "wait_timeout_ms" in body:
@@ -417,7 +421,9 @@ def prepare_doctor_report_call(
             checkout_root = parsed_co
     if doctor_handler is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-    ticket = doctor_handler.prepare_report(owner_id=principal.owner_id, checkout_root=checkout_root)
+    ticket = doctor_handler.prepare_report(
+        owner_id=principal.owner_id, checkout_root=checkout_root, rescan=rescan
+    )
     if ticket.immediate is not None:
         return PreparedOperatorCall(immediate=ticket.immediate)
     return PreparedOperatorCall(

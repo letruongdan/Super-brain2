@@ -97,6 +97,7 @@ def _parse_doctor_args(args: list[str]) -> tuple[str, list[str]] | None:
     has_outbox = False
     has_offline = False
     has_fix = False
+    has_rescan = False
     has_wait_ms = False
     has_json = False
     i = 1
@@ -116,6 +117,11 @@ def _parse_doctor_args(args: list[str]) -> tuple[str, list[str]] | None:
             if has_fix:
                 return None
             has_fix = True
+            i += 1
+        elif tok == "--rescan":
+            if has_rescan:
+                return None
+            has_rescan = True
             i += 1
         elif tok == "--wait-ms":
             if has_wait_ms or i + 1 >= len(args) or not _is_valid_wait_ms(args[i + 1]):

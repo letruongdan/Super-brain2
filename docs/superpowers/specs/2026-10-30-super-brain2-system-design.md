@@ -1350,7 +1350,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 
 ## 13. Tự chẩn đoán: `brain doctor`
 
-- **`brain doctor [--fix] [--json]`:** chạy toàn bộ kiểm tra qua daemon. Daemon không chạy thì chỉ chạy các kiểm tra offline ở chế độ đọc.
+- **`brain doctor [--fix] [--rescan] [--json]`:** chạy toàn bộ kiểm tra qua daemon; `--rescan` bỏ báo cáo đã lưu và quét mới. Daemon không chạy thì chỉ chạy các kiểm tra offline ở chế độ đọc.
 - **`get_health()`:** nhanh, chỉ đọc, không gọi mạng, không ghi gì.
 - **`get_health(deep=true)`:**
   - Trả DoctorRun gần nhất kèm tuổi.
