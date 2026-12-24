@@ -975,13 +975,14 @@ Skill chỉ được phân phối qua MCP (Q25).
 
 ### 8.12 Phân phối bài học
 
-- **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
-- **`prepare_task`:** xét tối đa 40 bài áp dụng được, bài đổi gần nhất trước; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
-- **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
+- **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
+- **`prepare_task`:** đọc từ bài đổi gần nhất cho tới khi đủ 40 bài áp dụng được; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
+- **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
 - **`search_knowledge`:** skill trước, bài học sau, chung một `limit`; khi không đủ chỗ thì skill giữ ít nhất một nửa.
-- **Kiểm lại mỗi lần trả lời,** kể cả khi agent gửi lại yêu cầu cũ. Bài không còn đưa được thì trả `redacted` với lý do: `revoked`, `not_active`, `changed` (đã có revision khác), `unavailable` (bị xóa, cách ly hoặc hỏng), `revocation_history_unknown`.
+- **Lần đọc đầu bằng `get_artifact`:** bài không đưa được, vì bất cứ lý do nào ở trên hay sai revision, đều là `not_found` như ID lạ; không ghi gì cho task. Bài hỏng là `integrity_failure`.
+- **Kiểm lại mỗi lần trả lời yêu cầu cũ được gửi lại.** Bài không còn đưa được thì trả `redacted` với lý do: `revoked`, `not_active`, `changed` (đã có revision khác), `not_applicable`, `unavailable` (bị xóa, cách ly hoặc hỏng), `revocation_history_unknown`.
 - **Bài học hỏng** bị bỏ qua và ghi log; task và các bài khác vẫn chạy. Khi lịch sử thu hồi chưa rõ sau khôi phục thì không bài nào được đưa, `degraded_codes` có `skill_revocation_history_unknown`, còn `get_artifact` và `search_knowledge` báo `capability_unavailable`.
-- **Ghi lại:** mỗi bài được đưa hay đọc có một dòng trong `artifact_get_results`; `get_artifact` có ServedReceipt loại `lesson`, và `read_acks` cho nó không ghi `artifact_kind`. Task nhận bài học mang thêm nguồn gốc của bài và của những gì nguồn đó đã nhận (mục 14.2). Kết quả tìm kiếm không gắn với task nên không được ghi, như với skill.
+- **Ghi lại:** mỗi bài được đưa hay đọc có một dòng trong `artifact_get_results`; `get_artifact` có ServedReceipt loại `lesson`, và `read_acks` cho nó không ghi `artifact_kind`. Task nhận bài học mang thêm nguồn gốc của bài và của những gì nguồn đó đã nhận (mục 14.2). Lượt rà soát skill sau phiên (mục 8.10) coi bài học trong lineage là đọc được khi bài còn trong kho và không bị xóa hay cách ly; bài bị thu hồi vì sai không làm phiên mất quyền rà soát. Kết quả tìm kiếm không gắn với task nên không được ghi, như với skill.
 
 ## 9. Bộ chọn: lọc tại máy → model của harness; Jev tùy chọn
 

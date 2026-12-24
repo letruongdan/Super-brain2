@@ -51,7 +51,9 @@ class LessonStorePort(Protocol):
 
     def current_restore_epoch(self) -> int: ...
 
-    def transaction(self) -> AbstractContextManager[object]: ...
+    def reader(self) -> object:
+        """Stands in for a transaction where nothing is written."""
+        ...
 
     def serving_blocked(self) -> bool:
         """True while a restore left it unknown what had been revoked or quarantined."""

@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +19,20 @@ import pytest
 
 from superbrain.application import _lessons_delivery
 from superbrain.application.lesson_decisions import narrow_request
+from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import Scope
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.lessons import LessonStore
+from superbrain.storage.sqlite import db_files
 from superbrain.storage.workspaces import KernelWorkspaceStore
+from tests.integration import test_sp4_remed_b_review_flow as review_flow
 from tests.integration.test_lesson_approvals import Desk, _damage
 from tests.integration.test_lesson_store import LESSON
 from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import seed_principal_and_credential
+from tests.support.rereview_1d666f5 import ssh_enrollment
+from tests.support.sp4_remed_fixtures import SpyReviewRunner, SpyRunnerStep
 
 HASHING = "Hash the JSON body before it is stored"
 _SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "schemas" / "mcp-tools-v2.json").read_text("utf-8"))
@@ -91,6 +97,16 @@ class Office(Desk):
             "search_knowledge", {"workspace_id": self.scope.repo_id, "query": query, **extra}
         )["items"]
         return items
+
+    def refused(self, tool: str, args: dict[str, JsonValue], code: str = "not_found") -> None:
+        env = self.call(tool, args)
+        assert env.get("ok") is False and env["error"]["code"] == code, env
+
+    def received(self, task_id: str) -> list[tuple[Any, ...]]:
+        return [
+            *self.rows("SELECT artifact_id FROM artifact_get_results WHERE task_id = ?", task_id),
+            *self.rows("SELECT source_id FROM p_task_lineage_sources WHERE task_id = ?", task_id),
+        ]
 
     def erase(self, lesson_id: str) -> None:
         self.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
@@ -167,9 +183,8 @@ def test_a_lesson_that_is_not_active_is_never_handed_out(trusted_tmp: Path, stat
         with office.codex():
             data = office.prepare()
             assert lesson_id not in _ids(data["lessons"]) and lesson_id not in _ids(office.search("hash json"))
-            got = office.ok("get_artifact", office.get_args(data["task_id"], lesson_id))
-        assert (got["status"], got["resources"]) == ("redacted", [])
-        assert got["reason"] == ("revoked" if state == "revoked" else "not_active")
+            office.refused("get_artifact", office.get_args(data["task_id"], lesson_id))
+        assert (lesson_id,) not in office.received(data["task_id"])
 
 
 def test_a_lesson_for_another_system_or_repository_is_left_out(trusted_tmp: Path) -> None:
@@ -372,8 +387,9 @@ def test_a_lesson_the_caller_does_not_have_is_not_found(trusted_tmp: Path, which
 def test_another_revision_than_the_current_one_is_not_served(trusted_tmp: Path) -> None:
     with _office(trusted_tmp) as office:
         lesson_id = office.active("a", LESSON)
-        got = office.ok("get_artifact", office.get_args(office.prepare()["task_id"], lesson_id, revision=2))
-        assert (got["status"], got["reason"]) == ("redacted", "changed")
+        task_id = office.prepare("Paint the fence")["task_id"]
+        office.refused("get_artifact", office.get_args(task_id, lesson_id, revision=2))
+        assert office.received(task_id) == []
 
 
 def _skill(n: int) -> dict[str, JsonValue]:
@@ -465,3 +481,132 @@ def test_a_lesson_whose_origin_is_gone_makes_the_lineage_unknown(
         task_id = office.prepare()["task_id"]
         kernel = KernelWorkspaceStore(office.rt.store, office.rt.policy)
         assert kernel.transact(lambda tx: tx.read_task_lineage(task_id)) == (frozenset(), True)
+
+
+@pytest.mark.parametrize("limit", ["repository", "system"])
+@pytest.mark.parametrize("level", ["L0", "L1", "L2"])
+def test_a_lesson_that_does_not_apply_here_cannot_be_read_by_its_id(
+    trusted_tmp: Path, limit: str, level: str
+) -> None:
+    here = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+    with _office(trusted_tmp) as office:
+        lesson_id = office.candidate("a", LESSON)
+        office.decide(f"lesson.confirm.{lesson_id}")
+        limits: dict[str, JsonValue] = (
+            {"repo_id": office.scope.repo_id}
+            if limit == "repository"
+            else {"os_families": ["linux" if here != "linux" else "windows"]}
+        )
+        # A lesson can be narrowed only while it waits.
+        office.decide(f"lesson.suspend.{lesson_id}")
+        office.active("other", {"title": "Other", "content": "Other."})
+        office.decide(f"lesson.reopen.{lesson_id}")
+        office.decide(narrow_request(lesson_id, {**limits, "topics": ["hashing"]}))
+        if office.state(lesson_id) != "active":
+            office.decide(f"lesson.not_conflicting.{lesson_id}")
+        assert office.state(lesson_id) == "active"
+        with office.codex():
+            data = office.prepare()
+            assert lesson_id not in _ids(data["lessons"])
+            office.refused("get_artifact", office.get_args(data["task_id"], lesson_id, level=level, revision=2))
+
+
+@pytest.mark.parametrize(
+    ("size", "conditions", "title"), [(65_536, 0, 200), (65_536, 0, 201), (60_000, 64, 200), (300, 64, 200)]
+)
+def test_the_longest_lesson_can_be_read_whole(
+    trusted_tmp: Path, size: int, conditions: int, title: int
+) -> None:
+    """Two titles, so that the text is cut inside a character once."""
+    content = ("Hash the JSON body. " + "é" * size).encode()[: size - size % 2].decode()
+    said: list[JsonValue] = [f"{n:03d}" + "ộ" * 250 for n in range(conditions)]
+    with _office(trusted_tmp) as office:
+        lesson_id = office.active("a", {"title": "Hash " + "T" * title, "content": content, "conditions": said})
+        got = office.ok("get_artifact", office.get_args(office.prepare()["task_id"], lesson_id))
+        text = "".join(resource["content"] for resource in got["resources"])
+        assert content in text and all(str(value) in text for value in said)
+        names = [resource["name"] for resource in got["resources"]]
+        assert names[0] == "LESSON.md" and len(set(names)) == len(names)
+
+
+@pytest.mark.parametrize("column", ["evidence_json", "kind", "digest", "merged_from_json", "body_digest"])
+def test_a_row_that_is_not_text_does_not_stop_the_task(trusted_tmp: Path, column: str) -> None:
+    with _office(trusted_tmp) as office:
+        kept, bad = office.active("kept", _numbered(1)), office.active("bad", _numbered(2))
+        first = office.prepare(key="sp5-not-text-0001")
+        assert set(_ids(first["lessons"])) == {kept, bad}
+        with office.rt.store.transaction() as txn:
+            txn.db.execute(f"UPDATE lessons SET {column} = CAST(x'ff31' AS TEXT) WHERE lesson_id = ?", (bad,))
+        assert _ids(office.prepare()["lessons"]) == [kept]
+        assert _ids(office.search("hash json")) == [kept]
+        again = {item["id"]: item for item in office.prepare(key="sp5-not-text-0001")["lessons"]}
+        assert again[kept]["status"] == "ok"
+        assert (again[bad]["status"], again[bad]["reason"]) == ("redacted", "unavailable")
+
+
+def test_showing_lessons_does_not_wait_for_the_write_lock(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        lesson_id = office.active("a", LESSON)
+        delivery_id = office.prepare()["delivery_id"]
+        lessons = LessonStore(office.rt.store, office.rt.policy)
+        with closing(sqlite3.connect(db_files(office.data / "store" / "brain.db")[0], isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            assert _ids(office.search("hash json")) == [lesson_id]
+            assert _ids(_lessons_delivery.render_offered(lessons, delivery_id)) == [lesson_id]  # type: ignore[arg-type]
+            other.execute("ROLLBACK")
+
+
+@pytest.mark.parametrize(
+    ("source", "later"),
+    [
+        ("none", "kept"), ("same repository", "kept"), ("another repository", "kept"), ("same repository", "erased"),
+        ("same repository", "quarantined"), ("same repository", "revoked"),
+    ],
+)
+def test_a_session_that_received_a_lesson_is_still_reviewed(trusted_tmp: Path, source: str, later: str) -> None:
+    """Spec 8.10 and 14.2: the review sends the session again only while each of its sources may still be read."""
+    runner = SpyReviewRunner([SpyRunnerStep(review_flow._draft_output("X"))])
+    rt, clock, cred, ws, _, task_id, _, receipt, service = review_flow._setup_review_case(trusted_tmp, runner=runner)
+    try:
+        desk = Desk.__new__(Desk)
+        desk.rt, desk.clock, desk.cred, desk.store_id = rt, clock, cred, rt.store.store_id
+        desk.cli = seed_principal_and_credential(
+            rt.policy, owner_id=cred.principal.owner_id, harness_id=CLI_HARNESS_ID,
+            machine_id=cred.principal.machine_id,
+        )
+        desk.signer = rt.policy.enroll_first_signer(ssh_enrollment(cred.principal.owner_id))
+        desk._bind()
+        home = Scope(ws.repo_id, ws.checkout_id)
+        desk.scope = home
+        if source == "another repository":
+            other = register_workspace_direct(
+                rt, clock, cred.principal, alias="other", checkout_dir=trusted_tmp / "other",
+                remote="https://github.example/dan/another.git",
+            )
+            desk.scope = Scope(other.repo_id, other.checkout_id)
+        lesson_id = desk.active("a", LESSON)
+        desk.scope = home
+        env = desk.call(
+            "prepare_task",
+            {
+                "mode": "work", "workspace_id": home.repo_id, "checkout_id": home.checkout_id, "task_id": task_id,
+                "description": "Paint the fence" if source == "none" else HASHING,
+                "idempotency_key": "sp5-review-000001",
+            },
+        )
+        assert _ids(env["data"]["lessons"]) == ([] if source == "none" else [lesson_id])
+        if later == "erased":
+            rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+        elif later == "quarantined":
+            lesson = desk.lessons.read(lesson_id, owner_id=cred.principal.owner_id)
+            assert lesson is not None
+            rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": lesson.body_digest})
+        elif later == "revoked":
+            desk.decide(f"lesson.revoke.{lesson_id}")
+        rt.store.reconcile_policy()
+        outcome = service.execute_review_job(job_id=review_flow._admit_manual(rt, clock, cred, ws, task_id, receipt))
+        assert (runner.calls, outcome.window_status) == (
+            (1, "succeeded_draft") if later in ("kept", "revoked") else (0, "cancelled")
+        )
+    finally:
+        rt.close()

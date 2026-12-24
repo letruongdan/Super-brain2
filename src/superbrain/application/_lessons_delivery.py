@@ -27,6 +27,7 @@ from superbrain.core.kernel import (
     SkillScope,
     StoredResult,
 )
+from superbrain.core.wire import MAX_WIRE_TEXT_BYTES
 from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.selection.local import (
     DEFAULT_CANDIDATE_CAP_LESSONS,
@@ -95,16 +96,33 @@ def _whole(lesson: Lesson) -> str:
     return f"# {lesson.title}\n\n{LESSON_LABEL}\nKind: {lesson.kind.value}\n{applies}\n{lesson.content}\n"
 
 
+def _applies(store: LessonStorePort, lesson: Lesson, repo_id: str) -> bool:
+    """What a condition says about the repository and the operating system is checked here. Tools, topics and free
+    conditions are shown to the agent, which knows what it is working with."""
+    said = lesson.conditions
+    return said.repo_id in (None, repo_id) and (not said.os_families or store.os_family in said.os_families)
+
+
+def _refusal(store: LessonStorePort, lesson: Lesson | None, record: ArtifactGetRecord) -> str:
+    """Why this revision may not be shown in this repository now; empty when it may."""
+    if lesson is None:
+        return "unavailable"
+    if lesson.state is LessonState.REVOKED:
+        return "revoked"
+    if (lesson.revision_epoch, lesson.revision) != (record.revision_epoch, record.revision):
+        return "changed"
+    if lesson.state is not LessonState.ACTIVE:
+        return "not_active"
+    return "" if _applies(store, lesson, record.repo_id) else "not_applicable"
+
+
 def _select(
     store: LessonStorePort, tx: object, *, owner_id: str, repo_id: str, query: str, budget_tokens: int, limit: int
 ) -> tuple[list[LessonCandidate], dict[str, Lesson]]:
-    """What a condition says about the repository and the operating system is checked here. Tools, topics and free
-    conditions are shown to the agent, which knows what it is working with."""
     applicable: dict[str, Lesson] = {}
     if not store.serving_blocked():
         for lesson in store.tx_active(tx, owner_id):
-            said = lesson.conditions
-            if said.repo_id in (None, repo_id) and (not said.os_families or store.os_family in said.os_families):
+            if _applies(store, lesson, repo_id):
                 applicable[lesson.lesson_id] = lesson
                 if len(applicable) == DEFAULT_CANDIDATE_CAP_LESSONS:
                     break
@@ -181,13 +199,8 @@ def _servable(store: LessonStorePort, record: ArtifactGetRecord) -> tuple[Lesson
             raise
         log_failure("lesson_not_readable")
         return None, "unavailable"
-    if lesson is None:
-        return None, "unavailable"
-    if lesson.state is LessonState.REVOKED:
-        return None, "revoked"
-    if (lesson.revision_epoch, lesson.revision) != (record.revision_epoch, record.revision):
-        return None, "changed"
-    return (lesson, "") if lesson.state is LessonState.ACTIVE else (None, "not_active")
+    reason = _refusal(store, lesson, record)
+    return (None, reason) if reason else (lesson, "")
 
 
 def render_offered(store: LessonStorePort, delivery_id: str) -> list[JsonValue]:
@@ -213,11 +226,10 @@ def add_found_lessons(
     store: LessonStorePort, skills: dict[str, JsonValue], *, owner_id: str, repo_id: str, query: str, limit: int
 ) -> dict[str, JsonValue]:
     """Skills first, then lessons. When both do not fit in ``limit``, skills keep at least half of it."""
-    with store.transaction() as tx:
-        found, _ = _select(
-            store, tx, owner_id=owner_id, repo_id=repo_id, query=query,
-            budget_tokens=DEFAULT_CONTEXT_BUDGET_TOKENS, limit=limit,
-        )
+    found, _ = _select(
+        store, store.reader(), owner_id=owner_id, repo_id=repo_id, query=query,
+        budget_tokens=DEFAULT_CONTEXT_BUDGET_TOKENS, limit=limit,
+    )
     raw = skills["items"]
     items = list(raw) if isinstance(raw, list) else []
     items = items[: max(limit - len(found), (limit + 1) // 2)]
@@ -238,7 +250,8 @@ def prepare_get_lesson(
     store: LessonStorePort | None, *, task_id: str, lesson_id: str, revision: int, revision_epoch: int | None,
     level: str, principal: Principal, scope: Scope, now: datetime,
 ) -> PreparedEffect:
-    """Record that this task reads the lesson. Whether the text may be shown is decided when the reply is built."""
+    """Record that this task reads the lesson. A lesson that may not be shown now is ``not_found`` and leaves no
+    record; the reply is still checked when it is built, also when the request is repeated later."""
     if store is None or store.serving_blocked():
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     result_id = new_id()
@@ -253,6 +266,8 @@ def prepare_get_lesson(
             level=level, owner_id=principal.owner_id, repo_id=scope.repo_id, checkout_id=scope.checkout_id,
             principal_id=principal.principal_id,
         )
+        if _refusal(store, lesson, record):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
         store.tx_record_handout(tx, record, now=now)
         _record_sources(store, tx, task_id, [lesson])
         ref = ObjectRef(
@@ -261,6 +276,18 @@ def prepare_get_lesson(
         return StoredResult(result_id=result_id, assignment_id=None, refs=(ref,))
 
     return PreparedEffect(blobs=(), apply=apply)
+
+
+def _resources(name: str, text: str) -> list[JsonValue]:
+    """The text in as many parts as the size limit of one reply string needs, cut between characters."""
+    raw, parts = text.encode(), list[bytes]()
+    while raw:
+        end = min(MAX_WIRE_TEXT_BYTES, len(raw))
+        while end < len(raw) and raw[end] & 0xC0 == 0x80:
+            end -= 1
+        parts.append(raw[:end])
+        raw = raw[end:]
+    return [encode_artifact_resource(name if n == 1 else f"{name}.{n}", part) for n, part in enumerate(parts, start=1)]
 
 
 def render_get_lesson(store: LessonStorePort, record: ArtifactGetRecord) -> dict[str, JsonValue]:
@@ -272,10 +299,10 @@ def render_get_lesson(store: LessonStorePort, record: ArtifactGetRecord) -> dict
     if lesson is None:
         return {**out, "status": "redacted", "reason": reason, "resources": []}
     if record.level == "L0":
-        resource = encode_artifact_resource("lesson_l0", str(_candidate(lesson).to_l0_wire_dict()["summary"]).encode())
+        resources = _resources("lesson_l0", str(_candidate(lesson).to_l0_wire_dict()["summary"]))
     else:  # L2 has nothing to add: evidence and origin stay in the repository they come from (Q12)
-        resource = encode_artifact_resource("LESSON.md", _whole(lesson).encode())
-    return {**out, "status": "ok", "resources": [resource]}
+        resources = _resources("LESSON.md", _whole(lesson))
+    return {**out, "status": "ok", "resources": resources}
 
 
 def describe_lesson_send(
