@@ -11,7 +11,12 @@ from superbrain.adapters.os.daemon_config import read_client_profile
 from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import codex_session_id, declared_session_id, hook_session_ref
+from superbrain.core.hook_session import (
+    codex_session_id,
+    declared_session_id,
+    declared_session_ref,
+    hook_session_ref,
+)
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.mcp.stdio import ArgumentAmender, run_stdio
@@ -45,7 +50,8 @@ def declare_codex_session(checkout: Path) -> ArgumentAmender:
 
     def amend(tool: str, arguments: dict[str, JsonValue], meta: JsonValue) -> dict[str, JsonValue]:
         raw = codex_session_id(meta) if tool == "submit_episode" else None
-        if raw is None:
+        chosen = arguments.get("session_id")
+        if raw is None or (isinstance(chosen, str) and declared_session_ref(chosen) is not None):
             return arguments
         return {**arguments, "session_id": declared_session_id(hook_session_ref("codex", checkout, raw))}
 

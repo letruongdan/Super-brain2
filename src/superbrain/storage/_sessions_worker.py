@@ -295,7 +295,7 @@ class SessionWorkerMixin:
             return None
         session = decode_session(tuple(srow))
         _advance_session_in_tx(db, session, event)
-        task_id = task_of_event(db, event.session_ref, repo_id, checkout_id, event.recorded_at)
+        task_id = task_of_event(db, session, event.recorded_at)
         if task_id is None:
             return None
         link_task_event(

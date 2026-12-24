@@ -10,6 +10,7 @@ import io
 import json
 import subprocess
 import sys
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +27,10 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
 from superbrain.mcp.stdio import ToolCaller, run_stdio
 from superbrain.storage._sessions_sources import task_of_event
+from superbrain.storage._sessions_sql import SESSION_SELECT_COLS, decode_session
+from superbrain.storage._skill_review_commit import SKILL_REVIEW_ACTOR
 from superbrain.storage.capture_events import KernelCaptureStore
+from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.outbox import OutboxSpool
 from superbrain.storage.sessions import capture_continuity_hooks
 from tests.integration.test_lesson_store import Rig, _rig
@@ -152,9 +156,10 @@ def test_work_before_the_first_submission_and_of_another_session_is_not_linked(t
         [(ref,)] = rig.rows("SELECT DISTINCT session_ref FROM session_task_events")
         assert host.linked(task) == 1
         with rig.rt.store.transaction() as txn:  # an old event that arrives after all of this
-            scope = (rig.scope.repo_id, str(rig.scope.checkout_id))
-            assert task_of_event(txn.db, ref, *scope, "2026-12-23T00:00:00Z") is None
-            assert task_of_event(txn.db, ref, *scope, "2026-12-24T00:00:00Z") == task
+            row = txn.db.execute(f"SELECT {SESSION_SELECT_COLS} FROM sessions WHERE session_ref = ?", (ref,)).fetchone()
+            session = decode_session(tuple(row))
+            assert task_of_event(txn.db, session, "2026-12-23T00:00:00Z") is None
+            assert task_of_event(txn.db, session, "2026-12-24T00:00:00Z") == task
 
 
 def test_each_event_goes_to_the_task_that_was_current_when_it_happened(trusted_tmp: Path) -> None:
@@ -169,6 +174,65 @@ def test_each_event_goes_to_the_task_that_was_current_when_it_happened(trusted_t
         for task, moment in ((first, during_first), (second, during_second)):
             [(recorded,)] = rig.rows(when, task)
             assert dt.datetime.fromisoformat(recorded) == dt.datetime.fromisoformat(moment)
+
+
+def test_work_after_a_newer_task_was_opened_waits_for_a_submission(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        first, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(first, "one")
+        host.work()
+        rig.clock.advance(dt.timedelta(seconds=1))
+        second = rig.task("two")
+        host.work()  # for the first task or the second one: nobody said which
+        assert host.deliver() == [first]
+        assert (host.linked(first), host.linked(second)) == (1, 0)
+        host.submit(first, "again")
+        host.work()
+        assert host.deliver() == [first]
+
+
+def test_what_the_skill_reviewer_writes_is_not_a_submission_of_the_session(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        first, second, host = rig.task("one"), rig.task("two"), Session(rig, trusted_tmp)
+        host.submit(first, "one")
+        host.submit(second, "two")
+        rig.clock.advance(dt.timedelta(hours=1))
+        with rig.rt.store.transaction() as txn:  # the row that _skill_review_commit writes for the reviewed task
+            columns = [str(row[1]) for row in txn.db.execute("PRAGMA table_info(episodes)")]
+            changed = {"episode_id": "'review-1'", "principal_id": "?", "created_at": "?"}
+            txn.db.execute(
+                f"INSERT INTO episodes ({', '.join(columns)}) "
+                f"SELECT {', '.join(changed.get(name, name) for name in columns)} FROM episodes WHERE task_id = ?",
+                (SKILL_REVIEW_ACTOR, utc_timestamp(rig.clock.now()), first),
+            )
+        host.work()
+        host.deliver()
+        assert (host.linked(first), host.linked(second)) == (1, 1)  # the first one: the call that submitted the second
+
+
+@pytest.mark.parametrize("deliver_first", [True, False])
+def test_the_task_does_not_depend_on_when_the_event_arrives(trusted_tmp: Path, deliver_first: bool) -> None:
+    """Another session finishes the task, and a third submission opens it again."""
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one", _handoff(rig, task))
+        host.work()
+        if deliver_first:
+            host.deliver()
+
+        def other(key: str, state: str) -> None:
+            rig.clock.advance(dt.timedelta(seconds=1))
+            extra: dict[str, JsonValue] = {**_handoff(rig, task, state=state), "takeover": {"acknowledge_active": True}}
+            assert rig.submit(task, key, session="another", extra=extra).get("ok") is True
+
+        other("two", "done")
+        host.work()
+        if deliver_first:
+            host.deliver()
+        other("three", "open")
+        if not deliver_first:
+            host.deliver()
+        assert host.linked(task) == 1  # the command before the task was finished, not the one after
 
 
 @pytest.mark.parametrize("state", ["done", "abandoned"])
@@ -238,14 +302,19 @@ def test_the_hook_process_prints_the_answer_and_nothing_else(trusted_tmp: Path) 
     checkout = trusted_tmp / "chk"
     checkout.mkdir()
     os_adapters().permissions.secure_directory(checkout)
+    command = [sys.executable, "-I", "-m", "superbrain.composition.hook_entry", "--outbox", str(trusted_tmp / "out"),
+               "--harness", "claude-code", "--checkout", str(checkout)]
+
+    calls = count(1)
+
+    def body(tool: str) -> bytes:
+        return json.dumps({"session_id": RAW, "cwd": str(checkout), "hook_event_name": "PreToolUse", "tool_name": tool,
+                           "tool_use_id": f"toolu_{next(calls)}", "tool_input": {"session_id": "x"}}).encode()
 
     def run(tool: str) -> bytes:
-        body = {"session_id": RAW, "cwd": str(checkout), "hook_event_name": "PreToolUse", "tool_name": tool,
-                "tool_use_id": "toolu_1", "tool_input": {"session_id": "x"}}
         done = subprocess.run(
-            [sys.executable, "-I", "-m", "superbrain.composition.hook_entry", "--outbox", str(trusted_tmp / "out"),
-             "--harness", "claude-code", "--checkout", str(checkout)],
-            input=json.dumps(body).encode(), capture_output=True, timeout=60, check=False,
+            command,
+            input=body(tool), capture_output=True, timeout=60, check=False,
         )
         assert done.returncode == 0
         return done.stdout
@@ -253,6 +322,16 @@ def test_the_hook_process_prints_the_answer_and_nothing_else(trusted_tmp: Path) 
     assert run("Bash") == b""
     answer = json.loads(run(SUBMIT))
     assert answer["hookSpecificOutput"]["updatedInput"]["session_id"].startswith("hook-session.")
+
+    # a host that no longer reads the answer: the hook still leaves quietly, and the event is kept
+    deaf = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert deaf.stdin is not None and deaf.stdout is not None and deaf.stderr is not None
+    deaf.stdout.close()
+    deaf.stdin.write(body(SUBMIT))
+    deaf.stdin.close()
+    assert (deaf.wait(60), deaf.stderr.read()) == (0, b"")
+    deaf.stderr.close()
+    assert len(OutboxSpool(trusted_tmp / "out", permissions=os_adapters().permissions).read_pending(limit=9)) == 3
 
 
 # --- Codex: the shim fills in the id, because a Codex hook could only do it by approving the call ---------------------
@@ -287,8 +366,9 @@ def _shim_call(checkout: Path, tool: str, args: dict[str, Any], meta: object) ->
     return received
 
 
-def test_shim_and_hook_agree_when_both_only_know_the_profile(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("other_spelling", [False, True])
+def test_shim_and_hook_agree_on_the_checkout_of_the_profile(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, other_spelling: bool
 ) -> None:
     checkout, os_ = trusted_tmp / "chk", os_adapters()
     checkout.mkdir()
@@ -306,11 +386,18 @@ def test_shim_and_hook_agree_when_both_only_know_the_profile(
     monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=io.BytesIO()))
     assert shim_entry.main(["--profile", str(profile)]) == 0
 
+    root = None
+    if other_spelling:  # one directory under two names, as Windows allows; here the check of that is stood in for
+        root = trusted_tmp / "CHK-other"
+        root.mkdir()
+        os_.permissions.secure_directory(root)
+        same = SimpleNamespace(checkout_path=checkout)
+        monkeypatch.setattr("superbrain.adapters.os.workspaces.physical_checkout", lambda _path: same)
     spool = OutboxSpool(trusted_tmp / "outbox", permissions=os_.permissions)
-    body = {"session_id": RAW, "cwd": str(checkout), "hook_event_name": "PreToolUse", "tool_name": "Bash",
-            "tool_use_id": "call_1", "tool_input": {"command": "ls"}}
+    body = {"session_id": RAW, "cwd": str(root or checkout), "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_use_id": "call_1", "tool_input": {"command": "ls"}}
     assert run_hook(json.dumps(body).encode(), outbox_dir=trusted_tmp / "outbox", default_harness_id="codex",
-                    profile_path=profile, cap_ns=20_000_000_000) == 0
+                    profile_path=profile, checkout_root=root, cap_ns=20_000_000_000) == 0
     [event] = spool.read_pending(limit=9)
     ref = json.loads(event.payload_json)["session_ref"]
     assert seen == [{"session_id": "hook-session." + ref.removeprefix("sha256:")}]
@@ -344,6 +431,11 @@ def test_a_codex_submission_has_the_same_session_as_the_codex_hooks(
 )
 def test_the_shim_leaves_every_other_call_as_it_was(trusted_tmp: Path, tool: str, meta: object) -> None:
     assert _shim_call(trusted_tmp, tool, {"session_id": "mine"}, meta) == {"session_id": "mine"}
+
+
+def test_the_shim_keeps_an_id_a_hook_already_filled_in(trusted_tmp: Path) -> None:
+    args = {"session_id": "hook-session." + "a" * 64}
+    assert _shim_call(trusted_tmp, "submit_episode", args, {"sessionId": RAW}) == args
 
 
 def test_an_id_the_agent_wrote_itself_is_still_hidden_behind_the_store_key(trusted_tmp: Path) -> None:

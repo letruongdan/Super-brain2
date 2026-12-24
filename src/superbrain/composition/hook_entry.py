@@ -355,8 +355,10 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
 
 def _print_answer(answer: bytes) -> None:
     try:
-        sys.stdout.buffer.write(answer + b"\n")
-        sys.stdout.buffer.flush()
+        # unbuffered: what a closed pipe refuses must not be left for the interpreter to flush at exit
+        fd, rest = sys.stdout.fileno(), memoryview(answer + b"\n")
+        while rest:
+            rest = rest[os.write(fd, rest):]
     except (AttributeError, OSError, ValueError):
         pass  # no stdout, or nobody reads it any more; the event is still worth keeping
 
