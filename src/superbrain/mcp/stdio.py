@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from superbrain.core.kernel import CallResult
 
 __all__ = [
+    "ArgumentAmender",
     "MCP_PROTOCOL_VERSION",
     "SERVER_NAME",
     "SERVER_VERSION",
@@ -55,6 +56,7 @@ def _known_tools() -> frozenset[str]:
     return _KNOWN_TOOLS
 
 ToolCaller: TypeAlias = Callable[[str, dict[str, JsonValue]], "CallResult"]
+ArgumentAmender: TypeAlias = Callable[[str, dict[str, JsonValue], JsonValue], dict[str, JsonValue]]
 _SessionState: TypeAlias = Literal["new", "waiting_initialized", "ready"]
 
 
@@ -120,6 +122,7 @@ def _execute_tool_call(
     request_id: JsonRpcId,
     params: dict[str, JsonValue] | None,
     call: ToolCaller,
+    amend: ArgumentAmender | None,
 ) -> bytes:
     if not isinstance(params, dict) or not set(params) <= {"name", "arguments", "_meta"}:
         return encode_jsonrpc_error(request_id, JSONRPC_INVALID_PARAMS)
@@ -131,6 +134,8 @@ def _execute_tool_call(
     from superbrain.core.wire import make_error_envelope, make_mcp_tool_result
 
     clean_args: dict[str, JsonValue] = dict(arguments)
+    if amend is not None:
+        clean_args = amend(tool_name, clean_args, params.get("_meta"))
     try:
         envelope = call(tool_name, clean_args)
     except BrainError as err:
@@ -153,6 +158,7 @@ def _dispatch_line(
     raw_line: bytes,
     state: _SessionState,
     call: ToolCaller,
+    amend: ArgumentAmender | None,
 ) -> tuple[_SessionState, bytes | None]:
     has_explicit_null_id = False
     has_empty_str_id = False
@@ -213,7 +219,7 @@ def _dispatch_line(
         return state, _encode_result(req_id, tools_payload)
 
     if method == "tools/call":
-        return state, _execute_tool_call(req_id, params, call)
+        return state, _execute_tool_call(req_id, params, call, amend)
 
     return state, encode_jsonrpc_error(req_id, JSONRPC_METHOD_NOT_FOUND)
 
@@ -226,8 +232,11 @@ def _read_chunk(stdin: BinaryIO, size: int) -> bytes:
     return stdin.read(size)
 
 
-def run_stdio(stdin: BinaryIO, stdout: BinaryIO, call: ToolCaller) -> int:
-    """Run a bounded MCP 2025-06-18 JSON-RPC session over ``stdin`` and ``stdout``."""
+def run_stdio(stdin: BinaryIO, stdout: BinaryIO, call: ToolCaller, amend: ArgumentAmender | None = None) -> int:
+    """Run a bounded MCP 2025-06-18 JSON-RPC session over ``stdin`` and ``stdout``.
+
+    ``amend`` may add what the host says about a call in ``_meta``, which the agent does not see, to its arguments.
+    """
     state: _SessionState = "new"
     buf = bytearray()
 
@@ -240,7 +249,7 @@ def run_stdio(stdin: BinaryIO, stdout: BinaryIO, call: ToolCaller) -> int:
                 return 0 if ok else 1
             raw_line = bytes(buf[:line_end])
             del buf[: nl_idx + 1]
-            state, response = _dispatch_line(raw_line, state, call)
+            state, response = _dispatch_line(raw_line, state, call, amend)
             if response is not None and not _write_frame(stdout, response):
                 return 1
             continue

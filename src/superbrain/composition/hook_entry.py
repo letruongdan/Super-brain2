@@ -95,8 +95,13 @@ def run_hook(
     profile_path: Path | None = None,
     producer_stream: str | None = None,
     sequence: int | None = None,
+    answer: Callable[[bytes], object] | None = None,
 ) -> int:
-    """Validate, privacy-filter, and durably enqueue a capture record; always returns ``0``."""
+    """Validate, privacy-filter, and durably enqueue a capture record; always returns ``0``.
+
+    ``answer`` gets what the host is to read on stdout, before the event is written: the call the host is about to make
+    must not depend on whether the event can be kept.
+    """
     start_ns = int(monotonic_ns())
     if type(cap_ns) is not int or cap_ns <= 0:
         _write_static_log(log_path, phase="hook", code=ErrorCode.INVALID_INPUT.value)
@@ -143,6 +148,8 @@ def run_hook(
                 raw_session_id=raw_session_id,
             )
             effective_raw_sid = prep.raw_session_id
+            if prep.answer is not None and answer is not None:
+                answer(prep.answer)
             slot_dedup_key = prep.dedup_key
             slot_event_id = prep.explicit_event_id
             if prep.skip_code == INVALID_EVENT_FIELDS:
@@ -321,6 +328,7 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
                 producer_stream=args.producer_stream,
                 sequence=args.sequence,
                 cap_ns=remaining_ns,
+                answer=_print_answer,
             )
         finally:
             done.set()
@@ -343,6 +351,16 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
     logged.wait(max(0.0, (hard_deadline_ns - _WATCHDOG_EXIT_MARGIN_NS - time.monotonic_ns()) / 1e9))
     _hard_exit(0)
     return 0
+
+
+def _print_answer(answer: bytes) -> None:
+    try:
+        # unbuffered: what a closed pipe refuses must not be left for the interpreter to flush at exit
+        fd, rest = sys.stdout.fileno(), memoryview(answer + b"\n")
+        while rest:
+            rest = rest[os.write(fd, rest):]
+    except (AttributeError, OSError, ValueError):
+        pass  # no stdout, or nobody reads it any more; the event is still worth keeping
 
 
 _WATCHDOG_EXIT_RESERVE_NS = 150_000_000

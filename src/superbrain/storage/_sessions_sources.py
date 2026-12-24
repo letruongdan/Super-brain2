@@ -19,6 +19,7 @@ from superbrain.ports.continuity import (
 from superbrain.storage._sessions_sql import parse_iso_utc, recompute_task_pending
 from superbrain.storage.cas import read_held_blob_or_none
 from superbrain.storage.errors import sqlite_error
+from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
@@ -195,13 +196,41 @@ def refresh_candidates(
     return tuple((str(r[0] or ""), str(r[1])) for r in rows)
 
 
-def bound_task_for_session(db: sqlite3.Connection, session_ref: str, repo_id: str, checkout_id: str) -> str | None:
-    """The task currently bound to ``session_ref`` in this checkout (the most recently updated one)."""
+def task_of_event(db: sqlite3.Connection, session: SessionRecord, recorded_at: str) -> str | None:
+    """The task the session had last submitted for when the event happened, if that still says what it worked on.
+
+    Only times are compared, never the order of arrival. The event stays unlinked when the task was finished by then,
+    when another session held it, or when a newer task had been opened in the checkout: nobody has said yet which of
+    the two the work is for. A session that never submitted may still be bound by a stored refresh state.
+    """
+    at = utc_timestamp(parse_iso_utc(recorded_at))
+    mine = (session.session_ref, session.principal_id, session.repo_id, session.checkout_id)
+    # the skill reviewer stores episodes under the reviewed session too, as a principal of its own
+    row = db.execute(
+        "SELECT task_id, created_at FROM episodes WHERE session_ref = ? AND principal_id = ? AND repo_id = ? "
+        "AND checkout_id = ? AND created_at <= ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (*mine, at),
+    ).fetchone()
+    if row is not None:
+        state = db.execute(
+            "SELECT task_state, holder_session_ref FROM handoff_revision_headers "
+            "WHERE task_id = ? AND recorded_at <= ? ORDER BY revision_epoch DESC, revision DESC LIMIT 1",
+            (row[0], at),
+        ).fetchone()
+        newer = db.execute(
+            "SELECT 1 FROM tasks WHERE repo_id = ? AND checkout_id = ? AND created_at > ? AND created_at <= ? LIMIT 1",
+            (session.repo_id, session.checkout_id, row[1], at),
+        ).fetchone()
+        finished = state is not None and state[0] in ("done", "abandoned")
+        taken = state is not None and state[1] not in (None, session.session_ref)
+        return None if finished or taken or newer is not None else str(row[0])
+    if db.execute("SELECT 1 FROM episodes WHERE session_ref = ? AND principal_id = ? LIMIT 1", mine[:2]).fetchone():
+        return None
     row = db.execute(
         "SELECT c.task_id FROM continuity_refresh_state c JOIN tasks t ON t.task_id = c.task_id "
         "WHERE c.session_ref = ? AND c.repo_id = ? AND c.checkout_id = ? "
         "ORDER BY t.updated_at DESC, c.task_id LIMIT 1",
-        (session_ref, repo_id, checkout_id),
+        (session.session_ref, session.repo_id, session.checkout_id),
     ).fetchone()
     return None if row is None else str(row[0])
 

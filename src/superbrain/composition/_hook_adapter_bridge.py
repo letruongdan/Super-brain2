@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from collections.abc import Callable, Mapping
@@ -22,6 +23,7 @@ from superbrain.adapters.harness._common import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.hook_session import declared_session_id, hook_session_ref
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import CaptureEventRecord, ProducerCaptureGap, require_iso_utc_timestamp
@@ -75,6 +77,7 @@ _ENVELOPE_OR_ROUTING_KEYS: frozenset[str] = frozenset(
 INVALID_EVENT_FIELDS = "invalid_event_fields"
 """``skip_code`` of an event the brain collects but cannot record, for example because it is too large."""
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_SUBMIT_TOOL = "mcp__super-brain__submit_episode"  # the server name the bootstrap writes to ``.mcp.json``
 _EDIT_PATHS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
 
 
@@ -100,6 +103,25 @@ def _call_facts(
     return {}
 
 
+def _session_answer(
+    parsed: Mapping[str, Any], event_name: str | None, *, harness_id: str, session_ref: str
+) -> bytes | None:
+    """What the hook prints so that Claude Code submits an episode under the session the hooks record.
+
+    Only ``session_id`` changes, and no permission decision is given, so the user is asked as before. Codex accepts a
+    changed input only together with an approval of the call; there the MCP shim fills the id in.
+    """
+    tool_input = parsed.get("tool_input")
+    if (
+        harness_id != "claude-code" or event_name != "PreToolUse" or parsed.get("tool_name") != _SUBMIT_TOOL
+        or not isinstance(tool_input, Mapping)
+    ):
+        return None
+    updated = {**tool_input, "session_id": declared_session_id(session_ref)}
+    answer = {"hookSpecificOutput": {"hookEventName": event_name, "updatedInput": updated}}
+    return json.dumps(answer).encode("ascii")
+
+
 @dataclass(frozen=True)
 class PreparedNativeHook:
     """Validated host hook plan ready to materialize inside ``OutboxSpool.enqueue_hook_event`` or direct return."""
@@ -112,6 +134,8 @@ class PreparedNativeHook:
     fallback_recorded_at: str
     skip_code: str | None
     build_record: Callable[[int, str, str], CaptureEventRecord | ProducerCaptureGap] | None
+    answer: bytes | None = None
+    """What the host is to read on stdout, whether or not the event itself can be kept."""
 
 
 def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None) -> str | None:
@@ -241,6 +265,7 @@ def prepare_native_hook(
     repo_id = "unknown"
     checkout_id = "unknown"
     resolved_checkout = checkout_root
+    session_checkout: Path | None = None  # the profile's own spelling, which is all the MCP shim knows
     if profile_path is not None:
         from superbrain.adapters.os.daemon_config import read_client_profile
 
@@ -249,6 +274,7 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         repo_id = profile.workspace.expected_workspace_id
         checkout_id = profile.workspace.expected_checkout_id
+        session_checkout = profile.workspace.checkout_path
         if resolved_checkout is None:
             resolved_checkout = profile.workspace.checkout_path
         else:
@@ -270,7 +296,7 @@ def prepare_native_hook(
 
     eff_raw_sid = _extract_raw_session_id(parsed, raw_session_id)
     sid_token = eff_raw_sid if eff_raw_sid is not None else "anonymous"
-    session_ref = digest_bytes(f"hook-session:{harness_id}:{resolved_checkout}:{sid_token}".encode())
+    session_ref = hook_session_ref(harness_id, session_checkout or resolved_checkout, sid_token)
 
     raw_stream = parsed.get("producer_stream")
     if isinstance(producer_stream, str) and producer_stream:
@@ -335,6 +361,9 @@ def prepare_native_hook(
         explicit_event_id=explicit_ev_id,
     )
 
+    answer = None
+    if eff_raw_sid is not None:
+        answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
     facts: dict[str, JsonValue] = {}
     if harness_id == "claude-code" and eff_raw_sid is not None:
         facts = _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
@@ -373,6 +402,7 @@ def prepare_native_hook(
             recorded_at_default,
             probe_res.reason or probe_res.status.value,
             None,
+            answer,
         )
 
     return PreparedNativeHook(
@@ -384,6 +414,7 @@ def prepare_native_hook(
         fallback_recorded_at=recorded_at_default,
         skip_code=None,
         build_record=_build,
+        answer=answer,
     )
 
 

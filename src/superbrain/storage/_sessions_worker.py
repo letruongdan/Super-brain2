@@ -26,13 +26,13 @@ from superbrain.ports.continuity import (
 from superbrain.storage._handoff_schema import record_v8_revision_header_in_tx
 from superbrain.storage._sessions_sources import (
     _advance_session_in_tx,
-    bound_task_for_session,
     close_refresh_batch,
     legacy_sweep_rows,
     link_task_event,
     live_event_record,
     refresh_candidates,
     resolve_refresh_sources,
+    task_of_event,
 )
 from superbrain.storage._sessions_sql import (
     SESSION_SELECT_COLS,
@@ -295,7 +295,7 @@ class SessionWorkerMixin:
             return None
         session = decode_session(tuple(srow))
         _advance_session_in_tx(db, session, event)
-        task_id = bound_task_for_session(db, event.session_ref, repo_id, checkout_id)
+        task_id = task_of_event(db, session, event.recorded_at)
         if task_id is None:
             return None
         link_task_event(
