@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798096494.8618855,
-    "seen": 1798096924.052129,
-    "ast_hash": "6b4b34d6dce4e1544eb3e532d6f0429d",
+    "mtime": 1798098667.4732354,
+    "seen": 1798099092.1997566,
+    "ast_hash": "18b59c4201e21028f55ead95778987a1",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798096880.1231701,
-    "seen": 1798096924.0530486,
-    "ast_hash": "fc09bdcd62a000376be0e0851283cb78",
+    "mtime": 1798099042.5653462,
+    "seen": 1798099092.2009134,
+    "ast_hash": "e5bed23bc441ac6c19d9d54834b7fcc7",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -6042,9 +6042,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-connect-hosts-note.md": {
-    "mtime": 1798098610.9781451,
-    "seen": 1798098665.695607,
-    "ast_hash": "4cf7135dd1214545301d52a2f53a042f",
+    "mtime": 1798099042.5644834,
+    "seen": 1798099092.2011685,
+    "ast_hash": "e4267ada1bd4634326389b0a15fbd911",
     "semantic_hash": ""
   },
   "docs/runbooks/install.md": {

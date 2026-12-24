@@ -171,7 +171,7 @@ Sau lượt này chỉ sửa tài liệu, không sửa code: `Test-Path -Literal
 - Mọi nội dung mà ca wheel lưu lại (48 file: cấu hình hai công cụ, hook, luật, đề nghị, nhật ký apply), thay bằng đường dẫn Windows ngẫu nhiên: 16.272 lượt quét, không báo nhầm.
 - File log của `doctor` đi cùng hàm, nên cũng được sửa.
 
-**Điều yếu đi.** Khóa có dạng đúng như mã nguồn (tên nối bằng dấu chấm, không có tên biến bí mật đứng trước) nằm cạnh một đường dẫn lạ trước đây có thể bị báo, nay không. Không có đường dẫn lạ thì trước đây cũng không báo.
+**Điều yếu đi.** Mật khẩu có dạng giống mã nguồn (nhiều từ nối bằng dấu câu) trước đây bị báo khi lượt đầu giữ lại thứ khác trong cùng nội dung, nay không. Ví dụ `C:\Users\Alice\passwords.txt Zebra!Coffee!Mountain!Blue!5742`: chữ `passwords` chỉ có trong đường dẫn, nên mất khi đường dẫn bị che. Luật chặt cho chữ sắp in ra vẫn bắt được.
 
 | Lens | Kết quả |
 |---|---|
@@ -181,6 +181,13 @@ Sau lượt này chỉ sửa tài liệu, không sửa code: `Test-Path -Literal
 | 6 | not applicable: không đụng quyền hay danh tính |
 | 7. Không rõ | holds: bộ lọc lỗi thì vẫn báo `privacy_filter_rejected` |
 | 8. Dữ liệu gửi đi | holds: chữ in ra vẫn qua luật chặt |
-| 9. Bên ngoài daemon | fixed here: kết quả không còn tùy đường dẫn cài đặt |
+| 9. Bên ngoài daemon | fixed here cho `.codex/config.toml`. Đường dẫn có dấu cách, `'` hoặc `@` vẫn làm hook bị báo nhầm, có từ trước: F68 |
 | 10. Bằng chứng | fixed here: một ca với 100 đường dẫn ngẫu nhiên, hỏng trước khi sửa; cùng ca đó khóa thật vẫn bị báo |
 | 11. Tài liệu | holds: đặc tả không nêu cách chia hai lượt |
+
+## Lượt duyệt 5
+
+Codex duyệt `b10ba169`: REJECT, 1 lỗi vừa, 1 lỗi thấp. Báo nhầm ở `.codex/config.toml` đã hết: 300 cấu hình với đường dẫn Windows ngẫu nhiên bị báo ở bản cũ, không bị báo ở bản mới; ca wheel từng đỏ nay đạt trên máy Windows của chủ.
+
+- **R5-1.** Đường dẫn có dấu cách, `'` hoặc `@` làm `.codex/hooks.json` và `.claude/settings.local.json` bị báo nhầm. Có từ trước, kết quả ở bản cũ và bản mới như nhau, và không xảy ra với đường dẫn trên máy của chủ. Đã quá mốc dừng nên không sửa trong PR này, ghi F68, chờ chủ dự án chấp nhận.
+- **R5-2.** Mục "Điều yếu đi" nói hẹp hơn thực tế; đã viết lại.
