@@ -26,7 +26,7 @@ from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import PolicyView
 from superbrain.storage._proposal_schema import ProposalProjectionHandler
 from superbrain.storage.backup import verify_backup
-from superbrain.storage.cas import HolderProjection, file_digest
+from superbrain.storage.cas import HolderProjection, blob_path, check_blob_location, file_digest
 from superbrain.storage.jobs import JobsProjection, ProviderInvocationProjection
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.layout import DataRoot
@@ -238,6 +238,28 @@ def _check_sqlite_integrity(
             opened.close()
 
 
+def _damaged_lessons(
+    cas_dir: Path, os_: OsAdapters, lessons: list[tuple[str, str, str]], room: int, errors: list[str]
+) -> tuple[tuple[str, ...], int]:
+    """The lessons whose text is missing or changed, and how many were not checked: unreadable now, or out of room."""
+    damaged, unchecked = list[str](), 0
+    for lesson_id, digest, _state in lessons:
+        if room <= 0:
+            unchecked += 1
+            continue
+        try:
+            check_blob_location(path := blob_path(cas_dir, digest), os_)
+            if file_digest(path) == digest:
+                room -= os.path.getsize(path)
+            else:
+                damaged.append(lesson_id)
+        except (BrainError, OSError) as exc:
+            unchecked += 1
+            if unchecked <= MAX_LIST_FINDINGS_PER_GROUP:
+                errors.append(f"lesson text read error {lesson_id}: {describe_exception(exc)}")
+    return tuple(damaged), unchecked
+
+
 def _sample_cas_blobs(
     cas_items: list[tuple[str, Path, int]],
     limits: DoctorScanLimits,
@@ -427,6 +449,8 @@ def probe_storage_and_retention(
     ledger_detail = "skipped (schema unreadable)"
     last_gc_at: str | None = None
     lessons_by_state: Counter[str] | None = None
+    damaged_lessons: tuple[str, ...] = ()
+    unchecked_lessons = 0
     expired_due = 0
     if store_readable and os.path.exists(root.store_db):
         opened_sdb: sqlite3.Connection | None = None
@@ -443,13 +467,16 @@ def probe_storage_and_retention(
                     if exp is not None and str(exp) <= now_iso:
                         expired_due += 1
             if policy_readable and table_exists(sdb, "lessons"):
-                lessons_by_state = Counter(
-                    str(state)
+                open_lessons = [
+                    (str(lesson_id), str(body), str(state))
                     for lesson_id, body, state in sdb.execute("SELECT lesson_id, body_digest, state FROM lessons")
-                    if lesson_id not in closed_lessons
-                    and ("lesson", lesson_id) in held_holders_set
+                    if lesson_id not in closed_lessons and ("lesson", lesson_id) in held_holders_set
                     and ("lesson", lesson_id) not in tombstone_set
                     and body not in quarantine_set
+                ]
+                lessons_by_state = Counter(state for _id, _body, state in open_lessons)
+                damaged_lessons, unchecked_lessons = _damaged_lessons(
+                    root.cas_dir, os_, open_lessons, limits.max_cas_sample_bytes if cas_safe else 0, errors
                 )
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}
@@ -548,6 +575,8 @@ def probe_storage_and_retention(
         ledger_projection_detail=ledger_detail,
         unapplied_policy_intents=unapplied_count,
         lessons_by_state=lessons_by_state,
+        damaged_lessons=damaged_lessons,
+        unchecked_lessons=unchecked_lessons,
         disk_free_bytes=disk_free,
         disk_warn_free_bytes=limits.disk_warn_free_bytes,
         disk_fail_free_bytes=limits.disk_fail_free_bytes,

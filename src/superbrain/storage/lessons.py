@@ -15,11 +15,13 @@ from datetime import datetime
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.lesson_store import (
     CapturedStretch,
     LessonDecisionStorePort,
     LessonStorePort,
+    OwnedLessons,
     StoredLesson,
 )
 from superbrain.ports.lessons import (
@@ -49,6 +51,7 @@ from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
+_FINISHED_REVOCATION = "revoked_in_policy_store"
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
     " evidence_json, merged_from_json, replaced_by_json"
@@ -57,6 +60,11 @@ _COLUMNS = (
 
 def _corrupt(lesson_id: str) -> BrainError:
     return BrainError(ErrorCode.INTEGRITY_FAILURE, f"stored lesson {lesson_id} is not consistent")
+
+
+class _TextLost(BrainError):
+    """The lesson holds this text, but its file is missing or changed. The other columns are not checked then. A wrong
+    row whose text is there is damage to the database, and stops the command."""
 
 
 def _ref_list(ref: LessonRef) -> list[str | int]:
@@ -99,7 +107,7 @@ def _replaced_json(lesson: Lesson) -> str | None:
     return None if lesson.replaced_by is None else json.dumps(_ref_list(lesson.replaced_by))
 
 
-def _append_step(txn: Txn, step: LessonStep, body_digest: str) -> None:
+def _append_step(txn: Txn, step: LessonStep, *refs: str) -> None:
     meta: dict[str, JsonValue] = {
         "lesson_id": step.subject.lesson_id,
         "revision_epoch": step.subject.revision_epoch,
@@ -112,7 +120,7 @@ def _append_step(txn: Txn, step: LessonStep, body_digest: str) -> None:
     }
     if step.actor is LessonActor.OWNER:
         meta["approval_id"] = step.evidence_ids[0]
-    txn.append("lesson.step", actor="system:kernel", owner_id=None, meta=meta, refs=(body_digest,))
+    txn.append("lesson.step", actor="system:kernel", owner_id=None, meta=meta, refs=refs)
 
 
 def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
@@ -187,9 +195,53 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             raise invalid_lesson("a merge keeps the text and the state")
         self._replace(txn_of(tx), before, merged, now)
 
-    def tx_owned(self, tx: object, owner_id: str) -> tuple[Lesson, ...]:
-        found = self._select_all(txn_of(tx), "owner_id = ?", (owner_id,))
-        return tuple(item.lesson for item in found if item.lesson is not None)
+    def tx_owned(self, tx: object, owner_id: str) -> OwnedLessons:
+        txn, readable, damaged = txn_of(tx), [], []
+        for row in self._rows(txn, "owner_id = ?", (owner_id,)):
+            try:
+                lesson = self._decode(txn, row).lesson
+            except _TextLost:
+                if not self._policy.is_lesson_revoked(row[0]):
+                    damaged.append(str(row[0]))
+                continue
+            if lesson is not None:
+                readable.append(lesson)
+        return OwnedLessons(tuple(readable), tuple(damaged))
+
+    def finish_revocations(self, now: datetime) -> None:
+        """Mark every lesson revoked that only the policy store lists as revoked: the process died between the two
+        stores, or this store was restored to an earlier time. Without it, a later loss of the policy store would
+        bring the lesson back. Lost text is no obstacle. This is repair work at every start: whatever goes wrong is
+        logged and left for the next start, because the lesson is read as revoked all the same."""
+        try:
+            revoked = self._policy.lesson_revocation_keys()
+        except Exception:  # noqa: BLE001 - logged; the store must open
+            log_failure("lesson_revocations_not_read")
+            return
+        for lesson_id, text_key in revoked:
+            try:
+                with self._store.transaction() as txn:
+                    self._finish_revocation(txn, lesson_id, text_key, now)
+            except Exception:  # noqa: BLE001 - logged; the store must open
+                log_failure("lesson_revocation_not_finished")
+
+    def _finish_revocation(self, txn: Txn, lesson_id: str, text_key: str, now: datetime) -> None:
+        row = txn.db.execute(
+            "SELECT state, revision_epoch, revision, digest FROM lessons WHERE lesson_id = ? AND state != ?",
+            (lesson_id, LessonState.REVOKED.value),
+        ).fetchone()
+        if row is None:
+            return
+        step = LessonStep(
+            LessonRef(lesson_id, *row[1:]), LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY,
+            _FINISHED_REVOCATION, (),
+        )
+        self._write(
+            txn,
+            "UPDATE lessons SET state = ?, replaced_by_json = NULL, text_key = ?, updated_at = ? WHERE lesson_id = ?",
+            (LessonState.REVOKED.value, text_key, utc_timestamp(now), lesson_id),
+        )
+        _append_step(txn, step)
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
         after, txn = change.lesson, txn_of(tx)
@@ -235,19 +287,17 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             raise sqlite_error("cannot write the lesson", exc) from exc
 
     def _select(self, txn: Txn, where: str, params: tuple[object, ...]) -> StoredLesson | None:
-        return next(iter(self._select_all(txn, where, params, limit=1)), None)
+        return next((self._decode(txn, row) for row in self._rows(txn, where, params, limit=1)), None)
 
-    def _select_all(
-        self, txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1
-    ) -> tuple[StoredLesson, ...]:
+    @staticmethod
+    def _rows(txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1) -> list[tuple[Any, ...]]:
         try:
-            rows = txn.db.execute(
+            return txn.db.execute(
                 f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT ?",
                 (*params, limit),
             ).fetchall()
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read the lessons", exc) from exc
-        return tuple(self._decode(txn, row) for row in rows)
 
     def _decode(self, txn: Txn, row: tuple[Any, ...]) -> StoredLesson:
         (
@@ -258,14 +308,17 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
             if raw is None:
-                # Lesson text never expires, so only an erasure releases it. This store remembers the release when the
-                # policy store alone is restored to a time before the erasure.
+                # Lesson text never expires, and an erasure releases all of it. This store remembers the release when
+                # the policy store alone is restored to a time before the erasure.
+                held = held_digests(txn.db, _HOLDER_KIND, lesson_id)
                 if (
-                    self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
+                    not held
+                    or self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
                     or self._policy.is_quarantined(body_digest)
-                    or body_digest not in held_digests(txn.db, _HOLDER_KIND, lesson_id)
                 ):
                     return StoredLesson(ref, None)
+                if body_digest in held:
+                    raise _TextLost(ErrorCode.INTEGRITY_FAILURE, f"the text of lesson {lesson_id} is lost")
                 raise _corrupt(str(lesson_id))
             body = json.loads(raw)
             lesson = Lesson(

@@ -42,7 +42,7 @@ from superbrain.domain.lessons.lifecycle import (
 )
 from superbrain.domain.lessons.observed_fixes import ObservedFix, find_observed_fixes
 from superbrain.ports.clock import Clock
-from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonPolicyPort, LessonRevocation
+from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonPolicyPort, LessonRevocation, OwnedLessons
 from superbrain.ports.lessons import (
     AgentReport,
     Lesson,
@@ -157,30 +157,34 @@ class LessonDecisions:
     # --- looking -----------------------------------------------------------------------------------------------------
 
     def list_lessons(self, owner_id: str, state: JsonValue = None, after: str | None = None) -> dict[str, JsonValue]:
-        """Newest first, continuing behind the lesson ``after``. ``total`` counts every match."""
+        """Newest first, continuing behind the lesson ``after``. ``total`` counts every match. A lesson whose
+        text is lost is named whatever ``state`` asks for."""
         try:
             wanted = None if state is None else LessonState(state)  # type: ignore[arg-type]
         except ValueError as err:
             raise invalid_lesson() from err
         with self._store.transaction() as tx:
-            lessons = self._store.tx_owned(tx, owner_id)
+            owned = self._store.tx_owned(tx, owner_id)
+        lessons = owned.readable
         found = [item for item in reversed(lessons) if wanted is None or item.state is wanted]
         rest = found
         if after is not None:
-            behind = lessons[: lessons.index(_find(lessons, after))]
+            behind = lessons[: lessons.index(_find(owned, after))]
             rest = [item for item in reversed(behind) if wanted is None or item.state is wanted]
-        return {"total": len(found), "lessons": [_summary(item) for item in rest[:MAX_LISTED_LESSONS]]}
+        return {
+            "total": len(found), "lessons": [_summary(item) for item in rest[:MAX_LISTED_LESSONS]], **_damaged(owned)
+        }
 
     def show_lesson(self, owner_id: str, lesson_id: str) -> dict[str, JsonValue]:
         with self._store.transaction() as tx:
-            lessons = self._store.tx_owned(tx, owner_id)
-        lesson = _find(lessons, lesson_id)
+            owned = self._store.tx_owned(tx, owner_id)
+        lesson = _find(owned, lesson_id)
         waits_for: tuple[LessonRef, ...] = ()
         if lesson.state is _S.PENDING_CONFLICT_CHECK:
-            waits_for = review(lesson, lessons, self._revoked(lesson)).waiting_on
+            waits_for = review(lesson, owned.readable, self._revoked(lesson)).waiting_on
         return {
             "lesson": _full(lesson), "observed_fixes": self._observed_fixes(lesson),
-            **_related(lesson, waits_for, lessons),
+            **_related(lesson, waits_for, owned.readable), **_damaged(owned),
         }
 
     def show(self, owner_id: str, proposal_id: str) -> dict[str, JsonValue]:
@@ -227,8 +231,8 @@ class LessonDecisions:
             _check_message(message, owner_id, proposal_id, draft, lessons)
             self._store.stage_body(draft.after)
         with self._store.transaction() as tx:
-            lessons = self._store.tx_owned(tx, owner_id)
-            plan_for = self._planner(tx, request, lessons)
+            owned = self._store.tx_owned(tx, owner_id)
+            lessons, plan_for = owned.readable, self._planner(tx, request, owned)
             draft = plan_for(_UNSIGNED)
             _check_message(message, owner_id, proposal_id, draft, lessons)
             revocation = None
@@ -271,17 +275,17 @@ class LessonDecisions:
 
     def _preview(self, owner_id: str, request: _Request) -> tuple[_Plan, tuple[Lesson, ...]]:
         with self._store.transaction() as tx:
-            lessons = self._store.tx_owned(tx, owner_id)
-            return self._planner(tx, request, lessons)(_UNSIGNED), lessons
+            owned = self._store.tx_owned(tx, owner_id)
+            return self._planner(tx, request, owned)(_UNSIGNED), owned.readable
 
-    def _planner(self, tx: object, request: _Request, lessons: tuple[Lesson, ...]) -> Callable[[str], _Plan]:
+    def _planner(self, tx: object, request: _Request, owned: OwnedLessons) -> Callable[[str], _Plan]:
         """A pure function of the approval ID. The revoked claims are read here, before a revocation is recorded."""
-        lesson = _find(lessons, request.lesson_id)
+        lesson, lessons = _find(owned, request.lesson_id), owned.readable
         revoked = self._revoked(lesson)
         epoch = self._store.current_restore_epoch()
 
         def plan(approval_id: str) -> _Plan:
-            approval, change = _decide(request, lesson, lessons, revoked, epoch, approval_id)
+            approval, change = _decide(request, lesson, owned, revoked, epoch, approval_id)
             if change.lesson.state is not _S.PENDING_CONFLICT_CHECK:
                 if len(_shown(change.lesson, approval.others, lessons)) < len(approval.others):
                     raise invalid_lesson("this decision is about more lessons than can be shown")
@@ -294,21 +298,30 @@ class LessonDecisions:
                 change = LessonChange(result.change.lesson, (*change.steps, *result.change.steps))
             return _Plan(approval, lesson, change.lesson, change, result.waiting_on)
 
-        return plan
+        def checked(approval_id: str) -> _Plan:
+            made = plan(approval_id)
+            if made.after.state is _S.ACTIVE and owned.damaged:
+                # It was not compared with those, and nothing would look again once they are repaired.
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a damaged lesson could not be compared with this one")
+            return made
+
+        return checked
 
 
-def _find(lessons: Sequence[Lesson], lesson_id: str) -> Lesson:
-    for item in lessons:
+def _find(owned: OwnedLessons, lesson_id: str) -> Lesson:
+    for item in owned.readable:
         if item.lesson_id == lesson_id:
             return item
+    if lesson_id in owned.damaged:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "this lesson is damaged")
     raise BrainError(ErrorCode.NOT_FOUND, "not found")
 
 
 def _decide(
-    request: _Request, lesson: Lesson, lessons: tuple[Lesson, ...], revoked: tuple[LessonRef, ...], epoch: int,
+    request: _Request, lesson: Lesson, owned: OwnedLessons, revoked: tuple[LessonRef, ...], epoch: int,
     approval_id: str,
 ) -> tuple[OwnerApproval, LessonChange]:
-    decision = request.decision
+    decision, lessons = request.decision, owned.readable
 
     def approve(others: tuple[LessonRef, ...] = (), subject: LessonRef = lesson.ref) -> OwnerApproval:
         return OwnerApproval(approval_id, decision, subject, others)
@@ -327,7 +340,7 @@ def _decide(
     if decision is _D.NOT_CONFLICTING:
         approval = approve(review(lesson, lessons, revoked).waiting_on)
         return approval, clear_overlap(lesson, approval, lessons, revoked)
-    named = tuple(_find(lessons, other) for other in request.others)
+    named = tuple(_find(owned, other) for other in request.others)
     approval = approve(tuple(item.ref for item in named))
     if decision is _D.CONFLICTING:
         return approval, declare_conflict(lesson, approval, lessons)
@@ -416,6 +429,11 @@ def _full(lesson: Lesson) -> dict[str, JsonValue]:
         "replaced_by": None if lesson.replaced_by is None else lesson.replaced_by.lesson_id,
         "decisions": [item.value for item in _DECISIONS.get(lesson.state, ())],
     }
+
+
+def _damaged(owned: OwnedLessons) -> dict[str, JsonValue]:
+    """While there are any, no lesson becomes active."""
+    return {"damaged": list(owned.damaged[:MAX_LISTED_LESSONS]), "damaged_total": len(owned.damaged)}
 
 
 def _related(lesson: Lesson, refs: Sequence[LessonRef], lessons: Sequence[Lesson]) -> dict[str, JsonValue]:

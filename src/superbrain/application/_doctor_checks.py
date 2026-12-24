@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
@@ -12,6 +11,7 @@ from superbrain.ports.doctor import (
     MAX_REPORT_CHECKS,
     MAX_REPORT_STRING_LEN,
     DoctorSnapshot,
+    DoctorStorageStats,
     PrivacyScannerPort,
 )
 
@@ -359,15 +359,25 @@ def check_permissions_privacy_retention(
         )
 
 
-def _check_lessons(counts: Mapping[str, int] | None, b: CheckBuilder) -> None:
-    """Lessons that go no further until the owner decides (spec 13)."""
-    if counts is None:
+def _check_lessons(stats: DoctorStorageStats | None, b: CheckBuilder) -> None:
+    """Lessons that go no further until the owner decides (spec 13), and lessons that cannot be read back."""
+    counts = None if stats is None else stats.lessons_by_state
+    if stats is None or counts is None:
         b.add("lessons", "lessons.status", "WARN", reason="schema_unreadable", detail="lessons could not be counted")
         return
     waiting = counts.get("pending_conflict_check", 0) + counts.get("conflicted", 0)
     names = ("pending_conflict_check", "conflicted", "candidate", "active")
     detail = ", ".join(f"{counts.get(name, 0)} {name}" for name in names)
-    if waiting:
+    if stats.unchecked_lessons:
+        detail += f", {stats.unchecked_lessons} not checked for damage"
+    if stats.damaged_lessons:
+        named = ", ".join(stats.damaged_lessons[:MAX_LIST_FINDINGS_PER_GROUP])
+        b.add(
+            "lessons", "lessons.status", "FAIL", reason="lessons_damaged",
+            detail=f"{detail}, {len(stats.damaged_lessons)} damaged: {named}",
+            remediation="Use `brain restore` with a store backup that has them. Until then no lesson can be activated.",
+        )
+    elif waiting:
         b.add(
             "lessons", "lessons.status", "WARN", reason="lessons_waiting", detail=detail,
             remediation="Run `brain lesson list --state pending_conflict_check` (or `conflicted`) and decide.",
@@ -490,5 +500,5 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
         )
 
     b.add("index", "index.status", "PASS", reason="deferred_sp_scope", detail="semantic index probes deferred to SP3")
-    _check_lessons(None if snap.storage_stats is None else snap.storage_stats.lessons_by_state, b)
+    _check_lessons(snap.storage_stats, b)
     b.add("skill", "skill.status", "PASS", reason="deferred_sp_scope", detail="skill probes deferred to SP4")

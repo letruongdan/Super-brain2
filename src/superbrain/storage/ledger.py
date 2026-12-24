@@ -76,6 +76,13 @@ def utc_timestamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def canonical_time_sql(column: str) -> str:
+    """The TIMESTAMP in ``column`` with six digits, as ``utc_timestamp`` writes it. Times a host sent keep the zero to
+    six digits it used, and those only compare and sort correctly as text after this."""
+    fraction = f"substr(replace(substr({column}, 21), 'Z', '') || '000000', 1, 6)"
+    return f"(substr({column}, 1, 19) || '.' || {fraction} || 'Z')"
+
+
 def cas_hold_meta(
     digest: str, holder_kind: str, holder_id: str, retention: RetentionClass, expires_at: datetime | None
 ) -> dict[str, JsonValue]:

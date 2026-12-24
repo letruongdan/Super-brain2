@@ -39,11 +39,15 @@ class Host:
 
     def __init__(self, desk: Desk, base: Path) -> None:
         self.desk, self.checkout, self.outbox, self.calls = desk, base / "chk", base / "outbox", 0
+        self.step, self.shortest_time = dt.timedelta(seconds=1), False
 
     def send(self, name: str, tool: str, call: str, body: dict[str, Any], session: str = "session-one") -> None:
-        self.desk.clock.advance(dt.timedelta(seconds=1))
+        self.desk.clock.advance(self.step)
+        at = self.desk.clock.now().isoformat()
+        if self.shortest_time:  # as a host may write it: no more digits than needed
+            at = at.removesuffix("+00:00").rstrip("0").rstrip(".") + "Z" if "." in at else at.replace("+00:00", "Z")
         payload = {"session_id": session, "cwd": str(self.checkout), "hook_event_name": name, "tool_name": tool,
-                   "tool_use_id": call, "timestamp": self.desk.clock.now().isoformat(), **body}
+                   "tool_use_id": call, "timestamp": at, **body}
         assert run_hook(json.dumps(payload).encode(), outbox_dir=self.outbox, default_harness_id="claude-code",
                         checkout_root=self.checkout, producer_stream="hook-one", cap_ns=20_000_000_000,
                         spool_factory=lambda _d: self.spool()) == 0
@@ -51,17 +55,17 @@ class Host:
     def spool(self) -> OutboxSpool:
         return OutboxSpool(self.outbox, permissions=os_adapters().permissions)
 
-    def command(self, result: dict[str, Any], command: str = COMMAND) -> None:
+    def command(self, result: dict[str, Any], command: str = COMMAND, session: str = "session-one") -> None:
         self.calls += 1
         body = {"tool_name": "Bash", "tool_input": {"command": command, "description": "check"}}
-        self.send("PreToolUse", "Bash", f"toolu_{self.calls}", body)
+        self.send("PreToolUse", "Bash", f"toolu_{self.calls}", body, session)
         name, more = ("PostToolUseFailure", result) if "error" in result else ("PostToolUse", {"tool_response": result})
-        self.send(name, "Bash", f"toolu_{self.calls}", {**body, **more})
+        self.send(name, "Bash", f"toolu_{self.calls}", {**body, **more}, session)
 
-    def edit(self, path: str = "calc.py") -> None:
+    def edit(self, path: str = "calc.py", session: str = "session-one") -> None:
         self.calls += 1
         body = {"tool_input": {"file_path": str(self.checkout / path)}}
-        self.send("PostToolUse", "Edit", f"toolu_{self.calls}", body)
+        self.send("PostToolUse", "Edit", f"toolu_{self.calls}", body, session)
 
     def fix(self, command: str = COMMAND) -> None:
         self.command(RED, command)
@@ -159,6 +163,83 @@ def test_only_what_happened_while_the_lesson_was_worked_on_counts(trusted_tmp: P
         host.fix("after the lesson")
         host.deliver()
         assert [fix["command"] for fix in _seen(desk, lesson_id)["newest"]] == [COMMAND]
+
+
+def test_the_newest_calls_are_read_whatever_the_precision_of_their_time(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When there are more than are read, ``...05Z`` is older than ``...05.25Z``."""
+    monkeypatch.setattr(_lesson_work, "MAX_CALLS", 5)
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        task = desk.task("one")
+        _whole_second(desk)
+        host.shortest_time = True
+        host.edit("older.py")
+        host.step = dt.timedelta(milliseconds=150)
+        host.fix()
+        desk.clock.advance(dt.timedelta(seconds=1))
+        lesson_id = desk.lesson_id(task, "one", lesson=LESSON)
+        host.deliver()
+        assert _seen(desk, lesson_id)["total"] == 1
+
+
+HALF = dt.timedelta(milliseconds=500)
+
+
+def _whole_second(desk: Desk) -> None:
+    desk.clock.advance(dt.timedelta(microseconds=-desk.clock.now().microsecond % 1_000_000))
+
+
+def test_a_failure_just_before_the_task_is_not_part_of_it(trusted_tmp: Path) -> None:
+    """``...02Z`` is before ``...02.500000Z``, although it sorts after it as text."""
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        _whole_second(desk)
+        host.shortest_time, host.step = True, dt.timedelta(0)
+        host.command(RED)
+        desk.clock.advance(HALF)
+        task, host.step = desk.task("one"), dt.timedelta(seconds=1)
+        host.edit()
+        host.command(GREEN)
+        desk.clock.advance(dt.timedelta(seconds=1))
+        lesson_id = desk.lesson_id(task, "one", lesson=LESSON)
+        host.deliver()
+        assert _seen(desk, lesson_id)["total"] == 0
+
+
+def test_a_run_just_before_the_submission_is_part_of_it(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        task = desk.task("one")
+        _whole_second(desk)
+        host.shortest_time = True
+        host.fix()
+        passed_at = desk.clock.now().strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        desk.clock.advance(HALF)
+        lesson_id = desk.lesson_id(task, "one", lesson=LESSON)
+        host.deliver()
+        seen = _seen(desk, lesson_id)
+        assert [fix["passed_at"] for fix in seen["newest"]] == [passed_at]
+
+
+def test_the_newest_fix_comes_first_whatever_the_precision_of_its_time(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        host = Host(desk, trusted_tmp)
+        task = desk.task("one")
+        _whole_second(desk)
+        host.shortest_time = True
+        for session in ("session-one", "session-two"):
+            host.command(RED, f"{COMMAND} -k {session[8:]}", session)
+            host.edit(session=session)
+        host.command(GREEN, f"{COMMAND} -k one", "session-one")
+        host.step = dt.timedelta(milliseconds=250)
+        host.command(GREEN, f"{COMMAND} -k two", "session-two")
+        desk.clock.advance(dt.timedelta(seconds=1))
+        lesson_id = desk.lesson_id(task, "one", lesson=LESSON)
+        host.deliver()
+        newest = [fix["command"] for fix in _seen(desk, lesson_id)["newest"]]
+        assert newest == [f"{COMMAND} -k two", f"{COMMAND} -k one"]
 
 
 def test_a_lesson_without_captured_work_shows_none(trusted_tmp: Path) -> None:

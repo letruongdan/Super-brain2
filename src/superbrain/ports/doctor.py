@@ -363,6 +363,10 @@ class DoctorStorageStats:
     ledger_projection_detail: str = "not checked"
     unapplied_policy_intents: int | None = None
     lessons_by_state: Mapping[str, int] | None = None
+    damaged_lessons: tuple[str, ...] = ()
+    """Lessons whose stored text is missing or changed on disk."""
+    unchecked_lessons: int = 0
+    """Not readable just now (then also an integrity error), or left out by the size limit."""
     disk_free_bytes: int | None = None
     disk_warn_free_bytes: int = DISK_WARN_FREE_BYTES
     disk_fail_free_bytes: int = DISK_FAIL_FREE_BYTES

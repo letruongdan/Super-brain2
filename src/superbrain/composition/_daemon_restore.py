@@ -25,6 +25,7 @@ from superbrain.composition._daemon_handoff_factory import ReviewProfile
 from superbrain.composition._daemon_session import _AdmittedOwnerSession, _DaemonCompositeDomain
 from superbrain.composition._endpoint import publish_endpoint
 from superbrain.composition._layer2_live import Layer2ApplyTracker
+from superbrain.composition._lesson_wiring import build_lesson_store
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage, canonical_utc
@@ -250,6 +251,9 @@ class DaemonRestoreHandler(RestoreHandler):
             sweep_legacy_continuity_copies(job_service, SessionStore(new_rt.store, new_rt.policy))
         job_service.recover(new_rt.lease.epoch)
         self._session.finish_restore_doctor_reconcile()
+        lessons = build_lesson_store(new_rt)
+        if lessons is not None:
+            lessons.finish_revocations(self._clock.now())
         if new_rt.store.schema_version >= 5 and new_rt.policy.schema_version >= 4:
             reconcile_and_classify_journals(
                 StoreProposalAdapter(new_rt.store, self._adapters),

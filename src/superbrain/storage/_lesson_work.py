@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 
 from superbrain.ports.lesson_store import CapturedCall, CapturedGap, CapturedStretch
 from superbrain.ports.lessons import AgentReport
-from superbrain.storage.ledger import Txn
+from superbrain.storage.ledger import Txn, canonical_time_sql
 
 MAX_REPORTS = 3
 MAX_CALLS = 400
@@ -21,12 +21,13 @@ _WINDOW_SQL = (
 )
 # An event is stored after it happened, so ``committed_at`` lets the index skip what is older than the task. Only the
 # notifications the finder can use carry a ``call_ref``.
+_AT = canonical_time_sql("recorded_at")
 _CALLS_SQL = (
-    "SELECT producer_stream, sequence, session_ref, kind, recorded_at, payload_digest, cas_holder_id, "
+    f"SELECT producer_stream, sequence, session_ref, kind, {_AT}, payload_digest, cas_holder_id, "
     "source_metadata_json FROM capture_events WHERE repo_id = ? AND checkout_id = ? AND committed_at >= ? "
-    "AND recorded_at >= ? AND recorded_at <= ? AND harness_id = 'claude-code' "
+    f"AND {_AT} >= ? AND {_AT} <= ? AND harness_id = 'claude-code' "
     "AND kind IN ('tool_use', 'command_result') AND instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0 "
-    "ORDER BY recorded_at DESC, sequence DESC LIMIT ?"
+    f"ORDER BY {_AT} DESC, sequence DESC LIMIT ?"
 )
 _STORED_SQL = (
     "SELECT sequence FROM capture_events WHERE producer_stream = ? AND sequence > ? AND sequence < ? "

@@ -425,7 +425,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_sp2_store_v7_shape_and_refs.py": 44900,
     "tests/integration/test_sp2_i2_wheel_compat.py": 41600,
     "tests/integration/test_i4_r8_blob_verify_transient.py": 41300,
-    "tests/integration/test_lesson_approvals.py": 40000,
+    "tests/integration/test_lesson_approvals.py": 56000,
     "tests/storage/test_handoff_restore_and_epochs.py": 37700,
     "tests/architecture/test_sp4_remed_e_gate_f19.py": 37500,
     "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": 37500,
@@ -468,7 +468,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_cas.py": 18200,
     "tests/integration/test_kernel_transport.py": 17800,
     "tests/integration/test_lesson_store.py": 17000,
-    "tests/integration/test_lesson_evidence.py": 12500,  # 1.35 x 9 200 ms, an estimate
+    "tests/integration/test_lesson_evidence.py": 15600,  # 1.35 x 11 500 ms, an estimate
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/application/test_kernel_deadlines.py": 16900,
     "tests/integration/test_i2_close_01_canonical_compat.py": 16900,
@@ -594,7 +594,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/application/test_t8_review_w02_private_large_blocks.py": 1300,
     "tests/integration/test_sp4_o9_config_store.py": 1300,
     "tests/storage/test_i3_3_authority_regressions.py": 1300,
-    "tests/storage/test_sp2_5_review_gap_ack_retry.py": 1300,
+    "tests/storage/test_sp2_5_review_gap_ack_retry.py": 1800,
     "tests/application/test_t8_review_p01_n01_r2_edges.py": 1200,
     "tests/application/test_t8_review_w01_private_equivalence.py": 1200,
     "tests/cli_api/test_loopback_client.py": 1200,
