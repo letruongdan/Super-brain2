@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
@@ -22,6 +23,7 @@ from superbrain.ports._handoff_types import (
     HandoffRevisionHeader,
 )
 from superbrain.ports.handoff import (
+    ArtifactGetRecord,
     CreateWorkTaskResult,
     HandoffHeaderState,
     HandoffMutationOutcome,
@@ -343,23 +345,25 @@ def tx_record_artifact_get(
         or str(row[3]) != checkout_id
     ):
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
+    insert_artifact_get(
+        db,
+        ArtifactGetRecord(
+            result_id, task_id, artifact_id, revision_epoch, revision, level, owner_id, repo_id, checkout_id,
+            principal_id,
+        ),
+        stamp,
+    )
+
+
+def insert_artifact_get(db: sqlite3.Connection, record: ArtifactGetRecord, stamp: str) -> None:
     db.execute(
         "INSERT INTO artifact_get_results ("
         "result_id, task_id, artifact_id, revision_epoch, revision, level, "
         "owner_id, repo_id, checkout_id, principal_id, created_at"
         ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            result_id,
-            task_id,
-            artifact_id,
-            revision_epoch,
-            revision,
-            level,
-            owner_id,
-            repo_id,
-            checkout_id,
-            principal_id,
-            stamp,
+            record.result_id, record.task_id, record.artifact_id, record.revision_epoch, record.revision,
+            record.level, record.owner_id, record.repo_id, record.checkout_id, record.principal_id, stamp,
         ),
     )
 

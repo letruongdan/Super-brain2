@@ -4,7 +4,7 @@ Every ``tx_`` call belongs to the caller's write transaction."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,8 +19,9 @@ from superbrain.core._kernel_approval import (
     RiskLevel,
 )
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.handoff import ArtifactGetRecord
 from superbrain.ports.kernel import KernelTx
-from superbrain.ports.lessons import AgentReport, Lesson, LessonChange, LessonRef
+from superbrain.ports.lessons import AgentReport, Lesson, LessonChange, LessonRef, OsFamily
 
 
 @dataclass(frozen=True)
@@ -41,7 +42,42 @@ class OwnedLessons:
 
 
 class LessonStorePort(Protocol):
+    """What taking lessons from agents and handing them out needs."""
+
+    @property
+    def os_family(self) -> OsFamily | None:
+        """The operating system the brain and its agents run on; ``None`` when lessons have no name for it."""
+        ...
+
     def current_restore_epoch(self) -> int: ...
+
+    def reader(self) -> object:
+        """Stands in for a transaction where nothing is written."""
+        ...
+
+    def serving_blocked(self) -> bool:
+        """True while a restore left it unknown what had been revoked or quarantined."""
+        ...
+
+    def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        """The lesson, or ``None`` when this owner has none by that ID or it cannot be read, whatever the reason: a
+        failure to read one lesson is logged and never decides about anything else."""
+        ...
+
+    def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
+        """The active lessons, last changed first. The rule of ``tx_readable`` leaves out what cannot be read."""
+        ...
+
+    def tx_task_repo(self, tx: object, task_id: str) -> str | None: ...
+
+    def tx_record_handout(self, tx: object, record: ArtifactGetRecord, *, now: datetime) -> None:
+        """Remember which revision was handed out in which task. A lesson offered by ``prepare_task`` has the ID
+        of the delivery, a dot and its place in the list."""
+        ...
+
+    def handouts(self, delivery_id: str) -> tuple[ArtifactGetRecord, ...]:
+        """The lessons offered with this delivery, in order."""
+        ...
 
     def needs_no_blob(self, lesson: Lesson) -> bool:
         """True iff submitting ``lesson`` cannot store new text: an identical one exists, or its text is quarantined."""

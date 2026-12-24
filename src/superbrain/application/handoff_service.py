@@ -6,6 +6,12 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from superbrain.application import _handoff_prepare, _handoff_render
+from superbrain.application._lessons_delivery import (
+    LESSON_RESULT_KIND,
+    add_found_lessons,
+    describe_lesson_send,
+    render_get_lesson,
+)
 from superbrain.application.dispatch import KernelToolDomain, PreparedEffect
 from superbrain.application.lessons import LESSON_REF_KIND
 from superbrain.application.lineage import resolve_binding
@@ -35,6 +41,7 @@ from superbrain.domain.continuity.rendering import (
 )
 from superbrain.ports.clock import Clock
 from superbrain.ports.handoff import (
+    ArtifactGetRecord,
     DiscoverEntry,
     HandoffStorePort,
     ResumeRefSpec,
@@ -232,12 +239,17 @@ class HandoffKernelDomain(KernelToolDomain):
             raw_limit = call.arguments.get("limit", 20)
             if type(raw_limit) is not int or raw_limit < 1 or raw_limit > 100:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid limit")
-            return self._skills.search_knowledge(
+            found = self._skills.search_knowledge(
                 owner_id=ctx.principal.owner_id,
                 repo_id=repo_id,
                 harness_id=ctx.principal.harness_id,
                 query=query,
                 limit=raw_limit,
+            )
+            if self._lessons is None:
+                return found
+            return add_found_lessons(
+                self._lessons, found, owner_id=ctx.principal.owner_id, repo_id=repo_id, query=query, limit=raw_limit
             )
         if call.tool != "prepare_task" or call.arguments.get("mode", "work") != "discover":
             raise BrainError(ErrorCode.INVALID_INPUT, "unsupported readonly tool")
@@ -322,6 +334,11 @@ class HandoffKernelDomain(KernelToolDomain):
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             return self._skills.render_get_artifact(result.result_id, principal, selected_scope=selected_scope)
+        if kind == LESSON_RESULT_KIND:
+            if self._lessons is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            record = self._read_lesson_get(result.result_id, principal, selected_scope=selected_scope)
+            return render_get_lesson(self._lessons, record)
         if kind == "episode_result":
             rendered = self._render_episode(result.result_id, principal, selected_scope=selected_scope)
             return _with_lesson_id(rendered, result)
@@ -341,6 +358,19 @@ class HandoffKernelDomain(KernelToolDomain):
                 result.result_id, principal, selected_scope=selected_scope
             )
         raise BrainError(ErrorCode.INVALID_INPUT, f"unsupported stored ref kind: {kind}")
+
+    def _read_lesson_get(
+        self, result_id: str, principal: Principal, *, selected_scope: Scope | None
+    ) -> ArtifactGetRecord:
+        record = self._handoffs.read_artifact_get(
+            result_id, owner_id=principal.owner_id, principal_id=principal.principal_id, selected_scope=selected_scope
+        )
+        scope = Scope(record.repo_id, record.checkout_id)
+        if record.principal_id != principal.principal_id or not self._policy.allows(
+            principal, scope, action="get_artifact"
+        ):
+            raise BrainError(ErrorCode.NOT_FOUND, "not found")
+        return record
 
     def _render_delivery(
         self,
@@ -383,6 +413,9 @@ class HandoffKernelDomain(KernelToolDomain):
             if self._skills is None:
                 return None
             return self._skills.describe_artifact_send(result, rendered, principal)
+        if result.refs[0].kind == LESSON_RESULT_KIND:
+            record = self._read_lesson_get(result.result_id, principal, selected_scope=selected_scope)
+            return describe_lesson_send(result, record, rendered)
         if result.refs[0].kind != "artifact_result":
             return None
         if rendered.get("status") != "ok":

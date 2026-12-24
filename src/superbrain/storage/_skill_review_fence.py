@@ -14,7 +14,7 @@ from superbrain.ports.continuity import EVENT_KINDS_ENDING_SESSION, EVENT_KINDS_
 from superbrain.ports.kernel import KernelTx
 from superbrain.storage._policy_authority import policy_allows
 from superbrain.storage._skill_restore import has_table
-from superbrain.storage.cas import HOLDERS_TABLE
+from superbrain.storage.cas import HOLDERS_TABLE, held_digests
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
@@ -242,6 +242,16 @@ def _select_event_rows(
     ]
 
 
+def _lesson_held(
+    conn: sqlite3.Connection, policy: PolicyStore | sqlite3.Connection | None, source_ref: ObjectRef
+) -> bool:
+    """The lesson a task received is still there, and none of its texts is quarantined. ``source_ref.digest`` names a
+    revision, not a text. The owner's agents may read an approved lesson in every repository (spec 8.12), and
+    withdrawing one because it is wrong does not make it secret."""
+    held = held_digests(conn, "lesson", source_ref.id)
+    return bool(held) and (policy is None or not any(_is_quarantined(policy, digest) for digest in held))
+
+
 def event_read_acl_ok(
     conn: sqlite3.Connection,
     policy: PolicyStore | sqlite3.Connection,
@@ -257,6 +267,8 @@ def event_read_acl_ok(
     """Fail-closed live principal ACL, quarantine/tombstone, and exact event row binding."""
     if principal.owner_id != owner_id or _is_quarantined(policy, source_ref.digest):
         return False
+    if source_ref.kind == "lesson":
+        return not _is_tombstoned(policy, "lesson", source_ref.id) and _lesson_held(conn, policy, source_ref)
     if not _allows_req(policy, principal, Scope(repo_id, checkout_id)):
         return False
     if source_ref.kind != "event":
@@ -296,6 +308,8 @@ def event_source_expired_conn(
     session_ref: str | None = None,
 ) -> bool:
     """Return True iff CAS blob, holder metadata, or any matching exact holder is expired/missing."""
+    if source_ref.kind == "lesson":
+        return not has_table(conn, HOLDERS_TABLE) or not _lesson_held(conn, None, source_ref)
     if not cas_exists(source_ref.digest) or not has_table(conn, HOLDERS_TABLE):
         return True
     cutoff = utc_timestamp(now)

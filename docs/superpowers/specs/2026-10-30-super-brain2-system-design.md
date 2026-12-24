@@ -388,7 +388,7 @@ Schema JSON canonical nằm trong repo (`schemas/mcp-tools-v2.json`), kèm fixtu
 |---|---|---|
 | `prepare_task` | `mode=work` (mặc định): ghi, có idempotency. `mode=discover`: chỉ đọc | `work`: lọc tại máy → Jev chọn nếu bật → áp holdout nếu có → ghi Delivery. Trả về: L0 của 0–N skill kèm phạm vi và nhãn nguồn, 0–K bài học, sổ bàn giao của task khi có `task_id`, ref context, finishing gates, `delivery_id`. `discover`: tìm sổ bàn giao, không tạo task, Delivery hay Job (mục 7.4) |
 | `search_knowledge` | Chỉ đọc | FTS5 kết hợp độ mới. Không gọi Jev. Tìm cả skill trong phạm vi được phép; agent gọi trước khi tạo skill mới (mục 8.9) |
-| `get_artifact` | Đọc, có ghi audit (ServedReceipt) | Trả nội dung ở cấp L0/L1/L2 kèm revision và digest từng resource, gồm cả sổ bàn giao và skill. Đọc skill luôn chỉ định ref đầy đủ. Gửi thêm `delivery_id` để nạp mục đã đề cử theo pin (mục 8.11) |
+| `get_artifact` | Đọc, có ghi audit (ServedReceipt) | Trả nội dung ở cấp L0/L1/L2 kèm revision và digest từng resource, gồm cả sổ bàn giao, skill và bài học. Đọc skill luôn chỉ định ref đầy đủ. Gửi thêm `delivery_id` để nạp mục đã đề cử theo pin (mục 8.11) |
 | `submit_episode` | Ghi (có idempotency) | Lưu Episode và evidence (`source=agent_reported`); nhận bài học đề xuất do agent viết (Q14); nhận `read_acks`; nhận `handoff` kèm `base_revision` và `takeover` (mục 7.4); nhận `skill_draft`, `skill_patch` hoặc `skill_pin` (mục 8.8, 8.9) |
 | `record_outcome` | Ghi (có idempotency) | Kết quả theo `delivery_id`, kèm ref đã áp dụng và `read_acks` |
 | `request_improvement` | Ghi (có idempotency), bất đồng bộ | Tạo hoặc trả lại Job theo điều kiện admission. Với rà soát skill, mục 8.10 quy định kết quả khi task đã rà hoặc lịch sử rà không xác minh được |
@@ -972,6 +972,17 @@ Skill chỉ được phân phối qua MCP (Q25).
 - Result của `prepare_task` (`mode=work`): khi có mã `skill_review_pending`, thêm đối tượng `skill_review` gồm `task_id`, `session_ref`, digest cửa sổ nguồn, `reason` và `material_refs`. Với `reason=blocked_by_policy` thì không có `material_refs`.
 - Nội dung của revision `pending_approval` không được phục vụ qua `prepare_task`, `search_knowledge` hay `get_artifact` (trả `not_found`). ACK của chính lần ghi vẫn trả metadata nêu ở trên. `adopt` kèm draft chờ duyệt không đổi pin; result ghi rõ điều đó.
 - Đổi `x-implemented-in`, `x-side-effects` và fixture của các tool trên phải sửa các file đang nằm trong seal, nên cần reviewer độc lập duyệt reseal.
+
+### 8.12 Phân phối bài học
+
+- **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
+- **`prepare_task`:** đọc từ bài đổi gần nhất cho tới khi đủ 40 bài áp dụng được; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
+- **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. Bài gần như toàn ký tự điều khiển, kèm điều kiện dài hết mức, có thể vượt giới hạn 1 MiB của một lời trả và không đọc trọn được. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
+- **`search_knowledge`:** skill trước, bài học sau, chung một `limit`; khi không đủ chỗ thì skill giữ ít nhất một nửa.
+- **Lần đọc đầu bằng `get_artifact`:** bài không đưa được, vì bất cứ lý do nào ở trên sai revision hay không đọc được, đều là `not_found` như ID lạ; không ghi gì cho task.
+- **Kiểm lại mỗi lần trả lời yêu cầu cũ được gửi lại.** Bài không còn đưa được thì trả `redacted` với lý do: `revoked`, `not_active`, `changed` (đã có revision khác), `not_applicable`, `unavailable` (bị xóa, cách ly hoặc không đọc được), `revocation_history_unknown`.
+- **Không đọc được một bài học,** vì bất cứ lý do nào (dòng sai, file mất, hỏng, sai quyền hay đang bị khóa), thì chỉ bài đó bị bỏ và ghi log; task và các bài khác vẫn chạy (chủ dự án chọn ngày 2026-12-24). Hỏng ở phần chung mà chỉ việc đọc bài học dùng tới thì trông như không đọc được bài nào, và cũng chỉ được ghi log; hỏng ở phần việc khác cũng cần thì yêu cầu báo lỗi. Không trường hợp nào đưa câu chữ ra. Khi lịch sử thu hồi chưa rõ sau khôi phục thì không bài nào được đưa, `degraded_codes` có `skill_revocation_history_unknown`, còn `get_artifact` và `search_knowledge` báo `capability_unavailable`.
+- **Ghi lại:** mỗi bài được đưa hay đọc có một dòng trong `artifact_get_results`; `get_artifact` có ServedReceipt loại `lesson`, và `read_acks` cho nó không ghi `artifact_kind`. Task nhận bài học mang thêm nguồn gốc của bài và của những gì nguồn đó đã nhận (mục 14.2). Lượt rà soát skill sau phiên (mục 8.10) coi bài học trong lineage là đọc được khi bài còn trong kho và không bị xóa hay cách ly; bài bị thu hồi vì sai không làm phiên mất quyền rà soát. Kết quả tìm kiếm không gắn với task nên không được ghi, như với skill.
 
 ## 9. Bộ chọn: lọc tại máy → model của harness; Jev tùy chọn
 

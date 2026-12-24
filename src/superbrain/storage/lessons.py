@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime
@@ -17,6 +17,7 @@ from typing import Any
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.handoff import ArtifactGetRecord
 from superbrain.ports.lesson_store import (
     CapturedStretch,
     LessonDecisionStorePort,
@@ -40,10 +41,11 @@ from superbrain.ports.lessons import (
     OwnerApproval,
     invalid_lesson,
 )
+from superbrain.storage._handoff_mutations import insert_artifact_get
 from superbrain.storage._lesson_work import captured_work
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import txn_of
-from superbrain.storage.cas import held_digests
+from superbrain.storage.cas import held_digests, read_held_blob_or_none
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import Txn, utc_timestamp
@@ -52,6 +54,7 @@ from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
 _FINISHED_REVOCATION = "revoked_in_policy_store"
+_OS_FAMILIES = {"win32": OsFamily.WINDOWS, "darwin": OsFamily.MACOS, "linux": OsFamily.LINUX}
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
     " evidence_json, merged_from_json, replaced_by_json"
@@ -136,6 +139,30 @@ def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
     )
 
 
+class _Reader:
+    """Reads outside a transaction, so showing a lesson never waits for the write lock. One process on one thread
+    writes this store, so nothing changes between two reads."""
+
+    def __init__(self, store: Store, policy: PolicyStore) -> None:
+        self._store = store
+        self._policy = policy
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        self._store._check()
+        return self._store._db
+
+    def read_held_blob(self, digest: str, *, holder_id: str, holder_kind: str) -> bytes | None:
+        return read_held_blob_or_none(
+            self.db, self._store.cas, self._policy, digest, holder_kind=holder_kind, holder_id=holder_id,
+            now=self._store._os.clock.now(),
+        )
+
+
+def _reads_of(tx: object) -> Txn | _Reader:
+    return tx if isinstance(tx, _Reader) else txn_of(tx)
+
+
 class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def __init__(self, store: Store, policy: PolicyStore) -> None:
         self._store = store
@@ -145,10 +172,62 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         return read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
 
     def read(self, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        """The lesson, or ``None`` when this owner has none by that ID or its text was erased or quarantined."""
-        with self._store.transaction() as txn:
-            found = self._select(txn, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+        reads = _Reader(self._store, self._policy)
+        found = self._select(reads, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
         return None if found is None else found.lesson
+
+    def reader(self) -> object:
+        return _Reader(self._store, self._policy)
+
+    def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        return self._readable(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+
+    def _readable(self, reads: Txn | _Reader, where: str, params: tuple[object, ...]) -> Lesson | None:
+        try:
+            found = self._select(reads, where, params)
+        except Exception:  # noqa: BLE001 - one lesson that cannot be read must not stop the work of every agent
+            log_failure("lesson_not_readable")
+            return None
+        return None if found is None else found.lesson
+
+    @property
+    def os_family(self) -> OsFamily | None:
+        return _OS_FAMILIES.get(self._store._os.traits.platform)
+
+    def serving_blocked(self) -> bool:
+        return self._policy.is_skill_serving_blocked_by_dr_lock(self.current_restore_epoch())
+
+    def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
+        reads = _reads_of(tx)
+        try:
+            found = reads.db.execute(
+                "SELECT rowid FROM lessons WHERE owner_id = ? AND state = ? ORDER BY updated_at DESC, rowid",
+                (owner_id, LessonState.ACTIVE.value),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise sqlite_error("cannot read the lessons", exc) from exc
+        for key in found:
+            lesson = self._readable(reads, "rowid = ?", key)
+            if lesson is not None and lesson.state is LessonState.ACTIVE:
+                yield lesson
+
+    def tx_task_repo(self, tx: object, task_id: str) -> str | None:
+        row = txn_of(tx).db.execute("SELECT repo_id FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def tx_record_handout(self, tx: object, record: ArtifactGetRecord, *, now: datetime) -> None:
+        insert_artifact_get(txn_of(tx).db, record, utc_timestamp(now))
+
+    def handouts(self, delivery_id: str) -> tuple[ArtifactGetRecord, ...]:
+        try:
+            rows = _Reader(self._store, self._policy).db.execute(
+                "SELECT result_id, task_id, artifact_id, revision_epoch, revision, level, owner_id, repo_id,"
+                " checkout_id, principal_id FROM artifact_get_results WHERE result_id GLOB ? ORDER BY rowid",
+                (f"{delivery_id}.*",),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise sqlite_error("cannot read the lessons of a delivery", exc) from exc
+        return tuple(ArtifactGetRecord(*row) for row in rows)
 
     def transaction(self) -> AbstractContextManager[Txn]:
         return self._store.transaction()
@@ -286,20 +365,24 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         except sqlite3.Error as exc:
             raise sqlite_error("cannot write the lesson", exc) from exc
 
-    def _select(self, txn: Txn, where: str, params: tuple[object, ...]) -> StoredLesson | None:
+    def _select(self, txn: Txn | _Reader, where: str, params: tuple[object, ...]) -> StoredLesson | None:
         return next((self._decode(txn, row) for row in self._rows(txn, where, params, limit=1)), None)
 
     @staticmethod
-    def _rows(txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1) -> list[tuple[Any, ...]]:
+    def _rows(
+        txn: Txn | _Reader, where: str, params: tuple[object, ...], *, limit: int = -1
+    ) -> list[tuple[Any, ...]]:
         try:
             return txn.db.execute(
                 f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT ?",
                 (*params, limit),
             ).fetchall()
         except sqlite3.Error as exc:
+            if "decode to UTF-8" in str(exc):
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a stored lesson is not text") from exc
             raise sqlite_error("cannot read the lessons", exc) from exc
 
-    def _decode(self, txn: Txn, row: tuple[Any, ...]) -> StoredLesson:
+    def _decode(self, txn: Txn | _Reader, row: tuple[Any, ...]) -> StoredLesson:
         (
             lesson_id, owner_id, kind, state, epoch, revision, digest, duplicate_key, body_digest, evidence, merged,
             replaced_by,
@@ -335,7 +418,7 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
                 merged_from=tuple(LessonRef(*item) for item in json.loads(merged)),
                 replaced_by=None if replaced_by is None else LessonRef(*json.loads(replaced_by)),
             )
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise _corrupt(str(lesson_id)) from exc
         except BrainError as exc:
             if exc.code is ErrorCode.INVALID_INPUT:

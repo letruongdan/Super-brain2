@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +50,16 @@ class SqliteReviewPolicyView(ReviewPolicyStoreView):
         self._review_store = review_store
         self._now = now
         self._snapshot = policy.snapshot()
+        self._lesson_answers: dict[Hashable, bool] = {}
+
+    def _ask(self, source_ref: ObjectRef, about: Hashable, question: Callable[[], bool]) -> bool:
+        """Every event of a session carries every lesson its task received, so one view asks about each lesson once.
+        Each check builds a new view, so a withdrawal between two checks is still seen."""
+        if source_ref.kind != "lesson":
+            return question()
+        if about not in self._lesson_answers:
+            self._lesson_answers[about] = question()
+        return self._lesson_answers[about]
 
     def get_repo_policy(self, repo_id: str) -> RepoPolicy | None:
         return self._snapshot.repo_policies.get(repo_id)
@@ -69,16 +79,20 @@ class SqliteReviewPolicyView(ReviewPolicyStoreView):
         checkout_id: str | None,
         source_ref: ObjectRef,
     ) -> bool:
-        return self._review_store.has_source_read_acl(
-            principal,
-            owner_id=owner_id,
-            repo_id=repo_id,
-            checkout_id=checkout_id,
-            source_ref=source_ref,
+        return self._ask(
+            source_ref,
+            ("read", principal, owner_id, repo_id, checkout_id, source_ref),
+            lambda: self._review_store.has_source_read_acl(
+                principal, owner_id=owner_id, repo_id=repo_id, checkout_id=checkout_id, source_ref=source_ref
+            ),
         )
 
     def is_source_expired(self, source_ref: ObjectRef) -> bool:
-        return self._review_store.is_source_blob_expired(source_ref=source_ref, now=self._now)
+        return self._ask(
+            source_ref,
+            ("expired", source_ref),
+            lambda: self._review_store.is_source_blob_expired(source_ref=source_ref, now=self._now),
+        )
 
     def find_new_recipient_approval(
         self, *, owner_id: str, repo_id: str, target_profile: RecipientProfile
