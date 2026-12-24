@@ -221,7 +221,8 @@ def task_of_event(db: sqlite3.Connection, session: SessionRecord, recorded_at: s
             "SELECT 1 FROM tasks WHERE repo_id = ? AND checkout_id = ? AND created_at > ? AND created_at <= ? LIMIT 1",
             (session.repo_id, session.checkout_id, row[1], at),
         ).fetchone()
-        return str(row[0]) if newer is None and (state is None or state[0] == "open") else None
+        finished = state is not None and state[0] in ("done", "abandoned")
+        return None if finished or newer is not None else str(row[0])
     if db.execute("SELECT 1 FROM episodes WHERE session_ref = ? AND principal_id = ? LIMIT 1", mine[:2]).fetchone():
         return None
     row = db.execute(

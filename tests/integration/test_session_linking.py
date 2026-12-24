@@ -8,8 +8,10 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import sqlite3
 import subprocess
 import sys
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -121,6 +123,14 @@ def _handoff(rig: Rig, task: str, *, state: str = "open") -> dict[str, JsonValue
     }
 
 
+def _copy(db: sqlite3.Connection, table: str, task: str, **changed: str) -> None:
+    """A second row like the one of ``task``, with some columns changed."""
+    names = [str(row[1]) for row in db.execute(f"PRAGMA table_info({table})")]
+    chosen = ", ".join("?" if name in changed else name for name in names)
+    values = [changed[name] for name in names if name in changed]
+    db.execute(f"INSERT INTO {table} SELECT {chosen} FROM {table} WHERE task_id = ?", (*values, task))
+
+
 def test_the_work_of_a_session_reaches_the_task_it_submits_for(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp) as rig:
         task, host = rig.task("one"), Session(rig, trusted_tmp)
@@ -160,6 +170,9 @@ def test_work_before_the_first_submission_and_of_another_session_is_not_linked(t
             session = decode_session(tuple(row))
             assert task_of_event(txn.db, session, "2026-12-23T00:00:00Z") is None
             assert task_of_event(txn.db, session, "2026-12-24T00:00:00Z") == task
+            # bound by the refresh state only: an episode somebody else stored for the session does not count
+            unbound = replace(session, principal_id="somebody-else")
+            assert task_of_event(txn.db, unbound, "2026-12-24T00:00:00Z") == task
 
 
 def test_each_event_goes_to_the_task_that_was_current_when_it_happened(trusted_tmp: Path) -> None:
@@ -191,6 +204,29 @@ def test_work_after_a_newer_task_was_opened_waits_for_a_submission(trusted_tmp: 
         assert host.deliver() == [first]
 
 
+@pytest.mark.parametrize("place", ["repo_id", "checkout_id"])
+def test_a_newer_task_somewhere_else_changes_nothing(trusted_tmp: Path, place: str) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one")
+        rig.clock.advance(dt.timedelta(seconds=1))
+        with rig.rt.store.transaction() as txn:
+            _copy(txn.db, "tasks", task, task_id="task-elsewhere", created_at=utc_timestamp(rig.clock.now()),
+                  **{place: "elsewhere"})
+        host.work()
+        assert host.deliver() == [task]
+
+
+def test_a_task_in_progress_is_not_finished(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one", _handoff(rig, task))
+        with rig.rt.store.transaction() as txn:  # what scripts/rehearse_m2.py starts a task with
+            txn.db.execute("UPDATE handoff_revision_headers SET task_state = 'in_progress' WHERE task_id = ?", (task,))
+        host.work()
+        assert host.deliver() == [task]
+
+
 def test_what_the_skill_reviewer_writes_is_not_a_submission_of_the_session(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp) as rig:
         first, second, host = rig.task("one"), rig.task("two"), Session(rig, trusted_tmp)
@@ -198,13 +234,8 @@ def test_what_the_skill_reviewer_writes_is_not_a_submission_of_the_session(trust
         host.submit(second, "two")
         rig.clock.advance(dt.timedelta(hours=1))
         with rig.rt.store.transaction() as txn:  # the row that _skill_review_commit writes for the reviewed task
-            columns = [str(row[1]) for row in txn.db.execute("PRAGMA table_info(episodes)")]
-            changed = {"episode_id": "'review-1'", "principal_id": "?", "created_at": "?"}
-            txn.db.execute(
-                f"INSERT INTO episodes ({', '.join(columns)}) "
-                f"SELECT {', '.join(changed.get(name, name) for name in columns)} FROM episodes WHERE task_id = ?",
-                (SKILL_REVIEW_ACTOR, utc_timestamp(rig.clock.now()), first),
-            )
+            _copy(txn.db, "episodes", first, episode_id="review-1", principal_id=SKILL_REVIEW_ACTOR,
+                  created_at=utc_timestamp(rig.clock.now()))
         host.work()
         host.deliver()
         assert (host.linked(first), host.linked(second)) == (1, 1)  # the first one: the call that submitted the second

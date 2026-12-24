@@ -1,6 +1,6 @@
 # F33: nối phiên thật với task
 
-Chủ dự án chọn ngày 2026-12-24: hook tự điền đúng mã phiên. Khu vực `session to task link`, sau vòng 1 (area total: 1); phần sửa vòng 1 ở cuối.
+Chủ dự án chọn ngày 2026-12-24: hook tự điền đúng mã phiên. Khu vực `session to task link`, sau vòng 2 (area total: 2); phần sửa hai vòng ở cuối.
 
 ## Nguyên nhân
 
@@ -19,7 +19,7 @@ Hook ghi `session_ref` là digest của mã phiên host. `submit_episode` lấy 
 ## Bằng chứng
 
 - Claude Code 2.1.357 thật, model giả chạy tại máy, hook thật của kho này: server MCP nhận `hook-session.fa291546…`, đúng bằng `session_ref` trong hai bản ghi của hàng đợi; mã gốc không có trong hàng đợi. Không có luật cho phép thì lượt gọi vẫn bị từ chối quyền.
-- `tests/integration/test_session_linking.py`, 32 ca, đi từ hook qua hàng đợi, dịch vụ nhận và kho. 23 đột biến lên từng điều kiện đều bị bắt.
+- `tests/integration/test_session_linking.py`, 35 ca, đi từ hook qua hàng đợi, dịch vụ nhận và kho. 26 đột biến đã chạy đều bị bắt.
 - Chi phí tìm task cho một sự kiện: khoảng 1 đến 1,6 ms khi kho có 20.000 lần gửi, trên luồng chủ (bảng không có chỉ mục theo phiên).
 - **Chưa có:** Codex thật (F44) và Windows ngoài CI.
 
@@ -31,7 +31,7 @@ Hook ghi `session_ref` là digest của mã phiên host. `submit_episode` lấy 
 | Lens | Kết quả |
 |---|---|
 | 1. Crash giữa hai bước | holds: không thêm bước ghi nào; việc nối nằm trong transaction nhận sự kiện như trước |
-| 2. Restore | holds: `episodes` và sự kiện cùng nằm trong kho chính nên lùi cùng nhau; ràng buộc phiên trong policy store không đổi |
+| 2. Restore | holds: `episodes` và sự kiện cùng nằm trong kho chính nên lùi cùng nhau, trừ hàng đợi chưa gửi (F46); ràng buộc phiên trong policy store không đổi |
 | 3. Bản cũ, dữ liệu cũ | holds: hook mới với daemon cũ thì mã được HMAC như mã thường, không nối như trước; hook cũ với daemon mới cũng vậy. Sự kiện đã lưu giữ nguyên mã. Task đang giữ bằng mã agent tự đặt thì lần ghi sổ đầu sau nâng cấp nhận `revision_conflict` và phải tiếp quản một lần |
 | 4. Mọi đường | fixed here: xem phần rà. Gửi lại cùng khóa khi hook chạy đủ cả hai lần thì vẫn là một yêu cầu. Hook lỡ một lần thì xem F45 |
 | 5. Tranh chấp, hạn giờ | holds: câu trả lời được in trước khi ghi hàng đợi, vẫn trong hạn 2 giây; tìm task là truy vấn có giới hạn |
@@ -40,7 +40,7 @@ Hook ghi `session_ref` là digest của mã phiên host. `submit_episode` lấy 
 | 8. Dữ liệu gửi đi | fixed here: mã gốc không còn tới daemon; test tìm mã gốc trong hàng đợi và câu trả lời |
 | 9. Bên ngoài daemon | holds: tên server lấy theo cấu hình do bootstrap ghi; người dùng đặt tên khác thì không nối, không sai |
 | 10. Bằng chứng | fixed here: có cặp ca dương và âm; giới hạn nêu ở trên |
-| 11. Tài liệu | fixed here: đặc tả 7.4, danh sách việc hoãn (F33 đóng, thêm F43 đến F45) |
+| 11. Tài liệu | fixed here: đặc tả 7.4, danh sách việc hoãn (F33 đóng, thêm F43 đến F46) |
 
 ## Sửa sau lượt duyệt 1
 
@@ -73,3 +73,18 @@ Một Claude mới duyệt commit `74468bc1` và từ chối với 3 lỗi vừa
 | 9 | fixed here: đầu ra bị đóng |
 | 10 | fixed here: 23 đột biến đều bị bắt |
 | 11 | fixed here: đặc tả 7.4, F43, F45 và bảng lens ở trên |
+
+## Sửa sau lượt duyệt 2
+
+Một Claude mới khác duyệt `35d828dc` và **chấp nhận**, kèm 4 lỗi thấp. `session to task link / lens 11, 10`: round 2 (area total: 2). Lượt sau còn lỗi trong khu vực này thì dừng và hỏi chủ dự án.
+
+| Phát hiện | Xử lý |
+|---|---|
+| 1. Lần gửi bị hook lỡ có thể làm việc vào task trước, đặc tả lại nói không nối | Sửa đặc tả và F45 |
+| 2. Hai điều kiện chưa có test bắt (repo và checkout của task mới hơn; principal ở câu hỏi "đã từng gửi") | Thêm test |
+| 3. Hàng đợi còn sót sau khi khôi phục kho | Ghi F46 |
+| 4. Task `in_progress` không được nối; đường dự phòng không có trong đặc tả | Sửa điều kiện, thêm test và một câu trong đặc tả. Chỉ kịch bản diễn tập M2 gặp |
+
+- **Bất biến:** chỉ task đã xong hẳn mới ngừng nhận việc, và tài liệu nêu đủ các trường hợp nối sai còn lại.
+- **Đã rà:** `_handoff_reads.py` và `_handoff_rows.py` cũng coi `open` và `in_progress` là còn sống. Mỗi điều kiện trong ba câu truy vấn của `task_of_event` nay có ca âm và ca dương.
+- **Lens:** 2 (F46), 4, 10, 11 fixed here; 1, 3, 5, 6, 7, 8, 9 holds, không đổi so với bảng vòng 1 vì chỉ nới một phép so trạng thái, thêm test và sửa câu chữ.

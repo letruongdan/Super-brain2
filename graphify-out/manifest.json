@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798074130.293332,
-    "seen": 1798074628.2510903,
-    "ast_hash": "1a3d56db9f9dc256d49411c0ee739193",
+    "mtime": 1798074817.3609476,
+    "seen": 1798075379.8416407,
+    "ast_hash": "e5fe5235775058c7ce57cf11dd7e8994",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -852,8 +852,8 @@
     "semantic_hash": ""
   },
   "src/superbrain/composition/_hook_adapter_bridge.py": {
-    "mtime": 1798074528.735413,
-    "seen": 1798074628.2513554,
+    "mtime": 1798075298.5979424,
+    "seen": 1798075379.8419993,
     "ast_hash": "18fe46f2a8172acaa10acf4fcadda97f",
     "semantic_hash": ""
   },
@@ -930,8 +930,8 @@
     "semantic_hash": ""
   },
   "src/superbrain/composition/hook_entry.py": {
-    "mtime": 1798074535.1186323,
-    "seen": 1798074628.2513745,
+    "mtime": 1798075304.8086762,
+    "seen": 1798075379.8420231,
     "ast_hash": "cdf1e9bf1ee70206acd7210bbc421e1c",
     "semantic_hash": ""
   },
@@ -984,8 +984,8 @@
     "semantic_hash": ""
   },
   "src/superbrain/composition/shim_entry.py": {
-    "mtime": 1798074547.4446237,
-    "seen": 1798074628.251386,
+    "mtime": 1798075318.2233229,
+    "seen": 1798075379.8420367,
     "ast_hash": "d1df028b2f71f58343c71816f5a02081",
     "semantic_hash": ""
   },
@@ -1464,8 +1464,8 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_handoff_delivery.py": {
-    "mtime": 1798074511.8236883,
-    "seen": 1798074628.2515047,
+    "mtime": 1798075280.8075812,
+    "seen": 1798075379.8421757,
     "ast_hash": "e115a0691aae5d3afbb3755a9163b870",
     "semantic_hash": ""
   },
@@ -1668,9 +1668,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_sessions_sources.py": {
-    "mtime": 1798074525.7835684,
-    "seen": 1798074628.2515526,
-    "ast_hash": "47c67472a14935d778ad754bfb16405e",
+    "mtime": 1798075295.4200382,
+    "seen": 1798075379.8422403,
+    "ast_hash": "72c994169c95b18efb402652ed416d34",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_sessions_sql.py": {
@@ -4080,9 +4080,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md": {
-    "mtime": 1798074575.9045346,
-    "seen": 1798074628.252273,
-    "ast_hash": "24cf164a88933e9ea8926eae520d1049",
+    "mtime": 1798075258.1142485,
+    "seen": 1798075379.8430796,
+    "ast_hash": "251fb1bc9acd0e6e444be781876f2537",
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-11-04-sp1-increment2-kernel-decisions.md": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798074494.3184454,
-    "seen": 1798074628.2516983,
-    "ast_hash": "da52327b4366dcc953483f8fcee91537",
+    "mtime": 1798075254.4641044,
+    "seen": 1798075379.8424106,
+    "ast_hash": "b5cc0fef0ded1596fe8e8c47ef3d79fb",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798074575.906874,
-    "seen": 1798074628.2520046,
-    "ast_hash": "8169dcb07455ed7c24a64da0fb10fcd9",
+    "mtime": 1798075258.1166663,
+    "seen": 1798075379.8427973,
+    "ast_hash": "10d73ce04c69f370167c5258b8f9a1dd",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -5982,21 +5982,21 @@
     "semantic_hash": ""
   },
   "src/superbrain/core/hook_session.py": {
-    "mtime": 1798074544.6623926,
-    "seen": 1798074628.2514143,
+    "mtime": 1798075315.0559604,
+    "seen": 1798075379.8420675,
     "ast_hash": "5277cb4c4d4f69280aa83ae1a7bd70e9",
     "semantic_hash": ""
   },
   "tests/integration/test_session_linking.py": {
-    "mtime": 1798074494.3178983,
-    "seen": 1798074628.2518015,
-    "ast_hash": "f1290ddd77a906181f5dec10034c31e8",
+    "mtime": 1798075254.4630952,
+    "seen": 1798075379.8425682,
+    "ast_hash": "2150e0e3685acb2c0d639bb44f7ac5b5",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-f33-session-link-note.md": {
-    "mtime": 1798074575.9075952,
-    "seen": 1798074628.2522519,
-    "ast_hash": "4cd75bc19c493178c92ea9728738025b",
+    "mtime": 1798075258.1175208,
+    "seen": 1798075379.8430579,
+    "ast_hash": "3496a6d98f070f0e11285d335799cdeb",
     "semantic_hash": ""
   }
 }
