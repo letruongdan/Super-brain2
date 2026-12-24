@@ -24,7 +24,7 @@ Sau khi cập nhật bản cài lên PR 28, `brain doctor` báo FAIL `privacy_le
 | 10. Bằng chứng | fixed here: test đầu cuối (hàng đợi chờ lâu, chạy doctor nhiều lần) đỏ trước khi sửa; test nhỏ giữ cả hai chiều: báo cáo sạch không bị nghi, báo cáo có bí mật vẫn bị. Sau lượt agy, thêm ca dữ liệu nằm cạnh báo cáo vẫn bị nghi, ca `postgres://`, ca sổ cái hỏng; ba bản mã cố ý làm sai (miễn cho mọi file, bỏ hết luật, im lặng khi hỏng) đều bị test bắt |
 | 11. Tài liệu | fixed here: runbook doctor |
 
-Khu vực và số lượt: `doctor privacy rescan / lens 7`: round 2; `lens 10`: round 1 (area total: 2), sau lượt agy tại `be62d6d9`. Lượt agy thứ hai chạm ngưỡng dừng: không sửa mã hay test thêm, chỉ sửa câu sai và ghi giới hạn, chờ chủ dự án quyết định.
+Khu vực và số lượt: `doctor privacy rescan / lens 7`: round 2; `lens 10`: round 1 (area total: 2), sau lượt agy tại `be62d6d9`. Lượt agy thứ hai chạm ngưỡng dừng: không sửa mã hay test thêm, chỉ sửa câu sai và ghi giới hạn (F71, F72, F79, F80). Chủ dự án chấp nhận các giới hạn ngày 2026-12-24.
 
 ## Lượt duyệt của agy tại `be62d6d9` (REJECT: 2 Medium, 3 Low)
 
