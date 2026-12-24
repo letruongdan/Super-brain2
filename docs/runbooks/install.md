@@ -106,7 +106,7 @@ Nếu vẫn lỗi thì chính Codex đã tạo một thư mục chứa cấu hì
 
 ```powershell
 foreach ($d in ".codex", ".codex\rules", ".claude") {
-  if (Test-Path "<repo>\$d") { takeown /f "<repo>\$d"; icacls "<repo>\$d" /reset }
+  if (Test-Path -LiteralPath "<repo>\$d") { takeown /f "<repo>\$d"; icacls "<repo>\$d" /reset }
 }
 ```
 
@@ -137,6 +137,8 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
 | `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |
 | `unauthenticated` khi ký | Khóa chưa đăng ký, sai passphrase, hoặc quá 2 phút chưa gõ passphrase |
+| `invalid_input` ở `brain init` | `init.json` sai, hoặc kho đã tạo xong rồi: khi đó không cần chạy lại |
+| `integrity_failure` ở lần `brain init` đầu tiên | Lần tạo kho trước bị ngắt rất sớm. **Chỉ khi `brain init` chưa từng thành công**, xóa thư mục `data` rồi chạy lại. Kho đã dùng thì không xóa, xem [doctor](doctor.md) |
 | `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
 | `daemon_unavailable` | `brain serve` chưa chạy |
 | `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |

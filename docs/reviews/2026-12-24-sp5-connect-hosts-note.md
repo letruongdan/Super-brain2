@@ -147,3 +147,9 @@ Hướng dẫn cũng nói thêm ba điều thấy khi thử: Codex bỏ qua cấ
 | 9. Bên ngoài daemon | fixed here: quyền của `%LOCALAPPDATA%` không còn ảnh hưởng |
 | 10. Bằng chứng | fixed here: 3 ca mở quyền thư mục mặc định, cả ba hỏng với đúng lỗi thấy trên máy thật trước khi sửa |
 | 11. Tài liệu | fixed here: runbook mục 4, 5, 6; F65 |
+
+## Lượt duyệt 4
+
+Codex duyệt `afa3aad1`: APPROVE, 3 lỗi thấp. Thử lại trọn hướng dẫn trên máy Windows của chủ, không đi vòng: lệnh nối, chạy lại, `--reset-signers`, `bootstrap`, `apply` và gọi `prepare_task` của cả hai công cụ đều đạt, kể cả sau khi Codex thật tạo `.codex\rules` và `.claude`.
+
+Sau lượt này chỉ sửa tài liệu, không sửa code: `Test-Path -LiteralPath` cho đường dẫn có dấu `[ ]` (R4-3), hai dòng trong bảng lỗi, F66 (R4-1, R4-2 và thư mục nháp còn lại khi `serve` bị tắt cưỡng bức), F67.
