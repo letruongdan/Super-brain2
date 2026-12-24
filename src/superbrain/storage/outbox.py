@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import time
@@ -401,16 +402,22 @@ class OutboxSpool:
                 explicit_event_id=explicit_event_id, dedup_key=dedup_key, fallback_recorded_at=fallback_recorded_at,
             )
             record = build_event(seq, ev_id, rec_at)
-            payload_digest, frame_bytes = _io.prepare_outbox_frame_bytes(record_kind=OUTBOX_RECORD_EVENT,
+            _, frame_bytes = _io.prepare_outbox_frame_bytes(record_kind=OUTBOX_RECORD_EVENT,
                 producer_stream=record.producer_stream, sequence=record.sequence,
                 entry_id=record.event_id, payload_dict=record.to_dict())
-            if cached is not None and cached.payload_digest is not None and cached.payload_digest != payload_digest:
-                raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
+            payload_digest = sent_digest = _io.replay_digest(record.to_dict())
+            if cached is not None and cached.payload_digest is not None:
+                if cached.payload_digest not in (sent_digest, _io.earlier_digest(record.to_dict())):
+                    raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
+                payload_digest = cached.payload_digest
             target_suffix = f"_{OUTBOX_RECORD_EVENT}_{record.sequence:020d}{_io._FRAME_SUFFIX}"
             matched_path = next((p for fname, p in stream_frames.items() if fname.endswith(target_suffix)), None)
             if matched_path is not None:
                 existing = self._decode_frame_file(matched_path)
-                if existing.entry_id != record.event_id or existing.payload_digest != payload_digest:
+                if (
+                    existing.entry_id != record.event_id
+                    or _io.replay_digest(json.loads(existing.payload_json)) != sent_digest
+                ):
                     raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
             if matched_path is not None or (cached is not None and preview_cur.is_event_acked(record.sequence)):
                 settle_published_hook_frame(sdir, raw_cur, matched=matched_path is not None, dedup_key=dedup_key,

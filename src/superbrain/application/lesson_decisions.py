@@ -24,6 +24,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import ResourceDigest
 from superbrain.domain.lessons.lifecycle import (
@@ -39,9 +40,11 @@ from superbrain.domain.lessons.lifecycle import (
     verification_basis,
     verify,
 )
+from superbrain.domain.lessons.observed_fixes import ObservedFix, find_observed_fixes
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonPolicyPort, LessonRevocation
 from superbrain.ports.lessons import (
+    AgentReport,
     Lesson,
     LessonChange,
     LessonConditions,
@@ -57,6 +60,14 @@ MAX_LISTED_LESSONS = 200
 MAX_RELATED_TEXT_BYTES = 262_144
 MAX_ANSWER_BYTES = 850_000
 """Below the 1 MiB limit of one message, or the owner could never decide about the lesson."""
+MAX_SHOWN_FIXES = 3
+MAX_SHOWN_FILES = 5
+MAX_SHOWN_COMMAND_CHARS = 300
+MAX_SHOWN_PATH_CHARS = 200
+FIXES_NOTE = (
+    "Commands that failed, then passed after a file in the checkout was edited, seen while this lesson was worked on. "
+    "This does not show that the edit made them pass or that they check this lesson. It is not part of what you sign."
+)
 _UNSIGNED = "not-signed-yet"
 _CONDITION_FIELDS = frozenset({"repo_id", "os_families", "tools", "topics", "other"})
 _D, _S = LessonDecision, LessonState
@@ -167,12 +178,15 @@ class LessonDecisions:
         waits_for: tuple[LessonRef, ...] = ()
         if lesson.state is _S.PENDING_CONFLICT_CHECK:
             waits_for = review(lesson, lessons, self._revoked(lesson)).waiting_on
-        return {"lesson": _full(lesson), **_related(lesson, waits_for, lessons)}
+        return {
+            "lesson": _full(lesson), "observed_fixes": self._observed_fixes(lesson),
+            **_related(lesson, waits_for, lessons),
+        }
 
     def show(self, owner_id: str, proposal_id: str) -> dict[str, JsonValue]:
         """What signing this request would do. It changes nothing."""
         plan, lessons = self._preview(owner_id, _parse(proposal_id))
-        return _view(proposal_id, plan, lessons)
+        return self._proposal(proposal_id, plan, lessons)
 
     # --- deciding ----------------------------------------------------------------------------------------------------
 
@@ -196,7 +210,7 @@ class LessonDecisions:
             nonce=issued.nonce,
             expires_at=issued.expires_at,
         )
-        return {"challenge": message.to_dict(), "proposal": _view(proposal_id, plan, lessons)}
+        return {"challenge": message.to_dict(), "proposal": self._proposal(proposal_id, plan, lessons)}
 
     def commit(
         self, owner_id: str, proposal_id: str, message: ApprovalMessage, *, signer_id: str | None,
@@ -228,6 +242,29 @@ class LessonDecisions:
         return _view(proposal_id, plan, lessons)
 
     # --- internals ---------------------------------------------------------------------------------------------------
+
+    def _proposal(self, proposal_id: str, plan: _Plan, lessons: Sequence[Lesson]) -> dict[str, JsonValue]:
+        view = _view(proposal_id, plan, lessons)
+        if plan.approval.decision is _D.CONFIRM:
+            view["observed_fixes"] = self._observed_fixes(plan.before)
+        return view
+
+    def _observed_fixes(self, lesson: Lesson) -> dict[str, JsonValue]:
+        """Help for the owner, outside the signature. Not being able to read it never blocks a decision."""
+        reports = tuple(item for item in lesson.evidence if isinstance(item, AgentReport))
+        try:
+            with self._store.transaction() as tx:
+                stretches = self._store.tx_work_on(tx, reports, lesson.owner_id)
+            each = [fix for part in stretches for fix in find_observed_fixes(part.calls, part.gaps)]
+            # Stretches may overlap: a fix read twice is told by the one that read all of it.
+            each.sort(key=lambda fix: fix.may_be_incomplete, reverse=True)
+            once = {(fix.tool, fix.command, fix.failed_at, fix.passed_at): fix for fix in each}
+            found = sorted(once.values(), key=lambda fix: fix.passed_at, reverse=True)
+        except Exception:  # noqa: BLE001
+            log_failure("lesson_observed_fixes")
+            return {"status": "unavailable"}
+        shown: list[JsonValue] = [_fix(item) for item in found[:MAX_SHOWN_FIXES]]
+        return {"status": "available", "note": FIXES_NOTE, "total": len(found), "newest": shown}
 
     def _revoked(self, lesson: Lesson) -> tuple[LessonRef, ...]:
         return self._policy.revoked_with_text(lesson.owner_id, lesson.text_key)
@@ -337,6 +374,24 @@ def _check_message(
 
 
 # --- what the owner sees ---------------------------------------------------------------------------------------------
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " [cut]"
+
+
+def _fix(found: ObservedFix) -> dict[str, JsonValue]:
+    return {
+        "command": _cut(found.command, MAX_SHOWN_COMMAND_CHARS),
+        "command_partly_hidden": found.command_partly_hidden,
+        "tool": found.tool,
+        "exit_code": found.exit_code,
+        "failed_at": found.failed_at,
+        "passed_at": found.passed_at,
+        "edited_files": [_cut(path, MAX_SHOWN_PATH_CHARS) for path in found.edited_files[:MAX_SHOWN_FILES]],
+        "edited_files_total": len(found.edited_files),
+        "may_be_incomplete": found.may_be_incomplete,
+    }
 
 
 def _summary(lesson: Lesson) -> dict[str, JsonValue]:

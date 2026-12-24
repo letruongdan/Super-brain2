@@ -6,7 +6,10 @@ import re
 
 from superbrain.core.canonical import digest_bytes
 
-__all__ = ["fallback_gap_id", "is_legacy_fallback_gap"]
+__all__ = ["HOOK_FACT_KEYS", "fallback_gap_id", "is_legacy_fallback_gap"]
+
+HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
+"""What the Claude Code hook adds to ``source_metadata`` about a shell command or a file edit since SP5."""
 
 
 def fallback_gap_id(producer_stream: str, sequence: int) -> str:

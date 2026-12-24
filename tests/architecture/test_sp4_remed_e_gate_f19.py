@@ -370,7 +370,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # test_failures_leave_a_record.py (32 cases), both added 2026-12-23, carry whole-process Linux times, doubled;
 # to be remeasured on Windows.
 # Provisional: tests/integration/test_lesson_store.py and test_lesson_approvals.py (added 2026-12-23) are
-# estimates until they are measured on Windows.
+# estimates until they are measured on Windows. So are test_observed_fixes.py, test_lesson_evidence.py and the
+# cases added to test_native_host_payload_capture.py the same day.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
@@ -380,7 +381,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/adapters/test_durable.py": (6000, 66, 0, 0),
     "tests/adapters/test_i3_2_hygiene_regressions.py": (100, 5, 0, 0),
     "tests/adapters/test_native_hook_config_schema.py": (400, 12, 0, 0),
-    "tests/adapters/test_native_host_payload_capture.py": (700, 3, 0, 0),
+    "tests/adapters/test_native_host_payload_capture.py": (3400, 17, 0, 0),
     "tests/adapters/test_paths.py": (200, 21, 0, 0),
     "tests/adapters/test_permissions.py": (100, 21, 0, 0),
     "tests/adapters/test_physical_fs_and_no_replace.py": (500, 8, 0, 0),
@@ -472,6 +473,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 4, 0, 0),
     "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),
+    "tests/domain/test_observed_fixes.py": (200, 37, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
@@ -528,6 +530,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_layer2_invalidation.py": (4900, 10, 0, 0),
     "tests/integration/test_layer2_runtime_intents_applied.py": (7300, 4, 0, 0),
     "tests/integration/test_lesson_approvals.py": (40000, 90, 0, 0),
+    "tests/integration/test_lesson_evidence.py": (9200, 16, 0, 0),
     "tests/integration/test_lesson_store.py": (17000, 62, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
     "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),

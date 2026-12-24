@@ -468,6 +468,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/storage/test_cas.py": 18200,
     "tests/integration/test_kernel_transport.py": 17800,
     "tests/integration/test_lesson_store.py": 17000,
+    "tests/integration/test_lesson_evidence.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/application/test_kernel_deadlines.py": 16900,
     "tests/integration/test_i2_close_01_canonical_compat.py": 16900,
     "tests/storage/test_outbox_r12_findings.py": 16600,
@@ -606,7 +607,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/mcp/test_stdio.py": 800,
     "tests/storage/test_layout.py": 800,
     "tests/storage/test_t9_checkout_spelling.py": 800,
-    "tests/adapters/test_native_host_payload_capture.py": 700,
+    "tests/adapters/test_native_host_payload_capture.py": 3400,
     "tests/cli_api/test_loopback_frames.py": 700,
     "tests/core/test_ids.py": 700,
     "tests/storage/test_outbox_full_disk_mapping.py": 700,

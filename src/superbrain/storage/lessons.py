@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime
@@ -16,7 +16,12 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonStorePort, StoredLesson
+from superbrain.ports.lesson_store import (
+    CapturedStretch,
+    LessonDecisionStorePort,
+    LessonStorePort,
+    StoredLesson,
+)
 from superbrain.ports.lessons import (
     AgentReport,
     Lesson,
@@ -33,6 +38,7 @@ from superbrain.ports.lessons import (
     OwnerApproval,
     invalid_lesson,
 )
+from superbrain.storage._lesson_work import captured_work
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import txn_of
 from superbrain.storage.cas import held_digests
@@ -195,6 +201,11 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         self._replace(txn, before, after, now)
         for step in change.steps:
             _append_step(txn, step, after.body_digest)
+
+    def tx_work_on(
+        self, tx: object, reports: Sequence[AgentReport], owner_id: str
+    ) -> tuple[CapturedStretch, ...]:
+        return captured_work(txn_of(tx), reports, owner_id)
 
     def _replace(self, txn: Txn, before: Lesson, after: Lesson, now: datetime) -> None:
         """Compare and set. A lesson revoked by the policy store may still have an older state in its row."""

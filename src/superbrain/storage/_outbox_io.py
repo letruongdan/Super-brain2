@@ -11,7 +11,7 @@ import stat
 import threading
 import uuid
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from superbrain.core._kernel_base import require_sha256_digest
@@ -24,6 +24,7 @@ from superbrain.ports.capture import (
     OutboxEntry,
     OutboxPermissionsPort,
 )
+from superbrain.ports.capture_slots import HOOK_FACT_KEYS
 from superbrain.storage._outbox_durable import (
     _ACTIVE_DEADLINE_CHECK as _ACTIVE_DEADLINE_CHECK,
 )
@@ -495,6 +496,20 @@ def _write_fence(
                 pass
         if not committed and staging_cleanup_allowed(check_deadline):
             tmp.unlink(missing_ok=True)
+
+
+def replay_digest(record_dict: Mapping[str, JsonValue]) -> str:
+    """Digest of what the producer sent. ``source_metadata`` is what the hook observed around it, such as the digest of
+    the settings files, so it may differ when the same notification comes again."""
+    return digest_bytes(canonical_json({k: v for k, v in record_dict.items() if k != "source_metadata"}))
+
+
+def earlier_digest(record_dict: Mapping[str, JsonValue]) -> str:
+    """What the version before SP5 kept for the same notification: the whole record, without the hook's facts."""
+    metadata = record_dict.get("source_metadata")
+    assert isinstance(metadata, Mapping)
+    kept = {k: v for k, v in metadata.items() if k not in HOOK_FACT_KEYS}
+    return digest_bytes(canonical_json({**record_dict, "source_metadata": kept}))
 
 
 def prepare_outbox_frame_bytes(
