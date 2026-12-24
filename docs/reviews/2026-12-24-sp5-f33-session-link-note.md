@@ -86,7 +86,7 @@ Một Claude mới khác duyệt `35d828dc` và **chấp nhận**, kèm 4 lỗi 
 | 4. Task `in_progress` không được nối; đường dự phòng không có trong đặc tả | Sửa điều kiện, thêm test và một câu trong đặc tả. Chỉ kịch bản diễn tập M2 gặp |
 
 - **Bất biến:** chỉ task đã xong hẳn mới ngừng nhận việc, và tài liệu nêu đủ các trường hợp nối sai còn lại.
-- **Đã rà:** `_handoff_reads.py` và `_handoff_rows.py` cũng coi `open` và `in_progress` là còn sống. Mỗi điều kiện trong ba câu truy vấn của `task_of_event` nay có ca âm và ca dương.
+- **Đã rà:** `_handoff_reads.py` và `_handoff_rows.py` cũng coi `open` và `in_progress` là còn sống. Hai điều kiện nêu ở trên nay có ca âm và ca dương; các điều kiện còn thiếu test ghi ở F51.
 - **Lens:** 2 (F46), 4, 10, 11 fixed here; 1, 3, 5, 6, 7, 8, 9 holds, không đổi so với bảng vòng 1 vì chỉ nới một phép so trạng thái, thêm test và sửa câu chữ.
 
 ## Sửa sau lượt duyệt 3
@@ -106,9 +106,11 @@ Một Claude mới khác duyệt `35d828dc` và **chấp nhận**, kèm 4 lỗi 
 | Lens | Kết quả cho phần sửa |
 |---|---|
 | 1, 5, 8, 9 | holds: chỉ đọc thêm một cột trong truy vấn đã có |
-| 2 | holds: người giữ và sự kiện lùi cùng nhau; restore không đổi người giữ trong lịch sử |
+| 2 | holds: người giữ và sự kiện đã lưu lùi cùng nhau, trừ hàng đợi chưa gửi (F46); người giữ từ trước restore vẫn được tính cho tới lần tiếp quản kế tiếp, nêu ở đặc tả 7.4 |
 | 3 | holds: cột có từ kho v8; giá trị trống được coi là chưa ai giữ |
 | 4, 6 | fixed here: tiếp quản khi mở, khi đã xong, gửi không kèm sổ, tiếp quản lại |
 | 7 | holds: không có lịch sử thì nối theo lần gửi như trước |
 | 10 | fixed here: hai ca mới trượt trước khi sửa; bỏ từng nửa điều kiện đều bị bắt. Các điều kiện cũ còn thiếu test ở F51 |
 | 11 | fixed here: đặc tả 7.4 và danh sách việc hoãn |
+
+Một Claude mới duyệt `476cfaa9` và **chấp nhận**, kèm 3 lỗi thấp về câu chữ: người giữ sau restore (đặc tả 7.4), lần tiếp quản bị mất theo bản khôi phục (F46), và một câu ở phần vòng 2 nói quá về test. Cả ba đã sửa, chỉ đổi tài liệu.
