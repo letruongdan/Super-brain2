@@ -25,14 +25,17 @@ Chủ dự án chọn: "Có, làm ngay sau PR 27" (cách chuyển) và "Dùng kh
 | 6. Quyền, danh tính | fixed here: bất biến 2 |
 | 7. Không rõ | holds: không nhận được ACK thì không xóa |
 | 8. Dữ liệu gửi đi | holds: chỉ qua loopback đã ghim chứng chỉ; daemon lọc riêng tư lần nữa trước khi lưu |
-| 9. Bên ngoài daemon | cần thử trên máy: Claude Code và Codex đóng MCP server ra sao, và khóa file trên Windows |
+| 9. Bên ngoài daemon | holds: đã thử trên Windows với Claude Code 2.1.353 và Codex 0.180.0 thật, kho tạm. Claude Code đóng stdin rồi chờ, lần chuyển cuối chạy xong. Codex tắt server gần như ngay, xem giới hạn. Tắt đột ngột ở 6 thời điểm rồi mở hai server trong khi hook đang ghi: 26 sự kiện xếp hàng, 26 vào kho, không trùng. Với Codex, lệnh hook đã cài được gọi bằng tay vì repo tạm chưa được tin |
 | 10. Bằng chứng | fixed here: test đầu cuối đỏ trước khi sửa, và chính nó bắt được chỗ `brain serve` quên truyền đường dẫn |
 | 11. Tài liệu | fixed here: spec 7.1, kế hoạch SP2, hai runbook |
 
-Khu vực và số lượt: `capture delivery`: round 0.
+Tự rà lại sau lần thử trên Windows: một hàng đợi đọc lỗi chặn mọi hàng đợi xếp sau nó, và lượt sau vướng lại đúng chỗ đó. Nay mỗi hàng đợi được chuyển riêng, có test đỏ trước khi sửa. Đã rà cùng loại: doctor vốn đọc từng hàng đợi riêng, một lô bị từ chối trong cùng dòng (giới hạn đầu tiên bên dưới).
+
+Khu vực và số lượt: `capture delivery`: round 0, chưa có lượt duyệt độc lập nào.
 
 Giới hạn:
 
+- Codex không chờ lần chuyển cuối. Sự kiện phát sinh trong khoảng 5 giây trước khi đóng có thể nằm trong hàng đợi tới phiên sau; không mất.
 - Một lô bị daemon từ chối vĩnh viễn thì chặn các sự kiện sau nó trong cùng dòng. Doctor báo, không mất gì, nhưng chưa có cách bỏ qua riêng sự kiện đó.
 - Tên dòng do host tự đặt (F38) không được chuyển. Claude Code và Codex không gửi trường này.
 - `capture.probe` của doctor vẫn là `sp2_not_wired`; số liệu thật nằm ở `sp2`.

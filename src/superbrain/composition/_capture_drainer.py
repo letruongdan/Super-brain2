@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,7 +45,7 @@ class CaptureDrainer:
         self._harness = harness_of_profile(profile_path)
         self._queues = profile_path.parent / CAPTURE_OUTBOX_DIR
         self._stop = threading.Event()
-        self._reported: str | None = None
+        self._reported: set[str] = set()
         self._thread: threading.Thread | None = None
 
     def __enter__(self) -> CaptureDrainer:
@@ -68,15 +70,25 @@ class CaptureDrainer:
             self._stop.wait(_INTERVAL_S)
 
     def _deliver(self) -> None:
-        try:
-            for queue in sorted(self._queues.glob(f"{self._harness}-*")):
+        failed: set[str] = set()
+        queues: list[Path] = []
+        with self._left_queued(failed):
+            queues = sorted(self._queues.glob(f"{self._harness}-*"))
+        for queue in queues:  # each on its own: one that cannot be read must not hold back the others
+            with self._left_queued(failed):
                 self._drain(queue)
-            self._reported = None
+        self._reported = failed
+
+    @contextmanager
+    def _left_queued(self, failed: set[str]) -> Iterator[None]:
+        try:
+            yield
         except Exception as err:  # noqa: BLE001 - the events stay queued, and the harness must not notice
             reason = err.code.value if isinstance(err, BrainError) else type(err).__name__
-            # one line for a brain that stays closed, not one every few seconds
-            log_failure("capture_drain", level=logging.DEBUG if reason == self._reported else logging.WARNING)
-            self._reported = reason
+            # one line for a brain that stays closed, not one per queue every few seconds
+            known = reason in self._reported or reason in failed
+            log_failure("capture_drain", level=logging.DEBUG if known else logging.WARNING)
+            failed.add(reason)
 
     def _drain(self, queue: Path) -> None:
         from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK

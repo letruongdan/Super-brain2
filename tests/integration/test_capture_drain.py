@@ -171,6 +171,22 @@ def test_only_the_queue_of_this_harness_and_checkout_is_delivered(client: Client
     assert (client.stored(), client.waiting()) == ([], 2)
 
 
+def test_a_queue_that_cannot_be_read_does_not_hold_back_the_others(
+    client: Client, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(_capture_drainer, "_INTERVAL_S", 0.05)
+    client.hook(2)
+    for tag in ("000000000000", "000000000001"):  # both are looked at before the good one
+        (client.folder / "capture-outbox" / f"{HARNESS}-{tag}").write_bytes(b"not a queue")
+    with caplog.at_level(logging.WARNING, "superbrain"), client.drainer():
+        _until(lambda: client.stored() == [1, 2])
+        client.hook()
+        _until(lambda: client.stored() == [1, 2, 3])
+    assert [r.getMessage() for r in caplog.records if "capture_drain" in r.getMessage()] == [
+        "failure handled (phase=capture_drain)"
+    ]
+
+
 def test_a_brain_that_does_not_answer_holds_the_closing_harness_for_a_moment_only(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
