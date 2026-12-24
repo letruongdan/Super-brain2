@@ -172,6 +172,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F56 | Thấp | Khi có hơn 40 bài học áp dụng được, chỉ 40 bài đổi gần nhất được chấm điểm, nên bài cũ mà đúng việc có thể bị bỏ sót. Mỗi lần chọn còn đọc cả các bài không áp dụng được đứng trước đó: 1.600 bài như vậy hết khoảng 0,33 giây trong giao dịch ghi. | Cùng F4, khi kho có hơn 40 bài `active` | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F57 | Thấp | Bài học agent chỉ thấy qua `search_knowledge` không vào lineage của task, giống skill. Agent đọc cả bài bằng `get_artifact` thì có. | Cùng lúc sửa cho skill | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F58 | Thấp | `StoreSourceRestrictions` chưa có cách tra nguồn loại `lesson`, nên coi mọi bài học là bị hạn chế. Chưa có code nào trong `src` dùng lớp này. | Trước khi Jev hoặc bước đưa skill ra ngoài dùng nó | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
+| [ ] | F59 | Vừa | Lượt rà soát skill sau phiên giữ luồng chủ của daemon theo số sự kiện: khoảng 1,5 giây với 100 sự kiện và 3 giây với 200, vì mỗi lần kiểm nguồn mở một kết nối đọc mới. Lượt gọi của agent khác phải chờ. Có từ SP4, không do bài học. | Khi thấy agent bị chờ trên máy thật, hoặc ở SP6 | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

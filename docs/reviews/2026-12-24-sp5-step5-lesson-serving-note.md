@@ -1,6 +1,6 @@
 # SP5 bước 5: đưa bài học cho agent
 
-Phạm vi được duyệt ngày 2026-12-24: cấp bài học qua `prepare_task`, `search_knowledge` và `get_artifact`. Chưa gồm việc cập nhật máy của chủ dự án và lần chạy thật từ Claude Code sang Codex; hai việc đó hỏi riêng. Khu vực `lesson serving`: round 1, xem cuối trang.
+Phạm vi được duyệt ngày 2026-12-24: cấp bài học qua `prepare_task`, `search_knowledge` và `get_artifact`. Chưa gồm việc cập nhật máy của chủ dự án và lần chạy thật từ Claude Code sang Codex; hai việc đó hỏi riêng. Khu vực `lesson serving`: round 2, xem cuối trang.
 
 ## Cách làm
 
@@ -27,7 +27,7 @@ Quy tắc đầy đủ: đặc tả mục 8.12.
 | 7. Không rõ | fixed here: bài hỏng bị bỏ và ghi log; nguồn gốc mất thì lineage là chưa rõ |
 | 8. Dữ liệu gửi đi | fixed here: chỉ câu chữ, loại và điều kiện; evidence không đi. Kết quả tìm kiếm không vào lineage (F57) |
 | 9. Bên ngoài daemon | not applicable: không gọi tiến trình hay mạng nào |
-| 10. Bằng chứng | fixed here: 54 ca đi qua cầu nối thật của daemon với hai harness và hai repo; 25 đột biến của bản đầu và 23 của bản sửa, còn 2 không bị bắt (xem dưới) |
+| 10. Bằng chứng | fixed here: 57 ca đi qua cầu nối thật của daemon với hai harness và hai repo; 25 đột biến của bản đầu và 23 của bản sửa, còn 2 không bị bắt (xem dưới) |
 | 11. Tài liệu | fixed here: đặc tả 6.1 và 8.12, F56 đến F58 |
 
 Hai đột biến không bị bắt là hai lớp chặn thừa: `scope.checkout_id is None` (bước trước đã chặn), và kiểm principal cùng quyền ở lần đọc lại (cổng vào đã kiểm, và khóa yêu cầu gắn với principal). Đường đọc sổ bàn giao cũng giữ lớp kiểm quyền này.
@@ -67,3 +67,28 @@ Một Claude mới duyệt commit `632f995d` và từ chối: 1 lỗi cao, 3 l�
 | 9 | not applicable: không gọi ra ngoài |
 | 10 | fixed here: mỗi phát hiện có ca hỏng trước khi sửa |
 | 11 | fixed here: đặc tả 8.12, F56, F58 |
+
+## Sửa sau lượt duyệt 2
+
+Một Claude mới khác duyệt `2d4c889e`: tám lỗi cũ đã đóng, từ chối vì 1 lỗi vừa mới do phần sửa H1; thêm 2 lỗi thấp. `lesson serving / lens 5`: round 1 (area total: 2).
+
+| Phát hiện | Bất biến bị vi phạm | Cách sửa |
+|---|---|---|
+| 1. Vừa: phiên có nhiều bài học làm lượt rà soát giữ luồng chủ lâu hơn 4 đến 5 lần | Công việc trên luồng chủ không tăng theo (số sự kiện × số nguồn chung) khi câu trả lời giống nhau | Trong một lần kiểm, mỗi bài học chỉ được hỏi một lần |
+| 2. Thấp: JSON lồng quá sâu trong một dòng làm hỏng `prepare_task` | Hỏng một bài học không được chặn việc mở task | Coi là dòng hỏng như các lỗi khác |
+| 3. Thấp: bài toàn ký tự điều khiển kèm điều kiện dài hết mức vượt giới hạn 1 MiB | Thứ kho đã nhận thì phải đưa được | Ghi giới hạn vào đặc tả 8.12; không gặp với câu chữ thật |
+
+- **Đã rà cho 1:** câu trả lời chỉ được nhớ trong một `SqliteReviewPolicyView`; ba lần kiểm trước khi gửi và lần kiểm sau khi nhận đều dựng view mới. Có ca xóa bài học ngay sau lần kiểm đầu: phiên không được gửi. Nguồn loại `event` là riêng của từng mục nên vẫn hỏi như cũ. Lượt rà không có bài học vẫn giữ luồng chủ khoảng 1,5 giây với 100 sự kiện, có từ trước thay đổi này (F59).
+- **Đã rà cho 2:** mọi chỗ đọc JSON của một bài học đều nằm trong `_decode`.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1, 2, 3 | holds: không lưu gì mới |
+| 4 | holds: mọi lần hỏi nguồn của phần rà soát đi qua view |
+| 5 | fixed here: xem phát hiện 1 |
+| 6 | holds: khóa nhớ gồm principal, chủ, repo và ref đầy đủ |
+| 7 | fixed here: xem phát hiện 2 |
+| 8 | holds: lần kiểm cuối trước khi gửi vẫn đọc trạng thái mới |
+| 9 | not applicable: không gọi ra ngoài |
+| 10 | fixed here: phát hiện 1 và 2 có ca hỏng trước khi sửa |
+| 11 | fixed here: đặc tả 8.12, F59 |

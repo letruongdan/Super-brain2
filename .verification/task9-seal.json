@@ -96,7 +96,7 @@
     "tests/architecture/test_remediation_c08_r9_missing_root_linked_parent.py": "sha256:2963ac318eae9471ad901c09ed84fa9c2b2f982ce672d4490d24d5d367664bf6",
     "tests/architecture/test_remediation_i2_os01.py": "sha256:d3805018b34907d33918c6e0dcf6aa0d604e536a2db6eb27f48289e98a6d3cb3",
     "tests/architecture/test_sp3_skill_contract.py": "sha256:4153d40d247cdb1ab4466d7282f98f394b005439b551ff0533738307eea3302b",
-    "tests/architecture/test_sp4_remed_e_gate_f19.py": "sha256:bd57a45ada8b8ce5301b78ebe1da707a2daa905b512b41fe60430467a7f9c836",
+    "tests/architecture/test_sp4_remed_e_gate_f19.py": "sha256:8d6ffc6a5c731850d9ca35e346968c767e91706f4c48373a95dec7691feb6873",
     "tests/architecture/test_t8_review_w02_canonical_payload_source.py": "sha256:b28085f8805fb5bd6de8cac31b85e9fe7efc0c71ca187ebe7a9bcdb174c57246",
     "tests/architecture/test_t9_ci_checkout_bytes.py": "sha256:59391a07b635dc943e65662cbd24a90c20a382486ac832a6e869c5348e8e1d01",
     "tests/architecture/test_t9_ci_seal.py": "sha256:9f7095bfe7a52d3c714a1318d1135e1f56fe20b1663214be40de303a70c88d15",

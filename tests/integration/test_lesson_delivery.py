@@ -9,19 +9,21 @@ import datetime as dt
 import json
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jsonschema
 import pytest
 
-from superbrain.application import _lessons_delivery
+from superbrain.application import _lessons_delivery, _skill_review_exec
+from superbrain.application._skill_review_context import SqliteReviewPolicyView
 from superbrain.application.lesson_decisions import narrow_request
 from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Scope
+from superbrain.core.kernel import ObjectRef, Principal, Scope
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.sqlite import db_files
@@ -556,14 +558,59 @@ def test_showing_lessons_does_not_wait_for_the_write_lock(trusted_tmp: Path) -> 
             other.execute("ROLLBACK")
 
 
+def test_a_row_nested_too_deeply_does_not_stop_the_task(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        kept, bad = office.active("kept", _numbered(1)), office.active("bad", _numbered(2))
+        with office.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE lessons SET evidence_json = ? WHERE lesson_id = ?", ("[" * 100_000, bad))
+        assert _ids(office.prepare()["lessons"]) == [kept]
+        assert _ids(office.search("hash json")) == [kept]
+
+
+def test_one_check_of_a_review_asks_about_each_lesson_once() -> None:
+    """Every event of a session carries every lesson its task received; a new check asks again."""
+    asked: list[str] = []
+
+    def answer(name: str, value: bool) -> Callable[..., bool]:
+        def ask(*_: object, **__: object) -> bool:
+            asked.append(name)
+            return value
+
+        return ask
+
+    store: Any = SimpleNamespace(
+        has_source_read_acl=answer("read", True), is_source_blob_expired=answer("expired", False)
+    )
+    policy: Any = SimpleNamespace(snapshot=lambda: None)
+    who = Principal(principal_id="p1", owner_id="dan", harness_id="codex-cli", machine_id="m1")
+    lessons = [ObjectRef("lesson", f"l{n}", 1, "sha256:" + "a" * 64, 0) for n in range(2)]
+    event = ObjectRef("event", "e1", 1, "sha256:" + "b" * 64)
+
+    def check(ref: ObjectRef, times: int) -> None:
+        view = SqliteReviewPolicyView(policy, store, now=dt.datetime(2026, 12, 24, tzinfo=dt.UTC))
+        for _ in range(times):
+            assert view.has_read_acl(who, owner_id="dan", repo_id="r1", checkout_id=None, source_ref=ref)
+            assert not view.is_source_expired(ref)
+
+    check(lessons[0], 5)
+    assert asked == ["read", "expired"]
+    check(lessons[0], 1)
+    check(lessons[1], 1)
+    check(event, 2)
+    assert asked == ["read", "expired"] * 5
+
+
 @pytest.mark.parametrize(
     ("source", "later"),
     [
         ("none", "kept"), ("same repository", "kept"), ("another repository", "kept"), ("same repository", "erased"),
         ("same repository", "quarantined"), ("same repository", "revoked"),
+        ("same repository", "erased while prepared"),
     ],
 )
-def test_a_session_that_received_a_lesson_is_still_reviewed(trusted_tmp: Path, source: str, later: str) -> None:
+def test_a_session_that_received_a_lesson_is_still_reviewed(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, source: str, later: str
+) -> None:
     """Spec 8.10 and 14.2: the review sends the session again only while each of its sources may still be read."""
     runner = SpyReviewRunner([SpyRunnerStep(review_flow._draft_output("X"))])
     rt, clock, cred, ws, _, task_id, _, receipt, service = review_flow._setup_review_case(trusted_tmp, runner=runner)
@@ -601,6 +648,16 @@ def test_a_session_that_received_a_lesson_is_still_reviewed(trusted_tmp: Path, s
             lesson = desk.lessons.read(lesson_id, owner_id=cred.principal.owner_id)
             assert lesson is not None
             rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": lesson.body_digest})
+        elif later == "erased while prepared":
+            prepare = _skill_review_exec.__dict__["prepare_review_job"]
+
+            def then_erase(**kwargs: Any) -> Any:
+                made = prepare(**kwargs)
+                assert made.job is not None, "the first check still allowed it"
+                rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+                return made
+
+            monkeypatch.setattr(_skill_review_exec, "prepare_review_job", then_erase)
         elif later == "revoked":
             desk.decide(f"lesson.revoke.{lesson_id}")
         rt.store.reconcile_policy()

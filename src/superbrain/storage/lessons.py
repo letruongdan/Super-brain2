@@ -416,7 +416,7 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
                 merged_from=tuple(LessonRef(*item) for item in json.loads(merged)),
                 replaced_by=None if replaced_by is None else LessonRef(*json.loads(replaced_by)),
             )
-        except (KeyError, TypeError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise _corrupt(str(lesson_id)) from exc
         except BrainError as exc:
             if exc.code is ErrorCode.INVALID_INPUT:
