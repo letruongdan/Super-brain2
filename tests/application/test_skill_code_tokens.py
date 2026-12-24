@@ -7,11 +7,13 @@ import logging
 import random
 import re
 import string
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from superbrain.adapters.harness_config.bootstrap_templates import plan_codex_bootstrap
 from superbrain.application import _privacy_code_tokens
 from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.application._privacy_code_tokens import CredentialLines, is_code_token
@@ -129,6 +131,22 @@ def test_only_the_scan_of_stored_data_uses_the_skill_rule(tmp_path: Path) -> Non
     assert summary.scanned_items == 2 and summary.findings == ()
     # doctor uses this one on text it is about to print, which is not a skill
     assert KernelPrivacyScanner().scan_bytes(text) == ("privacy_filter_redacted",)
+
+
+def test_the_configuration_written_for_codex_is_not_reported_wherever_it_is_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rnd = random.Random(20261224)
+    scanner = KernelPrivacyScanner()
+    letters = string.ascii_letters + string.digits
+    for _ in range(100):
+        user, folder, name, secret = ("".join(rnd.choices(letters, k=size)) for size in (7, 9, 8, 48))
+        monkeypatch.setattr(sys, "executable", rf"C:\Users\{user}\{folder}\.venv\Scripts\python.exe")
+        profile = Path(rf"C:\Users\{user}\super-brain2\codex.{name}.profile.json")
+        plan = plan_codex_bootstrap(checkout_root=tmp_path, profile_path=profile)
+        config = next(target.preview_text for target in plan.targets if target.rel_path == ".codex/config.toml")
+        assert name in config and scanner.scan_stored_bytes(config.encode()) == ()
+        assert scanner.scan_stored_bytes(f"{config}note = '{secret}'\n".encode()) == ("privacy_filter_redacted",)
 
 
 @pytest.mark.parametrize("secret", FIXED_SECRETS)

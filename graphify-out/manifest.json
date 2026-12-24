@@ -450,9 +450,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_canary.py": {
-    "mtime": 1797996928.873833,
-    "seen": 1797997005.0469592,
-    "ast_hash": "26e389b708f8bed0b4e2e4d3a03cec63",
+    "mtime": 1798098593.6206536,
+    "seen": 1798098665.6945906,
+    "ast_hash": "c25aac4d86ce912047df9ceb5248d1e7",
     "semantic_hash": ""
   },
   "src/superbrain/application/_privacy_entropy.py": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798095776.8380919,
-    "seen": 1798096493.226766,
-    "ast_hash": "4bce9a9375330590081e55325e0df469",
+    "mtime": 1798098593.6206536,
+    "seen": 1798098665.69508,
+    "ast_hash": "40dcf10194fd7b98618d577e92af3cee",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -5100,9 +5100,9 @@
     "semantic_hash": ""
   },
   "tests/application/test_skill_code_tokens.py": {
-    "mtime": 1797945897.7470627,
-    "seen": 1797983266.1567008,
-    "ast_hash": "db5bc304d33f9547e90ba884942e7f20",
+    "mtime": 1798098593.6206536,
+    "seen": 1798098665.6950347,
+    "ast_hash": "bcb9c4a56522b2eab040606503136bac",
     "semantic_hash": ""
   },
   "tests/core/test_json_nesting_depth.py": {
@@ -6042,9 +6042,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-connect-hosts-note.md": {
-    "mtime": 1798096880.1231701,
-    "seen": 1798096924.0532897,
-    "ast_hash": "3babac2a4429e56e4535954d4fd72089",
+    "mtime": 1798098610.9781451,
+    "seen": 1798098665.695607,
+    "ast_hash": "4cf7135dd1214545301d52a2f53a042f",
     "semantic_hash": ""
   },
   "docs/runbooks/install.md": {

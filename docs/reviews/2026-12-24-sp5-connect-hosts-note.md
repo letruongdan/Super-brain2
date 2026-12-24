@@ -153,3 +153,34 @@ Hướng dẫn cũng nói thêm ba điều thấy khi thử: Codex bỏ qua cấ
 Codex duyệt `afa3aad1`: APPROVE, 3 lỗi thấp. Thử lại trọn hướng dẫn trên máy Windows của chủ, không đi vòng: lệnh nối, chạy lại, `--reset-signers`, `bootstrap`, `apply` và gọi `prepare_task` của cả hai công cụ đều đạt, kể cả sau khi Codex thật tạo `.codex\rules` và `.claude`.
 
 Sau lượt này chỉ sửa tài liệu, không sửa code: `Test-Path -LiteralPath` cho đường dẫn có dấu `[ ]` (R4-3), hai dòng trong bảng lỗi, F66 (R4-1, R4-2 và thư mục nháp còn lại khi `serve` bị tắt cưỡng bức), F67.
+
+## Sau lượt duyệt 4: CI trên Windows đỏ
+
+`test_i3_wheel_synthetic_lifecycle_e2e` đỏ ở cả hai bản Python trên Windows: `brain doctor` báo `privacy.rescan` là FAIL cho file `.codex/config.toml`. Đây là báo nhầm, không có khóa nào trong file. `owner setup commands / lens 10`: round 1 (area total: 4), đã quá mốc dừng nên hỏi chủ dự án. Chủ chọn ngày 2026-12-24: "Sửa phép quét của doctor".
+
+**Bất biến.** Một đoạn chữ mà luật dành cho nội dung đã lưu cho qua thì không bị báo, dù chỗ khác trong cùng nội dung có gì.
+
+**Nguyên nhân.** Phép quét nội dung đã lưu chạy hai lượt. Lượt đầu dùng luật cho mã nguồn; nếu nó giữ lại thứ gì, lượt hai che đường dẫn rồi quét bằng luật chặt, bỏ qua luật cho mã nguồn. Đường dẫn cài đặt trông ngẫu nhiên làm lượt đầu giữ lại, và lượt hai báo `"superbrain.composition.shim_entry",`, chữ mà bản sửa R2-1 đưa vào cấu hình. Vì vậy lỗi chỉ hiện ở một số đường dẫn.
+
+**Cách sửa.** Lượt hai dùng cùng luật với lượt đầu khi quét nội dung đã lưu. Không thêm luật hay danh sách ngoại lệ.
+
+**Đã rà.**
+- `scan_bytes`, dùng cho chữ `doctor` sắp in ra: không đổi, vẫn luật chặt.
+- Các mẫu khóa cố định, `Authorization`, PEM, tên biến bí mật: chạy riêng trước hai lượt này, không đổi.
+- Khóa ngẫu nhiên nằm cạnh đường dẫn: 3.000 khóa giả cho cùng kết quả trước và sau khi sửa (2.584 bị bắt).
+- Mọi nội dung mà ca wheel lưu lại (48 file: cấu hình hai công cụ, hook, luật, đề nghị, nhật ký apply), thay bằng đường dẫn Windows ngẫu nhiên: 16.272 lượt quét, không báo nhầm.
+- File log của `doctor` đi cùng hàm, nên cũng được sửa.
+
+**Điều yếu đi.** Khóa có dạng đúng như mã nguồn (tên nối bằng dấu chấm, không có tên biến bí mật đứng trước) nằm cạnh một đường dẫn lạ trước đây có thể bị báo, nay không. Không có đường dẫn lạ thì trước đây cũng không báo.
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 5 | not applicable: phép quét chỉ đọc |
+| 3. Dữ liệu cũ | fixed here: nội dung đã lưu từ trước cũng hết báo nhầm |
+| 4. Mọi đường | holds: CAS và log cùng một hàm |
+| 6 | not applicable: không đụng quyền hay danh tính |
+| 7. Không rõ | holds: bộ lọc lỗi thì vẫn báo `privacy_filter_rejected` |
+| 8. Dữ liệu gửi đi | holds: chữ in ra vẫn qua luật chặt |
+| 9. Bên ngoài daemon | fixed here: kết quả không còn tùy đường dẫn cài đặt |
+| 10. Bằng chứng | fixed here: một ca với 100 đường dẫn ngẫu nhiên, hỏng trước khi sửa; cùng ca đó khóa thật vẫn bị báo |
+| 11. Tài liệu | holds: đặc tả không nêu cách chia hai lượt |
