@@ -21,7 +21,7 @@ Chủ dự án chọn: "Có, làm ngay sau PR 27" (cách chuyển) và "Dùng kh
 | 2. Restore | holds: kho cũ hơn nhận lại phần còn trong hàng đợi; phần đã ACK trước đó hiện thành khoảng trống như thiết kế SP2 |
 | 3. Bản cũ, dữ liệu cũ | holds: không đổi schema; tên dòng giữ nguyên nên hàng đợi có sẵn trên máy được chuyển. MCP server mới gặp daemon cũ thì bị từ chối, sự kiện nằm lại |
 | 4. Mọi đường | fixed here: test đi từ lệnh hook đã cài, qua MCP server đã cài, tới kho, cho cả hai công cụ |
-| 5. Tranh chấp | holds: hai cửa sổ cùng chuyển một hàng đợi thì mỗi sự kiện vào kho một lần (có test); hook chỉ chờ khóa trong lúc đọc và xóa một lô tối đa 64 sự kiện |
+| 5. Tranh chấp | holds: hai cửa sổ cùng chuyển một hàng đợi thì mỗi sự kiện vào kho một lần (có test); mỗi lô giữ khóa hàng đợi trong lúc quét cả hàng đợi, giữa hai lô có 50 ms cho hook (xem giới hạn về hàng đợi rất dài) |
 | 6. Quyền, danh tính | fixed here: bất biến 2 |
 | 7. Không rõ | holds: không nhận được ACK thì không xóa |
 | 8. Dữ liệu gửi đi | holds: chỉ qua loopback đã ghim chứng chỉ; daemon lọc riêng tư lần nữa trước khi lưu |
@@ -29,13 +29,31 @@ Chủ dự án chọn: "Có, làm ngay sau PR 27" (cách chuyển) và "Dùng kh
 | 10. Bằng chứng | fixed here: test đầu cuối đỏ trước khi sửa, và chính nó bắt được chỗ `brain serve` quên truyền đường dẫn |
 | 11. Tài liệu | fixed here: spec 7.1, kế hoạch SP2, hai runbook |
 
-Tự rà lại sau lần thử trên Windows: một hàng đợi đọc lỗi chặn mọi hàng đợi xếp sau nó, và lượt sau vướng lại đúng chỗ đó. Nay mỗi hàng đợi được chuyển riêng, có test đỏ trước khi sửa. Đã rà cùng loại: doctor vốn đọc từng hàng đợi riêng, một lô bị từ chối trong cùng dòng (giới hạn đầu tiên bên dưới).
+Tự rà lại sau lần thử trên Windows: một hàng đợi đọc lỗi chặn mọi hàng đợi xếp sau nó, và lượt sau vướng lại đúng chỗ đó. Nay mỗi hàng đợi được chuyển riêng, có test đỏ trước khi sửa. Đã rà cùng loại: doctor vốn đọc từng hàng đợi riêng, một sự kiện bị từ chối trong cùng dòng (vòng 1 bên dưới).
 
-Khu vực và số lượt: `capture delivery`: round 0, chưa có lượt duyệt độc lập nào.
+## Vòng review 1 (Claude độc lập, ở `f87e6f53`): REJECT
+
+Codex không dùng được lúc đó, nên theo lựa chọn sẵn có của chủ dự án, một Claude mới duyệt thay.
+
+| Phát hiện | Bất biến | Xử lý |
+|---|---|---|
+| 1. Medium: hook nhận sự kiện mà đường gửi từ chối (che mật khẩu làm chuỗi dài hơn 64 KiB; lồng sâu 29 tầng), và một sự kiện như vậy chặn cả dòng mãi mãi | Mọi sự kiện hook nhận phải gửi được hoặc thành khoảng trống, và một sự kiện không quyết định số phận của sự kiện khác | Hook và daemon kiểm sự kiện đã lọc theo đúng luật của đường gửi. Lô bị từ chối được gửi lại từng sự kiện |
+| 2. Low: doctor báo ổn khi không đọc được hàng đợi; lời khuyên không hợp với sự kiện bị từ chối | "Không nhìn được" không được báo là "không có gì chờ" | WARN `capture_queue_unreadable`; lời khuyên chỉ tới dòng `capture_drain` |
+| 3. Low: ghi chú nói sai về thời gian giữ khóa | Việc chạy nền không được làm hook lỡ hạn | Sửa ghi chú, nghỉ 50 ms giữa hai lô |
+| 4. Low: không tạo được luồng thì MCP server không chạy | Việc phụ không được làm hỏng việc chính | Ghi log rồi chạy tiếp, không có luồng |
+| 5. Low: ba phép chặn không có test đỏ khi bỏ đi | Mỗi phép chặn cần một test đỏ khi thiếu nó | Thêm test đếm số lần gửi khi capture tắt, một lượt lấy hết hàng đợi, credential thiếu quyền |
+
+Rà cùng loại cho phát hiện 1: khóa JSON dài, mảng quá 1024 phần tử (cùng phép kiểm, nay chạy ở hook); kích thước cả sự kiện (`MAX_CAPTURE_ENTRY_BYTES` đã trừ phần bao của lô); phiên đã gắn với checkout khác (`identity_mismatch` theo từng sự kiện, nay chỉ chặn chính nó); lỗi nhất thời như daemon đóng, quá hạn, sai token (không gửi lại từng sự kiện, có test); file khung hỏng trên đĩa (giới hạn bên dưới).
+
+Khu vực và số lượt: `capture delivery / lens 7`: round 1 (area total: 1).
 
 Giới hạn:
 
 - Codex không chờ lần chuyển cuối. Sự kiện phát sinh trong khoảng 5 giây trước khi đóng có thể nằm trong hàng đợi tới phiên sau; không mất.
-- Một lô bị daemon từ chối vĩnh viễn thì chặn các sự kiện sau nó trong cùng dòng. Doctor báo, không mất gì, nhưng chưa có cách bỏ qua riêng sự kiện đó.
+- Sự kiện bị kho từ chối nằm lại một mình trong hàng đợi, doctor vẫn cảnh báo, và chưa có lệnh bỏ nó. Nếu quyền của cả công cụ bị thu hồi khi nó đang mở, mỗi lượt gửi lại từng sự kiện, tối đa 64 yêu cầu trên máy.
+- Từ 64 sự kiện bị từ chối trở lên nằm liền ở đầu hàng đợi thì dòng đó vẫn bị chặn.
+- Xóa thư mục hàng đợi, hoặc khôi phục bản cũ của nó, làm số thứ tự đếm lại. Sự kiện mới trùng số với sự kiện khác đã có trong kho bị từ chối, và được dọn khỏi hàng đợi khi kho xác nhận các số sau đó: có dòng log, không vào kho.
+- File khung bị hỏng trên đĩa vẫn chặn dòng của nó. Doctor vẫn cảnh báo.
+- Hàng đợi rất dài: đo trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Chưa đo trên Windows.
 - Tên dòng do host tự đặt (F38) không được chuyển. Claude Code và Codex không gửi trường này.
 - `capture.probe` của doctor vẫn là `sp2_not_wired`; số liệu thật nằm ở `sp2`.

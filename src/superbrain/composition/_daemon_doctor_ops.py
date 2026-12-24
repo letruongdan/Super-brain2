@@ -28,7 +28,7 @@ from superbrain.composition._doctor_fix_wiring import (
     run_online_doctor_fix,
     validate_fix_checkout,
 )
-from superbrain.composition._doctor_sp2_merge import QUEUE_CHECK, queue_is_stuck
+from superbrain.composition._doctor_sp2_merge import QUEUE_CHECK, queue_problem
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -44,10 +44,12 @@ from superbrain.composition import _daemon_doctor as _m
 
 
 def _queue_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, JsonValue]) -> bool:
-    """A stored report says whether events were stuck then; the owner asks whether they are stuck now."""
+    """A stored report says what was wrong with the queues then; the owner asks what is wrong with them now."""
     checks = report.get("checks")
-    said = isinstance(checks, list) and any(isinstance(c, Mapping) and c.get("name") == QUEUE_CHECK for c in checks)
-    return said == queue_is_stuck(probe_capture_queues_readonly(self._fix_hooks.config_dir), self._clock.now())
+    said = [c.get("reason") for c in checks if isinstance(c, Mapping) and c.get("name") == QUEUE_CHECK] if isinstance(
+        checks, list) else []
+    problem = queue_problem(probe_capture_queues_readonly(self._fix_hooks.config_dir), self._clock.now())
+    return said == ([] if problem is None else [problem])
 
 
 def prepare_report(

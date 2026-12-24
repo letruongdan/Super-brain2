@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 _INTERVAL_S = 5.0
 _EXIT_WAIT_S = 2.0  # the harness is closing: what is not delivered by then waits for its next session
+_BATCH_PAUSE_S = 0.05  # reading and clearing a batch holds the queue's lock, and a hook may be waiting for it
 _BATCH_EVENTS = 64  # one batch is one store transaction, and the harness's own calls wait behind it
 
 
@@ -50,8 +51,10 @@ class CaptureDrainer:
 
     def __enter__(self) -> CaptureDrainer:
         if self._harness is not None and self._profile.workspace is not None:
-            self._thread = threading.Thread(target=self._run, name="superbrain-capture-drain", daemon=True)
-            self._thread.start()
+            thread = threading.Thread(target=self._run, name="superbrain-capture-drain", daemon=True)
+            with self._left_queued(set()):  # no thread to be had: the harness still gets its brain
+                thread.start()
+                self._thread = thread
         return self
 
     def __exit__(
@@ -76,7 +79,7 @@ class CaptureDrainer:
             queues = sorted(self._queues.glob(f"{self._harness}-*"))
         for queue in queues:  # each on its own: one that cannot be read must not hold back the others
             with self._left_queued(failed):
-                self._drain(queue)
+                self._drain(queue, failed)
         self._reported = failed
 
     @contextmanager
@@ -86,11 +89,14 @@ class CaptureDrainer:
         except Exception as err:  # noqa: BLE001 - the events stay queued, and the harness must not notice
             reason = err.code.value if isinstance(err, BrainError) else type(err).__name__
             # one line for a brain that stays closed, not one per queue every few seconds
-            known = reason in self._reported or reason in failed
-            log_failure("capture_drain", level=logging.DEBUG if known else logging.WARNING)
-            failed.add(reason)
+            log_failure("capture_drain", level=self._level(reason, failed))
 
-    def _drain(self, queue: Path) -> None:
+    def _level(self, reason: str, failed: set[str]) -> int:
+        known = reason in self._reported or reason in failed
+        failed.add(reason)
+        return logging.DEBUG if known else logging.WARNING
+
+    def _drain(self, queue: Path, failed: set[str]) -> None:
         from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
         from superbrain.cli_api.capture_client import CaptureClient
         from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
@@ -116,9 +122,11 @@ class CaptureDrainer:
             ack = drain_outbox(
                 spool, client=client, target=target, producer_stream=stream, repo_id=repo_id, checkout_id=checkout_id,
                 token=token, limit=_BATCH_EVENTS,
+                on_refused=lambda err: log_failure("capture_drain", level=self._level(err.code.value, failed)),
             )
             if ack is None or not (ack.committed_event_sequences or ack.acked_producer_gap_sequences):
                 return  # nothing left, or capture is switched off for this repository
+            self._stop.wait(_BATCH_PAUSE_S)
 
 
 __all__ = ["CaptureDrainer", "harness_of_profile"]

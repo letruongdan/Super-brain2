@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +21,21 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
+from superbrain.cli_api.capture_client import CaptureClient
 from superbrain.composition import _capture_drainer, shim_entry
 from superbrain.composition._capture_drainer import CaptureDrainer
+from superbrain.composition._doctor_sp2_merge import queue_problem
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
+from superbrain.composition.hook_entry import run_hook
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import hook_producer_stream
-from superbrain.core.kernel import AuthSnapshot, CredentialRecord, Principal, WorkspaceBinding
+from superbrain.core.kernel import (
+    CAPABILITY_CAPTURE_PRODUCER,
+    AuthSnapshot,
+    CredentialRecord,
+    Principal,
+    WorkspaceBinding,
+)
 from superbrain.ports.capture import CaptureEventRecord
 from superbrain.storage.outbox import OutboxSpool
 from tests.support.inc2_cli import get_shared_t7_transport_template, write_client_profile_file, write_credential_file
@@ -154,13 +166,15 @@ def test_events_wait_while_the_brain_is_closed_and_one_line_says_so(
     assert client.stored() == [1, 2, 3]
 
 
-def test_a_repository_with_capture_switched_off_gets_nothing(client: Client) -> None:
+def test_a_repository_with_capture_switched_off_gets_nothing(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client.hook(2)
     client.on_store(lambda rt: rt.policy.set_repo_policy(
         client.workspace.repo_id, automatic_capture_enabled=False))
-    with client.drainer():
-        pass
-    assert (client.stored(), client.waiting()) == ([], 2)
+    posts = _count_posts(monkeypatch)
+    client.drainer()._deliver()
+    assert (posts, client.stored(), client.waiting()) == ([2], [], 2)
 
 
 def test_only_the_queue_of_this_harness_and_checkout_is_delivered(client: Client) -> None:
@@ -187,12 +201,96 @@ def test_a_queue_that_cannot_be_read_does_not_hold_back_the_others(
     ]
 
 
+def _bad_hook(client: Client) -> None:
+    """An event the wire refuses, as a hook of an older version could have queued it."""
+    client.queued += 1
+    client.queue().enqueue_event(CaptureEventRecord(
+        event_id=f"ev-{client.queued}", producer_stream=client.stream, sequence=client.queued, harness_id=HARNESS,
+        kind="tool_post", recorded_at="2026-12-24T10:00:00Z", payload={"text": "x" * 65_537}))
+
+
+def test_an_event_the_brain_refuses_stays_alone(client: Client, caplog: pytest.LogCaptureFixture) -> None:
+    for _ in range(2):
+        client.hook(3)
+        _bad_hook(client)
+    client.hook(3)
+    with caplog.at_level(logging.WARNING, "superbrain"), client.drainer():
+        _until(lambda: client.waiting() == 2)
+    assert client.stored() == [1, 2, 3, 5, 6, 7, 9, 10, 11]
+    assert "failure handled (phase=capture_drain)" in [r.getMessage() for r in caplog.records]
+
+
+def test_a_queue_that_starts_over_delivers_what_the_brain_does_not_have_and_reports_the_rest(
+    client: Client, caplog: pytest.LogCaptureFixture
+) -> None:
+    client.hook(3)
+    with client.drainer():
+        pass
+    shutil.rmtree(client.queue().root)  # the numbers start again at 1
+    client.queued = 0
+    for _ in range(5):
+        client.queued += 1
+        client.queue().enqueue_event(CaptureEventRecord(
+            event_id=f"again-{client.queued}", producer_stream=client.stream, sequence=client.queued,
+            harness_id=HARNESS, kind="tool_post", recorded_at="2026-12-24T11:00:00Z", payload={"again": client.queued}))
+    with caplog.at_level(logging.WARNING, "superbrain"), client.drainer():
+        pass
+    assert (client.stored(), client.waiting()) == ([1, 2, 3, 4, 5], 0)
+    assert [r.getMessage() for r in caplog.records if "capture_drain" in r.getMessage()] == [
+        "failure handled (phase=capture_drain)"
+    ]
+
+
+def _count_posts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    posts: list[int] = []
+    post = CaptureClient.post_batch
+
+    def _counted(self: CaptureClient, target: Any, command: Any, **more: Any) -> Any:
+        posts.append(len(command.events))
+        return post(self, target, command, **more)
+
+    monkeypatch.setattr(CaptureClient, "post_batch", _counted)
+    return posts
+
+
+def test_a_brain_that_is_busy_is_not_asked_event_by_event(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+
+    def _busy(self: CaptureClient, target: Any, command: Any, **more: Any) -> Any:
+        asked.append(len(command.events))
+        raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
+
+    monkeypatch.setattr(CaptureClient, "post_batch", _busy)
+    client.hook(5)
+    client.drainer()._deliver()
+    assert (asked, client.waiting()) == ([5], 5)
+
+
+def test_one_look_takes_the_whole_backlog(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    posts = _count_posts(monkeypatch)
+    client.hook(130)
+    client.drainer()._deliver()
+    assert (posts, client.waiting()) == ([64, 64, 2], 0)
+
+
+def test_a_harness_works_without_the_delivery(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    client.hook()
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", _no_thread)
+        with client.drainer():
+            pass
+    assert client.waiting() == 1
+
+
 def test_a_brain_that_does_not_answer_holds_the_closing_harness_for_a_moment_only(
     client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(_capture_drainer, "_EXIT_WAIT_S", 0.2)
     stuck = threading.Event()
-    monkeypatch.setattr(CaptureDrainer, "_drain", lambda self, queue: stuck.wait(30.0))
+    monkeypatch.setattr(CaptureDrainer, "_drain", lambda self, queue, failed: stuck.wait(30.0))
     client.hook()
     monkeypatch.chdir(client.workspace.checkout_path)
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"")))
@@ -237,6 +335,8 @@ def test_a_harness_credential_delivers_its_own_hooks_and_nothing_else() -> None:
         lambda: _authorize(snap, token, chk="chk-2"),  # a checkout of another repository
         lambda: _authorize(snap, token, chk="chk-9"),
         lambda: _authorize(_as(harness_id="cli"), token, harness="cli"),  # the owner's own commands have no hooks
+        lambda: _authorize(replace(snap, credentials={
+            cred_id: replace(record, capabilities=frozenset({CAPABILITY_CAPTURE_PRODUCER}))}), token),
         lambda: _authorize(_as(owner_id="eve"), token),
         lambda: _authorize(_as(machine_id="laptop"), token),
         lambda: _authorize(replace(snap, credentials={cred_id: replace(record, revoked=True)}), token),
@@ -246,4 +346,35 @@ def test_a_harness_credential_delivers_its_own_hooks_and_nothing_else() -> None:
         with pytest.raises(BrainError) as err:
             attempt()
         codes.append(err.value.code)
-    assert codes == [ErrorCode.IDENTITY_MISMATCH] * 8 + [ErrorCode.UNAUTHENTICATED]
+    assert codes == [ErrorCode.IDENTITY_MISMATCH] * 9 + [ErrorCode.UNAUTHENTICATED]
+
+
+def test_a_hook_queues_nothing_the_wire_refuses(tmp_path: Path) -> None:
+    """Hiding a secret makes text longer, and the batch around an event takes levels of nesting."""
+    deep: Any = "x"
+    for _ in range(29):
+        deep = {"d": deep}
+    streams = tmp_path / "outbox"
+    for number, tool_input in enumerate(({"command": "password=ab1 " * 5000}, {"deep": deep}, {"command": "ls"})):
+        event = {
+            "record_kind": "event", "event_id": f"ev-{number}", "producer_stream": "s", "sequence": number + 1,
+            "harness_id": HARNESS, "kind": "tool_post", "recorded_at": "2026-12-24T10:00:00Z", "payload": tool_input,
+        }
+        assert run_hook(json.dumps(event).encode(), outbox_dir=streams, cap_ns=20_000_000_000) == 0
+    spool = OutboxSpool(streams, permissions=os_adapters().permissions, file_lock=OUTBOX_FILE_LOCK)
+    kept = [json.loads(entry.payload_json) for entry in spool.read_pending()]
+    assert [k["event_id"] for k in kept if k["record_kind"] == "event"] == ["ev-2"]
+
+
+def test_doctor_says_so_when_it_cannot_look_into_a_queue(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client.hook()
+    now = datetime.now(UTC)
+    assert queue_problem(probe_capture_queues_readonly(client.folder), now) is None
+
+    def _denied(path: object) -> None:
+        raise PermissionError("access denied")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", _denied)
+        unread = probe_capture_queues_readonly(client.folder)
+    assert (unread.pending_event_count, queue_problem(unread, now)) == (0, "capture_queue_unreadable")

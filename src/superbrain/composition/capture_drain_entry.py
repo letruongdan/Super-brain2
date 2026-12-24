@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections import deque
+from collections.abc import Callable
 
 from superbrain.adapters.os import os_adapters  # noqa: F401
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK  # noqa: F401
@@ -14,6 +16,9 @@ from superbrain.core.kernel import CaptureBatchCommand
 from superbrain.domain.capture.outbox_rules import partition_pending_for_batch
 from superbrain.ports.capture import MAX_CAPTURE_BATCH_EVENTS, CaptureBatchAck
 from superbrain.storage.outbox import OutboxSpool
+
+# The brain's answer to what is in the batch, not to the moment: asking again brings the same answer.
+_REFUSED = (ErrorCode.INVALID_INPUT, ErrorCode.IDEMPOTENCY_CONFLICT, ErrorCode.IDENTITY_MISMATCH)
 
 
 def _merge_acks(acks: list[CaptureBatchAck]) -> CaptureBatchAck:
@@ -59,16 +64,23 @@ def drain_outbox(
     limit: int = MAX_CAPTURE_BATCH_EVENTS,
     correlation_id: str | None = None,
     deadline_ns: int | None = None,
+    on_refused: Callable[[BrainError], object] | None = None,
 ) -> CaptureBatchAck | None:
-    """Drain up to ``limit`` pending records for ``producer_stream`` and apply separated ACKs."""
+    """Drain up to ``limit`` pending records for ``producer_stream`` and apply separated ACKs.
+
+    A refused batch is sent again record by record, so one refused record holds back no other. ``on_refused`` hears of
+    each such record, and the refusal is raised when nothing else could be delivered.
+    """
     if not isinstance(spool, OutboxSpool) or not isinstance(client, CaptureClient):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     pending = spool.read_pending(limit=limit, producer_stream=producer_stream)
     if not pending:
         return None
-    batches = partition_pending_for_batch(pending, max_events=min(limit, MAX_CAPTURE_BATCH_EVENTS))
+    batches = deque(partition_pending_for_batch(pending, max_events=min(limit, MAX_CAPTURE_BATCH_EVENTS)))
     acks: list[CaptureBatchAck] = []
-    for batch in batches:
+    refusal: BrainError | None = None
+    while batches:
+        batch = batches.popleft()
         decoded_events: list[dict[str, JsonValue]] = []
         for entry in batch:
             parsed = json.loads(entry.payload_json)
@@ -83,12 +95,24 @@ def drain_outbox(
             token=token,
             correlation_id=correlation_id,
         )
-        ack = client.post_batch(target, cmd, deadline_ns=deadline_ns)
+        try:
+            ack = client.post_batch(target, cmd, deadline_ns=deadline_ns)
+        except BrainError as err:
+            if err.code not in _REFUSED:
+                raise
+            refusal = err
+            if len(batch) > 1:
+                batches.extendleft((entry,) for entry in reversed(batch))
+            elif on_refused is not None:
+                on_refused(err)
+            continue
         if ack.policy_disabled:
             acks.append(ack)
             break
         spool.apply_ack(ack)
         acks.append(ack)
+    if refusal is not None and not acks:
+        raise refusal
     return _merge_acks(acks)
 
 
