@@ -60,3 +60,13 @@ Kết quả `discover` có thêm trường `next_step` với một câu cố đ�
 - **Bất biến:** chỉ được báo xong khi mọi bước bắt buộc đã chạy và thành công. Đã rà: các khối lệnh khác trong `install.md` in lỗi của chính lệnh và không có dòng báo xong.
 - **Lens:** 4 fixed here (lỗi của lệnh và lệnh không khởi động được đi cùng một đường); 7 fixed here (không rõ thì không báo xong); 9 fixed here (phải thử trên PowerShell 5.1); 10, 11 fixed here; các lens khác not applicable, vì chỉ đổi hướng dẫn và test.
 - Khu vực `owner setup commands`, phần hướng dẫn cập nhật: lỗi thứ hai của cùng khối lệnh, nên viết lại khối thay vì thêm điều kiện.
+
+## Vòng review 3 (Codex, ở `2f0d8fd8`): REJECT, chạm mốc dừng
+
+Khối cập nhật đã bị từ chối ba vòng, nên chủ dự án được hỏi thay vì sửa thêm. Thử trên PowerShell 5.1: cập nhật được từ HEAD tách rời; `fetch` hỏng, `checkout` bị từ chối, thiếu `uv`, thiếu `git`, `uv` trả lỗi và file đang bị giữ đều dừng và không báo xong.
+
+| Phát hiện | Chủ dự án chọn ghi giới hạn và ghép (2026-12-24) |
+|---|---|
+| 1. `git rev-parse` cuối hỏng thì vẫn in `DA CAP NHAT:` nhưng không có mã commit | Lúc đó mọi bước cài đã xong. Hướng dẫn đòi phải thấy mã commit |
+| 2. File sửa tay chưa commit đi vào bản cài mà vẫn báo commit mới | Hướng dẫn nói chỉ dùng khi không có file sửa tay |
+| 3. Docstring của test so bảng nói rộng hơn phép quét | Ghi chú này đã nêu: tên không có dạng `…_result` thì test không thấy |

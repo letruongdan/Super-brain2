@@ -137,7 +137,7 @@ $src = "<thư mục mã nguồn Super-brain2>"
 }
 ```
 
-Chỉ khi thấy `DA CAP NHAT` kèm mã commit mới nhất của `main` thì mới xong. Mọi lỗi khác, kể cả máy không tìm thấy `git` hay `uv`, đều dừng cả khối: sửa lỗi đó rồi chạy lại từ đầu.
+Chỉ dùng khối này khi thư mục mã nguồn không có file sửa tay: `git -C $src status --short` không in gì. Nếu có, bản cài sẽ gồm cả phần sửa đó. Chỉ khi thấy `DA CAP NHAT` kèm mã commit mới nhất của `main` thì mới xong. Mọi lỗi khác, kể cả máy không tìm thấy `git` hay `uv`, đều dừng cả khối: sửa lỗi đó rồi chạy lại từ đầu.
 
 Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
 
