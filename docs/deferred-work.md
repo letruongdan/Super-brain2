@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 9 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 72 | 0 |
+| F. Sản phẩm và quyết định còn mở | 74 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **104** | **21** |
+| **Tổng** | **106** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -203,6 +203,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F87 | Thấp | Chưa thấy trong thực tế: Codex tự gọi công cụ của brain khi chạy `codex exec` (cần người bấm duyệt), và dòng log `capture_drain` khi một sự kiện thật bị từ chối. | Khi gặp trên máy thật | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
 | [x] | F88 | Vừa | `brain doctor` lúc daemon chạy dùng lại báo cáo đã lưu tới 15 phút mà không nói, nên chạy lại sau khi sửa lỗi vẫn thấy kết quả cũ. | Sửa 2026-12-24: in giờ quét, ghi rõ khi dùng lại, thêm `--rescan` | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
 | [ ] | F89 | Thấp | Lý do `privacy_rejected` gộp nhiều nguyên nhân (bí mật, mã phiên, quá lớn), dễ tưởng có bí mật bị lộ. Khoảng trống đã xem rồi vẫn làm doctor cảnh báo mãi, chưa có lệnh đánh dấu đã xem. | Lần sửa khoảng trống kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F90 | Cao | Bộ chọn chỉ giữ 40 skill mới tạo nhất rồi mới chấm điểm (`_prefilter_skills`), nên khi có hơn 40 skill thì skill cũ hơn không bao giờ được gợi ý, dù khớp đúng câu hỏi. Đo thử với 70 skill: skill đúng ở vị trí 41 và 60 không ra. Bài học cũng bị giới hạn 40 trước khi chấm. | Đo ở SP5 bước 6, sửa trước bước 7 | đặc tả O5 |
+| [ ] | F91 | Vừa | Câu hỏi thuần tiếng Việt không khớp skill mô tả bằng tiếng Anh, vì bộ chọn chỉ so chữ. | Đo ở SP5 bước 6 | đặc tả mục 9 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
