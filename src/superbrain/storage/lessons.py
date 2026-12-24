@@ -20,6 +20,7 @@ from superbrain.ports.lesson_store import (
     CapturedStretch,
     LessonDecisionStorePort,
     LessonStorePort,
+    OwnedLessons,
     StoredLesson,
 )
 from superbrain.ports.lessons import (
@@ -49,6 +50,14 @@ from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
+_FINISHED_REVOCATION = "revoked_in_policy_store"
+_DAMAGED = frozenset(
+    {
+        ErrorCode.INTEGRITY_FAILURE, ErrorCode.NOT_FOUND, ErrorCode.IO_ERROR, ErrorCode.UNSAFE_PATH,
+        ErrorCode.INSECURE_PERMISSIONS,
+    }
+)
+"""What reading back one lesson can report about its own row or blob. Anything else is about the whole store."""
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
     " evidence_json, merged_from_json, replaced_by_json"
@@ -99,7 +108,7 @@ def _replaced_json(lesson: Lesson) -> str | None:
     return None if lesson.replaced_by is None else json.dumps(_ref_list(lesson.replaced_by))
 
 
-def _append_step(txn: Txn, step: LessonStep, body_digest: str) -> None:
+def _append_step(txn: Txn, step: LessonStep, *refs: str) -> None:
     meta: dict[str, JsonValue] = {
         "lesson_id": step.subject.lesson_id,
         "revision_epoch": step.subject.revision_epoch,
@@ -112,7 +121,7 @@ def _append_step(txn: Txn, step: LessonStep, body_digest: str) -> None:
     }
     if step.actor is LessonActor.OWNER:
         meta["approval_id"] = step.evidence_ids[0]
-    txn.append("lesson.step", actor="system:kernel", owner_id=None, meta=meta, refs=(body_digest,))
+    txn.append("lesson.step", actor="system:kernel", owner_id=None, meta=meta, refs=refs)
 
 
 def _conditions(raw: Mapping[str, JsonValue]) -> LessonConditions:
@@ -187,9 +196,46 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             raise invalid_lesson("a merge keeps the text and the state")
         self._replace(txn_of(tx), before, merged, now)
 
-    def tx_owned(self, tx: object, owner_id: str) -> tuple[Lesson, ...]:
-        found = self._select_all(txn_of(tx), "owner_id = ?", (owner_id,))
-        return tuple(item.lesson for item in found if item.lesson is not None)
+    def tx_owned(self, tx: object, owner_id: str) -> OwnedLessons:
+        txn, readable, damaged = txn_of(tx), [], []
+        for row in self._rows(txn, "owner_id = ?", (owner_id,)):
+            try:
+                lesson = self._decode(txn, row).lesson
+            except BrainError as exc:
+                if exc.code not in _DAMAGED:
+                    raise
+                damaged.append(str(row[0]))
+                continue
+            if lesson is not None:
+                readable.append(lesson)
+        return OwnedLessons(tuple(readable), tuple(damaged))
+
+    def finish_revocations(self, now: datetime) -> None:
+        """Mark every lesson revoked that only the policy store lists as revoked: the process died between the two
+        stores, or this store was restored to an earlier time. The row alone is written, so damaged text is no
+        obstacle. Without it, a later loss of the policy store would bring the lesson back."""
+        revoked = self._policy.lesson_revocations()
+        if not revoked:
+            return
+        with self._store.transaction() as txn:
+            for item in revoked:
+                key = (item.ref.lesson_id, LessonState.REVOKED.value)
+                try:
+                    row = txn.db.execute("SELECT state FROM lessons WHERE lesson_id = ? AND state != ?", key).fetchone()
+                except sqlite3.Error as exc:
+                    raise sqlite_error("cannot read the lessons", exc) from exc
+                if row is None:
+                    continue
+                self._write(
+                    txn,
+                    "UPDATE lessons SET state = ?, replaced_by_json = NULL, text_key = ?, updated_at = ?"
+                    " WHERE lesson_id = ?",
+                    (LessonState.REVOKED.value, item.text_key, utc_timestamp(now), item.ref.lesson_id),
+                )
+                step = LessonStep(
+                    item.ref, LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY, _FINISHED_REVOCATION, ()
+                )
+                _append_step(txn, step)
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
         after, txn = change.lesson, txn_of(tx)
@@ -235,19 +281,17 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             raise sqlite_error("cannot write the lesson", exc) from exc
 
     def _select(self, txn: Txn, where: str, params: tuple[object, ...]) -> StoredLesson | None:
-        return next(iter(self._select_all(txn, where, params, limit=1)), None)
+        return next((self._decode(txn, row) for row in self._rows(txn, where, params, limit=1)), None)
 
-    def _select_all(
-        self, txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1
-    ) -> tuple[StoredLesson, ...]:
+    @staticmethod
+    def _rows(txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1) -> list[tuple[Any, ...]]:
         try:
-            rows = txn.db.execute(
+            return txn.db.execute(
                 f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT ?",
                 (*params, limit),
             ).fetchall()
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read the lessons", exc) from exc
-        return tuple(self._decode(txn, row) for row in rows)
 
     def _decode(self, txn: Txn, row: tuple[Any, ...]) -> StoredLesson:
         (

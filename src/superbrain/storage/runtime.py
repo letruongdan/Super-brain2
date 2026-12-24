@@ -34,6 +34,7 @@ from superbrain.storage.layout import (
     verify_existing_data_root,
 )
 from superbrain.storage.ledger import ProjectionHandler
+from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import STORE_PUBLISHED, PolicyStore
 from superbrain.storage.prune import has_complete_backup
 from superbrain.storage.schema import (
@@ -186,6 +187,8 @@ def open_runtime(
         policy.mark_store_published()
         if store.schema_version >= 7 and policy.schema_version >= 5:
             SessionStore(store, policy).reconcile_missing_sessions()
+        if store.schema_version >= 16 and policy.schema_version >= 13:
+            LessonStore(store, policy).finish_revocations(os_.clock.now())
     except BaseException as err:
         try:
             if store is not None and not store.closed:
@@ -520,6 +523,8 @@ def open_runtime_under_lease(
         policy.mark_store_published()
         if store.schema_version >= 7 and policy.schema_version >= 5:
             SessionStore(store, policy).reconcile_missing_sessions()
+        if store.schema_version >= 16 and policy.schema_version >= 13:
+            LessonStore(store, policy).finish_revocations(os_.clock.now())
     except BaseException as err:
         try:
             if store is not None and not store.closed:

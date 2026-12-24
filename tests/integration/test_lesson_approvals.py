@@ -18,6 +18,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -26,6 +27,7 @@ from superbrain.application.approvals import OperatorService
 from superbrain.application.doctor import inspect_doctor_snapshot
 from superbrain.application.lesson_decisions import LessonDecisions, narrow_request
 from superbrain.composition import lesson_entry
+from superbrain.composition._daemon_restore import DaemonRestoreHandler
 from superbrain.composition._lesson_wiring import build_lesson_decisions
 from superbrain.composition.operator_entry import _LocalhostWebAuthnVerifier
 from superbrain.composition.review_web_entry import DaemonReviewBackend, open_review_session
@@ -43,6 +45,8 @@ from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.visible_text import visible_text
+from superbrain.ports.doctor import DoctorScanLimits
+from superbrain.ports.lesson_store import OwnedLessons
 from superbrain.ports.lessons import (
     Lesson,
     LessonConditions,
@@ -58,6 +62,7 @@ from superbrain.storage._doctor_reader import StorageDoctorReader
 from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
 from superbrain.storage.lessons import LessonStore
+from superbrain.storage.runtime import Runtime
 from tests.cli_api.test_review_web import _SyntheticPasskey
 from tests.integration.test_lesson_store import LESSON, Rig
 from tests.support.clock import FakeClock
@@ -330,8 +335,8 @@ def test_the_largest_lessons_still_fit_in_one_answer() -> None:
         def transaction(self) -> AbstractContextManager[None]:
             return nullcontext()
 
-        def tx_owned(self, _tx: object, _owner_id: str) -> tuple[Lesson, ...]:
-            return (*basis, last)
+        def tx_owned(self, _tx: object, _owner_id: str) -> OwnedLessons:
+            return OwnedLessons((*basis, last), tuple(str(uuid.uuid4()) for _ in range(1000)))
 
     class Policy:
         def revoked_with_text(self, _owner_id: str, _text_key: str) -> tuple[LessonRef, ...]:
@@ -603,6 +608,196 @@ def test_a_crash_after_the_policy_write_still_leaves_the_lesson_revoked(
         assert desk.decide(f"lesson.confirm.{confirmed}")["lesson"]["state"] == "active", "the owner can ask again"
 
 
+def _interrupted_revoke(desk: Desk, monkeypatch: pytest.MonkeyPatch, lesson_id: str) -> None:
+    """The process dies after the policy store recorded the revocation and before the main store did."""
+    with monkeypatch.context() as patch:
+        patch.setattr(LessonStore, "tx_apply", _fail)
+        assert _code(lambda: desk.decide(f"lesson.revoke.{lesson_id}")) is ErrorCode.IO_ERROR
+
+
+def _steps(desk: Desk, lesson_id: str) -> list[dict[str, Any]]:
+    metas = [json.loads(meta) for (meta,) in desk.rows(
+        "SELECT meta FROM ledger WHERE kind = 'lesson.step' ORDER BY sequence"
+    )]
+    return [meta for meta in metas if meta["lesson_id"] == lesson_id]
+
+
+def _row_state(desk: Desk, lesson_id: str) -> object:
+    [(state,)] = desk.rows(f"SELECT state FROM lessons WHERE lesson_id = '{lesson_id}'")
+    return state
+
+
+def _damage(desk: Desk, lesson_id: str, how: str = "missing") -> None:
+    [(body,)] = desk.rows(f"SELECT body_digest FROM lessons WHERE lesson_id = '{lesson_id}'")
+    path = blob_path(desk.rt.store.root.cas_dir, str(body))
+    path.chmod(0o600)
+    path.unlink()
+    if how == "changed":
+        path.write_bytes(b"{}")
+        path.chmod(0o600)
+
+
+@pytest.mark.parametrize("text", ["intact", "damaged", "erased"])
+def test_an_interrupted_revocation_is_finished_at_the_next_start(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """So the main store can give it back when the policy store is lost later."""
+    with _desk(trusted_tmp) as desk:
+        lesson_id, other = desk.active("a", LINUX), desk.active("b", WINDOWS)
+        _store_backup, policy_backup = _backups(desk)
+        _interrupted_revoke(desk, monkeypatch, lesson_id)
+        assert _row_state(desk, lesson_id) == "active"
+        if text == "damaged":
+            _damage(desk, lesson_id)
+        elif text == "erased":
+            desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+        desk.restart()
+        assert (_row_state(desk, lesson_id), _row_state(desk, other)) == ("revoked", "active")
+        last = _steps(desk, lesson_id)[-1]
+        assert (last["from_state"], last["to_state"], last["actor"]) == ("active", "revoked", "policy")
+        assert "approval_id" not in last
+        count = len(_steps(desk, lesson_id))
+        desk.restart()
+        assert len(_steps(desk, lesson_id)) == count, "it is finished once"
+        desk.lose_policy("lost")
+        desk.restore_policy(policy_backup)
+        assert desk.rt.policy.is_lesson_revoked(lesson_id)
+        assert not desk.rt.policy.is_lesson_revoked(other)
+
+
+def test_a_restored_older_main_store_learns_the_revocation_again(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        store_backup, policy_backup = _backups(desk)
+        desk.decide(f"lesson.revoke.{lesson_id}")
+        desk.restore(store_backup)
+        assert _row_state(desk, lesson_id) == "revoked"
+        desk.lose_policy("corrupt")
+        desk.restore_policy(policy_backup, disaster=True)
+        assert desk.state(lesson_id) == "revoked"
+
+
+def test_a_restored_main_store_in_which_the_revoked_lesson_was_replaced(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = _waiting(desk)
+        before, _policy = _backups(desk)
+        desk.decide(f"lesson.not_conflicting.{second}")
+        desk.decide(f"lesson.supersede.{first}.{second}")
+        desk.clock.advance(dt.timedelta(seconds=5))
+        replaced, _policy = _backups(desk)
+        desk.restore(before)
+        assert desk.state(first) == "active"
+        desk.decide(f"lesson.revoke.{first}")
+        desk.restore(replaced)
+        assert (_row_state(desk, first), desk.state(first), desk.state(second)) == ("revoked", "revoked", "active")
+        assert desk.ask("/v2/operator/lesson/list", {})["damaged"] == []
+
+
+def test_the_running_service_restores_an_older_main_store_with_the_revocation(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        store_backup, _policy_backup = _backups(desk)
+        desk.decide(f"lesson.revoke.{lesson_id}")
+
+        def rebind(_handler: object, rt: Runtime) -> MagicMock:
+            desk.rt = rt
+            return MagicMock()
+
+        monkeypatch.setattr(DaemonRestoreHandler, "_rebind_live", rebind)
+        handler = DaemonRestoreHandler(
+            session=MagicMock(rt=desk.rt), adapters=desk.os, clock=desk.clock, executor=None,
+            composite_domain=MagicMock(), instance_id="inst", operator=MagicMock(),
+        )
+        desk.clock.advance(dt.timedelta(seconds=5))
+        handler._execute_store_restore(desk.rt, store_backup, desk.clock.now())
+        assert _row_state(desk, lesson_id) == "revoked"
+
+
+def test_finishing_a_revocation_remembers_the_claim_of_an_old_row(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows written before store v16 have no ``text_key``, and recovery only takes rows that have one."""
+    with _desk(trusted_tmp) as desk:
+        lesson_id = desk.active("a", LESSON)
+        [(key,)] = desk.rows("SELECT text_key FROM lessons")
+        with desk.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE lessons SET text_key = NULL")
+        _interrupted_revoke(desk, monkeypatch, lesson_id)
+        desk.restart()
+        assert desk.rows("SELECT state, text_key FROM lessons") == [("revoked", key)]
+
+
+# --- one damaged lesson ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["missing", "changed", "row"])
+def test_a_damaged_lesson_is_named_and_does_not_block_the_others(trusted_tmp: Path, how: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        damaged, active, waiting = (desk.active("a", LINUX), desk.active("b", WINDOWS), desk.candidate("c", LESSON))
+        if how == "row":
+            with desk.rt.store.transaction() as txn:
+                txn.db.execute("UPDATE lessons SET evidence_json = '[' WHERE lesson_id = ?", (damaged,))
+        else:
+            _damage(desk, damaged, how)
+        for body in cast(list[dict[str, JsonValue]], [{}, {"state": "active"}]):
+            listed = desk.ask("/v2/operator/lesson/list", body)
+            assert damaged not in [item["lesson_id"] for item in listed["lessons"]]
+            assert (listed["damaged"], listed["damaged_total"]) == ([damaged], 1)
+        shown = desk.ask("/v2/operator/lesson/show", {"lesson_id": active})
+        assert (shown["lesson"]["lesson_id"], shown["damaged"]) == (active, [damaged])
+        assert desk.challenge(f"lesson.confirm.{waiting}")["proposal"]["damaged"] == [damaged]
+        assert desk.decide(f"lesson.confirm.{waiting}")["lesson"]["state"] in ("active", "pending_conflict_check")
+        assert desk.decide(f"lesson.revoke.{active}")["lesson"]["state"] == "revoked"
+
+
+def test_naming_the_damaged_lesson_says_that_it_is_damaged(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        damaged, active = desk.active("a", LINUX), desk.active("b", WINDOWS)
+        _damage(desk, damaged)
+        for call in (
+            partial(desk.ask, "/v2/operator/lesson/show", {"lesson_id": damaged}),
+            partial(desk.challenge, f"lesson.revoke.{damaged}"),
+            partial(desk.challenge, f"lesson.supersede.{active}.{damaged}"),
+            partial(desk.ask, "/v2/operator/lesson/list", {"after": damaged}),
+        ):
+            assert _code(call) is ErrorCode.INTEGRITY_FAILURE
+
+
+def test_an_approval_covers_which_lessons_could_not_be_compared(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first, second = desk.active("a", LINUX), desk.candidate("b", WINDOWS)
+        pid = f"lesson.confirm.{second}"
+        challenge = desk.challenge(pid)
+        assert challenge["proposal"]["damaged"] == []
+        _damage(desk, first)
+        assert _code(lambda: desk.sign(challenge, pid)) is ErrorCode.REVISION_CONFLICT
+        assert desk.decide(pid)["damaged"] == [first]
+
+
+def test_the_review_page_names_the_damaged_lessons(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        damaged, second = desk.active("a", LINUX), desk.candidate("b", WINDOWS)
+        _damage(desk, damaged)
+        state = open_review_session(DaemonReviewBackend(_Client(desk)), f"lesson.confirm.{second}").render_state()
+        summary = cast(dict[str, JsonValue], state["subject_summary"])
+        assert (summary["damaged"], summary["damaged_total"]) == ([damaged], 1)
+
+
+def test_a_store_that_fails_is_not_taken_for_a_damaged_lesson(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_args: object, **_kwargs: object) -> None:
+        raise BrainError(ErrorCode.STORE_BUSY, "locked")
+
+    with _desk(trusted_tmp) as desk:
+        desk.candidate("a", LINUX)
+        monkeypatch.setattr("superbrain.storage.ledger.Txn.read_held_blob", busy)
+        assert _code(lambda: desk.ask("/v2/operator/lesson/list", {})) is ErrorCode.STORE_BUSY
+
+
+
 # --- looking ---------------------------------------------------------------------------------------------------------
 
 
@@ -821,3 +1016,26 @@ def test_doctor_does_not_count_erased_text_after_the_policy_store_alone_is_resto
         desk.restore_policy(policy_backup, disaster=True)
         listed = desk.ask("/v2/operator/lesson/list", {"state": "pending_conflict_check"})
         assert listed["total"] == 0 and "0 pending_conflict_check" in _doctor(desk)[2]
+
+
+@pytest.mark.parametrize("how", ["missing", "changed"])
+def test_doctor_names_the_damaged_lessons(trusted_tmp: Path, how: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        damaged, second = desk.active("a", LINUX), desk.candidate("b", _text("second"))
+        _damage(desk, damaged, how)
+        status, reason, detail, remediation = _doctor(desk)
+        assert (status, reason) == ("FAIL", "lessons_damaged")
+        assert damaged in detail and second not in detail and "1 active" in detail
+        assert remediation is not None and "brain restore" in remediation
+        desk.rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": damaged})
+        assert _doctor(desk)[:2] == ("PASS", "ok"), "erased text is not damage"
+
+
+def test_doctor_says_how_many_lessons_it_did_not_read(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.active("a", LINUX)
+        _damage(desk, desk.active("b", WINDOWS))
+        limits = DoctorScanLimits(max_cas_sample_bytes=1)
+        snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data, limits=limits)
+        check = next(item for item in inspect_doctor_snapshot(snapshot).checks if item.name == "lessons.status")
+        assert "1 not checked for damage" in check.detail

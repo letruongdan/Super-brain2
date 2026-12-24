@@ -31,6 +31,15 @@ class StoredLesson:
     lesson: Lesson | None
 
 
+@dataclass(frozen=True)
+class OwnedLessons:
+    """``damaged`` names the lessons whose stored row or text cannot be read back. Erased or quarantined text is not
+    damage: such a lesson is in neither list."""
+
+    readable: tuple[Lesson, ...]
+    damaged: tuple[str, ...] = ()
+
+
 class LessonStorePort(Protocol):
     def current_restore_epoch(self) -> int: ...
 
@@ -67,6 +76,7 @@ class CapturedCall:
     finished: bool
     """False for the start of a call, True for its result."""
     recorded_at: str
+    """Always with six digits, so comparing two of these as text compares the times."""
     payload: Mapping[str, JsonValue] | None
     """``None`` when the text is no longer kept."""
     facts: Mapping[str, JsonValue]
@@ -90,7 +100,7 @@ class CapturedStretch:
 
 
 class LessonDecisionStorePort(Protocol):
-    """What deciding about lessons needs from the main store. Unreadable lessons are never returned."""
+    """What deciding about lessons needs from the main store."""
 
     def current_restore_epoch(self) -> int: ...
 
@@ -104,8 +114,8 @@ class LessonDecisionStorePort(Protocol):
         """Write the text blob of a new revision before the transaction that stores it."""
         ...
 
-    def tx_owned(self, tx: object, owner_id: str) -> tuple[Lesson, ...]:
-        """Every readable lesson of the owner, oldest first."""
+    def tx_owned(self, tx: object, owner_id: str) -> OwnedLessons:
+        """Every lesson of the owner, oldest first."""
         ...
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
