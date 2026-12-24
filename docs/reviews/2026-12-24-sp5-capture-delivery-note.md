@@ -78,12 +78,12 @@ Khu vực và số lượt: `capture delivery / lens 5`: round 1 (area total: 3)
 | 4. Medium: hạn thật là 1,5 giây, một lô có thể hết giờ mãi | Giới hạn ghi ra phải khớp hạn thật | Sửa câu chữ, ghi rõ trường hợp xấu nhất |
 | 5. Medium: MCP server khóa và quét hàng đợi của checkout khác mỗi 5 giây | Việc của một checkout không đụng hàng đợi của checkout khác | Chỉ mở hàng đợi có dòng của chính mình |
 | 6. Low: `get_health(deep=true)` giữ cảnh báo cũ tới 24 giờ | Tình trạng thay đổi liên tục phải được đọc lại, không lấy từ báo cáo cũ | Đọc lại hàng đợi ở mỗi lần gọi; 20.000 file mất khoảng 54 ms trên Linux |
-| 7. Low: số lần quét tăng khi lô nhỏ đi | Số đo ghi ra phải khớp vòng lặp thật | Sửa câu chữ, đo lại trên Windows |
+| 7. Low: số lần quét tăng khi lô nhỏ đi | Số đo ghi ra phải khớp vòng lặp thật | Sửa câu chữ, đã đo lại trên Windows (xem giới hạn) |
 | 8. Low: spec và ghi chú lệch với mã | Mọi tài liệu phải khớp nhau và khớp mã | Sửa: lô bị từ chối, 68 yêu cầu, profile đặt tên tay |
 | 9. Low: doctor thoát sớm thì thiếu thời điểm quan sát | Thoát sớm không được làm mất kết quả đã có | Giữ thời điểm. Đường dẫn trong lỗi chỉ hiện cho chủ trên máy này, giữ nguyên |
 | 10. Low: test dựa vào 2 giây chờ lúc đóng | Test chờ việc nền bằng điều kiện, không bằng thời gian | Hai test gọi thẳng một lượt chuyển; test đầu cuối cho phiên sau chuyển tiếp phần phiên trước để lại |
 
-Rà cùng loại: mọi mã mà `get_health(deep=true)` đọc lại (khoảng trống, Layer 2, nay thêm hàng đợi); mọi tầng thư mục của doctor (thư mục gốc là liên kết, hàng đợi, thư mục dòng, file khung); đường chuyển gặp hàng đợi của chính mình không đọc được vẫn ghi log, không bỏ qua im lặng.
+Rà cùng loại: mọi mã mà `get_health(deep=true)` đọc lại (khoảng trống, Layer 2, nay thêm hàng đợi); mọi tầng thư mục của doctor (thư mục gốc là liên kết, hàng đợi, thư mục dòng, file khung); đường chuyển gặp hàng đợi của chính mình không đọc được thì ghi log (trừ trường hợp hỏng trên Windows ở phần giới hạn).
 
 | Lens (phần vừa thêm) | Kết quả |
 |---|---|
@@ -92,7 +92,7 @@ Rà cùng loại: mọi mã mà `get_health(deep=true)` đọc lại (khoảng t
 | 4. Mọi đường | fixed here: phát hiện 6 |
 | 5. Tranh chấp | fixed here: phát hiện 5 và phần đổi tên của phát hiện 2 |
 | 6. Quyền | fixed here: tài liệu đúng phạm vi thật |
-| 7. Không rõ | fixed here: phát hiện 2; chỉ "không có thư mục" mới được coi là của checkout khác, lỗi đọc khác vẫn được ghi log |
+| 7. Không rõ | một phần: phát hiện 2 đã sửa ở tầng hàng đợi; hỏng ở các tầng bên trong là giới hạn được ghi bên dưới |
 | 8. Dữ liệu gửi đi | holds: mã mới trong `get_health` chỉ là tên check |
 | 9. Bên ngoài | not applicable: không đổi giao thức với công cụ |
 | 10. Bằng chứng | fixed here: năm test đỏ trước khi sửa |
@@ -100,14 +100,20 @@ Rà cùng loại: mọi mã mà `get_health(deep=true)` đọc lại (khoảng t
 
 Khu vực và số lượt: `capture delivery / lens 5, 7, 11`: round 2 (area total: 4), lượt này do chủ dự án cho phép.
 
+## agy xem lại phần sửa (ở `1c08ddd4`): REJECT, 3 Medium và 1 Low
+
+Bảy trong mười phát hiện cũ đã xử lý xong, ba phát hiện (2, 5, 7) xử lý một phần. Khu vực đã quá mốc dừng nên không sửa mã nữa; ba phát hiện Medium được ghi thành giới hạn để chủ dự án quyết định, phát hiện Low là các câu tài liệu và đã sửa. Mức reviewer xếp là Medium; kiểm lại trên Windows thì cả ba chỉ xảy ra khi thư mục hàng đợi bị hỏng, hoặc khi hàng đợi dài tới hàng chục nghìn sự kiện.
+
 Giới hạn:
 
+- Thư mục hàng đợi bị hỏng ở tầng bên trong: nếu `streams`, thư mục dòng hoặc file khung bị thay bằng thứ khác loại, doctor vẫn báo PASS. Trên Windows, bộ chuyển cũng không ghi log khi thư mục hàng đợi hoặc `streams` là file. Nếu `streams` là file thì hook không ghi được sự kiện mới, và chỉ log của hook cho biết. Không xảy ra khi dùng bình thường.
+- `get_health(deep=true)` quét mọi hàng đợi trên luồng chính của daemon, không có hạn riêng. Đo trên Windows: 5.000 file khoảng 22 ms, 20.000 file khoảng 70 ms, 50.000 file khoảng 170 ms. Chưa đo khi ổ đĩa chậm.
 - Codex không chờ lần chuyển cuối. Sự kiện phát sinh trong khoảng 5 giây trước khi đóng có thể nằm trong hàng đợi tới phiên sau; không mất.
 - Sự kiện bị kho từ chối nằm lại một mình trong hàng đợi, doctor vẫn cảnh báo, và chưa có lệnh bỏ nó. Nếu quyền của cả công cụ bị thu hồi khi nó đang mở, mỗi lượt gửi lại từng sự kiện, tối đa 68 yêu cầu trên máy (4 lô rồi 64 sự kiện).
 - Từ 64 sự kiện bị từ chối trở lên nằm liền ở đầu hàng đợi thì dòng đó vẫn bị chặn.
 - Xóa thư mục hàng đợi, hoặc khôi phục bản cũ của nó, làm số thứ tự đếm lại. Sự kiện mới trùng số với sự kiện khác đã có trong kho bị từ chối, và được dọn khỏi hàng đợi khi kho xác nhận các số sau đó: có dòng log, không vào kho. Nếu kho đã có từ 64 sự kiện của dòng đó trở lên thì 64 sự kiện đầu đều trùng, và công cụ đó ngừng chuyển hẳn cho checkout này; doctor vẫn cảnh báo.
 - File khung bị hỏng trên đĩa vẫn chặn dòng của nó. Doctor vẫn cảnh báo.
-- Hàng đợi rất dài (đo khi lô còn 64; lô 16 quét nhiều hơn, 5 lần thay vì 2 cho 64 sự kiện): trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Trên Windows, với 5.000 sự kiện chờ, hook ghi mất khoảng 1 giây trong lúc chuyển (trần là 2 giây); với 60 sự kiện, khoảng 0,2 giây.
+- Hàng đợi rất dài. Trên Windows với lô 16 và 5.000 sự kiện chờ: hook mất 0,46 giây ở mức giữa, cao nhất 1,51 giây trong 49 lần, tính cả khởi động Python (trần 2 giây), không có khoảng trống nào; 640 sự kiện được chuyển trong khoảng 30 giây. Số đo cũ khi lô còn 64: trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Trên Windows, với 5.000 sự kiện chờ, hook ghi mất khoảng 1 giây trong lúc chuyển (trần là 2 giây); với 60 sự kiện, khoảng 0,2 giây.
 - Daemon cho mỗi yêu cầu 1,5 giây (client chờ 2 giây). Đo trên Windows: lô 16 sự kiện nhỏ mất 0,2 đến 0,46 giây, lô 16 sự kiện 55 KB mất 0,82 giây. Hết giờ trong lúc ghi thì sự kiện thường đã vào kho và lần sau được bỏ trùng. Hết giờ trước khi ghi thì cả lô nằm lại; một máy luôn chậm như vậy sẽ gửi lại đúng lô đó mãi, và dòng ấy đứng cho tới khi máy nhanh trở lại. Không mất sự kiện, doctor cảnh báo sau 10 phút. Chủ dự án chọn không thêm cơ chế cho trường hợp này.
 - Credential của một công cụ gửi được sự kiện hook cho mọi checkout của các repo mà công cụ đó được cấp trên máy này, vì các lần nối dùng chung một danh tính. MCP server thật chỉ gửi cho checkout của nó. Tách theo checkout cần đổi cách cấp khóa; chủ dự án chưa chọn.
 - `brain doctor` lúc daemon đang chạy vẫn chép kho để đọc số phiên và khoảng trống, nên các số đó có thể thiếu nhất thời. Có từ trước, để việc riêng.

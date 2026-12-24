@@ -37,7 +37,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi file câu chữ của bài học bị mất hoặc bị đổi: tới khi khôi phục từ bản sao lưu còn bài đó thì không bài nào được kích hoạt. File chưa đọc được, ví dụ sai quyền, nằm sau link hay đang bị khóa, không phải là hỏng: nó được đếm ở `not checked for damage` và nêu trong lỗi toàn vẹn `lesson text read error <ID>: <mã lỗi>`; sửa quyền hoặc link rồi chạy lại, không cần khôi phục. Doctor không kiểm các cột khác của dòng bài học: nếu `brain lesson list` báo `integrity_failure` hoặc `io_error` mà mục này vẫn PASS thì database hỏng, hãy khôi phục main store) |
 | chưa có khả năng | `index.status`, `skill.status` (`deferred_sp_scope`) |
 
-`get_health(deep=true)` (MCP) chỉ trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất. Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
+`get_health(deep=true)` (MCP) trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất, cộng các mục được đọc lại ở mỗi lần gọi (khoảng trống capture, Layer 2, hàng đợi hook). Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
 
 ### Mẫu output đã lọc (`brain doctor --config <ABS> --json`)
 
