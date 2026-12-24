@@ -26,7 +26,13 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_session_ref
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.ports.capture import CaptureEventRecord, ProducerCaptureGap, require_iso_utc_timestamp
+from superbrain.ports.capture import (
+    CaptureEventRecord,
+    ProducerCaptureGap,
+    clone_json_mapping,
+    freeze_json_mapping,
+    require_iso_utc_timestamp,
+)
 from superbrain.ports.os import OsAdapters
 
 _RAW_SESSION_KEYS: tuple[str, ...] = (
@@ -37,6 +43,7 @@ _RAW_SESSION_KEYS: tuple[str, ...] = (
     "thread_id",
     "thread-id",
 )
+SESSION_MARK = "[session]"
 _STRIPPED_HOOK_KEYS: frozenset[str] = frozenset({*_RAW_SESSION_KEYS, "session_ref"})
 _NATIVE_ID_KEYS: tuple[str, ...] = (
     "tool_use_id",
@@ -154,6 +161,20 @@ def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None
     if len(set(candidates)) > 1:
         raise BrainError(ErrorCode.INVALID_INPUT, "ambiguous raw session identifier")
     return candidates[0]
+
+
+def _without_session(value: JsonValue, raw_session_id: str) -> JsonValue:
+    """``value`` with the host's session id taken out of its words; Claude Code writes it into its own notes."""
+    if isinstance(value, str):
+        return value.replace(raw_session_id, SESSION_MARK)
+    if isinstance(value, Mapping):
+        return {
+            key.replace(raw_session_id, SESSION_MARK): _without_session(item, raw_session_id)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_session(item, raw_session_id) for item in value]
+    return value
 
 
 def _strip_recursive(value: object) -> object:
@@ -378,9 +399,15 @@ def prepare_native_hook(
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         if adapted.status is not AdapterCaptureStatus.OK or adapted.record is None:
             raise BrainError(ErrorCode.INVALID_INPUT, adapted.reason or adapted.status.value)
-        if facts and isinstance(adapted.record, CaptureEventRecord):
-            return replace(adapted.record, source_metadata={**adapted.record.source_metadata, **facts})
-        return adapted.record
+        record = adapted.record
+        if not isinstance(record, CaptureEventRecord):
+            return record
+        if eff_raw_sid is not None:
+            # only what was said: an event or stream named after the session is still refused by the privacy gate
+            payload = _without_session(clone_json_mapping(record.payload), eff_raw_sid)
+            assert isinstance(payload, dict)
+            record = replace(record, payload=freeze_json_mapping(payload))
+        return replace(record, source_metadata={**record.source_metadata, **facts}) if facts else record
 
     # Probe once synchronously for status errors (WORKSPACE_MISMATCH, unsupported_event, etc.) when seq unknown
     probe_seq = explicit_seq if explicit_seq is not None else 1

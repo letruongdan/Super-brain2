@@ -144,8 +144,7 @@ def test_events_without_a_session_carry_no_call_reference(trusted_tmp: Path) -> 
     assert "call_ref" not in record["source_metadata"]
 
 
-@pytest.mark.parametrize("output", ["<private>never closed", "id sess-facts", "x" * 1_200_000],
-                         ids=["filter", "raw-session", "oversized"])
+@pytest.mark.parametrize("output", ["<private>never closed", "x" * 1_200_000], ids=["filter", "oversized"])
 def test_a_refused_notification_leaves_a_gap_in_its_own_place(trusted_tmp: Path, output: str) -> None:
     hook = _Hook(trusted_tmp)
     hook.send("PreToolUse", "Bash", "toolu_one", {"tool_input": {"command": "pytest"}})
@@ -155,7 +154,23 @@ def test_a_refused_notification_leaves_a_gap_in_its_own_place(trusted_tmp: Path,
     found = hook.records()
     assert [(r["record_kind"], r["sequence"]) for r in found] == [("event", 1), ("capture_gap", 2), ("event", 3)]
     assert found[1]["reason"] == "privacy_rejected"
-    assert "never closed" not in json.dumps(found) and "sess-facts" not in json.dumps(found)
+    assert "never closed" not in json.dumps(found)
+
+
+def test_an_event_that_quotes_the_session_id_is_kept_without_it(trusted_tmp: Path) -> None:
+    """Claude Code adds ``originSessionId`` to the notes it saves, so the result of that Write quotes it."""
+    hook = _Hook(trusted_tmp)
+    note = "type: project\noriginSessionId: sess-facts\n"
+    hook.send("PostToolUse", "Write", "toolu_one", {
+        "tool_input": {"file_path": str(hook.checkout / "sess-facts" / "note.md"), "content": "kept"},
+        "tool_response": {"content": note, "lines": [{"sess-facts": ["at sess-facts"]}], "ok": True, "n": 3},
+    })
+    [record] = hook.records()
+    said = record["payload"]["tool_response"]
+    assert record["record_kind"] == "event" and record["source_metadata"]["edit_inside"] is True
+    assert said["content"] == note.replace("sess-facts", "[session]")
+    assert (said["lines"], said["ok"], said["n"]) == ([{"[session]": ["at [session]"]}], True, 3)
+    assert not [p for p in hook.outbox.rglob("*") if p.is_file() and b"sess-facts" in p.read_bytes()]
 
 
 def test_a_notification_the_brain_does_not_collect_leaves_no_gap(trusted_tmp: Path) -> None:
