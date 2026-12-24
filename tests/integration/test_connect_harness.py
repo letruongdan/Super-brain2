@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import subprocess
 import sys
@@ -17,9 +18,9 @@ import pytest
 from superbrain.adapters.os import find_ssh_keygen, os_adapters, workspaces
 from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_client_credential, read_client_profile
 from superbrain.cli.main import _parse_cli_args
-from superbrain.composition import _ssh_approval, connect_entry, lesson_entry, review_cli_entry
+from superbrain.composition import _ssh_approval, connect_entry, init_entry, lesson_entry, review_cli_entry
 from superbrain.composition.connect_entry import ConnectReport, ConnectRequest, connect_harness, parse_args
-from superbrain.composition.init_entry import InitRequest, init_store
+from superbrain.composition.init_entry import InitRequest, init_store, reset_signers
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage, SignerEnrollment, SignerRecord
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
@@ -230,6 +231,36 @@ def _let_a_sandbox_write(folder: Path) -> None:
         grant(folder, "S-1-5-32-545", 0x1301BF, 3)  # Users: modify, inherited by files and folders
     else:
         folder.chmod(0o777)
+
+
+@pytest.mark.parametrize("command", ["connect", "repeat an interrupted init", "reset signers"])
+def test_owner_commands_need_no_trusted_app_data_folder(
+    home: Home, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    app_data = home.folder("app-data")
+    _let_a_sandbox_write(app_data)
+    traits = dataclasses.replace(home.os.traits, default_scratch_base=app_data / "superbrain-scratch")
+    os_ = dataclasses.replace(home.os, traits=traits)
+    if command == "connect":
+        root = home.init.data_root
+        connect_harness(home.init, ConnectRequest("codex", home.folder("app"), "app"), os_)
+    elif command == "reset signers":
+        root = home.init.data_root
+        new_signer = ssh_enrollment("new")
+        assert reset_signers(home.report.daemon_config_path, new_signer, os_).trust_generation > 1
+    else:
+        root = home.base / "second"
+        request = dataclasses.replace(home.init, data_root=root, config_dir=home.folder("second-cfg"))
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(init_entry, "_resume_cli_credential", _interrupt)
+            init_store(request, os_)
+        assert init_store(request, os_).cli_credential_path.exists()
+    assert list(app_data.iterdir()) == []
+    assert not list(root.parent.glob(f".{root.name}.admit-*")), "the scratch folder beside the store is removed"
+
+
+def _interrupt(*_args: object) -> None:
+    raise KeyboardInterrupt
 
 
 def test_only_the_checkout_itself_may_be_open_to_others(home: Home) -> None:

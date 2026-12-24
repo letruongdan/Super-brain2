@@ -11,9 +11,9 @@ from typing import Literal
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_daemon_config
+from superbrain.composition._owner_scratch import with_scratch_beside_store
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.ids import new_id
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import DaemonConfig
@@ -132,11 +132,7 @@ def _parse_owner_args(
 def _explicit_owner_adapters(config_path: Path) -> tuple[DaemonConfig, OsAdapters, Path]:
     base_adapters = os_adapters()
     cfg = read_daemon_config(config_path, base_adapters)
-    scratch_base = cfg.data_root.parent / f".{cfg.data_root.name}.admit-{new_id()}"
-    adapters = dataclasses.replace(
-        base_adapters,
-        traits=dataclasses.replace(base_adapters.traits, default_scratch_base=scratch_base),
-    )
+    adapters, scratch_base = with_scratch_beside_store(base_adapters, cfg.data_root)
     return cfg, adapters, scratch_base
 
 

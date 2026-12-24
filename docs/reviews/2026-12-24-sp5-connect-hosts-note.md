@@ -33,7 +33,7 @@ Trước thay đổi này, chỉ script diễn tập và test mới cấp đư�
 | 7. Không rõ | holds: khóa lạ, thiếu `.pub`, `ssh-keygen` lỗi đều dừng trước khi gửi approval |
 | 8. Dữ liệu gửi đi | holds: không in token. Mỗi file credential và hồ sơ chỉ chủ đọc được. Tên file chứa mã credential, không chứa phần bí mật |
 | 9. Bên ngoài daemon | holds: checkout được kiểm quyền và đường dẫn vật lý trước khi ghi. Đường dẫn của `ssh-keygen` do hàm có sẵn tìm |
-| 10. Bằng chứng | holds: 35 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 20 đột biến đều bị bắt |
+| 10. Bằng chứng | holds: 38 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 20 đột biến đều bị bắt |
 | 11. Tài liệu | holds: đặc tả 11.2, 11.3; runbook cài đặt; F60 đến F64 |
 
 ## Giới hạn
@@ -113,3 +113,37 @@ Codex duyệt `55069757`: F1, F3, F5, F7 đã đóng; từ chối vì 1 lỗi ca
 | 9 | fixed here: host không có PATH hay alias; thư mục do tài khoản sandbox sở hữu |
 | 10 | fixed here: ca cũ gọi thẳng module nên không thấy R2-1; nay chạy lệnh trong cấu hình |
 | 11 | fixed here: đặc tả 5.9, runbook mục 5 |
+
+## Lượt duyệt 3: dừng và hỏi chủ dự án
+
+Codex duyệt `36f59703`: R2-1 đến R2-5 đã đóng; từ chối vì 1 lỗi vừa, 2 lỗi thấp. Cùng lúc, thử trọn hướng dẫn trên máy Windows của chủ thấy lệnh nối luôn bị từ chối. `owner setup commands / lens 9`: round 2, `lens 6`: round 2 (area total: 3). Đây là mốc dừng cứng, nên không sửa tiếp trước khi chủ dự án chọn.
+
+Ba lựa chọn đã đưa ra: dùng cách của `serve`, không sửa mã và đi vòng khi cài, bỏ lệnh nối. Chủ dự án chọn ngày 2026-12-24: "Dùng cách của lệnh serve". Kèm theo đó là chấp nhận giới hạn R3-1.
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| T3. Chặn cài đặt: `brain init --connect` báo `insecure_permissions` | Lệnh offline của chủ chỉ được phụ thuộc vào thư mục mà kho đã đòi hỏi | Thư mục nháp nằm cạnh kho, dùng chung một hàm với `serve`, `migrate`, `restore` |
+| R3-1. Vừa: `App` và `app` trên thư mục phân biệt hoa thường | Thư mục đang đứng phải nằm trong checkout đã đăng ký | Không sửa, chủ dự án chấp nhận: F65 |
+| R3-2. Thấp: cách lấy lại quyền thiếu `.claude`, `.codex\rules` | Hướng dẫn phục hồi phải phủ mọi thư mục có thể chặn lệnh | Lệnh trong hướng dẫn đi qua cả ba thư mục |
+| R3-3. Thấp: hướng dẫn nói `--remote` phải viết giống hệt | Tài liệu nói đúng phép so đang chạy | Ghi rõ so sau khi chuẩn hóa |
+
+Nguyên nhân của T3: thư mục nháp mặc định trên Windows là `%LOCALAPPDATA%\superbrain-scratch`, mà `%LOCALAPPDATA%` cho ứng dụng đóng gói sửa. `serve`, `migrate`, `restore` đã tự đặt thư mục nháp cạnh kho từ trước. CI không thấy vì `LOCALAPPDATA` ở đó trỏ tới một thư mục đã siết quyền.
+
+- **Đã rà:** mọi nơi dùng thư mục nháp mặc định. Lệnh nối, `init` chạy tiếp sau khi bị ngắt và `init --reset-signers` cùng lỗi, đã sửa cả ba. `init` lần đầu không dùng thư mục nháp. Bên trong daemon (doctor, kiểm chữ ký) nhận sẵn thư mục cạnh kho từ `serve`.
+- **Không thêm trạng thái hay lớp bảo vệ:** phép kiểm quyền của thư mục nháp giữ nguyên, chỉ đổi chỗ đặt. Bị tắt ngang thì có thể còn lại một thư mục `.<kho>.admit-<mã>` chỉ chủ đọc được, như `serve` từ trước.
+
+Hướng dẫn cũng nói thêm ba điều thấy khi thử: Codex bỏ qua cấu hình của repo chưa được tin, `doctor` báo `warn` ngay sau khi cài, và `deadline_exceeded` thì chạy lại.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1. Crash | holds: thư mục nháp chỉ chứa bản sao để đọc; bị tắt ngang thì lần sau dùng thư mục khác |
+| 2. Restore | holds: `restore` giữ nguyên hành vi, nay gọi hàm chung |
+| 3. Bản cũ | not applicable: không đổi dữ liệu hay dạng file |
+| 4. Mọi đường | fixed here: cả sáu lệnh offline của chủ dùng chung một hàm |
+| 5. Tranh chấp | holds: mỗi lượt chạy một thư mục riêng, khóa ghi không đổi |
+| 6. Quyền, danh tính | holds: vẫn kiểm quyền thư mục nháp và mọi thư mục cha. R3-1 được ghi lại, chưa sửa |
+| 7. Không rõ | holds: không tạo được thư mục nháp thì vẫn dừng trước khi ghi |
+| 8. Dữ liệu gửi đi | holds: bản sao tạm của kho nằm cạnh kho, chỉ chủ đọc được, xóa khi xong |
+| 9. Bên ngoài daemon | fixed here: quyền của `%LOCALAPPDATA%` không còn ảnh hưởng |
+| 10. Bằng chứng | fixed here: 3 ca mở quyền thư mục mặc định, cả ba hỏng với đúng lỗi thấy trên máy thật trước khi sửa |
+| 11. Tài liệu | fixed here: runbook mục 4, 5, 6; F65 |

@@ -38,6 +38,7 @@ from superbrain.composition._init_recovery import (
     write_init_marker,
 )
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
+from superbrain.composition._owner_scratch import scratch_beside_store
 from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, ApprovalChannel, SignerEnrollment, SignerRecord
 from superbrain.core._kernel_base import require_opaque_id
@@ -402,15 +403,16 @@ def init_store(request: InitRequest, os_: OsAdapters) -> InitReport:
     )
     if not has_existing_data_artifacts(request.data_root):
         return _start_marked_init(request, req_digest, os_)
-    store_id, state = prepare_init_recovery(
-        data_root=request.data_root,
-        config_dir=request.config_dir,
-        owner_id=request.owner_id,
-        request_digest=req_digest,
-        signer=request.signer,
-        os_=os_,
-    )
-    return _run_init(request, req_digest, store_id, state.cli_credential_id, state.staging_files, os_)
+    with scratch_beside_store(os_, request.data_root) as adapters:
+        store_id, state = prepare_init_recovery(
+            data_root=request.data_root,
+            config_dir=request.config_dir,
+            owner_id=request.owner_id,
+            request_digest=req_digest,
+            signer=request.signer,
+            os_=adapters,
+        )
+        return _run_init(request, req_digest, store_id, state.cli_credential_id, state.staging_files, adapters)
 
 
 def _preflight_reset_owner(config: DaemonConfig, enrollment: SignerEnrollment, os_: OsAdapters) -> None:
@@ -440,6 +442,11 @@ def reset_signers(daemon_config_path: Path, enrollment: SignerEnrollment, os_: O
     if not isinstance(enrollment, SignerEnrollment):
         raise _invalid()
     config = read_daemon_config(daemon_config_path, os_)
+    with scratch_beside_store(os_, config.data_root) as adapters:
+        return _reset_offline(config, enrollment, adapters)
+
+
+def _reset_offline(config: DaemonConfig, enrollment: SignerEnrollment, os_: OsAdapters) -> ResetReport:
     _preflight_reset_owner(config, enrollment, os_)
     admitted = admit_existing_pair(config.data_root, config.expected_store_id, os_, purpose="serve")
     handlers, kinds = kernel_store_extensions()

@@ -69,7 +69,7 @@ brain init --connect codex       --config <init.json> --checkout <repo> --name <
 
 - `--name` là tên ngắn của repo. Một tên chỉ trỏ tới một repo.
 - `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Giá trị được chốt ở lần nối đầu; viết cùng một địa chỉ cho mọi bản clone.
-- Hai lệnh cho cùng một repo phải có `--name` và `--remote` giống hệt nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
+- Hai lệnh cho cùng một repo phải có cùng `--name`, và `--remote` phải chỉ tới cùng một địa chỉ. Brain so địa chỉ sau khi chuẩn hóa: chữ hoa ở tên máy chủ, cổng mặc định và đuôi `.git` không tính, còn dạng `https` và dạng `ssh` là hai địa chỉ khác nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
 - Chạy lại lệnh không đổi gì. Bị ngắt giữa chừng thì chạy lại.
 
 Mỗi lệnh in ra hai đường dẫn: `harness_profile` (của công cụ đó) và `operator_profile` (của chủ, dùng cho mọi lệnh ký).
@@ -102,16 +102,20 @@ Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần gh
 icacls <repo> /reset
 ```
 
-Nếu vẫn lỗi thì chính Codex đã tạo `.codex` hoặc `.claude`, nên thư mục đó thuộc tài khoản của sandbox. Lấy lại quyền sở hữu rồi chạy lại:
+Nếu vẫn lỗi thì chính Codex đã tạo một thư mục chứa cấu hình, nên thư mục đó thuộc tài khoản của sandbox. Lấy lại quyền sở hữu của từng thư mục có mặt rồi chạy lại:
 
 ```powershell
-takeown /f <repo>\.codex
-icacls <repo>\.codex /reset
+foreach ($d in ".codex", ".codex\rules", ".claude") {
+  if (Test-Path "<repo>\$d") { takeown /f "<repo>\$d"; icacls "<repo>\$d" /reset }
+}
 ```
 
 Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
-Sau đó mở lại Claude Code và Codex trong repo. Công cụ có thể hỏi có tin server MCP và hook của repo không; chủ tự trả lời.
+Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi công cụ hỏi có tin repo, server MCP và hook không:
+
+- **Codex chỉ đọc `.codex` của repo đã được tin.** Chưa tin thì nó báo `Untrusted project-local configuration is disabled`, bỏ qua cấu hình của repo và chạy không có brain.
+- Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
 
 ## 6. Kiểm tra và dùng hằng ngày
 
@@ -121,6 +125,8 @@ brain lesson list --profile <operator_profile>
 brain lesson show <lesson_id> --profile <operator_profile>
 brain lesson confirm <lesson_id> --profile <operator_profile> --ssh-key <khóa>
 ```
+
+Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
 
 Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 
@@ -133,5 +139,6 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | `unauthenticated` khi ký | Khóa chưa đăng ký, sai passphrase, hoặc quá 2 phút chưa gõ passphrase |
 | `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
 | `daemon_unavailable` | `brain serve` chưa chạy |
+| `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
 
 Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).

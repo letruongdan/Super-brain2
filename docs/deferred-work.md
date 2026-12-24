@@ -178,6 +178,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F62 | Thấp | `brain serve` chạy ở cửa sổ dòng lệnh và dừng khi đóng cửa sổ. Chưa có lệnh tự chạy khi đăng nhập máy. | Sau lần dùng thật đầu tiên | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
 | [ ] | F63 | Thấp | Lỗi `insecure_permissions` không cho biết thư mục nào sai quyền. | Khi sửa thông báo lỗi của lệnh cài đặt | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
 | [ ] | F64 | Thấp | Chưa có lệnh ngắt kết nối một harness, đổi tên hay chuyển checkout. Hồ sơ không còn hợp lệ thì lệnh nối báo lỗi, không tự thay. | Khi cần chuyển repo đã nối | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
+| [ ] | F65 | Vừa | Trên thư mục Windows đã bật phân biệt chữ hoa chữ thường (`fsutil file setCaseSensitiveInfo`, mặc định tắt), brain so đường dẫn không phân biệt hoa thường, nên cấu hình của `App` cũng được nhận khi đứng trong `app\work`: việc làm ở repo này được ghi vào repo kia. Phép so này có từ trước lệnh nối; `_require_same_workspace` so theo cùng cách. Chủ dự án chấp nhận giới hạn này ngày 2026-12-24. | Khi có người dùng thư mục phân biệt hoa thường, hoặc khi sửa phép kiểm checkout | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

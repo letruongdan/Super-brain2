@@ -32,6 +32,7 @@ from superbrain.adapters.os.workspaces import (
 from superbrain.composition._bootstrap_wiring import PolicyHarnessProfileValidator, check_endpoint_path
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition._operator_client import write_error_code
+from superbrain.composition._owner_scratch import scratch_beside_store
 from superbrain.composition._tls_identity import (
     ExpectedDaemonIdentity,
     resolve_expected_identity,
@@ -53,7 +54,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import BootstrapAuthorization, WorkspaceBinding, parse_bearer_token
+from superbrain.core.kernel import BootstrapAuthorization, DaemonConfig, WorkspaceBinding, parse_bearer_token
 from superbrain.ports.os import OsAdapters
 from superbrain.storage.runtime import Runtime, admit_existing_pair, open_runtime_under_lease
 
@@ -198,6 +199,13 @@ def connect_harness(init: InitRequest, request: ConnectRequest, os_: OsAdapters)
     config = read_daemon_config(init.config_dir / DAEMON_CONFIG_NAME, os_)
     if config.data_root != init.data_root:
         raise _mismatch()
+    with scratch_beside_store(os_, config.data_root) as adapters:
+        return _connect_offline(init, request, config, checkout_path, adapters)
+
+
+def _connect_offline(
+    init: InitRequest, request: ConnectRequest, config: DaemonConfig, checkout_path: str, os_: OsAdapters
+) -> ConnectReport:
     profile = init.config_dir / f"{request.harness}.{request.name}.profile.json"
     operator_profile = init.config_dir / OPERATOR_PROFILE_NAME
     admitted = admit_existing_pair(config.data_root, config.expected_store_id, os_, purpose="serve")
