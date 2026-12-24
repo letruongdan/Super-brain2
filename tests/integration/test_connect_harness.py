@@ -2,24 +2,27 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from superbrain.adapters.os import find_ssh_keygen, os_adapters
 from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_client_credential, read_client_profile
 from superbrain.cli.main import _parse_cli_args
-from superbrain.composition import connect_entry, lesson_entry, review_cli_entry
+from superbrain.composition import _ssh_approval, connect_entry, lesson_entry, review_cli_entry
 from superbrain.composition.connect_entry import ConnectReport, ConnectRequest, connect_harness, parse_args
 from superbrain.composition.init_entry import InitRequest, init_store
-from superbrain.core._kernel_approval import ApprovalChannel, SignerEnrollment
+from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage, SignerEnrollment, SignerRecord
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.wire import SCHEMA_VERSION
 from superbrain.storage.sqlite import open_readonly
@@ -151,6 +154,36 @@ def test_a_profile_that_no_longer_works_is_reported_and_not_replaced(home: Home)
     home.refused(ErrorCode.IDENTITY_MISMATCH)
 
 
+@pytest.mark.parametrize("remote", [REMOTE + "x", None])
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+def test_a_connected_checkout_keeps_its_remote(home: Home, harness: str, remote: str | None) -> None:
+    home.connect("claude-code", remote=REMOTE)
+    home.refused(ErrorCode.REVISION_CONFLICT, harness, remote=remote)
+    home.connect(harness, remote=REMOTE)
+
+
+def test_a_remote_is_not_added_to_a_connected_checkout(home: Home) -> None:
+    home.connect("claude-code")
+    home.refused(ErrorCode.REVISION_CONFLICT, remote=REMOTE)
+
+
+@pytest.mark.parametrize(
+    ("field", "code"),
+    [("expected_store_id", ErrorCode.IDENTITY_MISMATCH), ("leaf_cert_sha256", ErrorCode.IDENTITY_MISMATCH),
+     ("credential_file", ErrorCode.IDENTITY_MISMATCH), ("workspace", ErrorCode.IDENTITY_MISMATCH)],
+)
+def test_an_operator_profile_of_something_else_is_refused(home: Home, field: str, code: ErrorCode) -> None:
+    """A profile restored from another store, or one that signs in as a harness, is never handed back."""
+    report = home.connect("claude-code")
+    own, harness = (
+        json.loads(path.read_text("utf-8")) for path in (report.operator_profile_path, report.harness_profile_path)
+    )
+    wrong = {"expected_store_id": new_id(), "leaf_cert_sha256": "0" * 64}
+    own[field] = wrong.get(field, harness[field])
+    report.operator_profile_path.write_bytes(canonical_json(own))
+    home.refused(code)
+
+
 def test_init_on_a_connected_store_is_refused_and_changes_nothing(home: Home) -> None:
     home.connect("codex")
     before = home.state()
@@ -197,6 +230,35 @@ def test_a_key_signs_a_decision_and_nothing_else(tmp_path: Path, command: list[s
         assert parse(bad) is None
     reading = [command[0] if command[0] == "lesson" else "review", "show", *good[len(command):]]
     assert parse(reading) is None
+
+
+def _signer(channel: ApprovalChannel, public_key: str) -> SignerRecord:
+    digest = SignerEnrollment(OWNER, channel, public_key).key_digest
+    return SignerRecord(new_id(), OWNER, channel, digest, tofu=True, revoked=False)
+
+
+def test_the_signer_is_found_whatever_else_is_enrolled(tmp_path: Path) -> None:
+    plain = ssh_enrollment(OWNER)
+    blob = b"".join(len(part).to_bytes(4, "big") + part for part in (
+        b"sk-ssh-ed25519@openssh.com", bytes(32), b"ssh:"))
+    token_key = "sk-ssh-ed25519@openssh.com " + base64.b64encode(blob).decode("ascii")
+    records = [_signer(ApprovalChannel.SSH_SK_VERIFIED, token_key), _signer(plain.channel, plain.public_key)]
+    for name, public_key, wanted in (("sk", token_key, records[0]), ("plain", plain.public_key, records[1])):
+        (tmp_path / f"{name}.pub").write_text(public_key + "\n", "ascii")
+        for order in (records, records[::-1]):
+            assert _ssh_approval._signer_for(tmp_path / name, tuple(order)) == wanted
+
+
+def test_a_passphrase_nobody_can_type_ends_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a console Windows' ssh-keygen waits for ever."""
+    def wait(*args: Any, **kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired("ssh-keygen", kwargs["timeout"])
+
+    monkeypatch.setattr(_ssh_approval, "find_ssh_keygen", lambda: tmp_path / "ssh-keygen")
+    monkeypatch.setattr(subprocess, "run", wait)
+    with pytest.raises(BrainError) as err:
+        _ssh_approval._sign(cast(ApprovalMessage, SimpleNamespace(canonical_bytes=lambda: b"m")), tmp_path / "k")
+    assert err.value.code is ErrorCode.UNAUTHENTICATED
 
 
 # --- the whole way, with the real daemon and the real commands ---------------------------------------------------
@@ -277,7 +339,10 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
                 "--harness-profile", profile["harness_profile"],
             ))["proposal"]["proposal_id"]
             sign = (proposal, "--profile", operator, "--ssh-key", str(key))
-            _brain("review_cli_entry", "review", "approve", *sign)
+            shown = json.loads(_brain("review_cli_entry", "review", "approve", *sign).splitlines()[0])
+            signing = shown["signing"]
+            assert {Path(item["root_path"]) for item in signing["target_files"]} == {app}  # which checkout it changes
+            assert (signing["action"], signing["subject_id"]) == ("approve", shown["proposal"]["proposal_id"])
             assert not (app / written).exists()
             _brain("review_cli_entry", "apply", *sign)
             assert json.dumps(profile["harness_profile"])[1:-1] in (app / written).read_text("utf-8")

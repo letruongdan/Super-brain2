@@ -1,6 +1,6 @@
 # Runbook · Cài brain và nối Claude Code, Codex
 
-Đặc tả §11.2, §11.3. Làm theo thứ tự từ trên xuống. Mọi đường dẫn trong lệnh `brain` phải là đường dẫn tuyệt đối. Ví dụ dùng PowerShell trên Windows; thay `<tên>` bằng tên tài khoản Windows.
+Đặc tả §11.2, §11.3. Làm theo thứ tự từ trên xuống. Mọi đường dẫn trong lệnh `brain` phải là đường dẫn tuyệt đối. Ví dụ dùng PowerShell trên Windows; thay `<tên>` bằng tên thư mục của tài khoản trong `C:\Users` (có thể khác tên đăng nhập).
 
 ## 1. Chọn chỗ đặt
 
@@ -13,7 +13,7 @@ Brain từ chối (`insecure_permissions`) thư mục mà tài khoản khác s�
 
 ## 2. Tạo khóa để ký
 
-Mọi thay đổi cấu hình và mọi bài học đều cần chủ ký. Tạo một khóa riêng cho việc này và **đặt passphrase**: lệnh ký in nội dung ra rồi ký luôn, passphrase là lúc duy nhất để dừng lại đọc.
+Mọi thay đổi cấu hình và mọi bài học đều cần chủ ký. Tạo một khóa riêng cho việc này và **đặt passphrase**: lệnh ký in đề nghị và toàn bộ nội dung sẽ ký (thư mục, file, digest) rồi ký luôn, passphrase là lúc duy nhất để dừng lại đọc. Lệnh ký phải chạy trong một cửa sổ dòng lệnh thật.
 
 ```powershell
 ssh-keygen -t ed25519 -f C:\Users\<tên>\.ssh\super-brain2
@@ -28,10 +28,16 @@ cd <thư mục mã nguồn Super-brain2>
 uv sync --locked --no-dev --no-editable --python 3.14
 
 mkdir C:\Users\<tên>\super-brain2
-icacls C:\Users\<tên>\super-brain2 /inheritance:r /grant:r "<tên>:(OI)(CI)F"
+icacls C:\Users\<tên>\super-brain2 /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
 ```
 
-Khóa quyền thư mục **trước** khi tạo file trong đó. Lệnh `brain` nằm ở `.venv\Scripts\brain.exe` của thư mục mã nguồn. File cấu hình của Claude Code và Codex sẽ trỏ tới bản cài này, nên đừng chuyển hay xóa nó.
+Lệnh `brain` không nằm trên PATH. Trong **mỗi** cửa sổ PowerShell mới, chạy dòng này trước, để không gọi nhầm bản khác:
+
+```powershell
+Set-Alias brain "<thư mục mã nguồn Super-brain2>\.venv\Scripts\brain.exe"
+```
+
+Khóa quyền thư mục **trước** khi tạo file trong đó. File cấu hình của Claude Code và Codex sẽ trỏ tới bản cài này, nên đừng chuyển hay xóa nó.
 
 Tạo `C:\Users\<tên>\super-brain2\init.json` với đúng sáu trường. `owner_id` và `machine_id` là hai tên ngắn không dấu, không khoảng trắng do chủ tự đặt, và không đổi về sau. `public_key` là nguyên dòng trong file `.pub`.
 
@@ -61,8 +67,9 @@ brain init --connect claude-code --config <init.json> --checkout <repo> --name <
 brain init --connect codex       --config <init.json> --checkout <repo> --name <tên-repo>
 ```
 
-- `--name` là tên ngắn của repo. Dùng cùng một tên cho cả hai công cụ. Một tên chỉ trỏ tới một repo.
-- `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Muốn dùng thì ghi cờ này ngay lần nối đầu.
+- `--name` là tên ngắn của repo. Một tên chỉ trỏ tới một repo.
+- `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Giá trị được chốt ở lần nối đầu; viết cùng một địa chỉ cho mọi bản clone.
+- Hai lệnh cho cùng một repo phải có `--name` và `--remote` giống hệt nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
 - Chạy lại lệnh không đổi gì. Bị ngắt giữa chừng thì chạy lại.
 
 Mỗi lệnh in ra hai đường dẫn: `harness_profile` (của công cụ đó) và `operator_profile` (của chủ, dùng cho mọi lệnh ký).
@@ -108,9 +115,10 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 |---|---|
 | `insecure_permissions` | Thư mục của brain, repo hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3) |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
-| `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, hoặc repo này đã có tên khác |
-| `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc hồ sơ cũ không còn hợp lệ |
-| `unauthenticated` khi ký | Sai khóa, sai passphrase, hoặc thiếu file `.pub` đúng cạnh khóa |
+| `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
+| `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |
+| `unauthenticated` khi ký | Khóa chưa đăng ký, sai passphrase, hoặc quá 2 phút chưa gõ passphrase |
+| `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
 | `daemon_unavailable` | `brain serve` chưa chạy |
 
 Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).

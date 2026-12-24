@@ -16,12 +16,27 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from superbrain.adapters.os import os_adapters
-from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_daemon_config
-from superbrain.adapters.os.workspaces import build_registration, physical_checkout, verify_launch_checkout
+from superbrain.adapters.os.daemon_config import (
+    publish_new_owner_file,
+    read_client_ca,
+    read_client_credential,
+    read_client_profile,
+    read_daemon_config,
+)
+from superbrain.adapters.os.workspaces import (
+    build_registration,
+    canonical_remote_locator,
+    physical_checkout,
+    verify_launch_checkout,
+)
 from superbrain.composition._bootstrap_wiring import PolicyHarnessProfileValidator
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition._operator_client import write_error_code
-from superbrain.composition._tls_identity import ExpectedDaemonIdentity, resolve_expected_identity
+from superbrain.composition._tls_identity import (
+    ExpectedDaemonIdentity,
+    resolve_expected_identity,
+    verify_profile_tls_identity,
+)
 from superbrain.composition.init_entry import (
     CLI_CREDENTIAL_NAME,
     DAEMON_CONFIG_NAME,
@@ -58,7 +73,8 @@ class ConnectRequest:
     name: str
     """The workspace alias of the checkout: one name for one checkout, shared by every harness."""
     remote: str | None = None
-    """The Git remote, so that two checkouts of one repository share their skills and lessons."""
+    """The Git remote, so that two checkouts of one repository share their skills and lessons; fixed when the
+    checkout is first connected."""
 
 
 @dataclass(frozen=True)
@@ -82,12 +98,30 @@ def _require_same_store(rt: Runtime, init: InitRequest) -> None:
         raise _mismatch()
 
 
-def _require_free_name(rt: Runtime, init: InitRequest, request: ConnectRequest, checkout_path: str) -> None:
+def _require_same_workspace(rt: Runtime, init: InitRequest, request: ConnectRequest, checkout_path: str) -> None:
+    """One name, one checkout, one remote: a later connection repeats what the first one said."""
+    remote = None if request.remote is None else canonical_remote_locator(request.remote).locator_digest
     for binding in rt.policy.snapshot().checkouts.values():
-        if binding.machine_id == init.machine_id and (
-            (binding.alias == request.name) != (Path(binding.checkout_path) == Path(checkout_path))
-        ):
+        if binding.machine_id != init.machine_id:
+            continue
+        same_name, same_path = binding.alias == request.name, Path(binding.checkout_path) == Path(checkout_path)
+        if same_name != same_path or (same_path and binding.locator_digest != remote):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "revision conflict")
+
+
+def _check_operator_profile(
+    path: Path, rt: Runtime, init: InitRequest, identity: ExpectedDaemonIdentity, os_: OsAdapters
+) -> None:
+    """The operator profile must sign in to this store as its owner's CLI, whoever wrote the file."""
+    profile = read_client_profile(path, os_)
+    if profile.workspace is not None or profile.expected_store_id != rt.store.store_id:
+        raise _mismatch()
+    principal = rt.policy.snapshot().resolve_credential(read_client_credential(profile.credential_file, os_))
+    if (principal.owner_id, principal.machine_id, principal.harness_id) != (
+        init.owner_id, init.machine_id, CLI_HARNESS_ID
+    ):
+        raise _mismatch()
+    verify_profile_tls_identity(profile, identity, read_client_ca(profile.ca_file, os_))
 
 
 def _write_profile(
@@ -154,8 +188,8 @@ def _register(
 def connect_harness(init: InitRequest, request: ConnectRequest, os_: OsAdapters) -> ConnectReport:
     """Connect one harness to one checkout; running it again changes nothing.
 
-    The profile is written last and never replaced, so an interrupted run is simply repeated. The profile is then put
-    through the check that ``brain bootstrap`` makes, whether it was just written or already there.
+    The profile is written last and never replaced, so an interrupted run is simply repeated. Both profiles are
+    checked against the store, whether they were just written or already there.
     """
     require_workspace_alias(request.name)
     verify_launch_checkout(request.checkout, request.checkout, os_)
@@ -170,13 +204,14 @@ def connect_harness(init: InitRequest, request: ConnectRequest, os_: OsAdapters)
     rt = open_runtime_under_lease(admitted, handlers=handlers, kinds=kinds)
     try:
         _require_same_store(rt, init)
-        _require_free_name(rt, init, request, checkout_path)
+        _require_same_workspace(rt, init, request, checkout_path)
         store_id = rt.store.store_id
         identity = resolve_expected_identity(
             rt.policy, endpoint_path=None, leaf_cert_sha256=None, server_cert_path=None
         )
         if not os.path.lexists(operator_profile):
             _write_profile(operator_profile, init, store_id, identity, init.config_dir / CLI_CREDENTIAL_NAME, os_)
+        _check_operator_profile(operator_profile, rt, init, identity, os_)
         if not os.path.lexists(profile):
             binding, credential = _register(rt, init, request, checkout_path, os_)
             _write_profile(profile, init, store_id, identity, credential, os_, binding)

@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798090201.589134,
-    "seen": 1798093051.0983253,
-    "ast_hash": "02a2ca6a480a30bb75bfcf28ea947f70",
+    "mtime": 1798093054.457791,
+    "seen": 1798093711.7557223,
+    "ast_hash": "ad175eafe9913b3b9fb5dd2f5cc5d7be",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -4080,9 +4080,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-10-30-super-brain2-system-design.md": {
-    "mtime": 1798092897.3654497,
-    "seen": 1798093051.0996242,
-    "ast_hash": "378534393da3d476c78e3417e0c24ebe",
+    "mtime": 1798093631.5093563,
+    "seen": 1798093711.7569041,
+    "ast_hash": "e373dcaa7eced468a28b415a4928332e",
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-11-04-sp1-increment2-kernel-decisions.md": {
@@ -4824,9 +4824,9 @@
     "semantic_hash": ""
   },
   "tests/architecture/test_sp4_remed_e_gate_f19.py": {
-    "mtime": 1798092897.368028,
-    "seen": 1798093051.098988,
-    "ast_hash": "f728e467004ce405b395bf8209c2d563",
+    "mtime": 1798093668.8499556,
+    "seen": 1798093711.7563567,
+    "ast_hash": "d62e1d2964d2d02a29f6db80403cc2ef",
     "semantic_hash": ""
   },
   "tests/integration/test_sp4_remed_a_o9_daemon.py": {
@@ -6024,33 +6024,33 @@
     "semantic_hash": ""
   },
   "src/superbrain/composition/_ssh_approval.py": {
-    "mtime": 1798092989.3341181,
-    "seen": 1798093051.098613,
-    "ast_hash": "c995439152217472cafc75a950a015d9",
+    "mtime": 1798093579.87107,
+    "seen": 1798093711.7559998,
+    "ast_hash": "ec5bf0ae1a0c7b1a4419f35fcf180607",
     "semantic_hash": ""
   },
   "src/superbrain/composition/connect_entry.py": {
-    "mtime": 1798092945.1013117,
-    "seen": 1798093051.0986207,
-    "ast_hash": "5a9bdf8e3d226435194edb38836b50c5",
+    "mtime": 1798093570.5768993,
+    "seen": 1798093711.7560072,
+    "ast_hash": "89ff48bf237d882ab23584eb5070b969",
     "semantic_hash": ""
   },
   "tests/integration/test_connect_harness.py": {
-    "mtime": 1798092983.8181803,
-    "seen": 1798093051.099035,
-    "ast_hash": "3393406504dd51a65b210b05ddfee2cd",
+    "mtime": 1798093556.597723,
+    "seen": 1798093711.7563994,
+    "ast_hash": "80ca35da9efaaec71ce6a1780d7dd65e",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-connect-hosts-note.md": {
-    "mtime": 1798092995.2573185,
-    "seen": 1798093051.099598,
-    "ast_hash": "471bc846f27e6a2bff1390af988f5082",
+    "mtime": 1798093650.0666142,
+    "seen": 1798093711.7568803,
+    "ast_hash": "1047b9044606d515c161ad010f07678b",
     "semantic_hash": ""
   },
   "docs/runbooks/install.md": {
-    "mtime": 1798092935.8584912,
-    "seen": 1798093051.099604,
-    "ast_hash": "7ad2c078f8c3d84877127cbf9eff2797",
+    "mtime": 1798093650.066225,
+    "seen": 1798093711.7568858,
+    "ast_hash": "6818ff725802e10a5ef4dcee71fb6f93",
     "semantic_hash": ""
   }
 }

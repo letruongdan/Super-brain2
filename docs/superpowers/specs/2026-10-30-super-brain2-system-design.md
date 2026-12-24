@@ -1091,7 +1091,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 ### 11.2 Review và apply
 
 - **Lệnh CLI:**
-  - `brain init --connect <claude-code|codex>`: nối một harness với một checkout, chạy offline. Lệnh cấp credential riêng, đăng ký checkout và ghi hồ sơ kết nối vào thư mục cấu hình của brain. Lệnh không ghi file nào của harness; việc đó thuộc `brain bootstrap` và cần chủ ký. Một tên chỉ trỏ tới một checkout. Chạy lại không đổi gì. Cách dùng: `docs/runbooks/install.md`.
+  - `brain init --connect <claude-code|codex>`: nối một harness với một checkout, chạy offline. Lệnh cấp credential riêng, đăng ký checkout và ghi hồ sơ kết nối vào thư mục cấu hình của brain. Lệnh không ghi file nào của harness; việc đó thuộc `brain bootstrap` và cần chủ ký. Một tên chỉ trỏ tới một checkout, và remote của checkout được chốt ở lần nối đầu. Chạy lại không đổi gì. Hồ sơ có sẵn, của harness hay của chủ, đều phải trỏ đúng kho này. Cách dùng: `docs/runbooks/install.md`.
   - `brain review list|show|approve|reject`
   - `brain apply`
   - `brain rollback <change>`
@@ -1217,7 +1217,7 @@ Một approval không dùng được cho action, subject hay kho khác.
 **Xác minh:**
 - **WebAuthn:** kiểm tra challenge khớp approval message, origin, RP ID, cờ UV, bộ đếm chữ ký. Dùng thư viện đã được duy trì, không tự viết mã kiểm tra mật mã.
 - **SSH:** `ssh-keygen -Y verify` với file `allowed_signers` do brain quản lý, namespace riêng `ensemble-brain-approval`.
-  - `--ssh-key <ABS>` ở `brain review approve|reject`, `brain apply`, `brain rollback` và các quyết định của `brain lesson` lấy challenge, in proposal, gọi `ssh-keygen -Y sign` rồi gửi approval trong một lệnh. Brain không đọc khóa riêng; `ssh-keygen` đọc và hỏi passphrase. Lệnh không hỏi lại trước khi ký, nên chỉ khóa có passphrase cho chủ một nhịp dừng để đọc. Thăng hạng skill cần file promotion nên chưa dùng được cờ này.
+  - `--ssh-key <ABS>` ở `brain review approve|reject`, `brain apply`, `brain rollback` và các quyết định của `brain lesson` lấy challenge, in proposal cùng toàn bộ approval message, gọi `ssh-keygen -Y sign` rồi gửi approval trong một lệnh. Brain không đọc khóa riêng; `ssh-keygen` đọc và hỏi passphrase. Lệnh không hỏi lại trước khi ký, nên chỉ khóa có passphrase cho chủ một nhịp dừng để đọc. Thăng hạng skill cần file promotion nên chưa dùng được cờ này.
 
 **Đăng ký người ký:**
 - Người ký đầu tiên đăng ký lúc `brain init`, trước khi bootstrap bất kỳ harness nào. Đây là **tin ở lần đầu** (trust on first use) và được ghi rõ là giới hạn.

@@ -1,7 +1,8 @@
 """One-command owner approval with an SSH key: ask for the challenge, sign it with ``ssh-keygen``, hand it in.
 
-The private key is read by ``ssh-keygen`` alone, which also asks for its passphrase. What the signature covers is
-printed first, so a key with a passphrase leaves the owner a moment to look and stop.
+The private key is read by ``ssh-keygen`` alone, which also asks for its passphrase. The proposal and the whole message
+to be signed (folders, digests, scope) are printed first, so a key with a passphrase leaves the owner a moment to look
+and stop.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ from superbrain.ports.os import OsAdapters
 __all__ = ["approve_with_ssh_key"]
 
 _MAX_PUBLIC_KEY_BYTES = 16 * 1024
+_SIGN_TIMEOUT_S = 120
+"""How long the owner has to read, and to type the passphrase or touch the key."""
 _RECOVERY_SCOPES = {
     ApprovalAction.APPLY: RecoveryScope.CONTINUE_OR_ROLLBACK,
     ApprovalAction.ROLLBACK: RecoveryScope.ROLLBACK,
@@ -44,10 +47,9 @@ def _signer_for(key: Path, signers: tuple[SignerRecord, ...]) -> SignerRecord:
         public_key = raw.decode("utf-8").strip()
     except UnicodeDecodeError as err:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid UTF-8 encoding") from err
+    channel = ApprovalChannel.SSH_SK if public_key.startswith("sk-") else ApprovalChannel.SSH_KEY
     for signer in signers:
-        if signer.channel is not ApprovalChannel.PASSKEY_UV and (
-            signer.key_digest == SignerEnrollment(signer.owner_id, signer.channel, public_key).key_digest
-        ):
+        if signer.key_digest == SignerEnrollment(signer.owner_id, channel, public_key).key_digest:
             return signer
     raise BrainError(ErrorCode.UNAUTHENTICATED, "unauthenticated")
 
@@ -56,10 +58,13 @@ def _sign(message: ApprovalMessage, key: Path) -> bytes:
     keygen = find_ssh_keygen()
     if keygen is None:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
-    done = subprocess.run(
-        [str(keygen), "-Y", "sign", "-f", str(key), "-n", APPROVAL_NAMESPACE],
-        input=message.canonical_bytes(), stdout=subprocess.PIPE, check=False,
-    )
+    try:
+        done = subprocess.run(
+            [str(keygen), "-Y", "sign", "-f", str(key), "-n", APPROVAL_NAMESPACE],
+            input=message.canonical_bytes(), stdout=subprocess.PIPE, timeout=_SIGN_TIMEOUT_S, check=False,
+        )
+    except subprocess.TimeoutExpired as err:  # on Windows ssh-keygen waits for ever when it has no console to ask on
+        raise BrainError(ErrorCode.UNAUTHENTICATED, "unauthenticated") from err
     if done.returncode != 0 or not done.stdout:
         raise BrainError(ErrorCode.UNAUTHENTICATED, "unauthenticated")
     return done.stdout.replace(b"\r\n", b"\n")
@@ -80,7 +85,7 @@ def approve_with_ssh_key(
     message, proposal = backend.request_challenge(
         proposal_id=proposal_id, action=action, recovery_scope=_RECOVERY_SCOPES.get(action, RecoveryScope.NONE)
     )
-    show(proposal)
+    show({"proposal": dict(proposal), "signing": message.to_dict()})
     return backend.submit_approval(
         proposal_id=proposal_id,
         action=action,

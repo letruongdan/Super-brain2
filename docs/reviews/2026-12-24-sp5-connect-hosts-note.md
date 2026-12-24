@@ -18,7 +18,7 @@ Trước thay đổi này, chỉ script diễn tập và test mới cấp đư�
 ## Bất biến và các chỗ cùng loại
 
 - **Bất biến:** một hồ sơ kết nối chỉ được dùng khi nó trỏ đúng kho, đúng harness và đúng checkout mà policy store đang ghi.
-- **Đã rà:** hồ sơ mới ghi, hồ sơ có từ trước, hồ sơ của lần chạy bị ngắt, `init.json` của kho khác, tên đã dùng cho checkout khác, checkout đã có tên khác, checkout người khác sửa được. `brain init` thường và `--reset-signers` trên kho đã nối: không đổi hành vi.
+- **Đã rà:** hồ sơ mới ghi, hồ sơ có từ trước của harness và của chủ, hồ sơ của lần chạy bị ngắt, `init.json` của kho khác, tên đã dùng cho checkout khác, checkout đã có tên khác, checkout người khác sửa được. `brain init` thường và `--reset-signers` trên kho đã nối: không đổi hành vi.
 - **Bất biến:** chữ ký chỉ được tạo sau khi nội dung sẽ ký đã được in ra.
 - **Đã rà:** `brain review approve|reject`, `brain apply`, `brain rollback`, `brain lesson confirm|revoke|suspend|narrow|supersede` đi chung một hàm. `list`, `show`, `continue`, `--challenge` và thăng hạng skill từ chối cờ này.
 
@@ -33,11 +33,31 @@ Trước thay đổi này, chỉ script diễn tập và test mới cấp đư�
 | 7. Không rõ | holds: khóa lạ, thiếu `.pub`, `ssh-keygen` lỗi đều dừng trước khi gửi approval |
 | 8. Dữ liệu gửi đi | holds: không in token. Mỗi file credential và hồ sơ chỉ chủ đọc được. Tên file chứa mã credential, không chứa phần bí mật |
 | 9. Bên ngoài daemon | holds: checkout được kiểm quyền và đường dẫn vật lý trước khi ghi. Đường dẫn của `ssh-keygen` do hàm có sẵn tìm |
-| 10. Bằng chứng | holds: 18 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 11 đột biến đều bị bắt |
+| 10. Bằng chứng | holds: 29 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 20 đột biến đều bị bắt |
 | 11. Tài liệu | holds: đặc tả 11.2, 11.3; runbook cài đặt; F60 đến F64 |
 
 ## Giới hạn
 
 - Hồ sơ Claude Code và Codex được thử qua shim MCP, chưa phải hai công cụ thật.
-- Trên máy Windows của chủ đã thử cài, `brain init`, `serve`, `doctor` và `lesson list` với bản trước thay đổi này. Lệnh nối và lệnh ký trên Windows dựa vào CI. Chưa thử khóa có passphrase trên Windows.
+- Trên máy Windows của chủ đã thử cài, `brain init`, `serve`, `doctor` và `lesson list` với bản trước thay đổi này. Lệnh nối và lệnh ký trên Windows dựa vào CI. Riêng `ssh-keygen` của Windows đã thử với khóa có passphrase: trong cửa sổ thật nó hỏi và ký được khi nội dung đi qua pipe; không có cửa sổ thì nó treo, nên lệnh ký có giới hạn 2 phút.
 - Repo ở ổ D: chưa nối được (F60).
+
+## Sửa sau lượt duyệt 1
+
+Codex duyệt `df298b36` và từ chối: 2 lỗi cao, 3 lỗi vừa, 2 lỗi thấp. `owner setup commands / lens 6`: round 1 (area total: 1).
+
+| Phát hiện | Bất biến bị vi phạm | Cách sửa |
+|---|---|---|
+| F1. Cao: ký nhiều hơn thứ chủ được xem | Chủ phải thấy đúng thứ mình ký | In toàn bộ approval message (thư mục, file, digest, kho, phạm vi) cùng proposal |
+| F2. Cao: `operator.profile.json` có sẵn không được kiểm | Mọi hồ sơ lệnh trả về phải đăng nhập đúng kho, đúng chủ, đúng vai | Kiểm kho, credential, vai và danh tính TLS trước khi cấp gì cho harness |
+| F3. Vừa: `--remote` khác lần nối đầu bị bỏ qua hoặc gắn nhầm hai repo | Danh tính repo của một checkout không đổi vì một lần nối sau | Lần nối sau phải lặp lại đúng remote, khác thì `revision_conflict` |
+| F5. Vừa: khóa thường không ký được khi khóa FIDO đăng ký trước | Khóa dùng được không phụ thuộc người ký khác | Digest chỉ tính một lần, theo loại của khóa được đưa vào |
+| F6. Thấp: lệnh `brain` không có trên PATH | Hướng dẫn phải gọi đúng bản vừa cài | `Set-Alias` ở mỗi cửa sổ |
+| F7. Thấp: thiếu `.pub` báo mã khác hướng dẫn | Hướng dẫn nêu đúng mã lệnh trả | Sửa bảng lỗi |
+
+Tự tìm thêm khi thử trên Windows: `ssh-keygen` treo khi không có cửa sổ, nay hết 2 phút thì dừng. Tên đăng nhập có thể khác tên thư mục, nên lệnh `icacls` dùng `$env:USERNAME`.
+
+- **Đã rà cho F1:** cả năm lệnh ký đi qua một hàm. Trang duyệt web dựng nội dung từ chính approval message, đúng từ trước.
+- **Đã rà cho F2:** hồ sơ harness đã được `PolicyHarnessProfileValidator` kiểm. Hai hồ sơ là thứ duy nhất lệnh trả về.
+- **Đã rà cho F3:** bỏ remote, thêm remote sau, đổi remote; ở cả harness đã nối và harness thứ hai. Checkout mới có remote đã biết vẫn dùng chung repo như thiết kế.
+- **Đã rà cho F5:** `ssh_key`, `ssh_sk`, `ssh_sk_verified`, passkey, cả hai thứ tự đăng ký.
