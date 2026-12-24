@@ -32,7 +32,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | retention | `retention.tombstones` |
 | harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
-| sp2 | `sp2.capture_queue` (WARN `capture_queue_not_delivered` khi có sự kiện hook chờ quá 10 phút mà chưa vào kho; WARN `capture_queue_unreadable` khi không đọc được một hàng đợi), `sp2.capture_gaps`, `sp2.layer2_drift`, `sp2.integrity` |
+| sp2 | `sp2.capture_queue` (WARN `capture_queue_not_delivered` khi có sự kiện hook chờ quá 10 phút mà chưa vào kho; WARN `capture_queue_unreadable` khi không đọc được một hàng đợi; `get_health(deep=true)` đọc lại mục này ở mỗi lần gọi), `sp2.capture_gaps`, `sp2.layer2_drift`, `sp2.integrity` |
 | jev | `jev.passive` (kiểm thụ động không nối mạng: `ok` hoặc `price_drift`) |
 | lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi file câu chữ của bài học bị mất hoặc bị đổi: tới khi khôi phục từ bản sao lưu còn bài đó thì không bài nào được kích hoạt. File chưa đọc được, ví dụ sai quyền, nằm sau link hay đang bị khóa, không phải là hỏng: nó được đếm ở `not checked for damage` và nêu trong lỗi toàn vẹn `lesson text read error <ID>: <mã lỗi>`; sửa quyền hoặc link rồi chạy lại, không cần khôi phục. Doctor không kiểm các cột khác của dòng bài học: nếu `brain lesson list` báo `integrity_failure` hoặc `io_error` mà mục này vẫn PASS thì database hỏng, hãy khôi phục main store) |
 | chưa có khả năng | `index.status`, `skill.status` (`deferred_sp_scope`) |

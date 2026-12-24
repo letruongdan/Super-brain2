@@ -8,6 +8,7 @@ and once more when the harness closes. What could not be delivered stays queued 
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -28,9 +29,9 @@ if TYPE_CHECKING:
 
 _INTERVAL_S = 5.0
 _EXIT_WAIT_S = 2.0  # the harness is closing: what is not delivered by then waits for its next session
-_BATCH_PAUSE_S = 0.05  # reading and clearing a batch holds the queue's lock, and a hook may be waiting for it
+_BATCH_PAUSE_S = 0.05  # between looks: reading and clearing hold the queue's lock, and a hook may be waiting for it
 _READ_EVENTS = 64  # one look into the queue
-_BATCH_EVENTS = 16  # one store transaction: it must fit the client's two seconds on a busy machine
+_BATCH_EVENTS = 16  # one store transaction: it must fit the daemon's 1.5 seconds for a request on a busy machine
 
 
 def harness_of_profile(profile_path: Path) -> str | None:
@@ -102,13 +103,18 @@ class CaptureDrainer:
         from superbrain.cli_api.capture_client import CaptureClient
         from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
         from superbrain.composition.capture_drain_entry import drain_outbox
+        from superbrain.storage._outbox_io import _STREAMS_DIR, stream_dir_key
         from superbrain.storage.outbox import OutboxSpool
 
         workspace = self._profile.workspace
         assert workspace is not None and self._harness is not None
         repo_id, checkout_id = workspace.expected_workspace_id, workspace.expected_checkout_id
-        spool = OutboxSpool(queue, permissions=self._os.permissions, file_lock=OUTBOX_FILE_LOCK)
         stream = hook_producer_stream(self._harness, repo_id, checkout_id)
+        try:
+            os.lstat(queue / _STREAMS_DIR / stream_dir_key(stream))
+        except FileNotFoundError:
+            return  # another checkout's queue: opening it would lock and scan it under that checkout's hooks
+        spool = OutboxSpool(queue, permissions=self._os.permissions, file_lock=OUTBOX_FILE_LOCK)
         if not spool.read_pending(limit=1, producer_stream=stream):
             return
         target = LoopbackTarget(

@@ -415,6 +415,24 @@ def _tool(server: list[str], name: str, arguments: dict[str, JsonValue], checkou
     return data
 
 
+def _deep_health(server: list[str], app: Path) -> list[str]:
+    data = _tool(server, "get_health", {"deep": True, "idempotency_key": f"deep-health-{time.time_ns()}"}, app)
+    return [str(code) for code in data["degraded_codes"]]
+
+
+def _deep_health_until(
+    server: list[str], app: Path, base: Path, captured: tuple[list[tuple[str, int]], int]
+) -> list[str]:
+    """What the first session is told; on a busy machine the next session may deliver what the first left."""
+    codes = _deep_health(server, app)
+    for _ in range(3):
+        if _captured(base) == captured:
+            break
+        _tool(server, "get_health", {"deep": False}, app)
+    assert _captured(base) == captured
+    return codes
+
+
 def _keypair(folder: Path) -> tuple[Path, str]:
     keygen, key = find_ssh_keygen(), folder / "owner_key"
     if keygen is None:
@@ -477,10 +495,10 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         _age_the_queue(folders["cfg"])
         waiting = [("WARN", "capture_queue_not_delivered")]
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == waiting
-        _tool(write, "get_health", {"deep": False}, app)  # each harness delivers its own queue and no other
-        assert _captured(trusted_tmp) == ([("claude-code", 1)], 1)
-        _tool(read, "get_health", {"deep": False}, app)
-        assert _captured(trusted_tmp) == ([("claude-code", 1), ("codex", 1)], 0)
+        # each harness delivers its own queue and no other, and deep health says what waits now, not at the last run
+        assert "sp2.capture_queue" in _deep_health_until(read, app, trusted_tmp, ([("codex", 1)], 1))
+        _deep_health_until(write, app, trusted_tmp, ([("claude-code", 1), ("codex", 1)], 0))
+        assert "sp2.capture_queue" not in _deep_health(read, app)
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)

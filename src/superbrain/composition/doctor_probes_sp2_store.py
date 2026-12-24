@@ -25,6 +25,7 @@ from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
 from superbrain.core.errors import BrainError
+from superbrain.core.hook_session import HOOK_HARNESSES
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import OUTBOX_RECORD_EVENT, OUTBOX_RECORD_GAP
@@ -160,6 +161,15 @@ def _still_there(entry: os.DirEntry[str]) -> os.stat_result | None:
         return None
 
 
+def _listed(folder: str | Path) -> list[os.DirEntry[str]]:
+    """Empty for a folder that was renamed since its parent was listed: a new one is staged under another name."""
+    try:
+        with os.scandir(folder) as entries:
+            return list(entries)
+    except FileNotFoundError:
+        return []
+
+
 def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
     """Inspect ``outbox_dir`` via ``scandir`` with zero file creation, locking, or ``.part`` sweeping."""
     if not os.path.lexists(outbox_dir):
@@ -194,37 +204,35 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                 elif entry.name == _STREAMS_DIR and stat.S_ISDIR(st.st_mode):
                     streams_dir = Path(entry.path)
         if streams_dir is not None:
-            with os.scandir(streams_dir) as s_it:
-                for sd in s_it:
-                    if entry_is_link(sd):
-                        errors.append(f"unsafe link in streams: {sd.name}")
+            for sd in _listed(streams_dir):
+                if entry_is_link(sd):
+                    errors.append(f"unsafe link in streams: {sd.name}")
+                    continue
+                st = _still_there(sd)
+                if st is None or not stat.S_ISDIR(st.st_mode):
+                    continue
+                for fe in _listed(sd.path):
+                    if entry_is_link(fe):
+                        errors.append(f"unsafe link frame: {fe.name}")
                         continue
-                    st = _still_there(sd)
-                    if st is None or not stat.S_ISDIR(st.st_mode):
+                    st_f = _still_there(fe)
+                    if st_f is None:
                         continue
-                    with os.scandir(sd.path) as f_it:
-                        for fe in f_it:
-                            if entry_is_link(fe):
-                                errors.append(f"unsafe link frame: {fe.name}")
-                                continue
-                            st_f = _still_there(fe)
-                            if st_f is None:
-                                continue
-                            if fe.name.endswith(_PART_SUFFIX):
-                                part_cnt += 1
-                                total_bytes += st_f.st_size
-                                continue
-                            ident = parse_frame_filename_identity(fe.name)
-                            if ident is None:
-                                continue
-                            if not stat.S_ISREG(st_f.st_mode):
-                                continue
-                            total_bytes += st_f.st_size
-                            oldest = st_f.st_mtime if oldest is None else min(oldest, st_f.st_mtime)
-                            if ident[0] == OUTBOX_RECORD_EVENT:
-                                ev_cnt += 1
-                            elif ident[0] == OUTBOX_RECORD_GAP:
-                                gap_cnt += 1
+                    if fe.name.endswith(_PART_SUFFIX):
+                        part_cnt += 1
+                        total_bytes += st_f.st_size
+                        continue
+                    ident = parse_frame_filename_identity(fe.name)
+                    if ident is None:
+                        continue
+                    if not stat.S_ISREG(st_f.st_mode):
+                        continue
+                    total_bytes += st_f.st_size
+                    oldest = st_f.st_mtime if oldest is None else min(oldest, st_f.st_mtime)
+                    if ident[0] == OUTBOX_RECORD_EVENT:
+                        ev_cnt += 1
+                    elif ident[0] == OUTBOX_RECORD_GAP:
+                        gap_cnt += 1
     except (BrainError, OSError) as exc:
         errors.append(f"outbox scan error: {exc}")
     return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, tuple(errors), oldest)
@@ -235,10 +243,13 @@ def probe_capture_queues_readonly(config_dir: Path | None) -> Sp2OutboxStatus:
     if config_dir is None:
         return Sp2OutboxStatus(False, 0, 0, 0, 0)
     try:
-        queues = sorted(path for path in (config_dir / CAPTURE_OUTBOX_DIR).iterdir() if path.is_dir())
+        reject_links_upward(config_dir / CAPTURE_OUTBOX_DIR)
+        # whatever has the name of a queue: the probe below says so when it is not a folder
+        queues = sorted(path for harness in HOOK_HARNESSES for path in (config_dir / CAPTURE_OUTBOX_DIR).iterdir()
+                        if path.name.startswith(f"{harness}-"))
     except FileNotFoundError:
         return Sp2OutboxStatus(False, 0, 0, 0, 0)
-    except OSError as exc:
+    except (BrainError, OSError) as exc:
         return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {type(exc).__name__}",))
     found = [probe_outbox_readonly(path) for path in queues]
     return Sp2OutboxStatus(
@@ -480,12 +491,14 @@ def run_sp2_doctor_probes(
             if is_link_path(data_root):
                 errors.append("data_root is an unsafe link")
                 return Sp2DoctorReport(
-                    outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors)
+                    outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
+                    observed_at=eff_now,
                 )
         except BrainError as exc:
             errors.append(f"data_root unsafe: {exc}")
             return Sp2DoctorReport(
-                outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors)
+                outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
+                observed_at=eff_now,
             )
         gaps, sessions = probe_sp2_store_readonly(root.store_db, scratch, now=eff_now, errors=errors)
         l2_probes, term_eff = probe_sp2_layer2_readonly(

@@ -37,6 +37,7 @@ from superbrain.core.kernel import (
     WorkspaceBinding,
 )
 from superbrain.ports.capture import CaptureEventRecord
+from superbrain.storage._outbox_io import stream_dir_key
 from superbrain.storage.outbox import OutboxSpool
 from tests.support.inc2_cli import get_shared_t7_transport_template, write_client_profile_file, write_credential_file
 from tests.support.inc2_transport import TransportHarness, open_test_loopback_transport
@@ -178,11 +179,16 @@ def test_a_repository_with_capture_switched_off_gets_nothing(
 
 
 def test_only_the_queue_of_this_harness_and_checkout_is_delivered(client: Client) -> None:
-    client.hook(1, client.queue("codex-0123456789ab"))
-    client.hook(1, stream=hook_producer_stream(HARNESS, client.workspace.repo_id, "another-checkout"))
-    with client.drainer(), client.drainer(client.profile("hand-made.profile.json")):
+    others = [client.queue("codex-0123456789ab"), client.queue(f"{HARNESS}-ba9876543210")]
+    client.hook(1, others[0])
+    client.hook(1, others[1], stream=hook_producer_stream(HARNESS, client.workspace.repo_id, "another-checkout"))
+    for queue in others:
+        (queue.root / ".spool.lock").unlink()  # opening a queue makes this file: nobody opened them since
+    client.drainer()._deliver()
+    with client.drainer(client.profile("hand-made.profile.json")):
         pass
     assert (client.stored(), client.waiting()) == ([], 2)
+    assert not any((queue.root / ".spool.lock").exists() for queue in others)
 
 
 def test_a_queue_that_cannot_be_read_does_not_hold_back_the_others(
@@ -191,7 +197,9 @@ def test_a_queue_that_cannot_be_read_does_not_hold_back_the_others(
     monkeypatch.setattr(_capture_drainer, "_INTERVAL_S", 0.05)
     client.hook(2)
     for tag in ("000000000000", "000000000001"):  # both are looked at before the good one
-        (client.folder / "capture-outbox" / f"{HARNESS}-{tag}").write_bytes(b"not a queue")
+        streams = client.folder / "capture-outbox" / f"{HARNESS}-{tag}" / "streams"
+        streams.mkdir(parents=True)
+        (streams / stream_dir_key(client.stream)).write_bytes(b"not a queue")
     with caplog.at_level(logging.WARNING, "superbrain"), client.drainer():
         _until(lambda: client.stored() == [1, 2])
         client.hook()
@@ -230,8 +238,7 @@ def test_an_event_of_a_session_that_belongs_elsewhere_stays_alone(client: Client
         event_id="ev-2", producer_stream=client.stream, sequence=2, harness_id=HARNESS, kind="tool_post",
         recorded_at="2026-12-24T10:00:00Z", payload={}, session_ref=session))
     client.hook()
-    with client.drainer():
-        pass
+    client.drainer()._deliver()
     assert (client.stored(), client.waiting()) == ([1, 3], 1)
 
 
@@ -239,8 +246,7 @@ def test_a_queue_that_starts_over_delivers_what_the_brain_does_not_have_and_repo
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
     client.hook(3)
-    with client.drainer():
-        pass
+    client.drainer()._deliver()
     shutil.rmtree(client.queue().root)  # the numbers start again at 1
     client.queued = 0
     for _ in range(5):
@@ -248,8 +254,8 @@ def test_a_queue_that_starts_over_delivers_what_the_brain_does_not_have_and_repo
         client.queue().enqueue_event(CaptureEventRecord(
             event_id=f"again-{client.queued}", producer_stream=client.stream, sequence=client.queued,
             harness_id=HARNESS, kind="tool_post", recorded_at="2026-12-24T11:00:00Z", payload={"again": client.queued}))
-    with caplog.at_level(logging.WARNING, "superbrain"), client.drainer():
-        pass
+    with caplog.at_level(logging.WARNING, "superbrain"):
+        client.drainer()._deliver()
     assert (client.stored(), client.waiting()) == ([1, 2, 3, 4, 5], 0)
     assert [r.getMessage() for r in caplog.records if "capture_drain" in r.getMessage()] == [
         "failure handled (phase=capture_drain)"
@@ -393,12 +399,33 @@ def test_doctor_says_so_when_it_cannot_look_into_a_queue(client: Client, monkeyp
         patched.setattr(os, "scandir", _denied)
         unread = probe_capture_queues_readonly(client.folder)
     assert (unread.pending_event_count, queue_problem(unread, now)) == (0, "capture_queue_unreadable")
+    (client.folder / "capture-outbox" / "codex-0123456789ab").write_bytes(b"not a folder")
+    found = probe_capture_queues_readonly(client.folder)
+    assert (found.pending_event_count, queue_problem(found, now)) == (1, "capture_queue_unreadable")
+    if sys.platform != "win32":  # making a link needs a privilege there
+        elsewhere = client.folder / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "capture-outbox").symlink_to(client.h.data_root)
+        assert queue_problem(probe_capture_queues_readonly(elsewhere), now) == "capture_queue_unreadable"
 
 
-def test_doctor_is_not_misled_by_a_delivery_that_is_under_way(client: Client) -> None:
+def test_doctor_is_not_misled_by_a_delivery_that_is_under_way(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client.hook(60)
     seen = []
     with client.drainer():
         while (found := probe_capture_queues_readonly(client.folder)).pending_event_count:
             seen.append(found.errors)
     assert set(seen) <= {()}
+    scandir, staged = os.scandir, client.queue().root / "streams" / ".sbstage-1"
+    staged.mkdir()
+
+    def _renamed_meanwhile(path: Any) -> Any:
+        if Path(path) == staged:
+            staged.rmdir()
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _renamed_meanwhile)
+    assert probe_capture_queues_readonly(client.folder).errors == ()
+    assert not staged.exists()
