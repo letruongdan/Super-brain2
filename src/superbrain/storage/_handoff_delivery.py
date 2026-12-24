@@ -14,6 +14,7 @@ from superbrain.core._kernel_base import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.hook_session import declared_session_ref
 from superbrain.core.kernel import Scope, require_aware_utc
 from superbrain.ports._handoff_types import (
     HandoffAgentState,
@@ -562,12 +563,14 @@ def bind_session_for_episode(
 ) -> str:
     _require_v8_ready(self._store, self._policy)
     ss = SessionStore(self._store, self._policy)
+    session_ref = declared_session_ref(raw_session_id)
     rec = ss.bind_session(
         principal_id=principal_id,
         repo_id=repo_id,
         checkout_id=checkout_id,
         harness_id=harness_id,
-        raw_session_id=raw_session_id,
+        raw_session_id=raw_session_id if session_ref is None else None,
+        session_ref=session_ref,
         now=now,
     )
     return rec.session_ref

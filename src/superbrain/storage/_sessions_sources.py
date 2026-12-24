@@ -19,6 +19,7 @@ from superbrain.ports.continuity import (
 from superbrain.storage._sessions_sql import parse_iso_utc, recompute_task_pending
 from superbrain.storage.cas import read_held_blob_or_none
 from superbrain.storage.errors import sqlite_error
+from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
@@ -195,8 +196,30 @@ def refresh_candidates(
     return tuple((str(r[0] or ""), str(r[1])) for r in rows)
 
 
-def bound_task_for_session(db: sqlite3.Connection, session_ref: str, repo_id: str, checkout_id: str) -> str | None:
-    """The task currently bound to ``session_ref`` in this checkout (the most recently updated one)."""
+def task_of_event(
+    db: sqlite3.Connection, session_ref: str, repo_id: str, checkout_id: str, recorded_at: str
+) -> str | None:
+    """The task this session was working on when the event happened: the one it had last submitted for.
+
+    Events arrive late, so the time decides and not the order of arrival. A finished task gets only what happened
+    before the session's last submission for it. A session that never submitted may still be bound by a stored
+    refresh state.
+    """
+    at = utc_timestamp(parse_iso_utc(recorded_at))
+    row = db.execute(
+        "SELECT task_id FROM episodes WHERE session_ref = ? AND repo_id = ? AND checkout_id = ? AND created_at <= ? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (session_ref, repo_id, checkout_id, at),
+    ).fetchone()
+    if row is not None:
+        current = db.execute(
+            "SELECT 1 FROM tasks WHERE task_id = ? AND task_state = 'open' UNION ALL "
+            "SELECT 1 FROM episodes WHERE task_id = ? AND session_ref = ? AND created_at > ? LIMIT 1",
+            (row[0], row[0], session_ref, at),
+        ).fetchone()
+        return None if current is None else str(row[0])
+    if db.execute("SELECT 1 FROM episodes WHERE session_ref = ? LIMIT 1", (session_ref,)).fetchone() is not None:
+        return None
     row = db.execute(
         "SELECT c.task_id FROM continuity_refresh_state c JOIN tasks t ON t.task_id = c.task_id "
         "WHERE c.session_ref = ? AND c.repo_id = ? AND c.checkout_id = ? "

@@ -1,0 +1,355 @@
+"""F33: what the hooks of a real session record belongs to the task that session submits for.
+
+Requirement sources: docs/superpowers/specs/2026-10-30-super-brain2-system-design.md (7.1, 7.4, 8.10).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from superbrain.adapters.os import os_adapters
+from superbrain.application.capture_ingest import CaptureIngestService
+from superbrain.application.privacy import PrivacyFilter
+from superbrain.composition import shim_entry
+from superbrain.composition.hook_entry import run_hook
+from superbrain.composition.shim_entry import declare_codex_session
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
+from superbrain.mcp.stdio import ToolCaller, run_stdio
+from superbrain.storage._sessions_sources import task_of_event
+from superbrain.storage.capture_events import KernelCaptureStore
+from superbrain.storage.outbox import OutboxSpool
+from superbrain.storage.sessions import capture_continuity_hooks
+from tests.integration.test_lesson_store import Rig, _rig
+from tests.support.inc2_cli import write_client_profile_file
+
+SUBMIT = "mcp__super-brain__submit_episode"
+RAW = "0b9e6c1e-7f0a-4a52-9d57-2f6a3f1f7c11"
+OTHER = "5d1c2b3a-0f0e-4d4c-8b8a-998877665544"
+
+
+class Session:
+    """A host session in the checkout of the rig: hook, queue, daemon service, store."""
+
+    def __init__(self, rig: Rig, base: Path, *, harness: str = "claude-code") -> None:
+        self.rig, self.checkout, self.outbox, self.harness = rig, base / "chk", base / "outbox", harness
+        self.calls = 0
+        self.answers: list[bytes] = []
+
+    def spool(self) -> OutboxSpool:
+        return OutboxSpool(self.outbox, permissions=os_adapters().permissions)
+
+    def hook(self, name: str, tool: str, tool_input: object, raw: str | None = RAW, **more: Any) -> dict[str, Any]:
+        """Send one notification; returns what the host reads on stdout, or an empty object for no output."""
+        self.rig.clock.advance(dt.timedelta(seconds=1))
+        self.calls += 1
+        body = {
+            "session_id": raw, "cwd": str(self.checkout), "hook_event_name": name, "tool_name": tool,
+            "tool_use_id": f"toolu_{self.calls}", "tool_input": tool_input,
+            "timestamp": self.rig.clock.now().isoformat(), **more,
+        }
+        self.answers.clear()
+        assert run_hook(
+            json.dumps(body).encode(), outbox_dir=self.outbox, default_harness_id=self.harness,
+            checkout_root=self.checkout, producer_stream="hook-one", cap_ns=20_000_000_000,
+            answer=self.answers.append,
+        ) == 0
+        assert len(self.answers) <= 1
+        return dict(json.loads(self.answers[0])) if self.answers else {}
+
+    def work(self, raw: str = RAW) -> str:
+        """One command of the session; returns the time it was recorded."""
+        self.hook("PostToolUse", "Bash", {"command": "pytest"}, raw, tool_response={"stdout": "ok"})
+        return self.rig.clock.now().isoformat()
+
+    def submit(self, task: str, key: str, extra: dict[str, JsonValue] | None = None) -> dict[str, Any]:
+        """What the brain receives when the agent submits with a session id it made up."""
+        args = {"task_id": task, "session_id": "my-session", **(extra or {})}
+        seen = self.hook("PreToolUse", SUBMIT, args)["hookSpecificOutput"]["updatedInput"]
+        self.rig.clock.advance(dt.timedelta(seconds=1))
+        env = self.rig.submit(
+            seen.pop("task_id"), key, session=seen.pop("session_id"), extra=seen,
+        )
+        assert env.get("ok") is True, env
+        return env
+
+    def deliver(self) -> list[str]:
+        """Drain the queue into the store the way the daemon does; returns the tasks that got events."""
+        rig, pending = self.rig, self.spool().read_pending(limit=500)
+        assert rig.scope.checkout_id is not None
+        bind, link, touched = capture_continuity_hooks(
+            rig.rt.store, rig.rt.policy, principal_id=rig.cred.principal.principal_id, repo_id=rig.scope.repo_id,
+            checkout_id=rig.scope.checkout_id, now=rig.clock.now(),
+        )
+        ack = CaptureIngestService(
+            capture_store=KernelCaptureStore(rig.rt.store), privacy_filter=PrivacyFilter(), clock=rig.clock
+        ).ingest_batch(
+            CaptureBatchCommand(
+                producer_stream="hook-one", repo_id=rig.scope.repo_id, checkout_id=rig.scope.checkout_id,
+                events=tuple(json.loads(e.payload_json) for e in pending), token=rig.cred.token,
+            ),
+            principal=rig.cred.principal, repo_policy=RepoPolicy(rig.scope.repo_id, "dan"),
+            layer2_lookup=lambda _h: None, before_commit=bind, on_event_committed_in_tx=link,
+        )
+        self.spool().apply_ack(ack)
+        return touched
+
+    def linked(self, task: str) -> int:
+        return int(self.rig.rows("SELECT count(*) FROM session_task_events WHERE task_id = ?", task)[0][0])
+
+
+def _handoff(rig: Rig, task: str, *, state: str = "open") -> dict[str, JsonValue]:
+    revision, epoch, generation = rig.rows(
+        "SELECT handoff_revision, holder_restore_epoch, writer_generation FROM task_handoffs WHERE task_id = ?", task
+    )[0]
+    return {
+        "handoff": {"next_action": {"summary": "go on"}, "task_state": state}, "base_revision": revision,
+        "fence": {"restore_epoch": epoch, "writer_generation": generation},
+    }
+
+
+def test_the_work_of_a_session_reaches_the_task_it_submits_for(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one", _handoff(rig, task))
+        host.work()
+        assert host.deliver() == [task]
+        assert host.linked(task) >= 1
+        [(holder,)] = rig.rows("SELECT holder_session_ref FROM tasks WHERE task_id = ?", task)
+        assert rig.rows("SELECT DISTINCT session_ref FROM session_task_events") == [(holder,)]
+        [(pending,)] = rig.rows("SELECT pending_event_count FROM continuity_refresh_state WHERE task_id = ?", task)
+        assert pending >= 1
+
+
+def test_a_submission_without_a_handoff_also_names_the_task(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one")
+        host.work()
+        assert host.deliver() == [task]
+
+
+def test_work_before_the_first_submission_and_of_another_session_is_not_linked(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.work()
+        host.work(OTHER)
+        assert host.deliver() == []
+        host.submit(task, "one")
+        host.work(OTHER)
+        host.deliver()
+        host.work()
+        host.deliver()
+        [(ref,)] = rig.rows("SELECT DISTINCT session_ref FROM session_task_events")
+        assert host.linked(task) == 1
+        with rig.rt.store.transaction() as txn:  # an old event that arrives after all of this
+            scope = (rig.scope.repo_id, str(rig.scope.checkout_id))
+            assert task_of_event(txn.db, ref, *scope, "2026-12-23T00:00:00Z") is None
+            assert task_of_event(txn.db, ref, *scope, "2026-12-24T00:00:00Z") == task
+
+
+def test_each_event_goes_to_the_task_that_was_current_when_it_happened(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        first, second, host = rig.task("one"), rig.task("two"), Session(rig, trusted_tmp)
+        host.submit(first, "one")
+        during_first = host.work()
+        host.submit(second, "two")
+        during_second = host.work()
+        assert set(host.deliver()) == {first, second}  # all of it arrives after both submissions
+        when = "SELECT recorded_at FROM session_task_events WHERE task_id = ? AND kind = 'command_result'"
+        for task, moment in ((first, during_first), (second, during_second)):
+            [(recorded,)] = rig.rows(when, task)
+            assert dt.datetime.fromisoformat(recorded) == dt.datetime.fromisoformat(moment)
+
+
+@pytest.mark.parametrize("state", ["done", "abandoned"])
+def test_a_finished_task_gets_what_came_before_its_last_submission_only(trusted_tmp: Path, state: str) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp)
+        host.submit(task, "one", _handoff(rig, task))
+        host.work()
+        host.submit(task, "two", _handoff(rig, task, state=state))
+        host.deliver()  # late: the task is already finished
+        before = host.linked(task)
+        assert before >= 1
+        host.work()
+        assert host.deliver() == []
+        assert host.linked(task) == before
+
+
+def test_the_hook_changes_only_the_session_id_and_grants_nothing(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        host = Session(rig, trusted_tmp)
+        args = {"task_id": "t", "session_id": "made-up", "evidence": [{"text": "việc 😀"}], "n": 3}
+        answer = host.hook("PreToolUse", SUBMIT, args)
+        assert set(answer) == {"hookSpecificOutput"}
+        assert set(answer["hookSpecificOutput"]) == {"hookEventName", "updatedInput"}
+        assert answer["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+        changed = answer["hookSpecificOutput"]["updatedInput"]
+        assert {**changed, "session_id": "made-up"} == args
+        assert host.answers[0].isascii() and RAW.encode() not in host.answers[0]
+        # the same session always gets the same id, another one gets another
+        assert host.hook("PreToolUse", SUBMIT, {})["hookSpecificOutput"]["updatedInput"] == {
+            "session_id": changed["session_id"]
+        }
+        other = host.hook("PreToolUse", SUBMIT, {}, OTHER)["hookSpecificOutput"]["updatedInput"]
+        assert other != {"session_id": changed["session_id"]}
+        assert RAW.encode() not in b"".join(p.read_bytes() for p in host.outbox.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize(
+    ("harness", "event", "tool", "tool_input", "raw"),
+    [
+        ("claude-code", "PostToolUse", SUBMIT, {}, RAW),
+        ("claude-code", "PreToolUse", "mcp__super-brain__prepare_task", {}, RAW),
+        ("claude-code", "PreToolUse", "mcp__other__submit_episode", {}, RAW),
+        ("claude-code", "PreToolUse", "Bash", {"command": "ls"}, RAW),
+        ("claude-code", "PreToolUse", SUBMIT, "text", RAW),
+        ("claude-code", "PreToolUse", SUBMIT, {}, None),
+        ("codex", "PreToolUse", SUBMIT, {}, RAW),
+    ],
+)
+def test_the_hook_stays_silent_about_every_other_call(
+    trusted_tmp: Path, harness: str, event: str, tool: str, tool_input: object, raw: str | None
+) -> None:
+    with _rig(trusted_tmp) as rig:
+        host = Session(rig, trusted_tmp, harness=harness)
+        assert host.hook(event, tool, tool_input, raw) == {}
+        assert [entry.record_kind for entry in host.spool().read_pending(limit=9)] == ["event"]
+
+
+def test_the_id_is_filled_in_even_when_the_event_cannot_be_kept(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        host = Session(rig, trusted_tmp)
+        host.outbox.write_text("not a directory", encoding="utf-8")
+        assert "updatedInput" in host.hook("PreToolUse", SUBMIT, {})["hookSpecificOutput"]
+
+
+def test_the_hook_process_prints_the_answer_and_nothing_else(trusted_tmp: Path) -> None:
+    checkout = trusted_tmp / "chk"
+    checkout.mkdir()
+    os_adapters().permissions.secure_directory(checkout)
+
+    def run(tool: str) -> bytes:
+        body = {"session_id": RAW, "cwd": str(checkout), "hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_use_id": "toolu_1", "tool_input": {"session_id": "x"}}
+        done = subprocess.run(
+            [sys.executable, "-I", "-m", "superbrain.composition.hook_entry", "--outbox", str(trusted_tmp / "out"),
+             "--harness", "claude-code", "--checkout", str(checkout)],
+            input=json.dumps(body).encode(), capture_output=True, timeout=60, check=False,
+        )
+        assert done.returncode == 0
+        return done.stdout
+
+    assert run("Bash") == b""
+    answer = json.loads(run(SUBMIT))
+    assert answer["hookSpecificOutput"]["updatedInput"]["session_id"].startswith("hook-session.")
+
+
+# --- Codex: the shim fills in the id, because a Codex hook could only do it by approving the call ---------------------
+
+
+def _frames(tool: str, args: dict[str, Any], meta: object) -> io.BytesIO:
+    init = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex", "version": "1"}}
+    params: dict[str, Any] = {"name": tool, "arguments": args}
+    if meta is not None:
+        params["_meta"] = meta
+    frames: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params},
+    ]
+    return io.BytesIO(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
+
+
+def _recorder(seen: list[dict[str, Any]]) -> ToolCaller:
+    def caller(_tool: str, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        seen.append(dict(arguments))
+        return {"ok": True, "data": {}}
+
+    return caller
+
+
+def _shim_call(checkout: Path, tool: str, args: dict[str, Any], meta: object) -> dict[str, Any]:
+    """The arguments the brain receives for one ``tools/call`` that Codex sends to the shim."""
+    seen: list[dict[str, Any]] = []
+    assert run_stdio(_frames(tool, args, meta), io.BytesIO(), _recorder(seen), declare_codex_session(checkout)) == 0
+    [received] = seen
+    return received
+
+
+def test_shim_and_hook_agree_when_both_only_know_the_profile(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout, os_ = trusted_tmp / "chk", os_adapters()
+    checkout.mkdir()
+    os_.permissions.secure_directory(checkout)
+    profile = trusted_tmp / "profile.json"
+    write_client_profile_file(
+        profile, endpoint_path=trusted_tmp / "endpoint.json", expected_store_id="store-1",
+        ca_file=trusted_tmp / "ca.pem", leaf_cert_sha256="a" * 64, credential_file=trusted_tmp / "cred",
+        workspace={"alias": "ws", "checkout_path": str(checkout), "expected_workspace_id": "repo-1",
+                   "expected_checkout_id": "chk-1"},
+    )
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(shim_entry, "build_tool_caller", lambda *_args: _recorder(seen))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=_frames("submit_episode", {}, {"sessionId": RAW})))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=io.BytesIO()))
+    assert shim_entry.main(["--profile", str(profile)]) == 0
+
+    spool = OutboxSpool(trusted_tmp / "outbox", permissions=os_.permissions)
+    body = {"session_id": RAW, "cwd": str(checkout), "hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_use_id": "call_1", "tool_input": {"command": "ls"}}
+    assert run_hook(json.dumps(body).encode(), outbox_dir=trusted_tmp / "outbox", default_harness_id="codex",
+                    profile_path=profile, cap_ns=20_000_000_000) == 0
+    [event] = spool.read_pending(limit=9)
+    ref = json.loads(event.payload_json)["session_ref"]
+    assert seen == [{"session_id": "hook-session." + ref.removeprefix("sha256:")}]
+
+
+@pytest.mark.parametrize(
+    "meta", [{"x-codex-turn-metadata": {"session_id": RAW, "thread_id": OTHER}}, {"sessionId": RAW, "threadId": OTHER}]
+)
+def test_a_codex_submission_has_the_same_session_as_the_codex_hooks(
+    trusted_tmp: Path, meta: dict[str, Any]
+) -> None:
+    with _rig(trusted_tmp) as rig:
+        task, host = rig.task("one"), Session(rig, trusted_tmp, harness="codex")
+        args = _shim_call(host.checkout, "submit_episode", {"task_id": task, "session_id": "made-up"}, meta)
+        assert args["task_id"] == task
+        assert rig.submit(task, "one", session=args["session_id"]).get("ok") is True
+        host.work()
+        assert host.deliver() == [task]
+
+
+@pytest.mark.parametrize(
+    ("tool", "meta"),
+    [
+        ("submit_episode", None),
+        ("submit_episode", {"claudecode/toolUseId": "toolu_1"}),
+        ("submit_episode", {"x-codex-turn-metadata": "text"}),
+        ("submit_episode", {"x-codex-turn-metadata": {"session_id": ""}}),
+        ("submit_episode", {"sessionId": 5}),
+        ("record_outcome", {"x-codex-turn-metadata": {"session_id": RAW}}),
+    ],
+)
+def test_the_shim_leaves_every_other_call_as_it_was(trusted_tmp: Path, tool: str, meta: object) -> None:
+    assert _shim_call(trusted_tmp, tool, {"session_id": "mine"}, meta) == {"session_id": "mine"}
+
+
+def test_an_id_the_agent_wrote_itself_is_still_hidden_behind_the_store_key(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        task = rig.task("one")
+        for number, session in enumerate(("mine", "hook-session.short", "hook-session." + "G" * 64)):
+            assert rig.submit(task, f"n{number}", session=session).get("ok") is True
+        refs = [str(r[0]) for r in rig.rows("SELECT DISTINCT session_ref FROM episodes")]
+        assert len(refs) == 3 and all(r.startswith("sha256:") and len(r) == 71 for r in refs)
