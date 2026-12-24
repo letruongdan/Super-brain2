@@ -16,6 +16,19 @@ _PREFIX = "hook-session."
 _DECLARED = re.compile(r"hook-session\.([0-9a-f]{64})")
 
 
+# The harnesses whose hooks queue events for the brain.
+HOOK_HARNESSES = ("claude-code", "codex")
+
+
+def hook_producer_stream(harness_id: str, repo_id: str, checkout_id: str) -> str:
+    """The one event stream the hooks of a harness write for a connected checkout."""
+    return hook_stream_name(harness_id, f"{harness_id}:{repo_id}:{checkout_id}")
+
+
+def hook_stream_name(harness_id: str, scope_seed: str) -> str:
+    return f"hook-{harness_id}-{digest_bytes(scope_seed.encode()).removeprefix('sha256:')[:16]}"
+
+
 def hook_session_ref(harness_id: str, checkout: object, raw_session_id: str) -> str:
     return digest_bytes(f"hook-session:{harness_id}:{checkout}:{raw_session_id}".encode())
 
@@ -42,4 +55,12 @@ def codex_session_id(meta: object) -> str | None:
     return None
 
 
-__all__ = ["codex_session_id", "declared_session_id", "declared_session_ref", "hook_session_ref"]
+__all__ = [
+    "HOOK_HARNESSES",
+    "codex_session_id",
+    "declared_session_id",
+    "declared_session_ref",
+    "hook_producer_stream",
+    "hook_session_ref",
+    "hook_stream_name",
+]

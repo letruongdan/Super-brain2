@@ -179,6 +179,7 @@ def run_doctor(
     sp2_report = run_sp2_doctor_probes(
         data_root,
         outbox_dir=outbox_dir,
+        config_dir=config_or_profile_path.parent,
         checkout_root=resolved_checkout,
         observed_host_versions=observed_host_versions,
         host_version_resolver=host_version_resolver,

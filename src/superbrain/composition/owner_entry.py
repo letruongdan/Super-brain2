@@ -145,6 +145,7 @@ def _run_serve(config_path: Path) -> int:
             cfg,
             os_=adapters,
             on_ready=lambda _ready, _loop: shutil.rmtree(scratch_base, ignore_errors=True),
+            config_path=config_path,
         )
     finally:
         shutil.rmtree(scratch_base, ignore_errors=True)

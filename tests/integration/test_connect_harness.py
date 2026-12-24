@@ -5,8 +5,11 @@ from __future__ import annotations
 import base64
 import dataclasses
 import json
+import os
+import shlex
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import closing
 from pathlib import Path
@@ -359,6 +362,37 @@ def _server(app: Path, harness: str) -> list[str]:
     return [entry["command"], *entry["args"]]
 
 
+def _hook(app: Path, harness: str, session: str) -> None:
+    """One tool result, sent to the hook command a harness reads from its own configuration in the checkout."""
+    path = app / (".claude/settings.local.json" if harness == "claude-code" else ".codex/hooks.json")
+    handler = json.loads(path.read_text("utf-8"))["hooks"]["PostToolUse"][0]["hooks"][0]
+    if harness == "claude-code":
+        command: Any = [handler["command"], *handler["args"]]
+    else:
+        command = handler["commandWindows"] if sys.platform == "win32" else shlex.split(handler["command"])
+    body = {"session_id": session, "cwd": str(app), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": f"call-{session}", "tool_input": {"command": "pytest"}, "tool_response": {"stdout": "ok"}}
+    done = subprocess.run(command, input=json.dumps(body), capture_output=True, text=True, encoding="utf-8",
+                          timeout=60, cwd=app, env=clean_installed_subprocess_env(), check=False)
+    assert done.returncode == 0, done.stderr
+
+
+def _captured(base: Path, scratch: Path) -> tuple[list[tuple[str, int]], int]:
+    """What the store holds from the hooks, by harness, and how many events still wait in a queue."""
+    with closing(open_readonly(base / "data" / "store" / "brain.db", scratch_dir=scratch)) as db:
+        rows = db.execute("SELECT harness_id, count(*) FROM capture_events GROUP BY harness_id ORDER BY 1").fetchall()
+    return [(str(name), int(count)) for name, count in rows], len(list((base / "cfg").rglob("*_event_*")))
+
+
+def _queue_check(report: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(c["status"], c["reason"]) for c in report["checks"] if c["name"] == "sp2.capture_queue"]
+
+
+def _age_the_queue(cfg: Path) -> None:
+    for frame in cfg.rglob("*_event_*"):
+        os.utime(frame, (time.time() - 3600,) * 2)
+
+
 def _tool(server: list[str], name: str, arguments: dict[str, JsonValue], checkout: Path) -> dict[str, Any]:
     """One tool call to the MCP server, started as a harness starts it: no shell, and ``brain`` is not on PATH."""
     call = {"name": name, "arguments": {"schema_version": SCHEMA_VERSION, **arguments}}
@@ -434,6 +468,19 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         assert (refused.returncode, refused.stderr.splitlines()[-1]) == (1, "insecure_permissions")
         assert {path: path.read_bytes() for path in app.rglob("*") if path.is_file()} == files
         write, read = _server(app, "claude-code"), _server(app, "codex")
+        for harness in ("claude-code", "codex"):
+            _hook(app, harness, f"session-of-{harness}")
+        assert _captured(trusted_tmp, folders["keys"]) == ([], 2)
+        doctor = ("doctor", "--profile", operator, "--json")
+        assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []  # they have just arrived
+        _age_the_queue(folders["cfg"])
+        waiting = [("WARN", "capture_queue_not_delivered")]
+        assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == waiting
+        _tool(write, "get_health", {"deep": False}, app)  # each harness delivers its own queue and no other
+        assert _captured(trusted_tmp, folders["keys"]) == ([("claude-code", 1)], 1)
+        _tool(read, "get_health", {"deep": False}, app)
+        assert _captured(trusted_tmp, folders["keys"]) == ([("claude-code", 1), ("codex", 1)], 0)
+        assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)
         lesson_id = _tool(write, "submit_episode", {
@@ -457,3 +504,6 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         _brain("lesson_entry", *confirm, str(key))
         served = _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0002"}, app)["lessons"]
         assert [item["id"] for item in served] == [lesson_id]
+        _hook(app, "codex", "last-session")
+        _age_the_queue(folders["cfg"])
+    assert _queue_check(json.loads(_brain("doctor_entry", *doctor, "--offline"))["data"]) == waiting

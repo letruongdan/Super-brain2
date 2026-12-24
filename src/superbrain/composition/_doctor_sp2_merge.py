@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from superbrain.application.doctor import DoctorReport
-    from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport
+    from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport, Sp2OutboxStatus
 
-__all__ = ["merge_sp2_report"]
+__all__ = ["QUEUE_CHECK", "merge_sp2_report", "queue_is_stuck"]
+
+QUEUE_CHECK = "sp2.capture_queue"
+_QUEUE_WAIT_S = 600  # an open harness delivers every few seconds, so events this old mean that nothing does
+
+
+def queue_is_stuck(queues: Sp2OutboxStatus, now: datetime | None) -> bool:
+    return (
+        now is not None and queues.oldest_pending_at is not None
+        and now.timestamp() - queues.oldest_pending_at > _QUEUE_WAIT_S
+    )
 
 
 def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
@@ -45,6 +56,11 @@ def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
         _add("sp2.capture_gaps", "WARN", "capture_gaps_present",
              f"open_daemon_gaps={sp2.gaps.open_daemon_gaps} producer_gaps={sp2.gaps.producer_gaps}",
              "Inspect capture gaps and drain pending hook outbox streams.")
+    if queue_is_stuck(sp2.outbox, sp2.observed_at):
+        _add(QUEUE_CHECK, "WARN", "capture_queue_not_delivered",
+             f"pending_events={sp2.outbox.pending_event_count} pending_gaps={sp2.outbox.pending_gap_count} "
+             f"oldest_pending_at={sp2.outbox.to_dict()['oldest_pending_at']}",
+             "Keep `brain serve` running and open the harness in its checkout: it delivers its own queue.")
     if any(
         h.recorded_state is Layer2State.VERIFIED and h.effective_state is not Layer2State.VERIFIED
         for h in sp2.layer2_harnesses

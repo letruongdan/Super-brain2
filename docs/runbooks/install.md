@@ -118,6 +118,7 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 - **Codex không chạy hook nào chưa được duyệt**, kể cả khi repo đã được tin. Mở Codex trong repo, gõ `/hooks`, xem hai hook `PreToolUse` và `PostToolUse` của `super-brain` rồi chọn tin. Chưa làm bước này thì brain vẫn trả lời Codex, nhưng không thu được việc Codex làm. `codex exec` không có chỗ để duyệt. Lệnh của hook đổi (ví dụ cài lại ở thư mục khác) thì phải duyệt lại.
 - Codex hỏi trước khi gọi tool của brain. `codex exec` không hỏi được nên hủy lời gọi (`interactive approval is unavailable in exec mode`), trừ khi chủ đã cho phép sẵn các tool đó trong cấu hình Codex.
 - Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
+- Việc hook thu được nằm trong `capture-outbox` cạnh các file profile, rồi vào kho khi công cụ đó đang mở và `brain serve` đang chạy. Đóng brain không làm mất gì: phiên sau chuyển tiếp.
 
 ### Cập nhật bản cài
 

@@ -20,6 +20,7 @@ from superbrain.adapters.harness.layer2_probe import (
     compute_harness_config_digest,
     verify_native_host_receipt,
 )
+from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBOX_DIR
 from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
@@ -58,6 +59,7 @@ class Sp2OutboxStatus:
     incomplete_part_count: int
     total_bytes: int
     errors: tuple[str, ...] = ()
+    oldest_pending_at: float | None = None  # when the event that waits longest was queued, seconds since the epoch
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -67,6 +69,7 @@ class Sp2OutboxStatus:
             "incomplete_part_count": self.incomplete_part_count,
             "total_bytes": self.total_bytes,
             "errors": list(self.errors),
+            "oldest_pending_at": None if self.oldest_pending_at is None else int(self.oldest_pending_at),
         }
 
 
@@ -136,6 +139,7 @@ class Sp2DoctorReport:
     layer2_harnesses: tuple[Sp2Layer2HarnessProbe, ...]
     terminal_channel_eligible_effective: bool
     integrity_errors: tuple[str, ...] = ()
+    observed_at: datetime | None = None
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -165,6 +169,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
     gap_cnt = 0
     part_cnt = 0
     total_bytes = 0
+    oldest: float | None = None
     streams_dir: Path | None = None
     try:
         with os.scandir(outbox_dir) as root_it:
@@ -203,13 +208,33 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                             if not stat.S_ISREG(st_f.st_mode):
                                 continue
                             total_bytes += st_f.st_size
+                            oldest = st_f.st_mtime if oldest is None else min(oldest, st_f.st_mtime)
                             if ident[0] == OUTBOX_RECORD_EVENT:
                                 ev_cnt += 1
                             elif ident[0] == OUTBOX_RECORD_GAP:
                                 gap_cnt += 1
     except (BrainError, OSError) as exc:
         errors.append(f"outbox scan error: {exc}")
-    return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, errors=tuple(errors))
+    return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, tuple(errors), oldest)
+
+
+def probe_capture_queues_readonly(config_dir: Path | None) -> Sp2OutboxStatus:
+    """The queues of every connected harness and checkout, summed; they lie beside the owner's configuration."""
+    if config_dir is None:
+        return Sp2OutboxStatus(False, 0, 0, 0, 0)
+    try:
+        queues = sorted(path for path in (config_dir / CAPTURE_OUTBOX_DIR).iterdir() if path.is_dir())
+    except FileNotFoundError:
+        return Sp2OutboxStatus(False, 0, 0, 0, 0)
+    except OSError as exc:
+        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {type(exc).__name__}",))
+    found = [probe_outbox_readonly(path) for path in queues]
+    return Sp2OutboxStatus(
+        bool(found), sum(q.pending_event_count for q in found), sum(q.pending_gap_count for q in found),
+        sum(q.incomplete_part_count for q in found), sum(q.total_bytes for q in found),
+        tuple(error for q in found for error in q.errors),
+        min((q.oldest_pending_at for q in found if q.oldest_pending_at is not None), default=None),
+    )
 
 
 def probe_sp2_store_readonly(
@@ -418,6 +443,7 @@ def run_sp2_doctor_probes(
     data_root: Path,
     *,
     outbox_dir: Path | None = None,
+    config_dir: Path | None = None,
     checkout_root: Path | None = None,
     observed_host_versions: Mapping[str, str] | None = None,
     host_version_resolver: Callable[[str], str | None] | None = None,
@@ -431,7 +457,7 @@ def run_sp2_doctor_probes(
     outbox = (
         probe_outbox_readonly(outbox_dir)
         if outbox_dir is not None
-        else Sp2OutboxStatus(False, 0, 0, 0, 0)
+        else probe_capture_queues_readonly(config_dir)
     )
     raw_tmp = os_.traits.resolved_temp_dir()
     temp_base = str(raw_tmp) if raw_tmp is not None else None
@@ -466,6 +492,7 @@ def run_sp2_doctor_probes(
             layer2_harnesses=l2_probes,
             terminal_channel_eligible_effective=term_eff,
             integrity_errors=tuple(errors),
+            observed_at=eff_now,
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile
+from superbrain.composition._capture_drainer import CaptureDrainer
 from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
 from superbrain.core.errors import BrainError, ErrorCode
@@ -70,7 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         launch_cwd = Path.cwd()
         adapters = os_adapters()
         caller = build_tool_caller(profile_path, launch_cwd, adapters)
-        workspace = read_client_profile(profile_path, adapters).workspace
+        profile = read_client_profile(profile_path, adapters)
     except BrainError as err:
         _write_stderr(err.code.value)
         print_failure_detail(always=True)
@@ -80,7 +81,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print_failure_detail(always=True)
         return 1
 
-    with stderr_incidents():
+    with stderr_incidents(), CaptureDrainer(profile_path, profile, adapters):
+        workspace = profile.workspace
         amend = None if workspace is None else declare_codex_session(workspace.checkout_path)
         return run_stdio(sys.stdin.buffer, sys.stdout.buffer, caller, amend)
 

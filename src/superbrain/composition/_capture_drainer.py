@@ -1,0 +1,112 @@
+"""Delivers what the capture hooks queued to the brain while a harness has its MCP server open (spec 7.1).
+
+A hook only writes to the queue on disk, because it has little time and the brain may be closed. The MCP server is the
+part of the brain that lives as long as the harness does, so it delivers the queue: when it starts, every few seconds,
+and once more when the harness closes. What could not be delivered stays queued for the next session.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBOX_DIR
+from superbrain.adapters.os.daemon_config import read_client_ca, read_client_credential, read_client_endpoint
+from superbrain.core.client_profile import ClientProfile
+from superbrain.core.errors import BrainError
+from superbrain.core.hook_session import HOOK_HARNESSES, hook_producer_stream
+from superbrain.core.incidents import log_failure
+
+if TYPE_CHECKING:
+    from types import TracebackType
+
+    from superbrain.ports.os import OsAdapters
+
+_INTERVAL_S = 5.0
+_EXIT_WAIT_S = 2.0  # the harness is closing: what is not delivered by then waits for its next session
+_BATCH_EVENTS = 64  # one batch is one store transaction, and the harness's own calls wait behind it
+
+
+def harness_of_profile(profile_path: Path) -> str | None:
+    """``brain init --connect`` names a profile ``<harness>.<name>.profile.json``; any other profile has no hooks."""
+    harness = profile_path.name.split(".", 1)[0]
+    return harness if harness in HOOK_HARNESSES else None
+
+
+class CaptureDrainer:
+    """Background delivery of the queues of one harness; it never fails or delays the harness's own calls."""
+
+    def __init__(self, profile_path: Path, profile: ClientProfile, os_: OsAdapters) -> None:
+        self._profile, self._os = profile, os_
+        self._harness = harness_of_profile(profile_path)
+        self._queues = profile_path.parent / CAPTURE_OUTBOX_DIR
+        self._stop = threading.Event()
+        self._reported: str | None = None
+        self._thread: threading.Thread | None = None
+
+    def __enter__(self) -> CaptureDrainer:
+        if self._harness is not None and self._profile.workspace is not None:
+            self._thread = threading.Thread(target=self._run, name="superbrain-capture-drain", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(_EXIT_WAIT_S)
+
+    def _run(self) -> None:
+        while True:
+            closing = self._stop.is_set()
+            self._deliver()
+            if closing:
+                return
+            self._stop.wait(_INTERVAL_S)
+
+    def _deliver(self) -> None:
+        try:
+            for queue in sorted(self._queues.glob(f"{self._harness}-*")):
+                self._drain(queue)
+            self._reported = None
+        except Exception as err:  # noqa: BLE001 - the events stay queued, and the harness must not notice
+            reason = err.code.value if isinstance(err, BrainError) else type(err).__name__
+            # one line for a brain that stays closed, not one every few seconds
+            log_failure("capture_drain", level=logging.DEBUG if reason == self._reported else logging.WARNING)
+            self._reported = reason
+
+    def _drain(self, queue: Path) -> None:
+        from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
+        from superbrain.cli_api.capture_client import CaptureClient
+        from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget
+        from superbrain.composition.capture_drain_entry import drain_outbox
+        from superbrain.storage.outbox import OutboxSpool
+
+        workspace = self._profile.workspace
+        assert workspace is not None and self._harness is not None
+        repo_id, checkout_id = workspace.expected_workspace_id, workspace.expected_checkout_id
+        spool = OutboxSpool(queue, permissions=self._os.permissions, file_lock=OUTBOX_FILE_LOCK)
+        stream = hook_producer_stream(self._harness, repo_id, checkout_id)
+        if not spool.read_pending(limit=1, producer_stream=stream):
+            return
+        target = LoopbackTarget(
+            endpoint=read_client_endpoint(self._profile.endpoint_path, self._os),
+            expected_store_id=self._profile.expected_store_id,
+            ca_pem=read_client_ca(self._profile.ca_file, self._os),
+            leaf_cert_sha256=self._profile.leaf_cert_sha256,
+        )
+        token = read_client_credential(self._profile.credential_file, self._os)
+        client = CaptureClient(LoopbackClient(monotonic_ns=self._os.monotonic.monotonic_ns))
+        while True:
+            ack = drain_outbox(
+                spool, client=client, target=target, producer_stream=stream, repo_id=repo_id, checkout_id=checkout_id,
+                token=token, limit=_BATCH_EVENTS,
+            )
+            if ack is None or not (ack.committed_event_sequences or ack.acked_producer_gap_sequences):
+                return  # nothing left, or capture is switched off for this repository
+
+
+__all__ = ["CaptureDrainer", "harness_of_profile"]
