@@ -119,7 +119,29 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 - Codex hỏi trước khi gọi tool của brain. `codex exec` không hỏi được nên hủy lời gọi (`interactive approval is unavailable in exec mode`), trừ khi chủ đã cho phép sẵn các tool đó trong cấu hình Codex.
 - Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
 
-Sau khi cập nhật bản cài, dừng `serve` rồi chạy lại, và mở lại cả hai công cụ. Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
+### Cập nhật bản cài
+
+Dừng `serve` bằng Ctrl+C và đóng cả hai công cụ, rồi chạy:
+
+```powershell
+$src = "<thư mục mã nguồn Super-brain2>"
+& {
+  $ErrorActionPreference = "Stop"
+  git -C $src fetch origin main
+  if ($LASTEXITCODE) { throw "CHUA CAP NHAT" }
+  git -C $src checkout --detach origin/main
+  if ($LASTEXITCODE) { throw "CHUA CAP NHAT" }
+  uv sync --project $src --locked --no-dev --no-editable --python 3.14 --reinstall-package super-brain2
+  if ($LASTEXITCODE) { throw "CHUA CAP NHAT" }
+  "DA CAP NHAT: " + (git -C $src rev-parse HEAD)
+}
+```
+
+Chỉ dùng khối này khi thư mục mã nguồn không có file sửa tay: `git -C $src status --short` không in gì. Nếu có, bản cài sẽ gồm cả phần sửa đó. Chỉ khi thấy `DA CAP NHAT` kèm mã commit mới nhất của `main` thì mới xong. Mọi lỗi khác, kể cả máy không tìm thấy `git` hay `uv`, đều dừng cả khối: sửa lỗi đó rồi chạy lại từ đầu.
+
+Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
+
+Chạy lại `serve`, rồi mở lại hai công cụ. Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
 
 ## 6. Kiểm tra và dùng hằng ngày
 
