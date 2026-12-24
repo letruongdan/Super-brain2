@@ -192,15 +192,27 @@ def test_init_on_a_connected_store_is_refused_and_changes_nothing(home: Home) ->
     assert home.state() == before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
-def test_a_checkout_others_may_write_is_refused_before_anything_is_stored(home: Home) -> None:
+def _let_a_sandbox_write(folder: Path) -> None:
+    """What the Codex sandbox leaves on a folder it may write to: another account's right to modify."""
+    if sys.platform == "win32":
+        from tests.support.winacl import grant
+
+        grant(folder, "S-1-5-32-545", 0x1301BF, 3)  # Users: modify, inherited by files and folders
+    else:
+        folder.chmod(0o777)
+
+
+def test_only_the_checkout_itself_may_be_open_to_others(home: Home) -> None:
     before = home.state()
-    shared = home.folder("app")
-    shared.chmod(0o777)
+    parent, shared = home.folder("work"), home.folder("work/app")
+    _let_a_sandbox_write(parent)
     with pytest.raises(BrainError) as err:
         connect_harness(home.init, ConnectRequest("codex", shared, "app"), home.os)
     assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
     assert home.state() == before
+    home.os.permissions.secure_directory(parent)
+    _let_a_sandbox_write(shared)
+    assert connect_harness(home.init, ConnectRequest("codex", shared, "app"), home.os).harness_profile_path.exists()
 
 
 def test_the_command_line_takes_exactly_one_connection(tmp_path: Path) -> None:
@@ -346,6 +358,11 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
             assert not (app / written).exists()
             _brain("review_cli_entry", "apply", *sign)
             assert json.dumps(profile["harness_profile"])[1:-1] in (app / written).read_text("utf-8")
+        _let_a_sandbox_write(app)  # Codex has worked here: both harnesses go on, but no configuration is written
+        files = {path: path.read_bytes() for path in app.rglob("*") if path.is_file()}
+        refused = _run("review_cli_entry", "rollback", *sign)
+        assert (refused.returncode, refused.stderr.splitlines()[-1]) == (1, "insecure_permissions")
+        assert {path: path.read_bytes() for path in app.rglob("*") if path.is_file()} == files
         write, read = Path(claude["harness_profile"]), Path(codex["harness_profile"])
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)

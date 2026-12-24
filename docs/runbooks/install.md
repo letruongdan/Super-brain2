@@ -7,9 +7,9 @@
 | Thứ | Đặt ở đâu | Không đặt ở đâu |
 |---|---|---|
 | Thư mục của brain | `C:\Users\<tên>\super-brain2` | `D:\…` và `%LOCALAPPDATA%` |
-| Repo muốn nối | Dưới `C:\Users\<tên>` | `D:\…`, trừ khi quyền ở gốc ổ đã siết |
+| Repo muốn nối | Dưới `C:\Users\<tên>`, quyền mặc định là đủ | `D:\…`, trừ khi quyền ở gốc ổ đã siết |
 
-Brain từ chối (`insecure_permissions`) thư mục mà tài khoản khác sửa được. Windows mặc định cho mọi tài khoản sửa ở gốc ổ D:, và cho ứng dụng đóng gói toàn quyền ở một số chỗ trong `%LOCALAPPDATA%`.
+Brain từ chối (`insecure_permissions`) khi thư mục của nó, hoặc một thư mục cha của repo, cho tài khoản khác sửa. Riêng repo thì Codex được sửa. Windows mặc định cho mọi tài khoản sửa ở gốc ổ D:, và cho ứng dụng đóng gói toàn quyền ở một số chỗ trong `%LOCALAPPDATA%`.
 
 ## 2. Tạo khóa để ký
 
@@ -96,6 +96,12 @@ brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>
 - Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.
 - Codex: `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/super-brain-layer2.rules`, `AGENTS.md`.
 
+Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần ghi, sandbox của Codex để lại quyền sửa cho tài khoản riêng của nó. Brain vẫn chạy trong repo đó, nhưng `apply` và `rollback` sẽ báo `insecure_permissions`. Khi cần cập nhật cấu hình về sau, đóng Codex, trả thư mục repo về quyền thừa hưởng rồi chạy lại:
+
+```powershell
+icacls <repo> /reset
+```
+
 Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
 Sau đó mở lại Claude Code và Codex trong repo. Công cụ có thể hỏi có tin server MCP và hook của repo không; chủ tự trả lời.
@@ -113,7 +119,7 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 
 | Lỗi | Thường là do |
 |---|---|
-| `insecure_permissions` | Thư mục của brain, repo hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3) |
+| `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
 | `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |

@@ -251,7 +251,12 @@ def _is_within_checkout(chk_real: Path, cwd_real: Path) -> bool:
 
 
 def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapters) -> None:
-    """Verify that ``launch_cwd`` is an owner-only, link-free directory inside ``checkout_path``."""
+    """Verify that ``launch_cwd`` is a link-free directory inside ``checkout_path``.
+
+    The folders above the checkout must be the owner's. The checkout itself need not be: agents write there, and a
+    harness sandbox that runs as another account grants itself rights on it. Writing configuration into a checkout
+    asks for more (``verify_target``).
+    """
     raw_chk = _validate_dir_spelling(checkout_path, os_)
     raw_cwd = _validate_dir_spelling(launch_cwd, os_)
 
@@ -259,8 +264,6 @@ def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapter
     if os_.permissions.check_ancestors(checkout_path):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     phys_chk = physical_checkout(raw_chk)
-    if os_.permissions.object_problems(checkout_path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
     os_.paths.reject_links(launch_cwd)
     try:
@@ -271,10 +274,6 @@ def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapter
         raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
     if not stat.S_ISDIR(cwd_st.st_mode):
         raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
-    if os_.permissions.check_ancestors(launch_cwd):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
-    if os_.permissions.object_problems(launch_cwd):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     phys_cwd = physical_checkout(raw_cwd)
 
     chk_real = Path(phys_chk.checkout_path)

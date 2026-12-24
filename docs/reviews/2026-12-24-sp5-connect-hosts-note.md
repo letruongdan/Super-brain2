@@ -51,6 +51,7 @@ Codex duyệt `df298b36` và từ chối: 2 lỗi cao, 3 lỗi vừa, 2 lỗi th
 | F1. Cao: ký nhiều hơn thứ chủ được xem | Chủ phải thấy đúng thứ mình ký | In toàn bộ approval message (thư mục, file, digest, kho, phạm vi) cùng proposal |
 | F2. Cao: `operator.profile.json` có sẵn không được kiểm | Mọi hồ sơ lệnh trả về phải đăng nhập đúng kho, đúng chủ, đúng vai | Kiểm kho, credential, vai và danh tính TLS trước khi cấp gì cho harness |
 | F3. Vừa: `--remote` khác lần nối đầu bị bỏ qua hoặc gắn nhầm hai repo | Danh tính repo của một checkout không đổi vì một lần nối sau | Lần nối sau phải lặp lại đúng remote, khác thì `revision_conflict` |
+| F4. Vừa: hướng dẫn thiếu bước khóa quyền repo | Một repo cài theo hướng dẫn phải dùng được, và còn dùng được sau khi agent làm việc trong đó | Chủ dự án chọn nới luật: xem mục dưới |
 | F5. Vừa: khóa thường không ký được khi khóa FIDO đăng ký trước | Khóa dùng được không phụ thuộc người ký khác | Digest chỉ tính một lần, theo loại của khóa được đưa vào |
 | F6. Thấp: lệnh `brain` không có trên PATH | Hướng dẫn phải gọi đúng bản vừa cài | `Set-Alias` ở mỗi cửa sổ |
 | F7. Thấp: thiếu `.pub` báo mã khác hướng dẫn | Hướng dẫn nêu đúng mã lệnh trả | Sửa bảng lỗi |
@@ -61,3 +62,26 @@ Tự tìm thêm khi thử trên Windows: `ssh-keygen` treo khi không có cửa 
 - **Đã rà cho F2:** hồ sơ harness đã được `PolicyHarnessProfileValidator` kiểm. Hai hồ sơ là thứ duy nhất lệnh trả về.
 - **Đã rà cho F3:** bỏ remote, thêm remote sau, đổi remote; ở cả harness đã nối và harness thứ hai. Checkout mới có remote đã biết vẫn dùng chung repo như thiết kế.
 - **Đã rà cho F5:** `ssh_key`, `ssh_sk`, `ssh_sk_verified`, passkey, cả hai thứ tự đăng ký.
+
+### F4: luật quyền của checkout
+
+Đo trên máy Windows của chủ, codex-cli 0.180.0: mỗi lượt `workspace-write`, sandbox để lại trên checkout quyền sửa (M, `0x1301bf`) cho nhóm `CodexSandboxUsers` và cho một SID riêng của từng thư mục, kể cả khi thư mục đã khóa trước. Vì vậy đòi khóa quyền checkout thì Codex mất kết nối ngay sau lần ghi file đầu tiên.
+
+Chủ dự án chọn ngày 2026-12-24: "Nới khi dùng, chặt khi ghi cấu hình". `verify_launch_checkout` bỏ kiểm quyền của checkout và thư mục đang đứng, giữ kiểm các thư mục phía trên checkout, link và danh tính.
+
+- **Đã rà các nơi gọi:** shim MCP, `brain bootstrap`, lệnh nối, `brain doctor --checkout`, phép thử M1. Cả năm chỉ đọc checkout. Ghi vào checkout chỉ đi qua `verify_target`, còn nguyên luật cũ; có ca thử cho `rollback` bị từ chối và không file nào đổi.
+- **Rủi ro còn lại:** tài khoản sandbox của Codex sửa được file cấu hình của Claude Code nằm trong checkout. Điều đó đúng cả khi không có brain; `brain doctor` báo khi phần brain quản lý bị đổi.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1. Crash | holds: không thêm bước ghi; kiểm hồ sơ của chủ xong mới cấp credential |
+| 2. Restore | fixed here: hồ sơ của chủ khôi phục từ kho khác bị từ chối |
+| 3. Bản cũ | holds: không đổi dạng dữ liệu. Checkout đã đăng ký không remote thì lần nối sau cũng phải không remote |
+| 4. Mọi đường | fixed here: harness đã nối và harness thứ hai đi cùng một phép kiểm |
+| 5. Tranh chấp, hạn giờ | fixed here: `ssh-keygen` có hạn 2 phút |
+| 6. Quyền, danh tính | fixed here: F1, F2, F3, F5 |
+| 7. Không rõ | holds: khóa sai dạng, hồ sơ hỏng, credential bị thu hồi đều là lỗi |
+| 8. Dữ liệu gửi đi | holds: approval message in ra terminal của chủ chứa đường dẫn và digest, không chứa bí mật |
+| 9. Bên ngoài daemon | fixed here: quyền do sandbox của Codex thêm |
+| 10. Bằng chứng | fixed here: mỗi lỗi trong code có ca hỏng trước khi sửa; 9 đột biến mới đều bị bắt |
+| 11. Tài liệu | fixed here: đặc tả 5.9, 11.2, 11.3; runbook; F60 |
