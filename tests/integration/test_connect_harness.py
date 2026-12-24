@@ -1,0 +1,307 @@
+"""``brain init --connect``: an owner with nothing but the installed commands connects Claude Code and Codex."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from superbrain.adapters.os import find_ssh_keygen, os_adapters
+from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_client_credential, read_client_profile
+from superbrain.cli.main import _parse_cli_args
+from superbrain.composition import connect_entry, lesson_entry, review_cli_entry
+from superbrain.composition.connect_entry import ConnectReport, ConnectRequest, connect_harness, parse_args
+from superbrain.composition.init_entry import InitRequest, init_store
+from superbrain.core._kernel_approval import ApprovalChannel, SignerEnrollment
+from superbrain.core.canonical import canonical_json
+from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.wire import SCHEMA_VERSION
+from superbrain.storage.sqlite import open_readonly
+from tests.support.inc2_cli import InstalledServeProcess, clean_installed_subprocess_env
+from tests.support.init_clone import init_store_cloned
+from tests.support.rereview_1d666f5 import ssh_enrollment
+
+OWNER, MACHINE = "dan", "home-pc"
+REMOTE = "https://github.example/dan/app.git"
+
+
+class Home:
+    """One initialised store and the folders of its owner."""
+
+    def __init__(self, base: Path) -> None:
+        self.base, self.os = base, os_adapters()
+        self.cfg = self.folder("cfg")
+        signer = ssh_enrollment("dan")
+        self.init = InitRequest(base / "data", self.cfg, OWNER, MACHINE, signer)
+        self.report = init_store_cloned(
+            self.os, data_root=base / "data", cfg_dir=self.cfg, owner_id=OWNER, machine_id=MACHINE, signer=signer
+        )
+
+    def folder(self, name: str) -> Path:
+        path = self.base / name
+        path.mkdir(parents=True, exist_ok=True)
+        self.os.permissions.secure_directory(path)
+        return path
+
+    def connect(self, harness: Any, checkout: str = "app", name: str = "app", **extra: Any) -> ConnectReport:
+        return connect_harness(self.init, ConnectRequest(harness, self.folder(checkout), name, **extra), self.os)
+
+    def refused(self, code: ErrorCode, harness: Any = "codex", *args: Any, **kwargs: Any) -> None:
+        before = self.state()
+        with pytest.raises(BrainError) as err:
+            self.connect(harness, *args, **kwargs)
+        assert err.value.code is code
+        assert self.state() == before
+
+    def state(self) -> tuple[list[str], list[tuple[Any, ...]]]:
+        """The files of the config folder and what the policy store knows about harnesses."""
+        with closing(open_readonly(self.base / "data" / "policy" / "policy.db", scratch_dir=self.folder("ro"))) as db:
+            rows = [
+                row
+                for sql in (
+                    "SELECT id, harness_id FROM principal ORDER BY id",
+                    "SELECT id, principal_id FROM credential ORDER BY id",
+                    "SELECT checkout_id, repo_id, alias FROM workspace_checkout ORDER BY checkout_id",
+                    "SELECT principal_id, repo_id FROM repo_grant ORDER BY principal_id, repo_id",
+                )
+                for row in db.execute(sql).fetchall()
+            ]
+        return sorted(path.name for path in self.cfg.iterdir()), rows
+
+
+@pytest.fixture
+def home(trusted_tmp: Path) -> Home:
+    return Home(trusted_tmp)
+
+
+def test_two_harnesses_share_one_repository_with_their_own_credentials(home: Home) -> None:
+    claude, codex = home.connect("claude-code"), home.connect("codex")
+    first, second = (read_client_profile(r.harness_profile_path, home.os) for r in (claude, codex))
+    assert first.workspace == second.workspace and first.workspace.alias == "app"
+    assert first.credential_file != second.credential_file
+    assert claude.operator_profile_path == codex.operator_profile_path
+    operator = read_client_profile(claude.operator_profile_path, home.os)
+    assert operator.workspace is None and operator.credential_file == home.report.cli_credential_path
+
+
+def test_connecting_again_changes_nothing(home: Home) -> None:
+    first = home.connect("codex")
+    before = home.state()
+    assert home.connect("codex") == first
+    assert home.state() == before
+
+
+def test_two_checkouts_of_one_remote_are_one_repository(home: Home) -> None:
+    here = home.connect("codex", "app", "app", remote=REMOTE)
+    there = home.connect("codex", "copy", "copy", remote=REMOTE)
+    other = home.connect("codex", "other", "other")
+    repos = [
+        read_client_profile(report.harness_profile_path, home.os).workspace.expected_workspace_id
+        for report in (here, there, other)
+    ]
+    assert repos[0] == repos[1] != repos[2]
+
+
+def test_one_name_means_one_checkout(home: Home) -> None:
+    home.connect("claude-code")
+    home.refused(ErrorCode.REVISION_CONFLICT, "codex", "elsewhere", "app")
+    home.refused(ErrorCode.REVISION_CONFLICT, "codex", "app", "another-name")
+
+
+@pytest.mark.parametrize("wrong", [{"owner_id": "eve"}, {"machine_id": "work-pc"}, {"data_root": Path("/nowhere")}])
+def test_an_init_file_of_another_store_is_refused(home: Home, wrong: dict[str, Any]) -> None:
+    fields = {"data_root": home.init.data_root, "owner_id": OWNER, "machine_id": MACHINE, **wrong}
+    signer = SignerEnrollment(fields["owner_id"], ApprovalChannel.SSH_KEY, home.init.signer.public_key)
+    home.init = InitRequest(fields["data_root"], home.cfg, fields["owner_id"], fields["machine_id"], signer)
+    home.refused(ErrorCode.IDENTITY_MISMATCH)
+
+
+def test_an_interrupted_run_is_repeated_and_leaves_a_working_profile(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names: list[str] = []
+
+    def _stop_at_the_profile(path: Path, data: bytes, os_: Any) -> None:
+        names.append(path.name)
+        if path.name.startswith("codex.") and path.name.endswith(".profile.json"):
+            raise KeyboardInterrupt
+        publish_new_owner_file(path, data, os_)
+
+    monkeypatch.setattr(connect_entry, "publish_new_owner_file", _stop_at_the_profile)
+    with pytest.raises(KeyboardInterrupt):
+        home.connect("codex")
+    monkeypatch.undo()
+    assert names[-1] == "codex.app.profile.json"  # last: the profile never names a credential that is not there
+    report = home.connect("codex")
+    profile = read_client_profile(report.harness_profile_path, home.os)
+    assert read_client_credential(profile.credential_file, home.os)
+
+
+def test_a_profile_that_no_longer_works_is_reported_and_not_replaced(home: Home) -> None:
+    report = home.connect("codex")
+    raw = json.loads(report.harness_profile_path.read_text("utf-8"))
+    raw["credential_file"] = str(home.report.cli_credential_path)
+    report.harness_profile_path.write_bytes(canonical_json(raw))
+    home.refused(ErrorCode.IDENTITY_MISMATCH)
+
+
+def test_init_on_a_connected_store_is_refused_and_changes_nothing(home: Home) -> None:
+    home.connect("codex")
+    before = home.state()
+    with pytest.raises(BrainError):
+        init_store(home.init, home.os)
+    assert home.state() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
+def test_a_checkout_others_may_write_is_refused_before_anything_is_stored(home: Home) -> None:
+    before = home.state()
+    shared = home.folder("app")
+    shared.chmod(0o777)
+    with pytest.raises(BrainError) as err:
+        connect_harness(home.init, ConnectRequest("codex", shared, "app"), home.os)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+    assert home.state() == before
+
+
+def test_the_command_line_takes_exactly_one_connection(tmp_path: Path) -> None:
+    good = ["init", "--connect", "codex", "--config", str(tmp_path / "i"), "--checkout", str(tmp_path), "--name", "app"]
+    assert _parse_cli_args(good) == ("superbrain.composition.connect_entry", good)
+    assert parse_args(good) == (tmp_path / "i", ConnectRequest("codex", tmp_path, "app"))
+    assert parse_args([*good, "--remote", REMOTE]) == (tmp_path / "i", ConnectRequest("codex", tmp_path, "app", REMOTE))
+    for bad in (
+        good[:-2], good[:-1], [*good, "--name", "b"], [*good, "--force", "yes"],
+        ["init", "--connect", "cursor", *good[3:]],
+        [*good[:4], "relative", *good[5:]], [*good[:6], "relative", *good[7:]],
+    ):
+        assert parse_args(bad) is None
+
+
+@pytest.mark.parametrize(
+    "command", [["review", "approve"], ["review", "reject"], ["apply"], ["rollback"], ["lesson", "confirm"]]
+)
+def test_a_key_signs_a_decision_and_nothing_else(tmp_path: Path, command: list[str]) -> None:
+    profile, key = str(tmp_path / "p"), str(tmp_path / "k")
+    good = [*command, "subject-1", "--profile", profile, "--ssh-key", key]
+    assert _parse_cli_args(good) is not None
+    parse = lesson_entry.parse_args if command[0] == "lesson" else review_cli_entry._parse_args
+    parsed = parse(good)
+    assert parsed is not None and parsed.ssh_key == Path(key)
+    for bad in (good[:-1], [*good[:-1], "relative"], [*good, "--ssh-key", key], [*good, "--approval-file", key]):
+        assert parse(bad) is None
+    reading = [command[0] if command[0] == "lesson" else "review", "show", *good[len(command):]]
+    assert parse(reading) is None
+
+
+# --- the whole way, with the real daemon and the real commands ---------------------------------------------------
+
+
+def _run(module: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", "-m", f"superbrain.composition.{module}", *args], stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, encoding="utf-8", timeout=60, env=clean_installed_subprocess_env(), check=False,
+    )
+
+
+def _brain(module: str, *args: str) -> str:
+    done = _run(module, *args)
+    assert done.returncode == 0, (module, args, done.stdout, done.stderr)
+    return done.stdout
+
+
+def _tool(profile: Path, name: str, arguments: dict[str, JsonValue], checkout: Path) -> dict[str, Any]:
+    """One tool call through the MCP shim a harness starts."""
+    call = {"name": name, "arguments": {"schema_version": SCHEMA_VERSION, **arguments}}
+    frames: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call},
+    ]
+    done = subprocess.run(
+        [sys.executable, "-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile)],
+        input="".join(json.dumps(frame) + "\n" for frame in frames), capture_output=True, text=True, encoding="utf-8",
+        timeout=60, cwd=checkout, env=clean_installed_subprocess_env(), check=False,
+    )
+    replies = [json.loads(line) for line in done.stdout.splitlines()]
+    result: dict[str, Any] = replies[-1]["result"]["structuredContent"]
+    assert result.get("ok") is True, (result, done.stderr)
+    data: dict[str, Any] = result["data"]
+    return data
+
+
+def _keypair(folder: Path) -> tuple[Path, str]:
+    keygen, key = find_ssh_keygen(), folder / "owner_key"
+    if keygen is None:
+        pytest.skip("ssh-keygen is not installed")
+    subprocess.run([str(keygen), "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, timeout=30)
+    return key, key.with_suffix(".pub").read_text("ascii").strip()
+
+
+def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_commands(trusted_tmp: Path) -> None:
+    os_ = os_adapters()
+    folders = {name: trusted_tmp / name for name in ("cfg", "app", "keys")}
+    for path in folders.values():
+        path.mkdir()
+        os_.permissions.secure_directory(path)
+    key, public_key = _keypair(folders["keys"])
+    init_file, app = folders["cfg"] / "init.json", folders["app"]
+    init_file.write_bytes(canonical_json({
+        "version": 1, "data_root": str(trusted_tmp / "data"), "config_dir": str(folders["cfg"]), "owner_id": OWNER,
+        "machine_id": MACHINE, "signer": {"channel": "ssh_key", "public_key": public_key},
+    }))
+    os_.permissions.secure_file(init_file)
+    _brain("init_entry", "init", "--config", str(init_file))
+    where = ("--config", str(init_file), "--checkout", str(app), "--name", "app")
+    claude, codex = (
+        json.loads(_brain("connect_entry", "init", "--connect", harness, *where))["data"]
+        for harness in ("claude-code", "codex")
+    )
+    operator = claude["operator_profile"]
+    serve = InstalledServeProcess(
+        [sys.executable, "-I", "-m", "superbrain.composition.owner_entry", "serve", "--config",
+         str(folders["cfg"] / "daemon.json")],
+        data_root=trusted_tmp / "data", cwd=trusted_tmp,
+    )
+    with serve:
+        serve.wait_ready(30.0)
+        for harness, profile, written in (("claude-code", claude, ".mcp.json"), ("codex", codex, ".codex/config.toml")):
+            proposal = json.loads(_brain(
+                "bootstrap_entry", "bootstrap", "--harness", harness, "--checkout", str(app), "--profile", operator,
+                "--harness-profile", profile["harness_profile"],
+            ))["proposal"]["proposal_id"]
+            sign = (proposal, "--profile", operator, "--ssh-key", str(key))
+            _brain("review_cli_entry", "review", "approve", *sign)
+            assert not (app / written).exists()
+            _brain("review_cli_entry", "apply", *sign)
+            assert json.dumps(profile["harness_profile"])[1:-1] in (app / written).read_text("utf-8")
+        write, read = Path(claude["harness_profile"]), Path(codex["harness_profile"])
+        work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
+        task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)
+        lesson_id = _tool(write, "submit_episode", {
+            "task_id": task["task_id"], "session_id": "session-one", "evidence": [],
+            "idempotency_key": "connect-episode-0001",
+            "candidate_lesson": {
+                "title": "Hash the canonical JSON", "content": "Hash the canonical JSON body, never the raw text.",
+                "conditions": ["JSON hashing"],
+            },
+        }, app)["candidate_lesson_id"]
+        assert _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0001"}, app)["lessons"] == []
+
+        confirm = ("lesson", "confirm", lesson_id, "--profile", operator, "--ssh-key")
+        stranger, _ = _keypair(folders["cfg"])
+        refused = _run("lesson_entry", *confirm, str(stranger))
+        assert (refused.returncode, refused.stderr.split()[0]) == (1, "unauthenticated")
+        unsigned = folders["cfg"] / "no_private_half"
+        unsigned.with_suffix(".pub").write_text(public_key, "ascii")
+        refused = _run("lesson_entry", *confirm, str(unsigned))
+        assert (refused.returncode, "never the raw text" in refused.stdout) == (1, True)  # shown before it is signed
+        _brain("lesson_entry", *confirm, str(key))
+        served = _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0002"}, app)["lessons"]
+        assert [item["id"] for item in served] == [lesson_id]

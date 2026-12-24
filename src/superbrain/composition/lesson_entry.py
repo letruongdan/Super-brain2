@@ -1,7 +1,7 @@
 """``brain lesson``: the owner looks at lessons and decides about them (spec 8.3, 8.5, 11.3).
 
-A decision opens the local review page for a passkey. Without a passkey, ``--challenge`` prints the message to sign
-with an SSH key and ``--approval-file`` hands the signed approval in.
+A decision opens the local review page for a passkey. Without a passkey, ``--ssh-key`` signs it with the owner's SSH
+key; ``--challenge`` and ``--approval-file`` are its two halves, for a key that is on another machine.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from superbrain.adapters.os.daemon_config import read_owner_json_object
 from superbrain.application._approvals_lessons import LESSON_CONFIRM_PATH, LESSON_LIST_PATH, LESSON_SHOW_PATH
 from superbrain.application.lesson_decisions import narrow_request
 from superbrain.composition._operator_client import load_operator_client, write_error_code
+from superbrain.composition._ssh_approval import approve_with_ssh_key
 from superbrain.composition.review_web_entry import serve_review_page, unwrap_operator_data
 from superbrain.core._kernel_approval import ApprovalAction
 from superbrain.core.errors import BrainError, ErrorCode
@@ -39,6 +40,7 @@ class ParsedLessonCli:
     after: str | None = None
     challenge_only: bool = False
     approval_file: Path | None = None
+    ssh_key: Path | None = None
 
 
 def _absolute(raw: str) -> Path | None:
@@ -57,7 +59,7 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
     for token in rest:
         if token == "--challenge" and not challenge_only:
             challenge_only = True
-        elif token in ("--profile", "--approval-file", "--state", "--after", "--with", *_CONDITIONS):
+        elif token in ("--profile", "--approval-file", "--ssh-key", "--state", "--after", "--with", *_CONDITIONS):
             value = next(rest, "")
             if not value:
                 return None
@@ -66,15 +68,14 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
             return None
         else:
             names.append(token)
-    once = ("--profile", "--approval-file", "--state", "--after")
+    once = ("--profile", "--approval-file", "--ssh-key", "--state", "--after")
     if any(len(given.get(name, [])) > 1 for name in once) or "--profile" not in given:
         return None
     profile = _absolute(given.pop("--profile")[0])
-    approval_raw = given.pop("--approval-file", None)
-    approval = None if approval_raw is None else _absolute(approval_raw[0])
-    if profile is None or (approval_raw is not None and approval is None) or (challenge_only and approval):
+    files = {name: _absolute(given.pop(name)[0]) for name in ("--approval-file", "--ssh-key") if name in given}
+    if profile is None or None in files.values() or len(files) + challenge_only > 1:
         return None
-    signing = challenge_only or approval is not None
+    signing = challenge_only or bool(files)
     if command == "list":
         state, after = (given.pop(name, [None])[0] for name in ("--state", "--after"))
         return None if names or given or signing else ParsedLessonCli(profile, command, state=state, after=after)
@@ -100,7 +101,8 @@ def parse_args(args: Sequence[str]) -> ParsedLessonCli | None:
     else:
         return None
     return ParsedLessonCli(
-        profile, command, lesson_id, proposal_id, challenge_only=challenge_only, approval_file=approval
+        profile, command, lesson_id, proposal_id, challenge_only=challenge_only,
+        approval_file=files.get("--approval-file"), ssh_key=files.get("--ssh-key"),
     )
 
 
@@ -118,6 +120,12 @@ def run_lesson_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int
         write_error_code(ErrorCode.INVALID_INPUT)
         return 2
     try:
+        if parsed.proposal_id is not None and parsed.ssh_key is not None:
+            _print(approve_with_ssh_key(
+                parsed.profile_path, parsed.proposal_id, ApprovalAction.LESSON_CONFIRM, parsed.ssh_key,
+                show=_print, os_=os_,
+            ))
+            return 0
         if parsed.proposal_id is not None and not parsed.challenge_only and parsed.approval_file is None:
             return serve_review_page(
                 parsed.profile_path, proposal_id=parsed.proposal_id, action=ApprovalAction.LESSON_CONFIRM, os_=os_
@@ -143,6 +151,10 @@ def run_lesson_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int
         return 0
     except BrainError as err:
         write_error_code(err.code)
+        print_failure_detail()
+        return 1
+    except OSError:
+        write_error_code(ErrorCode.IO_ERROR)
         print_failure_detail()
         return 1
 

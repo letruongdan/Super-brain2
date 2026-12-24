@@ -60,7 +60,7 @@ from superbrain.storage.runtime import (
 from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.writer import acquire_writer_unbumped
 
-__all__ = ["InitReport", "InitRequest", "ResetReport", "init_store", "main", "reset_signers"]
+__all__ = ["InitReport", "InitRequest", "ResetReport", "init_store", "main", "read_init_request", "reset_signers"]
 
 ensure_maintenance_backend()
 
@@ -496,7 +496,7 @@ def _enrollment(raw: object, owner_id: str) -> SignerEnrollment:
     )
 
 
-def _read_request(path: Path, os_: OsAdapters) -> InitRequest:
+def read_init_request(path: Path, os_: OsAdapters) -> InitRequest:
     raw: dict[str, Any] = read_owner_json_object(path, os_)
     if set(raw) != _INIT_FIELDS or raw["version"] != 1 or type(raw["version"]) is not int:
         raise _invalid()
@@ -522,7 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     reset, config_path = parsed
     try:
         os_ = os_adapters()
-        request = _read_request(config_path, os_)
+        request = read_init_request(config_path, os_)
         if reset:
             result = reset_signers(request.config_dir / DAEMON_CONFIG_NAME, request.signer, os_)
             data: dict[str, Any] = {"store_id": result.store_id, "trust_generation": result.trust_generation}

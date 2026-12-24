@@ -173,6 +173,11 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F57 | Thấp | Bài học agent chỉ thấy qua `search_knowledge` không vào lineage của task, giống skill. Agent đọc cả bài bằng `get_artifact` thì có. | Cùng lúc sửa cho skill | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F58 | Thấp | `StoreSourceRestrictions` chưa có cách tra nguồn loại `lesson`, nên coi mọi bài học là bị hạn chế. Chưa có code nào trong `src` dùng lớp này. | Trước khi Jev hoặc bước đưa skill ra ngoài dùng nó | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F59 | Vừa | Lượt rà soát skill sau phiên giữ luồng chủ của daemon theo số sự kiện: khoảng 1,5 giây với 100 sự kiện và 3 giây với 200, vì mỗi lần kiểm nguồn mở một kết nối đọc mới. Lượt gọi của agent khác phải chờ. Có từ SP4, không do bài học. | Khi thấy agent bị chờ trên máy thật, hoặc ở SP6 | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
+| [ ] | F60 | Vừa | `brain init --connect`, `brain bootstrap` và hook từ chối checkout nằm dưới một thư mục mà người khác sửa được. Gốc ổ D: trên Windows mặc định cho Authenticated Users sửa, nên mọi repo ở `D:\` bị từ chối. Tạm thời đặt repo dưới `%USERPROFILE%`. | Khi chủ dự án muốn dùng repo ở ổ D: (siết quyền gốc ổ hoặc nới quy tắc, chủ chọn) | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
+| [ ] | F61 | Thấp | Chưa có trang đăng ký passkey, nên máy mới chỉ ký được bằng khóa SSH. | Khi chủ dự án muốn duyệt bằng passkey | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
+| [ ] | F62 | Thấp | `brain serve` chạy ở cửa sổ dòng lệnh và dừng khi đóng cửa sổ. Chưa có lệnh tự chạy khi đăng nhập máy. | Sau lần dùng thật đầu tiên | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
+| [ ] | F63 | Thấp | Lỗi `insecure_permissions` không cho biết thư mục nào sai quyền. | Khi sửa thông báo lỗi của lệnh cài đặt | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
+| [ ] | F64 | Thấp | Chưa có lệnh ngắt kết nối một harness, đổi tên hay chuyển checkout. Hồ sơ không còn hợp lệ thì lệnh nối báo lỗi, không tự thay. | Khi cần chuyển repo đã nối | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

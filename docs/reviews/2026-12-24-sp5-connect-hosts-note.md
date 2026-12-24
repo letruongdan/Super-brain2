@@ -1,0 +1,43 @@
+# SP5 bước 5: lệnh nối Claude Code, Codex và lệnh ký bằng khóa SSH
+
+Phạm vi được duyệt ngày 2026-12-24: "Một PR thêm lệnh nối Claude, Codex và hướng dẫn cài; thử cài ở thư mục tạm trên máy". Cài thật và chạy thật hỏi riêng. Khu vực mới `owner setup commands`: round 0 (area total: 0).
+
+## Vì sao cần
+
+Trước thay đổi này, chỉ script diễn tập và test mới cấp được credential và đăng ký checkout cho một harness. Chủ kho cũng không có cách ký nào chỉ bằng lệnh đã cài: chưa có trang đăng ký passkey, còn cách dùng `--challenge` đòi tự dựng đúng chuỗi byte và biết `signer_id`, mà không lệnh nào in ra.
+
+## Cách làm
+
+- `brain init --connect` (`composition/connect_entry.py`) chạy offline dưới khóa ghi. Nó dùng lại các hàm có sẵn: `provision_credential`, `register_authorized_workspace`, `publish_new_owner_file`, và phép kiểm hồ sơ của `brain bootstrap`.
+- Hồ sơ của harness được ghi sau cùng và không bao giờ bị ghi đè. Đó là dấu "đã nối xong" duy nhất, nên không có thêm trạng thái, cờ hay bảng nào.
+- Lệnh nằm dưới `brain init` để quy tắc hỏi chủ trước khi agent chạy `brain init` áp dụng luôn.
+- `--ssh-key` (`composition/_ssh_approval.py`) gộp ba bước có sẵn: lấy challenge, `ssh-keygen -Y sign`, gửi approval. Daemon vẫn kiểm chữ ký như cũ; không có đường duyệt mới ở phía daemon.
+
+Đối thủ: agent hoặc chương trình chạy cùng tài khoản với chủ nằm ngoài khả năng chặn, như đặc tả 11.3 đã ghi. Thứ cần tránh là nối nhầm kho, nhầm checkout, và ký thứ chủ chưa thấy.
+
+## Bất biến và các chỗ cùng loại
+
+- **Bất biến:** một hồ sơ kết nối chỉ được dùng khi nó trỏ đúng kho, đúng harness và đúng checkout mà policy store đang ghi.
+- **Đã rà:** hồ sơ mới ghi, hồ sơ có từ trước, hồ sơ của lần chạy bị ngắt, `init.json` của kho khác, tên đã dùng cho checkout khác, checkout đã có tên khác, checkout người khác sửa được. `brain init` thường và `--reset-signers` trên kho đã nối: không đổi hành vi.
+- **Bất biến:** chữ ký chỉ được tạo sau khi nội dung sẽ ký đã được in ra.
+- **Đã rà:** `brain review approve|reject`, `brain apply`, `brain rollback`, `brain lesson confirm|revoke|suspend|narrow|supersede` đi chung một hàm. `list`, `show`, `continue`, `--challenge` và thăng hạng skill từ chối cờ này.
+
+| Lens | Kết quả |
+|---|---|
+| 1. Crash giữa hai bước | holds: hồ sơ ghi sau cùng. Bị ngắt thì chạy lại; phần dư là một credential và có thể một file credential không hồ sơ nào trỏ tới |
+| 2. Restore | holds: không thêm trạng thái. Policy store lùi về trước lúc nối thì phép kiểm cuối báo lỗi, không cấp lại lặng lẽ |
+| 3. Bản cũ, dữ liệu cũ | not applicable: không đổi schema hay dạng file; hồ sơ là dạng client profile đang có |
+| 4. Mọi đường | holds: hồ sơ mới và hồ sơ cũ qua cùng một phép kiểm; mọi lệnh ký qua cùng một hàm |
+| 5. Tranh chấp | holds: lệnh nối giữ khóa ghi, nên `brain serve` đang chạy thì trả `writer_held`. Lệnh ký chờ người dùng gõ passphrase, không giữ khóa nào |
+| 6. Quyền, danh tính | holds: `owner_id`, `machine_id` và `data_root` phải khớp kho. Người ký tìm theo digest của khóa công khai trong danh sách của daemon |
+| 7. Không rõ | holds: khóa lạ, thiếu `.pub`, `ssh-keygen` lỗi đều dừng trước khi gửi approval |
+| 8. Dữ liệu gửi đi | holds: không in token. Mỗi file credential và hồ sơ chỉ chủ đọc được. Tên file chứa mã credential, không chứa phần bí mật |
+| 9. Bên ngoài daemon | holds: checkout được kiểm quyền và đường dẫn vật lý trước khi ghi. Đường dẫn của `ssh-keygen` do hàm có sẵn tìm |
+| 10. Bằng chứng | holds: 18 ca, trong đó một ca đi hết đường bằng tiến trình thật từ kho trống tới lúc hồ sơ Codex nhận bài. 11 đột biến đều bị bắt |
+| 11. Tài liệu | holds: đặc tả 11.2, 11.3; runbook cài đặt; F60 đến F64 |
+
+## Giới hạn
+
+- Hồ sơ Claude Code và Codex được thử qua shim MCP, chưa phải hai công cụ thật.
+- Trên máy Windows của chủ đã thử cài, `brain init`, `serve`, `doctor` và `lesson list` với bản trước thay đổi này. Lệnh nối và lệnh ký trên Windows dựa vào CI. Chưa thử khóa có passphrase trên Windows.
+- Repo ở ổ D: chưa nối được (F60).
