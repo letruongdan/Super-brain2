@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.lesson_store import (
     CapturedStretch,
@@ -51,13 +52,6 @@ from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
 _FINISHED_REVOCATION = "revoked_in_policy_store"
-_DAMAGED = frozenset(
-    {
-        ErrorCode.INTEGRITY_FAILURE, ErrorCode.NOT_FOUND, ErrorCode.IO_ERROR, ErrorCode.UNSAFE_PATH,
-        ErrorCode.INSECURE_PERMISSIONS,
-    }
-)
-"""What reading back one lesson can report about its own row or blob. Anything else is about the whole store."""
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
     " evidence_json, merged_from_json, replaced_by_json"
@@ -202,9 +196,11 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             try:
                 lesson = self._decode(txn, row).lesson
             except BrainError as exc:
-                if exc.code not in _DAMAGED:
+                # Any other failure may be about the whole store, or over in a moment.
+                if exc.code is not ErrorCode.INTEGRITY_FAILURE:
                     raise
-                damaged.append(str(row[0]))
+                if not self._policy.is_lesson_revoked(row[0]):
+                    damaged.append(str(row[0]))
                 continue
             if lesson is not None:
                 readable.append(lesson)
@@ -212,28 +208,37 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
 
     def finish_revocations(self, now: datetime) -> None:
         """Mark every lesson revoked that only the policy store lists as revoked: the process died between the two
-        stores, or this store was restored to an earlier time. The row alone is written, so damaged text is no
-        obstacle. Without it, a later loss of the policy store would bring the lesson back."""
-        revoked = self._policy.lesson_revocations()
+        stores, or this store was restored to an earlier time. Without it, a later loss of the policy store would
+        bring the lesson back. Damaged text is no obstacle. A row that names no valid revision is left alone: nothing
+        can read it as a lesson, and it must not keep the store from opening."""
+        revoked = self._policy.lesson_revocation_keys()
         if not revoked:
             return
         with self._store.transaction() as txn:
-            for item in revoked:
-                key = (item.ref.lesson_id, LessonState.REVOKED.value)
+            for lesson_id, text_key in revoked:
                 try:
-                    row = txn.db.execute("SELECT state FROM lessons WHERE lesson_id = ? AND state != ?", key).fetchone()
+                    row = txn.db.execute(
+                        "SELECT state, revision_epoch, revision, digest FROM lessons"
+                        " WHERE lesson_id = ? AND state != ?",
+                        (lesson_id, LessonState.REVOKED.value),
+                    ).fetchone()
                 except sqlite3.Error as exc:
                     raise sqlite_error("cannot read the lessons", exc) from exc
                 if row is None:
+                    continue
+                try:
+                    ref = LessonRef(lesson_id, *row[1:])
+                except BrainError:
+                    log_failure("lesson_revocation_of_damaged_row")
                     continue
                 self._write(
                     txn,
                     "UPDATE lessons SET state = ?, replaced_by_json = NULL, text_key = ?, updated_at = ?"
                     " WHERE lesson_id = ?",
-                    (LessonState.REVOKED.value, item.text_key, utc_timestamp(now), item.ref.lesson_id),
+                    (LessonState.REVOKED.value, text_key, utc_timestamp(now), lesson_id),
                 )
                 step = LessonStep(
-                    item.ref, LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY, _FINISHED_REVOCATION, ()
+                    ref, LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY, _FINISHED_REVOCATION, ()
                 )
                 _append_step(txn, step)
 

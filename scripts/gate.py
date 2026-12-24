@@ -425,7 +425,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_sp2_store_v7_shape_and_refs.py": 44900,
     "tests/integration/test_sp2_i2_wheel_compat.py": 41600,
     "tests/integration/test_i4_r8_blob_verify_transient.py": 41300,
-    "tests/integration/test_lesson_approvals.py": 47500,
+    "tests/integration/test_lesson_approvals.py": 51000,
     "tests/storage/test_handoff_restore_and_epochs.py": 37700,
     "tests/architecture/test_sp4_remed_e_gate_f19.py": 37500,
     "tests/integration/test_i3_rereview_bootstrap_and_handoff.py": 37500,

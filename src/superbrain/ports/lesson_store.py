@@ -33,8 +33,8 @@ class StoredLesson:
 
 @dataclass(frozen=True)
 class OwnedLessons:
-    """``damaged`` names the lessons whose stored row or text cannot be read back. Erased or quarantined text is not
-    damage: such a lesson is in neither list."""
+    """``damaged`` names the lessons whose stored row or text is lost or changed. A damaged lesson that was revoked, and
+    one whose text was erased or quarantined, is in neither list: nothing is left to decide about it."""
 
     readable: tuple[Lesson, ...]
     damaged: tuple[str, ...] = ()

@@ -29,13 +29,10 @@ class PolicyLessonMixin:
         sql = "SELECT 1 FROM lesson_revocations WHERE lesson_id = ?"
         return bool(self._query(sql, (lesson_id,)))  # type: ignore[attr-defined]
 
-    def lesson_revocations(self: object) -> tuple[LessonRevocation, ...]:
-        """Every revocation, of every owner."""
-        rows = self._query(  # type: ignore[attr-defined]
-            "SELECT lesson_id, revision_epoch, revision, digest, text_key FROM lesson_revocations ORDER BY lesson_id",
-            (),
-        )
-        return tuple(LessonRevocation(LessonRef(*row[:4]), row[4]) for row in rows)
+    def lesson_revocation_keys(self: object) -> list[tuple[str, str]]:
+        """``(lesson_id, text_key)`` of every revocation, of every owner, as stored."""
+        sql = "SELECT lesson_id, text_key FROM lesson_revocations ORDER BY lesson_id"
+        return self._query(sql, ())  # type: ignore[attr-defined,no-any-return]
 
     def revoked_with_text(self: object, owner_id: str, text_key: str) -> tuple[LessonRef, ...]:
         rows = self._query(  # type: ignore[attr-defined]

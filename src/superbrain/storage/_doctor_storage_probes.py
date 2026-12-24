@@ -26,7 +26,7 @@ from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import PolicyView
 from superbrain.storage._proposal_schema import ProposalProjectionHandler
 from superbrain.storage.backup import verify_backup
-from superbrain.storage.cas import HolderProjection, blob_path, file_digest
+from superbrain.storage.cas import HolderProjection, blob_path, check_blob_location, file_digest
 from superbrain.storage.jobs import JobsProjection, ProviderInvocationProjection
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.layout import DataRoot
@@ -238,7 +238,9 @@ def _check_sqlite_integrity(
             opened.close()
 
 
-def _damaged_lessons(cas_dir: Path, texts: list[tuple[str, str]], room: int) -> tuple[tuple[str, ...], int]:
+def _damaged_lessons(
+    cas_dir: Path, os_: OsAdapters, texts: list[tuple[str, str]], room: int
+) -> tuple[tuple[str, ...], int]:
     """The lessons whose text cannot be read back, and how many were not checked once ``room`` bytes were read."""
     damaged: list[str] = []
     for at, (lesson_id, digest) in enumerate(texts):
@@ -246,6 +248,7 @@ def _damaged_lessons(cas_dir: Path, texts: list[tuple[str, str]], room: int) -> 
             return tuple(damaged), len(texts) - at
         try:
             path = blob_path(cas_dir, digest)
+            check_blob_location(path, os_)
             if file_digest(path) != digest:
                 damaged.append(lesson_id)
             else:
@@ -473,7 +476,7 @@ def probe_storage_and_retention(
                 lessons_by_state = Counter(state for _id, _body, state in open_lessons)
                 if cas_safe:
                     damaged_lessons, unchecked_lessons = _damaged_lessons(
-                        root.cas_dir, [(i, body) for i, body, _state in open_lessons], limits.max_cas_sample_bytes
+                        root.cas_dir, os_, [(i, body) for i, body, _state in open_lessons], limits.max_cas_sample_bytes
                     )
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}

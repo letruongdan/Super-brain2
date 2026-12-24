@@ -191,7 +191,7 @@ class ReviewSession:
             "reason": prop.get("reason"),
             "status": prop.get("status"),
         }
-        for name in ("lesson", "observed_fixes", "related", "related_total", "damaged", "damaged_total", "outcome"):
+        for name in ("lesson", "observed_fixes", "related", "related_total", "outcome"):
             if name in prop:
                 subject_summary[name] = prop[name]
         webauthn_options: dict[str, JsonValue] = {

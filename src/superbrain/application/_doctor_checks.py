@@ -374,8 +374,8 @@ def _check_lessons(stats: DoctorStorageStats | None, b: CheckBuilder) -> None:
         named = ", ".join(stats.damaged_lessons[:MAX_LIST_FINDINGS_PER_GROUP])
         b.add(
             "lessons", "lessons.status", "FAIL", reason="lessons_damaged",
-            detail=f"{len(stats.damaged_lessons)} damaged: {named}; {detail}",
-            remediation="Restore a store backup that still has them with `brain restore`. Other lessons keep working.",
+            detail=f"{detail}, {len(stats.damaged_lessons)} damaged: {named}",
+            remediation="Use `brain restore` with a store backup that has them. Until then no lesson can be activated.",
         )
     elif waiting:
         b.add(

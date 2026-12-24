@@ -33,7 +33,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
 | jev | `jev.passive` (kiểm thụ động không nối mạng: `ok` hoặc `price_drift`) |
-| lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi câu chữ của bài học bị mất hoặc bị đổi trên đĩa: các bài khác vẫn dùng được, khôi phục từ bản sao lưu còn bài đó) |
+| lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi câu chữ của bài học bị mất, bị đổi hoặc không an toàn để đọc: tới khi khôi phục từ bản sao lưu còn bài đó thì không bài nào được kích hoạt) |
 | chưa có khả năng | `index.status`, `skill.status` (`deferred_sp_scope`) |
 
 `get_health(deep=true)` (MCP) chỉ trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất. Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
