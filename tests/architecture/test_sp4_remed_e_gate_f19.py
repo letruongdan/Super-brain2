@@ -581,7 +581,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_t9_signal_stop_guard.py": (4700, 3, 0, 0),
     "tests/integration/test_t9_socket_readiness.py": (4600, 10, 0, 0),
     "tests/integration/test_t9_startup_signal_latch.py": (1700, 6, 0, 0),
-    "tests/mcp/test_call_hints.py": (800, 39, 0, 0),
+    "tests/mcp/test_call_hints.py": (800, 51, 0, 0),
     "tests/mcp/test_stdio.py": (800, 6, 0, 0),
     "tests/storage/test_backup.py": (15200, 54, 0, 0),
     "tests/storage/test_capture_legacy_gap_replay.py": (9100, 7, 0, 0),

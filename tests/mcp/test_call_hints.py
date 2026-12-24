@@ -9,6 +9,7 @@ from typing import Any, cast
 import jsonschema
 import pytest
 
+from superbrain.core import _wire_hint
 from superbrain.core._wire_hint import describe_refused_call
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import Principal
@@ -66,12 +67,31 @@ _EPISODE: dict[str, Any] = {
     [
         ("prepare_task", {"schema_version": "2.0", "description": "x"}, "idempotency_key is missing"),
         ("prepare_task", {"schema_version": "2", "description": "x", "idempotency_key": _KEY},
-         "schema_version must be '2.0'"),
-        ("prepare_task", {"schema_version": "2.0", "mode": "start"}, "mode must be"),
+         'schema_version must be "2.0"'),
+        ("prepare_task", {"schema_version": "2.0", "mode": "start"}, "mode must be one of work, discover"),
+        ("get_artifact", {"schema_version": "2.0", "workspace_id": "w", "task_id": "t", "kind": "note", "level": "L1",
+                          "idempotency_key": _KEY},
+         "kind must be one of handoff, lesson, continuity, context, gate, skill"),
+        ("get_artifact", {"schema_version": "2.0", "workspace_id": "w", "task_id": "t", "level": "L1",
+                          "idempotency_key": _KEY},
+         "either artifact_id is missing, revision is missing, or skill_ref is missing"),
+        ("get_artifact", {"schema_version": "2.0", "workspace_id": "w", "task_id": "t", "kind": "skill", "level": "L1",
+                          "idempotency_key": _KEY}, "skill_ref is missing"),
+        ("get_artifact", {"schema_version": "2.0", "workspace_id": "w", "task_id": "t", "kind": "lesson", "level": "L1",
+                          "idempotency_key": _KEY}, "artifact_id is missing; revision is missing"),
         ("prepare_task", {"schema_version": "2.0", "description": "x", "idempotency_key": "short"},
          "idempotency_key needs at least 16 characters"),
-        ("prepare_task", {"schema_version": "2.0", "description": "x", "idempotency_key": _KEY, "resume_ref": {}},
+        ("prepare_task", {"schema_version": "2.0", "description": "x", "idempotency_key": _KEY,
+                          "resume_ref": {"artifact_id": "a", "revision": 1, "handoff_revision": 1,
+                                         "fence": {"restore_epoch": 0, "writer_generation": 0}}},
          "task_id is missing (resume_ref needs it)"),
+        ("prepare_task", {"schema_version": "2.0", "mode": "discover", "workspace_id": "w"}, "checkout_id is missing"),
+        ("prepare_task", {"schema_version": "2.0", "mode": "discover", "description": "x"},
+         "description is not a field here"),
+        ("get_health", {"schema_version": "2.0", "deep": False, "idempotency_key": _KEY},
+         "idempotency_key may not be sent in this form of the call"),
+        ("submit_episode", {**_EPISODE, "handoff": {"working_goal": "g"}, "base_revision": 0, "skill_pin": {},
+                            "fence": {"restore_epoch": 0, "writer_generation": 0}}, "skill_pin"),
         ("submit_episode", {**_EPISODE, "evidence": "ran it"}, "evidence must be of type array"),
         ("submit_episode", {**_EPISODE, "evidence": [{"kind": "test"}]}, "evidence[0].data is missing"),
         ("submit_episode", {**_EPISODE, "evidence": [{"kind": "a b", "data": {}}]}, "evidence[0].kind must match"),
@@ -149,6 +169,27 @@ def test_the_schema_an_agent_reads_takes_what_the_daemon_takes(tool: str, argume
     jsonschema.validate(arguments, cast(dict[str, Any], spec.to_mcp_tool()["inputSchema"]))
 
 
+@pytest.mark.parametrize(
+    "data", [{"v": [[0] * 1000] * 300}, {str(n): n for n in range(100_000)}, {"v": [{"x": [0] * 50}] * 5000}],
+    ids=["nested", "wide", "objects"],
+)
+def test_a_large_call_is_explained_without_reading_all_of_it(data: dict[str, Any]) -> None:
+    looked = 0
+
+    class Counted(_wire_hint._Checker):
+        def problems(self, *args: Any, **kwargs: Any) -> list[str]:
+            nonlocal looked
+            looked += 1
+            return super().problems(*args, **kwargs)
+
+    large = {**_EPISODE, "evidence": [{"kind": "a", "data": data}]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_wire_hint, "_Checker", Counted)
+        assert "bad is not a field here" in (describe_refused_call("submit_episode", {**large, "bad": 1}) or "")
+        assert describe_refused_call("submit_episode", large) is None
+    assert looked <= 25_000
+
+
 @pytest.mark.parametrize("tool", sorted(load_catalog().tools))
 def test_each_description_opens_with_a_call_that_works(tool: str) -> None:
     """The examples are run through the real argument check, with ``<...>`` filled in."""
@@ -167,6 +208,14 @@ def test_each_description_opens_with_a_call_that_works(tool: str) -> None:
         if tool == "prepare_task":
             filled["workspace_hint"] = "demo"  # the client profile adds it
         normalize_call(tool, filled, Principal("p", "o", "codex", "m"), selected_scope=None)
+
+
+def test_the_handoff_in_the_description_works() -> None:
+    text = load_catalog().tools["submit_episode"].description
+    extra = json.loads("{" + text[text.index('"handoff":'):text.index(", with the numbers")] + "}")
+    call = {**_EPISODE, **{name: _fill(name, value) for name, value in extra.items()}}
+    assert describe_refused_call("submit_episode", call) is None
+    normalize_call("submit_episode", call, Principal("p", "o", "codex", "m"), selected_scope=None)
 
 
 def _fill(name: str, value: Any) -> Any:

@@ -36,7 +36,37 @@ Khu vực và số lượt: `tool contract shown to agents / lens 9`: round 0. `
 
 ## Giới hạn
 
-- Codex thật thấy schema mới ra sao phải thử trên máy của chủ; test ở đây chỉ kiểm cấu trúc.
 - Quy tắc giữa các trường (ví dụ `handoff` cần `base_revision` và `fence`) nằm trong mô tả trường và trong `hint`, không còn trong schema hiện ra.
 - Mật khẩu ghép từ các từ thường, nằm ở câu không nhắc tới mật khẩu, sẽ được giữ trong bài học, như với skill.
 - F69 là lỗi thứ năm, chưa sửa.
+
+## Vòng review 1 (Codex, ở `59d224e4`): REJECT, đã sửa
+
+Trước đó Codex thật đã gọi đúng `prepare_task`, `submit_episode` và `record_outcome` ở một kho tạm trên Windows. Nó vẫn thấy `handoff` là `unknown`, vì schema hơn 5.000 byte.
+
+Khu vực và số lượt: `tool contract shown to agents / lens 9`: round 1 (area total: 1). `lesson text filter / lens 4`: round 1 (area total: 1), không sửa.
+
+| Phát hiện | Cách xử lý |
+|---|---|
+| 1. Medium. Sai tổ hợp trường thì gợi ý không nói thiếu gì | Sửa. Gợi ý nêu tên trường thiếu hoặc trường phải bỏ. Khi có nhiều cách sửa, nó chọn cách thêm trường trước cách bỏ trường, và nêu cả hai khi ngang nhau |
+| 2. Medium. Tạo gợi ý cho lời gọi gần 1 MB mất gần 5 giây | Sửa. Mỗi lần xét nhiều nhất 5.000 giá trị; quá mức đó chỉ xét tên trường ở mức ngoài cùng |
+| 3. Low. Khóa ngẫu nhiên đứng sau dấu `?` có thể được giữ | Chấp nhận. Đo 20.000 khóa ngẫu nhiên ở mỗi độ dài: 1 khóa lọt ở độ dài 32, 1 ở 40, 0 ở 48. Chủ dự án chỉ cần che ở mức hợp lý, và bộ lọc đã qua mốc dừng |
+
+Ba gợi ý khác được sửa cùng lúc: `mode` sai nêu đủ `work, discover`; `kind` sai nêu cả `skill`; thiếu trường ở `get_artifact` nêu cả `artifact_id` lẫn `skill_ref`. Mô tả `submit_episode` có thêm ví dụ sổ bàn giao chạy được.
+
+- **Bất biến 1:** từ lời từ chối, agent phải biết đổi trường nào để lời gọi thành đúng. Đã rà: chọn workspace, trường chỉ dành cho `work`, `get_health` nông và sâu, sổ bàn giao đi cùng thao tác skill, `delivery_id` chỉ dành cho skill, `takeover`.
+- **Bất biến 2:** công sức giải thích một lời gọi sai phải có trần, không theo kích thước lời gọi. Đã rà: mảng lồng nhau, object rộng, nhiều object nhỏ, trường sai đứng trước hoặc sau, sai `schema_version`.
+
+| Lens | Kết quả với phần vừa thêm |
+|---|---|
+| 1, 2, 3 | not applicable: không ghi gì, không thêm trạng thái; digest schema đổi như ở lần sửa đầu |
+| 4 | fixed here: mọi tool và mọi quy tắc giữa các trường đi qua cùng một chỗ chọn gợi ý |
+| 5 | fixed here: có trần số giá trị được xét, nên một lời gọi lớn không giữ kết nối |
+| 6 | holds: gợi ý không quyết định việc nhận hay từ chối |
+| 7 | holds: vượt trần thì nói ít hơn, không nói sai |
+| 8 | holds: chỉ có tên trường và luật; tên dài bị cắt |
+| 9 | fixed here: ví dụ sổ bàn giao nằm trong mô tả, vì Codex không hiện schema của nó |
+| 10 | holds: test đếm số giá trị được xét thay vì đo giờ; ví dụ chạy qua phép kiểm thật |
+| 11 | fixed here: ghi chú này |
+
+Giới hạn: lời gọi vừa có trên 5.000 giá trị vừa chỉ sai quy tắc giữa các trường thì có thể không có gợi ý, chỉ có mã lỗi như trước.
