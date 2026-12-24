@@ -127,11 +127,11 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 )
         return tuple(results)
 
-    def _apply_two_stage(self, payload: JsonValue, rules: list[str], stored: bool) -> None:
+    def _apply_two_stage(self, payload: JsonValue, rules: list[str], stored: bool, own_report: bool) -> None:
         """Run all deterministic rules unmasked, then entropy scoring with safe OS paths masked.
 
         ``stored``: a blob does not say whether it is a skill, so text the skill check keeps is not reported,
-        whether or not a path elsewhere in the blob looks random.
+        whether or not a path elsewhere in the blob looks random. ``own_report``: only the deterministic rules.
         """
         try:
             deterministic = self._filter.apply(payload, _NO_ENTROPY_POLICY)
@@ -139,7 +139,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 "privacy_filter_redacted" not in rules
             ):
                 rules.append("privacy_filter_redacted")
-            if stored and self._filter.apply(payload, _STORED_POLICY).redacted_count == 0:
+            if own_report or stored and self._filter.apply(payload, _STORED_POLICY).redacted_count == 0:
                 return
             entropy_safe = self._filter.apply(_mask_fs_paths(payload), _STORED_POLICY if stored else FilterPolicy())
             if (entropy_safe.redacted_count > 0 or entropy_safe.stripped_keys_count > 0) and (
@@ -153,11 +153,11 @@ class KernelPrivacyScanner(PrivacyScannerPort):
     def scan_bytes(self, data: bytes) -> tuple[str, ...]:
         return self._scan(data, stored=False)
 
-    def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
+    def scan_stored_bytes(self, data: bytes, *, own_report: bool = False) -> tuple[str, ...]:
         """Scan a stored blob or log, which may be a skill holding ordinary code."""
-        return self._scan(data, stored=True)
+        return self._scan(data, stored=True, own_report=own_report)
 
-    def _scan(self, data: bytes, *, stored: bool) -> tuple[str, ...]:
+    def _scan(self, data: bytes, *, stored: bool, own_report: bool = False) -> tuple[str, ...]:
         if not data:
             return ()
         decoded = data.decode("utf-8", errors="replace")
@@ -180,7 +180,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         try:
             loaded = json.loads(decoded, parse_constant=_reject_nonfinite)
             if isinstance(loaded, (dict, list)):
-                self._apply_two_stage(cast(JsonValue, loaded), rules, stored)
+                self._apply_two_stage(cast(JsonValue, loaded), rules, stored, own_report)
                 return tuple(rules)
         except ValueError:
             pass
@@ -190,6 +190,6 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         chunk_size = 32 * 1024
         for offset in range(0, len(sanitized), chunk_size):
             chunk = sanitized[offset : offset + chunk_size]
-            self._apply_two_stage({"content": chunk}, rules, stored)
+            self._apply_two_stage({"content": chunk}, rules, stored, own_report)
 
         return tuple(rules)

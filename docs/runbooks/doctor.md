@@ -28,7 +28,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals` |
 | permissions | `permissions.tree` (quyền rộng, link, reparse point) |
 | identity | `identity.signers`, `identity.credentials` |
-| privacy | `privacy.canaries`, `privacy.rescan` |
+| privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
 | retention | `retention.tombstones` |
 | harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |

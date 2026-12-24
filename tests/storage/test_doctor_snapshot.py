@@ -705,7 +705,7 @@ def test_doctor_privacy_canary_channels_and_rescan_no_secret_leak(trusted_tmp: P
         def scan_bytes(self, data: bytes) -> tuple[str, ...]:
             return ()
 
-        def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
+        def scan_stored_bytes(self, data: bytes, *, own_report: bool = False) -> tuple[str, ...]:
             return ()
 
     rep_broken = run_doctor(clean_rep.daemon_config_path, os_=clean_os, privacy_scanner=_BrokenCanaryScanner())
