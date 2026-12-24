@@ -62,6 +62,11 @@ def _corrupt(lesson_id: str) -> BrainError:
     return BrainError(ErrorCode.INTEGRITY_FAILURE, f"stored lesson {lesson_id} is not consistent")
 
 
+class _TextLost(BrainError):
+    """The row is sound, but the file with its text is missing or changed. Anything else that is wrong with a stored
+    lesson is damage to the database, and stops the command."""
+
+
 def _ref_list(ref: LessonRef) -> list[str | int]:
     return [ref.lesson_id, ref.revision_epoch, ref.revision, ref.digest]
 
@@ -195,10 +200,7 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         for row in self._rows(txn, "owner_id = ?", (owner_id,)):
             try:
                 lesson = self._decode(txn, row).lesson
-            except BrainError as exc:
-                # Any other failure may be about the whole store, or over in a moment.
-                if exc.code is not ErrorCode.INTEGRITY_FAILURE:
-                    raise
+            except _TextLost:
                 if not self._policy.is_lesson_revoked(row[0]):
                     damaged.append(str(row[0]))
                 continue
@@ -209,38 +211,37 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def finish_revocations(self, now: datetime) -> None:
         """Mark every lesson revoked that only the policy store lists as revoked: the process died between the two
         stores, or this store was restored to an earlier time. Without it, a later loss of the policy store would
-        bring the lesson back. Damaged text is no obstacle. A row that names no valid revision is left alone: nothing
-        can read it as a lesson, and it must not keep the store from opening."""
-        revoked = self._policy.lesson_revocation_keys()
-        if not revoked:
+        bring the lesson back. Lost text is no obstacle. This is repair work at every start: whatever goes wrong is
+        logged and left for the next start, because the lesson is read as revoked all the same."""
+        try:
+            revoked = self._policy.lesson_revocation_keys()
+        except Exception:  # noqa: BLE001 - logged; the store must open
+            log_failure("lesson_revocations_not_read")
             return
-        with self._store.transaction() as txn:
-            for lesson_id, text_key in revoked:
-                try:
-                    row = txn.db.execute(
-                        "SELECT state, revision_epoch, revision, digest FROM lessons"
-                        " WHERE lesson_id = ? AND state != ?",
-                        (lesson_id, LessonState.REVOKED.value),
-                    ).fetchone()
-                except sqlite3.Error as exc:
-                    raise sqlite_error("cannot read the lessons", exc) from exc
-                if row is None:
-                    continue
-                try:
-                    ref = LessonRef(lesson_id, *row[1:])
-                except BrainError:
-                    log_failure("lesson_revocation_of_damaged_row")
-                    continue
-                self._write(
-                    txn,
-                    "UPDATE lessons SET state = ?, replaced_by_json = NULL, text_key = ?, updated_at = ?"
-                    " WHERE lesson_id = ?",
-                    (LessonState.REVOKED.value, text_key, utc_timestamp(now), lesson_id),
-                )
-                step = LessonStep(
-                    ref, LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY, _FINISHED_REVOCATION, ()
-                )
-                _append_step(txn, step)
+        for lesson_id, text_key in revoked:
+            try:
+                with self._store.transaction() as txn:
+                    self._finish_revocation(txn, lesson_id, text_key, now)
+            except Exception:  # noqa: BLE001 - logged; the store must open
+                log_failure("lesson_revocation_not_finished")
+
+    def _finish_revocation(self, txn: Txn, lesson_id: str, text_key: str, now: datetime) -> None:
+        row = txn.db.execute(
+            "SELECT state, revision_epoch, revision, digest FROM lessons WHERE lesson_id = ? AND state != ?",
+            (lesson_id, LessonState.REVOKED.value),
+        ).fetchone()
+        if row is None:
+            return
+        step = LessonStep(
+            LessonRef(lesson_id, *row[1:]), LessonState(row[0]), LessonState.REVOKED, LessonActor.POLICY,
+            _FINISHED_REVOCATION, (),
+        )
+        self._write(
+            txn,
+            "UPDATE lessons SET state = ?, replaced_by_json = NULL, text_key = ?, updated_at = ? WHERE lesson_id = ?",
+            (LessonState.REVOKED.value, text_key, utc_timestamp(now), lesson_id),
+        )
+        _append_step(txn, step)
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
         after, txn = change.lesson, txn_of(tx)
@@ -307,14 +308,17 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
             ref = LessonRef(lesson_id, epoch, revision, digest)
             raw = txn.read_held_blob(body_digest, holder_id=lesson_id, holder_kind=_HOLDER_KIND)
             if raw is None:
-                # Lesson text never expires, so only an erasure releases it. This store remembers the release when the
-                # policy store alone is restored to a time before the erasure.
+                # Lesson text never expires, and an erasure releases all of it. This store remembers the release when
+                # the policy store alone is restored to a time before the erasure.
+                held = held_digests(txn.db, _HOLDER_KIND, lesson_id)
                 if (
-                    self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
+                    not held
+                    or self._policy.is_tombstoned(_HOLDER_KIND, lesson_id)
                     or self._policy.is_quarantined(body_digest)
-                    or body_digest not in held_digests(txn.db, _HOLDER_KIND, lesson_id)
                 ):
                     return StoredLesson(ref, None)
+                if body_digest in held:
+                    raise _TextLost(ErrorCode.INTEGRITY_FAILURE, f"the text of lesson {lesson_id} is lost")
                 raise _corrupt(str(lesson_id))
             body = json.loads(raw)
             lesson = Lesson(

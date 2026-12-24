@@ -239,23 +239,25 @@ def _check_sqlite_integrity(
 
 
 def _damaged_lessons(
-    cas_dir: Path, os_: OsAdapters, texts: list[tuple[str, str]], room: int
+    cas_dir: Path, os_: OsAdapters, lessons: list[tuple[str, str, str]], room: int, errors: list[str]
 ) -> tuple[tuple[str, ...], int]:
-    """The lessons whose text cannot be read back, and how many were not checked once ``room`` bytes were read."""
-    damaged: list[str] = []
-    for at, (lesson_id, digest) in enumerate(texts):
+    """The lessons whose text is missing or changed, and how many were not checked: unreadable now, or out of room."""
+    damaged, unchecked = list[str](), 0
+    for lesson_id, digest, _state in lessons:
         if room <= 0:
-            return tuple(damaged), len(texts) - at
+            unchecked += 1
+            continue
         try:
-            path = blob_path(cas_dir, digest)
-            check_blob_location(path, os_)
-            if file_digest(path) != digest:
-                damaged.append(lesson_id)
-            else:
+            check_blob_location(path := blob_path(cas_dir, digest), os_)
+            if file_digest(path) == digest:
                 room -= os.path.getsize(path)
-        except (BrainError, OSError):
-            damaged.append(lesson_id)
-    return tuple(damaged), 0
+            else:
+                damaged.append(lesson_id)
+        except (BrainError, OSError) as exc:
+            unchecked += 1
+            if unchecked <= MAX_LIST_FINDINGS_PER_GROUP:
+                errors.append(f"lesson text read error {lesson_id}: {describe_exception(exc)}")
+    return tuple(damaged), unchecked
 
 
 def _sample_cas_blobs(
@@ -468,16 +470,14 @@ def probe_storage_and_retention(
                 open_lessons = [
                     (str(lesson_id), str(body), str(state))
                     for lesson_id, body, state in sdb.execute("SELECT lesson_id, body_digest, state FROM lessons")
-                    if lesson_id not in closed_lessons
-                    and ("lesson", lesson_id) in held_holders_set
+                    if lesson_id not in closed_lessons and ("lesson", lesson_id) in held_holders_set
                     and ("lesson", lesson_id) not in tombstone_set
                     and body not in quarantine_set
                 ]
                 lessons_by_state = Counter(state for _id, _body, state in open_lessons)
-                if cas_safe:
-                    damaged_lessons, unchecked_lessons = _damaged_lessons(
-                        root.cas_dir, os_, [(i, body) for i, body, _state in open_lessons], limits.max_cas_sample_bytes
-                    )
+                damaged_lessons, unchecked_lessons = _damaged_lessons(
+                    root.cas_dir, os_, open_lessons, limits.max_cas_sample_bytes if cas_safe else 0, errors
+                )
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}
             if table_exists(sdb, "ledger"):
