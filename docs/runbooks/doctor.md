@@ -28,7 +28,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals` |
 | permissions | `permissions.tree` (quyền rộng, link, reparse point) |
 | identity | `identity.signers`, `identity.credentials` |
-| privacy | `privacy.canaries`, `privacy.rescan` |
+| privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
 | retention | `retention.tombstones` |
 | harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
@@ -41,7 +41,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 
 ### Mẫu output đã lọc (`brain doctor --config <ABS> --json`)
 
-Mọi chuỗi trong report (`detail`, `remediation`, `layer2_harnesses`, `permission_problems`…) đều đi qua bộ lọc privacy trước khi xuất ra CLI/operator (`DoctorReport.to_dict()`):
+Report gồm tên check, trạng thái, số đếm, mã băm, đường dẫn và mô tả lỗi. Vài mục (hàng đợi hook, Layer 2, thu sự kiện) ghi cả lời của ngoại lệ, và report không đi qua bộ lọc privacy như một khối. Xem lại trước khi gửi report cho người khác:
 
 ```json
 {

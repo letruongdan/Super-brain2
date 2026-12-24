@@ -1200,7 +1200,7 @@ class _RecordingPrivacyScanner(PrivacyScannerPort):
         self.calls.append(data)
         return ("canary_rule",) if b"SECRET" in data else ()
 
-    def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
+    def scan_stored_bytes(self, data: bytes, *, own_report: bool = False) -> tuple[str, ...]:
         return self.scan_bytes(data)
 
 

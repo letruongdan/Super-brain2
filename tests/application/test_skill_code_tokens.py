@@ -20,7 +20,7 @@ from superbrain.application._privacy_code_tokens import CredentialLines, is_code
 from superbrain.application._skill_promotion_eval import privacy_filter_check
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
-from superbrain.core.canonical import digest_bytes
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
 from superbrain.core.kernel import DEFAULT_SENSITIVE_KEYS, FilterPolicy
 from superbrain.domain.skills.model import SkillResourceInput, render_skill_md
@@ -131,6 +131,22 @@ def test_only_the_scan_of_stored_data_uses_the_skill_rule(tmp_path: Path) -> Non
     assert summary.scanned_items == 2 and summary.findings == ()
     # doctor uses this one on text it is about to print, which is not a skill
     assert KernelPrivacyScanner().scan_bytes(text) == ("privacy_filter_redacted",)
+
+    # doctor's own reports are full of digests and times: they are searched for secrets, but not for random text
+    finding = f"1 finding(s): cas:{digest[:19]}:privacy_filter_redacted:{digest}"
+    secret = "sk-ant-" + "api03-" + "Ab1" * 20
+    for detail, own, other in (
+        ("oldest_pending_at=1798113297 errors=0", 0, 1), (finding, 0, 1), ("password=hunter2-canary-value", 1, 1),
+        (f"cannot read {secret}", 1, 1),
+        # only the filter's own rules know this one: it keeps them running on doctor's reports
+        ("cannot open postgres://svc:hunter2-canary-value@localhost/app", 1, 1),
+    ):
+        report = canonical_json({"checks": [{"detail": detail}]})
+        blob.write_bytes(report)
+        item = (digest_bytes(report), blob, len(report))
+        for reports, found in ((frozenset({item[0]}), own), (frozenset[str](), other)):
+            again = run_privacy_rescan(root, [item], DoctorScanLimits(), KernelPrivacyScanner(), reports)
+            assert (again.scanned_items, bool(again.findings)) == (2, bool(found)), (detail, reports)
 
 
 def test_the_configuration_written_for_codex_is_not_reported_wherever_it_is_installed(

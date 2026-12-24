@@ -12,18 +12,18 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 **Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
 **Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
 
-## Thống kê (2026-12-23)
+## Thống kê (2026-12-24)
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 8 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 9 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 29 | 0 |
+| F. Sản phẩm và quyết định còn mở | 74 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **60** | **21** |
+| **Tổng** | **106** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -65,7 +65,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C3 | Vừa | `test_r06_and_n4_online_policy_restore_reconciles_partial_journal_and_forwards_service_cls` lỗi một lần | Gặp lại | như trên |
 | [ ] | C4 | Vừa | `test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume` lỗi một lần | Gặp lại | như trên |
 | [ ] | C5 | Vừa | `test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli` lỗi một lần trên Ubuntu 3.11 | Gặp lại | như trên |
-| [x] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, gặp nhiều lần trên Windows. Máy chủ hết hạn bắt tay 1 giây khi máy CI khựng; đã chuyển dữ liệu test sang `D:` | Mở lại nếu gặp lại trên Windows sau khi sửa | [ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md) |
+| [ ] | C6 | Vừa | T13: `daemon unavailable` khi client đọc phần nhận diện, gặp nhiều lần trên Windows. Máy chủ hết hạn bắt tay 1 giây khi máy CI khựng; đã chuyển dữ liệu test sang `D:`. **Mở lại 2026-12-24:** gặp lại một lần trên Windows 3.14 ở `test_rehearse_m2_fixture_all_criteria_and_redaction` ([lượt](https://github.com/letruongdan/Super-brain2/actions/runs/51503241629)) dù dữ liệu đã ở `D:`, đạt khi chạy lại; nguyên nhân cũ chưa đủ giải thích | Mở lại nếu gặp lại trên Windows sau khi sửa | [ghi chú sửa](reviews/2026-12-22-ci-windows-work-drive-fix-note.md) |
 | [ ] | C7 | Vừa | Ổ đĩa của máy chạy CI Windows bị khựng khi ghi: bước đo tốc độ trượt vì 1 trong 200 mẫu commit chưa xong sau 1,46 giây (Python 3.11, `a2620438`), đạt khi chạy lại. Cùng dạng với lần trượt trên Python 3.14 ở `b9459f0e`. Dữ liệu đo nằm trên ổ C: của máy CI. Chủ dự án quyết định ngày 2026-12-22: ghi lại, kiểm tra sau, không chặn bước tiếp theo của SP4 | Kiểm tra lại sau khi PR #10 chuyển dữ liệu test sang ổ D: | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51018997997); [PR #9](https://github.com/letruongdan/Super-brain2/pull/9#issuecomment-7945405515) |
 | [ ] | C8 | Vừa | M2 không kiểm đường thu sự kiện thật: script ghi thẳng vào kho, không qua hook, hàng đợi và `CapturePrivacyGate`. Cần một test M2 giả có bộ lọc phiên và một lượt thật đi qua hook. | Lần đổi script M2 kế tiếp | [ghi chú, mục 2](reviews/2026-12-22-skill-privacy-code-tokens-fix-note.md) |
 | [ ] | C9 | Thấp | `ReviewProfileChecker` thử lại ngay khi phép kiểm hồ sơ review hỏng nhanh, khoảng 20 lần mỗi giây. Cần khoảng nghỉ tối thiểu giữa hai lần. | Lần sửa hồ sơ review kế tiếp | Lượt duyệt cuối của SP4 trên `5f372f2e` |
@@ -184,6 +184,23 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F68 | Thấp | `brain doctor` báo nhầm `.codex/hooks.json` và `.claude/settings.local.json` là có khóa bí mật khi đường dẫn cài đặt, tài khoản hoặc repo có dấu cách, `'` hay `@`: phần che đường dẫn dừng ở các ký tự đó. Có từ trước lệnh nối. Chỉ là cảnh báo sai, brain vẫn chạy. | Khi có người cài ở đường dẫn như vậy | [ghi chú lệnh nối](reviews/2026-12-24-sp5-connect-hosts-note.md) |
 | [ ] | F69 | Vừa | Trên Windows, `brain apply` để lại `AGENTS.md`, `CLAUDE.md`, `.mcp.json` và file trong `.codex` với quyền chỉ cho chủ và SYSTEM, dù đặc tả 5.9 nói file của người dùng giữ quyền đã đặt. Lệnh chạy trong sandbox của Codex không đọc được các file này, và `git` ở đó báo `Permission denied`. Thấy khi chạy thật ngày 2026-12-24. Tạm thời: `icacls <file> /reset`. | Chủ dự án chọn, vì vùng này đã quá mốc dừng sửa | [ghi chú chạy thật](reviews/2026-12-24-sp5-first-real-run-note.md) |
 | [ ] | F70 | Thấp | Sổ bàn giao và bằng chứng agent gửi vẫn qua bộ lọc chặt, nên tên hàm dài trong đó có thể thành `[redacted]`. Bài học và skill thì đã giữ. | Khi chủ dự án muốn nới cho sổ bàn giao | [ghi chú chạy thật](reviews/2026-12-24-sp5-first-real-run-note.md) |
+| [ ] | F71 | Thấp | Test của phép tìm bí mật trong doctor: hai cách làm hỏng chỗ nối danh sách báo cáo ở `_doctor_reader.py` vẫn đạt trong `test_doctor_snapshot.py`; và test xóa bảng sổ cái trên kho mà các phép kiểm sau còn dùng. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F72 | Thấp | Sáu chỗ trong doctor ghi cả lời của ngoại lệ vào báo cáo (có từ trước) thay vì chỉ loại lỗi. Khi mở kho hỏng nhất thời, hoặc mục `doctor.run` thiếu mã băm, doctor quét chặt nhưng không ghi dòng lỗi riêng. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F73 | Vừa | Hàng đợi hook hỏng ở tầng bên trong (`streams`, thư mục dòng hoặc file khung bị thay bằng loại khác) thì doctor vẫn báo PASS; trên Windows bộ chuyển cũng không ghi log ở vài trường hợp. Mâu thuẫn với quy tắc "không nhìn được thì phải nói". Chủ dự án chấp nhận 2026-12-24. | Gặp trên máy thật, hoặc lần sửa hàng đợi kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F74 | Vừa | Một dòng hàng đợi có thể đứng mãi: máy luôn chậm hơn hạn 1,5 giây thì cùng một lô bị gửi lại hoài; hoặc từ 64 sự kiện bị từ chối nằm liền ở đầu. Chưa có lệnh bỏ sự kiện bị từ chối; doctor cảnh báo sau 10 phút. Chủ dự án chấp nhận 2026-12-24. | Doctor cảnh báo hàng đợi kéo dài trên máy thật | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F75 | Thấp | `get_health(deep=true)` quét mọi hàng đợi trên luồng chính của daemon, không có hạn riêng. 50.000 file mất khoảng 170 ms; còn nghi ngờ: chưa đo khi ổ đĩa chậm. | Hàng đợi lên hàng chục nghìn sự kiện | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F76 | Vừa | Credential của một công cụ gửi được sự kiện hook cho mọi checkout của các repo mà công cụ đó được cấp trên máy. Đây là chỗ nới một quy tắc của SP2, chủ dự án chọn 2026-12-24 ("Dùng khóa sẵn có"). | Khi có nhiều người dùng, hoặc cần tách theo checkout | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F77 | Thấp | `brain doctor` lúc daemon đang chạy chép kho đang được ghi để đọc số phiên và khoảng trống, nên số có thể thiếu nhất thời. Có từ trước SP5. | Lần sửa doctor kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F78 | Thấp | Mâu thuẫn trong báo cáo doctor: `capture.probe` vẫn báo `sp2_not_wired`, trong khi phần thu sự kiện đã chạy và số liệu thật nằm ở `sp2`. | Lần sửa doctor kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F79 | Thấp | Trong báo cáo của chính nó, doctor không còn phát hiện chuỗi ngẫu nhiên không tên và các dạng `token=…`, `key=…`, `dbPassword=…`, `password is …`, `mật khẩu: …`. Chủ dự án chấp nhận 2026-12-24. | Khi báo cáo doctor chứa chữ do người dùng hoặc host đưa vào | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F80 | Thấp | Brain chết sau khi lưu file báo cáo doctor mà chưa ghi sổ cái thì file mồ côi có thể làm doctor báo nhầm FAIL cho tới khi được dọn. Suy từ thứ tự trong mã, chưa dựng lại; agy nêu mốc 24 giờ, chưa kiểm. | Doctor lại báo `privacy_leak_detected` mà không có bí mật | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F81 | Vừa | Khi `privacy.rescan` FAIL, doctor khuyên cách ly rồi xóa ngay, kể cả lúc báo nhầm, nên người dùng có thể xóa nhầm dữ liệu tốt. Nên khuyên xem mục bị nghi trước. | Ưu tiên: lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F82 | Vừa | Một sự kiện thật của Claude Code trên máy chủ dự án bị bộ lọc riêng tư từ chối (`privacy_rejected`). Chưa rõ bộ lọc đúng hay chặn nhầm. Khoảng trống này làm `sp2.capture_gaps` cảnh báo mãi, vì chưa thấy cách đánh dấu đã xem. | Ưu tiên: điều tra trước khi dựa vào số sự kiện | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
+| [ ] | F83 | Thấp | Doctor khó đạt `pass` trên máy thật: `storage.cas_sample` cảnh báo khi kho quá 64 file, `harness.layer2` cảnh báo từ khi cài. Cảnh báo luôn có thì dễ bị bỏ qua. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F84 | Thấp | `doctor --offline` đỏ hai mục khi bản chép kho thiếu `writer.lock`, dễ tưởng kho hỏng. | Lần sửa doctor kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F85 | Thấp | Chú thích của `build_doctor_run_bytes` nói báo cáo đã qua bộ lọc, trái với mã và runbook. | Cùng F72 | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F86 | Thấp | Test đầu cuối trong `test_connect_harness.py` lấy mốc giờ thật, nên đôi khi mốc không đủ ngẫu nhiên để tái hiện lỗi doctor báo nhầm (27 trong 2.000 mốc đã thử). Test nhỏ dùng mốc cố định thì luôn bắt được. | Lần sửa test đó kế tiếp | [ghi chú doctor](reviews/2026-12-24-sp5-doctor-own-reports-note.md) |
+| [ ] | F87 | Thấp | Chưa thấy trong thực tế: Codex tự gọi công cụ của brain khi chạy `codex exec` (cần người bấm duyệt), và dòng log `capture_drain` khi một sự kiện thật bị từ chối. | Khi gặp trên máy thật | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

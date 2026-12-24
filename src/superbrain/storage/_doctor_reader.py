@@ -38,6 +38,7 @@ from superbrain.storage import _policy_approvals as policy_approvals
 from superbrain.storage import _policy_layer2 as policy_layer2
 from superbrain.storage._doctor_probes import (
     check_permissions_strict,
+    own_report_digests,
     probe_daemon_state,
     probe_identity_and_jev,
     probe_storage_and_retention,
@@ -525,7 +526,10 @@ def read_doctor_snapshot(
             privacy_scanner.check_canary_channels() if privacy_scanner is not None else ()
         )
         privacy_rescan: PrivacyRescanSummary = (
-            run_privacy_rescan(root, cas_items, scan_limits, privacy_scanner)
+            run_privacy_rescan(
+                root, cas_items, scan_limits, privacy_scanner,
+                own_report_digests(store_conn if store_ok and store_readable else None, errors),
+            )
             if data_ok
             else PrivacyRescanSummary(error="data_root missing or unsafe")
         )

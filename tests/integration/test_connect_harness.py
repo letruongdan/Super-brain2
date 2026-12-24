@@ -499,7 +499,10 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         assert "sp2.capture_queue" in _deep_health_until(read, app, trusted_tmp, ([("codex", 1)], 1))
         _deep_health_until(write, app, trusted_tmp, ([("claude-code", 1), ("codex", 1)], 0))
         assert "sp2.capture_queue" not in _deep_health(read, app)
-        assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []
+        after = json.loads(_brain("doctor_entry", *doctor))["data"]
+        assert _queue_check(after) == []
+        # the report above that said how long the events waited lies in the store now, and holds no secret
+        assert [c["status"] for c in after["checks"] if c["name"] == "privacy.rescan"] == ["PASS"]
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)
         lesson_id = _tool(write, "submit_episode", {

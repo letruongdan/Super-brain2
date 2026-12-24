@@ -229,8 +229,11 @@ class PrivacyScannerPort(Protocol):
 
     def scan_bytes(self, data: bytes) -> tuple[str, ...]: ...
 
-    def scan_stored_bytes(self, data: bytes) -> tuple[str, ...]:
-        """Scan a stored blob or log, which may be a skill holding ordinary code."""
+    def scan_stored_bytes(self, data: bytes, *, own_report: bool = False) -> tuple[str, ...]:
+        """Scan a stored blob or log, which may be a skill holding ordinary code.
+
+        ``own_report``: doctor wrote it, so its digests and times are not reported for looking random.
+        """
         ...
 
 

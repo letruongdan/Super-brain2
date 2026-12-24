@@ -40,6 +40,7 @@ from superbrain.storage.writer import SLOT_SIZE, _read_slots
 
 __all__ = [
     "check_permissions_strict",
+    "own_report_digests",
     "probe_daemon_state",
     "probe_identity_and_jev",
     "probe_storage_and_retention",
@@ -286,11 +287,24 @@ def probe_identity_and_jev(
     return ident, DoctorJevStats(key_configured=False, provider_invocations=inv_count)
 
 
+def own_report_digests(db: sqlite3.Connection | None, errors: list[str]) -> frozenset[str]:
+    """The reports doctor stored, by the ledger, which only the daemon writes; none when it cannot be read."""
+    try:
+        if db is None:
+            return frozenset()
+        return frozenset(str(digest) for (digest,) in db.execute(
+            "SELECT json_extract(CAST(meta AS TEXT), '$.report_digest') FROM ledger WHERE kind = 'doctor.run'"))
+    except sqlite3.Error as exc:
+        errors.append(f"doctor report list error: {describe_exception(exc)}")
+        return frozenset()
+
+
 def run_privacy_rescan(
     root: DataRoot,
     cas_items: list[tuple[str, Path, int]],
     limits: DoctorScanLimits,
     scanner: PrivacyScannerPort | None,
+    own_reports: frozenset[str] = frozenset(),
 ) -> PrivacyRescanSummary:
     """Bounded read-only privacy rescan across CAS blobs and ``logs/*.log`` returning rule IDs & digests only."""
     if scanner is None:
@@ -315,7 +329,7 @@ def run_privacy_rescan(
             continue
         if bsize > limits.max_privacy_item_bytes:
             truncated = True
-        rules = scanner.scan_stored_bytes(chunk)
+        rules = scanner.scan_stored_bytes(chunk, own_report=dig in own_reports)
         for rule_id in rules[:4]:
             if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
                 findings.append(PrivacyScanFinding(holder_kind="cas", holder_id=dig[:19], digest=dig, rule_id=rule_id))
