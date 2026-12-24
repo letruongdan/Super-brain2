@@ -377,9 +377,10 @@ def _hook(app: Path, harness: str, session: str) -> None:
     assert done.returncode == 0, done.stderr
 
 
-def _captured(base: Path, scratch: Path) -> tuple[list[tuple[str, int]], int]:
+def _captured(base: Path) -> tuple[list[tuple[str, int]], int]:
     """What the store holds from the hooks, by harness, and how many events still wait in a queue."""
-    with closing(open_readonly(base / "data" / "store" / "brain.db", scratch_dir=scratch)) as db:
+    # no private copy: the daemon writes, and a copy of the database and then of its log can miss a commit
+    with closing(open_readonly(base / "data" / "store" / "brain.db")) as db:
         rows = db.execute("SELECT harness_id, count(*) FROM capture_events GROUP BY harness_id ORDER BY 1").fetchall()
     return [(str(name), int(count)) for name, count in rows], len(list((base / "cfg").rglob("*_event_*")))
 
@@ -470,16 +471,16 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         write, read = _server(app, "claude-code"), _server(app, "codex")
         for harness in ("claude-code", "codex"):
             _hook(app, harness, f"session-of-{harness}")
-        assert _captured(trusted_tmp, folders["keys"]) == ([], 2)
+        assert _captured(trusted_tmp) == ([], 2)
         doctor = ("doctor", "--profile", operator, "--json")
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []  # they have just arrived
         _age_the_queue(folders["cfg"])
         waiting = [("WARN", "capture_queue_not_delivered")]
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == waiting
         _tool(write, "get_health", {"deep": False}, app)  # each harness delivers its own queue and no other
-        assert _captured(trusted_tmp, folders["keys"]) == ([("claude-code", 1)], 1)
+        assert _captured(trusted_tmp) == ([("claude-code", 1)], 1)
         _tool(read, "get_health", {"deep": False}, app)
-        assert _captured(trusted_tmp, folders["keys"]) == ([("claude-code", 1), ("codex", 1)], 0)
+        assert _captured(trusted_tmp) == ([("claude-code", 1), ("codex", 1)], 0)
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == []
         work = {"mode": "work", "description": "Fix the hashing of the JSON body"}
         task = _tool(write, "prepare_task", {**work, "idempotency_key": "connect-write-0001"}, app)

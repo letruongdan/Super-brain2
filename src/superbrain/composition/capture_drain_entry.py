@@ -62,11 +62,12 @@ def drain_outbox(
     checkout_id: str,
     token: str,
     limit: int = MAX_CAPTURE_BATCH_EVENTS,
+    batch_events: int = MAX_CAPTURE_BATCH_EVENTS,
     correlation_id: str | None = None,
     deadline_ns: int | None = None,
     on_refused: Callable[[BrainError], object] | None = None,
 ) -> CaptureBatchAck | None:
-    """Drain up to ``limit`` pending records for ``producer_stream`` and apply separated ACKs.
+    """Drain up to ``limit`` pending records for ``producer_stream`` and apply separated ACKs, ``batch_events`` a time.
 
     A refused batch is sent again record by record, so one refused record holds back no other. ``on_refused`` hears of
     each such record, and the refusal is raised when nothing else could be delivered.
@@ -76,7 +77,7 @@ def drain_outbox(
     pending = spool.read_pending(limit=limit, producer_stream=producer_stream)
     if not pending:
         return None
-    batches = deque(partition_pending_for_batch(pending, max_events=min(limit, MAX_CAPTURE_BATCH_EVENTS)))
+    batches = deque(partition_pending_for_batch(pending, max_events=min(limit, batch_events)))
     acks: list[CaptureBatchAck] = []
     refusal: BrainError | None = None
     while batches:

@@ -57,6 +57,15 @@ Rà cùng loại cho phát hiện 2: file `.part` và file rào phiên bản đ�
 
 Khu vực và số lượt: `capture delivery / lens 7`: round 2 (area total: 2). Lỗi thật tiếp theo ở khu vực này thì dừng và hỏi chủ dự án.
 
+## Lần chạy trên Windows ở `6fb52f4b`: chạm mốc dừng, chủ dự án đã chọn
+
+| Phát hiện | Xử lý |
+|---|---|
+| Khi máy bận, một lô 64 sự kiện đôi khi không xong trong 2 giây của client. Không mất gì, thử lại sau 5 giây, nhưng máy chậm kéo dài có thể hết giờ mãi | Chủ dự án chọn giảm lô xuống 16 (2026-12-24), không thêm cơ chế. Mỗi lần nhìn hàng đợi vẫn đọc 64 |
+| Test đầu cuối một lần không thấy sự kiện đã rời hàng đợi | Test chép kho lúc daemon đang ghi. Dựng lại được: daemon gộp WAL giữa hai lần chép thì bản chép thiếu dòng đã commit, còn đọc `mode=ro` thì thấy. Test nay đọc `mode=ro`. Lần hỏng gốc không còn dữ liệu nên đây là nguyên nhân khả dĩ nhất, chưa chứng minh cho chính lần đó |
+
+Khu vực và số lượt: `capture delivery / lens 5`: round 1 (area total: 3).
+
 Giới hạn:
 
 - Codex không chờ lần chuyển cuối. Sự kiện phát sinh trong khoảng 5 giây trước khi đóng có thể nằm trong hàng đợi tới phiên sau; không mất.
@@ -64,6 +73,7 @@ Giới hạn:
 - Từ 64 sự kiện bị từ chối trở lên nằm liền ở đầu hàng đợi thì dòng đó vẫn bị chặn.
 - Xóa thư mục hàng đợi, hoặc khôi phục bản cũ của nó, làm số thứ tự đếm lại. Sự kiện mới trùng số với sự kiện khác đã có trong kho bị từ chối, và được dọn khỏi hàng đợi khi kho xác nhận các số sau đó: có dòng log, không vào kho. Nếu kho đã có từ 64 sự kiện của dòng đó trở lên thì 64 sự kiện đầu đều trùng, và công cụ đó ngừng chuyển hẳn cho checkout này; doctor vẫn cảnh báo.
 - File khung bị hỏng trên đĩa vẫn chặn dòng của nó. Doctor vẫn cảnh báo.
-- Hàng đợi rất dài: đo trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Chưa đo trên Windows.
+- Hàng đợi rất dài: đo trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Trên Windows, với 5.000 sự kiện chờ, hook ghi mất khoảng 1 giây trong lúc chuyển (trần là 2 giây); với 60 sự kiện, khoảng 0,2 giây.
+- Một lô 16 vẫn có thể hết giờ nếu ổ đĩa đứng hơn 2 giây. Sự kiện nằm lại và được thử lại; doctor cảnh báo sau 10 phút.
 - Tên dòng do host tự đặt (F38) không được chuyển. Claude Code và Codex không gửi trường này.
 - `capture.probe` của doctor vẫn là `sp2_not_wired`; số liệu thật nằm ở `sp2`.

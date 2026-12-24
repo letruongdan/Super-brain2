@@ -285,7 +285,7 @@ def test_one_look_takes_the_whole_backlog(client: Client, monkeypatch: pytest.Mo
     posts = _count_posts(monkeypatch)
     client.hook(130)
     client.drainer()._deliver()
-    assert (posts, client.waiting()) == ([64, 64, 2], 0)
+    assert (posts, client.waiting()) == ([16] * 8 + [2], 0)
 
 
 def test_a_harness_works_without_the_delivery(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -29,7 +29,8 @@ if TYPE_CHECKING:
 _INTERVAL_S = 5.0
 _EXIT_WAIT_S = 2.0  # the harness is closing: what is not delivered by then waits for its next session
 _BATCH_PAUSE_S = 0.05  # reading and clearing a batch holds the queue's lock, and a hook may be waiting for it
-_BATCH_EVENTS = 64  # one batch is one store transaction, and the harness's own calls wait behind it
+_READ_EVENTS = 64  # one look into the queue
+_BATCH_EVENTS = 16  # one store transaction: it must fit the client's two seconds on a busy machine
 
 
 def harness_of_profile(profile_path: Path) -> str | None:
@@ -121,7 +122,7 @@ class CaptureDrainer:
         while True:
             ack = drain_outbox(
                 spool, client=client, target=target, producer_stream=stream, repo_id=repo_id, checkout_id=checkout_id,
-                token=token, limit=_BATCH_EVENTS,
+                token=token, limit=_READ_EVENTS, batch_events=_BATCH_EVENTS,
                 on_refused=lambda err: log_failure("capture_drain", level=self._level(err.code.value, failed)),
             )
             if ack is None or not (ack.committed_event_sequences or ack.acked_producer_gap_sequences):

@@ -136,7 +136,7 @@
     "tests/integration/test_capture_mcp_coexistence.py": "sha256:c6adc1d47e45ea6788eb55e73b141af533d91166913cda756bda7afe5d247888",
     "tests/integration/test_capture_mcp_coexistence_r2.py": "sha256:f14a6f2d65ad84186941876f2a2a6079e8aef79f028c02f5637907cf8e662c30",
     "tests/integration/test_cli_init_and_authority.py": "sha256:661455aa899ce10b1e5dfc9b9d43fdc91618765bdbd8df30f1ec6091239f58c0",
-    "tests/integration/test_connect_harness.py": "sha256:36fbf20978f779514c94aa8893a0bcb22ffab855d35a912e6f05ff5cb5f0697d",
+    "tests/integration/test_connect_harness.py": "sha256:2549558ed0474abcef36f98c81d69598a00a5927f0e97d8e10ce0cf382d905f7",
     "tests/integration/test_deep_health_one_vocabulary.py": "sha256:18e5f04387f5a908f203838d654c1897b9270da8cfa02706561a6de216e2003f",
     "tests/integration/test_doctor_cli.py": "sha256:2fbfb332ebceac021167cfc5bd8841084935e19bc703e6401e73978e76792214",
     "tests/integration/test_doctor_fix.py": "sha256:b417cd2ffcbd6690cd624079421afb1df96ed70a5737ce2710d6a266e60dacae",
