@@ -111,10 +111,9 @@ def measure(
     return {
         "language": language, "pool_size": min(pool_size, len(skills)), "cap": cap, "orders": orders,
         "with_a_match": len(matched), "without_a_match": len(unmatched),
-        "dropped_worst": max(dropped), "dropped_mean": round(sum(dropped) / orders, 2),
+        "dropped_worst": max(dropped),
         "found_worst": {count: min(values) for count, values in found.items()},
-        "found_mean": {count: round(sum(values) / orders, 2) for count, values in found.items()},
-        "first_worst": min(first), "first_mean": round(sum(first) / orders, 2),
+        "first_worst": min(first),
         "offered_without_a_match_worst": max(offered),
         "cut_worst": {count: max(values) for count, values in cut.items()},
         "p95_ms": round(p95(times), 3),
@@ -204,6 +203,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw = {name: getattr(args, name).read_bytes() for name in ("pool", "cases", "labels")}
     skills, cases, labels = (json.loads(raw[name]) for name in ("pool", "cases", "labels"))
     skills = skills["skills"]
+    if not skills or not cases["tasks"]:
+        parser.error("there is no skill or no task to measure")
     for kind, items in (("skills", skills), ("tasks", cases["tasks"]), ("chains", cases["chains"])):
         if len({item["id"] for item in items}) != len(items):
             parser.error(f"an id is used twice in the {kind}")

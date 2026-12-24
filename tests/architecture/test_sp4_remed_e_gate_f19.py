@@ -473,7 +473,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/core/test_json_nesting_depth.py": (300, 24, 0, 0),
     "tests/core/test_t8_closure_normalize.py": (100, 12, 0, 0),
     "tests/domain/test_capture_envelope_and_privacy.py": (11100, 21, 1200, 1),
-    "tests/domain/test_eval_selection.py": (700, 41, 0, 0),
+    "tests/domain/test_eval_selection.py": (900, 51, 0, 0),
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 5, 0, 0),
     "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),

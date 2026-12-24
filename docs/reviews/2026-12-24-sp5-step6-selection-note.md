@@ -53,7 +53,7 @@ Cùng kho, ca và nhãn, chấm cả 159 skill, trên 30 yêu cầu:
 
 **Bất biến.** (1) Không mục hợp lệ nào bị loại vì một lý do không liên quan tới nội dung việc. (2) Điều kiện để tìm được phải được nói ở nơi agent đọc trước khi gọi.
 
-**Rà cùng loại.** `prepare_task`, `search_knowledge` và luồng chọn ở `skill_promotion.py` đều đi qua `select_local`. Ngoại lệ: skill đã ghim nhưng đang ngủ được `augment_nomination_with_pinned_dormant` thêm vào sau, không qua điểm số; đó là chủ ý từ SP3. Truy vấn ứng viên trong kho không có `LIMIT`. Vòng đọc bài học cũng dừng ở 40, đã bỏ. Số mục trả về và ngân sách vẫn cắt, nhưng sau khi chấm. `submit_episode` chưa nhắc: bài học chỉ viết bằng tiếng Việt sẽ sót nếu agent chỉ tìm bằng tiếng Anh (F97).
+**Rà cùng loại.** `prepare_task`, `search_knowledge` và luồng chọn ở `skill_promotion.py` đều đi qua `select_local`. Ngoại lệ: skill đã ghim nhưng đang ngủ được `augment_nomination_with_pinned_dormant` thêm vào sau, không qua điểm số và không tính vào mức tối đa 10; đó là chủ ý từ SP4-4. Truy vấn ứng viên trong kho không có `LIMIT`. Vòng đọc bài học cũng dừng ở 40, đã bỏ. Số mục trả về và ngân sách vẫn cắt, nhưng sau khi chấm. `submit_episode` chưa nhắc: bài học chỉ viết bằng tiếng Việt sẽ sót nếu agent chỉ tìm bằng tiếng Anh (F97).
 
 **Đối thủ.** Không có đối thủ mới.
 
@@ -97,7 +97,30 @@ Khu vực và số lượt: `skill selection / lens 4`: round 0. `lesson serving
 | 6, 8. Quyền, dữ liệu gửi đi | holds: `src` chỉ đổi một chú thích |
 | 7. Không rõ | fixed here: công cụ từ chối mã trùng thay vì đếm sai |
 | 9. Bên ngoài daemon | giới hạn: như trên, thêm F97 |
-| 10. Bằng chứng | fixed here: test cho mã trùng, `pool_size`, p95 đỏ trước khi sửa công cụ; test `first`, `offered` và lời nhắc đỏ khi cố ý làm sai; test 42 skill đỏ khi đặt lại mức 40 |
+| 10. Bằng chứng | fixed here: test cho mã trùng và `pool_size` đỏ trước khi sửa công cụ (test p95 thì chưa phân biệt được công thức cũ, xem vòng 2); test `first`, `offered` và lời nhắc đỏ khi cố ý làm sai; test 42 skill đỏ khi đặt lại mức 40 |
 | 11. Tài liệu | fixed here: đặc tả, sổ việc, ghi chú này |
 
 Số lượt: `skill selection / lens 10`: round 1 (area total: 1). `offline evaluation tool / lens 7`: round 1 (area total: 1). `lesson serving / lens 5`: đã qua mốc dừng, không vá thêm.
+
+## Vòng duyệt 2 (agy, từ chối: 1 vừa, 3 nhẹ)
+
+Không có lỗi trong `src` hay lược đồ. Chạy lại phép đo bằng công cụ đã sửa: mọi số đếm giữ nguyên.
+
+| Lỗi | Bất biến | Xử lý |
+|---|---|---|
+| R2-1. Test p95 vẫn đạt với công thức cũ | Test cho lỗi tính toán phải có đầu vào mà cách tính cũ cho kết quả khác | Thêm cỡ mẫu 2, 10, 19, 22 và test rằng số được báo đi qua `p95()` |
+| R2-2. Danh sách yêu cầu rỗng làm công cụ văng lỗi | Đầu vào không đo được phải bị từ chối rõ ràng | Từ chối kho rỗng và danh sách yêu cầu rỗng |
+| R2-3. F56 thiếu thông tin cho người quyết định | Bản ghi rủi ro phải nêu cách hỏng, ngưỡng, đường bị ảnh hưởng và nguồn | Viết lại F56, nâng lên mức vừa; sửa F97 và câu về skill đã ghim |
+| R2-4. Vài số được báo và phép kiểm chưa có test | Mỗi số được báo phải có test đỏ khi nó sai | Bỏ ba số trung bình không ai dùng; test so nguyên cả báo cáo; test từng phép từ chối theo thông báo của nó |
+
+**Rà cùng loại.** Thay vì chỉ vá các số được nêu, đã làm hỏng có chủ ý 33 chỗ trong `measure`, `p95`, `_environment` và `main`, phủ mọi số được báo và mọi phép từ chối thêm hoặc bị nêu trong hai vòng: cả 33 đều làm test đỏ. Phép kiểm mã trùng và `smallest_return_count` đã có test riêng. `usefulness` có test riêng và chưa nối vào báo cáo. `_same_job` vẫn là F95.
+
+| Lens | Phần vừa sửa |
+|---|---|
+| 1, 2, 3, 4, 6, 8, 9 | not applicable: chỉ đổi công cụ đo, test và câu chữ |
+| 5. Tranh chấp | giới hạn: F56, chờ chủ dự án |
+| 7. Không rõ | fixed here: đầu vào rỗng bị từ chối |
+| 10. Bằng chứng | fixed here: 33 chỗ làm hỏng đều bị bắt |
+| 11. Tài liệu | fixed here: F56, F97, ghi chú này |
+
+Số lượt: `offline evaluation tool / lens 10`: round 2 (area total: 2). Còn lỗi trong khu vực này thì dừng và hỏi chủ dự án. `skill selection`: không có lỗi mới, area total 1.

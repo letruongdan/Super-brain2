@@ -6,6 +6,7 @@ and cases here are made up. The real ones stay on the owner's computer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -78,15 +79,55 @@ def test_first_counts_only_a_right_skill_at_the_top_and_offered_counts_needless_
     labels: dict[str, Any] = {"top": {"best": ["a"]}, "second": {"best": ["b"]}, "needless": {"best": []},
                               "nothing": {"best": []}}
     result = tool.measure(pool, tasks, labels, language="en", pool_size=12, cap=12, orders=3)
-    assert (result["found_worst"][5], result["first_worst"], result["first_mean"]) == (2, 1, 1.0)
-    assert (result["offered_without_a_match_worst"], result["dropped_mean"]) == (1, 0.0)
+    assert (result["found_worst"][5], result["first_worst"], result["offered_without_a_match_worst"]) == (2, 1, 1)
+
+
+def test_every_worst_number_is_that_of_the_least_favourable_order() -> None:
+    """Only one of the three skills is scored, so each number is 0 in some orders and 1 in others."""
+    pool = [{"id": "a", "name": "alpha", "description": "alpha"}, {"id": "b", "name": "beta", "description": "beta"},
+            {"id": "c", "name": "chore", "description": "chore"}]
+    tasks = [{"id": "match", "en": "alpha", "vi": ""}, {"id": "needless", "en": "beta", "vi": ""}]
+    labels: dict[str, Any] = {"match": {"best": ["a"]}, "needless": {"best": []}}
+
+    def run(orders: int) -> dict[str, Any]:
+        result = tool.measure(pool, tasks, labels, language="en", pool_size=3, cap=1, orders=orders, budget=1)
+        del result["p95_ms"]
+        return result
+
+    zeros, ones = dict.fromkeys(tool.RETURN_COUNTS, 0), dict.fromkeys(tool.RETURN_COUNTS, 1)
+    assert run(20) == {
+        "language": "en", "pool_size": 3, "cap": 1, "orders": 20, "with_a_match": 1, "without_a_match": 1,
+        "dropped_worst": 1, "found_worst": zeros, "first_worst": 0, "offered_without_a_match_worst": 1,
+        "cut_worst": ones,
+    }
+
+
+def test_a_right_skill_counts_only_in_lists_long_enough_to_hold_it() -> None:
+    better = [{"id": f"p{i}", "name": f"p{i}", "description": "pdf form"} for i in range(7)]
+    others = [{"id": f"o{i}", "name": f"o{i}", "description": "chore"} for i in range(20)]
+    pool = [*better, {"id": "right", "name": "right", "description": "pdf"}, *others]
+    tasks = [{"id": "t", "en": "", "vi": "pdf form"}]
+    result = tool.measure(pool, tasks, {"t": {"best": ["right"]}}, language="vi", pool_size=28, cap=28, orders=3)
+    assert result["found_worst"] == {5: 0, 10: 1, 15: 1, 20: 1}
+    assert (result["language"], result["orders"], result["first_worst"]) == ("vi", 3, 0)
+
+
+def test_the_reported_time_is_the_p95_of_every_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+
+    def fake(times: Any) -> float:
+        seen.append(len(times))
+        return 7.0
+
+    monkeypatch.setattr(tool, "p95", fake)
+    assert (_measure(orders=2)["p95_ms"], seen) == (7.0, [2 * len(CASES["tasks"])])
 
 
 def test_the_reported_pool_size_is_the_number_of_skills_measured() -> None:
     assert _measure(pool_size=100)["pool_size"] == len(POOL)
 
 
-@pytest.mark.parametrize(("count", "expected"), [(1, 1), (20, 19), (21, 20), (100, 95), (1200, 1140)])
+@pytest.mark.parametrize(("count", "expected"), [(1, 1), (2, 2), (10, 10), (19, 19), (20, 19), (22, 21), (1200, 1140)])
 def test_p95_is_the_smallest_time_that_covers_95_percent(count: int, expected: int) -> None:
     assert tool.p95([float(n) for n in range(count, 0, -1)]) == expected
 
@@ -97,7 +138,10 @@ def test_a_result_cut_by_the_budget_is_counted() -> None:
     labels = {"t1": {"best": ["p0"], "ok": []}}
     cut = tool.measure(pool, tasks, labels, language="en", pool_size=30, cap=40, orders=1, budget=300)
     whole = tool.measure(pool, tasks, labels, language="en", pool_size=30, cap=40, orders=1, budget=100_000)
-    assert (cut["cut_worst"][10], whole["cut_worst"][10]) == (1, 0)
+    assert set(cut["cut_worst"].values()) == {1}
+    assert set(whole["cut_worst"].values()) == {0}
+    some = tool.measure(pool, tasks, labels, language="en", pool_size=30, cap=40, orders=1, budget=2_000)
+    assert some["cut_worst"] == {5: 0, 10: 0, 15: 1, 20: 1}
 
 
 @pytest.mark.parametrize(
@@ -179,10 +223,14 @@ def test_anything_else_is_not_a_candidate(steps: tuple[tuple[str, str, str], ...
 # --- the command ---
 
 
+CHAINS = {"e1": True, "e2": False, "e3": True, "e4": False}
+
+
 def _files(folder: Path, labels: dict[str, Any]) -> list[str]:
-    cases = {**CASES, "chains": [
-        {"id": "e1", "steps": _steps(("pytest a.py", "failed", "No module named pytest"),
-                                     ("uv run pytest a.py", "passed", ""))}]}
+    solved = _steps(("pytest a.py", "failed", "No module named pytest"), ("uv run pytest a.py", "passed", ""))
+    chains = [{"id": "e1", "steps": solved}, {"id": "e2", "steps": solved}, {"id": "e3", "steps": []},
+              {"id": "e4", "steps": []}]
+    cases = {**CASES, "chains": chains}
     out = []
     for name, value in (("pool", {"skills": POOL}), ("cases", cases), ("labels", labels)):
         path = folder / f"{name}.json"
@@ -194,14 +242,24 @@ def _files(folder: Path, labels: dict[str, Any]) -> list[str]:
 def test_the_command_prints_counts_and_digests_but_no_skill_text(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert tool.main([*_files(tmp_path, {**LABELS, "chains": {"e1": True}}), "--orders", "2"]) == 0
+    args = _files(tmp_path, {**LABELS, "chains": CHAINS})
+    assert tool.main([*args, "--orders", "2"]) == 0
     printed = capsys.readouterr().out
     report = json.loads(printed)
-    assert set(report["digests"]) == {"pool", "cases", "labels"}
-    assert report["environment"] == {"right": 1, "wrong": 0, "expected": 1, "not_expected": 0, "missed_ids": [],
-                                     "wrong_ids": []}
-    assert {row["pool_size"] for row in report["selection"]} == {40, 64}
-    assert {row["language"] for row in report["selection"]} == {"en", "vi", "vi+en"}
+    assert report["digests"] == {
+        name: "sha256:" + hashlib.sha256((tmp_path / f"{name}.json").read_bytes()).hexdigest()
+        for name in ("pool", "cases", "labels")
+    }
+    assert report["environment"] == {"right": 1, "wrong": 1, "expected": 2, "not_expected": 2, "missed_ids": ["e3"],
+                                     "wrong_ids": ["e2"]}
+    expected = []
+    for size, cap in ((40, 40), (64, 40), (64, 64)):
+        for language in ("en", "vi", "vi+en"):
+            row = _measure(language=language, pool_size=size, cap=cap, orders=2)
+            expected.append({**row, "smallest_return_count": tool.smallest_return_count(row["found_worst"])})
+    for row in (*report["selection"], *expected):
+        del row["p95_ms"]
+    assert report["selection"] == json.loads(json.dumps(expected))
     assert "sourdough" not in printed and "pdf-forms" not in printed
 
 
@@ -209,7 +267,7 @@ def test_the_command_prints_counts_and_digests_but_no_skill_text(
 def test_the_command_refuses_an_id_used_twice(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
-    args = _files(tmp_path, {**LABELS, "chains": {"e1": True}})
+    args = _files(tmp_path, {**LABELS, "chains": CHAINS})
     path = tmp_path / ("pool.json" if kind == "pool" else "cases.json")
     data = json.loads(path.read_text(encoding="utf-8"))
     items = data["skills" if kind == "pool" else kind]
@@ -221,13 +279,40 @@ def test_the_command_refuses_an_id_used_twice(
 
 
 @pytest.mark.parametrize(
-    "labels",
+    ("labels", "said"),
     [
-        {"tasks": {"t1": {"best": ["s0"], "ok": []}}, "chains": {"e1": True}},
-        {"tasks": {**LABELS["tasks"], "t3": {"best": ["nobody"], "ok": []}}, "chains": {"e1": True}},
-        {"tasks": LABELS["tasks"], "chains": {}},
+        ({"tasks": {"t1": {"best": ["s0"], "ok": []}}, "chains": CHAINS}, "exactly the tasks"),
+        ({"tasks": {**LABELS["tasks"], "t3": {"best": ["nobody"], "ok": []}}, "chains": CHAINS}, "not in the pool"),
+        ({"tasks": {**LABELS["tasks"], "t3": {"best": [], "ok": ["nobody"]}}, "chains": CHAINS}, "not in the pool"),
+        ({"tasks": LABELS["tasks"], "chains": {}}, "exactly the chains"),
     ],
 )
-def test_the_command_refuses_labels_that_do_not_fit_the_cases(tmp_path: Path, labels: dict[str, Any]) -> None:
+def test_the_command_refuses_labels_that_do_not_fit_the_cases(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], labels: dict[str, Any], said: str
+) -> None:
     with pytest.raises(SystemExit):
         tool.main(_files(tmp_path, labels))
+    assert said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("orders", ["0", "-1"])
+def test_the_command_refuses_to_measure_no_order(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], orders: str
+) -> None:
+    with pytest.raises(SystemExit):
+        tool.main([*_files(tmp_path, {**LABELS, "chains": CHAINS}), "--orders", orders])
+    assert "at least 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("empty", ["pool", "tasks"])
+def test_the_command_refuses_to_measure_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], empty: str
+) -> None:
+    args = _files(tmp_path, {"tasks": {}, "chains": CHAINS} if empty == "tasks" else {**LABELS, "chains": CHAINS})
+    path = tmp_path / ("pool.json" if empty == "pool" else "cases.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["skills" if empty == "pool" else "tasks"] = []
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        tool.main(args)
+    assert "to measure" in capsys.readouterr().err
