@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798108944.8890076,
-    "seen": 1798108991.7376645,
-    "ast_hash": "d332f3f4afceb17f4aed082da9fbe374",
+    "mtime": 1798109021.9470334,
+    "seen": 1798109066.651912,
+    "ast_hash": "2b8cb09829a33661762eae0e39ff3e8a",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -6012,9 +6012,9 @@
     "semantic_hash": ""
   },
   "tests/integration/test_lesson_delivery.py": {
-    "mtime": 1798108916.3040342,
-    "seen": 1798108991.738486,
-    "ast_hash": "03abe2417ddbbbb8b4b39f2a24a43de8",
+    "mtime": 1798109012.6355233,
+    "seen": 1798109066.6525998,
+    "ast_hash": "b640d74d842df72d14512e42dcb68d9d",
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-step5-lesson-serving-note.md": {

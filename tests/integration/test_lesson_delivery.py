@@ -392,8 +392,10 @@ def test_looking_for_open_work_says_how_to_get_the_lessons(trusted_tmp: Path) ->
             assert "description and idempotency_key" in found["next_step"]
             schema = {"$ref": "#/$defs/PrepareTaskDiscoverResult", "$defs": _SCHEMA["$defs"]}
             jsonschema.Draft202012Validator(schema).validate(found)
-            told: dict[str, JsonValue] = {"description": "Hash the JSON body before it is stored", "idempotency_key": "after-discover-0001",
-                    "workspace_id": office.scope.repo_id, "checkout_id": office.scope.checkout_id}
+            told: dict[str, JsonValue] = {
+                "description": "Hash the JSON body before it is stored", "idempotency_key": "after-discover-0001",
+                "workspace_id": office.scope.repo_id, "checkout_id": office.scope.checkout_id,
+            }
             assert _ids(office.call("prepare_task", told)["data"]["lessons"])  # exactly what the sentence says
 
 
