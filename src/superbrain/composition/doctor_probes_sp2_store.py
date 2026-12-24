@@ -152,6 +152,14 @@ class Sp2DoctorReport:
         }
 
 
+def _still_there(entry: os.DirEntry[str]) -> os.stat_result | None:
+    """``None`` for what a hook or a delivery moved or cleared since the folder was listed."""
+    try:
+        return entry.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
 def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
     """Inspect ``outbox_dir`` via ``scandir`` with zero file creation, locking, or ``.part`` sweeping."""
     if not os.path.lexists(outbox_dir):
@@ -177,34 +185,38 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                 if entry_is_link(entry):
                     errors.append(f"unsafe link in outbox: {entry.name}")
                     continue
+                st = _still_there(entry)
+                if st is None:
+                    continue
                 if entry.name.endswith(_PART_SUFFIX):
                     part_cnt += 1
-                    total_bytes += entry.stat(follow_symlinks=False).st_size
-                elif entry.name == _STREAMS_DIR:
-                    st = entry.stat(follow_symlinks=False)
-                    if stat.S_ISDIR(st.st_mode):
-                        streams_dir = Path(entry.path)
+                    total_bytes += st.st_size
+                elif entry.name == _STREAMS_DIR and stat.S_ISDIR(st.st_mode):
+                    streams_dir = Path(entry.path)
         if streams_dir is not None:
             with os.scandir(streams_dir) as s_it:
                 for sd in s_it:
                     if entry_is_link(sd):
                         errors.append(f"unsafe link in streams: {sd.name}")
                         continue
-                    if not stat.S_ISDIR(sd.stat(follow_symlinks=False).st_mode):
+                    st = _still_there(sd)
+                    if st is None or not stat.S_ISDIR(st.st_mode):
                         continue
                     with os.scandir(sd.path) as f_it:
                         for fe in f_it:
                             if entry_is_link(fe):
                                 errors.append(f"unsafe link frame: {fe.name}")
                                 continue
+                            st_f = _still_there(fe)
+                            if st_f is None:
+                                continue
                             if fe.name.endswith(_PART_SUFFIX):
                                 part_cnt += 1
-                                total_bytes += fe.stat(follow_symlinks=False).st_size
+                                total_bytes += st_f.st_size
                                 continue
                             ident = parse_frame_filename_identity(fe.name)
                             if ident is None:
                                 continue
-                            st_f = fe.stat(follow_symlinks=False)
                             if not stat.S_ISREG(st_f.st_mode):
                                 continue
                             total_bytes += st_f.st_size

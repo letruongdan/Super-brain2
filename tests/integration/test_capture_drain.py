@@ -220,6 +220,21 @@ def test_an_event_the_brain_refuses_stays_alone(client: Client, caplog: pytest.L
     assert "failure handled (phase=capture_drain)" in [r.getMessage() for r in caplog.records]
 
 
+def test_an_event_of_a_session_that_belongs_elsewhere_stays_alone(client: Client) -> None:
+    session = "sha256:" + "5" * 64
+    client.on_store(lambda rt: rt.policy.bind_or_verify_session_ref(
+        session, principal_id="somebody-else", now=datetime.now(UTC)))
+    client.hook()
+    client.queued += 1
+    client.queue().enqueue_event(CaptureEventRecord(
+        event_id="ev-2", producer_stream=client.stream, sequence=2, harness_id=HARNESS, kind="tool_post",
+        recorded_at="2026-12-24T10:00:00Z", payload={}, session_ref=session))
+    client.hook()
+    with client.drainer():
+        pass
+    assert (client.stored(), client.waiting()) == ([1, 3], 1)
+
+
 def test_a_queue_that_starts_over_delivers_what_the_brain_does_not_have_and_reports_the_rest(
     client: Client, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -378,3 +393,12 @@ def test_doctor_says_so_when_it_cannot_look_into_a_queue(client: Client, monkeyp
         patched.setattr(os, "scandir", _denied)
         unread = probe_capture_queues_readonly(client.folder)
     assert (unread.pending_event_count, queue_problem(unread, now)) == (0, "capture_queue_unreadable")
+
+
+def test_doctor_is_not_misled_by_a_delivery_that_is_under_way(client: Client) -> None:
+    client.hook(60)
+    seen = []
+    with client.drainer():
+        while (found := probe_capture_queues_readonly(client.folder)).pending_event_count:
+            seen.append(found.errors)
+    assert set(seen) <= {()}

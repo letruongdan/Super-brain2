@@ -45,14 +45,24 @@ Codex không dùng được lúc đó, nên theo lựa chọn sẵn có của ch
 
 Rà cùng loại cho phát hiện 1: khóa JSON dài, mảng quá 1024 phần tử (cùng phép kiểm, nay chạy ở hook); kích thước cả sự kiện (`MAX_CAPTURE_ENTRY_BYTES` đã trừ phần bao của lô); phiên đã gắn với checkout khác (`identity_mismatch` theo từng sự kiện, nay chỉ chặn chính nó); lỗi nhất thời như daemon đóng, quá hạn, sai token (không gửi lại từng sự kiện, có test); file khung hỏng trên đĩa (giới hạn bên dưới).
 
-Khu vực và số lượt: `capture delivery / lens 7`: round 1 (area total: 1).
+## Vòng review 2 (Claude độc lập, ở `8fc373f4`): ACCEPT, ba phát hiện Low
+
+| Phát hiện | Bất biến | Xử lý |
+|---|---|---|
+| 1. Giới hạn về xóa thư mục hàng đợi nói nhẹ hơn thực tế | Giới hạn phải mô tả kết quả ở kích thước thật | Sửa câu chữ ở đây và ở runbook |
+| 2. Doctor có thể báo nhầm "không đọc được" khi một sự kiện vừa được chuyển đi trong lúc quét (thấy trên Linux) | Thứ biến mất bình thường không được báo là không đọc được | Bỏ qua file vừa biến mất |
+| 3. Mã từ chối `identity_mismatch` không có test đỏ khi bỏ đi | Mỗi phép chặn cần một test đỏ khi thiếu nó | Thêm test với phiên đã gắn cho nơi khác |
+
+Rà cùng loại cho phát hiện 2: file `.part` và file rào phiên bản được đổi tên trong lúc quét, ở cả ba tầng thư mục (test chạy khi máy bận đã bắt được tầng giữa, nay cả ba dùng chung một phép đọc). Thư mục dòng bị xóa giữa chừng: không ai xóa thư mục dòng khi chuyển.
+
+Khu vực và số lượt: `capture delivery / lens 7`: round 2 (area total: 2). Lỗi thật tiếp theo ở khu vực này thì dừng và hỏi chủ dự án.
 
 Giới hạn:
 
 - Codex không chờ lần chuyển cuối. Sự kiện phát sinh trong khoảng 5 giây trước khi đóng có thể nằm trong hàng đợi tới phiên sau; không mất.
 - Sự kiện bị kho từ chối nằm lại một mình trong hàng đợi, doctor vẫn cảnh báo, và chưa có lệnh bỏ nó. Nếu quyền của cả công cụ bị thu hồi khi nó đang mở, mỗi lượt gửi lại từng sự kiện, tối đa 64 yêu cầu trên máy.
 - Từ 64 sự kiện bị từ chối trở lên nằm liền ở đầu hàng đợi thì dòng đó vẫn bị chặn.
-- Xóa thư mục hàng đợi, hoặc khôi phục bản cũ của nó, làm số thứ tự đếm lại. Sự kiện mới trùng số với sự kiện khác đã có trong kho bị từ chối, và được dọn khỏi hàng đợi khi kho xác nhận các số sau đó: có dòng log, không vào kho.
+- Xóa thư mục hàng đợi, hoặc khôi phục bản cũ của nó, làm số thứ tự đếm lại. Sự kiện mới trùng số với sự kiện khác đã có trong kho bị từ chối, và được dọn khỏi hàng đợi khi kho xác nhận các số sau đó: có dòng log, không vào kho. Nếu kho đã có từ 64 sự kiện của dòng đó trở lên thì 64 sự kiện đầu đều trùng, và công cụ đó ngừng chuyển hẳn cho checkout này; doctor vẫn cảnh báo.
 - File khung bị hỏng trên đĩa vẫn chặn dòng của nó. Doctor vẫn cảnh báo.
 - Hàng đợi rất dài: đo trên Linux, từ khoảng 60.000 sự kiện thì một số hook lỡ hạn trong lúc chuyển và ghi khoảng trống; 20.000 thì không. Chưa đo trên Windows.
 - Tên dòng do host tự đặt (F38) không được chuyển. Claude Code và Codex không gửi trường này.
