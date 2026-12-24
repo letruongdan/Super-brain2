@@ -8,7 +8,7 @@
   "x-resolution": "single-checkout-owner-profile-v1",
   "x-tools": {
     "prepare_task": {
-      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
+      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences, then the same in English if it was not in English>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
       "client_input_ref": "#/$defs/PrepareTaskClientArgs",
       "daemon_input_ref": "#/$defs/PrepareTaskDaemonArgs",
       "result_ref": "#/$defs/PrepareTaskResult",
@@ -19,7 +19,7 @@
       "x-implemented-in": "sp2-4 (discover+work-narrow) / sp3 (skills-local) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "search_knowledge": {
-      "description": "Search the lessons and skills that this repository may use. workspace_id comes from prepare_task. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"query\":\"<words to look for>\"}.",
+      "description": "Search the lessons and skills that this repository may use. workspace_id comes from prepare_task. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"query\":\"<words to look for, also in English if they are not>\"}.",
       "client_input_ref": "#/$defs/SearchKnowledgeClientArgs",
       "daemon_input_ref": "#/$defs/SearchKnowledgeDaemonArgs",
       "result_ref": "#/$defs/SearchKnowledgeResult",
@@ -1247,7 +1247,7 @@
         },
         "description": {
           "$ref": "#/$defs/NonEmptyBoundedText",
-          "description": "What the task is, in one or two sentences. Required, except with mode discover, which does not take it."
+          "description": "What the task is, in one or two sentences. If they are not in English, repeat them in English: lessons and skills are found by the words they share with this text. Required, except with mode discover, which does not take it."
         },
         "context_budget_tokens": {
           "type": "integer",
@@ -1604,7 +1604,10 @@
       "properties": {
         "schema_version": {"$ref": "#/$defs/SchemaVersion"},
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
-        "query": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "query": {
+          "$ref": "#/$defs/NonEmptyBoundedText",
+          "description": "Words to look for. If they are not in English, add the same words in English: only shared words are found."
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,

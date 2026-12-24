@@ -3,7 +3,7 @@
 Implements O5 constraints (§19 table 3.2, §6.2 ``utf8-byte-v1``, ``o5-selector-corpus.json``):
 - ``ProviderInvocation == 0`` (strictly offline).
 - Hard filter (revocation, quarantine, active status, scope, capabilities, pin-before-head override)
-  followed by deterministic 40/40 candidate cap BEFORE BM25 scoring.
+  before BM25 scoring. Every eligible item is scored: keeping only the newest lost the right one (SP5 step 6).
 - Shared whole-item UTF-8 byte token budget across selected skills and lessons (no item splitting).
 """
 
@@ -31,8 +31,6 @@ BM25_B = 0.75
 USAGE_WEIGHT = 0.50
 RECENCY_WEIGHT = 0.05
 PROJECT_SCOPE_WEIGHT = 0.015
-DEFAULT_CANDIDATE_CAP_SKILLS = 40
-DEFAULT_CANDIDATE_CAP_LESSONS = 40
 _HARNESS_CAPABILITIES: dict[str, frozenset[str]] = {
     "claude-code": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
     "codex-cli": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
@@ -211,7 +209,7 @@ def _prefilter_skills(
     repo_id: str,
     harness_capabilities: Iterable[str] | None,
     pins: Mapping[str, SkillRef],
-    candidate_cap_skills: int,
+    candidate_cap_skills: int | None,
 ) -> tuple[SkillCandidate, ...]:
     cap_set = None if harness_capabilities is None else frozenset(harness_capabilities)
     passed_acl_and_status: list[SkillCandidate] = []
@@ -271,7 +269,7 @@ def _prefilter_lessons(
     owner_id: str,
     repo_id: str,
     harness_capabilities: Iterable[str] | None,
-    candidate_cap_lessons: int,
+    candidate_cap_lessons: int | None,
 ) -> tuple[LessonCandidate, ...]:
     cap_set = None if harness_capabilities is None else frozenset(harness_capabilities)
     eligible: list[LessonCandidate] = []
@@ -314,11 +312,13 @@ def select_local(
     context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
     max_skills: int = DEFAULT_RETURN_CAP_SKILLS,
     max_lessons: int = DEFAULT_RETURN_CAP_LESSONS,
-    candidate_cap_skills: int = DEFAULT_CANDIDATE_CAP_SKILLS,
-    candidate_cap_lessons: int = DEFAULT_CANDIDATE_CAP_LESSONS,
+    candidate_cap_skills: int | None = None,
+    candidate_cap_lessons: int | None = None,
     require_positive_score: bool = True,
 ) -> LocalSelectionResult:
-    """Filter, BM25-rank, cap (10/10), and pack whole items under ``context_budget_tokens`` offline."""
+    """Filter, BM25-rank, cap (10/10), and pack whole items under ``context_budget_tokens`` offline.
+
+    ``candidate_cap_*`` is for measurements: it scores only the first items, project scope and newest first."""
     pre_skills = _prefilter_skills(
         skills,
         owner_id=owner_id,

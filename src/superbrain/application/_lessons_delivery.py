@@ -29,7 +29,6 @@ from superbrain.core.kernel import (
 from superbrain.core.wire import MAX_WIRE_TEXT_BYTES
 from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.selection.local import (
-    DEFAULT_CANDIDATE_CAP_LESSONS,
     DEFAULT_CONTEXT_BUDGET_TOKENS,
     DEFAULT_RETURN_CAP_LESSONS,
     LESSON_LABEL,
@@ -123,8 +122,6 @@ def _select(
         for lesson in store.tx_active(tx, owner_id):
             if _applies(store, lesson, repo_id):
                 applicable[lesson.lesson_id] = lesson
-                if len(applicable) == DEFAULT_CANDIDATE_CAP_LESSONS:
-                    break
     chosen = select_local(
         skills=(),
         lessons=[_candidate(lesson, rank) for rank, lesson in enumerate(applicable.values(), start=1)],

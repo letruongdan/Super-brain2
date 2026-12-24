@@ -3,8 +3,6 @@
 from superbrain.domain.selection.local import (
     BM25_B,
     BM25_K1,
-    DEFAULT_CANDIDATE_CAP_LESSONS,
-    DEFAULT_CANDIDATE_CAP_SKILLS,
     DEFAULT_CONTEXT_BUDGET_TOKENS,
     DEFAULT_RETURN_CAP_LESSONS,
     DEFAULT_RETURN_CAP_SKILLS,
@@ -18,8 +16,6 @@ from superbrain.domain.selection.local import (
 __all__ = [
     "BM25_B",
     "BM25_K1",
-    "DEFAULT_CANDIDATE_CAP_LESSONS",
-    "DEFAULT_CANDIDATE_CAP_SKILLS",
     "DEFAULT_CONTEXT_BUDGET_TOKENS",
     "DEFAULT_RETURN_CAP_LESSONS",
     "DEFAULT_RETURN_CAP_SKILLS",
