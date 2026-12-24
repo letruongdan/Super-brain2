@@ -579,7 +579,7 @@ def test_a_row_nested_too_deeply_does_not_stop_the_task(trusted_tmp: Path) -> No
     ids=lambda error: getattr(error, "code", type(error).__name__),
 )
 def test_no_failure_to_read_one_lesson_reaches_another_request(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
 ) -> None:
     with _office(trusted_tmp) as office:
         kept, bad = office.active("kept", _numbered(1)), office.active("bad", _numbered(2))
@@ -596,6 +596,7 @@ def test_no_failure_to_read_one_lesson_reaches_another_request(
 
         monkeypatch.setattr(ContentStore, "blob_intact", fails)
         assert office.prepare("xylophone")["lessons"] == []
+        assert "lesson_not_readable" in caplog.text
         assert _ids(office.prepare()["lessons"]) == [kept]
         assert _ids(office.search("hash json")) == [kept]
         again = {item["id"]: item for item in office.prepare(key="sp5-unread-000001")["lessons"]}

@@ -116,3 +116,7 @@ Một Claude mới khác duyệt `099fb7cf`: ba lỗi của lượt 2 đã đón
 | 9 | fixed here: lỗi hệ điều hành trên file |
 | 10 | fixed here: bảy loại lỗi, năm đường, và hai ca của phát hiện 2 |
 | 11 | fixed here: đặc tả 8.12 |
+
+## Lượt duyệt cuối
+
+Một Claude mới khác duyệt `40159861` và **chấp thuận**: không còn lỗi cao hay vừa. Ba điểm thấp: thêm phép kiểm dòng log vào ca có sẵn; sửa câu "kho hỏng thì báo lỗi" ở đặc tả 8.12 cho đúng; ghi vào F53 việc `submit_episode` báo lỗi khi gửi lại đúng câu chữ của một bài có file không mở được (có từ trước). Không đổi `src`.
