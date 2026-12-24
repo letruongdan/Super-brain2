@@ -25,7 +25,7 @@ Khu vực và số lượt: `lesson serving / lens 4`: vẫn ở trên mốc d�
 | 7. Không rõ | holds: loại không có trong bảng vẫn bị từ chối |
 | 8. Dữ liệu gửi đi | holds: chỉ bài học đang hoạt động, đúng nội dung đã ký |
 | 9. Bên ngoài daemon | fixed here: lỗi 2 và 3 là cách `uv` và Codex thật cư xử |
-| 10. Bằng chứng | fixed here: hai test mới đỏ với đúng mã lỗi gặp trên máy trước khi sửa |
+| 10. Bằng chứng | fixed here: test qua dịch vụ nền đỏ với đúng mã lỗi gặp trên máy; test so bảng đỏ vì thiếu dòng của bài học |
 | 11. Tài liệu | fixed here: runbook và ghi chú này |
 
 Giới hạn: phải thử lại với Codex thật trên máy mới biết câu mô tả mới có đổi cách nó chọn chế độ không. Bài học đã ký trước PR 26 vẫn còn `[redacted]` ở tên hàm; muốn có tên hàm thì phải ghi và ký bài mới.
@@ -47,4 +47,16 @@ Kết quả `discover` có thêm trường `next_step` với một câu cố đ�
 
 - **Bất biến:** một câu trả lời thiếu tri thức vì chưa tra thì phải nói là chưa tra. Đã rà: `prepare_task` chế độ làm việc (có tra, nêu mã thiếu theo từng phần), `search_knowledge` (chính là phép tra), `get_health` (không phải lời gọi mở đầu).
 - **Lens:** 3 holds (digest schema đổi, bản cũ và bản mới từ chối nhau); 8 holds (câu cố định, không giá trị nào); 9 fixed here; 10 holds (test làm đúng theo câu đó thì nhận được bài học); các lens khác not applicable, vì đây chỉ là một hằng số trong câu trả lời chỉ đọc.
-- **Giới hạn:** phải thử với Codex thật mới biết nó có làm theo không. Nếu không thì dừng, không sửa câu chữ thêm.
+- **Codex thật, `75f2c2a3`:** đề có câu "chỉ đọc", 2/2 lượt gọi chế độ làm việc ngay từ đầu, nhận bài học và đọc toàn văn (trước đó 0/2). Câu nhắc nằm trong khai báo kết quả của tool nên Codex thấy nó trước khi chọn. Chưa thấy lượt nào gọi `discover` rồi làm theo câu nhắc.
+
+## Vòng review 2 (Codex, ở `75f2c2a3`): REJECT
+
+| Phát hiện | Cách xử lý |
+|---|---|
+| 1. Medium. Máy không tìm thấy `uv` thì khối lệnh vẫn in commit như đã xong | Sửa. Cả khối là một lệnh dừng ở lỗi đầu tiên, và chỉ dòng `DA CAP NHAT` mới báo xong |
+| 2. Low. Câu nhắc nói lời gọi sau sẽ trả bài học, nhưng ngân sách context quá nhỏ thì không | Ghi lại, không sửa. Agent phải tự đặt một ngân sách rất nhỏ mới gặp; với mức mặc định thì bài học có mặt. Khu vực đã chạm mốc dừng |
+| 3. Low. Ghi chú nói quá so với test | Sửa. Phép quét nhận tên có chữ số và cả thư mục con; test gọi đúng như câu nhắc, không kèm `mode`; sửa câu ở lens 10 |
+
+- **Bất biến:** chỉ được báo xong khi mọi bước bắt buộc đã chạy và thành công. Đã rà: các khối lệnh khác trong `install.md` in lỗi của chính lệnh và không có dòng báo xong.
+- **Lens:** 4 fixed here (lỗi của lệnh và lệnh không khởi động được đi cùng một đường); 7 fixed here (không rõ thì không báo xong); 9 fixed here (phải thử trên PowerShell 5.1); 10, 11 fixed here; các lens khác not applicable, vì chỉ đổi hướng dẫn và test.
+- Khu vực `owner setup commands`, phần hướng dẫn cập nhật: lỗi thứ hai của cùng khối lệnh, nên viết lại khối thay vì thêm điều kiện.
