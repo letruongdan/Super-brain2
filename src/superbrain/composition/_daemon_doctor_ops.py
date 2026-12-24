@@ -66,7 +66,10 @@ def prepare_report(
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         if os.path.lexists(checkout_root):
             self._adapters.paths.reject_links(checkout_root)
-    fresh = None if rescan else find_fresh_doctor_run_dto(
+    # A scan that is still running comes first: a stored report is older than it.
+    co_str = str(checkout_root) if checkout_root is not None else None
+    job_id = _m.find_active_doctor_job(self._rt, self._job_store, owner_id=owner_id, checkout_root=co_str)
+    fresh = None if rescan or job_id is not None else find_fresh_doctor_run_dto(
         self._rt, self._adapters, owner_id, self._clock.now(), checkout_root=checkout_root
     )
     if fresh is not None and not (
@@ -82,8 +85,6 @@ def prepare_report(
             checkout_root=checkout_root,
             immediate={**fresh, "reused": True},
         )
-    co_str = str(checkout_root) if checkout_root is not None else None
-    job_id = _m.find_active_doctor_job(self._rt, self._job_store, owner_id=owner_id, checkout_root=co_str)
     if job_id is None:
         job_id = self._enqueue_system_doctor_job(owner_id, "cli", checkout_root=checkout_root)
     self._claim_and_launch_worker()

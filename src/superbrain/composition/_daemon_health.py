@@ -397,7 +397,12 @@ def doctor_run_dto_from_doc(
     out["doctor_run_id"] = doctor_run_id
     out["job_id"] = job_id
     out["status"] = "completed"
-    out["scanned_at"] = doc.get("recorded_at")
+    try:
+        parse_canonical_utc(doc.get("recorded_at"))
+    except BrainError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure") from exc
+    out["scan_finished_at"] = doc["recorded_at"]
+    out["reused"] = False
     return out
 
 
@@ -454,6 +459,8 @@ def find_fresh_doctor_run_dto(
             if doc is None or not verify_doctor_run_fences(rt, doc, owner_id=owner_id):
                 continue
             if not _doc_scope_matches(doc, scope_key) or not isinstance(doc.get("report"), Mapping):
+                continue
+            if doc.get("recorded_at") != meta.get("recorded_at"):  # its age cannot be told
                 continue
             return doctor_run_dto_from_doc(doc, doctor_run_id=run_id, job_id=job_id)
     except sqlite3.Error:

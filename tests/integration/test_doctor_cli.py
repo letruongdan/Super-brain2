@@ -32,11 +32,12 @@ import superbrain.composition.doctor_entry as doctor_entry
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_client_endpoint, read_daemon_config
 from superbrain.adapters.os.tls_material import verify_server_tls_files
-from superbrain.application.doctor import DoctorReport
+from superbrain.application.doctor import DoctorReport, format_doctor_dict_text
 from superbrain.application.owner_loop import OwnerLoop
 from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget, LoopbackTransportError
 from superbrain.cli_api.operator import OPERATOR_PATHS
 from superbrain.composition import daemon_entry
+from superbrain.composition._daemon_health import doctor_run_dto_from_doc
 from superbrain.composition.init_entry import InitReport, InitRequest, init_store
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
@@ -50,7 +51,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.errors import SAFE_WIRE_MESSAGES, ErrorCode
+from superbrain.core.errors import SAFE_WIRE_MESSAGES, BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import (
     TOTAL_REQUEST_BUDGET_NS,
@@ -714,7 +715,7 @@ def test_installed_wheel_doctor_offline_and_online_config_discovery_and_profile(
     for cmd_args in (
         ["doctor", "--config", str(daemon_cfg), "--checkout", str(co_dir), "--json"],
         ["doctor", "--offline", "--config", str(daemon_cfg), "--checkout", str(co_dir), "--json"],
-        ["doctor", "--offline", "--profile", str(cli_profile), "--json"],
+        ["doctor", "--offline", "--rescan", "--profile", str(cli_profile), "--json"],
     ):
         off_json = run_installed_command(inc2_installed_env, "brain", cmd_args, cwd=cwd)
         off_data = _assert_completed_doctor_json(
@@ -1416,6 +1417,34 @@ def test_operator_doctor_report_nonblocking_cutoff_and_cli_wait_ms(
             assert full_data["job_id"] == active_job_id
             assert isinstance(full_data.get("doctor_run_id"), str) and full_data["doctor_run_id"]
             assert full_data.get("status") != "running"
+            assert full_data["reused"] is False
+
+            # A new scan was asked for and is still running: nobody gets the older stored report instead of it.
+            def _cli(*flags: str) -> dict[str, Any]:
+                done = run_installed_command(
+                    inc2_installed_env, "brain", ["doctor", "--profile", str(cli_profile), *flags, "--json"], cwd=cwd
+                )
+                assert (done.returncode, done.stderr) == (0, b""), done
+                return cast(dict[str, Any], json.loads(done.stdout.decode("utf-8"))["data"])
+
+            for broken in ({}, {"recorded_at": None}, {"recorded_at": "yesterday"}):
+                with pytest.raises(BrainError, match="integrity failure"):
+                    doctor_run_dto_from_doc({"report": {}, **broken}, doctor_run_id="r", job_id="j")
+            assert "Scan finished at: unknown (stored report" in format_doctor_dict_text({"reused": True})
+            stored = _cli("--wait-ms", "50")
+            assert (stored["job_id"], stored["reused"]) == (active_job_id, True)
+            probe_entered.clear()
+            allow_probe_finish.clear()
+            with gate_lock:
+                pause_next[0] = True
+            asked = _cli("--rescan", "--wait-ms", "50")
+            assert probe_entered.wait(timeout=BOUND_WAIT_S)
+            assert asked["status"] == "running" and asked["job_id"] != active_job_id
+            joined = [_cli("--wait-ms", "50"), _cli("--rescan", "--wait-ms", "50")]
+            assert [(told["status"], told["job_id"]) for told in joined] == [("running", asked["job_id"])] * 2
+            allow_probe_finish.set()
+            assert loop.wait_doctor_settled(timeout=BOUND_WAIT_S)
+            assert _cli("--wait-ms", "50")["job_id"] == asked["job_id"]
 
             # Reject invalid /v2/operator/doctor/report bodies cleanly.
             for bad_body in (
@@ -1423,6 +1452,7 @@ def test_operator_doctor_report_nonblocking_cutoff_and_cli_wait_ms(
                 {"wait_timeout_ms": 10001},
                 {"wait_timeout_ms": True},
                 {"wait_timeout_ms": "100"},
+                {"rescan": None},
                 {"rescan": 1},
                 {"rescan": "true"},
                 {"owner_id": "dan"},
