@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 9 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 74 | 0 |
+| F. Sản phẩm và quyết định còn mở | 75 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **106** | **21** |
+| **Tổng** | **107** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -117,7 +117,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F1 | Cao | Chọn giấy phép cho dự án và gói skill công khai (O1). Repo chưa có file LICENSE | Trước lần public đầu tiên | đặc tả O1 |
 | [ ] | F2 | Vừa | Kiểm giấy phép của khoảng 70 skill tại máy (O6) | SP5 | đặc tả O6 |
 | [ ] | F3 | Vừa | Đo độ trễ Jev thật và ngưỡng tin cậy (O4) | SP5, nếu bật Jev | đặc tả O4 |
-| [ ] | F4 | Vừa | Đo lại số ứng viên 40/40, số mục trả về 10/10 và ngân sách 4.000 token (O5) | SP5 | đặc tả O5 |
+| [ ] | F4 | Vừa | Số mục trả về 10/10 và ngân sách 4.000 token (O5). Đã đo skill ở SP5 bước 6: bỏ giới hạn 40; ngân sách đủ; quy tắc đã duyệt cho ra 10 gợi ý với câu Việt kèm Anh (đúng mặc định), 20 với câu chỉ có tiếng Anh. Chưa đo bài học vì mới có một bài đã ký. | Đo bài học khi có ít nhất 30 việc đã đánh giá | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
 | [ ] | F5 | Vừa | Nhiều người dùng, nhiều máy: chọn hình thức chia sẻ (O8) | Khi bắt đầu giai đoạn đó | đặc tả O8, Q8, Q19 |
 | [ ] | F6 | Thấp | Index file của checkout (ba cấp L0/L1/L2 cho file): hoãn vô thời hạn | Chủ dự án mở lại | đặc tả mục 10 |
 | [ ] | F7 | Thấp | Báo cáo nhân quả bằng holdout ngẫu nhiên | Khi có nhiều người dùng | đặc tả Q7, 12.2 |
@@ -169,7 +169,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F53 | Vừa | Bài học hỏng, hoặc có file không mở được, không thu hồi được (lệnh thu hồi cần đọc câu chữ), nên khi không còn bản sao lưu có bài đó thì không bài nào được kích hoạt nữa, kể cả khi bài hỏng đã `superseded`. Một dòng sai trong database làm dừng mọi lệnh bài học (chủ dự án chọn ngày 2026-12-24), và lỗi không nêu ID khi cột không phải UTF-8. `doctor` chỉ kiểm câu chữ trên đĩa, không kiểm các cột khác của dòng; `brain lesson list` thì đọc hết. Giá trị sai nhưng vẫn hợp lệ (`state` đổi sang trạng thái khác, `owner_id` hay `lesson_id` khác, mất dòng giữ câu chữ) thì không nơi nào phát hiện được. Một bản ghi thu hồi sai dạng chép từ main store hỏng làm riêng việc xác nhận bài có cùng câu chữ bị từ chối (`revoked_with_text`). `submit_episode` kèm bài học có đúng câu chữ của một bài mà file không mở được thì cả lần gửi báo lỗi. | Khi gặp bài học hỏng thật mà không còn bản sao lưu | [ghi chú](reviews/2026-12-24-sp5-four-fixes-note.md) |
 | [ ] | F54 | Thấp | Khoảng trống có số lớn nhất cho phép (`2**63-1`) được nhận thì con trỏ ghi ra không đọc lại được, dòng đó kẹt. Sự kiện đã vậy từ trước; từ F36 khoảng trống cũng vậy. Chỉ xảy ra khi host tự gửi số (xem F38). Dòng có khoảng trống đã được bản cũ nhận mà hàng đợi trống thì sau nâng cấp vẫn cấp lại số 1 một lần. | Cùng F38 | [ghi chú](reviews/2026-12-24-sp5-four-fixes-note.md) |
 | [ ] | F55 | Thấp | Đánh dấu lại bài học đã thu hồi lúc mở kho: mỗi bản ghi thu hồi mở một transaction, kể cả bài đã xong, nên nếu tiến trình khác khóa kho đúng lúc đó thì mỗi bản ghi chờ tới 5 giây (không bị khóa thì 2.000 bản ghi hết 0,04 giây). `text_key` của main store bị ghi đè bằng giá trị ở policy store, kể cả khi giá trị đó hỏng. | Khi sửa phần này lần tới | [ghi chú](reviews/2026-12-24-sp5-four-fixes-note.md) |
-| [ ] | F56 | Thấp | Khi có hơn 40 bài học áp dụng được, chỉ 40 bài đổi gần nhất được chấm điểm, nên bài cũ mà đúng việc có thể bị bỏ sót. Mỗi lần chọn còn đọc cả các bài không áp dụng được đứng trước đó: 1.600 bài như vậy hết khoảng 0,33 giây trong giao dịch ghi. | Cùng F4, khi kho có hơn 40 bài `active` | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
+| [ ] | F56 | Thấp | Mỗi lần chọn đọc mọi bài học `active` trong giao dịch ghi: 1.600 bài hết khoảng 0,33 giây. Phần bỏ sót bài cũ đã sửa ở SP5 bước 6 (không còn giới hạn 40). | Khi kho có vài trăm bài `active` | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F57 | Thấp | Bài học agent chỉ thấy qua `search_knowledge` không vào lineage của task, giống skill. Agent đọc cả bài bằng `get_artifact` thì có. | Cùng lúc sửa cho skill | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F58 | Thấp | `StoreSourceRestrictions` chưa có cách tra nguồn loại `lesson`, nên coi mọi bài học là bị hạn chế. Chưa có code nào trong `src` dùng lớp này. | Trước khi Jev hoặc bước đưa skill ra ngoài dùng nó | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
 | [ ] | F59 | Vừa | Lượt rà soát skill sau phiên giữ luồng chủ của daemon theo số sự kiện: khoảng 1,5 giây với 100 sự kiện và 3 giây với 200, vì mỗi lần kiểm nguồn mở một kết nối đọc mới. Lượt gọi của agent khác phải chờ. Có từ SP4, không do bài học. | Khi thấy agent bị chờ trên máy thật, hoặc ở SP6 | [ghi chú bước 5](reviews/2026-12-24-sp5-step5-lesson-serving-note.md) |
@@ -203,8 +203,11 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F87 | Thấp | Chưa thấy trong thực tế: Codex tự gọi công cụ của brain khi chạy `codex exec` (cần người bấm duyệt), và dòng log `capture_drain` khi một sự kiện thật bị từ chối. | Khi gặp trên máy thật | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
 | [x] | F88 | Vừa | `brain doctor` lúc daemon chạy dùng lại báo cáo đã lưu tới 15 phút mà không nói, nên chạy lại sau khi sửa lỗi vẫn thấy kết quả cũ. | Sửa 2026-12-24: in giờ quét, ghi rõ khi dùng lại, thêm `--rescan` | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
 | [ ] | F89 | Thấp | Lý do `privacy_rejected` gộp nhiều nguyên nhân (bí mật, mã phiên, quá lớn), dễ tưởng có bí mật bị lộ. Khoảng trống đã xem rồi vẫn làm doctor cảnh báo mãi, chưa có lệnh đánh dấu đã xem. | Lần sửa khoảng trống kế tiếp | [ghi chú chuyển sự kiện](reviews/2026-12-24-sp5-capture-delivery-note.md) |
-| [ ] | F90 | Cao | Bộ chọn chỉ giữ 40 skill mới tạo nhất rồi mới chấm điểm (`_prefilter_skills`), nên khi có hơn 40 skill thì skill cũ hơn không bao giờ được gợi ý, dù khớp đúng câu hỏi. Đo thử với 70 skill: skill đúng ở vị trí 41 và 60 không ra. Bài học cũng bị giới hạn 40 trước khi chấm. | Đo ở SP5 bước 6, sửa trước bước 7 | đặc tả O5 |
-| [ ] | F91 | Vừa | Câu hỏi thuần tiếng Việt không khớp skill mô tả bằng tiếng Anh, vì bộ chọn chỉ so chữ. | Đo ở SP5 bước 6 | đặc tả mục 9 |
+| [x] | F90 | Cao | Bộ chọn chỉ giữ 40 skill mới tạo nhất rồi mới chấm điểm, nên skill cũ hơn không bao giờ được gợi ý. Đo với 159 skill: mất skill đúng ở tới 25/30 yêu cầu. Bài học cũng vậy. | Sửa 2026-12-24: chấm mọi mục hợp lệ | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
+| [x] | F91 | Vừa | Câu hỏi thuần tiếng Việt không khớp skill mô tả bằng tiếng Anh, vì bộ chọn chỉ so chữ. | Sửa 2026-12-24: công cụ nhắc agent ghi thêm bằng tiếng Anh; agent không làm theo thì vẫn sót | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
+| [ ] | F92 | Thấp | Tên có gạch nối (131 trong 159 skill thật) bị coi là một từ, nên hỏi từng từ trong tên thì không khớp. Thử tách trên một thứ tự: tiếng Anh từ 18 lên 20 trên 30, nhưng hai yêu cầu tụt hạng. | Lần sửa bộ chọn kế tiếp | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
+| [ ] | F93 | Thấp | Việc không có skill phù hợp vẫn nhận gợi ý (10 trong 10 ca), vì chỉ cần trùng một từ. Agent phải tự xét. | Khi có số liệu dùng thật | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
+| [ ] | F94 | Thấp | Phép so giờ lưu trong `find_fresh_doctor_run_dto` không có test riêng; hai đường đọc báo cáo doctor khác không có phép so này; hàm in báo cáo gặp giờ rỗng thì in dòng trống (daemon không trả giá trị đó). Khu vực đã ở lượt 2. | Lần sửa doctor kế tiếp | [ghi chú](reviews/2026-12-24-sp5-doctor-advice-and-rescan-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

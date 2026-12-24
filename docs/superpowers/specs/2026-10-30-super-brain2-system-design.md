@@ -999,7 +999,8 @@ Skill chỉ được phân phối qua MCP (Q25).
 2. **Lọc tại máy, mục tiêu dưới 50 ms:**
    - Loại cứng: không tương thích khả năng, không `active`, đang quarantine, ngoài phạm vi mà repo được đọc. Với nhóm skill mà repo đã ghim, chỉ giữ đúng ref đã ghim (mục 8.8).
    - Chấm điểm: BM25 trên L0, khớp nhãn, lợi ích đã đo, độ mới, hồ sơ sử dụng.
-   - Mặc định tối đa 40 skill, 40 bài học, 20 file. Phần file đang hoãn (mục 10).
+   - Mọi skill và bài học hợp lệ đều được chấm điểm, không cắt trước theo độ mới (đổi ngày 2026-12-24 sau phép đo SP5 bước 6: giữ 40 mục mới nhất làm mất skill đúng ở tới 25/30 yêu cầu khi kho có 159 skill). Phần file, tối đa 20, đang hoãn (mục 10).
+   - Bộ chọn chỉ so chữ, nên `prepare_task` và `search_knowledge` nhắc agent ghi lại nội dung bằng tiếng Anh khi câu gốc không phải tiếng Anh.
    - **Tách hai tập:**
      - *được đưa tại máy*: mọi ứng viên còn lại;
      - *được gửi cho Jev*: tập con mà policy `provider_egress` hiện hành của toàn bộ lineage cho phép (mục 14.2).
@@ -1648,7 +1649,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 | O2 | Codex app desktop: hook, vị trí transcript, cơ chế quyền cho lớp 2 | Bước khảo sát trong SP2 |
 | O3 | Antigravity `agy` 1.4.8 và OpenCode 2.2.0: hook/plugin, định dạng transcript, cơ chế quyền | Bước khảo sát trong SP7 |
 | O4 | Độ trễ Jev thực tế trên mạng của chủ dự án; ngưỡng confidence | Canary trong SP5, nếu bật Jev |
-| O5 | Số lượng ứng viên lọc (40/40/20), số mục trả về khi Jev tắt (10/10) và ngân sách 4.000 token | Đo trong SP3 và SP5 |
+| O5 | Số lượng ứng viên lọc (skill và bài học: không giới hạn từ 2026-12-24; file: 20), số mục trả về khi Jev tắt (10/10) và ngân sách 4.000 token | Đo trong SP3 và SP5 bước 6 |
 | O6 | License của từng skill trong ~70 skill local | Bước nhập trong SP5 |
 | O7 | Tự khởi động daemon lúc đăng nhập trên từng OS (mặc định: chạy khi cần) | Plan của SP1 |
 | O8 | Hình thức chia sẻ nhiều người dùng: máy chủ chung, đồng bộ, hay chỉ chia sẻ gói skill/bài học. Rev 17 mới chốt một hình thức: gói skill công khai (mục 8.7) | Khi bắt đầu giai đoạn nhiều người dùng |
