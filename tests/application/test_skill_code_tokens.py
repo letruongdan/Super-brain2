@@ -138,6 +138,8 @@ def test_only_the_scan_of_stored_data_uses_the_skill_rule(tmp_path: Path) -> Non
     for detail, own, other in (
         ("oldest_pending_at=1798113297 errors=0", 0, 1), (finding, 0, 1), ("password=hunter2-canary-value", 1, 1),
         (f"cannot read {secret}", 1, 1),
+        # only the filter's own rules know this one: it keeps them running on doctor's reports
+        ("cannot open postgres://svc:hunter2-canary-value@localhost/app", 1, 1),
     ):
         report = canonical_json({"checks": [{"detail": detail}]})
         blob.write_bytes(report)

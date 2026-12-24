@@ -290,7 +290,7 @@ def probe_identity_and_jev(
 def own_report_digests(db: sqlite3.Connection | None, errors: list[str]) -> frozenset[str]:
     """The reports doctor stored, by the ledger, which only the daemon writes; none when it cannot be read."""
     try:
-        if db is None or not table_exists(db, "ledger"):
+        if db is None:
             return frozenset()
         return frozenset(str(digest) for (digest,) in db.execute(
             "SELECT json_extract(CAST(meta AS TEXT), '$.report_digest') FROM ledger WHERE kind = 'doctor.run'"))

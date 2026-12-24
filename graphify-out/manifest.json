@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798117915.344994,
-    "seen": 1798120691.5590441,
-    "ast_hash": "93f67845f5f0843bd48453a74031d342",
+    "mtime": 1798120693.2423422,
+    "seen": 1798121707.2796807,
+    "ast_hash": "55a89a21f48228b41b62f79b8e1e92cf",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -1440,9 +1440,9 @@
     "semantic_hash": ""
   },
   "src/superbrain/storage/_doctor_probes.py": {
-    "mtime": 1798120477.8033097,
-    "seen": 1798120691.5594962,
-    "ast_hash": "854f982fbfaa9aae8dd33ec4b681742f",
+    "mtime": 1798121584.4274585,
+    "seen": 1798121707.2801323,
+    "ast_hash": "0c1befc728867d5e259cb76c4bb824b0",
     "semantic_hash": ""
   },
   "src/superbrain/storage/_doctor_reader.py": {
@@ -3018,9 +3018,9 @@
     "semantic_hash": ""
   },
   "tests/storage/test_doctor_snapshot.py": {
-    "mtime": 1798120455.6711807,
-    "seen": 1798120691.5598893,
-    "ast_hash": "410f278811d5e024074d67b34ed283dc",
+    "mtime": 1798121637.7499692,
+    "seen": 1798121707.2805336,
+    "ast_hash": "bb19b6092dfc394648af4a149cc1c0af",
     "semantic_hash": ""
   },
   "tests/storage/test_dual_store_session_binding.py": {
@@ -4032,9 +4032,9 @@
     "semantic_hash": ""
   },
   "docs/runbooks/doctor.md": {
-    "mtime": 1798120509.7401385,
-    "seen": 1798120691.5603316,
-    "ast_hash": "76d7e872cf468f5366ebce0b4ee8752b",
+    "mtime": 1798121637.751093,
+    "seen": 1798121707.2809856,
+    "ast_hash": "21d6bbfdd1cd7d2edd926c2f4dcda080",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-10-30-sp1-increment1-storage-foundation.md": {
@@ -5100,9 +5100,9 @@
     "semantic_hash": ""
   },
   "tests/application/test_skill_code_tokens.py": {
-    "mtime": 1798120455.6701949,
-    "seen": 1798120691.5596638,
-    "ast_hash": "daf7f19a35bae41f6fe4fb16b30542e3",
+    "mtime": 1798121584.4276562,
+    "seen": 1798121707.28029,
+    "ast_hash": "55243023213b61cd934fb22bdd8043b6",
     "semantic_hash": ""
   },
   "tests/core/test_json_nesting_depth.py": {
@@ -6108,9 +6108,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-doctor-own-reports-note.md": {
-    "mtime": 1798120509.7175963,
-    "seen": 1798120691.560323,
-    "ast_hash": "a5589c79a9f61c43114549162aaaa6c0",
+    "mtime": 1798121637.7505953,
+    "seen": 1798121707.2809727,
+    "ast_hash": "7bd1e9b0b81d675f3cbcaf6ffb0799f6",
     "semantic_hash": ""
   }
 }

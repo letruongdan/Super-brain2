@@ -41,7 +41,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 
 ### Mẫu output đã lọc (`brain doctor --config <ABS> --json`)
 
-Mọi chuỗi trong report (`detail`, `remediation`, `layer2_harnesses`, `permission_problems`…) đều đi qua bộ lọc privacy trước khi xuất ra CLI/operator (`DoctorReport.to_dict()`):
+Report chỉ gồm tên check, trạng thái, số đếm, mã băm, đường dẫn và loại lỗi; lời của ngoại lệ không được ghi. Phần kiểm công cụ (Layer 2, hook) lấy chữ từ file cấu hình nên đi qua bộ lọc privacy trước khi vào report:
 
 ```json
 {

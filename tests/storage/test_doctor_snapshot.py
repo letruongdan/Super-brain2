@@ -42,6 +42,8 @@ from superbrain.core._kernel_approval import ApprovalChannel, SignerEnrollment
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
+from superbrain.core.kernel import KernelRecord
+from superbrain.ports.kernel import KernelTx
 from superbrain.ports.os import (
     DurabilityReport,
     FsInfo,
@@ -52,6 +54,7 @@ from superbrain.ports.os import (
     OsAdapters,
 )
 from superbrain.ports.policy import IntentKind
+from superbrain.storage._doctor_probes import own_report_digests
 from superbrain.storage._doctor_reader import StorageDoctorReader, read_doctor_snapshot
 from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
@@ -60,7 +63,7 @@ from superbrain.storage.layout import DataRoot
 from superbrain.storage.writer import acquire_writer
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
-from tests.support.inc2_fixture import reopen_kernel_job_runtime
+from tests.support.inc2_fixture import kernel_job_service, reopen_kernel_job_runtime
 from tests.support.inc2_transport import FakeMonotonicClock
 
 OWNER = "dan"
@@ -681,6 +684,39 @@ def test_doctor_privacy_canary_channels_and_rescan_no_secret_leak(trusted_tmp: P
     assert {r.channel for r in canaries} == ALL_7_CANARY_CHANNELS
     assert all(r.passed is True for r in canaries)
     assert digest_tree(clean_root) == tree_before
+
+    # Only the reports the ledger names are spared the search for random text, not what lies beside them.
+    report, same_text_elsewhere = b"oldest_pending_at=1798113297 errors=0", b"oldest_pending_at=1798113298 errors=0"
+    rt = reopen_kernel_job_runtime(clean_root, clean_rep.store_id, clean_os)
+    try:
+        _service, jobs = kernel_job_service(rt, clock)
+        jobs.stage_blob(report)
+        run_id = new_id()
+        meta: dict[str, Any] = {
+            "doctor_run_id": run_id, "owner_id": new_id(), "job_id": new_id(), "trigger": "get_health",
+            "report_digest": digest_bytes(report), "overall_status": "pass",
+            "recorded_at": "2026-11-21T12:00:00.000000Z",
+        }
+
+        def _commit(tx: KernelTx) -> None:
+            tx.hold_blob(report, holder_id=run_id)
+            tx.append_record(KernelRecord("doctor.run", meta, actor="system:doctor", refs=(digest_bytes(report),)))
+
+        jobs.transact(_commit)
+        own = read_doctor_snapshot(clean_root, clean_os, privacy_scanner=scanner).privacy_rescan
+        rt.store.store_content(same_text_elsewhere, "event", new_id(), RetentionClass.DURABLE, None)
+    finally:
+        rt.close()
+    assert own is not None and own.findings == () and own.scanned_items >= 1
+    beside = read_doctor_snapshot(clean_root, clean_os, privacy_scanner=scanner).privacy_rescan
+    assert beside is not None and [f.digest for f in beside.findings] == [digest_bytes(same_text_elsewhere)]
+    # A ledger that cannot be read spares nothing, and says so.
+    for damage in ("UPDATE ledger SET meta = CAST('{' AS BLOB) WHERE kind = 'doctor.run'", "DROP TABLE ledger"):
+        with contextlib.closing(sqlite3.connect(DataRoot.at(clean_root).store_db)) as db:
+            db.execute(damage)
+            errors: list[str] = []
+            assert own_report_digests(db, errors) == frozenset()
+        assert len(errors) == 1 and "doctor report list error" in errors[0], damage
 
     # Direct scan_bytes checks including binary non-UTF8 prefix & clean binary.
     assert scanner.scan_bytes(b"\x00\x01\xff\xfe benign binary payload") == ()
