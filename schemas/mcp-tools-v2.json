@@ -1463,6 +1463,10 @@
       "additionalProperties": false,
       "required": ["workspace_id", "checkout_id", "continuity", "degraded_codes"],
       "properties": {
+        "next_step": {
+          "type": "string",
+          "const": "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with description and idempotency_key in place of mode: that call returns them."
+        },
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "checkout_id": {"$ref": "#/$defs/OpaqueId"},
         "continuity": {

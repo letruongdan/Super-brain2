@@ -7,11 +7,10 @@ from __future__ import annotations
 
 import ast
 import datetime as dt
-import inspect
 import json
+import re
 import sqlite3
 import sys
-import textwrap
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -380,6 +379,22 @@ def test_reading_a_lesson_leaves_a_receipt_the_agent_can_acknowledge(trusted_tmp
         assert office.rows("SELECT served_receipt_id FROM artifact_read_ack") == [(receipt,)]
 
 
+def test_looking_for_open_work_says_how_to_get_the_lessons(trusted_tmp: Path) -> None:
+    """Codex starts read-only work with this call, which looks up no lessons, and went on without any (2026-12-24)."""
+    with _office(trusted_tmp) as office:
+        office.active("a", LESSON)
+        with office.codex():
+            found = office.call(
+                "prepare_task",
+                {"mode": "discover", "workspace_id": office.scope.repo_id, "checkout_id": office.scope.checkout_id},
+            )["data"]
+            assert found["next_step"].startswith("No lessons or skills were looked up.")
+            assert "description and idempotency_key" in found["next_step"]
+            schema = {"$ref": "#/$defs/PrepareTaskDiscoverResult", "$defs": _SCHEMA["$defs"]}
+            jsonschema.Draft202012Validator(schema).validate(found)
+            assert _ids(office.prepare()["lessons"])  # what the sentence says to do
+
+
 def test_the_running_daemon_serves_the_whole_lesson(trusted_tmp: Path) -> None:
     """The other tests call the domain directly; an agent goes through the daemon, which picks who renders a result."""
     with _office(trusted_tmp) as office:
@@ -412,14 +427,11 @@ def test_the_running_daemon_serves_the_whole_lesson(trusted_tmp: Path) -> None:
 
 
 def test_the_daemon_knows_who_renders_every_kind_of_result() -> None:
-    source = textwrap.dedent(inspect.getsource(handoff_service.HandoffKernelDomain.render_stored))
-    compared = [
-        node.comparators[0] for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "kind"
-    ]
+    """Whatever a stored result is called in the domain, however it is compared there, the daemon has a row for it."""
+    sources = [path.read_text(encoding="utf-8") for path in Path(handoff_service.__file__).parent.glob("*.py")]
     kinds = {
-        str(one.value) if isinstance(one, ast.Constant) else getattr(handoff_service, ast.unparse(one))
-        for one in compared
+        str(node.value) for source in sources for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and re.fullmatch(r"[a-z_]+_result", str(node.value))
     }
     assert len(kinds) >= 8
     assert kinds - set(_STORED_REF_TOOL) == set()

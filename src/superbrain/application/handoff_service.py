@@ -51,6 +51,10 @@ from superbrain.ports.kernel import KernelPolicyPort, KernelSendAttemptPort
 from superbrain.ports.lesson_store import LessonStorePort
 
 _DEFAULT_BUDGET_TOKENS = 4000
+_AFTER_DISCOVER = (
+    "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with "
+    "description and idempotency_key in place of mode: that call returns them."
+)
 _UNAVAILABLE_SECTION_CODES: tuple[str, ...] = (
     "skills_unavailable",
     "lessons_unavailable",
@@ -284,6 +288,7 @@ class HandoffKernelDomain(KernelToolDomain):
             "checkout_id": binding.checkout_id,
             "continuity": list(selected[:3]),
             "degraded_codes": degraded,
+            "next_step": _AFTER_DISCOVER,
         }
 
     def prepare_mutation(self, call: Call, ctx: CallContext, *, now: datetime) -> PreparedEffect:

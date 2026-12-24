@@ -10,7 +10,7 @@ Ngày 2026-12-24, sau khi cập nhật bản cài lên `8222e753`, Codex thật 
 
 Khu vực và số lượt: `lesson serving / lens 4`: vẫn ở trên mốc dừng, chủ dự án đã chọn sửa. `tool contract shown to agents / lens 9`: round 2, chỉ đổi câu chữ. Không thêm cơ chế, cờ hay trạng thái nào.
 
-- **Bất biến 1:** mọi loại kết quả mà kho ghi được thì dịch vụ nền phải dựng lại được câu trả lời. Đã rà: cả 8 loại domain xử lý (một test đọc mã nguồn so với bảng, nên loại mới mà quên bảng sẽ làm test đỏ); `describe_artifact_send` dùng cùng bảng, nên biên nhận đọc bài học cũng hỏng và nay được ghi; ba loại của kiểm tra sâu đi đường riêng, không đổi.
+- **Bất biến 1:** mọi loại kết quả mà kho ghi được thì dịch vụ nền phải dựng lại được câu trả lời. Đã rà: cả 8 loại domain xử lý (một test so bảng với mọi tên dạng `…_result` có trong tầng application, dù code so sánh nó theo cách nào; tên đặt kiểu khác thì test không thấy); `describe_artifact_send` dùng cùng bảng, nên biên nhận đọc bài học cũng hỏng và nay được ghi; ba loại của kiểm tra sâu đi đường riêng, không đổi.
 - **Bất biến 2:** làm đúng hướng dẫn thì phải được đúng code mới. Đã rà: lệnh cài lần đầu (đúng, vì chưa có gói cũ).
 - **Bất biến 3:** agent phải biết lời gọi nào không trả tri thức trước khi chọn nó. Đã rà: `search_knowledge` và `get_artifact` (không có chế độ như vậy).
 
@@ -29,3 +29,22 @@ Khu vực và số lượt: `lesson serving / lens 4`: vẫn ở trên mốc d�
 | 11. Tài liệu | fixed here: runbook và ghi chú này |
 
 Giới hạn: phải thử lại với Codex thật trên máy mới biết câu mô tả mới có đổi cách nó chọn chế độ không. Bài học đã ký trước PR 26 vẫn còn `[redacted]` ở tên hàm; muốn có tên hàm thì phải ghi và ký bài mới.
+
+## Vòng review 1 (Codex, ở `f1d400c3`): REJECT, đã sửa
+
+| Phát hiện | Cách xử lý |
+|---|---|
+| 1. Test so bảng chỉ thấy cách viết `if kind == …` | Sửa. Test nay quét mọi tên loại kết quả trong tầng application, đã thử bỏ dòng của bài học thì test đỏ |
+| 2. Khối lệnh cập nhật chạy tiếp khi `git pull` hỏng, nên cài lại code cũ | Sửa. Mỗi lệnh chỉ chạy khi lệnh trước thành công; dùng `git fetch` và `checkout --detach` nên chạy được cả khi không ở trên nhánh nào; dòng cuối in commit, hoặc `CHUA CAP NHAT` |
+
+Khu vực `lesson serving`: chỉ sửa test. `owner setup commands`: chỉ sửa hướng dẫn, không đổi lệnh nào.
+
+## Codex vẫn chọn `discover` khi việc chỉ là đọc
+
+Codex thật đọc trọn câu mô tả mới rồi vẫn gọi `discover`, 2/2 lượt có câu "chỉ đọc"; bỏ câu đó thì 2/2 lượt nhận bài học. Khu vực `tool contract shown to agents / lens 9`: round 3 (area total: 3), chạm mốc dừng. Chủ dự án được hỏi và chọn: "Nhắc ngay trong kết quả tìm sổ".
+
+Kết quả `discover` có thêm trường `next_step` với một câu cố định: chưa tra bài học hay skill, và lời gọi tiếp theo để lấy chúng. Không đổi việc ghi, không đổi số liệu: `discover` vẫn chỉ đọc và không tạo task.
+
+- **Bất biến:** một câu trả lời thiếu tri thức vì chưa tra thì phải nói là chưa tra. Đã rà: `prepare_task` chế độ làm việc (có tra, nêu mã thiếu theo từng phần), `search_knowledge` (chính là phép tra), `get_health` (không phải lời gọi mở đầu).
+- **Lens:** 3 holds (digest schema đổi, bản cũ và bản mới từ chối nhau); 8 holds (câu cố định, không giá trị nào); 9 fixed here; 10 holds (test làm đúng theo câu đó thì nhận được bài học); các lens khác not applicable, vì đây chỉ là một hằng số trong câu trả lời chỉ đọc.
+- **Giới hạn:** phải thử với Codex thật mới biết nó có làm theo không. Nếu không thì dừng, không sửa câu chữ thêm.

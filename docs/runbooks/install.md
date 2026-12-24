@@ -124,10 +124,14 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 Dừng `serve` bằng Ctrl+C và đóng cả hai công cụ, rồi chạy:
 
 ```powershell
-cd <thư mục mã nguồn Super-brain2>
-git pull
-uv sync --locked --no-dev --no-editable --python 3.14 --reinstall-package super-brain2
+$src = "<thư mục mã nguồn Super-brain2>"
+git -C $src fetch origin main
+if ($LASTEXITCODE -eq 0) { git -C $src checkout --detach origin/main }
+if ($LASTEXITCODE -eq 0) { uv sync --project $src --locked --no-dev --no-editable --python 3.14 --reinstall-package super-brain2 }
+if ($LASTEXITCODE -eq 0) { git -C $src log -1 --oneline } else { "CHUA CAP NHAT: doc loi o tren, dung mo lai serve" }
 ```
+
+Dòng cuối phải là commit mới nhất của `main`. Thấy `CHUA CAP NHAT` thì bản cài chưa đổi hoặc chưa xong: sửa lỗi in ở trên rồi chạy lại cả khối.
 
 Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
 
