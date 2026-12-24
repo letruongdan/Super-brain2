@@ -23,7 +23,7 @@ from superbrain.core.jsonvalue import JsonValue
 ARTIFACT_LEVEL_UNKNOWN = "unknown"
 _VALID_ARTIFACT_LEVELS: frozenset[str] = frozenset({"L0", "L1", "L2"})
 _VALID_STORED_ARTIFACT_LEVELS: frozenset[str] = _VALID_ARTIFACT_LEVELS | {ARTIFACT_LEVEL_UNKNOWN}
-_VALID_ARTIFACT_KINDS: frozenset[str] = frozenset({"handoff", "skill"})
+_VALID_ARTIFACT_KINDS: frozenset[str] = frozenset({"handoff", "skill", "lesson"})
 _VALID_SKILL_READ_MODES: frozenset[str] = frozenset({"delivery", "explicit"})
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from superbrain.application import handoff_service as _m
+from superbrain.application._lessons_delivery import render_offered
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -208,6 +209,7 @@ def _render_delivery(
             for code in extra_fn(delivery_id, owner_id=principal.owner_id, repo_id=rec.repo_id):
                 if code not in degraded_codes:
                     degraded_codes.append(code)
+    lesson_items = [] if self._lessons is None else render_offered(self._lessons, delivery_id)
     if continuity_items:
         effective_budget = (
             rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
@@ -243,7 +245,7 @@ def _render_delivery(
         "assignment_id": rec.assignment_id,
         "handoff_live": hdr.handoff_live.to_dict(),
         "skills": skill_items,
-        "lessons": [],
+        "lessons": lesson_items,
         "continuity": continuity_items,
         "context": [],
         "finishing_gates": [],

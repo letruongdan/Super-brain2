@@ -2456,7 +2456,6 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
         "finishing_gates_unavailable",
     ]
     work_unavailable_codes = [
-        "lessons_unavailable",
         "context_unavailable",
         "finishing_gates_unavailable",
     ]

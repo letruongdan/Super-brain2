@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 
 from superbrain.application import handoff_service as _m
+from superbrain.application._lessons_delivery import offer_lessons, prepare_get_lesson
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
 from superbrain.application.lessons import prepare_lesson
 from superbrain.application.lineage import admit_source_snapshot, record_task_lineage, resolve_binding
@@ -446,6 +447,9 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             base_codes.append("skill_pin_lost")
         if skill_nom.dr_blocked and "skill_revocation_history_unknown" not in base_codes:
             base_codes.append("skill_revocation_history_unknown")
+        skill_budget_tokens -= utf8_byte_v1_tokens(sum(len(canonical_json(item)) for item in skill_nom.wire_items))
+    if self._lessons is not None:
+        base_codes = [c for c in base_codes if c != "lessons_unavailable"]
     degraded_codes = tuple(base_codes)
     delivery_id = new_id()
     blobs = (goal_bytes,) if goal_bytes is not None else ()
@@ -488,6 +492,12 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
                 query_text=(filtered_desc if flags.manual_submission else ""),
                 selected_revisions=skill_nom.selected_revisions,
                 now=now,
+            )
+        if self._lessons is not None:
+            offer_lessons(
+                self._lessons, tx, delivery_id=delivery_id, task_id=task_id, principal=ctx.principal,
+                repo_id=binding.repo_id, checkout_id=binding.checkout_id, query=filtered_desc,
+                budget_tokens=max(0, skill_budget_tokens), now=now,
             )
         return StoredResult(
             result_id=delivery_id,
@@ -541,6 +551,11 @@ def _prepare_get_artifact(
     scope = Scope(hdr.repo_id, hdr.checkout_id)
     if not self._policy.allows(ctx.principal, scope, action="get_artifact"):
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
+    if args.get("kind") == "lesson":
+        return prepare_get_lesson(
+            self._lessons, task_id=task_id, lesson_id=artifact_id, revision=revision, revision_epoch=req_epoch,
+            level=level, principal=ctx.principal, scope=scope, now=now,
+        )
     if hdr.artifact_id != artifact_id:
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
     resolved_epoch = self._handoffs.resolve_artifact_revision_epoch(

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime
@@ -17,6 +17,7 @@ from typing import Any
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.handoff import ArtifactGetRecord
 from superbrain.ports.lesson_store import (
     CapturedStretch,
     LessonDecisionStorePort,
@@ -40,6 +41,7 @@ from superbrain.ports.lessons import (
     OwnerApproval,
     invalid_lesson,
 )
+from superbrain.storage._handoff_mutations import insert_artifact_get
 from superbrain.storage._lesson_work import captured_work
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import txn_of
@@ -52,6 +54,7 @@ from superbrain.storage.store import Store
 
 _HOLDER_KIND = "lesson"
 _FINISHED_REVOCATION = "revoked_in_policy_store"
+_OS_FAMILIES = {"win32": OsFamily.WINDOWS, "darwin": OsFamily.MACOS, "linux": OsFamily.LINUX}
 _COLUMNS = (
     "lesson_id, owner_id, kind, state, revision_epoch, revision, digest, duplicate_key, body_digest,"
     " evidence_json, merged_from_json, replaced_by_json"
@@ -145,10 +148,51 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         return read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
 
     def read(self, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        """The lesson, or ``None`` when this owner has none by that ID or its text was erased or quarantined."""
         with self._store.transaction() as txn:
-            found = self._select(txn, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+            return self.tx_read(txn, lesson_id, owner_id=owner_id)
+
+    def tx_read(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        found = self._select(txn_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
         return None if found is None else found.lesson
+
+    @property
+    def os_family(self) -> OsFamily | None:
+        return _OS_FAMILIES.get(self._store._os.traits.platform)
+
+    def serving_blocked(self) -> bool:
+        return self._policy.is_skill_serving_blocked_by_dr_lock(self.current_restore_epoch())
+
+    def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
+        txn = txn_of(tx)
+        rows = self._rows(
+            txn, "owner_id = ? AND state = ?", (owner_id, LessonState.ACTIVE.value), order="updated_at DESC, lesson_id"
+        )
+        for row in rows:
+            try:
+                lesson = self._decode(txn, row).lesson
+            except BrainError as exc:
+                if exc.code is not ErrorCode.INTEGRITY_FAILURE:
+                    raise
+                log_failure("lesson_not_readable")
+                continue
+            if lesson is not None and lesson.state is LessonState.ACTIVE:
+                yield lesson
+
+    def tx_task_repo(self, tx: object, task_id: str) -> str | None:
+        row = txn_of(tx).db.execute("SELECT repo_id FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def tx_record_handout(self, tx: object, record: ArtifactGetRecord, *, now: datetime) -> None:
+        insert_artifact_get(txn_of(tx).db, record, utc_timestamp(now))
+
+    def handouts(self, delivery_id: str) -> tuple[ArtifactGetRecord, ...]:
+        with self._store.transaction() as txn:
+            rows = txn.db.execute(
+                "SELECT result_id, task_id, artifact_id, revision_epoch, revision, level, owner_id, repo_id,"
+                " checkout_id, principal_id FROM artifact_get_results WHERE result_id GLOB ? ORDER BY rowid",
+                (f"{delivery_id}.*",),
+            ).fetchall()
+        return tuple(ArtifactGetRecord(*row) for row in rows)
 
     def transaction(self) -> AbstractContextManager[Txn]:
         return self._store.transaction()
@@ -290,10 +334,12 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         return next((self._decode(txn, row) for row in self._rows(txn, where, params, limit=1)), None)
 
     @staticmethod
-    def _rows(txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1) -> list[tuple[Any, ...]]:
+    def _rows(
+        txn: Txn, where: str, params: tuple[object, ...], *, limit: int = -1, order: str = "created_at, lesson_id"
+    ) -> list[tuple[Any, ...]]:
         try:
             return txn.db.execute(
-                f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY created_at, lesson_id LIMIT ?",
+                f"SELECT {_COLUMNS} FROM lessons WHERE {where} ORDER BY {order} LIMIT ?",
                 (*params, limit),
             ).fetchall()
         except sqlite3.Error as exc:
