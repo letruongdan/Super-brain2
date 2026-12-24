@@ -19,12 +19,12 @@ Sau khi cập nhật bản cài lên PR 28, `brain doctor` báo FAIL `privacy_le
 | 5. Tranh chấp | holds: một báo cáo vừa được ghi mà chưa có trong ảnh sổ cái thì bị quét theo luật chặt như trước |
 | 6. Quyền | holds: nhận dạng bằng mã băm trong sổ cái, không bằng nội dung tự khai |
 | 7. Không rõ | fixed here (agy): sổ cái hỏng hoặc mất bảng đều ghi lỗi vào báo cáo và quét chặt như trước; bản đầu bỏ qua im lặng khi mất bảng |
-| 8. Dữ liệu gửi đi | giới hạn, ghi lại: trong báo cáo doctor, chuỗi ngẫu nhiên không tên và các dạng `token=…`, `key=…`, `dbPassword=…`, `password is …`, `mật khẩu: …` không còn bị phát hiện, vì trước đây chỉ phép tìm chuỗi ngẫu nhiên bắt chúng. Báo cáo chỉ gồm tên check, số đếm, mã băm, đường dẫn và loại lỗi; lời của ngoại lệ không bao giờ được ghi (`describe_exception`) |
+| 8. Dữ liệu gửi đi | giới hạn, ghi lại: trong báo cáo doctor, chuỗi ngẫu nhiên không tên và các dạng `token=…`, `key=…`, `dbPassword=…`, `password is …`, `mật khẩu: …` không còn bị phát hiện, vì trước đây chỉ phép tìm chuỗi ngẫu nhiên bắt chúng. Báo cáo gồm tên check, số đếm, mã băm, đường dẫn và mô tả lỗi. Phần lớn lỗi chỉ ghi loại (`describe_exception`), nhưng sáu chỗ có từ trước ghi cả lời của ngoại lệ: `doctor_probes_sp2_store.py` dòng 184, 237, 313, 452, 498 và `_doctor_probes.py` dòng 426 (F72). Ca đã thử chỉ lộ đường dẫn file |
 | 9. Bên ngoài daemon | not applicable |
 | 10. Bằng chứng | fixed here: test đầu cuối (hàng đợi chờ lâu, chạy doctor nhiều lần) đỏ trước khi sửa; test nhỏ giữ cả hai chiều: báo cáo sạch không bị nghi, báo cáo có bí mật vẫn bị. Sau lượt agy, thêm ca dữ liệu nằm cạnh báo cáo vẫn bị nghi, ca `postgres://`, ca sổ cái hỏng; ba bản mã cố ý làm sai (miễn cho mọi file, bỏ hết luật, im lặng khi hỏng) đều bị test bắt |
 | 11. Tài liệu | fixed here: runbook doctor |
 
-Khu vực và số lượt: `doctor privacy rescan / lens 7`: round 1 (area total: 1); `doctor privacy rescan / lens 10`: round 1 (area total: 2), sau lượt agy tại `be62d6d9`.
+Khu vực và số lượt: `doctor privacy rescan / lens 7`: round 2; `lens 10`: round 1 (area total: 2), sau lượt agy tại `be62d6d9`. Lượt agy thứ hai chạm ngưỡng dừng: không sửa mã hay test thêm, chỉ sửa câu sai và ghi giới hạn, chờ chủ dự án quyết định.
 
 ## Lượt duyệt của agy tại `be62d6d9` (REJECT: 2 Medium, 3 Low)
 
@@ -39,3 +39,16 @@ agy không tìm thấy cách nào để agent, hook hay người dùng đưa d�
 | 5. Low: mất bảng sổ cái thì im lặng | không đọc được thì phải nói | bỏ phép kiểm bảng, lỗi được ghi |
 
 **Rà cùng loại:** `--offline`, `--fix`, online và job nền cùng gọi `read_doctor_snapshot`, nên test qua hàm này phủ cả bốn. Câu trong runbook nói mọi chuỗi của báo cáo đều qua bộ lọc là sai và đã được sửa.
+
+## Lượt duyệt thứ hai của agy tại `07812e10` (REJECT: 1 Medium, 4 Low)
+
+agy không thấy lỗi mới trong phần mã được sửa. Trên Windows, 292 test của bốn file liên quan đạt; hai bản làm sai từng lọt nay bị bắt.
+
+| Phát hiện | Xử lý |
+|---|---|
+| A. Medium: hai câu sai về mã (lời ngoại lệ không được ghi; Layer 2 qua bộ lọc) | sửa câu trong ghi chú và runbook |
+| B. Low: hai cách làm hỏng chỗ nối ở `_doctor_reader.py` vẫn lọt test nhanh | F71 |
+| C. Low: test xóa bảng sổ cái trên kho mà đoạn sau còn dùng | F71 |
+| D. Low: mở kho hỏng nhất thời, hoặc mục sổ thiếu mã băm, không có dòng lỗi riêng; vẫn quét chặt | F72 |
+| E. Low: đếm sai lượt của lens 7 | sửa số đếm |
+

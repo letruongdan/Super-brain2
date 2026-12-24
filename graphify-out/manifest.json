@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798120693.2423422,
-    "seen": 1798121707.2796807,
-    "ast_hash": "55a89a21f48228b41b62f79b8e1e92cf",
+    "mtime": 1798121864.8343709,
+    "seen": 1798122827.4234858,
+    "ast_hash": "1e3d7782eb21772f16f6e8b7201c3cc1",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -4032,9 +4032,9 @@
     "semantic_hash": ""
   },
   "docs/runbooks/doctor.md": {
-    "mtime": 1798121637.751093,
-    "seen": 1798121707.2809856,
-    "ast_hash": "21d6bbfdd1cd7d2edd926c2f4dcda080",
+    "mtime": 1798122679.2504625,
+    "seen": 1798122827.4248047,
+    "ast_hash": "234937995ddd8ec0f8e1737beecb74ba",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-10-30-sp1-increment1-storage-foundation.md": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798102019.1870303,
-    "seen": 1798102308.520945,
-    "ast_hash": "23ac70f682c44df8126342811d5d1689",
+    "mtime": 1798122679.2516186,
+    "seen": 1798122827.4245274,
+    "ast_hash": "c23ae8826eed45f070145fda5360efe7",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -6108,9 +6108,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-doctor-own-reports-note.md": {
-    "mtime": 1798121637.7505953,
-    "seen": 1798121707.2809727,
-    "ast_hash": "7bd1e9b0b81d675f3cbcaf6ffb0799f6",
+    "mtime": 1798122679.250695,
+    "seen": 1798122827.4247963,
+    "ast_hash": "890b883f3506ab04d7aa9c0de49c1544",
     "semantic_hash": ""
   }
 }
