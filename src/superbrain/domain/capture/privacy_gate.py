@@ -6,6 +6,7 @@ import dataclasses
 import time
 from collections.abc import Callable, Mapping
 
+from superbrain.core._json_parse import _validate_wire_structure
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.capture import (
@@ -124,6 +125,8 @@ class CapturePrivacyGate:
             or _contains_substring(sanitized.source_metadata, raw_session_id)
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, _PRIVACY_REJECT_MSG)
+        # as it will travel: hiding a secret can lengthen a text, and the batch around the event is two levels deep
+        _validate_wire_structure({"events": [sanitized.to_dict()]})
         return sanitized
 
     def validate_gap(

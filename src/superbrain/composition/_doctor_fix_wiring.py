@@ -64,6 +64,10 @@ class DoctorFixHooks:
     capture_probe: CaptureDoctorProbePort | None = None
     max_log_bytes: int = MAX_LOG_BYTES
 
+    @property
+    def config_dir(self) -> Path | None:
+        return None if self.config_path is None else self.config_path.parent
+
 
 def validate_fix_checkout(checkout_root: Path | None, os_: OsAdapters) -> None:
     """Reject an unsafe, relative or linked ``checkout_root`` before any repair starts."""

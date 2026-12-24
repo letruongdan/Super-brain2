@@ -326,7 +326,8 @@ def _open_owner_session(
             fix_hooks=doctor_fix_hooks,
             host_version_resolver=resolved_hv_resolver,
             sp2_probe=lambda data_root, checkout: run_sp2_doctor_probes(
-                data_root, checkout_root=checkout, host_version_resolver=resolved_hv_resolver, os_=adapters
+                data_root, checkout_root=checkout, host_version_resolver=resolved_hv_resolver, os_=adapters,
+                config_dir=doctor_fix_hooks.config_dir if doctor_fix_hooks is not None else None,
             ),
         )
         composite_domain.bind_doctor_runner(doctor_runner)

@@ -281,6 +281,10 @@ def _guidance_body(profile_path: Path) -> str:
     return f"{LAYER1_RULE_TEXT}\n\n{HANDOFF_RULE_TEXT}\n\n{SKILL_LOOP_RULE_TEXT}\n\nProfile: {profile_path}"
 
 
+# Beside the profiles: one queue folder ``<harness>-<tag>`` for each connected checkout.
+CAPTURE_OUTBOX_DIR = "capture-outbox"
+
+
 def _checkout_capture_paths(
     harness_id: str,
     checkout_root: Path,
@@ -289,7 +293,7 @@ def _checkout_capture_paths(
     chk_tag = hashlib.sha256(f"{harness_id}:{checkout_root}".encode()).hexdigest()[:12]
     base = profile_path.parent
     return (
-        base / "capture-outbox" / f"{harness_id}-{chk_tag}",
+        base / CAPTURE_OUTBOX_DIR / f"{harness_id}-{chk_tag}",
         base / "capture-logs" / f"{harness_id}-{chk_tag}.log",
     )
 

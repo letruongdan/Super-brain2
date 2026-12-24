@@ -23,7 +23,7 @@ from superbrain.adapters.harness._common import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import declared_session_id, hook_session_ref
+from superbrain.core.hook_session import declared_session_id, hook_producer_stream, hook_session_ref, hook_stream_name
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import (
@@ -326,13 +326,12 @@ def prepare_native_hook(
         eff_stream = raw_stream
     else:
         if repo_id != "unknown" and checkout_id != "unknown":
-            scope_seed = f"{harness_id}:{repo_id}:{checkout_id}"
+            eff_stream = hook_producer_stream(harness_id, repo_id, checkout_id)
         else:
             from superbrain.adapters.os.workspaces import physical_checkout
 
             phys = physical_checkout(str(resolved_checkout)).checkout_path
-            scope_seed = f"{harness_id}:{os.path.normcase(os.fspath(phys))}"
-        eff_stream = f"hook-{harness_id}-{digest_bytes(scope_seed.encode('utf-8')).removeprefix('sha256:')[:16]}"
+            eff_stream = hook_stream_name(harness_id, f"{harness_id}:{os.path.normcase(os.fspath(phys))}")
 
     raw_ev_name = _resolve_event_name(parsed)
     recorded_at_default = _resolve_recorded_at(parsed, os_)

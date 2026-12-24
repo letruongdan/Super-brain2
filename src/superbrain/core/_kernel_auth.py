@@ -26,6 +26,7 @@ from superbrain.core._kernel_base import (
 )
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.hook_session import HOOK_HARNESSES, hook_producer_stream
 from superbrain.core.jsonvalue import JsonValue
 
 _LOCATOR_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]{0,31}$")
@@ -416,6 +417,8 @@ class AuthSnapshot:
         require_opaque_id(repo_id, label="repo_id")
         require_opaque_id(checkout_id, label="checkout_id")
         rec = self.resolve_credential_record(token)
+        if self._delivers_own_hooks(rec, producer_stream, repo_id, checkout_id):
+            return rec.principal
         if CAPABILITY_CAPTURE_PRODUCER not in rec.capabilities or rec.capture_binding is None:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         expected = CaptureProducerBinding(
@@ -426,6 +429,16 @@ class AuthSnapshot:
         if rec.capture_binding != expected:
             raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
         return rec.principal
+
+    def _delivers_own_hooks(self, rec: CredentialRecord, stream: str, repo_id: str, checkout_id: str) -> bool:
+        """A harness may deliver what its own hooks queued for a checkout it is connected to, and nothing else."""
+        who, checkout = rec.principal, self.checkouts.get(checkout_id)
+        return (
+            CAPABILITY_MCP_TOOL in rec.capabilities and who.harness_id in HOOK_HARNESSES
+            and checkout is not None and (who.principal_id, repo_id) in self.grants
+            and (checkout.repo_id, checkout.owner_id, checkout.machine_id) == (repo_id, who.owner_id, who.machine_id)
+            and stream == hook_producer_stream(who.harness_id, repo_id, checkout_id)
+        )
 
     def allows(self, principal: Principal, scope: Scope | None, *, action: str) -> bool:
         if not isinstance(action, str) or not action:

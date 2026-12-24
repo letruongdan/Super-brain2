@@ -593,5 +593,5 @@ class DaemonDoctorRunner(DoctorOperatorHandler):
         return render_deep_health(
             self._rt, self._job_store, result, principal, now=self._clock.now(),
             tls_not_after=self._tls_not_after, clock_untrusted_fn=self._clock_untrusted_fn,
-            host_version_resolver=self._hv_resolver,
+            host_version_resolver=self._hv_resolver, config_dir=self._fix_hooks.config_dir,
         )

@@ -32,11 +32,12 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | retention | `retention.tombstones` |
 | harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
+| sp2 | `sp2.capture_queue` (WARN `capture_queue_not_delivered` khi có sự kiện hook chờ quá 10 phút mà chưa vào kho; WARN `capture_queue_unreadable` khi không đọc được một hàng đợi; `get_health(deep=true)` đọc lại mục này ở mỗi lần gọi), `sp2.capture_gaps`, `sp2.layer2_drift`, `sp2.integrity` |
 | jev | `jev.passive` (kiểm thụ động không nối mạng: `ok` hoặc `price_drift`) |
 | lessons | `lessons.status` (WARN `lessons_waiting` khi có bài học chờ chủ quyết định ở `pending_conflict_check` hoặc `conflicted`; xem bằng `brain lesson list`; FAIL `lessons_damaged` kèm ID khi file câu chữ của bài học bị mất hoặc bị đổi: tới khi khôi phục từ bản sao lưu còn bài đó thì không bài nào được kích hoạt. File chưa đọc được, ví dụ sai quyền, nằm sau link hay đang bị khóa, không phải là hỏng: nó được đếm ở `not checked for damage` và nêu trong lỗi toàn vẹn `lesson text read error <ID>: <mã lỗi>`; sửa quyền hoặc link rồi chạy lại, không cần khôi phục. Doctor không kiểm các cột khác của dòng bài học: nếu `brain lesson list` báo `integrity_failure` hoặc `io_error` mà mục này vẫn PASS thì database hỏng, hãy khôi phục main store) |
 | chưa có khả năng | `index.status`, `skill.status` (`deferred_sp_scope`) |
 
-`get_health(deep=true)` (MCP) chỉ trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất. Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
+`get_health(deep=true)` (MCP) trả trạng thái và ref đã lọc của DoctorRun toàn kho gần nhất, cộng các mục được đọc lại ở mỗi lần gọi (khoảng trống capture, Layer 2, hàng đợi hook). Nếu run đó cũ hơn 24 giờ, nó xếp hoặc gắn vào một job và trả `job_id`. Muốn xem báo cáo đầy đủ thì cần quyền operator.
 
 ### Mẫu output đã lọc (`brain doctor --config <ABS> --json`)
 
@@ -113,7 +114,8 @@ Mỗi thao tác kiểm principal thuộc `store_owner` đã ghim (nếu lệch h
 | `not_found` khi chạy `--fix` hoặc gọi `POST /v2/operator/doctor/fix` | Credential operator không thuộc chủ kho đã ghim (`store_owner`) hoặc kho chưa ghim `store_owner`; không có thao tác sửa nào được chạy. Đổi sang credential/profile của `store_owner` rồi thử lại. |
 | `status: running` mãi không xong | Đọc lại theo `job_id`, rồi xem `get_health(deep=true)`. Job lỗi sẽ kết thúc ở `failed` hoặc `dead_letter` và không chặn lượt kế tiếp. |
 | `permissions.tree` hay `storage.ledger_projection_match` FAIL | Dùng credential operator của `store_owner` đã ghim để chạy `brain doctor --config|--profile <ABS> --fix`, hoặc gọi API `POST /v2/operator/doctor/fix` với `tighten_permissions` hay `rebuild_projections` |
-| Có Capture gap hoặc outbox còn tồn | Thao tác `replay_outbox` (cần adapter SP2) |
+| `sp2.capture_queue` WARN | Để `brain serve` chạy rồi mở Claude Code hoặc Codex trong repo đó: mỗi công cụ tự chuyển sự kiện của mình trong vài giây. Codex có thể để lại vài sự kiện cuối tới lần mở sau, đó là bình thường. Vẫn còn sau vài phút khi công cụ đang mở thì xem dòng `capture_drain` trong log MCP của công cụ: `invalid_input` hoặc `identity_mismatch` là kho từ chối riêng sự kiện đó, các sự kiện khác vẫn vào kho. Đừng xóa thư mục hàng đợi: số thứ tự sẽ đếm lại từ đầu, kho từ chối sự kiện mới và có thể ngừng nhận hẳn từ công cụ đó |
+| Có Capture gap | Sự kiện đã mất, không khôi phục được. Số đếm chỉ để biết phần nào thiếu |
 
 ## 6. Bằng chứng nghiệm thu
 

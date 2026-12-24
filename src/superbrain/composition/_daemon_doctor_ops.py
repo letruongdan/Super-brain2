@@ -28,6 +28,8 @@ from superbrain.composition._doctor_fix_wiring import (
     run_online_doctor_fix,
     validate_fix_checkout,
 )
+from superbrain.composition._doctor_sp2_merge import QUEUE_CHECK, queue_problem
+from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
@@ -39,6 +41,15 @@ from superbrain.storage.runtime import Runtime
 if TYPE_CHECKING:
     pass
 from superbrain.composition import _daemon_doctor as _m
+
+
+def _queue_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, JsonValue]) -> bool:
+    """A stored report says what was wrong with the queues then; the owner asks what is wrong with them now."""
+    checks = report.get("checks")
+    said = [c.get("reason") for c in checks if isinstance(c, Mapping) and c.get("name") == QUEUE_CHECK] if isinstance(
+        checks, list) else []
+    problem = queue_problem(probe_capture_queues_readonly(self._fix_hooks.config_dir), self._clock.now())
+    return said == ([] if problem is None else [problem])
 
 
 def prepare_report(
@@ -58,8 +69,9 @@ def prepare_report(
     fresh = find_fresh_doctor_run_dto(
         self._rt, self._adapters, owner_id, self._clock.now(), checkout_root=checkout_root
     )
-    if fresh is not None and not fresh_report_matches_live_state(
-        self._rt, self._adapters, fresh, fix_dirty=dirty
+    if fresh is not None and not (
+        fresh_report_matches_live_state(self._rt, self._adapters, fresh, fix_dirty=dirty)
+        and _queue_report_is_current(self, fresh)
     ):
         fresh = None
     if fresh is not None:

@@ -20,10 +20,12 @@ from superbrain.adapters.harness.layer2_probe import (
     compute_harness_config_digest,
     verify_native_host_receipt,
 )
+from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBOX_DIR
 from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
 from superbrain.core.errors import BrainError
+from superbrain.core.hook_session import HOOK_HARNESSES
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import OUTBOX_RECORD_EVENT, OUTBOX_RECORD_GAP
@@ -58,6 +60,7 @@ class Sp2OutboxStatus:
     incomplete_part_count: int
     total_bytes: int
     errors: tuple[str, ...] = ()
+    oldest_pending_at: float | None = None  # when the event that waits longest was queued, seconds since the epoch
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -67,6 +70,7 @@ class Sp2OutboxStatus:
             "incomplete_part_count": self.incomplete_part_count,
             "total_bytes": self.total_bytes,
             "errors": list(self.errors),
+            "oldest_pending_at": None if self.oldest_pending_at is None else int(self.oldest_pending_at),
         }
 
 
@@ -136,6 +140,7 @@ class Sp2DoctorReport:
     layer2_harnesses: tuple[Sp2Layer2HarnessProbe, ...]
     terminal_channel_eligible_effective: bool
     integrity_errors: tuple[str, ...] = ()
+    observed_at: datetime | None = None
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -146,6 +151,23 @@ class Sp2DoctorReport:
             "terminal_channel_eligible_effective": self.terminal_channel_eligible_effective,
             "integrity_errors": list(self.integrity_errors),
         }
+
+
+def _still_there(entry: os.DirEntry[str]) -> os.stat_result | None:
+    """``None`` for what a hook or a delivery moved or cleared since the folder was listed."""
+    try:
+        return entry.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _listed(folder: str | Path) -> list[os.DirEntry[str]]:
+    """Empty for a folder that was renamed since its parent was listed: a new one is staged under another name."""
+    try:
+        with os.scandir(folder) as entries:
+            return list(entries)
+    except FileNotFoundError:
+        return []
 
 
 def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
@@ -165,6 +187,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
     gap_cnt = 0
     part_cnt = 0
     total_bytes = 0
+    oldest: float | None = None
     streams_dir: Path | None = None
     try:
         with os.scandir(outbox_dir) as root_it:
@@ -172,44 +195,69 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                 if entry_is_link(entry):
                     errors.append(f"unsafe link in outbox: {entry.name}")
                     continue
+                st = _still_there(entry)
+                if st is None:
+                    continue
                 if entry.name.endswith(_PART_SUFFIX):
                     part_cnt += 1
-                    total_bytes += entry.stat(follow_symlinks=False).st_size
-                elif entry.name == _STREAMS_DIR:
-                    st = entry.stat(follow_symlinks=False)
-                    if stat.S_ISDIR(st.st_mode):
-                        streams_dir = Path(entry.path)
+                    total_bytes += st.st_size
+                elif entry.name == _STREAMS_DIR and stat.S_ISDIR(st.st_mode):
+                    streams_dir = Path(entry.path)
         if streams_dir is not None:
-            with os.scandir(streams_dir) as s_it:
-                for sd in s_it:
-                    if entry_is_link(sd):
-                        errors.append(f"unsafe link in streams: {sd.name}")
+            for sd in _listed(streams_dir):
+                if entry_is_link(sd):
+                    errors.append(f"unsafe link in streams: {sd.name}")
+                    continue
+                st = _still_there(sd)
+                if st is None or not stat.S_ISDIR(st.st_mode):
+                    continue
+                for fe in _listed(sd.path):
+                    if entry_is_link(fe):
+                        errors.append(f"unsafe link frame: {fe.name}")
                         continue
-                    if not stat.S_ISDIR(sd.stat(follow_symlinks=False).st_mode):
+                    st_f = _still_there(fe)
+                    if st_f is None:
                         continue
-                    with os.scandir(sd.path) as f_it:
-                        for fe in f_it:
-                            if entry_is_link(fe):
-                                errors.append(f"unsafe link frame: {fe.name}")
-                                continue
-                            if fe.name.endswith(_PART_SUFFIX):
-                                part_cnt += 1
-                                total_bytes += fe.stat(follow_symlinks=False).st_size
-                                continue
-                            ident = parse_frame_filename_identity(fe.name)
-                            if ident is None:
-                                continue
-                            st_f = fe.stat(follow_symlinks=False)
-                            if not stat.S_ISREG(st_f.st_mode):
-                                continue
-                            total_bytes += st_f.st_size
-                            if ident[0] == OUTBOX_RECORD_EVENT:
-                                ev_cnt += 1
-                            elif ident[0] == OUTBOX_RECORD_GAP:
-                                gap_cnt += 1
+                    if fe.name.endswith(_PART_SUFFIX):
+                        part_cnt += 1
+                        total_bytes += st_f.st_size
+                        continue
+                    ident = parse_frame_filename_identity(fe.name)
+                    if ident is None:
+                        continue
+                    if not stat.S_ISREG(st_f.st_mode):
+                        continue
+                    total_bytes += st_f.st_size
+                    oldest = st_f.st_mtime if oldest is None else min(oldest, st_f.st_mtime)
+                    if ident[0] == OUTBOX_RECORD_EVENT:
+                        ev_cnt += 1
+                    elif ident[0] == OUTBOX_RECORD_GAP:
+                        gap_cnt += 1
     except (BrainError, OSError) as exc:
         errors.append(f"outbox scan error: {exc}")
-    return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, errors=tuple(errors))
+    return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, tuple(errors), oldest)
+
+
+def probe_capture_queues_readonly(config_dir: Path | None) -> Sp2OutboxStatus:
+    """The queues of every connected harness and checkout, summed; they lie beside the owner's configuration."""
+    if config_dir is None:
+        return Sp2OutboxStatus(False, 0, 0, 0, 0)
+    try:
+        reject_links_upward(config_dir / CAPTURE_OUTBOX_DIR)
+        # whatever has the name of a queue: the probe below says so when it is not a folder
+        queues = sorted(path for harness in HOOK_HARNESSES for path in (config_dir / CAPTURE_OUTBOX_DIR).iterdir()
+                        if path.name.startswith(f"{harness}-"))
+    except FileNotFoundError:
+        return Sp2OutboxStatus(False, 0, 0, 0, 0)
+    except (BrainError, OSError) as exc:
+        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {type(exc).__name__}",))
+    found = [probe_outbox_readonly(path) for path in queues]
+    return Sp2OutboxStatus(
+        bool(found), sum(q.pending_event_count for q in found), sum(q.pending_gap_count for q in found),
+        sum(q.incomplete_part_count for q in found), sum(q.total_bytes for q in found),
+        tuple(error for q in found for error in q.errors),
+        min((q.oldest_pending_at for q in found if q.oldest_pending_at is not None), default=None),
+    )
 
 
 def probe_sp2_store_readonly(
@@ -418,6 +466,7 @@ def run_sp2_doctor_probes(
     data_root: Path,
     *,
     outbox_dir: Path | None = None,
+    config_dir: Path | None = None,
     checkout_root: Path | None = None,
     observed_host_versions: Mapping[str, str] | None = None,
     host_version_resolver: Callable[[str], str | None] | None = None,
@@ -431,7 +480,7 @@ def run_sp2_doctor_probes(
     outbox = (
         probe_outbox_readonly(outbox_dir)
         if outbox_dir is not None
-        else Sp2OutboxStatus(False, 0, 0, 0, 0)
+        else probe_capture_queues_readonly(config_dir)
     )
     raw_tmp = os_.traits.resolved_temp_dir()
     temp_base = str(raw_tmp) if raw_tmp is not None else None
@@ -442,12 +491,14 @@ def run_sp2_doctor_probes(
             if is_link_path(data_root):
                 errors.append("data_root is an unsafe link")
                 return Sp2DoctorReport(
-                    outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors)
+                    outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
+                    observed_at=eff_now,
                 )
         except BrainError as exc:
             errors.append(f"data_root unsafe: {exc}")
             return Sp2DoctorReport(
-                outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors)
+                outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
+                observed_at=eff_now,
             )
         gaps, sessions = probe_sp2_store_readonly(root.store_db, scratch, now=eff_now, errors=errors)
         l2_probes, term_eff = probe_sp2_layer2_readonly(
@@ -466,6 +517,7 @@ def run_sp2_doctor_probes(
             layer2_harnesses=l2_probes,
             terminal_channel_eligible_effective=term_eff,
             integrity_errors=tuple(errors),
+            observed_at=eff_now,
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
