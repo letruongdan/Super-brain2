@@ -172,13 +172,22 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         return read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
 
     def read(self, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        return self.tx_read(self.reader(), lesson_id, owner_id=owner_id)
+        reads = _Reader(self._store, self._policy)
+        found = self._select(reads, "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+        return None if found is None else found.lesson
 
     def reader(self) -> object:
         return _Reader(self._store, self._policy)
 
-    def tx_read(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        found = self._select(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+    def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        return self._readable(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+
+    def _readable(self, reads: Txn | _Reader, where: str, params: tuple[object, ...]) -> Lesson | None:
+        try:
+            found = self._select(reads, where, params)
+        except Exception:  # noqa: BLE001 - one lesson that cannot be read must not stop the work of every agent
+            log_failure("lesson_not_readable")
+            return None
         return None if found is None else found.lesson
 
     @property
@@ -198,14 +207,7 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read the lessons", exc) from exc
         for key in found:
-            try:
-                stored = self._select(reads, "rowid = ?", key)
-                lesson = None if stored is None else stored.lesson
-            except BrainError as exc:
-                if exc.code is not ErrorCode.INTEGRITY_FAILURE:
-                    raise
-                log_failure("lesson_not_readable")
-                continue
+            lesson = self._readable(reads, "rowid = ?", key)
             if lesson is not None and lesson.state is LessonState.ACTIVE:
                 yield lesson
 

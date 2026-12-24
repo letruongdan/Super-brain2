@@ -59,15 +59,13 @@ class LessonStorePort(Protocol):
         """True while a restore left it unknown what had been revoked or quarantined."""
         ...
 
-    def read(self, lesson_id: str, *, owner_id: str) -> Lesson | None:
-        """``None`` when this owner has none by that ID or its text was erased or quarantined; ``INTEGRITY_FAILURE``
-        when it is damaged."""
+    def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        """The lesson, or ``None`` when this owner has none by that ID or it cannot be read, whatever the reason: a
+        failure to read one lesson is logged and never decides about anything else."""
         ...
 
-    def tx_read(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None: ...
-
     def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
-        """The active lessons, last changed first. One that cannot be read is logged and left out."""
+        """The active lessons, last changed first. The rule of ``tx_readable`` leaves out what cannot be read."""
         ...
 
     def tx_task_repo(self, tx: object, task_id: str) -> str | None: ...

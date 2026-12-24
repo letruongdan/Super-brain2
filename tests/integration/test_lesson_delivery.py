@@ -22,9 +22,11 @@ from superbrain.application import _lessons_delivery, _skill_review_exec
 from superbrain.application._skill_review_context import SqliteReviewPolicyView
 from superbrain.application.lesson_decisions import narrow_request
 from superbrain.core._kernel_approval import CLI_HARNESS_ID
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import ObjectRef, Principal, Scope
 from superbrain.ports.policy import IntentKind
+from superbrain.storage.cas import ContentStore
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.sqlite import db_files
 from superbrain.storage.workspaces import KernelWorkspaceStore
@@ -567,6 +569,41 @@ def test_a_row_nested_too_deeply_does_not_stop_the_task(trusted_tmp: Path) -> No
         assert _ids(office.search("hash json")) == [kept]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(5, "I/O error"), PermissionError("in use"), RuntimeError("unforeseen"),
+        BrainError(ErrorCode.IO_ERROR, "one file"), BrainError(ErrorCode.INSECURE_PERMISSIONS, "one file"),
+        BrainError(ErrorCode.UNSAFE_PATH, "one file"), BrainError(ErrorCode.INTEGRITY_FAILURE, "one file"),
+    ],
+    ids=lambda error: getattr(error, "code", type(error).__name__),
+)
+def test_no_failure_to_read_one_lesson_reaches_another_request(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    with _office(trusted_tmp) as office:
+        kept, bad = office.active("kept", _numbered(1)), office.active("bad", _numbered(2))
+        body = office.read(bad).body_digest
+        task_id = office.prepare(key="sp5-unread-000001")["task_id"]
+        asked = office.get_args(task_id, bad)
+        assert office.ok("get_artifact", asked)["status"] == "ok"
+        intact = ContentStore.blob_intact
+
+        def fails(self: ContentStore, digest: str) -> bool:
+            if digest == body:
+                raise error
+            return intact(self, digest)
+
+        monkeypatch.setattr(ContentStore, "blob_intact", fails)
+        assert office.prepare("xylophone")["lessons"] == []
+        assert _ids(office.prepare()["lessons"]) == [kept]
+        assert _ids(office.search("hash json")) == [kept]
+        again = {item["id"]: item for item in office.prepare(key="sp5-unread-000001")["lessons"]}
+        assert (again[kept]["status"], again[bad].get("reason")) == ("ok", "unavailable")
+        assert office.ok("get_artifact", asked)["reason"] == "unavailable"
+        office.refused("get_artifact", office.get_args(task_id, bad))
+
+
 def test_one_check_of_a_review_asks_about_each_lesson_once() -> None:
     """Every event of a session carries every lesson its task received; a new check asks again."""
     asked: list[str] = []
@@ -592,6 +629,18 @@ def test_one_check_of_a_review_asks_about_each_lesson_once() -> None:
             assert view.has_read_acl(who, owner_id="dan", repo_id="r1", checkout_id=None, source_ref=ref)
             assert not view.is_source_expired(ref)
 
+    one_view = SqliteReviewPolicyView(
+        policy,
+        SimpleNamespace(
+            has_source_read_acl=lambda *_, source_ref, **__: source_ref == lessons[0],
+            is_source_blob_expired=lambda *, source_ref, now: source_ref == lessons[1],
+        ),
+        now=dt.datetime(2026, 12, 24, tzinfo=dt.UTC),
+    )
+    for ref, fine in ((lessons[0], True), (lessons[1], False), (lessons[0], True)):
+        assert one_view.has_read_acl(who, owner_id="dan", repo_id="r1", checkout_id=None, source_ref=ref) is fine
+        assert one_view.is_source_expired(ref) is not fine
+
     check(lessons[0], 5)
     assert asked == ["read", "expired"]
     check(lessons[0], 1)
@@ -605,7 +654,7 @@ def test_one_check_of_a_review_asks_about_each_lesson_once() -> None:
     [
         ("none", "kept"), ("same repository", "kept"), ("another repository", "kept"), ("same repository", "erased"),
         ("same repository", "quarantined"), ("same repository", "revoked"),
-        ("same repository", "erased while prepared"),
+        ("same repository", "erased while prepared"), ("same repository", "quarantined while prepared"),
     ],
 )
 def test_a_session_that_received_a_lesson_is_still_reviewed(
@@ -648,16 +697,22 @@ def test_a_session_that_received_a_lesson_is_still_reviewed(
             lesson = desk.lessons.read(lesson_id, owner_id=cred.principal.owner_id)
             assert lesson is not None
             rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": lesson.body_digest})
-        elif later == "erased while prepared":
+        elif later.endswith("while prepared"):
             prepare = _skill_review_exec.__dict__["prepare_review_job"]
 
-            def then_erase(**kwargs: Any) -> Any:
+            def then_withdraw(**kwargs: Any) -> Any:
                 made = prepare(**kwargs)
                 assert made.job is not None, "the first check still allowed it"
-                rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+                if later.startswith("erased"):
+                    rt.policy.record_intent(IntentKind.TOMBSTONE, {"holder_kind": "lesson", "holder_id": lesson_id})
+                else:
+                    rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
                 return made
 
-            monkeypatch.setattr(_skill_review_exec, "prepare_review_job", then_erase)
+            lesson = desk.lessons.read(lesson_id, owner_id=cred.principal.owner_id)
+            assert lesson is not None
+            body = lesson.body_digest
+            monkeypatch.setattr(_skill_review_exec, "prepare_review_job", then_withdraw)
         elif later == "revoked":
             desk.decide(f"lesson.revoke.{lesson_id}")
         rt.store.reconcile_policy()

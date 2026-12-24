@@ -15,7 +15,6 @@ from superbrain.application.lineage import record_task_lineage
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
-from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     ArtifactSendSpec,
@@ -192,13 +191,7 @@ def _servable(store: LessonStorePort, record: ArtifactGetRecord) -> tuple[Lesson
     """The lesson when exactly this revision may be shown now, else the reason why not."""
     if store.serving_blocked():
         return None, "revocation_history_unknown"
-    try:
-        lesson = store.read(record.artifact_id, owner_id=record.owner_id)
-    except BrainError as exc:
-        if exc.code is not ErrorCode.INTEGRITY_FAILURE:
-            raise
-        log_failure("lesson_not_readable")
-        return None, "unavailable"
+    lesson = store.tx_readable(store.reader(), record.artifact_id, owner_id=record.owner_id)
     reason = _refusal(store, lesson, record)
     return (None, reason) if reason else (lesson, "")
 
@@ -257,7 +250,7 @@ def prepare_get_lesson(
     result_id = new_id()
 
     def apply(tx: KernelTx) -> StoredResult:
-        lesson = store.tx_read(tx, lesson_id, owner_id=principal.owner_id)
+        lesson = store.tx_readable(tx, lesson_id, owner_id=principal.owner_id)
         if lesson is None or scope.checkout_id is None:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
         epoch = lesson.revision_epoch if revision_epoch is None else revision_epoch

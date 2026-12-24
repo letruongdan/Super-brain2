@@ -1,6 +1,6 @@
 # SP5 bước 5: đưa bài học cho agent
 
-Phạm vi được duyệt ngày 2026-12-24: cấp bài học qua `prepare_task`, `search_knowledge` và `get_artifact`. Chưa gồm việc cập nhật máy của chủ dự án và lần chạy thật từ Claude Code sang Codex; hai việc đó hỏi riêng. Khu vực `lesson serving`: round 2, xem cuối trang.
+Phạm vi được duyệt ngày 2026-12-24: cấp bài học qua `prepare_task`, `search_knowledge` và `get_artifact`. Chưa gồm việc cập nhật máy của chủ dự án và lần chạy thật từ Claude Code sang Codex; hai việc đó hỏi riêng. Khu vực `lesson serving`: round 3, chủ dự án đã chọn hướng, xem cuối trang.
 
 ## Cách làm
 
@@ -27,7 +27,7 @@ Quy tắc đầy đủ: đặc tả mục 8.12.
 | 7. Không rõ | fixed here: bài hỏng bị bỏ và ghi log; nguồn gốc mất thì lineage là chưa rõ |
 | 8. Dữ liệu gửi đi | fixed here: chỉ câu chữ, loại và điều kiện; evidence không đi. Kết quả tìm kiếm không vào lineage (F57) |
 | 9. Bên ngoài daemon | not applicable: không gọi tiến trình hay mạng nào |
-| 10. Bằng chứng | fixed here: 57 ca đi qua cầu nối thật của daemon với hai harness và hai repo; 25 đột biến của bản đầu và 23 của bản sửa, còn 2 không bị bắt (xem dưới) |
+| 10. Bằng chứng | fixed here: 65 ca đi qua cầu nối thật của daemon với hai harness và hai repo; 25 đột biến của bản đầu và 23 của bản sửa, còn 2 không bị bắt (xem dưới) |
 | 11. Tài liệu | fixed here: đặc tả 6.1 và 8.12, F56 đến F58 |
 
 Hai đột biến không bị bắt là hai lớp chặn thừa: `scope.checkout_id is None` (bước trước đã chặn), và kiểm principal cùng quyền ở lần đọc lại (cổng vào đã kiểm, và khóa yêu cầu gắn với principal). Đường đọc sổ bàn giao cũng giữ lớp kiểm quyền này.
@@ -92,3 +92,27 @@ Một Claude mới khác duyệt `2d4c889e`: tám lỗi cũ đã đóng, từ ch
 | 9 | not applicable: không gọi ra ngoài |
 | 10 | fixed here: phát hiện 1 và 2 có ca hỏng trước khi sửa |
 | 11 | fixed here: đặc tả 8.12, F59 |
+
+## Sau lượt duyệt 3: chủ dự án chọn
+
+Một Claude mới khác duyệt `099fb7cf`: ba lỗi của lượt 2 đã đóng, phần nhớ câu trả lời đúng. Còn 1 lỗi vừa và 1 chỗ thiếu test. `lesson serving / lens 4 và 7`: round 3 (area total: 3). Theo quy tắc dừng, không vá tiếp mà hỏi chủ dự án. Ngày 2026-12-24 chủ dự án chọn một quy tắc chung: không đọc được bài nào thì bỏ bài đó, việc khác vẫn chạy.
+
+| Phát hiện | Bất biến bị vi phạm | Cách sửa |
+|---|---|---|
+| 1. Vừa: file câu chữ sai quyền, là liên kết, hay lỗi ổ đĩa làm mọi `prepare_task` và `search_knowledge` báo lỗi | Đọc hỏng một bài học không được quyết định kết quả của yêu cầu về việc khác | Bỏ các danh sách loại lỗi. `LessonStore._readable` là chỗ duy nhất đọc bài cho agent; mọi lỗi ở đó là "không có bài này" và được ghi log |
+| 2. Thấp: không test nào bắt khi khóa nhớ thiếu mã bài học, hay khi bài bị cách ly giữa hai lần kiểm | Mỗi lớp chặn cần một test hỏng khi lớp đó yếu đi | Thêm ca hai bài trong một view và ca cách ly giữa hai lần kiểm |
+
+- **Đơn giản hơn bản trước:** hai chỗ bắt lỗi theo loại được thay bằng một; lần đọc đầu không còn mã lỗi riêng cho bài hỏng.
+- **Đã rà:** `prepare_task` (mới và gửi lại), `search_knowledge`, `get_artifact` (mới và gửi lại) đều đi qua `_readable`. Danh sách bài, dòng ghi việc đã đưa và lineage của task gốc là việc của cả kho, không phải của một bài, nên lỗi ở đó vẫn được báo. `brain lesson` không đổi: vẫn dừng, theo lựa chọn trước của chủ dự án; vì vậy khi file không mở được, chủ phải sửa file rồi mới thu hồi được bài đó (F53).
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1, 2, 3 | holds: không đổi dữ liệu; không đọc được thì không ghi gì cho bài đó |
+| 4 | fixed here: một chỗ đọc cho mọi đường |
+| 5 | holds: file đang bị khóa thì bài vắng ở lần đó, lần sau đọc lại |
+| 6 | holds: không phân biệt được với ID lạ ở lần đọc đầu |
+| 7 | fixed here: mọi lỗi đều thành "không đưa" |
+| 8 | holds: bài không đọc được thì không được gửi, không vào lineage |
+| 9 | fixed here: lỗi hệ điều hành trên file |
+| 10 | fixed here: bảy loại lỗi, năm đường, và hai ca của phát hiện 2 |
+| 11 | fixed here: đặc tả 8.12 |
