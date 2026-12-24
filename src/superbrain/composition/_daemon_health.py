@@ -126,7 +126,7 @@ def build_doctor_run_bytes(
     degraded_codes: list[JsonValue],
     checkout_root: str | None = None,
 ) -> bytes:
-    """Serialize a ``DoctorRun`` document (size-capped, not secret-filtered) strictly within ``MAX_DOCTOR_RUN_BLOB_BYTES``."""
+    """Serialize a ``DoctorRun`` document (not secret-filtered) within ``MAX_DOCTOR_RUN_BLOB_BYTES``."""
     base: dict[str, JsonValue] = {
         "schema_version": 1,
         "doctor_run_id": doctor_run_id,
