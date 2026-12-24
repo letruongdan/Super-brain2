@@ -318,7 +318,8 @@ def select_local(
 ) -> LocalSelectionResult:
     """Filter, BM25-rank, cap (10/10), and pack whole items under ``context_budget_tokens`` offline.
 
-    ``candidate_cap_*`` is for measurements: it scores only the first items, project scope and newest first."""
+    ``candidate_cap_*`` is for measurements: it scores only the first items (skills: pinned, newest, project scope;
+    lessons: project scope, newest)."""
     pre_skills = _prefilter_skills(
         skills,
         owner_id=owner_id,

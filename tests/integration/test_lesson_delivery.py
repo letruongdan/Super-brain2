@@ -271,6 +271,20 @@ def test_the_oldest_of_many_lessons_is_still_found(trusted_tmp: Path) -> None:
         assert _ids(office.search("garden fence")) == [oldest]
 
 
+def test_the_oldest_of_many_skills_is_still_found(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        task_id = office.task("skills")
+        garden = {**_skill(0), "title": "Garden", "when_to_use": "When you paint a garden fence"}
+        for n, draft in enumerate([garden, *(_skill(n) for n in range(1, 42))]):
+            office.clock.advance(dt.timedelta(seconds=5))
+            made = office.submit(task_id, f"skill{n}", extra={"skill_draft": draft})
+            assert made["ok"] is True, made
+            if draft is garden:
+                oldest = made["data"]["skill_ref"]["skill_id"]
+        assert _ids(office.prepare("Paint our garden fence")["skills"]) == [oldest]
+        assert _ids(office.search("garden fence")) == [oldest]
+
+
 def test_a_long_lesson_is_cut_in_the_list_and_whole_when_read(trusted_tmp: Path) -> None:
     long = "Hash the JSON body. " + "Then compare it with the stored digest. " * 200 + "THE END"
     with _office(trusted_tmp) as office:

@@ -70,6 +70,27 @@ def test_the_same_input_gives_the_same_result() -> None:
     assert first == second
 
 
+def test_first_counts_only_a_right_skill_at_the_top_and_offered_counts_needless_lists() -> None:
+    pool = [{"id": "a", "name": "alpha", "description": "gamma"}, {"id": "b", "name": "beta", "description": "beta"},
+            *({"id": f"x{n}", "name": f"other{n}", "description": f"chore{n}"} for n in range(10))]
+    tasks = [{"id": "top", "en": "alpha", "vi": ""}, {"id": "second", "en": "alpha gamma beta", "vi": ""},
+             {"id": "needless", "en": "alpha", "vi": ""}, {"id": "nothing", "en": "delta", "vi": ""}]
+    labels: dict[str, Any] = {"top": {"best": ["a"]}, "second": {"best": ["b"]}, "needless": {"best": []},
+                              "nothing": {"best": []}}
+    result = tool.measure(pool, tasks, labels, language="en", pool_size=12, cap=12, orders=3)
+    assert (result["found_worst"][5], result["first_worst"], result["first_mean"]) == (2, 1, 1.0)
+    assert (result["offered_without_a_match_worst"], result["dropped_mean"]) == (1, 0.0)
+
+
+def test_the_reported_pool_size_is_the_number_of_skills_measured() -> None:
+    assert _measure(pool_size=100)["pool_size"] == len(POOL)
+
+
+@pytest.mark.parametrize(("count", "expected"), [(1, 1), (20, 19), (21, 20), (100, 95), (1200, 1140)])
+def test_p95_is_the_smallest_time_that_covers_95_percent(count: int, expected: int) -> None:
+    assert tool.p95([float(n) for n in range(count, 0, -1)]) == expected
+
+
 def test_a_result_cut_by_the_budget_is_counted() -> None:
     pool = [{"id": f"p{i}", "name": f"pdf-{i}", "description": "pdf " + "word " * 60} for i in range(30)]
     tasks = [{"id": "t1", "en": "pdf", "vi": "pdf"}]
@@ -182,6 +203,21 @@ def test_the_command_prints_counts_and_digests_but_no_skill_text(
     assert {row["pool_size"] for row in report["selection"]} == {40, 64}
     assert {row["language"] for row in report["selection"]} == {"en", "vi", "vi+en"}
     assert "sourdough" not in printed and "pdf-forms" not in printed
+
+
+@pytest.mark.parametrize("kind", ["pool", "tasks", "chains"])
+def test_the_command_refuses_an_id_used_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    args = _files(tmp_path, {**LABELS, "chains": {"e1": True}})
+    path = tmp_path / ("pool.json" if kind == "pool" else "cases.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    items = data["skills" if kind == "pool" else kind]
+    items.append(items[0])
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        tool.main(args)
+    assert "used twice" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

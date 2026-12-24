@@ -75,8 +75,9 @@ def measure(
     skills: Sequence[Mapping[str, str]], tasks: Sequence[Mapping[str, str]], labels: Mapping[str, Mapping[str, Any]],
     *, language: str, pool_size: int, cap: int, orders: int, budget: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
 ) -> dict[str, Any]:
-    """Counts per order of the pool; ``worst`` is the least favourable order. ``found`` ignores the budget, ``cut``
-    counts the requests whose list the budget shortened."""
+    """Counts per order of the pool; ``worst`` is the least favourable order. ``found``, ``first`` and ``offered``
+    ignore the budget; ``cut`` counts the requests whose list the budget shortened. Only ``best`` labels are counted:
+    ``ok`` is the judges' note that a skill would not be wrong."""
     matched = [task for task in tasks if labels[task["id"]]["best"]]
     unmatched = [task for task in tasks if not labels[task["id"]]["best"]]
     needed = {skill for label in labels.values() for skill in label["best"]}
@@ -108,7 +109,7 @@ def measure(
             found[count].append(found_here[count])
             cut[count].append(cut_here[count])
     return {
-        "language": language, "pool_size": pool_size, "cap": cap, "orders": orders,
+        "language": language, "pool_size": min(pool_size, len(skills)), "cap": cap, "orders": orders,
         "with_a_match": len(matched), "without_a_match": len(unmatched),
         "dropped_worst": max(dropped), "dropped_mean": round(sum(dropped) / orders, 2),
         "found_worst": {count: min(values) for count, values in found.items()},
@@ -116,8 +117,13 @@ def measure(
         "first_worst": min(first), "first_mean": round(sum(first) / orders, 2),
         "offered_without_a_match_worst": max(offered),
         "cut_worst": {count: max(values) for count, values in cut.items()},
-        "p95_ms": round(sorted(times)[int(0.95 * (len(times) - 1))], 3),
+        "p95_ms": round(p95(times), 3),
     }
+
+
+def p95(times: Sequence[float]) -> float:
+    """The smallest time that at least 95 % of ``times`` do not exceed."""
+    return sorted(times)[(95 * len(times) + 99) // 100 - 1]
 
 
 def smallest_return_count(found: Mapping[int, int]) -> int:
@@ -198,6 +204,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     raw = {name: getattr(args, name).read_bytes() for name in ("pool", "cases", "labels")}
     skills, cases, labels = (json.loads(raw[name]) for name in ("pool", "cases", "labels"))
     skills = skills["skills"]
+    for kind, items in (("skills", skills), ("tasks", cases["tasks"]), ("chains", cases["chains"])):
+        if len({item["id"] for item in items}) != len(items):
+            parser.error(f"an id is used twice in the {kind}")
     known = {skill["id"] for skill in skills}
     for kind in ("tasks", "chains"):
         if {case["id"] for case in cases[kind]} != set(labels[kind]):

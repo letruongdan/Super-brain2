@@ -979,7 +979,7 @@ Skill chỉ được phân phối qua MCP (Q25).
 ### 8.12 Phân phối bài học
 
 - **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
-- **`prepare_task`:** đọc từ bài đổi gần nhất cho tới khi đủ 40 bài áp dụng được; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
+- **`prepare_task`:** đọc mọi bài áp dụng được, bắt đầu từ bài đổi gần nhất; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
 - **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. Bài gần như toàn ký tự điều khiển, kèm điều kiện dài hết mức, có thể vượt giới hạn 1 MiB của một lời trả và không đọc trọn được. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
 - **`search_knowledge`:** skill trước, bài học sau, chung một `limit`; khi không đủ chỗ thì skill giữ ít nhất một nửa.
 - **Lần đọc đầu bằng `get_artifact`:** bài không đưa được, vì bất cứ lý do nào ở trên sai revision hay không đọc được, đều là `not_found` như ID lạ; không ghi gì cho task.
@@ -991,7 +991,7 @@ Skill chỉ được phân phối qua MCP (Q25).
 
 **Đối tượng được chọn:** skill, bài học, hướng dẫn tool (c4), persona/finishing gates. File context (mục 10) đang hoãn.
 
-**Mặc định (Q1):** brain chạy bước 1, 2, 6 và 7 dưới đây, rồi trả L0 của danh sách đã lọc. Model của harness quyết định nạp mục nào bằng `get_artifact`. Khi Jev tắt, danh sách trả về mặc định tối đa 10 skill và 10 bài học trong ngân sách context; hai con số này đo lại ở SP3 (O5).
+**Mặc định (Q1):** brain chạy bước 1, 2, 6 và 7 dưới đây, rồi trả L0 của danh sách đã lọc. Model của harness quyết định nạp mục nào bằng `get_artifact`. Khi Jev tắt, danh sách trả về mặc định tối đa 10 skill và 10 bài học trong ngân sách context; hai con số này được đo ở SP3 và SP5 bước 6 (O5).
 
 **Jev là tùy chọn, mặc định tắt.** Bước 3, 4 và 5 chỉ chạy khi Jev được bật cho kho. Bật Jev là `policy_change`, chỉ sau khi phép so sánh offline (mục 12.2) cho thấy Jev chọn tốt hơn bộ lọc tại máy trên dữ liệu của chính kho này.
 

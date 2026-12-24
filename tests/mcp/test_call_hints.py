@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from typing import Any, cast
 
 import jsonschema
@@ -151,8 +152,9 @@ def test_agents_are_asked_to_repeat_the_text_in_english(tool: str, field: str) -
     """Skills are found by shared words and most are described in English: of 30 requests in Vietnamese, 9 found the
     right skill, against 18 for the same requests in English (SP5 step 6)."""
     shown = cast(dict[str, Any], load_catalog().tools[tool].to_mcp_tool())
-    assert "in English" in shown["description"]
-    assert "in English" in shown["inputSchema"]["properties"][field]["description"]
+    asked = shown["inputSchema"]["properties"][field]["description"]
+    assert re.search("in English if (it was|they are) not", shown["description"])
+    assert re.search("If they are not in English, (repeat them|add the same words) in English", asked)
 
 
 @pytest.mark.parametrize(

@@ -26,7 +26,7 @@ Trên 30 yêu cầu có skill phù hợp, thứ tự xấu nhất trong 20 thứ
 
 - Chấm cả 159 skill: p95 2,9 ms (ngưỡng 50 ms).
 - Số gợi ý theo quy tắc đã duyệt: 20 (tiếng Anh: 10 gợi ý được 18, 15 được 19, 20 được 21). Mặc định vẫn là 10.
-- Ngân sách 4.000 token: không danh sách nào bị cắt, kể cả với 20 gợi ý.
+- Ngân sách 4.000 token, khi chấm cả 159 skill: không danh sách nào bị cắt, kể cả với 20 gợi ý. Ở bốn cấu hình khác, 1 đến 2 danh sách 20 gợi ý bị cắt.
 - Yêu cầu không có skill phù hợp: 10/10 vẫn nhận gợi ý (F93).
 - Nhận ra bài học môi trường từ chuỗi lệnh: đúng 8/10, nhầm 0/10. Quy tắc chưa được nối vào hệ thống.
 - Bài học có ích hay không: chưa biết, mới có một bài đã ký.
@@ -53,7 +53,7 @@ Cùng kho, ca và nhãn, chấm cả 159 skill, trên 30 yêu cầu:
 
 **Bất biến.** (1) Không mục hợp lệ nào bị loại vì một lý do không liên quan tới nội dung việc. (2) Điều kiện để tìm được phải được nói ở nơi agent đọc trước khi gọi.
 
-**Rà cùng loại.** `prepare_task`, `search_knowledge` và luồng chọn ở `skill_promotion.py` đều đi qua `select_local`; truy vấn ứng viên trong kho không có `LIMIT`. Vòng đọc bài học cũng dừng ở 40, đã bỏ. Số mục trả về và ngân sách vẫn cắt, nhưng sau khi chấm. `submit_episode` không cần nhắc: bài học được tìm bằng câu có cả hai thứ tiếng.
+**Rà cùng loại.** `prepare_task`, `search_knowledge` và luồng chọn ở `skill_promotion.py` đều đi qua `select_local`. Ngoại lệ: skill đã ghim nhưng đang ngủ được `augment_nomination_with_pinned_dormant` thêm vào sau, không qua điểm số; đó là chủ ý từ SP3. Truy vấn ứng viên trong kho không có `LIMIT`. Vòng đọc bài học cũng dừng ở 40, đã bỏ. Số mục trả về và ngân sách vẫn cắt, nhưng sau khi chấm. `submit_episode` chưa nhắc: bài học chỉ viết bằng tiếng Việt sẽ sót nếu agent chỉ tìm bằng tiếng Anh (F97).
 
 **Đối thủ.** Không có đối thủ mới.
 
@@ -68,9 +68,36 @@ Cùng kho, ca và nhãn, chấm cả 159 skill, trên 30 yêu cầu:
 | 7. Không rõ | holds: bài không đọc được vẫn bị bỏ và ghi log |
 | 8. Dữ liệu gửi đi | holds: cùng loại mục, cùng giới hạn trả về và ngân sách |
 | 9. Bên ngoài daemon | giới hạn: agent có thể không làm theo lời nhắc tiếng Anh |
-| 10. Bằng chứng | fixed here: test mục cũ thứ 41 và 500, và 42 bài học qua daemon; đều đỏ trước khi sửa |
+| 10. Bằng chứng | fixed here: test mục cũ thứ 41 và 500, 42 bài học và 42 skill qua daemon; đều đỏ trước khi sửa |
 | 11. Tài liệu | fixed here: đặc tả mục 9 và O5, `docs/deferred-work.md` |
 
 **Giới hạn của phép đo.** Claude soạn các ca, không lấy từ việc thật. Người viết quy tắc bài học môi trường cũng là người soạn chuỗi lệnh, nên 8/10 có thể cao hơn thực tế. Phép đo chỉ cho biết skill đúng có trong danh sách, chưa cho biết agent có dùng.
 
 Khu vực và số lượt: `skill selection / lens 4`: round 0. `lesson serving / lens 4` và `tool contract shown to agents / lens 9`: đã qua mốc dừng, chủ dự án chọn sửa.
+
+## Vòng duyệt 1 (agy, từ chối: 5 vừa, 2 nhẹ)
+
+| Lỗi | Bất biến | Xử lý |
+|---|---|---|
+| 1. Đặc tả 8.12 còn nói mức 40 bài | Tài liệu chuẩn phải tả đúng hành vi đang chạy | Sửa 8.12 và câu O5 ở mục 9. Dòng O5 trong bảng cuối đã đúng |
+| 2. Đọc mọi bài học trong giao dịch ghi, không xem hạn chót | Việc trong giao dịch ghi phải có chi phí biết trước | Đã đo và ghi số thật vào F56. Khu vực đã qua mốc dừng nên chủ dự án chọn; code giữ nguyên |
+| 3. Công cụ đo nói khác với cách nó đếm | Báo cáo phải nói đúng thứ nó đếm và từ chối đầu vào mơ hồ | Mô tả ghi rõ `ok` không được đếm và số nào bỏ qua ngân sách; từ chối mã trùng ở kho, yêu cầu và chuỗi; `pool_size` là số skill thật; p95 theo hạng nhỏ nhất phủ 95 % |
+| 4. Quy tắc bài học môi trường còn nhầm và sót | Hai lệnh chỉ là cùng một việc khi khác đúng cách chạy | Chưa nối vào hệ thống. Ghi F95, phải sửa trước khi nối |
+| 5. Không có test nhiều skill qua daemon | Mỗi đường phục vụ phải có test ở nơi agent gọi | Thêm test 42 skill qua `prepare_task` và `search_knowledge`. Đặt lại mức 40 ở cả hai hàm, hoặc chỉ ở hàm tìm kiếm, thì test đỏ |
+| 6. Vài số đo và lời nhắc thiếu test phân biệt | Test phải đỏ khi điều nó nêu sai | Thêm test cho `first`, `offered`, `pool_size`, p95, mã trùng; test lời nhắc kiểm cả câu điều kiện |
+| 7. Ba câu chưa đúng trong mô tả và ghi chú này | Như lỗi 1 | Sửa cả ba |
+
+**Rà cùng loại.** Đã tìm "40 bài", "O5" và "1.600" trong `docs/`: ngoài các chỗ trên chỉ còn ghi chú lịch sử. Truy vấn skill đọc metadata từ cơ sở dữ liệu, không đọc file, nên không có chi phí như lỗi 2. Số đo đã báo không đổi vì phép đếm không đổi; p95 theo công thức mới lệch tối đa một mẫu.
+
+| Lens | Phần vừa sửa |
+|---|---|
+| 1, 2, 3 | not applicable: không đổi code ghi, khôi phục hay dữ liệu |
+| 4. Mọi đường | fixed here: test cho cả hai công cụ, với skill và bài học |
+| 5. Tranh chấp | giới hạn: F56, chờ chủ dự án |
+| 6, 8. Quyền, dữ liệu gửi đi | holds: `src` chỉ đổi một chú thích |
+| 7. Không rõ | fixed here: công cụ từ chối mã trùng thay vì đếm sai |
+| 9. Bên ngoài daemon | giới hạn: như trên, thêm F97 |
+| 10. Bằng chứng | fixed here: test cho mã trùng, `pool_size`, p95 đỏ trước khi sửa công cụ; test `first`, `offered` và lời nhắc đỏ khi cố ý làm sai; test 42 skill đỏ khi đặt lại mức 40 |
+| 11. Tài liệu | fixed here: đặc tả, sổ việc, ghi chú này |
+
+Số lượt: `skill selection / lens 10`: round 1 (area total: 1). `offline evaluation tool / lens 7`: round 1 (area total: 1). `lesson serving / lens 5`: đã qua mốc dừng, không vá thêm.
