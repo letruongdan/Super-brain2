@@ -8,13 +8,16 @@ Requirement sources:
 
 from __future__ import annotations
 
+import ast
+import inspect
 import math
 
 import pytest
 
 from superbrain.core.canonical import digest_bytes
-from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.errors import BrainError, ErrorCode, is_safe_wire_message
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.continuity import budget, merge_rules
 
 
 def _long_mb(byte_target: int) -> str:
@@ -435,3 +438,18 @@ def test_render_handoff_l2_chunks_revision_history_newest_first_within_256kb_bud
     kept_big = _collect_revs(big_res)
     assert len(kept_big) < 950 and len(kept_big) > 100
     assert kept_big == list(range(950, 950 - len(kept_big), -1))
+
+
+def test_every_refusal_of_a_handoff_reaches_the_agent() -> None:
+    """Fixed sentences without anything the caller sent, so the wire may carry them."""
+    raised = [
+        node.args[-1]
+        for module in (budget, merge_rules)
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id in {"BrainError", "_invalid"}
+    ]
+    said = [str(arg.value) for arg in raised if isinstance(arg, ast.Constant)]
+    assert len(said) >= 16
+    assert [message for message in said if not is_safe_wire_message(message)] == []
+    assert [ast.dump(arg) for arg in raised if not isinstance(arg, ast.Constant)] == ["Name(id='msg', ctx=Load())"]

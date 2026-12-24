@@ -81,7 +81,7 @@ def apply_handoff_patch(current: HandoffAgentState | None, patch: HandoffPatch) 
 
     for dec in patch.decisions:
         if dec.id in decision_ids:
-            raise _invalid("duplicate decision id")
+            raise _invalid("a decision id is already used; send only new decisions")
         if dec.supersedes is not None:
             if dec.supersedes not in decision_ids or dec.supersedes in superseded_ids:
                 raise _invalid("supersedes must reference an active decision")
@@ -95,7 +95,7 @@ def apply_handoff_patch(current: HandoffAgentState | None, patch: HandoffPatch) 
 
     for rej in patch.rejected:
         if rej.id in rejected_ids:
-            raise _invalid("duplicate rejected id")
+            raise _invalid("a rejected id is already used; send only new rejected options")
         if rej.merges:
             for merged_id in rej.merges:
                 if merged_id not in rejected_ids or merged_id in inactive_rejected_ids:
@@ -108,7 +108,7 @@ def apply_handoff_patch(current: HandoffAgentState | None, patch: HandoffPatch) 
     constraint_ids = {c.id for c in constraints}
     for con in patch.user_constraints:
         if con.id in constraint_ids:
-            raise _invalid("duplicate user constraint id")
+            raise _invalid("a user_constraints id is already used; send only new constraints")
         constraint_ids.add(con.id)
         constraints.append(con)
 
@@ -116,7 +116,7 @@ def apply_handoff_patch(current: HandoffAgentState | None, patch: HandoffPatch) 
     change_ids = {c.id for c in changes}
     for ch in patch.constraint_changes:
         if ch.id in change_ids:
-            raise _invalid("duplicate constraint_change id")
+            raise _invalid("a constraint_changes id is already used; send only new changes")
         if ch.target_constraint_id not in constraint_ids:
             raise _invalid("target_constraint_id must reference an existing user constraint")
         change_ids.add(ch.id)
@@ -140,10 +140,10 @@ def apply_handoff_patch(current: HandoffAgentState | None, patch: HandoffPatch) 
 
     for step in next_plan:
         if step.depends_on_change is not None and step.depends_on_change not in change_ids:
-            raise _invalid("step depends_on_change references unknown proposal")
+            raise _invalid("plan depends_on_change must reference a saved constraint_change")
     if next_action is not None and next_action.depends_on_change is not None:
         if next_action.depends_on_change not in change_ids:
-            raise _invalid("next_action depends_on_change references unknown proposal")
+            raise _invalid("next_action depends_on_change must reference a saved constraint_change")
 
     return HandoffAgentState(
         working_goal=next_working_goal,

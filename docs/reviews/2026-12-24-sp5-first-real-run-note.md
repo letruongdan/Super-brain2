@@ -70,3 +70,35 @@ Ba gợi ý khác được sửa cùng lúc: `mode` sai nêu đủ `work, discov
 | 11 | fixed here: ghi chú này |
 
 Giới hạn: lời gọi vừa có trên 5.000 giá trị vừa chỉ sai quy tắc giữa các trường thì có thể không có gợi ý, chỉ có mã lỗi như trước.
+
+## Vòng review 2 (Codex, ở `7c52d089`): REJECT, ghi vào giới hạn
+
+Đo lại trên Windows thì cả bốn phát hiện đều đúng nhưng nhẹ. Không lời gọi nào được nhận sai hay bị từ chối sai; chỉ câu gợi ý chưa trọn. Khu vực `tool contract shown to agents / lens 4`: round 2 (area total: 2). Không vá từng ca, vì một vòng nữa là chạm mốc dừng.
+
+| Phát hiện | Ảnh hưởng đo được |
+|---|---|
+| 1. Gợi ý bảo sửa một trường vốn phải bỏ (`get_health` nông, `prepare_task` discover, `get_artifact` bài học) | Agent mất thêm một lượt, lượt sau gợi ý đúng |
+| 2. Trần 5.000 giá trị tính riêng cho mỗi lượt xét | Trần thật khoảng 10.000. Từ khoảng 620 phần tử, lỗi chỉ thuộc quy tắc giữa các trường thì không có gợi ý |
+| 3. Object rộng chưa bị tính vào trần | 100.000 trường mất 22 ms |
+| 4. Gợi ý không nêu lỗi nằm ở phần tử nào của mảng | Agent phải tự tìm |
+
+## Lỗi do lần chạy thật thứ hai: cập nhật sổ bàn giao
+
+Codex thật ghi sổ đúng ngay lần đầu. Khi cập nhật, nó gửi lại quyết định đã lưu, bị từ chối 4 lần liền và chỉ thấy `invalid input`. Kho có sẵn câu nêu lý do, nhưng câu đó không nằm trong danh sách câu được phép gửi ra. Khu vực mới `handoff refusal message / lens 9`: round 0.
+
+Cách sửa: 17 câu từ chối cố định của `merge_rules.py` và `budget.py` được thêm vào danh sách; bốn câu về mã trùng nói luôn phải làm gì; mô tả `submit_episode` nói lần sau chỉ gửi phần mới.
+
+- **Bất biến:** khi kho từ chối vì một luật agent không thấy trong schema, câu từ chối phải nói luật đó.
+- **Đã rà:** cả 17 chỗ từ chối của hai file (test đọc thẳng mã nguồn, nên câu mới thêm mà quên danh sách sẽ làm test đỏ); lỗi hình dạng ở `_wire_handoff.py` (đã có `hint`); `revision_conflict` (mã đã nói rõ); các câu trong `_handoff_prepare.py` và `handoff_service.py` (chỉ gặp khi hình dạng sai, `hint` đã nêu).
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 5 | not applicable: không đổi việc ghi, trạng thái hay khóa |
+| 3 | holds: digest schema đổi, bản cũ và bản mới từ chối nhau trước khi ghi |
+| 4 | fixed here: mọi câu của hai file, không chỉ mã quyết định trùng |
+| 6 | holds: điều kiện nhận hay từ chối không đổi |
+| 7 | holds: câu ngoài danh sách vẫn thành câu chung |
+| 8 | holds: câu cố định, không chứa giá trị; test chặn câu ghép |
+| 9 | fixed here: đúng cách Codex thật cập nhật sổ |
+| 10 | holds: test đi qua kho thật, đã đỏ trước khi sửa |
+| 11 | fixed here: mô tả tool và ghi chú này |
