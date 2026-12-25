@@ -38,7 +38,7 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         yield ""
         yield f"{name(group['repo'])}, {group['tool']}: {group['sessions']} ended ({results})"
         yield (f"  Not among them: {group['still_open']} still open, {group['without_a_command_or_edit']} without a"
-               " command or edit")
+               f" command or edit, {group['not_read']} not read")
         yield (f"  Commands: passed {group['passed']}, failed {group['failed']}, ended with 0 but may hide a failure "
                f"{group['may_hide_a_failure']}, end not known {group['no_outcome']}")
         rate = group["failure_rate"]
@@ -54,7 +54,7 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         yield "Sessions that ended on the same failure again and again"
         for item in stuck:
             yield f"  {item['ended']} {name(item['repo'])}: failed {item['failed']}, passed {item['passed']}"
-        yield from _more(data["sessions_omitted"], "older sessions of any result")
+        yield from _more(data["sessions_omitted"], "sessions of any result")
     yield ""
     yield "Errors seen in more than one session" + ("" if data["repeated_errors"] else ": none")
     for item in data["repeated_errors"]:

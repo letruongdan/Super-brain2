@@ -24,7 +24,9 @@ class SessionHead:
     last_at: str
     """Of any notification, also one that is not usable."""
     usable: int
-    """Notifications about a shell command or a file edit."""
+    """Notifications about a shell command or a file edit, when the sessions were listed."""
+    last_place: int
+    """Place in the stream of its last notification. What comes later was not there when the sessions were listed."""
     holes: tuple[tuple[int, int], ...]
     """First and last place in the stream of what is lost and may belong to this session."""
 

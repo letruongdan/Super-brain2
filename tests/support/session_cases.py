@@ -403,11 +403,11 @@ def other_repair_that_can_hide_a_failure(s: Script) -> None:
     s.run(ADD)
 
 
-@_case("stuck", "the unclear rerun was before the last tries", REVIEW_CASES)
+@_case("stuck", "the unclear rerun was over before the last tries", REVIEW_CASES)
 def unclear_rerun_before_the_loop(s: Script) -> None:
-    s.run(red("error: unused import"), "ruff check")
+    s.run(red("error: unused import"), "ruff check; mypy")
     s.edit()
-    s.run(None, "ruff check")
+    s.run(GREEN, "ruff check; mypy")
     _loop(s)
 
 
@@ -415,6 +415,61 @@ def unclear_rerun_before_the_loop(s: Script) -> None:
 def edit_after_the_loop(s: Script) -> None:
     _loop(s)
     s.edit()
+
+
+# --- from the second review ------------------------------------------------------------------------------------------
+
+
+@_case("unknown", "a partly hidden command failed before and passed between the last tries", REVIEW_CASES)
+def hidden_repair_inside_the_loop(s: Script) -> None:
+    s.run(red("ImportError: x"), "pytest [redacted]")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(GREEN, "pytest [redacted]")
+    s.attempts(ADD, ADD, ADD)
+
+
+@_case("unknown", "a command that began before the last try never showed its end", REVIEW_CASES)
+def still_running_beside_the_loop(s: Script) -> None:
+    s.run(None, "make test")
+    _loop(s)
+
+
+@_case("unknown", "four different tests failed, but their names are hidden", REVIEW_CASES)
+def errors_partly_hidden(s: Script) -> None:
+    s.attempts(*[red("ERROR [redacted]")] * 5)
+
+
+@_case("unknown", "the same line each time, beside one that is hidden", REVIEW_CASES)
+def one_error_line_hidden(s: Script) -> None:
+    s.attempts(*[red("ERROR [redacted]", "AssertionError: x")] * 5)
+
+
+@_case("unknown", "only the last failure has a hidden line", REVIEW_CASES)
+def last_error_line_hidden(s: Script) -> None:
+    line = "AssertionError: x"
+    s.attempts(*[red(line)] * 4, red(line, "ERROR [redacted]"))
+
+
+@_case("unknown", "one failure in the middle has a hidden line", REVIEW_CASES)
+def middle_error_line_hidden(s: Script) -> None:
+    line = "AssertionError: x"
+    s.attempts(red(line), red(line), red(line, "ERROR [redacted]"), red(line))
+
+
+@_case("unknown", "the output was cut, so there may be other errors", REVIEW_CASES)
+def output_was_cut(s: Script) -> None:
+    s.attempts(*[red("AssertionError: x", "... [512 characters truncated] ...")] * 5)
+
+
+@_case("productive", "faster each time, though not fast enough yet", REVIEW_CASES)
+def getting_faster(s: Script) -> None:
+    s.attempts(*(red(f"AssertionError: took {n} ms, expected at most 100 ms") for n in (900, 700, 400, 150)))
+
+
+@_case("unknown", "with ! in front, a failure means that the check passed", REVIEW_CASES)
+def turned_around(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD, command="! pytest")
 
 
 __all__ = ["ADD", "CASES", "GREEN", "REVIEW_CASES", "START", "Case", "Script", "red"]

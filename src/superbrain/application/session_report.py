@@ -10,7 +10,7 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.session_report import QUIET, JudgedSession, build_session_report
+from superbrain.domain.session_report import READABLE_TOOL, JudgedSession, build_session_report, has_ended
 from superbrain.domain.session_signals import Step, StepKind, read_session, read_step
 from superbrain.ports.session_report import Origin, SessionFactsPort, SessionHead, SessionOverview
 
@@ -26,12 +26,13 @@ Ask = Callable[[str, dict[str, JsonValue]], Mapping[str, Any]]
 
 def overview_reply(facts: SessionFactsPort, owner_id: str, now: datetime, since: datetime | None) -> dict[str, Any]:
     found = facts.list_sessions(owner_id, since)
+    origins = sorted(found.origins, key=lambda item: item.offered_at or "", reverse=True)
     return {
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "sessions": [asdict(item) for item in found.sessions], "older_sessions": found.older_sessions,
         "without_session": found.without_session,
-        "origins": [asdict(replace(item, title=item.title[:200])) for item in found.origins[:MAX_ORIGINS]],
-        "origins_omitted": max(0, len(found.origins) - MAX_ORIGINS),
+        "origins": [asdict(replace(item, title=item.title[:200])) for item in origins[:MAX_ORIGINS]],
+        "origins_omitted": max(0, len(origins) - MAX_ORIGINS),
         "repos": {key: list(names[:5]) for key, names in (found.repos or {}).items()},
         "repos_not_captured": found.repos_not_captured,
     }
@@ -70,24 +71,28 @@ def collect_session_report(ask: Ask, since: str | None) -> dict[str, Any]:
         repos_not_captured=raw["repos_not_captured"],
     )
     judged: list[JudgedSession] = []
-    room, too_many = MAX_NOTIFICATIONS, 0
+    not_read: list[SessionHead] = []
+    room = MAX_NOTIFICATIONS
     for head in overview.sessions:
-        if not head.usable or now - datetime.fromisoformat(head.last_at) < QUIET:
+        if head.tool != READABLE_TOOL or not head.usable or not has_ended(head, now):
             continue
-        if too_many or (judged and head.usable > room):
-            too_many += 1
+        if not_read or (judged and head.usable > room):
+            not_read.append(head)
             continue
         steps = _steps(ask, head)
         room -= len(steps)
-        judged.append(JudgedSession(head, read_session(steps, head.holes)))
+        # Fewer than were listed: capture was switched off, or the store was restored, while this was reading.
+        lost = () if len(steps) == head.usable else ((0, head.last_place),)
+        judged.append(JudgedSession(head, read_session(steps, (*head.holes, *lost))))
     report: dict[str, Any] = build_session_report(
-        overview, judged, not_read=too_many, now=now,
+        overview, judged, not_read=not_read, now=now,
         since=None if raw["since"] is None else datetime.fromisoformat(raw["since"]),
     )
     return {**report, "before_and_after_omitted": report["before_and_after_omitted"] + raw["origins_omitted"]}
 
 
 def _steps(ask: Ask, head: SessionHead) -> list[Step]:
+    """Only what was there when the sessions were listed: the session may have gone on since."""
     steps: list[Step] = []
     more = True
     while more:
@@ -95,9 +100,9 @@ def _steps(ask: Ask, head: SessionHead) -> list[Step]:
         part = ask(SESSION_PART_PATH, {"stream": head.stream, "session_ref": head.session_ref, "after": after})
         new = [Step(**{**item, "kind": StepKind(item["kind"]), "errors": tuple(item["errors"])})
                for item in part["steps"]]
-        more = bool(part["more"]) and bool(new)
         steps += new
-    return steps
+        more = bool(part["more"]) and bool(new) and new[-1].sequence < head.last_place
+    return [step for step in steps if step.sequence <= head.last_place]
 
 
 __all__ = [

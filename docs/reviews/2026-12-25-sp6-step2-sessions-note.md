@@ -1,7 +1,7 @@
 # SP6 bước 2: `brain report sessions`, ghi chú tự kiểm và ghi chú sửa
 
 - **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, xếp phiên `stuck`, `productive`, `unknown`, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
-- **Khu vực:** `session signals`: **vòng 1** (tổng khu vực: 1). Bản đầu (a42daf6c) bị agy từ chối với 14 điểm; tự tìm thêm 5 điểm khi chạy trên máy thật. Ghi chú này mô tả bản đã thiết kế lại. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
+- **Khu vực:** `session signals`: **vòng 2** (tổng khu vực: 2). Lens 7 (điều chưa biết): vòng 2. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. **Nếu vòng 3 còn lỗi thì dừng sửa và hỏi chủ dự án.** Phần "vòng 2" ở cuối ghi chú thay cho những chỗ khác với nó ở trên. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
 - **Không gồm:** token và tiền (bước 3), tự sinh đề xuất (bước 5), Codex (F145).
 
 ## Đối thủ và điều được tin
@@ -72,3 +72,36 @@ Ba gợi ý của agy: tách việc khỏi luồng chủ thành từng phần đ
 - Lệnh bị che không ghép được (F146).
 - Cùng một phép kiểm chạy bằng lệnh khác (`pytest` và `pytest -v`) là hai phép kiểm. Lượt đạt của lệnh kia vẫn chặn `stuck`.
 - Dòng lỗi chung chung (như `KeyError: 'id'`) có thể nối hai lỗi khác nhau ở hai phiên.
+
+## Vòng 2: sửa cho a4ff8481
+
+Lỗi của vòng 2 có một gốc chung: bản trước liệt kê từng trường hợp phải nghi ngờ, nên trường hợp chưa kể tới thành kết luận. Bản này đảo lại: liệt kê điều phải biết, thiếu bất cứ điều gì thì là `unknown`. Hai hàm `_ended_there` và `_may_be_fixed` bị bỏ, thay bằng một điều kiện: từ lần đầu của 4 lần thử cuối, mọi lệnh đều thấy rõ là lệnh nào và kết thúc ra sao. Không thêm trạng thái lưu, cờ hay khóa.
+
+Cái giá là bỏ sót nhiều hơn: 30 phiên mẫu còn 24 phiên đúng nhãn (trước là 25), 5 phiên bị xếp `stuck` đều đúng. Trên máy thật, phần lớn lệnh có `|` hoặc bị che, nên `stuck` sẽ hiếm khi xuất hiện (F144, F146).
+
+| Điểm | Bất biến bị vi phạm | Nơi khác cùng bất biến đã kiểm | Lens |
+|---|---|---|---|
+| A1. Lệnh bị che đạt giữa vòng lặp | Chỉ gọi `stuck` khi biết mọi lệnh trong đoạn đó | Lệnh bị che đạt, lỗi, không kết quả; lệnh có thể giấu lỗi; trước đoạn đó thì không tính | 7: fixed here |
+| A2. Phiên mất hết nội dung biến khỏi trước, sau | Phiên không đọc trọn thì vào "không rõ" | Hết hạn, chỉ có lượt sửa kèm khoảng trống, không vừa trần, không có lệnh mà có khoảng trống. Phiên còn mở và phiên của Codex không thuộc phạm vi; phiên cũ không liệt kê được đếm riêng | 7: fixed here |
+| A3. Giờ hỏng gây lỗi không mã | Bản ghi hỏng luôn cho `integrity_failure` | Giờ ở đầu, giữa, cuối phiên, cạnh khoảng trống; JSON sai, không phải object, lồng quá sâu | 7: fixed here |
+| A4. Phiên đổi trong lúc đọc | Nhiều lượt đọc phải cho kết quả của một thời điểm, hoặc nói là thiếu | Phiên chạy tiếp: chỉ lấy tới vị trí cuối lúc lập danh sách. Tắt thu, khôi phục, xóa: số nhận được khác số đã liệt kê thì cả phiên là thiếu dữ liệu | 5: fixed here |
+| A5. Lệnh chạy song song không có kết quả | Như A1 | Lệnh bắt đầu trước đoạn đó mà chưa thấy kết thúc, hoặc kết thúc bên trong | 7: fixed here |
+| A6. Danh sách phiên không có trần thời gian | Tài liệu không hứa điều mã không làm | Sửa câu trong đặc tả; 180.000 thông báo mất 0,52 giây; ghi F148. `brain report` cũng đọc hết lịch sử (F140) | 5, 11: fixed here phần tài liệu |
+| A7. Một phiên bị đếm hai lần | Các nhóm bị loại không chồng nhau | Còn mở, không có lệnh, chưa đọc, đã xếp loại: mỗi phiên vào đúng một nhóm. Thêm số chưa đọc theo từng repo | 10: fixed here |
+| A8. `stuck` bị cắt khỏi bản chữ | Phần bị lược phải thấy được ở cả hai bản | Phiên `stuck` đứng đầu danh sách nên chỉ bị cắt khi có trên 50, và khi đó có dòng đếm. Danh sách repo, lỗi, skill đều có dòng đếm riêng | 4: fixed here |
+| A9. Khoảng trống `closed` bị bỏ qua | Mọi dòng trong `capture_gaps` là dữ liệu thiếu | `open`, `closed`, `producer`, sau thông báo cuối. Phần bài học vẫn theo F40 | 7: fixed here |
+| A10. `--since` đếm cả thông báo cũ | Mỗi số chỉ tính trong khoảng đã hỏi | Phiên được lấy trọn theo định nghĩa, có ghi; thông báo không phiên được lọc từng cái | 10: fixed here |
+| A11. Hai tầng hiểu khác nhau về công cụ đọc được | Một câu hỏi chỉ có một nơi trả lời | `READABLE_TOOL` dùng ở cả phần đọc, nhóm, trước và sau. Thiếu `tool_name` là thiếu dữ liệu | 4: fixed here |
+| N1. Dòng lỗi bị che được coi là giống nhau | Phần bị che không chứng minh hai thứ giống nhau | Dòng bị che, dòng dài trên 2.000 ký tự, quá 50 dòng, kết quả bị công cụ cắt: phiên không còn là trọn vẹn. Dòng trên 200 ký tự có mã của cả dòng để so. `stuck`, lỗi lặp, trước và sau đều dùng chung | 7: fixed here |
+| N2. Thời lượng đang được kiểm bị xóa | Chỉ bỏ phần không thể là giá trị đang được kiểm | Thời lượng, ngày, UUID, số hệ 16 nay được giữ. Còn bỏ: giờ ở đầu dòng, số dòng, địa chỉ của object, thư mục tạm | 10: fixed here |
+
+Gợi ý của agy: `!` đảo mã thoát (đã làm, coi như không rõ); cắt danh sách skill từ bản được đưa ra gần nhất (đã làm).
+
+| Lens, cho phần mới viết | Kết quả |
+|---|---|
+| 1, 2, 3, 6, 8, 9 | holds: như bảng vòng 1; phần sửa không thêm ghi, đường dẫn, quyền hay dữ liệu trả ra ngoài. Daemon trả thêm vị trí cuối của phiên và một cờ cho biết dòng lỗi có đủ không |
+| 4 | holds: `stuck`, `productive`, thời gian, lỗi lặp, trước và sau dùng chung một luật về điều không rõ |
+| 5 | fixed here: kết quả là của lúc lập danh sách |
+| 7 | fixed here: bảng trên |
+| 10 | holds: 171 test ở hai file. Cố ý làm hỏng khoảng 110 chỗ; còn 2 chỗ lọt: một mốc lệch đúng một thông báo, và một lượt dừng đọc sớm không đổi kết quả |
+| 11 | fixed here: đặc tả 12.3, hướng dẫn, F144, F146, F148 |

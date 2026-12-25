@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -35,7 +36,8 @@ _AT = canonical_time_sql("recorded_at")
 # Only the hook of Claude Code adds a ``call_ref``, and only to a shell command or a file edit in a known session.
 _USABLE = "instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0"
 _HEADS = (
-    f"SELECT repo_id, harness_id, producer_stream, session_ref, MIN({_AT}), MAX({_AT}), SUM({_USABLE}), COUNT(*)"
+    f"SELECT repo_id, harness_id, producer_stream, session_ref, MIN({_AT}), MAX({_AT}), SUM({_USABLE}),"
+    f" MAX(sequence), SUM({_AT} >= ?)"
     " FROM capture_events WHERE repo_id IN (SELECT value FROM json_each(?))"
     " GROUP BY repo_id, harness_id, producer_stream, session_ref"
     f" HAVING MAX({_AT}) >= ? ORDER BY MAX({_AT}) DESC, session_ref"
@@ -45,9 +47,9 @@ _PART = (
     " WHERE producer_stream = ? AND session_ref = ? AND sequence > ?"
     f" AND repo_id IN (SELECT value FROM json_each(?)) AND {_USABLE} ORDER BY sequence LIMIT ?"
 )
+# A ``closed`` gap is one that will never be filled, so it is still missing.
 _GAPS = (
-    "SELECT sequence, sequence + estimated_count - 1 FROM capture_gaps WHERE producer_stream = ? AND status != 'closed'"
-    " ORDER BY sequence"
+    "SELECT sequence, sequence + estimated_count - 1 FROM capture_gaps WHERE producer_stream = ? ORDER BY sequence"
 )
 _BEFORE = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence < ? ORDER BY sequence DESC LIMIT 1"
 _AFTER = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence > ? ORDER BY sequence LIMIT 1"
@@ -92,7 +94,7 @@ class SessionFactsReader:
         start = _START if since is None else utc_timestamp(since)
         captured, not_captured = self._repos(owner_id)
         with self._reading() as db:
-            rows = db.execute(_HEADS, (json.dumps(captured), start)).fetchall()
+            rows = db.execute(_HEADS, (start, json.dumps(captured), start)).fetchall()
             named = [row for row in rows if row[3] is not None]
             names: dict[str, list[str]] = {key: [] for key in captured}
             for repo_id, alias in db.execute(
@@ -104,7 +106,7 @@ class SessionFactsReader:
             return SessionOverview(
                 sessions=tuple(_heads(db, named[:MAX_SESSIONS])),
                 older_sessions=len(named[MAX_SESSIONS:]),
-                without_session=sum(row[7] for row in rows if row[3] is None),
+                without_session=sum(row[8] for row in rows if row[3] is None),
                 origins=tuple(item for item in origins if item.repo_id in names),
                 repos={key: tuple(found) for key, found in names.items()},
                 repos_not_captured=not_captured,
@@ -122,6 +124,7 @@ class SessionFactsReader:
                 text = read_held_blob_or_none(
                     db, self._store.cas, self._policy, digest, holder_kind="event", holder_id=holder, now=now
                 )
+                _moment(recorded_at)
                 room -= len(text or b"")
                 calls.append(CapturedCall(
                     producer_stream=stream, sequence=sequence, session_ref=session_ref,
@@ -170,20 +173,27 @@ class SessionFactsReader:
 def _object(raw: bytes | str) -> dict[str, JsonValue]:
     try:
         value = json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification is not JSON") from exc
     if not isinstance(value, dict):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification is not an object")
     return value
 
 
+def _moment(at: str) -> datetime:
+    try:
+        return datetime.fromisoformat(at).astimezone(UTC)
+    except ValueError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification has no valid time") from exc
+
+
 def _moved(at: str, by: timedelta) -> str:
-    return utc_timestamp(datetime.fromisoformat(at).astimezone(UTC) + by)
+    return utc_timestamp(_moment(at) + by)
 
 
-def _heads(db: sqlite3.Connection, rows: Iterable[Sequence[str]]) -> Iterator[SessionHead]:
+def _heads(db: sqlite3.Connection, rows: Iterable[Sequence[Any]]) -> Iterator[SessionHead]:
     lost: dict[str, list[tuple[int, int, str | None, str | None]]] = {}
-    for repo_id, tool, stream, session_ref, first_at, last_at, usable, _total in rows:
+    for repo_id, tool, stream, session_ref, first_at, last_at, usable, last_place, _in_period in rows:
         if stream not in lost:
             lost[stream] = [
                 (first, last, _time(db, _BEFORE, stream, first), _time(db, _AFTER, stream, last))
@@ -196,7 +206,7 @@ def _heads(db: sqlite3.Connection, rows: Iterable[Sequence[str]]) -> Iterator[Se
         ]
         if len(holes) > MAX_HOLES:  # one that covers all of them can only make the answer more careful
             holes = [(holes[0][0], max(last for _, last in holes))]
-        yield SessionHead(repo_id, tool, stream, session_ref, first_at, last_at, int(usable), tuple(holes))
+        yield SessionHead(repo_id, tool, stream, session_ref, first_at, last_at, usable, last_place, tuple(holes))
 
 
 def _time(db: sqlite3.Connection, sql: str, stream: str, sequence: int) -> str | None:

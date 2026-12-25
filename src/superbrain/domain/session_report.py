@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.session_signals import MIN_REPEATS, SessionSignals
+from superbrain.domain.session_signals import MIN_REPEATS, SessionClass, SessionSignals
 from superbrain.ports.session_report import SessionHead, SessionOverview
 
 QUIET = timedelta(minutes=30)
@@ -34,8 +34,8 @@ DEFINITIONS: dict[str, JsonValue] = {
     "failed": "commands that ended with another exit code, also when that was expected, as in a search",
     "no_outcome": "commands without a result, or whose result does not say how they ended",
     "failure_rate": "between failed, and failed with may_hide_a_failure, divided by all commands with an exit code",
-    "stuck": f"it ended on a check that had failed the same way {MIN_REPEATS} times or more, with a file changed"
-    " before each new try, and nothing was changed or passed after that",
+    "stuck": f"it ended on a check whose last {MIN_REPEATS} tries failed the same way, with a file changed before each"
+    " new try; every command since the first of them is known, and none of them repaired another check",
     "productive": "a check failed, and its next run after a changed file passed",
     "unknown": "neither was seen; this does not mean that all went well",
     "seconds_to_pass": "from the first failure of a check to its next pass after a change",
@@ -43,6 +43,10 @@ DEFINITIONS: dict[str, JsonValue] = {
     "before_and_after": "sessions before the skill or lesson was first offered in the repository, and those that"
     " started later, that met an error of the session it was written in; that session itself is left out",
 }
+
+
+def has_ended(head: SessionHead, now: datetime) -> bool:
+    return now - datetime.fromisoformat(head.last_at) >= QUIET
 
 
 @dataclass(frozen=True)
@@ -56,20 +60,23 @@ class JudgedSession:
 
 
 def build_session_report(
-    overview: SessionOverview, judged: Sequence[JudgedSession], *, not_read: int, now: datetime,
-    since: datetime | None,
+    overview: SessionOverview, judged: Sequence[JudgedSession], *, not_read: Sequence[SessionHead],
+    now: datetime, since: datetime | None,
 ) -> dict[str, JsonValue]:
-    """``judged``: the ended sessions with a command or an edit, newest first. ``not_read``: how many are not in it."""
+    """``judged``: the ended sessions with a command or an edit, newest first. ``not_read``: those left out of it."""
     groups = sorted({(head.repo_id, head.tool) for head in overview.sessions if head.tool == READABLE_TOOL})
     repeated = _repeated(judged)
-    items, without = _before_and_after(overview, judged)
+    in_the_dark = [*not_read, *(head for head in overview.sessions if head.tool == READABLE_TOOL and not head.usable
+                                and head.holes and has_ended(head, now))]
+    items, without = _before_and_after(overview, judged, in_the_dark)
+    stuck_first = sorted(judged, key=lambda item: item.signals.result is not SessionClass.STUCK)
     others = Counter((head.repo_id, head.tool) for head in overview.sessions if head.tool != READABLE_TOOL)
     return {
         "label": "correlation",
         "generated_at": _stamp(now),
         "since": None if since is None else _stamp(since),
         "definitions": DEFINITIONS,
-        "groups": [_group(overview, judged, key, now) for key in groups[:MAX_GROUPS]],
+        "groups": [_group(overview, judged, not_read, key, now) for key in groups[:MAX_GROUPS]],
         "groups_omitted": max(0, len(groups) - MAX_GROUPS),
         "sessions": [
             {
@@ -77,7 +84,7 @@ def build_session_report(
                 "ended": item.head.last_at, "result": item.signals.result.value, "why": item.signals.why.value,
                 "complete": item.signals.complete, **_commands([item.signals]),
             }
-            for item in judged[:MAX_SESSIONS]
+            for item in stuck_first[:MAX_SESSIONS]
         ],
         "sessions_omitted": max(0, len(judged) - MAX_SESSIONS),
         "repeated_errors": list(repeated[:MAX_ERRORS]),
@@ -86,7 +93,7 @@ def build_session_report(
         "before_and_after_omitted": max(0, len(items) - MAX_ITEMS),
         **without,
         "coverage": {
-            "ended_sessions_not_read": not_read,
+            "ended_sessions_not_read": len(not_read),
             "older_sessions_not_listed": overview.older_sessions,
             "notifications_without_a_session": overview.without_session,
             "repos_not_captured": overview.repos_not_captured,
@@ -109,7 +116,8 @@ def _commands(found: Iterable[SessionSignals]) -> dict[str, JsonValue]:
 
 
 def _group(
-    overview: SessionOverview, judged: Sequence[JudgedSession], key: tuple[str, str], now: datetime
+    overview: SessionOverview, judged: Sequence[JudgedSession], not_read: Sequence[SessionHead], key: tuple[str, str],
+    now: datetime,
 ) -> dict[str, JsonValue]:
     heads = [head for head in overview.sessions if (head.repo_id, head.tool) == key]
     ended = [item.signals for item in judged if (item.head.repo_id, item.head.tool) == key]
@@ -119,8 +127,9 @@ def _group(
     times = [seconds for item in ended for seconds in item.seconds_to_pass]
     return {
         "repo": key[0], "tool": key[1], "sessions": len(ended),
-        "still_open": sum(now - datetime.fromisoformat(head.last_at) < QUIET for head in heads),
-        "without_a_command_or_edit": sum(not head.usable for head in heads),
+        "still_open": sum(not has_ended(head, now) for head in heads),
+        "without_a_command_or_edit": sum(not head.usable and has_ended(head, now) for head in heads),
+        "not_read": sum((head.repo_id, head.tool) == key for head in not_read),
         "results": {name: results[name] for name in ("stuck", "productive", "unknown")},
         **_commands(ended),
         "failure_rate": [round(failed / known, 3), round((failed + hidden) / known, 3)] if known else None,
@@ -148,9 +157,12 @@ def _repeated(judged: Iterable[JudgedSession]) -> list[dict[str, JsonValue]]:
 
 
 def _before_and_after(
-    overview: SessionOverview, judged: Sequence[JudgedSession]
+    overview: SessionOverview, judged: Sequence[JudgedSession], in_the_dark: Sequence[SessionHead]
 ) -> tuple[list[dict[str, JsonValue]], dict[str, JsonValue]]:
-    """Latest offer first. Also how many skills and lessons cannot be followed."""
+    """Latest offer first. Also how many skills and lessons cannot be followed.
+
+    ``in_the_dark``: ended sessions of which nothing could be read. Whether they met the error is not known.
+    """
     errors: Mapping[tuple[str, str], frozenset[str]] = {
         (item.head.repo_id, item.head.session_ref): item.errors for item in judged
     }
@@ -167,30 +179,39 @@ def _before_and_after(
         others = [
             item for item in judged
             if (item.head.repo_id, item.head.session_ref) != (origin.repo_id, origin.session_ref)
-            and item.head.repo_id == origin.repo_id and _ran_something(item.signals)
+            and item.head.repo_id == origin.repo_id and _counts(item.signals)
         ]
+        dark = [
+            head for head in in_the_dark if head.repo_id == origin.repo_id and head.session_ref != origin.session_ref
+        ]
+        at = origin.offered_at
         rows.append((origin.offered_at, {
             "kind": origin.kind, "item": origin.item, "title": origin.title[:200], "repo": origin.repo_id,
             "first_offered": origin.offered_at, "errors": len(known),
-            "before": _met(known, [item for item in others if item.head.last_at < origin.offered_at]),
-            "after": _met(known, [item for item in others if item.head.first_at >= origin.offered_at]),
+            "before": _met(
+                known, [item for item in others if item.head.last_at < at], sum(head.last_at < at for head in dark)
+            ),
+            "after": _met(
+                known, [item for item in others if item.head.first_at >= at], sum(head.first_at >= at for head in dark)
+            ),
         }))
     rows.sort(key=lambda row: (row[0], str(row[1]["item"])), reverse=True)
     return [row for _, row in rows], {"never_offered": never, "without_a_known_error": unknown}
 
 
-def _ran_something(item: SessionSignals) -> bool:
-    return bool(item.passed + item.failed + item.may_hide + item.no_outcome)
+def _counts(item: SessionSignals) -> bool:
+    """False only for a session that surely ran no command, so it had no chance to meet an error."""
+    return not item.complete or bool(item.passed + item.failed + item.may_hide + item.no_outcome)
 
 
-def _met(known: frozenset[str], sessions: Sequence[JudgedSession]) -> dict[str, JsonValue]:
+def _met(known: frozenset[str], sessions: Sequence[JudgedSession], dark: int) -> dict[str, JsonValue]:
     met = [item for item in sessions if known & item.errors]
     clear = [item for item in sessions if item.signals.complete and not known & item.errors]
-    return {"met": len(met), "not_met": len(clear), "not_known": len(sessions) - len(met) - len(clear)}
+    return {"met": len(met), "not_met": len(clear), "not_known": len(sessions) - len(met) - len(clear) + dark}
 
 
 def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-__all__ = ["DEFINITIONS", "QUIET", "READABLE_TOOL", "JudgedSession", "build_session_report"]
+__all__ = ["DEFINITIONS", "QUIET", "READABLE_TOOL", "JudgedSession", "build_session_report", "has_ended"]

@@ -169,7 +169,7 @@ Xem phiên nào chạy vòng quanh một lỗi, và lỗi nào quay lại ở ph
 brain report sessions --profile <operator_profile>
 ```
 
-`stuck` là phiên kết thúc khi một phép kiểm vẫn lỗi y như cũ sau ít nhất 4 lần thử, trước mỗi lần thử mới đều có sửa file. `unknown` nghĩa là không đủ dữ liệu, không phải là không có lỗi. Lệnh có `|` hoặc `;` mà kết thúc bằng 0 được đếm riêng ("may hide a failure"), vì phần đầu có thể đã lỗi. Lệnh đọc từng phần nhỏ nên agent vẫn dùng được trong lúc đó. Mỗi lần đọc nhiều nhất 3.000 thông báo; phiên không đọc tới được đếm ở cuối báo cáo.
+`stuck` là phiên kết thúc khi 4 lần thử cuối của một phép kiểm lỗi y như nhau, trước mỗi lần thử mới đều có sửa file, và mọi lệnh từ đó đều thấy rõ. `unknown` nghĩa là không đủ dữ liệu, không phải là không có lỗi. Lệnh có `|` hoặc `;` mà kết thúc bằng 0 được đếm riêng ("may hide a failure"), vì phần đầu có thể đã lỗi. Lệnh đọc từng phần nhỏ nên agent vẫn dùng được trong lúc đó. Mỗi lần đọc nhiều nhất 3.000 thông báo; phiên không đọc tới được đếm ở cuối báo cáo. Trên Windows, lần chạy đầu với hàng nghìn thông báo mới có thể mất tới 40 giây; các lần sau nhanh hơn nhiều.
 
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 
