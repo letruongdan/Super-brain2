@@ -1360,11 +1360,11 @@ Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) 
 
 **Đã có từ SP6 bước 3, PR 1, chỉ cho Codex** (`brain report cost --profile <file> [--since <giờ hoặc ngày>] [--json]`; [thiết kế](2026-12-25-sp6-step3-cost-design.md), chủ dự án chọn phương án ngày 2026-12-25):
 - Cũng chỉ đọc, chỉ chủ dự án gọi được, không gọi model. Lệnh hiện số yêu cầu và từng loại token theo repo, công cụ và model, tách phiên chính, agent con và luồng khác, rồi 20 phiên dùng nhiều nhất. Không cộng chung hai công cụ.
-- Daemon trả từng phần nhỏ, từ bản ghi mới tới cũ: mỗi phần nhiều nhất 1.000 yêu cầu và 20.000 bản ghi được quét, và dừng khi quá 200 ms. Mỗi lần chạy, dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu. Phần không đọc và mọi dòng bị cắt được đếm.
+- Daemon trả từng phần nhỏ, từ bản ghi mới tới cũ: mỗi phần nhiều nhất 1.000 yêu cầu và 20.000 bản ghi được quét, và dừng khi quá 200 ms. Mỗi lần chạy, dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu, nên có thể đếm nhiều hơn tới 999. Phần không đọc và mọi dòng bị cắt được đếm.
 - Mỗi yêu cầu tính một lần theo `usage_ref`. Yêu cầu không có mã vẫn được tính và được đếm riêng. Các số không khớp nhau thì yêu cầu được đánh dấu chưa đối soát.
 - Input mới là `input_tokens` trừ `cached_input_tokens`, vì Codex báo input đã gồm cache. Số gồm cả agent con và review, nên có thể cao hơn số Codex hiện. Codex không báo tiền, nên tiền là `unknown`.
 - Claude Code là chưa có dữ liệu (`no_data`) cho tới khi PR 2 được duyệt và có mã.
-- Số là ít nhất, vì phần bị mất không đếm được. Không biết thì ghi `unknown`, không ghi 0. Mọi con số chỉ là tương quan.
+- Số là ít nhất, vì phần bị mất không đếm được, trừ khi một yêu cầu không có mã bị lưu hai lần. Không biết thì ghi `unknown`, không ghi 0. Mọi con số chỉ là tương quan.
 
 ### 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7)
 

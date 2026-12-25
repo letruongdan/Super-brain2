@@ -23,21 +23,23 @@ def _requests(count: int) -> str:
     return f"{count:,} request" + ("" if count == 1 else "s")
 
 
-def _count(found: dict[str, Any], *, short: bool = False) -> str:
+def _count(found: dict[str, Any], what: str = "") -> str:
     total, unknown = found["known_total"], found["unknown_requests"]
     if total is None:
         return "unknown"
     if not unknown:
-        return f"{total:,}"
-    return f"at least {total:,}" + ("" if short else f" ({_requests(unknown)} unknown)")
+        return f"{total:,}{what}"
+    return f"at least {total:,}{what}, {_requests(unknown)} unknown" if what else (
+        f"at least {total:,} ({_requests(unknown)} unknown)"
+    )
 
 
 def _tokens(item: dict[str, Any]) -> str:
-    reasoning = _count(item["reasoning_in_output"], short=True)
+    reasoning = _count(item["reasoning_in_output"], " of it reasoning")
     return (
         f"new input {_count(item['new_input'])}, cache read {_count(item['cache_read'])}, cache write"
         f" {_count(item['cache_write'])}, output {_count(item['output'])} "
-        + ("(reasoning unknown)" if reasoning == "unknown" else f"({reasoning} of it reasoning)")
+        + ("(reasoning unknown)" if reasoning == "unknown" else f"({reasoning})")
     )
 
 
@@ -60,7 +62,8 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     coverage = data["coverage"]
     period = f"since {data['since']}" if data["since"] else "everything still kept"
     yield f"Tokens, {data['generated_at']}, {period}, less what is named at the end"
-    yield "These numbers are a minimum. What was lost on the way is not counted."
+    yield "What was lost on the way is not counted, so these numbers are a minimum, unless a request that cannot be"
+    yield "checked for duplicates was stored twice."
     yield "They can be higher than what Codex shows, because they include its sub-agents and reviews."
     yield "Every number is a correlation. It does not show what a task, a skill or a lesson cost."
     yield ""
@@ -80,7 +83,7 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield from _more(data["groups_omitted"], "lines of a repository and a model")
     if data["sessions"]:
         yield ""
-        yield "Sessions that used the most tokens"
+        yield "Sessions that used the most tokens. Requests for which Codex named no session are shown as one session."
     for item in data["sessions"]:
         session = item["session_ref"].removeprefix("sha256:")[:12]
         yield f"{name(item['repo'])}, {item['tool']}, session {session}, {item['first_at']} to {item['last_at']}"
@@ -89,7 +92,8 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield ""
     yield "Not included"
     yield f"  Records of a request that was already counted: {coverage['repeated_records']}"
-    yield f"  Requests that name no session, so they are in no session above: {coverage['requests_without_a_session']}"
+    nowhere = coverage["requests_without_a_session"]
+    yield f"  Requests stored without a session, so they are in no session above: {nowhere}"
     older = coverage["older_records_not_searched"]
     yield f"  Older captured records of any kind that were not searched, at most: {older}"
     yield f"  Repositories with automatic capture off: {coverage['repos_not_captured']}"

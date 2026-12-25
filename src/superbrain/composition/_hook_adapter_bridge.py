@@ -205,8 +205,11 @@ def _strip_recursive(value: object) -> object:
     return cleaned
 
 
+_EVENT_NAME_KEYS = ("event_name", "hook_event_name", "event_type", "type", "event", "kind")
+
+
 def _resolve_event_name(parsed: Mapping[str, Any]) -> str | None:
-    for key in ("event_name", "hook_event_name", "event_type", "type", "event", "kind"):
+    for key in _EVENT_NAME_KEYS:
         val = parsed.get(key)
         if isinstance(val, str) and val:
             return val
@@ -305,7 +308,8 @@ def prepare_native_hook(
     if harness_id == "codex":
         from superbrain.adapters.harness.codex import MODEL_REQUEST_EVENT, reduce_model_request
 
-        if _resolve_event_name(parsed) == MODEL_REQUEST_EVENT:
+        # under any of the names: another field must not make it pass as an event that is stored whole
+        if MODEL_REQUEST_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_model_request(parsed)
             facts = _hidden_as_unknown(facts)
 

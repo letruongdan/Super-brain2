@@ -81,11 +81,11 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 
 **Đã có mã (PR 1, phần Codex)**: `application/cost_report.py`, `domain/cost_report.py`, `composition/cost_report_entry.py`, và `read_requests` trong `storage/session_report.py`.
 
-- **Đường riêng, đọc từng phần.** `/v2/operator/report/cost` trả một phần mỗi lần gọi, từ bản ghi mới tới cũ theo thứ tự lưu, trong các repo của chủ đang bật `automatic_capture`. Mỗi phần tối đa 1.000 yêu cầu và 20.000 bản ghi được quét. Câu SQL đọc 500 bản ghi một lượt; sau mỗi lượt, quá 200 ms thì phần dừng ở đó. Phần lớn nhất nhỏ hơn 1 MiB. Dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu; số bản ghi cũ chưa quét (mọi loại, nên là mức trên) được in ra. Đo trên Windows với kho giả 200.000 bản ghi: phần lâu nhất 39 ms.
+- **Đường riêng, đọc từng phần.** `/v2/operator/report/cost` trả một phần mỗi lần gọi, từ bản ghi mới tới cũ theo thứ tự lưu, trong các repo của chủ đang bật `automatic_capture`. Mỗi phần tối đa 1.000 yêu cầu và 20.000 bản ghi được quét. Câu SQL đọc 500 bản ghi một lượt; sau mỗi lượt, quá 200 ms thì phần dừng ở đó. Phần lớn nhất nhỏ hơn 1 MiB. Dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu, nên có thể đếm nhiều hơn tới 999; số bản ghi cũ chưa quét (mọi loại, nên là mức trên) được in ra. Đo trên Windows với kho giả 200.000 bản ghi: phần lâu nhất 39 ms.
 - **Hiện:** tổng của Codex; rồi theo repo, công cụ và model (tối đa 50 dòng); rồi 20 phiên dùng nhiều nhất. Mỗi dòng có số yêu cầu, input mới, cache đọc, cache ghi, output và phần reasoning nằm trong đó, tách `main`, `subagent`, `other_thread`. Dòng bị cắt được đếm. Tiền của Codex là `unknown`. Claude Code hiện là chưa có dữ liệu (`no_data`) cho tới PR 2, và sẽ không cộng chung với Codex, vì `input_tokens` của hai bên khác nghĩa.
-- **Lời in cố định, bằng tiếng Anh như các báo cáo khác:** số là ít nhất; số có thể cao hơn số Codex hiện vì gồm agent con và review; mọi con số chỉ là tương quan.
+- **Lời in cố định, bằng tiếng Anh như các báo cáo khác:** số là ít nhất, trừ khi một yêu cầu không kiểm trùng được bị lưu hai lần; số có thể cao hơn số Codex hiện vì gồm agent con và review; mọi con số chỉ là tương quan.
 - **Không biết thì nói không biết.** Tổng có dòng thiếu thì in "at least X (N requests unknown)". Không dòng nào biết thì in `unknown` (`null` trong JSON). Không có yêu cầu nào thì nói là thiếu dữ liệu, không phải là không dùng.
-- **Chưa đối soát** (`not reconciled`): cache đọc lớn hơn input, `total_tokens` khác input cộng output, hoặc cache ghi khác 0.
+- **Chưa đối soát** (`not reconciled`): cache đọc lớn hơn input, reasoning lớn hơn output, `total_tokens` khác input cộng output, hoặc cache ghi khác 0.
 - **Chưa làm trong PR 1:** việc và skill của mỗi phiên (mục 5), và danh sách phiên có hook mà không có số.
 
 ## 7. Cấu hình, duyệt và hoàn tác

@@ -105,6 +105,24 @@ def test_only_the_listed_facts_reach_the_store_and_the_real_filter_keeps_them(tr
         assert re.search(rb"token\W+\w{8,}", bytes(text), re.IGNORECASE) is None
 
 
+@pytest.mark.parametrize("field", ["event_name", "event_type", "type", "event", "kind"])
+@pytest.mark.parametrize("name", ["PostToolUse", "PreToolUse", "NewEvent", {"deep": "x"}])
+def test_another_name_in_the_notification_does_not_let_the_content_through(
+    base: Path, field: str, name: object
+) -> None:
+    named: dict[str, Any] = {field: name}
+    _send(base, **named, prompt="prompt-secret", tool_name="Bash", tool_use_id="t1", payload={"a": "secret"})
+    [record] = _queued(base)
+    assert record["kind"] == "model_request" and record["source_metadata"]["usage_ref"] == _ref()
+    assert "secret" not in json.dumps(record) and REQUEST not in json.dumps(record)
+
+
+def test_the_name_in_another_field_is_the_same_event(base: Path) -> None:
+    _send(base, event_name="PostModelRequest", hook_event_name="PostToolUse", prompt="prompt-secret")
+    [record] = _queued(base)
+    assert record["kind"] == "model_request" and "secret" not in json.dumps(record)
+
+
 def test_each_request_and_each_attempt_counts_once(base: Path) -> None:
     _send(base)
     _send(base)  # the same notification again

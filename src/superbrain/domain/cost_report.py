@@ -34,6 +34,8 @@ COUNTS: dict[str, Callable[[ModelRequest], int | None]] = {
 def _does_not_fit(item: ModelRequest) -> bool:
     if item.cache_write:  # not seen yet with Codex, so nobody knows whether the input includes it
         return True
+    if item.reasoning is not None and item.output is not None and item.reasoning > item.output:
+        return True
     if item.input is None:
         return False
     if item.cached is not None and item.cached > item.input:

@@ -1,7 +1,7 @@
 # SP6 bước 3, PR 1: token của Codex và `brain report cost`, ghi chú tự kiểm
 
 - **Phạm vi:** hook `PostModelRequest` của Codex tới `capture_events`, và lệnh chỉ đọc `brain report cost`. Thiết kế: `docs/superpowers/specs/2026-12-25-sp6-step3-cost-design.md`.
-- **Khu vực:** `cost capture`: vòng 0 (tổng khu vực: 0). Chưa có lượt duyệt độc lập nào.
+- **Khu vực:** `cost capture`: vòng 1 (tổng khu vực: 1), xem phần cuối.
 - **Commit:** thiết kế và đặc tả `5eef9362`, phần thu `63c7eeff`, phần báo cáo `1e2d77e7`.
 
 ## Đối thủ và điều được tin
@@ -63,6 +63,20 @@ Lần lọc thêm không làm chậm đi thấy được. Mục tiêu 100 ms c�
 - **Mất thông báo khi máy quá tải (F152), có từ trước:** 12 hook cùng lúc thì gần hết bị dừng ở trần 2 giây. Hàng chờ không có bản ghi khoảng trống nào cho phần mất, chỉ có dòng log, vì chính việc ghi khoảng trống cũng hết giờ. Báo cáo vì thế chỉ nói được "ít nhất". PR này thêm một hook cho mỗi yêu cầu model nên làm tải tăng.
 - Cùng `usage_ref` mà số khác: hàng chờ giữ bản đầu và không để lại dấu vết.
 - Một `model_request` mất mà có ghi khoảng trống thì phiên cạnh đó bị ghi là thiếu dữ liệu.
-- Yêu cầu mà Codex không gửi `session_id` được hook gom vào một phiên chung của checkout, nên có thể hiện như một phiên thật; dòng "Requests that name no session" không đếm chúng. Chưa thấy ca nào.
+- Yêu cầu mà Codex không gửi `session_id` được hook gom vào một phiên chung của checkout, nên có thể hiện như một phiên thật; báo cáo nói điều này ngay trên danh sách phiên. Chưa thấy ca nào.
 - Một bản ghi hỏng (JSON hay giờ sai) làm cả lệnh dừng với `integrity_failure`, như hai báo cáo kia (F140).
 - `--since` vẫn quét hết các bản ghi cũ hơn, từng phần nhỏ.
+
+## Vòng 1 (Codex, ở `58970796`): REJECT, đã sửa
+
+`cost capture`: vòng 1 (tổng khu vực: 1). Cả năm phát hiện đều dựng lại được. Không thêm cờ, trạng thái hay phép chặn nào.
+
+| Phát hiện | Lens | Bất biến | Cách xử lý và nơi đã rà |
+|---|---|---|---|
+| F01. Thông báo có thêm `event_name` khác thì được lưu nguyên | 8, 4 | Thông báo mang tên sự kiện này ở bất kỳ trường tên nào thì phải được rút gọn trước khi mã khác đọc nó | Xét cả sáu trường tên mà hook biết. Test chạy năm trường phụ với bốn giá trị, và chiều ngược lại. Claude Code không biết sự kiện này nên từ chối; sự kiện khác của Codex không đổi |
+| F02. Tổng có thể tới 20.999 yêu cầu | 11 | Tài liệu nói đúng trần thật | Giữ mã, vì phần đã đếm và phần bị bỏ đều đúng. Đặc tả và thiết kế ghi "nhiều hơn tới 999" |
+| F03. Reasoning lớn hơn output không được đánh dấu | 7 | Các số mâu thuẫn nhau thì yêu cầu phải bị đánh dấu | Thêm một phép so. Đã rà các cặp còn lại: cache đọc và input, tổng và input cộng output, cache ghi |
+| F04. Phần reasoning không nói bao nhiêu yêu cầu không rõ | 7 | Mọi tổng thiếu phải nói thiếu bao nhiêu | In thêm số đó. Bốn loại token kia đã nói |
+| F05. "Minimum" nói quá khi yêu cầu không có mã bị lưu hai lần | 11 | Câu cố định phải đúng trong mọi trường hợp báo cáo đã biết | Thêm điều kiện vào câu in ra, thiết kế, đặc tả và hướng dẫn. Câu về phiên không tên cũng được sửa |
+
+**11 lens cho bản sửa:** 4, 7, 8, 11 fixed here như trên; 10 fixed here, mỗi bản sửa có test đỏ trên mã cũ; 9 holds, thêm một trường tên lạ của Codex không còn đổi cách xử lý; 1, 2, 3, 5, 6 not applicable, vì chỉ đổi một điều kiện khi đọc thông báo, một phép so và câu chữ.

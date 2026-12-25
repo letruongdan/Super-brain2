@@ -152,6 +152,9 @@ def test_what_is_not_known_is_never_zero(trusted_tmp: Path) -> None:
         assert (group["new_input"], group["cache_read"]) == (_known(NEW, 2), _known(11392, 2))
         assert group["output"] == _known(84, 1)
         assert f"new input at least {NEW:,} (2 requests unknown)" in _text(report)
+        assert "output at least 84 (1 request unknown) (at least 14 of it reasoning, 1 request unknown)" in (
+            _text(report)
+        )
 
 
 @pytest.mark.parametrize(("usage", "new_input", "flagged"), [
@@ -160,6 +163,8 @@ def test_what_is_not_known_is_never_zero(trusted_tmp: Path) -> None:
     ({"cached_input_tokens": 20655}, _known(0), 0),  # all of it was read from the cache: a zero that is known
     ({"total_tokens": 20698}, _known(NEW), 1),
     ({"total_tokens": None}, _known(NEW), 0),
+    ({"reasoning_output_tokens": 43}, _known(NEW), 1),
+    ({"reasoning_output_tokens": 42}, _known(NEW), 0),
     ({"cache_write_input_tokens": 1}, _known(NEW), 1),  # nobody has seen yet whether input includes it
 ])
 def test_numbers_that_do_not_fit_are_marked(
@@ -181,7 +186,7 @@ def test_nothing_captured_is_missing_data(trusted_tmp: Path) -> None:
             assert report["tools"][0]["output"] == {"known_total": None, "unknown_requests": 0}
             text = _text(report)
             assert "Codex: no model request was captured. That is missing data, not the absence of use." in text
-            for line in ("These numbers are a minimum", "sub-agents and reviews", "Every number is a correlation"):
+            for line in ("numbers are a minimum, unless", "sub-agents and reviews", "Every number is a correlation"):
                 assert text.count(line) == 1
             host.command(RED)  # work of Claude Code is no model request
             host.deliver()
