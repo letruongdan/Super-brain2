@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798158238.386867,
-    "seen": 1798158311.1330965,
-    "ast_hash": "30e8f8100733dc0fd1978c46ef8d980f",
+    "mtime": 1798158353.5929408,
+    "seen": 1798158373.4674413,
+    "ast_hash": "78394b2dc379d951cbce00f1c3662b00",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -6132,9 +6132,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-step6-selection-note.md": {
-    "mtime": 1798158238.4691825,
-    "seen": 1798158311.1333728,
-    "ast_hash": "47156673670cd9e2d475f21a6b663559",
+    "mtime": 1798158353.5939827,
+    "seen": 1798158373.4678617,
+    "ast_hash": "dbd7e3a2c28b5433cfa8bd0e491b5c3f",
     "semantic_hash": ""
   }
 }

@@ -128,3 +128,5 @@ Số lượt: `offline evaluation tool / lens 10`: round 2 (area total: 2). Còn
 ## Vòng duyệt 3 (agy: APPROVE)
 
 Không có lỗi mới; R2-1 đến R2-4 đã đóng. Windows: 113 test đạt, 252 số đếm ở 21 cấu hình giống lần đo trước. Các ghi chú không chặn đã đưa vào F56 và F95.
+
+Về F56, chủ dự án chọn ngày 2026-12-25: đọc hết bài học, xem lại khi có 100 bài `active`.
