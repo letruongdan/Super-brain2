@@ -109,3 +109,11 @@ Bản sửa bớt một trường (`head`) và hai điều kiện, không thêm 
 | 11. Tài liệu | fixed here: đặc tả 12.3, F142, câu về F10 |
 
 Đếm vòng sau lượt này: `brain report / evidence`: vòng 2; `brain report / every path`: vòng 2; `brain report / limits`: vòng 1; tổng khu vực: 2. **Thêm một lỗi thật nữa ở khu vực này là chạm mốc dừng, phải hỏi chủ dự án trước khi sửa.**
+
+## Lượt duyệt 3 (trên `ba5798fc`): agy đồng ý, còn một điểm rất hiếm
+
+Trên Windows, 101/101 test đạt và niêm phong khớp. N1, N2 và N3 đã đóng, không phần nào đã duyệt trước đó bị hỏng.
+
+Điểm còn lại (R1, lens 11): mã xếp bản bị cách ly trước bản bị thu hồi, còn đặc tả xếp hai loại ngang nhau. Bất biến: hai trạng thái mà đặc tả xếp cùng bậc thì mã cũng xếp cùng bậc. Rà cùng loại: năm trạng thái kia có cùng thứ tự ở mã và đặc tả. Chỉ ảnh hưởng tên hiển thị của skill không còn bản nào dùng được, không ảnh hưởng con số nào.
+
+Đếm vòng: `brain report / document`: vòng 1; tổng khu vực: 3. **Đã chạm mốc dừng nên không sửa mã.** Đề nghị chủ dự án chấp nhận và để ở F143.

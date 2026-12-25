@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 117 | 2 |
+| F. Sản phẩm và quyết định còn mở | 118 | 2 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **153** | **23** |
+| **Tổng** | **154** | **23** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -260,6 +260,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F140 | Thấp | `brain report` dừng với `integrity_failure` khi một bản ghi cũ có giờ, JSON hoặc chi phí sai, và không nêu bản ghi nào. Báo cáo cũng đọc hết lịch sử trên luồng chủ: 5.000 task và 200.000 sự kiện mất khoảng 0,5 giây trên Linux. | Khi gặp thật, hoặc khi báo cáo mất hơn 2 giây | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 | [ ] | F141 | Thấp | Khi trả lời của một đường `/v2/operator/...` vượt 1 MiB hoặc 1.024 phần tử, daemon đóng kết nối mà không gửi mã lỗi. `brain report` tự cắt nên không còn chạm tới; các đường khác chưa kiểm. | Khi thêm đường trả danh sách dài | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 | [ ] | F142 | Thấp | Khoảng trống thu thập không có repo hiện cho mọi chủ trong `brain report`. Hiện chỉ có một chủ. Hàm `mark_daemon_gap_closed` ghi được dòng như vậy nhưng chưa thấy mã sản phẩm nào gọi. | Trước khi mở cho nhiều người dùng | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
+| [ ] | F143 | Thấp | Khi một skill không còn bản nào dùng được hay chờ duyệt, và có cả bản bị cách ly lẫn bản bị thu hồi, `brain report` lấy tên bản bị cách ly trước. Đặc tả 12.3 xếp hai loại ngang nhau. Không con số nào sai, `versions_by_state` vẫn đúng. Chưa sửa vì khu vực này đã tới mốc dừng ở vòng 3. | Khi sửa lại phần này vì lý do khác, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
