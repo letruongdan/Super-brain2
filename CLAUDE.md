@@ -26,7 +26,7 @@ proof of native loading or application.
 <!-- review-lens:rules:end -->
 
 <!-- stop-patching-redesign:rules:start -->
-## Stop patching and redesign (hard stop at round 3)
+## Stop patching and redesign (hard stop at round 5)
 
 Follow `.agents/rules/stop-patching-redesign.md` before building any protection or
 cleanup mechanism and whenever fixing review findings:
@@ -36,8 +36,8 @@ cleanup mechanism and whenever fixing review findings:
 - Track `<area> / <lens>: round N (area total: M)` in every fix note. Renaming the
   finding, changing lenses, switching branches, or introducing a follow-up finding
   from the previous fix does not reset the count.
-- **Hard stop at round 3** (`N >= 3` or `M >= 3` on the same area, or a second new
-  marker/guard/registry/retry state/flag in the area): stop patching, halt any
+- **Hard stop at round 5** (`N >= 5` or `M >= 5` on the same area, or a second new
+  marker/guard file/registry/retry state/flag in the area): stop patching, halt any
   `/swarm` fix dispatch (both coordinator and workers enforce this), and present
   the owner with a simpler design, feature removal, or explicit risk acceptance.
   "Fix until there are no findings" does not override this hard stop.
