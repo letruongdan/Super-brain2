@@ -243,3 +243,21 @@ Codex (gpt-6.3-astra) duyệt 1ea4da94: **REJECT**, 7 điểm, cả 7 tái hiệ
 Sau lượt duyệt chỉ có câu chữ thay đổi: một định nghĩa trong báo cáo, đặc tả 12.3, và các mục F157 đến F161.
 
 Windows, bản 1ea4da94: 257/257 bài kiểm tra đạt; lời gọi dài nhất trên luồng chủ 204 đến 238 ms (320 đến 369 ms với kết quả một ký tự mỗi dòng). Kho thật: 71 lệnh ở cả hai cách đếm (57 so với 59 kết thúc bằng 0 vì F154); không có lệnh lỗi nào, nên phần so lỗi giữa các phiên **chưa được kiểm trên dữ liệu thật**.
+
+## Lỗi trên daemon thật sau khi merge
+
+Sau khi cài `ce0371fc`, `brain report sessions` luôn trả `invalid_input` trên kho có ít nhất một phiên. Bảy lượt duyệt và mọi lần đo đều không thấy, vì test và script đo gọi thẳng phần tính rồi tự chuyển sang JSON. `session signals / lens 10`: vòng 8 (tổng khu vực: 8). Khu vực đã quá mốc dừng, nên việc merge bản sửa này cần chủ dự án đồng ý.
+
+- **Bất biến:** câu trả lời của daemon chỉ gồm các kiểu mà lớp kiểm đường truyền nhận.
+- **Nguyên nhân:** `asdict` giữ `tuple` của `holes` và `errors`; `core/_json_parse.py` chỉ nhận `list`.
+- **Cách sửa:** đổi hai trường đó thành `list` trong `application/session_report.py`. Không đổi cách tính.
+- **Test:** mọi lượt gọi trong `tests/integration/test_session_report.py` nay đi qua `encode_envelope` và `parse_json` như daemon và dòng lệnh. Trước khi sửa, 27 trong 46 test hỏng theo cách này; sau khi sửa, cả 46 đạt.
+- **Nơi khác đã rà:** cho mọi câu trả lời của `brain report`, `brain lesson`, `brain skill` và `signer list` trong test đi qua cùng lớp kiểm (292 test): không có lỗi tương tự.
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 3, 5, 6, 8, 9 | holds: không đổi ghi, khóa, quyền, nơi nhận hay dữ liệu gửi đi |
+| 4. Mọi đường | fixed here: cả danh sách phiên lẫn từng phần của phiên |
+| 7. Giới hạn | holds: nhiều nhất 200 phiên, 20 khoảng trống, 100 thông báo, 50 dòng lỗi, 500 nguồn, dưới mức 1.024 của một mảng |
+| 10. Bằng chứng | fixed here: đây là lens của lỗi. **Còn phải thử với daemon thật** trước khi merge |
+| 11 | holds: không có câu chữ nào đổi |

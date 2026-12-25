@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +14,7 @@ from superbrain.application import session_report as collecting
 from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH, collect_session_report
 from superbrain.core.errors import ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_session_ref
+from superbrain.core.wire import encode_envelope, make_success_envelope, parse_json
 from superbrain.domain.session_signals import read_step
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.policy import IntentKind
@@ -33,11 +33,15 @@ def _worked(base: Path) -> Iterator[tuple[Bureau, Host]]:
 
 
 def _call(bureau: Bureau, path: str, body: dict[str, Any]) -> dict[str, Any]:
-    return bureau.reports.handle(path, bureau.cli.principal, body, token=bureau.cli.token)
+    """The answer as the command line gets it: a daemon refuses what the wire cannot carry, such as a tuple."""
+    answer = bureau.reports.handle(path, bureau.cli.principal, body, token=bureau.cli.token)
+    sent: Any = parse_json(encode_envelope(make_success_envelope(answer)))
+    data: dict[str, Any] = sent["data"]
+    return data
 
 
 def _ask(bureau: Bureau, since: str | None = None) -> dict[str, Any]:
-    return collect_session_report(lambda path, body: json.loads(json.dumps(_call(bureau, path, body))), since)
+    return collect_session_report(lambda path, body: _call(bureau, path, body), since)
 
 
 def _loop(host: Host, session: str, times: int = 4) -> None:
@@ -226,7 +230,7 @@ def test_many_gaps_become_one_that_covers_them(trusted_tmp: Path, monkeypatch: p
         _change(bureau, "INSERT INTO capture_gaps SELECT 'h', producer_stream, 9, gap_origin, status, reason, 2, NULL,"
                 " repo_id, checkout_id, recorded_at, NULL FROM capture_gaps")
         [head] = _call(bureau, SESSIONS_PATH, {})["sessions"]
-        assert list(head["holes"]) == [(3, 10)]
+        assert head["holes"] == [[3, 10]]
 
 
 def test_text_that_is_no_longer_kept_is_said(trusted_tmp: Path) -> None:
@@ -301,7 +305,7 @@ def test_what_changes_while_a_session_is_read_is_no_part_of_it(
                 asked.append(path)
                 if len(asked) == 3:
                     act()
-                answer: dict[str, Any] = json.loads(json.dumps(_call(bureau, path, body)))
+                answer = _call(bureau, path, body)
                 return answer
 
             return collect_session_report(ask, None)

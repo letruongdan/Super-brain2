@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 134 | 4 |
+| F. Sản phẩm và quyết định còn mở | 135 | 4 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **170** | **25** |
+| **Tổng** | **171** | **25** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -279,6 +279,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F159 | Thấp | Lỗi có nghĩa nhưng chỉ gồm từ chung (`error: file not found`, `error: command not found`) bị bỏ, và lỗi `panicked at` của Rust không được nhận ra. Kết quả là báo thiếu, không báo sai. | Khi có phiên thật bị bỏ sót | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F160 | Thấp | Khi so hai kết quả: hai đường dẫn tạm nối liền bằng `,`, `;`, `&` hay `\|` làm mất tên file đầu, và `/tmp/` đứng sau `=` trong một URL được coi là thư mục tạm. `a.ts(1,2)` trùng với `a.ts:1:2`, dòng `--- FAIL: X (0.10s)` trùng với dòng không có thời gian. Dòng lỗi dài bị cắt có thể trùng một dòng cố tình viết y như bản đã cắt. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F161 | Thấp | Thông báo thiếu mã lời gọi được định nghĩa là "không đọc được", nhưng nếu mọi thông báo của phiên đều thiếu thì phiên hiện là "không có lệnh hay lượt sửa file". Hook hiện nay luôn ghi mã đó. | Khi đổi hook | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F162 | Thấp | Bộ lọc riêng tư coi `token <từ dài từ 8 ký tự>` là bí mật (quy tắc `auth_scheme`), nên câu tiếng Anh bình thường nói về token bị che, và `brain doctor` báo `FAIL privacy_leak_detected`. Kho thật có 2 chỗ, cả hai là chữ thường. Việc đo token ở SP6 bước 3 sẽ gây thêm báo nhầm. Bộ lọc này đã quá mốc dừng. | Khi làm SP6 bước 3, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
