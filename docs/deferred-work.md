@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 85 | 0 |
+| F. Sản phẩm và quyết định còn mở | 87 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **120** | **21** |
+| **Tổng** | **122** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -220,7 +220,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F101 | Thấp | Rule `ask` mà bootstrap cài cho từng harness chưa có `brain skill import` và `brain skill remove`; các quyết định bài học ngoài `confirm` cũng chưa có. Chữ ký vẫn cần passphrase nên agent không tự duyệt được. Thêm rule sẽ làm cấu hình đang cài lệch và phải nối lại từng checkout; khu vực lệnh cài đặt đã qua mốc dừng. | Lần tới khi chủ dự án duyệt nối lại cấu hình | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F102 | Thấp | Giới hạn nhỏ của `brain skill`: CRLF và LF hiện giống nhau trên màn hình (chỉ khác ở mã băm và số byte); 20 skill đều sát giới hạn có thể vượt 1 MiB một yêu cầu và bị từ chối không nêu lý do; chữ có dấu phình ra khi gửi nên danh sách ngắn hơn cũng có thể chạm mức này; skill ngủ vì 90 ngày không dùng vẫn hiện `active` và vẫn giữ tên; giấy phép bắt đầu bằng "MZ" hoặc "PK" được nêu là rủi ro cao nhưng không nêu tên lệnh bên trong; script giấu sau hai BOM hoặc sau khoảng trắng rồi BOM không bị nhận ra (chủ dự án chấp nhận hai điểm này ngày 2026-12-25: toàn văn luôn được hiện và phải ký). | Khi gặp trong dùng thật | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F103 | Thấp | Quyết định bài học (`lesson_decisions.py`) không so `risk_policy_version` của thông điệp với bản hiện hành, trong khi đường skill thì có. Chưa có hại vì mới có một phiên bản. Khu vực đã qua mốc dừng. | Khi tăng `RISK_POLICY_VERSION` | agy, vòng 1 của PR 32 |
-| [ ] | F104 | Vừa | Chọn skill: sau lần nhập thật đầu tiên, hai câu hỏi về "kiểm tra trước khi báo xong" đưa skill đúng nhất xuống thứ hai, sau một skill khác. Có thể do trùng chữ "finished" với tên skill kia, chưa phân tích điểm. Cả hai vẫn được trả về; agent chỉ đọc mục đầu sẽ bỏ lỡ. | Thêm hai câu này vào bộ đo offline trước khi chỉnh cách xếp hạng | chạy trên bản cài thật, 2026-12-25 |
+| [ ] | F104 | Vừa | Chọn skill: sau lần nhập thật đầu tiên, hai câu hỏi về "kiểm tra trước khi báo xong" đưa skill đúng nhất xuống thứ hai, sau một skill khác. Có thể do trùng chữ "finished" với tên skill kia, chưa phân tích điểm. Cả hai vẫn được trả về; agent chỉ đọc mục đầu sẽ bỏ lỡ. Phiên Claude Code thật vẫn chọn đúng mục thứ hai (một lần thử). | Thêm hai câu này vào bộ đo offline trước khi chỉnh cách xếp hạng | chạy trên bản cài thật, 2026-12-25 |
+| [ ] | F105 | Vừa | Số liệu tự khai có thể sai: Codex (chạy bằng DeepSeek) tự gọi `record_outcome` với `success` và khai đã áp dụng một skill mà nó chỉ được nhờ đọc. Kho vẫn tách mức này khỏi "đã gửi" và "đã nhận", nhưng báo cáo không được coi đây là bằng chứng đã dùng. | Khi làm `brain report` ở SP6; xem lại lời mô tả công cụ (khu vực đã qua mốc dừng, hỏi chủ dự án trước) | phiên thật ngày 2026-12-25 |
+| [ ] | F106 | Vừa | Codex đọc skill bằng `get_artifact` mà không gửi `delivery_id`, nên lần đọc bị tính là đọc lẻ và không gắn với lần gợi ý; Claude Code có gửi. Số liệu của hai công cụ vì vậy chưa so trực tiếp được. | Khi định nghĩa số đo cho `brain report` ở SP6 | phiên thật ngày 2026-12-25 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
