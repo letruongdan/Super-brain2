@@ -39,8 +39,8 @@ class UsageReport:
             found = self._durability()
         except (BrainError, OSError, RuntimeError):
             log_failure("report_durability")
-            return {"tier": "unavailable", "reasons": []}
-        return {"tier": found.tier.value, "reasons": list(found.reasons)}
+            return {"tier": "unavailable", "reasons": [], "basis": "not known"}
+        return {"tier": found.tier.value, "reasons": list(found.reasons), "basis": "settings only, no test write"}
 
 
 def parse_since(value: JsonValue) -> datetime:

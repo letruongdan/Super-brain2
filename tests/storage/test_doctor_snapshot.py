@@ -1157,3 +1157,18 @@ def test_doctor_offline_preserves_all_bytes_zero_lock(trusted_tmp: Path) -> None
     serialized = json.dumps(rep_link.to_dict())
     assert "secret-external-leaf.txt" not in serialized
     assert all("secret-external-leaf.txt" not in p for p in rep_link.permission_problems)
+
+
+def test_the_doctor_reports_a_data_root_in_a_synced_folder(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(datetime(2026, 11, 21, 12, 0, tzinfo=UTC))
+    for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        monkeypatch.delenv(name, raising=False)
+    rep, _data, _cfg_dir, checkout, os_ = _init_root(trusted_tmp / "synced", clock, tag="g1", durable=False)
+
+    def found() -> str:
+        report = run_doctor(rep.daemon_config_path, checkout_root=checkout, os_=os_)
+        return " ".join(item.detail for item in _checks_in(report, "storage"))
+
+    assert "OneDrive" not in found()
+    monkeypatch.setenv("OneDrive", str(trusted_tmp))
+    assert "OneDrive" in found()

@@ -1337,9 +1337,11 @@ Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) 
 - Đơn vị đếm là **task**: mỗi task tính một lần ở mỗi mức. Mỗi mức đếm riêng: đã gợi ý, đã gửi, không rõ đã gửi xong, đã xác nhận nhận, agent tự khai đã áp dụng (kèm kết quả tự khai). Chỉ đọc bản tóm tắt thì không tính là đã gửi. Lần đọc không nêu lần gợi ý được đếm riêng, vì các công cụ khai khác nhau.
 - Dùng lại ở repo khác hoặc công cụ khác được so với nơi viết bản đầu tiên của skill, kể cả sau khi skill đã được đưa ra dùng chung. Không biết nơi viết (skill nhập, hoặc công cụ của bản do lượt rà soát soạn) thì kết quả là `null`, không phải 0.
 - `--since` lọc theo lúc task được chuẩn bị hoặc nội dung được đọc. Lời khai muộn về một task cũ thuộc về task cũ.
-- Xu hướng theo tuần (thứ Hai, UTC) chỉ có ý nghĩa khi có ít nhất hai tuần trọn; thiếu thì ghi `insufficient_data`.
+- Trạng thái, tên và phạm vi của skill là của bản đang dùng. Bản mới còn chờ duyệt hoặc bị từ chối không che bản đang dùng, và không tính là "đã vá sau khi dùng". `versions_by_state` đếm mọi bản; `replaced` là bản vẫn được phép nhưng đã có bản mới hơn cùng biến thể.
+- Xu hướng theo tuần (thứ Hai, UTC) gồm mọi tuần từ đầu kỳ, hoặc từ task đầu tiên nếu nó muộn hơn, tới hôm nay; tuần không có task hiện là 0. Chỉ có ý nghĩa khi có ít nhất hai tuần trọn; thiếu thì ghi `insufficient_data`.
 - Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, lỗi lặp lại, tỷ lệ tool lỗi, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0.
-- Mức bảo đảm hiện theo nhóm cho mọi approval và theo từng cái cho 50 approval mới nhất. Phần bị cắt vì giới hạn 1 MiB được đếm ở `omitted`.
+- Mức bảo đảm hiện theo nhóm cho mọi approval và theo từng cái cho 50 approval mới nhất. Mọi danh sách có thể dài ra đều có mức cắt để trả lời vừa 1 MiB và 1.024 phần tử, và phần bị cắt được đếm ở `omitted` hoặc `..._omitted`. Bản chữ không in ID và nơi viết skill; `--json` có đủ.
+- Mức bền được đọc từ cài đặt của ổ đĩa và biến môi trường của daemon (OneDrive), không ghi thử file nào.
 
 ### 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7)
 

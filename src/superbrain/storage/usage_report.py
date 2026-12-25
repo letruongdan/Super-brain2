@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.kernel import require_decimal
 from superbrain.ports.usage_report import (
     UNKNOWN_TOOL,
     ApprovalFact,
@@ -69,10 +70,15 @@ FROM skill_usage_events AS e JOIN deliveries AS d ON d.delivery_id = e.delivery_
 WHERE d.owner_id = ? AND d.created_at >= ? AND e.level = 'declared_applied'
 """
 _TASKS = "SELECT task_id, repo_id, principal_id, created_at FROM deliveries WHERE owner_id = ? AND created_at >= ?"
+_FIRST_TASK = "SELECT MIN(created_at) FROM deliveries WHERE owner_id = ?"
 _VERSIONS = """
 SELECT skill_id, revision_epoch, revision, digest, family_id, variant_key, title, scope, repo_key, source, status,
-       base_skill_id, base_revision_epoch, base_revision, created_at, created_by_principal, l1_ref, resources_json
-FROM skill_revisions WHERE owner_id = ? ORDER BY created_at, skill_id, revision_epoch, revision
+       base_skill_id, base_revision_epoch, base_revision, created_at, created_by_principal, l1_ref, resources_json,
+       EXISTS (SELECT 1 FROM skill_heads AS h WHERE h.family_id = r.family_id AND h.variant_key = r.variant_key
+               AND h.scope = r.scope AND h.repo_key = r.repo_key AND h.active_skill_id = r.skill_id
+               AND h.active_revision_epoch = r.revision_epoch AND h.active_revision = r.revision
+               AND h.active_digest = r.digest)
+FROM skill_revisions AS r WHERE owner_id = ? ORDER BY created_at, skill_id, revision_epoch, revision
 """
 
 
@@ -84,6 +90,25 @@ def _time(value: object) -> datetime:
     if moment.tzinfo is None:
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a stored time has no time zone")
     return moment.astimezone(UTC)
+
+
+def _amount(value: object) -> str | None:
+    if value is None:
+        return None
+    try:
+        return require_decimal(value)
+    except BrainError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a stored cost cannot be read") from exc
+
+
+def _resource_digests(raw: object) -> list[str]:
+    parts = _json(raw)
+    if not isinstance(parts, list):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a stored skill has no list of files")
+    digests = [part["digest"] for part in parts if isinstance(part, dict) and isinstance(part.get("digest"), str)]
+    if len(digests) != len(parts):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a stored skill has a file without a digest")
+    return digests
 
 
 def _json(raw: object) -> Any:
@@ -114,11 +139,13 @@ class UsageFactsReader:
             try:
                 db.execute("BEGIN")  # every count below is of the same moment
                 capture, gaps = _coverage(db, start, frozenset(captured))
+                [first] = db.execute(_FIRST_TASK, (owner_id,)).fetchone()
                 return UsageFacts(
                     tasks=tuple(
                         TaskFact(row[0], row[1], tools.get(row[2], UNKNOWN_TOOL), _time(row[3]))
                         for row in db.execute(_TASKS, (owner_id, start))
                     ),
+                    first_task=None if first is None else _time(first),
                     skills=self._versions(db, owner_id, tools),
                     skill_uses=(
                         *_offers(db, _SKILL_OFFERS, owner_id, start, tools),
@@ -159,14 +186,16 @@ class UsageFactsReader:
             item = f"{row[0]}.{row[1]}.{row[2]}"
             imported = row[9] == "catalog_imported"
             repo = None if imported else (row[8] or written.get(item, ("", ""))[0] or None)
-            digests = (row[3], row[16], *(part["digest"] for part in _json(row[17])))
-            state = row[10]
+            digests = (row[3], row[16], *_resource_digests(row[17]))
+            head = bool(row[18])
+            state = "replaced" if row[10] == "active" and not head else row[10]
             if any(map(self._policy.is_quarantined, digests)):
                 state = "quarantined"
             if row[3] in revoked:
                 state = "revoked"
             out.append(SkillVersion(
                 item=item, family_id=row[4], variant=row[5], revision=row[2], title=row[6], scope=row[7], state=state,
+                head=head,
                 author="import" if imported else "review" if row[15] == SKILL_REVIEW_ACTOR else "agent",
                 created_at=_time(row[14]),
                 base=None if row[11] is None else f"{row[11]}.{row[12]}.{row[13]}",
@@ -190,17 +219,25 @@ class UsageFactsReader:
         return tuple(ApprovalFact(_time(row[0]), *row[1:]) for row in rows)
 
     def _costs(self, owner_id: str, start: str) -> tuple[CostFact, ...]:
+        tables = [str(name) for (name,) in self._policy._query(  # a restore moves runs with a clashing id to the second
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('skill_review_invocations', 'skill_review_restore_conflicts') ORDER BY name", ()
+        )]
+        jobs = " UNION ".join(f"SELECT job_id FROM {table}" for table in tables)
         jev: list[tuple[Any, ...]] = self._policy._query(
             "SELECT recorded_at, CASE state WHEN 'settled' THEN settled_amount END FROM accounting_invocations"
             " WHERE owner_id = ? AND recorded_at >= ?"  # the runs below are booked here too
-            " AND job_id NOT IN (SELECT job_id FROM skill_review_invocations)", (owner_id, start)
+            f" AND job_id NOT IN ({jobs})", (owner_id, start)
         )
-        reviews: list[tuple[Any, ...]] = self._policy._query(  # a run that never started cost nothing
-            "SELECT reserved_at, CASE cost_usd WHEN 'unknown' THEN NULL ELSE cost_usd END FROM skill_review_invocations"
-            " WHERE owner_id = ? AND reserved_at >= ? AND (spawned = 1 OR state <> 'settled')", (owner_id, start)
-        )
+        reviews: list[tuple[Any, ...]] = [
+            row for table in tables for row in self._policy._query(  # a run that never started cost nothing
+                f"SELECT reserved_at, CASE cost_usd WHEN 'unknown' THEN NULL ELSE cost_usd END FROM {table}"
+                " WHERE owner_id = ? AND reserved_at >= ?"
+                " AND (spawned = 1 OR state <> 'settled' OR cost_usd <> 'unknown')", (owner_id, start)
+            )
+        ]
         return tuple(
-            CostFact(source, _time(at), amount)
+            CostFact(source, _time(at), _amount(amount))
             for source, rows in (("jev", jev), ("session_review", reviews)) for at, amount in rows
         )
 

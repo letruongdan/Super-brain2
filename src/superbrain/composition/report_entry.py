@@ -1,7 +1,8 @@
 """``brain report``: show what the brain recorded about its own use (spec 12.3).
 
 ``brain report --profile <file> [--since <time>] [--json]`` asks the running brain and changes nothing. ``--json``
-prints everything; without it the same numbers are shown as short lines.
+prints everything. The lines shown without it leave out ids and where a skill was
+written, and say how many entries are not shown.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ def parse_args(args: Sequence[str]) -> ParsedReportCli | None:
 
 
 def render(data: dict[str, Any]) -> Iterator[str]:
-    """The report as lines. Every number comes from ``data``; nothing is worked out here."""
+    """The report as lines. Every number comes from ``data``; only entries without any use are counted here."""
     period = f"since {data['since']}" if data["since"] else "everything recorded"
     yield f"Brain report, {data['generated_at']}, {period}"
     yield "Every number is a correlation. It does not show that a skill or a lesson helped."
@@ -71,6 +72,13 @@ def render(data: dict[str, Any]) -> Iterator[str]:
     yield f"Approvals: {data['approvals']['total']}"
     for item in data["approvals"]["groups"]:
         yield f"  {item['count']} x {item['action']}, {item['channel']}, {item['assurance']}, risk {item['risk']}"
+    yield from _more(data["approvals"]["groups_omitted"], "kinds of approval")
+    if data["approvals"]["latest"]:
+        yield "  Latest"
+    for item in data["approvals"]["latest"]:
+        level = f"{item['channel']}, {item['assurance']}, risk {item['risk']}"
+        yield f"    {item['at']} {item['action']} {item['subject']}: {level}"
+    yield from _more(data["approvals"]["omitted"], "older approvals")
     yield ""
     yield "Cost"
     for name, title in (("jev", "Jev"), ("session_review", "Reviews after a session")):
@@ -80,12 +88,17 @@ def render(data: dict[str, Any]) -> Iterator[str]:
     yield from _coverage(data)
     yield ""
     tier = data["durability"]
-    yield f"Durability: {tier['tier']}" + "".join(f"; {reason}" for reason in tier["reasons"])
+    yield f"Durability: {tier['tier']}" + "".join(f"; {reason}" for reason in tier["reasons"]) + f" ({tier['basis']})"
     yield from _trend(data["trend"])
     yield ""
     yield "Not measured"
     for item in data["not_measured"]:
         yield f"  {item['name'].replace('_', ' ')}: {item['reason']}"
+
+
+def _more(count: int, what: str) -> Iterator[str]:
+    if count:
+        yield f"  {count} more {what} not shown"
 
 
 def _by(counts: dict[str, int]) -> str:
@@ -99,8 +112,8 @@ def _steps(item: dict[str, Any]) -> str:
     if item["send_unknown"]:
         text += f", sending unknown {item['send_unknown']}"
     text += f", acknowledged {item['acknowledged']}"
-    if "declared_outcomes" in item:
-        said = ", ".join(f"{name} {count}" for name, count in item["declared_outcomes"].items() if count)
+    if "declared" in item:
+        said = ", ".join(f"{name} {count}" for name, count in item.get("declared_outcomes", {}).items() if count)
         text += f", declared {item['declared']}" + (f" ({said})" if said else "")
     return text
 
@@ -130,12 +143,13 @@ def _skills(data: dict[str, Any]) -> Iterator[str]:
             idle += 1
             continue
         yield f"  {item['title']} [{item['scope']}, {item['state']}, by {item['written_by']}]"
+        yield f"    versions: {item['versions']}{_by(item['versions_by_state'])}"
         yield f"    {_steps(item)}"
         yield f"    in another repository: {_reuse(item['reused_in_another_repo'])}"
         yield f"    in another tool: {_reuse(item['reused_in_another_tool'])}"
         for row in item["by_version_repo_and_tool"]:
-            place = f"{_repo(data, row['repo'])}, {row['tool']}, version {row['revision']} ({row['variant']})"
-            yield f"    - {place}: {_steps(row)}"
+            version = f"version {row['revision']} ({row['variant']}, {row['state']})"
+            yield f"    - {_repo(data, row['repo'])}, {row['tool']}, {version}: {_steps(row)}"
         if item["rows_omitted"]:
             yield f"    ({item['rows_omitted']} more rows not shown)"
     if idle:
@@ -163,7 +177,9 @@ def _coverage(data: dict[str, Any]) -> Iterator[str]:
     yield ""
     yield "Coverage (tools report different things, so do not compare them)"
     for repo_id, fact in data["repos"].items():
-        yield f"  {_repo(data, repo_id)}: automatic capture {'on' if fact['automatic_capture'] else 'off'}"
+        more = f" and {fact['names_omitted']} more names" if fact["names_omitted"] else ""
+        yield f"  {_repo(data, repo_id)}{more}: automatic capture {'on' if fact['automatic_capture'] else 'off'}"
+    yield from _more(data["repos_omitted"], "repositories")
     for item in data["coverage"]["events"]:
         place = f"{_repo(data, item['repo'])}, {item['tool']}, {item['verification']}"
         yield f"  {place}: {item['events']} events in {item['sessions']} sessions"
@@ -172,6 +188,8 @@ def _coverage(data: dict[str, Any]) -> Iterator[str]:
             f"  {_repo(data, item['repo'])}: {item['gaps']} {item['status']} gaps, "
             f"about {item['estimated_events']} events"
         )
+    yield from _more(data["coverage"]["events_omitted"], "lines of events")
+    yield from _more(data["coverage"]["gaps_omitted"], "lines of gaps")
     if not data["coverage"]["events"]:
         yield "  No event was captured. That is missing data, not the absence of errors."
 

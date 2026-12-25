@@ -45,9 +45,42 @@ Chủ dự án chọn làm SP6 đủ như đặc tả ngày 2026-12-25. Bước 
 
 ## Đếm vòng
 
-`brain report / evidence`: vòng 0 (tổng khu vực: 0). Lỗi chi phí của lượt rà soát bị ghi nhầm là Jev được tự tìm ra khi viết test, trước khi gửi duyệt.
+Trước khi gửi duyệt: `brain report / evidence`: vòng 0 (tổng khu vực: 0). Sau lượt duyệt 1: xem cuối ghi chú. Lỗi chi phí của lượt rà soát bị ghi nhầm là Jev được tự tìm ra khi viết test, trước khi gửi duyệt.
 
 ## Còn lại của bước 1
 
-- agy duyệt độc lập trên máy chủ dự án, trước khi đổi biến CI.
+- agy duyệt lại bản sửa trên máy chủ dự án, trước khi đổi biến CI.
 - Chạy trên kho thật với `--since 2026-12-25T10:36:00+07:00`, vì bản ghi trước giờ đó lẫn với thử nghiệm, rồi so với số đếm độc lập. Việc này đóng phần còn thiếu của mốc M3.
+
+## Lượt duyệt 1 của agy (trên `d2abc5c1`): chưa đạt, 10 điểm
+
+Trên Windows, 53/53 test của bước này đạt (Python 3.14.3). Từng điểm đã được đối chiếu với mã và chạy bản tái hiện trước khi sửa. Chín điểm có lỗi thật, F10 thì không. Mã số F1 đến F10 dưới đây là của lượt duyệt, không phải của `docs/deferred-work.md`.
+
+| Điểm | Bất biến | Rà cùng loại và cách sửa |
+|---|---|---|
+| F1. Trả lời quá lớn (lens 7) | Trả lời luôn vừa giới hạn, và phần bị cắt được đếm | Mọi danh sách có thể dài đều qua một hàm `_cut`: skill, dòng của skill, bài học, nhóm approval, approval, sự kiện, khoảng trống, repo, tên repo. Nếu tên quá dài khiến vẫn vượt 900.000 byte thì mọi mức cắt giảm một nửa. `by_tool` và `by_state` có ít giá trị cố định; tuần đã có mức cắt. Đường khác của daemon: F141 trong danh sách hoãn |
+| F2. Lượt rà soát bị bỏ sót sau khôi phục (lens 2, 4) | Mỗi loại chi phí được đọc từ mọi bảng chứa nó | Đọc cả `skill_review_restore_conflicts`, và loại các việc ở cả hai bảng khỏi mục Jev. Không đếm trùng: khôi phục đã gộp các dòng tương đương, và phần kiểm hạn mức mỗi ngày cũng cộng hai bảng. Lượt có chi phí mà ghi "chưa chạy" cũng được đếm |
+| F3. ID có dấu chấm bị cắt (lens 4) | Ký tự hợp lệ trong ID không làm hỏng ID | Một hàm `_split` cho cả ba nơi tách. `base` chỉ được so nguyên chuỗi. ID lần đọc là UUID do kho tạo |
+| F4. Bản mới nhất che bản đang dùng (lens 10, 4) | Phần tóm tắt nói về bản đang dùng; bản chưa được duyệt không thay nó | `_current` chọn theo `skill_heads`, trạng thái, phạm vi, rồi thứ tự bản. `versions_by_state` hiện mọi bản. Bản chờ duyệt hoặc bị từ chối không tính là đã vá. Hai bản trùng giờ xếp theo số bản. Đã thử `dormant`, thu hồi, cách ly, và bản riêng của một repo |
+| F5. Độ bền báo cao hơn thật (lens 7) | Mức bền báo ra không cao hơn điều đã kiểm | Dùng biến môi trường thật. `brain doctor` có cùng lỗi, đã sửa cùng. Báo cáo ghi rõ là chỉ đọc cài đặt, không ghi thử |
+| F6. Bản chữ và phần bị cắt (lens 11, 4) | Phần không hiện được đếm hoặc được nêu trong tài liệu | Approval có `omitted` và được in từng cái kèm mức bảo đảm; lời khai theo tuần được in; mã approval bị cắt có dấu `...`. Bản chữ không in ID và nơi viết skill, đã ghi trong đặc tả |
+| F7. Tuần trống bị bỏ (lens 10) | Chuỗi tuần gồm mọi tuần đã qua của kỳ | Từ đầu kỳ tới hôm nay. Không tính trước task đầu tiên của kho, vì lúc đó chưa có gì để đếm |
+| F8. Bản ghi hỏng (lens 7) | Trường đọc từ kho được kiểm dạng trước khi dùng | Chi phí dùng đúng luật của đường ghi (`require_decimal`); danh sách file của skill được kiểm. Giờ và JSON đã kiểm từ trước. Sai thì dừng với `integrity_failure` |
+| F9. Khoảng trống không rõ repo (lens 6) | Báo cáo của một chủ không chứa bản ghi của chủ khác | Giữ như đặc tả 12.3 đã công bố: bỏ dòng đó đi sẽ giấu dữ liệu bị thiếu. Ghi F142 để xử lý trước khi có nhiều chủ |
+| F10. Mở kho chỉ đọc (lens 1, 5) | Đọc không tạo file trong kho | Không sửa. Thời gian chờ khoá đo được là 5.000 ms. Khi daemon chạy, `-wal` và `-shm` đều có; nếu thiếu thì SQLite đọc từ bản sao riêng trong bộ nhớ, kho vẫn nguyên. Khi có lỗi giữa chừng, `finally` đóng kết nối nên giao dịch đọc kết thúc |
+
+| Lens, cho phần mới thêm | Kết quả |
+|---|---|
+| 1. Crash giữa hai bước | not applicable: vẫn không ghi gì |
+| 2. Restore | fixed here: F2. Task đầu tiên và `skill_heads` đọc từ kho đang mở |
+| 3. Dữ liệu cũ | holds: không đổi schema. Bảng xung đột có thể chưa có ở kho cũ nên được hỏi trước khi đọc |
+| 4. Mọi đường | fixed here: F3, F4, F6. JSON và bản chữ dùng cùng dữ liệu |
+| 5. Tranh chấp | holds: vẫn một giao dịch đọc. Thêm một truy vấn nhỏ và một phép tra theo khoá cho mỗi bản skill |
+| 6. Quyền | holds: truy vấn mới lọc theo chủ. F9 đã công bố |
+| 7. Không rõ | fixed here: F1, F5, F8 |
+| 8. Dữ liệu gửi đi | holds: bản chữ nay in mã approval, vốn đã có trong JSON |
+| 9. Bên ngoài daemon | holds: biến môi trường được đọc lúc hỏi, là của tiến trình daemon |
+| 10. Bằng chứng | fixed here: F4, F7. Cố ý làm hỏng 27 chỗ trong phần sửa: 21 chỗ bị bắt ngay, 6 chỗ lọt; đã thêm test và cả 6 đều bị bắt |
+| 11. Tài liệu | fixed here: đặc tả 12.3, danh sách hoãn, ghi chú này |
+
+Đếm vòng sau lượt này: `brain report / evidence`: vòng 1; `brain report / limits`: vòng 1; `brain report / every path`: vòng 1; tổng khu vực: 1. `storage durability / limits`: vòng 1 (tổng: 1), cho `brain doctor`.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.skill_catalog import SkillCatalog
 from superbrain.application.usage_report import UsageReport
@@ -42,7 +44,7 @@ def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageRe
         ask = getattr(os_.publisher, "durability_readonly", None)
         if ask is None:  # the other question writes a probe file, and a report writes nothing
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-        found: DurabilityReport = ask(rt.root.root, {})
+        found: DurabilityReport = ask(rt.root.root, os.environ)
         return found
 
     return UsageReport(UsageFactsReader(rt.store, rt.policy), clock, durability=durability)

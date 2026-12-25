@@ -58,6 +58,10 @@ class SkillVersion:
     title: str
     scope: str
     state: str
+    """As stored, except ``revoked`` and ``quarantined``, which the policy store decides, and ``replaced`` for an active
+    version that is not the ``head``."""
+    head: bool
+    """The approved version of its variant that is in use, for the owner or for one repository."""
     author: str
     """``agent``, ``review`` or ``import``."""
     created_at: datetime
@@ -120,6 +124,8 @@ class RepoFact:
 @dataclass(frozen=True)
 class UsageFacts:
     tasks: tuple[TaskFact, ...] = ()
+    first_task: datetime | None = None
+    """When the first task ever was prepared, also when that is before ``since``."""
     skills: tuple[SkillVersion, ...] = ()
     skill_uses: tuple[Use, ...] = ()
     lessons: tuple[LessonFact, ...] = ()

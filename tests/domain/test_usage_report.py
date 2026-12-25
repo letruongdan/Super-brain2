@@ -9,8 +9,10 @@ from typing import Any
 import pytest
 
 from superbrain.composition.report_entry import parse_args, render
-from superbrain.domain.usage_report import MAX_ROWS_PER_SKILL, MAX_SKILLS, build_report
+from superbrain.domain.usage_report import MAX_APPROVALS, MAX_ROWS_PER_SKILL, MAX_SKILLS, build_report
 from superbrain.ports.usage_report import (
+    ApprovalFact,
+    CaptureFact,
     CostFact,
     GapFact,
     RepoFact,
@@ -27,9 +29,9 @@ NOW = MONDAY + dt.timedelta(days=16)
 
 def version(item: str = "s1.0.1", family: str = "fam", **change: Any) -> SkillVersion:
     return SkillVersion(**{
-        "item": item, "family_id": family, "variant": "default", "revision": int(item.split(".")[2]), "title": family,
-        "scope": "project", "state": "active", "author": "agent", "created_at": MONDAY, "base": None,
-        "origin_repo": "home", "origin_tool": "claude-code", **change,
+        "item": item, "family_id": family, "variant": "default", "revision": int(item.rsplit(".", 1)[1]),
+        "title": family, "scope": "project", "state": "active", "head": True, "author": "agent", "created_at": MONDAY,
+        "base": None, "origin_repo": "home", "origin_tool": "claude-code", **change,
     })
 
 
@@ -41,9 +43,13 @@ def use(step: UseStep, task: str = "t1", *, item: str = "s1.0.1", repo: str = "h
 def report(since: dt.datetime | None = None, **facts: Any) -> dict[str, Any]:
     data: dict[str, Any] = build_report(UsageFacts(**facts), now=NOW, since=since)
     json.dumps(data, allow_nan=False)
-    shown = "\n".join(render({**data, "durability": {"tier": "power_loss_durable", "reasons": []}}))
+    shown = "\n".join(render({**data, "durability": {"tier": "power_loss_durable", "reasons": [], "basis": "b"}}))
     assert "correlation" in shown and "Not measured" in shown
     return data
+
+
+def shown_text(data: dict[str, Any]) -> str:
+    return "\n".join(render({**data, "durability": {"tier": "unavailable", "reasons": [], "basis": "b"}}))
 
 
 def test_a_task_counts_once_in_each_step_however_often_it_happened() -> None:
@@ -108,6 +114,50 @@ def test_a_later_reading_does_not_hide_the_patch_after_the_first_one() -> None:
     assert report(skills=(version(), later), skill_uses=uses)["skills"]["versions_sent_and_then_patched"] == 1
 
 
+@pytest.mark.parametrize("state", ["pending_approval", "rejected", "revoked", "quarantined"])
+def test_a_version_that_is_not_in_use_does_not_speak_for_the_skill(state: str) -> None:
+    later = version("s2.0.2", base="s1.0.1", title="other", state=state, head=state == "quarantined",
+                    created_at=MONDAY + dt.timedelta(days=1))
+    skills = report(skills=(version(scope="owner"), later), skill_uses=(use(UseStep.SENT),))["skills"]
+    [skill] = skills["items"]
+    assert (skill["skill_id"], skill["title"], skill["scope"], skill["state"]) == ("s1", "fam", "owner", "active")
+    assert skill["versions_by_state"] == {"active": 1, state: 1}
+    assert skills["versions_sent_and_then_patched"] == 0
+
+
+def test_the_shared_version_speaks_for_the_skill_before_the_copy_of_one_repository() -> None:
+    copy = version("s2.0.2", base="s1.0.1", created_at=MONDAY + dt.timedelta(days=1))
+    skills = report(skills=(version(scope="owner"), copy), skill_uses=(use(UseStep.SENT),))["skills"]
+    assert (skills["items"][0]["skill_id"], skills["items"][0]["scope"]) == ("s1", "owner")
+    assert skills["versions_sent_and_then_patched"] == 1
+
+
+@pytest.mark.parametrize(("states", "shown"), [
+    ((("replaced", False), ("active", True)), "active"), ((("dormant", True), ("pending_approval", False)), "dormant"),
+    ((("replaced", False), ("revoked", True)), "revoked"), ((("active", True), ("revoked", True)), "active"),
+    ((("revoked", True), ("replaced", False)), "revoked"), ((("replaced", False), ("rejected", False)), "replaced"),
+    ((("rejected", False), ("pending_approval", False)), "pending_approval"),
+])
+def test_the_version_in_use_speaks_or_else_the_last_one_that_was(states: Any, shown: str) -> None:
+    versions = tuple(
+        version(f"s{n}.0.{n}", state=state, head=head, created_at=MONDAY + dt.timedelta(days=n))
+        for n, (state, head) in enumerate(states, 1)
+    )
+    assert report(skills=versions)["skills"]["items"][0]["state"] == shown
+
+
+def test_versions_of_the_same_moment_are_ordered_by_their_number() -> None:
+    versions = (version("s1.0.2", origin_repo="away"), version("s9.0.1"))
+    [skill] = report(skills=versions)["skills"]["items"]
+    assert skill["origin"]["repo"] == "home" and skill["skill_id"] == "s1"
+
+
+def test_an_id_with_dots_is_kept_whole() -> None:
+    dotted = version("org.hash.v2.0.1", revision=1)
+    [skill] = report(skills=(dotted,), skill_uses=(use(UseStep.SENT, item=dotted.item),))["skills"]["items"]
+    assert skill["skill_id"] == skill["by_version_repo_and_tool"][0]["skill_id"] == "org.hash.v2"
+
+
 def test_a_skill_that_is_gone_is_named_and_an_idle_one_is_listed_with_zeros() -> None:
     skills = report(skills=(version(),), skill_uses=(use(UseStep.SENT, item="gone.0.1"),))["skills"]
     assert skills["used_but_no_longer_stored"] == 1 and skills["all"]["sent"] == 1
@@ -129,7 +179,58 @@ def test_the_largest_report_still_fits_in_one_reply() -> None:
         use(step, f"{t:036d}", item=v.item, repo=f"{t:036d}", tool="t" * 32)
         for v in versions for t in range(MAX_ROWS_PER_SKILL) for step in (UseStep.SENT, UseStep.DECLARED)
     )
-    assert len(json.dumps(report(skills=versions, skill_uses=uses))) < 1_048_576 * 0.8
+    data = report(skills=versions, skill_uses=uses)
+    assert len(json.dumps(data)) < 1_048_576 * 0.9 and data["skills"]["omitted"] == 0
+
+
+def _longest_list(value: Any) -> int:
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return max([len(value) if isinstance(value, list) else 0, *map(_longest_list, children)])
+
+
+def test_a_report_with_very_long_names_and_many_repositories_is_cut_and_says_so() -> None:
+    def name(kind: str, number: int) -> str:
+        return f"{kind}{number:04d}".ljust(128, "x")
+
+    title = "\U0001f600" * 128
+    versions = tuple(version(f"{name('s', n)}.0.1", name("f", n), title=title) for n in range(150))
+    uses = tuple(use(UseStep.SENT, item=v.item, repo=name("r", n), tool=name("t", n)) for v in versions
+                 for n in range(12))
+    data = report(
+        skills=versions, skill_uses=uses,
+        approvals=tuple(ApprovalFact(NOW, name("a", n), title, "high", name("c", n), "x") for n in range(1100)),
+        capture=tuple(CaptureFact(name("r", n), "x", "v", n, 1) for n in range(1100)),
+        gaps=tuple(GapFact(name("r", n), "open", 1, 1) for n in range(1100)),
+        repos={name("r", n): RepoFact(tuple(name("w", k) for k in range(1100)), True) for n in range(300)},
+    )
+    assert len(json.dumps(data)) < 1_048_576 * 0.9 and _longest_list(data) <= 1024
+    assert data["skills"]["total"] == 150 == len(data["skills"]["items"]) + data["skills"]["omitted"]
+    assert data["repos_omitted"] + len(data["repos"]) == 300
+    [repo, *_] = data["repos"].values()
+    assert repo["names_omitted"] + len(repo["names"]) == 1100
+    cover, signed = data["coverage"], data["approvals"]
+    assert cover["events_omitted"] + len(cover["events"]) == cover["gaps_omitted"] + len(cover["gaps"]) == 1100
+    assert cover["events"][0]["events"] == 1099, "the largest come first"
+    assert signed["groups_omitted"] + len(signed["groups"]) == signed["omitted"] + len(signed["latest"]) == 1100
+
+
+def test_each_of_the_latest_approvals_is_shown_and_the_rest_is_counted() -> None:
+    signed = tuple(
+        ApprovalFact(MONDAY + dt.timedelta(minutes=n), "lesson_confirm", f"subject-{n:03d}" + "z" * 300, "low",
+                     "ssh_key", "strong") for n in range(MAX_APPROVALS + 10)
+    )
+    data = report(approvals=signed)
+    assert data["approvals"]["omitted"] == 10 and data["approvals"]["latest"][0]["subject"].startswith("subject-059")
+    assert data["approvals"]["latest"][0]["subject"].endswith("z...")
+    text = shown_text(data)
+    assert "subject-059" in text and "subject-010" in text and "subject-009" not in text
+    assert "ssh_key, strong, risk low" in text and "10 more older approvals not shown" in text
+
+
+def test_the_lines_by_week_show_what_agents_said() -> None:
+    data = report(skills=(version(),), skill_uses=(use(UseStep.DECLARED, outcome="success"),))
+    [week] = [line for line in shown_text(data).splitlines() if line.startswith("  2026-12-07")]
+    assert "declared 1" in week
 
 
 def test_an_unknown_cost_stays_out_of_the_sum_and_is_counted() -> None:
@@ -144,13 +245,29 @@ def test_weeks_that_are_cut_do_not_make_a_trend() -> None:
     week = dt.timedelta(days=7)
     midnight = MONDAY.replace(hour=0)
     tasks = tuple(TaskFact(f"t{n}", "home", "claude-code", MONDAY + week * n) for n in range(3))
-    trend = report(since=midnight, tasks=tasks)["trend"]
+    trend = report(since=midnight, tasks=tasks, first_task=midnight)["trend"]
     assert [(item["week"], item["complete"]) for item in trend["weeks"]] == [
         ("2026-12-07", True), ("2026-12-14", True), ("2026-12-21", False)
     ]
     assert trend["status"] == "ok"
     assert report(since=MONDAY, tasks=tasks)["trend"]["status"] == "insufficient_data"
     assert report()["trend"] == {"status": "insufficient_data", "weeks": [], "omitted": 0}
+
+
+def test_weeks_without_a_task_at_either_end_of_the_period_are_shown() -> None:
+    midnight = MONDAY.replace(hour=0)
+    first = MONDAY - dt.timedelta(days=30)
+    middle = (TaskFact("a", "home", "x", MONDAY + dt.timedelta(days=7)),)
+    trend = report(since=midnight, tasks=middle, first_task=first)["trend"]
+    assert trend["status"] == "ok"
+    assert [(week["tasks"], week["complete"]) for week in trend["weeks"]] == [(0, True), (1, True), (0, False)]
+    assert [week["tasks"] for week in report(since=midnight, first_task=first)["trend"]["weeks"]] == [0, 0, 0]
+
+
+def test_the_time_before_the_first_task_ever_is_not_shown_as_empty_weeks() -> None:
+    trend = report(since=MONDAY - dt.timedelta(days=300), tasks=(TaskFact("a", "home", "x", MONDAY),),
+                   first_task=MONDAY)["trend"]
+    assert [week["complete"] for week in trend["weeks"]] == [False, True, False] and trend["omitted"] == 0
 
 
 def test_a_week_without_a_task_is_shown_as_empty() -> None:
@@ -160,7 +277,7 @@ def test_a_week_without_a_task_is_shown_as_empty() -> None:
 
 def test_no_captured_event_is_shown_as_missing_data() -> None:
     data = report(gaps=(GapFact(None, "open", 2, 5),), repos={"home": RepoFact(("app",), False)})
-    text = "\n".join(render({**data, "durability": {"tier": "unavailable", "reasons": []}}))
+    text = "\n".join(render({**data, "durability": {"tier": "unavailable", "reasons": [], "basis": "b"}}))
     assert "missing data, not the absence of errors" in text
     assert "app: automatic capture off" in text and "unknown repository: 2 open gaps" in text
     assert {"observed_use", "lesson_benefit"} <= {item["name"] for item in data["not_measured"]}

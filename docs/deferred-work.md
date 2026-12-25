@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 115 | 2 |
+| F. Sản phẩm và quyết định còn mở | 117 | 2 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **151** | **23** |
+| **Tổng** | **153** | **23** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -257,7 +257,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [~] | F137 | Thấp | Nguồn tự đánh số gửi lại đúng sự kiện đã chuyển thì nhận `idempotency_conflict`, thay vì được nhận ra: ở đường hook khi khóa đã rời cửa sổ hoặc chưa từng có, ở đường ghi trực tiếp thì luôn luôn. Không mất sự kiện. Hook đang cài không tự đánh số. | Khi có nguồn tự đánh số | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
 | [ ] | F138 | Thấp | Doctor báo cấu hình bị lệch (`bootstrap_drift`) và không nêu tên file. Trên máy thật, nguyên nhân có thể là lựa chọn "luôn cho phép" một công cụ trong Codex, vì Codex ghi `approval_mode` vào `.codex/config.toml` (suy ra từ nội dung và giờ sửa file, chưa thử lại). Không cản brain chạy. | Khi sửa báo cáo của doctor hoặc lệnh nối; doctor nên nêu tên file | cập nhật bản cài sau PR 35, 2026-12-25 |
 | [ ] | F139 | Thấp | `brain report` không đếm bài học agent tìm được bằng `search_knowledge`, vì kho không ghi lần trả kết quả đó. Chỉ đếm bài được đưa trong `prepare_task` và bài được đọc bằng `get_artifact`. | Khi đo lợi ích bài học (SP6 bước 4) | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
-| [ ] | F140 | Thấp | `brain report` dừng với `integrity_failure` khi một bản ghi cũ có giờ hoặc JSON sai, và không nêu bản ghi nào. Báo cáo cũng đọc hết lịch sử trên luồng chủ: 5.000 task và 200.000 sự kiện mất khoảng 0,5 giây trên Linux. | Khi gặp thật, hoặc khi báo cáo mất hơn 2 giây | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
+| [ ] | F140 | Thấp | `brain report` dừng với `integrity_failure` khi một bản ghi cũ có giờ, JSON hoặc chi phí sai, và không nêu bản ghi nào. Báo cáo cũng đọc hết lịch sử trên luồng chủ: 5.000 task và 200.000 sự kiện mất khoảng 0,5 giây trên Linux. | Khi gặp thật, hoặc khi báo cáo mất hơn 2 giây | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
+| [ ] | F141 | Thấp | Khi trả lời của một đường `/v2/operator/...` vượt 1 MiB hoặc 1.024 phần tử, daemon đóng kết nối mà không gửi mã lỗi. `brain report` tự cắt nên không còn chạm tới; các đường khác chưa kiểm. | Khi thêm đường trả danh sách dài | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
+| [ ] | F142 | Thấp | Khoảng trống thu thập không có repo hiện cho mọi chủ trong `brain report`. Hiện chỉ có một chủ và chưa thấy mã nào ghi dòng như vậy. | Trước khi mở cho nhiều người dùng | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
