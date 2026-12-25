@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 125 | 4 |
+| F. Sản phẩm và quyết định còn mở | 127 | 4 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **161** | **25** |
+| **Tổng** | **163** | **25** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -266,10 +266,12 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F146 | Vừa | Lệnh bị bộ lọc riêng tư che một phần không ghép được với lần chạy khác, nên không vào phần lệnh lỗi nhiều lần liên tiếp hay thời gian tới lúc đạt. Trên máy thật là 8 trong 13 lệnh. Kết quả bị che cũng không so được với kết quả khác. Cách sửa có thể là để hook ghi thêm mã băm của lệnh gốc, nhưng mã băm của một lệnh ngắn có thể bị dò ngược, nên cần chủ dự án quyết định. | Khi báo cáo bỏ sót quá nhiều vì lý do này | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F147 | Thấp | Phiên của Claude Code nối dài qua hai luồng thu (ví dụ sau khi cài lại hook) hiện thành hai phiên. Dòng lỗi giữ đường dẫn file, nên cùng một lỗi ở hai thư mục khác nhau là hai dòng. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F148 | Thấp | Lời gọi lấy danh sách phiên của `brain report sessions` đọc mọi thông báo còn giữ, không có trần thời gian. Đo trên Windows: 180.000 thông báo mất 0,52 giây trên luồng chủ; hạn chờ của agent là 1,5 giây. | Khi kho có trên 200.000 thông báo | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
-| [ ] | F149 | Thấp | Một giờ hỏng ở mép của lịch trong bảng skill (năm 1 hay 9999 kèm múi giờ) làm `brain report` lỗi `OverflowError` thay vì `integrity_failure`. `brain report sessions` đã xử lý. Khu vực `brain report` đã tới mốc dừng. | Khi sửa phần này vì lý do khác, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F149 | Thấp | Một giờ hỏng ở mép của lịch trong bảng skill (năm 1 hay 9999 kèm múi giờ) làm `brain report` và `brain report sessions` lỗi `OverflowError` thay vì `integrity_failure`, vì hai lệnh dùng chung phần đọc trạng thái skill. Giờ thiếu múi giờ ở đó vẫn được nhận. Các giờ khác trong `brain report sessions` đã có lỗi có mã. Chỉ xảy ra khi kho hỏng. Khu vực `brain report` đã tới mốc dừng. | Khi sửa phần này vì lý do khác, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [~] | F150 | Vừa | Claude Code ở chế độ auto từ chối `submit_episode`, vì hook của ta đổi `session_id` của lời gọi sau khi chế độ auto đã duyệt. Các lời gọi khác trong cùng câu trả lời cũng bị từ chối. Đã gặp ở hai lần chạy thật. Chủ dự án chọn ngày 2026-12-25: hook báo mã phiên cho Claude từ `prepare_task`, không đổi quyền. | PR riêng ngay sau bước 2 của SP6 | [ghi chú SP5](reviews/2026-12-24-sp5-f33-session-link-note.md) |
 | [ ] | F151 | Thấp | `codex exec` không duyệt được lời gọi MCP (chỉ bản tương tác duyệt được), và `graphify query` lỗi trong sandbox chỉ đọc của Codex. | SP7, khi khảo sát từng công cụ | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F152 | Vừa | Khi Claude Code chạy nhiều lệnh song song, hook làm mất hoặc bị từ chối 13 thông báo trong một phiên thật (131 thông báo được lưu). Chưa rõ nguyên nhân. | Trước bước 7 của SP6 | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F153 | Thấp | Nếu kết quả của một lệnh được đánh số trước thông báo bắt đầu của nó, `brain report sessions` đếm lệnh đó hai lần (một theo kết quả, một "không rõ") và ghi phiên là thiếu dữ liệu. Chỉ dựng được bằng dữ liệu giả, kho thật không có ca nào. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F154 | Thấp | Lệnh in kết quả rất dài có thêm `persistedOutputPath` và `persistedOutputSize`. Phần đọc mã thoát (dùng chung với bài học) không nhận dạng này, nên lệnh vào "không rõ kết quả" thay vì kết thúc bằng 0. Kho thật: 2 trong 71 lệnh. | Khi sửa phần đọc mã thoát của bài học, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

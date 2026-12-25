@@ -149,7 +149,7 @@ Cả bốn vòng đều tìm được một phiên mà nhãn nói sai, vì thôn
 | J3. Sửa bằng `--fix` rồi kiểm bằng lệnh khác | Như trên | Báo cáo chỉ nói về lần chạy kế tiếp của chính lệnh đó; giới hạn ghi ở 12.3 và F144 | 7: fixed here, như trên |
 | B-1. Lệnh bị che một phần được tính là đạt | Một lệnh chỉ là đạt khi thấy hết lệnh và không phần nào giấu được lỗi | Đếm lệnh, tỷ lệ lệnh lỗi, thời gian tới lúc đạt: dùng chung một hàm. Lệnh bị che mà lỗi thì vẫn là lỗi. `!` nay cũng vào nhóm này thay vì "không rõ" | 7: fixed here |
 | J2. Lệnh mất thông báo bắt đầu không được đếm | Mỗi lệnh có dấu vết trong kho được đếm đúng một lần | Chỉ có bắt đầu, chỉ có kết quả, cả hai, nội dung hết hạn (đếm riêng), thiếu tên công cụ; dòng lỗi của lệnh mất phần bắt đầu cũng được dùng cho lỗi lặp | 7, 10: fixed here |
-| O-1. Giờ sát biên làm `brain report` lỗi không mã | Bản ghi hỏng luôn cho lỗi có mã | `brain report sessions` đúng. `brain report` ở khu vực đã dừng: ghi F149 | 7: chuyển thành F149 |
+| O-1. Giờ sát biên làm `brain report` lỗi không mã | Bản ghi hỏng luôn cho lỗi có mã | Giờ của thông báo, khoảng trống và lượt đưa ra đúng. Giờ của skill đọc bằng hàm chung với `brain report` (khu vực đã dừng) nên cả hai lệnh còn lỗi: ghi F149 | 7: chuyển thành F149 |
 | O-2. Gộp khoảng trắng làm hai kết quả khác nhau thành giống | Chỉ bỏ qua phần đã nêu tên | Mã băm giữ nguyên khoảng trắng. Dòng lỗi hiển thị vẫn được gộp để dễ đọc | 10: fixed here |
 | O-3. Cổng trong `proxy.cc:8080`; J4. Cùng câu lỗi ở dòng khác | Điều bị bỏ qua khi so phải được nói rõ | Định nghĩa trong báo cáo và đặc tả 12.3 nêu đủ danh sách và ví dụ cổng | 11: fixed here |
 | O-4. Thời gian tới lúc đạt đi qua lần chạy bị che | Khoảng thời gian chỉ tính trên các lần chạy của cùng một lệnh thấy rõ | Lệnh bị che không bao giờ là cùng lệnh với lệnh thấy rõ, vì bộ lọc luôn che giống nhau. Kết quả bị che mà mã khác 0 thì vẫn là một lần lỗi, nên thời gian vẫn tính từ lần lỗi đầu | 7: holds |
@@ -163,4 +163,12 @@ Cả bốn vòng đều tìm được một phiên mà nhãn nói sai, vì thôn
 | 8 | holds: có thêm chữ của lệnh, đã qua bộ lọc, chỉ tới chủ dự án. Không vào nhật ký, không gửi ra ngoài |
 | 9 | holds: trình chạy test đổi cách in thì chuỗi bị ngắt, tức là báo ít đi chứ không báo sai |
 | 10 | holds: 167 test ở hai file; cố ý làm hỏng 58 chỗ, hai chỗ còn lọt không đổi kết quả (đã bỏ hẳn hoặc trùng với điều kiện khác) |
-| 11 | fixed here: đặc tả 12.3 và 12.4, hướng dẫn, F144 đến F147, thêm F149 đến F152 |
+| 11 | fixed here: đặc tả 12.3 và 12.4, hướng dẫn, F144 đến F147, thêm F149 đến F154 |
+
+## Duyệt và đo bản 17195c0f
+
+- **Codex (gpt-6-luna, thiết lập mặc định): APPROVE, không có phát hiện.** Đây là một lượt duyệt nhẹ: Codex chỉ đọc mã, không chạy test, không nêu phản ví dụ đã thử, và không xem đường gọi của chủ dự án hay hook. agy không duyệt bản này, vì chủ dự án đã đổi người duyệt chính sang Codex ngày 2026-12-25.
+- **Windows:** 250/250 test của hai báo cáo đạt.
+- **Kho thật, đếm bằng một chương trình viết riêng:** tổng số lệnh khớp (71). 11 lệnh thiếu ở vòng 4 nay được đếm. Còn khác 2 lệnh in kết quả rất dài (F154). Kho chưa có lệnh nào lỗi, nên phần lỗi nhiều lần được thử bằng một phiên dựng qua hook thật: khớp hết.
+- **Các ca của vòng 4 chạy lại:** đều hết, trừ giờ hỏng của skill (F149). Hai điểm thấp tìm thêm: câu sai về F149 (đã sửa ở trên) và F153.
+- Lời gọi lâu nhất giữ luồng chủ 219 ms. Sau lượt duyệt chỉ sửa tài liệu, không sửa mã.
