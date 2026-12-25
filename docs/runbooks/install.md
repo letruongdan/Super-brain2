@@ -163,6 +163,14 @@ brain report --profile <operator_profile> --json
 
 Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặc một thời điểm có múi giờ. Mọi số chỉ là tương quan. "Declared" là lời agent tự khai, không phải bằng chứng đã dùng.
 
+Xem lệnh nào lỗi y hệt nhiều lần liên tiếp, và dòng lỗi nào được in lại ở phiên khác (hiện chỉ có dữ liệu của Claude Code):
+
+```powershell
+brain report sessions --profile <operator_profile>
+```
+
+Báo cáo chỉ nêu dữ kiện: lệnh nào, lỗi y hệt mấy lần liên tiếp, mấy lần đến sau khi sửa file. Phiên có chạy vòng quanh một lỗi hay không là do bạn kết luận. "With missing records" nghĩa là phiên đó bị mất một số thông báo, nên con số có thể thấp hơn thật. "Ended with 0" chỉ là mã thoát: script, hoặc lệnh có `|` hay `;`, vẫn có thể trả 0 khi một phần bên trong đã lỗi. Lệnh đọc từng phần nhỏ nên agent vẫn dùng được trong lúc đó. Mỗi lần đọc nhiều nhất 3.000 thông báo; phiên không đọc tới được đếm ở cuối báo cáo. Trên Windows, lần chạy đầu với hàng nghìn thông báo mới có thể mất tới 40 giây; các lần sau nhanh hơn nhiều.
+
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 
 ```powershell

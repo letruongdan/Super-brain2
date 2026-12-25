@@ -117,3 +117,9 @@ Trên Windows, 101/101 test đạt và niêm phong khớp. N1, N2 và N3 đã đ
 Điểm còn lại (R1, lens 11): mã xếp bản bị cách ly trước bản bị thu hồi, còn đặc tả xếp hai loại ngang nhau. Bất biến: hai trạng thái mà đặc tả xếp cùng bậc thì mã cũng xếp cùng bậc. Rà cùng loại: năm trạng thái kia có cùng thứ tự ở mã và đặc tả. Chỉ ảnh hưởng tên hiển thị của skill không còn bản nào dùng được, không ảnh hưởng con số nào.
 
 Đếm vòng: `brain report / document`: vòng 1; tổng khu vực: 3. **Đã chạm mốc dừng nên không sửa mã.** Chủ dự án chấp nhận F143 ngày 2026-12-25.
+
+## Chạy trên kho thật (2026-12-25, bản `4ac5a800`)
+
+Bản cài trên máy của chủ dự án đã cập nhật, `brain doctor` không có lỗi hay cảnh báo mới. Mỗi lần chạy `brain report` mất khoảng 1 giây. Một script SQL viết riêng, không dùng mã của báo cáo, đếm lại trên bản sao chỉ đọc của hai cơ sở dữ liệu: 432 số được so, không số nào lệch. Làm sai 6 chỗ trong JSON thì phép so bắt được cả 6.
+
+Kho thật chưa có dữ liệu để thử các mục sau: dùng lại ở repo khác, skill do agent viết, bản vá, biến thể, skill bị thu hồi, chi phí. Mốc M3 còn thiếu số liệu dùng thật: từ 10:36 ngày 2026-12-25 mới có 4 task, đều là phép thử sau lần cập nhật.
