@@ -8,7 +8,7 @@
   "x-resolution": "single-checkout-owner-profile-v1",
   "x-tools": {
     "prepare_task": {
-      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, and the task_id, delivery_id and workspace_id that other calls need. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences, then the same in English if it was not in English>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
+      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, the task_id and workspace_id that other calls need, and the delivery_id for record_outcome. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences, then the same in English if it was not in English>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
       "client_input_ref": "#/$defs/PrepareTaskClientArgs",
       "daemon_input_ref": "#/$defs/PrepareTaskDaemonArgs",
       "result_ref": "#/$defs/PrepareTaskResult",
@@ -30,7 +30,7 @@
       "x-implemented-in": "sp3 (skills) / sp4 (full)"
     },
     "get_artifact": {
-      "description": "Read a lesson, skill or handoff named by prepare_task or search_knowledge. level is L0 (summary), L1 (main text) or L2 (all). Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"kind\":\"lesson\",\"artifact_id\":\"<its id>\",\"revision\":1,\"level\":\"L1\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. For a skill send kind \"skill\" and skill_ref, as it was given to you, in place of artifact_id and revision.",
+      "description": "Read a lesson, skill or handoff named by prepare_task or search_knowledge. level is L0 (summary), L1 (main text) or L2 (all). Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"kind\":\"lesson\",\"artifact_id\":\"<its id>\",\"revision\":1,\"level\":\"L1\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. For a skill send kind \"skill\" and skill_ref, as it was given to you, in place of artifact_id and revision. For a handoff send kind \"handoff\" and the task_id listed beside it, not that of your own task.",
       "client_input_ref": "#/$defs/GetArtifactClientArgs",
       "daemon_input_ref": "#/$defs/GetArtifactDaemonArgs",
       "result_ref": "#/$defs/GetArtifactResult",
@@ -946,6 +946,7 @@
           "const": "handoff"
         },
         "id": {"$ref": "#/$defs/OpaqueId"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "digest": {"$ref": "#/$defs/Sha256Digest"},
@@ -1465,7 +1466,7 @@
       "properties": {
         "next_step": {
           "type": "string",
-          "const": "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with description and idempotency_key in place of mode: that call returns them."
+          "const": "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with description and idempotency_key in place of mode: that call returns them. To read a handoff listed here, call get_artifact with the task_id beside it."
         },
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "checkout_id": {"$ref": "#/$defs/OpaqueId"},

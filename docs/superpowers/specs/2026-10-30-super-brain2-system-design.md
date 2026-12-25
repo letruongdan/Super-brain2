@@ -640,7 +640,7 @@ Job kiểm tra cờ hiện hành khi bắt đầu và khi commit. Dữ liệu c�
 | `ended` | Harness báo phiên đã kết thúc. Event đến sau mốc này được gộp vào phần quan sát nhưng không đổi trạng thái; chỉ sự kiện `session_resumed` của adapter mới đổi |
 
 **Đường đọc:**
-1. **Tìm sổ.** Đầu phiên agent gọi `prepare_task` với `mode=discover`. Lần gọi này chỉ đọc, không có `idempotency_key`, không tạo task, Delivery hay Job, không gọi Jev, không có holdout, không thuộc mẫu số đo lường. Kết quả là L0 của tối đa 3 sổ còn mở trên checkout, mới nhất trước. Mỗi item mang ref bất biến đủ `id`, `revision_epoch`, `revision`, với `revision_epoch` đã commit, có thể khác `restore_epoch` hiện hành sau restore.
+1. **Tìm sổ.** Đầu phiên agent gọi `prepare_task` với `mode=discover`. Lần gọi này chỉ đọc, không có `idempotency_key`, không tạo task, Delivery hay Job, không gọi Jev, không có holdout, không thuộc mẫu số đo lường. Kết quả là L0 của tối đa 3 sổ còn mở trên checkout, mới nhất trước. Mỗi item mang ref bất biến đủ `id`, `task_id` (việc của sổ, phải gửi khi đọc sổ bằng `get_artifact`), `revision_epoch`, `revision`, với `revision_epoch` đã commit, có thể khác `restore_epoch` hiện hành sau restore.
    - Sổ còn mở là sổ có `task_state=open` và có cập nhật trong 14 ngày.
    - Truyền `task_id` thì nhận đúng bản mới nhất của sổ đó dù nằm ngoài top 3 hoặc đã đóng, sau khi kiểm tra binding. Đây cũng là đường lấy bản mới nhất sau `revision_conflict`.
 2. **Đọc.** Agent chọn sổ và gọi `get_artifact` L1 với `task_id` bằng `id` của item. ServedReceipt gắn với principal và task đó.
@@ -683,7 +683,7 @@ Không có sổ phù hợp thì agent gọi `mode=work` như thường. `mode=wo
 - `PrepareTaskClientArgs`, `PrepareTaskDaemonArgs` tách theo `mode`:
   - `discover`: bắt buộc `schema_version`, `mode`, selector workspace theo cùng quy tắc hiện có; tùy chọn `task_id`, `context_budget_tokens`; cấm `idempotency_key`, `description`, `resume_ref`, `seen_handoff_refs`.
   - `work`: như hiện tại, thêm tùy chọn `resume_ref` (bắt buộc đi cùng `task_id`) và `seen_handoff_refs`.
-  - Hai nhánh được pin ở schema, normalizer, phân loại side effect, kiểm tra result và admission. `discover` có result riêng gồm `workspace_id`, `checkout_id`, `continuity`, `degraded_codes`.
+  - Hai nhánh được pin ở schema, normalizer, phân loại side effect, kiểm tra result và admission. `discover` có result riêng gồm `workspace_id`, `checkout_id`, `continuity`, `degraded_codes`, và `next_step` là câu cố định chỉ lời gọi tiếp theo.
 - `SubmitEpisodeClientArgs`, `SubmitEpisodeDaemonArgs`: thêm `handoff`, `base_revision`, `fence`, `takeover`; `base_revision` và `fence` bắt buộc khi có `handoff` hoặc `takeover`. `constraint_changes` và `closed_changes` nằm trong `handoff`.
 - `SubmitEpisodeResult`: thêm `handoff_revision`, `handoff_status` (`stored` hoặc `not_stored_policy`), `fence`, `writer_status`. Chỉ phát các trường này khi request có `handoff` hoặc `takeover`. Request chỉ xin tiếp quản là một nhánh có fixture riêng.
 - `ArtifactSendAttempt`: thêm `level` để kiểm receipt L1, và `revision_epoch`.

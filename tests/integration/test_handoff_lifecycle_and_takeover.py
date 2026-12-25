@@ -242,6 +242,29 @@ def test_discover_work_get_artifact_resume_and_c5_receipts_end_to_end(trusted_tm
         assert item["kind"] == "handoff" and item["id"] == task_id and item["revision"] == 1
         assert "raw-session-a-1" not in item["summary"]
 
+        # B has a task of its own by now. The answer alone must say how to read the handoff (a real session on
+        # 2026-12-25 sent its own task_id and could not).
+        where = {"workspace_id": ws_a.repo_id, "checkout_id": ws_a.checkout_id}
+        own = _call_ok(
+            bridge, rt, "prepare_task", {**where, "description": "Go on", "idempotency_key": "idem-own-task-b-01"},
+            cred=cred_b, scope=scope_a,
+        )["task_id"]
+        assert disc_b["next_step"].endswith("call get_artifact with the task_id beside it.")
+        read = {
+            "workspace_id": disc_b["workspace_id"], "kind": item["kind"], "artifact_id": item["id"],
+            "revision": item["revision"], "level": "L1",
+        }
+        got = _call_ok(
+            bridge, rt, "get_artifact", {**read, "task_id": item["task_id"], "idempotency_key": "idem-as-told-b-01"},
+            cred=cred_b, scope=scope_a,
+        )
+        assert got["resources"]
+        refused = _call_err(
+            bridge, rt, "get_artifact", {**read, "task_id": own, "idempotency_key": "idem-own-id-b-0001"},
+            cred=cred_b, scope=scope_a,
+        )
+        assert own != item["task_id"] and refused == ErrorCode.NOT_FOUND.value
+
         # Same repo, different checkout B gets NOT_FOUND across discover/get_artifact (cases 2, 41, 48).
         disc_wrong_chk = _call_ok(
             bridge,
