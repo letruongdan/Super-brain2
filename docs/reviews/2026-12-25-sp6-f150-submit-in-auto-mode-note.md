@@ -25,5 +25,20 @@ Hook thay `session_id` của lượt gọi bằng `updatedInput`. Ở chế đ�
 | 7 | holds: không rõ mã gốc thì im lặng |
 | 8. Dữ liệu gửi đi | fixed here: câu báo cho agent chỉ có digest, không có mã gốc; có test |
 | 9. Bên ngoài | fixed here: đây là lens của lỗi. Tài liệu hook của Claude Code nêu `additionalContext` dùng được cho `PreToolUse` |
-| 10 | holds: có ca dương và âm. **Còn phải thử thật** trên Claude Code ở chế độ auto trước khi coi là xong |
+| 10 | fixed here: có ca dương và âm, test đi qua lượt gọi mà brain nhận thật, và đã thử với Claude Code thật (dưới đây) |
 | 11 | fixed here: đặc tả 7.4, F150 |
+
+## Duyệt và thử thật (bản ac6029cc)
+
+**Codex (gpt-6.3-astra): APPROVE**, hai điểm thấp, đều về test:
+
+| Điểm | Bất biến | Nơi khác đã kiểm | Lens |
+|---|---|---|---|
+| 1. Test không phân biệt "không in gì" với `{}`, không kiểm tên sự kiện | Lượt nộp đã đúng thì hook không in gì | Test nay kiểm danh sách câu trả lời rỗng và toàn bộ câu trả lời của `prepare_task`. Ba đột biến (in `{}`, sai tên sự kiện, luôn thay mã) đều làm test hỏng | 10: fixed here |
+| 2. Test dùng lượt gọi mà MCP không nhận | Test chuyển mã giữa hai tool dùng lượt gọi hợp lệ ở cả hai | Test nay cho hook xem đúng đầu vào mà brain nhận, rồi kiểm sự kiện vào đúng task | 10: fixed here |
+
+**Claude Code 2.1.358 ở chế độ auto, trên Windows:** 3 trên 3 lượt với bản sửa ghi được `submit_episode`, mang đúng mã hook báo, hook không in gì. Lượt đối chứng với hook của `main` bị từ chối. Không thêm quyền. Hook là hook thật; máy chủ MCP là bản dựng riêng trên phần lõi thật với kho tạm, nên **chưa thử** daemon, shim và bản cài thật.
+
+Khi bốn phiên chạy cùng lúc, hook có lúc quá hạn 2 giây (khi máy rảnh mất 388 đến 492 ms). Nếu quá hạn đúng lúc `prepare_task`, agent không được báo mã, và lần nộp có thể bị từ chối như trước.
+
+Windows: 270 bài kiểm tra đạt, 8 bỏ qua. F150 chỉ đóng sau khi bản này được cài và một phiên thật ghi được qua daemon.

@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -342,17 +343,28 @@ def test_the_hook_changes_only_the_session_id_and_grants_nothing(trusted_tmp: Pa
 
 def test_the_agent_is_told_the_id_and_a_call_that_carries_it_is_left_alone(trusted_tmp: Path) -> None:
     with _rig(trusted_tmp) as rig:
-        host = Session(rig, trusted_tmp)
-        answer = host.hook("PreToolUse", PREPARE, {"intent": "work"})
-        assert set(answer) == {"hookSpecificOutput"}
-        assert set(answer["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
-        assert host.answers[0].isascii() and RAW.encode() not in host.answers[0]
-        filled = host.hook("PreToolUse", SUBMIT, {})["hookSpecificOutput"]["updatedInput"]["session_id"]
-        assert f'"{filled}"' in answer["hookSpecificOutput"]["additionalContext"]
-        assert host.hook("PreToolUse", SUBMIT, {"task_id": "t", "session_id": filled}) == {}
+        host, sent = Session(rig, trusted_tmp), {}
+        call = rig.call
+
+        def seen(tool: str, args: dict[str, JsonValue], **more: Any) -> dict[str, Any]:
+            """Both tools get what they accept: the hook sees the arguments the brain takes."""
+            sent[tool] = host.hook("PreToolUse", f"mcp__super-brain__{tool}", args)
+            return call(tool, args, **more)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rig, "call", seen)
+            task = rig.task("one")
+            assert host.answers[0].isascii() and RAW.encode() not in host.answers[0]
+            answer = sent["prepare_task"]
+            told = re.findall(r'"(hook-session\.[0-9a-f]{64})"', answer["hookSpecificOutput"].pop("additionalContext"))
+            assert answer == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}} and len(told) == 1
+            assert rig.submit(task, "one", session=told[0]).get("ok") is True
+            assert host.answers == []  # not even an empty object
+        host.work()
+        assert host.deliver() == [task]
         # the id of another session is not this one's
-        other = host.hook("PreToolUse", SUBMIT, {"session_id": filled}, OTHER)["hookSpecificOutput"]["updatedInput"]
-        assert other["session_id"] != filled
+        other = host.hook("PreToolUse", SUBMIT, {"session_id": told[0]}, OTHER)["hookSpecificOutput"]["updatedInput"]
+        assert other["session_id"] != told[0]
 
 
 @pytest.mark.parametrize(
