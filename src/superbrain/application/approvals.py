@@ -41,6 +41,7 @@ from superbrain.application._approvals_types import (
 from superbrain.application._approvals_types import (
     _b64 as _b64,
 )
+from superbrain.application.cost_report import COST_PATH
 from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH
@@ -282,11 +283,14 @@ class OperatorService:
             return _approvals_lessons._prepare_lesson(self, path, principal, token, body)
         if path in _approvals_catalog.CATALOG_PATHS:
             return _approvals_catalog._prepare_catalog(self, path, principal, token, body)
-        if path in (REPORT_PATH, SESSIONS_PATH, SESSION_PART_PATH):
+        if path in (REPORT_PATH, SESSIONS_PATH, SESSION_PART_PATH, COST_PATH):
             if self._usage_report is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             report = self._usage_report
-            ask = {REPORT_PATH: report.report, SESSIONS_PATH: report.sessions, SESSION_PART_PATH: report.session_part}
+            ask = {
+                REPORT_PATH: report.report, SESSIONS_PATH: report.sessions, SESSION_PART_PATH: report.session_part,
+                COST_PATH: report.cost,
+            }
             return PreparedOperatorCall(immediate=ask[path](principal.owner_id, body))
         if path == "/v2/operator/restore":
             return self._prepare_restore(principal, token, body)

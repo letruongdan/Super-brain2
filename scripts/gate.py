@@ -476,6 +476,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/integration/test_usage_report.py": 32400,  # 1.35 x 24 000 ms, from 13.8 s for 18 cases on Windows
     "tests/integration/test_model_request_capture.py": 6100,  # 1.35 x 4 500 ms, from 3.1 s for 42 cases on Windows
+    "tests/integration/test_cost_report.py": 20250,  # 1.35 x 15 000 ms, from 11.1 s for 29 cases on Windows
     "tests/integration/test_session_report.py": 43200,  # 1.35 x 32 000 ms, from 25.3 s for 42 cases on Windows
     "tests/domain/test_session_signals.py": 2160,  # 1.35 x 1 600 ms, an estimate
     "tests/domain/test_usage_report.py": 540,  # 1.35 x 400 ms, from 0.21 s for 26 cases on Windows

@@ -1,0 +1,109 @@
+"""``brain report cost``: the tokens of each model request that the hooks passed on (SP6 step 3).
+
+``brain report cost --profile <file> [--since <time>] [--json]`` asks the running brain and changes nothing.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterator, Sequence
+from typing import Any
+
+from superbrain.application.cost_report import collect_cost_report
+from superbrain.composition.report_entry import ParsedReportCli, _more, parse_args
+from superbrain.composition.session_report_entry import run_collected_report
+
+
+def parse_cost_args(args: Sequence[str]) -> ParsedReportCli | None:
+    """``None`` for anything that is not exactly this command."""
+    return parse_args(["report", *args[2:]]) if list(args[:2]) == ["report", "cost"] else None
+
+
+def _requests(count: int) -> str:
+    return f"{count:,} request" + ("" if count == 1 else "s")
+
+
+def _count(found: dict[str, Any], *, short: bool = False) -> str:
+    total, unknown = found["known_total"], found["unknown_requests"]
+    if total is None:
+        return "unknown"
+    if not unknown:
+        return f"{total:,}"
+    return f"at least {total:,}" + ("" if short else f" ({_requests(unknown)} unknown)")
+
+
+def _tokens(item: dict[str, Any]) -> str:
+    reasoning = _count(item["reasoning_in_output"], short=True)
+    return (
+        f"new input {_count(item['new_input'])}, cache read {_count(item['cache_read'])}, cache write"
+        f" {_count(item['cache_write'])}, output {_count(item['output'])} "
+        + ("(reasoning unknown)" if reasoning == "unknown" else f"({reasoning} of it reasoning)")
+    )
+
+
+def _numbers(item: dict[str, Any]) -> Iterator[str]:
+    yield f"  {_requests(item['requests'])}: {_tokens(item)}"
+    for kind, part in item["by_thread"].items():
+        yield f"    {kind}: {_requests(part['requests'])}: {_tokens(part)}"
+    if item["not_reconciled"]:
+        yield (f"    {_requests(item['not_reconciled'])} not reconciled: the numbers do not add up, or tokens were"
+               " written to the cache and it is not known whether the input includes them")
+    if item["no_duplicate_check"]:
+        yield f"    {_requests(item['no_duplicate_check'])} cannot be checked for duplicates"
+
+
+def render_cost(data: dict[str, Any]) -> Iterator[str]:
+    def name(repo: str) -> str:
+        return data["repos"].get(repo) or repo
+
+    codex, _claude = data["tools"]
+    coverage = data["coverage"]
+    period = f"since {data['since']}" if data["since"] else "everything still kept"
+    yield f"Tokens, {data['generated_at']}, {period}, less what is named at the end"
+    yield "These numbers are a minimum. What was lost on the way is not counted."
+    yield "They can be higher than what Codex shows, because they include its sub-agents and reviews."
+    yield "Every number is a correlation. It does not show what a task, a skill or a lesson cost."
+    yield ""
+    if codex["status"] == "ok":
+        yield "Codex, all of it"
+        yield from _numbers(codex)
+    else:
+        yield "Codex: no model request was captured. That is missing data, not the absence of use."
+    yield "  Money: unknown. Codex does not say what a request cost."
+    yield "Claude Code: no data yet. The brain does not collect its tokens or its money."
+    if data["groups"]:
+        yield ""
+        yield "By repository, tool and model, the most tokens first"
+    for item in data["groups"]:
+        yield f"{name(item['repo'])}, {item['tool']}, {item['model']}"
+        yield from _numbers(item)
+    yield from _more(data["groups_omitted"], "lines of a repository and a model")
+    if data["sessions"]:
+        yield ""
+        yield "Sessions that used the most tokens"
+    for item in data["sessions"]:
+        session = item["session_ref"].removeprefix("sha256:")[:12]
+        yield f"{name(item['repo'])}, {item['tool']}, session {session}, {item['first_at']} to {item['last_at']}"
+        yield from _numbers(item)
+    yield from _more(data["sessions_omitted"], "sessions")
+    yield ""
+    yield "Not included"
+    yield f"  Records of a request that was already counted: {coverage['repeated_records']}"
+    yield f"  Requests that name no session, so they are in no session above: {coverage['requests_without_a_session']}"
+    older = coverage["older_records_not_searched"]
+    yield f"  Older captured records of any kind that were not searched, at most: {older}"
+    yield f"  Repositories with automatic capture off: {coverage['repos_not_captured']}"
+    if coverage["restored"]:
+        yield "  The store was restored from a backup, so numbers from before that may be gone"
+
+
+def run_cost_report_cli(args: Sequence[str]) -> int:
+    return run_collected_report(parse_cost_args(args), collect_cost_report, render_cost)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return run_cost_report_cli(list(sys.argv[1:] if argv is None else argv))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

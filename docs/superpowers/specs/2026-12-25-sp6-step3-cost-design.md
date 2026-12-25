@@ -1,6 +1,6 @@
 # SP6 bước 3: chi phí và token mỗi phiên
 
-Ngày 2026-12-25. Trạng thái: **Đan đã chọn phương án B ngày 2026-12-25, làm PR 1 (Codex và lệnh báo cáo) trước; phần thu số của Codex đã có mã, `brain report cost` chưa có; PR 2 (Claude Code) chưa duyệt**. Đọc mã ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
+Ngày 2026-12-25. Trạng thái: **Đan đã chọn phương án B ngày 2026-12-25, làm PR 1 (Codex và lệnh báo cáo) trước; phần thu số của Codex và lệnh `brain report cost` đã có mã; PR 2 (Claude Code) chưa duyệt**. Đọc mã ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
 
 **Tóm tắt.** Codex gửi số token qua một sự kiện hook mới. Claude Code gửi qua OpenTelemetry tới một cổng nhỏ trong `serve`. Cả hai ghi vào bảng `capture_events` đang có, nên không đổi schema. Lệnh mới `brain report cost` đọc ra. Làm hai phần: Codex và báo cáo trước, bộ nhận sau.
 
@@ -44,7 +44,7 @@ Hook và bộ nhận chỉ chép các trường **có trong danh sách dưới �
 **Rủi ro còn lại.** Khi `serve` tắt, chương trình khác có thể chiếm cổng và nhận email cùng mã tổ chức. Claude Code không nêu cách tắt `user.email` [T1]. Cần Đan chấp nhận.
 
 ## 3. Không đếm hai lần
-Mỗi bản ghi có một `usage_ref`. Báo cáo gộp các bản ghi cùng `usage_ref`. Cùng mã mà khác số thì không cộng, và đếm riêng là "mâu thuẫn".
+Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số bản ghi lặp lại. Dòng không có `usage_ref` vẫn được tính, và được đếm riêng là "cannot be checked for duplicates". **Giới hạn:** hàng chờ giữ bản đầu của một `usage_ref` và không để lại dấu vết của bản thứ hai có số khác, nên báo cáo không biết được việc đó đã xảy ra hay chưa.
 
 | Tình huống | Cách xử lý |
 |---|---|
@@ -70,7 +70,8 @@ Mỗi bản ghi có một `usage_ref`. Báo cáo gộp các bản ghi cùng `usa
 - **Khôi phục kho** đưa bảng về bản cũ, nên số có thể mất. Báo cáo nói điều này khi `restore_epoch` lớn hơn 0. Bản brain cũ không bị chặn mở kho vì schema không đổi; nó chỉ đếm thừa các dòng này.
 
 ## 5. Gắn với phiên, việc, skill
-- **Phiên: chắc.** Có `session_ref` ở mọi dòng.
+**Trong PR 1 chỉ có cấp phiên.** `brain report cost` chưa nêu việc và skill của phiên; hai dòng "Việc" và "Skill" dưới đây chưa có mã.
+- **Phiên: chắc.** Hook Codex ghi `session_ref` ở mọi dòng. Dòng nào thiếu thì vẫn vào tổng, không vào phiên nào, và được đếm.
 - **Việc: chỉ khi rõ.** Phiên có đúng một việc thì ghi tên việc đó. Nhiều việc thì số ở lại cấp phiên và ghi "chưa phân bổ được". Không chia đều.
 - **Skill: chỉ nêu tên.** Báo cáo ghi skill nào đã được gửi trong phiên. Không gán tiền hay token cho skill.
 - **Vẫn không biết:** token của một skill hay một lệnh; phiên Claude Code không dùng công cụ; phần mất khi `serve` tắt; yêu cầu lỗi của Claude Code (`api_error` không có token); agent chạy cùng tiến trình có thể hiện như phiên chính, vì không có `agent_id` [T1]; tiền thật và phần đã nằm trong gói thuê bao.
@@ -78,10 +79,14 @@ Mỗi bản ghi có một `usage_ref`. Báo cáo gộp các bản ghi cùng `usa
 ## 6. Lệnh `brain report cost`
 `brain report cost --profile <file> [--since <giờ hoặc ngày>] [--json]`. Chỉ đọc, chỉ credential của chủ dự án, không gọi model. `brain report` và `brain report sessions` không đổi số nào.
 
-- **Đọc từng phần** như `brain report sessions` (`storage/session_report.py:116-137`): một lời gọi lấy danh sách phiên, việc, skill; rồi các lời gọi nhỏ lấy số. Mỗi phần tối đa 1.000 dòng, 20.000 dòng quét và 200 ms (mảng trả lời tối đa 1.024 phần tử, `core/_json_parse.py:15`). Đọc từ mới tới cũ, tối đa 20.000 yêu cầu mỗi lệnh; phần không đọc được đếm riêng. Dòng lệnh gộp và cộng.
-- **Hiện:** theo repo, công cụ và model: số yêu cầu, từng loại token, tiền ước tính; rồi 20 phiên dùng nhiều nhất. Claude Code và Codex không cộng chung, vì `input_tokens` của hai bên khác nghĩa và mức thu khác nhau. Trước PR 2, Claude Code hiện là `unavailable`.
-- **Lời in cố định:** "Tiền là ước tính của Claude Code, không phải hoá đơn." "Số là ít nhất; phần bị mất không đếm được." "Mọi con số chỉ là tương quan." "Số của Codex gồm cả agent con và review, nên có thể cao hơn số Codex hiện."
-- **Không biết thì nói không biết.** Tổng có dòng thiếu thì in dạng "ít nhất X, N yêu cầu không rõ". Không dòng nào biết thì in `unknown` (`null` trong JSON). Phiên có hook mà không có số thì nằm trong danh sách "không có số".
+**Đã có mã (PR 1, phần Codex)**: `application/cost_report.py`, `domain/cost_report.py`, `composition/cost_report_entry.py`, và `read_requests` trong `storage/session_report.py`.
+
+- **Đường riêng, đọc từng phần.** `/v2/operator/report/cost` trả một phần mỗi lần gọi, từ bản ghi mới tới cũ theo thứ tự lưu, trong các repo của chủ đang bật `automatic_capture`. Mỗi phần tối đa 1.000 yêu cầu và 20.000 bản ghi được quét. Câu SQL đọc 500 bản ghi một lượt; sau mỗi lượt, quá 200 ms thì phần dừng ở đó. Phần lớn nhất nhỏ hơn 1 MiB. Dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu; số bản ghi cũ chưa quét (mọi loại, nên là mức trên) được in ra. Đo trên Windows với kho giả 200.000 bản ghi: phần lâu nhất 39 ms.
+- **Hiện:** tổng của Codex; rồi theo repo, công cụ và model (tối đa 50 dòng); rồi 20 phiên dùng nhiều nhất. Mỗi dòng có số yêu cầu, input mới, cache đọc, cache ghi, output và phần reasoning nằm trong đó, tách `main`, `subagent`, `other_thread`. Dòng bị cắt được đếm. Tiền của Codex là `unknown`. Claude Code hiện là chưa có dữ liệu (`no_data`) cho tới PR 2, và sẽ không cộng chung với Codex, vì `input_tokens` của hai bên khác nghĩa.
+- **Lời in cố định, bằng tiếng Anh như các báo cáo khác:** số là ít nhất; số có thể cao hơn số Codex hiện vì gồm agent con và review; mọi con số chỉ là tương quan.
+- **Không biết thì nói không biết.** Tổng có dòng thiếu thì in "at least X (N requests unknown)". Không dòng nào biết thì in `unknown` (`null` trong JSON). Không có yêu cầu nào thì nói là thiếu dữ liệu, không phải là không dùng.
+- **Chưa đối soát** (`not reconciled`): cache đọc lớn hơn input, `total_tokens` khác input cộng output, hoặc cache ghi khác 0.
+- **Chưa làm trong PR 1:** việc và skill của mỗi phiên (mục 5), và danh sách phiên có hook mà không có số.
 
 ## 7. Cấu hình, duyệt và hoàn tác
 | | Codex | Claude Code |
@@ -103,12 +108,12 @@ Câu mới: "Không thêm phụ thuộc runtime, kho transcript hoặc lần g�
 
 Đã sửa cùng lúc trong đặc tả: danh sách sự kiện hook (7.1); `not_measured`, định nghĩa phiên đã kết thúc và mô tả `brain report cost` (12.3); ghi cấu hình ngoài SP5–SP7 (12.4, SP7); credential riêng cho từng harness (14.1); cờ `automatic_capture` và các đường vào của bộ lọc riêng tư (14.2).
 
-Còn lại cho PR 1: F13 trong `docs/deferred-work.md` đang hoãn mở rộng thu thập tới sau SP7, nên phải ghi rằng token là ngoại lệ. Câu giải thích ở `domain/usage_report.py:59` phải trỏ sang lệnh mới.
+Câu giải thích trong `not_measured` của `brain report` đã trỏ sang lệnh mới; không số nào đổi. Còn lại trước khi gộp PR 1: F13 trong `docs/deferred-work.md` đang hoãn mở rộng thu thập tới sau SP7, nên phải ghi rằng token là ngoại lệ, nếu Đan đồng ý (câu 1 ở cuối bản này).
 
 ## 9. Các phương án
 | Phương án | Được | Giá |
 |---|---|---|
-| **A. Chỉ Codex** (đơn giản nhất) | Token Codex. Không cổng mới, không ghi ngoài checkout. | Claude Code là `unavailable`. Không có tiền. Mỗi yêu cầu chạy thêm một tiến trình hook. |
+| **A. Chỉ Codex** (đơn giản nhất) | Token Codex. Không cổng mới, không ghi ngoài checkout. | Claude Code là chưa có dữ liệu. Không có tiền. Mỗi yêu cầu chạy thêm một tiến trình hook. |
 | **B. A cộng bộ nhận** (Đan đã chọn) | Cả hai công cụ, có TTL và tiền ước tính của Claude Code. | Một cổng HTTP, một vùng chờ trong RAM, quyền ghi `~/.claude/settings.json`, email đi qua loopback. |
 | **C. B cộng bảng riêng** | Database tự chặn trùng, truy vấn dễ hơn. | Đổi schema, phải migrate khi tắt daemon; [K] đếm ít nhất chục bài kiểm ghim số phiên bản. |
 | **D. Mod `turn.step` của Claude Code** | Không cần cổng OpenTelemetry. | Không có mã yêu cầu, TTL hay tiền [K]; phải cài và giữ một plugin. Chưa thử. |
@@ -120,11 +125,11 @@ Còn lại cho PR 1: F13 trong `docs/deferred-work.md` đang hoãn mở rộng t
 ## 10. Kiểm thử
 **Tự động, dữ liệu tổng hợp.** Mỗi bài "không được có" đi kèm một bài "phải có".
 - Riêng tư: đưa email, mã tài khoản, mã tổ chức, prompt và trường lạ vào; dòng lưu không có chúng, nhưng có đủ số.
-- Đếm: gửi lại gói; hai yêu cầu một lượt; hai lần thử; agent con và luồng khác được cộng vào đúng phiên, còn sự kiện hook khác vẫn từ chối `thread_id` lệch; cùng mã khác số; hai lần gọi thật giống hệt số vẫn là hai.
+- Đếm: gửi lại gói; hai yêu cầu một lượt; hai lần thử; agent con và luồng khác được cộng vào đúng phiên, còn sự kiện hook khác vẫn từ chối `thread_id` lệch; hai bản ghi cùng mã; dòng không có mã; hai lần gọi thật giống hệt số vẫn là hai.
 - Input mới của Codex: trừ đúng phần cache; cache lớn hơn input thì `unknown`; cache ghi khác 0 thì "chưa đối soát".
 - Không biết: `token_usage: null`, TTL 0 giả, model lạ, chỉ một phần dòng có tiền; không chỗ nào in 0.
 - Bộ nhận: sai `Host`, có `Origin`, sai kiểu, quá cỡ, phiên lạ, repo tắt thu, cổng bị chiếm, tắt daemon khi đang nhận.
-- Câu trả lời: mọi bài của `brain report cost` đi qua `make_success_envelope` và một daemon thật, vì gọi thẳng dịch vụ đã bỏ sót lỗi tuple của `brain report sessions`.
+- Câu trả lời: mọi bài của `brain report cost` đi qua `make_success_envelope`, và một bài hỏi daemon thật bằng dòng lệnh, vì gọi thẳng dịch vụ đã bỏ sót lỗi tuple của `brain report sessions`.
 - Không đổi cũ: `brain report` và `brain report sessions` cho cùng số trước và sau khi thêm dòng `model_request`.
 - Cấu hình: ghép, trùng khóa, hoàn tác trả đúng nội dung trước đó.
 
@@ -144,7 +149,7 @@ Còn lại cho PR 1: F13 trong `docs/deferred-work.md` đang hoãn mở rộng t
 | 4 Mọi đường tới | Fixed here: bốn chỗ phải bỏ qua loại mới; cả ba loại luồng của Codex đều được nhận. `storage/_lesson_work.py:29` đã lọc theo loại. |
 | 5 Đồng thời | Fixed here: luồng HTTP chỉ làm sạch; luồng chủ ghi; có hạn giờ khi tắt. |
 | 6 Quyền | Fixed here: repo lấy từ gắn phiên của daemon, không từ gói tin. |
-| 7 Giới hạn, không biết | Fixed here: quá mức thì đếm; `unknown` không thành 0; phép trừ không ra số âm. |
+| 7 Giới hạn, không biết | Fixed here: quá mức thì đếm; mỗi phần có trần cố định; `unknown` không thành 0; phép trừ không ra số âm. |
 | 8 Gì đã ra ngoài | Holds: brain không gửi gì ra. Email chỉ tới loopback; rủi ro chiếm cổng ở mục 2. |
 | 9 Thế giới bên ngoài | Fixed here: cổng bị chiếm, người dùng đổi file, khóa có sẵn. |
 | 10 Bằng chứng | Fixed here: mục 10 tách bài tự động, điều đã kiểm bằng Codex thật và điều chưa kiểm. |

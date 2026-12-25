@@ -1339,7 +1339,7 @@ Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) 
 - `--since` lọc theo lúc task được chuẩn bị hoặc nội dung được đọc. Lời khai muộn về một task cũ thuộc về task cũ.
 - Trạng thái, tên và phạm vi của skill là của một bản: bản dùng được nhất, theo thứ tự `active`, `dormant`, `replaced`, chờ duyệt, bị chặn, bị từ chối. Nếu bằng nhau thì lấy biến thể gốc, rồi bản dùng chung, rồi bản mới nhất. Mỗi repo có thể ghim biến thể khác; các dòng chi tiết cho biết repo nào dùng bản nào. `versions_by_state` đếm mọi bản; `replaced` là bản vẫn được phép nhưng không phải bản đang dùng của biến thể đó. "Đã vá sau khi dùng" chỉ tính bản mới đã được duyệt và cùng biến thể với bản đã gửi.
 - Xu hướng theo tuần (thứ Hai, UTC) gồm mọi tuần từ đầu kỳ, hoặc từ task đầu tiên nếu nó muộn hơn, tới hôm nay; tuần không có task hiện là 0. Chỉ có ý nghĩa khi có ít nhất hai tuần trọn; thiếu thì ghi `insufficient_data`.
-- Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0. Khi SP6 bước 3 có mã, token nằm ở `brain report cost`. Lỗi lặp lại, tỷ lệ lệnh lỗi và thời gian tới lúc đạt nằm ở lệnh riêng dưới đây.
+- Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0. Token của Codex nằm ở `brain report cost`. Lỗi lặp lại, tỷ lệ lệnh lỗi và thời gian tới lúc đạt nằm ở lệnh riêng dưới đây.
 - Mức bảo đảm hiện theo nhóm cho mọi approval và theo từng cái cho 50 approval mới nhất. Mọi danh sách có thể dài ra đều có mức cắt để trả lời vừa 1 MiB và 1.024 phần tử, và phần bị cắt được đếm ở `omitted` hoặc `..._omitted`. Bản chữ không in ID và nơi viết skill; `--json` có đủ.
 - Mức bền được đọc từ cài đặt của ổ đĩa và biến môi trường của daemon (OneDrive), không ghi thử file nào.
 
@@ -1358,10 +1358,12 @@ Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) 
 - Lỗi lặp là cùng một dòng lỗi ở từ hai phiên trong cùng repo. Trước và sau khi có skill hoặc bài học: lấy lỗi của phiên đã viết ra nó, rồi đếm các phiên kết thúc trước và các phiên bắt đầu từ **lần đầu nó được đưa ra trong repo** trở đi có thấy lại hay không (`seen` trên số phiên biết ít nhất một lệnh kết thúc ra sao, trong đó bao nhiêu phiên chỉ đọc được một phần, và số phiên không đọc được). Không thấy không có nghĩa là không xảy ra. Chỉ theo skill và bài học mà `brain report` coi là đang dùng. Phiên đã viết ra nó không tính ở bên nào. Các phiên sau chưa chắc đã được cấp skill đó, nên chỉ là tương quan.
 - Kết quả chỉ nằm trong báo cáo. Không can thiệp vào phiên và không tự sinh đề xuất từ điểm này.
 
-**SP6 bước 3, chưa có mã** (`brain report cost --profile <file> [--since <giờ hoặc ngày>] [--json]`; [thiết kế](2026-12-25-sp6-step3-cost-design.md), chủ dự án chọn phương án ngày 2026-12-25):
-- Cũng chỉ đọc, chỉ chủ dự án gọi được, không gọi model. Lệnh hiện số yêu cầu, từng loại token và tiền ước tính theo repo, công cụ và model, rồi 20 phiên dùng nhiều nhất. Không cộng chung hai công cụ.
-- PR 1 chỉ có Codex. Input mới là `input_tokens` trừ `cached_input_tokens`, vì Codex báo input đã gồm cache. Số gồm cả agent con và review, nên có thể cao hơn số Codex hiện. Codex không báo tiền, nên tiền là `unknown`.
-- Claude Code là `unavailable` cho tới khi PR 2 được duyệt và có mã.
+**Đã có từ SP6 bước 3, PR 1, chỉ cho Codex** (`brain report cost --profile <file> [--since <giờ hoặc ngày>] [--json]`; [thiết kế](2026-12-25-sp6-step3-cost-design.md), chủ dự án chọn phương án ngày 2026-12-25):
+- Cũng chỉ đọc, chỉ chủ dự án gọi được, không gọi model. Lệnh hiện số yêu cầu và từng loại token theo repo, công cụ và model, tách phiên chính, agent con và luồng khác, rồi 20 phiên dùng nhiều nhất. Không cộng chung hai công cụ.
+- Daemon trả từng phần nhỏ, từ bản ghi mới tới cũ: mỗi phần nhiều nhất 1.000 yêu cầu và 20.000 bản ghi được quét, và dừng khi quá 200 ms. Mỗi lần chạy, dòng lệnh thôi hỏi khi đã có 20.000 yêu cầu. Phần không đọc và mọi dòng bị cắt được đếm.
+- Mỗi yêu cầu tính một lần theo `usage_ref`. Yêu cầu không có mã vẫn được tính và được đếm riêng. Các số không khớp nhau thì yêu cầu được đánh dấu chưa đối soát.
+- Input mới là `input_tokens` trừ `cached_input_tokens`, vì Codex báo input đã gồm cache. Số gồm cả agent con và review, nên có thể cao hơn số Codex hiện. Codex không báo tiền, nên tiền là `unknown`.
+- Claude Code là chưa có dữ liệu (`no_data`) cho tới khi PR 2 được duyệt và có mã.
 - Số là ít nhất, vì phần bị mất không đếm được. Không biết thì ghi `unknown`, không ghi 0. Mọi con số chỉ là tương quan.
 
 ### 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7)
