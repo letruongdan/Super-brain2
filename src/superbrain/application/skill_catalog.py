@@ -233,7 +233,8 @@ class SkillCatalog:
             return "blocked"
         if self._removed(row):
             return "removed"
-        return "quarantined" if any(map(self._policy.is_quarantined, (row.ref.digest, row.l1_ref))) else "active"
+        digests = (row.ref.digest, row.l1_ref, *(item.digest for item in row.resources))
+        return "quarantined" if any(map(self._policy.is_quarantined, digests)) else "active"
 
     def _listed(self, row: SkillRevisionView) -> dict[str, JsonValue]:
         out: dict[str, JsonValue] = {

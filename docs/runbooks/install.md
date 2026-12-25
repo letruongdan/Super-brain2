@@ -162,7 +162,7 @@ brain skill list --profile <operator_profile>
 brain skill remove <skill_id> --profile <operator_profile> --ssh-key <khóa>
 ```
 
-Lệnh đầu chỉ hiện nội dung và kết quả kiểm; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. File danh sách có dạng dưới đây; đường dẫn tính từ thư mục chứa nó (hoặc là đường dẫn tuyệt đối), và thư mục của `SKILL.md` không được có file khác.
+Lệnh đầu chỉ hiện nội dung và kết quả kiểm; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. File danh sách có dạng dưới đây; đường dẫn tính từ thư mục chứa nó (hoặc là đường dẫn tuyệt đối), tên file phải đúng chữ hoa chữ thường như trên đĩa, và thư mục của `SKILL.md` không được có file khác.
 
 ```json
 {"skills": [{"name": "ten-skill", "summary": "Dùng khi nào, nên viết tiếng Anh", "file": "ten-skill/SKILL.md",

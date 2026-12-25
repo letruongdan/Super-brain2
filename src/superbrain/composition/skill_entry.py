@@ -10,7 +10,6 @@ import json
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from os.path import normcase
 from pathlib import Path
 
 from superbrain.adapters.os import os_adapters
@@ -101,7 +100,7 @@ def _entry(base: Path, raw: object) -> dict[str, JsonValue]:
     file, license_file = base / fields.pop("file"), base / fields.pop("license_file")
     try:
         text, license_text = _read(file).decode("utf-8"), _read(license_file).decode("utf-8")
-        others = [item.name for item in file.parent.iterdir() if normcase(item.name) != normcase(file.name)]
+        others = [item.name for item in file.parent.iterdir() if item.name != file.name]
     except (OSError, UnicodeDecodeError, BrainError):
         sys.stderr.write(f"cannot read the files of {visible_text(fields['name'])}\n")
         raise

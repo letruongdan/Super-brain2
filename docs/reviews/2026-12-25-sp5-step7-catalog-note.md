@@ -60,7 +60,7 @@ agy không tìm được cách kích hoạt skill mà thiếu chữ ký. Từng 
 |---|---|---|
 | F1. Daemon từ chối bốn đường | như lỗi tự tìm ở trên | đã sửa ở trên |
 | F2. BOM che script; lệnh trong giấy phép, tóm tắt, phần đã sửa không được nêu | Phép xếp rủi ro phải đọc mọi chữ mà agent có thể nhận | Bỏ BOM trước khi kiểm, đưa cả các phần đó vào bộ xếp loại; giấy phép là script thì từ chối |
-| F3. Tên file khác hoa thường bị báo là file khác | So sánh file phải theo quy tắc của ổ đĩa | So tên theo quy tắc của hệ điều hành. Lỗi in trên cp1252 không xảy ra khi thử. Đường dẫn tuyệt đối được phép, hướng dẫn nay nói rõ |
+| F3. Tên file khác hoa thường bị báo là file khác | So sánh file phải theo quy tắc của ổ đĩa | Sửa hai lần chưa đúng; xem vòng 3. Lỗi in trên cp1252 không xảy ra khi thử. Đường dẫn tuyệt đối được phép, hướng dẫn nay nói rõ |
 | F4. Skill bị cách ly báo `already_imported`; sau khôi phục thảm họa `list` báo `active` | Trạng thái hiện cho chủ phải khớp với thứ đang được phục vụ | Xét cách ly trước; thêm trạng thái `blocked` |
 | F5. Mục quá lớn làm xem trước hỏng thay vì nêu lý do | Phần báo lỗi không được hỏng vì chính lỗi nó báo | Mục bị từ chối thì không tính mã băm. Mức 1 MiB: F102 |
 | F6. Xem trước không hiện mức rủi ro | Điều chữ ký bao phủ phải thấy được trước khi ký | Thêm `risk_level` cho từng mục. CRLF: F102 |
@@ -92,7 +92,7 @@ Số lượt: `skill import / lens 2, 4, 6, 7, 10, 11`: round 1 (area total: 1).
 |---|---|---|
 | Test mới hỏng trên Windows vì đọc đầu ra theo UTF-8 | Test phải nói rõ bảng mã khi đọc đầu ra của tiến trình khác | Tiến trình con chạy với `-X utf8` |
 | R2-F1. Bỏ ref đầy đủ, bỏ phần nối lại, bỏ cảnh báo P1 đến P5 mà test vẫn đạt; năm phép kiểm lỗi không nêu mã | Mỗi phép ràng buộc, nối lại và cảnh báo phải có test đỏ khi bỏ nó | Thêm test cho cả ba; test nối lại dùng `OperatorService` thật; nêu mã lỗi ở cả năm chỗ |
-| R2-F2. P1 đến P5 không đọc `version` và `changes`; bộ xếp loại dùng sai tên file nguồn | Phép kiểm phải đọc mọi phần được phục vụ, theo đúng tên file được lưu | Thêm hai trường, dùng tên `ORIGIN.json`. Cố ý không đưa `source` và giấy phép vào P1 đến P5: địa chỉ web và email tác giả luôn bị nêu, nên cảnh báo mất ý nghĩa |
+| R2-F2. P1 đến P5 không đọc `version` và `changes`; bộ xếp loại dùng sai tên file nguồn | Phép kiểm phải đọc mọi phần được phục vụ, theo đúng tên file được lưu | Thêm hai trường, dùng tên `ORIGIN.json`. Cố ý không đưa `source` và giấy phép vào P1 đến P5: mọi địa chỉ `https://` khớp mẫu đường dẫn ổ đĩa (`s:/`) và email tác giả khớp mẫu danh tính, nên cảnh báo sẽ hiện ở mọi mục |
 | R2-F3. Giấy phép bắt đầu bằng "MZ" bị từ chối | Không coi văn bản là file chạy chỉ vì hai chữ đầu | Chỉ từ chối script; ca này chỉ còn cảnh báo |
 | R2-F4. Link hỏng cạnh `SKILL.md` báo sai lý do | Mọi mục khác trong thư mục đều là file khác, kể cả khi không mở được | So tên, không mở file |
 | R2-F5. `list` gọi skill bị cách ly là `unreadable` và ghi lỗi | Trạng thái do chính sách phải tách khỏi hỏng dữ liệu | Thêm trạng thái `quarantined` |
@@ -111,3 +111,17 @@ Số lượt: `skill import / lens 2, 4, 6, 7, 10, 11`: round 1 (area total: 1).
 | 11. Tài liệu | fixed here: ghi chú này, F102 |
 
 Số lượt: `skill import / lens 4, 7, 10`: round 2 (area total: 2). Lỗi tiếp theo ở khu vực này thì dừng và hỏi chủ dự án.
+
+## Vòng 3, agy (từ chối: 1 vừa, 2 nhẹ): mốc dừng, chủ dự án chọn
+
+Đây là vòng thứ ba ở khu vực này nên việc sửa dừng lại. Chủ dự án chọn "Làm đơn giản hơn, ghi lại phần còn lại" ngày 2026-12-25.
+
+| Lỗi | Bất biến | Xử lý theo lựa chọn |
+|---|---|---|
+| R3-F1. So tên theo hệ điều hành sai trên macOS, nơi ổ đĩa bỏ qua hoa thường | Cùng một danh sách phải cho cùng kết quả trên mọi hệ điều hành | Bỏ việc đoán: tên trong danh sách phải đúng từng chữ như trên đĩa |
+| R3-F2. Giấy phép hoặc `ORIGIN.json` bị cách ly thì `list` vẫn báo `unreadable` | Trạng thái phải xét mọi phần của skill | Xét mã băm của mọi file |
+| R3-F3. Giấy phép bắt đầu bằng "MZ" không được nêu tên lệnh; hai cách giấu script sau BOM | Mọi chữ được nhập phải được quét | Chấp nhận, ghi ở F102 |
+
+**Rà cùng loại.** Không còn chỗ nào trong `brain skill` hỏi quy tắc tên file của hệ điều hành. Link hỏng cạnh `SKILL.md` vẫn bị tính là file khác vì chỉ so tên. Lens 4, 7, 9, 10, 11: fixed here như bảng trên; các lens khác không đổi so với vòng 2.
+
+Số lượt: `skill import / lens 4, 7, 9`: round 3 (area total: 3). Khu vực đã qua mốc dừng: lỗi mới phải hỏi chủ dự án.

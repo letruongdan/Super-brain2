@@ -25,7 +25,7 @@ from superbrain.composition import _ssh_approval, skill_entry
 from superbrain.composition._daemon_restore import DaemonRestoreHandler
 from superbrain.composition._lesson_wiring import build_skill_catalog
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, ApprovalAction, ApprovalChannel, ApprovalMessage
-from superbrain.core.canonical import canonical_json
+from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import Scope, SkillRef, SkillScope, SkillSource
@@ -473,10 +473,13 @@ def test_a_forbidden_text_is_refused(trusted_tmp: Path) -> None:
         assert desk.ask(PREVIEW, {"skills": [skill()]})["skills"][0]["reasons"] == ["quarantined"]
 
 
-def test_an_imported_skill_that_is_forbidden_later_is_not_called_imported(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize("part", ["whole", "license"])
+def test_an_imported_skill_that_is_forbidden_later_is_not_called_imported(trusted_tmp: Path, part: str) -> None:
     with _desk(trusted_tmp) as desk:
         desk.add(skill())
-        desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": desk.ask(LIST, {})["skills"][0]["digest"]})
+        whole = desk.ask(LIST, {})["skills"][0]["digest"]
+        digest = whole if part == "whole" else digest_bytes(MIT.encode())
+        desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": digest})
         [item] = desk.ask(PREVIEW, {"skills": [skill()]})["skills"]
         assert (item["status"], item["reasons"]) == ("refused", ["quarantined"])
         assert desk.ask(LIST, {})["skills"][0]["state"] == "quarantined" and desk.found() == []
@@ -617,11 +620,11 @@ def test_a_wrong_command_line_is_refused(tmp_path: Path, args: list[str]) -> Non
     assert skill_entry.main(["skill", *here, "--profile", str(tmp_path / "p.json")]) == 2
 
 
-def test_the_name_of_the_file_may_differ_in_case_where_the_disk_ignores_it(trusted_tmp: Path) -> None:
+def test_the_file_has_to_be_named_as_it_is_on_the_disk(trusted_tmp: Path) -> None:
+    """The same answer on every system, whether or not its disk tells the two names apart."""
     path = _list_file(trusted_tmp, file="skills/tidy-branch/skill.md")
-    if not (trusted_tmp / "skills" / "tidy-branch" / "skill.md").exists():
-        pytest.skip("this disk tells SKILL.md from skill.md")
-    assert skill_entry.read_list(path)[0]["text"] == TEXT
+    with pytest.raises((BrainError, FileNotFoundError)):
+        skill_entry.read_list(path)
 
 
 def test_a_file_with_windows_line_ends_is_sent_as_it_is(trusted_tmp: Path) -> None:
