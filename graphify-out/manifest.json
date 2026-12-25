@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   ".verification/task9-seal.json": {
-    "mtime": 1798129089.4024193,
-    "seen": 1798130051.3691196,
-    "ast_hash": "d4a5c45bec985a10bcfb0c91f508f8e9",
+    "mtime": 1798130053.2713356,
+    "seen": 1798158311.132004,
+    "ast_hash": "f8009309d3c5b4a8cb5f07f989b66959",
     "semantic_hash": ""
   },
   ".verification/test_lock.py": {
@@ -5166,9 +5166,9 @@
     "semantic_hash": ""
   },
   "docs/deferred-work.md": {
-    "mtime": 1798129977.1160548,
-    "seen": 1798130051.370516,
-    "ast_hash": "07ee7156f3b6378b6e302317a17d8d8f",
+    "mtime": 1798158238.386867,
+    "seen": 1798158311.1330965,
+    "ast_hash": "30e8f8100733dc0fd1978c46ef8d980f",
     "semantic_hash": ""
   },
   "docs/notes/2026-12-21-timing-optimization-backlog.md": {
@@ -6132,9 +6132,9 @@
     "semantic_hash": ""
   },
   "docs/reviews/2026-12-24-sp5-step6-selection-note.md": {
-    "mtime": 1798129977.1167293,
-    "seen": 1798130051.3708694,
-    "ast_hash": "b7f98561e96ad0a121b4b70734b84778",
+    "mtime": 1798158238.4691825,
+    "seen": 1798158311.1333728,
+    "ast_hash": "47156673670cd9e2d475f21a6b663559",
     "semantic_hash": ""
   }
 }

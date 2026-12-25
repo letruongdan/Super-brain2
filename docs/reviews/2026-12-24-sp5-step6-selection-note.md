@@ -113,7 +113,7 @@ Không có lỗi trong `src` hay lược đồ. Chạy lại phép đo bằng c�
 | R2-3. F56 thiếu thông tin cho người quyết định | Bản ghi rủi ro phải nêu cách hỏng, ngưỡng, đường bị ảnh hưởng và nguồn | Viết lại F56, nâng lên mức vừa; sửa F97 và câu về skill đã ghim |
 | R2-4. Vài số được báo và phép kiểm chưa có test | Mỗi số được báo phải có test đỏ khi nó sai | Bỏ ba số trung bình không ai dùng; test so nguyên cả báo cáo; test từng phép từ chối theo thông báo của nó |
 
-**Rà cùng loại.** Thay vì chỉ vá các số được nêu, đã làm hỏng có chủ ý 33 chỗ trong `measure`, `p95`, `_environment` và `main`, phủ mọi số được báo và mọi phép từ chối thêm hoặc bị nêu trong hai vòng: cả 33 đều làm test đỏ. Phép kiểm mã trùng và `smallest_return_count` đã có test riêng. `usefulness` có test riêng và chưa nối vào báo cáo. `_same_job` vẫn là F95.
+**Rà cùng loại.** Thay vì chỉ vá các số được nêu, đã làm hỏng có chủ ý 33 chỗ trong `measure`, `p95`, `_environment` và `main`: cả 33 đều làm test đỏ. Vòng 3 tìm thêm ba kiểu sai chưa bị bắt (ghi ở F95). Phép kiểm mã trùng và `smallest_return_count` đã có test riêng. `usefulness` có test riêng và chưa nối vào báo cáo. `_same_job` vẫn là F95.
 
 | Lens | Phần vừa sửa |
 |---|---|
@@ -124,3 +124,7 @@ Không có lỗi trong `src` hay lược đồ. Chạy lại phép đo bằng c�
 | 11. Tài liệu | fixed here: F56, F97, ghi chú này |
 
 Số lượt: `offline evaluation tool / lens 10`: round 2 (area total: 2). Còn lỗi trong khu vực này thì dừng và hỏi chủ dự án. `skill selection`: không có lỗi mới, area total 1.
+
+## Vòng duyệt 3 (agy: APPROVE)
+
+Không có lỗi mới; R2-1 đến R2-4 đã đóng. Windows: 113 test đạt, 252 số đếm ở 21 cấu hình giống lần đo trước. Các ghi chú không chặn đã đưa vào F56 và F95.
