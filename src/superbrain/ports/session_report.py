@@ -1,4 +1,8 @@
-"""What ``brain report sessions`` reads from the stores: captured commands by session, not yet judged (spec 12.4)."""
+"""What ``brain report sessions`` reads from the stores, in short calls (spec 12.4).
+
+The text of a notification is one file each, and opening thousands of them takes too long for the thread that every
+agent waits for. So one call lists the sessions, and one more call each time reads a part of one session.
+"""
 
 from __future__ import annotations
 
@@ -7,20 +11,27 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from superbrain.ports.lesson_store import CapturedCall, CapturedGap
+from superbrain.ports.lesson_store import CapturedCall
 
 
 @dataclass(frozen=True)
-class CapturedSession:
+class SessionHead:
     repo_id: str
     tool: str
-    calls: tuple[CapturedCall, ...]
-    gaps: tuple[CapturedGap, ...]
+    stream: str
+    session_ref: str
+    first_at: str
+    last_at: str
+    """Of any notification, also one that is not usable."""
+    usable: int
+    """Notifications about a shell command or a file edit."""
+    holes: tuple[tuple[int, int], ...]
+    """First and last place in the stream of what is lost and may belong to this session."""
 
 
 @dataclass(frozen=True)
 class Origin:
-    """The session a skill or a lesson was first written in."""
+    """A skill or lesson in use, and the session it was first written in."""
 
     kind: str
     """``skill`` or ``lesson``."""
@@ -29,26 +40,37 @@ class Origin:
     """Empty for a lesson."""
     repo_id: str
     session_ref: str
-    at: datetime
+    offered_at: str | None
+    """When it was first offered in that repository. Before that it could not have helped."""
 
 
 @dataclass(frozen=True)
-class SessionFacts:
-    sessions: tuple[CapturedSession, ...] = ()
-    not_read: int = 0
-    """Notifications in the period, older than those in ``sessions``, that were left out to keep the answer quick."""
-    unusable: Mapping[tuple[str, str], int] | None = None
-    """By repository and tool: sessions whose notifications do not say how a command ended."""
+class SessionOverview:
+    sessions: tuple[SessionHead, ...] = ()
+    """Newest first, whole sessions that had a notification in the period."""
+    older_sessions: int = 0
+    without_session: int = 0
+    """Notifications that name no session."""
     origins: tuple[Origin, ...] = ()
     repos: Mapping[str, tuple[str, ...]] | None = None
-    """The names of each repository of the owner that is captured now."""
     repos_not_captured: int = 0
 
 
+@dataclass(frozen=True)
+class SessionPart:
+    calls: tuple[CapturedCall, ...]
+    """In order. Fewer than there are when time runs out, but at least one if there is one."""
+    more: bool
+
+
 class SessionFactsPort(Protocol):
-    def read_sessions(self, owner_id: str, since: datetime | None) -> SessionFacts:
-        """The newest notifications of one owner. A repository that is not captured now is left out."""
+    def list_sessions(self, owner_id: str, since: datetime | None) -> SessionOverview:
+        """Only repositories of the owner that are captured now."""
+        ...
+
+    def read_part(self, owner_id: str, stream: str, session_ref: str, after: int) -> SessionPart:
+        """The usable notifications of one session after a place in its stream."""
         ...
 
 
-__all__ = ["CapturedSession", "Origin", "SessionFacts", "SessionFactsPort"]
+__all__ = ["Origin", "SessionFactsPort", "SessionHead", "SessionOverview", "SessionPart"]

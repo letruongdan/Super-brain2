@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
+from superbrain.application.session_report import overview_reply, part_reply
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.session_report import build_session_report
 from superbrain.domain.usage_report import build_report
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport
@@ -16,7 +16,6 @@ from superbrain.ports.session_report import SessionFactsPort
 from superbrain.ports.usage_report import UsageFactsPort
 
 REPORT_PATH = "/v2/operator/report"
-SESSIONS_PATH = "/v2/operator/report/sessions"
 
 
 class UsageReport:
@@ -37,9 +36,10 @@ class UsageReport:
         return {**build_report(facts, now=now, since=since), "durability": self._tier()}
 
     def sessions(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-        """``brain report sessions``: apart from the rest, because it reads the text of what was captured."""
-        now, since = self._period(body)
-        return build_session_report(self._sessions.read_sessions(owner_id, since), now=now, since=since)
+        return overview_reply(self._sessions, owner_id, *self._period(body))
+
+    def session_part(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        return part_reply(self._sessions, owner_id, body)
 
     def _period(self, body: Mapping[str, JsonValue]) -> tuple[datetime, datetime | None]:
         if set(body) - {"since"}:
@@ -72,4 +72,4 @@ def parse_since(value: JsonValue) -> datetime:
     raise BrainError(ErrorCode.INVALID_INPUT, "since is not a time with a time zone")
 
 
-__all__ = ["REPORT_PATH", "SESSIONS_PATH", "UsageReport", "parse_since"]
+__all__ = ["REPORT_PATH", "UsageReport", "parse_since"]

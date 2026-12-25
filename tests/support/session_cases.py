@@ -82,13 +82,15 @@ class Case:
 
 
 CASES: list[Case] = []
+REVIEW_CASES: list[Case] = []
+"""Added after the first review, so they say nothing about how often the classifier is right."""
 
 
-def _case(label: str, why: str) -> Callable[[Callable[[Script], None]], None]:
+def _case(label: str, why: str, cases: list[Case] = CASES) -> Callable[[Callable[[Script], None]], None]:
     def add(write: Callable[[Script], None]) -> None:
         script = Script()
         write(script)
-        CASES.append(Case(write.__name__, label, why, script))
+        cases.append(Case(write.__name__, label, why, script))
     return add
 
 
@@ -311,4 +313,108 @@ def stopped_by_the_user(s: Script) -> None:
     s.attempts(*[{"error": "Exit code 1\nerror: interrupted", "is_interrupt": True}] * 5)
 
 
-__all__ = ["ADD", "CASES", "GREEN", "START", "Case", "Script", "red"]
+# --- from the first review -------------------------------------------------------------------------------------------
+
+
+def _loop(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD)
+
+
+@_case("productive", "passed under a slightly different command", REVIEW_CASES)
+def passed_with_another_option(s: Script) -> None:
+    _loop(s)
+    s.edit()
+    s.run(GREEN, "pytest -v")
+
+
+@_case("unknown", "a pipe hides how the last run ended", REVIEW_CASES)
+def last_run_through_a_pipe(s: Script) -> None:
+    _loop(s)
+    s.edit()
+    s.run(GREEN, "pytest | tail -60")
+
+
+@_case("unknown", "something else was repaired, but its result never came", REVIEW_CASES)
+def other_repair_without_a_result(s: Script) -> None:
+    s.run(red("ImportError: x"), "pytest tests/test_io.py")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(None, "pytest tests/test_io.py")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(ADD)
+
+
+@_case("unknown", "the same, with the command partly hidden", REVIEW_CASES)
+def hidden_repair_without_a_result(s: Script) -> None:
+    s.run(red("ImportError: x"), "pytest [redacted]")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(None, "pytest [redacted]")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(ADD)
+
+
+@_case("unknown", "four commands that look alike once a part is hidden", REVIEW_CASES)
+def four_hidden_commands(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD, command="pytest [redacted]")
+
+
+@_case("unknown", "one hidden command failed and another one passed", REVIEW_CASES)
+def two_hidden_commands(s: Script) -> None:
+    s.attempts(ADD, GREEN, command="pytest [redacted]")
+
+
+@_case("unknown", "the pass could be that of tail", REVIEW_CASES)
+def failed_then_piped(s: Script) -> None:
+    s.attempts(ADD, GREEN, command="cd app && pytest | tail")
+
+
+@_case("stuck", "a repair of something else before the last tries does not matter", REVIEW_CASES)
+def early_progress_then_a_long_loop(s: Script) -> None:
+    s.run(ADD)
+    s.attempts(red("error: unused import"), GREEN, command="ruff check")
+    for _ in range(20):
+        s.edit()
+        s.run(ADD)
+
+
+@_case("unknown", "a crash leaves only a general line, which is not fewer errors", REVIEW_CASES)
+def crash_after_a_failure(s: Script) -> None:
+    s.attempts(red("KeyError: 'a'", "make: *** Error 1"), red("make: *** Error 1"), command="make test")
+
+
+@_case("productive", "another check was repaired between the last tries", REVIEW_CASES)
+def repair_inside_the_loop(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.attempts(red("error: unused import"), GREEN, command="ruff check")
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "a check that had failed ran again and could hide how it ended", REVIEW_CASES)
+def other_repair_that_can_hide_a_failure(s: Script) -> None:
+    s.run(red("error: unused import"), "ruff check; mypy")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(GREEN, "ruff check; mypy")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(ADD)
+
+
+@_case("stuck", "the unclear rerun was before the last tries", REVIEW_CASES)
+def unclear_rerun_before_the_loop(s: Script) -> None:
+    s.run(red("error: unused import"), "ruff check")
+    s.edit()
+    s.run(None, "ruff check")
+    _loop(s)
+
+
+@_case("unknown", "the last edit was not checked", REVIEW_CASES)
+def edit_after_the_loop(s: Script) -> None:
+    _loop(s)
+    s.edit()
+
+
+__all__ = ["ADD", "CASES", "GREEN", "REVIEW_CASES", "START", "Case", "Script", "red"]

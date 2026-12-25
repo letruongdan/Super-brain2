@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,15 +11,16 @@ from typing import Any
 
 import pytest
 
+from superbrain.application import session_report as collecting
+from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH, collect_session_report
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_session_ref
+from superbrain.ports.policy import IntentKind
 from superbrain.storage import session_report
-from superbrain.storage.session_report import SessionFactsReader
 from tests.integration.test_lesson_evidence import GREEN, Host
 from tests.integration.test_lesson_store import LESSON
 from tests.integration.test_usage_report import DRAFT, Bureau, _bureau, refused
 
-PATH = "/v2/operator/report/sessions"
 RED = {"error": "Exit code 1\nKeyError: 'total'", "is_interrupt": False}
 
 
@@ -28,8 +30,12 @@ def _worked(base: Path) -> Iterator[tuple[Bureau, Host]]:
         yield bureau, Host(bureau, base)
 
 
-def _ask(bureau: Bureau, **body: Any) -> dict[str, Any]:
-    return bureau.reports.handle(PATH, bureau.cli.principal, body, token=bureau.cli.token)
+def _call(bureau: Bureau, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    return bureau.reports.handle(path, bureau.cli.principal, body, token=bureau.cli.token)
+
+
+def _ask(bureau: Bureau, since: str | None = None) -> dict[str, Any]:
+    return collect_session_report(lambda path, body: json.loads(json.dumps(_call(bureau, path, body))), since)
 
 
 def _loop(host: Host, session: str, times: int = 4) -> None:
@@ -43,6 +49,22 @@ def _fix(host: Host) -> None:
     host.command(RED)
     host.edit()
     host.command(GREEN)
+
+
+def _change(bureau: Bureau, sql: str, *values: object) -> None:
+    with bureau.rt.store.transaction() as txn:
+        txn.db.execute(sql, values)
+
+
+def _gap(bureau: Bureau, sequence: int, status: str = "open") -> None:
+    _change(
+        bureau, "INSERT INTO capture_gaps (gap_id, producer_stream, sequence, gap_origin, status, reason,"
+        " recorded_at) VALUES ('g', 'hook-one', ?, 'daemon', ?, 'test', '2026-12-23T10:00:00Z')", sequence, status,
+    )
+
+
+def _results(report: dict[str, Any]) -> list[str]:
+    return [item["result"] for item in report["sessions"]]
 
 
 def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: Path) -> None:
@@ -60,96 +82,135 @@ def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: 
         assert (group["repo"], group["tool"]) == (bureau.scope.repo_id, "claude-code")
         assert group["results"] == {"stuck": 1, "productive": 1, "unknown": 0}
         assert (group["passed"], group["failed"], group["still_open"]) == (1, 5, 0)
-        assert [item["result"] for item in report["sessions"]] == ["productive", "stuck"]
+        assert _results(report) == ["productive", "stuck"]
         [found] = report["repeated_errors"]
         assert (found["error"], found["sessions"]) == ("KeyError: 'total'", 2)
 
 
-def test_the_errors_of_the_session_that_wrote_a_skill_and_a_lesson_are_followed(trusted_tmp: Path) -> None:
+def _written(bureau: Bureau, host: Host) -> tuple[str, dict[str, Any]]:
+    """A lesson and a skill from the session ``origin``, which failed once."""
+    host.command(RED, session="origin")
+    session = declared_session_id(hook_session_ref("claude-code", host.checkout, "origin"))
+    lesson = bureau.lesson_id(bureau.task("one"), "one", session=session, lesson=LESSON)
+    env = bureau.submit(bureau.task("two"), "two", session=session, extra={
+        "workspace_id": bureau.scope.repo_id, "checkout_id": bureau.scope.checkout_id, "skill_draft": DRAFT,
+    })
+    assert env["ok"] is True, env
+    return lesson, env["data"]["skill_ref"]
+
+
+def test_a_skill_and_a_lesson_are_followed_from_their_first_offer(trusted_tmp: Path) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         host.command(RED, session="earlier")
-        host.command(RED, session="origin")
-        ref = hook_session_ref("claude-code", host.checkout, "origin")
-        env = bureau.submit(bureau.task("one"), "one", session=declared_session_id(ref), lesson=LESSON, extra={
-            "workspace_id": bureau.scope.repo_id, "checkout_id": bureau.scope.checkout_id, "skill_draft": DRAFT,
-        })
-        assert env["ok"] is True, env
+        lesson, _ = _written(bureau, host)
+        host.command(RED, session="before the offer")
+        assert bureau.decide(f"lesson.confirm.{lesson}")["lesson"]["state"] == "active"
+        host.command(GREEN, session="also before")
+        bureau.clock.advance(dt.timedelta(seconds=1))
+        work = bureau.prepare("Hash the JSON body before it is stored")
+        assert work["skills"] and work["lessons"]
         host.command(RED, session="later")
         host.command(GREEN, session="latest")
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
         report = _ask(bureau)
-        [row] = [item for item in report["before_and_after"] if item["kind"] == "skill"]
-        assert (row["title"], row["errors"]) == (DRAFT["title"], 1)
-        assert row["before"] == {"sessions": 1, "met_an_error_again": 1, "rate": 1.0}
-        assert row["after"] == {"sessions": 2, "met_an_error_again": 1, "rate": 0.5}
-        [found] = report["repeated_errors"]
-        assert (found["error"], found["sessions"]) == ("KeyError: 'total'", 3)
+        assert {item["kind"] for item in report["before_and_after"]} == {"lesson", "skill"}
+        for row in report["before_and_after"]:
+            assert row["before"] == {"met": 2, "not_met": 1, "not_known": 0}
+            assert row["after"] == {"met": 1, "not_met": 1, "not_known": 0}
+
+
+def test_an_offer_in_another_repository_does_not_count(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        lesson, _ = _written(bureau, host)
+        bureau.decide(f"lesson.confirm.{lesson}")
+        bureau.prepare("Hash the JSON body before it is stored")
+        host.deliver()
+        assert all(item["offered_at"] for item in _call(bureau, SESSIONS_PATH, {})["origins"])
+        with bureau.rt.store.transaction() as txn:
+            txn.db.execute("PRAGMA defer_foreign_keys = ON")
+            for table in ("skill_deliveries", "artifact_get_results"):
+                txn.db.execute(f"UPDATE {table} SET repo_id = 'elsewhere'")
+        assert [item["offered_at"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]] == [None, None]
 
 
 def test_only_a_skill_or_lesson_in_use_is_followed(trusted_tmp: Path) -> None:
     with _worked(trusted_tmp) as (bureau, host):
-        host.command(RED, session="origin")
-        session = declared_session_id(hook_session_ref("claude-code", host.checkout, "origin"))
-        lesson = bureau.lesson_id(bureau.task("one"), "one", session=session, lesson=LESSON)
-        env = bureau.submit(bureau.task("two"), "two", session=session, extra={
-            "workspace_id": bureau.scope.repo_id, "checkout_id": bureau.scope.checkout_id, "skill_draft": DRAFT,
-        })
-        assert env["ok"] is True, env
+        lesson, ref = _written(bureau, host)
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
 
         def followed() -> list[str]:
-            return sorted(item["kind"] for item in _ask(bureau)["before_and_after"])
+            return sorted(item["kind"] for item in _call(bureau, SESSIONS_PATH, {})["origins"])
 
         assert followed() == ["skill"]  # the lesson is not signed yet
+        assert _ask(bureau)["never_offered"] == 1
         bureau.decide(f"lesson.confirm.{lesson}")
         assert followed() == ["lesson", "skill"]
-        ref = env["data"]["skill_ref"]
-        with bureau.rt.policy._authority_tx() as db:
-            db.execute(
-                "INSERT INTO skill_revocations (skill_id, revision_epoch, revision, digest, reason, revoked_at)"
-                " VALUES (?, ?, ?, ?, 'test', ?)",
-                (ref["skill_id"], ref["revision_epoch"], ref["revision"], ref["digest"], "2026-12-25T00:00:00Z"),
-            )
+        [l1] = bureau.rows("SELECT l1_ref FROM skill_revisions")[0]
+        bureau.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": l1})
         assert followed() == ["lesson"]
+        [body] = bureau.rows("SELECT body_digest FROM lessons")[0]
+        bureau.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": body})
+        assert followed() == []
+        assert ref["digest"] != l1
+
+
+def test_a_revoked_lesson_is_not_followed_whatever_the_row_says(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        lesson, _ = _written(bureau, host)
+        bureau.decide(f"lesson.confirm.{lesson}")
         bureau.decide(f"lesson.revoke.{lesson}")
         _change(bureau, "UPDATE lessons SET state = 'active'")  # as in an older copy of the store
-        assert followed() == []
+        assert [item["kind"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]] == ["skill"]
 
 
-def _change(bureau: Bureau, sql: str, *values: object) -> None:
-    with bureau.rt.store.transaction() as txn:
-        txn.db.execute(sql, values)
-
-
-@pytest.mark.parametrize(("status", "sequence", "results"), [
-    ("open", 5, ["stuck", "unknown"]), ("closed", 5, ["stuck", "stuck"]), ("producer", 23, ["unknown", "stuck"]),
+@pytest.mark.parametrize(("sequence", "status", "results"), [
+    (5, "open", ["unknown", "unknown"]), (5, "closed", ["stuck", "stuck"]), (23, "producer", ["unknown", "unknown"]),
 ])
-def test_a_gap_counts_against_the_session_it_may_belong_to(
-    trusted_tmp: Path, status: str, sequence: int, results: list[str]
+def test_a_gap_counts_against_every_session_it_may_belong_to(
+    trusted_tmp: Path, sequence: int, status: str, results: list[str]
+) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        for number in range(4):  # two sessions side by side
+            for session in ("first", "second"):
+                if number:
+                    host.edit(session=session)
+                host.command(RED, session=session)
+        host.deliver()
+        _gap(bureau, sequence, status)
+        bureau.clock.advance(dt.timedelta(hours=1))
+        assert _results(_ask(bureau)) == results
+
+
+@pytest.mark.parametrize(("sequence", "complete"), [(3, [True, True, False]), (13, [False, False, True])])
+def test_a_gap_far_from_a_session_does_not_count_against_it(
+    trusted_tmp: Path, sequence: int, complete: list[bool]
 ) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         _loop(host, "first")
-        _loop(host, "second")
+        bureau.clock.advance(dt.timedelta(hours=2))
+        _loop(host, "second", 1)
+        bureau.clock.advance(dt.timedelta(hours=2))
+        _loop(host, "third")
         host.deliver()
-        _change(
-            bureau, "INSERT INTO capture_gaps (gap_id, producer_stream, sequence, gap_origin, status, reason,"
-            " recorded_at) VALUES ('g', 'hook-one', ?, 'daemon', ?, 'test', '2026-12-23T10:00:00Z')", sequence, status,
-        )
+        _gap(bureau, sequence)
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert [item["result"] for item in _ask(bureau)["sessions"]] == results
+        found = _ask(bureau)["sessions"]
+        assert [item["complete"] for item in found] == complete  # after 13, the start of the third may be missing
+        assert [item["result"] for item in found] == ["stuck", "unknown", "stuck" if sequence == 13 else "unknown"]
 
 
-def test_a_stored_notification_that_was_not_read_is_a_gap(trusted_tmp: Path) -> None:
+def test_many_gaps_become_one_that_covers_them(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with _worked(trusted_tmp) as (bureau, host):
-        start = bureau.clock.now()
         _loop(host, "first")
         host.deliver()
-        _change(bureau, "UPDATE capture_events SET recorded_at = '2020-01-01T00:00:00Z' WHERE sequence = 6")
-        bureau.clock.advance(dt.timedelta(hours=1))
-        [item] = _ask(bureau, since=start.isoformat())["sessions"]
-        assert (item["result"], item["why"]) == ("unknown", "records_are_missing")
+        monkeypatch.setattr(session_report, "MAX_HOLES", 1)
+        _gap(bureau, 3)
+        _change(bureau, "INSERT INTO capture_gaps SELECT 'h', producer_stream, 9, gap_origin, status, reason, 2, NULL,"
+                " repo_id, checkout_id, recorded_at, NULL FROM capture_gaps")
+        [head] = _call(bureau, SESSIONS_PATH, {})["sessions"]
+        assert list(head["holes"]) == [(3, 10)]
 
 
 def test_text_that_is_no_longer_kept_makes_the_answer_unknown(trusted_tmp: Path) -> None:
@@ -161,7 +222,22 @@ def test_text_that_is_no_longer_kept_makes_the_answer_unknown(trusted_tmp: Path)
         assert (item["result"], item["why"], item["failed"]) == ("unknown", "records_are_missing", 0)
 
 
-def test_only_the_newest_are_read_and_the_rest_is_counted(
+def test_a_session_that_only_reads_is_still_open_and_one_without_a_command_is_counted(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first")
+        read = {"tool_input": {"file_path": str(host.checkout / "a.py")}, "tool_response": {"type": "text"}}
+        host.send("PostToolUse", "Read", "toolu_other", read, "reader")
+        bureau.clock.advance(dt.timedelta(minutes=29))
+        host.send("PostToolUse", "Read", "toolu_read", read, "first")
+        host.deliver()
+        bureau.clock.advance(dt.timedelta(minutes=29))
+        [group] = _ask(bureau)["groups"]
+        assert (group["sessions"], group["still_open"], group["without_a_command_or_edit"]) == (0, 1, 1)
+        bureau.clock.advance(dt.timedelta(minutes=1))
+        assert _results(_ask(bureau)) == ["stuck"]
+
+
+def test_a_session_is_read_in_small_parts_and_a_long_one_is_left_out_whole(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _worked(trusted_tmp) as (bureau, host):
@@ -169,44 +245,120 @@ def test_only_the_newest_are_read_and_the_rest_is_counted(
         _loop(host, "second", 2)
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert _ask(bureau)["coverage"]["notifications_not_read"] == 0
-        monkeypatch.setattr(session_report, "MAX_CALLS", 5)
+        whole = _ask(bureau)
+        [_, first] = _call(bureau, SESSIONS_PATH, {})["sessions"]
+        where = {"stream": first["stream"], "session_ref": first["session_ref"]}
+        for name, limit in (("MAX_PART_CALLS", 2), ("MAX_PART_NS", 0), ("MAX_PART_BYTES", 0)):
+            with monkeypatch.context() as patch:
+                patch.setattr(session_report, name, limit)
+                part = _call(bureau, SESSION_PART_PATH, {**where, "after": 0})
+                assert (len(part["steps"]), part["more"]) == (limit or 1, True)
+                assert _ask(bureau) == whole
+        with monkeypatch.context() as patch:
+            patch.setattr(collecting, "MAX_REPLY_BYTES", 0)
+            assert len(_call(bureau, SESSION_PART_PATH, {**where, "after": 0})["steps"]) == 1
+            assert _ask(bureau) == whole
+        last = _call(bureau, SESSION_PART_PATH, {**where, "after": 10})
+        assert (len(last["steps"]), last["more"]) == (1, False)
+        monkeypatch.setattr(collecting, "MAX_NOTIFICATIONS", 10)
         report = _ask(bureau)
-        assert (len(report["sessions"]), report["coverage"]["notifications_not_read"]) == (1, 11)
-        monkeypatch.setattr(session_report, "MAX_CALLS", 3_000)
-        monkeypatch.setattr(session_report, "MAX_TEXT_BYTES", 1)
-        assert _ask(bureau)["coverage"]["notifications_not_read"] == 15
+        assert (len(report["sessions"]), report["coverage"]["ended_sessions_not_read"]) == (1, 1)
 
 
-def test_since_cuts_by_the_time_of_the_notification(trusted_tmp: Path) -> None:
+def test_no_older_session_is_read_once_one_did_not_fit(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with _worked(trusted_tmp) as (bureau, host):
-        _loop(host, "first")
-        middle = bureau.clock.now() + dt.timedelta(minutes=1)
-        bureau.clock.advance(dt.timedelta(minutes=2))
-        _fix(host)
+        for session, times in (("old", 1), ("long", 3), ("new", 1)):
+            _loop(host, session, times)
+            bureau.clock.advance(dt.timedelta(seconds=1))
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert [item["result"] for item in _ask(bureau, since=middle.isoformat())["sessions"]] == ["productive"]
+        monkeypatch.setattr(collecting, "MAX_NOTIFICATIONS", 6)
+        report = _ask(bureau)
+        assert (len(report["sessions"]), report["coverage"]["ended_sessions_not_read"]) == (1, 2)
+        monkeypatch.setattr(collecting, "MAX_NOTIFICATIONS", 1)
+        assert _ask(bureau) == report  # the newest session is read however long it is
+
+
+def test_notifications_without_a_session_are_counted(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first")
+        host.deliver()
+        _change(bureau, "UPDATE capture_events SET session_ref = NULL WHERE sequence > 8")
+        bureau.clock.advance(dt.timedelta(hours=1))
+        report = _ask(bureau)
+        assert (report["coverage"]["notifications_without_a_session"], report["groups"][0]["failed"]) == (3, 3)
+
+
+def test_only_so_many_sessions_are_listed(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first", 1)
+        _loop(host, "second", 2)
+        host.deliver()
+        monkeypatch.setattr(session_report, "MAX_SESSIONS", 1)
+        bureau.clock.advance(dt.timedelta(hours=1))
+        report = _ask(bureau)
+        assert ([item["failed"] for item in report["sessions"]], report["coverage"]["older_sessions_not_listed"]) == (
+            [2], 1
+        )
+
+
+def test_since_takes_whole_sessions(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first", 1)
+        bureau.clock.advance(dt.timedelta(minutes=2))
+        host.command(RED, session="long")
+        middle = bureau.clock.now() + dt.timedelta(milliseconds=500)
+        host.edit(session="long")
+        host.command(GREEN, session="long")
+        host.deliver()
+        bureau.clock.advance(dt.timedelta(hours=1))
+        [item] = _ask(bureau, middle.isoformat())["sessions"]
+        assert (item["result"], item["failed"], item["passed"]) == ("productive", 1, 1)
         with refused(ErrorCode.INVALID_INPUT):
-            _ask(bureau, since="2999-01-01")
-        with refused(ErrorCode.INVALID_INPUT):
-            _ask(bureau, other=1)
+            _ask(bureau, "2999-01-01")
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"stream": "s", "session_ref": "r", "after": -1}, {"stream": "s", "session_ref": "r", "after": True},
+    {"stream": 1, "session_ref": "r", "after": 0}, {"stream": "s", "session_ref": "r", "after": 0, "more": 1},
+])
+def test_a_wrong_question_is_refused(trusted_tmp: Path, body: dict[str, Any]) -> None:
+    with _worked(trusted_tmp) as (bureau, _host), refused(ErrorCode.INVALID_INPUT):
+        _call(bureau, SESSION_PART_PATH, body)
 
 
 def test_a_repository_without_capture_and_another_owner_are_left_out(trusted_tmp: Path) -> None:
     with _worked(trusted_tmp) as (bureau, host):
-        _loop(host, "first")
+        _written(bureau, host)
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
-        reader = SessionFactsReader(bureau.rt.store, bureau.rt.policy, bureau.clock)
-        assert len(reader.read_sessions("dan", None).sessions) == 1
-        assert reader.read_sessions("somebody", None).sessions == ()
+        assert bureau.reports._usage_report is not None
+        reader = bureau.reports._usage_report._sessions
+        [head] = reader.list_sessions("dan", None).sessions
+        assert reader.read_part("dan", head.stream, head.session_ref, 0).calls
+        assert reader.list_sessions("somebody", None).sessions == ()
+        assert reader.read_part("somebody", head.stream, head.session_ref, 0).calls == ()
         before = _ask(bureau)["coverage"]["repos_not_captured"]
         bureau.rt.policy.set_repo_policy(bureau.scope.repo_id, automatic_capture_enabled=False)
         report = _ask(bureau)
         assert (report["groups"], report["coverage"]["repos_not_captured"]) == ([], before + 1)
+        assert (report["never_offered"], report["without_a_known_error"]) == (0, 0)
+        assert reader.read_part("dan", head.stream, head.session_ref, 0).calls == ()
+
+
+@pytest.mark.parametrize("damage", [b'not json "call_ref"', b'["call_ref"]'])
+def test_a_damaged_record_is_named_as_such(trusted_tmp: Path, damage: bytes) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first", 1)
+        host.deliver()
+        bureau.clock.advance(dt.timedelta(hours=1))
+        _change(bureau, "UPDATE capture_events SET source_metadata_json = ?", damage)
+        with refused(ErrorCode.INTEGRITY_FAILURE):
+            _ask(bureau)
 
 
 def test_only_the_owner_command_line_may_ask(trusted_tmp: Path) -> None:
-    with _worked(trusted_tmp) as (bureau, _host), pytest.raises(BrainError):
-        bureau.reports.handle(PATH, bureau.cred.principal, {}, token=bureau.cred.token)
+    with _worked(trusted_tmp) as (bureau, _host):
+        for path in (SESSIONS_PATH, SESSION_PART_PATH):
+            with pytest.raises(BrainError):
+                bureau.reports.handle(path, bureau.cred.principal, {}, token=bureau.cred.token)

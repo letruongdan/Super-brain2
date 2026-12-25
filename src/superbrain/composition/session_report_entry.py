@@ -11,7 +11,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from superbrain.adapters.os import os_adapters
-from superbrain.application.usage_report import SESSIONS_PATH
+from superbrain.application.session_report import collect_session_report
 from superbrain.composition._operator_client import load_operator_client, write_error_code
 from superbrain.composition.report_entry import ParsedReportCli, _write, parse_args
 from superbrain.composition.review_web_entry import unwrap_operator_data
@@ -29,18 +29,21 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     def name(repo: str) -> str:
         return "/".join(data["repos"].get(repo, ())) or repo
 
-    period = f"since {data['since']}" if data["since"] else "everything still kept"
+    period = f"with something since {data['since']}" if data["since"] else "everything still kept"
     yield f"Sessions, {data['generated_at']}, {period}"
     yield "Every number is a correlation. It does not show that a skill or a lesson helped."
     yield "Unknown means that neither progress nor a loop was seen, not that all went well."
     for group in data["groups"]:
         results = ", ".join(f"{key} {count}" for key, count in group["results"].items())
         yield ""
-        yield (f"{name(group['repo'])}, {group['tool']}: {group['sessions']} ended ({results}), "
-               f"open {group['still_open']}")
-        rate = "unknown" if group["failure_rate"] is None else f"{group['failure_rate']:.1%}"
-        yield (f"  Commands: passed {group['passed']}, failed {group['failed']}, end not known {group['no_outcome']}; "
-               f"failure rate {rate}, expected failures included")
+        yield f"{name(group['repo'])}, {group['tool']}: {group['sessions']} ended ({results})"
+        yield (f"  Not among them: {group['still_open']} still open, {group['without_a_command_or_edit']} without a"
+               " command or edit")
+        yield (f"  Commands: passed {group['passed']}, failed {group['failed']}, ended with 0 but may hide a failure "
+               f"{group['may_hide_a_failure']}, end not known {group['no_outcome']}")
+        rate = group["failure_rate"]
+        yield "  Failure rate: " + ("unknown" if rate is None else f"between {rate[0]:.1%} and {rate[1]:.1%}, "
+                                    "expected failures included")
         median = group["median_seconds_to_pass"]
         yield (f"  Failed checks that passed after a change: {group['fixed_checks']}"
                + ("" if median is None else f", median {median} s"))
@@ -48,10 +51,10 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     stuck = [item for item in data["sessions"] if item["result"] == "stuck"]
     if stuck:
         yield ""
-        yield "Stuck sessions among the latest (tests of a mutation can look the same)"
+        yield "Sessions that ended on the same failure again and again"
         for item in stuck:
             yield f"  {item['ended']} {name(item['repo'])}: failed {item['failed']}, passed {item['passed']}"
-    yield from _more(data["sessions_omitted"], "older sessions")
+        yield from _more(data["sessions_omitted"], "older sessions of any result")
     yield ""
     yield "Errors seen in more than one session" + ("" if data["repeated_errors"] else ": none")
     for item in data["repeated_errors"]:
@@ -60,22 +63,22 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     yield ""
     yield "Sessions that met an error of the session a skill or lesson was written in"
     for item in data["before_and_after"]:
-        title = item["title"] or item["item"]
-        yield f"  {item['kind']} {title}: before {_share(item['before'])}, after {_share(item['after'])}"
+        yield f"  {item['kind']} {item['title'] or item['item']}, first offered {item['first_offered']}"
+        for side in ("before", "after"):
+            found = item[side]
+            yield f"    {side}: met {found['met']}, not met {found['not_met']}, not known {found['not_known']}"
     yield from _more(data["before_and_after_omitted"], "skills or lessons")
-    yield f"  {data['without_a_known_error']} without a known error to follow"
+    yield (f"  Not followed: {data['never_offered']} never offered, {data['without_a_known_error']} without a known"
+           " error")
     coverage = data["coverage"]
     yield ""
     yield "Not included"
-    yield f"  Older notifications not read: {coverage['notifications_not_read']}"
+    yield f"  Ended sessions not read, to keep this short: {coverage['ended_sessions_not_read']}"
+    yield f"  Older sessions not listed: {coverage['older_sessions_not_listed']}"
+    yield f"  Notifications that name no session: {coverage['notifications_without_a_session']}"
     yield f"  Repositories with automatic capture off: {coverage['repos_not_captured']}"
     for item in coverage["unavailable"]:
         yield f"  {name(item['repo'])}, {item['tool']}: {item['sessions']} sessions; {item['reason']}"
-    yield from _more(coverage["unavailable_omitted"], "repositories")
-
-
-def _share(value: dict[str, Any]) -> str:
-    return "unknown" if value["rate"] is None else f"{value['met_an_error_again']} of {value['sessions']}"
 
 
 def _more(count: int, what: str) -> Iterator[str]:
@@ -90,8 +93,9 @@ def run_session_report_cli(args: Sequence[str], *, os_: OsAdapters | None = None
         return 2
     try:
         client = load_operator_client(parsed.profile_path, os_=os_ if os_ is not None else os_adapters())
-        body: dict[str, object] = {} if parsed.since is None else {"since": parsed.since}
-        data = dict(unwrap_operator_data(client.call(SESSIONS_PATH, body)))
+        data = collect_session_report(
+            lambda path, body: dict(unwrap_operator_data(client.call(path, body))), parsed.since
+        )
         if parsed.as_json:  # ASCII, so any console and any program can take it
             sys.stdout.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:

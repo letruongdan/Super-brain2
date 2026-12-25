@@ -3,45 +3,55 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from superbrain.composition.session_report_entry import parse_session_args, render_sessions
-from superbrain.domain.session_report import MAX_BYTES, MAX_SESSIONS, QUIET, build_session_report
-from superbrain.domain.session_signals import MAX_ERRORS, SessionSignals, Why, error_lines, read_session
-from superbrain.ports.lesson_store import CapturedGap
-from superbrain.ports.session_report import CapturedSession, Origin, SessionFacts
-from tests.support.session_cases import ADD, CASES, GREEN, START, Script, red
+from superbrain.domain.session_report import MAX_SESSIONS, QUIET, JudgedSession, build_session_report
+from superbrain.domain.session_signals import (
+    MAX_ERRORS,
+    SessionSignals,
+    StepKind,
+    Why,
+    can_hide_a_failure,
+    error_lines,
+    read_session,
+    read_step,
+)
+from superbrain.ports.session_report import Origin, SessionHead, SessionOverview
+from tests.support.session_cases import ADD, CASES, GREEN, REVIEW_CASES, START, Script, red
 
-# What the notifications cannot show, or show only with a guess. The first is the known false alarm.
+# What the notifications cannot show. None of these is called stuck.
 KNOWN_MISSES = {
-    "mutations_undone_in_the_shell": "stuck",
-    "mutations_undone_by_an_edit": "unknown",
-    "several_tests_first": "unknown",
-    "two_failures_in_turn": "unknown",
+    name: "unknown" for name in (
+        "two_failures_in_turn", "fewer_failures_each_time", "mutations_undone_by_an_edit",
+        "mutations_undone_in_the_shell", "several_tests_first", "passed_with_another_option",
+    )
 }
 
 
-def signals(script: Script) -> SessionSignals:
-    return read_session(script.calls, script.gaps)
+def signals(script: Script, *holes: tuple[int, int]) -> SessionSignals:
+    lost = [(gap.sequence, gap.sequence + gap.count - 1) for gap in script.gaps]
+    return read_session([read_step(call) for call in script.calls], [*lost, *holes])
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
+@pytest.mark.parametrize("case", [*CASES, *REVIEW_CASES], ids=lambda case: case.name)
 def test_each_labelled_session(case: Any) -> None:
     assert signals(case.script).result == KNOWN_MISSES.get(case.name, case.label), case.why
 
 
-def test_one_false_alarm_in_the_labelled_sessions() -> None:
+def test_no_false_alarm_in_the_sessions_labelled_beforehand() -> None:
     called = [case.label for case in CASES if signals(case.script).result == "stuck"]
-    assert (called.count("stuck"), len(called)) == (6, 7)
-    assert sum(case.label != "stuck" for case in CASES) == 23
+    assert called == ["stuck"] * 6 and sum(case.label == "stuck" for case in CASES) == 7
 
 
 def test_input_order_does_not_matter() -> None:
     script = CASES[0].script
-    assert read_session(reversed(script.calls), ()) == signals(script)
+    assert read_session([read_step(call) for call in reversed(script.calls)], ()) == signals(script)
 
 
 def test_an_edit_that_ends_after_the_run_started_is_not_a_new_try() -> None:
@@ -51,20 +61,54 @@ def test_an_edit_that_ends_after_the_run_started_is_not_a_new_try() -> None:
     assert signals(script).why is Why.TOO_LITTLE
 
 
-@pytest.mark.parametrize(
-    ("sequence", "stuck"), [(1, False), (0, True), (12, False)], ids=["first-run", "before-it", "after-it"]
-)
-def test_only_a_gap_from_the_loop_on_matters(sequence: int, stuck: bool) -> None:
+@pytest.mark.parametrize(("sequence", "why"), [
+    (0, Why.SAME_FAILURE), (1, Why.MISSING), (12, Why.MISSING), (99, Why.MISSING),
+])
+def test_a_gap_matters_from_the_loop_on(sequence: int, why: Why) -> None:
     script = Script()
     script.attempts(ADD, ADD, ADD, ADD)
-    assert (read_session(script.calls, [CapturedGap("s", sequence, 1)]).result == "stuck") is stuck
+    assert signals(script, (sequence, sequence)).why is why
 
 
-def test_an_edit_undone_before_the_loop_does_not_hide_it() -> None:
+def test_only_the_last_four_tries_have_to_be_known() -> None:
     script = Script()
-    script.edit("a", "b")
-    script.edit("b", "a")
+    script.attempts(ADD, ADD, ADD, ADD, ADD, ADD)
+    assert signals(script, (2, 2)).result == "stuck"
+
+
+@pytest.mark.parametrize("last", [GREEN, None], ids=["passed", "no-result"])
+def test_a_command_after_the_loop_that_did_not_fail_ends_the_claim(last: Any) -> None:
+    script = Script()
     script.attempts(ADD, ADD, ADD, ADD)
+    script.run(last, "make deploy")
+    assert signals(script).why is Why.WENT_ON
+
+
+def test_a_command_that_ran_beside_the_last_try_and_passed_ends_the_claim() -> None:
+    script = Script()
+    script.attempts(ADD, ADD, ADD)
+    script.edit()
+    script.run(GREEN, "make deploy")
+    script.run(ADD)
+    [begun, passed] = script.calls[-4:-2]
+    script.calls[-4:] = [begun, *script.calls[-2:], replace(passed, sequence=script.calls[-1].sequence + 1)]
+    assert signals(script).why is Why.WENT_ON
+
+
+def test_a_failed_search_after_the_loop_changes_nothing() -> None:
+    script = Script()
+    script.attempts(ADD, ADD, ADD, ADD)
+    script.run(red(), "grep -rn x src")
+    assert signals(script).result == "stuck"
+
+
+def test_a_harmless_command_without_a_clear_end_does_not_hide_a_loop() -> None:
+    script = Script()
+    for number in range(4):
+        if number:
+            script.edit()
+        script.run(GREEN, "ls | head")
+        script.run(ADD)
     assert signals(script).result == "stuck"
 
 
@@ -74,10 +118,11 @@ def test_another_exit_code_is_another_failure() -> None:
     assert signals(script).why is Why.TOO_LITTLE
 
 
-def test_a_failure_that_names_no_error_is_not_progress() -> None:
+def test_a_result_without_its_start_is_a_missing_record() -> None:
     script = Script()
-    script.attempts(ADD, red())
-    assert signals(script).why is Why.TOO_LITTLE
+    script.run(GREEN)
+    found = read_session([read_step(script.calls[1])], ())
+    assert (found.why, found.complete, found.passed) == (Why.MISSING, False, 0)
 
 
 def test_time_to_pass_starts_at_the_first_failure() -> None:
@@ -85,6 +130,24 @@ def test_time_to_pass_starts_at_the_first_failure() -> None:
     script.attempts(ADD, ADD, GREEN)
     script.attempts(ADD, GREEN)
     assert signals(script).seconds_to_pass == (60.0, 30.0)
+    assert signals(script, (2, 2)).seconds_to_pass == (30.0,)
+
+
+def test_time_to_pass_starts_again_after_a_run_without_a_result() -> None:
+    script = Script()
+    script.run(ADD)
+    script.run(None)
+    script.attempts(ADD, GREEN)
+    assert signals(script).seconds_to_pass == (30.0,)
+
+
+def test_a_clock_that_went_back_gives_no_time() -> None:
+    script = Script()
+    script.run(ADD)
+    script.edit()
+    script.now -= timedelta(hours=1)
+    script.run(GREEN)
+    assert (signals(script).result, signals(script).seconds_to_pass) == ("productive", ())
 
 
 def test_a_fix_with_a_gap_inside_is_not_counted_as_progress() -> None:
@@ -107,8 +170,55 @@ def test_commands_are_counted_by_how_they_ended() -> None:
     script = Script()
     for result in (GREEN, ADD, ADD, None, {"error": "Exit code 1", "is_interrupt": True}):
         script.run(result)
+    script.run(GREEN, "pytest | tail")
     found = signals(script)
-    assert (found.passed, found.failed, found.no_outcome) == (1, 2, 2)
+    assert (found.passed, found.failed, found.no_outcome, found.may_hide) == (1, 2, 2, 1)
+
+
+def test_a_command_that_changed_files_still_says_how_it_ended() -> None:
+    script = Script()
+    script.run({**GREEN, "bashEditDiff": {"files": []}})
+    script.run({**GREEN, "backgroundTaskId": "x"})
+    assert (signals(script).passed, signals(script).no_outcome) == (1, 1)
+
+
+@pytest.mark.parametrize(("results", "complete"), [
+    ([GREEN, ADD], True), ([None], False), ([red()], False), ([{**ADD, "is_interrupt": True}], False),
+])
+def test_a_session_is_complete_only_when_every_command_is_clear(results: list[Any], complete: bool) -> None:
+    script = Script()
+    for result in results:
+        script.run(result)
+    assert signals(script).complete is complete
+    assert signals(script, (50, 50)).complete is False
+    script.run(GREEN, "a; b")
+    assert signals(script).complete is False
+
+
+@pytest.mark.parametrize(("command", "hides"), [
+    ("pytest", False), ("cd app && pytest", False), ("pytest 2>&1", False), ("pytest > out.txt 2>&1", False),
+    ("pytest &> out.txt", False), ("pytest | tail", True), ("pytest; echo", True), ("pytest || true", True),
+    ("pytest &", True), ("pytest\necho", True), ("echo $(pytest)", True), ("echo `pytest`", True),
+    ("pytest 2>&1 | tail -60", True),
+])
+def test_commands_that_can_hide_a_failure(command: str, hides: bool) -> None:
+    assert can_hide_a_failure(command) is hides
+
+
+def test_a_step_keeps_no_command_and_no_path() -> None:
+    script = Script()
+    script.run(ADD, "pytest secret-folder")
+    script.edit(path="secret-folder/a.py")
+    steps = [read_step(call) for call in script.calls]
+    assert "secret-folder" not in json.dumps([asdict(step) for step in steps])
+    assert [step.kind for step in steps] == [StepKind.START, StepKind.END, StepKind.EDIT]
+
+
+@pytest.mark.parametrize("change", [{"facts": {}}, {"payload": None}, {"payload": {"tool_name": "Bash"}}])
+def test_a_notification_without_what_it_needs_is_lost(change: dict[str, Any]) -> None:
+    script = Script()
+    script.run(None)
+    assert read_step(replace(script.calls[0], **change)).kind is StepKind.LOST
 
 
 @pytest.mark.parametrize(("one", "other"), [
@@ -124,11 +234,12 @@ def test_commands_are_counted_by_how_they_ended() -> None:
     ("job 0b8e1f2a-1111-2222-3333-444444444444 failed", "job aaaaaaaa-1111-2222-3333-444444444444 failed"),
 ])
 def test_what_changes_from_run_to_run_is_left_out(one: str, other: str) -> None:
-    assert error_lines(f"Exit code 1\n{one}") == error_lines(f"Exit code 1\n{other}") != frozenset()
+    assert error_lines(f"Exit code 1\n{one}") == error_lines(f"Exit code 1\n{other}") != ()
 
 
 @pytest.mark.parametrize(("one", "other"), [
     ("AssertionError: 2 == 3", "AssertionError: 2 == 4"),
+    ("error: expected:5", "error: expected:6"),
     ("a.py:1: error: bad", "b.py:1: error: bad"),
     ("KeyError: 'a'", "KeyError: 'b'"),
 ])
@@ -138,7 +249,7 @@ def test_another_error_stays_another_error(one: str, other: str) -> None:
 
 def test_only_lines_that_name_an_error_are_kept() -> None:
     text = "Exit code 1\nran 3 tests\n2 failed, 1 passed\nFound 3 errors.\n=== 1 error in 0.1s ===\nerror: bad\nterror"
-    assert error_lines(text) == {"error: bad"}
+    assert error_lines(text) == ("error: bad",)
     many = "Exit code 1\n" + "\n".join(f"error: number {n} {'x' * 5_000}" for n in range(90))
     assert len(error_lines(many)) == MAX_ERRORS and max(map(len, error_lines(many))) == 200
 
@@ -148,115 +259,128 @@ def test_only_lines_that_name_an_error_are_kept() -> None:
 LATER = START + timedelta(days=30)
 
 
-def _session(script: Script, repo: str = "r") -> CapturedSession:
-    return CapturedSession(repo, "claude-code", tuple(script.calls), tuple(script.gaps))
+def _session(script: Script, repo: str = "r") -> JudgedSession:
+    times = [call.recorded_at for call in script.calls]
+    head = SessionHead(repo, "claude-code", "s", script.session, min(times), max(times), len(script.calls), ())
+    return JudgedSession(head, signals(script))
 
 
-def _script(day: int, *results: dict[str, Any]) -> Script:
+def _script(day: int, *results: Any) -> Script:
     script = Script(session=f"day-{day}", start=START + timedelta(days=day))
     script.attempts(*results)
     return script
 
 
-def _report(facts: SessionFacts, **changes: Any) -> dict[str, Any]:
-    return build_session_report(facts, **{"now": LATER, "since": None, **changes})
+def _report(*judged: JudgedSession, not_read: int = 0, **overview: Any) -> dict[str, Any]:
+    heads = (*(item.head for item in judged), *overview.pop("heads", ()))
+    ordered = sorted(judged, key=lambda item: item.head.last_at, reverse=True)
+    found = SessionOverview(sessions=heads, **overview)
+    return build_session_report(found, ordered, not_read=not_read, now=LATER, since=None)
 
 
 def test_an_empty_store_gives_unknown_and_not_zero() -> None:
-    report = _report(SessionFacts())
+    report = _report()
     assert (report["groups"], report["repeated_errors"], report["label"]) == ([], [], "correlation")
     script = Script()
     script.edit()
-    [group] = _report(SessionFacts(sessions=(_session(script),)))["groups"]
+    [group] = _report(_session(script))["groups"]
     assert (group["failure_rate"], group["median_seconds_to_pass"]) == (None, None)
 
 
 def test_groups_count_sessions_commands_and_time_to_pass() -> None:
-    facts = SessionFacts(sessions=(
-        _session(_script(0, ADD, ADD, ADD, ADD)), _session(_script(1, ADD, GREEN)), _session(_script(2, GREEN)),
-        _session(_script(3, ADD, GREEN), "other"),
-    ), repos={"r": ("app",)})
-    report = _report(facts)
+    piped = _script(2)
+    piped.run(GREEN, "pytest | tail")
+    report = _report(
+        _session(_script(0, ADD, ADD, ADD, ADD)), _session(_script(1, ADD, GREEN)), _session(piped),
+        _session(_script(3, ADD, GREEN), "other"), repos={"r": ("app",), "other": ()},
+    )
     other, group = report["groups"]
     assert (other["repo"], group["repo"]) == ("other", "r")
     assert group["results"] == {"stuck": 1, "productive": 1, "unknown": 1}
-    assert (group["sessions"], group["passed"], group["failed"], group["failure_rate"]) == (3, 2, 5, 0.714)
+    assert (group["sessions"], group["passed"], group["failed"], group["may_hide_a_failure"]) == (3, 1, 5, 1)
+    assert group["failure_rate"] == [0.714, 0.857]
     assert (group["fixed_checks"], group["median_seconds_to_pass"]) == (1, 30)
     assert [item["result"] for item in report["sessions"]] == ["productive", "unknown", "productive", "stuck"]
-    assert report["repos"] == {"other": [], "r": ["app"]}
+    assert report["repos"] == {"r": ["app"], "other": []}
 
 
-def test_a_session_counts_only_once_it_has_been_quiet() -> None:
-    script = _script(0, ADD, ADD, ADD, ADD)
-    facts = SessionFacts(sessions=(_session(script),))
-    [group] = _report(facts, now=script.now + QUIET - timedelta(seconds=1))["groups"]
-    assert (group["still_open"], group["sessions"]) == (1, 0)
-    [group] = _report(facts, now=script.now + QUIET)["groups"]
-    assert (group["still_open"], group["sessions"]) == (0, 1)
+def test_what_was_not_judged_is_still_counted() -> None:
+    done = _session(_script(0, ADD)).head
+    fresh = (LATER - QUIET + timedelta(seconds=1)).isoformat()
+    report = _report(heads=(
+        replace(done, usable=0), replace(done, last_at=fresh),
+        replace(done, usable=0, last_at=(LATER - QUIET).isoformat()), replace(done, tool="codex"),
+        replace(done, tool="codex", session_ref="two"),
+    ), older_sessions=3, without_session=4, repos_not_captured=5, not_read=6)
+    [group] = report["groups"]
+    assert (group["sessions"], group["still_open"], group["without_a_command_or_edit"]) == (0, 1, 2)
+    coverage = report["coverage"]
+    assert [item["sessions"] for item in coverage["unavailable"]] == [2]
+    assert list(coverage.values())[:4] == [6, 3, 4, 5]
 
 
 def test_an_error_is_repeated_when_two_sessions_of_one_repository_met_it() -> None:
     missing = red("ModuleNotFoundError: No module named 'x'")
-    facts = SessionFacts(sessions=(
-        _session(_script(0, missing, missing)), _session(_script(1, missing)), _session(_script(2, ADD)),
-        _session(_script(3, ADD), "other"),
-    ))
-    [found] = _report(facts)["repeated_errors"]
+    first = _script(0, missing, missing, GREEN)
+    report = _report(
+        _session(first), _session(_script(1, missing)), _session(_script(2, ADD)), _session(_script(3, ADD), "other"),
+    )
+    [found] = report["repeated_errors"]
     assert (found["error"], found["sessions"]) == ("ModuleNotFoundError: No module named 'x'", 2)
-    assert found["first"] < found["last"]
+    assert found["first"] == first.calls[1].recorded_at and found["last"].startswith("2026-12-02T09:00:20")
 
 
-def test_before_and_after_leave_the_session_of_the_skill_out() -> None:
-    sessions = tuple(_session(_script(day, result)) for day, result in enumerate((ADD, GREEN, ADD, GREEN, ADD, GREEN)))
-    at = START + timedelta(days=2, hours=1)
-    idle = Script(session="idle", start=START + timedelta(days=4))
+def test_before_and_after_follow_the_first_offer() -> None:
+    unclear = _script(6, GREEN)
+    unclear.run(None)
+    idle = Script(session="idle", start=START + timedelta(days=7))
     idle.edit()
-    facts = SessionFacts(sessions=(*sessions, _session(idle), _session(_script(9, ADD), "other")), origins=(
-        Origin("skill", "f", "Add numbers", "r", "day-2", at), Origin("lesson", "l", "", "r", "day-3", at),
-        Origin("lesson", "gone", "", "r", "not-kept", at),
-    ))
-    report = _report(facts)
+    offered = (START + timedelta(days=3)).isoformat().replace("+00:00", ".000000Z")
+    judged = [_session(_script(day, result)) for day, result in enumerate((ADD, GREEN, ADD, GREEN, ADD))]
+    origins = (
+        Origin("skill", "f", "Add numbers", "r", "day-2", offered), Origin("lesson", "l", "", "r", "day-3", offered),
+        Origin("lesson", "new", "", "r", "day-2", None), Origin("lesson", "old", "", "r", "not-kept", offered),
+    )
+    report = _report(
+        *judged, _session(unclear), _session(idle), _session(_script(9, ADD), "other"), origins=origins
+    )
     [row] = report["before_and_after"]
     assert (row["item"], row["errors"]) == ("f", 2)
-    assert row["before"] == {"sessions": 2, "met_an_error_again": 1, "rate": 0.5}
-    assert row["after"] == {"sessions": 3, "met_an_error_again": 1, "rate": 0.333}
-    assert report["without_a_known_error"] == 2
+    assert row["before"] == {"met": 1, "not_met": 1, "not_known": 0}
+    assert row["after"] == {"met": 1, "not_met": 1, "not_known": 1}
+    assert (report["never_offered"], report["without_a_known_error"]) == (1, 2)
 
 
-def test_no_later_session_is_unknown_and_not_an_improvement() -> None:
-    facts = SessionFacts(
-        sessions=(_session(_script(0, ADD)),), origins=(Origin("skill", "f", "T", "r", "day-0", LATER),)
-    )
-    report = _report(facts)
-    assert report["before_and_after"][0]["after"]["rate"] is None
-    assert "after unknown" in "\n".join(render_sessions(report))
+def test_a_session_that_was_running_when_it_was_offered_is_on_neither_side() -> None:
+    running = _script(1, ADD, ADD)
+    origin = Origin("skill", "f", "T", "r", "day-0", running.calls[2].recorded_at)
+    [row] = _report(_session(_script(0, ADD)), _session(running), origins=(origin,))["before_and_after"]
+    assert row["before"] == row["after"] == {"met": 0, "not_met": 0, "not_known": 0}
 
 
-def test_a_long_report_stays_small_and_says_what_is_left_out() -> None:
-    long = "\u1ec7" * 190
-    sessions = tuple(
-        _session(_script(day % 28, red(*(f"error {n} {long}" for n in range(50)))), f"repo-{day}-{long}")
-        for day in range(300)
-    )
-    report = _report(SessionFacts(sessions=sessions, repos={item.repo_id: (long,) * 9 for item in sessions}))
-    assert len(json.dumps(report)) <= MAX_BYTES
-    assert report["sessions_omitted"] == 300 - len(report["sessions"]) >= 300 - MAX_SESSIONS
-    assert report["groups_omitted"] == 300 - len(report["groups"])
+def test_a_long_report_stays_short_and_says_what_is_left_out() -> None:
+    failures = red(*(f"error {n} {'x' * 190}" for n in range(50)))
+    report = _report(*(_session(_script(day, failures), f"repo-{day % 120}") for day in range(130)))
+    assert report["sessions_omitted"] == 130 - len(report["sessions"]) == 130 - MAX_SESSIONS
+    assert (report["groups_omitted"], report["repeated_errors_omitted"]) == (20, 480)
 
 
 def test_the_text_names_what_it_could_not_see() -> None:
-    facts = SessionFacts(
-        sessions=(_session(_script(0, ADD, ADD, ADD, ADD)), _session(_script(1, ADD))), not_read=7,
-        unusable={("r", "codex"): 3}, repos={"r": ("app",)}, repos_not_captured=2,
+    done = _session(_script(0, ADD, ADD, ADD, ADD))
+    report = _report(
+        done, _session(_script(1, ADD)), not_read=7, heads=(replace(done.head, tool="codex"),),
+        repos={"r": ("app",)}, repos_not_captured=2, origins=(Origin("skill", "f", "T", "r", "day-0", "2026-12-02"),),
     )
-    text = "\n".join(render_sessions(_report(facts)))
-    assert "app, claude-code: 2 ended (stuck 1, productive 0, unknown 1), open 0" in text
-    assert "failure rate 100.0%" in text and "Stuck sessions among the latest" in text
-    assert "not read: 7" in text and "capture off: 2" in text and "app, codex: 3 sessions" in text
+    text = "\n".join(render_sessions(report))
+    assert "app, claude-code: 2 ended (stuck 1, productive 0, unknown 1)" in text
+    assert "between 100.0% and 100.0%" in text and "ended on the same failure again and again" in text
+    assert "to keep this short: 7" in text and "capture off: 2" in text and "app, codex: 1 sessions" in text
+    assert "after: met 1, not met 0, not known 0" in text
 
 
-def test_the_command_takes_the_same_options_as_the_report() -> None:
-    parsed = parse_session_args(["report", "sessions", "--profile", "/p", "--json"])
+def test_the_command_takes_the_same_options_as_the_report(tmp_path: Path) -> None:
+    profile = str(tmp_path / "profile.json")
+    parsed = parse_session_args(["report", "sessions", "--profile", profile, "--json"])
     assert parsed is not None and parsed.as_json
-    assert parse_session_args(["report", "--profile", "/p"]) is None
-    assert parse_session_args(["report", "sessions", "sessions", "--profile", "/p"]) is None
+    assert parse_session_args(["report", "--profile", profile]) is None
+    assert parse_session_args(["report", "sessions", "sessions", "--profile", profile]) is None

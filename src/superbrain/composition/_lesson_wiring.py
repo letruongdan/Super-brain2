@@ -48,8 +48,9 @@ def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageRe
         found: DurabilityReport = ask(rt.root.root, os.environ)
         return found
 
-    sessions = SessionFactsReader(rt.store, rt.policy, clock)
-    return UsageReport(UsageFactsReader(rt.store, rt.policy), sessions, clock, durability=durability)
+    usage = UsageFactsReader(rt.store, rt.policy)
+    sessions = SessionFactsReader(rt.store, rt.policy, usage, clock, os_.monotonic.monotonic_ns)
+    return UsageReport(usage, sessions, clock, durability=durability)
 
 
 __all__ = ["build_lesson_decisions", "build_lesson_store", "build_skill_catalog", "build_usage_report"]

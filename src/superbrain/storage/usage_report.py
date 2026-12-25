@@ -168,6 +168,13 @@ class UsageFactsReader:
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read the usage records", exc, busy=True) from exc
 
+    def read_versions(self, db: sqlite3.Connection, owner_id: str) -> tuple[SkillVersion, ...]:
+        """For another report that has to agree on which skills are in use."""
+        return self._versions(db, owner_id, {})
+
+    def read_lessons(self, db: sqlite3.Connection, owner_id: str) -> tuple[LessonFact, ...]:
+        return self._lessons(db, owner_id)
+
     def _versions(self, db: sqlite3.Connection, owner_id: str, tools: Mapping[str, str]) -> tuple[SkillVersion, ...]:
         written: dict[str, tuple[str, str]] = {}
         for repo_id, principal_id, raw in db.execute(
