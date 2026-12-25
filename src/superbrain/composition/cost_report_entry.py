@@ -83,7 +83,8 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield from _more(data["groups_omitted"], "lines of a repository and a model")
     if data["sessions"]:
         yield ""
-        yield "Sessions that used the most tokens. Requests for which Codex named no session are shown as one session."
+        yield "Sessions that used the most tokens"
+        yield "Requests for which Codex named no session are shown as one session for each checkout."
     for item in data["sessions"]:
         session = item["session_ref"].removeprefix("sha256:")[:12]
         yield f"{name(item['repo'])}, {item['tool']}, session {session}, {item['first_at']} to {item['last_at']}"

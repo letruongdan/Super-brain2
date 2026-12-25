@@ -1,7 +1,7 @@
 # SP6 bước 3, PR 1: token của Codex và `brain report cost`, ghi chú tự kiểm
 
 - **Phạm vi:** hook `PostModelRequest` của Codex tới `capture_events`, và lệnh chỉ đọc `brain report cost`. Thiết kế: `docs/superpowers/specs/2026-12-25-sp6-step3-cost-design.md`.
-- **Khu vực:** `cost capture`: vòng 1 (tổng khu vực: 1), xem phần cuối.
+- **Khu vực:** `cost capture`: vòng 2 (tổng khu vực: 2), xem phần cuối.
 - **Commit:** thiết kế và đặc tả `5eef9362`, phần thu `63c7eeff`, phần báo cáo `1e2d77e7`.
 
 ## Đối thủ và điều được tin
@@ -80,3 +80,10 @@ Lần lọc thêm không làm chậm đi thấy được. Mục tiêu 100 ms c�
 | F05. "Minimum" nói quá khi yêu cầu không có mã bị lưu hai lần | 11 | Câu cố định phải đúng trong mọi trường hợp báo cáo đã biết | Thêm điều kiện vào câu in ra, thiết kế, đặc tả và hướng dẫn. Câu về phiên không tên cũng được sửa |
 
 **11 lens cho bản sửa:** 4, 7, 8, 11 fixed here như trên; 10 fixed here, mỗi bản sửa có test đỏ trên mã cũ; 9 holds, thêm một trường tên lạ của Codex không còn đổi cách xử lý; 1, 2, 3, 5, 6 not applicable, vì chỉ đổi một điều kiện khi đọc thông báo, một phép so và câu chữ.
+
+## Vòng 2 (Codex, ở `92de47f7`): APPROVE
+
+`cost capture`: vòng 2 (tổng khu vực: 2). Không có điểm chặn, năm điểm nhẹ. Chạy thật trên Windows với một thông báo có thêm `event_name` và nội dung: nội dung không có trong hàng chờ hay kho, và tổng bằng số cộng riêng.
+
+- **R2-03, sửa:** câu về yêu cầu không có phiên nay nói mỗi checkout một phiên. Bất biến: câu in ra phải đúng khi có nhiều checkout. Đã rà các câu cố định khác của báo cáo. Lens 11 fixed here; các lens khác not applicable, vì chỉ đổi một câu.
+- **Ghi lại, không sửa (F166):** bốn điểm chỉ xảy ra với dạng dữ liệu chưa từng thấy, và không điểm nào làm lộ nội dung khi đi qua hook.
