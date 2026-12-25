@@ -582,6 +582,47 @@ def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, d
         assert lesson_id in [item["lesson_id"] for item in related], "the claim is remembered too"
 
 
+def test_no_lesson_becomes_active_while_a_restored_policy_store_is_locked(trusted_tmp: Path) -> None:
+    """The restored policy store may have lost revocations, so the comparison with revoked claims is not complete."""
+    with _desk(trusted_tmp) as desk:
+        kept, waiting = desk.active("a", LINUX), desk.candidate("b", WINDOWS)
+        _store_backup, policy_backup = _backups(desk)
+        asked = desk.challenge(f"lesson.confirm.{waiting}")
+        desk.lose_policy("corrupt")
+        desk.restore_policy(policy_backup, disaster=True)
+        request = f"lesson.confirm.{waiting}"
+        for attempt in (
+            lambda: desk.ask("/v2/operator/lesson/show", {"proposal_id": request}),
+            lambda: desk.challenge(request),
+            lambda: desk.sign(asked, request),
+        ):
+            assert _code(attempt) is ErrorCode.POLICY_UNAVAILABLE
+        assert desk.state(waiting) == "candidate"
+        assert desk.decide(f"lesson.suspend.{kept}")["lesson"]["state"] == "suspended", "withdrawing stays possible"
+        assert desk.decide(f"lesson.revoke.{kept}")["lesson"]["state"] == "revoked"
+        assert desk.decide(f"lesson.revoke.{waiting}")["lesson"]["state"] == "revoked"
+
+
+@pytest.mark.parametrize("how", ["not_conflicting", "narrow", "reopen"])
+def test_every_way_to_activate_is_refused_while_locked_and_spends_no_approval(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        if how == "reopen":
+            subject = desk.active("a", LINUX)
+            desk.decide(f"lesson.suspend.{subject}")
+        else:
+            other, subject = _waiting(desk)
+            if how == "narrow":
+                desk.decide(f"lesson.suspend.{other}")
+        request = narrow_request(subject, {"os_families": ["macos"]}) if how == "narrow" else f"lesson.{how}.{subject}"
+        asked = desk.challenge(request)
+        with monkeypatch.context() as locked:
+            locked.setattr(type(desk.rt.policy), "is_skill_serving_blocked_by_dr_lock", lambda *_a: True)
+            assert _code(lambda: desk.sign(asked, request)) is ErrorCode.POLICY_UNAVAILABLE
+        assert desk.sign(asked, request)["lesson"]["state"] == "active", "a refused approval was not spent"
+
+
 def test_a_claim_revoked_after_the_backup_still_waits_for_the_owner(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         store_backup, _policy_backup = _backups(desk)

@@ -313,7 +313,7 @@ SERIAL_NODE_PREFIXES: tuple[str, ...] = (
     "tests/integration/test_sp2_5_production_wiring.py::test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end",
     "tests/integration/test_sp2_5_production_wiring.py::test_r5_finding1_observed_host_payloads_consecutive_retry_and_ws_switch",
     "tests/integration/test_sp2_5_production_wiring.py::test_r6_finding1_hook_binding_survives_pre_and_post_publish_crashes_and_post_ack_retry",
-    "tests/integration/test_sp2_5_production_wiring.py::test_r7_finding1_hook_dedup_survives_512_entries_and_fails_closed_at_cap",
+    "tests/integration/test_sp2_5_production_wiring.py::test_r7_finding1_hook_dedup_survives_512_entries_and_keeps_the_cap",
     "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_5_",
     "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_10_",
     "tests/integration/test_i4_a1_a2_job_lifecycle.py::test_p2_11_",

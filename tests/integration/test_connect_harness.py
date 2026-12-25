@@ -30,6 +30,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.wire import SCHEMA_VERSION
+from superbrain.domain.selection.local import harness_capabilities_for
 from superbrain.storage.sqlite import open_readonly
 from tests.support.inc2_cli import InstalledServeProcess, clean_installed_subprocess_env
 from tests.support.init_clone import init_store_cloned
@@ -96,6 +97,15 @@ def test_two_harnesses_share_one_repository_with_their_own_credentials(home: Hom
     assert claude.operator_profile_path == codex.operator_profile_path
     operator = read_client_profile(claude.operator_profile_path, home.os)
     assert operator.workspace is None and operator.credential_file == home.report.cli_credential_path
+
+
+def test_every_harness_that_can_be_connected_is_offered_skills_with_requirements(home: Home) -> None:
+    """Selection looks up the harness name of the registered principal; an unknown name hides every such skill."""
+    for harness in connect_entry._HARNESSES:
+        before = home.state()[1]
+        home.connect(harness)
+        named = next(row for row in home.state()[1] if row not in before)[1]
+        assert {"read", "edit", "bash", "mcp"} <= harness_capabilities_for(named), named
 
 
 def test_connecting_again_changes_nothing(home: Home) -> None:

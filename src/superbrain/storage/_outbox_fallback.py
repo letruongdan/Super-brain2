@@ -16,7 +16,11 @@ from superbrain.storage import _outbox_io as _io
 from superbrain.storage import _outbox_seq as _seq
 from superbrain.storage._outbox_bindings import (
     HookBindingRecord,
+    bucket_name_for_key,
+    place_binding,
     prepare_binding_upsert,
+    project_recovered_buckets,
+    read_binding_bucket,
     write_prepared_binding_bucket,
 )
 from superbrain.storage._outbox_hookseq import (
@@ -80,11 +84,11 @@ def enqueue_fallback_gap(
         reserved = False
         if dedup_key is not None and (cached is None or cached.gap is None):
             # the producer's own event_id when it gave one, as the hook path binds it (resolve_hook_envelope_slot)
-            new_id = event_id if event_id is not None else allocate_event_id(dedup_key)
+            new_id = event_id if event_id is not None else allocate_event_id()
             binding = HookBindingRecord(dedup_key, seq, cached.event_id if cached else new_id,
                                         cached.recorded_at if cached else recorded_at,
                                         cached.payload_digest if cached else None, stamp)
-            reserved = _reserve_slot(spool, sdir, binding, new_key=cached is None, check=dl_check)
+            reserved = _reserve_slot(spool, sdir, binding, check=dl_check)
         if adopted is not None:
             # that gap is already pending for the slot: keep it, publish nothing new, but report it only after the
             # barrier a replay through enqueue_gap runs (its directory sync may have failed before)
@@ -119,15 +123,25 @@ def _pending_gap_stamp(spool: OutboxSpool, sdir: Path, seq: int) -> tuple[str, s
 
 
 def _reserve_slot(
-    spool: OutboxSpool, sdir: Path, binding: HookBindingRecord, *, new_key: bool, check: Callable[[], None] | None,
+    spool: OutboxSpool, sdir: Path, binding: HookBindingRecord, *, check: Callable[[], None] | None,
 ) -> bool:
     """Durably bind ``binding.key`` to its slot with the gap stamp before the gap is published. Returns ``False``
-    when the binding window cannot take one more key: the gap is then written without a reservation."""
+    when no key can give up its place for this one: the gap is then written without a reservation."""
     perms = spool._resolve_permissions()
     renamer = default_outbox_dir_renamer()
     raw_cur = read_hook_cursor_readonly(sdir, perms)
-    if new_key and compute_projected_hook_recovery(sdir, raw_cur, perms)[1] >= spool._max_binding_keys:
-        return False
+    preview, projected_count = compute_projected_hook_recovery(sdir, raw_cur, perms)
+    window_full = projected_count >= spool._max_binding_keys
+    pending = (*raw_cur.legacy_recent, *((raw_cur.pending_binding,) if raw_cur.pending_binding else ()))
+    bucket = bucket_name_for_key(binding.key)
+    try:  # refused before anything is written, the version fence included
+        entries = project_recovered_buckets(sdir, pending, perms, preview.is_event_acked).get(bucket)
+        entries = entries if entries is not None else read_binding_bucket(sdir, bucket, perms)
+        place_binding(dict(entries), binding, preview.is_event_acked, window_full=window_full)
+    except BrainError as err:
+        if err.code is ErrorCode.STORAGE_FULL:
+            return False
+        raise
     streams_dir = spool.root / _io._STREAMS_DIR
     _io.ensure_dir_tree_atomic(streams_dir, perms, renamer, check_deadline=check)
     _io.ensure_dir_tree_atomic(sdir, perms, renamer, check_deadline=check)
@@ -137,14 +151,10 @@ def _reserve_slot(
     _io.raise_fence_for_gap_stamps(streams_dir, perms, check_deadline=check)
     cursor = _seq.recover_stream_cursor(sdir, read_hook_cursor_readonly(sdir, perms), perms, renamer=renamer,
                                         check_deadline=check)
-    try:
-        bucket, payload, added = prepare_binding_upsert(sdir, binding, perms)
-    except BrainError as err:
-        if err.code is ErrorCode.STORAGE_FULL:
-            return False
-        raise
+    bucket, payload, change = prepare_binding_upsert(
+        sdir, binding, perms, is_event_acked=cursor.is_event_acked, window_full=window_full)
     bound = cursor.with_binding_state(next_seq=max(cursor.next_seq, binding.sequence + 1),
-                                      binding_count=cursor.binding_count + (1 if added else 0),
+                                      binding_count=cursor.binding_count + change,
                                       pending_binding=binding if payload is not None else None)
     if bound != cursor:
         _seq.write_stream_cursor(sdir, bound, perms)

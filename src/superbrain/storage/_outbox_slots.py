@@ -27,10 +27,9 @@ def serialize_v3_normalized(cursor: StreamSeqCursor, binding_count: int, max_byt
     return payload
 
 
-def allocate_event_id(dedup_key: str | None) -> str:
-    """Derive a collision-free opaque ``event_id`` (deterministic when ``dedup_key`` is given)."""
-    if dedup_key is not None and dedup_key.startswith("sha256:"):
-        return f"ev-{dedup_key.removeprefix('sha256:')[:24]}"
+def allocate_event_id() -> str:
+    """A new opaque ``event_id``. The binding keeps it for retries; it is not derived from the dedup key, because a
+    repeat that is no longer recognised becomes another event."""
     return f"ev-{new_id()}"
 
 
@@ -46,5 +45,5 @@ def resolve_hook_envelope_slot(
             raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
         return cached.sequence, cached.event_id, cached.recorded_at
     seq = explicit_sequence if explicit_sequence is not None else max(cursor.next_seq, max_frame_seq + 1)
-    ev_id = explicit_event_id if explicit_event_id is not None else allocate_event_id(dedup_key)
+    ev_id = explicit_event_id if explicit_event_id is not None else allocate_event_id()
     return seq, ev_id, fallback_recorded_at

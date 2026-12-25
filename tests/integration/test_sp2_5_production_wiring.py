@@ -3394,10 +3394,10 @@ def test_r6_finding1_hook_binding_survives_pre_and_post_publish_crashes_and_post
 # ---------------------------------------------------------------------------
 
 
-def test_r7_finding1_hook_dedup_survives_512_entries_and_fails_closed_at_cap(
+def test_r7_finding1_hook_dedup_survives_512_entries_and_keeps_the_cap(
     trusted_tmp: Path,
 ) -> None:
-    """Hook dedup preserves exact (stream, sequence, event_id) past 512 entries & fails closed at cap."""
+    """Hook dedup preserves exact (stream, sequence, event_id) past 512 entries & keeps exactly the cap after it."""
     os_ = os_adapters()
     # Seeding the first ~510 entries only fills the dedup window; skipping fsync there (about 70% of an enqueue)
     # keeps the test off the gate's critical path. Every boundary entry, crash and retry below 511 runs real fsync.
@@ -3591,23 +3591,22 @@ def test_r7_finding1_hook_dedup_survives_512_entries_and_fails_closed_at_cap(
     assert spool_b2.read_pending(limit=10, producer_stream=stream_b) == []
 
     dk_513_b = digest_bytes(b"r7b-dk-513")
-    with pytest.raises(BrainError) as full_err_1:
-        _enqueue_seq(spool_b2, stream=stream_b, dk=dk_513_b, payload={"idx": 513})
-    assert full_err_1.value.code is ErrorCode.STORAGE_FULL
+    rec_513 = _enqueue_seq(spool_b2, stream=stream_b, dk=dk_513_b, payload={"idx": 513})
+    assert rec_513.sequence == 513, "a delivered event gives up its place; the reserved slot 512 keeps its own"
 
     rb_512 = _enqueue_seq(
         spool_b2, stream=stream_b, dk=dk_512_b, payload={"idx": 512}, rec_at="2026-11-27T07:05:12Z"
     )
     assert (rb_512.event_id, rb_512.sequence) == (ev_512_expected_id, 512)
-    assert _pending_event_tuples(spool_b2, producer_stream=stream_b) == [(512, ev_512_expected_id)]
+    assert _pending_event_tuples(spool_b2, producer_stream=stream_b) == [
+        (513, rec_513.event_id), (512, ev_512_expected_id)]
 
     rb_1_again = _enqueue_seq(spool_b2, stream=stream_b, dk=dk_1_b, payload={"idx": 1})
     assert (rb_1_again.event_id, rb_1_again.sequence) == (ev_1_b.event_id, 1)
-    assert _pending_event_tuples(spool_b2, producer_stream=stream_b) == [(512, ev_512_expected_id)]
+    assert _pending_event_tuples(spool_b2, producer_stream=stream_b) == [
+        (513, rec_513.event_id), (512, ev_512_expected_id)]
 
-    _ack_range(spool_b2, stream=stream_b, start_seq=512, end_seq=512)
+    _ack_range(spool_b2, stream=stream_b, start_seq=512, end_seq=513)
     assert spool_b2.read_pending(limit=10, producer_stream=stream_b) == []
-
-    with pytest.raises(BrainError) as full_err_2:
-        _enqueue_seq(spool_b2, stream=stream_b, dk=dk_513_b, payload={"idx": 513})
-    assert full_err_2.value.code is ErrorCode.STORAGE_FULL
+    [cursor_b] = (outbox_b / "streams").glob("*/.seq_cursor.json")
+    assert json.loads(cursor_b.read_text(encoding="utf-8"))["binding_count"] == 512

@@ -140,6 +140,10 @@ class LessonDecisionStorePort(Protocol):
 
     def current_restore_epoch(self) -> int: ...
 
+    def serving_blocked(self) -> bool:
+        """True after a disaster restore of the policy store, until the owner has reconciled it."""
+        ...
+
     def transaction(self) -> AbstractContextManager[object]: ...
 
     def tx_check_new_text(self, tx: object, lesson: Lesson) -> None:

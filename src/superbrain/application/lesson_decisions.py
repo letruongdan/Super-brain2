@@ -300,6 +300,9 @@ class LessonDecisions:
 
         def checked(approval_id: str) -> _Plan:
             made = plan(approval_id)
+            if made.after.state is _S.ACTIVE and self._store.serving_blocked():
+                # The restored policy store may have lost revocations this lesson should be compared with.
+                raise BrainError(ErrorCode.POLICY_UNAVAILABLE, "policy_locked")
             if made.after.state is _S.ACTIVE and owned.damaged:
                 # It was not compared with those, and nothing would look again once they are repaired.
                 raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a damaged lesson could not be compared with this one")

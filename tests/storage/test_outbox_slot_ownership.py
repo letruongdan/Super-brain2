@@ -122,6 +122,166 @@ def test_fallback_without_free_binding_capacity_still_records_the_gap(trusted_tm
     assert len(rows) == 1  # the cap is kept: no reservation beyond it
 
 
+def _bucket_mates(tag: str, count: int) -> list[str]:
+    """``count`` keys that share one binding bucket, as about 256 do at the real limit."""
+    found: dict[str, list[str]] = {}
+    for i in range(100_000):
+        key = digest_bytes(f"{tag}-{i}".encode())
+        found.setdefault(key[7:9], []).append(key)
+        if len(found[key[7:9]]) == count:
+            return found[key[7:9]]
+    raise AssertionError("not enough keys in one bucket")
+
+
+def _bound(spool: OutboxSpool, stream: str) -> tuple[list[int], int]:
+    sdir = _stream_dir(spool.root, stream)
+    rows = [r for f in (sdir / ".bindings").glob("*.json") for r in json.loads(f.read_text("utf-8"))["entries"]]
+    return sorted(r[1] for r in rows), json.loads((sdir / ".seq_cursor.json").read_text("utf-8"))["binding_count"]
+
+
+def test_capture_goes_on_past_the_binding_limit_once_events_are_delivered(trusted_tmp: Path) -> None:
+    """The limit bounds how far back a repeat is recognised, not how many events a checkout may ever record."""
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-1", permissions=perms, max_binding_keys=4)
+    stream, keys = "s-window-1", _bucket_mates("window-1", 13)
+    for seq, key in enumerate(keys[:12], start=1):
+        assert _enqueue_hook(spool, stream=stream, dk=key).sequence == seq
+        assert _kinds(spool, stream) == [("event", seq)]
+        spool.apply_ack(_ev_ack(stream, seq))
+    assert _bound(spool, stream) == ([9, 10, 11, 12], 4)
+    for seq in (9, 12):  # a recent repeat is still recognised
+        assert _enqueue_hook(spool, stream=stream, dk=keys[seq - 1]).sequence == seq
+    assert _kinds(spool, stream) == []
+    assert _fallback(spool, stream, keys[12]) is not None  # a gap reserves its slot in the same way
+    assert _bound(spool, stream) == ([10, 11, 12, 13], 4)
+    assert _enqueue_hook(spool, stream=stream, dk=keys[12]).sequence == 13
+
+
+def test_only_delivered_events_give_up_their_place_at_the_binding_limit(trusted_tmp: Path) -> None:
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-2", permissions=perms, max_binding_keys=3)
+    stream, keys = "s-window-2", _bucket_mates("window-2", 5)
+    _fallback(spool, stream, keys[0])
+    spool.apply_ack(_gap_ack(stream, 1))  # the gap is delivered; the event it stands for may still come
+    for key in keys[1:3]:
+        _enqueue_hook(spool, stream=stream, dk=key)
+    with pytest.raises(BrainError) as full:
+        _enqueue_hook(spool, stream=stream, dk=keys[3])
+    assert full.value.code is ErrorCode.STORAGE_FULL
+    spool.apply_ack(_ev_ack(stream, 3))
+    assert _enqueue_hook(spool, stream=stream, dk=keys[3]).sequence == 4
+    assert _bound(spool, stream) == ([1, 2, 4], 3)
+    assert _enqueue_hook(spool, stream=stream, dk=keys[0]).sequence == 1
+
+
+def test_a_crash_while_a_place_is_reused_loses_no_event(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stopped between the cursor and the bucket: the retry lands on its slot and the count matches the rows."""
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-3", permissions=perms, max_binding_keys=2)
+    stream, keys = "s-window-3", _bucket_mates("window-3", 4)
+    for seq, key in enumerate(keys[:2], start=1):
+        _enqueue_hook(spool, stream=stream, dk=key)
+        spool.apply_ack(_ev_ack(stream, seq))
+
+    def _crash(*_a: Any, **_kw: Any) -> None:
+        raise BrainError(ErrorCode.IO_ERROR, "simulated crash before the bucket is written")
+
+    with monkeypatch.context() as mp:
+        mp.setattr("superbrain.storage.outbox.write_prepared_binding_bucket", _crash)
+        with pytest.raises(BrainError):
+            _enqueue_hook(spool, stream=stream, dk=keys[2])
+    assert _enqueue_hook(spool, stream=stream, dk=keys[2]).sequence == 3
+    rows, count = _bound(spool, stream)
+    assert 3 in rows and count == len(rows)
+    assert _enqueue_hook(spool, stream=stream, dk=keys[3]).sequence == 4
+    assert _kinds(spool, stream) == [("event", 3), ("event", 4)]
+    rows, count = _bound(spool, stream)
+    assert {3, 4} <= set(rows) and count == len(rows) <= 3
+
+
+@pytest.mark.parametrize("step", ["hook", "gap"])
+def test_a_place_reused_in_a_bucket_full_of_bytes_survives_a_crash(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The cursor accepted the key before the bucket was written: recovery must fit it into the same bucket."""
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-4", permissions=perms, max_binding_keys=4)
+    stream, keys = "s-window-4", _bucket_mates("window-4", 7)
+    for seq, key in enumerate(keys[:4], start=1):
+        _enqueue_hook(spool, stream=stream, dk=key)
+        spool.apply_ack(_ev_ack(stream, seq))
+    [bucket] = (_stream_dir(spool.root, stream) / ".bindings").glob("*.json")
+    monkeypatch.setattr("superbrain.storage._outbox_bindings._MAX_BUCKET_BYTES", bucket.stat().st_size + 120)
+
+    def _crash(*_a: Any, **_kw: Any) -> None:
+        raise BrainError(ErrorCode.IO_ERROR, "simulated crash before the bucket is written")
+
+    module = "outbox" if step == "hook" else "_outbox_fallback"
+    with monkeypatch.context() as mp:
+        mp.setattr(f"superbrain.storage.{module}.write_prepared_binding_bucket", _crash)
+        with pytest.raises(BrainError) as stopped:
+            if step == "hook":
+                _enqueue_hook(spool, stream=stream, dk=keys[4])
+            else:
+                _fallback(spool, stream, keys[4])
+    assert stopped.value.code is ErrorCode.IO_ERROR
+    spool.apply_ack(_ev_ack(stream, 4))
+    assert _enqueue_hook(spool, stream=stream, dk=keys[4]).sequence == 5
+    spool.apply_ack(_ev_ack(stream, 5))
+    assert [_enqueue_hook(spool, stream=stream, dk=key).sequence for key in keys[5:]] == [6, 7]
+    rows, count = _bound(spool, stream)
+    assert {6, 7} <= set(rows) and count == len(rows)
+
+
+def test_a_bucket_full_of_bytes_makes_room_before_the_key_limit(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-5", permissions=perms)
+    stream, keys = "s-window-5", _bucket_mates("window-5", 6)
+    for seq, key in enumerate(keys, start=1):
+        assert _enqueue_hook(spool, stream=stream, dk=key).sequence == seq
+        spool.apply_ack(_ev_ack(stream, seq))
+        if seq == 3:
+            [bucket] = (_stream_dir(spool.root, stream) / ".bindings").glob("*.json")
+            monkeypatch.setattr("superbrain.storage._outbox_bindings._MAX_BUCKET_BYTES", bucket.stat().st_size + 20)
+    assert _bound(spool, stream) == ([4, 5, 6], 3)
+
+
+def test_a_delivered_number_is_never_written_again(trusted_tmp: Path) -> None:
+    """Also after the key that held it gave up its place; and what comes later under that key is another event."""
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-6", permissions=perms, max_binding_keys=4)
+    stream, keys = "s-window-6", _bucket_mates("window-6", 6)
+    first = _enqueue_hook(spool, stream=stream, dk=keys[0])
+    spool.apply_ack(_ev_ack(stream, 1))
+    for seq, key in enumerate(keys[1:5], start=2):
+        _enqueue_hook(spool, stream=stream, dk=key)
+        spool.apply_ack(_ev_ack(stream, seq))
+    assert _bound(spool, stream) == ([2, 3, 4, 5], 4)
+    for write in (
+        lambda: _enqueue_hook(spool, stream=stream, dk=keys[5], explicit_seq=1),
+        lambda: _enqueue_hook(spool, stream=stream, dk=keys[0], explicit_seq=1),
+        lambda: spool.enqueue_event(_mk_event(stream, 1, event_id="ev-someone-else")),
+    ):
+        with pytest.raises(BrainError) as taken:
+            write()
+        assert taken.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
+    assert _fallback(spool, stream, keys[0], seq=1) is None
+    assert _kinds(spool, stream) == []
+    late = _enqueue_hook(spool, stream=stream, dk=keys[0])
+    assert late.sequence == 6 and late.event_id != first.event_id
+
+
+def test_a_gap_that_cannot_reserve_its_slot_leaves_the_version_fence_alone(trusted_tmp: Path) -> None:
+    perms = os_adapters().permissions
+    spool = OutboxSpool(trusted_tmp / "outbox-window-7", permissions=perms, max_binding_keys=1)
+    stream = "s-window-7"
+    _enqueue_hook(spool, stream=stream, dk=digest_bytes(b"window-7-a"))
+    assert _fallback(spool, stream, digest_bytes(b"window-7-b")) is not None
+    assert not (spool.root / "streams" / ".v4_fence").exists()
+
+
 def test_direct_event_respects_slot_owner_and_owner_may_complete(trusted_tmp: Path) -> None:
     """A direct event may publish only into a slot nobody reserved; the reserving notification still completes."""
     perms = os_adapters().permissions

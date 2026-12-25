@@ -92,10 +92,10 @@ def compute_projected_hook_recovery(
 
 def preflight_hook_cursor_size(
     stream_dir: Path, preview: StreamSeqCursor, *, sequence: int,
-    prepared: tuple[HookBindingRecord, str, bytes | None, bool] | None,
+    prepared: tuple[HookBindingRecord, str, bytes | None, int] | None,
 ) -> None:
     """Validate serialized hook cursor byte limit before any durable mutation."""
-    new_count = preview.binding_count + (1 if (prepared is not None and prepared[3]) else 0)
+    new_count = preview.binding_count + (prepared[3] if prepared is not None else 0)
     pending_b = prepared[0] if (prepared is not None and prepared[2] is not None) else None
     bound_c = preview.with_binding_state(
         next_seq=max(preview.next_seq, sequence + 1), binding_count=new_count,
@@ -133,9 +133,10 @@ def reconcile_matched_hook_frame_cursor(
     """Ensure sharded binding and cursor ``next_seq`` reflect a pre-existing matched frame."""
     if dedup_key is not None and cached is None:
         b_exist = HookBindingRecord(dedup_key, record.sequence, record.event_id, record.recorded_at, payload_digest)
-        bucket_name, payload, added = prepare_binding_upsert(stream_dir, b_exist, perms)
+        bucket_name, payload, change = prepare_binding_upsert(
+            stream_dir, b_exist, perms, is_event_acked=cursor.is_event_acked)
         next_seq = max(cursor.next_seq, record.sequence + 1)
-        new_count = cursor.binding_count + (1 if added else 0)
+        new_count = cursor.binding_count + change
         if payload is not None:
             bound_c = cursor.with_binding_state(next_seq=next_seq, binding_count=new_count, pending_binding=b_exist)
             _seq.write_stream_cursor(stream_dir, bound_c, perms)
