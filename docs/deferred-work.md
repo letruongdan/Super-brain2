@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 10 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
 | F. Sản phẩm và quyết định còn mở | 78 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **111** | **21** |
+| **Tổng** | **112** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -70,6 +70,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C8 | Vừa | M2 không kiểm đường thu sự kiện thật: script ghi thẳng vào kho, không qua hook, hàng đợi và `CapturePrivacyGate`. Cần một test M2 giả có bộ lọc phiên và một lượt thật đi qua hook. | Lần đổi script M2 kế tiếp | [ghi chú, mục 2](reviews/2026-12-22-skill-privacy-code-tokens-fix-note.md) |
 | [ ] | C9 | Thấp | `ReviewProfileChecker` thử lại ngay khi phép kiểm hồ sơ review hỏng nhanh, khoảng 20 lần mỗi giây. Cần khoảng nghỉ tối thiểu giữa hai lần. | Lần sửa hồ sơ review kế tiếp | Lượt duyệt cuối của SP4 trên `5f372f2e` |
 | [ ] | C10 | Vừa | `test_reserve_enqueue_race_settles_once_on_stop_or_full` lỗi một lần trên Windows 3.14 (run 51613439356, PR 30, không sửa phần này): yêu cầu gửi đúng lúc daemon dừng vẫn được nhận và trả `ok`, thay vì `daemon_unavailable`. Nghi khoảng hở trong `OwnerLoop.stop` giữa lúc bỏ `ready` và lúc hàng đợi đóng; chưa chứng minh. Chạy riêng 15 lần trên Linux không gặp. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 30 |
+| [ ] | C11 | Thấp | `test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arbiter_callback_blocks` lỗi một lần trên Ubuntu 3.11 (run 51693837725, PR 31, không sửa phần này): trong 1,43 giây thật, luồng dừng chưa tới bước chờ luồng phân xử. Chạy lại thì đạt; chạy riêng 15 lần trên Linux không gặp. Chưa rõ nguyên nhân, nghi máy CI chậm. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 31 |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
