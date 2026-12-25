@@ -57,8 +57,6 @@ class Step:
     """Its beginning, as the privacy filter left it, to show to the owner."""
     code: int | None = None
     """``None`` when the host stated no single outcome."""
-    in_parts: bool = False
-    """The command has a pipe, several parts or a hidden part, so its code may be that of one part only."""
     errors: tuple[str, ...] = ()
     """Lines that name an error."""
     output: str = ""
@@ -100,8 +98,6 @@ class LaterZero:
 @dataclass(frozen=True)
 class SessionSignals:
     zero: int
-    in_parts: int
-    """How many of ``zero`` are ``Step.in_parts``."""
     failed: int
     """Any other exit code."""
     no_outcome: int
@@ -121,10 +117,8 @@ class SessionSignals:
 
 # --- one notification ------------------------------------------------------------------------------------------------
 
-_ERROR = re.compile(
-    r"(?i:\b(?:error|errors|exception|failed|failure|fatal|panicked|denied|undefined|not found|no such|cannot"
-    r"|could not)\b)|\w(?:Error|Exception)\b"
-)
+_ERROR = re.compile(r"(?:\w(?:Error|Exception)|(?i:\b(?:error|fatal|panic))(?:\[\w+\]| [A-Z]+\d+)?): *\S")
+"""``KeyError: 'x'``, ``error: bad``, ``error[E0308]: mismatched``, ``error TS2304: Cannot find``."""
 _WORD = re.compile(r"[^\W\d_]+")
 _SAYS_NOTHING = frozenset(
     "a an all and at by can cannot code command completed could did error errors err exit exited fail failed failing"
@@ -138,69 +132,68 @@ _SAYS_NOTHING = frozenset(
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 NOT_COMPARED = (
     "colours, the time at the start of a log line, the number after the name of a source file or in a Python traceback,"
-    " addresses of objects, temporary folders, and the time a test runner took"
+    " addresses of objects, folders under /tmp, /var/folders or a Temp folder, and the time a test runner took"
 )
 """``_COLOUR`` and ``_VARIES`` in words, for the reader of the report."""
-_VARIES = (  # what a machine or a test runner adds, and what an edit moves
+_VARIES = (  # what a machine or a test runner adds, and what an edit moves; "\0" never clashes, see output_digest
     (re.compile(
         r"^\[?\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?(?=\]?:? +[A-Za-z\[])"
-    ), "<time>"),
-    (re.compile(r"\bat 0x[0-9a-f]+>", re.IGNORECASE), "at <address>>"),
-    (re.compile(r"(?:/tmp|/var/folders|[A-Za-z]:[^\s:\"']*[\\/]Temp)[\\/][^\s:\"']*[\\/]", re.IGNORECASE), "<temp>/"),
+    ), "\0"),
+    (re.compile(r"\bat 0x[0-9a-f]+>", re.IGNORECASE), "at \0>"),
+    (re.compile(
+        r"(?<![\w./\\:-])(?:(?:/private)?(?:/tmp|/var/folders)|[A-Za-z]:[^\s:\"']*[\\/]Temp)[\\/][^\s:\"']*[\\/]",
+        re.IGNORECASE,
+    ), "\0/"),
     # A line of a source file. A host with the same ending and a port looks alike, which the report says.
     (re.compile(
         r"(?<![\w./\\:-])((?:[A-Za-z]:)?[\w./\\-]*\w\.(?:py|pyi|jsx?|tsx?|mjs|cjs|vue|go|rs|java|kts?|c|cc|cpp|h|hpp"
         r"|cs|rb|php|swift|scala|sql|dart|lua)):\d+(?::\d+)?(?![\w/])"
-    ), r"\1:#"),
-    (re.compile(r"^(\S+\.(?:tsx?|cs|vb|fs))\(\d+,\d+\)(?=: (?:error|warning))"), r"\1:#"),  # tsc, msbuild
-    (re.compile(r'^((?:E )?\s*File "[^"]+", line )\d+\b'), r"\1#"),  # a Python traceback
+    ), "\\1:\0"),
+    (re.compile(r"^(\S+\.(?:tsx?|cs|vb|fs))\(\d+,\d+\)(?=: (?:error|warning))"), "\\1:\0"),  # tsc, msbuild
+    (re.compile(r'^((?:E )?\s*File "[^"]+", line )\d+\b'), "\\1\0"),  # a Python traceback
     # How long it took, only in the lines where a test runner says so.
     (re.compile(
         r"^((?:=+ )?\d+ (?:passed|failed|errors?)\b.* in )\d+(?:\.\d+)?s(?: \([\d:]+\))?((?: =+)?)$"
-    ), r"\1#\2"),
-    (re.compile(r"^(test result: .*; finished in )\d+\.\d+s$"), r"\1#"),
+    ), "\\1\0\\2"),
+    (re.compile(r"^(test result: .*; finished in )\d+\.\d+s$"), "\\1\0"),
     (re.compile(r"^(\s*--- (?:FAIL|PASS|SKIP): \S+) \(\d+\.\d+s\)$"), r"\1"),
-    (re.compile(r"^((?:FAIL|ok)\s+\S+\s+)\d+\.\d+s$"), r"\1#"),
-    (re.compile(r"^(Time: {4,})\d+(?:\.\d+)? m?s(?:, estimated \d+ m?s)?$"), r"\1#"),
+    (re.compile(r"^((?:FAIL|ok)\s+\S+\s+)\d+\.\d+s$"), "\\1\0"),
+    (re.compile(r"^(Time: {4,})\d+(?:\.\d+)? m?s(?:, estimated \d+ m?s)?$"), "\\1\0"),
 )
-_REDIRECT = re.compile(r"&?>>?(?!\()&?\d*|<&\d*")
-_SEVERAL = re.compile(r"[|;&\n`]|[$<>]\(|(?:^|[\s(])!\s")
 _CUT = re.compile(r"\b(?:characters|chars|lines|bytes) truncated\b", re.IGNORECASE)
 _MAX_LINE = 2_000
 _EDITED_BY_COMMAND = "bashEditDiff"
 """Claude Code adds this to the result of a command that changed files. It says nothing about how the command ended."""
 
 
-def _shown(line: str) -> tuple[str, int]:
-    """The line without what is not compared, and in how many places that was."""
-    line, places = _COLOUR.sub("", line), 0
+def _compared(line: str) -> str:
+    line = _COLOUR.sub("", line)
     if len(line) <= _MAX_LINE:
         for pattern, instead in _VARIES:
-            line, count = pattern.subn(instead, line)
-            places += count
-    return line, places
+            line = pattern.sub(instead, line)
+    return line
 
 
 def output_digest(text: str) -> str:
     """The same for two runs only if all they printed is the same, apart from ``NOT_COMPARED``."""
-    if _HIDDEN in text or _CUT.search(text) is not None:
+    if _HIDDEN in text or "\0" in text or _CUT.search(text) is not None:
         return ""
     whole = text.splitlines(keepends=True)
-    lines = [(*_shown(line), full[len(line):]) for line, full in zip(text.splitlines(), whole, strict=True)]
+    lines = [(_compared(line), full[len(line):]) for line, full in zip(text.splitlines(), whole, strict=True)]
     return digest_bytes(json.dumps(lines).encode("ascii"))
 
 
 def error_lines(text: str) -> tuple[str, ...]:
-    """The lines that name an error, without ``NOT_COMPARED``, otherwise as they were printed.
+    """The lines that name an error and say something about it, as they were printed, without colours.
 
     A line that is partly hidden or very long, or only says that something failed, is left out. A long line is shown
     cut, with a digest of all of it, so that it stays comparable.
     """
     found: dict[str, None] = {}
     for line in text.splitlines()[1:]:  # the first one is the exit code
-        if _HIDDEN in line or len(line) > _MAX_LINE or _ERROR.search(_COLOUR.sub("", line)) is None:
+        line = _COLOUR.sub("", line)
+        if _HIDDEN in line or len(line) > _MAX_LINE or _ERROR.search(line) is None:
             continue
-        line, _ = _shown(line)
         if all(word.lower() in _SAYS_NOTHING for word in _WORD.findall(line)):
             continue
         if len(line) > MAX_ERROR_TEXT:
@@ -209,12 +202,6 @@ def error_lines(text: str) -> tuple[str, ...]:
         if len(found) == MAX_ERRORS:
             break
     return tuple(found)
-
-
-def is_in_parts(command: str) -> bool:
-    """False only if its parts are joined with nothing but ``&&`` and all of it is shown. A quoted ``|`` counts, too:
-    nothing here reads shell."""
-    return _HIDDEN in command or _SEVERAL.search(_REDIRECT.sub("", command).replace("&&", "")) is not None
 
 
 def _text(source: JsonValue | Mapping[str, JsonValue], name: str) -> str | None:
@@ -248,12 +235,12 @@ def read_step(event: CapturedCall) -> Step:
         return Step(
             event.sequence, event.recorded_at, StepKind.START, call,
             check=digest_bytes(canonical_json([tool, command, directory])) if _HIDDEN not in command else "",
-            command=command[:MAX_COMMAND_TEXT],
+            command=command if len(command) <= MAX_COMMAND_TEXT else command[:MAX_COMMAND_TEXT - 3] + "...",
         )
     text = _text(payload, "error") or ""
     return Step(
         event.sequence, event.recorded_at, StepKind.END, call, code=_outcome(payload),
-        in_parts=is_in_parts(command), errors=error_lines(text), output=output_digest(text),
+        errors=error_lines(text), output=output_digest(text),
     )
 
 
@@ -378,8 +365,7 @@ def read_session(steps: Iterable[Step], holes: Iterable[tuple[int, int]]) -> Ses
     checks = [(runs, row) for runs in work.checks() for row in _rows(work, runs)]
     zero, failed = sum(run.zero for run in work.runs), sum(run.failed for run in work.runs)
     return SessionSignals(
-        zero=zero, in_parts=sum(run.end is not None and run.zero and run.end.in_parts for run in work.runs),
-        failed=failed, no_outcome=len(work.runs) - failed - zero,
+        zero=zero, failed=failed, no_outcome=len(work.runs) - failed - zero,
         unreadable=work.unreadable, records_missing=bool(work.missing),
         same_failures=tuple(found for _, row in checks for found in _same_failures(work, row)),
         later_zeros=tuple(found for runs, row in checks for found in _later_zero(work, runs, row)),
@@ -389,6 +375,6 @@ def read_session(steps: Iterable[Step], holes: Iterable[tuple[int, int]]) -> Ses
 
 __all__ = [
     "MAX_COMMAND_TEXT", "MAX_ERRORS", "MAX_ERROR_TEXT", "MIN_REPEATS", "NOT_COMPARED", "Failure", "LaterZero",
-    "SameFailure", "SessionSignals", "Step", "StepKind", "error_lines", "is_in_parts", "output_digest", "read_session",
+    "SameFailure", "SessionSignals", "Step", "StepKind", "error_lines", "output_digest", "read_session",
     "read_step",
 ]

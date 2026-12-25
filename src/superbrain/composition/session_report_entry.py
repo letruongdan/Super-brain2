@@ -35,6 +35,7 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         period = f"with something since {data['since']}"
     yield f"Sessions, {data['generated_at']}, {period}"
     yield "Every number is a correlation. It does not show that a skill or a lesson helped."
+    yield "Exit code 0 does not show that every part of a pipe, a list of commands or a script worked."
     yield "The numbers say what was seen. Whether a session went in circles is for you to judge."
     for group in data["groups"]:
         yield ""
@@ -44,9 +45,6 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
                f" command or edit, {group['not_read']} not read")
         yield (f"  Commands: {group['ended_with_0']} ended with 0, {group['failed']} failed,"
                f" {group['no_outcome']} with an unknown end")
-        if group["of_them_in_parts"]:
-            yield (f"  Of those that ended with 0, {group['of_them_in_parts']} have a pipe, several parts or a hidden"
-                   " part, so something in them may have failed")
         if group["unreadable"]:
             yield f"  Notifications that can no longer be read, so commands may be missing: {group['unreadable']}"
         rate = group["failure_rate"]
@@ -76,12 +74,13 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         yield f"    {item['command']}"
     yield from _more(data["later_zeros_omitted"], "commands")
     yield ""
-    yield "Errors seen in more than one session" + ("" if data["repeated_errors"] else ": none")
+    yield ("Lines that name an error, printed in more than one session (the cause may differ)"
+           + ("" if data["repeated_errors"] else ": none"))
     for item in data["repeated_errors"]:
         yield f"  {item['sessions']} sessions, {name(item['repo'])}: {item['error']}"
     yield from _more(data["repeated_errors_omitted"], "errors")
     yield ""
-    yield "Sessions in which an error of the session a skill or lesson was written in was seen"
+    yield "Sessions that printed one of the error lines of the session a skill or lesson was written in"
     for item in data["before_and_after"]:
         yield f"  {item['kind']} {item['title'] or item['item']}, first offered {item['first_offered']}"
         for side in ("before", "after"):

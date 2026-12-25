@@ -23,7 +23,7 @@ from superbrain.ports.session_report import SessionHead, SessionOverview
 QUIET = timedelta(minutes=30)
 """No hook says that a session ended. One without any notification for this long counts as ended."""
 READABLE_TOOL = "claude-code"
-"""The only tool whose notifications say how a command ended."""
+"""The only tool of which it was checked that its notifications say how a command ended."""
 MAX_SESSIONS = 50
 MAX_ERRORS = 20
 MAX_ITEMS = 50
@@ -31,13 +31,12 @@ MAX_GROUPS = 100
 
 DEFINITIONS: dict[str, JsonValue] = {
     "session": f"ended when nothing came for {int(QUIET.total_seconds() // 60)} minutes; it can go on later",
-    "ended_with_0": "commands that ended with exit code 0; a script or a wrapper can do so although a part of"
-    " it failed",
-    "of_them_in_parts": "those of them with a pipe, several parts, a ! or a hidden part, where the exit code may be"
-    " that of one part only",
+    "ended_with_0": "commands that ended with exit code 0; that does not show that every part of a pipe, a list of"
+    " commands or a script worked",
     "failed": "commands that ended with another exit code, also when that was expected, as in a search",
     "no_outcome": "commands without a result, or whose result does not say how they ended",
-    "unreadable": "notifications whose text is no longer kept; a command has two, and is counted if one can be read",
+    "unreadable": "notifications whose text is no longer kept, or that lack the tool, command, directory or call; a"
+    " command has two, and is counted if one can be read",
     "records_missing": "something of the session is lost or not readable, so all its numbers may be too low",
     "failure_rate": "failed, divided by all commands with an exit code",
     "same_failures": f"a command that failed {MIN_REPEATS} times or more in a row with the same exit code and output;"
@@ -45,12 +44,14 @@ DEFINITIONS: dict[str, JsonValue] = {
     "after_an_edit": "how many of these runs came after a file had changed since the run before",
     "later_zeros": "a command that failed, and whose next run ended with 0 after a file had changed; seconds are"
     " counted from the first of its failures in a row",
-    "repeated_error": "the same error line in two or more sessions of a repository",
-    "before_and_after": "sessions before the skill or lesson was first offered in the repository, and those that"
-    " started later. sessions: those with a command whose end is known. seen: in how many of them an error of the"
-    " session it was written in was seen. partly_read: how many of them have missing records. not_read: sessions that"
-    " show no command with an end, but may have had one. That an error was not seen does not show that it did not"
-    " happen. The session it was written in is left out",
+    "repeated_errors": "a line that names an error, printed the same but for colours in two or more sessions of a"
+    " repository; the cause may differ",
+    "before_and_after": "sessions that ended before the skill or lesson was first offered in the repository, and"
+    " those that started then or later. sessions: those with a command whose end is known. seen: in how many of"
+    " them an error line of the session it was written in was printed. partly_read: how many of them have missing"
+    " records. not_read: sessions that show no command with an end, but may have had one. That a line was not seen"
+    " does not show that it did not happen. The"
+    " session it was written in is left out",
 }
 
 
@@ -114,7 +115,7 @@ def build_session_report(
             "repos_not_captured": overview.repos_not_captured,
             "unavailable": [
                 {"repo": repo, "tool": tool, "sessions": count,
-                 "reason": "what this tool passes on does not say how a command ended"}
+                 "reason": "whether what this tool passes on says how a command ended has not been checked"}
                 for (repo, tool), count in sorted(others.items())
             ],
         },
@@ -125,7 +126,7 @@ def build_session_report(
 def _commands(found: Iterable[SessionSignals]) -> dict[str, JsonValue]:
     items = list(found)
     return {
-        "ended_with_0": sum(item.zero for item in items), "of_them_in_parts": sum(item.in_parts for item in items),
+        "ended_with_0": sum(item.zero for item in items),
         "failed": sum(item.failed for item in items), "no_outcome": sum(item.no_outcome for item in items),
         "unreadable": sum(item.unreadable for item in items),
     }

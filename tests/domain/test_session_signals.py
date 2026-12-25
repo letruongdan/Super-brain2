@@ -20,7 +20,6 @@ from superbrain.domain.session_signals import (
     SessionSignals,
     StepKind,
     error_lines,
-    is_in_parts,
     output_digest,
     read_session,
     read_step,
@@ -73,7 +72,7 @@ def test_the_same_failure_in_a_row(results: list[Any], found: list[tuple[int, in
 def test_what_a_row_of_failures_says() -> None:
     script = tries(ADD, ADD, ADD, command="pytest " + "x" * 300)
     [same] = signals(script).same_failures
-    assert same.command == ("pytest " + "x" * 300)[:MAX_COMMAND_TEXT]
+    assert same.command == ("pytest " + "x" * 300)[:MAX_COMMAND_TEXT - 3] + "..."
     assert (same.first_at, same.last_at) == (script.calls[1].recorded_at, script.calls[-1].recorded_at)
     assert same.error == "E       AssertionError: add(2, 3) must be 5"
     assert [same.error for same in signals(tries(red(), red(), red())).same_failures] == [""]
@@ -168,12 +167,12 @@ def test_every_command_is_counted_once_by_how_it_ended() -> None:
         script.run(GREEN, command)
         script.run(ADD, command)
     found = signals(script)
-    assert (found.zero, found.in_parts, found.failed, found.no_outcome) == (4, 3, 5, 2)
+    assert (found.zero, found.failed, found.no_outcome) == (4, 5, 2)
     assert found.commands == 11 and not found.records_missing
 
 
 @pytest.mark.parametrize(("result", "command", "found"), [
-    (GREEN, "pytest", (1, 0, 0)), (ADD, "pytest", (0, 1, 0)), (GREEN, "pytest | tail", (1, 0, 1)),
+    (GREEN, "pytest", (1, 0, 0)), (ADD, "pytest", (0, 1, 0)), (STOPPED, "curl [redacted]", (0, 0, 1)),
 ])
 def test_a_command_whose_start_was_lost_still_counts(result: Any, command: str, found: tuple[int, int, int]) -> None:
     script = Script()
@@ -181,7 +180,7 @@ def test_a_command_whose_start_was_lost_still_counts(result: Any, command: str, 
     lost = signals(script)
     script.calls = script.calls[1:]
     seen = signals(script)
-    assert (seen.zero, seen.failed, seen.in_parts) == (lost.zero, lost.failed, lost.in_parts) == found
+    assert (seen.zero, seen.failed, seen.no_outcome) == (lost.zero, lost.failed, lost.no_outcome) == found
     assert (lost.records_missing, seen.records_missing, len(seen.failures)) == (False, True, found[1])
 
 
@@ -255,34 +254,11 @@ def test_a_notification_without_a_directory_ends_a_row() -> None:
     assert (found.failed, found.unreadable, found.same_failures) == (3, 1, ())
 
 
-@pytest.mark.parametrize(("command", "several"), [
-    ("pytest", False), ("cd app && pytest", False), ("pytest 2>&1", False), ("pytest > out.txt 2>&1", False),
-    ("pytest &> out.txt", False), ("pytest | tail", True), ("pytest; echo", True), ("pytest || true", True),
-    ("pytest &", True), ("pytest\necho", True), ("echo $(pytest)", True), ("echo `pytest`", True),
-    ("pytest 2>&1 | tail -60", True), ("! pytest", True), ("cat <(pytest)", True),
-    ("tee >(cat)", True), ("cd app && ! pytest", True), ("curl [redacted]", True),
-    ("pytest -k 'not!x'", False),
-])
-def test_a_command_in_parts(command: str, several: bool) -> None:
-    assert is_in_parts(command) is several
-
-
-@pytest.mark.parametrize(("one", "other"), [
-    ("a.py:10: error: bad", "a.py:12: error: bad"),
-    ("a.rs:10:4: error: bad", "a.rs:12:9: error: bad"),
-    ('File "a.py", line 3: SyntaxError', 'File "a.py", line 44: SyntaxError'),
-    ("2026-12-01 10:00:01,123 ERROR x", "2026-12-02T11:00:00Z ERROR x"),
-    ("error in /tmp/pytest-1/a.py", "error in /tmp/pytest-22/x/a.py"),
-    (r"error in C:\Users\dan\AppData\Local\Temp\ab1\a.py", r"error in C:\Users\dan\AppData\Local\Temp\zz\a.py"),
-    ("\x1b[31merror: bad\x1b[0m", "error: bad"),
-    ("KeyError: <X object at 0x7f12ab>", "KeyError: <X object at 0x7f12ff>"),
-])
-def test_what_changes_from_run_to_run_is_left_out(one: str, other: str) -> None:
-    assert error_lines(f"Exit code 1\n{one}") == error_lines(f"Exit code 1\n{other}") != ()
-
-
 @pytest.mark.parametrize(("one", "other"), [
     ("AssertionError: 2 == 3", "AssertionError: 2 == 4"),
+    ("a.py:10: error: bad", "a.py:12: error: bad"),
+    ("error: a.py:3", "error: a.py:#"),
+    ("error: https://x.org/tmp/a/list", "error: https://x.org/tmp/b/list"),
     ("error: expected:5", "error: expected:6"),
     ("error: took 900 ms", "error: took 700 ms"),
     ("error: due 2026-12-01", "error: due 2026-12-02"),
@@ -312,9 +288,19 @@ def _same(one: str, other: str) -> bool:
     ('  File "a.py", line 3, in f', '  File "a.py", line 30, in f'),
     ("[2026-12-01 10:00:01] started", "[2026-12-01 10:00:09] started"),
     ("\x1b[31mx\x1b[0m", "x"),
+    ("a.rs:10:4: bad", "a.rs:12:9: bad"),
+    ("2026-12-01 10:00:01,123 ERROR x", "2026-12-02T11:00:00Z ERROR x"),
+    ("in /tmp/pytest-1/a.py", "in /tmp/pytest-22/x/a.py"),
+    ("in /private/var/folders/x/a.py", "in /private/var/folders/y/a.py"),
+    (r"in C:\Users\dan\AppData\Local\Temp\ab1\a.py", r"in C:\Users\dan\AppData\Local\Temp\zz\a.py"),
+    ("KeyError: <X object at 0x7f12ab>", "KeyError: <X object at 0x7f12ff>"),
 ])
 def test_what_a_runner_adds_does_not_make_two_outputs_differ(one: str, other: str) -> None:
     assert _same(one, other)
+
+
+def test_an_output_with_a_nul_is_like_no_other() -> None:
+    assert output_digest("Exit code 1\na.py:\0: bad") == ""
 
 
 @pytest.mark.parametrize(("one", "other"), [
@@ -338,6 +324,9 @@ def test_what_a_runner_adds_does_not_make_two_outputs_differ(one: str, other: st
     ("actual: 3", "actual: 4"),
     ('error: "a", line 1', 'error: "a", line 2'),
     ("a.py:3: bad", "a.py:#: bad"),
+    ("a.py:3 b.py:#", "a.py:# b.py:4"),
+    ("https://x.org/tmp/a/list", "https://x.org/tmp/b/list"),
+    ("/opt/tmp/a/list", "/opt/tmp/b/list"),
     ("x" * 3_000 + "a", "x" * 3_000 + "b"),
 ])
 def test_any_other_difference_makes_two_outputs_differ(one: str, other: str) -> None:
@@ -347,6 +336,8 @@ def test_any_other_difference_makes_two_outputs_differ(one: str, other: str) -> 
 @pytest.mark.parametrize("line", [
     "Tests:       1 failed, 11 passed, 12 total", "Test Suites: 1 failed, 1 total", "FAILED (failures=1, errors=2)",
     "make: *** [Makefile:2: test] Error 1", "npm error Lifecycle script failed", "404 not found",
+    "1 failed, 2 deselected in 0.10s", "1 failed, 1 xfailed, 2 rerun in 0.10s", "FAILED tests/test_calc.py::test_add",
+    "raise KeyError", "E   AssertionError",
     "error: Process completed with exit code 1", "test result: FAILED. 0 passed; 1 failed; finished in 0.00s",
 ])
 def test_a_line_that_does_not_say_what_failed_names_no_error(line: str) -> None:
@@ -406,7 +397,7 @@ def test_groups_count_sessions_commands_and_time_to_pass() -> None:
     )
     other, group = report["groups"]
     assert (other["repo"], group["repo"]) == ("other", "r")
-    assert (group["sessions"], group["ended_with_0"], group["failed"], group["of_them_in_parts"]) == (3, 2, 5, 1)
+    assert (group["sessions"], group["ended_with_0"], group["failed"]) == (3, 2, 5)
     assert (group["no_outcome"], group["unreadable"], group["sessions_with_missing_records"]) == (1, 1, 1)
     assert group["failure_rate"] == 0.714
     assert (group["later_zeros"], group["median_seconds_to_0"]) == (1, 30)
@@ -477,7 +468,7 @@ def test_before_and_after_follow_the_first_offer() -> None:
                replace(head, session_ref="open", holes=((1, 2),), last_at=LATER.isoformat())),
     )
     [row] = report["before_and_after"]
-    assert (row["item"], row["errors"]) == ("f", 2)
+    assert (row["item"], row["errors"]) == ("f", 1)
     assert row["before"] == {"seen": 1, "sessions": 2, "partly_read": 0, "not_read": 1}
     assert row["after"] == {"seen": 1, "sessions": 2, "partly_read": 0, "not_read": 3}
     assert (report["never_offered"], report["without_a_known_error"]) == (1, 2)
@@ -503,7 +494,7 @@ def test_a_session_counts_as_read_only_when_the_end_of_a_command_is_known() -> N
 
 
 def test_a_long_report_stays_short_and_says_what_is_left_out() -> None:
-    failures = red(*(f"error {n} {'x' * 190}" for n in range(50)))
+    failures = red(*(f"error: {n} {'x' * 190}" for n in range(50)))
     report = _report(*(_session(_script(day % 50, *[failures] * 3), f"repo-{day % 120}") for day in range(130)))
     assert report["sessions_omitted"] == 130 - len(report["sessions"]) == 130 - MAX_SESSIONS
     assert (report["groups_omitted"], report["same_failures_omitted"], len(report["same_failures"])) == (20, 110, 20)
@@ -538,11 +529,12 @@ def test_the_text_names_what_ended_with_0_and_what_that_does_not_show() -> None:
     report = _report(_session(script))
     text = "\n".join(render_sessions(report))
     assert "Commands: 2 ended with 0, 2 failed, 1 with an unknown end" in text
-    assert "Of those that ended with 0, 1 have a pipe" in text and "commands may be missing: 1" in text
+    assert "Exit code 0 does not show that every part" in text and "commands may be missing: 1" in text
     assert "  2 failures before, 60 s after the first failure, r, 2026-12-01T09:01:20.000000Z\n    pytest" in text
-    listed = {key for part in ("groups", "sessions") for item in report[part] for key in item}
-    explained = {key for key in listed if key in report["definitions"]}
-    assert explained >= {"ended_with_0", "of_them_in_parts", "failed", "no_outcome", "unreadable", "records_missing"}
+    assert set(report["definitions"]) == {
+        "session", "ended_with_0", "failed", "no_outcome", "unreadable", "records_missing", "failure_rate",
+        "same_failures", "after_an_edit", "later_zeros", "repeated_errors", "before_and_after",
+    }
     assert NOT_COMPARED in report["definitions"]["same_failures"]
     assert set(report) >= {"same_failures", "later_zeros", "before_and_after"} <= set(report["definitions"])
 
@@ -555,6 +547,14 @@ def test_a_clock_that_went_back_hides_the_time_and_not_the_command() -> None:
     report = _report(_session(script))
     assert (report["groups"][0]["later_zeros"], report["groups"][0]["median_seconds_to_0"]) == (1, None)
     assert "1 failures before, the clock went back" in "\n".join(render_sessions(report))
+
+
+def test_two_sessions_share_an_error_only_by_a_line_that_names_it() -> None:
+    summary = "1 failed, 2 deselected in 0.10s"
+    first, second = red("ValueError: name", summary), red("KeyError: price", summary)
+    origin = Origin("skill", "f", "T", "r", "day-0", _script(1).now.isoformat())
+    report = _report(_session(_script(0, first)), _session(_script(2, second)), origins=(origin,))
+    assert report["repeated_errors"] == [] and report["before_and_after"][0]["after"]["seen"] == 0
 
 
 def test_since_is_shown_as_it_was_used() -> None:

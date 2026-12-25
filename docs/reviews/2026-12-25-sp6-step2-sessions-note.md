@@ -1,7 +1,7 @@
 # SP6 bước 2: `brain report sessions`, ghi chú tự kiểm và ghi chú sửa
 
 - **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, lệnh lỗi y hệt nhiều lần liên tiếp, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
-- **Khu vực:** `session signals`: **vòng 5** (tổng khu vực: 5), đã tới mốc dừng mới (5 vòng, PR 39). Lens 7 (điều chưa biết): vòng 5. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Bản thứ tư (b14f0142) bị từ chối với 4 điểm chặn, nên lại dừng và hỏi. **Đan chọn "Thay nhãn bằng dữ kiện" ngày 2026-12-25 18:19 (+07):** bỏ `stuck` và `productive`, sửa hai lỗi đếm, sửa đặc tả 12.4, rồi agy duyệt lại. Bản đó (f505f573) bị Codex (gpt-6.3-astra) từ chối với 10 điểm. **Đan chọn "Thu hẹp rồi sửa một lượt" ngày 2026-12-25 18:49 (+07).** Hai mục "Thiết kế lại sau vòng 4" và "Thu hẹp sau vòng 5" ở cuối là bản hiện hành; các mục trước đó chỉ còn giá trị lịch sử ở chỗ nào nói về xếp loại. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
+- **Khu vực:** `session signals`: **vòng 6** (tổng khu vực: 6), quá mốc dừng 5 vòng (PR 39), mỗi lần sửa sau đó đều do chủ dự án chọn. Lens 7 (điều chưa biết): vòng 6. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Bản thứ tư (b14f0142) bị từ chối với 4 điểm chặn, nên lại dừng và hỏi. **Đan chọn "Thay nhãn bằng dữ kiện" ngày 2026-12-25 18:19 (+07):** bỏ `stuck` và `productive`, sửa hai lỗi đếm, sửa đặc tả 12.4, rồi agy duyệt lại. Bản đó (f505f573) bị Codex (gpt-6.3-astra) từ chối với 10 điểm. **Đan chọn "Thu hẹp rồi sửa một lượt" ngày 2026-12-25 18:49 (+07).** Bản 607f63cc bị từ chối với 11 điểm. **Đan chọn "Bớt tiếp rồi chốt" ngày 2026-12-25 19:08 (+07):** Codex duyệt lần cuối, điểm thấp còn lại ghi vào việc hoãn. Ba mục cuối là bản hiện hành, mục sau thay cho mục trước; các mục trước đó chỉ còn giá trị lịch sử ở chỗ nào nói về xếp loại. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
 - **Không gồm:** token và tiền (bước 3), tự sinh đề xuất (bước 5), Codex (F145).
 
 ## Đối thủ và điều được tin
@@ -205,3 +205,24 @@ Codex (gpt-6.3-astra) duyệt f505f573: REJECT, 10 điểm, cả 10 tái hiện 
 | 9 | holds: trình chạy test đổi cách in thì chuỗi bị ngắt, tức là báo ít đi |
 | 10 | fixed here: L4 |
 | 11 | fixed here: đặc tả 12.3, 12.4, hướng dẫn, F146, F155 |
+
+## Bớt tiếp sau vòng 6
+
+Codex (gpt-6.3-astra) duyệt 607f63cc: REJECT, 11 điểm, cả 11 tái hiện được. Sửa bằng cách bớt đi; không thêm cơ chế nào.
+
+| Điểm | Bất biến bị vi phạm | Nơi khác cùng bất biến đã kiểm | Lens |
+|---|---|---|---|
+| R1. URL và `/opt/tmp` bị coi là thư mục tạm | Chỉ bỏ qua đúng những gì danh sách nêu | Phải là đầu đường dẫn: `/tmp`, `/private/tmp`, `/var/folders`, `X:\...\Temp`. Danh sách nay nêu đúng các đường dẫn đó. Ổ Windows có thư mục `Temp`: F156 | 10: fixed here |
+| R2. Chữ thay thế trùng chữ có sẵn | Chữ do báo cáo thay vào phân biệt được với chữ có sẵn | Mọi chỗ thay dùng ký tự NUL; kết quả tự có NUL thì không được coi là giống kết quả nào. Dòng lỗi không còn bị thay gì ngoài màu | 10: fixed here |
+| R3. Dòng tổng kết bị coi là lỗi chung | Hai phiên chỉ có chung lỗi khi dòng đó nêu lỗi | `deselected`, `xfailed`, `rerun`, tên test hỏng, `raise X`, tên lỗi không có nội dung: đều bị bỏ. Dùng cho lỗi lặp, trước và sau. Câu chữ nói rõ nguyên nhân có thể khác | 7: fixed here |
+| R4, R8. Nói sai về cấu trúc lệnh, đặc tả và mã khác nhau | Thấy một ký tự không chứng minh ý nghĩa của nó | Bỏ hẳn số đó và mọi mã đọc cú pháp shell. Một câu chung nói mã 0 không chứng minh mọi phần đều chạy được | 7, 11: fixed here |
+| R5. Định nghĩa thiếu lý do | Định nghĩa nêu mọi lý do được đếm | Công cụ, lệnh, thư mục, mã lời gọi | 11: fixed here |
+| R6. Phép so không nói phần bỏ qua | Mỗi phép so nói rõ nó bỏ qua gì | Kết quả lệnh: in danh sách. Dòng lỗi: so nguyên văn, chỉ bỏ màu, định nghĩa có nói | 11: fixed here |
+| R7. Bỏ một định nghĩa mà test vẫn đạt | Test của một luật phải hỏng khi luật bị bỏ | Test nêu đủ 12 định nghĩa | 10: fixed here |
+| R9. Lệnh bị cắt không có dấu | Phần bị cắt phải nhận ra được | Lệnh kết thúc bằng `...`; dòng lỗi đã có `...` và mã | 10: fixed here |
+| R10. Phiên bắt đầu đúng mốc | Câu chữ khớp phép so | "Từ lần đầu trở đi" ở định nghĩa và đặc tả | 11: fixed here |
+| R11. Nói chắc điều chưa kiểm về Codex | Điều chưa biết ghi là chưa biết | Câu trong báo cáo khớp F145 | 7, 11: fixed here |
+
+Lens 1, 2, 3, 5, 6, 8, 9: holds, như bảng vòng 5; vòng này chỉ bớt mã đọc lệnh, thu hẹp hai biểu thức và đổi câu chữ.
+
+Kết quả của 607f63cc trên Windows: 265/265 bài kiểm tra đạt; lời gọi dài nhất trên luồng chủ 203 đến 241 ms (383 đến 402 ms với kết quả một ký tự mỗi dòng); kho thật có 71 lệnh ở cả báo cáo lẫn cách đếm độc lập (57 so với 59 lệnh kết thúc bằng 0, khác nhau vì F154).

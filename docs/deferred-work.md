@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 128 | 4 |
+| F. Sản phẩm và quyết định còn mở | 129 | 4 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **164** | **25** |
+| **Tổng** | **165** | **25** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -264,7 +264,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F144 | Thấp | `brain report sessions` chỉ nêu dữ kiện, chưa kết luận phiên nào chạy vòng quanh một lỗi (chủ dự án bỏ nhãn `stuck` và `productive` ngày 2026-12-25). Nó không thấy: phiên luân phiên giữa hai lỗi, lỗi giống nhau nhưng kết quả in ra khác ở thời lượng, UUID hay thứ tự test, file đổi bằng lệnh shell (Claude Code có gửi `bashEditDiff`), và lỗi được sửa rồi kiểm bằng lệnh khác. | Khi có đủ phiên thật để đo, và chủ dự án muốn có nhãn | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F145 | Vừa | Không đếm được lệnh trong phiên của Codex: hook không ghi `call_ref` cho Codex, và chưa xác minh được kết quả lệnh Codex gửi có cho biết mã thoát không. Báo cáo ghi là không có dữ liệu. | SP7, khi khảo sát khả năng quan sát của từng công cụ | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F146 | Vừa | Lệnh bị bộ lọc riêng tư che một phần không ghép được với lần chạy khác, nên không vào phần lệnh lỗi nhiều lần liên tiếp hay phần lệnh lỗi rồi kết thúc bằng 0. Trên máy thật là 8 trong 13 lệnh. Kết quả bị che cũng không so được với kết quả khác. Cách sửa có thể là để hook ghi thêm mã băm của lệnh gốc, nhưng mã băm của một lệnh ngắn có thể bị dò ngược, nên cần chủ dự án quyết định. | Khi báo cáo bỏ sót quá nhiều vì lý do này | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
-| [ ] | F147 | Thấp | Phiên của Claude Code nối dài qua hai luồng thu (ví dụ sau khi cài lại hook) hiện thành hai phiên. Dòng lỗi giữ đường dẫn file, nên cùng một lỗi ở hai thư mục khác nhau là hai dòng. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F147 | Thấp | Phiên của Claude Code nối dài qua hai luồng thu (ví dụ sau khi cài lại hook) hiện thành hai phiên. Dòng lỗi được so nguyên văn, nên cùng một lỗi ở thư mục hay số dòng khác là hai dòng. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F148 | Thấp | Lời gọi lấy danh sách phiên của `brain report sessions` đọc mọi thông báo còn giữ, không có trần thời gian. Đo trên Windows: 180.000 thông báo mất 0,52 giây trên luồng chủ; hạn chờ của agent là 1,5 giây. | Khi kho có trên 200.000 thông báo | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F149 | Thấp | Một giờ hỏng ở mép của lịch trong bảng skill (năm 1 hay 9999 kèm múi giờ) làm `brain report` và `brain report sessions` lỗi `OverflowError` thay vì `integrity_failure`, vì hai lệnh dùng chung phần đọc trạng thái skill. Giờ thiếu múi giờ ở đó vẫn được nhận. Các giờ khác trong `brain report sessions` đã có lỗi có mã. Chỉ xảy ra khi kho hỏng. Khu vực `brain report` đã tới mốc dừng. | Khi sửa phần này vì lý do khác, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [~] | F150 | Vừa | Claude Code ở chế độ auto từ chối `submit_episode`, vì hook của ta đổi `session_id` của lời gọi sau khi chế độ auto đã duyệt. Các lời gọi khác trong cùng câu trả lời cũng bị từ chối. Đã gặp ở hai lần chạy thật. Chủ dự án chọn ngày 2026-12-25: hook báo mã phiên cho Claude từ `prepare_task`, không đổi quyền. | PR riêng ngay sau bước 2 của SP6 | [ghi chú SP5](reviews/2026-12-24-sp5-f33-session-link-note.md) |
@@ -273,6 +273,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F153 | Thấp | Nếu kết quả của một lệnh được đánh số trước thông báo bắt đầu của nó, `brain report sessions` đếm lệnh đó hai lần (một theo kết quả, một "không rõ") và ghi phiên là thiếu dữ liệu. Chỉ dựng được bằng dữ liệu giả, kho thật không có ca nào. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F154 | Thấp | Lệnh in kết quả rất dài có thêm `persistedOutputPath` và `persistedOutputSize`. Phần đọc mã thoát (dùng chung với bài học) không nhận dạng này, nên lệnh vào "không rõ kết quả" thay vì kết thúc bằng 0. Kho thật: 2 trong 71 lệnh. | Khi sửa phần đọc mã thoát của bài học, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F155 | Thấp | `brain report sessions` chỉ so số thông báo của một phiên giữa lúc lập danh sách và lúc đọc. Nếu trong lúc đó kho bị thay bằng bản khác có cùng số thông báo, nó không nhận ra. Chỉ dựng được bằng cách thay câu trả lời, chưa thấy khôi phục kho thật gây ra. Chạy lại lệnh là đúng. | Khi gặp thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F156 | Thấp | Tìm lỗi lặp giữa các phiên chỉ thấy dòng dạng `TênError: ...` hay `error: ...`. Trình chạy test chỉ in tên test hỏng (như Go, jest) thì không có dòng nào để so. Một thư mục tên `Temp` trên ổ Windows luôn được coi là thư mục tạm khi so hai kết quả. | Khi có phiên thật bị bỏ sót | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

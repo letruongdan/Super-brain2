@@ -163,7 +163,7 @@ brain report --profile <operator_profile> --json
 
 Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặc một thời điểm có múi giờ. Mọi số chỉ là tương quan. "Declared" là lời agent tự khai, không phải bằng chứng đã dùng.
 
-Xem lệnh nào lỗi y hệt nhiều lần liên tiếp, và lỗi nào quay lại ở phiên khác (hiện chỉ có dữ liệu của Claude Code):
+Xem lệnh nào lỗi y hệt nhiều lần liên tiếp, và dòng lỗi nào được in lại ở phiên khác (hiện chỉ có dữ liệu của Claude Code):
 
 ```powershell
 brain report sessions --profile <operator_profile>
