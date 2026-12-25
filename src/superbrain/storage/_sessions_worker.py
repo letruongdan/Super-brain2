@@ -14,6 +14,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import require_aware_utc
 from superbrain.ports._continuity_checkpoint import extract_long_running_checkpoint
 from superbrain.ports.capture import CaptureEventRecord
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.continuity import (
     ContinuityCommitOutcome,
     ContinuityEventRow,
@@ -283,9 +284,10 @@ class SessionWorkerMixin:
     ) -> str | None:
         """Inside the capture commit: advance the event's session and link it to the task bound to that session.
 
-        Returns the linked task ID, or ``None`` when the event has no bound session or the session has no task.
+        Returns the linked task ID, or ``None`` when the event has no bound session or the session has no task. The
+        numbers of a model request are no work, so they are linked to nothing.
         """
-        if event.session_ref is None:
+        if event.session_ref is None or event.kind == MODEL_REQUEST_KIND:
             return None
         srow = db.execute(
             f"SELECT {SESSION_SELECT_COLS} FROM sessions WHERE session_ref = ? AND repo_id = ? AND checkout_id = ?",

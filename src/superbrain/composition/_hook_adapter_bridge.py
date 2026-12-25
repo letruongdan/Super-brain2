@@ -21,6 +21,7 @@ from superbrain.adapters.harness._common import (
     strip_forbidden_client_keys,
     verify_checkout_containment,
 )
+from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_producer_stream, hook_session_ref, hook_stream_name
@@ -186,6 +187,15 @@ def _without_session(value: JsonValue, raw_session_id: str) -> JsonValue:
     return value
 
 
+def _hidden_as_unknown(facts: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """The privacy filter hides some long model names; the stored fact then says ``unknown``, not a mask."""
+    from superbrain.application.privacy import PrivacyFilter
+
+    kept = PrivacyFilter().apply(facts, FilterPolicy(manual_submission=True)).value
+    assert isinstance(kept, Mapping)
+    return {key: value if kept.get(key) == value else "unknown" for key, value in facts.items()}
+
+
 def _strip_recursive(value: object) -> object:
     cleaned = strip_forbidden_client_keys(value)
     if isinstance(cleaned, dict):
@@ -291,6 +301,13 @@ def prepare_native_hook(
     if raw_hid not in ("claude-code", "codex"):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     harness_id = str(raw_hid)
+    facts: dict[str, JsonValue] = {}
+    if harness_id == "codex":
+        from superbrain.adapters.harness.codex import MODEL_REQUEST_EVENT, reduce_model_request
+
+        if _resolve_event_name(parsed) == MODEL_REQUEST_EVENT:
+            parsed, facts = reduce_model_request(parsed)
+            facts = _hidden_as_unknown(facts)
 
     repo_id = "unknown"
     checkout_id = "unknown"
@@ -393,7 +410,6 @@ def prepare_native_hook(
     answer = None
     if eff_raw_sid is not None:
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
-    facts: dict[str, JsonValue] = {}
     if harness_id == "claude-code" and eff_raw_sid is not None:
         facts = _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
 

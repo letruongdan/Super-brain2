@@ -12,6 +12,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.faults import crashpoint
 from superbrain.core.ids import new_id
 from superbrain.core.kernel import require_aware_utc
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.continuity import (
     ContinuityStorePort,
     ExposureEvidence,
@@ -419,7 +420,12 @@ def bind_capture_batch_sessions(
     for ev in staged_events:
         rec = getattr(ev, "record", None)
         sref = getattr(rec, "session_ref", None)
-        if sref is not None:
+        if (
+            sref is not None
+            # a model request makes no session known, but one that is known must still be the caller's own
+            and (rec.kind != MODEL_REQUEST_KIND  # type: ignore[union-attr]
+                 or policy.lookup_session_binding(sref) is not None)
+        ):
             sessions.bind_existing_session_ref(
                 session_ref=sref,
                 principal_id=principal_id,

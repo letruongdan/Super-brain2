@@ -300,8 +300,8 @@ def _checkout_capture_paths(
 
 # Host hook events the capture adapters map (tool use and tool result); one matcher group per event, all tools.
 MANAGED_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse")
-# Claude Code reports a failed tool call on its own event; Codex reports it on PostToolUse and has no such event
-_EXTRA_HOOK_EVENTS: dict[str, tuple[str, ...]] = {"claude-code": ("PostToolUseFailure",)}
+# Claude Code reports a failed tool call on its own event, Codex on PostToolUse; only Codex reports model requests
+_EXTRA_HOOK_EVENTS = {"claude-code": ("PostToolUseFailure",), "codex": ("PostModelRequest",)}
 _HOOK_TIMEOUT_S = 10  # seconds: the hook stops itself at its 2 s hard cap; this only bounds interpreter start-up
 
 

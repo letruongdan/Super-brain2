@@ -11,6 +11,7 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.session_report import Origin, SessionHead, SessionOverview, SessionPart, T
@@ -33,12 +34,13 @@ NEAR = timedelta(minutes=30)
 
 _START = "0001-01-01T00:00:00.000000Z"
 _AT = canonical_time_sql("recorded_at")
+_WORK = f"kind != '{MODEL_REQUEST_KIND}'"
 # Only the hook of Claude Code adds a ``call_ref``, and only to a shell command or a file edit in a known session.
 _USABLE = "instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0"
 _HEADS = (
     f"SELECT repo_id, harness_id, producer_stream, session_ref, MIN({_AT}), MAX({_AT}), SUM({_USABLE}),"
     f" MAX(sequence), SUM({_AT} >= ?)"
-    " FROM capture_events WHERE repo_id IN (SELECT value FROM json_each(?))"
+    f" FROM capture_events WHERE {_WORK} AND repo_id IN (SELECT value FROM json_each(?))"
     " GROUP BY repo_id, harness_id, producer_stream, session_ref"
     f" HAVING MAX({_AT}) >= ? ORDER BY MAX({_AT}) DESC, session_ref"
 )
@@ -51,8 +53,9 @@ _PART = (
 _GAPS = (
     "SELECT sequence, sequence + estimated_count - 1 FROM capture_gaps WHERE producer_stream = ? ORDER BY sequence"
 )
-_BEFORE = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence < ? ORDER BY sequence DESC LIMIT 1"
-_AFTER = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence > ? ORDER BY sequence LIMIT 1"
+_BESIDE = f"SELECT {_AT} FROM capture_events WHERE {_WORK} AND producer_stream = ?"
+_BEFORE = f"{_BESIDE} AND sequence < ? ORDER BY sequence DESC LIMIT 1"
+_AFTER = f"{_BESIDE} AND sequence > ? ORDER BY sequence LIMIT 1"
 _SKILLS = """
 SELECT r.family_id, o.repo_id, e.session_ref,
        (SELECT MIN(d.delivered_at) FROM skill_deliveries AS d JOIN skill_delivery_items AS i

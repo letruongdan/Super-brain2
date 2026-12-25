@@ -1,6 +1,6 @@
 # SP6 bước 3: chi phí và token mỗi phiên
 
-Ngày 2026-12-25. Trạng thái: **Đan đã chọn phương án B ngày 2026-12-25, làm PR 1 (Codex và lệnh báo cáo) trước; chưa có mã; PR 2 (Claude Code) chưa duyệt**. Đọc mã ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
+Ngày 2026-12-25. Trạng thái: **Đan đã chọn phương án B ngày 2026-12-25, làm PR 1 (Codex và lệnh báo cáo) trước; phần thu số của Codex đã có mã, `brain report cost` chưa có; PR 2 (Claude Code) chưa duyệt**. Đọc mã ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
 
 **Tóm tắt.** Codex gửi số token qua một sự kiện hook mới. Claude Code gửi qua OpenTelemetry tới một cổng nhỏ trong `serve`. Cả hai ghi vào bảng `capture_events` đang có, nên không đổi schema. Lệnh mới `brain report cost` đọc ra. Làm hai phần: Codex và báo cáo trước, bộ nhận sau.
 
@@ -65,7 +65,7 @@ Mỗi bản ghi có một `usage_ref`. Báo cáo gộp các bản ghi cùng `usa
 
 - Codex đi đường hook sẵn có. Claude Code dùng một luồng riêng cho mỗi checkout; daemon tự đánh số tiếp theo trên luồng chủ.
 - **Không dùng bảng tính phí.** `accounting_invocations` được cộng vào trần tiền (`storage/_policy_accounting.py:186-206`). `skill_review_invocations` trừ vào quota rà soát [K]. Cả hai không có cột token (`storage/_kernel_schema_v4.py:137-147`, `storage/_policy_skill_review_schema.py:197-214`).
-- **Ba chỗ phải bỏ qua `model_request`**, nếu không hành vi cũ sẽ đổi: gắn thông báo với việc (`storage/_sessions_worker.py:275-309`, tránh làm F59 nặng hơn); danh sách phiên của `brain report sessions` (`storage/session_report.py:38-44`, nếu không sẽ có phiên thừa); số đếm thu thập của `brain report` (`storage/usage_report.py:284-288`). Tổng số thông báo trong kiểm tra sức khoẻ (`storage/capture_events.py:577`) cũng tăng, nhưng không quyết định gì.
+- **Bốn chỗ phải bỏ qua `model_request`**, nếu không hành vi cũ sẽ đổi: gắn thông báo với việc (`storage/_sessions_worker.py:275-309`, tránh làm F59 nặng hơn); danh sách phiên của `brain report sessions` (`storage/session_report.py:38-44`, nếu không sẽ có phiên thừa); số đếm thu thập của `brain report` (`storage/usage_report.py:284-288`); và việc gắn phiên mới (`storage/sessions.py`, `bind_capture_batch_sessions`, thấy khi viết mã: nếu không, phiên không dùng công cụ sẽ thành phiên đang chạy và làm sổ bàn giao báo `other_session_active`). Phiên đã gắn vẫn được kiểm chủ như cũ. Tổng số thông báo trong kiểm tra sức khoẻ (`storage/capture_events.py:577`) cũng tăng, nhưng không quyết định gì.
 - **Hai hệ quả cho `brain report sessions`.** Phiên chỉ còn `model_request` trong 30 phút được coi là đã kết thúc, như trước khi có loại này. Nhưng khoảng trống thu thập không cho biết loại thông báo bị mất, nên mất một `model_request` cũng làm phiên bị ghi là thiếu dữ liệu.
 - **Khôi phục kho** đưa bảng về bản cũ, nên số có thể mất. Báo cáo nói điều này khi `restore_epoch` lớn hơn 0. Bản brain cũ không bị chặn mở kho vì schema không đổi; nó chỉ đếm thừa các dòng này.
 
@@ -141,7 +141,7 @@ Còn lại cho PR 1: F13 trong `docs/deferred-work.md` đang hoãn mở rộng t
 | 1 Chết giữa hai bước | Holds: một dòng ghi trong một giao dịch. Vùng chờ RAM mất khi tắt, đã nói ở mục 2. |
 | 2 Khôi phục | Fixed here: số quay lui cùng kho, báo cáo nói ra. Không giữ quyền hay hạn mức nào. |
 | 3 Bản cũ | Holds: không đổi schema. Bản cũ đếm thừa. |
-| 4 Mọi đường tới | Fixed here: ba nơi đọc phải bỏ qua loại mới; cả ba loại luồng của Codex đều được nhận. `storage/_lesson_work.py:29` đã lọc theo loại. |
+| 4 Mọi đường tới | Fixed here: bốn chỗ phải bỏ qua loại mới; cả ba loại luồng của Codex đều được nhận. `storage/_lesson_work.py:29` đã lọc theo loại. |
 | 5 Đồng thời | Fixed here: luồng HTTP chỉ làm sạch; luồng chủ ghi; có hạn giờ khi tắt. |
 | 6 Quyền | Fixed here: repo lấy từ gắn phiên của daemon, không từ gói tin. |
 | 7 Giới hạn, không biết | Fixed here: quá mức thì đếm; `unknown` không thành 0; phép trừ không ra số âm. |
