@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +41,7 @@ from tests.integration.test_lesson_store import Rig, _rig
 from tests.support.inc2_cli import write_client_profile_file
 
 SUBMIT = "mcp__super-brain__submit_episode"
+PREPARE = "mcp__super-brain__prepare_task"
 RAW = "0b9e6c1e-7f0a-4a52-9d57-2f6a3f1f7c11"
 OTHER = "5d1c2b3a-0f0e-4d4c-8b8a-998877665544"
 
@@ -339,11 +341,41 @@ def test_the_hook_changes_only_the_session_id_and_grants_nothing(trusted_tmp: Pa
         assert RAW.encode() not in b"".join(p.read_bytes() for p in host.outbox.rglob("*") if p.is_file())
 
 
+def test_the_agent_is_told_the_id_and_a_call_that_carries_it_is_left_alone(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp) as rig:
+        host, sent = Session(rig, trusted_tmp), {}
+        call = rig.call
+
+        def seen(tool: str, args: dict[str, JsonValue], **more: Any) -> dict[str, Any]:
+            """Both tools get what they accept: the hook sees the arguments the brain takes."""
+            sent[tool] = host.hook("PreToolUse", f"mcp__super-brain__{tool}", args)
+            return call(tool, args, **more)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rig, "call", seen)
+            task = rig.task("one")
+            assert host.answers[0].isascii() and RAW.encode() not in host.answers[0]
+            answer = sent["prepare_task"]
+            told = re.findall(r'"(hook-session\.[0-9a-f]{64})"', answer["hookSpecificOutput"].pop("additionalContext"))
+            assert answer == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}} and len(told) == 1
+            assert rig.submit(task, "one", session=told[0]).get("ok") is True
+            assert host.answers == []  # not even an empty object
+        host.work()
+        assert host.deliver() == [task]
+        # the id of another session is not this one's
+        other = host.hook("PreToolUse", SUBMIT, {"session_id": told[0]}, OTHER)["hookSpecificOutput"]["updatedInput"]
+        assert other["session_id"] != told[0]
+
+
 @pytest.mark.parametrize(
     ("harness", "event", "tool", "tool_input", "raw"),
     [
         ("claude-code", "PostToolUse", SUBMIT, {}, RAW),
-        ("claude-code", "PreToolUse", "mcp__super-brain__prepare_task", {}, RAW),
+        ("claude-code", "PostToolUse", PREPARE, {}, RAW),
+        ("claude-code", "PreToolUse", PREPARE, {}, None),
+        ("claude-code", "PreToolUse", PREPARE, "text", RAW),
+        ("codex", "PreToolUse", PREPARE, {}, RAW),
+        ("claude-code", "PreToolUse", "mcp__super-brain__get_artifact", {}, RAW),
         ("claude-code", "PreToolUse", "mcp__other__submit_episode", {}, RAW),
         ("claude-code", "PreToolUse", "Bash", {"command": "ls"}, RAW),
         ("claude-code", "PreToolUse", SUBMIT, "text", RAW),
