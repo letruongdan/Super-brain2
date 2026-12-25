@@ -12,6 +12,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.session_report import READABLE_TOOL, JudgedSession, build_session_report, has_ended
 from superbrain.domain.session_signals import Step, StepKind, read_session, read_step
+from superbrain.domain.usage_report import skills_in_use
 from superbrain.ports.session_report import Origin, SessionFactsPort, SessionHead, SessionOverview
 
 SESSIONS_PATH = "/v2/operator/report/sessions"
@@ -26,12 +27,17 @@ Ask = Callable[[str, dict[str, JsonValue]], Mapping[str, Any]]
 
 def overview_reply(facts: SessionFactsPort, owner_id: str, now: datetime, since: datetime | None) -> dict[str, Any]:
     found = facts.list_sessions(owner_id, since)
-    origins = sorted(found.origins, key=lambda item: item.offered_at or "", reverse=True)
+    titles = skills_in_use(found.skills)
+    in_use = [
+        replace(item, title=titles[item.item][:200]) if item.kind == "skill" else item
+        for item in found.origins if item.kind != "skill" or item.item in titles
+    ]
+    origins = sorted(in_use, key=lambda item: item.offered_at or "", reverse=True)
     return {
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "sessions": [asdict(item) for item in found.sessions], "older_sessions": found.older_sessions,
         "without_session": found.without_session,
-        "origins": [asdict(replace(item, title=item.title[:200])) for item in origins[:MAX_ORIGINS]],
+        "origins": [asdict(item) for item in origins[:MAX_ORIGINS]],
         "origins_omitted": max(0, len(origins) - MAX_ORIGINS),
         "repos": {key: list(names[:5]) for key, names in (found.repos or {}).items()},
         "repos_not_captured": found.repos_not_captured,
@@ -40,7 +46,7 @@ def overview_reply(facts: SessionFactsPort, owner_id: str, now: datetime, since:
 
 def part_reply(facts: SessionFactsPort, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, Any]:
     stream, session_ref, after = (body.get(name) for name in ("stream", "session_ref", "after"))
-    if set(body) != {"stream", "session_ref", "after"} or type(after) is not int or after < 0 or not (
+    if set(body) != {"stream", "session_ref", "after"} or type(after) is not int or not 0 <= after < 2**63 or not (
         isinstance(stream, str) and isinstance(session_ref, str)
     ):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")

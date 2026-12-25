@@ -374,6 +374,7 @@ def test_since_takes_whole_sessions(trusted_tmp: Path) -> None:
 
 @pytest.mark.parametrize("body", [
     {}, {"stream": "s", "session_ref": "r", "after": -1}, {"stream": "s", "session_ref": "r", "after": True},
+    {"stream": "s", "session_ref": "r", "after": 2**63},
     {"stream": 1, "session_ref": "r", "after": 0}, {"stream": "s", "session_ref": "r", "after": 0, "more": 1},
 ])
 def test_a_wrong_question_is_refused(trusted_tmp: Path, body: dict[str, Any]) -> None:
@@ -411,8 +412,10 @@ def test_a_damaged_record_is_named_as_such(trusted_tmp: Path, damage: bytes) -> 
             _ask(bureau)
 
 
-@pytest.mark.parametrize("damage", ["not a time", "2026-13-45T10:00:00.000000Z", "x"])
-@pytest.mark.parametrize("where", ["sequence = 1", "sequence = 3", "sequence > 0"])
+@pytest.mark.parametrize("damage", [
+    "not a time", "2026-13-45T10:00:00.000000Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z",
+])
+@pytest.mark.parametrize("where", ["sequence = 1", "sequence > 0"])
 def test_a_damaged_time_is_named_as_such(trusted_tmp: Path, damage: str, where: str) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         _loop(host, "first", 2)
@@ -436,6 +439,52 @@ def test_a_damaged_time_in_the_middle_is_found_when_it_is_read(trusted_tmp: Path
             _ask(bureau)
 
 
+def test_a_damaged_time_beside_a_gap_or_of_an_offer_is_named_as_such(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _written(bureau, host)
+        bureau.prepare("Hash the JSON body before it is stored")
+        host.deliver()
+        for damage in ("x", "0001-01-01T00:00:00+05:00"):
+            _change(bureau, "UPDATE skill_deliveries SET delivered_at = ?", damage)
+            with refused(ErrorCode.INTEGRITY_FAILURE):
+                _call(bureau, SESSIONS_PATH, {})
+        _change(bureau, "UPDATE skill_deliveries SET delivered_at = '2026-12-23T10:00:00Z'")
+        _loop(host, "first")
+        host.deliver()
+        _change(
+            bureau, "UPDATE capture_events SET recorded_at = substr(recorded_at, 1, 19) || '.xZ' WHERE sequence = 5"
+        )
+        assert _call(bureau, SESSIONS_PATH, {})["sessions"]
+        _gap(bureau, 6)
+        with refused(ErrorCode.INTEGRITY_FAILURE):
+            _call(bureau, SESSIONS_PATH, {})
+
+
+def _copy(bureau: Bureau, table: str, **changed: str) -> None:
+    columns = [row[1] for row in bureau.rows(f"PRAGMA table_info({table})")]
+    values = ", ".join(f"'{changed[name]}'" if name in changed else name for name in columns)
+    _change(bureau, f"INSERT INTO {table} ({', '.join(columns)}) SELECT {values} FROM {table}")
+
+
+def test_a_skill_that_was_submitted_twice_is_followed_once(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _written(bureau, host)
+        used = "SELECT episode_id FROM skill_submission_outcomes"
+        _change(bureau, f"DELETE FROM episodes WHERE episode_id NOT IN ({used})")
+        _copy(bureau, "episodes", episode_id="again")
+        _copy(bureau, "skill_submission_outcomes", episode_id="again")
+        assert [item["kind"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]] == ["skill"]
+
+
+def test_a_skill_has_the_name_that_the_other_report_gives_it(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _written(bureau, host)
+        _copy(bureau, "skill_revisions", skill_id="another", title="Another title", variant_key="v2", digest="x")
+        [skill] = [item for item in _call(bureau, SESSIONS_PATH, {})["origins"] if item["kind"] == "skill"]
+        report: Any = _call(bureau, "/v2/operator/report", {})
+        assert skill["title"] == report["skills"]["items"][0]["title"] == DRAFT["title"]
+
+
 def test_the_latest_offers_are_kept_when_there_are_too_many(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -444,6 +493,8 @@ def test_the_latest_offers_are_kept_when_there_are_too_many(
         bureau.prepare("Hash the JSON body before it is stored")
         lesson, _ = _written(bureau, host)
         bureau.decide(f"lesson.confirm.{lesson}")
+        found = [item["item"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]]
+        assert len(found) == len(set(found)) > 1
         monkeypatch.setattr(collecting, "MAX_ORIGINS", 1)
         reply = _call(bureau, SESSIONS_PATH, {})
         assert (reply["origins"][0]["offered_at"] is not None, reply["origins_omitted"] > 0) == (True, True)

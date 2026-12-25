@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Protocol
 
 from superbrain.ports.lesson_store import CapturedCall
+from superbrain.ports.usage_report import SkillVersion
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,7 @@ class Origin:
     """``skill`` or ``lesson``."""
     item: str
     title: str
-    """Empty for a lesson."""
+    """Empty for a lesson, and for a skill until it is looked up in ``SessionOverview.skills``."""
     repo_id: str
     session_ref: str
     offered_at: str | None
@@ -54,6 +55,8 @@ class SessionOverview:
     without_session: int = 0
     """Notifications that name no session."""
     origins: tuple[Origin, ...] = ()
+    """Of every skill, also one no longer in use, and of the lessons in use."""
+    skills: tuple[SkillVersion, ...] = ()
     repos: Mapping[str, tuple[str, ...]] | None = None
     repos_not_captured: int = 0
 

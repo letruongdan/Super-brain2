@@ -64,6 +64,8 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     yield "Sessions that met an error of the session a skill or lesson was written in"
     for item in data["before_and_after"]:
         yield f"  {item['kind']} {item['title'] or item['item']}, first offered {item['first_offered']}"
+        if not item["all_errors_known"]:
+            yield "    not all errors of that session are known, so nothing counts as not met"
         for side in ("before", "after"):
             found = item[side]
             yield f"    {side}: met {found['met']}, not met {found['not_met']}, not known {found['not_known']}"

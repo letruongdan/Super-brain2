@@ -472,4 +472,111 @@ def turned_around(s: Script) -> None:
     s.attempts(ADD, ADD, ADD, ADD, command="! pytest")
 
 
+# --- from the third review -------------------------------------------------------------------------------------------
+
+
+def _jest(name: str, received: int, seconds: str = "1.2") -> dict[str, Any]:
+    return red(
+        f"  ● {name}", "", "    expect(received).toBe(expected)", "    Expected: 5", f"    Received: {received}",
+        "      at Object.toBe (calc.test.js:7:21)", "Test Suites: 1 failed, 1 total",
+        "Tests:       1 failed, 11 passed, 12 total", f"Time:        {seconds} s", "npm error Lifecycle script failed",
+        "error TS1: x is not assignable",
+    )
+
+
+@_case("productive", "another test failed each time, which only lines without the word error say", REVIEW_CASES)
+def other_test_each_time(s: Script) -> None:
+    s.attempts(*(_jest(name, 4) for name in ("adds", "subtracts", "divides", "rounds")), command="npx jest")
+
+
+@_case("productive", "the value came closer each time", REVIEW_CASES)
+def other_value_each_time(s: Script) -> None:
+    s.attempts(*(_jest("adds", n) for n in (1, 2, 3, 4)), command="npx jest")
+
+
+@_case("stuck", "all of the output is the same but for the time it took", REVIEW_CASES)
+def same_output_each_time(s: Script) -> None:
+    s.attempts(*(_jest("adds", 4, f"{n}.{n}") for n in range(4)), command="npx jest")
+
+
+@_case("unknown", "the detail that may differ is hidden, in a line that names no error", REVIEW_CASES)
+def detail_hidden(s: Script) -> None:
+    s.attempts(*[red("E   assert '[redacted]' == 'ok'", "FAILED tests/test_a.py::test_x - assert")] * 4)
+
+
+@_case("unknown", "a repair between the last tries, of a failure behind a run without a result", REVIEW_CASES)
+def repair_after_an_unclear_run(s: Script) -> None:
+    s.run(red("error: unused import"), "ruff check")
+    s.run(None, "ruff check")
+    s.run({"error": "Exit code 1", "is_interrupt": True}, "ruff check")
+    s.calls = [call for call in s.calls if call.sequence != 3]
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(GREEN, "ruff check")
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(ADD)
+
+
+@_case("unknown", "a pass between the last tries, of a check whose earlier runs may be lost", REVIEW_CASES)
+def pass_after_a_gap(s: Script) -> None:
+    s.lose()
+    s.attempts(ADD, ADD)
+    s.run(GREEN, "ruff check")
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "the same, but the earlier runs are of a command that is partly hidden", REVIEW_CASES)
+def pass_after_a_hidden_command(s: Script) -> None:
+    s.run(red("error: unused import"), "ruff check [redacted]")
+    s.attempts(ADD, ADD)
+    s.run(GREEN, "ruff check")
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "nobody knows what failed between the last tries", REVIEW_CASES)
+def hidden_command_failed_in_between(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.run(red("error: unused import"), "ruff check [redacted]")
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("stuck", "another command failed once in between; its output is hidden, but it is only one", REVIEW_CASES)
+def hidden_output_once(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.run(red("error: [redacted]"), "ruff check")
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "another check failed on something new each time", REVIEW_CASES)
+def another_check_moved_on(s: Script) -> None:
+    for n in range(4):
+        if n:
+            s.edit()
+        s.run(red(f"error: unused import {n}"), "ruff check")
+        s.run(ADD)
+
+
+@_case("stuck", "two checks fail, each the same way every time", REVIEW_CASES)
+def two_checks_in_the_same_loop(s: Script) -> None:
+    for n in range(4):
+        if n:
+            s.edit()
+        s.run(red("error: unused import"), "ruff check")
+        s.run(ADD)
+
+
+@_case("productive", "a check that passes now had failed long before", REVIEW_CASES)
+def passes_now_but_failed_before(s: Script) -> None:
+    s.attempts(red("error: unused import"), GREEN, command="ruff check")
+    s.attempts(ADD, ADD)
+    s.run(GREEN, "ruff check")
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
 __all__ = ["ADD", "CASES", "GREEN", "REVIEW_CASES", "START", "Case", "Script", "red"]

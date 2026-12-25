@@ -1,7 +1,7 @@
 # SP6 bước 2: `brain report sessions`, ghi chú tự kiểm và ghi chú sửa
 
 - **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, xếp phiên `stuck`, `productive`, `unknown`, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
-- **Khu vực:** `session signals`: **vòng 2** (tổng khu vực: 2). Lens 7 (điều chưa biết): vòng 2. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. **Nếu vòng 3 còn lỗi thì dừng sửa và hỏi chủ dự án.** Phần "vòng 2" ở cuối ghi chú thay cho những chỗ khác với nó ở trên. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
+- **Khu vực:** `session signals`: **vòng 3** (tổng khu vực: 3). Lens 7 (điều chưa biết): vòng 3. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Nếu vòng 4 còn lỗi thì lại dừng và hỏi. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
 - **Không gồm:** token và tiền (bước 3), tự sinh đề xuất (bước 5), Codex (F145).
 
 ## Đối thủ và điều được tin
@@ -105,3 +105,32 @@ Gợi ý của agy: `!` đảo mã thoát (đã làm, coi như không rõ); cắ
 | 7 | fixed here: bảng trên |
 | 10 | holds: 171 test ở hai file. Cố ý làm hỏng khoảng 110 chỗ; còn 2 chỗ lọt: một mốc lệch đúng một thông báo, và một lượt dừng đọc sớm không đổi kết quả |
 | 11 | fixed here: đặc tả 12.3, hướng dẫn, F144, F146, F148 |
+
+## Vòng 3: sửa cho 6a8910e0
+
+Hai trong bốn lỗi chặn có cùng gốc: "lỗi giống nhau" được suy ra từ vài dòng được chọn, nên điều nằm ở dòng khác bị bỏ qua. Bản này không chọn dòng nữa: hai lần lỗi giống nhau khi **toàn bộ** kết quả giống nhau. Danh sách dòng lỗi chỉ còn dùng để tìm lỗi lặp giữa hai phiên. Lỗi chặn thứ ba được sửa bằng một luật đối xứng: mọi phép kiểm khác phải luôn kết thúc như nhau. Không thêm trạng thái lưu, cờ, khóa hay đường dẫn.
+
+30 phiên mẫu: vẫn 24 phiên đúng nhãn, 5 phiên bị xếp `stuck` đều đúng.
+
+| Điểm | Bất biến bị vi phạm | Nơi khác cùng bất biến đã kiểm | Lens |
+|---|---|---|---|
+| J1. Test khác nhau hỏng mà chữ ký giống nhau | Hai kết quả chỉ giống nhau khi mọi phần của chúng giống nhau | jest, vitest, mocha, go, cargo, gradle, dotnet, pytest rút gọn: so toàn bộ kết quả nên không phụ thuộc trình chạy test. Lỗi lặp giữa hai phiên: dòng chỉ gồm số và từ chung bị bỏ | 7, 9, 10: fixed here |
+| B2. Phần bị che ở dòng không có từ khóa lỗi | Có phần bị che hoặc bị cắt ở bất cứ đâu thì chưa biết hết kết quả | Dòng thường, dòng lỗi, cả dòng bị che, kết quả bị công cụ cắt, dòng quá dài; dùng cho `stuck`, phiên trọn vẹn, trước và sau | 7: fixed here |
+| B1. Phép kiểm khác đạt sau một khoảng không rõ | Không chứng minh được có tiến triển thì không có nghĩa là không có | Lần lỗi trước nằm trong khoảng trống, lần chạy không có kết quả, bị ngắt, hết hạn, bị che, có thể giấu lỗi; phép kiểm khác vẫn lỗi nhưng lỗi đã khác | 7: fixed here |
+| B3. Phiên gốc không trọn vẹn | "Không gặp" cần biết hết cả hai phía | Phiên gốc có khoảng trống, lệnh giấu lỗi, kết quả bị che hoặc cắt. Báo cáo có thêm `all_errors_known` | 7, 10: fixed here |
+| O1. Giờ hỏng ở sát biên | Bản ghi hỏng và câu hỏi sai đều cho lỗi có mã | Năm 1, năm 9999, giờ cạnh khoảng trống, giờ đưa ra skill và bài học, `after` quá lớn | 7: fixed here |
+| O2. Cổng bị coi là số dòng | Chỉ bỏ phần không thể là giá trị đang kiểm | Chỉ còn đuôi file mã nguồn, không nằm trong URL; `line N` chỉ trong traceback của Python; giờ chỉ ở đầu dòng nhật ký; dạng `(12,5)` chỉ ở đầu dòng của trình biên dịch | 10: fixed here |
+| O3. Tên skill khác nhau ở hai báo cáo | Hai báo cáo đặt tên và xét "đang dùng" theo một luật | Dùng chung một hàm với `brain report` (thêm hàm đọc, không đổi hành vi của báo cáo đó) | 4: fixed here |
+
+| Lens, cho phần mới viết | Kết quả |
+|---|---|
+| 1, 2, 3, 6 | holds: không thêm ghi, quyền hay định dạng lưu |
+| 4 | holds: `stuck` và mọi phép kiểm khác dùng chung một phép so; phiên trọn vẹn dùng chung cho cả hai phía của trước, sau |
+| 5 | holds: vẫn đọc từng phần; mã băm tính trên một thông báo mỗi lần |
+| 7 | fixed here: bảng trên |
+| 8 | holds: daemon trả thêm mã băm của kết quả lệnh, không trả kết quả. Phần bị che thì không có mã băm |
+| 9 | holds: trình chạy test đổi cách in thì hai kết quả khác nhau, thành `unknown` |
+| 10 | holds: 219 test ở hai file; cố ý làm hỏng khoảng 100 chỗ, chỗ còn lọt đều là điều kiện chỉ để chạy nhanh |
+| 11 | fixed here: đặc tả 12.3, F144, F146 |
+
+Các biện pháp cũ vẫn giữ và vẫn có test: khoảng trống tính cho mọi phiên có thể liên quan, phiên xét theo lúc lập danh sách, lệnh có thể giấu lỗi không tính là đạt, phần đọc từng đoạn ngắn.

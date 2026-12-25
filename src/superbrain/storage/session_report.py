@@ -108,6 +108,7 @@ class SessionFactsReader:
                 older_sessions=len(named[MAX_SESSIONS:]),
                 without_session=sum(row[8] for row in rows if row[3] is None),
                 origins=tuple(item for item in origins if item.repo_id in names),
+                skills=self._usage.read_versions(db, owner_id),
                 repos={key: tuple(found) for key, found in names.items()},
                 repos_not_captured=not_captured,
             )
@@ -153,21 +154,19 @@ class SessionFactsReader:
         return captured, len(owned) - len(captured)
 
     def _skills(self, db: sqlite3.Connection, owner_id: str) -> Iterator[Origin]:
-        """By family, where its first version was written, as long as ``brain report`` calls one version active."""
-        titles = {
-            item.family_id: item.title for item in self._usage.read_versions(db, owner_id) if item.state == "active"
-        }
+        """By family, where its first version was written."""
+        seen = set()
         for family_id, repo_id, session_ref, offered_at in db.execute(_SKILLS, (owner_id,)):
-            title = titles.pop(family_id, None)
-            if title is not None:
-                yield Origin("skill", family_id, title, repo_id, session_ref, offered_at)
+            if family_id not in seen:
+                seen.add(family_id)
+                yield Origin("skill", family_id, "", repo_id, session_ref, _valid(offered_at))
 
     def _lessons(self, db: sqlite3.Connection, owner_id: str) -> Iterator[Origin]:
         active = {item.lesson_id for item in self._usage.read_lessons(db, owner_id) if item.state == "active"}
         for lesson_id, repo_id, session_ref, offered_at, body in db.execute(_LESSONS, (owner_id,)):
             if lesson_id in active and not self._policy.is_quarantined(body):
                 active.remove(lesson_id)
-                yield Origin("lesson", lesson_id, "", repo_id, session_ref, offered_at)
+                yield Origin("lesson", lesson_id, "", repo_id, session_ref, _valid(offered_at))
 
 
 def _object(raw: bytes | str) -> dict[str, JsonValue]:
@@ -183,12 +182,21 @@ def _object(raw: bytes | str) -> dict[str, JsonValue]:
 def _moment(at: str) -> datetime:
     try:
         return datetime.fromisoformat(at).astimezone(UTC)
-    except ValueError as exc:
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification has no valid time") from exc
+    except (ValueError, OverflowError) as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a record has no valid time") from exc
 
 
 def _moved(at: str, by: timedelta) -> str:
-    return utc_timestamp(_moment(at) + by)
+    try:
+        return utc_timestamp(_moment(at) + by)
+    except OverflowError as exc:
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification has no valid time") from exc
+
+
+def _valid(at: str | None) -> str | None:
+    if at is not None:
+        _moment(at)
+    return at
 
 
 def _heads(db: sqlite3.Connection, rows: Iterable[Sequence[Any]]) -> Iterator[SessionHead]:
@@ -212,7 +220,7 @@ def _heads(db: sqlite3.Connection, rows: Iterable[Sequence[Any]]) -> Iterator[Se
 def _time(db: sqlite3.Connection, sql: str, stream: str, sequence: int) -> str | None:
     """Of the stored notification next to a gap. The gap itself is dated by when somebody noticed it."""
     row = db.execute(sql, (stream, sequence)).fetchone()
-    return None if row is None else row[0]
+    return None if row is None else _valid(row[0])
 
 
 __all__ = ["MAX_PART_CALLS", "MAX_SESSIONS", "SessionFactsReader"]

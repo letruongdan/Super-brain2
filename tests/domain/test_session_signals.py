@@ -21,6 +21,7 @@ from superbrain.domain.session_signals import (
     Why,
     can_hide_a_failure,
     error_lines,
+    output_digest,
     read_session,
     read_step,
 )
@@ -33,6 +34,7 @@ KNOWN_MISSES = {
         "two_failures_in_turn", "fewer_failures_each_time", "mutations_undone_by_an_edit",
         "mutations_undone_in_the_shell", "several_tests_first", "passed_with_another_option",
         "same_failure_with_noise", "getting_faster",
+        "other_test_each_time", "other_value_each_time",
     )
 }
 
@@ -271,6 +273,59 @@ def test_another_error_stays_another_error(one: str, other: str) -> None:
     assert error_lines(f"Exit code 1\n{one}") != error_lines(f"Exit code 1\n{other}")
 
 
+def _same(one: str, other: str) -> bool:
+    return output_digest(f"Exit code 1\n{one}") == output_digest(f"Exit code 1\n{other}")
+
+
+@pytest.mark.parametrize(("one", "other"), [
+    ("=== 1 failed, 2 passed in 0.12s ===", "=== 1 failed, 2 passed in 63.50s (0:01:03) ==="),
+    ("1 failed in 0.12s", "1 failed in 0.90s"),
+    ("test result: FAILED. 1 failed; finished in 0.00s", "test result: FAILED. 1 failed; finished in 1.52s"),
+    ("--- FAIL: TestAdd (0.00s)", "--- FAIL: TestAdd (0.31s)"),
+    ("FAIL\texample.com/calc\t0.003s", "FAIL\texample.com/calc\t0.010s"),
+    ("Time:        1.2 s, estimated 2 s", "Time:        3 s"),
+    ("src/a.ts(12,5): error TS1: x", "src/a.ts(14,5): error TS1: x"),
+    (r"C:\Work\a.py:3: x", r"C:\Work\a.py:9: x"),
+    ('  File "a.py", line 3, in f', '  File "a.py", line 30, in f'),
+    ("[2026-12-01 10:00:01] started", "[2026-12-01 10:00:09] started"),
+    ("\x1b[31mx\x1b[0m", "x"),
+])
+def test_what_a_runner_adds_does_not_make_two_outputs_differ(one: str, other: str) -> None:
+    assert _same(one, other)
+
+
+@pytest.mark.parametrize(("one", "other"), [
+    ("=== 1 failed, 2 passed in 0.12s ===", "=== 1 failed, 3 passed in 0.12s ==="),
+    ("connect to example.com:8080", "connect to example.com:9090"),
+    ("http://host.rs:8080/x", "http://host.rs:9090/x"),
+    ("- 2026-12-01 10:00:01", "- 2026-12-01 10:00:09"),
+    ("2026-12-01 10:00:01", "2026-12-01 10:00:09"),
+    ("expected line 3", "expected line 4"),
+    ("took (900 ms)", "took (700 ms)"),
+    ("Time: 900 ms", "Time: 700 ms"),
+    ("v.c(1,2)", "v.c(1,3)"),
+    ("Received: 4", "Received: 5"),
+    ("x" * 3_000 + "a", "x" * 3_000 + "b"),
+])
+def test_any_other_difference_makes_two_outputs_differ(one: str, other: str) -> None:
+    assert not _same(one, other)
+
+
+@pytest.mark.parametrize("text", ["ok\nvalue [redacted]", "a\n... [90 lines truncated] ...\nb"])
+def test_an_output_with_a_hidden_part_is_like_no_other(text: str) -> None:
+    assert output_digest(f"Exit code 1\n{text}") == ""
+    assert error_lines(f"Exit code 1\n{text}\nKeyError: 'a'") == (("KeyError: 'a'",), False)
+
+
+@pytest.mark.parametrize("line", [
+    "Tests:       1 failed, 11 passed, 12 total", "Test Suites: 1 failed, 1 total", "FAILED (failures=1, errors=2)",
+    "make: *** [Makefile:2: test] Error 1", "npm error Lifecycle script failed", "404 not found",
+    "error: Process completed with exit code 1", "test result: FAILED. 0 passed; 1 failed; finished in 0.00s",
+])
+def test_a_line_that_does_not_say_what_failed_names_no_error(line: str) -> None:
+    assert error_lines(f"Exit code 1\n{line}") == ((), True)
+
+
 def test_only_lines_that_name_an_error_are_kept() -> None:
     text = "Exit code 1\nran 3 tests\n2 failed, 1 passed\nFound 3 errors.\n=== 1 error in 0.1s ===\nerror: bad\nterror"
     assert error_lines(text) == (("error: bad",), True)
@@ -279,7 +334,7 @@ def test_only_lines_that_name_an_error_are_kept() -> None:
     assert (len(found), {len(line) for line in found}, complete) == (MAX_ERRORS, {MAX_ERROR_TEXT}, True)
     assert error_lines("\n".join(("Exit code 1", *lines[:-1], *lines[:-1]))) == (found, True)
     assert error_lines("\n".join(("Exit code 1", *lines, *lines))) == (found, False)
-    assert error_lines("Exit code 1\nerror: a\nerror: " + "x" * 5_000) == (("error: a",), False)
+    assert error_lines("Exit code 1\nerror: b2b\nerror: " + "x" * 5_000) == (("error: b2b",), False)
 
 
 # --- the report ------------------------------------------------------------------------------------------------------
@@ -406,6 +461,20 @@ def test_a_stuck_session_is_listed_before_newer_ones() -> None:
     report = _report(_session(_script(0, ADD, ADD, ADD, ADD)), *days)
     assert [item["result"] for item in report["sessions"][:2]] == ["stuck", "unknown"]
     assert "ended on the same failure again and again" in "\n".join(render_sessions(report))
+
+
+def test_not_met_needs_all_errors_of_the_session_it_was_written_in() -> None:
+    source = _script(0, ADD)
+    source.run(GREEN, "pytest | tail")
+    origin = Origin("skill", "f", "T", "r", "day-0", (START + timedelta(days=1)).isoformat())
+    other = _session(_script(2, red("KeyError: 'x'")))
+    [row] = _report(_session(source), other, _session(_script(3, ADD)), origins=(origin,))["before_and_after"]
+    assert (row["all_errors_known"], row["after"]) == (False, {"met": 1, "not_met": 0, "not_known": 1})
+    [row] = _report(_session(_script(0, ADD)), other, origins=(origin,))["before_and_after"]
+    for first, said in ((_script(0, ADD), False), (source, True)):
+        text = "\n".join(render_sessions(_report(_session(first), other, origins=(origin,))))
+        assert ("not all errors" in text) is said
+    assert (row["all_errors_known"], row["after"]) == (True, {"met": 0, "not_met": 1, "not_known": 0})
 
 
 def test_a_session_that_was_running_when_it_was_offered_is_on_neither_side() -> None:

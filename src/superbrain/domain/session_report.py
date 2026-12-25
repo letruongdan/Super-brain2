@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import statistics
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -34,8 +34,8 @@ DEFINITIONS: dict[str, JsonValue] = {
     "failed": "commands that ended with another exit code, also when that was expected, as in a search",
     "no_outcome": "commands without a result, or whose result does not say how they ended",
     "failure_rate": "between failed, and failed with may_hide_a_failure, divided by all commands with an exit code",
-    "stuck": f"it ended on a check whose last {MIN_REPEATS} tries failed the same way, with a file changed before each"
-    " new try; every command since the first of them is known, and none of them repaired another check",
+    "stuck": f"it ended on a check whose last {MIN_REPEATS} tries failed with the same output, with a file changed"
+    " before each new try; every command since the first of them is known, and no other check changed how it ended",
     "productive": "a check failed, and its next run after a changed file passed",
     "unknown": "neither was seen; this does not mean that all went well",
     "seconds_to_pass": "from the first failure of a check to its next pass after a change",
@@ -163,17 +163,16 @@ def _before_and_after(
 
     ``in_the_dark``: ended sessions of which nothing could be read. Whether they met the error is not known.
     """
-    errors: Mapping[tuple[str, str], frozenset[str]] = {
-        (item.head.repo_id, item.head.session_ref): item.errors for item in judged
-    }
+    written_in = {(item.head.repo_id, item.head.session_ref): item for item in judged}
     rows: list[tuple[str, dict[str, JsonValue]]] = []
     never, unknown = 0, 0
     for origin in overview.origins:
-        known = errors.get((origin.repo_id, origin.session_ref), frozenset())
+        source = written_in.get((origin.repo_id, origin.session_ref))
+        known = frozenset() if source is None else source.errors
         if origin.offered_at is None:
             never += 1
             continue
-        if not known:
+        if source is None or not known:
             unknown += 1
             continue
         others = [
@@ -188,11 +187,12 @@ def _before_and_after(
         rows.append((origin.offered_at, {
             "kind": origin.kind, "item": origin.item, "title": origin.title[:200], "repo": origin.repo_id,
             "first_offered": origin.offered_at, "errors": len(known),
+            "all_errors_known": source.signals.complete,
             "before": _met(
-                known, [item for item in others if item.head.last_at < at], sum(head.last_at < at for head in dark)
+                source, [item for item in others if item.head.last_at < at], sum(head.last_at < at for head in dark)
             ),
             "after": _met(
-                known, [item for item in others if item.head.first_at >= at], sum(head.first_at >= at for head in dark)
+                source, [item for item in others if item.head.first_at >= at], sum(head.first_at >= at for head in dark)
             ),
         }))
     rows.sort(key=lambda row: (row[0], str(row[1]["item"])), reverse=True)
@@ -204,9 +204,13 @@ def _counts(item: SessionSignals) -> bool:
     return not item.complete or bool(item.passed + item.failed + item.may_hide + item.no_outcome)
 
 
-def _met(known: frozenset[str], sessions: Sequence[JudgedSession], dark: int) -> dict[str, JsonValue]:
-    met = [item for item in sessions if known & item.errors]
-    clear = [item for item in sessions if item.signals.complete and not known & item.errors]
+def _met(source: JudgedSession, sessions: Sequence[JudgedSession], dark: int) -> dict[str, JsonValue]:
+    """No error in common is only known when all errors are known on both sides."""
+    met = [item for item in sessions if source.errors & item.errors]
+    clear = [
+        item for item in sessions
+        if source.signals.complete and item.signals.complete and not source.errors & item.errors
+    ]
     return {"met": len(met), "not_met": len(clear), "not_known": len(sessions) - len(met) - len(clear) + dark}
 
 

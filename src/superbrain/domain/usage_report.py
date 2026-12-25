@@ -134,9 +134,13 @@ def _split(item: str) -> tuple[str, int, int]:
     return skill_id, int(epoch), int(revision)
 
 
+def _oldest_first(versions: Sequence[SkillVersion]) -> list[SkillVersion]:
+    return sorted(versions, key=lambda item: (item.created_at, *_split(item.item)[1:], item.item))
+
+
 def _skills(facts: UsageFacts, since: datetime | None, share: int) -> dict[str, JsonValue]:
     families: dict[str, list[SkillVersion]] = {}
-    for version in sorted(facts.skills, key=lambda item: (item.created_at, *_split(item.item)[1:], item.item)):
+    for version in _oldest_first(facts.skills):
         families.setdefault(version.family_id, []).append(version)
     family_of = {version.item: version.family_id for version in facts.skills}
     uses: dict[str, list[Use]] = {key: [] for key in families}
@@ -187,6 +191,15 @@ def _current(versions: Sequence[SkillVersion]) -> SkillVersion:
     return min(enumerate(versions), key=lambda pair: (
         _MOST_USABLE.index(pair[1].state), pair[1].variant != versions[0].variant, pair[1].scope != "owner", -pair[0],
     ))[1]
+
+
+def skills_in_use(versions: Sequence[SkillVersion]) -> dict[str, str]:
+    """The title of each skill with an active version, by family, for another report that has to say the same."""
+    families: dict[str, list[SkillVersion]] = {}
+    for version in _oldest_first(versions):
+        families.setdefault(version.family_id, []).append(version)
+    named = {key: _current(found) for key, found in families.items()}
+    return {key: version.title for key, version in named.items() if version.state == "active"}
 
 
 def _skill(versions: Sequence[SkillVersion], uses: Sequence[Use], share: int) -> dict[str, JsonValue]:
@@ -367,4 +380,6 @@ def _monday(moment: datetime) -> datetime:
     return day - timedelta(days=day.weekday())
 
 
-__all__ = ["DEFINITIONS", "MAX_LESSONS", "MAX_ROWS_PER_SKILL", "MAX_SKILLS", "NOT_MEASURED", "build_report"]
+__all__ = [
+    "DEFINITIONS", "MAX_LESSONS", "MAX_ROWS_PER_SKILL", "MAX_SKILLS", "NOT_MEASURED", "build_report", "skills_in_use",
+]
