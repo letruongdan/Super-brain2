@@ -45,6 +45,12 @@ agy duyệt `e8e9ad17`. Mọi lỗi đã được chạy lại trên Windows tr�
 
 Giới hạn thật: 262.144 byte mỗi bucket, dòng dài nhất 412 byte, tức ít nhất 636 dòng; kho giả ở giới hạn có tối đa 296 dòng. Lỗi 1 vì vậy khó gặp, nhưng nay không còn phụ thuộc vào điều đó.
 
+## Lượt agy 2: chấp nhận
+
+agy duyệt `225b66cb` và chấp nhận. Các lỗi hành vi của lượt 1 đã đóng, đã chạy lại trên Windows. Còn ba điểm nhẹ, đều tái hiện được và không gặp với hook đang cài ở giới hạn thật. Khu vực đã qua mốc dừng nên không vá thêm; ghi vào sổ là F136 (đếm dư khi phục hồi) và F137 (gửi lại đúng sự kiện đã chuyển bị từ chối, gồm hai điểm). Câu trong spec về F137 đã sửa cho khớp mã. `capture delivery / lens 1, 4, 11`: area total 7.
+
+Test còn yếu một phần: `test_r7_finding1...` và `test_r8_finding2...` dựa vào khóa rơi sẵn vào bucket nào; đường `confirm` chưa có trong test "không tiêu chữ ký" (cùng chỗ kiểm với ba đường đã có).
+
 ## Bảng lens (cho phần sửa)
 
 | Lens | F123 | F109 | F128 |

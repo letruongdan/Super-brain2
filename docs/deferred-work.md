@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 113 | 0 |
+| F. Sản phẩm và quyết định còn mở | 115 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **148** | **21** |
+| **Tổng** | **151** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -72,6 +72,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C10 | Vừa | `test_reserve_enqueue_race_settles_once_on_stop_or_full` lỗi một lần trên Windows 3.14 (run 51613439356, PR 30, không sửa phần này): yêu cầu gửi đúng lúc daemon dừng vẫn được nhận và trả `ok`, thay vì `daemon_unavailable`. Nghi khoảng hở trong `OwnerLoop.stop` giữa lúc bỏ `ready` và lúc hàng đợi đóng; chưa chứng minh. Chạy riêng 15 lần trên Linux không gặp. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 30 |
 | [ ] | C11 | Thấp | `test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arbiter_callback_blocks` lỗi một lần trên Ubuntu 3.11 (run 51693837725, PR 31, không sửa phần này): trong 1,43 giây thật, luồng dừng chưa tới bước chờ luồng phân xử. Chạy lại thì đạt; chạy riêng 15 lần trên Linux không gặp. Chưa rõ nguyên nhân, nghi máy CI chậm. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 31 |
 | [ ] | C12 | Thấp | `test_p2_6_restore_fences_and_drops_pending_retry_without_executing_stale_work` hỏng một lần trên macOS 3.14 (`_pending_settle` là None), chạy lại thì đạt | Đọc mã: test chờ bộ đếm lỗi giả, nhưng bộ đếm tăng trước khi `_complete_and_publish` ghi `_pending_settle`, nên máy chậm đọc sớm. Sửa test: chờ chính `_pending_settle`. Chưa tái hiện được | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51709538897/job/159850158464) |
+| [ ] | C13 | Thấp | `test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end` nhạy với tải máy: máy bận thì hook hết 2 giây và ghi gap `hook_timeout` thay cho sự kiện. Trên máy Windows của chủ: chạy riêng 8/8 đạt, chạy 8 bản cùng lúc thì 7 bản hỏng. Chưa so với `main` ở cùng mức tải. | Khi gặp trên CI | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
@@ -252,6 +253,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F133 | Thấp | Hồ sơ đặt tên khác mẫu `<công cụ>.<tên>.profile.json` thì không chuyển sự kiện và không báo; mã phiên kiểu Codex được áp mà không xem hồ sơ của ai. `brain init --connect` luôn đặt đúng tên. | Khi thêm công cụ ở SP7 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F134 | Thấp | macOS: gõ đường dẫn khác chữ hoa, thường có thể làm mất sự kiện (`adapters/harness/_common.py`). Đọc mã, chưa chạy được trên macOS. | Khi dùng macOS | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F135 | Thấp | Nguồn tự đặt `event_id` gửi lặp sau khi khóa đã rời cửa sổ thì kho có hai sự kiện cùng mã; xóa bản cũ làm lượt rà soát coi bản mới cũng hết hạn, vì các bảng nối theo `event_id`. Hook đang cài không tự đặt mã. | Khi có nguồn tự đặt mã, hoặc khi sửa các phép nối theo `event_id` | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [ ] | F136 | Thấp | Dừng máy giữa lúc thay chỗ vì bucket đầy byte, khi cửa sổ chống trùng còn đúng một chỗ: số đếm dự tính dư 1, nên sự kiện kế tiếp ở một bucket không có khóa đã chuyển bị từ chối, gap vẫn được ghi. Hết sau lần xác nhận kế tiếp. Cần một bucket đầy 262 KB trước khi đủ 65.536 khóa. | Khi sửa `compute_projected_hook_recovery`; khu vực đã qua mốc dừng | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [ ] | F137 | Thấp | Nguồn tự đánh số gửi lại đúng sự kiện đã chuyển thì nhận `idempotency_conflict`, thay vì được nhận ra: ở đường hook khi khóa đã rời cửa sổ hoặc chưa từng có, ở đường ghi trực tiếp thì luôn luôn. Không mất sự kiện. Hook đang cài không tự đánh số. | Khi có nguồn tự đánh số | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
