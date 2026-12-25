@@ -480,7 +480,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),
     "tests/domain/test_observed_fixes.py": (200, 37, 0, 0),
     "tests/domain/test_usage_report.py": (400, 49, 0, 0),
-    "tests/domain/test_session_signals.py": (1600, 122, 0, 0),
+    "tests/domain/test_session_signals.py": (1600, 136, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
@@ -589,7 +589,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_t9_socket_readiness.py": (4600, 10, 0, 0),
     "tests/integration/test_t9_startup_signal_latch.py": (1700, 6, 0, 0),
     "tests/integration/test_usage_report.py": (24000, 34, 0, 0),
-    "tests/integration/test_session_report.py": (32000, 45, 0, 0),
+    "tests/integration/test_session_report.py": (32000, 46, 0, 0),
     "tests/mcp/test_call_hints.py": (800, 53, 0, 0),
     "tests/mcp/test_stdio.py": (800, 6, 0, 0),
     "tests/storage/test_backup.py": (15200, 54, 0, 0),

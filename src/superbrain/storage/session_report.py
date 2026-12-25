@@ -13,7 +13,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import CapturedCall
-from superbrain.ports.session_report import Origin, SessionHead, SessionOverview, SessionPart
+from superbrain.ports.session_report import Origin, SessionHead, SessionOverview, SessionPart, T
 from superbrain.storage.cas import read_held_blob_or_none
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.ledger import canonical_time_sql, utc_timestamp
@@ -113,9 +113,11 @@ class SessionFactsReader:
                 repos_not_captured=not_captured,
             )
 
-    def read_part(self, owner_id: str, stream: str, session_ref: str, after: int) -> SessionPart:
+    def read_part(
+        self, owner_id: str, stream: str, session_ref: str, after: int, reduce: Callable[[CapturedCall], T]
+    ) -> SessionPart[T]:
         captured, _ = self._repos(owner_id)
-        calls: list[CapturedCall] = []
+        calls: list[T] = []
         until, room, now = self._monotonic_ns() + MAX_PART_NS, MAX_PART_BYTES, self._clock.now()
         with self._reading() as db:
             rows = db.execute(_PART, (stream, session_ref, after, json.dumps(captured), MAX_PART_CALLS + 1)).fetchall()
@@ -127,11 +129,11 @@ class SessionFactsReader:
                 )
                 _moment(recorded_at)
                 room -= len(text or b"")
-                calls.append(CapturedCall(
+                calls.append(reduce(CapturedCall(
                     producer_stream=stream, sequence=sequence, session_ref=session_ref,
                     finished=kind == "command_result", recorded_at=recorded_at,
                     payload=None if text is None else _object(text), facts=_object(metadata),
-                ))
+                )))
         return SessionPart(tuple(calls), more=len(calls) < len(rows))
 
     @contextmanager

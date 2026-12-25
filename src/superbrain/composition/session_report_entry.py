@@ -17,6 +17,7 @@ from superbrain.composition.report_entry import ParsedReportCli, _write, parse_a
 from superbrain.composition.review_web_entry import unwrap_operator_data
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
+from superbrain.domain.session_signals import NOT_COMPARED
 from superbrain.ports.os import OsAdapters
 
 
@@ -29,7 +30,9 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     def name(repo: str) -> str:
         return "/".join(data["repos"].get(repo, ())) or repo
 
-    period = f"with something since {data['since']}" if data["since"] else "everything still kept"
+    period = "everything still kept, less what is named at the end"
+    if data["since"]:
+        period = f"with something since {data['since']}"
     yield f"Sessions, {data['generated_at']}, {period}"
     yield "Every number is a correlation. It does not show that a skill or a lesson helped."
     yield "The numbers say what was seen. Whether a session went in circles is for you to judge."
@@ -39,20 +42,24 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
                f"{group['sessions_with_missing_records']} of them with missing records")
         yield (f"  Not among them: {group['still_open']} still open, {group['without_a_command_or_edit']} without a"
                f" command or edit, {group['not_read']} not read")
-        yield (f"  Commands: passed {group['passed']}, failed {group['failed']}, ended with 0 but may hide a failure "
-               f"{group['may_hide_a_failure']}, end not known {group['no_outcome']}")
+        yield (f"  Commands: {group['ended_with_0']} ended with 0, {group['failed']} failed,"
+               f" {group['no_outcome']} with an unknown end")
+        if group["of_them_in_parts"]:
+            yield (f"  Of those that ended with 0, {group['of_them_in_parts']} have a pipe, several parts or a hidden"
+                   " part, so something in them may have failed")
         if group["unreadable"]:
-            yield f"  Notifications that can no longer be read, and their commands not counted: {group['unreadable']}"
+            yield f"  Notifications that can no longer be read, so commands may be missing: {group['unreadable']}"
         rate = group["failure_rate"]
-        yield "  Failure rate: " + ("unknown" if rate is None else f"between {rate[0]:.1%} and {rate[1]:.1%}, "
-                                    "expected failures included")
-        median = group["median_seconds_to_pass"]
-        yield (f"  Failed checks that passed after a change: {group['fixed_checks']}"
+        yield "  Failure rate: " + ("unknown" if rate is None else f"{rate:.1%}, expected failures included")
+        median = group["median_seconds_to_0"]
+        yield (f"  Commands that failed, and ended with 0 after a file changed: {group['later_zeros']}"
                + ("" if median is None else f", median {median} s"))
     yield from _more(data["groups_omitted"], "repositories")
     yield ""
     yield ("Commands that failed several times in a row with the same output"
            + ("" if data["same_failures"] else ": none"))
+    if data["same_failures"]:
+        yield f"  Not compared: {NOT_COMPARED}"
     for item in data["same_failures"]:
         yield (f"  {item['times']} times, {item['after_an_edit']} of them after a file changed, {name(item['repo'])},"
                f" {item['first_at']} to {item['last_at']}")
@@ -60,6 +67,14 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         if item["error"]:
             yield f"    {item['error']}"
     yield from _more(data["same_failures_omitted"], "commands")
+    yield ""
+    yield ("Commands that failed, and ended with 0 the next time, after a file changed"
+           + ("" if data["later_zeros"] else ": none"))
+    for item in data["later_zeros"]:
+        took = "the clock went back" if item["seconds"] is None else f"{item['seconds']:.0f} s after the first failure"
+        yield f"  {item['failures']} failures before, {took}, {name(item['repo'])}, {item['at']}"
+        yield f"    {item['command']}"
+    yield from _more(data["later_zeros_omitted"], "commands")
     yield ""
     yield "Errors seen in more than one session" + ("" if data["repeated_errors"] else ": none")
     for item in data["repeated_errors"]:
@@ -71,8 +86,8 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         yield f"  {item['kind']} {item['title'] or item['item']}, first offered {item['first_offered']}"
         for side in ("before", "after"):
             found = item[side]
-            yield (f"    {side}: seen in {found['seen']} of {found['sessions']} sessions, {found['not_read']} more not"
-                   " read")
+            yield (f"    {side}: seen in {found['seen']} of {found['sessions']} sessions,"
+                   f" {found['partly_read']} of them only partly read; {found['not_read']} more not read")
     yield from _more(data["before_and_after_omitted"], "skills or lessons")
     yield (f"  Not followed: {data['never_offered']} never offered, {data['without_a_known_error']} without a known"
            " error")

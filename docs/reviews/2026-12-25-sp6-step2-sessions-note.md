@@ -1,7 +1,7 @@
 # SP6 bước 2: `brain report sessions`, ghi chú tự kiểm và ghi chú sửa
 
 - **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, lệnh lỗi y hệt nhiều lần liên tiếp, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
-- **Khu vực:** `session signals`: **vòng 4** (tổng khu vực: 4). Lens 7 (điều chưa biết): vòng 4. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Bản thứ tư (b14f0142) bị từ chối với 4 điểm chặn, nên lại dừng và hỏi. **Đan chọn "Thay nhãn bằng dữ kiện" ngày 2026-12-25 18:19 (+07):** bỏ `stuck` và `productive`, sửa hai lỗi đếm, sửa đặc tả 12.4, rồi agy duyệt lại. Mục "Thiết kế lại sau vòng 4" ở cuối là bản hiện hành; các mục trước đó chỉ còn giá trị lịch sử ở chỗ nào nói về xếp loại. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
+- **Khu vực:** `session signals`: **vòng 5** (tổng khu vực: 5), đã tới mốc dừng mới (5 vòng, PR 39). Lens 7 (điều chưa biết): vòng 5. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Bản thứ tư (b14f0142) bị từ chối với 4 điểm chặn, nên lại dừng và hỏi. **Đan chọn "Thay nhãn bằng dữ kiện" ngày 2026-12-25 18:19 (+07):** bỏ `stuck` và `productive`, sửa hai lỗi đếm, sửa đặc tả 12.4, rồi agy duyệt lại. Bản đó (f505f573) bị Codex (gpt-6.3-astra) từ chối với 10 điểm. **Đan chọn "Thu hẹp rồi sửa một lượt" ngày 2026-12-25 18:49 (+07).** Hai mục "Thiết kế lại sau vòng 4" và "Thu hẹp sau vòng 5" ở cuối là bản hiện hành; các mục trước đó chỉ còn giá trị lịch sử ở chỗ nào nói về xếp loại. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
 - **Không gồm:** token và tiền (bước 3), tự sinh đề xuất (bước 5), Codex (F145).
 
 ## Đối thủ và điều được tin
@@ -172,3 +172,36 @@ Cả bốn vòng đều tìm được một phiên mà nhãn nói sai, vì thôn
 - **Kho thật, đếm bằng một chương trình viết riêng:** tổng số lệnh khớp (71). 11 lệnh thiếu ở vòng 4 nay được đếm. Còn khác 2 lệnh in kết quả rất dài (F154). Kho chưa có lệnh nào lỗi, nên phần lỗi nhiều lần được thử bằng một phiên dựng qua hook thật: khớp hết.
 - **Các ca của vòng 4 chạy lại:** đều hết, trừ giờ hỏng của skill (F149). Hai điểm thấp tìm thêm: câu sai về F149 (đã sửa ở trên) và F153.
 - Lời gọi lâu nhất giữ luồng chủ 219 ms. Sau lượt duyệt chỉ sửa tài liệu, không sửa mã.
+
+## Thu hẹp sau vòng 5
+
+Codex (gpt-6.3-astra) duyệt f505f573: REJECT, 10 điểm, cả 10 tái hiện được. Không điểm nào là kết luận sai về phiên; chúng nằm ở chỗ báo cáo nói nhiều hơn dữ liệu cho biết, và ở thời gian xử lý. Cách sửa chung là nói ít lại:
+
+- Bỏ "đạt". Báo cáo chỉ nói mã thoát là 0, nên không còn phải đoán lệnh nào giấu được lỗi. Tỷ lệ lệnh lỗi thành một con số thay cho một khoảng.
+- Bỏ việc gộp khoảng trắng. Chỉ còn một danh sách những gì không so, dùng cho cả kết quả lẫn dòng lỗi, và báo cáo in danh sách đó.
+- Không thêm trạng thái lưu, khóa, cờ hay đường dẫn. Phần rút gọn thông báo chuyển vào trong vòng đọc có hạn giờ.
+
+| Điểm | Bất biến bị vi phạm | Nơi khác cùng bất biến đã kiểm | Lens |
+|---|---|---|---|
+| B1. Phiên hết hạn nội dung được tính là đã đọc | Chỉ phiên cho thấy ít nhất một lệnh kết thúc ra sao mới nằm trong mẫu số | Hết hạn toàn bộ, chỉ còn lệnh chưa có kết quả, chỉ có lượt sửa và thiếu dữ liệu: vào `not_read`. Đọc được một phần: có cột `partly_read`. Chỉ có lượt sửa và không thiếu gì: không tính. Phiên gốc hết hạn: vào `without_a_known_error` | 7: fixed here |
+| B2. Khác biệt không nêu vẫn bị bỏ qua | Chỉ bỏ qua đúng những gì danh sách nêu | Xuống dòng ở cuối, `\v`, `\r\n`, mã xóa dòng và di chuyển con trỏ, `line N` ngoài traceback, kết quả chứa sẵn chữ thay thế | 10: fixed here |
+| B3. `cat <(pytest)` được tính là đạt | Một con số không khẳng định nhiều hơn mã thoát cho biết | `make`, `sh x.sh`, `>( )`, shell lồng nhau, PowerShell: đều chỉ là "kết thúc bằng 0". Phần lệnh lỗi rồi kết thúc bằng 0, tỷ lệ lỗi, câu chữ, đặc tả, hướng dẫn | 7: fixed here |
+| B4. Hạn 200 ms không tính phần xử lý | Hạn của luồng dùng chung bao trọn việc chiếm luồng đó | Đọc file, lọc dòng lỗi và so khớp nay cùng một hạn. Có thể vượt nhiều nhất một thông báo, mà bộ lọc giới hạn kết quả ở 64 KiB: dưới 120 ms ở ca xấu nhất trên Linux. Danh sách phiên: F148 | 5: fixed here |
+| B5. Lỗi khác nhau ở hai phiên bị gộp | Cách hiển thị không đổi danh tính của lỗi | Khoảng trắng, tab, thụt lề, `line N`; dùng cho lỗi lặp, trước và sau | 10: fixed here |
+| B6. Không nêu lệnh đã hết lỗi | Điều đặc tả hứa phải có trong cả bản chữ và JSON | Nhiều lệnh trong một phiên, một lệnh nhiều lần, đồng hồ bị chỉnh lùi (vẫn nêu tên, không có thời gian), danh sách bị cắt có số còn lại | 11: fixed here |
+| L1. Nội dung bị thay cùng số lượng | Lời hứa về thời điểm không vượt quá điều được kiểm | Đặc tả và chú thích chỉ còn nói "đọc tới thông báo cuối đã liệt kê"; phần còn lại là F155 | 2: thu hẹp lời hứa |
+| L2. `--since` bị làm tròn khi in | Mốc in ra là mốc đã dùng | Phần lẻ của giây, múi giờ. `brain report` ở khu vực đã dừng, không đổi | 11: fixed here |
+| L3. Câu về thông báo không đọc được | Thông báo và lệnh là hai số khác nhau | Định nghĩa, bản chữ, đặc tả | 11: fixed here |
+| L4. Bốn chỗ hỏng mà test không bắt | Test của một luật phải hỏng khi luật đó bị bỏ | Định nghĩa, `actual: N`, lần đưa ra mới nhất, quyền gọi với yêu cầu đúng và đúng mã lỗi: đều có test | 10: fixed here |
+| Thêm: lần chạy thiếu thư mục nằm giữa chuỗi lỗi | Điều không rõ thì ngắt chuỗi | Thông báo thiếu thư mục nay là thông báo không đọc được | 7: fixed here |
+
+| Lens, cho phần mới viết | Kết quả |
+|---|---|
+| 1, 2, 3, 6 | holds: không thêm ghi, quyền hay định dạng lưu |
+| 4 | holds: tổng nhóm, từng phiên và các danh sách lấy từ một lần đếm |
+| 5 | fixed here: B4 |
+| 7 | fixed here: B1, B3 |
+| 8 | holds: như vòng trước, chữ của lệnh đã qua bộ lọc và chỉ tới chủ dự án |
+| 9 | holds: trình chạy test đổi cách in thì chuỗi bị ngắt, tức là báo ít đi |
+| 10 | fixed here: L4 |
+| 11 | fixed here: đặc tả 12.3, 12.4, hướng dẫn, F146, F155 |

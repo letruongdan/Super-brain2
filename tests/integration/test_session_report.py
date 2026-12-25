@@ -13,8 +13,10 @@ import pytest
 
 from superbrain.application import session_report as collecting
 from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH, collect_session_report
-from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.errors import ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_session_ref
+from superbrain.domain.session_signals import read_step
+from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.policy import IntentKind
 from superbrain.storage import session_report
 from tests.integration.test_lesson_evidence import GREEN, Host
@@ -88,8 +90,8 @@ def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: 
         assert bureau.rt.root.store_db.read_bytes() == store
         [group] = report["groups"]
         assert (group["repo"], group["tool"]) == (bureau.scope.repo_id, "claude-code")
-        assert (group["passed"], group["failed"], group["still_open"]) == (1, 5, 0)
-        assert (group["fixed_checks"], group["sessions_with_missing_records"]) == (1, 0)
+        assert (group["ended_with_0"], group["failed"], group["still_open"]) == (1, 5, 0)
+        assert (group["later_zeros"], group["sessions_with_missing_records"]) == (1, 0)
         [same] = report["same_failures"]
         assert (same["command"], same["times"], same["after_an_edit"]) == (
             "python -m pytest tests/test_calc.py", 4, 3
@@ -128,8 +130,8 @@ def test_a_skill_and_a_lesson_are_followed_from_their_first_offer(trusted_tmp: P
         report = _ask(bureau)
         assert {item["kind"] for item in report["before_and_after"]} == {"lesson", "skill"}
         for row in report["before_and_after"]:
-            assert row["before"] == {"seen": 2, "sessions": 3, "not_read": 0}
-            assert row["after"] == {"seen": 1, "sessions": 2, "not_read": 0}
+            assert row["before"] == {"seen": 2, "sessions": 3, "partly_read": 0, "not_read": 0}
+            assert row["after"] == {"seen": 1, "sessions": 2, "partly_read": 0, "not_read": 0}
 
 
 def test_an_offer_in_another_repository_does_not_count(trusted_tmp: Path) -> None:
@@ -311,7 +313,7 @@ def test_what_changes_while_a_session_is_read_is_no_part_of_it(
 
         assert between(goes_on) == whole
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert _ask(bureau)["groups"][0]["fixed_checks"] == 1
+        assert _ask(bureau)["groups"][0]["later_zeros"] == 1
         [item] = between(
             lambda: bureau.rt.policy.set_repo_policy(bureau.scope.repo_id, automatic_capture_enabled=False)
         )["sessions"]
@@ -379,7 +381,7 @@ def test_since_takes_whole_sessions(trusted_tmp: Path) -> None:
         bureau.clock.advance(dt.timedelta(hours=1))
         report = _ask(bureau, middle.isoformat())
         [item] = report["sessions"]
-        assert (report["groups"][0]["fixed_checks"], item["failed"], item["passed"]) == (1, 1, 1)
+        assert (report["groups"][0]["later_zeros"], item["failed"], item["ended_with_0"]) == (1, 1, 1)
         with refused(ErrorCode.INVALID_INPUT):
             _ask(bureau, "2999-01-01")
 
@@ -402,15 +404,15 @@ def test_a_repository_without_capture_and_another_owner_are_left_out(trusted_tmp
         assert bureau.reports._usage_report is not None
         reader = bureau.reports._usage_report._sessions
         [head] = reader.list_sessions("dan", None).sessions
-        assert reader.read_part("dan", head.stream, head.session_ref, 0).calls
+        assert reader.read_part("dan", head.stream, head.session_ref, 0, read_step).calls
         assert reader.list_sessions("somebody", None).sessions == ()
-        assert reader.read_part("somebody", head.stream, head.session_ref, 0).calls == ()
+        assert reader.read_part("somebody", head.stream, head.session_ref, 0, read_step).calls == ()
         before = _ask(bureau)["coverage"]["repos_not_captured"]
         bureau.rt.policy.set_repo_policy(bureau.scope.repo_id, automatic_capture_enabled=False)
         report = _ask(bureau)
         assert (report["groups"], report["coverage"]["repos_not_captured"]) == ([], before + 1)
         assert (report["never_offered"], report["without_a_known_error"]) == (0, 0)
-        assert reader.read_part("dan", head.stream, head.session_ref, 0).calls == ()
+        assert reader.read_part("dan", head.stream, head.session_ref, 0, read_step).calls == ()
 
 
 @pytest.mark.parametrize("damage", [b'not json "call_ref"', b'["call_ref"]', b'[' * 200_000 + b'"call_ref"'])
@@ -505,15 +507,41 @@ def test_the_latest_offers_are_kept_when_there_are_too_many(
         bureau.prepare("Hash the JSON body before it is stored")
         lesson, _ = _written(bureau, host)
         bureau.decide(f"lesson.confirm.{lesson}")
+        bureau.clock.advance(dt.timedelta(minutes=1))
+        assert bureau.prepare("Hash the JSON body before it is stored")["lessons"]
         found = [item["item"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]]
         assert len(found) == len(set(found)) > 1
         monkeypatch.setattr(collecting, "MAX_ORIGINS", 1)
         reply = _call(bureau, SESSIONS_PATH, {})
-        assert (reply["origins"][0]["offered_at"] is not None, reply["origins_omitted"] > 0) == (True, True)
+        assert (reply["origins"][0]["kind"], reply["origins_omitted"] > 0) == ("lesson", True)  # offered last
 
 
 def test_only_the_owner_command_line_may_ask(trusted_tmp: Path) -> None:
-    with _worked(trusted_tmp) as (bureau, _host):
-        for path in (SESSIONS_PATH, SESSION_PART_PATH):
-            with pytest.raises(BrainError):
-                bureau.reports.handle(path, bureau.cred.principal, {}, token=bureau.cred.token)
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first")
+        host.deliver()
+        [head] = _call(bureau, SESSIONS_PATH, {})["sessions"]
+        where = {"stream": head["stream"], "session_ref": head["session_ref"], "after": 0}
+        for path, body in ((SESSIONS_PATH, {}), (SESSION_PART_PATH, where)):
+            assert _call(bureau, path, body)
+            with refused(ErrorCode.IDENTITY_MISMATCH):
+                bureau.reports.handle(path, bureau.cred.principal, body, token=bureau.cred.token)
+
+
+def test_the_limit_of_a_part_covers_what_is_done_with_the_text(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first")
+        host.deliver()
+        assert bureau.reports._usage_report is not None
+        reader: Any = bureau.reports._usage_report._sessions
+        now = 0
+
+        def slow(call: CapturedCall) -> int:
+            nonlocal now
+            now += session_report.MAX_PART_NS // 2
+            return call.sequence
+
+        reader._monotonic_ns = lambda: now
+        [head] = reader.list_sessions("dan", None).sessions
+        part = reader.read_part("dan", head.stream, head.session_ref, 0, slow)
+        assert (part.calls, part.more) == ((1, 2), True)

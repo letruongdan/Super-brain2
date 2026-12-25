@@ -50,11 +50,11 @@ def part_reply(facts: SessionFactsPort, owner_id: str, body: Mapping[str, JsonVa
         isinstance(stream, str) and isinstance(session_ref, str)
     ):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    part = facts.read_part(owner_id, stream, session_ref, after)
+    part = facts.read_part(owner_id, stream, session_ref, after, read_step)
     steps: list[dict[str, Any]] = []
     room = MAX_REPLY_BYTES
-    for call in part.calls:
-        step = asdict(read_step(call))
+    for found in part.calls:
+        step = asdict(found)
         room -= len(json.dumps(step))
         if steps and room < 0:
             break
@@ -98,7 +98,7 @@ def collect_session_report(ask: Ask, since: str | None) -> dict[str, Any]:
 
 
 def _steps(ask: Ask, head: SessionHead) -> list[Step]:
-    """Only what was there when the sessions were listed: the session may have gone on since."""
+    """Up to the last place that was listed: the session may have gone on since."""
     steps: list[Step] = []
     more = True
     while more:

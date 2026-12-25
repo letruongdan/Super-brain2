@@ -6,13 +6,15 @@ agent waits for. So one call lists the sessions, and one more call each time rea
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Generic, Protocol, TypeVar
 
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.usage_report import SkillVersion
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -62,8 +64,8 @@ class SessionOverview:
 
 
 @dataclass(frozen=True)
-class SessionPart:
-    calls: tuple[CapturedCall, ...]
+class SessionPart(Generic[T]):
+    calls: tuple[T, ...]
     """In order. Fewer than there are when time runs out, but at least one if there is one."""
     more: bool
 
@@ -73,8 +75,11 @@ class SessionFactsPort(Protocol):
         """Only repositories of the owner that are captured now."""
         ...
 
-    def read_part(self, owner_id: str, stream: str, session_ref: str, after: int) -> SessionPart:
-        """The usable notifications of one session after a place in its stream."""
+    def read_part(
+        self, owner_id: str, stream: str, session_ref: str, after: int, reduce: Callable[[CapturedCall], T]
+    ) -> SessionPart[T]:
+        """The usable notifications of one session after a place in its stream, each one as ``reduce`` leaves it. The
+        time that ``reduce`` takes counts against the limit."""
         ...
 
 
