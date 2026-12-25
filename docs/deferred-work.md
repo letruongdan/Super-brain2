@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 138 | 3 |
+| F. Sản phẩm và quyết định còn mở | 140 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **174** | **24** |
+| **Tổng** | **176** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -284,6 +284,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F164 | Thấp | Vài câu trả lời cho chủ dự án chưa có trần, nên có thể vượt mức của đường truyền (1.024 phần tử một mảng, 1 MiB) và bị từ chối cả câu: danh sách repo của `brain report sessions` (8.000 repo thì hỏng, 1.000 vẫn được), danh sách người ký và đề xuất, đề xuất có hơn 1.024 file, lịch sử skill đã nhập, xem trước danh sách skill gần 1 MiB, khôi phục bản sao lưu rất cũ, `doctor` có hơn 1.024 lỗi. Phần của `brain report` là F141. | Khi kho lớn gần các mức này | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [x] | F165 | Cao | Phiên mới thấy sổ bàn giao của phiên trước nhưng không mở được: mô tả `get_artifact` bảo gửi `task_id` của việc mình, còn brain đòi `task_id` của sổ, và lỗi chỉ ghi `not found`. Kho thật có 21 sổ và chưa sổ nào được đọc trước 2026-12-25. | Xong khi PR sửa được merge | [ghi chú](reviews/2026-12-25-sp6-open-handoff-note.md) |
 | [ ] | F166 | Thấp | Bốn chỗ hở của phần đo token Codex, chỉ với dạng dữ liệu chưa từng thấy: gọi thẳng adapter hoặc đọc transcript thì thông báo không được rút gọn (hiện không có nơi nào gọi như vậy); thiếu input hoặc output thì số mâu thuẫn với tổng không bị đánh dấu; thông báo có thêm `record_kind: capture_gap` thì mất số của yêu cầu đó; phiên chỉ biết tổng thì xếp sau phiên nhỏ. | Khi làm phần Claude Code, hoặc khi Codex gửi các dạng này | [ghi chú](reviews/2026-12-25-sp6-step3-codex-cost-note.md) |
+| [ ] | F167 | Vừa | Phiên làm tiếp việc dở gọi `prepare_task` trước nên có một việc mới, rồi 5 trên 6 phiên thật ghi kết quả vào việc mới đó thay vì việc của sổ, làm lệch số liệu của `brain report`. Câu trả lời chỉ ghi `open_handoffs_present`, không nói làm gì tiếp. | Trước bước 7 của SP6; viết lại một lần cả chuỗi thấy sổ, đọc, tiếp quản, ghi kết quả, không vá từng câu | [ghi chú](reviews/2026-12-25-sp6-open-handoff-note.md) |
+| [ ] | F168 | Thấp | Chữ cho agent còn thiếu quanh sổ bàn giao và skill: mẫu `submit_episode` không nhắc `takeover` (câu trong `CLAUDE.md` và `AGENTS.md` có nói); không nói dùng `fence` nào sau khi khôi phục kho; mã skill tên là `id` hoặc `artifact_id` trong câu trả lời nhưng phải gửi là `skill_id`; `kind` là `continuity`, `context`, `gate` khi `not_found` không có gợi ý; mẫu đọc sổ không nhắc `revision_epoch`. Phiên thật vẫn làm đúng, hoặc chỉ tốn thêm một lời gọi. | Cùng lúc với F167 | [ghi chú](reviews/2026-12-25-sp6-open-handoff-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

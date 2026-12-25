@@ -45,7 +45,7 @@ _KNOWN_TOOLS: frozenset[str] | None = None
 _ARGUMENT_ERRORS = frozenset({ErrorCode.INVALID_INPUT.value, ErrorCode.UNSUPPORTED_VERSION.value})
 _HANDOFF_NOT_FOUND = (
     "a handoff is read with the task_id of the handoff, not that of your own task; prepare_task with"
-    ' "mode":"discover" lists both'
+    ' "mode":"discover" lists the newest handoffs with their task_id'
 )
 _UNCERTAIN_TEXT = (
     "daemon_unavailable: daemon unavailable; request_may_have_run=true; retry with the same idempotency_key"

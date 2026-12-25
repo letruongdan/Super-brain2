@@ -31,5 +31,24 @@ Khu vực `tool contract shown to agents / lens 9`: round 4 (area total: 4). L�
 | 11. Tài liệu | fixed here: đặc tả mục 7.4 |
 
 ## Giới hạn
-- Phải chạy lại với phiên Claude Code và Codex thật mới biết câu mới có đủ không.
+- Chưa thử được với Codex thật: `codex exec` không cho duyệt lời gọi MCP (F151).
 - `submit_episode` có 9 tên bị cấm trong `evidence.data` mà mô tả không nêu. Mô tả đã gần mức 850 ký tự Codex đọc, và lỗi đã nói rõ tên nào sai, nên giữ nguyên.
+
+## Thử với phiên Claude Code thật, ở `20b25faf`
+
+Phiên đầu làm một trong ba bước rồi để lại sổ. Phiên sau chỉ nhận một câu thường, bảo làm tiếp việc dở. Ba lần mỗi bên, cùng trạng thái ban đầu.
+
+| | Bản sửa | main `add1a8af` |
+|---|---|---|
+| Mở được sổ ở lời gọi thứ | 1, 1, 1 | 2, 2, 2 |
+| Lời gọi bị từ chối | 1, 0, 0 | 2, 2, 2 |
+| Dùng đúng điều đã chốt trong sổ | 3/3 | 3/3 |
+
+Trên main cả ba phiên đều gửi `task_id` của việc mình trước, rồi tự tìm ra. Phiên thật hôm 25 thì bỏ cuộc. Câu gợi ý lỗi mới chưa phiên thật nào cần tới. Phép thử nhỏ: ba lần mỗi bên, một việc nhỏ.
+
+## Vòng 4 (Codex, ở `20b25faf`): REJECT
+
+`tool contract shown to agents`: round 4 (area total: 4). Codex xác nhận F165 đã được sửa và gợi ý không cho biết sổ có tồn tại hay không. Bốn điểm chặn nằm ở các bước sau khi mở sổ, đều có trên main từ trước. Không vá tiếp từng câu ở khu vực này.
+
+- **Sửa:** câu gợi ý từng nói `discover` nêu mọi sổ, trong khi nó chỉ đưa ba sổ mới nhất. Bất biến: câu cố định không được hứa nhiều hơn câu trả lời. Đã rà `next_step` và mô tả `get_artifact`: cả hai chỉ nói về sổ được nêu. Lens 11 fixed here; các lens khác not applicable, vì chỉ đổi một câu.
+- **Ghi lại:** F167 (kết quả bị ghi vào việc mới, làm lệch số liệu) và F168 (chữ còn thiếu). Đề nghị viết lại một lần cho cả chuỗi, kèm một test chỉ dùng những gì câu trả lời đưa ra.
