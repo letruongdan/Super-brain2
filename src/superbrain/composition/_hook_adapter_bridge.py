@@ -84,7 +84,8 @@ _ENVELOPE_OR_ROUTING_KEYS: frozenset[str] = frozenset(
 INVALID_EVENT_FIELDS = "invalid_event_fields"
 """``skip_code`` of an event the brain collects but cannot record, for example because it is too large."""
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
-_SUBMIT_TOOL = "mcp__super-brain__submit_episode"  # the server name the bootstrap writes to ``.mcp.json``
+_PREPARE_TOOL = "mcp__super-brain__prepare_task"  # the server name the bootstrap writes to ``.mcp.json``
+_SUBMIT_TOOL = "mcp__super-brain__submit_episode"
 _EDIT_PATHS = {"Edit": "file_path", "Write": "file_path", "NotebookEdit": "notebook_path"}
 
 
@@ -115,18 +116,26 @@ def _session_answer(
 ) -> bytes | None:
     """What the hook prints so that Claude Code submits an episode under the session the hooks record.
 
-    Only ``session_id`` changes, and no permission decision is given, so the user is asked as before. Codex accepts a
-    changed input only together with an approval of the call; there the MCP shim fills the id in.
+    ``prepare_task`` tells the agent the id, so that its ``submit_episode`` can carry it from the start: in auto mode
+    Claude Code refuses a call whose input a hook changed. An id that is missing or different is still filled in. Only
+    ``session_id`` changes, and no permission decision is given, so the user is asked as before. Codex accepts a changed
+    input only together with an approval of the call; there the MCP shim fills the id in.
     """
-    tool_input = parsed.get("tool_input")
-    if (
-        harness_id != "claude-code" or event_name != "PreToolUse" or parsed.get("tool_name") != _SUBMIT_TOOL
-        or not isinstance(tool_input, Mapping)
-    ):
+    tool, tool_input = parsed.get("tool_name"), parsed.get("tool_input")
+    if harness_id != "claude-code" or event_name != "PreToolUse" or not isinstance(tool_input, Mapping):
         return None
-    updated = {**tool_input, "session_id": declared_session_id(session_ref)}
-    answer = {"hookSpecificOutput": {"hookEventName": event_name, "updatedInput": updated}}
-    return json.dumps(answer).encode("ascii")
+    declared = declared_session_id(session_ref)
+    answer: dict[str, Any] = {"hookEventName": event_name}
+    if tool == _PREPARE_TOOL:
+        answer["additionalContext"] = (
+            f'The super-brain id of this session is "{declared}". Pass exactly this value as session_id in every'
+            " submit_episode call of this session."
+        )
+    elif tool == _SUBMIT_TOOL and tool_input.get("session_id") != declared:
+        answer["updatedInput"] = {**tool_input, "session_id": declared}
+    else:
+        return None
+    return json.dumps({"hookSpecificOutput": answer}).encode("ascii")
 
 
 @dataclass(frozen=True)
