@@ -45,7 +45,8 @@ DEFINITIONS: dict[str, JsonValue] = {
     "later_zeros": "a command that failed, and whose next run ended with 0 after a file had changed; seconds are"
     " counted from the first of its failures in a row",
     "repeated_errors": "a line that names an error, printed the same but for colours in two or more sessions of a"
-    " repository; the cause may differ",
+    " repository; the cause may differ. Some of them only sum up, as `error: test failed` does. Up to 50 lines of a"
+    " failed command are kept, so more can have been printed",
     "before_and_after": "sessions that ended before the skill or lesson was first offered in the repository, and"
     " those that started then or later. sessions: those with a command whose end is known. seen: in how many of"
     " them an error line of the session it was written in was printed. partly_read: how many of them have missing"

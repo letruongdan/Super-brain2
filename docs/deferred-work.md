@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 129 | 4 |
+| F. Sản phẩm và quyết định còn mở | 134 | 4 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **165** | **25** |
+| **Tổng** | **170** | **25** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -274,6 +274,11 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F154 | Thấp | Lệnh in kết quả rất dài có thêm `persistedOutputPath` và `persistedOutputSize`. Phần đọc mã thoát (dùng chung với bài học) không nhận dạng này, nên lệnh vào "không rõ kết quả" thay vì kết thúc bằng 0. Kho thật: 2 trong 71 lệnh. | Khi sửa phần đọc mã thoát của bài học, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F155 | Thấp | `brain report sessions` chỉ so số thông báo của một phiên giữa lúc lập danh sách và lúc đọc. Nếu trong lúc đó kho bị thay bằng bản khác có cùng số thông báo, nó không nhận ra. Chỉ dựng được bằng cách thay câu trả lời, chưa thấy khôi phục kho thật gây ra. Chạy lại lệnh là đúng. | Khi gặp thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 | [ ] | F156 | Thấp | Tìm lỗi lặp giữa các phiên chỉ thấy dòng dạng `TênError: ...` hay `error: ...`. Trình chạy test chỉ in tên test hỏng (như Go, jest) thì không có dòng nào để so. Một thư mục tên `Temp` trên ổ Windows luôn được coi là thư mục tạm khi so hai kết quả. | Khi có phiên thật bị bỏ sót | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F157 | Vừa | Dòng tổng kết viết theo dạng `error: ...` (như ``error: test failed, to rerun pass `--lib` `` hay `error: could not compile` của cargo, ``error: Recipe ... failed`` của just) vẫn là dòng lỗi. Hai phiên hỏng vì lý do khác nhau có thể có chung dòng đó, ở cả phần lỗi lặp và phần trước và sau. Dòng mã nguồn như `except KeyError: pass` trong traceback cũng vậy. Báo cáo ghi nguyên nhân có thể khác nhau. | Khi dùng với dự án Rust, hoặc khi phiên thật cho thấy bị nhiễu; xem lại phạm vi so sánh thay vì thêm biểu thức | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F158 | Thấp | Mỗi lệnh lỗi chỉ giữ 50 dòng lỗi đầu, và bỏ dòng dài hơn 2.000 ký tự. Định nghĩa của lỗi lặp có nêu mức 50, nhưng báo cáo không nói phiên nào đã bị cắt, nên lỗi đứng sau đó bị coi là không thấy. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F159 | Thấp | Lỗi có nghĩa nhưng chỉ gồm từ chung (`error: file not found`, `error: command not found`) bị bỏ, và lỗi `panicked at` của Rust không được nhận ra. Kết quả là báo thiếu, không báo sai. | Khi có phiên thật bị bỏ sót | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F160 | Thấp | Khi so hai kết quả: hai đường dẫn tạm nối liền bằng `,`, `;`, `&` hay `\|` làm mất tên file đầu, và `/tmp/` đứng sau `=` trong một URL được coi là thư mục tạm. `a.ts(1,2)` trùng với `a.ts:1:2`, dòng `--- FAIL: X (0.10s)` trùng với dòng không có thời gian. Dòng lỗi dài bị cắt có thể trùng một dòng cố tình viết y như bản đã cắt. | Khi gặp trên phiên thật | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F161 | Thấp | Thông báo thiếu mã lời gọi được định nghĩa là "không đọc được", nhưng nếu mọi thông báo của phiên đều thiếu thì phiên hiện là "không có lệnh hay lượt sửa file". Hook hiện nay luôn ghi mã đó. | Khi đổi hook | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

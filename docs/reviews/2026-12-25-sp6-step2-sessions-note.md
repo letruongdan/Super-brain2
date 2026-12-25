@@ -226,3 +226,20 @@ Codex (gpt-6.3-astra) duyệt 607f63cc: REJECT, 11 điểm, cả 11 tái hiện 
 Lens 1, 2, 3, 5, 6, 8, 9: holds, như bảng vòng 5; vòng này chỉ bớt mã đọc lệnh, thu hẹp hai biểu thức và đổi câu chữ.
 
 Kết quả của 607f63cc trên Windows: 265/265 bài kiểm tra đạt; lời gọi dài nhất trên luồng chủ 203 đến 241 ms (383 đến 402 ms với kết quả một ký tự mỗi dòng); kho thật có 71 lệnh ở cả báo cáo lẫn cách đếm độc lập (57 so với 59 lệnh kết thúc bằng 0, khác nhau vì F154).
+
+## Lượt duyệt cuối (vòng 7)
+
+Codex (gpt-6.3-astra) duyệt 1ea4da94: **REJECT**, 7 điểm, cả 7 tái hiện được. Tổng khu vực: 7. Codex xếp B1 đến B4 là chặn, L1 đến L3 là thấp. Mã không được sửa thêm: khu vực đã quá mốc dừng, nên việc merge với các giới hạn này do chủ dự án quyết định.
+
+| Điểm | Đánh giá của người sửa | Nơi ghi |
+|---|---|---|
+| B1. Hai đường dẫn tạm nối liền nhau | Thấp, hiếm | F160 |
+| B2. Dòng tổng kết của cargo là lỗi chung | Vừa. Câu trong báo cáo vẫn đúng (cùng một dòng, nguyên nhân có thể khác), nhưng gây nhiễu, và đặc tả đã nói quá | F157; sửa đặc tả và định nghĩa |
+| B3. Bỏ dòng lỗi sau dòng thứ 50 mà không báo | Thấp đến vừa | F158; định nghĩa và đặc tả nay nêu mức 50 |
+| B4. Bỏ vài lỗi chỉ gồm từ chung | Thấp, báo thiếu | F159 |
+| L1, L3. Bản cắt trùng bản gốc; danh sách bỏ qua thiếu hai dạng | Thấp | F160 |
+| L2. Phiên không có mã lời gọi nào | Thấp | F161 |
+
+Sau lượt duyệt chỉ có câu chữ thay đổi: một định nghĩa trong báo cáo, đặc tả 12.3, và các mục F157 đến F161.
+
+Windows, bản 1ea4da94: 257/257 bài kiểm tra đạt; lời gọi dài nhất trên luồng chủ 204 đến 238 ms (320 đến 369 ms với kết quả một ký tự mỗi dòng). Kho thật: 71 lệnh ở cả hai cách đếm (57 so với 59 kết thúc bằng 0 vì F154); không có lệnh lỗi nào, nên phần so lỗi giữa các phiên **chưa được kiểm trên dữ liệu thật**.
