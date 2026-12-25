@@ -61,13 +61,13 @@ Trên Windows, 53/53 test của bước này đạt (Python 3.14.3). Từng đi�
 | F1. Trả lời quá lớn (lens 7) | Trả lời luôn vừa giới hạn, và phần bị cắt được đếm | Mọi danh sách có thể dài đều qua một hàm `_cut`: skill, dòng của skill, bài học, nhóm approval, approval, sự kiện, khoảng trống, repo, tên repo. Nếu tên quá dài khiến vẫn vượt 900.000 byte thì mọi mức cắt giảm một nửa. `by_tool` và `by_state` có ít giá trị cố định; tuần đã có mức cắt. Đường khác của daemon: F141 trong danh sách hoãn |
 | F2. Lượt rà soát bị bỏ sót sau khôi phục (lens 2, 4) | Mỗi loại chi phí được đọc từ mọi bảng chứa nó | Đọc cả `skill_review_restore_conflicts`, và loại các việc ở cả hai bảng khỏi mục Jev. Không đếm trùng: khôi phục đã gộp các dòng tương đương, và phần kiểm hạn mức mỗi ngày cũng cộng hai bảng. Lượt có chi phí mà ghi "chưa chạy" cũng được đếm |
 | F3. ID có dấu chấm bị cắt (lens 4) | Ký tự hợp lệ trong ID không làm hỏng ID | Một hàm `_split` cho cả ba nơi tách. `base` chỉ được so nguyên chuỗi. ID lần đọc là UUID do kho tạo |
-| F4. Bản mới nhất che bản đang dùng (lens 10, 4) | Phần tóm tắt nói về bản đang dùng; bản chưa được duyệt không thay nó | `_current` chọn theo `skill_heads`, trạng thái, phạm vi, rồi thứ tự bản. `versions_by_state` hiện mọi bản. Bản chờ duyệt hoặc bị từ chối không tính là đã vá. Hai bản trùng giờ xếp theo số bản. Đã thử `dormant`, thu hồi, cách ly, và bản riêng của một repo |
+| F4. Bản mới nhất che bản đang dùng (lens 10, 4) | Phần tóm tắt nói về bản đang dùng; bản chưa được duyệt không thay nó | `_current` chọn bản đại diện (cách chọn đã đổi ở lượt 2). `versions_by_state` hiện mọi bản. Bản chờ duyệt hoặc bị từ chối không tính là đã vá. Hai bản trùng giờ xếp theo số bản. Đã thử `dormant`, thu hồi, cách ly, và bản riêng của một repo |
 | F5. Độ bền báo cao hơn thật (lens 7) | Mức bền báo ra không cao hơn điều đã kiểm | Dùng biến môi trường thật. `brain doctor` có cùng lỗi, đã sửa cùng. Báo cáo ghi rõ là chỉ đọc cài đặt, không ghi thử |
 | F6. Bản chữ và phần bị cắt (lens 11, 4) | Phần không hiện được đếm hoặc được nêu trong tài liệu | Approval có `omitted` và được in từng cái kèm mức bảo đảm; lời khai theo tuần được in; mã approval bị cắt có dấu `...`. Bản chữ không in ID và nơi viết skill, đã ghi trong đặc tả |
 | F7. Tuần trống bị bỏ (lens 10) | Chuỗi tuần gồm mọi tuần đã qua của kỳ | Từ đầu kỳ tới hôm nay. Không tính trước task đầu tiên của kho, vì lúc đó chưa có gì để đếm |
 | F8. Bản ghi hỏng (lens 7) | Trường đọc từ kho được kiểm dạng trước khi dùng | Chi phí dùng đúng luật của đường ghi (`require_decimal`); danh sách file của skill được kiểm. Giờ và JSON đã kiểm từ trước. Sai thì dừng với `integrity_failure` |
 | F9. Khoảng trống không rõ repo (lens 6) | Báo cáo của một chủ không chứa bản ghi của chủ khác | Giữ như đặc tả 12.3 đã công bố: bỏ dòng đó đi sẽ giấu dữ liệu bị thiếu. Ghi F142 để xử lý trước khi có nhiều chủ |
-| F10. Mở kho chỉ đọc (lens 1, 5) | Đọc không tạo file trong kho | Không sửa. Thời gian chờ khoá đo được là 5.000 ms. Khi daemon chạy, `-wal` và `-shm` đều có; nếu thiếu thì SQLite đọc từ bản sao riêng trong bộ nhớ, kho vẫn nguyên. Khi có lỗi giữa chừng, `finally` đóng kết nối nên giao dịch đọc kết thúc |
+| F10. Mở kho chỉ đọc (lens 1, 5) | Đọc không tạo file trong kho | Không sửa. Thời gian chờ khoá đo được là 5.000 ms. Khi daemon chạy, `-wal` và `-shm` đều có; nếu thiếu `-shm` thì có một thư mục tạm cạnh kho được tạo rồi xoá, còn các file của kho vẫn nguyên. Khi có lỗi giữa chừng, `finally` đóng kết nối nên giao dịch đọc kết thúc |
 
 | Lens, cho phần mới thêm | Kết quả |
 |---|---|
@@ -84,3 +84,28 @@ Trên Windows, 53/53 test của bước này đạt (Python 3.14.3). Từng đi�
 | 11. Tài liệu | fixed here: đặc tả 12.3, danh sách hoãn, ghi chú này |
 
 Đếm vòng sau lượt này: `brain report / evidence`: vòng 1; `brain report / limits`: vòng 1; `brain report / every path`: vòng 1; tổng khu vực: 1. `storage durability / limits`: vòng 1 (tổng: 1), cho `brain doctor`.
+
+## Lượt duyệt 2 (trên `65dac6c5`): agy đồng ý, còn 3 điểm nhỏ
+
+Trên Windows, 102/102 test đạt. agy coi F1 đến F8 đã đóng và rút ý về thời gian chờ khoá ở F10, nêu thêm N1 và N2 ở mức thấp. N3 được tìm ra khi tự kiểm lại lượt duyệt.
+
+| Điểm | Bất biến | Rà cùng loại và cách sửa |
+|---|---|---|
+| N1. Lượt chưa chạy có chi phí "0" vẫn bị đếm (lens 4) | Một lượt được đếm theo đúng một luật ở mọi nơi | Thay điều kiện tự đặt bằng `counted = 1`, là luật của hạn mức mỗi ngày, cho cả hai bảng. Kho đặt `counted` cho lượt đã chạy, lượt không rõ kết quả, và lượt có chi phí khác 0. Mục Jev không dùng luật này vì bảng của nó không có cột đó |
+| N2. Bản bị chặn che bản `dormant` (lens 10) | Bản dùng được ít hơn không đại diện thay bản dùng được hơn | Một thứ tự cố định cho cả bảy trạng thái thay cho ba điều kiện cũ; test thử mười cặp, mỗi cặp ở cả hai thứ tự thời gian |
+| N3. Biến thể song song đổi tên skill và bị coi là bản vá (lens 10, 4) | Biến thể song song không thay bản gốc; bản vá là bản mới của cùng biến thể | Cùng mức dùng được thì biến thể gốc đại diện. `_patched` so biến thể. Áp dụng như nhau cho biến thể do agent, lượt rà soát hoặc việc gộp tạo ra. Mỗi repo ghim gì thì đã có ở dòng chi tiết. Biến thể mặc định do chủ chọn không đổi tên trong báo cáo, và đặc tả nói rõ luật chọn |
+
+Bản sửa bớt một trường (`head`) và hai điều kiện, không thêm trạng thái hay dữ liệu lưu.
+
+| Lens, cho phần sửa | Kết quả |
+|---|---|
+| 1, 9 | not applicable: không ghi gì, không đọc gì ngoài kho |
+| 2. Restore | holds: `counted` được khôi phục cùng dòng; cả hai bảng dùng một luật |
+| 3. Dữ liệu cũ | holds: không đổi schema; cột `counted` có từ khi có bảng |
+| 4. Mọi đường | fixed here: N1, N3 |
+| 5, 6, 8 | holds: cùng các truy vấn, cùng quyền, không thêm dữ liệu gửi đi |
+| 7. Không rõ | holds: lượt không rõ kết quả vẫn được đếm, chi phí là không rõ. Trạng thái ngoài bảy giá trị không thể có vì kho ràng buộc cột này |
+| 10. Bằng chứng | fixed here: N2, N3, có test qua lời gọi MCP thật cho N3. Cố ý làm hỏng 8 chỗ: 7 chỗ bị bắt ngay, 1 chỗ lọt đã có thêm test |
+| 11. Tài liệu | fixed here: đặc tả 12.3, F142, câu về F10 |
+
+Đếm vòng sau lượt này: `brain report / evidence`: vòng 2; `brain report / every path`: vòng 2; `brain report / limits`: vòng 1; tổng khu vực: 2. **Thêm một lỗi thật nữa ở khu vực này là chạm mốc dừng, phải hỏi chủ dự án trước khi sửa.**

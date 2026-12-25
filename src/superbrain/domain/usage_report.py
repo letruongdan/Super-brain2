@@ -32,6 +32,7 @@ MAX_BYTES = 900_000
 _MAX_HALVINGS = 5
 _WEEK = timedelta(days=7)
 _T = TypeVar("_T")
+_MOST_USABLE = ("active", "dormant", "replaced", "pending_approval", "quarantined", "revoked", "rejected")
 
 DEFINITIONS: dict[str, JsonValue] = {
     "unit": "distinct tasks, dated by when the task was prepared or the text was asked for",
@@ -42,9 +43,10 @@ DEFINITIONS: dict[str, JsonValue] = {
     "acknowledged": "the tool confirmed what it received; it does not mean that it was used",
     "declared": "the agent said that it applied it, with the outcome the agent gave the task; this is not evidence",
     "reused": "tasks in another repository or tool than the one that wrote it",
-    "skill_state": "of the version in use, or if there is none, of the last one; versions_by_state has all of them",
-    "replaced": "still allowed, but a newer version of the same variant is the one in use",
-    "patched": "a version written from the one that was sent, later than that, and approved",
+    "skill_state": "name, scope and state of one version: the first there is of active, dormant, replaced, waiting,"
+    " blocked and refused, and of those the original variant; versions_by_state has all of them",
+    "replaced": "still allowed, but not the version of its variant that is in use",
+    "patched": "a version of the same variant, written from the one that was sent, later than that, and approved",
 }
 NOT_MEASURED: tuple[tuple[str, str], ...] = (
     ("observed_use", "no signal ties what a tool does to a skill it was given"),
@@ -170,19 +172,20 @@ def _patched(facts: UsageFacts) -> set[str]:
     for use in facts.skill_uses:
         if use.step is UseStep.SENT:
             first_sent[use.item] = min(use.at, first_sent.get(use.item, use.at))
+    variants = {version.item: version.variant for version in facts.skills}
     return {
         version.base for version in facts.skills
-        if version.base in first_sent and version.created_at >= first_sent[version.base]
+        if version.base in first_sent and variants.get(version.base) == version.variant
+        and version.created_at >= first_sent[version.base]
         and version.state in ("active", "replaced", "dormant")
     }
 
 
 def _current(versions: Sequence[SkillVersion]) -> SkillVersion:
-    """The version that speaks for the skill. A newer one that waits for approval or was refused does not hide the one
-    in use, and the copy of one repository does not hide the shared one."""
-    return max(enumerate(versions), key=lambda pair: (
-        pair[1].head and pair[1].state == "active", pair[1].head, pair[1].state not in ("pending_approval", "rejected"),
-        pair[1].scope == "owner", pair[0],
+    """The version that speaks for the skill: the most usable one, then the original variant, because each repository
+    pins its own, then the shared one, then the newest."""
+    return min(enumerate(versions), key=lambda pair: (
+        _MOST_USABLE.index(pair[1].state), pair[1].variant != versions[0].variant, pair[1].scope != "owner", -pair[0],
     ))[1]
 
 

@@ -30,7 +30,7 @@ NOW = MONDAY + dt.timedelta(days=16)
 def version(item: str = "s1.0.1", family: str = "fam", **change: Any) -> SkillVersion:
     return SkillVersion(**{
         "item": item, "family_id": family, "variant": "default", "revision": int(item.rsplit(".", 1)[1]),
-        "title": family, "scope": "project", "state": "active", "head": True, "author": "agent", "created_at": MONDAY,
+        "title": family, "scope": "project", "state": "active", "author": "agent", "created_at": MONDAY,
         "base": None, "origin_repo": "home", "origin_tool": "claude-code", **change,
     })
 
@@ -116,7 +116,7 @@ def test_a_later_reading_does_not_hide_the_patch_after_the_first_one() -> None:
 
 @pytest.mark.parametrize("state", ["pending_approval", "rejected", "revoked", "quarantined"])
 def test_a_version_that_is_not_in_use_does_not_speak_for_the_skill(state: str) -> None:
-    later = version("s2.0.2", base="s1.0.1", title="other", state=state, head=state == "quarantined",
+    later = version("s2.0.2", base="s1.0.1", title="other", state=state,
                     created_at=MONDAY + dt.timedelta(days=1))
     skills = report(skills=(version(scope="owner"), later), skill_uses=(use(UseStep.SENT),))["skills"]
     [skill] = skills["items"]
@@ -133,17 +133,30 @@ def test_the_shared_version_speaks_for_the_skill_before_the_copy_of_one_reposito
 
 
 @pytest.mark.parametrize(("states", "shown"), [
-    ((("replaced", False), ("active", True)), "active"), ((("dormant", True), ("pending_approval", False)), "dormant"),
-    ((("replaced", False), ("revoked", True)), "revoked"), ((("active", True), ("revoked", True)), "active"),
-    ((("revoked", True), ("replaced", False)), "revoked"), ((("replaced", False), ("rejected", False)), "replaced"),
-    ((("rejected", False), ("pending_approval", False)), "pending_approval"),
+    (("replaced", "active"), "active"), (("active", "revoked"), "active"), (("dormant", "pending_approval"), "dormant"),
+    (("dormant", "revoked"), "dormant"), (("dormant", "quarantined"), "dormant"), (("replaced", "revoked"), "replaced"),
+    (("dormant", "replaced"), "dormant"), (("replaced", "pending_approval"), "replaced"),
+    (("pending_approval", "rejected"), "pending_approval"), (("revoked", "rejected"), "revoked"),
 ])
-def test_the_version_in_use_speaks_or_else_the_last_one_that_was(states: Any, shown: str) -> None:
-    versions = tuple(
-        version(f"s{n}.0.{n}", state=state, head=head, created_at=MONDAY + dt.timedelta(days=n))
-        for n, (state, head) in enumerate(states, 1)
-    )
-    assert report(skills=versions)["skills"]["items"][0]["state"] == shown
+def test_a_version_that_can_be_used_less_does_not_hide_the_other(states: tuple[str, str], shown: str) -> None:
+    for order in (states, states[::-1]):
+        versions = tuple(
+            version(f"s{n}.0.{n}", state=state, variant=f"v{n}", created_at=MONDAY + dt.timedelta(days=n))
+            for n, state in enumerate(order, 1)
+        )
+        assert report(skills=versions)["skills"]["items"][0]["state"] == shown
+
+
+def test_another_way_of_doing_it_is_neither_the_name_of_the_skill_nor_a_patch() -> None:
+    other = version("s2.0.2", base="s1.0.1", title="Another way", variant="v2", scope="owner",
+                    created_at=MONDAY + dt.timedelta(days=1))
+    better = version("s3.0.3", base="s2.0.2", variant="v2", created_at=MONDAY + dt.timedelta(days=2))
+    uses = (use(UseStep.SENT), use(UseStep.SENT, "t2", item=other.item, at=other.created_at))
+    skills = report(skills=(version(), other), skill_uses=uses)["skills"]
+    assert (skills["items"][0]["skill_id"], skills["items"][0]["title"]) == ("s1", "fam")
+    assert (skills["versions_sent"], skills["versions_sent_and_then_patched"]) == (2, 0)
+    skills = report(skills=(version(), other, better), skill_uses=uses)["skills"]
+    assert skills["versions_sent_and_then_patched"] == 1, "a new version of the other way is a patch of it"
 
 
 def test_versions_of_the_same_moment_are_ordered_by_their_number() -> None:

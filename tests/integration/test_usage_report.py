@@ -171,6 +171,18 @@ def test_a_patch_that_waits_for_approval_does_not_hide_the_shared_skill(trusted_
         assert (skills["versions_sent"], skills["versions_sent_and_then_patched"]) == (1, 0)
 
 
+def test_another_variant_that_nobody_chose_does_not_rename_the_skill(trusted_tmp: Path) -> None:
+    with _bureau(trusted_tmp) as bureau:
+        ref, _ = bureau.write_skill()
+        bureau.get_skill(ref, bureau.prepare())
+        bureau.clock.advance(dt.timedelta(minutes=1))
+        bureau.write_skill("other", title="Another way", variant_of=ref.to_dict(), adopt=False)
+        skills = bureau.report()["skills"]
+        [skill] = skills["items"]
+        assert (skill["skill_id"], skill["title"]) == (ref.skill_id, DRAFT["title"])
+        assert skill["versions_by_state"] == {"active": 2} and skills["versions_sent_and_then_patched"] == 0
+
+
 def test_an_active_version_that_a_newer_one_took_over_from_is_replaced(trusted_tmp: Path) -> None:
     with _bureau(trusted_tmp) as bureau:
         ref, _ = bureau.write_skill()
@@ -224,7 +236,7 @@ def test_a_review_that_a_restore_set_aside_still_counts_as_a_review(trusted_tmp:
         job, now = new_id(), bureau.clock.now()
         bureau.rt.policy._db.execute(
             "INSERT INTO skill_review_restore_conflicts VALUES"
-            " ('c', 'i', ?, 1, 't', 'dan', ?, '2026-12-23', 1, 'settled', 1, 0, '0.4', ?, ?, 'x')",
+            " ('c', 'i', ?, 1, 't', 'dan', ?, '2026-12-23', 1, 'settled', 1, 1, '0.4', ?, ?, 'x')",
             (job, bureau.scope.repo_id, "2026-12-23T09:00:00.000000Z", "2026-12-23T09:00:00.000000Z"),
         )
         bureau.rt.policy.reserve_accounting_invocation(
@@ -336,13 +348,14 @@ def test_cost_and_coverage_come_from_the_stores(trusted_tmp: Path) -> None:
                     (amount, call),
                 )
         policy.set_skill_review_quota_config(owner_id="dan", repo_id=bureau.scope.repo_id, enabled=True)
-        for spawned in (True, False):  # the second one never started
+        for spawned, price in ((True, "unknown"), (False, "unknown"), (False, "0")):  # only the first one started
             call, job = new_id(), new_id()
             policy.reserve_skill_review_invocation(
                 invocation_id=call, job_id=job, attempt=1, task_id="t", owner_id="dan",
                 repo_id=bureau.scope.repo_id, utc_day="2026-12-23", writer_epoch=epoch, now=now,
             )
-            policy.settle_skill_review_invocation(invocation_id=call, spawned=spawned, counted=spawned, now=now)
+            policy.settle_skill_review_invocation(invocation_id=call, spawned=spawned, counted=spawned, cost_usd=price,
+                                                 now=now)
             policy.reserve_accounting_invocation(  # a review is booked in both tables, and is not Jev
                 invocation_id=new_id(), job_id=job, owner_id="dan", writer_epoch=epoch, max_amount="1", now=now
             )

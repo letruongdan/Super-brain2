@@ -187,15 +187,13 @@ class UsageFactsReader:
             imported = row[9] == "catalog_imported"
             repo = None if imported else (row[8] or written.get(item, ("", ""))[0] or None)
             digests = (row[3], row[16], *_resource_digests(row[17]))
-            head = bool(row[18])
-            state = "replaced" if row[10] == "active" and not head else row[10]
+            state = "replaced" if row[10] == "active" and not row[18] else row[10]
             if any(map(self._policy.is_quarantined, digests)):
                 state = "quarantined"
             if row[3] in revoked:
                 state = "revoked"
             out.append(SkillVersion(
                 item=item, family_id=row[4], variant=row[5], revision=row[2], title=row[6], scope=row[7], state=state,
-                head=head,
                 author="import" if imported else "review" if row[15] == SKILL_REVIEW_ACTOR else "agent",
                 created_at=_time(row[14]),
                 base=None if row[11] is None else f"{row[11]}.{row[12]}.{row[13]}",
@@ -230,10 +228,9 @@ class UsageFactsReader:
             f" AND job_id NOT IN ({jobs})", (owner_id, start)
         )
         reviews: list[tuple[Any, ...]] = [
-            row for table in tables for row in self._policy._query(  # a run that never started cost nothing
+            row for table in tables for row in self._policy._query(  # the rule the daily limit uses, too
                 f"SELECT reserved_at, CASE cost_usd WHEN 'unknown' THEN NULL ELSE cost_usd END FROM {table}"
-                " WHERE owner_id = ? AND reserved_at >= ?"
-                " AND (spawned = 1 OR state <> 'settled' OR cost_usd <> 'unknown')", (owner_id, start)
+                " WHERE owner_id = ? AND reserved_at >= ? AND counted = 1", (owner_id, start)
             )
         ]
         return tuple(

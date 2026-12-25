@@ -59,9 +59,7 @@ class SkillVersion:
     scope: str
     state: str
     """As stored, except ``revoked`` and ``quarantined``, which the policy store decides, and ``replaced`` for an active
-    version that is not the ``head``."""
-    head: bool
-    """The approved version of its variant that is in use, for the owner or for one repository."""
+    version that is not the one of its variant in use, for the owner or for one repository."""
     author: str
     """``agent``, ``review`` or ``import``."""
     created_at: datetime
