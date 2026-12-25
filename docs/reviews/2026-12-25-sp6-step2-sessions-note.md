@@ -1,7 +1,7 @@
 # SP6 bước 2: `brain report sessions`, ghi chú tự kiểm và ghi chú sửa
 
-- **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, xếp phiên `stuck`, `productive`, `unknown`, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
-- **Khu vực:** `session signals`: **vòng 3** (tổng khu vực: 3). Lens 7 (điều chưa biết): vòng 3. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Nếu vòng 4 còn lỗi thì lại dừng và hỏi. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
+- **Phạm vi:** lệnh mới chỉ đọc. Tỷ lệ lệnh lỗi, thời gian tới lúc đạt, lệnh lỗi y hệt nhiều lần liên tiếp, lỗi quay lại ở phiên khác, và trước, sau khi có skill hoặc bài học. Đặc tả 12.1, 12.3, 12.4.
+- **Khu vực:** `session signals`: **vòng 4** (tổng khu vực: 4). Lens 7 (điều chưa biết): vòng 4. Bản đầu (a42daf6c) bị agy từ chối với 14 điểm, thêm 5 điểm tự tìm. Bản thứ hai (a4ff8481) bị từ chối với 11 điểm, thêm 2 điểm tự tìm. Bản thứ ba (6a8910e0) bị từ chối với 6 điểm, thêm 1 điểm tự tìm, nên đã dừng và hỏi. **Đan chọn "Cho sửa thêm một vòng" ngày 2026-12-25 17:54 (+07).** Bản thứ tư (b14f0142) bị từ chối với 4 điểm chặn, nên lại dừng và hỏi. **Đan chọn "Thay nhãn bằng dữ kiện" ngày 2026-12-25 18:19 (+07):** bỏ `stuck` và `productive`, sửa hai lỗi đếm, sửa đặc tả 12.4, rồi agy duyệt lại. Mục "Thiết kế lại sau vòng 4" ở cuối là bản hiện hành; các mục trước đó chỉ còn giá trị lịch sử ở chỗ nào nói về xếp loại. Phần sau của ghi chú thay cho những chỗ khác với nó ở phần trước. Mã của `brain report` (đã ở mốc dừng) chỉ đổi ba câu trong `not_measured`, phần đọc `--since` được tách thành hàm dùng chung, và có thêm hai hàm để đọc trạng thái skill, bài học theo đúng luật có sẵn.
 - **Không gồm:** token và tiền (bước 3), tự sinh đề xuất (bước 5), Codex (F145).
 
 ## Đối thủ và điều được tin
@@ -134,3 +134,33 @@ Hai trong bốn lỗi chặn có cùng gốc: "lỗi giống nhau" được suy 
 | 11 | fixed here: đặc tả 12.3, F144, F146 |
 
 Các biện pháp cũ vẫn giữ và vẫn có test: khoảng trống tính cho mọi phiên có thể liên quan, phiên xét theo lúc lập danh sách, lệnh có thể giấu lỗi không tính là đạt, phần đọc từng đoạn ngắn.
+
+## Thiết kế lại sau vòng 4
+
+Cả bốn vòng đều tìm được một phiên mà nhãn nói sai, vì thông báo không chứa đủ điều cần để kết luận. Vì vậy phần kết luận bị bỏ hẳn, không vá thêm:
+
+- Bỏ: nhãn phiên và lý do, `complete`, `all_errors_known`, cột "không gặp", 30 phiên mẫu có nhãn và 13 phiên từ các lượt duyệt. Phần quy tắc từ 429 còn khoảng 375 dòng, bài kiểm tra kèm dữ liệu mẫu bớt hơn 500 dòng.
+- Thay bằng: lệnh nào lỗi với cùng kết quả bao nhiêu lần liên tiếp, bao nhiêu lần sau khi sửa file, từ giờ nào tới giờ nào, dòng lỗi đầu tiên. Người đọc tự kết luận.
+- Không thêm trạng thái lưu, cờ, khóa, đường dẫn hay loại dữ liệu mới. Báo cáo của chủ dự án nay hiện 200 ký tự đầu của lệnh, lấy từ bản đã qua bộ lọc riêng tư, qua cùng kênh chỉ chủ dự án gọi được.
+
+| Điểm | Bất biến bị vi phạm | Nơi khác cùng bất biến đã kiểm | Lens |
+|---|---|---|---|
+| B-2. Phép kiểm khác đã tiến triển trước vòng lặp mà vẫn là `stuck` | Không kết luận điều mà dữ liệu không chứng minh được | Nhãn `stuck`, `productive`, `unknown`, "không gặp" ở phần trước và sau: đều bỏ. Các câu chữ của báo cáo, đặc tả, hướng dẫn không còn kết luận thay người đọc | 7: fixed here, bằng cách bỏ tính năng |
+| J3. Sửa bằng `--fix` rồi kiểm bằng lệnh khác | Như trên | Báo cáo chỉ nói về lần chạy kế tiếp của chính lệnh đó; giới hạn ghi ở 12.3 và F144 | 7: fixed here, như trên |
+| B-1. Lệnh bị che một phần được tính là đạt | Một lệnh chỉ là đạt khi thấy hết lệnh và không phần nào giấu được lỗi | Đếm lệnh, tỷ lệ lệnh lỗi, thời gian tới lúc đạt: dùng chung một hàm. Lệnh bị che mà lỗi thì vẫn là lỗi. `!` nay cũng vào nhóm này thay vì "không rõ" | 7: fixed here |
+| J2. Lệnh mất thông báo bắt đầu không được đếm | Mỗi lệnh có dấu vết trong kho được đếm đúng một lần | Chỉ có bắt đầu, chỉ có kết quả, cả hai, nội dung hết hạn (đếm riêng), thiếu tên công cụ; dòng lỗi của lệnh mất phần bắt đầu cũng được dùng cho lỗi lặp | 7, 10: fixed here |
+| O-1. Giờ sát biên làm `brain report` lỗi không mã | Bản ghi hỏng luôn cho lỗi có mã | `brain report sessions` đúng. `brain report` ở khu vực đã dừng: ghi F149 | 7: chuyển thành F149 |
+| O-2. Gộp khoảng trắng làm hai kết quả khác nhau thành giống | Chỉ bỏ qua phần đã nêu tên | Mã băm giữ nguyên khoảng trắng. Dòng lỗi hiển thị vẫn được gộp để dễ đọc | 10: fixed here |
+| O-3. Cổng trong `proxy.cc:8080`; J4. Cùng câu lỗi ở dòng khác | Điều bị bỏ qua khi so phải được nói rõ | Định nghĩa trong báo cáo và đặc tả 12.3 nêu đủ danh sách và ví dụ cổng | 11: fixed here |
+| O-4. Thời gian tới lúc đạt đi qua lần chạy bị che | Khoảng thời gian chỉ tính trên các lần chạy của cùng một lệnh thấy rõ | Lệnh bị che không bao giờ là cùng lệnh với lệnh thấy rõ, vì bộ lọc luôn che giống nhau. Kết quả bị che mà mã khác 0 thì vẫn là một lần lỗi, nên thời gian vẫn tính từ lần lỗi đầu | 7: holds |
+
+| Lens, cho phần mới viết | Kết quả |
+|---|---|
+| 1, 2, 3, 6 | holds: không thêm ghi, quyền hay định dạng lưu |
+| 4 | holds: tổng của nhóm, từng phiên, lỗi lặp, trước và sau đều lấy từ một lần đếm |
+| 5 | holds: vẫn đọc từng phần ngắn, không đổi |
+| 7 | fixed here: bảng trên. Phiên thiếu dữ liệu có cờ riêng, chuỗi lỗi không đi qua chỗ thiếu |
+| 8 | holds: có thêm chữ của lệnh, đã qua bộ lọc, chỉ tới chủ dự án. Không vào nhật ký, không gửi ra ngoài |
+| 9 | holds: trình chạy test đổi cách in thì chuỗi bị ngắt, tức là báo ít đi chứ không báo sai |
+| 10 | holds: 167 test ở hai file; cố ý làm hỏng 58 chỗ, hai chỗ còn lọt không đổi kết quả (đã bỏ hẳn hoặc trùng với điều kiện khác) |
+| 11 | fixed here: đặc tả 12.3 và 12.4, hướng dẫn, F144 đến F147, thêm F149 đến F152 |

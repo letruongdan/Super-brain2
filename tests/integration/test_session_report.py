@@ -67,8 +67,12 @@ def _newest_first(report: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(report["sessions"], key=lambda item: str(item["ended"]), reverse=True)
 
 
-def _results(report: dict[str, Any]) -> list[str]:
-    return [item["result"] for item in _newest_first(report)]
+def _missing(report: dict[str, Any]) -> list[bool]:
+    return [item["records_missing"] for item in _newest_first(report)]
+
+
+def _times(report: dict[str, Any]) -> list[int]:
+    return [item["times"] for item in report["same_failures"]]
 
 
 def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: Path) -> None:
@@ -84,9 +88,13 @@ def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: 
         assert bureau.rt.root.store_db.read_bytes() == store
         [group] = report["groups"]
         assert (group["repo"], group["tool"]) == (bureau.scope.repo_id, "claude-code")
-        assert group["results"] == {"stuck": 1, "productive": 1, "unknown": 0}
         assert (group["passed"], group["failed"], group["still_open"]) == (1, 5, 0)
-        assert _results(report) == ["productive", "stuck"]
+        assert (group["fixed_checks"], group["sessions_with_missing_records"]) == (1, 0)
+        [same] = report["same_failures"]
+        assert (same["command"], same["times"], same["after_an_edit"]) == (
+            "python -m pytest tests/test_calc.py", 4, 3
+        )
+        assert same["error"] == "KeyError: 'total'"
         [found] = report["repeated_errors"]
         assert (found["error"], found["sessions"]) == ("KeyError: 'total'", 2)
 
@@ -120,8 +128,8 @@ def test_a_skill_and_a_lesson_are_followed_from_their_first_offer(trusted_tmp: P
         report = _ask(bureau)
         assert {item["kind"] for item in report["before_and_after"]} == {"lesson", "skill"}
         for row in report["before_and_after"]:
-            assert row["before"] == {"met": 2, "not_met": 1, "not_known": 0}
-            assert row["after"] == {"met": 1, "not_met": 1, "not_known": 0}
+            assert row["before"] == {"seen": 2, "sessions": 3, "not_read": 0}
+            assert row["after"] == {"seen": 1, "sessions": 2, "not_read": 0}
 
 
 def test_an_offer_in_another_repository_does_not_count(trusted_tmp: Path) -> None:
@@ -169,12 +177,11 @@ def test_a_revoked_lesson_is_not_followed_whatever_the_row_says(trusted_tmp: Pat
         assert [item["kind"] for item in _call(bureau, SESSIONS_PATH, {})["origins"]] == ["skill"]
 
 
-@pytest.mark.parametrize(("sequence", "status", "results"), [
-    (5, "open", ["unknown", "unknown"]), (5, "closed", ["unknown", "unknown"]),
-    (23, "producer", ["unknown", "unknown"]), (99, "open", ["unknown", "unknown"]),
+@pytest.mark.parametrize(("sequence", "status"), [
+    (5, "open"), (5, "closed"), (23, "producer"), (99, "open"),
 ])
 def test_a_gap_counts_against_every_session_it_may_belong_to(
-    trusted_tmp: Path, sequence: int, status: str, results: list[str]
+    trusted_tmp: Path, sequence: int, status: str
 ) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         for number in range(4):  # two sessions side by side
@@ -185,12 +192,14 @@ def test_a_gap_counts_against_every_session_it_may_belong_to(
         host.deliver()
         _gap(bureau, sequence, status)
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert _results(_ask(bureau)) == results
+        assert _missing(_ask(bureau)) == [True, True]
 
 
-@pytest.mark.parametrize(("sequence", "complete"), [(3, [True, True, False]), (13, [False, False, True])])
+@pytest.mark.parametrize(("sequence", "missing", "times"), [
+    (3, [False, False, True], [4, 3]), (13, [True, True, False], [4, 4]),
+])
 def test_a_gap_far_from_a_session_does_not_count_against_it(
-    trusted_tmp: Path, sequence: int, complete: list[bool]
+    trusted_tmp: Path, sequence: int, missing: list[bool], times: list[int]
 ) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         _loop(host, "first")
@@ -201,9 +210,9 @@ def test_a_gap_far_from_a_session_does_not_count_against_it(
         host.deliver()
         _gap(bureau, sequence)
         bureau.clock.advance(dt.timedelta(hours=1))
-        found = _newest_first(_ask(bureau))
-        assert [item["complete"] for item in found] == complete  # after 13, the start of the third may be missing
-        assert [item["result"] for item in found] == ["stuck", "unknown", "stuck" if sequence == 13 else "unknown"]
+        report = _ask(bureau)
+        assert _missing(report) == missing  # after 13, the start of the third may be missing
+        assert _times(report) == times
 
 
 def test_many_gaps_become_one_that_covers_them(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -218,13 +227,15 @@ def test_many_gaps_become_one_that_covers_them(trusted_tmp: Path, monkeypatch: p
         assert list(head["holes"]) == [(3, 10)]
 
 
-def test_text_that_is_no_longer_kept_makes_the_answer_unknown(trusted_tmp: Path) -> None:
+def test_text_that_is_no_longer_kept_is_said(trusted_tmp: Path) -> None:
     with _worked(trusted_tmp) as (bureau, host):
         _loop(host, "first")
         host.deliver()
         bureau.clock.advance(dt.timedelta(days=91))
-        [item] = _ask(bureau)["sessions"]
-        assert (item["result"], item["why"], item["failed"]) == ("unknown", "records_are_missing", 0)
+        report = _ask(bureau)
+        [item] = report["sessions"]
+        assert (item["records_missing"], item["unreadable"], item["failed"]) == (True, 11, 0)
+        assert report["groups"][0]["failure_rate"] is None
 
 
 def test_a_session_that_only_reads_is_still_open_and_one_without_a_command_is_counted(trusted_tmp: Path) -> None:
@@ -239,7 +250,7 @@ def test_a_session_that_only_reads_is_still_open_and_one_without_a_command_is_co
         [group] = _ask(bureau)["groups"]
         assert (group["sessions"], group["still_open"], group["without_a_command_or_edit"]) == (0, 1, 1)
         bureau.clock.advance(dt.timedelta(minutes=1))
-        assert _results(_ask(bureau)) == ["stuck"]
+        assert _times(_ask(bureau)) == [4]
 
 
 def test_a_session_is_read_in_small_parts_and_a_long_one_is_left_out_whole(
@@ -278,7 +289,7 @@ def test_what_changes_while_a_session_is_read_is_no_part_of_it(
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
         whole = _ask(bureau)
-        assert _results(whole) == ["stuck"]
+        assert _times(whole) == [4]
         monkeypatch.setattr(session_report, "MAX_PART_CALLS", 4)
 
         def between(act: Any) -> dict[str, Any]:
@@ -300,11 +311,11 @@ def test_what_changes_while_a_session_is_read_is_no_part_of_it(
 
         assert between(goes_on) == whole
         bureau.clock.advance(dt.timedelta(hours=1))
-        assert _results(_ask(bureau)) == ["productive"]
+        assert _ask(bureau)["groups"][0]["fixed_checks"] == 1
         [item] = between(
             lambda: bureau.rt.policy.set_repo_policy(bureau.scope.repo_id, automatic_capture_enabled=False)
         )["sessions"]
-        assert (item["result"], item["why"], item["complete"]) == ("unknown", "records_are_missing", False)
+        assert (item["records_missing"], item["failed"], _times(whole)) == (True, 1, [4])
 
 
 def test_a_tool_that_cannot_be_judged_is_not_judged(trusted_tmp: Path) -> None:
@@ -366,8 +377,9 @@ def test_since_takes_whole_sessions(trusted_tmp: Path) -> None:
         host.command(GREEN, session="long")
         host.deliver()
         bureau.clock.advance(dt.timedelta(hours=1))
-        [item] = _ask(bureau, middle.isoformat())["sessions"]
-        assert (item["result"], item["failed"], item["passed"]) == ("productive", 1, 1)
+        report = _ask(bureau, middle.isoformat())
+        [item] = report["sessions"]
+        assert (report["groups"][0]["fixed_checks"], item["failed"], item["passed"]) == (1, 1, 1)
         with refused(ErrorCode.INVALID_INPUT):
             _ask(bureau, "2999-01-01")
 

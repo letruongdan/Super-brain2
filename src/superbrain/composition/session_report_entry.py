@@ -1,4 +1,4 @@
-"""``brain report sessions``: failed commands, sessions that went in circles, errors that came back (spec 12.4).
+"""``brain report sessions``: how commands ended, and which failures came back (spec 12.4).
 
 ``brain report sessions --profile <file> [--since <time>] [--json]`` asks the running brain and changes nothing.
 """
@@ -32,15 +32,17 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
     period = f"with something since {data['since']}" if data["since"] else "everything still kept"
     yield f"Sessions, {data['generated_at']}, {period}"
     yield "Every number is a correlation. It does not show that a skill or a lesson helped."
-    yield "Unknown means that neither progress nor a loop was seen, not that all went well."
+    yield "The numbers say what was seen. Whether a session went in circles is for you to judge."
     for group in data["groups"]:
-        results = ", ".join(f"{key} {count}" for key, count in group["results"].items())
         yield ""
-        yield f"{name(group['repo'])}, {group['tool']}: {group['sessions']} ended ({results})"
+        yield (f"{name(group['repo'])}, {group['tool']}: {group['sessions']} ended, "
+               f"{group['sessions_with_missing_records']} of them with missing records")
         yield (f"  Not among them: {group['still_open']} still open, {group['without_a_command_or_edit']} without a"
                f" command or edit, {group['not_read']} not read")
         yield (f"  Commands: passed {group['passed']}, failed {group['failed']}, ended with 0 but may hide a failure "
                f"{group['may_hide_a_failure']}, end not known {group['no_outcome']}")
+        if group["unreadable"]:
+            yield f"  Notifications that can no longer be read, and their commands not counted: {group['unreadable']}"
         rate = group["failure_rate"]
         yield "  Failure rate: " + ("unknown" if rate is None else f"between {rate[0]:.1%} and {rate[1]:.1%}, "
                                     "expected failures included")
@@ -48,27 +50,29 @@ def render_sessions(data: dict[str, Any]) -> Iterator[str]:
         yield (f"  Failed checks that passed after a change: {group['fixed_checks']}"
                + ("" if median is None else f", median {median} s"))
     yield from _more(data["groups_omitted"], "repositories")
-    stuck = [item for item in data["sessions"] if item["result"] == "stuck"]
-    if stuck:
-        yield ""
-        yield "Sessions that ended on the same failure again and again"
-        for item in stuck:
-            yield f"  {item['ended']} {name(item['repo'])}: failed {item['failed']}, passed {item['passed']}"
-        yield from _more(data["sessions_omitted"], "sessions of any result")
+    yield ""
+    yield ("Commands that failed several times in a row with the same output"
+           + ("" if data["same_failures"] else ": none"))
+    for item in data["same_failures"]:
+        yield (f"  {item['times']} times, {item['after_an_edit']} of them after a file changed, {name(item['repo'])},"
+               f" {item['first_at']} to {item['last_at']}")
+        yield f"    {item['command']}"
+        if item["error"]:
+            yield f"    {item['error']}"
+    yield from _more(data["same_failures_omitted"], "commands")
     yield ""
     yield "Errors seen in more than one session" + ("" if data["repeated_errors"] else ": none")
     for item in data["repeated_errors"]:
         yield f"  {item['sessions']} sessions, {name(item['repo'])}: {item['error']}"
     yield from _more(data["repeated_errors_omitted"], "errors")
     yield ""
-    yield "Sessions that met an error of the session a skill or lesson was written in"
+    yield "Sessions in which an error of the session a skill or lesson was written in was seen"
     for item in data["before_and_after"]:
         yield f"  {item['kind']} {item['title'] or item['item']}, first offered {item['first_offered']}"
-        if not item["all_errors_known"]:
-            yield "    not all errors of that session are known, so nothing counts as not met"
         for side in ("before", "after"):
             found = item[side]
-            yield f"    {side}: met {found['met']}, not met {found['not_met']}, not known {found['not_known']}"
+            yield (f"    {side}: seen in {found['seen']} of {found['sessions']} sessions, {found['not_read']} more not"
+                   " read")
     yield from _more(data["before_and_after_omitted"], "skills or lessons")
     yield (f"  Not followed: {data['never_offered']} never offered, {data['without_a_known_error']} without a known"
            " error")

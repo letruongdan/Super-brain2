@@ -1,23 +1,19 @@
-"""What the commands of one session show after it ended: failures, progress, or the same failure again (spec 12.4).
+"""What the commands of one session show, as facts and without a verdict (spec 12.4).
 
-``read_step`` keeps of each notification only what is needed to judge. ``read_session`` then judges a whole session:
+``read_step`` keeps of each notification only what the report needs. ``read_session`` counts how the commands ended and
+finds two things: a check that failed several times in a row with the same output, and a check that failed and then
+passed after a file changed. Whether a session went in circles is for the reader to say: the notifications do not show
+all that would be needed to be sure (four reviews of a classifier found a way to a wrong answer each time).
 
-- ``productive``: a check failed and its next run, after a file changed, passed.
-- ``stuck``: the session ended on a check whose last ``MIN_REPEATS`` tries had the same output, with a file changed
-  before each new try. From the first of these tries on, everything has to be known: no record is missing, and of every
-  command it is known which one it was and how it ended. And no other check may have changed how it ends. Otherwise the
-  session is not called stuck.
-- ``unknown``: everything else.
-
-What is hidden proves nothing. A partly hidden command is never taken for the same check as another one, and a partly
-hidden output never for the same output. A command that could hide a failure, such as ``pytest | tail``, never counts
-as passed. The result goes into a report and changes nothing.
+What is hidden or missing proves nothing. A partly hidden command or output is never taken for the same as another one,
+a command that could hide a failure, such as ``pytest | tail``, never counts as passed, and no row of failures goes
+across a missing record.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -27,27 +23,13 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.lessons.observed_fixes import SHELL_TOOLS, exit_code
 from superbrain.ports.lesson_store import CapturedCall
 
-MIN_REPEATS = 4
-"""The first failure and three tries that changed nothing about it."""
+MIN_REPEATS = 3
+"""Failures in a row with the same output that are worth a line in the report."""
 MAX_ERRORS = 50
 """Error lines kept of one failure."""
 MAX_ERROR_TEXT = 200
+MAX_COMMAND_TEXT = 200
 _HIDDEN = "[redacted]"
-
-
-class SessionClass(StrEnum):
-    STUCK = "stuck"
-    PRODUCTIVE = "productive"
-    UNKNOWN = "unknown"
-
-
-class Why(StrEnum):
-    SAME_FAILURE = "ended_on_the_same_failure_after_each_edit"
-    PASSED = "a_failed_check_passed_after_an_edit"
-    NOTHING_FAILED = "no_failed_check_seen"
-    TOO_LITTLE = "not_enough_to_tell"
-    MISSING = "records_are_missing"
-    WENT_ON = "went_on_after_the_same_failure"
 
 
 class StepKind(StrEnum):
@@ -62,7 +44,7 @@ class StepKind(StrEnum):
 
 @dataclass(frozen=True)
 class Step:
-    """One notification, reduced to what the judgement needs. It holds no command and no path but those in errors."""
+    """One notification, reduced to what the report needs."""
 
     sequence: int
     at: str
@@ -70,14 +52,14 @@ class Step:
     call: str = ""
     check: str = ""
     """Which command, directory and shell; empty when a part is hidden, since then nobody knows."""
+    command: str = ""
+    """Its beginning, as the privacy filter left it, to show to the owner."""
     code: int | None = None
     """``None`` when the host stated no single outcome."""
     may_hide: bool = False
-    """Exit code 0 of a command that can end with 0 although a part of it failed."""
+    """The command can end with 0 although a part of it failed, or a part of the command is hidden."""
     errors: tuple[str, ...] = ()
-    """Lines that name an error. They tell what came back in another session, not whether two outputs are the same."""
-    all_errors: bool = True
-    """False when a part of the output is hidden or was cut, so that an error may not be among them."""
+    """Lines that name an error."""
     output: str = ""
     """Digest of all of the output, without what changes from run to run; empty when a part of it is not there."""
 
@@ -85,7 +67,21 @@ class Step:
 @dataclass(frozen=True)
 class Failure:
     at: str
-    errors: frozenset[str]
+    errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SameFailure:
+    """One check that failed several times in a row with the same output. Other commands may have run in between."""
+
+    command: str
+    times: int
+    after_an_edit: int
+    """How many of these runs came after a file had changed since the run before."""
+    first_at: str
+    last_at: str
+    error: str
+    """The first line that names an error; may be empty."""
 
 
 @dataclass(frozen=True)
@@ -95,12 +91,17 @@ class SessionSignals:
     may_hide: int
     no_outcome: int
     """Commands whose result did not come, or does not say how they ended."""
-    result: SessionClass
-    why: Why
-    complete: bool
-    """Nothing is missing, every command has a clear end, and every failure names its errors in full."""
+    unreadable: int
+    """Notifications whose text is no longer kept or lacks something. The commands in them are not counted."""
+    records_missing: bool
+    """Something that belongs or may belong to this session is lost or not readable."""
+    same_failures: tuple[SameFailure, ...]
     seconds_to_pass: tuple[float, ...]
     failures: tuple[Failure, ...]
+
+    @property
+    def commands(self) -> int:
+        return self.passed + self.failed + self.may_hide + self.no_outcome
 
 
 # --- one notification ------------------------------------------------------------------------------------------------
@@ -120,14 +121,13 @@ _SAYS_NOTHING = frozenset(
 )
 """A line of only these words and numbers says that something failed, but not what."""
 _COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_VARIES = (  # what differs between two runs that failed the same way
-    # Each one only where it cannot be the value that a check is about; what stays costs at most an "unknown".
+_VARIES = (  # what a machine or a test runner adds, and what an edit moves
     (re.compile(
         r"^\[?\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?(?=\]?:? +[A-Za-z\[])"
     ), "<time>"),
     (re.compile(r"\bat 0x[0-9a-f]+>", re.IGNORECASE), "at <address>>"),
     (re.compile(r"(?:/tmp|/var/folders|[A-Za-z]:[^\s:\"']*[\\/]Temp)[\\/][^\s:\"']*[\\/]", re.IGNORECASE), "<temp>/"),
-    # A line of a source file, not a port of a host and not any number after a colon.
+    # A line of a source file. A host with the same ending and a port looks alike, which the report says.
     (re.compile(
         r"(?<![\w./\\:-])((?:[A-Za-z]:)?[\w./\\-]*\w\.(?:py|pyi|jsx?|tsx?|mjs|cjs|vue|go|rs|java|kts?|c|cc|cpp|h|hpp"
         r"|cs|rb|php|swift|scala|sql|dart|lua)):\d+(?::\d+)?(?![\w/])"
@@ -142,11 +142,9 @@ _VARIES = (  # what differs between two runs that failed the same way
     (re.compile(r"^(\s*--- (?:FAIL|PASS|SKIP): \S+) \(\d+\.\d+s\)$"), r"\1"),
     (re.compile(r"^((?:FAIL|ok)\s+\S+\s+)\d+\.\d+s$"), r"\1#"),
     (re.compile(r"^(Time: {4,})\d+(?:\.\d+)? m?s(?:, estimated \d+ m?s)?$"), r"\1#"),
-    (re.compile(r"\s+"), " "),
 )
 _REDIRECT = re.compile(r"&?>>?&?\d*|<&\d*")
-_CAN_HIDE = re.compile(r"[|;&\n`]|\$\(")
-_NEGATED = re.compile(r"(?:^|[\s(;&|])!\s")
+_CAN_HIDE = re.compile(r"[|;&\n`]|\$\(|(?:^|[\s(])!\s")
 _CUT = re.compile(r"\b(?:characters|chars|lines|bytes) truncated\b", re.IGNORECASE)
 _MAX_LINE = 2_000
 _EDITED_BY_COMMAND = "bashEditDiff"
@@ -158,50 +156,41 @@ def _shown(line: str) -> str:
     if len(line) <= _MAX_LINE:
         for pattern, instead in _VARIES:
             line = pattern.sub(instead, line)
-    return line.strip()
-
-
-def _whole(text: str) -> bool:
-    return _HIDDEN not in text and _CUT.search(text) is None
+    return line
 
 
 def output_digest(text: str) -> str:
-    """The same for two runs only if all they printed is the same, apart from what a runner or a machine adds."""
-    if not _whole(text):
+    """The same for two runs only if all they printed is the same, apart from ``_VARIES`` and colours."""
+    if _HIDDEN in text or _CUT.search(text) is not None:
         return ""
-    return digest_bytes("\n".join(_shown(line) for line in text.splitlines()[1:]).encode("utf-8", "surrogatepass"))
+    return digest_bytes("\n".join(map(_shown, text.splitlines())).encode("utf-8", "surrogatepass"))
 
 
-def error_lines(text: str) -> tuple[tuple[str, ...], bool]:
-    """The lines that name an error, without what changes from run to run, and whether no other can be missing.
+def error_lines(text: str) -> tuple[str, ...]:
+    """The lines that name an error, without what changes from run to run.
 
-    A line that only says that something failed is left out. A long line is shown cut, with a digest of all of it, so
-    that it stays comparable.
+    A line that is partly hidden or very long, or only says that something failed, is left out. A long line is shown
+    cut, with a digest of all of it, so that it stays comparable.
     """
     found: dict[str, None] = {}
-    complete = _whole(text)
     for line in text.splitlines()[1:]:  # the first one is the exit code
-        if len(line) > _MAX_LINE:
-            complete = False
+        if _HIDDEN in line or len(line) > _MAX_LINE:
             continue
-        line = _shown(line)
-        if _HIDDEN in line or _ERROR.search(line) is None or _says_nothing(line):
+        line = " ".join(_shown(line).split())
+        if _ERROR.search(line) is None or all(word.lower() in _SAYS_NOTHING for word in _WORD.findall(line)):
             continue
         if len(line) > MAX_ERROR_TEXT:
             line = f"{line[:MAX_ERROR_TEXT - 16]}... {digest_bytes(line.encode('utf-8', 'surrogatepass'))[-12:]}"
-        if line not in found and len(found) == MAX_ERRORS:
-            return tuple(found), False
         found[line] = None
-    return tuple(found), complete
-
-
-def _says_nothing(line: str) -> bool:
-    return all(word.lower() in _SAYS_NOTHING for word in _WORD.findall(line))
+        if len(found) == MAX_ERRORS:
+            break
+    return tuple(found)
 
 
 def can_hide_a_failure(command: str) -> bool:
-    """True unless its parts are only joined with ``&&``. A quoted ``|`` counts, too: nothing here reads shell."""
-    return _CAN_HIDE.search(_REDIRECT.sub("", command).replace("&&", "")) is not None
+    """True unless its parts are only joined with ``&&`` and all of it is shown. A quoted ``|`` counts, too: nothing
+    here reads shell."""
+    return _HIDDEN in command or _CAN_HIDE.search(_REDIRECT.sub("", command).replace("&&", "")) is not None
 
 
 def _text(source: JsonValue | Mapping[str, JsonValue], name: str) -> str | None:
@@ -233,17 +222,16 @@ def read_step(event: CapturedCall) -> Step:
         return lost
     if not event.finished:
         directory = _text(event.facts, "cwd_ref")
-        if directory is None:
-            return lost
-        check = "" if _HIDDEN in command else digest_bytes(canonical_json([tool, command, directory]))
-        return Step(event.sequence, event.recorded_at, StepKind.START, call, check)
-    code = None if _NEGATED.search(command) else _outcome(payload)  # ``!`` turns the exit code around
+        known = directory is not None and _HIDDEN not in command
+        return Step(
+            event.sequence, event.recorded_at, StepKind.START, call,
+            check=digest_bytes(canonical_json([tool, command, directory])) if known else "",
+            command=command[:MAX_COMMAND_TEXT],
+        )
     text = _text(payload, "error") or ""
-    errors, all_errors = error_lines(text)
     return Step(
-        event.sequence, event.recorded_at, StepKind.END, call, code=code,
-        may_hide=code == 0 and can_hide_a_failure(command),
-        errors=errors, all_errors=all_errors, output=output_digest(text),
+        event.sequence, event.recorded_at, StepKind.END, call, code=_outcome(payload),
+        may_hide=can_hide_a_failure(command), errors=error_lines(text), output=output_digest(text),
     )
 
 
@@ -252,31 +240,22 @@ def read_step(event: CapturedCall) -> Step:
 
 @dataclass
 class _Run:
-    start: Step
-    end: Step | None = None
+    """One command. One of the two notifications may be lost."""
 
-    @property
-    def check(self) -> str:
-        return self.start.check
+    start: Step | None = None
+    end: Step | None = None
 
     @property
     def failed(self) -> bool:
         return self.end is not None and bool(self.end.code)
 
     @property
-    def passed(self) -> bool:
-        return self.end is not None and self.end.code == 0 and not self.end.may_hide
+    def may_hide(self) -> bool:
+        return self.end is not None and self.end.code == 0 and self.end.may_hide
 
     @property
-    def errors(self) -> frozenset[str]:
-        return frozenset() if self.end is None else frozenset(self.end.errors)
-
-    def failed_like(self, other: _Run) -> bool:
-        """Both failed, and all of what they printed is there and the same."""
-        return (
-            self.end is not None and other.end is not None and bool(self.end.code) and self.end.code == other.end.code
-            and bool(self.end.output) and self.end.output == other.end.output
-        )
+    def passed(self) -> bool:
+        return self.end is not None and self.end.code == 0 and not self.end.may_hide
 
 
 @dataclass
@@ -284,18 +263,20 @@ class _Work:
     runs: list[_Run] = field(default_factory=list)
     edits: list[int] = field(default_factory=list)
     missing: list[tuple[int, int]] = field(default_factory=list)
+    unreadable: int = 0
 
-    def edited(self, after: int, before: int | None = None) -> bool:
-        return any(after < at and (before is None or at < before) for at in self.edits)
+    def edited(self, after: int, before: int) -> bool:
+        return any(after < at < before for at in self.edits)
 
-    def lost(self, first: int, last: int | None = None) -> bool:
-        return any(end >= first and (last is None or start <= last) for start, end in self.missing)
+    def lost(self, first: int, last: int) -> bool:
+        return any(end >= first and start <= last for start, end in self.missing)
 
-    def checks(self) -> list[list[_Run]]:
-        found: dict[str, list[_Run]] = {}
+    def checks(self) -> list[list[tuple[Step, Step | None]]]:
+        """The runs of each command that is known in full, in the order in which they began."""
+        found: dict[str, list[tuple[Step, Step | None]]] = {}
         for run in self.runs:
-            if run.check:
-                found.setdefault(run.check, []).append(run)
+            if run.start is not None and run.start.check:
+                found.setdefault(run.start.check, []).append((run.start, run.end))
         return list(found.values())
 
 
@@ -303,127 +284,93 @@ def _work(steps: Iterable[Step], holes: Iterable[tuple[int, int]]) -> _Work:
     work, open_runs = _Work(missing=list(holes)), {}
     for step in sorted(steps, key=lambda item: item.sequence):
         if step.kind is StepKind.START:
-            run = _Run(step)
+            run = _Run(start=step)
             open_runs[step.call] = run
             work.runs.append(run)
-        elif step.kind is StepKind.END and step.call in open_runs:
-            open_runs.pop(step.call).end = step
+        elif step.kind is StepKind.END:
+            found = open_runs.pop(step.call, None)
+            if found is None:  # its start is lost, but it ran
+                work.runs.append(_Run(end=step))
+                work.missing.append((step.sequence, step.sequence))
+            else:
+                found.end = step
         elif step.kind is StepKind.EDIT:
             work.edits.append(step.sequence)
-        elif step.kind is not StepKind.OTHER:  # also a result whose start is not there
+        elif step.kind is StepKind.LOST:
+            work.unreadable += 1
             work.missing.append((step.sequence, step.sequence))
     return work
 
 
-def _fixes(work: _Work) -> list[tuple[_Run, _Run]]:
-    """The first failure of a check in a row, and the run that passed after an edit."""
-    found = []
-    for runs in work.checks():
-        first = None
-        for before, after in zip([None, *runs], runs, strict=False):
-            if after.passed and first is not None and before is not None and before.failed:
-                assert before.end is not None and after.end is not None
-                if work.edited(before.end.sequence, after.start.sequence) and not work.lost(
-                    first.start.sequence, after.end.sequence
-                ):
-                    found.append((first, after))
-            if not after.failed:
-                first = None
-            elif first is None:
-                first = after
+def _rows(work: _Work, runs: Iterable[tuple[Step, Step | None]]) -> list[list[tuple[Step, Step]]]:
+    """Failures of one check in a row, each one over before the next began, with no record missing in between."""
+    rows: list[list[tuple[Step, Step]]] = []
+    row: list[tuple[Step, Step]] = []
+    for start, end in runs:
+        if end is None or not end.code or (
+            row and (row[-1][1].sequence > start.sequence or work.lost(row[-1][0].sequence, end.sequence))
+        ):
+            row = []
+        if end is not None and end.code:
+            if not row:
+                rows.append(row)
+            row.append((start, end))
+    return rows
+
+
+def _same_failures(work: _Work, row: list[tuple[Step, Step]]) -> list[SameFailure]:
+    found, same = [], row[:1]
+    for start, end in [*row[1:], (None, None)]:
+        if start is not None and end is not None and end.output and (
+            (end.code, end.output) == (same[-1][1].code, same[-1][1].output)
+        ):
+            same.append((start, end))
+            continue
+        if len(same) >= MIN_REPEATS:
+            found.append(SameFailure(
+                command=same[0][0].command, times=len(same),
+                after_an_edit=sum(
+                    work.edited(before[1].sequence, after[0].sequence)
+                    for before, after in zip(same, same[1:], strict=False)
+                ),
+                first_at=same[0][1].at, last_at=same[-1][1].at, error=next(iter(same[0][1].errors), ""),
+            ))
+        if start is not None and end is not None:
+            same = [(start, end)]
     return found
 
 
-def _loop(work: _Work, runs: Sequence[_Run]) -> tuple[_Run, _Run] | None:
-    """The last failure of ``runs`` and the run where the last ``MIN_REPEATS`` tries of it began."""
-    last = first = runs[-1]
-    if not last.errors:
-        return None
-    tries = 1
-    for run in reversed(runs[:-1]):
-        if tries == MIN_REPEATS:
-            break
-        if run.end is None or not run.failed_like(last):
-            return None
-        tries += work.edited(run.end.sequence, first.start.sequence)  # without a change it is not another try
-        first = run
-    return (first, last) if tries == MIN_REPEATS else None
-
-
-def _since(work: _Work, first: _Run) -> list[_Run]:
-    """Every run that was not over when ``first`` began. One without a result may have ended at any time."""
-    began = first.start.sequence
-    return [run for run in work.runs if run.end is None or run.end.sequence > began]
-
-
-def _unclear(run: _Run) -> bool:
-    return not run.check or not (run.passed or run.failed)
-
-
-def _progress_elsewhere(work: _Work, window: Sequence[_Run]) -> bool:
-    """Whether another check may have come further in ``window``. It has not only if it always ended the same way: it
-    passed and never did anything else in a session of which everything is known, or it failed with the same output."""
-    for check in {run.check for run in window}:
-        here = [run for run in window if run.check == check]
-        if all(run.failed for run in here):
-            if len(here) > 1 and not all(run.failed_like(here[0]) for run in here):
-                return True
-        elif work.missing or any(_unclear(run) or (run.check == check and not run.passed) for run in work.runs):
-            return True
-    return False
-
-
-def _judge(work: _Work, fixes: Sequence[tuple[_Run, _Run]]) -> tuple[SessionClass, Why]:
-    held_back = None
-    for runs in work.checks():
-        loop = _loop(work, runs)
-        if loop is None:
-            continue
-        first, last = loop
-        window = _since(work, first)
-        if work.lost(first.start.sequence):
-            held_back = Why.MISSING
-        elif any(_unclear(run) for run in window):
-            held_back = held_back or Why.TOO_LITTLE
-        elif work.edited(last.start.sequence) or not all(run.failed for run in _since(work, last)):
-            held_back = held_back or Why.WENT_ON
-        elif _progress_elsewhere(work, window):
-            held_back = held_back or Why.TOO_LITTLE
-        else:
-            return SessionClass.STUCK, Why.SAME_FAILURE
-    if fixes:
-        return SessionClass.PRODUCTIVE, Why.PASSED
-    if held_back is not None:
-        return SessionClass.UNKNOWN, held_back
-    if work.missing:
-        return SessionClass.UNKNOWN, Why.MISSING
-    return SessionClass.UNKNOWN, Why.TOO_LITTLE if any(run.failed for run in work.runs) else Why.NOTHING_FAILED
-
-
-def _seconds(first: _Run, after: _Run) -> float:
-    assert first.end is not None and after.end is not None
-    return (datetime.fromisoformat(after.end.at) - datetime.fromisoformat(first.end.at)).total_seconds()
+def _seconds_to_pass(work: _Work, runs: list[tuple[Step, Step | None]], row: list[tuple[Step, Step]]) -> list[float]:
+    """From the first failure of ``row`` to the next run, if that one passed after an edit."""
+    last_start, last_end = row[-1]
+    following = runs[runs.index((last_start, last_end)) + 1:]
+    if not following:
+        return []
+    start, end = following[0]
+    if end is None or end.code != 0 or end.may_hide or not work.edited(last_end.sequence, start.sequence):
+        return []
+    if work.lost(row[0][0].sequence, end.sequence):
+        return []
+    seconds = (datetime.fromisoformat(end.at) - datetime.fromisoformat(row[0][1].at)).total_seconds()
+    return [seconds] if seconds >= 0 else []  # the clock may go back
 
 
 def read_session(steps: Iterable[Step], holes: Iterable[tuple[int, int]]) -> SessionSignals:
     """All steps of one session, and the places in its stream where something that may belong to it is missing."""
     work = _work(steps, holes)
-    fixes = _fixes(work)
-    result, why = _judge(work, fixes)
-    failed = [run for run in work.runs if run.failed]
-    passed = sum(run.passed for run in work.runs)
-    may_hide = sum(run.end is not None and run.end.may_hide for run in work.runs)
-    no_outcome = len(work.runs) - len(failed) - passed - may_hide
+    checks = [(runs, row) for runs in work.checks() for row in _rows(work, runs)]
+    failed, passed = sum(run.failed for run in work.runs), sum(run.passed for run in work.runs)
+    may_hide = sum(run.may_hide for run in work.runs)
     return SessionSignals(
-        passed=passed, failed=len(failed), may_hide=may_hide, no_outcome=no_outcome, result=result, why=why,
-        complete=not work.missing and not may_hide and not no_outcome
-        and all(run.errors and run.end is not None and run.end.all_errors for run in failed),
-        seconds_to_pass=tuple(value for pair in fixes if (value := _seconds(*pair)) >= 0),  # the clock may go back
-        failures=tuple(Failure(run.end.at, run.errors) for run in failed if run.end is not None),
+        passed=passed, failed=failed, may_hide=may_hide, no_outcome=len(work.runs) - failed - passed - may_hide,
+        unreadable=work.unreadable, records_missing=bool(work.missing),
+        same_failures=tuple(found for _, row in checks for found in _same_failures(work, row)),
+        seconds_to_pass=tuple(value for runs, row in checks for value in _seconds_to_pass(work, runs, row)),
+        failures=tuple(Failure(run.end.at, run.end.errors) for run in work.runs if run.end is not None and run.failed),
     )
 
 
 __all__ = [
-    "MAX_ERRORS", "MAX_ERROR_TEXT", "MIN_REPEATS", "Failure", "SessionClass", "SessionSignals", "Step", "StepKind",
-    "Why", "can_hide_a_failure", "error_lines", "output_digest", "read_session", "read_step",
+    "MAX_COMMAND_TEXT", "MAX_ERRORS", "MAX_ERROR_TEXT", "MIN_REPEATS", "Failure", "SameFailure", "SessionSignals",
+    "Step", "StepKind", "can_hide_a_failure", "error_lines", "output_digest", "read_session", "read_step",
 ]
