@@ -18,12 +18,12 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 |---|---|---|
 | A. Đóng SP4 | 2 | 0 |
 | B. Tốc độ và lỗi thời gian | 6 | 0 |
-| C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
+| C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 84 | 0 |
+| F. Sản phẩm và quyết định còn mở | 85 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **118** | **21** |
+| **Tổng** | **120** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -71,6 +71,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | C9 | Thấp | `ReviewProfileChecker` thử lại ngay khi phép kiểm hồ sơ review hỏng nhanh, khoảng 20 lần mỗi giây. Cần khoảng nghỉ tối thiểu giữa hai lần. | Lần sửa hồ sơ review kế tiếp | Lượt duyệt cuối của SP4 trên `5f372f2e` |
 | [ ] | C10 | Vừa | `test_reserve_enqueue_race_settles_once_on_stop_or_full` lỗi một lần trên Windows 3.14 (run 51613439356, PR 30, không sửa phần này): yêu cầu gửi đúng lúc daemon dừng vẫn được nhận và trả `ok`, thay vì `daemon_unavailable`. Nghi khoảng hở trong `OwnerLoop.stop` giữa lúc bỏ `ready` và lúc hàng đợi đóng; chưa chứng minh. Chạy riêng 15 lần trên Linux không gặp. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 30 |
 | [ ] | C11 | Thấp | `test_stop_applies_shared_cutoff_to_arbiter_join_and_reports_overrun_when_arbiter_callback_blocks` lỗi một lần trên Ubuntu 3.11 (run 51693837725, PR 31, không sửa phần này): trong 1,43 giây thật, luồng dừng chưa tới bước chờ luồng phân xử. Chạy lại thì đạt; chạy riêng 15 lần trên Linux không gặp. Chưa rõ nguyên nhân, nghi máy CI chậm. | Gặp lại, hoặc khi sửa `OwnerLoop.stop` | CI của PR 31 |
+| [ ] | C12 | Thấp | `test_p2_6_restore_fences_and_drops_pending_retry_without_executing_stale_work` hỏng một lần trên macOS 3.14 (`_pending_settle` là None), chạy lại thì đạt | Đọc mã: test chờ bộ đếm lỗi giả, nhưng bộ đếm tăng trước khi `_complete_and_publish` ghi `_pending_settle`, nên máy chậm đọc sớm. Sửa test: chờ chính `_pending_settle`. Chưa tái hiện được | [lượt CI](https://github.com/letruongdan/Super-brain2/actions/runs/51709538897/job/159850158464) |
 
 ## D. Rủi ro và giới hạn đã chấp nhận
 
@@ -219,6 +220,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F101 | Thấp | Rule `ask` mà bootstrap cài cho từng harness chưa có `brain skill import` và `brain skill remove`; các quyết định bài học ngoài `confirm` cũng chưa có. Chữ ký vẫn cần passphrase nên agent không tự duyệt được. Thêm rule sẽ làm cấu hình đang cài lệch và phải nối lại từng checkout; khu vực lệnh cài đặt đã qua mốc dừng. | Lần tới khi chủ dự án duyệt nối lại cấu hình | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F102 | Thấp | Giới hạn nhỏ của `brain skill`: CRLF và LF hiện giống nhau trên màn hình (chỉ khác ở mã băm và số byte); 20 skill đều sát giới hạn có thể vượt 1 MiB một yêu cầu và bị từ chối không nêu lý do; chữ có dấu phình ra khi gửi nên danh sách ngắn hơn cũng có thể chạm mức này; skill ngủ vì 90 ngày không dùng vẫn hiện `active` và vẫn giữ tên; giấy phép bắt đầu bằng "MZ" hoặc "PK" được nêu là rủi ro cao nhưng không nêu tên lệnh bên trong; script giấu sau hai BOM hoặc sau khoảng trắng rồi BOM không bị nhận ra (chủ dự án chấp nhận hai điểm này ngày 2026-12-25: toàn văn luôn được hiện và phải ký). | Khi gặp trong dùng thật | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F103 | Thấp | Quyết định bài học (`lesson_decisions.py`) không so `risk_policy_version` của thông điệp với bản hiện hành, trong khi đường skill thì có. Chưa có hại vì mới có một phiên bản. Khu vực đã qua mốc dừng. | Khi tăng `RISK_POLICY_VERSION` | agy, vòng 1 của PR 32 |
+| [ ] | F104 | Vừa | Chọn skill: sau lần nhập thật đầu tiên, hai câu hỏi về "kiểm tra trước khi báo xong" đưa skill đúng nhất xuống thứ hai, sau một skill khác. Có thể do trùng chữ "finished" với tên skill kia, chưa phân tích điểm. Cả hai vẫn được trả về; agent chỉ đọc mục đầu sẽ bỏ lỡ. | Thêm hai câu này vào bộ đo offline trước khi chỉnh cách xếp hạng | chạy trên bản cài thật, 2026-12-25 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
