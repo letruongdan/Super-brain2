@@ -259,5 +259,9 @@ Sau khi cài `ce0371fc`, `brain report sessions` luôn trả `invalid_input` tr�
 | 1, 2, 3, 5, 6, 8, 9 | holds: không đổi ghi, khóa, quyền, nơi nhận hay dữ liệu gửi đi |
 | 4. Mọi đường | fixed here: cả danh sách phiên lẫn từng phần của phiên |
 | 7. Giới hạn | holds: nhiều nhất 200 phiên, 20 khoảng trống, 100 thông báo, 50 dòng lỗi, 500 nguồn, dưới mức 1.024 của một mảng |
-| 10. Bằng chứng | fixed here: đây là lens của lỗi. **Còn phải thử với daemon thật** trước khi merge |
+| 10. Bằng chứng | fixed here: đây là lens của lỗi. Đã thử với daemon thật (dưới đây) |
 | 11 | holds: không có câu chữ nào đổi |
+
+**Thử thật trên Windows, bản `0d56ec0f`:** `serve` riêng trên bản sao kho, lệnh gõ như người dùng. `brain report sessions` chạy được với chữ, `--json` và `--since`; cùng kho với mã `ce0371fc` thì trả `invalid_input`. Tổng khớp bộ đếm riêng (71 lệnh). Vì kho thật không có lệnh lỗi, thông báo dựng sẵn được đưa vào bản sao qua hook, hàng đợi và shim thật: báo cáo nêu đúng 3 lần lỗi giống nhau, lần đạt sau đó, một dòng lỗi ở 2 phiên, và phiên thiếu thông báo. 174 test của báo cáo đạt.
+
+**Codex (gpt-6.3-astra): REJECT**, 1 điểm chặn và 7 điểm thấp, tất cả có từ trước bản sửa. Hai câu trả lời của báo cáo phiên được xác nhận là không còn `tuple`. Điểm chặn nằm ở phần gộp skill và chưa có đường nào gọi tới (F163). Bảy điểm thấp là các câu trả lời chưa có trần (F164).
