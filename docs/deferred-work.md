@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 115 | 0 |
+| F. Sản phẩm và quyết định còn mở | 114 | 2 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **151** | **21** |
+| **Tổng** | **150** | **23** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -253,8 +253,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F133 | Thấp | Hồ sơ đặt tên khác mẫu `<công cụ>.<tên>.profile.json` thì không chuyển sự kiện và không báo; mã phiên kiểu Codex được áp mà không xem hồ sơ của ai. `brain init --connect` luôn đặt đúng tên. | Khi thêm công cụ ở SP7 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F134 | Thấp | macOS: gõ đường dẫn khác chữ hoa, thường có thể làm mất sự kiện (`adapters/harness/_common.py`). Đọc mã, chưa chạy được trên macOS. | Khi dùng macOS | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F135 | Thấp | Nguồn tự đặt `event_id` gửi lặp sau khi khóa đã rời cửa sổ thì kho có hai sự kiện cùng mã; xóa bản cũ làm lượt rà soát coi bản mới cũng hết hạn, vì các bảng nối theo `event_id`. Hook đang cài không tự đặt mã. | Khi có nguồn tự đặt mã, hoặc khi sửa các phép nối theo `event_id` | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
-| [ ] | F136 | Thấp | Dừng máy giữa lúc thay chỗ vì bucket đầy byte, khi cửa sổ chống trùng còn đúng một chỗ: số đếm dự tính dư 1, nên sự kiện kế tiếp ở một bucket không có khóa đã chuyển bị từ chối, gap vẫn được ghi. Hết sau lần xác nhận kế tiếp. Cần một bucket đầy 262 KB trước khi đủ 65.536 khóa. | Khi sửa `compute_projected_hook_recovery`; khu vực đã qua mốc dừng | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
-| [ ] | F137 | Thấp | Nguồn tự đánh số gửi lại đúng sự kiện đã chuyển thì nhận `idempotency_conflict`, thay vì được nhận ra: ở đường hook khi khóa đã rời cửa sổ hoặc chưa từng có, ở đường ghi trực tiếp thì luôn luôn. Không mất sự kiện. Hook đang cài không tự đánh số. | Khi có nguồn tự đánh số | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [~] | F136 | Thấp | Dừng máy giữa lúc thay chỗ vì bucket đầy byte, khi cửa sổ chống trùng còn đúng một chỗ: số đếm dự tính dư 1, nên sự kiện kế tiếp ở một bucket không có khóa đã chuyển bị từ chối, gap vẫn được ghi. Hết sau lần xác nhận kế tiếp. Cần một bucket đầy 262 KB trước khi đủ 65.536 khóa. | Khi sửa `compute_projected_hook_recovery`; khu vực đã qua mốc dừng | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [~] | F137 | Thấp | Nguồn tự đánh số gửi lại đúng sự kiện đã chuyển thì nhận `idempotency_conflict`, thay vì được nhận ra: ở đường hook khi khóa đã rời cửa sổ hoặc chưa từng có, ở đường ghi trực tiếp thì luôn luôn. Không mất sự kiện. Hook đang cài không tự đánh số. | Khi có nguồn tự đánh số | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
+| [ ] | F138 | Thấp | Doctor báo cấu hình bị lệch (`bootstrap_drift`) và không nêu tên file. Trên máy thật, nguyên nhân có thể là lựa chọn "luôn cho phép" một công cụ trong Codex, vì Codex ghi `approval_mode` vào `.codex/config.toml` (suy ra từ nội dung và giờ sửa file, chưa thử lại). Không cản brain chạy. | Khi sửa báo cáo của doctor hoặc lệnh nối; doctor nên nêu tên file | cập nhật bản cài sau PR 35, 2026-12-25 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
