@@ -12,7 +12,7 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 **Trạng thái.** `[ ]` chưa làm · `[~]` đã chấp nhận rủi ro, chỉ mở lại khi điều kiện xảy ra · `[x]` xong.
 **Mức.** Cao: chặn một mốc hoặc một tính năng · Vừa: ảnh hưởng độ tin cậy · Thấp: nhỏ hoặc hiếm.
 
-## Thống kê (2026-12-24)
+## Thống kê (2026-12-25)
 
 | Nhóm | Chưa làm | Đã chấp nhận rủi ro |
 |---|---|---|
@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 78 | 0 |
+| F. Sản phẩm và quyết định còn mở | 82 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **112** | **21** |
+| **Tổng** | **116** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -213,6 +213,10 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F95 | Vừa | Quy tắc nhận ra bài học môi trường (`_same_job` trong `scripts/eval_selection.py`) còn nhầm: nhận cả lần chạy lại chỉ khác khoảng trắng, dấu nháy hoặc giá trị `--ten=gia-tri`, và tên công cụ nằm trong tên khác; bỏ sót khi bỏ lớp chạy ngoài, tên hai chữ cái, đổi cờ, đường dẫn Windows. Chưa nối vào hệ thống nên chưa ảnh hưởng ai. Test của công cụ đo cũng chưa bắt được ba kiểu sai: tráo `right` với `wrong`, tráo `expected` với `not_expected`, đặt cứng `cap` bằng 1. | Trước khi nối quy tắc vào sản phẩm | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
 | [ ] | F96 | Vừa | `privacy.rescan` chỉ quét 128 mục mỗi lần, và mỗi lần quét lại lưu thêm 2 file. Kho trên máy chủ dự án đã vượt mức này, nên một phần kho không được quét và doctor báo `warn`. Khu vực đã qua mốc dừng. | Chủ dự án chọn cách làm | Chạy doctor trên máy ngày 2026-12-24 |
 | [ ] | F97 | Thấp | Bài học hoặc skill chỉ viết bằng tiếng Việt không được tìm thấy khi agent chỉ tìm bằng tiếng Anh. `submit_episode` không nhắc agent ghi thêm tiếng Anh (`candidate_lesson`, `skill_draft`, `skill_patch`). Khu vực mô tả công cụ đã qua mốc dừng. | Khi gặp trong dùng thật | [ghi chú bước 6](reviews/2026-12-24-sp5-step6-selection-note.md) |
+| [ ] | F98 | Thấp | Gỡ một skill đã nhập không gỡ bản mà agent đã sửa từ nó và lưu trong một dự án. Bản đó là skill riêng của dự án, và chưa có lệnh cho chủ gỡ nó. | Khi gặp trong dùng thật, hoặc SP6 | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
+| [ ] | F99 | Thấp | `brain skill` chỉ ký được bằng khóa SSH, chưa có trang duyệt cho passkey. | Khi có người ký chỉ dùng passkey | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
+| [ ] | F100 | Thấp | Bộ lọc bí mật của skill báo nhầm chuỗi ví dụ có dạng `path.to.key` và chuỗi định dạng `printf` nối nhiều `TEN=%s`. Skill chứa chúng bị từ chối khi nhập, phải sửa ví dụ rồi ghi vào `changes`. Khu vực bộ lọc đã qua mốc dừng. | Khi báo nhầm cản việc thật | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
+| [ ] | F101 | Thấp | Rule `ask` mà bootstrap cài cho từng harness chưa có `brain skill import` và `brain skill remove`; các quyết định bài học ngoài `confirm` cũng chưa có. Chữ ký vẫn cần passphrase nên agent không tự duyệt được. Thêm rule sẽ làm cấu hình đang cài lệch và phải nối lại từng checkout; khu vực lệnh cài đặt đã qua mốc dừng. | Lần tới khi chủ dự án duyệt nối lại cấu hình | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

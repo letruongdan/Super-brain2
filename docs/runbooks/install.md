@@ -153,6 +153,24 @@ brain lesson show <lesson_id> --profile <operator_profile>
 brain lesson confirm <lesson_id> --profile <operator_profile> --ssh-key <khóa>
 ```
 
+Nhập skill của bên thứ ba từ một danh sách tự soạn:
+
+```powershell
+brain skill import <danh_sach.json> --profile <operator_profile>
+brain skill import <danh_sach.json> --profile <operator_profile> --ssh-key <khóa>
+brain skill list --profile <operator_profile>
+brain skill remove <skill_id> --profile <operator_profile> --ssh-key <khóa>
+```
+
+Lệnh đầu chỉ hiện nội dung và kết quả kiểm; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. File danh sách có dạng dưới đây; đường dẫn tính từ thư mục chứa nó, và thư mục của `SKILL.md` không được có file khác.
+
+```json
+{"skills": [{"name": "ten-skill", "summary": "Dùng khi nào, nên viết tiếng Anh", "file": "ten-skill/SKILL.md",
+  "source": "https://...", "version": "1.2.0 hoặc mã commit", "license": "MIT", "license_file": "LICENSE", "changes": ""}]}
+```
+
+Muốn thay nội dung một skill đã nhập: gỡ bản cũ rồi nhập bản mới.
+
 Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
 
 Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.

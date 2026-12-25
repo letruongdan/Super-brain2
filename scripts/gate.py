@@ -472,6 +472,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_lesson_delivery.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_connect_harness.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_capture_drain.py": 10800,  # 1.35 x 8 000 ms, an estimate
+    "tests/integration/test_skill_catalog.py": 16200,  # 1.35 x 12 000 ms, an estimate
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/application/test_kernel_deadlines.py": 16900,
     "tests/integration/test_i2_close_01_canonical_compat.py": 16900,

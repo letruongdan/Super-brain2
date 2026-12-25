@@ -57,7 +57,7 @@ Super-brain2 là một "bộ não" chạy cục bộ, kết nối nhiều coding
 | Q3 | Tài liệu | Viết tổng hợp lại từ các nguồn và mục tiêu; tài liệu cũ chỉ để tham chiếu |
 | Q4 | Harness | 5 harness: Codex (app desktop), Claude Code, Antigravity, OpenCode, Cursor (hoãn tới khi được cài) |
 | Q5 | Jev-Mem | Bỏ hẳn |
-| Q6 | Tri thức có sẵn | agency-agents cộng khoảng 70 skill cấp user trên máy. Gộp bản trùng, ghi nguồn gốc và license. Không lấy skill trong plugin cache |
+| Q6 | Tri thức có sẵn | agency-agents cộng khoảng 70 skill cấp user trên máy. Gộp bản trùng, ghi nguồn gốc và license. Không lấy skill trong plugin cache, trừ skill được chủ dự án duyệt đích danh trong một danh sách nhập (quyết ngày 2026-12-25) |
 | Q7 | Đo "thông minh hơn" | Chỉ số dùng lại skill và tín hiệu thụ động trước (mục 12.1). Holdout ngẫu nhiên giữ schema ghi nhận; báo cáo nhân quả hoãn tới khi có nhiều người dùng (mục 12.2) |
 | Q8 | Triển khai | Một người, một máy, một kho. Nhiều máy và nhóm sẽ làm sau (Q19) |
 | Q9 | Tự cải tiến | Phân tầng: skill thuần văn bản do agent viết có hiệu lực ngay trong repo gốc qua `prepare_task`, có nhãn (Q22); bài học đứng riêng đã kiểm chứng tự kích hoạt sau Conflict Review; thăng hạng skill ra ngoài repo gốc và mọi thay đổi file cấu hình harness phải chờ duyệt (Q18); có phiên bản và rollback |
@@ -836,6 +836,12 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
 - **Kiểm tra nội dung riêng của dự án** tìm đường dẫn tuyệt đối, tên repo, tên máy và định danh nội bộ. Đây là luật theo mẫu, không hiểu ngữ nghĩa.
 - **Lineage:** skill mang lineage của task sinh ra nó (mục 14.2). Thăng hạng chia sẻ nội dung skill, không chia sẻ evidence nguồn (Q12).
 - **Skill từ ngoài vào** (gói công khai, danh mục nhập) là skill bên thứ ba và theo quy tắc nhập ở mục 14.1.
+- **Nhập bằng danh sách duyệt tay** (chủ dự án chọn ngày 2026-12-24, thay cho bộ tự đọc giấy phép). `brain skill import <file>` đọc một danh sách tối đa 20 skill, mỗi mục có tên, tóm tắt, file `SKILL.md`, nguồn, phiên bản, giấy phép, file giấy phép và những gì đã sửa.
+  - Không có khóa thì lệnh chỉ hiện nội dung và kết quả kiểm. Có `--ssh-key` thì chủ ký một lần cho mã băm của mọi mục mới; mã băm bao gồm cả giấy phép và nguồn. Kho lưu đúng các byte đã hiện, không đọc lại file.
+  - Chỉ nhận MIT và Apache-2.0 có kèm văn bản giấy phép, chỉ văn bản, tối đa 16.384 byte. Một mục bị từ chối thì cả danh sách không được nhập. Lệnh có trong câu chữ của skill được nêu tên và nâng rủi ro của approval lên cao; không tự chặn.
+  - Kết quả là skill phạm vi `owner`, `source=catalog_imported`, kèm `LICENSE.txt` và `ORIGIN.json` trong cùng closure. Kiểm nội dung riêng của dự án chỉ cảnh báo, vì nội dung là của bên thứ ba và chủ đã đọc trước khi ký.
+  - `brain skill remove <skill_id>` thu hồi một skill đã nhập, cũng phải ký. Việc gỡ ghi trong policy store nên restore không làm skill sống lại. Bản y hệt đã gỡ thì không nhập lại được.
+  - Hai lệnh dùng action `skill_promote`, chỉ nhận chữ ký SSH; kênh terminal bị từ chối.
 - **Thu hồi và quarantine** theo digest có hiệu lực ở mọi phạm vi và với mọi bản đã ghim. Gói đã phát hành xử lý theo phần dưới đây.
 
 **Xuất gói công khai** (phạm vi `public`):
@@ -1194,7 +1200,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 - kích hoạt một revision skill có script (`skill_activate`, mục 8.6);
 - xuất skill ra gói công khai (`skill_publish`); chỉ định harness dự phòng cho lượt rà soát; cấu hình lệnh gọi harness của lượt rà soát (mục 8.10).
 
-Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, mọi quyết định `brain lesson` (vẫn phải ký, kênh terminal bị từ chối; mục 8.3), thăng hạng skill thuần văn bản lên phạm vi `owner` (`skill_promote`). Quy tắc xếp hạng có `risk_policy_version`.
+Còn lại là **thấp**: khối hướng dẫn c1/c4 không kéo theo script, mọi quyết định `brain lesson` (vẫn phải ký, kênh terminal bị từ chối; mục 8.3), thăng hạng hoặc nhập skill thuần văn bản lên phạm vi `owner` (`skill_promote`), gỡ một skill đã nhập. Quy tắc xếp hạng có `risk_policy_version`.
 
 **Kênh xác nhận và mức bảo đảm:**
 
@@ -1221,7 +1227,7 @@ Một approval không dùng được cho action, subject hay kho khác.
 **Xác minh:**
 - **WebAuthn:** kiểm tra challenge khớp approval message, origin, RP ID, cờ UV, bộ đếm chữ ký. Dùng thư viện đã được duy trì, không tự viết mã kiểm tra mật mã.
 - **SSH:** `ssh-keygen -Y verify` với file `allowed_signers` do brain quản lý, namespace riêng `ensemble-brain-approval`.
-  - `--ssh-key <ABS>` ở `brain review approve|reject`, `brain apply`, `brain rollback` và các quyết định của `brain lesson` lấy challenge, in proposal cùng toàn bộ approval message, gọi `ssh-keygen -Y sign` rồi gửi approval trong một lệnh. Brain không đọc khóa riêng; `ssh-keygen` đọc và hỏi passphrase. Lệnh không hỏi lại trước khi ký, nên chỉ khóa có passphrase cho chủ một nhịp dừng để đọc. Thăng hạng skill cần file promotion nên chưa dùng được cờ này.
+  - `--ssh-key <ABS>` ở `brain review approve|reject`, `brain apply`, `brain rollback`, `brain skill import|remove` và các quyết định của `brain lesson` lấy challenge, in proposal cùng toàn bộ approval message, gọi `ssh-keygen -Y sign` rồi gửi approval trong một lệnh. Brain không đọc khóa riêng; `ssh-keygen` đọc và hỏi passphrase. Lệnh không hỏi lại trước khi ký, nên chỉ khóa có passphrase cho chủ một nhịp dừng để đọc. Thăng hạng skill cần file promotion nên chưa dùng được cờ này.
 
 **Đăng ký người ký:**
 - Người ký đầu tiên đăng ký lúc `brain init`, trước khi bootstrap bất kỳ harness nào. Đây là **tin ở lần đầu** (trust on first use) và được ghi rõ là giới hạn.
