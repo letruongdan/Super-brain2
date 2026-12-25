@@ -157,6 +157,7 @@ def test_o5_local_selector_corpus_accuracy_budget_and_latency() -> None:
         budget_tokens = int(q.get("context_budget_tokens", params["default_context_budget_tokens"]))
         caps = frozenset(q["harness_capabilities"])
 
+        # The corpus was pinned with a limit on the candidates; it is passed here, there is none by default.
         # Warm call for caches/regexes, then measure deterministic call
         _ = select_local(
             skills=skills,
@@ -167,6 +168,8 @@ def test_o5_local_selector_corpus_accuracy_budget_and_latency() -> None:
             harness_capabilities=caps,
             pins=pins,
             context_budget_tokens=budget_tokens,
+            candidate_cap_skills=int(params["candidate_cap_skills"]),
+            candidate_cap_lessons=int(params["candidate_cap_lessons"]),
         )
         result = select_local(
             skills=skills,
@@ -177,6 +180,8 @@ def test_o5_local_selector_corpus_accuracy_budget_and_latency() -> None:
             harness_capabilities=caps,
             pins=pins,
             context_budget_tokens=budget_tokens,
+            candidate_cap_skills=int(params["candidate_cap_skills"]),
+            candidate_cap_lessons=int(params["candidate_cap_lessons"]),
         )
 
         qid = q["query_id"]
@@ -223,6 +228,37 @@ def test_o5_local_selector_corpus_accuracy_budget_and_latency() -> None:
             ret_refs = {s.ref for s in result.skills}
             for raw_ref in q["must_exclude_refs"]:
                 assert SkillRef.from_dict(raw_ref) not in ret_refs, qid
+
+
+@pytest.mark.parametrize("count", [41, 500])
+def test_every_eligible_skill_and_lesson_is_scored_however_old(count: int) -> None:
+    """With 159 real skills, keeping the 40 newest before scoring lost the right one in up to 25 of 30 requests."""
+    from superbrain.domain.selection.local import LessonCandidate, SkillCandidate, select_local
+
+    def words(rank: int) -> str:
+        return "paint the garden fence" if rank == count else f"hash rule {rank}"
+
+    skills = [
+        SkillCandidate(
+            ref=SkillRef(skill_id=f"sk-{rank}", revision_epoch=1, revision=1, digest="sha256:" + "0" * 64),
+            family_id=f"fam-{rank}", variant_id="default", is_head=True, is_owner_default=True,
+            scope=SkillScope.OWNER, repo_id=None, owner_id="dan", status=SkillStatus.ACTIVE, quarantined=False,
+            revoked=False, source=SkillSource.CATALOG_IMPORTED, promoted=False, required_capabilities=(),
+            title=f"skill {rank}", summary=words(rank), tags=(), recency_rank=rank,
+        )
+        for rank in range(1, count + 1)
+    ]
+    lessons = [
+        LessonCandidate(
+            lesson_id=f"ls-{rank}", revision_epoch=1, revision=1, digest="sha256:" + "0" * 64,
+            scope=SkillScope.OWNER, repo_id=None, owner_id="dan", status="active", quarantined=False, revoked=False,
+            required_capabilities=(), title=f"lesson {rank}", summary=words(rank), tags=(), recency_rank=rank,
+        )
+        for rank in range(1, count + 1)
+    ]
+    chosen = select_local(skills=skills, lessons=lessons, owner_id="dan", repo_id="repo", query="garden fence")
+    assert [skill.ref.skill_id for skill in chosen.skills] == [f"sk-{count}"]
+    assert [lesson.lesson_id for lesson in chosen.lessons] == [f"ls-{count}"]
 
 
 def test_prepare_task_search_knowledge_zero_cas_reads_scope_pins_and_dr_lock(

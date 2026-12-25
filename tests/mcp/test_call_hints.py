@@ -147,6 +147,23 @@ def test_the_schema_an_agent_reads_shows_every_field_at_the_top(tool: str) -> No
 
 
 @pytest.mark.parametrize(
+    ("tool", "field", "example", "asked"),
+    [
+        ("prepare_task", "description", "then the same in English if it was not in English>",
+         "If they are not in English, repeat them in English: "),
+        ("search_knowledge", "query", "also in English if they are not>",
+         "If they are not in English, add the same words in English: "),
+    ],
+)
+def test_agents_are_asked_to_repeat_the_text_in_english(tool: str, field: str, example: str, asked: str) -> None:
+    """Skills are found by shared words and most are described in English: of 30 requests in Vietnamese, 9 found the
+    right skill, against 18 for the same requests in English (SP5 step 6)."""
+    shown = cast(dict[str, Any], load_catalog().tools[tool].to_mcp_tool())
+    assert example in shown["description"]
+    assert asked in shown["inputSchema"]["properties"][field]["description"]
+
+
+@pytest.mark.parametrize(
     ("tool", "arguments"),
     [
         ("prepare_task", {"schema_version": "2.0", "mode": "discover", "task_id": "t"}),

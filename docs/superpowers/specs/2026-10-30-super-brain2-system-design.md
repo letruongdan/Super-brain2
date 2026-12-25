@@ -979,7 +979,7 @@ Skill chỉ được phân phối qua MCP (Q25).
 ### 8.12 Phân phối bài học
 
 - **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
-- **`prepare_task`:** đọc từ bài đổi gần nhất cho tới khi đủ 40 bài áp dụng được; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
+- **`prepare_task`:** đọc mọi bài áp dụng được, bắt đầu từ bài đổi gần nhất; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
 - **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. Bài gần như toàn ký tự điều khiển, kèm điều kiện dài hết mức, có thể vượt giới hạn 1 MiB của một lời trả và không đọc trọn được. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
 - **`search_knowledge`:** skill trước, bài học sau, chung một `limit`; khi không đủ chỗ thì skill giữ ít nhất một nửa.
 - **Lần đọc đầu bằng `get_artifact`:** bài không đưa được, vì bất cứ lý do nào ở trên sai revision hay không đọc được, đều là `not_found` như ID lạ; không ghi gì cho task.
@@ -991,7 +991,7 @@ Skill chỉ được phân phối qua MCP (Q25).
 
 **Đối tượng được chọn:** skill, bài học, hướng dẫn tool (c4), persona/finishing gates. File context (mục 10) đang hoãn.
 
-**Mặc định (Q1):** brain chạy bước 1, 2, 6 và 7 dưới đây, rồi trả L0 của danh sách đã lọc. Model của harness quyết định nạp mục nào bằng `get_artifact`. Khi Jev tắt, danh sách trả về mặc định tối đa 10 skill và 10 bài học trong ngân sách context; hai con số này đo lại ở SP3 (O5).
+**Mặc định (Q1):** brain chạy bước 1, 2, 6 và 7 dưới đây, rồi trả L0 của danh sách đã lọc. Model của harness quyết định nạp mục nào bằng `get_artifact`. Khi Jev tắt, danh sách trả về mặc định tối đa 10 skill và 10 bài học trong ngân sách context; hai con số này được đo ở SP3 và SP5 bước 6 (O5).
 
 **Jev là tùy chọn, mặc định tắt.** Bước 3, 4 và 5 chỉ chạy khi Jev được bật cho kho. Bật Jev là `policy_change`, chỉ sau khi phép so sánh offline (mục 12.2) cho thấy Jev chọn tốt hơn bộ lọc tại máy trên dữ liệu của chính kho này.
 
@@ -999,7 +999,8 @@ Skill chỉ được phân phối qua MCP (Q25).
 2. **Lọc tại máy, mục tiêu dưới 50 ms:**
    - Loại cứng: không tương thích khả năng, không `active`, đang quarantine, ngoài phạm vi mà repo được đọc. Với nhóm skill mà repo đã ghim, chỉ giữ đúng ref đã ghim (mục 8.8).
    - Chấm điểm: BM25 trên L0, khớp nhãn, lợi ích đã đo, độ mới, hồ sơ sử dụng.
-   - Mặc định tối đa 40 skill, 40 bài học, 20 file. Phần file đang hoãn (mục 10).
+   - Mọi skill và bài học hợp lệ đều được chấm điểm, không cắt trước theo độ mới (đổi ngày 2026-12-24 sau phép đo SP5 bước 6: giữ 40 mục mới nhất làm mất skill đúng ở tới 25/30 yêu cầu khi kho có 159 skill). Phần file, tối đa 20, đang hoãn (mục 10).
+   - Bộ chọn chỉ so chữ, nên `prepare_task` và `search_knowledge` nhắc agent ghi lại nội dung bằng tiếng Anh khi câu gốc không phải tiếng Anh.
    - **Tách hai tập:**
      - *được đưa tại máy*: mọi ứng viên còn lại;
      - *được gửi cho Jev*: tập con mà policy `provider_egress` hiện hành của toàn bộ lineage cho phép (mục 14.2).
@@ -1648,7 +1649,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 | O2 | Codex app desktop: hook, vị trí transcript, cơ chế quyền cho lớp 2 | Bước khảo sát trong SP2 |
 | O3 | Antigravity `agy` 1.4.8 và OpenCode 2.2.0: hook/plugin, định dạng transcript, cơ chế quyền | Bước khảo sát trong SP7 |
 | O4 | Độ trễ Jev thực tế trên mạng của chủ dự án; ngưỡng confidence | Canary trong SP5, nếu bật Jev |
-| O5 | Số lượng ứng viên lọc (40/40/20), số mục trả về khi Jev tắt (10/10) và ngân sách 4.000 token | Đo trong SP3 và SP5 |
+| O5 | Số lượng ứng viên lọc (skill và bài học: không giới hạn từ 2026-12-24; file: 20), số mục trả về khi Jev tắt (10/10) và ngân sách 4.000 token | Đo trong SP3 và SP5 bước 6 |
 | O6 | License của từng skill trong ~70 skill local | Bước nhập trong SP5 |
 | O7 | Tự khởi động daemon lúc đăng nhập trên từng OS (mặc định: chạy khi cần) | Plan của SP1 |
 | O8 | Hình thức chia sẻ nhiều người dùng: máy chủ chung, đồng bộ, hay chỉ chia sẻ gói skill/bài học. Rev 17 mới chốt một hình thức: gói skill công khai (mục 8.7) | Khi bắt đầu giai đoạn nhiều người dùng |

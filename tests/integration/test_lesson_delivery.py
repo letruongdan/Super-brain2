@@ -246,12 +246,9 @@ def test_skills_and_lessons_share_the_budget(trusted_tmp: Path) -> None:
             assert (len(data["skills"]), len(data["lessons"])) == (1, kept)
 
 
-def test_only_applicable_lessons_count_and_the_last_changed_come_first(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(_lessons_delivery, "DEFAULT_CANDIDATE_CAP_LESSONS", 1)
+def test_only_applicable_lessons_count_and_the_last_changed_come_first(trusted_tmp: Path) -> None:
     with _office(trusted_tmp) as office:
-        office.active("old", _numbered(1))
+        older = office.active("old", _numbered(1))
         office.clock.advance(dt.timedelta(seconds=5))
         newer = office.active("new", _numbered(2))
         with office.codex():
@@ -261,7 +258,31 @@ def test_only_applicable_lessons_count_and_the_last_changed_come_first(
         office.decide(f"lesson.confirm.{other_repo}")
         office.decide(narrow_request(other_repo, {"repo_id": elsewhere, "topics": ["topic3"]}))
         assert office.state(other_repo) == "active"
-        assert _ids(office.prepare()["lessons"]) == [newer]
+        assert _ids(office.prepare()["lessons"]) == [newer, older]
+
+
+def test_the_oldest_of_many_lessons_is_still_found(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        oldest = office.active("oldest", {"title": "Garden", "content": "Paint the fence.", "topics": ["garden"]})
+        for n in range(41):
+            office.clock.advance(dt.timedelta(seconds=5))
+            office.active(f"n{n}", _numbered(n))
+        assert _ids(office.prepare("Paint our garden fence")["lessons"]) == [oldest]
+        assert _ids(office.search("garden fence")) == [oldest]
+
+
+def test_the_oldest_of_many_skills_is_still_found(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        task_id = office.task("skills")
+        garden = {**_skill(0), "title": "Garden", "when_to_use": "When you paint a garden fence"}
+        for n, draft in enumerate([garden, *(_skill(n) for n in range(1, 42))]):
+            office.clock.advance(dt.timedelta(seconds=5))
+            made = office.submit(task_id, f"skill{n}", extra={"skill_draft": draft})
+            assert made["ok"] is True, made
+            if draft is garden:
+                oldest = made["data"]["skill_ref"]["skill_id"]
+        assert _ids(office.prepare("Paint our garden fence")["skills"]) == [oldest]
+        assert _ids(office.search("garden fence")) == [oldest]
 
 
 def test_a_long_lesson_is_cut_in_the_list_and_whole_when_read(trusted_tmp: Path) -> None:

@@ -30,7 +30,7 @@ Chủ dự án chọn "Sửa vài lỗi gấp rồi làm bước 6" ngày 2026-1
 ## Lượt duyệt 1 (agy, `45f3413a`): REJECT, 2 Medium và 4 Low, đã sửa cả 6
 
 1. **Medium.** Hết giờ chờ của `--rescan` rồi gọi doctor thường thì nhận lại báo cáo cũ, dù lượt quét mới đang chạy. Tái hiện được. Nay tìm lượt đang chạy trước, rồi mới xét báo cáo đã lưu.
-2. **Medium.** Test không đi qua lệnh `brain` thật và thiếu chiều ngược. Nay test gọi `brain doctor --rescan` đã cài, `--offline --rescan`, `--fix --rescan`, cờ lặp ở cả hai bộ đọc tham số, và lượt quét mới không được ghi `stored report`.
+2. **Medium.** Test không đi qua lệnh `brain` thật và thiếu chiều ngược. Nay test gọi `brain doctor --rescan` đã cài, `--offline --rescan`, cờ lặp ở cả hai bộ đọc tham số, `--fix --rescan` qua `doctor_entry`, và lượt quét mới không được ghi `stored report`.
 3. **Low.** `reused` nay luôn có trong báo cáo online. Runbook nói rõ cách đọc nào không có hai trường mới.
 4. **Low.** Runbook nói quá về điều kiện dùng lại. Nay liệt kê đúng những gì được kiểm lại.
 5. **Low.** Giờ lưu thiếu hoặc sai nay bị từ chối khi đọc và không được dùng lại.
@@ -38,6 +38,6 @@ Chủ dự án chọn "Sửa vài lỗi gấp rồi làm bước 6" ngày 2026-1
 
 **Bất biến của lượt này.** Khi một lượt quét của cùng phạm vi đang chạy, không lời gọi nào nhận báo cáo cũ hơn lượt đó.
 
-**Rà cùng loại.** `get_health(deep=true)` cố ý trả báo cáo đã lưu kèm tuổi và mã của lượt đang chạy, theo đặc tả, nên không đổi. Lượt quét kết thúc lỗi thì không còn là lượt đang chạy, lời gọi sau quay về đường thường. Quá 100 job đang chờ thì báo `store_busy`, không lùi về báo cáo cũ.
+**Rà cùng loại.** `get_health(deep=true)` cố ý trả báo cáo đã lưu kèm tuổi và mã của lượt đang chạy, theo đặc tả, nên không đổi. Lượt quét kết thúc lỗi thì không còn là lượt đang chạy, lời gọi sau quay về đường thường. Đã có 100 job đang chờ thì báo `store_busy`, không lùi về báo cáo cũ.
 
 Khu vực và số lượt: `doctor report freshness`: round 2 (area total: 2); `doctor advice / lens 11`: round 1 (area total: 1).
