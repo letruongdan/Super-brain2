@@ -249,24 +249,42 @@ def _serialize_bucket(entries: dict[str, HookBindingRecord]) -> bytes:
     return payload
 
 
-def without_oldest_delivered(
-    entries: dict[str, HookBindingRecord], is_event_acked: Callable[[int], bool]
-) -> dict[str, HookBindingRecord]:
-    """At the binding limit a new key takes the place of the oldest key in its bucket whose event the brain holds.
+def place_binding(
+    entries: dict[str, HookBindingRecord], binding: HookBindingRecord,
+    is_event_acked: Callable[[int], bool] | None = None, *, window_full: bool = False,
+) -> tuple[bytes | None, int]:
+    """Upsert ``binding`` into ``entries`` and return ``(payload_or_none, change in the number of keys)``.
 
-    The limit is thereby how far back a repeat is recognised (each bucket holds about 1/256 of it), and one bucket
-    write stays the whole change. Events not delivered yet, and slots held by a gap whose event may still come, keep
-    their place; ``STORAGE_FULL`` when the bucket holds nothing else.
+    At a limit (``window_full``, or the bucket's own bytes) the key takes the place of the oldest key in its bucket
+    whose event the brain holds. The limit is thereby how far back a repeat is recognised (each bucket holds about
+    1/256 of it), and one bucket write stays the whole change. Recovery calls this too, so a binding that was
+    accepted before a crash fits again after it. Events not delivered yet, and slots held by a gap whose event may
+    still come, keep their place; ``STORAGE_FULL`` when the bucket holds nothing else.
     """
-    delivered = [rec for rec in entries.values() if is_event_acked(rec.sequence)]
-    if not delivered:
-        raise BrainError(ErrorCode.STORAGE_FULL, "hook dedup binding window full")
-    oldest = min(delivered, key=lambda rec: rec.sequence).key
-    return {key: rec for key, rec in entries.items() if key != oldest}
+    before = len(entries)
+    changed, added = _merge_binding(entries, binding)
+    if not changed:
+        return None, 0
+    delivered = sorted(
+        (rec for rec in entries.values() if rec.key != binding.key and is_event_acked(rec.sequence)),
+        key=lambda rec: rec.sequence,
+    ) if is_event_acked is not None else []
+    if window_full and added:
+        if not delivered:
+            raise BrainError(ErrorCode.STORAGE_FULL, "hook dedup binding window full")
+        del entries[delivered.pop(0).key]
+    while True:
+        try:
+            return _serialize_bucket(entries), len(entries) - before
+        except BrainError:
+            if not delivered:
+                raise
+            del entries[delivered.pop(0).key]
 
 
 def project_recovered_buckets(
-    stream_dir: Path, items: Sequence[HookBindingRecord], perms: OutboxPermissionsPort
+    stream_dir: Path, items: Sequence[HookBindingRecord], perms: OutboxPermissionsPort,
+    is_event_acked: Callable[[int], bool],
 ) -> dict[str, dict[str, HookBindingRecord]]:
     """Read-only: each bucket as recovery will publish it after flushing ``items`` in order (size-checked)."""
     projected: dict[str, dict[str, HookBindingRecord]] = {}
@@ -274,8 +292,7 @@ def project_recovered_buckets(
         name = bucket_name_for_key(item.key)
         if name not in projected:
             projected[name] = read_binding_bucket(stream_dir, name, perms)
-        if _merge_binding(projected[name], item)[0]:
-            _serialize_bucket(projected[name])
+        place_binding(projected[name], item, is_event_acked)
     return projected
 
 
@@ -285,19 +302,21 @@ def prepare_binding_upsert(
     perms: OutboxPermissionsPort,
     *,
     preloaded_entries: dict[str, HookBindingRecord] | None = None,
-) -> tuple[str, bytes | None, bool]:
-    """Validate conflicts and bucket capacity read-only; return ``(bucket, payload_or_none, added)``."""
+    is_event_acked: Callable[[int], bool] | None = None,
+    window_full: bool = False,
+) -> tuple[str, bytes | None, int]:
+    """Validate conflicts and bucket capacity read-only; return ``(bucket, payload_or_none, change in key count)``."""
     bucket_name = bucket_name_for_key(binding.key)
     entries = (
         dict(preloaded_entries)
         if preloaded_entries is not None
         else read_binding_bucket(stream_dir, bucket_name, perms)
     )
-    changed, added = _merge_binding(entries, binding)
-    if changed and any(e.gap is not None for e in entries.values()) and not _gap_fenced(stream_dir, perms):
+    payload, change = place_binding(entries, binding, is_event_acked, window_full=window_full)
+    if payload is not None and any(e.gap is not None for e in entries.values()) and not _gap_fenced(stream_dir, perms):
         # gap-stamped rows: fence 5 must stop every earlier binary (4e33772 reads five-field rows) before they exist
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "slot reservation requires the version 5 fence")
-    return bucket_name, (_serialize_bucket(entries) if changed else None), added
+    return bucket_name, payload, change
 
 
 def write_prepared_binding_bucket(
@@ -354,14 +373,15 @@ def upsert_binding(
     *,
     renamer: OutboxDirRenamer | None,
     check_deadline: Callable[[], None] | None = None,
-) -> bool:
-    """Persist ``binding`` atomically in its shard file; returns ``True`` if a new key was added."""
-    bucket_name, payload, added = prepare_binding_upsert(stream_dir, binding, perms)
+    is_event_acked: Callable[[int], bool] | None = None,
+) -> None:
+    """Persist ``binding`` atomically in its shard file. Only a caller that counts the keys again afterwards may pass
+    ``is_event_acked``, which lets a full bucket give up delivered keys."""
+    bucket_name, payload, _change = prepare_binding_upsert(stream_dir, binding, perms, is_event_acked=is_event_acked)
     if payload is not None:
         write_prepared_binding_bucket(
             stream_dir, bucket_name, payload, perms, renamer=renamer, check_deadline=check_deadline
         )
-    return added
 
 
 def backfill_binding_digest_if_missing(
@@ -388,12 +408,15 @@ def prepare_hook_binding_upsert(
     payload_digest: str,
     perms: OutboxPermissionsPort,
     preloaded_entries: dict[str, HookBindingRecord] | None = None,
-) -> tuple[HookBindingRecord, str, bytes | None, bool] | None:
+    is_event_acked: Callable[[int], bool] | None = None,
+    window_full: bool = False,
+) -> tuple[HookBindingRecord, str, bytes | None, int] | None:
     """Validate and serialize sharded binding update before mutating cursor state."""
     if dedup_key is None:
         return None
     binding = HookBindingRecord(dedup_key, record.sequence, record.event_id, record.recorded_at, payload_digest)
-    bucket_name, payload, added = prepare_binding_upsert(
-        stream_dir, binding, perms, preloaded_entries=preloaded_entries
+    bucket_name, payload, change = prepare_binding_upsert(
+        stream_dir, binding, perms, preloaded_entries=preloaded_entries, is_event_acked=is_event_acked,
+        window_full=window_full,
     )
-    return binding, bucket_name, payload, added
+    return binding, bucket_name, payload, change

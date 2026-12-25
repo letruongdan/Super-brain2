@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 12 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 112 | 0 |
+| F. Sản phẩm và quyết định còn mở | 113 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **147** | **21** |
+| **Tổng** | **148** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -225,7 +225,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F106 | Vừa | Codex đọc skill bằng `get_artifact` mà không gửi `delivery_id`, nên lần đọc bị tính là đọc lẻ và không gắn với lần gợi ý; Claude Code có gửi. Số liệu của hai công cụ vì vậy chưa so trực tiếp được. | Khi định nghĩa số đo cho `brain report` ở SP6 | phiên thật ngày 2026-12-25 |
 | [ ] | F107 | Vừa | Khôi phục kho chính về bản sao lưu cũ làm bài học đã `suspended` hoặc `superseded` thành `active` trở lại, không có cảnh báo và runbook không nói. Chỉ `revoked` được giữ qua khôi phục. Khu vực quyết định bài học đã qua mốc dừng. | Cảnh báo sau khôi phục, hoặc giữ cả hai trạng thái ở policy store; chủ dự án chọn | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F108 | Cao | Sau khôi phục thảm họa của policy store, skill và bài học ngừng được phục vụ cho tới khi mở khóa, nhưng không có lệnh nào mở khóa: `reconcile_skill_blocks` chỉ được test gọi. Hàm đó cũng chỉ xét skill: mở khóa bằng nó thì bài học đã thu hồi hoặc cách ly mà kho chính chưa kịp ghi sẽ hoạt động trở lại. | Trước khi có lệnh mở khóa; lệnh đó phải xét cả bài học. Làm trước khi phát hành | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
-| [x] | F109 | Vừa | Khi khóa trên đang bật, chủ vẫn ký kích hoạt bài học được, và bản so với các bài đã thu hồi có thể thiếu mà không báo. Đường skill thì từ chối. Bài chưa được phục vụ khi khóa còn bật. | Từ chối mọi quyết định trừ `revoke` khi khóa bật; hỏi chủ dự án vì khu vực đã qua mốc dừng **Xong 2026-12-25:** xem [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md). | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
+| [x] | F109 | Vừa | Khi khóa trên đang bật, chủ vẫn ký kích hoạt bài học được, và bản so với các bài đã thu hồi có thể thiếu mà không báo. Đường skill thì từ chối. Bài chưa được phục vụ khi khóa còn bật. | Từ chối mọi quyết định dẫn tới `active` khi khóa bật; `suspend` và `revoke` vẫn được **Xong 2026-12-25:** xem [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md). | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F110 | Vừa | Bài học sinh ra từ một việc có sửa skill mang theo nguồn loại `skill`. Việc nào nhận bài đó thì lượt rà soát sau phiên loại hết dữ liệu, vì phép kiểm nguồn chỉ hiểu `event` và `lesson` (`_skill_review_fence.py`). Suy ra từ mã và kiểm hai hàm, chưa chạy trọn lượt rà soát. | Khi dùng rà soát sau phiên, hoặc ở SP6 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F111 | Thấp | Phép kiểm nguồn của lượt rà soát coi bài học còn đủ dù file câu chữ đã mất trên đĩa. | Cùng F110 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F112 | Thấp | `read_acks` không nhận `artifact_kind: "lesson"`; agent phải ghi `handoff` cho bài học. | Khi định nghĩa số đo đã đọc ở SP6 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
@@ -251,6 +251,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F132 | Thấp | Sự kiện chuyển muộn làm phiên cũ được ghi là đang hoạt động, với giờ chuyển thay vì giờ xảy ra. | Khi làm số liệu theo phiên ở SP6 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F133 | Thấp | Hồ sơ đặt tên khác mẫu `<công cụ>.<tên>.profile.json` thì không chuyển sự kiện và không báo; mã phiên kiểu Codex được áp mà không xem hồ sơ của ai. `brain init --connect` luôn đặt đúng tên. | Khi thêm công cụ ở SP7 | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
 | [ ] | F134 | Thấp | macOS: gõ đường dẫn khác chữ hoa, thường có thể làm mất sự kiện (`adapters/harness/_common.py`). Đọc mã, chưa chạy được trên macOS. | Khi dùng macOS | [rà soát lại SP5](reviews/2026-12-25-sp5-full-review.md) |
+| [ ] | F135 | Thấp | Nguồn tự đặt `event_id` gửi lặp sau khi khóa đã rời cửa sổ thì kho có hai sự kiện cùng mã; xóa bản cũ làm lượt rà soát coi bản mới cũng hết hạn, vì các bảng nối theo `event_id`. Hook đang cài không tự đặt mã. | Khi có nguồn tự đặt mã, hoặc khi sửa các phép nối theo `event_id` | [ghi chú sửa](reviews/2026-12-25-sp5-three-fixes-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

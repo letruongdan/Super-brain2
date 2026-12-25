@@ -277,11 +277,11 @@ def test_r8_finding2_interrupted_migration_and_frame_reconcile_preserve_binding_
     real_upsert = _outbox_bindings.upsert_binding
     calls = [0]
 
-    def _fail_4th_upsert(*args: Any, **kwargs: Any) -> bool:
+    def _fail_4th_upsert(*args: Any, **kwargs: Any) -> None:
         calls[0] += 1
         if calls[0] == 4:
             raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated deadline mid-migration")
-        return real_upsert(*args, **kwargs)
+        real_upsert(*args, **kwargs)
 
     with monkeypatch.context() as mp:
         mp.setattr(_outbox_seq, "upsert_binding", _fail_4th_upsert)

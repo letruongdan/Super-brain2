@@ -300,7 +300,8 @@ def _normalize_v3_cursor(
 ) -> StreamSeqCursor:
     sync_stream_metadata(sdir)
     for item in (*cur.legacy_recent, *((cur.pending_binding,) if cur.pending_binding is not None else ())):
-        upsert_binding(sdir, item, perms, renamer=renamer, check_deadline=check_deadline)
+        upsert_binding(sdir, item, perms, renamer=renamer, check_deadline=check_deadline,
+                       is_event_acked=cur.is_event_acked)
     count = count_all_bindings(sdir, perms)
     _persist_cursor_payload(sdir, serialize_v3_normalized(cur, count, _MAX_CURSOR_BYTES), perms)
     return read_stream_cursor(sdir, perms)
@@ -390,9 +391,11 @@ def recover_stream_cursor(
     preview, dirty = _preview_recovered_cursor(cursor, force_v4=want_v4)
     if cursor.legacy_recent or cursor.pending_binding is not None:
         for item in cursor.legacy_recent:
-            upsert_binding(stream_dir, item, perms, renamer=renamer, check_deadline=check_deadline)
+            upsert_binding(stream_dir, item, perms, renamer=renamer, check_deadline=check_deadline,
+                           is_event_acked=cursor.is_event_acked)
         if cursor.pending_binding is not None:
-            upsert_binding(stream_dir, cursor.pending_binding, perms, renamer=renamer, check_deadline=check_deadline)
+            upsert_binding(stream_dir, cursor.pending_binding, perms, renamer=renamer, check_deadline=check_deadline,
+                           is_event_acked=cursor.is_event_acked)
         count = count_all_bindings(stream_dir, perms)
     else:
         count = cursor.binding_count

@@ -3394,7 +3394,7 @@ def test_r6_finding1_hook_binding_survives_pre_and_post_publish_crashes_and_post
 # ---------------------------------------------------------------------------
 
 
-def test_r7_finding1_hook_dedup_survives_512_entries_and_fails_closed_at_cap(
+def test_r7_finding1_hook_dedup_survives_512_entries_and_keeps_the_cap(
     trusted_tmp: Path,
 ) -> None:
     """Hook dedup preserves exact (stream, sequence, event_id) past 512 entries & keeps exactly the cap after it."""

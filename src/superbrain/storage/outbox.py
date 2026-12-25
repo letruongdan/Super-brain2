@@ -36,7 +36,6 @@ from superbrain.storage._outbox_bindings import (
     bucket_name_for_key,
     prepare_hook_binding_upsert,
     project_recovered_buckets,
-    without_oldest_delivered,
     write_prepared_binding_bucket,
 )
 from superbrain.storage._outbox_hookseq import (
@@ -45,6 +44,7 @@ from superbrain.storage._outbox_hookseq import (
     preflight_hook_cursor_size,
     read_hook_cursor_readonly,
     settle_published_hook_frame,
+    slot_holds_event,
     slot_owner,
 )
 from superbrain.storage._outbox_seq import (
@@ -332,6 +332,8 @@ class OutboxSpool:
                 owner = slot_owner(sdir, sequence, perms)
                 if owner is not None and owner.event_id != entry_id:
                     raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "slot reserved by another notification")
+                if slot_holds_event(sdir, sequence, perms):
+                    raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "slot already delivered")  # its key may be gone
             if used + len(frame_bytes) > self._max_bytes:
                 raise BrainError(ErrorCode.STORAGE_FULL, "storage full")
             _io.ensure_dir_tree_atomic(streams_root, perms, renamer, check_deadline=dl_check)
@@ -396,6 +398,8 @@ class OutboxSpool:
                 if owner is not None and owner.key != dedup_key:
                     raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "slot reserved by another notification")
             preview_cur, projected_bcount = compute_projected_hook_recovery(sdir, raw_cur, perms)
+            if cached is None and explicit_sequence is not None and preview_cur.is_event_acked(explicit_sequence):
+                raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "slot already delivered")  # its key may be gone
             seq, ev_id, rec_at = resolve_hook_envelope_slot(
                 preview_cur, cached=cached, max_frame_seq=max_frame_seq, explicit_sequence=explicit_sequence,
                 explicit_event_id=explicit_event_id, dedup_key=dedup_key, fallback_recorded_at=fallback_recorded_at,
@@ -426,22 +430,19 @@ class OutboxSpool:
             if used + len(frame_bytes) > self._max_bytes:
                 raise BrainError(ErrorCode.STORAGE_FULL, "storage full")
             pending = (*raw_cur.legacy_recent, *((raw_cur.pending_binding,) if raw_cur.pending_binding else ()))
-            projected = project_recovered_buckets(sdir, pending, perms)
+            projected = project_recovered_buckets(sdir, pending, perms, preview_cur.is_event_acked)
             target = projected.get(bucket_name_for_key(dedup_key)) if dedup_key is not None else None
-            window_full = dedup_key is not None and cached is None and projected_bcount >= self._max_binding_keys
-            if window_full:
-                target = without_oldest_delivered(target if target is not None else bucket_entries or {},
-                                                  preview_cur.is_event_acked)
             prepared = prepare_hook_binding_upsert(
                 sdir, dedup_key=dedup_key, record=record, payload_digest=payload_digest,
                 perms=perms, preloaded_entries=target if target is not None else bucket_entries,
+                is_event_acked=preview_cur.is_event_acked, window_full=projected_bcount >= self._max_binding_keys,
             )
             preflight_hook_cursor_size(sdir, preview_cur, sequence=record.sequence, prepared=prepared)
             if not sdir_ok:
                 _io.ensure_dir_tree_atomic(self._root / _io._STREAMS_DIR, perms, renamer, check_deadline=dl_check)
                 _io.ensure_dir_tree_atomic(sdir, perms, renamer, check_deadline=dl_check)
             cursor = recover_stream_cursor(sdir, raw_cur, perms, renamer=renamer, check_deadline=dl_check)
-            new_count = cursor.binding_count + (1 if (prepared is not None and prepared[3] and not window_full) else 0)
+            new_count = cursor.binding_count + (prepared[3] if prepared is not None else 0)
             pending_b = prepared[0] if (prepared is not None and prepared[2] is not None) else None
             bound_c = cursor.with_binding_state(
                 next_seq=max(cursor.next_seq, record.sequence + 1), binding_count=new_count, pending_binding=pending_b
