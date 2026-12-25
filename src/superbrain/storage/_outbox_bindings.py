@@ -249,6 +249,22 @@ def _serialize_bucket(entries: dict[str, HookBindingRecord]) -> bytes:
     return payload
 
 
+def without_oldest_delivered(
+    entries: dict[str, HookBindingRecord], is_event_acked: Callable[[int], bool]
+) -> dict[str, HookBindingRecord]:
+    """At the binding limit a new key takes the place of the oldest key in its bucket whose event the brain holds.
+
+    The limit is thereby how far back a repeat is recognised (each bucket holds about 1/256 of it), and one bucket
+    write stays the whole change. Events not delivered yet, and slots held by a gap whose event may still come, keep
+    their place; ``STORAGE_FULL`` when the bucket holds nothing else.
+    """
+    delivered = [rec for rec in entries.values() if is_event_acked(rec.sequence)]
+    if not delivered:
+        raise BrainError(ErrorCode.STORAGE_FULL, "hook dedup binding window full")
+    oldest = min(delivered, key=lambda rec: rec.sequence).key
+    return {key: rec for key, rec in entries.items() if key != oldest}
+
+
 def project_recovered_buckets(
     stream_dir: Path, items: Sequence[HookBindingRecord], perms: OutboxPermissionsPort
 ) -> dict[str, dict[str, HookBindingRecord]]:

@@ -582,6 +582,27 @@ def test_a_revocation_survives_the_loss_of_the_policy_store(trusted_tmp: Path, d
         assert lesson_id in [item["lesson_id"] for item in related], "the claim is remembered too"
 
 
+def test_no_lesson_becomes_active_while_a_restored_policy_store_is_locked(trusted_tmp: Path) -> None:
+    """The restored policy store may have lost revocations, so the comparison with revoked claims is not complete."""
+    with _desk(trusted_tmp) as desk:
+        kept, waiting = desk.active("a", LINUX), desk.candidate("b", WINDOWS)
+        _store_backup, policy_backup = _backups(desk)
+        asked = desk.challenge(f"lesson.confirm.{waiting}")
+        desk.lose_policy("corrupt")
+        desk.restore_policy(policy_backup, disaster=True)
+        request = f"lesson.confirm.{waiting}"
+        for attempt in (
+            lambda: desk.ask("/v2/operator/lesson/show", {"proposal_id": request}),
+            lambda: desk.challenge(request),
+            lambda: desk.sign(asked, request),
+        ):
+            assert _code(attempt) is ErrorCode.POLICY_UNAVAILABLE
+        assert desk.state(waiting) == "candidate"
+        assert desk.decide(f"lesson.suspend.{kept}")["lesson"]["state"] == "suspended", "withdrawing stays possible"
+        assert desk.decide(f"lesson.revoke.{kept}")["lesson"]["state"] == "revoked"
+        assert desk.decide(f"lesson.revoke.{waiting}")["lesson"]["state"] == "revoked"
+
+
 def test_a_claim_revoked_after_the_backup_still_waits_for_the_owner(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         store_backup, _policy_backup = _backups(desk)

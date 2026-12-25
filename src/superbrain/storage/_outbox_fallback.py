@@ -16,7 +16,10 @@ from superbrain.storage import _outbox_io as _io
 from superbrain.storage import _outbox_seq as _seq
 from superbrain.storage._outbox_bindings import (
     HookBindingRecord,
+    bucket_name_for_key,
     prepare_binding_upsert,
+    read_binding_bucket,
+    without_oldest_delivered,
     write_prepared_binding_bucket,
 )
 from superbrain.storage._outbox_hookseq import (
@@ -122,12 +125,11 @@ def _reserve_slot(
     spool: OutboxSpool, sdir: Path, binding: HookBindingRecord, *, new_key: bool, check: Callable[[], None] | None,
 ) -> bool:
     """Durably bind ``binding.key`` to its slot with the gap stamp before the gap is published. Returns ``False``
-    when the binding window cannot take one more key: the gap is then written without a reservation."""
+    when no key can give up its place for this one: the gap is then written without a reservation."""
     perms = spool._resolve_permissions()
     renamer = default_outbox_dir_renamer()
     raw_cur = read_hook_cursor_readonly(sdir, perms)
-    if new_key and compute_projected_hook_recovery(sdir, raw_cur, perms)[1] >= spool._max_binding_keys:
-        return False
+    window_full = new_key and compute_projected_hook_recovery(sdir, raw_cur, perms)[1] >= spool._max_binding_keys
     streams_dir = spool.root / _io._STREAMS_DIR
     _io.ensure_dir_tree_atomic(streams_dir, perms, renamer, check_deadline=check)
     _io.ensure_dir_tree_atomic(sdir, perms, renamer, check_deadline=check)
@@ -138,13 +140,16 @@ def _reserve_slot(
     cursor = _seq.recover_stream_cursor(sdir, read_hook_cursor_readonly(sdir, perms), perms, renamer=renamer,
                                         check_deadline=check)
     try:
-        bucket, payload, added = prepare_binding_upsert(sdir, binding, perms)
+        entries = read_binding_bucket(sdir, bucket_name_for_key(binding.key), perms)
+        if window_full:
+            entries = without_oldest_delivered(entries, cursor.is_event_acked)
+        bucket, payload, added = prepare_binding_upsert(sdir, binding, perms, preloaded_entries=entries)
     except BrainError as err:
         if err.code is ErrorCode.STORAGE_FULL:
             return False
         raise
     bound = cursor.with_binding_state(next_seq=max(cursor.next_seq, binding.sequence + 1),
-                                      binding_count=cursor.binding_count + (1 if added else 0),
+                                      binding_count=cursor.binding_count + (1 if added and not window_full else 0),
                                       pending_binding=binding if payload is not None else None)
     if bound != cursor:
         _seq.write_stream_cursor(sdir, bound, perms)
