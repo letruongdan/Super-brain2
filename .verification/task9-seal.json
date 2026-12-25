@@ -194,7 +194,7 @@
     "tests/integration/test_restore_and_migration_i3.py": "sha256:d0d6273137a9b383289ab821b2ad9c14507422740f7626f8404d77fbe9fc516f",
     "tests/integration/test_review_apply_cli_and_operator.py": "sha256:56ade715f3a51fc3689537f452dc2e3c40f29cf38f82b38d14e39d77817a7258",
     "tests/integration/test_session_linking.py": "sha256:6004275f6ac014528c2724071cbd6674d69900b7998e7ab3cc9ab823ce034532",
-    "tests/integration/test_session_report.py": "sha256:e8149bc2f0880c2b7d2f36bfff887f135abd8355f7ab5a16a4c8fb7317ccf17f",
+    "tests/integration/test_session_report.py": "sha256:ae3343e14282a5a8953ffcb4ababfa875ab1e235c8a0ea2818c711e22bba053b",
     "tests/integration/test_skill_catalog.py": "sha256:2dfaf4b3a96abea3338f87abd3f643c2df615b919d6125dddd21c34119c3342b",
     "tests/integration/test_sp2_5_production_wiring.py": "sha256:94bcced44a18b78aa05dc6a5b2dc1370848adbf38e3fd1444aa7dead23363ea7",
     "tests/integration/test_sp2_continuity_authority_read_errors.py": "sha256:b69151d9449dfc79895a020909b9d8587ccb61cabca0a41f11512ca4dc0ab900",

@@ -35,7 +35,8 @@ def overview_reply(facts: SessionFactsPort, owner_id: str, now: datetime, since:
     origins = sorted(in_use, key=lambda item: item.offered_at or "", reverse=True)
     return {
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
-        "sessions": [asdict(item) for item in found.sessions], "older_sessions": found.older_sessions,
+        "sessions": [{**asdict(item), "holes": [list(hole) for hole in item.holes]} for item in found.sessions],
+        "older_sessions": found.older_sessions,
         "without_session": found.without_session,
         "origins": [asdict(item) for item in origins[:MAX_ORIGINS]],
         "origins_omitted": max(0, len(origins) - MAX_ORIGINS),
@@ -54,7 +55,7 @@ def part_reply(facts: SessionFactsPort, owner_id: str, body: Mapping[str, JsonVa
     steps: list[dict[str, Any]] = []
     room = MAX_REPLY_BYTES
     for found in part.calls:
-        step = asdict(found)
+        step = {**asdict(found), "errors": list(found.errors)}  # the wire takes no tuple
         room -= len(json.dumps(step))
         if steps and room < 0:
             break
