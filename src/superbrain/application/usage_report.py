@@ -8,31 +8,47 @@ from datetime import UTC, datetime
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.domain.session_report import build_session_report
 from superbrain.domain.usage_report import build_report
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport
+from superbrain.ports.session_report import SessionFactsPort
 from superbrain.ports.usage_report import UsageFactsPort
 
 REPORT_PATH = "/v2/operator/report"
+SESSIONS_PATH = "/v2/operator/report/sessions"
 
 
 class UsageReport:
     """Everything runs on the owner thread."""
 
-    def __init__(self, facts: UsageFactsPort, clock: Clock, *, durability: Callable[[], DurabilityReport]) -> None:
+    def __init__(
+        self, facts: UsageFactsPort, sessions: SessionFactsPort, clock: Clock, *,
+        durability: Callable[[], DurabilityReport],
+    ) -> None:
         self._facts = facts
+        self._sessions = sessions
         self._clock = clock
         self._durability = durability
 
     def report(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        now, since = self._period(body)
+        facts = self._facts.read_facts(owner_id, since)
+        return {**build_report(facts, now=now, since=since), "durability": self._tier()}
+
+    def sessions(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """``brain report sessions``: apart from the rest, because it reads the text of what was captured."""
+        now, since = self._period(body)
+        return build_session_report(self._sessions.read_sessions(owner_id, since), now=now, since=since)
+
+    def _period(self, body: Mapping[str, JsonValue]) -> tuple[datetime, datetime | None]:
         if set(body) - {"since"}:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
         now = self._clock.now()
         since = parse_since(body["since"]) if "since" in body else None
         if since is not None and since > now:
             raise BrainError(ErrorCode.INVALID_INPUT, "since is in the future")
-        facts = self._facts.read_facts(owner_id, since)
-        return {**build_report(facts, now=now, since=since), "durability": self._tier()}
+        return now, since
 
     def _tier(self) -> dict[str, JsonValue]:
         try:
@@ -56,4 +72,4 @@ def parse_since(value: JsonValue) -> datetime:
     raise BrainError(ErrorCode.INVALID_INPUT, "since is not a time with a time zone")
 
 
-__all__ = ["REPORT_PATH", "UsageReport", "parse_since"]
+__all__ = ["REPORT_PATH", "SESSIONS_PATH", "UsageReport", "parse_since"]

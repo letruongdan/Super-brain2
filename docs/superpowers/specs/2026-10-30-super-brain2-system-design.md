@@ -1339,9 +1339,21 @@ Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) 
 - `--since` lọc theo lúc task được chuẩn bị hoặc nội dung được đọc. Lời khai muộn về một task cũ thuộc về task cũ.
 - Trạng thái, tên và phạm vi của skill là của một bản: bản dùng được nhất, theo thứ tự `active`, `dormant`, `replaced`, chờ duyệt, bị chặn, bị từ chối. Nếu bằng nhau thì lấy biến thể gốc, rồi bản dùng chung, rồi bản mới nhất. Mỗi repo có thể ghim biến thể khác; các dòng chi tiết cho biết repo nào dùng bản nào. `versions_by_state` đếm mọi bản; `replaced` là bản vẫn được phép nhưng không phải bản đang dùng của biến thể đó. "Đã vá sau khi dùng" chỉ tính bản mới đã được duyệt và cùng biến thể với bản đã gửi.
 - Xu hướng theo tuần (thứ Hai, UTC) gồm mọi tuần từ đầu kỳ, hoặc từ task đầu tiên nếu nó muộn hơn, tới hôm nay; tuần không có task hiện là 0. Chỉ có ý nghĩa khi có ít nhất hai tuần trọn; thiếu thì ghi `insufficient_data`.
-- Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, lỗi lặp lại, tỷ lệ tool lỗi, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0.
+- Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0. Lỗi lặp lại, tỷ lệ lệnh lỗi và thời gian tới lúc đạt nằm ở lệnh riêng dưới đây.
 - Mức bảo đảm hiện theo nhóm cho mọi approval và theo từng cái cho 50 approval mới nhất. Mọi danh sách có thể dài ra đều có mức cắt để trả lời vừa 1 MiB và 1.024 phần tử, và phần bị cắt được đếm ở `omitted` hoặc `..._omitted`. Bản chữ không in ID và nơi viết skill; `--json` có đủ.
 - Mức bền được đọc từ cài đặt của ổ đĩa và biến môi trường của daemon (OneDrive), không ghi thử file nào.
+
+**Đã có từ SP6 bước 2** (`brain report sessions --profile <file> [--since <giờ hoặc ngày>] [--json]`):
+- Lệnh riêng vì phải đọc nội dung đã thu. Cũng chỉ đọc, chỉ chủ dự án gọi được, không gọi model. Mỗi lần đọc nhiều nhất 3.000 thông báo mới nhất và khoảng 16 MiB; phần cũ hơn được đếm ở `notifications_not_read`.
+- Chỉ dùng thông báo về lệnh shell và lượt sửa file của Claude Code, trong repo đang bật `automatic_capture`. Repo tắt cờ được đếm riêng. Codex không cho biết lệnh kết thúc ra sao, nên hiện là không có dữ liệu.
+- Đơn vị là **phiên**. Không hook nào báo phiên kết thúc, nên phiên không có thông báo nào trong 30 phút được coi là đã kết thúc. Phiên còn mở chỉ được đếm, chưa xếp loại.
+- **Chữ ký lỗi** là các dòng nêu lỗi trong kết quả lệnh, đã bỏ giờ, thời lượng, số dòng, địa chỉ bộ nhớ, UUID và thư mục tạm. Dòng tổng kết (như "2 failed") bị bỏ.
+- `stuck`: tới lần chạy cuối của một phép kiểm (cùng lệnh, thư mục và shell), cùng mã thoát và cùng chữ ký lỗi xuất hiện từ 4 lần, trước mỗi lần thử mới đều có sửa file trong checkout, và từ lúc đó không có gì khác tiến triển. Mất thông báo từ đầu vòng lặp trở đi, hoặc có lượt sửa bị hoàn lại (như khi thử mutation), thì là `unknown`.
+- `productive`: một phép kiểm lỗi rồi đạt sau khi sửa file, hoặc lỗi lại nhưng chỉ còn một phần các lỗi cũ. Không có `stuck` hay `productive` thì là `unknown`, không phải "mọi việc tốt".
+- Bộ 30 phiên mẫu được gán nhãn trước khi viết mã. Trong 7 phiên bị xếp `stuck` có 1 báo nhầm (mutation được hoàn lại bằng lệnh shell, thông báo không cho thấy); 1 phiên `stuck` thật bị bỏ sót (hai lỗi luân phiên). Đây là ca tự dựng, không phải tỷ lệ trên phiên thật.
+- Lỗi lặp là cùng một dòng lỗi ở từ hai phiên trong cùng repo. Trước và sau khi có skill hoặc bài học: lấy lỗi của phiên đã viết ra nó, rồi đếm các phiên trước và sau có gặp lại. Phiên đã viết ra nó không tính ở bên nào. Các phiên sau chưa chắc đã được cấp skill đó, nên chỉ là tương quan.
+- Tỷ lệ lệnh lỗi gồm cả lỗi có chủ đích, như `grep` không tìm thấy.
+- Kết quả chỉ nằm trong báo cáo. Không can thiệp vào phiên và không tự sinh đề xuất từ điểm này.
 
 ### 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7)
 

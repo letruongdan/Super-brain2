@@ -163,6 +163,14 @@ brain report --profile <operator_profile> --json
 
 Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặc một thời điểm có múi giờ. Mọi số chỉ là tương quan. "Declared" là lời agent tự khai, không phải bằng chứng đã dùng.
 
+Xem phiên nào chạy vòng quanh một lỗi, và lỗi nào quay lại ở phiên khác (hiện chỉ có dữ liệu của Claude Code):
+
+```powershell
+brain report sessions --profile <operator_profile>
+```
+
+`stuck` có thể báo nhầm, ví dụ khi thử mutation. `unknown` nghĩa là không đủ dữ liệu, không phải là không có lỗi. Trong lúc đọc (thường dưới vài giây), lời gọi của agent phải chờ.
+
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 
 ```powershell

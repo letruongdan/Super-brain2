@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 117 | 3 |
+| F. Sản phẩm và quyết định còn mở | 119 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **153** | **24** |
+| **Tổng** | **155** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -261,6 +261,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F141 | Thấp | Khi trả lời của một đường `/v2/operator/...` vượt 1 MiB hoặc 1.024 phần tử, daemon đóng kết nối mà không gửi mã lỗi. `brain report` tự cắt nên không còn chạm tới; các đường khác chưa kiểm. | Khi thêm đường trả danh sách dài | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 | [ ] | F142 | Thấp | Khoảng trống thu thập không có repo hiện cho mọi chủ trong `brain report`. Hiện chỉ có một chủ. Hàm `mark_daemon_gap_closed` ghi được dòng như vậy nhưng chưa thấy mã sản phẩm nào gọi. | Trước khi mở cho nhiều người dùng | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
 | [~] | F143 | Thấp | Khi một skill không còn bản nào dùng được hay chờ duyệt, và có cả bản bị cách ly lẫn bản bị thu hồi, `brain report` lấy tên bản bị cách ly trước. Đặc tả 12.3 xếp hai loại ngang nhau. Không con số nào sai, `versions_by_state` vẫn đúng. Chủ dự án chấp nhận ngày 2026-12-25, vì khu vực này đã tới mốc dừng ở vòng 3. | Khi sửa lại phần này vì lý do khác, sau khi hỏi chủ dự án | [ghi chú](reviews/2026-12-25-sp6-step1-report-note.md) |
+| [ ] | F144 | Thấp | `brain report sessions` có thể xếp nhầm là `stuck` khi thử mutation rồi hoàn lại bằng lệnh shell (`git checkout`), vì thông báo không cho biết file nào đã đổi. Phiên luân phiên giữa hai lỗi lại không được xếp `stuck`. Báo cáo có ghi khả năng báo nhầm. | Khi có đủ phiên thật để đo tỷ lệ báo nhầm | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
+| [ ] | F145 | Vừa | Không xếp được phiên của Codex: hook không ghi `call_ref` cho Codex, và chưa xác minh được kết quả lệnh Codex gửi có cho biết mã thoát không. Báo cáo ghi là không có dữ liệu. | SP7, khi khảo sát khả năng quan sát của từng công cụ | [ghi chú](reviews/2026-12-25-sp6-step2-sessions-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

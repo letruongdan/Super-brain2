@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.lesson_store import CapturedCall, CapturedGap
 
-_SHELL_TOOLS = ("Bash", "PowerShell")
+SHELL_TOOLS = ("Bash", "PowerShell")
 _PASSED: dict[str, type] = {
     "stdout": str, "stderr": str, "interrupted": bool, "isImage": bool, "noOutputExpected": bool
 }
@@ -55,7 +55,8 @@ def _text(source: JsonValue | Mapping[str, JsonValue], name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _exit_code(payload: Mapping[str, JsonValue]) -> int | None:
+def exit_code(payload: Mapping[str, JsonValue]) -> int | None:
+    """How a shell command ended; ``None`` when the host did not state one outcome."""
     error, response = _text(payload, "error"), payload.get("tool_response")
     if error is not None and "tool_response" not in payload and payload.get("is_interrupt") is False:
         match = _EXIT_CODE_RE.match(error)
@@ -83,11 +84,11 @@ def _session_fixes(events: Sequence[CapturedCall], gaps: Sequence[CapturedGap]) 
         if event.finished and event.facts.get("edit_inside") is True:
             path = _text(tool_input, "file_path") or _text(tool_input, "notebook_path")
             edits.append((event.sequence, path or _HIDDEN))
-        elif tool in _SHELL_TOOLS and event.finished:
+        elif tool in SHELL_TOOLS and event.finished:
             run = open_runs.pop(call, None)
             if run is not None:
-                run.end, run.exit_code = event, _exit_code(payload)
-        elif tool in _SHELL_TOOLS:
+                run.end, run.exit_code = event, exit_code(payload)
+        elif tool in SHELL_TOOLS:
             command, directory = _text(tool_input, "command"), _text(event.facts, "cwd_ref")
             if command is None or directory is None:
                 continue
@@ -130,4 +131,4 @@ def find_observed_fixes(events: Iterable[CapturedCall], gaps: Iterable[CapturedG
     return tuple(sorted(found, key=lambda fix: fix.passed_at, reverse=True))
 
 
-__all__ = ["ObservedFix", "find_observed_fixes"]
+__all__ = ["SHELL_TOOLS", "ObservedFix", "exit_code", "find_observed_fixes"]

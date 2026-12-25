@@ -12,6 +12,7 @@ from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport, OsAdapters
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.runtime import Runtime
+from superbrain.storage.session_report import SessionFactsReader
 from superbrain.storage.skills import SkillStore
 from superbrain.storage.usage_report import UsageFactsReader
 
@@ -47,7 +48,8 @@ def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageRe
         found: DurabilityReport = ask(rt.root.root, os.environ)
         return found
 
-    return UsageReport(UsageFactsReader(rt.store, rt.policy), clock, durability=durability)
+    sessions = SessionFactsReader(rt.store, rt.policy, clock)
+    return UsageReport(UsageFactsReader(rt.store, rt.policy), sessions, clock, durability=durability)
 
 
 __all__ = ["build_lesson_decisions", "build_lesson_store", "build_skill_catalog", "build_usage_report"]
