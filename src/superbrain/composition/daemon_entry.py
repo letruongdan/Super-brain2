@@ -359,11 +359,11 @@ def _open_owner_session(
         session_box.append(session)
         owner_wake()
         if operator is not None:
+            from superbrain.composition import _lesson_wiring as wiring
             from superbrain.composition._daemon_handoff_factory import (
                 build_default_skill_promotion_service,
                 build_default_skill_service,
             )
-            from superbrain.composition._lesson_wiring import build_lesson_decisions, build_skill_catalog
 
             review_apply = build_review_apply_service(
                 rt.store,
@@ -382,14 +382,14 @@ def _open_owner_session(
             operator.bind(
                 build_operator_service(
                     rt.policy,
-                    os_=adapters,
-                    review_apply=review_apply,
+                    os_=adapters, review_apply=review_apply,
                     restore_handler=restore_handler,
                     doctor_handler=doctor_runner,
                     skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
                     skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
-                    lessons=build_lesson_decisions(rt=rt, clock=resolved_clock),
-                    skill_catalog=build_skill_catalog(rt=rt, clock=resolved_clock),
+                    lessons=wiring.build_lesson_decisions(rt=rt, clock=resolved_clock),
+                    skill_catalog=wiring.build_skill_catalog(rt=rt, clock=resolved_clock),
+                    usage_report=wiring.build_usage_report(rt=rt, clock=resolved_clock, os_=adapters),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,
                     server_cert_path=verified_tls.cert_path,

@@ -435,7 +435,11 @@ class DaemonRestoreHandler(RestoreHandler):
                 build_default_skill_service,
             )
             from superbrain.composition._layer2_live import reconcile_live_layer2_all
-            from superbrain.composition._lesson_wiring import build_lesson_decisions, build_skill_catalog
+            from superbrain.composition._lesson_wiring import (
+                build_lesson_decisions,
+                build_skill_catalog,
+                build_usage_report,
+            )
 
             if self._seen_configured_layer2 is not None:
                 self._seen_configured_layer2.clear()
@@ -452,6 +456,7 @@ class DaemonRestoreHandler(RestoreHandler):
                 skill_promotion=build_default_skill_promotion_service(rt=rt, clock=self._clock),
                 lessons=build_lesson_decisions(rt=rt, clock=self._clock),
                 skill_catalog=build_skill_catalog(rt=rt, clock=self._clock),
+                usage_report=build_usage_report(rt=rt, clock=self._clock, os_=self._adapters),
                 live_layer2_check=lambda: reconcile_live_layer2_all(
                     self._session.rt.policy,
                     store=self._session.rt.store,

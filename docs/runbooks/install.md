@@ -153,6 +153,16 @@ brain lesson show <lesson_id> --profile <operator_profile>
 brain lesson confirm <lesson_id> --profile <operator_profile> --ssh-key <khóa>
 ```
 
+Xem skill và bài học được dùng ra sao:
+
+```powershell
+brain report --profile <operator_profile>
+brain report --profile <operator_profile> --since 2026-12-25T10:36:00+07:00
+brain report --profile <operator_profile> --json
+```
+
+Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặc một thời điểm có múi giờ. Mọi số chỉ là tương quan. "Declared" là lời agent tự khai, không phải bằng chứng đã dùng.
+
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 
 ```powershell

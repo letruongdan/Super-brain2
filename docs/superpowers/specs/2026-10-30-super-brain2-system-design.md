@@ -1332,6 +1332,15 @@ Ngoài ra cần chốt:
 
 Mọi con số được ghi nhãn "nhân quả" (holdout đạt điều kiện) hoặc "tương quan" (trước/sau, thụ động). "Pipeline có dữ liệu đúng assignment" và "đủ dữ liệu kết luận lợi ích" là hai trạng thái khác nhau.
 
+**Đã có từ SP6 bước 1** (`brain report --profile <file> [--since <giờ hoặc ngày>] [--json]`):
+- Lệnh hỏi daemon đang chạy, chỉ đọc, không gọi model và không gửi gì ra ngoài. Chỉ credential của chủ dự án gọi được. Mỗi chủ chỉ thấy dữ liệu của mình; riêng khoảng trống thu thập không rõ repo thì hiện là "không rõ repo".
+- Đơn vị đếm là **task**: mỗi task tính một lần ở mỗi mức. Mỗi mức đếm riêng: đã gợi ý, đã gửi, không rõ đã gửi xong, đã xác nhận nhận, agent tự khai đã áp dụng (kèm kết quả tự khai). Chỉ đọc bản tóm tắt thì không tính là đã gửi. Lần đọc không nêu lần gợi ý được đếm riêng, vì các công cụ khai khác nhau.
+- Dùng lại ở repo khác hoặc công cụ khác được so với nơi viết bản đầu tiên của skill, kể cả sau khi skill đã được đưa ra dùng chung. Không biết nơi viết (skill nhập, hoặc công cụ của bản do lượt rà soát soạn) thì kết quả là `null`, không phải 0.
+- `--since` lọc theo lúc task được chuẩn bị hoặc nội dung được đọc. Lời khai muộn về một task cũ thuộc về task cũ.
+- Xu hướng theo tuần (thứ Hai, UTC) chỉ có ý nghĩa khi có ít nhất hai tuần trọn; thiếu thì ghi `insufficient_data`.
+- Mục `not_measured` nêu tên từng số chưa đo được và lý do: hành vi dùng quan sát được, lợi ích bài học, người dùng sửa lời agent, lỗi lặp lại, tỷ lệ tool lỗi, token và thời gian mỗi phiên, lệch giá. Các số này không bao giờ hiện là 0.
+- Mức bảo đảm hiện theo nhóm cho mọi approval và theo từng cái cho 50 approval mới nhất. Phần bị cắt vì giới hạn 1 MiB được đếm ở `omitted`.
+
 ### 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7)
 
 Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenEconomizer/tree/7cdeb264383e9600445b1d86a6d5a4304a540ead) và [đối chiếu kiến trúc](../../reviews/2026-12-19-tokeneconomizer-sp1-sp7.md). Dùng lại pipeline capture, chính sách, Delivery và accounting hiện có. Không thêm phụ thuộc runtime, kho transcript, hook, lần gọi model hoặc quyền ghi cấu hình vì phần bổ sung này. Có thể chuẩn bị fixture tổng hợp trong lúc SP4 còn mở. Tích hợp theo thứ tự §15.
