@@ -116,4 +116,4 @@ Trên Windows, 101/101 test đạt và niêm phong khớp. N1, N2 và N3 đã đ
 
 Điểm còn lại (R1, lens 11): mã xếp bản bị cách ly trước bản bị thu hồi, còn đặc tả xếp hai loại ngang nhau. Bất biến: hai trạng thái mà đặc tả xếp cùng bậc thì mã cũng xếp cùng bậc. Rà cùng loại: năm trạng thái kia có cùng thứ tự ở mã và đặc tả. Chỉ ảnh hưởng tên hiển thị của skill không còn bản nào dùng được, không ảnh hưởng con số nào.
 
-Đếm vòng: `brain report / document`: vòng 1; tổng khu vực: 3. **Đã chạm mốc dừng nên không sửa mã.** Đề nghị chủ dự án chấp nhận và để ở F143.
+Đếm vòng: `brain report / document`: vòng 1; tổng khu vực: 3. **Đã chạm mốc dừng nên không sửa mã.** Chủ dự án chấp nhận F143 ngày 2026-12-25.
