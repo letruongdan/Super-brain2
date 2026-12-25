@@ -74,7 +74,7 @@ For every lock: what code runs while it is held, and can any of it block or call
 - A late hand-off must not reach a component that has already closed.
 - Two settlements of the same future must not race; callbacks on one future keep their order.
 - After fixing one race, rerun every earlier probe. Half of the findings in the longest chain were introduced by the previous fix.
-- Three rounds in the same area means the design is too intricate. Simplify it instead of adding a guard.
+- Five rounds in the same area means the design is too intricate. Simplify it instead of adding a guard.
 
 *Seen as nine rounds on one shutdown path: cancel racing completion, callbacks holding stop past its grace, an unbounded join, a failed thread start losing notifications, a hand-off after close, overlapping callbacks.*
 
@@ -147,7 +147,7 @@ After changing one clause, search for every other mention of the concept: decisi
 
 ## When a class keeps coming back
 
-- Count rounds per area. On the third round with a finding of the same lens, stop patching and propose a simpler design or removing the feature. Removal has closed more blocking findings here than any guard.
+- Count rounds per area. On the fifth round in the same area, whether the findings share a lens or not, stop patching and propose a simpler design or removing the feature. Removal has closed more blocking findings here than any guard.
 - Prefer one mechanism that covers the class (a write-ahead intent, an epoch in every reference, one admission slot) over a guard per counterexample.
 
 ## For the reviewer
