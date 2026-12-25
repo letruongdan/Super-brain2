@@ -44,6 +44,7 @@ from superbrain.application._approvals_types import (
 from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.skill_catalog import SkillCatalog
+from superbrain.application.usage_report import REPORT_PATH, UsageReport
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
     ApprovalAction,
@@ -120,6 +121,7 @@ class OperatorService:
         skill_promotion: SkillPromotionOperatorPort | None = None,
         lessons: LessonDecisions | None = None,
         skill_catalog: SkillCatalog | None = None,
+        usage_report: UsageReport | None = None,
     ) -> None:
         self._policy = policy
         self._ssh_verifier = ssh_verifier
@@ -133,6 +135,7 @@ class OperatorService:
         self._skill_promotion = skill_promotion
         self._lessons = lessons
         self._skill_catalog = skill_catalog
+        self._usage_report = usage_report
         self._verified_promotions: set[tuple[bytes, str, str]] = set()
 
     def rebind_authorities(
@@ -145,6 +148,7 @@ class OperatorService:
         skill_promotion: SkillPromotionOperatorPort | None = None,
         lessons: LessonDecisions | None = None,
         skill_catalog: SkillCatalog | None = None,
+        usage_report: UsageReport | None = None,
     ) -> None:
         """Update the live policy authority and review-apply service after an online restore."""
         self._policy = policy
@@ -153,6 +157,7 @@ class OperatorService:
         self._skill_promotion = skill_promotion
         self._lessons = lessons
         self._skill_catalog = skill_catalog
+        self._usage_report = usage_report
         self._verified_promotions.clear()
         if live_layer2_check is not None:
             self._live_layer2_check = live_layer2_check
@@ -276,6 +281,10 @@ class OperatorService:
             return _approvals_lessons._prepare_lesson(self, path, principal, token, body)
         if path in _approvals_catalog.CATALOG_PATHS:
             return _approvals_catalog._prepare_catalog(self, path, principal, token, body)
+        if path == REPORT_PATH:
+            if self._usage_report is None:
+                raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+            return PreparedOperatorCall(immediate=self._usage_report.report(principal.owner_id, body))
         if path == "/v2/operator/restore":
             return self._prepare_restore(principal, token, body)
         if path == "/v2/operator/doctor/report":

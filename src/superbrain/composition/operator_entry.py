@@ -27,6 +27,7 @@ from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.owner_loop import OwnerLoop
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.skill_catalog import SkillCatalog
+from superbrain.application.usage_report import UsageReport
 from superbrain.cli_api.operator import OperatorExecutor, OperatorRequest
 from superbrain.composition._bootstrap_wiring import make_default_bootstrap_handler
 from superbrain.core._kernel_approval import ApprovalMessage, strict_b64url_decode
@@ -156,6 +157,7 @@ def build_operator_service(
     skill_promotion: SkillPromotionOperatorPort | None = None,
     lessons: LessonDecisions | None = None,
     skill_catalog: SkillCatalog | None = None,
+    usage_report: UsageReport | None = None,
 ) -> OperatorService:
     """The operator service over ``policy`` with real SSH, localhost WebAuthn, and bootstrap wiring."""
     return OperatorService(
@@ -170,6 +172,7 @@ def build_operator_service(
         skill_promotion=skill_promotion,
         lessons=lessons,
         skill_catalog=skill_catalog,
+        usage_report=usage_report,
         bootstrap_handler=(
             bootstrap_handler
             if bootstrap_handler is not None

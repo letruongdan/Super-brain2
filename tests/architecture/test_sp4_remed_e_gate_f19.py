@@ -372,7 +372,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Provisional: tests/integration/test_lesson_store.py and test_lesson_approvals.py (added 2026-12-23) are
 # estimates until they are measured on Windows. So are test_observed_fixes.py, test_lesson_evidence.py,
 # test_lesson_delivery.py (added 2026-12-24),
-# test_eval_selection.py, test_skill_catalog.py (added 2026-12-25),
+# test_eval_selection.py, test_skill_catalog.py, both files named test_usage_report.py (added 2026-12-25),
 # test_session_linking.py, test_connect_harness.py, test_capture_drain.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day, and tests/mcp/test_call_hints.py.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -478,6 +478,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_handoff_limits_and_budget.py": (100, 5, 0, 0),
     "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),
     "tests/domain/test_observed_fixes.py": (200, 37, 0, 0),
+    "tests/domain/test_usage_report.py": (400, 49, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
@@ -585,6 +586,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_t9_signal_stop_guard.py": (4700, 3, 0, 0),
     "tests/integration/test_t9_socket_readiness.py": (4600, 10, 0, 0),
     "tests/integration/test_t9_startup_signal_latch.py": (1700, 6, 0, 0),
+    "tests/integration/test_usage_report.py": (24000, 34, 0, 0),
     "tests/mcp/test_call_hints.py": (800, 53, 0, 0),
     "tests/mcp/test_stdio.py": (800, 6, 0, 0),
     "tests/storage/test_backup.py": (15200, 54, 0, 0),
@@ -592,7 +594,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/storage/test_cas.py": (10000, 48, 0, 0),
     "tests/storage/test_cas_gc.py": (1200, 14, 0, 0),
     "tests/storage/test_crash_matrix.py": (21400, 23, 0, 0),
-    "tests/storage/test_doctor_snapshot.py": (16900, 5, 0, 0),
+    "tests/storage/test_doctor_snapshot.py": (20000, 6, 0, 0),
     "tests/storage/test_dual_store_session_binding.py": (6500, 6, 0, 0),
     "tests/storage/test_errors.py": (1800, 25, 0, 0),
     "tests/storage/test_flush_routing.py": (700, 3, 0, 0),

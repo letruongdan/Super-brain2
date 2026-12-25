@@ -544,7 +544,7 @@ def probe_storage_and_retention(
     dur_error: str | None = None
     try:
         ro_dur_fn = getattr(os_.publisher, "durability_readonly", os_.publisher.durability)
-        drep = ro_dur_fn(root.root, {})
+        drep = ro_dur_fn(root.root, os.environ)
         dur_tier = drep.tier.value
         dur_detail = dur_tier if not drep.reasons else f"{dur_tier}: {'; '.join(drep.reasons)}"
     except (BrainError, OSError, RuntimeError) as exc:

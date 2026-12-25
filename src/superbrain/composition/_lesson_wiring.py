@@ -1,13 +1,19 @@
-"""Build the lesson and skill catalog services over an open runtime."""
+"""Build the services behind ``brain lesson``, ``brain skill`` and ``brain report`` over an open runtime."""
 
 from __future__ import annotations
 
+import os
+
 from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.skill_catalog import SkillCatalog
+from superbrain.application.usage_report import UsageReport
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.clock import Clock
+from superbrain.ports.os import DurabilityReport, OsAdapters
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.runtime import Runtime
 from superbrain.storage.skills import SkillStore
+from superbrain.storage.usage_report import UsageFactsReader
 
 
 def build_lesson_store(rt: Runtime) -> LessonStore | None:
@@ -29,4 +35,19 @@ def build_skill_catalog(*, rt: Runtime, clock: Clock) -> SkillCatalog | None:
     return SkillCatalog(rt.store, SkillStore(rt.store, rt.policy), rt.policy, clock)
 
 
-__all__ = ["build_lesson_decisions", "build_lesson_store", "build_skill_catalog"]
+def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageReport | None:
+    """``None`` for stores that lack one of the tables it reads."""
+    if rt.store.schema_version < 16 or rt.policy.schema_version < 13:
+        return None
+
+    def durability() -> DurabilityReport:
+        ask = getattr(os_.publisher, "durability_readonly", None)
+        if ask is None:  # the other question writes a probe file, and a report writes nothing
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        found: DurabilityReport = ask(rt.root.root, os.environ)
+        return found
+
+    return UsageReport(UsageFactsReader(rt.store, rt.policy), clock, durability=durability)
+
+
+__all__ = ["build_lesson_decisions", "build_lesson_store", "build_skill_catalog", "build_usage_report"]
