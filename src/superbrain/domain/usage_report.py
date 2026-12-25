@@ -56,7 +56,7 @@ NOT_MEASURED: tuple[tuple[str, str], ...] = (
     ("tool_error_rate", "for commands, see brain report sessions; no tool passes on the others in a usable form"),
     ("time_to_green_tests", "for any check, see brain report sessions"),
     ("handoff_quality", "not computed yet"),
-    ("tokens_and_time_per_session", "no tool passes them on yet"),
+    ("tokens_and_time_per_session", "for the tokens of Codex, see brain report cost; time is not computed"),
     ("price_drift", "no price list is stored to compare with"),
     ("tasks_worth_a_skill", "nothing records that a task had something to write down"),
 )

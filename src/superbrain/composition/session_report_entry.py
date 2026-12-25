@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from superbrain.adapters.os import os_adapters
-from superbrain.application.session_report import collect_session_report
+from superbrain.application.session_report import Ask, collect_session_report
 from superbrain.composition._operator_client import load_operator_client, write_error_code
 from superbrain.composition.report_entry import ParsedReportCli, _write, parse_args
 from superbrain.composition.review_web_entry import unwrap_operator_data
@@ -106,20 +106,21 @@ def _more(count: int, what: str) -> Iterator[str]:
         yield f"  {count} more {what} not shown"
 
 
-def run_session_report_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int:
-    parsed = parse_session_args(args)
+def run_collected_report(
+    parsed: ParsedReportCli | None, collect: Callable[[Ask, str | None], dict[str, Any]],
+    render: Callable[[dict[str, Any]], Iterator[str]], *, os_: OsAdapters | None = None,
+) -> int:
+    """Run a report that the command line puts together from several answers."""
     if parsed is None:
         write_error_code(ErrorCode.INVALID_INPUT)
         return 2
     try:
         client = load_operator_client(parsed.profile_path, os_=os_ if os_ is not None else os_adapters())
-        data = collect_session_report(
-            lambda path, body: dict(unwrap_operator_data(client.call(path, body))), parsed.since
-        )
+        data = collect(lambda path, body: dict(unwrap_operator_data(client.call(path, body))), parsed.since)
         if parsed.as_json:  # ASCII, so any console and any program can take it
             sys.stdout.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
         else:
-            for line in render_sessions(data):
+            for line in render(data):
                 _write(" ".join(line.splitlines()) if line else "")
         sys.stdout.flush()
         return 0
@@ -131,6 +132,10 @@ def run_session_report_cli(args: Sequence[str], *, os_: OsAdapters | None = None
         write_error_code(ErrorCode.IO_ERROR)
         print_failure_detail()
         return 1
+
+
+def run_session_report_cli(args: Sequence[str], *, os_: OsAdapters | None = None) -> int:
+    return run_collected_report(parse_session_args(args), collect_session_report, render_sessions, os_=os_)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

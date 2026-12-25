@@ -29,7 +29,8 @@ from superbrain.core.proposals import ManagedFormat
 # Documented schemas (code.claude.com/docs/en/hooks, learn.chatgpt.com/docs/hooks, read 2026-11-28).
 _CLAUDE_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SessionStart",
                   "SessionEnd", "Notification"}
-_CODEX_EVENTS = {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd"}
+_CODEX_EVENTS = {"PreToolUse", "PostToolUse", "PostModelRequest", "UserPromptSubmit", "Stop", "SessionStart",
+                 "SessionEnd"}
 _CLAUDE_HANDLER = {"type", "command", "args", "timeout", "statusMessage", "if", "async", "shell", "onFailure"}
 _CODEX_HANDLER = {"type", "command", "commandWindows", "timeout", "statusMessage", "async"}
 
@@ -97,7 +98,9 @@ def test_codex_hooks_json_uses_matcher_groups_with_command_strings(trusted_tmp: 
     chk, prof = _checkout(trusted_tmp, "chk-codex")
     doc = _preview(plan_codex_bootstrap(checkout_root=chk, profile_path=prof), ".codex/hooks.json")
     handlers = _validate(doc, _CODEX_EVENTS, _CODEX_HANDLER)
-    assert set(doc["hooks"]) == set(MANAGED_HOOK_EVENTS) == set(managed_hook_events("codex"))
+    # tool use, its result, and the numbers of each model request
+    assert set(doc["hooks"]) == set(managed_hook_events("codex")) == {"PreToolUse", "PostToolUse", "PostModelRequest"}
+    assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in doc["hooks"]} == {("*",)}
     # the shell string and the Windows string both parse back to exactly the capture hook argv
     assert handlers
     for h in handlers:

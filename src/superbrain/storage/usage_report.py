@@ -10,6 +10,7 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import require_decimal
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.usage_report import (
     UNKNOWN_TOOL,
     ApprovalFact,
@@ -283,8 +284,8 @@ def _coverage(
 ) -> tuple[tuple[CaptureFact, ...], tuple[GapFact, ...]]:
     events = db.execute(
         "SELECT repo_id, harness_id, source_verification, COUNT(*), COUNT(DISTINCT session_ref) FROM capture_events"
-        " WHERE committed_at >= ? GROUP BY repo_id, harness_id, source_verification"
-        " ORDER BY repo_id, harness_id, source_verification", (start,)
+        " WHERE committed_at >= ? AND kind != ? GROUP BY repo_id, harness_id, source_verification"
+        " ORDER BY repo_id, harness_id, source_verification", (start, MODEL_REQUEST_KIND)
     ).fetchall()
     gaps = db.execute(  # a host writes this time itself, with fewer digits
         f"SELECT repo_id, status, COUNT(*), SUM(estimated_count) FROM capture_gaps"

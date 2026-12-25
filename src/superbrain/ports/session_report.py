@@ -15,6 +15,7 @@ from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.usage_report import SkillVersion
 
 T = TypeVar("T")
+THREAD_KINDS = ("main", "subagent", "other_thread")
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,41 @@ class SessionPart(Generic[T]):
     more: bool
 
 
+@dataclass(frozen=True)
+class ModelRequest:
+    """What Codex said about one request. A number is ``None`` when it is not known."""
+
+    repo_id: str
+    session_ref: str | None
+    at: str
+    usage_ref: str | None
+    """The same for two records of one request. ``None`` when the tool did not name the request."""
+    model: str
+    thread: str
+    """One of ``THREAD_KINDS``."""
+    input: int | None
+    """With what was read from the cache."""
+    cached: int | None
+    cache_write: int | None
+    output: int | None
+    """With the reasoning."""
+    reasoning: int | None
+    total: int | None
+
+
+@dataclass(frozen=True)
+class RequestPart:
+    requests: tuple[ModelRequest, ...]
+    """Newest first."""
+    next: int | None
+    """Ask again for what was stored before this place, or ``None`` at the end."""
+    repos: Mapping[str, tuple[str, ...]]
+    """Names of the repositories in this part."""
+    repos_not_captured: int
+    restored: bool
+    """The store was replaced by a backup at some time."""
+
+
 class SessionFactsPort(Protocol):
     def list_sessions(self, owner_id: str, since: datetime | None) -> SessionOverview:
         """Only repositories of the owner that are captured now."""
@@ -82,5 +118,12 @@ class SessionFactsPort(Protocol):
         time that ``reduce`` takes counts against the limit."""
         ...
 
+    def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
+        """The next model requests of Codex, from the newest record back, in the same repositories."""
+        ...
 
-__all__ = ["Origin", "SessionFactsPort", "SessionHead", "SessionOverview", "SessionPart"]
+
+__all__ = [
+    "THREAD_KINDS", "ModelRequest", "Origin", "RequestPart", "SessionFactsPort", "SessionHead", "SessionOverview",
+    "SessionPart",
+]

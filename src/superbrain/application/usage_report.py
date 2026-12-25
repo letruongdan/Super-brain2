@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
+from superbrain.application.cost_report import cost_reply
 from superbrain.application.session_report import overview_reply, part_reply
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
@@ -40,6 +41,10 @@ class UsageReport:
 
     def session_part(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         return part_reply(self._sessions, owner_id, body)
+
+    def cost(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        now, since = self._period({key: value for key, value in body.items() if key != "before"})
+        return cost_reply(self._sessions, owner_id, now, since, body)
 
     def _period(self, body: Mapping[str, JsonValue]) -> tuple[datetime, datetime | None]:
         if set(body) - {"since"}:

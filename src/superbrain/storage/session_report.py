@@ -1,8 +1,12 @@
-"""Read what the hooks captured, for ``brain report sessions`` (spec 12.4). It writes nothing and asks no model."""
+"""Read what the hooks captured, for ``brain report sessions`` and ``brain report cost`` (spec 12.3, 12.4).
+
+It writes nothing and asks no model.
+"""
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -11,9 +15,20 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import CapturedCall
-from superbrain.ports.session_report import Origin, SessionHead, SessionOverview, SessionPart, T
+from superbrain.ports.session_report import (
+    THREAD_KINDS,
+    ModelRequest,
+    Origin,
+    RequestPart,
+    SessionHead,
+    SessionOverview,
+    SessionPart,
+    T,
+)
+from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.cas import read_held_blob_or_none
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.ledger import canonical_time_sql, utc_timestamp
@@ -31,14 +46,22 @@ MAX_PART_NS = 200_000_000
 NEAR = timedelta(minutes=30)
 """What is lost this long before or after a session may still belong to it."""
 
+MAX_PART_REQUESTS = 1_000
+"""One reply carries no list longer than 1,024."""
+MAX_PART_PLACES = 20_000
+"""Records of any kind that one part looks at."""
+PART_STEP = 500
+"""Of those, how many are read before the time is checked."""
+
 _START = "0001-01-01T00:00:00.000000Z"
 _AT = canonical_time_sql("recorded_at")
+_WORK = f"kind != '{MODEL_REQUEST_KIND}'"
 # Only the hook of Claude Code adds a ``call_ref``, and only to a shell command or a file edit in a known session.
 _USABLE = "instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0"
 _HEADS = (
     f"SELECT repo_id, harness_id, producer_stream, session_ref, MIN({_AT}), MAX({_AT}), SUM({_USABLE}),"
     f" MAX(sequence), SUM({_AT} >= ?)"
-    " FROM capture_events WHERE repo_id IN (SELECT value FROM json_each(?))"
+    f" FROM capture_events WHERE {_WORK} AND repo_id IN (SELECT value FROM json_each(?))"
     " GROUP BY repo_id, harness_id, producer_stream, session_ref"
     f" HAVING MAX({_AT}) >= ? ORDER BY MAX({_AT}) DESC, session_ref"
 )
@@ -51,8 +74,14 @@ _PART = (
 _GAPS = (
     "SELECT sequence, sequence + estimated_count - 1 FROM capture_gaps WHERE producer_stream = ? ORDER BY sequence"
 )
-_BEFORE = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence < ? ORDER BY sequence DESC LIMIT 1"
-_AFTER = f"SELECT {_AT} FROM capture_events WHERE producer_stream = ? AND sequence > ? ORDER BY sequence LIMIT 1"
+_BESIDE = f"SELECT {_AT} FROM capture_events WHERE {_WORK} AND producer_stream = ?"
+_BEFORE = f"{_BESIDE} AND sequence < ? ORDER BY sequence DESC LIMIT 1"
+_AFTER = f"{_BESIDE} AND sequence > ? ORDER BY sequence LIMIT 1"
+# ``rowid`` is the order in which the records were stored. A range of it bounds the work, whatever it holds.
+_REQUESTS = (
+    f"SELECT repo_id, session_ref, {_AT}, source_metadata_json FROM capture_events WHERE rowid >= ? AND rowid < ?"
+    f" AND kind = '{MODEL_REQUEST_KIND}' AND harness_id = 'codex' AND {_AT} >= ? ORDER BY rowid DESC"
+)
 _SKILLS = """
 SELECT r.family_id, o.repo_id, e.session_ref,
        (SELECT MIN(d.delivered_at) FROM skill_deliveries AS d JOIN skill_delivery_items AS i
@@ -136,6 +165,31 @@ class SessionFactsReader:
                 )))
         return SessionPart(tuple(calls), more=len(calls) < len(rows))
 
+    def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
+        until, start = self._monotonic_ns() + MAX_PART_NS, _START if since is None else utc_timestamp(since)
+        captured, not_captured = self._repos(owner_id)
+        repos, found = set(captured), list[ModelRequest]()
+        with self._reading() as db:
+            [(newest,)] = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM capture_events")
+            place = newest + 1 if before is None else min(before, newest + 1)
+            lowest = place - MAX_PART_PLACES
+            while place > 1:
+                low = max(1, place - PART_STEP)
+                rows = db.execute(_REQUESTS, (low, place, start)).fetchall()
+                found += [_request(*row) for row in rows if row[0] in repos]
+                place = low
+                if len(found) + PART_STEP > MAX_PART_REQUESTS or place <= lowest or self._monotonic_ns() >= until:
+                    break
+            names: dict[str, tuple[str, ...]] = {}
+            for repo_id, alias in db.execute(
+                "SELECT repo_id, alias FROM p_workspace_registry_checkouts"
+                " WHERE repo_id IN (SELECT value FROM json_each(?)) ORDER BY alias",
+                (json.dumps(sorted({item.repo_id for item in found})),),
+            ):
+                names[repo_id] = (*names.get(repo_id, ()), alias)
+        epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
+        return RequestPart(tuple(found), place if place > 1 else None, names, not_captured, epoch > 0)
+
     @contextmanager
     def _reading(self) -> Iterator[sqlite3.Connection]:
         self._store._check()
@@ -179,6 +233,27 @@ def _object(raw: bytes | str) -> dict[str, JsonValue]:
     if not isinstance(value, dict):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "a captured notification is not an object")
     return value
+
+
+def _request(repo_id: str, session_ref: str | None, at: str, metadata: bytes | str) -> ModelRequest:
+    """A stored fact that is not in the form the hook gives it is not known. That also keeps a reply small."""
+    _moment(at)
+    facts = _object(metadata)
+
+    def word(name: str, form: str) -> str | None:
+        value = facts.get(name)
+        return value if isinstance(value, str) and re.fullmatch(form, value) else None
+
+    def count(name: str) -> int | None:
+        value = facts.get(name)
+        return value if type(value) is int and 0 <= value < 2**53 else None
+
+    return ModelRequest(
+        repo_id, session_ref, at, word("usage_ref", "sha256:[0-9a-f]{64}"),
+        word("model", "[a-z0-9.-]{1,64}") or "unknown", word("thread_kind", "|".join(THREAD_KINDS)) or "other_thread",
+        count("input_tokens"), count("cached_input_tokens"), count("cache_write_input_tokens"),
+        count("output_tokens"), count("reasoning_output_tokens"), count("total_tokens"),
+    )
 
 
 def _moment(at: str) -> datetime:
