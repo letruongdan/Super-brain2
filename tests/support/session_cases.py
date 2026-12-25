@@ -1,0 +1,314 @@
+"""Sessions labelled by hand before the classifier of SP6 step 2 was written (spec 12.4).
+
+A label says what somebody who watched the whole session would say, also where the notifications alone cannot show it.
+So the classifier is not expected to match every label. ``tests/domain/test_session_signals.py`` counts how often it
+does, and holds it to the one mistake that matters: calling a session stuck when it was not.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from superbrain.ports.lesson_store import CapturedCall, CapturedGap
+
+START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+GREEN = {"stdout": "ok", "stderr": "", "interrupted": False, "isImage": False, "noOutputExpected": False}
+
+
+def red(*lines: str, code: int = 1) -> dict[str, Any]:
+    return {"error": "\n".join((f"Exit code {code}", *lines)), "is_interrupt": False}
+
+
+ADD = red("E       AssertionError: add(2, 3) must be 5", "FAILED tests/test_calc.py::test_add - AssertionError")
+
+
+class Script:
+    """What one Claude Code session leaves in the store, in the shape the hook writes."""
+
+    def __init__(self, *, session: str = "one", stream: str = "s", start: datetime = START, first: int = 1) -> None:
+        self.session, self.stream, self.now, self.first = session, stream, start, first
+        self.calls: list[CapturedCall] = []
+        self.gaps: list[CapturedGap] = []
+        self.count = 0
+
+    def _add(self, finished: bool, payload: dict[str, Any] | None, facts: dict[str, Any]) -> None:
+        self.now += timedelta(seconds=10)
+        self.calls.append(CapturedCall(
+            producer_stream=self.stream, sequence=self.first + len(self.calls) + sum(gap.count for gap in self.gaps),
+            session_ref=self.session, finished=finished,
+            recorded_at=self.now.isoformat(timespec="microseconds").replace("+00:00", "Z"), payload=payload,
+            facts=facts,
+        ))
+
+    def run(self, result: dict[str, Any] | None, command: str = "pytest", *, tool: str = "Bash", cwd: str = "here",
+            kept: bool = True) -> None:
+        """``None``: the result never came."""
+        self.count += 1
+        facts = {"call_ref": f"{self.session}-{self.count}", "cwd_ref": cwd}
+        body = {"tool_name": tool, "tool_input": {"command": command}}
+        self._add(False, body, facts)
+        if result is not None:
+            outcome = result if "error" in result else {"tool_response": result}
+            self._add(True, {**body, **outcome} if kept else None, facts)
+
+    def edit(self, old: str = "", new: str = "", path: str = "calc.py", *, inside: bool = True) -> None:
+        self.count += 1
+        change = {"file_path": path, "old_string": old or f"old {self.count}", "new_string": new or f"new {self.count}"}
+        self._add(True, {"tool_name": "Edit", "tool_input": change},
+                  {"call_ref": f"{self.session}-{self.count}", "edit_inside": inside})
+
+    def lose(self, count: int = 1) -> None:
+        sequence = self.first + len(self.calls) + sum(gap.count for gap in self.gaps)
+        self.gaps.append(CapturedGap(self.stream, sequence, count))
+
+    def attempts(self, *results: dict[str, Any], command: str = "pytest") -> None:
+        """Run, edit, run, edit, ... run."""
+        for number, result in enumerate(results):
+            if number:
+                self.edit()
+            self.run(result, command)
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    label: str
+    """``stuck``, ``productive`` or ``unknown``."""
+    why: str
+    script: Script
+
+
+CASES: list[Case] = []
+
+
+def _case(label: str, why: str) -> Callable[[Callable[[Script], None]], None]:
+    def add(write: Callable[[Script], None]) -> None:
+        script = Script()
+        write(script)
+        CASES.append(Case(write.__name__, label, why, script))
+    return add
+
+
+# --- stuck -----------------------------------------------------------------------------------------------------------
+
+
+@_case("stuck", "four tries, the same failure each time")
+def same_failure_after_every_edit(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD)
+
+
+@_case("stuck", "only times, addresses, line numbers and temporary folders differ")
+def same_failure_with_noise(s: Script) -> None:
+    for n in range(5):
+        if n:
+            s.edit()
+        s.run(red(
+            f"calc.py:{10 + n}: TypeError: cannot add <Money object at 0x7f{n}a3c>",
+            f"FAILED /tmp/pytest-of-dan/pytest-{n}/test_calc.py::test_add in 0.{n}3s", f"{1} failed in {n}.21s",
+        ))
+
+
+@_case("stuck", "a compiler says the same thing after each change")
+def same_compiler_error(s: Script) -> None:
+    for n in range(6):
+        if n:
+            s.edit(path="main.rs")
+        s.run(red("error[E0502]: cannot borrow `x` as mutable", f"  --> src/main.rs:{20 + n}:9", code=101),
+              "cargo build", tool="PowerShell")
+
+
+@_case("stuck", "the linter passes every time, which is not progress on the failing test")
+def another_check_was_green_all_along(s: Script) -> None:
+    for n in range(4):
+        if n:
+            s.edit()
+        s.run(GREEN, "ruff check")
+        s.run(ADD)
+
+
+@_case("stuck", "one problem was solved first, then the session ended in a loop")
+def solved_one_then_looped_on_another(s: Script) -> None:
+    s.attempts(red("SyntaxError: invalid syntax"), GREEN, command="python -m compileall .")
+    s.attempts(ADD, ADD, ADD, ADD, ADD)
+
+
+@_case("stuck", "going back and forth between two failures")
+def two_failures_in_turn(s: Script) -> None:
+    other = red("E       AssertionError: sub(3, 2) must be 1")
+    s.attempts(ADD, other, ADD, other, ADD, other)
+
+
+@_case("stuck", "runs again without a change in between, but also four real tries")
+def reruns_between_real_tries(s: Script) -> None:
+    for n in range(4):
+        if n:
+            s.edit()
+        s.run(ADD)
+        s.run(ADD)
+
+
+# --- productive ------------------------------------------------------------------------------------------------------
+
+
+@_case("productive", "a test written first, then the code")
+def test_first(s: Script) -> None:
+    s.edit(path="test_calc.py")
+    s.attempts(ADD, GREEN)
+
+
+@_case("productive", "the same failure four times, then solved")
+def hard_but_solved(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD, GREEN)
+
+
+@_case("productive", "every run fails on something new")
+def different_failures_then_green(s: Script) -> None:
+    s.attempts(*(red(f"NameError: name '{n}' is not defined") for n in "abcde"), GREEN)
+
+
+@_case("productive", "fewer tests fail each time, though the session ends before the last one")
+def fewer_failures_each_time(s: Script) -> None:
+    lines = [f"FAILED tests/test_calc.py::test_{n} - AssertionError" for n in range(4)]
+    s.attempts(red(*lines), red(*lines[:2]), red(*lines[:1]))
+
+
+@_case("productive", "each mutation is caught, and the code is checked again in between")
+def mutations_with_a_green_run_between(s: Script) -> None:
+    s.run(GREEN)
+    for _ in range(5):
+        s.edit("a + b", "a - b")
+        s.run(ADD)
+        s.edit("a - b", "a + b")
+        s.run(GREEN)
+
+
+@_case("productive", "each mutation is caught and undone, without a green run in between")
+def mutations_undone_by_an_edit(s: Script) -> None:
+    for _ in range(5):
+        s.edit("a + b", "a - b")
+        s.run(ADD)
+        s.edit("a - b", "a + b")
+
+
+@_case("productive", "each mutation is caught and undone in the shell, which the notifications do not show")
+def mutations_undone_in_the_shell(s: Script) -> None:
+    for _ in range(5):
+        s.edit("a + b", "a - b")
+        s.run(ADD)
+        s.run(GREEN, "git checkout calc.py")
+
+
+@_case("productive", "stopped on one test and finished another part")
+def left_one_failure_and_solved_another(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD)
+    s.attempts(red("ImportError: cannot import name 'x'"), GREEN, command="pytest tests/test_io.py")
+
+
+@_case("productive", "three tests written first, one after the other, against missing code")
+def several_tests_first(s: Script) -> None:
+    lines: list[str] = []
+    for n in range(4):
+        s.edit(path="test_calc.py")
+        lines.append(f"FAILED tests/test_calc.py::test_{n} - NotImplementedError")
+        s.run(red(*lines))
+
+
+# --- unknown ---------------------------------------------------------------------------------------------------------
+
+
+@_case("unknown", "nothing was run")
+def only_edits(s: Script) -> None:
+    s.edit()
+    s.edit()
+
+
+@_case("unknown", "every check passed, so nothing shows a problem or its solution")
+def only_green(s: Script) -> None:
+    s.attempts(GREEN, GREEN, GREEN)
+
+
+@_case("unknown", "the last change was never checked")
+def edited_and_not_tested(s: Script) -> None:
+    s.run(ADD)
+    s.edit()
+
+
+@_case("unknown", "two tries are too few")
+def gave_up_early(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD)
+
+
+@_case("unknown", "waiting for a job, nothing was changed")
+def waiting_for_a_job(s: Script) -> None:
+    for _ in range(8):
+        s.run(red("error: run 12 is still in progress"), "gh run view 12 --exit-status")
+
+
+@_case("unknown", "waiting for a job while writing something else")
+def waiting_while_editing(s: Script) -> None:
+    s.attempts(*[red("build\tpending\t0", code=8)] * 6, command="gh pr checks 12")
+
+
+@_case("unknown", "a search that finds nothing is no error")
+def searches_without_a_match(s: Script) -> None:
+    s.attempts(*[red()] * 6, command="grep -rn oldname src")
+
+
+@_case("unknown", "a run in the middle of the loop is missing")
+def lost_notifications(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.lose(3)
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "what came after the loop is missing")
+def lost_the_end(s: Script) -> None:
+    s.attempts(ADD, ADD, ADD, ADD)
+    s.lose(4)
+    s.run(GREEN, "git status")
+
+
+@_case("unknown", "the text of one result is no longer kept")
+def text_no_longer_kept(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(ADD, kept=False)
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "nobody knows how the third run ended")
+def a_run_without_a_result(s: Script) -> None:
+    s.attempts(ADD, ADD)
+    s.edit()
+    s.run(None)
+    s.edit()
+    s.attempts(ADD, ADD)
+
+
+@_case("unknown", "the same command in two places is not the same check")
+def two_directories(s: Script) -> None:
+    for n in range(4):
+        if n:
+            s.edit()
+        s.run(ADD, cwd="a" if n % 2 else "b")
+
+
+@_case("unknown", "the edits were outside the checkout, so its files did not change")
+def edits_elsewhere(s: Script) -> None:
+    for n in range(5):
+        if n:
+            s.edit(path="notes.md", inside=False)
+        s.run(ADD)
+
+
+@_case("unknown", "the user stopped the command each time")
+def stopped_by_the_user(s: Script) -> None:
+    s.attempts(*[{"error": "Exit code 1\nerror: interrupted", "is_interrupt": True}] * 5)
+
+
+__all__ = ["ADD", "CASES", "GREEN", "START", "Case", "Script", "red"]
