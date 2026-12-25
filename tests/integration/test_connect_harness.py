@@ -342,7 +342,8 @@ def test_a_passphrase_nobody_can_type_ends_the_command(tmp_path: Path, monkeypat
 
 def _run(module: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-I", "-m", f"superbrain.composition.{module}", *args], stdin=subprocess.DEVNULL,
+        # Windows writes the code page of the machine into a pipe
+        [sys.executable, "-X", "utf8", "-I", "-m", f"superbrain.composition.{module}", *args], stdin=subprocess.DEVNULL,
         capture_output=True, text=True, encoding="utf-8", timeout=60, env=clean_installed_subprocess_env(), check=False,
     )
 

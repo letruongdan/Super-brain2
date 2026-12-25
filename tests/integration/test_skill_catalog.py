@@ -264,7 +264,7 @@ def test_a_signature_counts_once_and_only_under_the_current_risk_rules(trusted_t
         desk.rt.policy.consume_catalog_approval(
             message, signer_id=desk.signer.signer_id, channel=desk.signer.channel
         )
-        with pytest.raises(BrainError):
+        with refused(ErrorCode.UNAUTHENTICATED):
             desk.ask(IMPORT, {**body, "approval": spent})
         assert desk.count() == 0
 
@@ -321,6 +321,18 @@ def test_commands_in_the_text_are_named_and_raise_the_risk(trusted_tmp: Path) ->
         assert len(desk.found()) == 1
 
 
+def test_private_places_are_named_wherever_they_stand(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        for change in ({"text": "See /home/me/notes."}, {"changes": "Copied from /home/me/notes."}):
+            [item] = desk.ask(PREVIEW, {"skills": [skill("tidy-branch", **change)]})["skills"]
+            assert item["status"] == "new" and any(name.startswith("P") for name in item["warnings"]), change
+        [item] = desk.ask(PREVIEW, {"skills": [skill(text="Run python3 ORIGIN.json now.")]})["skills"]
+        assert item["risk_level"] == "high"
+        [item] = desk.ask(PREVIEW, {"skills": [skill(license_text="MZ Systems\n" + MIT)]})["skills"]
+        assert item["status"] == "new"
+        assert desk.ask(PREVIEW, {"skills": [skill()]})["skills"][0]["warnings"] == []
+
+
 def test_a_removed_skill_is_gone_and_stays_gone(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.add(skill(), skill("draft-notes", summary="Write a specification"))
@@ -348,10 +360,16 @@ def test_a_removal_needs_its_own_signature(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.add(skill(), skill("draft-notes"))
         one, other = desk.skill_id(), desk.skill_id("draft-notes")
-        approval = desk.approval(desk.ask(REMOVE, {"skill_id": one}))
+        challenge = desk.ask(REMOVE, {"skill_id": one})
+        with desk.rt.store.transaction() as tx:
+            [ref] = tx.db.execute(
+                "SELECT revision_epoch, revision FROM skill_revisions WHERE skill_id = ?", (one,)
+            ).fetchall()
+        assert challenge["challenge"]["subject_id"] == f"skill_remove.{one}.{ref[0]}.{ref[1]}"
+        approval = desk.approval(challenge)
         for body in ({"skill_id": other}, {"skill_id": one}):
             wrong = approval if body["skill_id"] == other else desk.approval(desk.ask(REMOVE, {"skill_id": one}), b"x")
-            with pytest.raises(BrainError):
+            with refused(ErrorCode.REVISION_CONFLICT if body["skill_id"] == other else ErrorCode.UNAUTHENTICATED):
                 desk.ask(REMOVE, {**body, "approval": wrong})
         assert {item["state"] for item in desk.ask(LIST, {})["skills"]} == {"active"}
 
@@ -365,8 +383,9 @@ def test_only_an_imported_skill_is_listed_and_can_be_removed_here(trusted_tmp: P
             tags=(), capabilities=(), principal_id="p", approval_id="a", now=desk.clock.now(),
         )
         assert desk.ask(LIST, {})["skills"] == []
-        for skill_id in (ref.skill_id, "0" * 32, "", 7):
-            with pytest.raises(BrainError):
+        absent, wrong = ErrorCode.NOT_FOUND, ErrorCode.INVALID_INPUT
+        for skill_id, code in ((ref.skill_id, absent), ("0" * 32, absent), ("", wrong), (7, wrong)):
+            with refused(code):
                 desk.ask(REMOVE, {"skill_id": skill_id})
 
 
@@ -412,6 +431,7 @@ def test_a_restore_of_the_running_daemon_gives_the_commands_the_new_store(
 
         monkeypatch.setattr(DaemonRestoreHandler, "_rebind_live", keep)
         operator = MagicMock()
+        operator.service.return_value = desk.operator
         session = MagicMock(rt=desk.rt)
         session.listener.port, session.ready = 1234, _Ready()
         handler = DaemonRestoreHandler(
@@ -420,8 +440,7 @@ def test_a_restore_of_the_running_daemon_gives_the_commands_the_new_store(
         )
         desk.clock.advance(dt.timedelta(seconds=5))
         handler._execute_store_restore(desk.rt, backup, desk.clock.now())
-        catalog = operator.service().rebind_authorities.call_args.kwargs["skill_catalog"]
-        assert [item["name"] for item in catalog.list_imported("dan")["skills"]] == ["tidy-branch"]
+        assert [item["name"] for item in desk.ask(LIST, {})["skills"]] == ["tidy-branch"]
 
 
 def test_the_approval_is_a_signature_about_a_skill_and_is_recorded(trusted_tmp: Path) -> None:
@@ -429,12 +448,15 @@ def test_the_approval_is_a_signature_about_a_skill_and_is_recorded(trusted_tmp: 
         body: dict[str, JsonValue] = {"skills": [skill()]}
         challenge = desk.ask(IMPORT, body)
         typed: dict[str, JsonValue] = {"message": challenge["challenge"], "channel": "terminal"}
-        with pytest.raises(BrainError):
+        with refused(ErrorCode.CAPABILITY_UNAVAILABLE):
             desk.ask(IMPORT, {**body, "approval": typed})
         message = ApprovalMessage.from_dict(challenge["challenge"])
         other = replace(message, action=ApprovalAction.LESSON_CONFIRM)
-        for wrong, channel in ((other, desk.signer.channel), (message, ApprovalChannel.TERMINAL)):
-            with pytest.raises(BrainError):
+        for wrong, channel, code in (
+            (other, desk.signer.channel, ErrorCode.INVALID_INPUT),
+            (message, ApprovalChannel.TERMINAL, ErrorCode.CAPABILITY_UNAVAILABLE),
+        ):
+            with refused(code):
                 desk.rt.policy.consume_catalog_approval(wrong, signer_id=None, channel=channel)
         with refused(ErrorCode.INVALID_INPUT):
             desk.ask(IMPORT, {**body, "extra": 1})
@@ -457,7 +479,7 @@ def test_an_imported_skill_that_is_forbidden_later_is_not_called_imported(truste
         desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": desk.ask(LIST, {})["skills"][0]["digest"]})
         [item] = desk.ask(PREVIEW, {"skills": [skill()]})["skills"]
         assert (item["status"], item["reasons"]) == ("refused", ["quarantined"])
-        assert desk.ask(LIST, {})["skills"][0]["state"] == "unreadable" and desk.found() == []
+        assert desk.ask(LIST, {})["skills"][0]["state"] == "quarantined" and desk.found() == []
 
 
 # --- the owner's commands --------------------------------------------------------------------------------------------

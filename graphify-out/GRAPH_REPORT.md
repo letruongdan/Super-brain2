@@ -1,31 +1,31 @@
 # Graph Report - Super-brain2  (2026-12-25)
 
 ## Corpus Check
-- 1029 files · ~2,103,238 words
+- 1029 files · ~2,103,951 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 3 file(s) not represented in the graph (top: (none) 2, .lock 1)
 
 ## Summary
-- 27088 nodes · 107970 edges · 668 communities (466 shown, 202 thin omitted)
-- Extraction: 77% EXTRACTED · 23% INFERRED · 0% AMBIGUOUS · INFERRED: 24496 edges (avg confidence: 0.9)
+- 27093 nodes · 107982 edges · 672 communities (461 shown, 211 thin omitted)
+- Extraction: 77% EXTRACTED · 23% INFERRED · 0% AMBIGUOUS · INFERRED: 24500 edges (avg confidence: 0.9)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `29f8404b`
+- Built from commit: `a7487994`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - test_kernel_native_receipt_contract.py
-- kernel_bridge.py
+- doctor_probes_sp2.py
 - probe_o9_hosts.py
-- main
-- StoredResult
+- _remove_tree
+- Principal
+- test_i4_vanished_entry_walk.py
 - ObjectRef
-- test_sp4_review_input.py
 - capture.py
-- recheck_before_send
-- Path
+- _promotion_thresholds.py
+- SkillCandidateRow
 - _review_apply_rollback.py
 - storage/skills.py
 - Store
@@ -36,15 +36,15 @@
 - CallResult
 - MonkeyPatch
 - canonical_json
-- ApprovalAction
+- ErrorCode
 - Any
-- kernel_job_service
+- _doctor_fix_wiring.py
 - ResourceDigest
 - HandoffStore
 - OutboxSpool
 - _skill_promotion_operator.py
-- test_profile_requires_exact_owner_only_paths_and_types
-- SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running
+- test_layout.py
+- test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanup
 - test_i4_r3_remediation.py
 - .transact
 - sqlite_error
@@ -52,9 +52,9 @@
 - HttpFramingError
 - SkillRef
 - OutboxPermissionsPort
-- ._enqueue_record
+- OutboxSpool
 - LedgerEntry
-- Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2)
+- SP1 đợt 2 · Các quyết định triển khai đề xuất
 - test_lesson_lifecycle.py
 - test_i4_owner_thread_remediation.py
 - test_signer_and_layer2_authority.py
@@ -64,70 +64,70 @@
 - run_hook
 - test_lesson_approvals.py
 - _outbox_io.py
-- JsonValue
+- _wire_handoff.py
 - test_windows_r18_f4_executor_post_harden_and_post_move_rechecks
 - sp4_promotion_fixtures.py
 - test_native_hook_config_schema.py
-- harness/_common.py
+- harness/__init__.py
 - Round 8 — Final review
-- .test_shutdown_drains_with_one_grace_and_closes_transport
+- _daemon_health.py
 - test_restore.py
 - test_i4_r7_remediation.py
-- KernelCrashContext
-- _session_handoffs.py
+- crash_cases.py
+- apply_store_v14
 - test_i4_r8_doctor_integrity_settle.py
 - test_t9_gate_job_drain.py
-- test_sp4_remed_a_o9_daemon.py
+- OwnerSession
 - canonical_json
 - sp2_crash_child.py
-- Intent
+- _doctor_probes.py
 - prepare_labeled_delivery
 - LoopbackServer
-- JournalDirection
-- make_trusted_test_dir
-- .db
+- application/doctor.py
+- test_i4_r6_job_payload_holder.py
+- ApprovalMessage
 - PrivacyFilter
-- commit_doctor_run_snapshot
-- require_opaque_id
-- parse_handoff_patch
-- test_sp4_3_history_unknown_and_accounting_lock
+- doctor_probes_sp2_store.py
+- BrainError
+- test_kernel_lineage.py
+- StagedCaptureEvent
 - test_remediation_i2_t3_lineage.py
 - Connection
-- host_probe.py
+- strict_json_loads
 - lesson_store.py
-- test_kernel_privacy.py
+- JsonValue
 - normalize_call
 - _lessons_delivery.py
 - _policy_skill_review_restore.py
 - test_paths.py
-- clone_owner_only_tree
+- test_crash_case
 - test_remediation_c08_r2_real_probe.py
 - test_sp4_o9_config_store.py
 - test_sp4_remed_d_m2.py
 - test_kernel_receipts.py
-- Principal
+- OperatorService
 - Runtime
 - Ready
 - lesson_decisions.py
-- _check_physical_path
+- _key
 - SkillCatalog
-- AssuranceLevel
-- PhysicalObjectId
+- SshSigVerifier
+- 1. Summary & Changes Implemented
 - RepoPolicy
 - Endpoint
 - test_eval_selection.py
-- aggregate_partition_receipts
+- ci_steps
 - PolicyAccountingMixin
 - test_t8_closure_privacy.py
 - Desk
 - RiskResource
 - storage/lessons.py
 - test_kernel_performance.py
-- SkillDefaultProposalRecord
+- evaluate_default_switch_op
 - test_incident_log.py
 - SpyReviewRunner
 - test_remediation_c08_gate_environment.py
-- locks.py
+- _log_rotate.py
 - _parse_cli_args
 - inc3_crash_cases.py
 - test_remediation_c08_r6_root_itself.py
@@ -136,10 +136,10 @@
 - JobLease
 - test_remediation_i2_t4a.py
 - test_remediation_c04_r2_cas_siblings.py
-- _prequeue.py
-- _m2_killed_session.py
-- SkillRestoreStageHook
-- 2026-12-10-sp4-remediation-ledger.md
+- test_t8_closure_prequeue.py
+- _pinned_perm_check.py
+- crash_child.py
+- 2026-12-22-sp4-6-final-signoff.md
 - test_skill_catalog.py
 - PermissionGuard
 - merger.py
@@ -148,76 +148,76 @@
 - test_bounded_worker.py
 - test_i4_a1_a2_job_lifecycle.py
 - test_remediation_c04_cas_shard_boundary.py
-- KernelTx
+- create_store_backup
 - test_t9_libproc_client_pid.py
-- _strip_tags_and_scan_attrs
+- _enqueue_internal
 - SP4 hosted gate budget on all three platforms — fix note
-- JobService
-- CaptureBatchAck
+- KernelRecord
+- test_outbox_r8_migration_and_limits.py
 - test_t8_review_p02_rule_gates.py
 - test_t8_review_w01_private_equivalence.py
-- AST
-- test_t9_r02_socket_observation_lifetime_and_post_close_lookup_rejection
+- test_imports.py
+- test_owner_driver_non_release_error_quiesced_and_timeout_logging
 - lesson_decisions.py
 - test_t8_closure_privacy_r2_gates.py
 - test_win32_job_object_lifecycle_and_non_win32_graceful_noop
 - test_t9_checkout_spelling.py
 - OffsetUtcClock
 - test_capture_drain.py
-- test_stage2_round6_event_refs_digest_tokens_strenum_and_clone
+- harness/_common.py
 - inc2_child.py
 - ReviewProfileChecker
 - Path
 - select_staging_dir
 - blob_path
-- reconcile_and_classify_journals
-- collections_abc
-- _install_loopback_server_hooks
-- _handoff_schema.py
+- core/proposals.py
+- sqlite3
+- Home
+- _continuity_schema.py
 - test_lesson_store.py
-- test_t8_closure_wire.py
+- _ScandirStatEntryProxy
 - _posix_dev_ino_sim
-- ObjectRef
+- test_failures_leave_a_record.py
 - test_i2_close_01_canonical_compat.py
 - FakeClock
 - 2. Findings
-- _kernel_workspace.py
+- worker_rules.py
 - BoundedJsonWorker
 - test_ledger.py
 - test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals
 - test_t9_client_sighting.py
 - client_entry.py
 - KernelBridge
-- capture_events.py
+- OutboxReplayPort
 - _o9_config_store.py
 - test_native_probe_rejects_affirmative_partial_and_malformed_jsonl
 - test_expired_and_queued_past_deadline_operator_requests_do_not_mutate_policy
 - test_lesson_evidence.py
-- 1. Summary & Changes Implemented
+- _receipt_verify.py
 - Path
-- CaptureProducerBinding
-- test_call_hints.py
+- open_session
+- test_consecutive_restores_bump_epoch_migrate_preserves_it_and_policy_change_fences_it
 - inc2_installed_env
 - 3. Đề xuất quyết định §19 (trạng thái: `proposed`)
 - test_outbox_durability_and_limits.py
 - _process_tree.py
-- HandoffStorePort
+- ensure_template_base
 - inc2_native_owner.py
-- test_r6_doctor_snapshot_is_not_starved_by_periodic_maintenance
-- MonkeyPatch
+- AsyncThunkNotifier
+- spy_fsync
 - test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths
 - acquire_writer
-- stat
+- _doctor_reader.py
 - .on_stage_store
-- ReviewCandidateItem
+- Path
 - permissions.py
 - get_shared_t7_transport_template
 - DataRoot
-- _safe_hooks
-- test_kernel_crash_recovery.py
-- ErrorCode
-- toml_tables.py
-- open_runtime
+- MonkeyPatch
+- _grant_wide_access
+- maintenance_lease
+- test_i2_close_01_wire_replay.py
+- test_runtime.py
 - wire.py
 - _policy_skills_schema.py
 - test_pre_job_fault_kills_and_reaps_suspended_process
@@ -226,100 +226,100 @@
 - test_connect_harness.py
 - digest_bytes
 - collect
-- make_bootstrap_auth
+- open_runtime
 - FsInfo
-- inc4_crash_cases.py
+- test_doctor_fail_closed_security_anti_fallback_and_lock_probe_ordering
 - The lenses
 - The lenses
 - The lenses
 - Kế hoạch trích xuất Super-brain2
 - with
-- .at
+- InstalledEnv
 - 1. Explicit Scope Notice (`fixture` vs `native`)
 - deferred-work.md
 - NativeHostReceipt
-- shlex
+- .path
 - Trace
 - _Glob
 - test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations
-- 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check
+- AssuranceLevel
 - test_t8_review_p01_r3_spellings.py
 - ReviewWebServer
 - gate-ubuntu-worker
-- application/lessons.py
+- ports/lessons.py
 - test_t8_closure_privacy_r5_shapes.py
 - 2026-12-19-sp4-swarm9-codex-r1-review.md
 - OsAdapters
-- .value
+- _TextScans
 - RecoveryScope
-- store.py
+- test_kinds.py
 - test_t8_closure_privacy_r4_literals.py
-- shard_files
+- test_sp4_remed_e_gate_f19.py
 - test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh
-- _mask_balanced_inline_pairs
+- AST
 - child
 - _NonOwnerParentPermissions
 - _AdmittedOwnerSession
-- 2026-12-23-sp5-step4b-observed-fixes-note.md
-- require_uuid
-- FakeMonotonicClock
+- make_operator_executor
+- test_errors.py
+- test_doctor_jobs.py
 - JobExecutor
 - Independent review
 - LockHandle
 - Runbook · `brain doctor`
-- BrainError
+- test_windows_r20_f1_f2_authority_and_sync_durability
 - Super-brain2 Parallel Development Implementation Plan
 - RealPytestRunner
 - steps
-- test_remediation_c04_r8_backup_files.py
+- test_remediation_c01_r4_reading_leftovers.py
 - Path
 - 2. Concrete findings
 - SP4 · Kế hoạch hoàn tất nghiệm thu và đóng task
 - PolicySessionMixin
 - gate-macos-aggregate
 - 2026-12-19-sp4-swarm9-codex-r2-review.md
-- CredentialLines
-- _ControllableOffsetClock
+- .value
+- test_p2_12_periodic_schedule_dedup_backward_clock_and_restore_reset
 - Phát hiện
 - Phát hiện
 - Phát hiện cần xử lý
 - test_any_exception_from_the_real_probe_is_a_reason
-- test_physical_fs_and_no_replace.py
+- physical_fs.py
 - SP5 bước 5: lệnh nối Claude Code, Codex và lệnh ký bằng khóa SSH
 - 2. Sibling Sweep
 - _drive
-- Stage-2 Round-2 Fix Notes (`@codex-reviewer` `#16`: F1–F8, M1–M2)
-- application/skills.py
-- SP4 Remediation · Stream D (`F16`–`F18`) Fix Notes & Evidence
+- Counter
+- ports/skills.py
+- PermissionProblem
 - portability
 - test_schema_digest_handshake.py
-- Kế hoạch triển khai SP4 · Rà soát sau phiên và thăng hạng skill
+- architecture/test_remediation_i2_os01.py
 - _hook_adapter_bridge.py
-- FixOwnerRunner
+- approvals.py
 - test_capture_legacy_gap_replay.py
 - SP4 review launch: hard stop and redesign proposal
 - GIT_CONFIG_COUNT
-- test_startup_prepublish_tls_naive_clock_and_post_rebuild_verification
+- test_faults.py
 - Findings
 - privacy.py
-- 2. Sibling sweep
+- _next_tick
 - SP4 partition 6 shard balance — fix note
-- _incident_log.py
+- Round 5 independent review
 - Log sự cố `brain.log`, ghi chú tự kiểm
-- .reconcile_skill_blocks
+- test_outbox_r9_ack_cursor_bounds.py
 - windows
-- test_i2_close_01_wire_replay.py
-- Stage-2 Round-13 Fix Notes (`@codex-reviewer` `#156`: Imp #1–#5, M1)
-- _make_unpinned_os
+- Identity
+- Round 3 — Independent review
+- _PathMatcher
 - 2026-12-21-sp4-last-round-codex-confirmation.md
 - Round 3 independent review
 - retry-safe-sqlite-migration-check
-- TransportHarness
+- _brain
 - run_claude_kill_mid_task
 - gate-windows-aggregate
 - matrix
 - with
-- _md_commonmark.py
+- Desk
 - 2. Ledger và tiêu chí theo từng finding
 - SP3-6 Codex Round 15 Remediation — 3-Part Fix Notes, Verbatim Diffs & Un-Elided Mutation Archive
 - test_stop_before_ready_does_not_depend_on_background_event_conversion
@@ -334,23 +334,23 @@
 - scope
 - on
 - SP4 O9 config store — fix note (redesign replacing stage-dir cleanup)
-- trusted_tmp
+- process_start_monotonic_ns
 - Đối chiếu review ngoài · SP1 đợt 2
-- _Ctx
-- 3. Verbatim Isolated Mutation Diffs & Receipts
-- _LocalOperatorBackend
+- test_win32_failed_child_setup_releases_owned_resources
+- Specific technical assessments
+- Round 7 independent review
 - Round 4 independent review
 - test_gate_receipt.py
 - is_fresh
-- test_json_nesting_depth.py
+- Independent re-review — SP4 JSON depth scan, round 2
 - _PolicyHost
 - SP4 O9 stage cleanup — fix note for #1604-1..5 (v81)
 - SP5 bước 4 phần 1: chủ dự án quyết định về bài học, ghi chú tự kiểm
-- test_a_retry_in_a_new_process_syncs_cas_before_the_ref
+- SP4 G2 — Independent review R3
 - 2026-11-10-super-brain2-parallel-development.md
 - AGENTS.md
 - CLAUDE.md
-- FailingParentSync
+- SkillGetResultView
 - SP4 G1 — Independent review, Round 2
 - test_lock.py
 - super-brain2
@@ -361,67 +361,68 @@
 - inc3_i34_crash_child.py
 - 2026-12-19-sp4-swarm9-codex-r3-review.md
 - pid_confirmed_dead_os
-- test_r01_non_object_client_data_json_and_concurrent_token_redeem
+- SP4 fix note: probe bytecode snapshot invalidated inside the test session (2026-12-20)
 - 2026-12-21-sp4-ci-codex-r1-review.md
 - Bộ lọc riêng tư: che bí mật mà lệnh gọi tên (F16)
 - 2026-12-19-sp4-o9-config-store-codex-r2-review.md
 - Independent review — `06c63dd2`
 - SP3-0 · Fix note sau review toàn bộ SP3
-- assert_not_stored_policy_not_holder_ack_pair
+- child
 - SP4 independent stage-2 review
 - test_windows_m1_workflow_fallback_selector_behavior
 - 1. Ghim đặc tả và Baseline SP2 (SP3-0 mục 1 & mục 6)
-- test_remediation_c02_lost_main_db.py
+- .at
 - SnapshotDescriptor
 - _command_invokes_graphify
-- 5. Danh tính, bản ghi và lưu trữ
+- SkillPromotionDeliveryMixin
 - M2 tiêu chí 5: phiên bị ngắt phải thật sự sửa một lỗi (thiết kế ngắn và ghi chú sửa lỗi)
 - test_snapshot_process_parents_fails_closed_without_no_more_files
 - SP4 G1 — Independent review, Round 3
-- 10. Complete Phase 2 Track A 11-Lens Audit Table
+- test_host_deadline_probes_retry_only_when_nothing_was_created
 - test_stop_signal_is_contained_through_serve_lifecycle_and_cleanup_keeps_order
-- canonical_digest
-- FakePolicyStore
+- Independent review — Round 2
+- Round 4 independent review
 - _run_main
 - SP5 · Công việc có thể làm song song
 - test_t8_closure_privacy_r5_paths.py
 - SP4 G1 — Independent review, Round 5
-- ReviewSession
-- _project_content.py
+- SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running
+- _Reader
 - test_remediation_c01_wal_admission.py
-- test_sp2_5_production_wiring.py
+- seed_principal_and_credential
 - ToolCommand
 - test_finish_honors_cutoff_under_observed_join_leeway
-- FakeClock
+- Any
 - SP6 · Công việc có thể làm song song
-- _serve_daemon
+- Bàn giao SP1 đợt 2: kernel daemon, MCP shim và đường native
 - Việc bỏ qua bây giờ, cần làm sau
 - conditions.py
-- SP4-6 · Hồ sơ ký cuối (2026-12-22)
+- SP3-6 Codex Round 17 Remediation — 3-Part Fix Notes & Full-Provenance Mutation Receipt
 - test_capture_envelope_and_privacy.py
 - Findings
+- Plan triển khai SP3 · Vòng skill
+- existing_optimized_caches
 - submit_episode
-- Change note: machine speed no longer decides a gate run
-- Super-brain2: thiết kế hệ thống tổng thể
 - ArtifactSendAttempt
 - 2026-12-19-sp4-o9-config-store-codex-r5-review.md
 - hook_session.py
-- test_preadmission_scratch_resists_squatted_tmp_and_rejects_symlink_scratch_base
+- test_offline_migration_secures_each_staged_database_before_publish
 - F33: nối phiên thật với task
-- Bốn lỗi sửa trước bước 5: F28, F29, F35, F36
-- 2026-12-20-sp4-g1-codex-r1-review.md
-- review_profile.py
+- _exited_pair
+- SP4: kiểm tra hồ sơ review ngoài luồng chủ của daemon (thiết kế ngắn và ghi chú sửa lỗi)
+- ._move
 - TrackingSocket
-- SP5 bước 4 phần 1: ghi chú sửa sau vòng duyệt 2
-- AuthGate
+- _RetryLane
+- test_get_health_production_deep_replay_conflict_multi_owner_and_scope_security
 - 12. Đo lường
-- incident_lines.py
+- _FakeLibproc
 - continuity_refresh_handler
-- ports/skill_review.py
-- 3. Lens Table (Audited on Both Repaired and New Surface)
-- test_claude_and_codex_capture_adapters.py
+- SP3-6 Codex Round 18 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts
+- 1. R21-01 · P3 — Verify Pre/Post Revision Title and All Five Section Keys Across `OperatorService` and Sibling Positive Activation Branches (`tests/integration/test_sp3_skill_submission.py`)
+- test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scope_and_fail_closed
 - Round 7 independent review
-- test_capture_ack_and_crash_matrix.py
+- test_drain_outbox_chunks_large_backlog_and_stops_on_mid_drain_policy_disable
+- SP4 · Biên bản các lượt duyệt độc lập cuối (2026-12-22)
 - Fix Note · Review độc lập SP3-0 (F1–F6)
 - test_lesson_store.py
 - SP4 G2 — Independent review R6
@@ -432,10 +433,10 @@
 - DaemonDoctorRunner
 - _SilentRequestParser
 - SP7 · Công việc có thể làm song song
-- apply_lesson_store_v15
+- PromotionResourceLike
 - SP4 G1 — Independent review, Round 6
-- SP5 bước 5: sự kiện hook vào được kho
-- Review độc lập · Plan SP1 đợt 2 (daemon, MCP, kernel jobs)
+- apply_capture_store_v6
+- _FailOnSecondWriteBuffer
 - 2026-12-21-sp4-ci-codex-r2-review.md
 - Round 4 — Request changes
 - Re-review verdict — Changes requested
@@ -448,14 +449,14 @@
 - Review verdict — Changes requested
 - Bỏ các ô macOS khỏi CI của pull request
 - gate-ubuntu-aggregate
-- Last round: R4-01 to R4-07
+- file_identity
 - Clock
-- 2026-11-04-sp1-increment2-daemon-mcp-kernel.md
+- Bàn giao SP1 đợt 1: nền tảng storage
 - test_remediation_c04_r6_backup_container_perms.py
-- process_started_at_for_pid
-- datetime
+- 2. Sibling Sweep
+- Class 5: Strict Test Typing, Verifier Contract & List Item Oracle (`tests/integration/test_sp3_skill_submission.py`, `test_sp3_skill_usage.py`, `test_kernel_send_attempts.py`, `test_mcp_v2_schema.py`, `test_sp3_skill_restore.py`)
 - Question the design before adding another guard
-- Findings
+- 4. Kết Quả Gate Đã Đo Trên `5ee4f35` Và Bước Nghiệm Thu Sau Vá W3
 - Round 6 — Request changes
 - Round 8 — Approve
 - Round 2 — Request changes
@@ -467,52 +468,58 @@
 - worker
 - pytest
 - test_sp4_review_launch_owner_gate.py
-- Ghi chú sửa lỗi: Codex duyệt SP5 bước 1, vòng 3
+- SP4 G2 — Independent review R4
 - test_every_public_store_entry_point_waits_for_a_publish
 - Approve
-- SkillStore
+- extract_sections_strict
 - _activate
-- PolicyLessonMixin
-- os/clock.py
-- SP4 · Rà soát điều kiện đóng task ngày 20/12/2026
-- _ItemQueue
-- _CommandQueue
+- SP5 bước 7: nhập và gỡ skill bên thứ ba
+- TargetMigrationOutcome
+- ssh_verifier
+- _Passkey
+- ProcessIdentity
 - _arm_cancel_on_delivery
 - 2026-10-30-super-brain2-system-design.md
-- 4. Toàn bộ ngân sách số, công thức & oracle bất biến cho `SP2-1`..`SP2-5` (§6.2, §7.1, §7.3, §7.4, §19)
-- Isolated Single-Fault Behavioral Mutants (Temp Copies, `PYTHONDONTWRITEBYTECODE=1`)
-- test_t9_r05_win32_job_pids_cap_break_on_large_assigned_count
-- _shape_ok
-- tls_pair
-- SP4 · Whole-Review Remediation & Re-Acceptance Ledger (`2026-12-10`)
+- _AfterFlushClock
+- SP2 Host Capture Matrix, Budgets & Coordinated Schema/Crash Contract (O2/O9 Baseline)
+- AuthGrantStamp
+- SP3-6 Codex Round 16 Remediation — 3-Part Fix Notes & Un-Elided Mutation Receipt
+- test_t8_review_p01_n03_edge_cost.py
+- SP3-6 Codex Round 19 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts
+- test_identity_state_is_missing_only_when_absence_is_proven
 - test_sp4_m2_rehearsal.py
 - StoreKernelTx
 - _NoPolicy
 - Báo cáo re-review độc lập SP3-0 vòng 7
-- test_r55_pinned_file_permission_helpers
+- test_fixture_deadline_verdict_precedence
+- _invalid
 - test_benchmark_owner_config_is_readable_when_default_temp_has_takeover_access
-- 1. Bảng kiểm 11 Lens (`skills/review-lens/SKILL.md`)
+- WorkerFailure
+- _FixedCountWebAuthnVerifier
 - test_schema.py
 - Báo cáo re-review độc lập SP3-0 vòng 6
 - test_durable.py
-- test_r34_04_posix_ensure_dir_on_volume_fstat_oserror_maps_to_brain_error_and_closes_fds
+- _transact
+- _Opened
+- AdapterCaptureStatus
+- _op
+- UnforeseenPreflightError
 - test_s2_r11_bounded_io_close_lock_contention_and_deadline_start
 - SP5 bước 5: agent đọc được toàn văn bài học
-- .write_new
-- _run_doctor_fix_offline
+- DurablePublisher
+- test_json_lines_split_only_at_newlines
+- test_a_sighting_from_an_earlier_lookup_never_carries_over
+- inc4_crash_child.py
+- _Keygen
+- rebind
 - is_seq_acked_in_pages
-- test_r5_f7_zero_budget_drain_skips_blocking_stdout_stderr_close
-- _SelectOptionParser
 - Review lượt 3 · Plan SP1 đợt 2 sau phản hồi N1–N7
 - CX7-1 — P3 — POSIX alias test expects an invalid ensure to succeed
-- test_sp4_remed_b_review_flow.py
-- 5. Phân loại lỗi, redaction và quy tắc stop/cleanup
-- _proposal_codec.py
+- _daemon
+- review_apply.py
 - _build_k32
-- Finding mới
 - ReservationPhase
-- DaemonReviewWorker
-- _BusyLock
+- Path
 
 ## God Nodes (most connected - your core abstractions)
 1. `BrainError` - 2356 edges
@@ -527,204 +534,204 @@
 10. `seed_principal_and_credential()` - 363 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `F4 — P3 · Calibration provenance overstates the new weight and miscounts tests` --references--> `split_serial()`  [INFERRED]
-  docs/reviews/2026-12-20-sp4-g2-codex-r1-review.md → scripts/gate.py
-- `Regression-test assessment` --references--> `partition_files()`  [INFERRED]
-  docs/reviews/2026-12-19-sp4-swarm9-codex-r2-review.md → scripts/gate.py
-- `8. Positive non-integer shard counts bypass validation` --references--> `shard_files()`  [INFERRED]
-  docs/reviews/2026-12-19-sp4-swarm9-codex-r1-review.md → scripts/gate.py
-- `P3-01 — Wheel contract can accept an incomplete allocation` --references--> `shard_files()`  [INFERRED]
-  docs/reviews/2026-12-20-sp4-g1-codex-r2-review.md → scripts/gate.py
-- `Phụ lục A: Script chẩn đoán (không giới hạn thời gian, đủ JUnit)` --references--> `shard_files()`  [INFERRED]
-  docs/superpowers/plans/2026-11-23-test-suite-runtime-optimization.md → scripts/gate.py
+- `R1-F4 (P3): G1 permitted calibration regression` --references--> `test_budget_critical_weights_cover_the_in_gate_scheduling_floor()`  [INFERRED]
+  docs/reviews/2026-12-21-sp4-hosted-budget-fix-note.md → tests/architecture/test_sp4_remed_e_gate_f19.py
+- `E. Hệ điều hành và host` --references--> `find_host_executable()`  [INFERRED]
+  docs/deferred-work.md → src/superbrain/adapters/os/host_probe.py
+- `G. Việc nhỏ từ SP1 đến SP4` --references--> `BoundedProcessRunResult`  [INFERRED]
+  docs/deferred-work.md → src/superbrain/adapters/harness/_process_tree.py
+- `Vòng 1, lỗi tự tìm khi chạy trên Windows` --references--> `OperatorService`  [INFERRED]
+  docs/reviews/2026-12-25-sp5-step7-catalog-note.md → src/superbrain/application/approvals.py
+- `Vòng 2, agy (từ chối: 1 vừa, 4 nhẹ) và test trên Windows` --references--> `OperatorService`  [INFERRED]
+  docs/reviews/2026-12-25-sp5-step7-catalog-note.md → src/superbrain/application/approvals.py
 
 ## Import Cycles
-- 2-file cycle: `src/superbrain/application/_handoff_prepare.py -> src/superbrain/application/handoff_service.py -> src/superbrain/application/_handoff_prepare.py`
 - 2-file cycle: `src/superbrain/application/_handoff_render.py -> src/superbrain/application/handoff_service.py -> src/superbrain/application/_handoff_render.py`
+- 2-file cycle: `src/superbrain/application/_handoff_prepare.py -> src/superbrain/application/handoff_service.py -> src/superbrain/application/_handoff_prepare.py`
 - 2-file cycle: `tests/support/crash_cases.py -> tests/support/inc3_crash_cases.py -> tests/support/crash_cases.py`
 - 2-file cycle: `tests/support/crash_cases.py -> tests/support/inc4_crash_cases.py -> tests/support/crash_cases.py`
 - 2-file cycle: `tests/support/crash_cases.py -> tests/support/sp2_crash_cases.py -> tests/support/crash_cases.py`
 - 2-file cycle: `tests/support/crash_cases.py -> tests/support/inc3_i34_crash_cases.py -> tests/support/crash_cases.py`
-- 2-file cycle: `src/superbrain/cli_api/_loopback_connect.py -> src/superbrain/cli_api/loopback.py -> src/superbrain/cli_api/_loopback_connect.py`
 - 2-file cycle: `src/superbrain/cli_api/_loopback_server.py -> src/superbrain/cli_api/_loopback_server_flow.py -> src/superbrain/cli_api/_loopback_server.py`
+- 2-file cycle: `src/superbrain/cli_api/_loopback_connect.py -> src/superbrain/cli_api/loopback.py -> src/superbrain/cli_api/_loopback_connect.py`
 - 2-file cycle: `src/superbrain/composition/_daemon_serve_config.py -> src/superbrain/composition/daemon_entry.py -> src/superbrain/composition/_daemon_serve_config.py`
 - 2-file cycle: `src/superbrain/composition/_daemon_session.py -> src/superbrain/composition/_daemon_session_work.py -> src/superbrain/composition/_daemon_session.py`
-- 2-file cycle: `src/superbrain/application/_approvals_actions.py -> src/superbrain/application/approvals.py -> src/superbrain/application/_approvals_actions.py`
-- 2-file cycle: `src/superbrain/application/_approvals_catalog.py -> src/superbrain/application/approvals.py -> src/superbrain/application/_approvals_catalog.py`
-- 2-file cycle: `src/superbrain/application/_approvals_lessons.py -> src/superbrain/application/approvals.py -> src/superbrain/application/_approvals_lessons.py`
 - 2-file cycle: `src/superbrain/composition/_daemon_doctor.py -> src/superbrain/composition/_daemon_doctor_ops.py -> src/superbrain/composition/_daemon_doctor.py`
 - 2-file cycle: `src/superbrain/composition/_daemon_doctor.py -> src/superbrain/composition/_daemon_doctor_work.py -> src/superbrain/composition/_daemon_doctor.py`
-- 2-file cycle: `src/superbrain/application/_privacy_entropy.py -> src/superbrain/application/privacy.py -> src/superbrain/application/_privacy_entropy.py`
+- 2-file cycle: `src/superbrain/application/_jobs_settlement.py -> src/superbrain/application/jobs.py -> src/superbrain/application/_jobs_settlement.py`
+- 2-file cycle: `src/superbrain/storage/_workspace_projections.py -> src/superbrain/storage/workspaces.py -> src/superbrain/storage/_workspace_projections.py`
+- 2-file cycle: `src/superbrain/application/_owner_loop_queue.py -> src/superbrain/application/owner_loop.py -> src/superbrain/application/_owner_loop_queue.py`
+- 2-file cycle: `src/superbrain/core/_wire_normalize.py -> src/superbrain/core/wire.py -> src/superbrain/core/_wire_normalize.py`
 - 2-file cycle: `src/superbrain/storage/_handoff_delivery.py -> src/superbrain/storage/handoffs.py -> src/superbrain/storage/_handoff_delivery.py`
 - 2-file cycle: `src/superbrain/storage/_handoff_reads.py -> src/superbrain/storage/handoffs.py -> src/superbrain/storage/_handoff_reads.py`
 - 2-file cycle: `src/superbrain/storage/_handoff_apply.py -> src/superbrain/storage/handoffs.py -> src/superbrain/storage/_handoff_apply.py`
 - 2-file cycle: `src/superbrain/storage/_handoff_mutations.py -> src/superbrain/storage/handoffs.py -> src/superbrain/storage/_handoff_mutations.py`
 
-## Communities (668 total, 202 thin omitted)
+## Communities (672 total, 211 thin omitted)
 
 ### Community 0 - "test_kernel_native_receipt_contract.py"
-Cohesion: 0.05
-Nodes (99): 1. Quy tắc xin phép D8 trước khi chạm host thật, 2. Bảng Q4 · Tách biệt kết quả lịch sử T0 và verdict Task 9, 3. Quy trình chuẩn bị môi trường owner và preflight trước probe, 4. Các bước chạy kiểm chứng trên từng host được duyệt (D2 + D3), Checklist kiểm chứng kết nối native · SP1 đợt 2 (Task 9), Task 9 · Native connection và bàn giao đợt 2, D · T9 chuẩn bị fixture, native sau gate T8, _build_wheel_probe_and_obs() (+91 more)
+Cohesion: 0.04
+Nodes (112): 1. Quy tắc xin phép D8 trước khi chạm host thật, 2. Bảng Q4 · Tách biệt kết quả lịch sử T0 và verdict Task 9, 3. Quy trình chuẩn bị môi trường owner và preflight trước probe, 4. Các bước chạy kiểm chứng trên từng host được duyệt (D2 + D3), 5. Phân loại lỗi, redaction và quy tắc stop/cleanup, Checklist kiểm chứng kết nối native · SP1 đợt 2 (Task 9), Kiểm soát rò rỉ dữ liệu trong evidence, Mã trạng thái và stage lỗi chuẩn (+104 more)
 
-### Community 1 - "kernel_bridge.py"
-Cohesion: 0.03
-Nodes (38): 5. Đối chiếu §20, bảng crash và giới hạn phải giữ khi đóng, SP2-3 · Danh tính phiên gắn kép hai kho, bằng chứng tiếp xúc theo đoạn phiên và worker làm mới sổ, SP2-4 · Sổ bàn giao, giới hạn/ngân sách UTF-8, `ServedReceipt` (`C5`), read/resume, replay và khôi phục, CaptureIngestService, _CallableMonotonicClock, _MutableRequestAuthState, _verify_domain_pair(), Layer2ApplyTracker (+30 more)
+### Community 1 - "doctor_probes_sp2.py"
+Cohesion: 0.06
+Nodes (48): 2. Năm mặt kiểm, host_platform(), DoctorReport, build_sp2_capture_probe(), _classify_provenance(), _eval_bootstrap_drift(), _eval_capture(), _eval_deep_health() (+40 more)
 
 ### Community 2 - "probe_o9_hosts.py"
-Cohesion: 0.03
-Nodes (175): 5. Tự kiểm 11 Review Lens cho SP4-0, Việc có thể triển khai độc lập (nhánh fallback và fixture), 2. Review Remediation Fix Notes (Per-Finding 3-Part Notes), 4. Per-Profile O9 Verdicts (`win32`, Observer `sp4-o9-local-observer-v1`), R1 M1 (Observed Identity Count & Native `0.25s` Deadline Probe Scope), R6 F1 (`--output-format stream-json --verbose` Tool-Block & Envelope Verification for Claude), R6 F2 (Bound Collective Refusal Predicate & Removal of Unbound `"all 4"` / `"read-only"`), Round 1 (`#12`: R1 F1, R1 M1) (+167 more)
-
-### Community 3 - "main"
 Cohesion: 0.02
-Nodes (74): S2-16 M7 (`#252` #7 Minor & Relative `out_dir` Anchoring: Symlink/Traversal Guards & Chained Rollback Errors in `main()`), S2-17 F1 (`#270` #1 Important `The world outside the daemon`: Pinned Receipt Publication & Rollback, Junctions on Absent `out_dir`, & Post-Replace History), S2-18 M2 (`#279` #2 Minor: `_prepare_verified_out_dir` Mid-Creation Empty-Directory Rollback), S2-19 M4 (`#285` #4 Minor `Restore, rollback and migration`: Store Creation `PhysicalObjectId`s for `out_dir` Rollback & Fail Closed on Unremoved Dirs), S2-19 M6 (`#285` #6 Minor `Evidence and oracles`: Assert Provisioning Cleanup Removal Inside Active Caller `ExitStack`), S2-19 M7 (`#285` #7 Minor `The document agrees with itself`: Reconcile `2026-12-05`, `2026-12-06`, Owned Digests, & Live `5923836` Receipts), Stage-2 Round 17 Fix Notes (`#270` #1–#10), 3. The hash-count oracle does not establish ordering (+66 more)
+Nodes (193): 5. Tự kiểm 11 Review Lens cho SP4-0, Việc có thể triển khai độc lập (nhánh fallback và fixture), 2. Review Remediation Fix Notes (Per-Finding 3-Part Notes), 4. Per-Profile O9 Verdicts (`win32`, Observer `sp4-o9-local-observer-v1`), R1 M1 (Observed Identity Count & Native `0.25s` Deadline Probe Scope), R2 F2 (Pre-`Popen` Non-`win32` Refusal & Platform-Scoped Tests), R6 F1 (`--output-format stream-json --verbose` Tool-Block & Envelope Verification for Claude), R6 F2 (Bound Collective Refusal Predicate & Removal of Unbound `"all 4"` / `"read-only"`) (+185 more)
 
-### Community 4 - "StoredResult"
-Cohesion: 0.03
-Nodes (43): 2. Sibling Sweep, child(), observe(), KernelToolDomain, PreparedEffect, render_current(), _scope_action_for_stored(), _prepare_get_artifact() (+35 more)
+### Community 3 - "_remove_tree"
+Cohesion: 0.02
+Nodes (80): 1. Reused directory identities can authorize deletion of a replacement root, 2. Template handoff discards physical ownership before recursive deletion, 3. The hash-count oracle does not establish ordering, Earlier rounds and original scope, P2 — Cleanup ownership, P3 — Regression-test quality, Round-3 closure assessment, 1. A failed pin release can authorize deletion of a replacement directory (+72 more)
 
-### Community 5 - "ObjectRef"
-Cohesion: 0.06
-Nodes (27): 1. Owned Deliverables, Round-10 F1 (`Important` — Lens 4, 7 & 9: Distinct `policy_read_failed` + Static `diagnostic_code` on Post-Run Fallback Read Errors), Round-7 F4 (`Important` — Lens 7 & 8: Strict `ReviewSendBranch` Identity & `exp_meta` from `rechecked`), Round-9 F1 (`Important` — Lens 1 & 4: Preserve `run_result` in `execute_prepared_review` on Post-Run Fallback Errors), _build_outbound_payload(), fail(), build_internal_metadata(), candidate_pool() (+19 more)
+### Community 4 - "Principal"
+Cohesion: 0.01
+Nodes (91): Kernel daemon, offline migrate và đường request (SP1 đợt 2, Task 8.1–8.2), 11-Lens Table (Whole SP2-4 Change), Defect Classes Caught & Fixed During Integration and Audit, Evidence Receipts (Outside Repo Tree), Finding A — Task Scope Resolution on C5 ReadAck (`record_projected_read_acks`), Finding C — Fail-Closed Store v8 Upgrade Guard (`apply_handoff_store_v8`), Request for Independent Reviewer, SP2-4 Pre-Review Note (11-Lens Self-Audit) (+83 more)
 
-### Community 6 - "test_sp4_review_input.py"
-Cohesion: 0.05
-Nodes (40): Dataset Summary (Exact Bytes & Runner Invocation Counts), Round-6 M3 (`Minor` — Lens 11: Align `excl-after-last-call` Matrix Row With `last_verified_model_call_seq=12`), Stage-2 F6 (`Important` — Lens 10: Unshadowed Retry Regression Tests), _assert_no_internal_metadata(), test_approved_new_recipient_filters_each_source_lineage(), test_discard_authority_and_lineage_acl_guards_unshadowed(), test_exclusion_matrix_and_positive_twin_capture_exact_bytes(), test_missing_target_profile_and_zero_eligible_fallback_contract() (+32 more)
+### Community 5 - "test_i4_vanished_entry_walk.py"
+Cohesion: 0.08
+Nodes (35): _clean_tree(), _deny(), _DenyLstat, wrapper(), _matches(), _patch_get_security(), wrapper(), _patch_scandir() (+27 more)
+
+### Community 6 - "ObjectRef"
+Cohesion: 0.02
+Nodes (206): 10. Stage-2 Round-4 Codex Finding Remediation Notes (3-Part Fix Notes for `#41`), 11. Stage-2 Round-5 Codex Finding Remediation Notes (3-Part Fix Notes for `#52`), 12. Stage-2 Round-6 Codex Finding Remediation Notes (3-Part Fix Notes for `#72`), 13. Stage-2 Round-7 Codex Finding Remediation Notes (3-Part Fix Notes for `#77`), 14. Stage-2 Round-8 Codex Finding Remediation Notes (3-Part Fix Notes for `#83`), 15. Stage-2 Round-9 Codex Finding Remediation Notes (3-Part Fix Notes for `#89`), 16. Stage-2 Round-10 Codex Finding Remediation Notes (3-Part Fix Notes for `#108`), 1. Owned Deliverables (+198 more)
 
 ### Community 7 - "capture.py"
 Cohesion: 0.05
-Nodes (22): Findings, V1 · P1 · Cache wheel lâu dài với khóa không phản ánh nội dung nguồn, V2 · P1 · Đổi runner gate trái quy tắc 2, chưa có reviewer duyệt, V3 · P1 · Báo cáo nghiệm thu không khớp số đo; tiêu chí bị sửa sau khi chạy, V4 · P2 · Đổi mã sản phẩm `hook_entry.py` không có bằng chứng bug-proof, V5 · P3 · Commit trực tiếp lên nhánh SP2, should_evict_outbox_entry(), CapturePrivacyGate (+14 more)
+Nodes (21): CaptureIngestService, normalize_capture_record(), CapturePrivacyGate, assert_no_forbidden_capture_keys(), CaptureBatchAck, CaptureHealthSnapshot, CapturePrivacyFilterPort, CaptureStorePort (+13 more)
 
-### Community 8 - "recheck_before_send"
-Cohesion: 0.07
-Nodes (66): 10. Stage-2 Round-4 Codex Finding Remediation Notes (3-Part Fix Notes for `#41`), 12. Stage-2 Round-6 Codex Finding Remediation Notes (3-Part Fix Notes for `#72`), 13. Stage-2 Round-7 Codex Finding Remediation Notes (3-Part Fix Notes for `#77`), 14. Stage-2 Round-8 Codex Finding Remediation Notes (3-Part Fix Notes for `#83`), 15. Stage-2 Round-9 Codex Finding Remediation Notes (3-Part Fix Notes for `#89`), 16. Stage-2 Round-10 Codex Finding Remediation Notes (3-Part Fix Notes for `#108`), 3. Per-Item Exclusion Matrix (`build_exclusion_matrix_dataset`), 4. Pre-Send / Retry Recheck & Fallback Matrix (`test_runner_drift_before_send_does_not_spawn` & F1/F2 Tests) (+58 more)
+### Community 8 - "_promotion_thresholds.py"
+Cohesion: 0.04
+Nodes (43): Stage-1 F1 (Lens 2 + Lens 10: Preserve commit-time `revision_epoch` on surviving items), Stage-1 F2 (Lens 10 + Lens 11: Unshadowed refusal guards & exact `(code, reason)` oracle assertions), Stage-1 F3 (Lens 6: Full-identifier approval & live precondition recheck for `apply_default_switch`), Stage-1 F4 (Lens 6 + §8.7: Signed approval & live recheck for `approve_variant_merge`), Stage-1 Fix Notes (Round-1 `@reviewer` F1–F4, M1–M4), Stage-1 M1 (Lens 10: Backend-driven `capture_state`), Stage-1 M3 (Lens 4: Quarantine across all read paths), Stage-1 M4 (Lens 11: Document alignment) (+35 more)
 
-### Community 9 - "Path"
-Cohesion: 0.14
-Nodes (21): _build_event(), _build_policy_restore(), _build_quarantined_event(), _build_restore(), _build_runtime(), capture(), check_epoch(), expect_no_blob() (+13 more)
+### Community 9 - "SkillCandidateRow"
+Cohesion: 0.04
+Nodes (23): 1. Invariant, 2. Sibling Sweep, 3. Lens Table, F13 — Stable Owner/Family Default Across Head Updates, Dormancy & Restore, Class 1: SP3 Port/Store Structural Protocol Conformance (`src/`), SkillVariantMergeRecord, SkillCandidateRow, collect_transitive_ancestors_sql() (+15 more)
 
 ### Community 10 - "_review_apply_rollback.py"
-Cohesion: 0.05
-Nodes (97): _is_applied_rollback_journal(), _save_recovery_marker(), _settle_case93_ended_grant(), _verify_applied_on_disk(), _verify_rolled_back_on_disk(), acl_matches_moved_backup(), entry_bak_path(), is_link_loop_oserror() (+89 more)
+Cohesion: 0.04
+Nodes (90): _verify_applied_on_disk(), _verify_rolled_back_on_disk(), acl_matches_moved_backup(), entry_bak_path(), is_link_loop_oserror(), is_perm_restore_drift_error(), plan_applied_rb_entry(), _platform_uses_acl() (+82 more)
 
 ### Community 11 - "storage/skills.py"
 Cohesion: 0.02
-Nodes (104): 2. Sibling Sweep, I2 — `similar_skill_refs` leakage, missing `P4` warning, and `derive_family_id` collisions, I7 — Unguarded `SkillStore._read_conn()` inside active `KernelTx` write transactions, Re-Audit Minor #1 — Pending `OWNER -> PROJECT` parent head validation & uniform `variant_of` conflict handling, 1. R10-01 · P2 (I10) — Anchor Legacy Markdown Recovery on Known `title` (`_kernel_skills.py`, `storage/skills.py`, `application/skills.py`), 1. R13-01 · P2 (I10) — Reject Any Second Fence-Balanced Decomposition Across `w_candidates[1:]` (`_kernel_skills.py`, `test_sp3_skill_submission.py`), 1. R14-01 · P2 · I10 — `[1, 0, 1]` 3-Candidate Dual-Split Tests & `w_candidates[1:2]` Mutation Proof (`tests/integration/test_sp3_skill_submission.py`), I12 — `record_outcome` Fabricating `read_mode="delivery"` for Unserved/Explicitly-Read Applied Skills (+96 more)
+Nodes (150): 3. Danh mục Crashpoint thực thi SP3-2 / SP3-3 (đồng bộ `docs/design/sp1-crash-table.md`), SP3 Restore, Version Fence & Crash Matrix (Thiết kế SP3-0), 3.5 Quy tắc `SkillPin`, `adopt` và vòng đời dấu mất pin (§8.8, ca 84, 96, 99 — `spec_locked` + `proposed_pending_review`), Stage-2 R3 Minors (`Fixed Here`), 3. Lens Table (Audited on Both Repaired and New Surface), C1 — Shared `owner` head mutation & missing in-TX `base_ref == serving head` check on `skill_patch` / `variant_of`, C2 — Marking superseded heads `dormant` breaks pinned historical revisions, C3 — Resource `executable` loss on text-only `skill_patch` & denylist risk classifier gaps (+142 more)
 
 ### Community 12 - "Store"
-Cohesion: 0.04
-Nodes (81): CAS, Ledger, Task 13: Backup và verifier tự rút thông tin từ DB, Task 16: Bảng điểm crash, GcReport, _holder_uuid(), Store, _reading() (+73 more)
+Cohesion: 0.02
+Nodes (112): CAS, Behavioral Mutation Receipts (Bug-Proof Testing), Critical #1 (C1) — DR Reconcile Snapshot Pinning & Atomic Commit Verification, Critical #2 (I4) — Full Revision Epoch Identity in Lineage Persistence & Egress Resolution, Critical Findings, SP3-6 Codex Round 2 Remediation — 3-Part Fix Notes & Mutation Receipts, File Structure, Quyết định chốt trong plan này (+104 more)
 
 ### Community 13 - "rehearse_m2.py"
 Cohesion: 0.05
-Nodes (57): 2. Sibling Sweep, 2. Sibling Sweep, 3. Eleven-Lens Check, Finding 2 (`#789`): Exact integer zero checks (`scripts/rehearse_m2.py`), Finding Summary (`#755` / `#760`), Fix Note for Stage-2 `#606` Remediation (`10339c52..61e578d5`), Fix Note for Stage-2 `#625` Remediation (Round 3 · `CODE_SHA` `18b523362f5b09f51c7341aef887bebf430a7e54`), Fix Note for Stage-2 `#646` Remediation (Round 4 · `CODE_SHA` `072a7d68edb659a5da9adf62e714f5e5ca71b77b`) (+49 more)
+Nodes (61): 2. Phase-3 Deferred Minor Remediations (`#503` / `#504`), 1. Invariant, 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep, 3. Eleven-Lens Check (+53 more)
 
 ### Community 14 - "test_metadata_writes_on_a_full_disk_are_storage_full"
 Cohesion: 0.32
 Nodes (4): _enospc(), test_directory_sync_on_a_full_disk_is_storage_full(), test_metadata_writes_on_a_full_disk_are_storage_full(), _full_for()
 
 ### Community 15 - "test_i4_r4_remediation.py"
-Cohesion: 0.05
-Nodes (60): _checkout(), _job_payload(), _ReadGate, _brief(), _complete_checkout_run(), _data(), _EnqueueTx, _health_res() (+52 more)
+Cohesion: 0.04
+Nodes (72): test_p2_1_clean_startup_completes_doctor_run_on_idle_doctor_only_daemon(), _checkout(), _cli(), _deep_health(), _doctor_jobs(), _doctor_runs(), _drop_store_owner(), _Env (+64 more)
 
 ### Community 16 - "test_kernel_daemon.py"
 Cohesion: 0.01
-Nodes (127): C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay), 2. Sibling Sweep, Thứ tự thực hiện 6a–6b, build_registration(), create_daemon_owner_loop(), serve(), DaemonTestHooks, RecoveryCounts (+119 more)
+Nodes (238): C. Lỗi CI chưa rõ nguyên nhân (gặp lại thì điều tra ngay), 1. Invariant, 2. Sibling Sweep, 3. Eleven-Lens Table, 4. Verification Evidence & Seal Status, Review Lens Note: Test Suite Runtime Optimization and Flake Stabilization, Thứ tự thực hiện 6a–6b, build_registration() (+230 more)
 
 ### Community 17 - "CallResult"
-Cohesion: 0.02
-Nodes (41): Kernel daemon, offline migrate và đường request (SP1 đợt 2, Task 8.1–8.2), 1. P1 (I8) — Explicit Handoff `artifact_kind` Preservation Across Normalization, Pre-Queue Admission, and Legacy HMAC Verification, 6.1 Original RED (observed on Round 8 test cases BEFORE Round 8 `src/` / `docs/` edits), 6.2 Final GREEN & Static Checks (after all edits and mutation restorations), 6.3 Isolated Behavioral Code Mutation Check Receipts (one at a time, each restored & re-verified PASS), 6. Observed RED -> GREEN & Isolated Behavioral Mutation Receipts, SP3-6 Codex Round 7 Remediation — 3-Part Fix Notes, RED->GREEN & Mutation Receipts, evaluate_shallow_health() (+33 more)
+Cohesion: 0.03
+Nodes (38): 1. P1 (I8) — Explicit Handoff `artifact_kind` Preservation Across Normalization, Pre-Queue Admission, and Legacy HMAC Verification, SystemClock, evaluate_shallow_health(), KernelDeadlineCoordinator, _request_scope(), SubmittedKernelRequest, admit_prequeue_request(), authorize_call_against_snapshot() (+30 more)
 
 ### Community 18 - "MonkeyPatch"
-Cohesion: 0.13
-Nodes (32): assert_refused_attempt(), cli_or_fail(), ClockRunner, gate_cli(), gate_run(), load_attempt(), test_attempt_evidence_records_every_step_source_host_and_outcomes(), test_cli_rejects_a_zero_shard_count_before_starting_the_gate() (+24 more)
+Cohesion: 0.07
+Nodes (53): assert_refused_attempt(), budget_reason(), cli_or_fail(), ClockRunner, FakeRunner, gate_cli(), gate_run(), load_attempt() (+45 more)
 
 ### Community 19 - "canonical_json"
 Cohesion: 0.05
-Nodes (48): 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 3. Lens Table (Audited on Both Repaired and Newly Added Surface), 3. Lens Table (Audited on Both Repaired and Newly Added Surface), Finding 1 (P2) — Header L1/L2 Must Carry Committed `agent_ref` and `observed_ref`, Finding 2 (P2) — L2 `revision_history` Must Include Causal Prior Revisions Within 256 KB Budget Across Restores (+40 more)
+Nodes (53): 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 3. Lens Table (Audited on Both Repaired and Newly Added Surface), Finding 1 (P2) — Header L1/L2 Must Carry Committed `agent_ref` and `observed_ref`, Finding 2 (P2) — L2 `revision_history` Must Include Causal Prior Revisions Within 256 KB Budget Across Restores, SP2-4 Review Fix Note (`d65063c` -> Remediation Round 4) (+45 more)
 
-### Community 20 - "ApprovalAction"
+### Community 20 - "ErrorCode"
 Cohesion: 0.02
-Nodes (111): generate_ssh_operator_key(), sign_approval_with_ssh_keygen(), Layer2ReceiptVerdict, _default_windows_scratch_base(), _find_in_abs_dirs(), find_ssh_keygen(), platform_traits(), system_temp_dir() (+103 more)
+Nodes (159): Nơi cùng quy tắc đã xem, Task 11: Policy store, đối chiếu intent, `trust_generation` và khởi động runtime, Task 16: Bảng điểm crash, _resolve_claimed_spec(), settle_usage(), _allocate_distinct_ack_id(), prepare_skill_pin_op(), _live_layer2_degraded() (+151 more)
 
 ### Community 21 - "Any"
 Cohesion: 0.08
-Nodes (33): budget_reason(), Call, FakeClock, _junit_for_shard(), _pytest_calls(), _pytest_phase(), _run_shards(), _selected_pytest_files() (+25 more)
+Nodes (34): Call, _extract_usefixtures_names(), FakeClock, _junit_for_shard(), _pytest_calls(), _pytest_phase(), _run_shards(), _selected_pytest_files() (+26 more)
 
-### Community 22 - "kernel_job_service"
-Cohesion: 0.02
-Nodes (120): Bản đồ file và hợp đồng dùng chung, Hợp đồng dùng chung xuyên suốt `SP2-1`..`SP2-5`, Phân công module theo task, Quy tắc bắt buộc (áp dụng cho mọi task), settle_usage(), JobOutcome, UsageRecord, WorkerCommand (+112 more)
+### Community 22 - "_doctor_fix_wiring.py"
+Cohesion: 0.05
+Nodes (27): DoctorFixTicket, build_interrupted_fix_response(), execute_post_open_fixes(), FixInterrupted, make_action_outcome(), run_external_fix_ports(), execute_fix(), _authorize() (+19 more)
 
 ### Community 23 - "ResourceDigest"
-Cohesion: 0.06
-Nodes (54): 7.3 Isolated Behavioral Code Mutation Check Receipts (one at a time, each restored & re-verified PASS), SP2-1 · Hợp đồng `mcp-tools-v2`, handshake `schema_digest` và kênh wire nội bộ, record_read_acks(), ResourceDigest, ArtifactReadAck, canonicalize_resource_digests(), decode_resource_digests_json(), is_verified_l1_send() (+46 more)
+Cohesion: 0.07
+Nodes (58): I8 — Historical `record_outcome` Upgrade Replay Failure Across `(read_acks x applied_refs)` Combinations, Important #6 (I8) — Historical Handoff `ReadAck` Replay with `artifact_kind="handoff"`, 5. Important #3 (I8) — Mixed Handoff & Skill `read_acks` Batch Replay, 2. Important #1 (I8) — Scaled Mixed Handoff & Skill `read_acks` Replay (Up to 1,024 ACKs), 2. P1 (I8) — Bidirectional Mixed-Era `read_acks` Verification (`("strip_kind", "add_kind")`), 1. P1 (I8) — Canonical Default Handoff `artifact_kind` & `k=1` Outlier Verification (`wire.py`, `idempotency.py`), _base_mode_for_item(), compute_canonical_payload_hmac() (+50 more)
 
 ### Community 24 - "HandoffStore"
-Cohesion: 0.05
-Nodes (67): Finding B — Architecture Layer Boundaries (`ports` / `storage` vs `domain`), 1. Invariant, 2. Sibling Sweep, 3. Lens Table (Audited on Both Repaired and Newly Added Surface), Finding 1 (P2) — `prepare_task` Degraded Codes for `discover` and `work`, SP2-4 Review Fix Note (`9c4c738` -> Remediation Round 3), 1. Invariant, 2. Sibling Sweep (+59 more)
+Cohesion: 0.03
+Nodes (101): Finding B — Architecture Layer Boundaries (`ports` / `storage` vs `domain`), 1. Invariant, 2. Sibling Sweep, 3. Lens Table (Audited on Both Repaired and Newly Added Surface), Finding 1 (P2) — `prepare_task` Degraded Codes for `discover` and `work`, SP2-4 Review Fix Note (`9c4c738` -> Remediation Round 3), 1. Invariant, 2. Sibling Sweep (+93 more)
 
 ### Community 25 - "OutboxSpool"
 Cohesion: 0.03
-Nodes (94): os_adapters(), OutboxSpool, _ack(), _bucket_keys(), _enqueue_hook(), _has_v4_artifact(), _invoke_stream_op(), _legacy_probe_script() (+86 more)
+Nodes (74): stream_dir_key(), _ack(), _bucket_keys(), _enqueue_hook(), _has_v4_artifact(), _invoke_stream_op(), _legacy_probe_script(), _mk_event() (+66 more)
 
 ### Community 26 - "_skill_promotion_operator.py"
 Cohesion: 0.02
-Nodes (162): Stage-1 F3 (Lens 6: Full-identifier approval & live precondition recheck for `apply_default_switch`), Stage-1 F4 (Lens 6 + §8.7: Signed approval & live recheck for `approve_variant_merge`), Stage-2 Round-3 F1 (Lens 3, 6, 10: Wire round-trip approval canonical ordering), Stage-2 Round-4 M1 (Lens 3, 4, 7: Collision-free synthetic resource digest key prefixes across all approval manifest builders), 1. Runtime Architecture & Owned Surface (`<= 600` LOC Verified), 2. Core Guarantees Implemented & Verified, 3.1 Original RED -> GREEN Progression, 3.2 Isolated Single-Fault Behavioral Mutations (`tests/integration/test_sp4_skill_promotion.py`) (+154 more)
+Nodes (126): 1. Runtime Architecture & Owned Surface (`<= 600` LOC Verified), 2. Core Guarantees Implemented & Verified, 3.2 Isolated Single-Fault Behavioral Mutations (`tests/integration/test_sp4_skill_promotion.py`), 4. 11-Lens Self-Audit Table, 5. Stage-1 `#404` 3-Part 11-Lens Fix Notes (`@reviewer`), 6. Stage-2 `#424` 3-Part 11-Lens Fix Notes (`@codex-reviewer`), 7. Stage-2 R2 `#451` 3-Part 11-Lens Fix Notes (`@codex-reviewer`), Finding #1 (Lens 1 & Lens 4: Post-commit grant-close failures preserve open grants; reconciliation commits batch, merge, and default grants uniformly) (+118 more)
 
-### Community 27 - "test_profile_requires_exact_owner_only_paths_and_types"
-Cohesion: 0.31
-Nodes (7): _broaden_dir_permissions(), _broaden_file_permissions(), _make_secure_dir(), test_profile_refuses_replaced_file_and_unverified_cwd(), test_profile_requires_exact_owner_only_paths_and_types(), _assert_bad_profile_bytes(), _write_secure_file()
+### Community 27 - "test_layout.py"
+Cohesion: 0.07
+Nodes (29): existing_root(), loosen(), make_entry(), make_owner_only_dir(), make_owner_only_file(), SpyGuard, SyncSpy, test_created_directories_do_not_keep_inherited_takeover_aces() (+21 more)
 
-### Community 28 - "SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running"
-Cohesion: 0.03
-Nodes (52): Acceptance recommendation, Findings, R2 disposition, R3-F1 · P2 — Foreign identities can still authorize a fixture retry, R3-F2 · P2 — Physical identity can change between inspection and verified read, R3-F3 · P2 — Missing identities mask a genuine cleanup failure, R3-F4 · P3 — The recovery oracle does not establish timestamp ordering independently, SP4 G2 — Independent review R3 (+44 more)
+### Community 28 - "test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanup"
+Cohesion: 0.18
+Nodes (5): test_a_deadline_spent_before_popen_is_reported_as_deadline_before_spawn(), test_o9_probe_reads_the_owner_claude_account_file(), test_probe_fixture_deadline_retries_are_bounded_and_never_mask_a_conclusive_result(), test_probe_fixture_recovers_from_not_ready_attempts_with_a_real_final_cleanup(), hang_spawn()
 
 ### Community 29 - "test_i4_r3_remediation.py"
 Cohesion: 0.06
-Nodes (39): _apply_dh_variant(), _assert_no_rotation_write(), _CountingSupervisor, _data(), _Env, _Gate, _inject(), _install_block() (+31 more)
+Nodes (34): _apply_dh_variant(), _assert_no_rotation_write(), _CountingSupervisor, _data(), _Env, _Gate, _inject(), _install_block() (+26 more)
 
 ### Community 30 - ".transact"
 Cohesion: 0.17
 Nodes (5): guarded(), __getattr__(), read(), after_start(), wrapped()
 
 ### Community 31 - "sqlite_error"
-Cohesion: 0.02
-Nodes (74): 2.1 Danh tính phiên gắn kép hai kho (`session_ref`), 2.2 Hồ sơ người nhận theo đoạn phiên (`SessionSegment`), 2.3 Phân loại `ExposureEvidence` trên từng `Event` / item (§7.2, §8.10), 2. Hồ sơ người nhận theo `SessionSegment` & Bằng chứng tiếp xúc `ExposureEvidence` (§7.2, §8.10), classify_exposure_evidence(), _invalid(), should_open_new_segment(), advance_producer_watermark() (+66 more)
+Cohesion: 0.01
+Nodes (104): 5. Đối chiếu §20, bảng crash và giới hạn phải giữ khi đóng, 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep, 3. Lens Table (+96 more)
 
 ### Community 32 - "JobRecord"
-Cohesion: 0.08
-Nodes (16): accounting_status_of(), InvocationRecord, InvocationState, JobRecord, _accounting_state(), _bounded(), _decoded(), _epoch() (+8 more)
+Cohesion: 0.07
+Nodes (13): InvocationRecord, JobRecord, PolicyAccountingPort, _bounded(), _decoded(), _epoch(), _invocation(), _job() (+5 more)
 
 ### Community 33 - "HttpFramingError"
-Cohesion: 0.09
-Nodes (16): FramedReader, _has_forbidden_ctl(), HttpFramingError, _remaining_seconds(), ResponseHead, _validate_framed_headers(), _validate_header_line(), write_all() (+8 more)
+Cohesion: 0.06
+Nodes (24): FramedReader, _has_forbidden_ctl(), HttpFramingError, _remaining_seconds(), ResponseHead, _validate_framed_headers(), _validate_header_line(), write_all() (+16 more)
 
 ### Community 34 - "SkillRef"
 Cohesion: 0.02
-Nodes (108): 3. Danh mục Crashpoint thực thi SP3-2 / SP3-3 (đồng bộ `docs/design/sp1-crash-table.md`), 2. Repo X / Repo Y 2-Skill Batch Dataset, 1. Invariant, 2. Sibling Sweep, 3. Lens Table, F14 — `get_artifact` Pinned Dormant Delivery Read & Single Usage Result Under Retries, Cập nhật tham chiếu SP2-5, Fix Note · Re-review SP3-0 Vòng 2 (R2-01..R2-05) (+100 more)
+Nodes (91): 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 3. Lens Table, F14 — `get_artifact` Pinned Dormant Delivery Read & Single Usage Result Under Retries, C4 — DR lock, revocation, resource-quarantine, and pin-change bypasses across fresh & replay paths, I6 — Offline selection (`harness_capabilities`, punctuation queries, continuity budget) & `L1` leakage, 1. R19-01 · P2 — Verify Both Expected Approval Status and All Five Section Keys Across Activated Drafts and Inherited Patches (`tests/integration/test_sp3_skill_submission.py`) (+83 more)
 
 ### Community 35 - "OutboxPermissionsPort"
 Cohesion: 0.05
-Nodes (64): F36: dùng lại số 1, default_outbox_dir_renamer(), default_outbox_permissions(), OutboxPermissionsPort, require_capture_sequence(), require_iso_utc_timestamp(), merge_acked_ranges(), split_contig_and_sparse() (+56 more)
+Nodes (60): F36: dùng lại số 1, default_outbox_dir_renamer(), default_outbox_permissions(), OutboxPermissionsPort, fallback_gap_id(), merge_acked_ranges(), split_contig_and_sparse(), backfill_binding_digest_if_missing() (+52 more)
 
-### Community 36 - "._enqueue_record"
-Cohesion: 0.11
-Nodes (4): default_outbox_file_lock(), OutboxEntry, OutboxFileLockPort, parse_verified_outbox_frame()
+### Community 36 - "OutboxSpool"
+Cohesion: 0.06
+Nodes (28): default_outbox_file_lock(), OutboxEntry, OutboxFileLockPort, parse_verified_outbox_frame(), OutboxSpool, _ev_ack(), _fallback(), _frames() (+20 more)
 
 ### Community 37 - "LedgerEntry"
-Cohesion: 0.02
-Nodes (66): F. Sản phẩm và quyết định còn mở, F1 · P1 · Hiệu lực quarantine sau restore policy (§5.7), Critical #2 (I4) — Full Revision Epoch Identity in Lineage Persistence & Egress Resolution, Critical Findings, 5. Important #4 (I9) — Accurate `recover_interrupted_swaps` Contract, R7 Doc & Symmetric `bd4ef4b`/`04e51fc` Probes, Nơi cùng quy tắc đã xem, Task 9: CAS có holder, PolicyView (+58 more)
+Cohesion: 0.03
+Nodes (51): PolicyView, _meta_text(), check_history(), _apply_provider_settled(), _corrupt(), _int(), JobsProjection, kernel_job_extensions() (+43 more)
 
-### Community 38 - "Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2)"
-Cohesion: 0.07
-Nodes (21): ApplyJournal và recovery_grant (SP1 đợt 3, I3-3), Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2), Doctor `--fix` (SP1 đợt 4, I4-4), Hai điều ghi rõ, Handoff commit và C5 response flush (`SP2-4`), Job, accounting và revoke (SP1 đợt 2, Task 8.3), Kỹ năng, kiểm duyệt và kích hoạt (`SP3-3`), Restore kỹ năng và pin (`SP3-2`) (+13 more)
+### Community 38 - "SP1 đợt 2 · Các quyết định triển khai đề xuất"
+Cohesion: 0.25
+Nodes (8): D1. Khởi động theo nhu cầu từ phiên owner, D2. Định danh daemon trước khi gửi bí mật, D3. Principal, quyền và bootstrap giữa hai đợt, D5. Deadline, hàng đợi và recovery, D6. Privacy và lineage trước khi mở đường ghi, D7. Phạm vi công bố tool và nghiệm thu, D8. Gate native và điều kiện trước khi code, SP1 đợt 2 · Các quyết định triển khai đề xuất
 
 ### Community 39 - "test_lesson_lifecycle.py"
 Cohesion: 0.08
-Nodes (66): absorb_duplicate(), review(), verification_basis(), LessonBasis, LessonConditions, _active(), _approval(), _in_state() (+58 more)
+Nodes (68): absorb_duplicate(), review(), revoke_by_policy(), verification_basis(), LessonActor, LessonBasis, LessonConditions, _active() (+60 more)
 
 ### Community 40 - "test_i4_owner_thread_remediation.py"
-Cohesion: 0.05
-Nodes (57): Ready, _acl_or_mode(), _running_serve(), _bg(), _on_ready(), _call_report(), test_f8_7_doctor_fix_refused_for_non_store_owner_operator(), _BlockingPermissions (+49 more)
+Cohesion: 0.08
+Nodes (31): _post_operator(), _r9_abort_tcp(), _r9_faulty_server(), _r9_read_http_request(), _r9_tls_pair(), _r9_write_http_json(), test_r9_complete_identity_zero_and_case_insensitive_content_length(), _handler() (+23 more)
 
 ### Community 41 - "test_signer_and_layer2_authority.py"
 Cohesion: 0.15
@@ -732,171 +739,175 @@ Nodes (28): Review Focus, ctx(), Ctx, _expect(), _intent_count(), _issue(), _Kil
 
 ### Community 42 - "test_lesson_delivery.py"
 Cohesion: 0.11
-Nodes (35): _ids(), _numbered(), _office(), _skill(), test_a_damaged_lesson_does_not_stop_the_task_or_the_other_lessons(), test_a_lesson_for_another_system_or_repository_is_left_out(), test_a_lesson_that_does_not_apply_here_cannot_be_read_by_its_id(), test_a_lesson_that_is_not_active_is_never_handed_out() (+27 more)
+Nodes (36): _ids(), _numbered(), _office(), _skill(), test_a_damaged_lesson_does_not_stop_the_task_or_the_other_lessons(), test_a_lesson_for_another_system_or_repository_is_left_out(), test_a_lesson_that_does_not_apply_here_cannot_be_read_by_its_id(), test_a_lesson_that_is_not_active_is_never_handed_out() (+28 more)
 
 ### Community 43 - "gate.py"
-Cohesion: 0.02
-Nodes (109): 1.2 Sibling Sweep, 3.1 Three-Part Fix Note (`skills/review-lens/SKILL.md` — Initial Calibration + `#708-3` + `#713-2`), 3.2 Budget & Seal Readiness Summary (Exact `scripts/gate.py` Projections), 3. Step 4 Gate Sharding Calibration (`scripts/gate.py` `_HEAVY_FILE_COST_MS`), 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding V2 & W2 (P1): Runner `scripts/gate.py` & Tối Ưu Ngắn Thực Chất + Task 5 (+101 more)
+Cohesion: 0.04
+Nodes (63): Class 2: Cross-Platform `sys.platform` Type Narrowing (`scripts/gate.py`, `test_gate_receipt.py`, `test_apply_backup_mode.py`), SW9-8 (P3): non-integer shard counts accepted, SP2-5 · Adapter Claude Code & Codex, xác minh lớp 2 (`NativeHostReceipt`) và diễn tập M1, _aggregate_main(), _check_suite_attrs(), _ConfinedDir, default_pytest_shards(), _Evidence (+55 more)
 
 ### Community 44 - "NativeTaskSpecError"
-Cohesion: 0.07
-Nodes (60): 1. Invariant, 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep (+52 more)
+Cohesion: 0.05
+Nodes (73): 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 2. Sibling Sweep (+65 more)
 
 ### Community 45 - "run_hook"
-Cohesion: 0.06
-Nodes (37): _hard_exit(), main(), _body(), _log(), _make_spool(), _print_answer(), run_hook(), _Hook (+29 more)
+Cohesion: 0.08
+Nodes (29): _hard_exit(), main(), _body(), _log(), _make_spool(), _print_answer(), run_hook(), _Hook (+21 more)
 
 ### Community 46 - "test_lesson_approvals.py"
 Cohesion: 0.08
-Nodes (76): narrow_request(), partial(), _backups(), _brain(), _code(), _damage(), _desk(), _doctor() (+68 more)
+Nodes (75): narrow_request(), partial(), _backups(), _brain(), _code(), _damage(), _desk(), _doctor() (+67 more)
 
 ### Community 47 - "_outbox_io.py"
 Cohesion: 0.04
-Nodes (72): 1. Fix Notes Đầy Đủ Theo 11 Thấu Kính (`skills/review-lens/SKILL.md`), 1. Invariant, 2. Kết Quả Cân Chỉnh Task 5 (`scripts/gate.py` `_HEAVY_FILE_COST_MS`), 2. Sibling sweep, 3. Lens table, Báo Cáo Khắc Phục Kiểm Tra Độc Lập & Đo Lường Thực Tế (`remediate-runtime-opt`), Finding SP2-1D20C1C-P2 (P2): Bỏ Qua Kiểm Tra Quyền Thư Mục Đích Xuất Hiện Sau `_scan_outbox` (`outbox.py:428-436`), Finding SP2-V10-01 & SP2-V10-02 & SP2-V10-03 (Khép Biên Bản Thẩm Định v10 `f5eab59`) (+64 more)
+Nodes (73): 1. Fix Notes Đầy Đủ Theo 11 Thấu Kính (`skills/review-lens/SKILL.md`), 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding SP2-1D20C1C-P2 (P2): Bỏ Qua Kiểm Tra Quyền Thư Mục Đích Xuất Hiện Sau `_scan_outbox` (`outbox.py:428-436`), Finding SP2-V10-01 (P1): Khôi phục oracle near-deadline `100 ms` & kiểm PID thiếu/mất (`test_kernel_native_receipt_contract.py:5683`), Finding SP2-V10-01 & SP2-V10-02 & SP2-V10-03 (Khép Biên Bản Thẩm Định v10 `f5eab59`), Finding V4 & W1 (P1): `hook_entry.py` Atomic Append & Bug-Proof Testing (+65 more)
 
-### Community 48 - "JsonValue"
-Cohesion: 0.03
-Nodes (73): C2 — Skill Privacy Bypass on `capabilities`, `resource_names`, and Non-UTF-8 Resource Payloads, _mask_fs_paths(), historical_codes(), _live_only(), render_deep_health(), _require_stored_health_result(), _doc_scope_matches(), doctor_run_dto_from_doc() (+65 more)
+### Community 48 - "_wire_handoff.py"
+Cohesion: 0.06
+Nodes (50): C2 — Skill Privacy Bypass on `capabilities`, `resource_names`, and Non-UTF-8 Resource Payloads, Critical Findings, I10 — Fragile Regex `extract_sections` Truncating Procedure on Repeated Headers or Fences, I11 — `prepare_task` Delivery Exceeding `context_budget_tokens` via Over-Budget Continuity L0, I7 — Missing `checkout_id` Authorization on Skill Episode & Outcome Replay/Conflict Masking, Important Findings, M1 — JSON Schema vs Runtime `SkillPatchInput` Divergence, Minor Findings (+42 more)
 
 ### Community 49 - "test_windows_r18_f4_executor_post_harden_and_post_move_rechecks"
-Cohesion: 0.03
-Nodes (49): test_r21_01_verified_move_to_backup_compensating_revert_gates(), _q25(), test_r21_03_unlink_sync_durability_across_startup_grant_changes(), _fail_sync(), test_r21_04_interrupted_rollback_settled_hold_rejects_rep_fallback(), _crash_after_entry1_settled(), _crash_apply(), test_r54_rollback_post_rename_blocks_acl_and_perm_error_stays_resumable() (+41 more)
+Cohesion: 0.01
+Nodes (81): test_r21_01_verified_move_to_backup_compensating_revert_gates(), _q25(), _stop_after_rep_pub(), _stop_before_rb_bak(), test_r21_03_unlink_sync_durability_across_startup_grant_changes(), _fail_sync(), test_r23_03_ensure_trusted_dir_rejects_mount_swap_before_and_during_hardening(), _stat_spy() (+73 more)
 
 ### Community 50 - "sp4_promotion_fixtures.py"
-Cohesion: 0.01
-Nodes (131): Stage-2 Round-10 F1 (Lens 4, 6: Deduplicate authenticated `record_usage` calls across all channels `mcp_delivery`, `mcp_explicit`, `local_file`), Stage-2 Round-10 F2-adj (Lens 6, 7, 8: Verify evidence `(owner_id, repo_id, kind, digest)` identity pinning inside `_has_restricted_lineage`), Stage-2 Round-10 F4 (Lens 4, 7, 8: LIFO balanced-stack inline wrapper scanner for nested bold & triple underscore `___`), Stage-2 Round-10 F5 (Lens 7, 10, 11: Enforce strict per-node JUnit XML failure parity with zero cross-node pooling), Stage-2 Round-10 Fix Notes (`@codex-reviewer` `#126`: F1, F1-adj, F2-adj, F4, F5, M1–M2), Stage-2 Round-10 M1 (Lens 10: Make `PROJECT` altered-retry test reach `event_id` dedup and add positive fresh-`event_id` control), Stage-2 Round-10 M2 (Lens 10, 11: Align mutation summary counts in §7 to current suite & remove stale `deselected` counts), Stage-2 Round-6 F1 (Lens 4, 6, 10: `create_delivery` enforces `prepare_task` nomination; Delivery retry tracks live eligibility) (+123 more)
+Cohesion: 0.02
+Nodes (42): Stage-2 Round-10 F1 (Lens 4, 6: Deduplicate authenticated `record_usage` calls across all channels `mcp_delivery`, `mcp_explicit`, `local_file`), Stage-2 Round-10 F2-adj (Lens 6, 7, 8: Verify evidence `(owner_id, repo_id, kind, digest)` identity pinning inside `_has_restricted_lineage`), Stage-2 Round-10 F4 (Lens 4, 7, 8: LIFO balanced-stack inline wrapper scanner for nested bold & triple underscore `___`), Stage-2 Round-10 F5 (Lens 7, 10, 11: Enforce strict per-node JUnit XML failure parity with zero cross-node pooling), Stage-2 Round-10 Fix Notes (`@codex-reviewer` `#126`: F1, F1-adj, F2-adj, F4, F5, M1–M2), Stage-2 Round-10 M1 (Lens 10: Make `PROJECT` altered-retry test reach `event_id` dedup and add positive fresh-`event_id` control), Stage-2 Round-10 M2 (Lens 10, 11: Align mutation summary counts in §7 to current suite & remove stale `deselected` counts), Stage-2 Round-2 F7 (Lens 4, 6, 10: Delivery `task_id` binding, §20 case 99) (+34 more)
 
 ### Community 51 - "test_native_hook_config_schema.py"
-Cohesion: 0.25
-Nodes (18): managed_hook_events(), _checkout(), _expected_argv(), _legacy_applied_claude(), _legacy_object(), _preview(), test_a_checkout_bootstrapped_before_the_failure_event_gains_it_on_the_next_bootstrap(), test_a_checkout_bootstrapped_with_the_legacy_hook_object_upgrades_to_matcher_groups() (+10 more)
+Cohesion: 0.19
+Nodes (22): managed_hook_events(), is_managed_group(), _checkout(), _expected_argv(), _legacy_applied_claude(), _legacy_object(), _preview(), test_a_checkout_bootstrapped_before_the_failure_event_gains_it_on_the_next_bootstrap() (+14 more)
 
-### Community 52 - "harness/_common.py"
-Cohesion: 0.08
-Nodes (19): 11-Lens Self-Audit, _codex_rule_file_digests(), compute_checkout_config_digest(), CodexCaptureAdapter, adapt_harness_event(), AdaptedCaptureEvent, AdapterCaptureStatus, _digest_field() (+11 more)
+### Community 52 - "harness/__init__.py"
+Cohesion: 0.13
+Nodes (8): ClaudeCodeCaptureAdapter, CodexCaptureAdapter, adapt_harness_event(), AdaptedCaptureEvent, HarnessCaptureContext, HarnessConfigInspection, TranscriptReadResult, __getattr__()
 
 ### Community 53 - "Round 8 — Final review"
 Cohesion: 0.40
 Nodes (4): Recording wrappers, Round 8 — Final review, SW9-R7-1 — Closed, Whole-scope assessment
 
-### Community 54 - ".test_shutdown_drains_with_one_grace_and_closes_transport"
-Cohesion: 0.04
-Nodes (11): FinalizeFlushDomain, TestTransportLifecycleAndRelease, crashing_finalize(), wrap_interceptor(), intercept_finalize(), wrap_interceptor(), wrap_interceptor(), paused_send() (+3 more)
+### Community 54 - "_daemon_health.py"
+Cohesion: 0.07
+Nodes (27): cancel_batch(), historical_codes(), _live_only(), prepare_deep_health(), render_deep_health(), _require_stored_health_result(), build_doctor_run_bytes(), _compact_report_dict() (+19 more)
 
 ### Community 55 - "test_restore.py"
-Cohesion: 0.07
-Nodes (53): Restore kho, Restore policy, only_backup_dir(), _copy_seed_tree(), count_entries(), every_original_dir_still_exists(), full_backup_with_schema(), generation_in() (+45 more)
+Cohesion: 0.05
+Nodes (71): Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2), Capture Outbox và Ingest (`SP2-2`), Doctor `--fix` (SP1 đợt 4, I4-4), Hai điều ghi rõ, Handoff commit và C5 response flush (`SP2-4`), Job, accounting và revoke (SP1 đợt 2, Task 8.3), Kỹ năng, kiểm duyệt và kích hoạt (`SP3-3`), Policy và kho (+63 more)
 
 ### Community 56 - "test_i4_r7_remediation.py"
-Cohesion: 0.02
-Nodes (128): tighten_data_root_permissions(), _still_there(), _verified_ssh_scratch_dir(), _ensure_scratch_base(), _grant_wide_access(), _make_dir_link(), _adapters_with_scratch_base(), _adapters_with_secure_hook() (+120 more)
+Cohesion: 0.08
+Nodes (35): tighten_data_root_permissions(), _clean_subtree(), _patch_scandir_entry_stat(), _reparse_file_stat(), _subtree(), test_r7_adapter_problems_survives_vanish_and_recreate(), test_r7_control_existing_not_found_with_denied_lstat_still_fails_closed(), test_r7_control_probe_and_problems_fail_closed_on_recreated_junction() (+27 more)
 
-### Community 57 - "KernelCrashContext"
-Cohesion: 0.06
-Nodes (74): assert_acked_kept(), assert_old_tuple_refused(), assert_wheel_provenance(), cast_result(), _client_profile(), _delivery_events(), endpoint_stages(), expect_crash_after_bind() (+66 more)
+### Community 57 - "crash_cases.py"
+Cohesion: 0.03
+Nodes (151): 1. Invariant, 2. Sibling sweep, 3. Lens table, Bảng Tiêu Chí A1–A7 Cho Các File Đã Sửa Trên `remediate-runtime-opt`, Finding Reseal2-P2b (P2): Tách Hai Nhánh Envelope Uncertain Theo Đặc Tả §6.5 (`crash_cases.py`, `sp1-crash-table.md`), test_doctor_fix_positive_control_and_omission_detection(), _context(), test_attempt_three_dead_letters_after_claim_crash() (+143 more)
 
-### Community 58 - "_session_handoffs.py"
-Cohesion: 0.15
-Nodes (11): Stage-2 R2 Minors A & B (`Fixed Here`), TaskHandoffRecord, _store_v14(), apply_agent_handoff_patch(), ensure_task_handoff(), decode_handoff(), _apply_sp4_4_shared_tables(), _apply_sp4_review_tables() (+3 more)
+### Community 58 - "apply_store_v14"
+Cohesion: 0.33
+Nodes (6): Stage-2 R2 Minors A & B (`Fixed Here`), _store_v14(), _apply_sp4_4_shared_tables(), _apply_sp4_review_tables(), apply_store_v14(), _existing_tables()
 
 ### Community 59 - "test_i4_r8_doctor_integrity_settle.py"
-Cohesion: 0.07
-Nodes (34): enqueue(), _read(), _commit_other_owner_runs(), _op(), _seed_other_owner_runs(), _op(), _stage_other_owner_runs(), _seed_while_held() (+26 more)
+Cohesion: 0.10
+Nodes (23): render_frame(), _blocked_report(), _run(), _break_blob(), _durable(), _err_code(), _fail_terminal_once(), append_record() (+15 more)
 
 ### Community 60 - "test_t9_gate_job_drain.py"
 Cohesion: 0.12
 Nodes (16): _win32_close_job(), ApiCall, JobOs, test_already_gone_process_is_not_an_unknown_live_process(), test_empty_job_closes_without_process_waits(), test_handle_close_failure_still_attempts_all_owned_handles_then_refuses(), test_invalid_or_duplicate_process_identity_never_opens_a_handle(), test_job_close_observes_all_processes_beyond_one_win32_wait_group() (+8 more)
 
-### Community 61 - "test_sp4_remed_a_o9_daemon.py"
-Cohesion: 0.10
-Nodes (19): run_daemon_review_worker_step(), _count_lines(), _o9_config_tokens(), _seed_admitted_review_job(), test_f01_default_daemon_wiring_rejects_invalid_profiles_with_zero_spawns(), test_f01_default_daemon_wiring_spawns_once_for_valid_openrouter_profile(), test_f02_rejects_mismatched_version_or_missing_probe_evidence(), test_f02_side_by_side_executables_probe_pinned_exe_and_isolate_env_and_cwd() (+11 more)
+### Community 61 - "OwnerSession"
+Cohesion: 0.05
+Nodes (15): _DoctorOwnerSession, OwnerSession, _run_capture(), teardown_on_owner(), ShutdownReport, mono(), _bg(), _on_ready() (+7 more)
 
 ### Community 62 - "canonical_json"
-Cohesion: 0.04
-Nodes (66): Class 2: Cross-Platform `sys.platform` Type Narrowing (`scripts/gate.py`, `test_gate_receipt.py`, `test_apply_backup_mode.py`), _all_pin_probes_blocked(), _dispatch_raw_io_audit(), _extract_nt_object_name(), _fd_final_path(), _is_confined_posix_leaf_open(), _observe_raw_file_io(), _audit_cb() (+58 more)
+Cohesion: 0.03
+Nodes (110): aggregate_partition_receipts(), slow_job_warning(), _all_pin_probes_blocked(), _assert_observed_worker_reads(), _build_r42_binding_fixture(), _create_cyclic_link_pair(), _dispatch_raw_io_audit(), _extract_nt_object_name() (+102 more)
 
 ### Community 64 - "sp2_crash_child.py"
-Cohesion: 0.19
-Nodes (12): main(), _mark(), _process_start(), _run_capture_serve(), _on_ready(), _run_continuity_worker(), _run_handoff_serve(), _on_ready() (+4 more)
+Cohesion: 0.09
+Nodes (21): serve_config_path(), _child_main(), _current_win32_creation_ticks(), _emit(), _run_migrate_child(), _after_policy_step(), _run_serve_child(), _on_ready() (+13 more)
 
-### Community 65 - "Intent"
-Cohesion: 0.10
-Nodes (25): BootstrapAuthorization, Intent, validate_policy_intent_payload(), build_policy_snapshot(), decode_stored_principal(), ensure_v2_tables(), _parse_policy_version(), policy_allows() (+17 more)
+### Community 65 - "_doctor_probes.py"
+Cohesion: 0.08
+Nodes (21): Lượt duyệt của agy tại `be62d6d9` (REJECT: 2 Medium, 3 Low), Lượt duyệt thứ hai của agy tại `07812e10` (REJECT: 1 Medium, 4 Low), SP5 bước 5: doctor không nghi báo cáo của chính nó, _assert_expected_entry_type(), ensure_no_links_in_tree(), _is_link(), parse_fix_request_body(), _resolve_pre_identity() (+13 more)
 
 ### Community 66 - "prepare_labeled_delivery"
-Cohesion: 0.04
-Nodes (59): I4 — Missing Transitive Parent Egress Lineage Inheritance (Case 97) & `StoreSourceRestrictions` Skill Stub, admit_client_sources(), _commit_delivery(), commit_new_labeled_delivery(), _deadline(), aggregate_delivery_fields(), AggregatedField, append_field_lineage_by_digest() (+51 more)
+Cohesion: 0.06
+Nodes (39): _commit_delivery(), commit_new_labeled_delivery(), _deadline(), aggregate_delivery_fields(), AggregatedField, append_field_lineage_by_digest(), append_task_bound(), commit_delivery_atomic() (+31 more)
 
 ### Community 67 - "LoopbackServer"
 Cohesion: 0.09
-Nodes (14): 1. Invariant, 3. Lens table, Finding Reseal2-P2a (P2): Vòng Đời Kết Nối Trong Ca Đối Chứng Lookup PID (`test_kernel_native_receipt_contract.py`), _abandon_reply_future(), _accept_loop(), _conn_worker(), _handle_capture_batch(), _reject_non_mcp_tool_token() (+6 more)
+Nodes (12): 1. Invariant, 3. Lens table, Finding Reseal2-P2a (P2): Vòng Đời Kết Nối Trong Ca Đối Chứng Lookup PID (`test_kernel_native_receipt_contract.py`), _abandon_reply_future(), _accept_loop(), _conn_worker(), _handle_capture_batch(), _reject_non_mcp_tool_token() (+4 more)
 
-### Community 68 - "JournalDirection"
-Cohesion: 0.10
-Nodes (23): RecoveryGrant, ApplyTurnIntent, JournalDirection, record_intent_row(), approval_message(), begin_journal_turn(), _conflict(), _decode_grant_row() (+15 more)
+### Community 68 - "application/doctor.py"
+Cohesion: 0.09
+Nodes (21): _as_list(), check_daemon(), check_harness_and_subsystems(), check_identity(), _check_lessons(), check_permissions_privacy_retention(), CheckBuilder, clip_report_str() (+13 more)
 
-### Community 69 - "make_trusted_test_dir"
-Cohesion: 0.05
-Nodes (22): Round 7 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r7-review.md`, 1 finding), SW9-R7-1 (P3): refused-clone test did not prove lease release or root removal, tcp_template(), _extract_mcp_structured(), _invoke_wheel_shim_health(), test_native_workspace_transition_rejects_stale_shim_and_scope(), test_owner_driver_revoked_stamp_error_logging_and_cutoff_cleanup(), test_two_concurrent_live_shims_same_repo_checkouts_replaced_root_and_reused_pid() (+14 more)
+### Community 69 - "test_i4_r6_job_payload_holder.py"
+Cohesion: 0.15
+Nodes (20): _brief(), _ans(), _apply_mutation(), _assert_refused(), _health_tls(), _job_holds(), _job_state(), _lookup_names() (+12 more)
+
+### Community 70 - "ApprovalMessage"
+Cohesion: 0.02
+Nodes (88): F. Sản phẩm và quyết định còn mở, 4. Canonical Batch Promotion Manifest: `spec_locked` vs `pending_§19`, Stage-2 Round-2 F1 (Lens 3, 5, 6: Server-issued challenge binding, strict expiry, policy version & store fences), 1. Bảng kiểm 11 Lens (`skills/review-lens/SKILL.md`), I2 — `similar_skill_refs` leakage, missing `P4` warning, and `derive_family_id` collisions, 1. R16-01 · P2 — Eliminate Remaining Subset `.sections` Assertions & Run Both Legacy Chains from `sections=None` (`tests/integration/test_sp3_skill_submission.py`), 1. R17-01 · P2 — Restore Populated-to-Populated `harness_notes` Transition Across Auto-Activated & Approval-Required Paths (`tests/integration/test_sp3_skill_submission.py`), I3-1 · Signer, cổng duyệt ba lớp và khởi tạo kho (`brain init`) (+80 more)
 
 ### Community 71 - "PrivacyFilter"
 Cohesion: 0.05
-Nodes (60): 1. Invariant, 3. Lens Table (Audited on Both Repaired and New Surface), Finding 2 (P1) — `prepare_task` Privacy Filtering on `description` Before Goal Blob Staging, PrivacyFilter, _is_clean(), FilterPolicy, _filtered_text(), test_empty_or_raw_at_username_credential_like_url_never_keeps_the_password() (+52 more)
+Nodes (56): 1. Invariant, 3. Lens Table (Audited on Both Repaired and New Surface), Finding 2 (P1) — `prepare_task` Privacy Filtering on `description` Before Goal Blob Staging, Nơi phải dùng chung quy tắc, _exact_json_bytes(), _json_bytes_within_cap(), PrivacyFilter, apply_skill_privacy_op() (+48 more)
 
-### Community 72 - "commit_doctor_run_snapshot"
-Cohesion: 0.05
-Nodes (26): commit_doctor_run_snapshot(), _CompletedDoctorProbe, parse_doctor_payload(), read_doctor_job_outcome_dto(), _queue_report_is_current(), _commit_completed(), _run_worker(), health_status_fields() (+18 more)
-
-### Community 73 - "require_opaque_id"
-Cohesion: 0.05
-Nodes (23): _parse_resume_ref(), _parse_seen_refs(), DirectRefRecord, _require_abs_path(), _require_aware_datetime(), _require_uuid_str(), is_strict_int(), require_non_negative_int() (+15 more)
-
-### Community 74 - "parse_handoff_patch"
+### Community 72 - "doctor_probes_sp2_store.py"
 Cohesion: 0.09
-Nodes (17): _seq(), _check_keys(), HandoffClosedChange, HandoffConstraint, HandoffConstraintChange, HandoffDecision, HandoffLongRunning, HandoffNextAction (+9 more)
+Nodes (19): _trace_lookup(), _candidate_checkouts(), _listed(), probe_sp2_layer2_readonly(), probe_sp2_store_readonly(), run_sp2_doctor_probes(), Sp2GapStatus, Sp2Layer2HarnessProbe (+11 more)
 
-### Community 75 - "test_sp4_3_history_unknown_and_accounting_lock"
+### Community 73 - "BrainError"
+Cohesion: 0.02
+Nodes (109): M2 — `ReadAckInput` rejects explicit JSON `"artifact_kind": null` inconsistency, Bàn giao đợt 1, Manifest trích xuất, Phạm vi của đợt 1, Review Focus, SP1 · Đợt 1: Nền lưu trữ — Implementation Plan, _invalid(), _unauthenticated() (+101 more)
+
+### Community 74 - "test_kernel_lineage.py"
 Cohesion: 0.10
-Nodes (20): 4. Isolated Single-Fault Behavioral Mutations (`23/23 KILLED` on `cdb3b6c`), _build_svc(), _load_receipt(), _MockReviewRunner, record_material_event(), _RunnerStep, _seed_ended_task_with_exposure(), _setup_workspace() (+12 more)
+Nodes (20): admit_client_sources(), evaluate_egress_eligibility(), lineage_field(), redact_lineaged_field(), union_lineage(), LineagedField, SourceRestrictionPort, _Policy (+12 more)
+
+### Community 75 - "StagedCaptureEvent"
+Cohesion: 0.06
+Nodes (24): 2. Owned Surface Inventory (`a05642be..cdb3b6c`, All `src/` `<= 600` LOC), 3. Observed RED -> GREEN Receipts, 8. Stage-2 R2 `#383` 3-Part Fix Notes (`2693395`), 9. Stage-2 R3 `#392` 3-Part Fix Note (`cdb3b6c`), Finding `#1` `[Important]` — Semantic Kind Validation of `OBSERVED_HANDOFF_ITEM` Against Backing Event, Finding `#1` `[Important]` (+ Test Minor) — `OBSERVED_HANDOFF_ITEM` `user_correction` Promotion Guard, Finding `#3` `[Important]` (+ Test Minors) — Isolate `query_prepare_task_seam` `pending_row` Fallback from Unreadable `cand.exposed_events`, SP4-2 & SP4-3 Runtime, Provenance, Commit/Restore & `I2-OS-01` Verification (+16 more)
 
 ### Community 76 - "test_remediation_i2_t3_lineage.py"
-Cohesion: 0.13
-Nodes (41): register_snapshot(), binding_identity_digest(), binding_lineage_ref(), field_path_digest(), KernelWorkspaceStore, StoreSourceRestrictions, _artifact(), _assert_structural_uniqueness() (+33 more)
+Cohesion: 0.07
+Nodes (54): _build(), binding_identity_digest(), binding_lineage_ref(), field_path_descriptor(), field_path_digest(), Runtime, KernelWorkspaceStore, StoreSourceRestrictions (+46 more)
 
 ### Community 78 - "Connection"
 Cohesion: 0.07
-Nodes (17): _policy_v10(), _policy_v11(), _policy_v2(), _policy_v3(), _policy_v6(), _policy_v7(), _policy_v8(), _store_v10() (+9 more)
+Nodes (16): _policy_v10(), _policy_v11(), _policy_v3(), _policy_v6(), _policy_v7(), _policy_v8(), _policy_v9(), _store_v10() (+8 more)
 
-### Community 79 - "host_probe.py"
-Cohesion: 0.07
-Nodes (28): 1. Invariant, 2. Sibling Sweep, 3. Lens Table, F02: Pinned Executable Version Probe & Isolated Subprocess, 1.1 Merge & Lock Progression (`5187987..149250e7`), 1.2 Frozen Config, Lock, Schema & Seal Digests (`CANDIDATE_SHA = 149250e7`), 1. Commit Chain, Config/Schema Digests & Seal Manifests, 3.1 O9 Host Profile Verdicts ([`docs/notes/sp4-0-receipts/`](sp4-0-receipts/)) (+20 more)
+### Community 79 - "strict_json_loads"
+Cohesion: 0.05
+Nodes (41): S2-12 Bounded JSON Limits (`#181` Minor: `RecursionError`, Lone Surrogates, & Duplicate Keys), S2-13 M8 (`#202` Minor `Bounded JSON`: Reject Non-Finite Float Overflow in `strict_json_loads`), S2-16 M10 (`#252` #10 Minor: Independent 4300-Digit JSON Integer Cap in `strict_json_loads`), 1. Commit SHA Chain & Artifact Digest Ledger, 3. Static, Architecture & Leak-Scan Verification, 4.1 Python `3.14.3` (Full Single-Process Run), 4.2 Python `3.11.9` (Full Inventory Across 3 Disjoint Batches = `5272 / 5272`), 4. Full Windows Dual-Python Acceptance Suite (`5272 / 5272` Tests) (+33 more)
 
 ### Community 80 - "lesson_store.py"
 Cohesion: 0.10
-Nodes (24): _exit_code(), find_observed_fixes(), ObservedFix, _Run, _session_fixes(), _text(), CapturedCall, CapturedGap (+16 more)
+Nodes (26): F35: mốc giờ so theo chữ, _exit_code(), find_observed_fixes(), ObservedFix, _Run, _session_fixes(), _text(), CapturedCall (+18 more)
 
-### Community 81 - "test_kernel_privacy.py"
-Cohesion: 0.08
-Nodes (47): project_manual_submission(), _apply(), _assert_no_canary(), _assert_safe_error(), _StepClock, test_acronym_and_digit_word_boundaries_split_sensitive_keys(), test_adversarial_inputs_stay_within_local_budget(), test_aws_access_key_id_is_redacted() (+39 more)
+### Community 81 - "JsonValue"
+Cohesion: 0.02
+Nodes (90): _mask_fs_paths(), project_manual_submission(), _entry(), _read(), read_list(), JsonValue, JobView, ToolCatalog (+82 more)
 
 ### Community 82 - "normalize_call"
-Cohesion: 0.14
-Nodes (43): Task 4 · Dispatch, idempotency và deadline state machine, Thứ tự thực hiện 4a–4c, compute_idempotency_key_hash(), compute_request_hmac(), normalize_call(), _auth_for(), _count_rows(), _ctx_for() (+35 more)
+Cohesion: 0.12
+Nodes (46): 5. P3 (M1) — Base64 Trailing Newline Rejection in `schemas/mcp-tools-v2.json`, SP3-6 Codex Round 5 Remediation — 3-Part Fix Notes, RED->GREEN & Mutation Receipts, Task 4 · Dispatch, idempotency và deadline state machine, Thứ tự thực hiện 4a–4c, compute_idempotency_key_hash(), compute_request_hmac(), normalize_call(), test_sp2_1_schema_and_normalizer_extensions() (+38 more)
 
 ### Community 83 - "_lessons_delivery.py"
 Cohesion: 0.06
-Nodes (27): Bất biến và các chỗ cùng loại, Cách làm, Giới hạn, Lượt duyệt cuối, Sau lượt duyệt 3: chủ dự án chọn, SP5 bước 5: đưa bài học cho agent, Sửa sau lượt duyệt 1, Sửa sau lượt duyệt 2 (+19 more)
+Nodes (22): Bất biến và các chỗ cùng loại, Cách làm, Giới hạn, Lượt duyệt cuối, Sau lượt duyệt 3: chủ dự án chọn, SP5 bước 5: đưa bài học cho agent, Sửa sau lượt duyệt 1, Sửa sau lượt duyệt 2 (+14 more)
 
 ### Community 84 - "_policy_skill_review_restore.py"
-Cohesion: 0.05
-Nodes (42): 6. Stage-2 Codex Review R3 `#333` 3-Part Fix Notes (`#1`–`#5` + Minors), 7. Stage-2 Codex Review R4 `#336` 3-Part Fix Notes (`#1`–`#3` + Minors), 8. Stage-2 Codex Review R5 `#347` 3-Part Fix Notes (`#1` + Minors), Stage-2 `#3` [Important] — Scope-Isolated Policy Restore, Live-Cost Precedence & Snapshot-Only Divergence Lock, Stage-2 R2 `#3` [Important] — Policy Restore Identity Fidelity Without Synthetic Attempts/IDs, Stage-2 R3 `#3` [Important] — Require Durable `invocation_id` Agreement for Policy Restore In-Place Merge, Stage-2 R3 `#4` [Important] — Canonical Conflict Deduplication Across Repeated & Cross-Table Restores, Stage-2 R4 `#1` [Important] — Conflict Equivalence Checks `(task_id, utc_day)` & Merges Stronger Usage on Restore (+34 more)
+Cohesion: 0.04
+Nodes (45): 6. Stage-2 Codex Review R3 `#333` 3-Part Fix Notes (`#1`–`#5` + Minors), 7. Stage-2 Codex Review R4 `#336` 3-Part Fix Notes (`#1`–`#3` + Minors), 8. Stage-2 Codex Review R5 `#347` 3-Part Fix Notes (`#1` + Minors), Finding `#2` [Critical] — Monotonic Policy Accounting, `(job_id, attempt)` Scope/Epoch Validation & Collision-Safe Policy Restore, Stage-2 `#3` [Important] — Scope-Isolated Policy Restore, Live-Cost Precedence & Snapshot-Only Divergence Lock, Stage-2 R2 `#3` [Important] — Policy Restore Identity Fidelity Without Synthetic Attempts/IDs, Stage-2 R3 `#1` [Critical] — Durable Pending-Rollover Recovery Across Crash Between `policy.db` and `store.db`, Stage-2 R3 `#3` [Important] — Require Durable `invocation_id` Agreement for Policy Restore In-Place Merge (+37 more)
 
 ### Community 85 - "test_paths.py"
-Cohesion: 0.14
-Nodes (18): default_data_root(), OsPathSafety, test_default_data_root(), test_default_data_root_missing_variable(), test_inspection_failure_fails_closed(), lstat(), test_linked_ancestor_is_refused(), test_linked_entry_is_refused() (+10 more)
+Cohesion: 0.16
+Nodes (17): default_data_root(), OsPathSafety, test_default_data_root(), test_default_data_root_missing_variable(), test_inspection_failure_fails_closed(), lstat(), test_linked_ancestor_is_refused(), test_linked_entry_is_refused() (+9 more)
 
-### Community 86 - "clone_owner_only_tree"
-Cohesion: 0.08
-Nodes (24): Bảo đảm của chính ma trận, test_installed_i34_wheel_crash_recovery_after_swap_before_effect_drain(), test_crash_case(), test_every_known_crashpoint_has_a_case_and_a_doc_row(), test_kernel_cases_keep_operation_at_crashpoint_ids_and_all_run(), test_matrix_detects_a_removed_crashpoint(), test_registry_is_exactly_the_increment_1_names_plus_the_task_8_and_i3_names(), crash() (+16 more)
+### Community 86 - "test_crash_case"
+Cohesion: 0.32
+Nodes (4): test_crash_case(), test_matrix_detects_a_removed_crashpoint(), crash(), CrashCase
 
 ### Community 87 - "test_remediation_c08_r2_real_probe.py"
 Cohesion: 0.13
@@ -912,59 +923,59 @@ Nodes (14): _chmod_tree_writable(), _git(), _make_real_git_repo(), real_git_repo
 
 ### Community 90 - "test_kernel_receipts.py"
 Cohesion: 0.03
-Nodes (95): Open items, Task 8 · Fault injection và full gate, _artifact(), _binding(), _call_idempotent_with_uncertain_retry(), _canary_evidence(), CapturedMcpSession, _dead_letter() (+87 more)
+Nodes (108): Open items, Timing failures deferred to post-completion optimisation, What the measurements show, Work for the optimisation phase, Task 8 · Fault injection và full gate, _error_code(), _operator_call(), test_operator_endpoints_refuse_harness_bearers_and_admit_user_cli() (+100 more)
 
-### Community 91 - "Principal"
-Cohesion: 0.03
-Nodes (47): 4. Canonical Batch Promotion Manifest: `spec_locked` vs `pending_§19`, I5 — `render_episode_outcome` / `render_outcome_result` missing replay authz & `dispatch.py` conflict masking, dummy_runtime_type_anchor(), _commit_proposal_action(), _prepare_enroll(), _prepare_proposal_action(), _prepare_restore(), _commit_catalog() (+39 more)
+### Community 91 - "OperatorService"
+Cohesion: 0.16
+Nodes (15): _commit_proposal_action(), _prepare_enroll(), _prepare_proposal_action(), _prepare_restore(), _commit_catalog(), _prepare_catalog(), _skill_id(), _commit_lesson() (+7 more)
 
 ### Community 92 - "Runtime"
 Cohesion: 0.13
-Nodes (51): Task 3 · Workspace identity, privacy và lineage, resolve_binding(), WorkspaceSelector, Runtime, StoreWorkspaceMirror, dan(), _desc(), _entries() (+43 more)
+Nodes (48): Task 3 · Workspace identity, privacy và lineage, resolve_binding(), WorkspaceSelector, StoreWorkspaceMirror, dan(), _desc(), _entries(), FakeObserver (+40 more)
 
 ### Community 93 - "Ready"
-Cohesion: 0.10
-Nodes (22): RequestHead, admit_operator_principal(), OperatorRequest, parse_operator_body(), _abort_socket(), _AdmissionRejectedError, _admit_operator(), _extract_bearer_token() (+14 more)
+Cohesion: 0.11
+Nodes (23): RequestHead, admit_operator_principal(), OperatorRequest, parse_operator_body(), _abort_socket(), _AdmissionRejectedError, _admit_operator(), _extract_bearer_token() (+15 more)
 
 ### Community 94 - "lesson_decisions.py"
-Cohesion: 0.06
-Nodes (23): _check_message(), _cut(), _damaged(), _digests(), _find(), _fix(), _full(), LessonDecisions (+15 more)
+Cohesion: 0.07
+Nodes (13): _cut(), _damaged(), _find(), _fix(), LessonDecisions, checked(), _parse(), _Request (+5 more)
 
-### Community 95 - "_check_physical_path"
-Cohesion: 0.50
-Nodes (3): _check_physical_path(), _is_link_or_reparse(), _read_physical_artifact()
+### Community 95 - "_key"
+Cohesion: 0.09
+Nodes (24): _verified_ssh_scratch_dir(), _ensure_scratch_base(), _adapters_with_scratch_base(), _adapters_with_secure_hook(), _grant_inheritable_admin_ace(), _make_wide_dir(), _on_stat(), _wrapped() (+16 more)
 
 ### Community 96 - "SkillCatalog"
-Cohesion: 0.05
-Nodes (19): RestoreHandler, SkillActivationOperatorPort, SkillPromotionOperatorPort, _blobs(), _check_message(), _Examined, _import_request(), _importable() (+11 more)
+Cohesion: 0.11
+Nodes (7): I1 — Unwired `skill_activate.*` Production Path Through `OperatorService`, RestoreHandler, SkillActivationOperatorPort, SkillPromotionOperatorPort, SkillCatalog, build_operator_service(), _LocalhostWebAuthnVerifier
 
-### Community 97 - "AssuranceLevel"
-Cohesion: 0.05
-Nodes (36): Class 5: Strict Test Typing, Verifier Contract & List Item Oracle (`tests/integration/test_sp3_skill_submission.py`, `test_sp3_skill_usage.py`, `test_kernel_send_attempts.py`, `test_mcp_v2_schema.py`, `test_sp3_skill_restore.py`), _invalid(), _Reader, SshSigVerifier, _unauthenticated(), _invalid(), WebAuthnApprovalVerifier, WebAuthnResult (+28 more)
+### Community 97 - "SshSigVerifier"
+Cohesion: 0.18
+Nodes (10): SshSigVerifier, _assert_refused(), _message(), _s(), SshTestKey, test_fixture_signatures_are_accepted_by_real_ssh_keygen(), test_ssh_channel_and_key_type_must_agree(), test_ssh_key_rejects_tampered_message_wrong_key_and_wrong_namespace() (+2 more)
 
-### Community 98 - "PhysicalObjectId"
-Cohesion: 0.03
-Nodes (105): S2-11 O9 Output Contract (`#172` Important: Byte/SHA Parity on Stream Persistence & Claude Deadline Child Output Check), S2-12 Bounded JSON Limits (`#181` Minor: `RecursionError`, Lone Surrogates, & Duplicate Keys), S2-12 Exclusive Write Cleanup (`#181` Important: Ownership-Verified Rollback Deletion), S2-16 F2 (`#252` #2 Important `Output Ownership`: Kernel Handle-Pinned Exclusive Credential Staging Without Pathname `os.open`), S2-19 F2 (`#285` #2 Important `Crash between two durable steps` & `The world outside the daemon`: Immediate Batch Rollback Intent, Held No-Write Backup Handles, & Verified Target Guard), S2-20 F1 (`#289` #1 Important `Concurrency, shutdown and cutoffs` & `The world outside the daemon`: Single-Close Ownership of Win32 Backup Handle `ro_h`), S2-4 F4 (Handle-Pinned Physical Scratch Directory Across Unlink, Stdin Staging, and Spawn), S2-6 New (`#115` Important: Bounded Child Output Reads & Weakref/Capped Verified Output Retention) (+97 more)
+### Community 98 - "1. Summary & Changes Implemented"
+Cohesion: 0.02
+Nodes (166): 1. Summary & Changes Implemented, Owned Files Verified on Code Commit `5557dbc` (`I2-OS-01` & Combined-Pytest Refresh), S2-11 C1-b (`#172` Critical: Probe/Runner `isolated_home_env` & `CODEX_HOME` Isolation Parity), S2-11 O9 Output Contract (`#172` Important: Byte/SHA Parity on Stream Persistence & Claude Deadline Child Output Check), S2-12 Exclusive Write Cleanup (`#181` Important: Ownership-Verified Rollback Deletion), S2-13 F1 (`#202` Critical `C1-b`: Per-Launch Unshared `isolated_home`, Dir Pin Handles & Multi-Launch Probe Isolation), S2-13 F7 (`#202` Important `Output Ownership`: Physical-ID Verified Mismatch Cleanup & Guarded `isolated_home` Teardown), S2-15 F2 (`#241` #2 Important `C1-b`: Exclusive Per-Launch Home Isolation for Version Probe, Probe Launcher, Custom Spawns, & Legacy Codex) (+158 more)
 
 ### Community 99 - "RepoPolicy"
 Cohesion: 0.02
-Nodes (154): 3. Before / After State Tables (2-Skill Batch Positive Case), 5. Atomic Whole-Batch Refusal Matrix, 6. Variant Merge, Delivery Binding, Project-Content Sweep, and Parameterized §19 Thresholds, SP4-4 · Skill Promotion Test Pack & Fixture (`fixture` scope), Stage-1 F1 (Lens 2 + Lens 10: Preserve commit-time `revision_epoch` on surviving items), Stage-1 F2 (Lens 10 + Lens 11: Unshadowed refusal guards & exact `(code, reason)` oracle assertions), Stage-1 Fix Notes (Round-1 `@reviewer` F1–F4, M1–M4), Stage-1 M1 (Lens 10: Backend-driven `capture_state`) (+146 more)
+Nodes (154): 3. Before / After State Tables (2-Skill Batch Positive Case), 5. Atomic Whole-Batch Refusal Matrix, 6. Variant Merge, Delivery Binding, Project-Content Sweep, and Parameterized §19 Thresholds, Stage-2 Round-10 F1-adj (Lens 6, 7: Scope replay reservation key to authenticated `(owner_id, repo_id, principal_id, event_id)`), Stage-2 Round-13 Imp #5 (Lens 4, 10: Pure behavioral lock checks in `test_capture_state_...` & per-gate parametrization), Stage-2 Round-2 F2 (Lens 2, 6, 10: Exact `head_ref` attribution for default-switch `ReadAck`s & rates), Stage-2 Round-2 F3 (Lens 4, 6: Merge target variant & skill ID uniqueness), Stage-2 Round-2 F4 (Lens 4, 7, 10: Quarantine on `SkillRef.digest` & component resources) (+146 more)
 
 ### Community 100 - "Endpoint"
-Cohesion: 0.08
-Nodes (10): test_t9_r05_inc2_child_suspended_spawn_and_early_launcher_exit_cleanup(), ChildOutcome, Inc2ChildProcess, test_posix_cleanup_cannot_signal_unowned_inner_process(), test_posix_cleanup_verifies_its_direct_child(), test_win32_failed_child_setup_releases_owned_resources(), capture_child(), remember_job() (+2 more)
+Cohesion: 0.11
+Nodes (5): test_t9_r05_inc2_child_suspended_spawn_and_early_launcher_exit_cleanup(), ChildOutcome, Inc2ChildProcess, test_posix_cleanup_cannot_signal_unowned_inner_process(), test_posix_cleanup_verifies_its_direct_child()
 
 ### Community 101 - "test_eval_selection.py"
-Cohesion: 0.06
-Nodes (46): Cách đo, Kết quả trước khi sửa, SP5 bước 6: đo bộ chọn skill, sửa F90 và F91, Vòng duyệt 1 (agy, từ chối: 5 vừa, 2 nhẹ), Vòng duyệt 2 (agy, từ chối: 1 vừa, 3 nhẹ), Vòng duyệt 3 (agy: APPROVE), Đã sửa, _environment() (+38 more)
+Cohesion: 0.07
+Nodes (44): Cách đo, Kết quả trước khi sửa, SP5 bước 6: đo bộ chọn skill, sửa F90 và F91, Vòng duyệt 1 (agy, từ chối: 5 vừa, 2 nhẹ), Vòng duyệt 2 (agy, từ chối: 1 vừa, 3 nhẹ), Vòng duyệt 3 (agy: APPROVE), Đã sửa, _environment() (+36 more)
 
-### Community 102 - "aggregate_partition_receipts"
-Cohesion: 0.06
-Nodes (59): SP2-5 · Adapter Claude Code & Codex, xác minh lớp 2 (`NativeHostReceipt`) và diễn tập M1, aggregate_partition_receipts(), _walk_files_fail_closed(), _assert_observed_worker_reads(), _build_r42_binding_fixture(), _create_cyclic_link_pair(), FakeRunner, _forbidden_io_events() (+51 more)
+### Community 102 - "ci_steps"
+Cohesion: 0.07
+Nodes (22): Codex CI R1 response (`docs/reviews/2026-12-21-sp4-ci-codex-r1-review.md`), Codex CI R2 response (`docs/reviews/2026-12-21-sp4-ci-codex-r2-review.md`), R1-F1 (P2): Windows skips removed portable assertions, R1-F2 (P2): CI contract tests accepted broken wiring, R1-F3 (P2): calibration rule not reproducible for the split, R1-F4 (P3): G1 permitted calibration regression, R1-F5 (P3): documentation contradicted the code, R2-F1 (P2): CI contract still accepted missing execution (+14 more)
 
 ### Community 103 - "PolicyAccountingMixin"
-Cohesion: 0.11
-Nodes (13): parse_canonical_utc(), require_aware_utc(), _default_is_expired(), AccountingInvocationRecord, AccountingLockRecord, canonical_decimal(), _committed_sum(), _decode_inv() (+5 more)
+Cohesion: 0.09
+Nodes (19): classify_policy_change_risk(), policy_change_subject_id(), require_decimal(), accounting_schema_ready(), AccountingInvocationRecord, AccountingLockRecord, canonical_decimal(), _committed_sum() (+11 more)
 
 ### Community 104 - "test_t8_closure_privacy.py"
 Cohesion: 0.09
@@ -972,47 +983,47 @@ Nodes (40): _boundary_us(), _check_near_misses(), _check_patterns_redacted(), _c
 
 ### Community 105 - "Desk"
 Cohesion: 0.07
-Nodes (12): _LocalhostWebAuthnVerifier, _act(), _Client, Desk, _steps(), Office, then_withdraw(), Rig (+4 more)
+Nodes (10): _act(), _Client, Desk, _steps(), Office, then_withdraw(), Rig, test_the_hook_process_prints_the_answer_and_nothing_else() (+2 more)
 
 ### Community 106 - "RiskResource"
-Cohesion: 0.03
-Nodes (166): merge_json_keys(), SharedConfigMergerAdapter, TargetWriteInput, RiskResource, encode_journal(), PolicyApplyAuthority, StoreProposalAdapter, test_mergers_reject_bom_and_nul_bytes() (+158 more)
+Cohesion: 0.02
+Nodes (194): merge_json_keys(), SharedConfigMergerAdapter, TargetWriteInput, RiskResource, PolicyApplyAuthority, StoreProposalAdapter, _setup_runtime_with_xss_proposal(), _apply() (+186 more)
 
 ### Community 107 - "storage/lessons.py"
-Cohesion: 0.08
-Nodes (17): StoredLesson, _collapse_spaces(), _digest(), Lesson, _normal_spelling(), _append_step(), _conditions(), _corrupt() (+9 more)
+Cohesion: 0.09
+Nodes (15): StoredLesson, LessonState, LessonStep, _append_step(), _corrupt(), _evidence(), _evidence_json(), LessonStore (+7 more)
 
 ### Community 108 - "test_kernel_performance.py"
 Cohesion: 0.05
-Nodes (69): build_perf_receipt(), build_privacy_corpus_sample(), build_unclosed_private_tail_sample(), build_wire_privacy_sample(), _corpus(), evaluate_cold_client_probe(), evaluate_privacy_probe(), evaluate_warm_prepare_probe() (+61 more)
+Nodes (69): 2. P2 — The performance regression suite accepts the entire previous implementation, Task 17: Gate và receipt, SourceIdentity, build_perf_receipt(), build_privacy_corpus_sample(), build_unclosed_private_tail_sample(), build_wire_privacy_sample(), _corpus() (+61 more)
 
-### Community 109 - "SkillDefaultProposalRecord"
-Cohesion: 0.08
-Nodes (25): 1. Invariant, 1. Invariant, 1. Invariants Closed (`#687` Items 1–3), 1. Invariants Closed (`#691` Items 1–2 + Fix Note Clarification), 2. Sibling Sweep, 2. Sibling Sweep (`#687`), 2. Sibling Sweep (`#691`), 3. Lens Table (+17 more)
+### Community 109 - "evaluate_default_switch_op"
+Cohesion: 0.04
+Nodes (43): Finding #1 (Lens 1, Lens 2, Lens 5: Store-first open grant reconciliation & post-commit dormancy visibility), Finding #2 (Lens 1, Lens 4, Lens 5: Refuse status downgrade on `'approved'` `skill_default_proposals` rows), Finding #2 (Lens 1, Lens 4, Lens 6: Unique default-switch `proposal_id`s & non-clobber conflict detection), 1. Invariant, 1. Invariant, 1. Invariants Closed (`#681` Items 1–5), 1. Invariants Closed (`#687` Items 1–3), 1. Invariants Closed (`#691` Items 1–2 + Fix Note Clarification) (+35 more)
 
 ### Community 110 - "test_incident_log.py"
-Cohesion: 0.06
-Nodes (38): IncidentLog, _bound(), _fill(), _handler_with_a_new_bug(), _lines(), _log_names(), logs_dir(), _rescan() (+30 more)
+Cohesion: 0.04
+Nodes (44): _encode(), IncidentLog, _QueueHandler, LineDrain, record_failure(), record_message(), record_timestamp(), safe_reference() (+36 more)
 
 ### Community 111 - "SpyReviewRunner"
 Cohesion: 0.11
-Nodes (22): test_a_session_that_received_a_lesson_is_still_reviewed(), _admit_manual(), _draft_output(), _draft_payload(), _make_bridge(), _mcp_submit(), _run_f04_barrier_mutation(), _apply_mutation() (+14 more)
+Nodes (21): _admit_manual(), _draft_output(), _draft_payload(), _make_bridge(), _mcp_submit(), _run_f04_barrier_mutation(), _apply_mutation(), _barrier_op() (+13 more)
 
 ### Community 112 - "test_remediation_c08_gate_environment.py"
 Cohesion: 0.15
 Nodes (25): acceptance_paths(), assess_environment(), collect_environment(), assess(), EnvironmentFacts, facts(), host_env(), path_facts() (+17 more)
 
-### Community 113 - "locks.py"
-Cohesion: 0.10
-Nodes (14): _is_disk_full(), map_os_error(), _lock(), OsLockFactory, _OsLockHandle, _OsOutboxFileLock, _Overlapped, _probe_held_os() (+6 more)
+### Community 113 - "_log_rotate.py"
+Cohesion: 0.12
+Nodes (22): 1. Chế độ chạy, 2. Đọc báo cáo, 3. Thao tác sửa an toàn, 4. Chạy nền, 5. Xử lý sự cố, 6. Bằng chứng nghiệm thu, Mẫu output đã lọc (`brain doctor --config <ABS> --json`), Runbook · `brain doctor` (+14 more)
 
 ### Community 114 - "_parse_cli_args"
-Cohesion: 0.31
-Nodes (10): _is_valid_abs_path(), _is_valid_wait_ms(), _parse_bootstrap_args(), _parse_cli_args(), _parse_doctor_args(), _parse_restore_args(), _parse_review_args(), _parse_review_web_args() (+2 more)
+Cohesion: 0.28
+Nodes (12): _is_valid_abs_path(), _is_valid_wait_ms(), main(), _parse_bootstrap_args(), _parse_cli_args(), _parse_doctor_args(), _parse_restore_args(), _parse_review_args() (+4 more)
 
 ### Community 115 - "inc3_crash_cases.py"
-Cohesion: 0.10
-Nodes (42): _context(), _seed_interrupted_apply(), _interrupt_second(), test_apply_journal_crash_matrix(), test_case_107_corrupt_backup_halts_rollback_recovery_required(), test_interrupted_rollback_resume_after_crash_through_wheel(), test_matrix_detects_omitted_i33_crashpoint(), test_positive_control_apply_succeeds_without_fault_env() (+34 more)
+Cohesion: 0.16
+Nodes (27): I33Seed, _post_after_move_before_phase(), _post_after_policy_grant_ended(), _post_after_policy_turn_intent(), _post_after_publish_before_phase(), _post_before_move_original(), _post_before_publish_replacement(), _post_rollback_after_move_replacement() (+19 more)
 
 ### Community 116 - "test_remediation_c08_r6_root_itself.py"
 Cohesion: 0.15
@@ -1020,115 +1031,115 @@ Nodes (23): test_a_trusted_shared_root_below_a_linked_ancestor_remains_accepted(
 
 ### Community 117 - "test_doctor_snapshot_groups_and_durability_tier"
 Cohesion: 0.08
-Nodes (21): _checks_in(), _deny_read_access(), _forbid_network(), _grant_wide_access(), _init_root(), _leave_uncheckpointed_runtime_wal(), _local_durable_fs(), _make_dir_link() (+13 more)
+Nodes (21): _check_by(), _checks_in(), _deny_read_access(), _eacces(), _forbid_network(), _grant_wide_access(), _init_root(), _leave_uncheckpointed_runtime_wal() (+13 more)
 
 ### Community 118 - "test_t8_closure_perf_probe_r5.py"
 Cohesion: 0.07
 Nodes (21): _assert_no_ok_sample_with_foreign_span(), _Clock, _drive(), _foreign(), _full(), _Harness, _run_on(), test_r5_failed_response_never_yields_an_ok_sample_under_overlap() (+13 more)
 
 ### Community 119 - "JobLease"
-Cohesion: 0.02
-Nodes (129): 1. Architecture Summary (`SP4-1`), 2. Stage-1 Review `#308` 3-Part Fix Notes (`#1`–`#7`), 3. Stage-2 Codex Review `#316` 3-Part Fix Notes (`#1`–`#10`), 5. Stage-2 Codex Review `#325` 3-Part Fix Notes (`#1`–`#6` + Minors), Finding `#1` [Critical] — Pre-Commit Quota Reservation, W1 Slot Preservation, MCP Idempotency Safety & Retry `ProviderInvocation` Ordering, Finding `#3` [Important] — Auto-Scan W2 Eligibility After `discarded` & Starvation-Free Keyset Pagination, Finding `#4` [Important] — Fenced Terminal Window Transitions, Atomic In-Tx Marker Guard & `ProviderInvocation` Parity, Finding `#5` [Important] — Principal Ownership, Credential Revocation & Scope ACL Enforcement Across All Entrypoints (+121 more)
+Cohesion: 0.01
+Nodes (212): 1. Architecture Summary (`SP4-1`), 2. Stage-1 Review `#308` 3-Part Fix Notes (`#1`–`#7`), 3. Stage-2 Codex Review `#316` 3-Part Fix Notes (`#1`–`#10`), 5. Stage-2 Codex Review `#325` 3-Part Fix Notes (`#1`–`#6` + Minors), Finding `#1` [Critical] — Pre-Commit Quota Reservation, W1 Slot Preservation, MCP Idempotency Safety & Retry `ProviderInvocation` Ordering, Finding `#3` [Important] — Auto-Scan W2 Eligibility After `discarded` & Starvation-Free Keyset Pagination, Finding `#4` [Important] — Fenced Terminal Window Transitions, Atomic In-Tx Marker Guard & `ProviderInvocation` Parity, Finding `#5` [Important] — Principal Ownership, Credential Revocation & Scope ACL Enforcement Across All Entrypoints (+204 more)
 
 ### Community 120 - "test_remediation_i2_t4a.py"
 Cohesion: 0.15
 Nodes (24): _auth_for(), _build_r02_plan(), _clone_closed_data_root(), _ctx_for(), _desc(), _expect_err(), _expect_ok(), FakeObserver (+16 more)
 
 ### Community 121 - "test_remediation_c04_r2_cas_siblings.py"
-Cohesion: 0.20
-Nodes (15): complete_backups(), fresh_root(), held_blob_moved_behind_a_linked_shard(), hex_of(), make_directory_link(), outside_blob_behind_a_linked_shard(), outside_directory(), test_copy_blobs_refuses_a_blob_that_is_a_symlink() (+7 more)
-
-### Community 122 - "_prequeue.py"
-Cohesion: 0.08
-Nodes (20): Task 1 · Schema canonical, codec và catalog, _decode_scope(), reconstruct_queued_call(), canonical_request_payload(), _canonical(), _content(), _non_canonical_variants(), _produced() (+12 more)
-
-### Community 123 - "_m2_killed_session.py"
 Cohesion: 0.09
-Nodes (14): redact_text(), replace_literals(), build_broken_report(), ClaudeFixKillTracker, _clean(), _clean_path(), project_review_events(), _result_text() (+6 more)
+Nodes (33): _check_tamper(), _assert_hist_open_mutations_fenced(), _assert_hist_preadmission_fenced(), _read_store_ws_ledger_versions(), complete_backups(), fresh_root(), held_blob_moved_behind_a_linked_shard(), hex_of() (+25 more)
 
-### Community 124 - "SkillRestoreStageHook"
+### Community 122 - "test_t8_closure_prequeue.py"
+Cohesion: 0.27
+Nodes (7): _canonical(), _content(), _non_canonical_variants(), _produced(), test_c02_non_canonical_encoding_of_same_content_is_integrity_failure(), test_c02_positive_control_real_producer_payload_reconstructs(), test_c02_tool_or_scope_disagreeing_with_payload_is_integrity_failure()
+
+### Community 123 - "_pinned_perm_check.py"
+Cohesion: 0.08
+Nodes (11): _is_reparse_or_link(), win_physical_id_from_handle(), _pinned_file_identity(), posix_pinned_restore_file_mode(), posix_pinned_stat(), win_pinned_restore_file_acl(), win_pinned_security_descriptor(), integrity_level() (+3 more)
+
+### Community 124 - "crash_child.py"
+Cohesion: 0.13
+Nodes (18): Migrate, Task 6: Khóa ghi, bố cục data root, writer lease và harness tiến trình con, acquire_writer_and_pause(), acquire_writer_once(), _add_table(), backup_store(), _latest_backup(), main() (+10 more)
+
+### Community 125 - "2026-12-22-sp4-6-final-signoff.md"
 Cohesion: 0.07
-Nodes (25): 3.1 Giới hạn kích thước UTF-8 và cấu trúc skill (`proposed_pending_review`), 3.3 Phân loại rủi ro cao: script, file thực thi và lệnh tham chiếu gián tiếp (§8.6, ca 81 — `proposed_pending_review`), 3.4 Quy tắc nhóm skill, biến thể và gộp trùng (`proposed_pending_review` + `provisional_pending_o11`), 3.5 Quy tắc `SkillPin`, `adopt` và vòng đời dấu mất pin (§8.8, ca 84, 96, 99 — `spec_locked` + `proposed_pending_review`), 3.7 Luật phát hiện nội dung riêng của dự án (§8.7, ca 85 — `proposed_pending_review`), 3.8 Tham số Bộ chọn Local & O5 (§9, O5 — `spec_locked` + `provisional_pending_o11`), 3. Đề xuất khóa quyết định §19 (SP3-0 mục 5), I4 — DR reconciliation (`reconcile_skill_blocks`) & restore (`SkillRestoreStageHook`) missing identity, epoch, resource-quarantine, and corrupt-live-DB handling (+17 more)
-
-### Community 125 - "2026-12-10-sp4-remediation-ledger.md"
-Cohesion: 0.06
-Nodes (23): Lens table, SP4 review launch redesign: fix note, Verification, What changed, 1. Invariant, 3. Bảng 11 lens, 4. Trả lời lượt duyệt độc lập (`2b14102`), 6. Bài 100 ms trên Ubuntu (+15 more)
+Nodes (25): 1. Bản được nghiệm thu, 2. Bằng chứng, 3. F01 đến F19 trên C, 4. Lượt duyệt độc lập, 5. Những gì bằng chứng không chứng minh, 6. Quyết định của chủ dự án, CI trên cùng cây mã, O9 và M2 thật trên Windows (+17 more)
 
 ### Community 126 - "test_skill_catalog.py"
-Cohesion: 0.11
-Nodes (41): _Keygen, rebind(), _brain(), _Client, _desk(), _list_file(), _Ready, refused() (+33 more)
+Cohesion: 0.16
+Nodes (29): _desk(), _Ready, refused(), skill(), test_a_damaged_skill_is_still_listed_and_can_be_removed(), test_a_file_with_windows_line_ends_is_sent_as_it_is(), test_a_forbidden_text_is_refused(), test_a_list_of_another_shape_is_refused() (+21 more)
 
 ### Community 127 - "PermissionGuard"
-Cohesion: 0.07
-Nodes (26): PermissionGuard, guard(), secured_file(), test_ancestor_with_only_add_file_for_users_is_accepted(), test_ancestor_with_takeover_right_for_users_is_reported(), test_everyone_ace_is_reported(), test_fake_clock_advances_and_sets(), test_fake_clock_refuses_naive_datetimes() (+18 more)
+Cohesion: 0.13
+Nodes (24): PermissionGuard, guard(), secured_file(), test_ancestor_with_only_add_file_for_users_is_accepted(), test_ancestor_with_takeover_right_for_users_is_reported(), test_everyone_ace_is_reported(), test_fake_clock_advances_and_sets(), test_foreign_owned_ancestor_with_safe_looking_dacl_is_reported() (+16 more)
 
 ### Community 128 - "merger.py"
-Cohesion: 0.14
-Nodes (22): Task 2: `core` — lỗi, canonical digest, UUIDv7, crashpoint, check_clean_text(), digest_json_value(), invalid_config(), revision_conflict(), _current_part(), merge_json_slices(), remove_json_slices() (+14 more)
+Cohesion: 0.07
+Nodes (45): Task 2: `core` — lỗi, canonical digest, UUIDv7, crashpoint, check_clean_text(), digest_json_value(), invalid_config(), revision_conflict(), _argv_runs_hook(), _current_part(), _event_list() (+37 more)
 
 ### Community 129 - "storage/test_remediation_i2_os01.py"
-Cohesion: 0.10
-Nodes (21): _assert_traced_durability_pragmas(), _build_uncheckpointed_wal_root(), reset_wal_without_shm(), _find_snapshot_connection(), _install_sqlite_tracer(), tracing_connect(), _make_probe_apply(), _make_traits() (+13 more)
+Cohesion: 0.11
+Nodes (27): _default_windows_scratch_base(), _find_in_abs_dirs(), platform_traits(), system_temp_dir(), _system_temp_dir(), PlatformTraits, _assert_traced_durability_pragmas(), _build_uncheckpointed_wal_root() (+19 more)
 
 ### Community 130 - "OwnerLoop"
-Cohesion: 0.02
-Nodes (47): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding Reseal-P2 (P2): Oracle Cutoff Chung Cho Shutdown Daemon (`test_kernel_daemon.py:5223`), AsyncThunkNotifier, collect_deferred_callbacks(), DeferredCallbackFuture, dispatch_async_thunks() (+39 more)
+Cohesion: 0.08
+Nodes (15): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding Reseal-P2 (P2): Oracle Cutoff Chung Cho Shutdown Daemon (`test_kernel_daemon.py:5223`), collect_deferred_callbacks(), noop_thunk(), settle_and_submit_callbacks(), _error_reply_future() (+7 more)
 
 ### Community 131 - "test_bounded_worker.py"
-Cohesion: 0.06
-Nodes (38): WorkerFailure, _win32_terminate_and_wait_pid(), _win32_handle_creation_ticks(), _win32_handle_identity(), _win32_is_handle_in_job(), _win32_open_and_verify_handle(), _win32_process_creation_ticks(), _win32_wait_or_terminate_pid() (+30 more)
+Cohesion: 0.14
+Nodes (15): _bounded(), _bounded_failure(), spawn(), test_answer_before_reading_the_whole_request_fails_closed(), test_both_historical_workers_use_the_bounded_harness(), test_close_of_worker_ignoring_eof_is_bounded_and_kills_it(), test_close_reports_nonzero_exit_with_diagnostics(), test_hung_worker_times_out_with_diagnostics_and_is_gone() (+7 more)
 
 ### Community 132 - "test_i4_a1_a2_job_lifecycle.py"
-Cohesion: 0.02
-Nodes (125): find_active_doctor_job(), _assert_backward_jump_defers_schedule(), _assert_clean_stop(), _assert_periodic_schedule_settled(), _attach_owner_wait_spy(), _complete_direct_startup(), _count_claimed_reconciles(), _direct_runner() (+117 more)
+Cohesion: 0.03
+Nodes (71): _complete_direct_startup(), _count_claimed_reconciles(), _direct_runner(), _enqueue_jobs_on_owner(), _enqueue_offline_doctor_job(), _fault_commit_run_ack_once(), _transact(), _fault_lease_ack_once() (+63 more)
 
 ### Community 133 - "test_remediation_c04_cas_shard_boundary.py"
-Cohesion: 0.19
-Nodes (20): blob_path(), _blob_bytes_for_digest(), attempt(), fresh_root(), make_directory_link(), make_readable_by_others(), outside_directory(), put_through_a_linked_new_shard() (+12 more)
+Cohesion: 0.21
+Nodes (18): attempt(), fresh_root(), make_directory_link(), make_readable_by_others(), outside_directory(), put_through_a_linked_new_shard(), read_through_a_linked_existing_shard(), same_shard_payload() (+10 more)
 
-### Community 134 - "KernelTx"
-Cohesion: 0.02
-Nodes (95): Finding `#7` [Minor] — Multi-Segment Exposure Deduplication & `filtered handoff` Doc Scope Alignment, Stage-2 R3 Minors (`Fixed Here`), Finding `#3` `[Important]` — `tx_commit_review_candidate` Shared Terminal-Retry Fence, Result-Ref & Settlement Verification, Finding Ledger (`F01`–`F19`), Stream B · Review Admission, Provenance & Outcome Convergence (`F04`–`F10` + Step 4 `A+B`), 1. Invariant, 1. Invariant, 1. Invariant (+87 more)
+### Community 134 - "create_store_backup"
+Cohesion: 0.09
+Nodes (56): 4. Stage-1 Round-3 `#322` 3-Part Fix Note (`Finding 1`), Round-3 `#1` [Important] — Bidirectional Restore-Merge Precedence (`live=succeeded_* > staged=history_unknown`) & Intermediate Snapshot Oracles, create_store_backup(), _backup_store(), Env, add_blob(), blob_in(), delete_blob_and_manifest_entry() (+48 more)
 
 ### Community 135 - "test_t9_libproc_client_pid.py"
-Cohesion: 0.11
-Nodes (21): _client(), _fake_proc(), readlink(), _FakeLibproc, _fdinfo(), _lookup(), _lsof(), _on() (+13 more)
+Cohesion: 0.15
+Nodes (20): _client(), _fake_proc(), readlink(), _fdinfo(), _lookup(), _lsof(), _on(), _patch_libproc_cdll() (+12 more)
 
-### Community 136 - "_strip_tags_and_scan_attrs"
-Cohesion: 0.17
-Nodes (20): 1. Explicit Scope Notice (`fixture` vs `native`), Stage-2 Round-13 Imp #2 (Lens 4, 7: Linear quote-aware HTML tag header scanning & complete 14-element HTML5 void tag set), Stage-2 Round-14 Finding #1 (Lens 4, 7, 10: Recursive wrapper peeling inside HTML comments & parsed attribute values with void-tag unquoted-slash safety), Stage-2 Round-14 Finding #2 (Lens 4, 7, 8: Embedded-tag unclosed-quote guard in `_find_html_tag_end` & trailing `<>` boundary in `_ABS_POSIX_*` regexes — superseded by Stage-2 Round-15 Imp #2 & M1), Stage-2 Round-14 Finding #3 (Lens 5, 7, 10: Bounded `O(N)` HTML comment/angle-fallback scans, fast paths, & docs/mutation reconciliation), Stage-2 Round-14 Fix Notes (`@reviewer` `#161`: Findings #1–#3), Stage-2 Round-15 Imp #2 (Lens 4, 7, 8: Remove provisional cross-tag heuristic in `_find_html_tag_end` in favor of HTML5 quote matching & trailing `<>` boundaries), Stage-2 Round-16 Imp #2 (Lens 4, 7, 8: Symmetric separator enforcement across nested block, void, self-closing, closing, and HTML comment boundaries in `_strip_tags_and_scan_attrs`) (+12 more)
+### Community 136 - "_enqueue_internal"
+Cohesion: 0.13
+Nodes (12): DeferredCallbackFuture, _invoke_user_cb(), is_collecting_deferred_callbacks(), _make_future_cbs_thunk(), _run(), safe_cancel(), safe_set_exception(), safe_set_result() (+4 more)
 
 ### Community 137 - "SP4 hosted gate budget on all three platforms — fix note"
-Cohesion: 0.04
-Nodes (54): R5-F1 — P2 — Hosted measurements survive explicit source and interpreter rejection, R5-F2 — P3 — Any numeric exit code qualifies as a test-failure exit, R5-F3 — P3 — Canonical normalization discards meaningful shell syntax, Round 5 — Request changes, Verification scope, Verified closures, Approval, reseal and local 3B, Codex CI R1 response (`docs/reviews/2026-12-21-sp4-ci-codex-r1-review.md`) (+46 more)
+Cohesion: 0.05
+Nodes (44): R5-F1 — P2 — Hosted measurements survive explicit source and interpreter rejection, R5-F2 — P3 — Any numeric exit code qualifies as a test-failure exit, R5-F3 — P3 — Canonical normalization discards meaningful shell syntax, Round 5 — Request changes, Verification scope, Verified closures, Approval, reseal and local 3B, Codex CI R3 response (`docs/reviews/2026-12-21-sp4-ci-codex-r3-review.md`) (+36 more)
 
-### Community 138 - "JobService"
-Cohesion: 0.02
-Nodes (63): Bản đồ file và phụ thuộc, Phạm vi và handoff, Review Focus, SP1 đợt 2 · Daemon, MCP và kernel jobs — Implementation Plan, T0 · Spike native trước khi chốt transport và schema, Task 5 · Durable jobs và recovery, Ánh xạ §20 và điều kiện đóng, _conflict() (+55 more)
+### Community 138 - "KernelRecord"
+Cohesion: 0.05
+Nodes (40): read(), lease(), prune(), retry(), start(), _lease_meta(), _row_fence(), complete() (+32 more)
 
-### Community 139 - "CaptureBatchAck"
-Cohesion: 0.08
-Nodes (22): Capture Outbox và Ingest (`SP2-2`), _merge_acks(), CaptureBatchAck, stream_dir_key(), _enqueue_hook(), _mk_event(), _record_digest(), _same_bucket_key() (+14 more)
+### Community 139 - "test_outbox_r8_migration_and_limits.py"
+Cohesion: 0.22
+Nodes (11): _enqueue_hook(), _mk_event(), _record_digest(), _same_bucket_key(), _stream_dir(), test_r8_finding1_legacy_v1_v2_cursor_survives_gap_event_ack_and_backfills_digest(), test_r8_finding2_interrupted_migration_and_frame_reconcile_preserve_binding_count_cap(), _crash_post_bucket() (+3 more)
 
 ### Community 140 - "test_t8_review_p02_rule_gates.py"
-Cohesion: 0.09
-Nodes (25): _both_paths(), _expand_class(), _filtered(), _fixed_token_failures(), fixed_token_samples(), _key_value_cases(), key_value_names(), test_r2_added_fixed_token_shape_is_redacted() (+17 more)
+Cohesion: 0.07
+Nodes (29): _fast_scans_intact(), _gate_open(), _rule_gate(), _rule_text_digest(), _both_paths(), _expand_class(), _filtered(), _fixed_token_failures() (+21 more)
 
 ### Community 141 - "test_t8_review_w01_private_equivalence.py"
 Cohesion: 0.11
 Nodes (28): _pick(), _blank(), _corpus(), _filtered(), _marker(), _new_phase(), _old(), _old_private() (+20 more)
 
-### Community 142 - "AST"
-Cohesion: 0.05
-Nodes (52): Step 5 · Gate Topology, Superseded Attempts & Final Acceptance Receipts (`2026-12-14`), 2. Full Dual-Python Acceptance Gates & Benchmark Results (`CANDIDATE_SHA = 149250e7`), Task 1: Scaffold dự án và hàng rào kiến trúc, _always_records(), _exits_record(), _is_broad(), leaking_log_calls(), _may_carry_text() (+44 more)
+### Community 142 - "test_imports.py"
+Cohesion: 0.14
+Nodes (21): Step 5 · Gate Topology, Superseded Attempts & Final Acceptance Receipts (`2026-12-14`), 2. Full Dual-Python Acceptance Gates & Benchmark Results (`CANDIDATE_SHA = 149250e7`), Task 1: Scaffold dự án và hàng rào kiến trúc, _edges(), files_over(), find_fault_hooks(), find_package_cycles(), visit() (+13 more)
 
-### Community 143 - "test_t9_r02_socket_observation_lifetime_and_post_close_lookup_rejection"
-Cohesion: 0.04
-Nodes (25): 2. Sibling sweep, Finding SP2-V10-01 (P1): Khôi phục oracle near-deadline `100 ms` & kiểm PID thiếu/mất (`test_kernel_native_receipt_contract.py:5683`), _hold_lookup_before_reply(), _event_for(), _held_best_effort(), _held_release(), _tracked_lookup(), _wait_for_sock_lookup() (+17 more)
+### Community 143 - "test_owner_driver_non_release_error_quiesced_and_timeout_logging"
+Cohesion: 0.09
+Nodes (15): 2. Sibling sweep, _hold_lookup_before_reply(), _event_for(), _held_best_effort(), _held_release(), _tracked_lookup(), _wait_for_sock_lookup(), test_owner_driver_non_release_error_quiesced_and_timeout_logging() (+7 more)
 
 ### Community 144 - "lesson_decisions.py"
-Cohesion: 0.07
-Nodes (49): 11 lens, SP5 bước 2, duyệt vòng 1: ghi chú sửa, SP5 bước 2, duyệt bằng agy: ghi chú sửa, _decide(), approve(), SendAttemptState, _activate(), add_evidence() (+41 more)
+Cohesion: 0.08
+Nodes (45): SP5 bước 2, duyệt vòng 1: ghi chú sửa, SP5 bước 2, duyệt bằng agy: ghi chú sửa, _check_message(), _decide(), approve(), _digests(), _full(), plan() (+37 more)
 
 ### Community 145 - "test_t8_closure_privacy_r2_gates.py"
 Cohesion: 0.13
@@ -1136,235 +1147,235 @@ Nodes (27): test_p01_r2_glob_edge_near_miss_stays_with_a_blocked_twin(), test_p0
 
 ### Community 146 - "test_win32_job_object_lifecycle_and_non_win32_graceful_noop"
 Cohesion: 0.05
-Nodes (25): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding W3 & Rereview P2 (P2): Oracle Kill Tiến Trình, Job Object & Process Group (`test_gate_receipt.py`), _clean_env(), _kill_tree(), _ProcessCleanupError, run() (+17 more)
+Nodes (23): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding W3 & Rereview P2 (P2): Oracle Kill Tiến Trình, Job Object & Process Group (`test_gate_receipt.py`), _clean_env(), _kill_tree(), _ProcessCleanupError, run() (+15 more)
 
 ### Community 147 - "test_t9_checkout_spelling.py"
 Cohesion: 0.06
 Nodes (32): CX1 disposition, CX2-1 — P2 — An unreadable current digest is treated as proven corruption, CX2-2 — P2 — A failed sweep permits a later sweep to delete a live same-process writer's temp, CX2-3 — P2 — The configured size limit does not bound reads from existing files, CX2-4 — P2 — Removing a mixed-purpose stage test also removed live receipt-verification coverage, CX2-5 — P3 — The sweep test assumes PID 1 is dead, CX2-6 — P3 — Unknown process state can authorize temp deletion, Findings (+24 more)
 
 ### Community 150 - "test_capture_drain.py"
-Cohesion: 0.05
-Nodes (31): CaptureDrainer, harness_of_profile(), _bad_hook(), Client, client(), _count_posts(), _snapshot(), test_a_brain_that_does_not_answer_holds_the_closing_harness_for_a_moment_only() (+23 more)
-
-### Community 151 - "test_stage2_round6_event_refs_digest_tokens_strenum_and_clone"
 Cohesion: 0.08
-Nodes (17): 5. Verification & Mutation Receipts (After Final Edit), test_stage2_live_sibling_tokens_quota_fallback_policy_and_digest_atomicity(), get_repo_policy(), has_read_acl(), __init__(), test_stage2_round8_post_run_snapshot_tombstone_and_early_window_digest(), factory_a(), factory_fail_clean() (+9 more)
+Nodes (24): CaptureDrainer, probe_capture_queues_readonly(), _bad_hook(), Client, _count_posts(), test_a_brain_that_does_not_answer_holds_the_closing_harness_for_a_moment_only(), test_a_brain_that_is_busy_is_not_asked_event_by_event(), _busy() (+16 more)
+
+### Community 151 - "harness/_common.py"
+Cohesion: 0.14
+Nodes (13): 11-Lens Self-Audit, _codex_rule_file_digests(), compute_checkout_config_digest(), _json_loads_mapping(), _digest_field(), extract_recipient_profile(), _has_unsafe_segment(), _is_link_or_reparse() (+5 more)
 
 ### Community 153 - "inc2_child.py"
-Cohesion: 0.04
-Nodes (20): test_t9_r05_win32_descendant_snapshot_pin_rejects_recycled_child_occupant(), test_t9_r05_win32_unpinned_ticks_never_terminates_or_waits_reopened_pid(), test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_unknown(), _wrapped_prep(), __getattr__(), _stop_tree(), _current_win32_creation_ticks(), inc2_child_env() (+12 more)
+Cohesion: 0.03
+Nodes (35): test_t9_r05_win32_descendant_snapshot_pin_rejects_recycled_child_occupant(), test_t9_r05_win32_job_pids_cap_break_on_large_assigned_count(), test_t9_r05_win32_spawn_in_job_fail_closed_and_suspended_termination(), test_t9_r05_win32_unpinned_ticks_never_terminates_or_waits_reopened_pid(), test_t9_r05_win32_wait_or_terminate_checks_ticks_and_access_denied(), test_win32_descendant_pids_exited_root_open_handle_and_recycled_ppid_rejection(), test_i2_to_sp2_daemon_upgrade_replays_read_acks_and_marks_store4_attempts_unknown(), _wrapped_prep() (+27 more)
 
 ### Community 154 - "ReviewProfileChecker"
-Cohesion: 0.06
-Nodes (16): 1. Bằng chứng trên `5f372f2e` (khoảng 18:30, giờ Việt Nam), 2. Mã trên `5f372f2e` (khoảng 18:35), 3. Bản sửa `f68511f` (khoảng 18:43), 4. Bản sửa `0f90f9d` (khoảng 19:00), 5. Hồ sơ ký trên `dff0b8cd` (khoảng 20:05), SP4 · Biên bản các lượt duyệt độc lập cuối (2026-12-22), Thiết kế, CheckedReviewProfile (+8 more)
+Cohesion: 0.10
+Nodes (8): Thiết kế, CheckedReviewProfile, ReviewProfileChecker, _Checks, test_a_check_from_before_a_restore_or_stop_is_never_used(), test_a_check_that_seems_to_last_hours_does_not_switch_reviews_off(), test_a_failed_check_gives_no_profile_and_does_not_block_the_next(), test_a_finished_check_is_used_once_and_an_expensive_one_is_not_repeated_at_once()
 
 ### Community 155 - "Path"
-Cohesion: 0.08
-Nodes (14): test_f3_hard_kill_after_first_byte_never_leaves_partial_final_name_and_retry_completes(), artifact_rel(), assert_clean_completed_init(), assert_kill_retry_outcome(), assert_only_published_init_files(), assert_real_subprocess_kill_recovers(), crash_init_after_first_byte(), CrashProbePublisher (+6 more)
+Cohesion: 0.10
+Nodes (5): CrashProbePublisher, FaultyPublisher, _Passthrough, ProcessKilledError, prop_id()
 
 ### Community 157 - "select_staging_dir"
 Cohesion: 0.02
-Nodes (53): _ensure_trusted_dir(), _nearest_existing(), OsPhysicalFs, _require_anchor_volume_id(), select_apply_staging_dir(), assert_same_volume(), check_trusted_dir_vol(), pin_verified_parent_dir() (+45 more)
+Nodes (42): select_staging_dir(), Ctx, _make_dir_link(), _reconcile(), _sign(), test_r01_parent_swap_after_turn_intent_and_rollback_planning_and_staged_link_order(), test_r02_rollback_turn_recovery_binds_signed_approval_and_skips_ended_grant_staging(), test_r03_applied_and_interrupted_rollback_recover_post_publish_before_phase_save() (+34 more)
 
 ### Community 158 - "blob_path"
 Cohesion: 0.08
-Nodes (30): retry_backoff(), _break_payload(), _doctor_payload(), _durable(), _failing_blob_open(), _lease_and_resolve(), _row(), _seed() (+22 more)
+Nodes (30): JobState, retry_backoff(), _break_payload(), _doctor_payload(), _durable(), _failing_blob_open(), _lease_and_resolve(), _row() (+22 more)
 
-### Community 159 - "reconcile_and_classify_journals"
-Cohesion: 0.06
-Nodes (20): Stage-1 M2 (Lens 10: Q25 positive twin), _project_missing_turns(), reconcile_and_classify_journals(), _check_q25(), _record_failed_journal(), RecoveryReport, continue_apply_journal_impl(), _invalid() (+12 more)
+### Community 159 - "core/proposals.py"
+Cohesion: 0.13
+Nodes (12): Stage-1 M2 (Lens 10: Q25 positive twin), assert_not_skill_or_internal_target(), _collapse_path_tokens(), _contains_segment_subsequence(), normalize_proposal_rel_path(), _unsafe(), validate_journal_id(), _validate_path_segment() (+4 more)
 
-### Community 160 - "collections_abc"
+### Community 160 - "sqlite3"
 Cohesion: 0.02
-Nodes (76): _sk_flags(), AdapterBootstrapPlanner, codex_layer2_rules_text(), _b64(), BootstrapProposalHandler, DoctorOperatorHandler, DoctorOperatorTicket, PendingDoctorFixCall (+68 more)
+Nodes (129): Backup, 1. Ma trận Restore đa kho & Epoch (`SP3-2`, ca §20 số 83, 84, 96), 1.3 Kiểm kê điểm nối (seam) trên SP2-5 (`6cba78a`) và hai mở rộng cần cho SP3, Finding `#6` [Important] — Store `v13 -> v14` Migration `born_restore_epoch` Preserved from `restore_epoch.json`, Bảng đối chiếu 11 Lens (gồm cả bề mặt mới thêm của bản sửa), Fix notes theo chuẩn `review-lens` cho toàn bộ 12 phát hiện, Review và xử lý kế hoạch SP1 đợt 3 (`I3-R1`..`I3-R12`) · 18/11/2026, R3-01 · P1 · Chặn phục vụ skill sau disaster recovery khi thiếu `policy.db` sống (+121 more)
 
-### Community 161 - "_install_loopback_server_hooks"
-Cohesion: 0.09
-Nodes (26): test_t9_r04_unverified_token_never_leaks_prefix_into_owner_events(), test_t9_r07_collector_submit_and_finalizer_start_failures_preserve_worker_and_cleanup(), _install_loopback_server_hooks(), _flush(), _lookup_state_for_socks(), _make_graceful_close_tap(), _tap_graceful_close(), _make_sock_close_tap() (+18 more)
+### Community 161 - "Home"
+Cohesion: 0.19
+Nodes (18): Home, test_a_connected_checkout_keeps_its_remote(), test_a_harness_may_start_in_a_folder_its_sandbox_made(), test_a_malformed_remote_is_an_input_error(), test_a_profile_that_no_longer_works_is_reported_and_not_replaced(), test_a_remote_is_not_added_to_a_connected_checkout(), test_an_init_file_of_another_store_is_refused(), test_an_interrupted_run_is_repeated_and_leaves_a_working_profile() (+10 more)
 
-### Community 162 - "_handoff_schema.py"
-Cohesion: 0.06
-Nodes (35): 11-Lens Table (Whole SP2-4 Change), Defect Classes Caught & Fixed During Integration and Audit, Evidence Receipts (Outside Repo Tree), Finding C — Fail-Closed Store v8 Upgrade Guard (`apply_handoff_store_v8`), Request for Independent Reviewer, SP2-4 Pre-Review Note (11-Lens Self-Audit), 1. Invariant, 2. Sibling Sweep (+27 more)
+### Community 162 - "_continuity_schema.py"
+Cohesion: 0.30
+Nodes (9): 2. Sibling Sweep, apply_continuity_store_v7(), _create_continuity_tables(), _create_link_table(), _create_sweep_table(), _definitions(), _drop_legacy_copies(), _known_definitions() (+1 more)
 
 ### Community 163 - "test_lesson_store.py"
 Cohesion: 0.10
 Nodes (33): _lesson_blobs(), _rig(), _steps(), test_a_lesson_keeps_the_names_it_is_about(), test_a_lesson_that_differs_is_kept_apart(), test_a_merge_based_on_an_old_reading_is_refused(), test_a_merge_cannot_change_the_lesson_itself(), test_a_row_filed_under_another_duplicate_key_is_an_integrity_failure() (+25 more)
 
-### Community 164 - "test_t8_closure_wire.py"
-Cohesion: 0.22
-Nodes (15): _accepted(), _at_size(), _body_len(), _command(), _nested(), _refused(), test_c03_array_length_boundary(), test_c03_body_exactly_at_size_cap_is_accepted() (+7 more)
+### Community 164 - "_ScandirStatEntryProxy"
+Cohesion: 0.10
+Nodes (4): _still_there(), _ScandirIterProxy, _ScandirStatEntryProxy, _symlink_mode_stat()
 
 ### Community 166 - "_posix_dev_ino_sim"
 Cohesion: 0.05
-Nodes (39): _clone_stat_with_dev_ino(), _is_within_exact_components(), _posix_dev_ino_sim(), _alloc_fd(), close(), __init__(), _lex_norm(), _sim_close() (+31 more)
+Nodes (41): _clone_stat_with_dev_ino(), _is_linked_directory(), _is_within_exact_components(), _posix_dev_ino_sim(), _alloc_fd(), close(), __init__(), _lex_norm() (+33 more)
 
-### Community 167 - "ObjectRef"
-Cohesion: 0.13
-Nodes (37): 2. Outbound Canonical Projection, Window Digest Contract & Internal-Only Metadata, 6. Overall 11-Lens Check (`skills/review-lens/SKILL.md`), Minor M1 (`Lens 11` — Fallback `source_window_digest` consistency), Minor M2 (`Lens 4` — Default `fallback_pool` in `recheck_before_send` / `execute_prepared_review`), Round-10 M1 (`Minor` — Lens 4 & 7: Validate `require_event_refs` Before `dict.fromkeys` in `dedup_event_refs`), Round-3 F2 (`Important` — Lens 6 & 8: Server Schema Allowlist for `summary_kind`), Round-3 F6 (`Important` — Lens 4 & 5: Re-Verify Live `manual_submission_enabled` at Fallback Emission), Round-3 F7 (`Important` — Lens 6: Verify Both `owner_id` AND `repo_id` on `RepoPolicy`) (+29 more)
+### Community 167 - "test_failures_leave_a_record.py"
+Cohesion: 0.14
+Nodes (13): _always_records(), _exits_record(), _is_broad(), leaking_log_calls(), _may_carry_text(), _name(), _records(), silent_sites() (+5 more)
 
 ### Community 168 - "test_i2_close_01_canonical_compat.py"
-Cohesion: 0.15
-Nodes (19): _assert_backup_rejected(), _assert_manifest_raw_u007f(), _Choice, _DictSub, _FloatSub, _ListSub, _pre_r41_json(), _rewrite_manifest_pre_r41() (+11 more)
+Cohesion: 0.08
+Nodes (28): _MisleadingText, _reference(), test_depth_boundary_and_string_literals(), test_long_input_after_the_last_bracket_is_linear(), test_matches_the_reference_on_random_text(), test_overridden_count_cannot_hide_the_depth(), test_scan_makes_no_call_per_string_or_escape(), test_strict_json_refuses_deep_text_with_an_overridden_count() (+20 more)
 
 ### Community 169 - "FakeClock"
-Cohesion: 0.03
-Nodes (162): Stage-2 `#8`–`#10` [Minor] — Bounded Keyset Auto-Scan (`>64` SQL Candidates), Wire Parity Diagnostics & SP4-3 O9 Daemon Note, 3. Lens Table (Audited on Both Repaired and Newly Added Surface), I11 — `prepare_task` Delivery Exceeding `context_budget_tokens` via Over-Budget Continuity L0, 4. Important #3 (I7) — Authentic Historical `c20c37a` Legacy Provenance Oracle, 6. Important (I7) — Previously Verified `c20c37a` Legacy Provenance Oracle, Quy trình kiểm và commit mỗi task, run_fixture_rehearsal(), _write_bootstrap() (+154 more)
+Cohesion: 0.02
+Nodes (194): 4. Important #3 (I7) — Authentic Historical `c20c37a` Legacy Provenance Oracle, 6. Important (I7) — Previously Verified `c20c37a` Legacy Provenance Oracle, SystemMonotonicClock, os_adapters(), build_default_handoff_domain(), compute_skill_closure_digest(), compute_session_ref(), CaptureEventRecord (+186 more)
 
 ### Community 170 - "2. Findings"
-Cohesion: 0.13
-Nodes (14): 1. Previous findings, 2. Findings, 3. Targeted checks without additional findings, 4. Hard-stop disposition, Independent review — REQUEST CHANGES, Prepared versus reloaded candidates, R4-01 — P2 — CONFIRMED — M2 can launch with settings different from the verified configuration, R4-02 — P1 — PLAUSIBLE — Native task settings can still acquire unverified provider configuration (+6 more)
-
-### Community 171 - "_kernel_workspace.py"
 Cohesion: 0.11
-Nodes (11): field_path_descriptor(), _invalid(), RepoFlags, _require_bool(), require_canonical_timestamp(), _require_field_path(), _require_lineage_set(), SafePayload (+3 more)
+Nodes (15): 1. Previous findings, 2. Findings, 3. Targeted checks without additional findings, 4. Hard-stop disposition, Independent review — REQUEST CHANGES, Prepared versus reloaded candidates, R4-01 — P2 — CONFIRMED — M2 can launch with settings different from the verified configuration, R4-02 — P1 — PLAUSIBLE — Native task settings can still acquire unverified provider configuration (+7 more)
+
+### Community 171 - "worker_rules.py"
+Cohesion: 0.14
+Nodes (11): execute_continuity_refresh_payload(), _extract_command_text(), _extract_edited_file_paths(), extract_observed_summary(), _invalid(), _parse_iso_utc(), _require_aware_utc(), should_schedule_refresh() (+3 more)
 
 ### Community 172 - "BoundedJsonWorker"
-Cohesion: 0.11
-Nodes (4): BoundedJsonWorker, _terminate(), _Probe, _spawn()
+Cohesion: 0.10
+Nodes (5): BoundedJsonWorker, _terminate(), _Probe, _process_gone(), _spawn()
 
 ### Community 173 - "test_ledger.py"
 Cohesion: 0.07
-Nodes (53): counter(), CounterProjection, StaticPolicy, append_n(), callers_of(), refers(), visit(), capture() (+45 more)
+Nodes (47): counter(), CounterProjection, append_n(), callers_of(), refers(), visit(), capture(), counter_in() (+39 more)
 
 ### Community 174 - "test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals"
-Cohesion: 0.14
-Nodes (15): _b64u(), _challenge_from(), _count_immediate_writes(), _message_from_challenge(), _Passkey, _passkey_approval(), _s(), _ssh_approval() (+7 more)
+Cohesion: 0.17
+Nodes (14): _armor(), _challenge_from(), _count_immediate_writes(), _message_from_challenge(), _passkey_approval(), _s(), _ssh_approval(), _ssh_keygen() (+6 more)
 
 ### Community 175 - "test_t9_client_sighting.py"
-Cohesion: 0.08
-Nodes (40): _closure_fn(), _conn_state(), hooks(), _make_fake_iphlpapi(), _make_fake_proc(), _next_tick(), _patch_libproc_cdll(), _safe_identity_hooks() (+32 more)
+Cohesion: 0.16
+Nodes (17): _closure_fn(), _conn_state(), hooks(), _patch_libproc_cdll(), _ScanLibproc, test_equal_monotonic_tick_closing_before_sighting_is_rejected(), test_equal_monotonic_tick_sighting_before_closing_stays_bound(), test_equal_monotonic_tick_sighting_before_conn_started_is_rejected() (+9 more)
 
 ### Community 176 - "client_entry.py"
-Cohesion: 0.08
-Nodes (29): SelectedWorkspace, WorkspaceProfile, call_schema(), _either(), _in_place(), _names(), _object(), _refs() (+21 more)
+Cohesion: 0.12
+Nodes (22): Task 7 · CLI và MCP stdio shim, select_workspace(), SelectedWorkspace, _check_shim_selector_match(), _clone_json(), normalize_shim_args(), _make_secure_dir(), _sample_profile() (+14 more)
 
 ### Community 177 - "KernelBridge"
 Cohesion: 0.04
-Nodes (72): _dispatch(), SubmittedKernelRequest, _encoded_error(), KernelBridge, _arbiter_test_config(), clock(), _count_rows(), DedicatedOwnerHarness (+64 more)
+Nodes (63): _dispatch(), _encoded_error(), KernelBridge, _arbiter_test_config(), _count_rows(), DedicatedOwnerHarness, _desc(), _expect_err() (+55 more)
 
-### Community 178 - "capture_events.py"
-Cohesion: 0.15
-Nodes (13): is_legacy_fallback_gap(), StagedCaptureEvent, _add_missing_interval(), _chunk_ints(), _DaemonGapSpan, _event_identity(), _gap_identity(), _gap_replay_is_dedup() (+5 more)
+### Community 178 - "OutboxReplayPort"
+Cohesion: 0.13
+Nodes (11): 1. Điểm vào, 3. Phạm vi và giới hạn, 4. Bằng chứng, Bàn giao I4 → SP2-5 · Năm mặt kiểm M1, OutboxReplayPort, OutboxReplayResult, _StubOutboxReplay, _StubOutboxReplay (+3 more)
 
 ### Community 179 - "_o9_config_store.py"
 Cohesion: 0.11
 Nodes (24): CX4 closure assessment, CX5-1 — P3 — Direct ensure does not register the digest it returns, CX2-1 (P2) — unreadable kept digest treated as corrupt, CX4-1 (P3) — direct `verify` and `sweep` bypassed the store lock and the keep set, CX6-1 (P3) — Windows directory aliases bypassed the keep set and latch, What changed, Review Focus, Task 2: Wire the store into materialization and the daemon factory (+16 more)
 
 ### Community 181 - "test_native_probe_rejects_affirmative_partial_and_malformed_jsonl"
-Cohesion: 0.07
-Nodes (20): F1: faked runs asked the host OS about invented process identities, F2: Win32-only oracles ran on every OS, F3: swap oracles let POSIX reuse the freed inode, Scope, SP4 cross-OS test fixes after the first hosted CI run of the closure candidate — fix note, Verification, test_native_probe_init_tools_codex_pos_stream_and_fixture_guards(), _run_claude_lines() (+12 more)
+Cohesion: 0.13
+Nodes (12): _run_claude_lines(), _run_claude_case(), fake_spawn(), _run_codex_case(), test_native_probe_rejects_affirmative_partial_and_malformed_jsonl(), _assert_positive_leak_fails(), _decoy(), _leaking_workspace() (+4 more)
 
 ### Community 182 - "test_expired_and_queued_past_deadline_operator_requests_do_not_mutate_policy"
-Cohesion: 0.14
-Nodes (25): _arm_run_owner_spy(), _count_nonces(), _enroll_body(), _envelope(), _error_code(), _hold_owner(), _init_fixture(), _post_behind_blocked_owner() (+17 more)
+Cohesion: 0.19
+Nodes (21): _arm_run_owner_spy(), _count_nonces(), _enroll_body(), _envelope(), _error_code(), _hold_owner(), _init_fixture(), _post_behind_blocked_owner() (+13 more)
 
 ### Community 183 - "test_lesson_evidence.py"
-Cohesion: 0.12
-Nodes (27): Host, _page(), _seen(), _submitted(), test_a_failure_just_before_the_task_is_not_part_of_it(), test_a_fix_inside_two_overlapping_stretches_is_shown_once(), test_a_fix_read_twice_is_shown_once_from_the_stretch_that_read_all_of_it(), test_a_lesson_without_captured_work_shows_none() (+19 more)
+Cohesion: 0.11
+Nodes (29): _family(), open_review_session(), Host, _page(), _seen(), _submitted(), test_a_failure_just_before_the_task_is_not_part_of_it(), test_a_fix_inside_two_overlapping_stretches_is_shown_once() (+21 more)
 
-### Community 185 - "1. Summary & Changes Implemented"
-Cohesion: 0.03
-Nodes (128): 1. Summary & Changes Implemented, Owned Files Verified on Code Commit `5557dbc` (`I2-OS-01` & Combined-Pytest Refresh), S2-10 M1 (`#162` Minor: Preserving `profile_binding_mismatch` and Normalized `recipient_env_mismatch` Across Spawn-Pin Verification), S2-11 Bounded JSON Parsing (`#172` Minor: Catching `ValueError` Across External/Child `json.loads`), S2-11 C1-a (`#172` Important: Removing Public Unvalidated Seal Creation from `_profile_seal.py`), S2-11 C1-b (`#172` Critical: Probe/Runner `isolated_home_env` & `CODEX_HOME` Isolation Parity), S2-11 M2 (`#172` Minor: Splitting Mutant `74` into Independent `_MAX_BUDGET_TOKEN_DIGITS` (`74a`) & `MAX_BUDGET_TOKENS` (`74b`)), S2-12 C1-a (`#181` Important: Seal-Boundary Verification of `command_argv`, Byte/Pin Parity, & `CODEX_HOME/auth.json`) (+120 more)
+### Community 185 - "_receipt_verify.py"
+Cohesion: 0.02
+Nodes (117): S2-12 C1-a (`#181` Important: Seal-Boundary Verification of `command_argv`, Byte/Pin Parity, & `CODEX_HOME/auth.json`), S2-7 M2 (`#121` Minor: `OSError` Handling on Receipt Placeholder `.resolve(strict=True)`), Stage-2 `#8`–`#10` [Minor] — Bounded Keyset Auto-Scan (`>64` SQL Candidates), Wire Parity Diagnostics & SP4-3 O9 Daemon Note, 7. Stage-2 `#377` 3-Part Fix Notes (`7038926`), Finding `#1` `[Important]` — `OBSERVED_HANDOFF_ITEM` Content Bound Strictly to Backing Event, Finding `#2` `[Important]` (+ Minor `#2`) — Authorize O9 Receipt Before Host Probe & Skip Host Probe on `prepare_task`, Finding `#5` `[Important]` (+ Minor `#1`) — Reject Deeply Nested JSON (`RecursionError`) & Duplicate Keys in `parse_review_output_v1`, Baseline Evidence (Pre-Remediation Historical Reference Only) (+109 more)
 
 ### Community 186 - "Path"
-Cohesion: 0.12
-Nodes (5): _BasePublisher, _move_file_ex(), _onedrive_reasons(), _rename_noreplace(), _winerror()
+Cohesion: 0.16
+Nodes (4): _BasePublisher, _onedrive_reasons(), _rename_noreplace(), DurabilityReport
 
-### Community 187 - "CaptureProducerBinding"
+### Community 187 - "open_session"
+Cohesion: 0.20
+Nodes (14): _assert_alive_then_end(), open_session(), _pid_of(), test_inc2_child_close_is_bounded_when_descendant_holds_stdout(), test_mcp_session_close_is_bounded_when_untracked_descendant_holds_stderr(), test_mcp_session_finish_fails_when_descendant_holds_stderr(), test_mcp_session_keeps_split_chunks_one_frame(), test_mcp_session_large_frame_after_large_diagnostics_gets_response() (+6 more)
+
+### Community 188 - "test_consecutive_restores_bump_epoch_migrate_preserves_it_and_policy_change_fences_it"
 Cohesion: 0.14
-Nodes (14): CaptureProducerBinding, test_capture_events_codec_and_capability_binding_unit_contract(), _auth_for(), _health_call(), _health_ctx(), _make_bridge_env(), _publish_mixed_view(), test_f1a_cleared_auth_view_still_rejects_non_mcp_and_allows_mcp() (+6 more)
-
-### Community 188 - "test_call_hints.py"
-Cohesion: 0.08
-Nodes (23): _Checker, describe_refused_call(), _dict(), _dicts(), _is_type(), _names(), _required_in(), _shown() (+15 more)
+Nodes (11): _open_v5(), _tamper_restore_epoch(), test_case_101_pre_swap_crash_keeps_live_evidence_and_invokes_restore_stage_hook(), test_case_101_restore_orders_and_policy_only_block_expired_on_first_read(), test_consecutive_restores_bump_epoch_migrate_preserves_it_and_policy_change_fences_it(), test_shared_blob_per_holder_expiry_and_small_evidence_expiry_before_gc(), test_store_restore_records_every_release_so_losing_the_tombstone_changes_nothing(), test_store_v5_create_and_lt5_upgrade_seed_zero_and_preserve_data_root_layout() (+3 more)
 
 ### Community 189 - "inc2_installed_env"
-Cohesion: 0.13
-Nodes (16): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding V1 (P1): Cache Wheel Session-Scoped & Khóa Nội Dung, Global Constraints, Kỹ thuật được phép (chọn theo từng file), _cli(), _wheel_restore() (+8 more)
+Cohesion: 0.08
+Nodes (27): GREEN Verification Gates (Code Commit `600c5ce1225598db129bfbf3b4878dadb203f06c`), 5. Dual-Python & Static Gate Verification Matrix (`cdb3b6c`), 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding V1 (P1): Cache Wheel Session-Scoped & Khóa Nội Dung, Global Constraints, Kỹ thuật được phép (chọn theo từng file) (+19 more)
 
 ### Community 190 - "3. Đề xuất quyết định §19 (trạng thái: `proposed`)"
 Cohesion: 0.09
 Nodes (19): 1. Baseline đã ghim và môi trường đo, 2. Ma trận hồ sơ host O9 và NativeHostReceipt *(bản chụp lịch sử 2026-12-05 — xem receipt hiện hành tại [2026-12-06 §4](2026-12-06-sp4-0-o9-cleanup-hardening.md#4-per-profile-o9-verdicts-win32-observer-sp4-o9-local-observer-v1))*, 3. Đề xuất quyết định §19 (trạng thái: `proposed`), 4. Phạm vi sẵn sàng, điểm chờ SP3 và thiếu hụt bằng chứng, 5. Locked Owner Decisions (`2026-12-07` — Superseded `proposed` §19 Status), Bằng chứng còn thiếu (Backlog sau SP4-0), SP4-0 · Hồ sơ host O9, NativeHostReceipt và Đề xuất Quyết định §19, Điểm chờ SP3 trước khi mở SP4-1 (+11 more)
 
 ### Community 191 - "test_outbox_durability_and_limits.py"
-Cohesion: 0.08
-Nodes (30): _clean_env(), _mk_event(), _mk_gap(), test_ack_is_durable_and_unknown_sequences_are_safe(), test_enqueue_and_read_pending_are_detached_from_caller_mutation(), test_enqueue_rejects_non_record_objects(), test_enqueue_survives_immediate_os_exit_after_commit(), test_outbox_100mb_default_smaller_cap_enospc_and_space_reclaim() (+22 more)
+Cohesion: 0.07
+Nodes (32): _clean_env(), _mk_event(), _mk_gap(), test_ack_is_durable_and_unknown_sequences_are_safe(), test_enqueue_and_read_pending_are_detached_from_caller_mutation(), test_enqueue_rejects_non_record_objects(), test_enqueue_survives_immediate_os_exit_after_commit(), test_outbox_100mb_default_smaller_cap_enospc_and_space_reclaim() (+24 more)
 
 ### Community 192 - "_process_tree.py"
 Cohesion: 0.03
-Nodes (94): R1 F1 (Containment-Required Pass Criterion & Pre-Assignment Suspended Launch), R2 F2 (Pre-`Popen` Non-`win32` Refusal & Platform-Scoped Tests), Round 2 (`#17`: R2 F2), S2-11 Bounded I/O (`#172` Important: Non-Blocking Bounded Pipe Close & Pre-Thread Deadline Start), S2-12 Bounded I/O (`#181` Important: Post-Cutoff `TimeoutExpired` Enforcement & Safe Close-Thread Startup), S2-13 F5 (`#202` Important `Bounded I/O`: Strict `deadline` Cutoff Priority Across Overflow, Decode & Custom `communicate`), S2-13 M9 (`#202` Minor `M2`: Single-Fault Parity on `M1` & Full 186-Mutant Ledger Reconciliation), S2-1 F1 (Python 3.11 >64 KiB Stdin Pipe Deadlock via Handle-Pinned Temp File) (+86 more)
+Nodes (94): R1 F1 (Containment-Required Pass Criterion & Pre-Assignment Suspended Launch), S2-11 Bounded I/O (`#172` Important: Non-Blocking Bounded Pipe Close & Pre-Thread Deadline Start), S2-12 Bounded I/O (`#181` Important: Post-Cutoff `TimeoutExpired` Enforcement & Safe Close-Thread Startup), S2-13 F5 (`#202` Important `Bounded I/O`: Strict `deadline` Cutoff Priority Across Overflow, Decode & Custom `communicate`), S2-1 F1 (Python 3.11 >64 KiB Stdin Pipe Deadlock via Handle-Pinned Temp File), S2-1 F2 (PID-Reuse Protection via `IsProcessInJob`, `_win32_inherited_parent_pid`, & `TerminateJobObject`-Only Termination), S2-1 F6 (Pre-Job Suspended Orphan Cleanup on Capture/Assign Faults), S2-1 M3 (`OSError` Test Grandchild Synchronization & Teardown Tracking) (+86 more)
+
+### Community 193 - "ensure_template_base"
+Cohesion: 0.10
+Nodes (13): _ensure_runtime_template_base(), ensure_template_base(), _is_fresh_root(), _seed_template(), _SeedTemplate, _ssh_enrollment(), _i44_template(), _I44Template (+5 more)
 
 ### Community 194 - "inc2_native_owner.py"
-Cohesion: 0.06
-Nodes (38): holder(), test_lsof_output_with_one_holder_on_two_fds_names_it(), test_lsof_output_with_two_holders_is_ambiguous(), test_proc_net_tcp_ip_matching_and_stripped_env_hygiene(), _bad_lookup(), _before(), _child_bootstrap(), _find_pid_by_socket_inode() (+30 more)
+Cohesion: 0.02
+Nodes (113): _mock_lookup(), test_t9_r07_collector_submit_and_finalizer_start_failures_preserve_worker_and_cleanup(), test_t9_r07_slow_collector_off_deadline_and_concurrent_calls(), _call(), _mock_lookup(), test_utc_now_z_aligned_with_process_creation_clock_and_sub_millisecond_progression(), _utc_now_z(), _holders_on_third() (+105 more)
 
-### Community 195 - "test_r6_doctor_snapshot_is_not_starved_by_periodic_maintenance"
-Cohesion: 0.13
-Nodes (11): _aged_orphan(), _Maintenance, _expire(), _gc(), _note(), _retry_records(), _SnapshotHold, _gated() (+3 more)
-
-### Community 196 - "MonkeyPatch"
-Cohesion: 0.17
-Nodes (14): directory_fd_from_a_file(), fail_full_fsync(), full_fsync(), FakeFcntl, file_fd(), spy_fsync(), test_darwin_full_fsync_failure_still_fails(), test_darwin_full_fsync_falls_back_to_fsync_where_unsupported() (+6 more)
+### Community 196 - "spy_fsync"
+Cohesion: 0.26
+Nodes (8): FakeFcntl, file_fd(), spy_fsync(), fsync(), test_darwin_full_fsync_failure_still_fails(), test_darwin_full_fsync_falls_back_to_fsync_where_unsupported(), test_darwin_full_fsync_uses_f_fullfsync(), test_full_fsync_elsewhere_is_fsync()
 
 ### Community 197 - "test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths"
-Cohesion: 0.08
-Nodes (9): _init_restore_env(), _make_dir_link(), _post_tls(), _ssh_sig_b64(), _ssh_signer(), test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths(), __init__(), object_problems() (+1 more)
+Cohesion: 0.11
+Nodes (5): _make_dir_link(), test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths(), __init__(), object_problems(), __init__()
 
 ### Community 198 - "acquire_writer"
 Cohesion: 0.04
-Nodes (80): Cách đọc bảng, Writer lock, Quyết định chốt trong plan này, DurabilityReport, prepare_data_root(), secure_subdirectories(), acquire_writer(), LockState (+72 more)
+Nodes (80): Cách đọc bảng, Ledger, Writer lock, Round 7 (Codex: `docs/reviews/2026-12-19-sp4-swarm9-codex-r7-review.md`, 1 finding), SW9-R7-1 (P3): refused-clone test did not prove lease release or root removal, check_handlers(), with_defaults(), EntryKind (+72 more)
 
-### Community 199 - "stat"
-Cohesion: 0.01
-Nodes (210): 1. Điểm vào, 2. Năm mặt kiểm, 3. Phạm vi và giới hạn, 4. Bằng chứng, Bàn giao I4 → SP2-5 · Năm mặt kiểm M1, _check_chain_no_links(), _is_link_stat(), _read_existing() (+202 more)
+### Community 199 - "_doctor_reader.py"
+Cohesion: 0.04
+Nodes (39): KernelPrivacyScanner, _free_text(), _is_failure(), _is_locations(), unproven_log_text(), CaptureDoctorProbePort, DoctorAccountingLock, DoctorBootstrapDrift (+31 more)
 
 ### Community 200 - ".on_stage_store"
-Cohesion: 0.13
-Nodes (13): 4. Stage-1 Round-3 `#322` 3-Part Fix Note (`Finding 1`), Round-3 `#1` [Important] — Bidirectional Restore-Merge Precedence (`live=succeeded_* > staged=history_unknown`) & Intermediate Snapshot Oracles, Stage-2 `#2` [Important] — Store Restore Live-Task Verification (§8.10:905) & `succeeded_*` > `history_unknown` Precedence (§8.10:903), Stage-2 R2 `#2` [Important] — Authoritative Nullable `tasks` Binding Verification on Store Restore, 3.1 `brain.db` `v14` (`STORE_V14_MIGRATION`) & Restore, 3.2 `policy.db` `v11` (`POLICY_V11_MIGRATION`) & Restore, 3. Exact SP3 / SP4 Interfaces & Schema Surface, _cancel_pending_jobs_for_marked_tasks() (+5 more)
+Cohesion: 0.19
+Nodes (9): Stage-2 `#2` [Important] — Store Restore Live-Task Verification (§8.10:905) & `succeeded_*` > `history_unknown` Precedence (§8.10:903), Stage-2 R2 `#2` [Important] — Authoritative Nullable `tasks` Binding Verification on Store Restore, Stage-2 R3 `#2` [Important] — Fail Closed on Equal Unresolved/Ambiguous Null Bindings During Store Restore, _cancel_pending_jobs_for_marked_tasks(), _collect_slot_window_task_meta(), _collect_task_bindings(), _is_resolved_binding(), _merge_marker_row() (+1 more)
 
-### Community 201 - "ReviewCandidateItem"
-Cohesion: 0.12
-Nodes (9): 11. Stage-2 Round-5 Codex Finding Remediation Notes (3-Part Fix Notes for `#52`), Round-5 F2 (`Important` — Lens 5, 6 & 8: Immutable Pre-ACL Content Snapshot & Alias Detachment), Round-5 M1 (`Minor` — Lens 6 & 7: Strict `ExposureEvidence` Typing in `ReviewCandidateItem` & `_evaluate_candidate`), Round-5 M2 (`Minor` — Lens 10: Align `tampered_job_f3` Metadata Against Masking), Round-5 M3 (`Minor` — Lens 5 & 10: Unshadowed `excl-after-last-call` & Independent Sequence/Timestamp Overrun Tests), Round-6 M2 (`Minor` — Lens 10: Direct `ReviewCandidateItem` Alias Detachment Test Without `make_candidate` `deepcopy`), clone_json(), ReviewCandidateItem (+1 more)
+### Community 201 - "Path"
+Cohesion: 0.21
+Nodes (15): WindowsPublisher, FlakyMoveFileEx, staged(), test_durable_typechecks_across_platforms_and_preserves_windows_move_semantics(), test_flush_file_full_fsyncs_the_whole_file(), test_persistent_sharing_violation_is_filesystem_busy(), test_publish_io_error_is_brain_error(), test_publish_moves_bytes_and_leaves_no_staging() (+7 more)
 
 ### Community 202 - "permissions.py"
-Cohesion: 0.06
-Nodes (30): Task 4: Quyền owner-only và đồng hồ, _permission_guard(), _allowed_aces(), _ancestors(), _collect_problems(), _current_user_sid(), _decode_allowed_aces(), _inspect_error() (+22 more)
+Cohesion: 0.08
+Nodes (23): Task 4: Quyền owner-only và đồng hồ, _permission_guard(), _allowed_aces(), _ancestors(), _collect_problems(), _current_user_sid(), _decode_allowed_aces(), _inspect_error() (+15 more)
 
 ### Community 203 - "get_shared_t7_transport_template"
-Cohesion: 0.14
-Nodes (16): _envelope_at_bytes(), _expect_error_code(), _expect_ok_prepare(), _fill_pad_to_bytes(), _mcp_result_at_bytes(), render_frame(), _NearCapResponseDomain, _pre_r41_hmac() (+8 more)
+Cohesion: 0.11
+Nodes (18): _envelope_at_bytes(), _expect_error_code(), _expect_ok_prepare(), _fill_pad_to_bytes(), _mcp_result_at_bytes(), render_frame(), _NearCapResponseDomain, _pre_r41_hmac() (+10 more)
 
 ### Community 204 - "DataRoot"
-Cohesion: 0.01
-Nodes (218): Restore bước 7 và drain (SP1 đợt 3, I3-4), 1. Ma trận Restore đa kho & Epoch (`SP3-2`, ca §20 số 83, 84, 96), 2. Ma trận Version Fence (`SP3-2` / `SP3-6`, Review Lens #3), SP3 Restore, Version Fence & Crash Matrix (Thiết kế SP3-0), 3.2 Bảng trạng thái đầy đủ của một Skill Revision (`spec_locked` + `proposed_pending_review`), Finding `#2` [Critical] — Monotonic Policy Accounting, `(job_id, attempt)` Scope/Epoch Validation & Collision-Safe Policy Restore, Finding `#6` [Important] — Store `v13 -> v14` Migration `born_restore_epoch` Preserved from `restore_epoch.json`, Stage-2 R3 `#2` [Important] — Fail Closed on Equal Unresolved/Ambiguous Null Bindings During Store Restore (+210 more)
-
-### Community 205 - "_safe_hooks"
-Cohesion: 0.09
-Nodes (18): test_t9_r05_inc2_child_argv_optout_and_posix_cleanup_boundaries(), test_unrelated_process_creation_reads_cannot_cost_the_live_fd_sighting(), advance_close_on_unrelated_stat(), open_file(), read_text(), _closure_fn(), _conn_state(), _is_linux_stat() (+10 more)
-
-### Community 206 - "test_kernel_crash_recovery.py"
-Cohesion: 0.18
-Nodes (24): _context(), test_attempt_three_dead_letters_after_claim_crash(), test_crash_before_commit_leaves_no_effect_and_one_retry_applies(), test_daemon_crash_preserves_store_and_fences_old_endpoint(), test_incomplete_usage_crash_preserves_unknown_and_identical_retry_is_noop(), test_job_crash_recovers_the_exact_durable_state(), test_lease_crash_hook_ignores_empty_and_guarded_polls(), test_policy_swap_crash_requires_explicit_migration_resume() (+16 more)
-
-### Community 207 - "ErrorCode"
 Cohesion: 0.02
-Nodes (244): Backup, Important #7 (I9) — Frozen `bd4ef4b` Binary Version Fence Oracle Completeness, Global Constraints, _unauthenticated(), kernel_store_extensions(), ErrorCode, classify_policy_change_risk(), policy_change_subject_id() (+236 more)
+Nodes (133): Restore bước 7 và drain (SP1 đợt 3, I3-4), C1 — DR Reconcile Coverage Digest, Per-Ref Classification, Persistence & `restore_epoch` Bypass, 2. P1 (I9) — Both-Store Live Version Fences (`restore.py`) & Matrix / Frozen Binary Alignment, 2. P1 (I9) — Readable Wrong-`store_id` & `UNSUPPORTED_VERSION` Rejection Under `allow_corrupt_live=True` and CLI `--preview`, 6.1 Original RED (observed on Round 8 test cases BEFORE Round 8 `src/` / `docs/` edits), 6.2 Final GREEN & Static Checks (after all edits and mutation restorations), 6.3 Isolated Behavioral Code Mutation Check Receipts (one at a time, each restored & re-verified PASS), 6. Observed RED -> GREEN & Isolated Behavioral Mutation Receipts (+125 more)
 
-### Community 208 - "toml_tables.py"
-Cohesion: 0.19
-Nodes (10): _extract_trailing_trivia(), _insert_trivia(), _locate_leaf_slot(), merge_toml_table(), _parse_toml(), _plain_dict(), remove_toml_table(), _validate_path() (+2 more)
+### Community 205 - "MonkeyPatch"
+Cohesion: 0.20
+Nodes (10): _make_fake_proc(), _safe_identity_hooks(), test_linux_lookup_retries_briefly_while_live_and_stops_on_close(), test_linux_proc_checks_own_pid_before_newer_pids_and_keeps_early_sighting(), fake_readlink(), test_linux_proc_closes_before_sighting_is_rejected(), test_linux_proc_explicit_proc_root_scans_descending_without_self_shortcut(), test_linux_proc_mru_recent_clients_and_nearby_pid_ordering() (+2 more)
 
-### Community 209 - "open_runtime"
+### Community 206 - "_grant_wide_access"
+Cohesion: 0.15
+Nodes (16): _grant_wide_access(), _plant_squatter_hook(), _plant_once(), racing_mkdir(), racing_os_mkdir(), racing_rename(), racing_rename_dir(), racing_replace() (+8 more)
+
+### Community 207 - "maintenance_lease"
 Cohesion: 0.04
-Nodes (70): Migrate, Policy và kho, Các điểm plan đã đúng, đối chiếu với code, Task 6: Khóa ghi, bố cục data root, writer lease và harness tiến trình con, Ghi chú và tiêu chí riêng theo nhóm, Task 2: Tối ưu từng file theo bảng mục tiêu, IntentKind, open_runtime() (+62 more)
+Nodes (84): create_policy_backup(), _seed_diagnostic_root(), test_f5_utc_monthly_and_daily_accounting_locks_and_reconcile(), test_i2_schema_ceiling_4_3_refuses_5_4_before_write_on_serve_migrate_and_restore(), test_f6_v13_to_v14_migration_preserves_restore_epoch(), _MockReviewRunner, _RunnerStep, test_sp4_3_commit_and_two_store_restore() (+76 more)
+
+### Community 208 - "test_i2_close_01_wire_replay.py"
+Cohesion: 0.21
+Nodes (13): _assert_size_cap_rejected(), _Mono, _Observer, _open_kernel_env(), _pre_r41_hmac(), _pre_r41_idem_key_hash(), _pre_r41_json(), _pre_r41_request_bytes() (+5 more)
+
+### Community 209 - "test_runtime.py"
+Cohesion: 0.09
+Nodes (36): test_append_demo_without_crash_commits(), assert_refused_before_creating(), lose_the_data_store(), raising(), test_close_is_ordered_and_idempotent(), spy(), close(), test_failed_close_keeps_the_writer_lock() (+28 more)
 
 ### Community 210 - "wire.py"
-Cohesion: 0.04
-Nodes (73): 3.3 Unified Admission & Wire Surface, 1. P2 — The early return can bypass the depth guard, 2. P2 — The performance regression suite accepts the entire previous implementation, 3. P2 — The fix note incorrectly describes the rejection outcome and overstates the budget invariant, 4. P3 — The request-path explanation omits additional SP4 owner-thread work, 5. P3 — Conflicting measurements and incomplete evidence provenance, Findings, Independent review — SP4 JSON depth scan (+65 more)
+Cohesion: 0.02
+Nodes (117): 1.2 Sibling Sweep, 1. P2 — The early return can bypass the depth guard, 3. P2 — The fix note incorrectly describes the rejection outcome and overstates the budget invariant, 4. P3 — The request-path explanation omits additional SP4 owner-thread work, 5. P3 — Conflicting measurements and incomplete evidence provenance, Findings, Independent review — SP4 JSON depth scan, Semantic and complexity assessment (+109 more)
 
 ### Community 211 - "_policy_skills_schema.py"
-Cohesion: 0.09
-Nodes (23): Important #4 (I6) — Deterministic Ordering on Restore Pin/Loss No-Op Comparison, _policy_v9(), PolicySkillMixin, apply_policy_v10(), apply_policy_v9(), carry_forward_skill_policy_from_live(), check_dr_lock_rows(), _decode_activation_grant() (+15 more)
+Cohesion: 0.06
+Nodes (35): Important #4 (I6) — Deterministic Ordering on Restore Pin/Loss No-Op Comparison, 1. Critical #1 (C1) — Canonical DataRoot Pinning & Snapshot Lock Across DR Commit, 2. Critical #2 (Rejection Grant Fence) — Explicit `grant_action` Discriminator (`POLICY_V10`), 1. Critical #1 (C1) — DB-Derived Metadata, Unconditional Reparse/Junction Guards & Mid-Tx Writer Lock Proof, 4. P2 (C1) — Bounded Integer Parsing for `main.meta.schema_version` (`> 18` Digits / `ValueError`), apply_reconcile_skill_blocks_in_tx(), compute_skill_reconcile_manifest_digest(), compute_snapshot_skill_coverage_digest() (+27 more)
 
 ### Community 212 - "test_pre_job_fault_kills_and_reaps_suspended_process"
 Cohesion: 0.05
@@ -1375,32 +1386,32 @@ Cohesion: 0.09
 Nodes (23): EvidenceDirError, clean_environment(), _cli(), _run_gate(), _drive(), _Reached, _slow_steps(), test_cli_default_budget_is_the_hang_limit() (+15 more)
 
 ### Community 214 - "parametrize"
-Cohesion: 0.15
-Nodes (21): _clean(), _is_reduction(), test_a_payload_the_filter_refuses_is_still_refused(), test_a_redacted_argument_still_counts_toward_the_size_limit(), test_a_skill_keeps_the_same_rule(), test_an_argument_in_a_list_is_one_value(), test_an_option_whose_name_was_redacted_still_marks_the_next_item(), test_an_unterminated_quote_is_redacted_to_the_end_of_the_line() (+13 more)
+Cohesion: 0.08
+Nodes (31): _clean(), _is_reduction(), test_a_payload_the_filter_refuses_is_still_refused(), test_a_redacted_argument_still_counts_toward_the_size_limit(), test_a_skill_keeps_the_same_rule(), test_an_argument_in_a_list_is_one_value(), test_an_option_whose_name_was_redacted_still_marks_the_next_item(), test_an_unterminated_quote_is_redacted_to_the_end_of_the_line() (+23 more)
 
 ### Community 215 - "test_connect_harness.py"
-Cohesion: 0.08
-Nodes (41): _age_the_queue(), _brain(), _captured(), _deep_health(), _deep_health_until(), Home, home(), _hook() (+33 more)
+Cohesion: 0.11
+Nodes (21): _age_the_queue(), _brain(), _captured(), _deep_health(), _deep_health_until(), home(), _hook(), _interrupt() (+13 more)
 
 ### Community 216 - "digest_bytes"
 Cohesion: 0.01
-Nodes (167): 3. RED / GREEN / Mutation & Verification Receipts, Baseline & Code Pinned Inputs, GREEN Verification Gates (Code Commit `600c5ce1225598db129bfbf3b4878dadb203f06c`), Isolated Behavioral Mutations (`252/252` Single-Fault Mutants Verified on Code Commit `600c5ce`), S2-1 F3 (`_custom_spawn_fn` Non-`win32` Guard, Honest `spawned` State, & Zero-Exit Output Gate), S2-2 F5 (`GuardedReviewRunner` Pre-Existing Stale / Symlinked `review_output.json`), S2-5 F1 (`#91` Critical: Binding Executable, Config Files, & Authorized Env to Recipient Profile), S2-5 F8 (`#91` Important: Platform-Guard Audit of Windows-Only Tests in `test_sp4_review_host_profile.py`) (+159 more)
+Nodes (258): 3. RED / GREEN / Mutation & Verification Receipts, Baseline & Code Pinned Inputs, Isolated Behavioral Mutations (`252/252` Single-Fault Mutants Verified on Code Commit `600c5ce`), S2-10 M1 (`#162` Minor: Preserving `profile_binding_mismatch` and Normalized `recipient_env_mismatch` Across Spawn-Pin Verification), S2-11 C1-a (`#172` Important: Removing Public Unvalidated Seal Creation from `_profile_seal.py`), S2-11 M2 (`#172` Minor: Splitting Mutant `74` into Independent `_MAX_BUDGET_TOKEN_DIGITS` (`74a`) & `MAX_BUDGET_TOKENS` (`74b`)), S2-12 C1-b (`#181` Critical: `isolate_scratch_home` Congruence, Clean `isolated_home` Tree, & Clean `CODEX_HOME`), S2-13 F3 (`#202` Important `C1-b`: Unified Effective `CODEX_HOME` Precedence & `OPENAI_API_KEY` Consistency) (+250 more)
 
 ### Community 217 - "collect"
 Cohesion: 0.11
 Nodes (5): collect(), EnvironmentProbe, OsEnvironmentProbe, PathFacts, RootFacts
 
-### Community 218 - "make_bootstrap_auth"
-Cohesion: 0.04
-Nodes (54): Task 2 · Schema, principal và policy authority, TrustedLocator, WorkspaceRegistration, AdmittedWriter, open_runtime_under_lease(), clock(), _ClosedPolicy, _expect() (+46 more)
+### Community 218 - "open_runtime"
+Cohesion: 0.03
+Nodes (110): 2. Ma trận Version Fence (`SP3-2` / `SP3-6`, Review Lens #3), 3.2 Bảng trạng thái đầy đủ của một Skill Revision (`spec_locked` + `proposed_pending_review`), 1. Invariant, Các điểm plan đã đúng, đối chiếu với code, Xử lý review kế hoạch SP1 đợt 3 và SP2 · 18/11/2026, Đối chiếu 11 lens, 1. Invariant, 2. Sibling sweep (+102 more)
 
 ### Community 219 - "FsInfo"
-Cohesion: 0.14
-Nodes (17): Task 5: `durable_publish` và mức độ bền, _components(), DarwinPublisher, _detect_darwin(), detect_fs(), _detect_linux(), _detect_windows(), _existing_ancestor() (+9 more)
+Cohesion: 0.17
+Nodes (14): Task 5: `durable_publish` và mức độ bền, _components(), DarwinPublisher, _detect_darwin(), detect_fs(), _detect_linux(), _detect_windows(), _existing_ancestor() (+6 more)
 
-### Community 220 - "inc4_crash_cases.py"
-Cohesion: 0.06
-Nodes (34): _assert_cli_error(), _assert_completed_doctor_json(), _assert_error_envelope(), _assert_human_doctor_text(), _init_via_installed_wheel(), _ReadOnlyPublisherProxy, _SpyNoAcquireLocks, test_doctor_cli_flag_parsing_and_exit_output_contract() (+26 more)
+### Community 220 - "test_doctor_fail_closed_security_anti_fallback_and_lock_probe_ordering"
+Cohesion: 0.11
+Nodes (20): _assert_cli_error(), _assert_error_envelope(), _base_utc_now(), _call_operator_json(), _restore_msg(), _ro_db(), _run_online_restore(), _running_serve() (+12 more)
 
 ### Community 222 - "The lenses"
 Cohesion: 0.11
@@ -1422,57 +1433,53 @@ Nodes (13): 1. Nguồn và mục tiêu, 2. Vì sao không copy nguyên được 
 Cohesion: 0.26
 Nodes (19): steps, steps, steps, steps, steps, steps, continue-on-error, if (+11 more)
 
-### Community 228 - ".at"
+### Community 228 - "InstalledEnv"
 Cohesion: 0.04
-Nodes (58): DaemonConfig, LockProbePort, mono(), _assert_cli_error(), _assert_completed_fix_json(), _assert_error_envelope(), _base_utc_now(), _call_operator_json() (+50 more)
+Nodes (49): LockProbePort, _context(), test_apply_journal_crash_matrix(), test_case_107_corrupt_backup_halts_rollback_recovery_required(), test_interrupted_rollback_resume_after_crash_through_wheel(), test_matrix_detects_omitted_i33_crashpoint(), test_positive_control_apply_succeeds_without_fault_env(), test_reset_signers_between_crash_and_restart_marks_recovery_required() (+41 more)
 
 ### Community 230 - "1. Explicit Scope Notice (`fixture` vs `native`)"
-Cohesion: 0.12
-Nodes (24): 7. TDD RED, Gates & Self-Contained Behavioral Mutation Receipts, Stage-2 Round-13 Imp #4 (Lens 5, 7, 10: Eliminate quadratic regex backtracking in line-structure and HTML-header scanners), Stage-2 Round-17 Finding #1 (Lens 4, 7, 8: Explicit `(kind, col)` container stack across nested blockquotes, lists, and fenced code exits in `_iter_inline_blocks`), Stage-2 Round-17 Finding #2 (Lens 4, 7, 8: Visual 4-space tab-stop column accounting across fences, ATX/Setext headings, thematic breaks, and partial-tab container boundaries), Stage-2 Round-18 Finding #1 (Lens 4, 7, 8: Disallow lazy Setext heading underlines when enclosing containers fail to match in `_iter_inline_blocks`), Stage-2 Round-18 Finding #2 (Lens 4, 7, 8: Track per-container content readiness so empty list items close on an immediate blank line without stripping outer columns), Stage-2 Round-18 Finding #3 (Lens 10, 11: Reconcile inaccurate `all(k == "quote" ...)` lazy-continuation claim and §1/§6/§7/§8 parity), Stage-2 Round-18 Fix Notes (`@reviewer` `#212`: Findings #1–#3) (+16 more)
+Cohesion: 0.03
+Nodes (93): 1. Explicit Scope Notice (`fixture` vs `native`), 2. Repo X / Repo Y 2-Skill Batch Dataset, 7. TDD RED, Gates & Self-Contained Behavioral Mutation Receipts, 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check, SP4-4 · Skill Promotion Test Pack & Fixture (`fixture` scope), Stage-2 Round-11 Fix Notes (`@codex-reviewer` `#146`: Imp #1–#4, M1), Stage-2 Round-11 Imp #1 (Lens 2, 4, 6: Verify live `repo_policies` owner in `record_usage` / `_verify_receipt_binding` & prune grants in `register_repo`), Stage-2 Round-11 Imp #2 (Lens 4, 10: Paragraph/block-bounded inline delimiter scanning in `_iter_inline_blocks`) (+85 more)
 
 ### Community 231 - "deferred-work.md"
-Cohesion: 0.05
-Nodes (33): Mẫu chấm cơ hội, O11c · Cửa sổ công việc Super-brain2, Timing failures deferred to post-completion optimisation, What the measurements show, Work for the optimisation phase, Duyệt độc lập, vòng 1, F24: restore main store phải ghi việc thả dữ liệu vào sổ cái, Lens (+25 more)
+Cohesion: 0.02
+Nodes (73): Mẫu chấm cơ hội, O11c · Cửa sổ công việc Super-brain2, Accepted cost, Change note: machine speed no longer decides a gate run, Codex review, round 1, Invariant, Lens table, Open after round 3: risk accepted by the owner on 2026-12-21, no fix written (+65 more)
 
 ### Community 232 - "NativeHostReceipt"
-Cohesion: 0.07
-Nodes (25): 1.2 Ma trận trường quan sát O2/O9 theo từng loại dữ liệu (`unknown` / `unavailable` fail-closed), 1. Bảng nền host đã xác minh & Ma trận Capture O2/O9 (`Claude Code` & `Codex`), 3.1 Danh mục nhóm lệnh Authority bắt buộc cấu hình `ask` ở Lớp 2 (§11.3 & I3 plan), 3.2 Neo `NativeHostReceipt` & Quy tắc vô hiệu hóa kép, 3. Lớp 2 (§11.3), 11 nhóm lệnh Authority & Vô hiệu hóa `NativeHostReceipt`, 5.1 Thứ tự phụ thuộc với SP1 Đợt 3 (`I3`), 5.2 Sáu điểm cắt crash SP2 đã khóa tên (`SP2-2..SP2-4`), 5. Phối hợp Schema `(store=6, policy=5)` & Danh mục 6 Crashpoint SP2 (+17 more)
+Cohesion: 0.13
+Nodes (17): 3.1 Danh mục nhóm lệnh Authority bắt buộc cấu hình `ask` ở Lớp 2 (§11.3 & I3 plan), 3.2 Neo `NativeHostReceipt` & Quy tắc vô hiệu hóa kép, 3. Lớp 2 (§11.3), 11 nhóm lệnh Authority & Vô hiệu hóa `NativeHostReceipt`, Implemented Modules (All New/Changed `src/` Files `<= 600` Lines), SP2-5 Pre-Review Note (11-Lens Self-Audit on `sp2-5-adapters-m1`), Bản đồ file và hợp đồng dùng chung, Global Constraints, Phân công module theo task (+9 more)
 
-### Community 233 - "shlex"
-Cohesion: 0.14
-Nodes (13): _argv_runs_hook(), _event_list(), extract_hook_groups(), _is_legacy_object(), is_managed_group(), is_managed_handler(), _managed_only(), _set_hook_groups() (+5 more)
+### Community 233 - ".path"
+Cohesion: 0.15
+Nodes (13): _make_dir_link(), _act(), _act2(), _flip_action(), _do(), _do(), _do(), _vanish_recreate_junction() (+5 more)
 
 ### Community 234 - "Trace"
 Cohesion: 0.15
 Nodes (8): error_code(), main(), pin(), Trace, exchange(), hooks(), reserved(), response()
 
-### Community 235 - "_Glob"
-Cohesion: 0.15
-Nodes (3): _Glob, _glob_units(), _unit_regex()
-
 ### Community 236 - "test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations"
 Cohesion: 0.09
 Nodes (5): test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations(), _crash_end(), _pause_once(), _run_with_exec_reject_lstat(), _lstat_exec_reject_eio()
 
-### Community 237 - "8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check"
-Cohesion: 0.17
-Nodes (12): 8. Review Remediation Fix Notes (3-Part Notes) & 11-Lens Check, Stage-2 Round-15 Fix Notes (`@codex-reviewer` `#176`: Imp #1–#4, M1), Stage-2 Round-15 Imp #1 (Lens 4, 7, 10: Multi-line fenced code body accumulation and interleaved container prefix stripping in `_iter_inline_blocks`), Stage-2 Round-15 Imp #3 (Lens 4, 7, 8: Propagate left-boundary separator state across nested inline opening tags while resetting on closing, self-closing, block, and void tags), Stage-2 Round-15 Imp #4 (Lens 4, 10: Gate-first ordering in clean-block test, isolated `numeric_and_backtick` cases, & direct `recorded_usage_event_keys` snapshot diff check), Stage-2 Round-15 M1 (Lens 10, 11: Reconcile Round-14 Finding #2 `_ABS_POSIX_AT_START_*` description plus §1/§6/§7/§8 hash, test-count, `R10`–`R15` RED, & `121`-mutant parity), Stage-2 Round-16 Fix Notes (`@codex-reviewer` `#184`: Imp #1–#2, M1), Stage-2 Round-16 Imp #1 (Lens 4, 7, 8: List-continuation fence tracking, non-blank dedent fence closure, and bounded fence blockquote stripping in `_iter_inline_blocks`) (+4 more)
+### Community 237 - "AssuranceLevel"
+Cohesion: 0.18
+Nodes (9): _invalid(), WebAuthnApprovalVerifier, WebAuthnResult, AssuranceLevel, SyntheticPasskey, test_passkey_rejects_missing_uv_wrong_origin_wrong_rp_and_other_message(), test_passkey_sign_count_must_increase_once_either_counter_is_nonzero(), test_passkey_uv_challenge_is_the_canonical_approval_message() (+1 more)
 
 ### Community 238 - "test_t8_review_p01_r3_spellings.py"
 Cohesion: 0.05
-Nodes (62): _corpus(), _filter(), _long_hit(), _long_miss(), _policy(), _short_twin(), test_n01_n1_64_kib_text_of_many_wrapped_tokens_is_fast(), test_n01_n1_long_fixtures_are_on_the_right_side_of_the_reference() (+54 more)
+Nodes (61): _corpus(), _filter(), _long_hit(), _long_miss(), _policy(), _short_twin(), test_n01_n1_64_kib_text_of_many_wrapped_tokens_is_fast(), test_n01_n1_long_fixtures_are_on_the_right_side_of_the_reference() (+53 more)
 
 ### Community 239 - "ReviewWebServer"
-Cohesion: 0.14
-Nodes (5): _extract_session_cookie(), _HttpReject, ReviewWebServer, _security_headers(), test_r01_http_parser_rejects_colon_space_bad_content_length_and_n1_max_body()
+Cohesion: 0.06
+Nodes (14): ReviewSession, _extract_session_cookie(), _HttpReject, ReviewWebServer, _security_headers(), _raw_http(), _redeem_session(), _SelectOptionParser (+6 more)
 
 ### Community 240 - "gate-ubuntu-worker"
 Cohesion: 0.19
 Nodes (14): strategy, strategy, if, name, runs-on, strategy, timeout-minutes, strategy (+6 more)
 
-### Community 241 - "application/lessons.py"
-Cohesion: 0.15
-Nodes (9): _narrowed(), _declared(), _object_ref(), prepare_lesson(), apply(), _text(), _texts(), LessonKind (+1 more)
+### Community 241 - "ports/lessons.py"
+Cohesion: 0.10
+Nodes (19): _narrowed(), _declared(), _object_ref(), prepare_lesson(), apply(), _text(), _texts(), _collapse_spaces() (+11 more)
 
 ### Community 242 - "test_t8_closure_privacy_r5_shapes.py"
 Cohesion: 0.38
@@ -1484,39 +1491,35 @@ Nodes (13): 1. Retry can publish modified temporary-file contents, 2. Unguarded 
 
 ### Community 244 - "OsAdapters"
 Cohesion: 0.01
-Nodes (236): 1.1 Phiên bản & bằng chứng quan sát được (read-only), Stage-2 Round-5 F4 (Lens 4, 6, 10: Enforce enrolled `SignerRecord.public_key` & `key_digest` in `_verify_signed_approval`), Finding mới, operator_approve_skill_promote(), _discard_stage(), _missing_error(), publish_new_owner_file(), _read_checked_file_bytes() (+228 more)
-
-### Community 245 - ".value"
-Cohesion: 0.08
-Nodes (9): integrity_level(), integrity_level_name(), is_app_container(), _open_token(), _sensitive_key(), _Run, _TextScans, answer() (+1 more)
+Nodes (295): 1.1 Phiên bản & bằng chứng quan sát được (read-only), Stage-2 Round-5 F4 (Lens 4, 6, 10: Enforce enrolled `SignerRecord.public_key` & `key_digest` in `_verify_signed_approval`), Sửa sau lượt duyệt 2, sign_approval_with_ssh_keygen(), _discard_stage(), _missing_error(), publish_new_owner_file(), _read_checked_file_bytes() (+287 more)
 
 ### Community 246 - "RecoveryScope"
-Cohesion: 0.02
-Nodes (85): merge_markdown_block(), create_bootstrap_proposal(), _validate_abs_path(), _validate_turn_approval(), _check_harness_skill_path(), _conflict(), _invalid(), ReviewApplyService (+77 more)
-
-### Community 247 - "store.py"
 Cohesion: 0.03
-Nodes (69): Bàn giao đợt 1, File Structure, Manifest trích xuất, Phạm vi của đợt 1, Review Focus, Review vòng 2, Review vòng 3, SP1 · Đợt 1: Nền lưu trữ — Implementation Plan (+61 more)
+Nodes (65): prepare_proposal_challenge(), _check_harness_skill_path(), _conflict(), _invalid(), ReviewApplyService, RecoveryScope, ChangeProposal, ManagedFormat (+57 more)
+
+### Community 247 - "test_kinds.py"
+Cohesion: 0.20
+Nodes (19): validate_envelope(), invalid(), test_actor_outside_pattern_is_rejected(), test_core_kinds_match_the_brief(), test_entry_kind_definition_must_be_consistent(), test_every_field_type_accepts_its_values(), test_free_text_payload_is_rejected_by_schema(), test_int_accepts_the_signed_64_bit_range() (+11 more)
 
 ### Community 248 - "test_t8_closure_privacy_r4_literals.py"
 Cohesion: 0.35
 Nodes (7): _filtered(), optional_literal_shape(), test_r4_added_key_value_alternative_ending_in_escape_then_literal_is_redacted(), test_r4_added_shape_with_optional_literal_redacts_both_spellings(), test_r4_escape_alternative_near_misses_are_kept(), test_r4_optional_literal_shape_near_misses_are_kept(), _with_alternative()
 
-### Community 249 - "shard_files"
-Cohesion: 0.06
-Nodes (35): Fix note · `SP2-958A683-P2` (Loại bỏ prefilter substring thô trước `ast.parse` ở các oracle kiểm tra AST), Finding, Fix, Invariant, Lens table, Residual risk (not closed by this change), Response to Codex R2, Response to Codex R3 (Approve with findings) (+27 more)
+### Community 249 - "test_sp4_remed_e_gate_f19.py"
+Cohesion: 0.04
+Nodes (64): 3.1 Three-Part Fix Note (`skills/review-lens/SKILL.md` — Initial Calibration + `#708-3` + `#713-2`), 3.2 Budget & Seal Readiness Summary (Exact `scripts/gate.py` Projections), 3. Step 4 Gate Sharding Calibration (`scripts/gate.py` `_HEAVY_FILE_COST_MS`), Fix note · `SP2-958A683-P2` (Loại bỏ prefilter substring thô trước `ast.parse` ở các oracle kiểm tra AST), SW9-7 (P3): serial-tail oracle did not exercise serial accounting, CI workflow review, Independent review — `fadafa49`, P2-01 — Calibration oracle protects only the original counterexamples (+56 more)
 
 ### Community 250 - "test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh"
 Cohesion: 0.15
 Nodes (9): _b64u(), _raw_http(), _redeem_cookie(), _SyntheticPasskey, test_review_web_cli_argv_and_python_i_dispatch(), test_review_web_loopback_host_origin_csrf_csp_xss_and_bounds(), test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh(), _get_state() (+1 more)
 
-### Community 251 - "_mask_balanced_inline_pairs"
-Cohesion: 0.14
-Nodes (16): Stage-2 Round-11 Fix Notes (`@codex-reviewer` `#146`: Imp #1–#4, M1), Stage-2 Round-11 Imp #1 (Lens 2, 4, 6: Verify live `repo_policies` owner in `record_usage` / `_verify_receipt_binding` & prune grants in `register_repo`), Stage-2 Round-11 Imp #2 (Lens 4, 10: Paragraph/block-bounded inline delimiter scanning in `_iter_inline_blocks`), Stage-2 Round-11 Imp #3 (Lens 5, 7, 10: O(N) zero-slice in-place wrapper masking with fail-closed nesting cap `_MAX_WRAPPER_PASSES = 6`), Stage-2 Round-11 Imp #4 (Lens 10, 11: Eliminate defensive `assert principal is not None` & private `recorded_usage_event_keys` RED reliance; audit all `92` mutants), Stage-2 Round-11 M1 (Lens 7, 10: Anchor `FAILED ...::{node}` match in `_verify_call_failures`), Stage-2 Round-12 Fix Notes (`@codex-reviewer` `#150`: Imp #1–#5, M1), Stage-2 Round-12 Imp #1 (Lens 4, 7, 10: Block-accurate Markdown splitting for same-depth blockquotes, Setext headings, & indented list items) (+8 more)
+### Community 251 - "AST"
+Cohesion: 0.21
+Nodes (9): _ctx_names(), _name(), test_w02_checker_accepts_the_owner_shape(), test_w02_checker_refuses_breaches(), test_w02_only_the_owner_path_sets_canonical_payload_from_verified_bytes(), _tree(), violations(), test_every_refusal_of_a_handoff_reaches_the_agent() (+1 more)
 
 ### Community 252 - "child"
-Cohesion: 0.12
-Nodes (11): serve_config_path(), _cli_main(), main(), _mark(), _process_start(), _serve(), _on_ready(), use_fixture_store_extensions() (+3 more)
+Cohesion: 0.15
+Nodes (10): main(), _mark(), _process_start(), _serve(), _on_ready(), fixture_hooks(), use_fixture_store_extensions(), revoke_on_owner() (+2 more)
 
 ### Community 253 - "_NonOwnerParentPermissions"
 Cohesion: 0.12
@@ -1524,23 +1527,23 @@ Nodes (6): _make_dir_link(), _NonOwnerParentPermissions, test_r03_staging_reject
 
 ### Community 254 - "_AdmittedOwnerSession"
 Cohesion: 0.05
-Nodes (13): check_review_profile(), _AdmittedOwnerSession, _claim_and_submit_job(), dispatch_worker_command(), _request_review_profile(), _resolve_reply_future(), _review_job_waits(), _review_supported() (+5 more)
+Nodes (11): _AdmittedOwnerSession, _claim_and_submit_job(), dispatch_worker_command(), _review_job_waits(), _review_supported(), scan_continuity_if_due(), schedule_continuity_tasks(), step_owner_work() (+3 more)
 
-### Community 255 - "2026-12-23-sp5-step4b-observed-fixes-note.md"
-Cohesion: 0.13
-Nodes (11): 11 lens, Giới hạn, SP5 bước 4 phần 2: hiện "lệnh lỗi, sửa, chạy đạt" cho chủ, ghi chú tự kiểm, Thiết kế, Đối thủ và điều được tin, 11 lens trên phần sửa, Ghi chú sửa lỗi: duyệt SP5 bước 4 phần 2, vòng 1, 11 lens trên phần sửa (+3 more)
+### Community 255 - "make_operator_executor"
+Cohesion: 0.18
+Nodes (10): _await_owner_future(), _check_live_budget(), make_operator_executor(), execute(), _fix_on_owner(), _phase1(), _phase3(), _phase3_doctor() (+2 more)
 
-### Community 256 - "require_uuid"
-Cohesion: 0.14
-Nodes (5): _invalid(), require_decimal(), _require_refs(), usage_descriptor(), require_uuid()
+### Community 256 - "test_errors.py"
+Cohesion: 0.17
+Nodes (10): cap_database(), FakeWindowsError, os_err(), sqlite_err(), test_a_real_sqlite_full_maps_to_storage_full(), test_a_transaction_sqlite_rolled_back_refuses_further_appends(), test_os_error_mapping(), test_sqlite_error_mapping() (+2 more)
 
-### Community 257 - "FakeMonotonicClock"
-Cohesion: 0.03
-Nodes (57): _base_utc_now(), _init_doctor_root(), _ro_db(), _running_owner_loop(), test_90d_ttl_and_24h_debounced_gc_removes_doctor_run_and_idempotency_preserving_job_descriptor(), test_due_jobs_by_kinds_and_lease_next_for_kinds_bounds_and_isolation(), test_get_health_deep_quarantined_descriptor_and_blob_fail_closed_on_replay(), test_online_restore_fences_inflight_and_queued_prerestore_doctor_runs() (+49 more)
+### Community 257 - "test_doctor_jobs.py"
+Cohesion: 0.02
+Nodes (130): Layer2State, Ready, _serve_daemon(), _bg(), _on_ready(), _acl_or_mode(), _base_utc_now(), _init_doctor_root() (+122 more)
 
 ### Community 258 - "JobExecutor"
-Cohesion: 0.03
-Nodes (61): ContinuityWorkerCoordinator, _cutoff_from_payload(), _parse_iso_utc(), PreparedContinuityCommit, _task_id_from_payload(), pop_worker_observed_output(), JobExecutor, _cells_containing() (+53 more)
+Cohesion: 0.02
+Nodes (120): ContinuityWorkerCoordinator, _cutoff_from_payload(), _parse_iso_utc(), PreparedContinuityCommit, _task_id_from_payload(), JobSpec, WorkerCommand, JobExecutor (+112 more)
 
 ### Community 259 - "Independent review"
 Cohesion: 0.11
@@ -1551,12 +1554,12 @@ Cohesion: 0.12
 Nodes (4): LockFactory, LockHandle, _PortOnlyLockFactory, _PortOnlyLockHandle
 
 ### Community 261 - "Runbook · `brain doctor`"
-Cohesion: 0.08
-Nodes (21): 1. Chế độ chạy, 2. Đọc báo cáo, 3. Thao tác sửa an toàn, 4. Chạy nền, 5. Xử lý sự cố, 6. Bằng chứng nghiệm thu, Mẫu output đã lọc (`brain doctor --config <ABS> --json`), Runbook · `brain doctor` (+13 more)
+Cohesion: 0.12
+Nodes (13): 1. Chọn chỗ đặt, 2. Tạo khóa để ký, 3. Cài và tạo kho, 4. Nối từng công cụ với từng repo, 5. Chạy brain và ghi cấu hình, 6. Kiểm tra và dùng hằng ngày, Cập nhật bản cài, Runbook · Cài brain và nối Claude Code, Codex (+5 more)
 
-### Community 262 - "BrainError"
-Cohesion: 0.01
-Nodes (120): _get_locked(), _require_profile_id(), _require_safe_abs_path(), BrainError, _require_utc_datetime(), _as_int(), _corrupt(), _check_brain_error_import() (+112 more)
+### Community 262 - "test_windows_r20_f1_f2_authority_and_sync_durability"
+Cohesion: 0.02
+Nodes (37): _mut_on_bak_move(), _stage_interrupted_finish_revert_hardlink(), test_r21_02_forward_continue_resume_restores_file_mode(), _check_q25_per_phase(), test_r21_05_resolve_entry_staging_dir_checks_final_staging_volume(), test_r22_01_case93_startup_settlement_verifies_hold_custody(), _crash_case93_before_journal_close(), test_r22_03_select_staging_dir_zero_side_effects_on_wrong_volume() (+29 more)
 
 ### Community 263 - "Super-brain2 Parallel Development Implementation Plan"
 Cohesion: 0.15
@@ -1570,9 +1573,9 @@ Nodes (5): RealPytestRunner, reasons_naming(), run_gate_on(), test_a_run_with_a_
 Cohesion: 0.26
 Nodes (12): EVENT_BASE, EVENT_NAME, steps, steps, env, id, if, name (+4 more)
 
-### Community 266 - "test_remediation_c04_r8_backup_files.py"
-Cohesion: 0.19
-Nodes (16): assert_rest_owner_only(), attempt_restore(), check_refused(), link_file_outside(), live_state(), loosen(), make_backup(), make_directory_link() (+8 more)
+### Community 266 - "test_remediation_c01_r4_reading_leftovers.py"
+Cohesion: 0.28
+Nodes (10): a_link_named_like_a_leftover_is_not_followed(), assert_normal_data_intact(), database(), kill_a_reader(), leftovers(), make_directory_link(), seeded_root(), test_a_junction_named_like_a_reader_leftover_is_not_followed() (+2 more)
 
 ### Community 267 - "Path"
 Cohesion: 0.15
@@ -1587,24 +1590,24 @@ Cohesion: 0.12
 Nodes (17): 1. Điểm xuất phát và việc cần xác nhận, 1A · Chuẩn bị task thật và O9, 1B · Khóa oracle và chạy hồi quy tập trung, 1C · Phân loại CI cũ, 2. Lịch làm việc song song, 3. Bước 0 · Ghim nguồn và quản lý bằng chứng, 3A · M2 trên hai checkout thật, 3B · Full gate local Windows (+9 more)
 
 ### Community 270 - "PolicySessionMixin"
-Cohesion: 0.18
-Nodes (3): SessionBindingRecord, _decode_binding(), PolicySessionMixin
+Cohesion: 0.14
+Nodes (5): SessionBindingRecord, _policy_v5(), apply_policy_v5(), _decode_binding(), PolicySessionMixin
 
 ### Community 271 - "gate-macos-aggregate"
 Cohesion: 0.33
 Nodes (6): if, name, needs, runs-on, timeout-minutes, gate-macos-aggregate
 
 ### Community 272 - "2026-12-19-sp4-swarm9-codex-r2-review.md"
-Cohesion: 0.17
-Nodes (10): 4. Failed post-publication verification can leave an untracked staging receipt, 5. Rollback discards temporary-file cleanup notes, 6. `_remove_tree()` suppresses descendant disappearance as root disappearance, 7. Repeated `close()` can delete a newly recreated directory, 8. The serial-tail oracle still misses mixed files on the multi-shard path, Other verification, P2 — Cleanup and resource lifecycle, P3 — Test quality (+2 more)
-
-### Community 273 - "CredentialLines"
-Cohesion: 0.12
-Nodes (8): 5. Lượt duyệt cuối trên `5f372f2e`: bí mật đứng sau tên nhạy cảm, CredentialLines, is_code_token(), _is_name(), test_each_limit_has_a_case_on_both_sides(), test_every_name_the_filter_treats_as_sensitive_marks_its_line(), test_one_very_long_line_is_scanned_once(), test_the_configuration_written_for_codex_is_not_reported_wherever_it_is_installed()
-
-### Community 274 - "_ControllableOffsetClock"
 Cohesion: 0.14
-Nodes (4): _ControllableOffsetClock, _OwnerWaitSpy, _pause_near_due_and_wait(), _RecordedWait
+Nodes (13): 1. An unsafe destination can pass the new state comparison, 3. A successful replacement followed by an `OSError` loses its ownership claim, 4. Failed post-publication verification can leave an untracked staging receipt, 5. Rollback discards temporary-file cleanup notes, 6. `_remove_tree()` suppresses descendant disappearance as root disappearance, 7. Repeated `close()` can delete a newly recreated directory, 8. The serial-tail oracle still misses mixed files on the multi-shard path, Other verification (+5 more)
+
+### Community 273 - ".value"
+Cohesion: 0.08
+Nodes (17): 1. Invariant, 2. Sibling sweep, 3. Bảng 11 lens, 4. Trả lời lượt duyệt độc lập (`2b14102`), 5. Lượt duyệt cuối trên `5f372f2e`: bí mật đứng sau tên nhạy cảm, 6. Bài 100 ms trên Ubuntu, 7. File khoá biên dịch trên Windows, Ghi chú sửa lỗi: bộ lọc bí mật loại skill chứa code thường (+9 more)
+
+### Community 274 - "test_p2_12_periodic_schedule_dedup_backward_clock_and_restore_reset"
+Cohesion: 0.04
+Nodes (35): _assert_backward_jump_defers_schedule(), _assert_clean_stop(), _assert_periodic_schedule_settled(), _attach_owner_wait_spy(), _ControllableOffsetClock, _install_schedule_and_commit_spies(), _spied_schedule(), _job_tuple() (+27 more)
 
 ### Community 275 - "Phát hiện"
 Cohesion: 0.25
@@ -1622,13 +1625,13 @@ Nodes (10): Báo cáo re-review độc lập SP3-0 · Vòng 2, Kết quả đố
 Cohesion: 0.29
 Nodes (5): assert_refused_naming(), run_gate_green(), test_any_exception_from_collect_environment_is_a_reason(), broken(), test_any_exception_from_the_real_probe_is_a_reason()
 
-### Community 279 - "test_physical_fs_and_no_replace.py"
-Cohesion: 0.12
-Nodes (11): verify_physical_target(), _CrossVolumePhysicalFs, _make_dir_link(), test_physical_identity_does_not_follow_links_and_rejects_surrogate_ancestor(), test_physical_identity_missing_file_dir_and_same_path_replacement(), test_posix_append_never_drops_a_record_when_its_lock_stays_contended(), test_posix_publish_no_replace_hardlink_fallback_preserves_late_target(), test_publish_no_replace_preserves_physical_id_and_refuses_late_target() (+3 more)
+### Community 279 - "physical_fs.py"
+Cohesion: 0.04
+Nodes (47): Finding SP2-V10-02 (P2): Toàn vẹn từng dòng log khi append ghi ngắn hoặc lỗi giữa chừng (`physical_fs.py`, `hook_entry.py`, `test_capture_envelope_and_privacy.py`), _append_thread_lock(), atomic_append_no_follow(), _ByHandleFileInfo, _ensure_trusted_dir(), _FileIdInfo, _Filetime, _nearest_existing() (+39 more)
 
 ### Community 280 - "SP5 bước 5: lệnh nối Claude Code, Codex và lệnh ký bằng khóa SSH"
-Cohesion: 0.15
-Nodes (12): Bất biến và các chỗ cùng loại, Cách làm, F4: luật quyền của checkout, Giới hạn, Lượt duyệt 3: dừng và hỏi chủ dự án, Lượt duyệt 4, Lượt duyệt 5, Sau lượt duyệt 4: CI trên Windows đỏ (+4 more)
+Cohesion: 0.17
+Nodes (11): Bất biến và các chỗ cùng loại, Cách làm, F4: luật quyền của checkout, Giới hạn, Lượt duyệt 3: dừng và hỏi chủ dự án, Lượt duyệt 4, Lượt duyệt 5, Sau lượt duyệt 4: CI trên Windows đỏ (+3 more)
 
 ### Community 281 - "2. Sibling Sweep"
 Cohesion: 0.20
@@ -1638,41 +1641,41 @@ Nodes (18): 1. Invariant, 1. Invariant, 2. Sibling Sweep, 2. Sibling Sweep, 3. L
 Cohesion: 0.20
 Nodes (6): _belongs(), _Clock, _drive(), _Scenario, test_c07_overlapping_requests_never_emit_an_ok_sample_with_another_requests_spans(), test_c07_positive_control_sequential_requests_give_ok_samples_with_own_spans()
 
-### Community 283 - "Stage-2 Round-2 Fix Notes (`@codex-reviewer` `#16`: F1–F8, M1–M2)"
-Cohesion: 0.13
-Nodes (12): Stage-2 Round-2 F1 (Lens 3, 5, 6: Server-issued challenge binding, strict expiry, policy version & store fences), Stage-2 Round-2 F2 (Lens 2, 6, 10: Exact `head_ref` attribution for default-switch `ReadAck`s & rates), Stage-2 Round-2 F3 (Lens 4, 6: Merge target variant & skill ID uniqueness), Stage-2 Round-2 F4 (Lens 4, 7, 10: Quarantine on `SkillRef.digest` & component resources), Stage-2 Round-2 F5 (Lens 4, 6, 7: Live re-validation of merged output closure in `approve_variant_merge`), Stage-2 Round-2 F6 (Lens 4, 8: §8.7 project-content identifiers, arbitrary root paths, & L2 files), Stage-2 Round-2 F7 (Lens 4, 6, 10: Delivery `task_id` binding, §20 case 99), Stage-2 Round-2 Fix Notes (`@codex-reviewer` `#16`: F1–F8, M1–M2) (+4 more)
+### Community 283 - "Counter"
+Cohesion: 0.24
+Nodes (7): append(), committed_state(), Counter, open_v1_and_append(), registry(), test_handler_downgrade_with_live_tables_is_refused_before_any_write(), test_the_matching_version_still_opens_writes_and_rebuilds()
 
-### Community 284 - "application/skills.py"
-Cohesion: 0.03
-Nodes (65): 3.9 Kiểm soát DTO có cấu trúc ở tầng `application/` (lót đường Dashboard chỉ-đọc), 1. Commit SHA Chain & Artifact Digest Ledger, 3. Static, Architecture & Leak-Scan Verification, 4.1 Python `3.14.3` (Full Single-Process Run), 4.2 Python `3.11.9` (Full Inventory Across 3 Disjoint Batches = `5272 / 5272`), 4. Full Windows Dual-Python Acceptance Suite (`5272 / 5272` Tests), 7. Explicit O9 Remaining Backlog & Non-Goals, 8. `.verification/task9-seal.json` 29-File Audit & Reseal Plan (+57 more)
+### Community 284 - "ports/skills.py"
+Cohesion: 0.04
+Nodes (47): 3.1 Giới hạn kích thước UTF-8 và cấu trúc skill (`proposed_pending_review`), 3.3 Phân loại rủi ro cao: script, file thực thi và lệnh tham chiếu gián tiếp (§8.6, ca 81 — `proposed_pending_review`), 3.4 Quy tắc nhóm skill, biến thể và gộp trùng (`proposed_pending_review` + `provisional_pending_o11`), 3.6 Đặc tả Schema Wire Canonical `mcp-tools-v2.json` cho SP3-1 (`proposed_pending_review`), 3.7 Luật phát hiện nội dung riêng của dự án (§8.7, ca 85 — `proposed_pending_review`), 3.8 Tham số Bộ chọn Local & O5 (§9, O5 — `spec_locked` + `provisional_pending_o11`), 3.9 Kiểm soát DTO có cấu trúc ở tầng `application/` (lót đường Dashboard chỉ-đọc), 3. Đề xuất khóa quyết định §19 (SP3-0 mục 5) (+39 more)
 
-### Community 285 - "SP4 Remediation · Stream D (`F16`–`F18`) Fix Notes & Evidence"
-Cohesion: 0.12
-Nodes (16): 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 2. Sibling Sweep, 3. Eleven-Lens Check, F16 Reopen Addendum: Real Git Checkouts & Ground-Truth Task Artifacts (`#760`, observed on `7295c084`, fixed on `CODE_SHA` `034d7b7f9fbe04c321baaab76c68588b516c3dae`) (+8 more)
+### Community 285 - "PermissionProblem"
+Cohesion: 0.24
+Nodes (3): PermissionProblem, object_problems(), _PermissionSpy
 
 ### Community 286 - "portability"
 Cohesion: 0.22
 Nodes (8): jobs, portability, name, permissions, contents, if, needs, runs-on
 
 ### Community 287 - "test_schema_digest_handshake.py"
-Cohesion: 0.04
-Nodes (60): Task 7 · CLI và MCP stdio shim, build_tool_caller(), main(), _parse_status_profile_arg(), read_status(), select_workspace(), _extract_mcp_tool_envelope(), _http_response() (+52 more)
+Cohesion: 0.02
+Nodes (94): _daemon(), measure(), _response(), build_tool_caller(), main(), _parse_status_profile_arg(), read_status(), raw() (+86 more)
 
-### Community 289 - "Kế hoạch triển khai SP4 · Rà soát sau phiên và thăng hạng skill"
-Cohesion: 0.15
-Nodes (13): Bàn giao và điều kiện mở, Kế hoạch triển khai SP4 · Rà soát sau phiên và thăng hạng skill, Quyết định §19 cần giữ trong hồ sơ duyệt, Ràng buộc chung, Task SP4-0 · O9 và đóng quyết định, Task SP4-1 · Admission, một slot và accounting, Task SP4-2 · Provenance, hai nhánh gửi và runner, Task SP4-3 · Ghi kết quả, fallback và restore (+5 more)
+### Community 289 - "architecture/test_remediation_i2_os01.py"
+Cohesion: 0.30
+Nodes (10): make_package(), find_os_boundary_violations(), _is_forbidden_module(), _is_os_adapter_path(), OsBoundaryViolation, _scan_file(), test_no_os_branching_outside_os_adapters(), test_scanner_allows_os_adapters_and_non_platform_stdlib_uses() (+2 more)
 
 ### Community 290 - "_hook_adapter_bridge.py"
 Cohesion: 0.12
-Nodes (19): adapt_native_hook_payload(), _call_facts(), ref(), _compute_dedup_key(), _extract_native_payload(), _extract_raw_session_id(), prepare_native_hook(), _build() (+11 more)
+Nodes (18): adapt_native_hook_payload(), _call_facts(), ref(), _compute_dedup_key(), _extract_native_payload(), _extract_raw_session_id(), prepare_native_hook(), _build() (+10 more)
 
-### Community 291 - "FixOwnerRunner"
-Cohesion: 0.17
-Nodes (8): _checked_on_owner(), _step(), FixOwnerRunner, execute_fix(), _authorize(), _live_rt(), _stop(), _store_action()
+### Community 291 - "approvals.py"
+Cohesion: 0.07
+Nodes (15): _checked_on_owner(), _step(), _run_inline(), _b64(), BootstrapProposalHandler, DoctorOperatorHandler, FixOwnerRunner, PendingDoctorFixCall (+7 more)
 
 ### Community 292 - "test_capture_legacy_gap_replay.py"
-Cohesion: 0.18
-Nodes (10): fallback_gap_id(), _commit(), _event(), _gap(), _legacy_commit_gap(), _legacy_store(), _stored_gap(), test_other_gap_mismatches_at_a_committed_slot_stay_conflicts() (+2 more)
+Cohesion: 0.28
+Nodes (9): _commit(), _event(), _gap(), _legacy_commit_gap(), _legacy_store(), _stored_gap(), test_other_gap_mismatches_at_a_committed_slot_stay_conflicts(), test_real_drain_after_upgrade_does_not_stall_on_the_legacy_gap() (+1 more)
 
 ### Community 293 - "SP4 review launch: hard stop and redesign proposal"
 Cohesion: 0.22
@@ -1682,9 +1685,9 @@ Nodes (8): Alternatives, Cause, Findings checked against the code, Proposal: one
 Cohesion: 0.50
 Nodes (9): GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0, env, env, env, env, env (+1 more)
 
-### Community 295 - "test_startup_prepublish_tls_naive_clock_and_post_rebuild_verification"
-Cohesion: 0.14
-Nodes (4): test_startup_prepublish_tls_naive_clock_and_post_rebuild_verification(), _is_endpoint_target(), publish(), write_new()
+### Community 295 - "test_faults.py"
+Cohesion: 0.20
+Nodes (11): read_pause_marker(), run_python(), test_crashpoint_is_inert_for_other_names(), test_crashpoint_reports_hit_and_exits_86(), test_disabled_crashpoint_neither_pauses_nor_crashes(), test_disabling_other_crashpoints_changes_nothing(), test_every_crashpoint_is_also_a_pausepoint(), test_pausepoint_blocks_until_a_line_arrives_on_stdin() (+3 more)
 
 ### Community 296 - "Findings"
 Cohesion: 0.13
@@ -1692,39 +1695,39 @@ Nodes (14): Calibration, F1 — P1 · An already-running thread can be classifie
 
 ### Community 297 - "privacy.py"
 Cohesion: 0.04
-Nodes (40): is_secret_option(), redact_argument(), redact_named_secrets(), _compile_policy(), _CompiledPolicy, _count_elements(), _entropy(), _entropy_weights() (+32 more)
+Nodes (37): _reject_nonfinite(), is_secret_option(), redact_argument(), redact_named_secrets(), _compile_policy(), _CompiledPolicy, _count_elements(), _entropy_weights() (+29 more)
 
-### Community 298 - "2. Sibling sweep"
-Cohesion: 0.15
-Nodes (12): 1. Invariant, 2. Sibling sweep, 3. Lens table, 3. Đối Chiếu T01–T50 và Bảng Nghiệm Thu A1–A7 (Số Liệu Thật `claude-r11-diag` -> `diag-remediate-v11`), Bảng Tiêu Chí A1–A7 Cho Các File Đã Sửa Trên `remediate-runtime-opt`, Bảng đo T01–T25 + file đã sửa (`diag-remediate-v11/py3.14` & `py3.11`, tổng thời gian `testcase` theo file), Finding Reseal2-P2b (P2): Tách Hai Nhánh Envelope Uncertain Theo Đặc Tả §6.5 (`crash_cases.py`, `sp1-crash-table.md`), drop_episode() (+4 more)
+### Community 298 - "_next_tick"
+Cohesion: 0.14
+Nodes (10): _make_fake_iphlpapi(), _next_tick(), close_mid_scan(), close_before_sighting(), fake_readlink(), test_utc_now_z_windll_precise_filetime_survives_iphlpapi_and_transient_mocks(), test_windows_tcp_table_close_before_lookup_or_zero_pid_is_rejected(), close_before_match() (+2 more)
 
 ### Community 299 - "SP4 partition 6 shard balance — fix note"
 Cohesion: 0.11
 Nodes (18): Codex R1 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r1-review.md`), Codex R2 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r2-review.md`), Codex R3 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r3-review.md`), Codex R4 response (`docs/reviews/2026-12-21-sp4-partition6-codex-r4-review.md`), Finding (self-found in the 3B run at 392f6c23), Fix, Invariant, Lens table (+10 more)
 
-### Community 300 - "_incident_log.py"
-Cohesion: 0.10
-Nodes (11): _encode(), _QueueHandler, LineDrain, console_drain(), ConsoleHandler, record_failure(), record_message(), record_timestamp() (+3 more)
+### Community 300 - "Round 5 independent review"
+Cohesion: 0.14
+Nodes (13): Cache coverage, Gate budget, Importer equivalence, Lock correctness, P2 — Significant, P3 — Documentation consistency, Previous finding disposition, R5-F1. An early probe snapshot can already be invalid when the helper returns successfully (+5 more)
 
 ### Community 301 - "Log sự cố `brain.log`, ghi chú tự kiểm"
 Cohesion: 0.15
 Nodes (11): 11 lens, Chọn thiết kế, Giới hạn, Log sự cố `brain.log`, ghi chú tự kiểm, Quy tắc bị vi phạm, Đã soát các nơi cùng quy tắc, Đối thủ và điều được tin, 11 lens cho phần mới (+3 more)
 
-### Community 303 - ".reconcile_skill_blocks"
-Cohesion: 0.11
-Nodes (13): C1 — DR Reconcile Coverage Digest, Per-Ref Classification, Persistence & `restore_epoch` Bypass, Critical #1 (C1) — DR Reconcile Snapshot Pinning & Atomic Commit Verification, 1. Critical #1 (C1) — Canonical DataRoot Pinning & Snapshot Lock Across DR Commit, 1. Critical #1 (C1) — DB-Derived Metadata, Unconditional Reparse/Junction Guards & Mid-Tx Writer Lock Proof, 4. P2 (C1) — Bounded Integer Parsing for `main.meta.schema_version` (`> 18` Digits / `ValueError`), classify_reconcile_intent(), apply_reconcile_skill_blocks_in_tx(), extract_live_store_snapshot_from_conn() (+5 more)
+### Community 303 - "test_outbox_r9_ack_cursor_bounds.py"
+Cohesion: 0.27
+Nodes (7): _ack(), _enqueue_hook(), _mk_event(), _stream_dir(), test_r9_p1_sparse_ack_boundary_v3_upgrade_retry_and_new_enqueue(), test_r9_p1_v3_boundary_upgrade_via_pending_binding_and_gap_and_ack_page_cap(), _write_cursor_json()
 
 ### Community 304 - "windows"
 Cohesion: 0.29
 Nodes (7): run, windows, shell, defaults, if, runs-on, timeout-minutes
 
-### Community 305 - "test_i2_close_01_wire_replay.py"
-Cohesion: 0.06
-Nodes (42): _check_wire_schema_digest(), decode_call(), decode_capture_batch(), decode_identity_response(), encode_call(), encode_capture_batch(), encode_identity_response(), parse_identity_response() (+34 more)
+### Community 305 - "Identity"
+Cohesion: 0.07
+Nodes (34): _check_wire_schema_digest(), decode_call(), decode_capture_batch(), decode_identity_response(), decode_result(), encode_call(), encode_capture_batch(), encode_identity_response() (+26 more)
 
-### Community 306 - "Stage-2 Round-13 Fix Notes (`@codex-reviewer` `#156`: Imp #1–#5, M1)"
-Cohesion: 0.50
-Nodes (4): Stage-2 Round-13 Fix Notes (`@codex-reviewer` `#156`: Imp #1–#5, M1), Stage-2 Round-13 Imp #1 (Lens 4, 7, 10: Lazy blockquote continuations & fenced code info strings in `_iter_inline_blocks`), Stage-2 Round-13 Imp #3 (Lens 4, 5, 10: Unified boundary-preserving HTML/Markdown wrapper parser in `_peel_markdown_and_boundaries` & `_strip_tags_and_scan_attrs`), Stage-2 Round-13 M1 (Lens 10, 11: Correct Round-12 Imp #2 trailing-lookahead statement & reconcile §1/§6/§7/§8 docs & `110`-mutant parity)
+### Community 306 - "Round 3 — Independent review"
+Cohesion: 0.15
+Nodes (12): Lock and gate assessment, P1 — Blocking, P2 — Significant, P3 — Robustness, Previous findings, R3-F1. Optimized startup can invalidate another session before refusal, R3-F2. The positive twin can pass when its repair call does nothing, R3-F3. Existing cache-tampering test races with cooperating sessions (+4 more)
 
 ### Community 308 - "2026-12-21-sp4-last-round-codex-confirmation.md"
 Cohesion: 0.33
@@ -1738,13 +1741,13 @@ Nodes (13): Additional review results, Crash windows and reclamation, CX1 dispos
 Cohesion: 0.33
 Nodes (5): Pitfalls, Procedure, retry-safe-sqlite-migration-check, Verification, When to use
 
-### Community 311 - "TransportHarness"
-Cohesion: 0.05
-Nodes (26): raw(), _raw_tls_post_after_identity(), _raw_post_capture(), _call_tool(), _capture_event_row(), _publish_auth_overlay(), _seed_coexistence_credentials(), _act() (+18 more)
+### Community 311 - "_brain"
+Cohesion: 0.37
+Nodes (9): _brain(), _list_file(), test_a_file_of_another_kind_is_not_read_whole(), test_a_list_file_that_is_not_a_list_is_refused(), test_a_refused_list_is_shown_and_never_signed(), test_a_skill_with_other_files_is_not_text_only(), test_an_unreadable_list_file_is_refused(), test_hidden_characters_are_shown_before_signing() (+1 more)
 
 ### Community 312 - "run_claude_kill_mid_task"
 Cohesion: 0.04
-Nodes (70): Stream D · M2 Harness Fail-Closed Fidelity & Mid-Task Kill Driver (`F16`–`F18`), 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant (+62 more)
+Nodes (69): Stream D · M2 Harness Fail-Closed Fidelity & Mid-Task Kill Driver (`F16`–`F18`), 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant, 1. Invariant (+61 more)
 
 ### Community 313 - "gate-windows-aggregate"
 Cohesion: 0.33
@@ -1757,10 +1760,6 @@ Nodes (6): os, python, strategy, fail-fast, matrix, strategy
 ### Community 315 - "with"
 Cohesion: 0.33
 Nodes (6): with, fetch-depth, if-no-files-found, name, path, version
-
-### Community 316 - "_md_commonmark.py"
-Cohesion: 0.14
-Nodes (7): Stage-2 Round-21 Finding #2 (Lens 4: Use strict CommonMark §2.1 ASCII line endings & `re.ASCII` across block/HTML regexes), Stage-2 Round-21 Finding #3 (Lens 11: Reconcile Round-20 Finding #3 ratio test names & synchronize §1/§6/§7/§8), Stage-2 Round-21 Fix Notes (`@codex-reviewer` `#257`: Findings #1–#3), _has_at_least_n_char(), _match_html_block_open(), _split_commonmark_lines(), _tail_min_start_for_hr()
 
 ### Community 317 - "2. Ledger và tiêu chí theo từng finding"
 Cohesion: 0.18
@@ -1782,17 +1781,13 @@ Nodes (4): Finding, Ghi chú, Kết luận, Review vòng 4 · Plan SP1 đợt 2 
 Cohesion: 0.40
 Nodes (4): Finding còn lại, Kết luận, Review vòng 5 (đóng) · Plan SP1 đợt 2, Tổng kết các vòng
 
-### Community 322 - "test_r05_cli_rejects_approval_file_on_list_show_and_enforces_owner_json_guards"
-Cohesion: 0.13
-Nodes (3): _dummy_profile(), test_r05_cli_rejects_approval_file_on_list_show_and_enforces_owner_json_guards(), object_problems()
-
 ### Community 323 - "TokenEconomizer và Super-brain2 · Đối chiếu kỹ thuật ngày 19/12/2026"
 Cohesion: 0.14
 Nodes (14): 1. Bản nào đang được đối chiếu?, 2.1 Thu nhận, quy về một phiên và tính chi phí, 2.2 Học fact và quyết định có nên đưa vào context, 2.3 Vòng lặp và giới hạn của tín hiệu, 2.4 Công cụ và bản đồ repository, 2. Những gì mã TE thực sự làm, 3. Lịch tích hợp theo SP, 4. Thiết kế tối thiểu cho phép đo SP6 (+6 more)
 
 ### Community 324 - "test_production_loopback_daemon_l0_l1_l2_served_receipt_read_ack_and_resume"
-Cohesion: 0.13
-Nodes (14): Codex R1 response (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r1-review.md`), Codex R2 response: redesign (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r2-review.md`), Codex R3: approved (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r3-review.md`), H1: a rerun aggregate consumed a stale worker artifact, H2: hosted Windows timing varies more than the calibration allowed for, Hosted run 50741890732 at `b6ef9bf7`, Out of scope, not claimed fixed, R1-F1 (P2): missing rerun attempts were silently accepted (+6 more)
+Cohesion: 0.14
+Nodes (13): Codex R1 response (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r1-review.md`), Codex R2 response: redesign (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r2-review.md`), Codex R3: approved (`docs/reviews/2026-12-21-sp4-hosted-rerun-codex-r3-review.md`), H1: a rerun aggregate consumed a stale worker artifact, H2: hosted Windows timing varies more than the calibration allowed for, Hosted run 50741890732 at `b6ef9bf7`, R1-F1 (P2): missing rerun attempts were silently accepted, R1-F2 (P2): shard coverage accepted duplicate measurements (+5 more)
 
 ### Community 325 - "gate-macos-worker"
 Cohesion: 0.18
@@ -1818,41 +1813,41 @@ Nodes (5): on, pull_request, push, branches, branches
 Cohesion: 0.11
 Nodes (17): Codex R1 findings — disposition, Codex review round 3 (CX4, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r3-review.md`) — CHANGES REQUESTED, P3 only, Codex review round 4 (CX5, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r4-review.md`) — CHANGES REQUESTED, one P3, Codex review round 5 (CX6, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r5-review.md`) — CHANGES REQUESTED, one P3, Codex review round 6 (CX7, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r6-review.md`) — CHANGES REQUESTED, one P3 (test only), Codex review round 7 (`docs/reviews/2026-12-19-sp4-o9-config-store-codex-r7-review.md`) — VERDICT: APPROVE, CX4-2 (P3) — serialization test did not prove entry, exclusion or completion, CX5-1 (P3) — direct `ensure` did not register the digest it returned (+9 more)
 
-### Community 331 - "trusted_tmp"
-Cohesion: 0.14
-Nodes (10): 1. Invariant, 2. Sibling sweep, 3. Lens table, 4. Kiểm chứng và giới hạn, 5. Vòng 2: benchmark không xoá được thư mục tạm, Dữ liệu test trên Windows chuyển sang ổ làm việc của máy CI, Nguyên nhân, Thay đổi (+2 more)
+### Community 331 - "process_start_monotonic_ns"
+Cohesion: 0.21
+Nodes (7): _age_ns_darwin(), _age_ns_linux(), _age_ns_windows(), process_start_monotonic_ns(), _entry_start_ns(), test_process_start_is_before_now_and_recent(), test_the_hard_cap_is_counted_from_the_hosts_spawn()
 
 ### Community 332 - "Đối chiếu review ngoài · SP1 đợt 2"
 Cohesion: 0.06
 Nodes (24): Kiểm tra lại bản sửa, Kết luận đối chiếu, Quy trình release, Từng finding và cách xử lý, Đối chiếu review ngoài · SP1 đợt 2, Kết quả kiểm tra lại và provenance, Scope và gate, Xử lý từng nhận xét (+16 more)
 
-### Community 333 - "_Ctx"
-Cohesion: 0.12
-Nodes (7): _Ctx, _hook_strings(), test_codex_bootstrap_rejects_rules_ownership_change_between_plan_and_proposal(), plan_bootstrap(), test_f2_handoff_rule_and_sp2_takeover_edit_gate_oracle(), test_f4_manifest_driven_rebootstrap_preserves_u1_and_blocks_in_slice_tamper(), _check_tamper()
+### Community 333 - "test_win32_failed_child_setup_releases_owned_resources"
+Cohesion: 0.21
+Nodes (6): popen(), test_win32_failed_child_setup_releases_owned_resources(), capture_child(), remember_job(), test_win32_second_pump_start_failure_rolls_back_child(), capture_child()
 
-### Community 334 - "3. Verbatim Isolated Mutation Diffs & Receipts"
-Cohesion: 0.22
-Nodes (8): 3.1 Mutant 1 (`R14-01` — `src/superbrain/core/_kernel_skills.py:470` `w_candidates[1:]` -> `w_candidates[1:2]`), 3.2 Mutant 2a (`R14-02` — Case A insertion check `:2232` & `:2235`), 3.3 Mutant 2b1 (`R14-02` — Case A baseline `:2232` only; `:2235` & `:2239` pass, `:2241` fails), 3.4 Mutant 2b2 (`R14-02` — Case A rename `:2232` & `:2239`; `:2235` passes, `:2239` fails), 3.5 Mutant 2c (`R14-02` — Case A post-reopen `:2265`), 3. Verbatim Isolated Mutation Diffs & Receipts, 4. Final GREEN & Static Checks (after final edit & all restorations), SP3-6 Codex Round 14 Remediation — 3-Part Fix Notes, Verbatim Diffs & Mutation Receipts
+### Community 334 - "Specific technical assessments"
+Cohesion: 0.18
+Nodes (10): Cache coverage, Gate budget, Importer equivalence, Lock correctness, P2 — Significant, Previous finding disposition, Regression tests and twins, Round 6 independent review (+2 more)
 
-### Community 335 - "_LocalOperatorBackend"
-Cohesion: 0.23
-Nodes (3): _LocalOperatorBackend, _do(), _do()
+### Community 335 - "Round 7 independent review"
+Cohesion: 0.18
+Nodes (10): 1. Scope assessment, 2. Previous finding disposition, 3. Technical assessment, 4. Gate time budget, 5. Independent verification, Cache-path coverage, Importer equivalence, Lock correctness (+2 more)
 
 ### Community 336 - "Round 4 independent review"
 Cohesion: 0.22
 Nodes (8): Additional review results, Earlier findings, Finding, Publication, verification and crash recovery, Removed implementation and tests, Round 4 independent review, Source line limits, Verification boundary
 
 ### Community 337 - "test_gate_receipt.py"
-Cohesion: 0.06
-Nodes (57): Task 17: Gate và receipt, build_receipt(), InterpreterInfo, PhaseResult, SourceIdentity, accepted(), _ci_job_block(), _ci_line() (+49 more)
+Cohesion: 0.07
+Nodes (54): build_receipt(), InterpreterInfo, parse_collected(), parse_junit(), PhaseResult, accepted(), _init_temp_git_repo(), interpreter() (+46 more)
 
 ### Community 338 - "is_fresh"
-Cohesion: 0.02
-Nodes (90): Independent review — Round 2, Lock and gate assessment, P1 — Blocking, P2 — Significant, P3 — Scope and documentation, R1 disposition, R2-F1. Concurrent optimization levels can invalidate an active snapshot, R2-F2. `is_fresh` is not equivalent to importer acceptance (+82 more)
+Cohesion: 0.15
+Nodes (12): P2 — Significant, R2-F2. `is_fresh` is not equivalent to importer acceptance, R2-F3. The inventory oracle passes with an empty cache-target inventory, R2-F4. Optimized child interpreters remove the actual probe check, Codex R2 findings, Codex R5 findings, Codex R6 findings, test_bytecode_preparation_refuses_once_the_probe_is_loaded_even_with_nothing_left_to_write() (+4 more)
 
-### Community 339 - "test_json_nesting_depth.py"
-Cohesion: 0.04
-Nodes (43): 1.1 Invariant, 1.3 Eleven-Lens Table, 1. Three-Part Fix Note (`skills/review-lens/SKILL.md`), 2. Verification & Gate Topology / Budget Findings, SP4 Whole-Review Remediation — Stream E (`F19`) Fix Note & Evidence, 1. Disposition of R1 findings, 2. Findings, 3. Semantic equivalence and pre-parser protection (+35 more)
+### Community 339 - "Independent re-review — SP4 JSON depth scan, round 2"
+Cohesion: 0.12
+Nodes (15): 1. Disposition of R1 findings, 2. Findings, 3. Semantic equivalence and pre-parser protection, 4. Rewritten fix-note audit, 5. Verification scope, Independent re-review — SP4 JSON depth scan, round 2, Profiler and coverage compatibility, R2-F1 — P2 — The new early return trusts an overridable limit comparison (+7 more)
 
 ### Community 341 - "SP4 O9 stage cleanup — fix note for #1604-1..5 (v81)"
 Cohesion: 0.20
@@ -1862,13 +1857,13 @@ Nodes (9): #1604-1 — `_clear_marks` short-circuit, #1604-2 — transiently uns
 Cohesion: 0.17
 Nodes (10): 11 lens, Chọn thiết kế, Giới hạn, SP5 bước 4 phần 1: chủ dự án quyết định về bài học, ghi chú tự kiểm, Đối thủ và điều được tin, 11 lens cho phần sửa, Giới hạn còn lại, SP5 bước 4 phần 1: ghi chú sửa sau vòng duyệt 1 (+2 more)
 
-### Community 343 - "test_a_retry_in_a_new_process_syncs_cas_before_the_ref"
-Cohesion: 0.28
-Nodes (7): FailingParentSync, held(), store(), test_a_retry_in_a_new_process_syncs_cas_before_the_ref(), observed(), test_a_retry_whose_cas_resync_fails_again_fails_and_records_no_ref(), test_the_put_after_a_failed_resync_syncs_cas_again()
+### Community 343 - "SP4 G2 — Independent review R3"
+Cohesion: 0.18
+Nodes (10): Acceptance recommendation, Findings, R2 disposition, R3-F1 · P2 — Foreign identities can still authorize a fixture retry, R3-F2 · P2 — Physical identity can change between inspection and verified read, R3-F3 · P2 — Missing identities mask a genuine cleanup failure, R3-F4 · P3 — The recovery oracle does not establish timestamp ordering independently, SP4 G2 — Independent review R3 (+2 more)
 
 ### Community 345 - "2026-11-10-super-brain2-parallel-development.md"
-Cohesion: 0.11
-Nodes (18): 1. Phiên bản được kiểm tra, 2. Tiến độ theo mốc, 3. Đối chiếu đủ 19 finding, 4. M2 và O9, 5. Gate Windows và tính toàn vẹn, 6. Điều kiện còn lại và thứ tự đóng, SP4 · Báo cáo kiểm tra điều kiện đóng task ngày 14/12/2026, 1. Phạm vi và thay đổi từ 20/12 (+10 more)
+Cohesion: 0.06
+Nodes (38): 1. Phiên bản được kiểm tra, 2. Tiến độ theo mốc, 3. Đối chiếu đủ 19 finding, 4. M2 và O9, 5. Gate Windows và tính toàn vẹn, 6. Điều kiện còn lại và thứ tự đóng, SP4 · Báo cáo kiểm tra điều kiện đóng task ngày 14/12/2026, 1. Phạm vi và phiên bản (+30 more)
 
 ### Community 346 - "AGENTS.md"
 Cohesion: 0.50
@@ -1877,10 +1872,6 @@ Nodes (3): graphify, Review lens (pre-review check & finding remediation), Stop 
 ### Community 347 - "CLAUDE.md"
 Cohesion: 0.50
 Nodes (3): graphify, Review lens (pre-review check & finding remediation), Stop patching and redesign (hard stop at round 3)
-
-### Community 348 - "FailingParentSync"
-Cohesion: 0.22
-Nodes (5): FailingParentSync, test_a_real_io_error_from_the_directory_sync_primitive_fails_the_put_and_is_retried(), test_an_unsupported_directory_sync_degrades_without_failing_the_put(), test_retry_after_a_failed_cas_sync_syncs_cas_again_before_returning(), test_retry_through_store_content_syncs_cas_before_the_ref_is_written()
 
 ### Community 349 - "SP4 G1 — Independent review, Round 2"
 Cohesion: 0.17
@@ -1895,8 +1886,8 @@ Cohesion: 0.17
 Nodes (11): Codex CLI review R1 — commit 70327527 (O9 #1604 fix), CX1-1 — P1 — Failed revoke loses the pinned publication identity, CX1-2 — P1 — Deferred stale prune can delete a replacement child on retry, CX1-3 — P2 — Transient 2PC prune can permanently orphan publication markers, CX1-4 — P2 — Non-2PC release proceeds with deletion after transient classification, CX1-5 — P2 — Transient owner inspection and revoke failures still create foreign guards, CX1-6 — P2 — The tests do not establish preservation across the deferred transition, Eleven-lens assessment (+3 more)
 
 ### Community 367 - "visible_text"
-Cohesion: 0.16
-Nodes (8): _fold(), _escaped(), _hides(), visible_text(), _esc(), render_review_html(), test_letters_marks_and_symbols_that_draw_nothing_are_shown_too(), test_the_review_page_shows_characters_that_could_hide_text()
+Cohesion: 0.18
+Nodes (7): _escaped(), _hides(), visible_text(), _esc(), render_review_html(), test_letters_marks_and_symbols_that_draw_nothing_are_shown_too(), test_the_review_page_shows_characters_that_could_hide_text()
 
 ### Community 368 - "Kết quả O11a qua OpenRouter"
 Cohesion: 0.29
@@ -1907,8 +1898,8 @@ Cohesion: 0.29
 Nodes (5): added_shape(), _filtered(), test_r3_added_case_insensitive_fixed_shape_is_redacted_on_both_branches(), test_r3_added_case_insensitive_shape_near_misses_are_kept(), test_r3_existing_case_insensitive_key_value_rule_matches_folded_spelling()
 
 ### Community 371 - "inc3_i34_crash_child.py"
-Cohesion: 0.36
-Nodes (6): _adapters_for(), _mark(), _run_serve_recover(), _on_ready(), _run_serve_recover_stop(), _on_ready()
+Cohesion: 0.33
+Nodes (9): _adapters_for(), main(), _mark(), _process_start(), _run_restore_store(), _run_serve_recover(), _on_ready(), _run_serve_recover_stop() (+1 more)
 
 ### Community 372 - "2026-12-19-sp4-swarm9-codex-r3-review.md"
 Cohesion: 0.18
@@ -1918,13 +1909,13 @@ Nodes (10): 1. An inconclusive post-error inspection still loses the publication
 Cohesion: 0.15
 Nodes (15): Codex review round 1 of the redesign (CX2, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r1-review.md`) — CHANGES REQUESTED, Codex review round 2 (CX3, `docs/reviews/2026-12-19-sp4-o9-config-store-codex-r2-review.md`) — CHANGES REQUESTED, CX2-2 (P2) — sweep retry could delete a same-process writer's temp or digest, CX2-3 (P2) — reads of existing files not bounded, CX2-5 (P3) — test assumed pid 1 is dead, CX2-6 (P3) — unknown process state could authorize deletion, CX3-1 (P2) — an out-of-range pid escaped the Windows liveness check, CX3-2 (P2) — metadata inspection failure consumed the latch (+7 more)
 
-### Community 374 - "test_r01_non_object_client_data_json_and_concurrent_token_redeem"
-Cohesion: 0.14
-Nodes (10): _b64u(), _raw_http(), _redeem_session(), _StubBackend, _sign(), test_r01_non_object_client_data_json_and_concurrent_token_redeem(), _race(), test_r05_default_action_reflected_in_html_select_and_initial_api_state() (+2 more)
+### Community 374 - "SP4 fix note: probe bytecode snapshot invalidated inside the test session (2026-12-20)"
+Cohesion: 0.20
+Nodes (8): Codex R1 findings, Codex R3 findings, Codex R4 findings, Fix note, Fix (round 4, after Codex R1-R3), Reviewer request, SP4 fix note: probe bytecode snapshot invalidated inside the test session (2026-12-20), test_probe_import_snapshot_holds_every_level0_cache_importer_valid_and_unchanged()
 
 ### Community 375 - "2026-12-21-sp4-ci-codex-r1-review.md"
-Cohesion: 0.15
-Nodes (12): 1. Fake process identities and containment, 2. Apply-backup-mode split, 3. Current CI workflow, 4. Budget and calibration, 5. Acceptance boundary, F1 — P2 — Windows skips remove portable assertions, F2 — P2 — CI contract tests accept broken workflow wiring, F3 — P2 — The hosted calibration rule is not reproducible for the split (+4 more)
+Cohesion: 0.17
+Nodes (11): 1. Fake process identities and containment, 2. Apply-backup-mode split, 3. Current CI workflow, 4. Budget and calibration, 5. Acceptance boundary, F1 — P2 — Windows skips remove portable assertions, F2 — P2 — CI contract tests accept broken workflow wiring, F3 — P2 — The hosted calibration rule is not reproducible for the split (+3 more)
 
 ### Community 377 - "Bộ lọc riêng tư: che bí mật mà lệnh gọi tên (F16)"
 Cohesion: 0.18
@@ -1942,9 +1933,9 @@ Nodes (11): F1. Isolated subprocesses can still create caches after the snapshot
 Cohesion: 0.40
 Nodes (4): F6 · Receipt khi đọc skill, Rà mã sản phẩm SP3-1, Rà độc lập gói A, SP3-0 · Fix note sau review toàn bộ SP3
 
-### Community 381 - "assert_not_stored_policy_not_holder_ack_pair"
-Cohesion: 0.24
-Nodes (7): evaluate_takeover_edit_gate(), HandoffTakeoverEditDecision, test_takeover_edit_gate_scopes_not_stored_policy_to_open_handoff_takeover(), gate(), test_f2_not_stored_policy_with_not_holder_ack_pair_decides_by_context(), assert_not_stored_policy_not_holder_ack_pair(), gate()
+### Community 381 - "child"
+Cohesion: 0.20
+Nodes (4): child(), filtered(), observe(), _positive()
 
 ### Community 382 - "SP4 independent stage-2 review"
 Cohesion: 0.17
@@ -1958,21 +1949,17 @@ Nodes (3): test_windows_m1_workflow_fallback_selector_behavior(), _git(), _run_c
 Cohesion: 0.25
 Nodes (8): 1.1 Bản đặc tả đã tham chiếu, 1.2 Ghim các nhánh & SHA tham chiếu, 1.4 Đầu mối phối hợp file dùng chung (sau khi ghim baseline SP2), 1. Ghim đặc tả và Baseline SP2 (SP3-0 mục 1 & mục 6), 2.1 Định nghĩa vận hành trước khi đo, 2.2 Ba thí nghiệm O11 (trạng thái thực thi: `not_run`), 2. Giao thức thực nghiệm O11 và trạng thái hiện tại (SP3-0 mục 1–4), SP3-0 · Hồ sơ O11, Đề xuất Thiết kế §19 và Ghim Baseline SP2
 
-### Community 386 - "test_remediation_c02_lost_main_db.py"
-Cohesion: 0.44
-Nodes (8): assert_refused_without_replacement(), lose_brain_db(), store_db_files(), test_crash_after_the_store_publish_still_opens_and_then_marks_the_store_published(), test_crash_during_the_initial_create_still_opens(), test_fresh_root_still_creates_the_store(), test_lost_main_db_after_an_acked_hold_blocks_startup(), test_lost_main_db_after_ledger_only_acked_entries_blocks_startup()
+### Community 386 - ".at"
+Cohesion: 0.14
+Nodes (27): _issue_restore_msg(), _spy_read_snapshot(), _before_close(), assert_refused_without_replacement(), lose_brain_db(), store_db_files(), test_crash_after_the_store_publish_still_opens_and_then_marks_the_store_published(), test_crash_during_the_initial_create_still_opens() (+19 more)
 
 ### Community 387 - "SnapshotDescriptor"
-Cohesion: 0.09
-Nodes (8): observe_within_budget(), WorkspaceBinding, SnapshotDescriptor, SnapshotObservation, SnapshotObserver, test_snapshot_descriptor_one_of_and_dirty_digest_changes_digest(), test_snapshot_observation_available_iff_descriptor(), DirectorySnapshotObserver
+Cohesion: 0.08
+Nodes (14): Finding mới, Ghi chú, Kết luận, Review lượt 2 · Plan SP1 đợt 2 sau phản hồi review ngoài, Bản đồ file và phụ thuộc, observe_within_budget(), WorkspaceBinding, SnapshotDescriptor (+6 more)
 
 ### Community 388 - "_command_invokes_graphify"
 Cohesion: 0.06
-Nodes (47): 1. Invariant, 1. Invariant, 2. Sibling Sweep, 3. Lens Table (All 11 Lenses Checked), 3. Lens Table (All 11 Lenses Checked), Finding 1 (`#789`): Shell-independent `graphify` invocation parsing (`scripts/rehearse_m2.py`), Finding 1 (`#793`): Strict shell-wrapper parsing by exact executable stem and single command switch (`scripts/rehearse_m2.py`), Finding 1 (`#797`): Platform-accurate wrapper executable basename, separator, and case semantics (`scripts/rehearse_m2.py`) (+39 more)
-
-### Community 390 - "5. Danh tính, bản ghi và lưu trữ"
-Cohesion: 0.20
-Nodes (10): 5.1 Principal và quyền, 5.2 Repo, checkout và snapshot, 5.3 Các loại bản ghi, 5.4 Commit, ACK, độ bền và replay, 5.5 Một chủ ghi, 5.6 Thời hạn lưu, tham chiếu CAS, tombstone và quarantine, 5.7 Backup, restore và policy store, 5.8 Phiên bản và migration (+2 more)
+Nodes (49): 1. Invariant, 1. Invariant, 2. Sibling Sweep, 3. Lens Table (All 11 Lenses Checked), Finding 1 (`#789`): Shell-independent `graphify` invocation parsing (`scripts/rehearse_m2.py`), Finding 1 (`#793`): Strict shell-wrapper parsing by exact executable stem and single command switch (`scripts/rehearse_m2.py`), Finding 1 (`#797`): Platform-accurate wrapper executable basename, separator, and case semantics (`scripts/rehearse_m2.py`), Finding 1 (`#803`): Strict `cmd.exe` double-quote-only launcher grammar (`scripts/rehearse_m2.py`) (+41 more)
 
 ### Community 392 - "M2 tiêu chí 5: phiên bị ngắt phải thật sự sửa một lỗi (thiết kế ngắn và ghi chú sửa lỗi)"
 Cohesion: 0.17
@@ -1982,17 +1969,21 @@ Nodes (11): 1. Invariant, 2. Sibling sweep, 3. Lens, 4. Trả lời review độ
 Cohesion: 0.18
 Nodes (10): 1. R2 findings, 2. New finding, 3. Discovery verification, 4. Allocation conservation, 5. Measurement reconciliation, 6. Compatibility and budget, 7. Verification boundaries, P3-01 — Directory symlinks can bypass calibration discovery (+2 more)
 
-### Community 396 - "10. Complete Phase 2 Track A 11-Lens Audit Table"
-Cohesion: 0.16
-Nodes (15): 10. Complete Phase 2 Track A 11-Lens Audit Table, 2. Owned Surface Inventory (`a05642be..cdb3b6c`, All `src/` `<= 600` LOC), 3. Observed RED -> GREEN Receipts, 5. Dual-Python & Static Gate Verification Matrix (`cdb3b6c`), 7. Stage-2 `#377` 3-Part Fix Notes (`7038926`), 8. Stage-2 R2 `#383` 3-Part Fix Notes (`2693395`), 9. Stage-2 R3 `#392` 3-Part Fix Note (`cdb3b6c`), Finding `#1` `[Important]` — `OBSERVED_HANDOFF_ITEM` Content Bound Strictly to Backing Event (+7 more)
+### Community 396 - "test_host_deadline_probes_retry_only_when_nothing_was_created"
+Cohesion: 0.24
+Nodes (5): _dl_result(), _pre_spawn_result(), _real_fake_exe(), test_deadline_target_not_ready_is_only_a_clean_deadline_before_the_target_could_act(), test_host_deadline_probes_retry_only_when_nothing_was_created()
 
 ### Community 398 - "test_stop_signal_is_contained_through_serve_lifecycle_and_cleanup_keeps_order"
 Cohesion: 0.24
 Nodes (10): _Case, test_stop_signal_is_contained_through_serve_lifecycle_and_cleanup_keeps_order(), _at(), _before_endpoint_publish(), _finish(), _on_ready(), _owner_stop(), _quiesce() (+2 more)
 
-### Community 400 - "canonical_digest"
-Cohesion: 0.27
-Nodes (8): canonical_digest(), test_canonical_digest_is_order_independent_but_content_sensitive(), test_canonical_digest_rejects_non_json_and_float_quantities(), test_canonical_digest_uses_utf8_not_ascii_escapes(), test_canonical_json_ascii_fast_path_equivalence_and_non_ascii_preservation(), test_digest_bytes_hashes_exact_delivered_bytes(), test_digest_bytes_requires_bytes(), test_validate_json_ascii_and_unicode_fast_paths()
+### Community 400 - "Independent review — Round 2"
+Cohesion: 0.22
+Nodes (8): Independent review — Round 2, Lock and gate assessment, P1 — Blocking, P3 — Scope and documentation, R1 disposition, R2-F1. Concurrent optimization levels can invalidate an active snapshot, R2-F5. The entry-point guarantee remains broader than the implementation, Verification summary
+
+### Community 403 - "Round 4 independent review"
+Cohesion: 0.22
+Nodes (8): P2 — Significant, P3 — Robustness and evidence, Previous finding disposition, R4-F1. Importer-valid caches can still fail the probe's source comparison, R4-F2. The positive twin does not establish that the late cache was pinned, R4-F3. The sibling sweep retains the previous concurrency guarantee, Round 4 independent review, Verification performed
 
 ### Community 404 - "_run_main"
 Cohesion: 0.23
@@ -2010,33 +2001,37 @@ Nodes (4): _filtered(), test_r5_path_pattern_spelling_is_enforced(), test_r5_pat
 Cohesion: 0.20
 Nodes (9): 1. Findings, 2. R4 remediation assessment, 3. Fix-note accuracy, 4. Cumulative regression review against `819ae93d`, 5. Review boundaries, P3-01 — The scan recorder can pass vacuously, P3-02 — Substring matching produces false positives for ordinary ancestor paths, SP4 G1 — Independent review, Round 5 (+1 more)
 
-### Community 410 - "_project_content.py"
-Cohesion: 0.20
-Nodes (3): scan_text_for_paths_and_idents(), _builtin_sensitive_hits(), ResourceContentLike
+### Community 409 - "SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running"
+Cohesion: 0.22
+Nodes (8): Invariant, Lens table, Response to Codex R1 (Request changes), Response to Codex R5 (Approve with findings), Response to Codex R6 (Approve with findings), Root cause, SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running, Verification
+
+### Community 410 - "_Reader"
+Cohesion: 0.33
+Nodes (3): _Reader, _sk_flags(), _unauthenticated()
 
 ### Community 412 - "test_remediation_c01_wal_admission.py"
-Cohesion: 0.07
-Nodes (47): a_link_named_like_a_leftover_is_not_followed(), assert_normal_data_intact(), database(), kill_a_reader(), leftovers(), make_directory_link(), seeded_root(), test_a_junction_named_like_a_reader_leftover_is_not_followed() (+39 more)
+Cohesion: 0.15
+Nodes (22): assert_refused_without_replacement(), lose_brain_db(), main_file_only(), published_store_without_marker(), recovered(), test_an_intent_committed_only_in_the_policy_wal_blocks_a_lost_main_db(), test_the_published_marker_committed_only_in_the_policy_wal_blocks_a_lost_main_db(), commit_in_wal_then_crash() (+14 more)
 
-### Community 413 - "test_sp2_5_production_wiring.py"
-Cohesion: 0.03
-Nodes (104): _adopt_legacy(), BootstrapPlan, BootstrapTargetPlan, _checkout_capture_paths(), _expected_digest(), _guidance_body(), _managed_hook_groups(), _mcp_server_entry() (+96 more)
+### Community 413 - "seed_principal_and_credential"
+Cohesion: 0.01
+Nodes (215): run_fixture_rehearsal(), _write_bootstrap(), AdapterBootstrapPlanner, _adopt_legacy(), BootstrapPlan, BootstrapTargetPlan, _capture_handler(), _check_chain_no_links() (+207 more)
 
 ### Community 414 - "ToolCommand"
 Cohesion: 0.02
-Nodes (76): B · T7a stdio độc lập, T7b nối daemon, parse_capture_batch_ack(), connect(), _has_connection_close(), LoopbackClient, LoopbackTarget, LoopbackTransportError, PinnedConnection (+68 more)
+Nodes (56): Fix notes theo chuẩn `review-lens` cho toàn bộ 12 phát hiện, Out of scope, not claimed fixed, Hợp đồng dùng chung xuyên suốt `SP2-1`..`SP2-5`, SP2-1 · Hợp đồng `mcp-tools-v2`, handshake `schema_digest` và kênh wire nội bộ, tool_uses_idempotency(), LoopbackTransportError, _prepare_post_payload(), _prepare_tool_request() (+48 more)
 
-### Community 421 - "FakeClock"
-Cohesion: 0.22
-Nodes (3): FakeClock, test_loopback_server_handshake_timeout_keeps_earlier_stop_cutoff(), test_loopback_server_handshake_timeout_uses_one_second_absolute_cap()
+### Community 421 - "Any"
+Cohesion: 0.33
+Nodes (3): _EnqueueTx, _on_queued(), _transact()
 
 ### Community 422 - "SP6 · Công việc có thể làm song song"
 Cohesion: 0.20
 Nodes (10): A1 · Đối soát chi phí trên dữ liệu tổng hợp, A2 · Phân loại sau phiên, A3 · Kiểm thử tích hợp và đánh giá đối chứng, A · Metric và oracle cho report, B · Thiết kế và mô phỏng holdout, Bổ sung ngày 2026-12-19 · Chi phí và vòng lặp sau phiên, C · Gói công khai và quy trình thu hồi, D · Oracle tự sinh ChangeProposal (+2 more)
 
-### Community 423 - "_serve_daemon"
-Cohesion: 0.27
-Nodes (9): _serve_daemon(), _bg(), _on_ready(), _bg(), _bg(), _on_ready(), _daemon(), _bg() (+1 more)
+### Community 423 - "Bàn giao SP1 đợt 2: kernel daemon, MCP shim và đường native"
+Cohesion: 0.25
+Nodes (8): 1. Phạm vi SP1 đợt 2 và phần chuyển giao, 2. Cơ chế pin source, khác biệt spec và provenance artifact, 3. Baseline Task 8 và ma trận Gate / OS của Task 9, 4. Verdict Q4 · Kết nối native theo từng host, Baseline lịch sử tại pin Task 8 (`3527a99803059cb06b5120cd18edea2e1a828857`), Bàn giao SP1 đợt 2: kernel daemon, MCP shim và đường native, Không thuộc SP1 đợt 2 (hoãn đúng theo D1–D8 và spec §20), Ma trận Gate & OS cho commit cuối Task 9 (`codex/sp1-i2-task9`)
 
 ### Community 424 - "Việc bỏ qua bây giờ, cần làm sau"
 Cohesion: 0.22
@@ -2046,109 +2041,101 @@ Nodes (9): A. Đóng SP4, B. Tốc độ và lỗi thời gian (sau khi dự án
 Cohesion: 0.26
 Nodes (8): conditions_may_overlap(), _covers(), is_narrower(), _split_tool(), _subset(), _tool_covers(), _tools_may_match(), _version_parts()
 
-### Community 427 - "SP4-6 · Hồ sơ ký cuối (2026-12-22)"
-Cohesion: 0.22
-Nodes (9): 1. Bản được nghiệm thu, 2. Bằng chứng, 3. F01 đến F19 trên C, 4. Lượt duyệt độc lập, 5. Những gì bằng chứng không chứng minh, 6. Quyết định của chủ dự án, CI trên cùng cây mã, O9 và M2 thật trên Windows (+1 more)
+### Community 427 - "SP3-6 Codex Round 17 Remediation — 3-Part Fix Notes & Full-Provenance Mutation Receipt"
+Cohesion: 0.25
+Nodes (7): 2. R17-02 · P3 — Separate Revert Receipts Cleanly from Post-Revert Pytest Citations Across R14/R15/R16/R17 Fix Notes, 3.1 Provenance & Mutation FAIL Run (`mutants_r18.log:1-98`), 3.2 Logged Revert & Status Verification (`mutants_r18.log:100-109`), 3.3 Post-Revert Pytest GREEN Run (`mutants_r18.log:111-122`), 3. Isolated `Mutant R17-01` Full-Provenance Receipt (`mutants_r18.log`), 4. Final GREEN & Static Checks (strictly after final code/test edit & restoration), SP3-6 Codex Round 17 Remediation — 3-Part Fix Notes & Full-Provenance Mutation Receipt
 
 ### Community 429 - "test_capture_envelope_and_privacy.py"
-Cohesion: 0.05
-Nodes (50): 1. Invariant, 2. Sibling sweep, 3. Lens table, 4. Kết Quả Gate Đã Đo Trên `5ee4f35` Và Bước Nghiệm Thu Sau Vá W3, Bước tiếp theo ngay sau commit vá AST prefilter:, Finding W4 (P3): Khóa Schema Dict Seed Outbox (`test_capture_envelope_and_privacy.py:991`), Kết quả 4 lượt gate trên commit sạch `4f5138c` (`final-remediate-gate-v7`, cache wheel lạnh, `--shards 6`):, Kết quả 4 lượt gate trên commit sạch `5ee4f35` (`final-remediate-gate-v6`, cache wheel lạnh, `--shards 6`): (+42 more)
+Cohesion: 0.06
+Nodes (39): 1. Invariant, 2. Sibling sweep, 3. Lens table, Finding W4 (P3): Khóa Schema Dict Seed Outbox (`test_capture_envelope_and_privacy.py:991`), Kết quả gate `final-remediate-gate-v10` trên `f5eab59` (`--shards 6`, cache wheel lạnh):, Đã kiểm và đạt, _base_event_dict(), _base_gap_dict() (+31 more)
 
 ### Community 430 - "Findings"
 Cohesion: 0.20
 Nodes (9): Evidence limitations, F1 — P1 · Real-host retries can repeat a model invocation, F2 — P1 · Fixture retries can accept identities from an earlier attempt, F3 — P2 · The new loaded-host regression test remains timing-dependent, F4 — P3 · Calibration provenance overstates the new weight and miscounts tests, Findings, Independent review — SP4 G2, Other review results (+1 more)
 
-### Community 432 - "submit_episode"
+### Community 432 - "Plan triển khai SP3 · Vòng skill"
+Cohesion: 0.18
+Nodes (11): Bản đồ module, Phạm vi, lựa chọn và đường găng, Plan triển khai SP3 · Vòng skill, Ràng buộc chung, SP3-0 · O11 và khóa quyết định thiết kế, SP3-2 · Lưu revision, head, pin và restore, SP3-3 · `submit_episode`, privacy và `skill_activate`, SP3-4 · Selector offline và hai cách đọc `get_artifact` (+3 more)
+
+### Community 434 - "existing_optimized_caches"
+Cohesion: 0.25
+Nodes (7): Cache coverage, Gate budget, Importer equivalence, Lock correctness, Regression twins, Specific technical assessments, existing_optimized_caches()
+
+### Community 436 - "submit_episode"
 Cohesion: 0.02
-Nodes (94): 1. Phạm vi SP1 đợt 2 và phần chuyển giao, Không thuộc SP1 đợt 2 (hoãn đúng theo D1–D8 và spec §20), 1.3 Kiểm kê điểm nối (seam) trên SP2-5 (`6cba78a`) và hai mở rộng cần cho SP3, 3.6 Đặc tả Schema Wire Canonical `mcp-tools-v2.json` cho SP3-1 (`proposed_pending_review`), Bảng đối chiếu 11 Lens (gồm cả bề mặt mới thêm của bản sửa), Fix notes theo chuẩn `review-lens` cho toàn bộ 12 phát hiện, Review và xử lý kế hoạch SP2 (`SP2-R1`..`SP2-R12`) · 18/11/2026, Finding A — Task Scope Resolution on C5 ReadAck (`record_projected_read_acks`) (+86 more)
-
-### Community 434 - "Change note: machine speed no longer decides a gate run"
-Cohesion: 0.22
-Nodes (8): Accepted cost, Change note: machine speed no longer decides a gate run, Codex review, round 1, Invariant, Lens table, Open after round 3: risk accepted by the owner on 2026-12-21, no fix written, Sibling sweep, What changed
-
-### Community 436 - "Super-brain2: thiết kế hệ thống tổng thể"
-Cohesion: 0.05
-Nodes (40): 10. Context L0/L1/L2, 11.1 Mô hình 8 thành phần (từ harness2), 11.2 Review và apply, 11.3 Cổng duyệt ba lớp (Q18), 11.4 Đánh giá sau khi áp dụng, 11. Tự cải tiến và cổng duyệt, 13. Tự chẩn đoán: `brain doctor`, 14.1 Mối đe dọa (+32 more)
+Nodes (97): 1. Invariant, 1. Invariant, 3. Lens Table, `F07` — Shared Canonical `submit_episode` Predicate, Câu hỏi cần chủ dự án quyết định, Ghi chú quy trình, Kết luận, Phát hiện (+89 more)
 
 ### Community 439 - "ArtifactSendAttempt"
 Cohesion: 0.04
-Nodes (8): ArtifactSendAttempt, SendAttemptCompletion, MonotonicClock, KernelSendAttemptPort, _ArbiterTestSession, _CountingMonotonicClock, _factory_b(), _FailingReadAttemptPort
+Nodes (8): 5.1 Thứ tự phụ thuộc với SP1 Đợt 3 (`I3`), 5. Phối hợp Schema `(store=6, policy=5)` & Danh mục 6 Crashpoint SP2, ArtifactSendAttempt, SendAttemptCompletion, _ArbiterTestSession, _factory_b(), _FailingReadAttemptPort, test_read_ack_enforces_artifact_id_and_revision_epoch_match()
 
 ### Community 443 - "2026-12-19-sp4-o9-config-store-codex-r5-review.md"
 Cohesion: 0.25
 Nodes (7): Changed source line counts, CX5-1 verification, CX6-1 — P3 — Windows directory aliases bypass digest protection, Finding, Full-range assessment, Round 5 independent review, Verification boundary
 
 ### Community 446 - "hook_session.py"
-Cohesion: 0.18
-Nodes (9): declare_codex_session(), amend(), main(), _parse_shim_profile_arg(), _write_stderr(), codex_session_id(), declared_session_id(), declared_session_ref() (+1 more)
+Cohesion: 0.19
+Nodes (7): declare_codex_session(), amend(), codex_session_id(), declared_session_id(), declared_session_ref(), hook_producer_stream(), hook_stream_name()
 
-### Community 447 - "test_preadmission_scratch_resists_squatted_tmp_and_rejects_symlink_scratch_base"
-Cohesion: 0.29
-Nodes (10): _loosen_file(), test_preadmission_scratch_resists_squatted_tmp_and_rejects_symlink_scratch_base(), _plant_once(), racing_mkdir(), racing_os_mkdir(), racing_rename(), racing_rename_dir(), racing_replace() (+2 more)
+### Community 447 - "test_offline_migration_secures_each_staged_database_before_publish"
+Cohesion: 0.16
+Nodes (18): _loosen_file(), _make_v2_root(), test_offline_migration_secures_each_staged_database_before_publish(), copy_with_process_default_owner(), file_identity(), inspect(), observe_swap(), secure() (+10 more)
 
 ### Community 448 - "F33: nối phiên thật với task"
 Cohesion: 0.22
 Nodes (8): Bất biến và các chỗ cùng loại, Bằng chứng, Cách làm, F33: nối phiên thật với task, Nguyên nhân, Sửa sau lượt duyệt 1, Sửa sau lượt duyệt 2, Sửa sau lượt duyệt 3
 
-### Community 449 - "Bốn lỗi sửa trước bước 5: F28, F29, F35, F36"
-Cohesion: 0.22
-Nodes (7): Bốn lỗi sửa trước bước 5: F28, F29, F35, F36, F29: một bài học hỏng chặn mọi lệnh, F35: mốc giờ so theo chữ, Lượt duyệt 1: từ chối, Lượt duyệt 2: từ chối, Lượt duyệt 3: chấp thuận, canonical_time_sql()
-
-### Community 450 - "2026-12-20-sp4-g1-codex-r1-review.md"
+### Community 449 - "_exited_pair"
 Cohesion: 0.25
-Nodes (7): CI workflow review, Independent review — `fadafa49`, P2-02 — Wheel multiplier satisfies a synthetic inventory contract that can diverge from execution, P3-01 — Fix note overstates calibration guarantees, Scheduling and budget assessment, Verdict: **Request changes**, Verification boundaries
+Nodes (6): R6-F1 — Closed, Regression assessment, SP4 G2 — Independent review R7, Response to Codex R3 (Request changes), _exited_pair(), spawn()
 
-### Community 451 - "review_profile.py"
-Cohesion: 0.07
-Nodes (48): S2-13 F1 (`#202` Critical `C1-b`: Per-Launch Unshared `isolated_home`, Dir Pin Handles & Multi-Launch Probe Isolation), S2-13 F7 (`#202` Important `Output Ownership`: Physical-ID Verified Mismatch Cleanup & Guarded `isolated_home` Teardown), S2-15 F2 (`#241` #2 Important `C1-b`: Exclusive Per-Launch Home Isolation for Version Probe, Probe Launcher, Custom Spawns, & Legacy Codex), S2-15 F3 (`#241` #3 Important `Output Ownership`: Fail-Closed Directory Teardown & Kernel Handle-Verified Deletions), S2-16 F1 (`#252` #1 Important `C1-b`: Fail-Closed External `CODEX_HOME` Containment, Staging into `.sp4_iso_*`, & Dual Preflight/Spawn Pinning), S2-17 F3 (`#270` #3 Important `Concurrency, shutdown and cutoffs`: Release `pin_stack` Directory Handles Before Failed Staging Cleanup), S2-17 F4 (`#270` #4 Important `Authority, identity and scope`: Pin Staged `auth.json` SHA-256 at Child Launch), S2-19 F1 (`#285` #1 Important `Concurrency, shutdown and cutoffs`: Preserve `pinned_config_cleanup_incomplete` & Post-Run `cleanup_runner_isolated_home` Verification) (+40 more)
-
-### Community 455 - "SP5 bước 4 phần 1: ghi chú sửa sau vòng duyệt 2"
+### Community 450 - "SP4: kiểm tra hồ sơ review ngoài luồng chủ của daemon (thiết kế ngắn và ghi chú sửa lỗi)"
 Cohesion: 0.25
-Nodes (7): 11 lens cho phần sửa, Ba phát hiện của `agy` vòng 2 (cùng bản `48f72f9d`), Kiểm lại trên `9fdab30f`: lỗi 5 mới đóng một phần, SP5 bước 4 phần 1: ghi chú sửa sau vòng duyệt 2, Vùng kho bài học: ghi lại, làm trước bước 5 (chủ dự án chọn ngày 2026-12-23), Vùng quyết định về bài học, Vùng trường agent khai
+Nodes (7): 1. Invariant, 3. Lens table, Các hướng đã xét, Giới hạn cần biết, Lỗi, SP4: kiểm tra hồ sơ review ngoài luồng chủ của daemon (thiết kế ngắn và ghi chú sửa lỗi), Sửa theo review độc lập (2026-12-22)
 
-### Community 462 - "AuthGate"
-Cohesion: 0.06
-Nodes (12): Đã hoàn thiện trong kernel SP1 đợt 2, Task 6 · Daemon và loopback admission, AuthGate, AtomicRequestAuthState, apply_credential_capability_bindings(), collect_credential_capability_bindings(), update_credential_capability_bindings(), AuthGrantStamp (+4 more)
+### Community 462 - "test_get_health_production_deep_replay_conflict_multi_owner_and_scope_security"
+Cohesion: 0.04
+Nodes (21): Phạm vi và handoff, Review Focus, SP1 đợt 2 · Daemon, MCP và kernel jobs — Implementation Plan, T0 · Spike native trước khi chốt transport và schema, Task 5 · Durable jobs và recovery, Task 6 · Daemon và loopback admission, Ánh xạ §20 và điều kiện đóng, AuthGate (+13 more)
 
 ### Community 463 - "12. Đo lường"
 Cohesion: 0.25
 Nodes (8): 12.1 Tín hiệu thụ động, 12.2 Holdout ngẫu nhiên, 12.3 Báo cáo, 12.4 Học từ kinh nghiệm và đo chi phí theo phiên (SP5–SP7), 12. Đo lường, SP5 · Chất lượng bài học và lựa chọn tại máy, SP6 · Chi phí, chất lượng và vòng lặp, SP7 · Kiểm chứng khả năng quan sát
 
-### Community 465 - "incident_lines.py"
-Cohesion: 0.39
-Nodes (4): _free_text(), _is_failure(), _is_locations(), unproven_log_text()
-
 ### Community 467 - "continuity_refresh_handler"
-Cohesion: 0.14
-Nodes (5): continuity_refresh_handler(), ContinuityExecutorPort, _RuntimeLike, WorkerJobContext, stage_worker_observed_output()
+Cohesion: 0.17
+Nodes (4): continuity_refresh_handler(), ContinuityExecutorPort, _RuntimeLike, WorkerJobContext
 
-### Community 468 - "ports/skill_review.py"
-Cohesion: 0.07
-Nodes (18): S2-6 F3-a (`#115` Important: Per-Result Identity Binding & Sequential Reuse Invalidation in `GuardedReviewRunner`), S2-6 F3-b (`#115` Important: Standalone Handle-Pinned Scratch Lifetime on Empty `stdin`), S2-6 M2 (`#115` Minor: Splitting Remaining Bundled Mutants `38a`/`38b`/`45`/`46`/`48` & Adding Round-6 Single-Fault Mutants), Stage-2 Round 6 (`#115` Codex Review & `#103` Reviewer Minor Notes), 5. Whole-SP4 Eleven-Lens Audit Table, _refusal_result(), _invalid(), O9ProbeKind (+10 more)
-
-### Community 470 - "3. Lens Table (Audited on Both Repaired and New Surface)"
+### Community 468 - "SP3-6 Codex Round 18 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts"
 Cohesion: 0.29
-Nodes (7): 1. Invariant, 1. Invariant, 3. Lens Table (Audited on Both Repaired and New Surface), 3. Lens Table (Audited on Both Repaired and New Surface), Finding 1 (P2) — Replay Delivery Pinned to Committed Serving Ref Under Live Policy, Finding 2 (P2) — Resume `exposure_evidence` Stratification (`read_ack` / `served_only` / `unknown`) and Receipt Binding, SP2-4 Review Fix Note (`bb223a6` → Remediation Round 2)
+Nodes (6): 2. R18-02 · P3 — Separate Restore Statements from Pytest-Only Archive Line Ranges (`docs/reviews/2026-12-05-sp3-6-codex-r14..r16-fix-note.md`), 3. R18-03 · P2 — Isolated Clean-Worktree Behavioral Mutations Against Committed `3e45bad1` (`mutants_r19.log`), 4.1 Pre-Mutant Static Checks & Suite Run on Commit 1 (`3e45bad1c1c0f3a51f3dfc944c3f6d854bdd02ca`), 4.2 Isolated Detached-Worktree Behavioral Mutations (`mutants_r19.log`), 4. Verification Summary & Detached-Worktree Mutation Receipts, SP3-6 Codex Round 18 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts
 
-### Community 471 - "test_claude_and_codex_capture_adapters.py"
-Cohesion: 0.16
-Nodes (7): ClaudeCodeCaptureAdapter, HarnessCaptureContext, _apply_plan_targets(), _make_checkouts(), test_bootstrap_capture_hook_command_matches_hook_entry_cli_contract(), test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scope_and_fail_closed(), test_claude_and_codex_scoped_transcript_reader_isolates_checkout_session_and_rejects_unsafe_paths()
+### Community 470 - "1. R21-01 · P3 — Verify Pre/Post Revision Title and All Five Section Keys Across `OperatorService` and Sibling Positive Activation Branches (`tests/integration/test_sp3_skill_submission.py`)"
+Cohesion: 0.29
+Nodes (6): 1. R21-01 · P3 — Verify Pre/Post Revision Title and All Five Section Keys Across `OperatorService` and Sibling Positive Activation Branches (`tests/integration/test_sp3_skill_submission.py`), 2. R21-02 · P3 — Separate Helper-Side vs Caller-Side Assertions, Commit-Range Diffs, and Archived Logs (`docs/reviews/2026-12-05-sp3-6-codex-r20-fix-note.md`, `r14..r17-fix-note.md`), 3.1 Clean Commit 1 Gate Archived in `pre_mutant_r22.log` (`86d90192969d66a2c2fb6260c8729055e8e9cc2d`), 3.2 Isolated Detached-Worktree Behavioral Mutations (`mutants_r22.log`), 3. Verification Summary & Detached-Worktree Mutation Receipts, SP3-6 Codex Round 21 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts
+
+### Community 471 - "test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scope_and_fail_closed"
+Cohesion: 0.47
+Nodes (3): test_bootstrap_capture_hook_command_matches_hook_entry_cli_contract(), test_claude_and_codex_adapters_extract_verified_events_enforce_checkout_scope_and_fail_closed(), test_claude_and_codex_scoped_transcript_reader_isolates_checkout_session_and_rejects_unsafe_paths()
 
 ### Community 472 - "Round 7 independent review"
 Cohesion: 0.33
 Nodes (5): CX7-1 closure, Full-range assessment, Production versus store API, Round 7 independent review, Verification limits
 
-### Community 473 - "test_capture_ack_and_crash_matrix.py"
-Cohesion: 0.04
-Nodes (72): 2. Sibling Sweep, CaptureBatchCommand, partition_pending_for_batch(), test_capture_events_route_capability_separation_and_digest_gate_on_live_server(), send(), test_capture_port_constants_and_record_round_trips(), _ev_dict(), _get_health() (+64 more)
+### Community 473 - "test_drain_outbox_chunks_large_backlog_and_stops_on_mid_drain_policy_disable"
+Cohesion: 0.11
+Nodes (16): Bảo đảm của chính ma trận, 5.2 Sáu điểm cắt crash SP2 đã khóa tên (`SP2-2..SP2-4`), test_drain_outbox_chunks_large_backlog_and_stops_on_mid_drain_policy_disable(), __init__(), post_batch(), _set_auto_capture(), _setup_stream2(), test_sp2_2_wheel_crash_matrix() (+8 more)
+
+### Community 474 - "SP4 · Biên bản các lượt duyệt độc lập cuối (2026-12-22)"
+Cohesion: 0.29
+Nodes (6): 1. Bằng chứng trên `5f372f2e` (khoảng 18:30, giờ Việt Nam), 2. Mã trên `5f372f2e` (khoảng 18:35), 3. Bản sửa `f68511f` (khoảng 18:43), 4. Bản sửa `0f90f9d` (khoảng 19:00), 5. Hồ sơ ký trên `dff0b8cd` (khoảng 20:05), SP4 · Biên bản các lượt duyệt độc lập cuối (2026-12-22)
 
 ### Community 476 - "Fix Note · Review độc lập SP3-0 (F1–F6)"
 Cohesion: 0.29
 Nodes (7): F2 · P1 · Pin cũ có thể có hiệu lực trở lại khi mất kho sống (§8.8), F3 · P1 · Giao thức O11 phụ thuộc tính năng sẽ triển khai sau O11, F4 · P2 · Hình dạng wire khi tắt `manual_submission` (§8.11), F5 · P2 · Trạng thái và binding chưa quyết định duy nhất kết quả đọc, F6 · P2 · Oracle O5 cho phép kết quả rỗng qua các ca giới hạn, Fix Note · Review độc lập SP3-0 (F1–F6), Kiểm tra phần mới sửa & trạng thái đồng bộ SP2-5
 
 ### Community 477 - "test_lesson_store.py"
-Cohesion: 0.07
-Nodes (27): _copy(), _frames(), _handoff(), _recorder(), Session, _shim_call(), _take_over(), test_a_codex_submission_has_the_same_session_as_the_codex_hooks() (+19 more)
+Cohesion: 0.06
+Nodes (30): _Host, repo(), _write(), _copy(), _frames(), _handoff(), _recorder(), Session (+22 more)
 
 ### Community 478 - "SP4 G2 — Independent review R6"
 Cohesion: 0.25
@@ -2172,27 +2159,15 @@ Nodes (7): id_timestamp_ms(), IdGenerator, test_clock_rollback_keeps_ids_increas
 
 ### Community 483 - "DaemonDoctorRunner"
 Cohesion: 0.03
-Nodes (14): DaemonDoctorRunner, _due(), finish_report(), prepare_report(), rebind_after_restore(), _PendingSettle, _RetryLane, _claim_and_launch_worker() (+6 more)
+Nodes (21): DoctorOperatorTicket, capture_doctor_fences(), _CompletedDoctorProbe, DoctorFences, resolve_store_owner(), verify_doctor_snapshot_fences(), DaemonDoctorRunner, _due() (+13 more)
 
 ### Community 487 - "SP7 · Công việc có thể làm song song"
 Cohesion: 0.25
 Nodes (8): A/B/C · Xác minh theo harness và nối về SP6, A · OpenCode, B · Antigravity, Bổ sung ngày 2026-12-19 · Dữ liệu sử dụng theo harness, C1 · Hợp đồng quan sát dùng chung, C · Bộ kiểm dùng chung và điều kiện mở Cursor, SP7 · Công việc có thể làm song song, Điểm ghép và nghiệm thu
 
-### Community 489 - "apply_lesson_store_v15"
-Cohesion: 0.22
-Nodes (5): apply_lesson_policy_v13(), apply_lesson_store_v15(), apply_lesson_store_v16(), _policy_v12(), test_a_lesson_from_the_previous_schema_survives_the_upgrade()
-
 ### Community 490 - "SP4 G1 — Independent review, Round 6"
 Cohesion: 0.29
 Nodes (6): Cumulative regression review, Exact-path assertion, Findings, Independent verification, SP4 G1 — Independent review, Round 6, Verdict: **Approve**
-
-### Community 491 - "SP5 bước 5: sự kiện hook vào được kho"
-Cohesion: 0.29
-Nodes (6): agy xem lại phần sửa (ở `1c08ddd4`): REJECT, 3 Medium và 1 Low, Lần chạy trên Windows ở `6fb52f4b`: chạm mốc dừng, chủ dự án đã chọn, SP5 bước 5: sự kiện hook vào được kho, Vòng review 1 (Claude độc lập, ở `f87e6f53`): REJECT, Vòng review 2 (Claude độc lập, ở `8fc373f4`): ACCEPT, ba phát hiện Low, Vòng review 3 (agy, `gemini-4-neon-xhigh`, ở `50f9dd1a`): REJECT, 5 Medium và 5 Low
-
-### Community 492 - "Review độc lập · Plan SP1 đợt 2 (daemon, MCP, kernel jobs)"
-Cohesion: 0.33
-Nodes (5): Câu hỏi cần chủ dự án quyết định, Ghi chú quy trình, Kết luận, Phát hiện, Review độc lập · Plan SP1 đợt 2 (daemon, MCP, kernel jobs)
 
 ### Community 493 - "2026-12-21-sp4-ci-codex-r2-review.md"
 Cohesion: 0.29
@@ -2219,8 +2194,8 @@ Cohesion: 0.22
 Nodes (8): Anti-goals, Approaches considered, Goal, Left to the builder, Non-goals, O9 review config files: content-addressed, write-once (redesign), Safety boundary (decided with approach 1), Why
 
 ### Community 504 - "Báo cáo re-review độc lập SP3-0 vòng 4"
-Cohesion: 0.33
-Nodes (6): Báo cáo re-review độc lập SP3-0 vòng 4, Bằng chứng và giới hạn, Phát hiện, Phạm vi và kết quả vòng 3, R4-01 · P1 · Mở khóa sau disaster recovery chưa có tiêu chí xác nhận lịch sử chặn, R4-03 · P2 · Mã degraded sau disaster recovery còn thiếu trong hợp đồng wire
+Cohesion: 0.29
+Nodes (7): Báo cáo re-review độc lập SP3-0 vòng 4, Bằng chứng và giới hạn, Phát hiện, Phạm vi và kết quả vòng 3, R4-01 · P1 · Mở khóa sau disaster recovery chưa có tiêu chí xác nhận lịch sử chặn, R4-02 · P2 · ReadAck cần chọn contract theo loại receipt lưu trên server, R4-03 · P2 · Mã degraded sau disaster recovery còn thiếu trong hợp đồng wire
 
 ### Community 506 - "Round 3 — Request changes"
 Cohesion: 0.33
@@ -2238,33 +2213,37 @@ Nodes (5): 1. Invariant, 2. Sibling sweep, 3. Lens table, 4. Kiểm chứng, B�
 Cohesion: 0.33
 Nodes (6): if, name, needs, runs-on, timeout-minutes, gate-ubuntu-aggregate
 
-### Community 513 - "Last round: R4-01 to R4-07"
-Cohesion: 0.33
-Nodes (5): Claude account settings, Last round: R4-01 to R4-07, Lens table, SP4 launch decision and Claude settings: simplification fix note, Verification
+### Community 513 - "file_identity"
+Cohesion: 0.43
+Nodes (4): file_identity(), test_digest_tree_tracks_content_and_directories(), test_file_identity_distinguishes_files_with_equal_content(), test_read_all_bytes_and_corrupt_bytes()
 
 ### Community 514 - "Clock"
-Cohesion: 0.04
-Nodes (48): Finding `#2` `[Important]` (+ Minor `#2`) — Authorize O9 Receipt Before Host Probe & Skip Host Probe on `prepare_task`, Scope & Modified Files, Part 1 — Review launch redesign, Previous findings, R3-01 — P1 — CONFIRMED — A late owner answer can authorize launch, R3-02 — P1 — CONFIRMED — Shutdown can authorize an outstanding launch, R3-03 — P1 — PLAUSIBLE — Deleting the SQL barrier weakens exact provenance binding, R3-04 — P2 — CONFIRMED — The regression suite does not exercise the final runner gate (+40 more)
+Cohesion: 0.06
+Nodes (22): OperatorHandle, sweep_legacy_continuity_copies(), outcome_to_json(), _check_tls_utc_window(), _factory(), _open_owner_session(), build_default_skill_promotion_service(), build_default_skill_service() (+14 more)
 
-### Community 515 - "2026-11-04-sp1-increment2-daemon-mcp-kernel.md"
-Cohesion: 0.10
-Nodes (17): Bàn giao SP1 đợt 1: nền tảng storage, Bảng crash và các tình huống storage, Bằng chứng và tiếp tục, C01–C08 sau remediation, Các giới hạn phải giữ khi đóng, Môi trường và receipt, Phạm vi, 2. Cơ chế pin source, khác biệt spec và provenance artifact (+9 more)
+### Community 515 - "Bàn giao SP1 đợt 1: nền tảng storage"
+Cohesion: 0.29
+Nodes (7): Bàn giao SP1 đợt 1: nền tảng storage, Bảng crash và các tình huống storage, Bằng chứng và tiếp tục, C01–C08 sau remediation, Các giới hạn phải giữ khi đóng, Môi trường và receipt, Phạm vi
 
 ### Community 516 - "test_remediation_c04_r6_backup_container_perms.py"
 Cohesion: 0.35
 Nodes (6): backup_with_a_later_live_blob(), loosen(), loosen_target(), test_restore_store_refuses_a_backup_directory_that_is_not_owner_only_and_copies_nothing(), test_the_backup_contract_directories_are_these(), test_verify_backup_refuses_a_backup_directory_that_is_not_owner_only()
 
-### Community 517 - "process_started_at_for_pid"
-Cohesion: 0.06
-Nodes (28): test_utc_now_z_aligned_with_process_creation_clock_and_sub_millisecond_progression(), _holders_on_third(), test_tap_write_json_flushes_immediately_and_preserves_tight_client_deadline(), _gated_lookup(), _lookup_future_for_tid(), _orig_worker(), _recording_write_json(), _slow_lookup() (+20 more)
+### Community 517 - "2. Sibling Sweep"
+Cohesion: 0.33
+Nodes (6): 1. Invariant, 1. Invariant, 2. Sibling Sweep, Finding 1 (P1) — Replay ACK `writer_status` vs. Live Fence Equality, Finding 3 (P2) — Strict DDL Contract Verification in Store v8 Migration (`_handoff_schema.py`), SP2-4 Review Fix Note (`cbd9bf7` → Remediation Round 1)
+
+### Community 518 - "Class 5: Strict Test Typing, Verifier Contract & List Item Oracle (`tests/integration/test_sp3_skill_submission.py`, `test_sp3_skill_usage.py`, `test_kernel_send_attempts.py`, `test_mcp_v2_schema.py`, `test_sp3_skill_restore.py`)"
+Cohesion: 0.40
+Nodes (5): Class 5: Strict Test Typing, Verifier Contract & List Item Oracle (`tests/integration/test_sp3_skill_submission.py`, `test_sp3_skill_usage.py`, `test_kernel_send_attempts.py`, `test_mcp_v2_schema.py`, `test_sp3_skill_restore.py`), _get_attr(), _swap_attr(), _mutating_hold_lock(), _r9_race_acq()
 
 ### Community 520 - "Question the design before adding another guard"
 Cohesion: 0.40
 Nodes (4): Before writing a protection or cleanup mechanism, Question the design before adding another guard, Tests, While fixing review findings
 
-### Community 523 - "Findings"
-Cohesion: 0.07
-Nodes (28): Kiểm tra độc lập: tối ưu thời gian bộ test (`e4f4163..5f73a0a`), Kết quả đo lại từ receipt, Phần đạt, Chưa kiểm, Findings mới, Kiểm tra độc lập lượt 2: tối ưu thời gian bộ test (nhánh `remediate-runtime-opt`, `6dc6311`), Số đo đã đối chiếu, Trạng thái các finding lượt trước (+20 more)
+### Community 523 - "4. Kết Quả Gate Đã Đo Trên `5ee4f35` Và Bước Nghiệm Thu Sau Vá W3"
+Cohesion: 0.06
+Nodes (31): 2. Kết Quả Cân Chỉnh Task 5 (`scripts/gate.py` `_HEAVY_FILE_COST_MS`), 3. Đối Chiếu T01–T50 và Bảng Nghiệm Thu A1–A7 (Số Liệu Thật `claude-r11-diag` -> `diag-remediate-v11`), 4. Kết Quả Gate Đã Đo Trên `5ee4f35` Và Bước Nghiệm Thu Sau Vá W3, Báo Cáo Khắc Phục Kiểm Tra Độc Lập & Đo Lường Thực Tế (`remediate-runtime-opt`), Bước tiếp theo ngay sau commit vá AST prefilter:, Kết quả 4 lượt gate trên commit sạch `4f5138c` (`final-remediate-gate-v7`, cache wheel lạnh, `--shards 6`):, Kết quả 4 lượt gate trên commit sạch `5ee4f35` (`final-remediate-gate-v6`, cache wheel lạnh, `--shards 6`):, Kết quả 4 lượt gate trên commit sạch `b289f87` (`final-remediate-gate-v8`, cache wheel lạnh, `--shards 6`): (+23 more)
 
 ### Community 524 - "Round 6 — Request changes"
 Cohesion: 0.40
@@ -2304,15 +2283,15 @@ Nodes (9): worker(), close(), commit(), connect(), execute(), rollback(), span()
 
 ### Community 533 - "pytest"
 Cohesion: 0.01
-Nodes (192): Finding SP2-V10-02 (P2): Toàn vẹn từng dòng log khi append ghi ngắn hoặc lỗi giữa chừng (`physical_fs.py`, `hook_entry.py`, `test_capture_envelope_and_privacy.py`), _trace_abort_all(), _trace_finish(), _trace_join(), _trace_holders(), _trace_lookup(), _trace_started(), digest() (+184 more)
+Nodes (152): 1. R18-01 · P2 — Require Explicit Pre- and Post-Activation Status Assertions Across Auto-Activated and Approval-Gated Paths (`tests/integration/test_sp3_skill_submission.py`), _trace_abort_all(), _trace_finish(), _trace_join(), _trace_holders(), _trace_started(), digest(), main() (+144 more)
 
 ### Community 534 - "test_sp4_review_launch_owner_gate.py"
-Cohesion: 0.08
-Nodes (14): R4-04 — P2 — CONFIRMED — Negative launch tests can pass for unrelated reasons, _Case, _set_policy(), test_a_send_needs_every_prepared_item_to_be_unchanged(), test_declared_shutdown_never_grants_a_waiting_launch(), test_every_other_launch_condition_is_still_checked(), apply(), test_job_cancelled_after_preparation_is_not_sent() (+6 more)
+Cohesion: 0.14
+Nodes (14): _Case, _set_policy(), _spy(), test_a_send_needs_every_prepared_item_to_be_unchanged(), test_declared_shutdown_never_grants_a_waiting_launch(), test_every_other_launch_condition_is_still_checked(), apply(), test_job_cancelled_after_preparation_is_not_sent() (+6 more)
 
-### Community 535 - "Ghi chú sửa lỗi: Codex duyệt SP5 bước 1, vòng 3"
+### Community 535 - "SP4 G2 — Independent review R4"
 Cohesion: 0.33
-Nodes (6): 11 lens trên phần mới, Ghi chú sửa lỗi: Codex duyệt SP5 bước 1, vòng 3, Mất đi so với bản trước, Từng phát hiện, Đã chạy (Linux), Đối thủ và cách bỏ vấn đề
+Nodes (5): 1. R3 remediation assessment, 4. Mutation verification, 5. Calibration and cumulative regression review, 6. Verification boundaries, SP4 G2 — Independent review R4
 
 ### Community 536 - "test_every_public_store_entry_point_waits_for_a_publish"
 Cohesion: 0.25
@@ -2322,49 +2301,65 @@ Nodes (4): _CountingLock, test_every_public_store_entry_point_waits_for_a_publis
 Cohesion: 0.50
 Nodes (3): Approve, Independently verified, Remaining operational gates
 
-### Community 541 - "SkillStore"
-Cohesion: 0.02
-Nodes (158): 2. R10-02 · P2 (R9-03) — Case A Full Quarantined Subtree, Junction Classification, Broken Symlink & Isolated Nested-Lock Oracles (`tests/storage/test_sp3_skill_restore.py`), 3.1 Original RED (observed BEFORE `src/` and `_snapshot_root_tree` edits), 3.2 Final GREEN & Static Checks (strictly after final edit `_kernel_skills.py` & restorations), 3.3 4 Separate Isolated Behavioral Mutation Receipts (one at a time, each failing specifically on its target assertion, restored & re-verified PASS), 3. Observed RED -> GREEN & Isolated Behavioral Mutation Receipts, SP3-6 Codex Round 10 Remediation — 3-Part Fix Notes, RED->GREEN & Mutation Receipts, 1. R11-01 · P2 (I10) — Evaluate All Candidates Before `expected_title` Anchoring in `extract_sections_strict` (`_kernel_skills.py`), 2. R11-02 · P2 (R9-03) — Root Entry-Type Snapshot, `_UnreadableTarget`, & Non-Mount Reparse Classification (`tests/storage/test_sp3_skill_restore.py`) (+150 more)
+### Community 541 - "extract_sections_strict"
+Cohesion: 0.03
+Nodes (84): 1. R10-01 · P2 (I10) — Anchor Legacy Markdown Recovery on Known `title` (`_kernel_skills.py`, `storage/skills.py`, `application/skills.py`), 2. R10-02 · P2 (R9-03) — Case A Full Quarantined Subtree, Junction Classification, Broken Symlink & Isolated Nested-Lock Oracles (`tests/storage/test_sp3_skill_restore.py`), 3.1 Original RED (observed BEFORE `src/` and `_snapshot_root_tree` edits), 3.2 Final GREEN & Static Checks (strictly after final edit `_kernel_skills.py` & restorations), 3.3 4 Separate Isolated Behavioral Mutation Receipts (one at a time, each failing specifically on its target assertion, restored & re-verified PASS), 3. Observed RED -> GREEN & Isolated Behavioral Mutation Receipts, SP3-6 Codex Round 10 Remediation — 3-Part Fix Notes, RED->GREEN & Mutation Receipts, 1. R11-01 · P2 (I10) — Evaluate All Candidates Before `expected_title` Anchoring in `extract_sections_strict` (`_kernel_skills.py`) (+76 more)
 
 ### Community 543 - "_activate"
+Cohesion: 0.29
+Nodes (7): 11 lens, Chọn thiết kế, Giới hạn, Khác với bảng đã duyệt ở bước 0, SP5 bước 2: quy tắc vòng đời bài học, ghi chú tự kiểm, Đối thủ và điều được tin, _activate()
+
+### Community 544 - "SP5 bước 7: nhập và gỡ skill bên thứ ba"
 Cohesion: 0.33
-Nodes (5): Chọn thiết kế, Giới hạn, Khác với bảng đã duyệt ở bước 0, SP5 bước 2: quy tắc vòng đời bài học, ghi chú tự kiểm, Đối thủ và điều được tin
+Nodes (5): Phạm vi, SP5 bước 7: nhập và gỡ skill bên thứ ba, Vòng 1, agy (từ chối: 2 nặng, 6 vừa, 1 nhẹ), Vòng 1, lỗi tự tìm khi chạy trên Windows, Vòng 2, agy (từ chối: 1 vừa, 4 nhẹ) và test trên Windows
 
-### Community 547 - "os/clock.py"
-Cohesion: 0.29
-Nodes (3): SystemClock, SystemMonotonicClock, test_system_monotonic_clock_resolves_sub_millisecond()
+### Community 547 - "TargetMigrationOutcome"
+Cohesion: 0.40
+Nodes (3): TargetMigrationOutcome, restore(), on_owner()
 
-### Community 548 - "SP4 · Rà soát điều kiện đóng task ngày 20/12/2026"
-Cohesion: 0.29
-Nodes (7): 1. Phạm vi và phiên bản, 2. Trạng thái 19 finding và thay đổi sau 14/12, 3. M2 và O9, 4. Full gate, seal và CI, 5. Thứ tự hoàn tất, Review mới, SP4 · Rà soát điều kiện đóng task ngày 20/12/2026
+### Community 548 - "ssh_verifier"
+Cohesion: 0.47
+Nodes (4): _ssh_keygen(), ssh_scratch(), ssh_verifier(), webauthn_verifier()
+
+### Community 559 - "ProcessIdentity"
+Cohesion: 0.47
+Nodes (4): _exited_identity(), fake_hang(), _write_ids(), _write_pair()
 
 ### Community 560 - "_arm_cancel_on_delivery"
 Cohesion: 0.70
 Nodes (5): _arm_cancel_on_delivery(), _pause_once_for_cancel(), _wrapped_done(), _wrapped_set_exception(), _wrapped_set_result()
 
 ### Community 562 - "2026-10-30-super-brain2-system-design.md"
-Cohesion: 0.11
-Nodes (15): Fix Note · Re-review SP3-0 Vòng 3 (R3-01..R3-04), R3-02 · P1 · Ghim `recovery_grant` của `skill_activate` với `expected_restore_epoch`, R3-03 · P2 · Ca đối nghịch ghim bản lịch sử (`epoch=1`) khi head đã tiến (`epoch=2`), Fix Note · Re-review SP3-0 Vòng 4 (R4-01..R4-03), R4-01 · P1 · Cổng đối soát DR duy nhất `reconcile_skill_blocks` kiểm kê 100% ref snapshot, R4-03 · P2 · Bổ sung `"skill_revocation_history_unknown"` vào hợp đồng wire & fixture SP3-1, Fix Note · Re-review SP3-0 Vòng 5 (R5-01..R5-03), R5-02 · P2 · Đồng bộ tên cổng `skill_block_reconcile_locks` trên crashpoint `skill_activate` trước commit (+7 more)
+Cohesion: 0.08
+Nodes (19): Lượt 1, Lượt 2 và kết luận, Review trước triển khai · SP1 đợt 2, Đối chiếu phạm vi, 2. Điều kiện chưa thể xác minh / Chặn trước khi chuyển sang SP3-1, 3. Yêu cầu dành cho Reviewer độc lập, SP3-0 Pre-Review Note (11-Lens Check), Fix Note · Re-review SP3-0 Vòng 5 (R5-01..R5-03) (+11 more)
 
-### Community 566 - "4. Toàn bộ ngân sách số, công thức & oracle bất biến cho `SP2-1`..`SP2-5` (§6.2, §7.1, §7.3, §7.4, §19)"
-Cohesion: 0.67
-Nodes (3): 4.1 Quy tắc ACK tách riêng `Event` và `CaptureGap` khi stream outbox có lỗ sequence (`SP2-2`, §7.1 / §5.4), 4.2 Tách mốc rời `active` và mốc tạo checkpoint `in_progress_unknown` (`SP2-3`/`SP2-4`, §7.3–§7.4), 4. Toàn bộ ngân sách số, công thức & oracle bất biến cho `SP2-1`..`SP2-5` (§6.2, §7.1, §7.3, §7.4, §19)
+### Community 566 - "SP2 Host Capture Matrix, Budgets & Coordinated Schema/Crash Contract (O2/O9 Baseline)"
+Cohesion: 0.20
+Nodes (10): 1.2 Ma trận trường quan sát O2/O9 theo từng loại dữ liệu (`unknown` / `unavailable` fail-closed), 1. Bảng nền host đã xác minh & Ma trận Capture O2/O9 (`Claude Code` & `Codex`), 2.1 Danh tính phiên gắn kép hai kho (`session_ref`), 2.2 Hồ sơ người nhận theo đoạn phiên (`SessionSegment`), 2.3 Phân loại `ExposureEvidence` trên từng `Event` / item (§7.2, §8.10), 2. Hồ sơ người nhận theo `SessionSegment` & Bằng chứng tiếp xúc `ExposureEvidence` (§7.2, §8.10), 4.1 Quy tắc ACK tách riêng `Event` và `CaptureGap` khi stream outbox có lỗ sequence (`SP2-2`, §7.1 / §5.4), 4.2 Tách mốc rời `active` và mốc tạo checkpoint `in_progress_unknown` (`SP2-3`/`SP2-4`, §7.3–§7.4) (+2 more)
 
-### Community 567 - "Isolated Single-Fault Behavioral Mutants (Temp Copies, `PYTHONDONTWRITEBYTECODE=1`)"
+### Community 567 - "AuthGrantStamp"
 Cohesion: 0.50
-Nodes (3): 5. RED -> GREEN -> Isolated Mutants & Dual-Python Verification, Isolated Single-Fault Behavioral Mutants (Temp Copies, `PYTHONDONTWRITEBYTECODE=1`), Static Gates & Dual-Python Verification (`CODE_SHA` `70dbf90c491555eeb9f9b13bebc24d055d421e95`)
+Nodes (3): Đã hoàn thiện trong kernel SP1 đợt 2, AuthGrantStamp, _stamp_for()
 
-### Community 573 - "SP4 · Whole-Review Remediation & Re-Acceptance Ledger (`2026-12-10`)"
-Cohesion: 0.24
-Nodes (11): Baseline Evidence (Pre-Remediation Historical Reference Only), Per-Finding Receipts (`F01`–`F19`), Sealed Test Manifests (Retained Outside Implementer Edit Scope), SP4 · Whole-Review Remediation & Re-Acceptance Ledger (`2026-12-10`), Stream C · Skill Promotion, Default Switch & Dormant Variants (`F11`–`F15`), Stream E · Gate Isolation, Deep JSON & LPT Sharding (`F19` + Step 4 Split/Calibration), _decode(), _int() (+3 more)
+### Community 568 - "SP3-6 Codex Round 16 Remediation — 3-Part Fix Notes & Un-Elided Mutation Receipt"
+Cohesion: 0.40
+Nodes (4): 2. R16-02 · P3 — Align `codex-r15-fix-note.md` Blob IDs & Excerpt Labels with `mutants_r16.log` (`docs/reviews/2026-12-05-sp3-6-codex-r15-fix-note.md`), 3. Isolated `Mutant R16-01` Receipt & Verbatim `git diff` (`mutants_r17.log`), 4. Final GREEN & Static Checks (strictly after final code/test edit & restoration), SP3-6 Codex Round 16 Remediation — 3-Part Fix Notes & Un-Elided Mutation Receipt
+
+### Community 569 - "test_t8_review_p01_n03_edge_cost.py"
+Cohesion: 0.20
+Nodes (10): _child(), _policy(), _shape_ok(), check(), test_n03_deadline_is_honoured_promptly_during_the_edge_search(), test_n03_long_wrapper_run_token_is_decided_in_linear_time(), test_n03_short_token_under_a_long_head_stays(), test_n03_twenty_long_patterns_without_a_deadline_are_linear() (+2 more)
+
+### Community 571 - "SP3-6 Codex Round 19 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts"
+Cohesion: 0.40
+Nodes (4): 2. R19-02 · P3 — Pinpoint Exact FAIL Ranges and Modified Source Line Numbers Across R14–R19 Review Notes (`codex-r14-fix-note.md`, `codex-r18-fix-note.md`), 3.1 Pre-Mutant Static Checks & Suite Run on Commit 1 (`76035bb240bb1545c8522a5e6589fc969f654e66`), 3. Verification Summary & Detached-Worktree Mutation Receipts, SP3-6 Codex Round 19 Remediation — 3-Part Fix Notes, Verification & Isolated Detached-Worktree Mutant Receipts
 
 ### Community 574 - "test_sp4_m2_rehearsal.py"
-Cohesion: 0.08
-Nodes (20): 2. Phase-3 Deferred Minor Remediations (`#503` / `#504`), _gone(), _run_fake_killed_host(), test_killed_session_api_error_line_does_not_prove_receipt(), test_killed_session_child_cannot_hold_the_time_limit(), test_killed_session_draft_from_part_of_the_events_is_refused(), test_killed_session_host_does_not_survive_a_driver_error(), test_killed_session_kill_ends_the_whole_tree() (+12 more)
+Cohesion: 0.05
+Nodes (33): redact_text(), replace_literals(), sanitize_json(), build_broken_report(), ClaudeFixKillTracker, _clean(), _clean_path(), project_review_events() (+25 more)
 
 ### Community 575 - "StoreKernelTx"
-Cohesion: 0.10
-Nodes (8): resolve(), admit_source_snapshot(), _snapshot_readable(), SourceSnapshot, _decoded(), _lineage_ref(), _snapshot(), apply()
+Cohesion: 0.08
+Nodes (10): resolve(), admit_source_snapshot(), _snapshot_readable(), MirrorCandidate, SourceSnapshot, _decoded(), _lineage_ref(), _mirror_candidate() (+2 more)
 
 ### Community 578 - "Báo cáo re-review độc lập SP3-0 vòng 7"
 Cohesion: 0.33
@@ -2374,29 +2369,33 @@ Nodes (6): Báo cáo re-review độc lập SP3-0 vòng 7, Giới hạn, Phát h
 Cohesion: 0.24
 Nodes (3): _read_from_wheel(), test_benchmark_owner_config_is_readable_when_default_temp_has_takeover_access(), __enter__()
 
-### Community 592 - "1. Bảng kiểm 11 Lens (`skills/review-lens/SKILL.md`)"
-Cohesion: 0.40
-Nodes (4): 1. Bảng kiểm 11 Lens (`skills/review-lens/SKILL.md`), 2. Điều kiện chưa thể xác minh / Chặn trước khi chuyển sang SP3-1, 3. Yêu cầu dành cho Reviewer độc lập, SP3-0 Pre-Review Note (11-Lens Check)
-
 ### Community 593 - "test_schema.py"
-Cohesion: 0.13
-Nodes (36): initialize(), connect(), checkpoint_and_remove_wal(), make_db_with_meta(), pragma(), read_unchanged(), snapshot(), test_connect_rejects_when_wal_does_not_take_effect() (+28 more)
+Cohesion: 0.12
+Nodes (37): initialize(), connect(), checkpoint_and_remove_wal(), make_db_with_meta(), pragma(), read_unchanged(), snapshot(), test_code_version_and_migration_tuples() (+29 more)
 
 ### Community 594 - "Báo cáo re-review độc lập SP3-0 vòng 6"
 Cohesion: 0.40
 Nodes (5): Báo cáo re-review độc lập SP3-0 vòng 6, Bằng chứng và giới hạn, Phát hiện, Phạm vi và kết quả vòng 5, R6-01 · P2 · Fixture replay DR chưa khớp request và response MCP
 
 ### Community 599 - "test_durable.py"
-Cohesion: 0.07
-Nodes (45): PosixPublisher, publisher_for(), WindowsPublisher, DurablePublisher, assert_io_error(), FlakyMoveFileEx, publisher(), publisher_with() (+37 more)
-
-### Community 617 - "test_r34_04_posix_ensure_dir_on_volume_fstat_oserror_maps_to_brain_error_and_closes_fds"
-Cohesion: 0.22
-Nodes (3): test_r27_02_posix_handle_token_format_matches_physical_id_token(), test_r34_04_posix_ensure_dir_on_volume_fstat_oserror_maps_to_brain_error_and_closes_fds(), _fake_mkdir()
+Cohesion: 0.11
+Nodes (33): PosixPublisher, publisher_for(), assert_io_error(), directory_fd_from_a_file(), fail_full_fsync(), full_fsync(), publisher(), publisher_with() (+25 more)
 
 ### Community 625 - "SP5 bước 5: agent đọc được toàn văn bài học"
 Cohesion: 0.33
 Nodes (5): Codex vẫn chọn `discover` khi việc chỉ là đọc, SP5 bước 5: agent đọc được toàn văn bài học, Vòng review 1 (Codex, ở `f1d400c3`): REJECT, đã sửa, Vòng review 2 (Codex, ở `75f2c2a3`): REJECT, Vòng review 3 (Codex, ở `2f0d8fd8`): REJECT, chạm mốc dừng
+
+### Community 627 - "DurablePublisher"
+Cohesion: 0.10
+Nodes (7): DurablePublisher, test_rename_dir_moves_directory(), test_rename_dir_refuses_existing_target(), test_write_new_loops_over_short_writes(), test_write_new_refuses_existing_file(), test_write_new_writes_bytes(), create()
+
+### Community 631 - "test_a_sighting_from_an_earlier_lookup_never_carries_over"
+Cohesion: 1.00
+Nodes (3): test_a_sighting_from_an_earlier_lookup_never_carries_over(), closing_run(), run()
+
+### Community 636 - "inc4_crash_child.py"
+Cohesion: 0.27
+Nodes (5): main(), _mark(), _process_start(), _run_doctor_fix_offline(), _on_ready()
 
 ### Community 655 - "Review lượt 3 · Plan SP1 đợt 2 sau phản hồi N1–N7"
 Cohesion: 0.40
@@ -2406,45 +2405,33 @@ Nodes (4): Finding mới, Kết luận, Review lượt 3 · Plan SP1 đợt 2 sa
 Cohesion: 0.40
 Nodes (4): CX6-1 closure assessment, CX7-1 — P3 — POSIX alias test expects an invalid ensure to succeed, Full-range assessment, Round 6 independent review
 
-### Community 659 - "test_sp4_remed_b_review_flow.py"
-Cohesion: 0.08
-Nodes (16): test_f04_barrier_mutations_yield_zero_invocations_and_daemon_health_stays_responsive(), _daemon(), restore(), on_owner(), _Daemon, _SlowProfile, test_a_failing_startup_check_leaves_the_daemon_serving(), test_a_restore_drops_the_check_that_was_running_and_asks_for_a_new_one() (+8 more)
+### Community 659 - "_daemon"
+Cohesion: 0.05
+Nodes (26): evaluate_takeover_edit_gate(), HandoffTakeoverEditDecision, test_takeover_edit_gate_scopes_not_stored_policy_to_open_handoff_takeover(), gate(), _Ctx, _hook_strings(), _open_ctx(), test_codex_bootstrap_rejects_rules_ownership_change_between_plan_and_proposal() (+18 more)
 
-### Community 663 - "5. Phân loại lỗi, redaction và quy tắc stop/cleanup"
-Cohesion: 0.50
-Nodes (4): 5. Phân loại lỗi, redaction và quy tắc stop/cleanup, Kiểm soát rò rỉ dữ liệu trong evidence, Mã trạng thái và stage lỗi chuẩn, Quy trình dừng và cleanup sau mỗi lần thử
-
-### Community 671 - "_proposal_codec.py"
-Cohesion: 0.09
-Nodes (21): Bản đồ file và hợp đồng dùng chung, Global Constraints, I3-0 · Chốt ma trận hợp đồng, reseal dependencies và bảng điểm crash, I3-2 · `ChangeProposal`, hợp nhất file dùng chung và publish theo `ApplyJournal`, I3-3 · Hướng phục hồi (`direction`), `recovery_grant` và ma trận điểm crash từ wheel, I3-5 · Trang duyệt `review_web`, cài rule §7.4 và bàn giao sang Đợt 4 / SP2, Phân công module theo task, Quy trình nghiệm thu mỗi task (+13 more)
-
-### Community 677 - "Finding mới"
-Cohesion: 0.50
-Nodes (3): Ghi chú, Kết luận, Review lượt 2 · Plan SP1 đợt 2 sau phản hồi review ngoài
-
-### Community 682 - "DaemonReviewWorker"
-Cohesion: 0.13
-Nodes (5): 3. Native & Fixture M2 Criteria + 5-Level Evidence Table, Criteria 2–5: Controls, Variant Coexistence, & Killed-Session Review, Criterion 1: Repo X Creation -> X Use -> Y Pre-Approval Denial -> Real `skill_promote` -> Repo Y 5-Level Load, DaemonReviewWorker, _LaunchRequest
+### Community 671 - "review_apply.py"
+Cohesion: 0.04
+Nodes (60): ApplyJournal và recovery_grant (SP1 đợt 3, I3-3), Bản đồ file và hợp đồng dùng chung, Global Constraints, I3-0 · Chốt ma trận hợp đồng, reseal dependencies và bảng điểm crash, I3-2 · `ChangeProposal`, hợp nhất file dùng chung và publish theo `ApplyJournal`, I3-3 · Hướng phục hồi (`direction`), `recovery_grant` và ma trận điểm crash từ wheel, I3-5 · Trang duyệt `review_web`, cài rule §7.4 và bàn giao sang Đợt 4 / SP2, Phân công module theo task (+52 more)
 
 ## Knowledge Gaps
 - **1 isolated node(s):** `super-brain2`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 9016 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **202 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 9018 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **211 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `BrainError` connect `BrainError` to `test_kernel_native_receipt_contract.py`, `kernel_bridge.py`, `probe_o9_hosts.py`, `main`, `StoredResult`, `ObjectRef`, `Clock`, `capture.py`, `test_remediation_c04_r6_backup_container_perms.py`, `_review_apply_rollback.py`, `storage/skills.py`, `Store`, `rehearse_m2.py`, `test_metadata_writes_on_a_full_disk_are_storage_full`, `test_i4_r4_remediation.py`, `test_kernel_daemon.py`, `CallResult`, `canonical_json`, `ApprovalAction`, `pytest`, `kernel_job_service`, `ResourceDigest`, `HandoffStore`, `OutboxSpool`, `_skill_promotion_operator.py`, `SkillStore`, `.transact`, `sqlite_error`, `JobRecord`, `HttpFramingError`, `SkillRef`, `OutboxPermissionsPort`, `._enqueue_record`, `LedgerEntry`, `Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2)`, `test_i4_owner_thread_remediation.py`, `test_signer_and_layer2_authority.py`, `run_hook`, `test_lesson_approvals.py`, `_outbox_io.py`, `JsonValue`, `test_windows_r18_f4_executor_post_harden_and_post_move_rechecks`, `sp4_promotion_fixtures.py`, `.__init__`, `harness/_common.py`, `.test_shutdown_drains_with_one_grace_and_closes_transport`, `test_restore.py`, `test_i4_r7_remediation.py`, `KernelCrashContext`, `_session_handoffs.py`, `test_i4_r8_doctor_integrity_settle.py`, `SP4 · Whole-Review Remediation & Re-Acceptance Ledger (`2026-12-10`)`, `StoreKernelTx`, `sp2_crash_child.py`, `Intent`, `prepare_labeled_delivery`, `LoopbackServer`, `JournalDirection`, `.db`, `PrivacyFilter`, `commit_doctor_run_snapshot`, `require_opaque_id`, `parse_handoff_patch`, `test_remediation_i2_t3_lineage.py`, `host_probe.py`, `test_kernel_privacy.py`, `normalize_call`, `_lessons_delivery.py`, `_policy_skill_review_restore.py`, `test_paths.py`, `test_schema.py`, `test_durable.py`, `test_sp4_o9_config_store.py`, `clone_owner_only_tree`, `test_kernel_receipts.py`, `Principal`, `Runtime`, `Ready`, `lesson_decisions.py`, `SkillCatalog`, `AssuranceLevel`, `PhysicalObjectId`, `RepoPolicy`, `PolicyAccountingMixin`, `RiskResource`, `storage/lessons.py`, `test_kernel_performance.py`, `SkillDefaultProposalRecord`, `test_incident_log.py`, `SpyReviewRunner`, `locks.py`, `inc3_crash_cases.py`, `test_remediation_c08_r6_root_itself.py`, `JobLease`, `test_remediation_i2_t4a.py`, `test_remediation_c04_r2_cas_siblings.py`, `_prequeue.py`, `PermissionGuard`, `merger.py`, `OwnerLoop`, `test_i4_a1_a2_job_lifecycle.py`, `test_remediation_c04_cas_shard_boundary.py`, `KernelTx`, `JobService`, `CaptureBatchAck`, `test_t8_review_w01_private_equivalence.py`, `test_t9_r02_socket_observation_lifetime_and_post_close_lookup_rejection`, `lesson_decisions.py`, `test_t9_checkout_spelling.py`, `test_capture_drain.py`, `inc2_child.py`, `Path`, `select_staging_dir`, `blob_path`, `reconcile_and_classify_journals`, `collections_abc`, `_proposal_codec.py`, `_handoff_schema.py`, `test_t8_closure_wire.py`, `FakeClock`, `_kernel_workspace.py`, `test_ledger.py`, `test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals`, `client_entry.py`, `KernelBridge`, `capture_events.py`, `_o9_config_store.py`, `test_expired_and_queued_past_deadline_operator_requests_do_not_mutate_policy`, `test_lesson_evidence.py`, `1. Summary & Changes Implemented`, `Path`, `CaptureProducerBinding`, `test_call_hints.py`, `test_outbox_durability_and_limits.py`, `_process_tree.py`, `test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths`, `acquire_writer`, `stat`, `.on_stage_store`, `permissions.py`, `DataRoot`, `ErrorCode`, `toml_tables.py`, `open_runtime`, `wire.py`, `_policy_skills_schema.py`, `digest_bytes`, `collect`, `make_bootstrap_auth`, `inc4_crash_cases.py`, `.at`, `1. Explicit Scope Notice (`fixture` vs `native`)`, `NativeHostReceipt`, `test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations`, `test_t8_review_p01_r3_spellings.py`, `ReviewWebServer`, `application/lessons.py`, `OsAdapters`, `RecoveryScope`, `store.py`, `shard_files`, `test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh`, `child`, `_NonOwnerParentPermissions`, `require_uuid`, `FakeMonotonicClock`, `JobExecutor`, `test_remediation_c04_r8_backup_files.py`, `PolicySessionMixin`, `2026-12-19-sp4-swarm9-codex-r2-review.md`, `test_physical_fs_and_no_replace.py`, `application/skills.py`, `test_schema_digest_handshake.py`, `_hook_adapter_bridge.py`, `FixOwnerRunner`, `test_capture_legacy_gap_replay.py`, `privacy.py`, `.reconcile_skill_blocks`, `test_i2_close_01_wire_replay.py`, `_Ctx`, `SP4 O9 stage cleanup — fix note for #1604-1..5 (v81)`, `test_a_retry_in_a_new_process_syncs_cas_before_the_ref`, `FailingParentSync`, `test_r01_non_object_client_data_json_and_concurrent_token_redeem`, `test_remediation_c02_lost_main_db.py`, `SnapshotDescriptor`, `canonical_digest`, `_run_main`, `test_t8_closure_privacy_r5_paths.py`, `ReviewSession`, `_project_content.py`, `test_remediation_c01_wal_admission.py`, `test_sp2_5_production_wiring.py`, `ToolCommand`, `test_capture_envelope_and_privacy.py`, `submit_episode`, `ArtifactSendAttempt`, `review_profile.py`, `AuthGate`, `ports/skill_review.py`, `test_capture_ack_and_crash_matrix.py`, `DaemonDoctorRunner`?**
-  _High betweenness centrality (0.203) - this node is a cross-community bridge._
+- **Why does `BrainError` connect `BrainError` to `test_kernel_native_receipt_contract.py`, `doctor_probes_sp2.py`, `probe_o9_hosts.py`, `Clock`, `Principal`, `test_i4_vanished_entry_walk.py`, `ObjectRef`, `Class 5: Strict Test Typing, Verifier Contract & List Item Oracle (`tests/integration/test_sp3_skill_submission.py`, `test_sp3_skill_usage.py`, `test_kernel_send_attempts.py`, `test_mcp_v2_schema.py`, `test_sp3_skill_restore.py`)`, `_promotion_thresholds.py`, `capture.py`, `_review_apply_rollback.py`, `storage/skills.py`, `Store`, `rehearse_m2.py`, `SkillCandidateRow`, `test_i4_r4_remediation.py`, `test_kernel_daemon.py`, `CallResult`, `test_metadata_writes_on_a_full_disk_are_storage_full`, `canonical_json`, `ErrorCode`, `pytest`, `_doctor_fix_wiring.py`, `ResourceDigest`, `HandoffStore`, `OutboxSpool`, `_skill_promotion_operator.py`, `test_layout.py`, `extract_sections_strict`, `.transact`, `sqlite_error`, `JobRecord`, `HttpFramingError`, `SkillRef`, `OutboxPermissionsPort`, `OutboxSpool`, `LedgerEntry`, `test_remediation_c04_r6_backup_container_perms.py`, `test_signer_and_layer2_authority.py`, `run_hook`, `test_lesson_approvals.py`, `_outbox_io.py`, `_wire_handoff.py`, `test_windows_r18_f4_executor_post_harden_and_post_move_rechecks`, `sp4_promotion_fixtures.py`, `_daemon_health.py`, `AuthGrantStamp`, `test_i4_r7_remediation.py`, `test_t8_review_p01_n03_edge_cost.py`, `test_restore.py`, `test_i4_r8_doctor_integrity_settle.py`, `crash_cases.py`, `OwnerSession`, `StoreKernelTx`, `sp2_crash_child.py`, `_doctor_probes.py`, `prepare_labeled_delivery`, `LoopbackServer`, `ApprovalMessage`, `PrivacyFilter`, `doctor_probes_sp2_store.py`, `test_kernel_lineage.py`, `_invalid`, `StagedCaptureEvent`, `test_remediation_i2_t3_lineage.py`, `strict_json_loads`, `JsonValue`, `normalize_call`, `_lessons_delivery.py`, `_policy_skill_review_restore.py`, `test_paths.py`, `test_schema.py`, `test_durable.py`, `test_sp4_o9_config_store.py`, `test_kernel_receipts.py`, `OperatorService`, `Runtime`, `Ready`, `lesson_decisions.py`, `_key`, `_transact`, `SshSigVerifier`, `1. Summary & Changes Implemented`, `RepoPolicy`, `PolicyAccountingMixin`, `RiskResource`, `storage/lessons.py`, `test_kernel_performance.py`, `evaluate_default_switch_op`, `test_incident_log.py`, `SpyReviewRunner`, `_log_rotate.py`, `inc3_crash_cases.py`, `test_remediation_c08_r6_root_itself.py`, `JobLease`, `test_remediation_i2_t4a.py`, `test_remediation_c04_r2_cas_siblings.py`, `test_t8_closure_prequeue.py`, `_pinned_perm_check.py`, `crash_child.py`, `inc4_crash_child.py`, `PermissionGuard`, `merger.py`, `storage/test_remediation_i2_os01.py`, `OwnerLoop`, `test_i4_a1_a2_job_lifecycle.py`, `test_remediation_c04_cas_shard_boundary.py`, `create_store_backup`, `_enqueue_internal`, `KernelRecord`, `test_outbox_r8_migration_and_limits.py`, `test_t8_review_w01_private_equivalence.py`, `test_owner_driver_non_release_error_quiesced_and_timeout_logging`, `lesson_decisions.py`, `test_t9_checkout_spelling.py`, `_daemon`, `test_capture_drain.py`, `harness/_common.py`, `inc2_child.py`, `Path`, `select_staging_dir`, `blob_path`, `review_apply.py`, `sqlite3`, `core/proposals.py`, `_continuity_schema.py`, `FakeClock`, `worker_rules.py`, `test_ledger.py`, `test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals`, `client_entry.py`, `KernelBridge`, `_o9_config_store.py`, `test_expired_and_queued_past_deadline_operator_requests_do_not_mutate_policy`, `test_lesson_evidence.py`, `_receipt_verify.py`, `Path`, `test_outbox_durability_and_limits.py`, `_process_tree.py`, `AsyncThunkNotifier`, `test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths`, `acquire_writer`, `_doctor_reader.py`, `.on_stage_store`, `Path`, `permissions.py`, `DataRoot`, `maintenance_lease`, `test_runtime.py`, `wire.py`, `_policy_skills_schema.py`, `digest_bytes`, `collect`, `open_runtime`, `InstalledEnv`, `1. Explicit Scope Notice (`fixture` vs `native`)`, `NativeHostReceipt`, `test_r56_codex_r48b_lstat_eio_and_pin_requirement_remediations`, `AssuranceLevel`, `test_t8_review_p01_r3_spellings.py`, `ReviewWebServer`, `ports/lessons.py`, `OsAdapters`, `RecoveryScope`, `test_kinds.py`, `test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh`, `child`, `_NonOwnerParentPermissions`, `_AdmittedOwnerSession`, `make_operator_executor`, `test_errors.py`, `test_doctor_jobs.py`, `JobExecutor`, `test_windows_r20_f1_f2_authority_and_sync_durability`, `test_remediation_c01_r4_reading_leftovers.py`, `PolicySessionMixin`, `2026-12-19-sp4-swarm9-codex-r2-review.md`, `test_p2_12_periodic_schedule_dedup_backward_clock_and_restore_reset`, `physical_fs.py`, `Counter`, `ports/skills.py`, `test_schema_digest_handshake.py`, `_hook_adapter_bridge.py`, `approvals.py`, `test_capture_legacy_gap_replay.py`, `privacy.py`, `test_outbox_r9_ack_cursor_bounds.py`, `Identity`, `SP4 O9 stage cleanup — fix note for #1604-1..5 (v81)`, `inc3_i34_crash_child.py`, `.at`, `SnapshotDescriptor`, `_run_main`, `test_t8_closure_privacy_r5_paths.py`, `_Reader`, `test_remediation_c01_wal_admission.py`, `seed_principal_and_credential`, `ToolCommand`, `Any`, `test_capture_envelope_and_privacy.py`, `ArtifactSendAttempt`, `test_offline_migration_secures_each_staged_database_before_publish`, `._move`, `test_get_health_production_deep_replay_conflict_multi_owner_and_scope_security`, `DaemonDoctorRunner`?**
+  _High betweenness centrality (0.192) - this node is a cross-community bridge._
 - **Are the 872 inferred relationships involving `BrainError` (e.g. with `Đã hoàn thiện trong kernel SP1 đợt 2` and `1. Summary & Changes Implemented`) actually correct?**
   _`BrainError` has 872 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `super-brain2` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `test_kernel_native_receipt_contract.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.05174308260912996 - nodes in this community are weakly interconnected._
-- **Why does `JsonValue` connect `JsonValue` to `test_kernel_native_receipt_contract.py`, `kernel_bridge.py`, `Clock`, `probe_o9_hosts.py`, `StoredResult`, `ObjectRef`, `test_sp4_review_input.py`, `capture.py`, `rehearse_m2.py`, `test_kernel_daemon.py`, `CallResult`, `canonical_json`, `ApprovalAction`, `pytest`, `kernel_job_service`, `ResourceDigest`, `HandoffStore`, `_skill_promotion_operator.py`, `SP4 G2 fix note: deadline-cleanup probes and a target that was not yet running`, `SkillStore`, `test_i4_r3_remediation.py`, `sqlite_error`, `SkillRef`, `OutboxPermissionsPort`, `._enqueue_record`, `LedgerEntry`, `Bảng điểm crash của SP1 (đợt 1 và kernel đợt 2)`, `test_lesson_lifecycle.py`, `test_lesson_delivery.py`, `gate.py`, `NativeTaskSpecError`, `test_lesson_approvals.py`, `_outbox_io.py`, `harness/_common.py`, `KernelCrashContext`, `test_sp4_remed_a_o9_daemon.py`, `Intent`, `prepare_labeled_delivery`, `JournalDirection`, `make_trusted_test_dir`, `PrivacyFilter`, `commit_doctor_run_snapshot`, `require_opaque_id`, `parse_handoff_patch`, `test_remediation_i2_t3_lineage.py`, `lesson_store.py`, `test_kernel_privacy.py`, `normalize_call`, `_lessons_delivery.py`, `test_kernel_receipts.py`, `Principal`, `Ready`, `lesson_decisions.py`, `SkillCatalog`, `RepoPolicy`, `Endpoint`, `aggregate_partition_receipts`, `Desk`, `RiskResource`, `storage/lessons.py`, `test_kernel_performance.py`, `test_remediation_c08_gate_environment.py`, `JobLease`, `test_remediation_i2_t4a.py`, `_prequeue.py`, `_m2_killed_session.py`, `test_skill_catalog.py`, `merger.py`, `OwnerLoop`, `test_bounded_worker.py`, `KernelTx`, `JobService`, `test_t9_r02_socket_observation_lifetime_and_post_close_lookup_rejection`, `lesson_decisions.py`, `test_sp4_remed_b_review_flow.py`, `_proposal_codec.py`, `collections_abc`, `_install_loopback_server_hooks`, `test_lesson_store.py`, `ObjectRef`, `test_i2_close_01_canonical_compat.py`, `FakeClock`, `_kernel_workspace.py`, `test_ledger.py`, `test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals`, `client_entry.py`, `KernelBridge`, `1. Summary & Changes Implemented`, `test_call_hints.py`, `HandoffStorePort`, `inc2_native_owner.py`, `stat`, `ReviewCandidateItem`, `get_shared_t7_transport_template`, `test_kernel_crash_recovery.py`, `ErrorCode`, `wire.py`, `parametrize`, `test_connect_harness.py`, `.at`, `NativeHostReceipt`, `shlex`, `test_t8_review_p01_r3_spellings.py`, `application/lessons.py`, `OsAdapters`, `.value`, `RecoveryScope`, `store.py`, `test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh`, `require_uuid`, `FakeMonotonicClock`, `JobExecutor`, `2. Sibling Sweep`, `application/skills.py`, `test_schema_digest_handshake.py`, `_hook_adapter_bridge.py`, `FixOwnerRunner`, `test_capture_legacy_gap_replay.py`, `privacy.py`, `2. Sibling sweep`, `.reconcile_skill_blocks`, `test_i2_close_01_wire_replay.py`, `TransportHarness`, `run_claude_kill_mid_task`, `_LocalOperatorBackend`, `test_gate_receipt.py`, `visible_text`, `test_r01_non_object_client_data_json_and_concurrent_token_redeem`, `10. Complete Phase 2 Track A 11-Lens Audit Table`, `canonical_digest`, `ReviewSession`, `_project_content.py`, `test_sp2_5_production_wiring.py`, `ToolCommand`, `test_capture_envelope_and_privacy.py`, `ports/skill_review.py`, `test_capture_ack_and_crash_matrix.py`, `test_lesson_store.py`, `DaemonDoctorRunner`?**
+  _Cohesion score 0.04257070178063744 - nodes in this community are weakly interconnected._
+- **Why does `ErrorCode` connect `ErrorCode` to `doctor_probes_sp2.py`, `Clock`, `Principal`, `test_i4_vanished_entry_walk.py`, `capture.py`, `_promotion_thresholds.py`, `_review_apply_rollback.py`, `storage/skills.py`, `Store`, `test_metadata_writes_on_a_full_disk_are_storage_full`, `test_i4_r4_remediation.py`, `test_kernel_daemon.py`, `CallResult`, `canonical_json`, `pytest`, `_doctor_fix_wiring.py`, `ResourceDigest`, `HandoffStore`, `OutboxSpool`, `_skill_promotion_operator.py`, `test_layout.py`, `sqlite_error`, `JobRecord`, `HttpFramingError`, `SkillRef`, `OutboxPermissionsPort`, `OutboxSpool`, `LedgerEntry`, `test_signer_and_layer2_authority.py`, `test_lesson_approvals.py`, `_outbox_io.py`, `_wire_handoff.py`, `_daemon_health.py`, `AuthGrantStamp`, `test_restore.py`, `test_t8_review_p01_n03_edge_cost.py`, `crash_cases.py`, `test_i4_r8_doctor_integrity_settle.py`, `OwnerSession`, `StoreKernelTx`, `sp2_crash_child.py`, `_doctor_probes.py`, `prepare_labeled_delivery`, `LoopbackServer`, `test_i4_r6_job_payload_holder.py`, `ApprovalMessage`, `PrivacyFilter`, `BrainError`, `test_kernel_lineage.py`, `_invalid`, `test_remediation_i2_t3_lineage.py`, `test_benchmark_owner_config_is_readable_when_default_temp_has_takeover_access`, `strict_json_loads`, `JsonValue`, `test_schema.py`, `_lessons_delivery.py`, `_policy_skill_review_restore.py`, `test_paths.py`, `normalize_call`, `test_durable.py`, `test_kernel_receipts.py`, `OperatorService`, `Runtime`, `Ready`, `SshSigVerifier`, `1. Summary & Changes Implemented`, `RepoPolicy`, `PolicyAccountingMixin`, `RiskResource`, `storage/lessons.py`, `evaluate_default_switch_op`, `_log_rotate.py`, `_parse_cli_args`, `inc3_crash_cases.py`, `test_remediation_c08_r6_root_itself.py`, `JobLease`, `test_remediation_i2_t4a.py`, `test_remediation_c04_r2_cas_siblings.py`, `test_t8_closure_prequeue.py`, `_pinned_perm_check.py`, `inc4_crash_child.py`, `test_skill_catalog.py`, `PermissionGuard`, `merger.py`, `storage/test_remediation_i2_os01.py`, `OwnerLoop`, `test_i4_a1_a2_job_lifecycle.py`, `test_remediation_c04_cas_shard_boundary.py`, `create_store_backup`, `test_outbox_r8_migration_and_limits.py`, `test_t8_review_w01_private_equivalence.py`, `test_owner_driver_non_release_error_quiesced_and_timeout_logging`, `lesson_decisions.py`, `_daemon`, `harness/_common.py`, `Path`, `select_staging_dir`, `blob_path`, `review_apply.py`, `sqlite3`, `core/proposals.py`, `_continuity_schema.py`, `Home`, `FakeClock`, `worker_rules.py`, `test_ledger.py`, `test_strict_validation_and_bounds_on_enrollments_keys_targets_and_approvals`, `client_entry.py`, `KernelBridge`, `test_expired_and_queued_past_deadline_operator_requests_do_not_mutate_policy`, `_receipt_verify.py`, `test_outbox_durability_and_limits.py`, `_process_tree.py`, `inc2_native_owner.py`, `test_r04_offline_restore_approval_file_link_acl_missing_and_online_unsafe_backup_paths`, `acquire_writer`, `_doctor_reader.py`, `.on_stage_store`, `Path`, `permissions.py`, `get_shared_t7_transport_template`, `DataRoot`, `maintenance_lease`, `test_runtime.py`, `wire.py`, `_policy_skills_schema.py`, `digest_bytes`, `open_runtime`, `AssuranceLevel`, `test_t8_review_p01_r3_spellings.py`, `ReviewWebServer`, `ports/lessons.py`, `OsAdapters`, `RecoveryScope`, `test_kinds.py`, `test_review_web_passkey_ceremony_sign_count_and_case31_subject_refresh`, `child`, `_NonOwnerParentPermissions`, `_AdmittedOwnerSession`, `test_errors.py`, `test_doctor_jobs.py`, `JobExecutor`, `PolicySessionMixin`, `physical_fs.py`, `Counter`, `ports/skills.py`, `test_schema_digest_handshake.py`, `_hook_adapter_bridge.py`, `approvals.py`, `test_capture_legacy_gap_replay.py`, `privacy.py`, `test_outbox_r9_ack_cursor_bounds.py`, `Identity`, `run_claude_kill_mid_task`, `test_r05_cli_rejects_approval_file_on_list_show_and_enforces_owner_json_guards`, `inc3_i34_crash_child.py`, `.at`, `SnapshotDescriptor`, `_run_main`, `test_t8_closure_privacy_r5_paths.py`, `_Reader`, `test_remediation_c01_wal_admission.py`, `seed_principal_and_credential`, `ToolCommand`, `ArtifactSendAttempt`, `test_get_health_production_deep_replay_conflict_multi_owner_and_scope_security`, `DaemonDoctorRunner`?**
   _High betweenness centrality (0.069) - this node is a cross-community bridge._
 - **Are the 991 inferred relationships involving `ErrorCode` (e.g. with `5. Atomic Whole-Batch Refusal Matrix` and `3. Lens Table (All 11 Lenses Checked)`) actually correct?**
   _`ErrorCode` has 991 INFERRED edges - model-reasoned connections that need verification._
-- **Should `kernel_bridge.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.028139215064000845 - nodes in this community are weakly interconnected._
+- **Should `doctor_probes_sp2.py` be split into smaller, more focused modules?**
+  _Cohesion score 0.05664556962025316 - nodes in this community are weakly interconnected._

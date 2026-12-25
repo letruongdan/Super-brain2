@@ -35,7 +35,7 @@ from superbrain.ports.skill_catalog import CatalogPolicyPort, CatalogStorePort, 
 from superbrain.ports.skills import SkillResourceInput
 
 IMPORTER = "system:catalog-import"
-_SCRIPT = ("skill_md_script_or_binary", "shebang_script:", "binary_")
+_SCRIPT = ("skill_md_script_or_binary", "shebang_script:")
 
 
 @dataclass(frozen=True)
@@ -153,8 +153,9 @@ class SkillCatalog:
         if not self._clean(skill):
             reasons.append("secret_found")
         project = detect_project_content_p1_p5(
-            title=skill.name, when_to_use=skill.summary, procedure=skill.text, pitfalls="", verification="",
-            harness_notes=None, resources=(),
+            title=skill.name, when_to_use=skill.summary, procedure=skill.text,
+            pitfalls=f"{skill.version}\n{skill.changes}", verification="", harness_notes=None,
+            resources=(),  # not the source and the licence: a web address or an author would always be named
         )
         warnings = (*(item for item in assessed.reasons if not item.startswith(_SCRIPT)), *project)
         return _Examined(skill, "refused" if reasons else "new", tuple(reasons), warnings, assessed.high_risk)
@@ -230,7 +231,9 @@ class SkillCatalog:
         """``blocked``: after a disaster restore no skill is served, and which ones were removed is not known."""
         if self._policy.is_skill_serving_blocked_by_dr_lock(self._skills.current_restore_epoch()):
             return "blocked"
-        return "removed" if self._removed(row) else "active"
+        if self._removed(row):
+            return "removed"
+        return "quarantined" if any(map(self._policy.is_quarantined, (row.ref.digest, row.l1_ref))) else "active"
 
     def _listed(self, row: SkillRevisionView) -> dict[str, JsonValue]:
         out: dict[str, JsonValue] = {
@@ -257,7 +260,7 @@ def _other_texts(skill: CatalogSkill) -> tuple[SkillResourceInput, ...]:
     about = "\n".join((skill.name, skill.summary, skill.source, skill.version, skill.changes))
     return tuple(
         SkillResourceInput(name=name, encoding="utf-8", content=text)
-        for name, text in (("LICENSE.txt", skill.license_text), ("ORIGIN.txt", about))
+        for name, text in (("LICENSE.txt", skill.license_text), (ORIGIN_FILE, about))
     )
 
 

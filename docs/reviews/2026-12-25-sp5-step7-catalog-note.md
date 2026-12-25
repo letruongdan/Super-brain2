@@ -60,7 +60,7 @@ agy không tìm được cách kích hoạt skill mà thiếu chữ ký. Từng 
 |---|---|---|
 | F1. Daemon từ chối bốn đường | như lỗi tự tìm ở trên | đã sửa ở trên |
 | F2. BOM che script; lệnh trong giấy phép, tóm tắt, phần đã sửa không được nêu | Phép xếp rủi ro phải đọc mọi chữ mà agent có thể nhận | Bỏ BOM trước khi kiểm, đưa cả các phần đó vào bộ xếp loại; giấy phép là script thì từ chối |
-| F3. Tên file khác hoa thường bị báo là file khác | So sánh file phải theo quy tắc của ổ đĩa | So bằng `samefile`. Lỗi in trên cp1252 không xảy ra khi thử. Đường dẫn tuyệt đối được phép, hướng dẫn nay nói rõ |
+| F3. Tên file khác hoa thường bị báo là file khác | So sánh file phải theo quy tắc của ổ đĩa | So tên theo quy tắc của hệ điều hành. Lỗi in trên cp1252 không xảy ra khi thử. Đường dẫn tuyệt đối được phép, hướng dẫn nay nói rõ |
 | F4. Skill bị cách ly báo `already_imported`; sau khôi phục thảm họa `list` báo `active` | Trạng thái hiện cho chủ phải khớp với thứ đang được phục vụ | Xét cách ly trước; thêm trạng thái `blocked` |
 | F5. Mục quá lớn làm xem trước hỏng thay vì nêu lý do | Phần báo lỗi không được hỏng vì chính lỗi nó báo | Mục bị từ chối thì không tính mã băm. Mức 1 MiB: F102 |
 | F6. Xem trước không hiện mức rủi ro | Điều chữ ký bao phủ phải thấy được trước khi ký | Thêm `risk_level` cho từng mục. CRLF: F102 |
@@ -85,3 +85,29 @@ agy không tìm được cách kích hoạt skill mà thiếu chữ ký. Từng 
 Làm hỏng có chủ ý: 42 chỗ, 39 làm test đỏ. Ba chỗ còn lại vẫn là ba phép kiểm trùng nêu ở bảng đầu.
 
 Số lượt: `skill import / lens 2, 4, 6, 7, 10, 11`: round 1 (area total: 1).
+
+## Vòng 2, agy (từ chối: 1 vừa, 4 nhẹ) và test trên Windows
+
+| Lỗi | Bất biến | Xử lý |
+|---|---|---|
+| Test mới hỏng trên Windows vì đọc đầu ra theo UTF-8 | Test phải nói rõ bảng mã khi đọc đầu ra của tiến trình khác | Tiến trình con chạy với `-X utf8` |
+| R2-F1. Bỏ ref đầy đủ, bỏ phần nối lại, bỏ cảnh báo P1 đến P5 mà test vẫn đạt; năm phép kiểm lỗi không nêu mã | Mỗi phép ràng buộc, nối lại và cảnh báo phải có test đỏ khi bỏ nó | Thêm test cho cả ba; test nối lại dùng `OperatorService` thật; nêu mã lỗi ở cả năm chỗ |
+| R2-F2. P1 đến P5 không đọc `version` và `changes`; bộ xếp loại dùng sai tên file nguồn | Phép kiểm phải đọc mọi phần được phục vụ, theo đúng tên file được lưu | Thêm hai trường, dùng tên `ORIGIN.json`. Cố ý không đưa `source` và giấy phép vào P1 đến P5: địa chỉ web và email tác giả luôn bị nêu, nên cảnh báo mất ý nghĩa |
+| R2-F3. Giấy phép bắt đầu bằng "MZ" bị từ chối | Không coi văn bản là file chạy chỉ vì hai chữ đầu | Chỉ từ chối script; ca này chỉ còn cảnh báo |
+| R2-F4. Link hỏng cạnh `SKILL.md` báo sai lý do | Mọi mục khác trong thư mục đều là file khác, kể cả khi không mở được | So tên, không mở file |
+| R2-F5. `list` gọi skill bị cách ly là `unreadable` và ghi lỗi | Trạng thái do chính sách phải tách khỏi hỏng dữ liệu | Thêm trạng thái `quarantined` |
+
+**Rà cùng loại.** Trạng thái `list` nay lần lượt là `blocked`, `removed`, `quarantined`, `unreadable`, `active`. Các test khác gọi lệnh qua `_run` cùng được sửa bảng mã. Hai câu của vòng 1 chưa đúng và nay được thay: "mọi phần chữ của một mục được kiểm" chỉ đúng cho lệnh rủi ro và bí mật; phép làm hỏng có chủ ý khi đó chưa thử ba chỗ ở R2-F1.
+
+| Lens | Phần vừa sửa |
+|---|---|
+| 1, 3, 5, 8 | not applicable: không đổi bước ghi, dữ liệu, luồng hay dữ liệu gửi đi |
+| 2. Restore | holds: test nối lại nay đi qua `OperatorService` thật |
+| 4. Mọi đường | fixed here: R2-F2 |
+| 6. Quyền | holds: ref đầy đủ nay có test |
+| 7. Không rõ | fixed here: R2-F3, R2-F4, R2-F5 |
+| 9. Bên ngoài daemon | fixed here: bảng mã, link hỏng |
+| 10. Bằng chứng | fixed here: 48 chỗ làm hỏng có chủ ý, 46 làm test đỏ; hai chỗ còn lại (sai chủ, thiếu người ký) cũng bị lớp khác chặn |
+| 11. Tài liệu | fixed here: ghi chú này, F102 |
+
+Số lượt: `skill import / lens 4, 7, 10`: round 2 (area total: 2). Lỗi tiếp theo ở khu vực này thì dừng và hỏi chủ dự án.

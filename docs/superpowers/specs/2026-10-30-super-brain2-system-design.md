@@ -841,7 +841,7 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
   - Chỉ nhận MIT và Apache-2.0 có kèm văn bản giấy phép, chỉ văn bản, tối đa 16.384 byte. Một mục bị từ chối thì cả danh sách không được nhập. Lệnh có trong bất kỳ phần nào của mục (nội dung, giấy phép, tóm tắt, nguồn, phần đã sửa) được nêu tên và nâng rủi ro của approval lên cao; không tự chặn. File là script, kể cả khi có BOM ở đầu, thì bị từ chối.
   - Kết quả là skill phạm vi `owner`, `source=catalog_imported`, kèm `LICENSE.txt` và `ORIGIN.json` trong cùng closure. Kiểm nội dung riêng của dự án chỉ cảnh báo, vì nội dung là của bên thứ ba và chủ đã đọc trước khi ký.
   - `brain skill remove <skill_id>` thu hồi một skill đã nhập, cũng phải ký. Việc gỡ ghi trong policy store nên restore không làm skill sống lại. Bản y hệt đã gỡ thì không nhập lại được.
-  - Hai lệnh dùng action `skill_promote`, ký bằng khóa SSH (chưa có trang duyệt cho passkey); kênh terminal bị từ chối. Chữ ký gỡ ràng buộc đủ `skill_id`, `revision_epoch`, `revision` và digest. Sau khôi phục thảm họa của policy, `brain skill list` báo `blocked` cho tới khi khóa được gỡ.
+  - Hai lệnh dùng action `skill_promote`, ký bằng khóa SSH (chưa có trang duyệt cho passkey); kênh terminal bị từ chối. Chữ ký gỡ ràng buộc đủ `skill_id`, `revision_epoch`, `revision` và digest. Sau khôi phục thảm họa của policy, `brain skill list` báo `blocked` cho tới khi khóa được gỡ; skill bị cách ly hiện `quarantined`.
 - **Thu hồi và quarantine** theo digest có hiệu lực ở mọi phạm vi và với mọi bản đã ghim. Gói đã phát hành xử lý theo phần dưới đây.
 
 **Xuất gói công khai** (phạm vi `public`):
