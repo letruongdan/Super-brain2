@@ -128,6 +128,7 @@ class PendingApprovalCall:
     restore_backup: Path | None = None
     promotion_ref: str | None = None
     promotion_payload: Mapping[str, JsonValue] | None = None
+    catalog_subject: JsonValue = None
 
 
 class SkillActivationOperatorPort(Protocol):

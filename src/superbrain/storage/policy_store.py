@@ -48,6 +48,7 @@ from superbrain.storage._policy_authority import (
     resolve_policy_credential,
 )
 from superbrain.storage._policy_authority_api import PolicyAuthorityMixin
+from superbrain.storage._policy_catalog import PolicyCatalogMixin
 from superbrain.storage._policy_lessons import PolicyLessonMixin
 from superbrain.storage._policy_mutations import (
     record_policy_authorized_revocation,
@@ -126,7 +127,7 @@ def _decode_intent(row: Sequence[object]) -> Intent:
 
 class PolicyStore(
     PolicyAuthorityMixin, PolicyAccountingMixin, PolicySessionMixin, PolicySkillMixin, PolicySkillReviewMixin,
-    PolicyLessonMixin,
+    PolicyLessonMixin, PolicyCatalogMixin,
 ):
     """Implements ``PolicySource``. Obtain it with ``create`` or ``open``; ``close`` it when done."""
 

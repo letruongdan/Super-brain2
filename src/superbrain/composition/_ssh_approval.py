@@ -78,9 +78,11 @@ def approve_with_ssh_key(
     *,
     show: Callable[[Mapping[str, JsonValue]], None],
     os_: OsAdapters | None = None,
+    backend: DaemonReviewBackend | None = None,
 ) -> Mapping[str, JsonValue]:
-    adapters = os_ if os_ is not None else os_adapters()
-    backend = DaemonReviewBackend(OperatorEndpointClient(profile_path, os_=adapters))
+    if backend is None:
+        adapters = os_ if os_ is not None else os_adapters()
+        backend = DaemonReviewBackend(OperatorEndpointClient(profile_path, os_=adapters))
     signer = _signer_for(key, backend.list_signers())
     message, proposal = backend.request_challenge(
         proposal_id=proposal_id, action=action, recovery_scope=_RECOVERY_SCOPES.get(action, RecoveryScope.NONE)

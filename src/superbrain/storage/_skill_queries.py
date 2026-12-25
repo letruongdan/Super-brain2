@@ -422,6 +422,13 @@ class SkillPromotionStoreMixin:
                 db_of(tx), delivery_id=delivery_id, owner_id=owner_id, ref=ref, now_iso=utc_timestamp(now)
             )
 
+    def list_imported(self, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+        """Every skill the owner imported from a list, oldest first, also the removed ones."""
+        return self._fetch_many_decoded(
+            "skill_revisions", _sm.REV_COLS, "owner_id = ? AND source = 'catalog_imported'", "created_at, title",
+            (owner_id,), _sm.decode_revision_row,
+        )
+
     def list_scope_head_rows(
         self, *, owner_id: str, scope: SkillScope, repo_key: str | None = ""
     ) -> tuple[SkillRevisionRow, ...]:
