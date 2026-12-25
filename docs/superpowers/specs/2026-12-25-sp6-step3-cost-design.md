@@ -32,13 +32,13 @@ Hook chỉ chép các trường **có trong danh sách dưới đây**. Trườn
 | Cách | Tải mỗi `Stop` | Mất một `Stop` | Tách nhánh, `--since` |
 |---|---|---|---|
 | (a) Lượt này và lượt trước, mỗi yêu cầu một bản ghi | p90 khoảng 34 bản ghi, mỗi cái 31–51 ms [P2]: hơn 1 giây; p99 quá hạn (suy ra). **Loại** | Lượt sau bù | Đúng |
-| **(a2) Như (a), một bản ghi chứa danh sách. Chọn** | Một lần ghi; lọc riêng tư 500 yêu cầu mất 33 ms, 161 KB [M] | Lượt sau bù | Đúng: mỗi yêu cầu có mã và giờ |
+| **(a2) Như (a), một bản ghi chứa danh sách. Chọn** | Một lần ghi; lọc riêng tư 500 yêu cầu mất 33 ms, 161 KB [M] | `Stop` kế tiếp của cùng phiên bù, nếu còn đọc được trong trần | Đúng: mỗi yêu cầu có mã và giờ |
 | (b) Tổng cả phiên | Một bản ghi nhỏ, đọc cả file (tới 59 MB) | Lần sau bù | **Sai, loại**: 4.527 trên 7.779 yêu cầu nằm ở hơn một phiên [P2], mà tổng không bỏ trùng được |
 | (c) Cả file, từng yêu cầu | Danh sách vượt trần bản ghi ở phiên dài. **Loại** | Lần sau bù | Đúng |
 
 Giá của (a2): phần đọc của PR 1 phải tách bản ghi (mục 6). Các phiên cùng checkout tách nhau bằng `session_ref`.
 
-**Tìm hai lượt.** Dòng đầu tiên có `promptId` bằng `prompt_id` của hook là đầu lượt này [P2]; `promptId` khác ngay trước đó là lượt trước. Đọc từ đầu lượt trước tới cuối file. Phần đuôi đọc được mà không có `promptId` nào khác trước lượt này, và cũng không phải đầu file, thì đầu lượt có thể đã bị cắt: ghi là chưa đủ. Nén giữ nguyên dòng cũ [P2].
+**Tìm hai lượt.** Dòng đầu tiên có `promptId` bằng `prompt_id` của hook là đầu lượt này [P2]; `promptId` khác ngay trước đó là lượt trước. Đọc từ đầu lượt trước tới cuối file. Chỉ coi là đủ khi phần đọc được bắt đầu từ đầu file, hoặc còn thấy một `promptId` thứ ba trước lượt trước; nếu không, đầu lượt có thể đã bị cắt: ghi là chưa đủ. Không thấy `prompt_id` thì danh sách trống. Nén giữ nguyên dòng cũ [P2].
 
 **Bỏ dòng chép.** Khi tách nhánh, Claude Code chép dòng cũ sang file mới và ghi thêm `requestSessionId` là phiên gốc. Dòng có trường đó khác phiên của file thì bỏ, nên phiên nhánh không gửi lại yêu cầu của phiên gốc. Trên [R], 0 trên 2.816 yêu cầu chỉ có một nơi bị đánh dấu nhầm, và mọi dấu đều chỉ đúng phiên có yêu cầu đó. Thử cách này trên [R]: thấy đủ 8.830/8.830 yêu cầu của phiên chính. Lượt trước bù cho `Stop` bị mất (F152), dòng ghi chậm, và lượt mà `Stop` không chạy (7 trên 986 lượt có yêu cầu [R]). Mô phỏng trên [R]: nếu 5% `Stop` bị mất thì chỉ đọc lượt này mất 3,6% yêu cầu, đọc thêm lượt trước còn mất 1,3%, thêm hai lượt còn 0,5%.
 
@@ -50,11 +50,11 @@ Giá của (a2): phần đọc của PR 1 phải tách bản ghi (mục 6). Các
 
 **Chỉ số rời hàm đọc:** các trường ở mục 1, không dòng thô, đường dẫn hay lời lỗi.
 
-**Không đọc được thì nói không biết.** Bản ghi có một trường `incomplete`, là một từ trong danh sách cố định, đặt **ngoài** danh sách yêu cầu: thiếu file, không thấy `prompt_id`, lượt này không có yêu cầu nào (ở [R], `Stop` không chạy ở cả 70 lượt như vậy, nên đây không phải chuyện thường), dòng `assistant` thiếu `requestId` hay `usage`, dòng hỏng, hoặc vượt trần. Các yêu cầu đọc được vẫn giữ; danh sách có thể trống. Không bịa ra yêu cầu nào. Báo cáo in số lần `Stop` chưa đọc đủ, và nói lần sau có thể đã bù. Không có yêu cầu nào mà có lần chưa đọc đủ thì trạng thái là `unknown`, không phải `no_data`.
+**Không đọc được thì nói không biết.** Bản ghi có một trường `incomplete`, là một từ trong danh sách cố định, đặt **ngoài** danh sách yêu cầu: thiếu file, không thấy `prompt_id`, lượt này không có yêu cầu nào (ở [R], `Stop` không chạy ở cả 70 lượt như vậy, nên đây không phải chuyện thường), dòng `assistant` thiếu `requestId` hay `usage`, dòng hỏng, hoặc vượt trần. Các yêu cầu đọc được vẫn giữ; danh sách có thể trống. Không bịa ra yêu cầu nào. Báo cáo in số bản ghi chưa đủ (lọc `--since` theo giờ ghi) và giờ gần nhất, và nói lần sau có thể đã bù. Thông báo thiếu `prompt_id` thì các lần hỏng giống nhau gộp làm một. Không có yêu cầu nào mà có lần chưa đọc đủ thì trạng thái là `unknown`, không phải `no_data`.
 
 **Claude Code đổi định dạng.** Định dạng là nội bộ, có thể đổi ở mọi bản [T1]. Mỗi số phải có mặt và là số nguyên từ 0 tới 2^53 - 1, như phần Codex; không có thì là `unknown`, không lấy 0 thay. Đổi tên hay bỏ trường thì mọi lượt mới thành chưa đủ hoặc `unknown`; báo cáo in số lần đó và giờ gần nhất. Các dòng cùng `requestId` có số khác nhau (0 trên 10.188 nhóm [P2]) thì số là `unknown`. Trường giữ tên mà đổi nghĩa thì **không phát hiện được**.
 
-**Không có được:** token dùng để nén, vì nó không có dòng `assistant` [P2]; lượt cuối của phiên nếu `Stop` không chạy hay bị mất; tiền. Báo cáo nói rõ. Không dùng tổng ở dòng `cost-state`: ở phiên nhánh nó bắt đầu từ tổng của phiên gốc [P2].
+**Không có được:** token dùng để nén, vì nó không có dòng `assistant` [P2]; lượt cuối của phiên nếu `Stop` không chạy hay bị mất, kể cả khi phiên nhánh có bản chép, vì nó bỏ dòng chép (trên [R]: 0 trên 135 yêu cầu có dấu chép bị mất vậy); hai `Stop` liền nhau bị mất; file agent luôn bị file mới hơn đẩy ra ngoài trần; tiền. Báo cáo nói rõ. Không dùng tổng ở dòng `cost-state`: ở phiên nhánh nó bắt đầu từ tổng của phiên gốc [P2].
 
 ## 3. Không đếm hai lần
 Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số bản ghi lặp lại. Dòng không có `usage_ref` vẫn được tính, và được đếm riêng là "cannot be checked for duplicates". **Giới hạn:** hàng chờ giữ bản đầu của một `usage_ref` và không để lại dấu vết của bản thứ hai có số khác, nên báo cáo không biết được.
@@ -62,8 +62,9 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 | Tình huống | Cách xử lý |
 |---|---|
 | Một yêu cầu Claude Code ở nhiều dòng, bản ghi hay phiên | Hàm đọc gộp các dòng cùng `requestId`. `usage_ref` = băm (`claude-code`, `requestId`). Phiên tách nhánh chép dòng cũ, giữ `requestId` nhưng đổi `sessionId` [P2], nên mã **không** gồm phiên. Dòng chép có dấu thì bỏ (mục 2). Dòng thiếu `requestId` không được đếm, vì sẽ bị đọc hai lần. |
+| Cùng mã, số khác nhau giữa các bản ghi Claude Code | Chưa gặp: 0 trên 10.188 nhóm dòng [P2]. Báo cáo xét từng số: một giá trị đã biết thì lấy, không có hoặc có hai giá trị khác nhau thì `unknown`, không phụ thuộc thứ tự. Hàm đọc gặp mâu thuẫn thì ghi thêm `incomplete`. Codex không đổi. |
 | Yêu cầu đó thuộc phiên nào | Phiên gốc, vì phiên nhánh bỏ dòng chép. Bản chép kiểu cũ không có dấu: lần `Stop` đầu của phiên nhánh có thể gửi lại một lượt của phiên gốc, và báo cáo tính lượt đó cho phiên nhánh, vẫn một lần. Không sửa cách chọn của PR 1. |
-| Hai `Stop` trong một lượt | Có thật [P2]. Khóa của bản ghi là băm của phiên, cả danh sách đã làm sạch và `incomplete`; dùng `prompt_id` như hook đang làm thì lần hai bị xung đột và mất. |
+| Hai `Stop` trong một lượt | Có thật [P2]. Khóa của bản ghi là băm của phiên, `prompt_id`, danh sách đã làm sạch và `incomplete`, nên hai lượt cùng hỏng giống nhau vẫn là hai bản ghi, còn gửi lại y hệt trong một lượt thì là một; dùng `prompt_id` như hook đang làm thì lần hai bị xung đột và mất. |
 | Codex thử lại | `request_id` giữ nguyên qua các lần thử, `attempt_number` là số thứ tự lần thử [T3]. Trong [P] `attempt_number` luôn là 1; chưa gặp lần thử lại nào. `usage_ref` = băm (`session_id`, `request_id`, `attempt_number`). |
 | Số cộng dồn của Codex | `token_usage` trong hook là số của **từng yêu cầu** ([T2], đã kiểm trong [P]). Ta cộng từng dòng. Số Codex in ở cuối lượt (`turn.completed`) mới là số cộng dồn cả phiên; ta không đọc số đó. |
 | Nhiều yêu cầu trong một lượt | Các yêu cầu Codex trong một lượt có cùng `turn_id` [P]. Dùng nó làm khóa thì yêu cầu thứ hai bị xung đột (`storage/outbox.py:412-414`) và mất, nên sự kiện này dùng `usage_ref` làm khóa. |
@@ -76,6 +77,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 ## 4. Lưu ở đâu
 **Trong `capture_events`, không đổi schema.** Mỗi yêu cầu Codex, hoặc mỗi `Stop` của Claude Code, là một dòng `kind = 'model_request'`. Số nằm trong `source_metadata_json` (`storage/_capture_schema.py:10-30`), cột này đi qua bộ lọc riêng tư (`domain/capture/privacy_gate.py:95-99`). `payload` là một câu cố định, nên gần như không tốn chỗ; câu đó không được có dạng "token <từ dài>", vì bộ lọc sẽ che nhầm và `brain doctor` báo lỗi. Blob hết hạn sau 90 ngày nhưng số vẫn còn.
 
+- **Kích thước.** Đã cho danh sách giả qua hook, hàng chờ và kho thật của mã [M]: 500 yêu cầu là 155 KB ở hàng chờ và 140 KB ở kho, giữ đủ. Trần chạm trước là 1.024 phần tử một mảng (`application/_privacy_rules.py:23`, `core/_json_parse.py:15`): 1.024 yêu cầu qua được, 1.025 thì hook bỏ cả bản ghi. Sau đó mới tới 1.044.480 byte một bản ghi (`ports/capture.py:32`) và 1 MiB một lời gọi (`cli_api/_http_frames.py:19`). Cột `source_metadata_json` không có trần riêng. Trần 500 của ta vì thế đủ xa, và danh sách phải là mảng JSON, không phải chuỗi (trần 64 KiB).
 - Cả hai đi đường hook sẵn có. Bản ghi của `Stop` **không được** mang loại `session_end` như bộ chuyển đang gán (`adapters/harness/claude_code.py:25`), vì loại đó đóng phiên trong sổ bàn giao. Như `reduce_model_request` của Codex, thông báo `Stop` phải được thay bằng bản nhỏ **trước** mọi mã khác: đường chung giữ cả `last_assistant_message`, lấy `prompt_id` làm khóa và xoá phần số khi không có lời gọi công cụ (`composition/_hook_adapter_bridge.py`). Bước che của bộ lọc chạy cho từng yêu cầu, để một tên model bị che không xoá cả danh sách.
 - **Giới hạn có sẵn của mọi hook:** tắt `automatic_capture` thì daemon không nhận, nhưng hook vẫn ghi hàng chờ và phần đó được nhận khi bật lại (`application/capture_ingest.py:101-112`, `composition/capture_drain_entry.py:110-112`). PR 2 không làm khác đi, nên cần Đan quyết (câu 5).
 - **Không dùng bảng tính phí.** `accounting_invocations` được cộng vào trần tiền (`storage/_policy_accounting.py:186-206`). `skill_review_invocations` trừ vào quota rà soát [K]. Cả hai không có cột token.
@@ -101,7 +103,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 - **Không biết thì nói không biết.** Tổng có dòng thiếu thì in "at least X (N requests unknown)". Không dòng nào biết thì in `unknown` (`null` trong JSON). Không có yêu cầu nào thì nói là thiếu dữ liệu, không phải là không dùng.
 - **Chưa đối soát** (`not reconciled`): cache đọc lớn hơn input, reasoning lớn hơn output, `total_tokens` khác input cộng output, hoặc cache ghi khác 0.
 - **Chưa làm:** danh sách phiên có hook mà không có số.
-- **PR 2 sửa ở đây:** `read_requests` lấy cả `claude-code` và tách danh sách. Bản ghi làm quá 1.000 yêu cầu thì để lại cho phần sau, và vị trí chỉ qua các bản ghi đã dùng hết. Đọc từng dòng thay cho 500 dòng một lần, vì một bản ghi có thể nặng 161 KB. `--since` lọc theo giờ từng yêu cầu. `ModelRequest` thêm tên công cụ; nhóm, xếp hạng, input mới và "chưa đối soát" tính theo công cụ, và xếp hạng Claude Code gồm cả cache. TTL được lưu, chưa hiện. Mỗi yêu cầu Claude Code thường nằm ở hai bản ghi, nên trần 20.000 chỉ còn khoảng 10.000 yêu cầu thật, và lời in phải nói bản ghi lặp là bình thường.
+- **PR 2 sửa ở đây:** `read_requests` lấy cả `claude-code` và tách danh sách. Bản ghi làm quá 1.000 yêu cầu thì để lại cho phần sau, và vị trí chỉ qua các bản ghi đã dùng hết. Đọc từng dòng thay cho 500 dòng một lần, vì một bản ghi có thể nặng 161 KB. `--since` lọc theo giờ từng yêu cầu. `ModelRequest` thêm tên công cụ; nhóm, xếp hạng, input mới và "chưa đối soát" tính theo công cụ, và xếp hạng Claude Code gồm cả cache. TTL được lưu, chưa hiện. Mỗi yêu cầu Claude Code thường nằm ở hai bản ghi, nên dòng lệnh bỏ trùng **trong lúc đọc** và đếm trần 20.000 trên yêu cầu khác nhau; nó cũng dừng sau 100 phần, kể cả phần trống (con số này là lựa chọn, chưa đo). Báo cáo nói dừng vì trần nào, và nói bản ghi lặp là bình thường.
 
 ## 7. Cấu hình, duyệt và hoàn tác
 | | Codex | Claude Code (chưa duyệt) |
@@ -122,7 +124,7 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 | Phương án | Được | Giá |
 |---|---|---|
 | **A. Chỉ Codex** (đang có) | Token Codex. | Claude Code là chưa có dữ liệu. |
-| **B. A cộng đọc transcript** (đề nghị, **chưa duyệt**) | Cả hai công cụ, có TTL. Không cổng, không ghi ngoài checkout, bù được một lần mất. | Định dạng nội bộ; không có tiền và token nén; mỗi lượt thêm một hook. |
+| **B. A cộng đọc transcript** (đề nghị, **chưa duyệt**) | Cả hai công cụ, có TTL. Không cổng, không ghi ngoài checkout, thường bù được một `Stop` bị mất. | Định dạng nội bộ; không có tiền và token nén; mỗi lượt thêm một hook. |
 | **C. B cộng bảng riêng** | Database tự chặn trùng, truy vấn dễ hơn. | Đổi schema, phải migrate khi tắt daemon và sửa ít nhất chục bài kiểm [K]. |
 | **D. Mod `turn.step` của Claude Code** | Không phụ thuộc định dạng transcript. | Không có mã yêu cầu, TTL hay tiền [K]; phải cài và giữ một plugin. Chưa thử. |
 | **E. OpenTelemetry** (Đan chọn trước khi đo) | Định dạng có tài liệu, có `cost_usd`; khớp từng số ở phiên chạy trọn [P2]. | [P2]: mọi sự kiện mang email, mã tổ chức, mã người dùng dù đã tắt; khóa trong file của dự án không có tác dụng, nên phải ghi `~/.claude/settings.json`; bộ nhận tắt 16 giây hay phiên bị giết thì mất số. Cần một cổng HTTP. |
@@ -137,7 +139,7 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 - Đếm: hai yêu cầu một lượt; hai lần thử; agent con và luồng khác được cộng vào đúng phiên, còn sự kiện hook khác vẫn từ chối `thread_id` lệch; hai bản ghi cùng mã; dòng không có mã; hai lần gọi thật giống hệt số vẫn là hai.
 - Input mới của Codex: trừ đúng phần cache; cache lớn hơn input thì `unknown`; cache ghi khác 0 thì "chưa đối soát".
 - Không biết: `token_usage: null`, TTL không khớp tổng, model lạ; không chỗ nào in 0.
-- Đọc transcript: hai `Stop` một lượt; file agent trong thư mục con; mất một `Stop` rồi bù; phiên nhánh bỏ dòng chép, và dòng chép không có dấu vẫn chỉ tính một lần; agent con; nén giữa lượt; dòng cuối dở; từng lý do chưa đủ, mà số yêu cầu không tăng; đầu lượt bị cắt; đúng trần và trần cộng một, cả ở hàng chờ, daemon và phần trả lời; chữ mồi trong `last_assistant_message` và transcript không có ở đâu; không đọc file của phiên khác; `Stop` không đóng phiên.
+- Đọc transcript: hai `Stop` một lượt; file agent trong thư mục con; mất một `Stop` rồi bù; hai lượt cùng hỏng giống nhau; cùng mã khác số, theo cả hai thứ tự và ở hai phần; phiên nhánh bỏ dòng chép, và dòng chép không có dấu vẫn chỉ tính một lần; agent con; nén giữa lượt; dòng cuối dở; từng lý do chưa đủ, mà số yêu cầu không tăng; đầu lượt bị cắt; đúng trần và trần cộng một, cả ở hàng chờ, daemon và phần trả lời; chữ mồi trong `last_assistant_message` và transcript không có ở đâu; không đọc file của phiên khác; `Stop` không đóng phiên.
 - Câu trả lời: mọi bài của `brain report cost` đi qua `make_success_envelope`, và một bài hỏi daemon thật bằng dòng lệnh.
 - Không đổi cũ: `brain report` và `brain report sessions` cho cùng số trước và sau khi thêm dòng `model_request`.
 - Cấu hình: ghép, trùng khóa, hoàn tác trả đúng nội dung trước đó.
@@ -164,6 +166,8 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 | 9 Thế giới bên ngoài | Fixed here: định dạng đổi thì báo chưa đủ hoặc `unknown`; đổi nghĩa thì không thấy được (mục 2). |
 | 10 Bằng chứng | Fixed here: mục 10 tách bài tự động, điều đã kiểm và chưa kiểm. |
 | 11 Tài liệu tự khớp | Fixed here: đặc tả đã sửa cùng bản này (mục 8). |
+
+**Số vòng.** Khu vực `cost capture`: vòng 4 (tổng 4). Vòng 1 và 2 là mã của PR 1. Vòng 3 và 4 là bản thiết kế này: Codex REJECT cả hai lần, đã sửa chữ theo các điểm đúng, chưa duyệt lại. Mốc dừng là vòng 5.
 
 ## Việc chỉ Đan quyết định được
 Đều trước PR 2:
