@@ -15,7 +15,7 @@ Chủ dự án chọn "Làm bản đơn giản" (2026-12-24) rồi duyệt 8 ski
 **Rà cùng loại.**
 
 - Đường tạo skill `owner`: thăng hạng từ dự án (SP4-4) có grant và đối soát riêng, không đổi. Skill do agent tạo không hiện trong `brain skill list` và không gỡ được bằng lệnh này; có test.
-- Đường đọc skill (`prepare_task`, `search_knowledge`, `get_artifact`) đã hỏi thu hồi, cách ly và khóa khôi phục trong policy store; test đi qua cả ba.
+- Đường đọc skill (`prepare_task`, `search_knowledge`, `get_artifact`) đã hỏi thu hồi, cách ly và khóa khôi phục trong policy store. Test của PR này kiểm `search_knowledge` sau khi gỡ, sau khôi phục và khi bị cách ly, và kiểm `prepare_task`, `get_artifact` với skill đang hoạt động; phần còn lại dựa vào test của SP3 và SP4.
 - Kho dựng lại sau khôi phục trực tuyến nhận dịch vụ mới (`_daemon_restore.py`), như với bài học.
 - Bản agent sửa từ skill đã nhập là skill riêng của dự án, không bị gỡ theo: F98.
 - Rule `ask` của harness: F101.
@@ -27,11 +27,61 @@ Chủ dự án chọn "Làm bản đơn giản" (2026-12-24) rồi duyệt 8 ski
 | 3. Dữ liệu cũ | holds: không đổi schema; kho cũ hơn bản 14 hoặc policy cũ hơn bản 11 báo không hỗ trợ |
 | 4. Mọi đường | holds: xem rà cùng loại |
 | 5. Tranh chấp | holds: mọi việc trên luồng chủ; danh sách được kiểm lại khi nhận chữ ký, nên đổi giữa chừng thì bị từ chối |
-| 6. Quyền | holds: chữ ký ràng buộc kho, chủ, action, chủ đề, mã băm, rủi ro; terminal bị từ chối; challenge chỉ dùng một lần |
+| 6. Quyền | holds: chữ ký ràng buộc kho, chủ, action, chủ đề, mã băm, rủi ro; kênh terminal bị từ chối; challenge chỉ dùng một lần |
 | 7. Không rõ | holds: thiếu trường, thừa trường, sai kiểu, quá dài, giấy phép lạ hoặc thiếu văn bản đều bị từ chối. Skill không đọc được vẫn hiện ra để gỡ |
 | 8. Dữ liệu gửi đi | holds: file chỉ gửi tới daemon trên máy. Bộ lọc bí mật quét mọi trường; báo nhầm ở F100 |
 | 9. Bên ngoài daemon | giới hạn: giấy phép và nguồn do người xác nhận, code không tải trang nguồn để đối chiếu |
 | 10. Bằng chứng | holds: làm hỏng có chủ ý 31 chỗ, 28 làm test đỏ. Ba chỗ còn lại là phép kiểm trùng: sai chủ, sai action và thiếu người ký đều bị lớp khác chặn |
-| 11. Tài liệu | fixed here: đặc tả 8.7, 11.3, 14.1 và Q6, `docs/runbooks/install.md`, `docs/deferred-work.md` |
+| 11. Tài liệu | fixed here: đặc tả 8.7, 11.3 và Q6, `docs/runbooks/install.md`, `docs/deferred-work.md` |
 
-Số lượt: `skill import / mọi lens`: round 0 (area total: 0).
+## Vòng 1, lỗi tự tìm khi chạy trên Windows
+
+**Lỗi.** Daemon thật từ chối cả bốn đường `/v2/operator/skill/*`, vì danh sách đường được nhận ở cổng HTTP (`OPERATOR_PATHS`) chưa có chúng. Test gọi thẳng `OperatorService` nên không thấy.
+
+- **Bất biến:** một lệnh của chủ chỉ được coi là chạy được khi có test đi từ dòng lệnh, qua cổng của daemon, tới kho.
+- **Rà cùng loại:** đã so mọi đường mà `OperatorService` xử lý với `OPERATOR_PATHS`: chỉ thiếu bốn đường này. Kích thước cũng nằm ở cổng (1 MiB mỗi yêu cầu, 65.536 byte mỗi chuỗi), nên test mới dùng danh sách 8 skill cỡ thật có tiếng Việt.
+- **Sửa:** thêm bốn đường; thêm test chạy lệnh cài đặt thật với daemon và khóa SSH thật: xem, nhập, liệt kê, nhập lại, gỡ. Test đỏ trước khi sửa.
+
+| Lens | Phần vừa sửa |
+|---|---|
+| 1, 2, 3, 5 | not applicable: chỉ thêm tên đường vào danh sách |
+| 4. Mọi đường | fixed here: bốn đường đi qua cổng |
+| 6. Quyền | holds: cổng chỉ nhận credential của chủ trước khi đọc nội dung, như mọi đường khác |
+| 7. Không rõ | holds: yêu cầu quá cỡ bị cổng từ chối, chưa nhập gì |
+| 8, 9 | not applicable: không đổi dữ liệu hay công cụ ngoài |
+| 10. Bằng chứng | fixed here: test qua daemon thật |
+| 11. Tài liệu | fixed here: hướng dẫn cài nói rõ phải bỏ mục đã gỡ khỏi danh sách |
+
+## Vòng 1, agy (từ chối: 2 nặng, 6 vừa, 1 nhẹ)
+
+agy không tìm được cách kích hoạt skill mà thiếu chữ ký. Từng điểm đã được thử lại trên Windows.
+
+| Lỗi | Bất biến | Xử lý |
+|---|---|---|
+| F1. Daemon từ chối bốn đường | như lỗi tự tìm ở trên | đã sửa ở trên |
+| F2. BOM che script; lệnh trong giấy phép, tóm tắt, phần đã sửa không được nêu | Phép xếp rủi ro phải đọc mọi chữ mà agent có thể nhận | Bỏ BOM trước khi kiểm, đưa cả các phần đó vào bộ xếp loại; giấy phép là script thì từ chối |
+| F3. Tên file khác hoa thường bị báo là file khác | So sánh file phải theo quy tắc của ổ đĩa | So bằng `samefile`. Lỗi in trên cp1252 không xảy ra khi thử. Đường dẫn tuyệt đối được phép, hướng dẫn nay nói rõ |
+| F4. Skill bị cách ly báo `already_imported`; sau khôi phục thảm họa `list` báo `active` | Trạng thái hiện cho chủ phải khớp với thứ đang được phục vụ | Xét cách ly trước; thêm trạng thái `blocked` |
+| F5. Mục quá lớn làm xem trước hỏng thay vì nêu lý do | Phần báo lỗi không được hỏng vì chính lỗi nó báo | Mục bị từ chối thì không tính mã băm. Mức 1 MiB: F102 |
+| F6. Xem trước không hiện mức rủi ro | Điều chữ ký bao phủ phải thấy được trước khi ký | Thêm `risk_level` cho từng mục. CRLF: F102 |
+| F7. Chữ ký gỡ thiếu ref đầy đủ; không so phiên bản quy tắc rủi ro | Approval về skill phải ràng buộc đủ ref và phiên bản quy tắc | Thêm cả hai. Bài học thiếu phép so này: F103 |
+| F8. Test yếu | Test phải đỏ khi bỏ phép kiểm nó nêu | Thêm test qua daemon thật, chữ ký đã dùng, nối lại sau khôi phục, giấy phép hiện trên màn hình, file thường nằm cạnh, CRLF đọc từ đĩa, đường dẫn tuyệt đối trên Windows |
+| F9. Tài liệu lệch code | Tài liệu phải tả đúng code và phạm vi test | Sửa đặc tả 8.7 và ghi chú này |
+
+**Rà cùng loại.** Bộ xếp loại chung `classify_skill_risk` cũng không bỏ BOM ở nội dung chính. Các đường khác (`submit_episode`, thăng hạng) phục vụ nội dung đó như văn bản và không chạy, nên lần này không đổi hàm dùng chung. Mã trạng thái chỉ hiện cho chủ; đường phục vụ agent vẫn hỏi policy store như cũ.
+
+| Lens | Phần vừa sửa |
+|---|---|
+| 1, 3, 5 | not applicable: không thêm bước ghi, dữ liệu hay luồng |
+| 2. Restore | fixed here: `blocked`; test nối lại dịch vụ sau khôi phục trực tuyến |
+| 4. Mọi đường | fixed here: mọi phần chữ của một mục được kiểm |
+| 6. Quyền | fixed here: ref đầy đủ và phiên bản quy tắc |
+| 7. Không rõ | fixed here: mục quá lớn, mục bị cách ly |
+| 8. Dữ liệu gửi đi | holds: không đổi |
+| 9. Bên ngoài daemon | fixed here: tên file theo ổ đĩa |
+| 10. Bằng chứng | fixed here: xem F8 và phép làm hỏng có chủ ý dưới đây |
+| 11. Tài liệu | fixed here: xem F9 |
+
+Làm hỏng có chủ ý: 42 chỗ, 39 làm test đỏ. Ba chỗ còn lại vẫn là ba phép kiểm trùng nêu ở bảng đầu.
+
+Số lượt: `skill import / lens 2, 4, 6, 7, 10, 11`: round 1 (area total: 1).

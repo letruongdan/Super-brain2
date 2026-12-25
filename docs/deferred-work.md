@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 82 | 0 |
+| F. Sản phẩm và quyết định còn mở | 84 | 0 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **116** | **21** |
+| **Tổng** | **118** | **21** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -217,6 +217,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F99 | Thấp | `brain skill` chỉ ký được bằng khóa SSH, chưa có trang duyệt cho passkey. | Khi có người ký chỉ dùng passkey | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F100 | Thấp | Bộ lọc bí mật của skill báo nhầm chuỗi ví dụ có dạng `path.to.key` và chuỗi định dạng `printf` nối nhiều `TEN=%s`. Skill chứa chúng bị từ chối khi nhập, phải sửa ví dụ rồi ghi vào `changes`. Khu vực bộ lọc đã qua mốc dừng. | Khi báo nhầm cản việc thật | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
 | [ ] | F101 | Thấp | Rule `ask` mà bootstrap cài cho từng harness chưa có `brain skill import` và `brain skill remove`; các quyết định bài học ngoài `confirm` cũng chưa có. Chữ ký vẫn cần passphrase nên agent không tự duyệt được. Thêm rule sẽ làm cấu hình đang cài lệch và phải nối lại từng checkout; khu vực lệnh cài đặt đã qua mốc dừng. | Lần tới khi chủ dự án duyệt nối lại cấu hình | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
+| [ ] | F102 | Thấp | Giới hạn nhỏ của `brain skill`: CRLF và LF hiện giống nhau trên màn hình (chỉ khác ở mã băm và số byte); 20 skill đều sát giới hạn có thể vượt 1 MiB một yêu cầu và bị từ chối không nêu lý do; skill ngủ vì 90 ngày không dùng vẫn hiện `active`. | Khi gặp trong dùng thật | [ghi chú bước 7](reviews/2026-12-25-sp5-step7-catalog-note.md) |
+| [ ] | F103 | Thấp | Quyết định bài học (`lesson_decisions.py`) không so `risk_policy_version` của thông điệp với bản hiện hành, trong khi đường skill thì có. Chưa có hại vì mới có một phiên bản. Khu vực đã qua mốc dừng. | Khi tăng `RISK_POLICY_VERSION` | agy, vòng 1 của PR 32 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

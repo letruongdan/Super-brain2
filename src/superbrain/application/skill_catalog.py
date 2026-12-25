@@ -35,7 +35,7 @@ from superbrain.ports.skill_catalog import CatalogPolicyPort, CatalogStorePort, 
 from superbrain.ports.skills import SkillResourceInput
 
 IMPORTER = "system:catalog-import"
-_SCRIPT = "skill_md_script_or_binary"
+_SCRIPT = ("skill_md_script_or_binary", "shebang_script:", "binary_")
 
 
 @dataclass(frozen=True)
@@ -53,8 +53,12 @@ class _Examined:
             "name": item.name, "status": self.status, "reasons": list(self.reasons), "warnings": list(self.warnings),
             "summary": item.summary, "source": item.source, "version": item.version, "license": item.license,
             "changes": item.changes, "bytes": len(item.text_bytes), "text_digest": digest_bytes(item.text_bytes),
-            "digest": item.digest,
+            "digest": None if item.problems() else item.digest, "risk_level": self.risk.value,
         }
+
+    @property
+    def risk(self) -> RiskLevel:
+        return RiskLevel.HIGH if self.high_risk else RiskLevel.LOW
 
 
 @dataclass(frozen=True)
@@ -133,16 +137,18 @@ class SkillCatalog:
         reasons = list(skill.problems())
         if reasons:
             return _Examined(skill, "refused", tuple(reasons))
-        if in_use == skill.digest:
+        quarantined = any(map(self._policy.is_quarantined, (skill.digest, *map(digest_bytes, _blobs(skill)))))
+        if in_use == skill.digest and not quarantined:
             return _Examined(skill, "already_imported")
-        assessed = classify_skill_risk(skill_md_text=skill.text, resources=())
-        if in_use is not None:
+        # every text an agent can be given counts; a leading BOM would hide a script
+        assessed = classify_skill_risk(skill_md_text=skill.text.lstrip("\ufeff"), resources=_other_texts(skill))
+        if in_use not in (None, skill.digest):
             reasons.append("name_in_use")
         if skill.digest in removed:
             reasons.append("removed_before")
-        if any(map(self._policy.is_quarantined, (skill.digest, *map(digest_bytes, _blobs(skill))))):
+        if quarantined:
             reasons.append("quarantined")
-        if _SCRIPT in assessed.reasons:
+        if any(item.startswith(_SCRIPT) for item in assessed.reasons):
             reasons.append("text_is_a_script")
         if not self._clean(skill):
             reasons.append("secret_found")
@@ -150,7 +156,7 @@ class SkillCatalog:
             title=skill.name, when_to_use=skill.summary, procedure=skill.text, pitfalls="", verification="",
             harness_notes=None, resources=(),
         )
-        warnings = (*(item for item in assessed.reasons if item != _SCRIPT), *project)
+        warnings = (*(item for item in assessed.reasons if not item.startswith(_SCRIPT)), *project)
         return _Examined(skill, "refused" if reasons else "new", tuple(reasons), warnings, assessed.high_risk)
 
     def _clean(self, skill: CatalogSkill) -> bool:
@@ -158,13 +164,7 @@ class SkillCatalog:
             apply_skill_privacy_op(
                 self._privacy, title=skill.name, when_to_use=skill.summary, procedure=skill.text, pitfalls="",
                 verification="", harness_notes=None, tags=(), capabilities=(),
-                resources=tuple(
-                    SkillResourceInput(name=name, encoding="utf-8", content=text)
-                    for name, text in (
-                        ("LICENSE.txt", skill.license_text),
-                        ("ORIGIN.txt", "\n".join((skill.source, skill.version, skill.changes))),
-                    )
-                ),
+                resources=_other_texts(skill),
                 fpolicy=FilterPolicy(),
             )
         except BrainError as err:
@@ -226,12 +226,18 @@ class SkillCatalog:
             skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
         )
 
+    def _state(self, row: SkillRevisionView) -> str:
+        """``blocked``: after a disaster restore no skill is served, and which ones were removed is not known."""
+        if self._policy.is_skill_serving_blocked_by_dr_lock(self._skills.current_restore_epoch()):
+            return "blocked"
+        return "removed" if self._removed(row) else "active"
+
     def _listed(self, row: SkillRevisionView) -> dict[str, JsonValue]:
         out: dict[str, JsonValue] = {
             "name": row.title, "skill_id": row.ref.skill_id, "digest": row.ref.digest, "text_digest": row.l1_ref,
-            "summary": row.l0_summary, "state": "removed" if self._removed(row) else "active",
+            "summary": row.l0_summary, "state": self._state(row),
         }
-        if out["state"] == "removed":
+        if out["state"] != "active":
             return out
         try:
             _, files = self._skills.read_revision_content(row.ref, now=self._clock.now())
@@ -244,6 +250,15 @@ class SkillCatalog:
 
 def _blobs(skill: CatalogSkill) -> tuple[bytes, ...]:
     return (skill.text_bytes, *(data for _, data in skill.files))
+
+
+def _other_texts(skill: CatalogSkill) -> tuple[SkillResourceInput, ...]:
+    """What the skill holds besides its main text, for the checks that read text."""
+    about = "\n".join((skill.name, skill.summary, skill.source, skill.version, skill.changes))
+    return tuple(
+        SkillResourceInput(name=name, encoding="utf-8", content=text)
+        for name, text in (("LICENSE.txt", skill.license_text), ("ORIGIN.txt", about))
+    )
 
 
 def _importable(found: Sequence[_Examined]) -> bool:
@@ -262,19 +277,19 @@ def _import_request(found: Sequence[_Examined]) -> _Request:
 
 
 def _remove_request(row: SkillRevisionView) -> _Request:
-    return _Request(
-        f"skill_remove.{row.ref.skill_id}", (ResourceDigest(row.title, row.ref.digest),), RiskLevel.LOW
-    )
+    ref = row.ref
+    subject = f"skill_remove.{ref.skill_id}.{ref.revision_epoch}.{ref.revision}"
+    return _Request(subject, (ResourceDigest(row.title, ref.digest),), RiskLevel.LOW)
 
 
 def _check_message(message: ApprovalMessage, owner_id: str, request: _Request) -> None:
     signed = (
         message.action, message.owner_id, message.subject_id, message.subject_revision, message.target_files,
-        message.risk_level, message.recovery_scope, frozenset(message.resource_digests),
+        message.risk_level, message.risk_policy_version, message.recovery_scope, frozenset(message.resource_digests),
     )
     current = (
-        ApprovalAction.SKILL_PROMOTE, owner_id, request.subject_id, 1, (), request.risk, RecoveryScope.NONE,
-        frozenset(request.digests),
+        ApprovalAction.SKILL_PROMOTE, owner_id, request.subject_id, 1, (), request.risk, RISK_POLICY_VERSION,
+        RecoveryScope.NONE, frozenset(request.digests),
     )
     if signed != current:
         raise BrainError(ErrorCode.REVISION_CONFLICT, "this is not what was signed")

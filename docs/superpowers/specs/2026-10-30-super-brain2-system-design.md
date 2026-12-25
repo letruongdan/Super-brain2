@@ -827,7 +827,7 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
 | Phạm vi | Ai được phục vụ | Cách vào | Điều kiện |
 |---|---|---|---|
 | `project` | Mọi harness có quyền trên đúng repo sinh ra skill | Agent ghi qua `submit_episode`, hoặc lượt rà soát (mục 8.10) | Qua privacy filter. Hiệu lực ngay chỉ áp dụng cho revision thuần văn bản; revision có script chờ duyệt theo mục 8.6. Mang nhãn `agent_reported` và "chưa thăng hạng". Kiểm tra nội dung riêng của dự án chỉ cảnh báo |
-| `owner` | Mọi repo của cùng `owner_id` | Thăng hạng từ `project`, hoặc nhập danh mục | Approval `skill_promote` (mục 11.3). Kiểm tra nội dung riêng của dự án là bắt buộc |
+| `owner` | Mọi repo của cùng `owner_id` | Thăng hạng từ `project`, hoặc nhập danh mục | Approval `skill_promote` (mục 11.3). Kiểm tra nội dung riêng của dự án là bắt buộc khi thăng hạng; khi nhập thì chỉ cảnh báo |
 | `public` | Người ngoài, qua gói công khai | Xuất từ `owner` | Approval `skill_publish` ở mức rủi ro cao; lọc lại; có giấy phép (O1) |
 
 - **Có hiệu lực ngay ở `project`.** Revision thuần văn bản vừa ghi được đưa cho mọi harness trên repo đó từ lần `prepare_task` kế tiếp, không chờ duyệt và không qua ChangeProposal.
@@ -838,10 +838,10 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
 - **Skill từ ngoài vào** (gói công khai, danh mục nhập) là skill bên thứ ba và theo quy tắc nhập ở mục 14.1.
 - **Nhập bằng danh sách duyệt tay** (chủ dự án chọn ngày 2026-12-24, thay cho bộ tự đọc giấy phép). `brain skill import <file>` đọc một danh sách tối đa 20 skill, mỗi mục có tên, tóm tắt, file `SKILL.md`, nguồn, phiên bản, giấy phép, file giấy phép và những gì đã sửa.
   - Không có khóa thì lệnh chỉ hiện nội dung và kết quả kiểm. Có `--ssh-key` thì chủ ký một lần cho mã băm của mọi mục mới; mã băm bao gồm cả giấy phép và nguồn. Kho lưu đúng các byte đã hiện, không đọc lại file.
-  - Chỉ nhận MIT và Apache-2.0 có kèm văn bản giấy phép, chỉ văn bản, tối đa 16.384 byte. Một mục bị từ chối thì cả danh sách không được nhập. Lệnh có trong câu chữ của skill được nêu tên và nâng rủi ro của approval lên cao; không tự chặn.
+  - Chỉ nhận MIT và Apache-2.0 có kèm văn bản giấy phép, chỉ văn bản, tối đa 16.384 byte. Một mục bị từ chối thì cả danh sách không được nhập. Lệnh có trong bất kỳ phần nào của mục (nội dung, giấy phép, tóm tắt, nguồn, phần đã sửa) được nêu tên và nâng rủi ro của approval lên cao; không tự chặn. File là script, kể cả khi có BOM ở đầu, thì bị từ chối.
   - Kết quả là skill phạm vi `owner`, `source=catalog_imported`, kèm `LICENSE.txt` và `ORIGIN.json` trong cùng closure. Kiểm nội dung riêng của dự án chỉ cảnh báo, vì nội dung là của bên thứ ba và chủ đã đọc trước khi ký.
   - `brain skill remove <skill_id>` thu hồi một skill đã nhập, cũng phải ký. Việc gỡ ghi trong policy store nên restore không làm skill sống lại. Bản y hệt đã gỡ thì không nhập lại được.
-  - Hai lệnh dùng action `skill_promote`, chỉ nhận chữ ký SSH; kênh terminal bị từ chối.
+  - Hai lệnh dùng action `skill_promote`, ký bằng khóa SSH (chưa có trang duyệt cho passkey); kênh terminal bị từ chối. Chữ ký gỡ ràng buộc đủ `skill_id`, `revision_epoch`, `revision` và digest. Sau khôi phục thảm họa của policy, `brain skill list` báo `blocked` cho tới khi khóa được gỡ.
 - **Thu hồi và quarantine** theo digest có hiệu lực ở mọi phạm vi và với mọi bản đã ghim. Gói đã phát hành xử lý theo phần dưới đây.
 
 **Xuất gói công khai** (phạm vi `public`):
