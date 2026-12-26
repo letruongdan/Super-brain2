@@ -138,12 +138,15 @@ def _require_signed(
     approval: ApprovalMessage, recipient: str, manifest: bytes, files: Sequence[ExportedFile], revoked: Collection[str]
 ) -> None:
     """The record says what the signed manifest says, whatever the caller worked out."""
-    is_signed = digest_bytes(manifest) in {item.digest for item in approval.resource_digests}
+    # the files of a skill are signed as skills/..., so nothing an agent wrote has this name
+    is_signed = ("manifest.json", digest_bytes(manifest)) in {(i.name, i.digest) for i in approval.resource_digests}
     said = json.loads(manifest) if is_signed else {"recipient": None, "revoked": [], "skills": []}
-    told = {(skill["public_id"], item["name"], item["digest"]) for skill in said["skills"] for item in skill["files"]}
-    if (said["recipient"], set(said["revoked"]), told) != (
-        recipient, set(revoked), {(item.public_id, item.name, item.digest) for item in files}
-    ):
+    told = sorted(
+        (skill["public_id"], skill["public_id"].partition("@")[2], item["name"], item["digest"])
+        for skill in said["skills"] for item in skill["files"]
+    )
+    kept = sorted((item.public_id, item.ref.digest, item.name, item.digest) for item in files)
+    if (said["recipient"], said["revoked"], told) != (recipient, sorted(revoked), kept):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "this is not what was signed")
 
 

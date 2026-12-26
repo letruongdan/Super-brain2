@@ -46,7 +46,7 @@ Vòng theo quy tắc dừng: `public bundle / khôi phục và quyền`: vòng 2
 
 ## Trả lời review mã lần 1 (Codex, 2178f798)
 
-`public bundle / nội dung rời máy và trần`: vòng 3 (tổng vùng: 3). Tám điểm, đều tái hiện hoặc đọc thấy đúng, trừ một nửa S5. Không thêm trạng thái nào.
+`public bundle / nội dung rời máy và trần`: vòng 3 (tổng vùng: 3). Tám điểm, đều tái hiện hoặc đọc thấy đúng. Không thêm trạng thái nào.
 
 | Điểm | Bất biến | Đã rà | Sửa |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Vòng theo quy tắc dừng: `public bundle / khôi phục và quyền`: vòng 2
 | S2 file của agent trái với giấy phép ghi kèm | Giấy phép và nguồn ghi trong gói khớp với file đi cùng | Skill nhập: hai file do chủ ký. Bản sửa của skill nhập, skill gộp: đã bị chặn vì `derived_from_third_party`. Thư mục con, chữ hoa, `COPYING`, `NOTICE` | `states_its_own_licence_or_origin` |
 | S3 khai lại không được thứ mình đã phát hành | Mọi manifest phát ra đều dùng được làm lời khai, kể cả gộp nhiều manifest | Một manifest; nhiều manifest; lần khai lặp lại. Chặn ở lúc xuất nên lệnh `brain recover` không phải đổi | Trần tính trên tất cả định danh từng phát hành: `too_many_published` |
 | S4 miễn trừ của `source` che chữ khác | Một miễn trừ chỉ có hiệu lực ở đúng trường của nó | `text_digest` trong phép lọc bí mật có cùng lỗi, sửa cùng cách | So theo trường của JSON, không thay chuỗi |
-| S5 địa chỉ viết bằng số | Địa chỉ nhận và nguồn là tên máy công cộng | `127.1`, `0x7f.1`, số thập phân, IPv6, mã hóa phần trăm, nhãn rỗng. Nửa sau của điểm này sai: `INC-123` trong nơi nhận đã bị từ chối | Chỉ nhận tên máy, không nhận số IP nào |
+| S5 địa chỉ viết bằng số | Địa chỉ nhận và nguồn là tên máy công cộng | `127.1`, `0x7f.1`, số thập phân, IPv6, mã hóa phần trăm, nhãn rỗng. Nửa sau của điểm này (`INC-123` trong nơi nhận) ở đây từng bị ghi là sai; nó đúng, xem R3 ở lần 2 | Chỉ nhận tên máy, không nhận số IP nào |
 | S6 file nhị phân chỉ là cảnh báo | Thứ bộ phân loại gọi là nhị phân thì bị chặn | `SKILL.md` không được bộ phân loại xét chữ ký nhị phân: cùng lỗi, đã xét thêm | Thêm hai nhãn vào danh sách chặn |
 | G1 `ORIGIN.json` của bản khác | Nội dung, nguồn và giấy phép nói về cùng một bản | Không lệnh nào tạo ra được | `origin_of_another_text` |
 | G2 kho ghi điều chưa ký | Hồ sơ đúng bằng thứ đã duyệt | Nơi nhận, manifest, file, danh sách thu hồi. `family_id` và ref không có trong manifest: vẫn dựa vào phép so của tầng ứng dụng | Kho tự so với manifest đã ký |
@@ -76,3 +76,28 @@ Lời "đã thấy mọi file" trong thiết kế nói quá: manifest và `LICEN
 | 11. Tài liệu | fixed here: thiết kế B2, B3, B4; F192 |
 
 17 lần sửa sai một điều kiện trong mã vừa thêm đều bị test bắt. Lần chạy đầu có 5 lần sống: bốn đã có thêm test, một là điều kiện thừa và đã bỏ.
+
+## Trả lời review mã lần 2 (Codex, 0867ce1b)
+
+`public bundle / nội dung rời máy và trần`: vòng 4 (tổng vùng: 4). Còn một vòng có lỗi nữa là mốc dừng. Bảy điểm đều tái hiện được. Lần này chọn quy tắc không cần danh sách phải nối dài.
+
+| Điểm | Bất biến | Đã rà | Sửa |
+|---|---|---|---|
+| R1 dấu thoát che tên | Phép kiểm nhìn chữ như người đọc sẽ thấy, không chỉ như nó được viết | `ORIGIN.json`; file JSON của agent; mã trong `SKILL.md`; địa chỉ có `%20`. Tiêu đề và tóm tắt không qua mã hóa | `readings`: xét cả dạng viết lẫn dạng đã đọc, ở mọi trường |
+| R2 file khác nói về bản quyền | Gói chỉ gán nghĩa cho tên file mà chính nó nhắc tới | `LICENSE.txt` và `ORIGIN.json`, mọi kiểu chữ hoa. Danh sách tên ở lần 1 không bao giờ đủ, nên đã bỏ | Hai tên đó bị chặn. Tên khác là nội dung: bản in ghi "MIT" ngay trên từng file và câu xác nhận nói về đúng các file đó. **Rủi ro chấp nhận**, ghi ở F192 |
+| R3 nơi nhận không qua mẫu chung | Mọi trường của manifest qua cùng phép kiểm, trừ hai trường ghi công | `source`: miễn có chủ ý | Nơi nhận qua mẫu chung, trên cả địa chỉ và phần sau `https://` |
+| R4 tên máy sai dạng | Địa chỉ được nhận là một tên máy hợp lệ, đúng như được viết ra | Dấu chấm cuối, độ dài nhãn và cả tên, ngoặc vuông, cổng rỗng | Một mẫu cho cả phần máy và cổng |
+| G1 so với kho thay vì với byte | Phép so dùng đúng byte sẽ phát hành | File khác: kho đọc theo digest nên byte khác thì không đọc được | So với digest của `SKILL.md` vừa đọc |
+| G2a file khác giả làm manifest | Hồ sơ dựa vào đúng thứ được ký dưới tên của nó | File của skill luôn được ký là `skills/...` | So cả tên `manifest.json` |
+| G2b ref không được so | Hồ sơ trỏ tới đúng phiên bản đã phát hành | `family_id`, epoch, số phiên bản: không có trong gói, vẫn dựa vào tầng ứng dụng. Dòng lặp: so theo danh sách, không theo tập | So digest của phiên bản với định danh công khai |
+
+| Lens | Kết quả |
+|---|---|
+| 1, 2, 3, 5 | not applicable: không đổi bước ghi, kho, định dạng hay luồng |
+| 4. Mọi đường | fixed here: R1, R3 |
+| 6. Quyền, danh tính | fixed here: G1, G2; R2 theo cách nêu trên |
+| 7. Trần, không rõ | fixed here: R4 |
+| 8. Dữ liệu rời máy | fixed here: R1. Tên viết dính liền hay viết cách khác vẫn lọt: F192 |
+| 9. Bên ngoài | holds |
+| 10. Bằng chứng | fixed here: test cũ của G2 dùng manifest chưa ký nên không thấy lỗi; đã thêm ca có ký. 18 lần phá mã, hai lần sống nay đã có test |
+| 11. Tài liệu | fixed here: thiết kế B4, F192, câu sai ở lần 1 |

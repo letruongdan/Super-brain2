@@ -29,7 +29,7 @@ from superbrain.composition import publish_entry
 from superbrain.composition._lesson_wiring import build_recovery, build_skill_catalog
 from superbrain.composition.skill_entry import SubjectBackend
 from superbrain.core._json_parse import _validate_wire_structure
-from superbrain.core._kernel_approval import ApprovalAction, RecoveryScope
+from superbrain.core._kernel_approval import ApprovalAction, ApprovalMessage, RecoveryScope
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -195,6 +195,11 @@ def test_the_bundle_holds_the_exact_bytes_and_nothing_internal(trusted_tmp: Path
     ({}, None),
     ({"changes": "taken from C:\\Users\\someone\\notes"}, "P1_ABSOLUTE_PATH:ORIGIN.json"),
     ({"changes": "for repo-transport-a"}, "names_something_private:ORIGIN.json"),
+    ({"changes": "for\nrepo-transport-a"}, "names_something_private:ORIGIN.json"),
+    ({"version": "1\trepo-transport-a"}, "names_something_private:ORIGIN.json"),
+    ({"changes": "for\nPR #12"}, "P4_INTERNAL_REF_OR_INCIDENT:ORIGIN.json"),
+    ({"changes": "for\nyou\tand C:\\new"}, "P1_ABSOLUTE_PATH:ORIGIN.json"),
+    ({"changes": "shorter\nand clearer"}, None),
     ({"summary": "Use when work in repo-transport-a ends"}, "names_something_private:summary"),
     ({"license_text": MIT + "\nsee /home/someone/notes"}, None),  # the words of the author stay as they are
     ({"license_text": MIT + "\nfor repo-transport-a"}, "names_something_private:LICENSE.txt"),
@@ -228,9 +233,12 @@ def test_private_content_is_refused_and_named(
     ({"title": "Phoenix: labs"}, "names_something_private:public_name"),
     ({"title": "Inc 123 of the parser"}, "P4_INTERNAL_REF_OR_INCIDENT:public_name"),
     ({"title": "Repo transports"}, None),
-    ({"resources": ["LICENSE.txt"]}, "states_its_own_licence_or_origin"),
-    ({"resources": ["docs/licence.md"]}, "states_its_own_licence_or_origin"),
-    ({"resources": ["origin.json"]}, "states_its_own_licence_or_origin"),
+    ({"resources": ["LICENSE.txt"]}, "has_a_licence_or_origin_file"),
+    ({"resources": ["license.TXT"]}, "has_a_licence_or_origin_file"),
+    ({"resources": ["origin.json"]}, "has_a_licence_or_origin_file"),
+    ({"resources": ["data.md"], "text": '{"a": "one\\nrepo-transport-a"}'}, "names_something_private:data.md"),
+    ({"resources": ["data.md"], "text": '{"a": "one\\u0020repo-transport-a"}'}, "names_something_private:data.md"),
+    ({"resources": ["data.md"], "text": "x%20repo-transport-a"}, "names_something_private:data.md"),
     ({"resources": ["notes.md", "licensed-parsers.md"]}, None),
     ({"resources": ["data.md"], "text": '{"source": "INC-12"}'},
      "P4_INTERNAL_REF_OR_INCIDENT:data.md"),
@@ -259,20 +267,33 @@ def test_everything_ever_published_fits_in_one_statement(trusted_tmp: Path, monk
         assert desk.show(second)["problems"] == ["too_many_published"]
 
 
-@pytest.mark.parametrize("change", ["recipient", "manifest", "files", "revoked"])
+@pytest.mark.parametrize("change", ["recipient", "manifest", "signed elsewhere", "files", "ref", "revoked"])
 def test_the_store_records_only_what_was_signed(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     other: dict[str, object] = {
         "recipient": TO + "/x", "manifest": b"{}", "files": (), "revoked": {"a@sha256:" + "0" * 64},
     }
+    empty = canonical_json({"format": 1, "recipient": TO, "revoked": [], "skills": []})
     with _desk(trusted_tmp) as desk:
         desk.add(skill())
-        record = desk.rt.policy.record_skill_export
+        store = desk.rt.policy.record_skill_export
+
+        def record(approval: ApprovalMessage, **given: Any) -> object:
+            if change == "signed elsewhere":  # a file of a skill that looks like a manifest
+                file = ResourceDigest("skills/a/SKILL.md", digest_bytes(empty))
+                approval = replace(approval, resource_digests=(*approval.resource_digests, file))
+                given |= {"manifest": empty, "files": ()}
+            elif change == "ref":
+                [first, *others] = given["files"]
+                other_ref = replace(first.ref, digest="sha256:" + "0" * 64)
+                given["files"] = (replace(first, ref=other_ref), *others)
+            else:
+                given[change] = other[change]
+            return store(approval, **given)
+
         with monkeypatch.context() as patch:
-            patch.setattr(
-                desk.rt.policy, "record_skill_export", lambda *a, **k: record(*a, **{**k, change: other[change]})
-            )
+            patch.setattr(desk.rt.policy, "record_skill_export", record)
             with refused(ErrorCode.REVISION_CONFLICT):
                 desk.publish(desk.skill_id())
         assert desk.rt.policy._read().execute("SELECT count(*) FROM skill_exports").fetchone() == (0,)
@@ -293,6 +314,7 @@ def _holding(monkeypatch: pytest.MonkeyPatch, desk: PublishDesk, **files: str) -
 
 @pytest.mark.parametrize(("files", "reason"), [
     ({"notes_md": "plain"}, None),
+    ({"SKILL_md": "# Another text"}, "origin_of_another_text"),
     ({"notes_md": "pla\0in"}, "has_a_script"),
     ({"SKILL_md": "#!/bin/sh\nrm x\n"}, "has_a_script"),
     ({"run_sh": "echo"}, "has_a_script"),
@@ -577,6 +599,8 @@ def test_a_bundle_with_too_much_in_it_or_for_no_public_place(
                 assert (view["can_publish"], view["problems"]) == (False, [problem])
         assert desk.show(skill_id, to="http://github.com/x")["problems"] == ["recipient_not_a_public_https_address"]
         assert desk.show(skill_id, to=TO + "/repo-transport-a")["problems"] == ["recipient_names_something_private"]
+        for place in ("/INC-123", "/C:/work", "/joe@example.com", "/pull/12", "/a%20repo-transport-a"):
+            assert desk.show(skill_id, to=TO + place)["problems"] == ["recipient_names_something_private"], place
         assert desk.show(skill_id)["can_publish"] is True
         bodies: tuple[dict[str, JsonValue], ...] = (
             {}, {"to": TO}, {"to": TO, "skill_ids": [skill_id, skill_id]}, {"to": 1, "skill_ids": []},
@@ -623,7 +647,8 @@ def test_public_names_addresses_and_ids() -> None:
         "https://gít.com", "https://github.com:x/", "https:///x", "https://github.com/" + "x" * 500,
         "https://127.1/x", "https://10.1/x", "https://0x7f.1/x", "https://2130706433/x", "https://1.0x7f/x",
         "https://8.8.8.8/x", "https://[::ffff:127.0.0.1]/x", "https://127.0.0.%31/x", "https://a..com/x",
-        "https://-a.com/x",
+        "https://-a.com/x", "https://a.example.../x", "https://a.test-/x", f"https://a.{'b' * 64}/x",
+        f"https://{'b' * 64}.com/x", "https://[v1.a.example]/x", f"https://{'a.' * 130}com/x", "https://a.com:/x",
     ):
         assert not is_public_address(bad), bad
     names = ("C:\\work\\Secret-App", "ws")

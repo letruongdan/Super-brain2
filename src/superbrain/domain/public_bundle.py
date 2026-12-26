@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -25,8 +25,9 @@ _PUBLIC_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*@sha256:[0-9a-f]{64}")
 _ID_RE = re.compile(
     r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(-?)[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{12}(?![0-9a-fA-F])"
 )
-_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*")
-_RIGHTS_FILE_RE = re.compile(r"(?:(?:un)?licen[cs]e|copying|copyright|notice)(?![a-z0-9]).*|origin\.json")
+_LABEL_REST = r"(?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_RE = re.compile(rf"((?:[a-z0-9]{_LABEL_REST}\.)+[a-z]{_LABEL_REST})\.?(?::[0-9]{{1,5}})?")
+_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))", re.DOTALL)
 _LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet", ".home.arpa")
 _LICENSE_TEXT = """MIT License
 
@@ -88,17 +89,23 @@ def is_public_address(address: str) -> bool:
         return False
     try:
         parts = urlsplit(address)
-        host, _port = (parts.hostname or "").rstrip("."), parts.port
+        host, _port = _HOST_RE.fullmatch(parts.netloc.lower()), parts.port
     except ValueError:
         return False
-    if parts.scheme != "https" or "@" in parts.netloc or "?" in address or "#" in address or len(address) > 500:
+    if parts.scheme != "https" or host is None or "?" in address or "#" in address or len(address) > 500:
         return False
-    return _HOST_RE.fullmatch(host) is not None and not host.endswith(_LOCAL_SUFFIXES)
+    return len(host[1]) <= 253 and not host[1].endswith(_LOCAL_SUFFIXES)
 
 
-def states_rights(file: str) -> bool:
-    """Whether a file of this name says who made a skill and on what terms, as ``LICENSE.txt`` does."""
-    return _RIGHTS_FILE_RE.fullmatch(file.casefold().rsplit("/", 1)[-1]) is not None
+def readings(text: str) -> tuple[str, ...]:
+    """``text`` as written, and as a reader of JSON, of source code or of an address sees it.
+
+    A name after ``\\n`` or ``%20`` is a word of its own only once those are read.
+    """
+    def read(found: re.Match[str]) -> str:
+        return chr(int(found[1], 16)) if found[1] else " " if found[2] in "nrtbf" else found[2]
+
+    return tuple(dict.fromkeys((text, _ESCAPE_RE.sub(read, text), unquote(text))))
 
 
 def internal_reference(text: str, names: Iterable[str]) -> bool:
@@ -181,6 +188,6 @@ __all__ = [
     "is_public_address",
     "public_name",
     "published_ids",
-    "states_rights",
+    "readings",
     "text_parts",
 ]

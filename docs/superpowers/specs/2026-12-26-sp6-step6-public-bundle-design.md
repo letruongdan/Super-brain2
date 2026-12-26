@@ -103,7 +103,7 @@ sau sự cố phải nêu được hết; vượt thì từ chối trước khi 
 | Khóa khôi phục | Khóa còn bật: từ chối cả lệnh |
 | Thu hồi, cách ly | Skill nằm trong **tập skill bị chặn** ở B5, hoặc closure hay file nào của bản này bị cách ly |
 | Nguồn gốc | Hàm nguồn gốc ở B4a trả "không rõ" hoặc "bị hạn chế" |
-| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói, và `text_digest` trong `ORIGIN.json` phải đúng với `SKILL.md`. Skill do agent ghi mà có file tự nói về giấy phép hay nguồn (`LICENSE`, `COPYING`, `NOTICE`, `ORIGIN.json`...): bị chặn, vì gói ghi MIT. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
+| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói, và `text_digest` trong `ORIGIN.json` phải đúng với `SKILL.md`. Skill do agent ghi mà có file tên `LICENSE.txt` hay `ORIGIN.json`: bị chặn, vì gói gán nghĩa cho đúng hai tên đó. Mọi file khác được phát hành theo MIT như dòng in ngay trên nó; một câu trái lại viết trong file là điều người ký phải đọc. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
 | Nội dung | Có dấu hiệu ở một trong hai phép kiểm nêu ngay dưới bảng, trong bất kỳ file nào hay trường nào của manifest, kể cả `recipient` |
 | Script | Skill có script hay file nhị phân: bị chặn ở bản đầu |
 
@@ -111,10 +111,11 @@ Skill nhập không được miễn. Phép kiểm chia hai loại:
 
 - **Bắt buộc, không ngoại lệ, trên mọi trường và mọi file:** bộ lọc bí mật; tên, đường dẫn và ID của **mọi** repo và checkout mà policy store còn ghi, kể cả
   đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không. Tên công khai dựng từ tiêu đề
-  cũng là một trường: nó được so với tên nội bộ sau khi cả hai cùng qua phép dựng tên.
+  cũng là một trường: nó được so với tên nội bộ sau khi cả hai cùng qua phép dựng tên. Mỗi chỗ được xét cả dạng viết lẫn dạng đã đọc
+  (`\n`, `\u0020`, `%20`), vì tên đứng sau dấu thoát không còn là một từ riêng.
 - **Mẫu chung của P1 đến P5:** áp cho mọi chỗ trừ hai trường ghi công là `source` và văn bản giấy phép, vì địa chỉ và email tác giả là nội dung hợp lệ ở đó.
   Đổi lại, `source` và `recipient` phải là `https://` tới một tên máy công cộng (không phải số IP, dù viết cách nào), không có tên đăng nhập, tham số `?` hay phần `#`.
-  Chỉ đúng giá trị của trường `source` được miễn; cùng chuỗi đó ở trường khác vẫn bị kiểm.
+  Nơi nhận cũng qua mẫu chung. Chỉ đúng giá trị của trường `source` được miễn; cùng chuỗi đó ở trường khác vẫn bị kiểm.
 
 ### B4a. Một hàm nguồn gốc
 

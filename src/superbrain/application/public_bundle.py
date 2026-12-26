@@ -51,7 +51,7 @@ from superbrain.domain.public_bundle import (
     internal_reference,
     is_public_address,
     public_name,
-    states_rights,
+    readings,
     text_parts,
 )
 from superbrain.domain.skills.classifier import classify_skill_risk, detect_project_content_p1_p5
@@ -230,7 +230,12 @@ class PublicBundle:
         problems = []
         if not is_public_address(recipient):
             problems.append("recipient_not_a_public_https_address")
-        if internal_reference(recipient, names) or not self._clean([("recipient", recipient)]):
+        marks = {mark for text in readings(recipient) for mark in _project_marks(text)} - {"P1_ABSOLUTE_PATH"}
+        marks.update(*map(_project_marks, readings(recipient.partition("://")[2])))  # "s:/" looks like a drive
+        if (
+            marks or any(internal_reference(text, names) for text in readings(recipient))
+            or not self._clean([("recipient", recipient)])
+        ):
             problems.append("recipient_names_something_private")
         plan = _Plan(recipient, epoch, found, blocked.public_ids, ())
         files = plan.files(canonical_utc(self._clock.now()))
@@ -282,14 +287,15 @@ class PublicBundle:
         parts = [("title", row.title), ("summary", row.l0_summary), ("public_name", skill.name)]
         parts += [(name, f"{name}\n{text}") for name, text in texts]
         for name, part in parts:
-            if internal_reference(part, names):
+            if any(internal_reference(text, names) for text in readings(part)):
                 reasons.append(f"names_something_private:{name}")
             # the origin of an import names the digest of its text, which looks like a key and is in the manifest anyway
             if not self._clean([(name, _without(part, "text_digest"))]):
                 reasons.append(f"secret_found:{name}")
             if name != LICENSE_FILE or row.source is not SkillSource.CATALOG_IMPORTED:
                 # the address of the author is meant to be there
-                reasons += [f"{mark}:{name}" for mark in _project_marks(_without(part, "source"))]
+                looked_at = readings(_without(part, "source"))
+                reasons += [f"{mark}:{name}" for text in looked_at for mark in _project_marks(text)]
         return _Examined(row, skill, tuple(dict.fromkeys(reasons)), warnings)
 
     def _script(self, row: SkillRevisionView, texts: Sequence[tuple[str, str]]) -> tuple[list[str], tuple[str, ...]]:
@@ -369,8 +375,9 @@ def _refuse_shared_names(found: Sequence[_Examined]) -> tuple[_Examined, ...]:
 def _rights(row: SkillRevisionView, files: Mapping[str, str]) -> tuple[str, str, list[str]]:
     """The licence, the address it came from, and why it may not be given away."""
     if row.source is not SkillSource.CATALOG_IMPORTED:
-        named = any(states_rights(name) for name in files)
-        return OWN_LICENSE, "", ["states_its_own_licence_or_origin"] if named else []
+        # the bundle gives a meaning to these two names; what any other file says is for the owner to read
+        named = not {LICENSE_FILE.casefold(), ORIGIN_FILE.casefold()}.isdisjoint(name.casefold() for name in files)
+        return OWN_LICENSE, "", ["has_a_licence_or_origin_file"] if named else []
     try:
         origin = parse_json(files[ORIGIN_FILE].encode("utf-8"))
         licence, source, digest = (str(origin[key]) for key in ("license", "source", "text_digest"))  # type: ignore[index,call-overload]
@@ -379,7 +386,7 @@ def _rights(row: SkillRevisionView, files: Mapping[str, str]) -> tuple[str, str,
     wrong = []
     if licence not in LICENSES or not files.get(LICENSE_FILE, "").strip():
         wrong.append("licence_or_origin_missing")
-    if digest != row.l1_ref:
+    if digest != digest_bytes(files["SKILL.md"].encode("utf-8")):
         wrong.append("origin_of_another_text")
     if not is_public_address(source):
         wrong.append("source_not_a_public_https_address")
