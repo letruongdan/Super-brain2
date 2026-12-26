@@ -220,4 +220,6 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | `daemon_unavailable` | `brain serve` chưa chạy |
 | `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
 
+**Khôi phục kho từ bản sao lưu.** Đừng khôi phục khi một lần `apply` hay `rollback` còn dở dang: mở `brain serve` để nó xử lý xong trước. Nếu bản sao lưu có trước một lần `bootstrap`, brain vẫn mở được và không đụng tới file cấu hình, nhưng không còn nhận phần của mình trong các file đó. Khi ấy gỡ tay phần của brain rồi `bootstrap` lại.
+
 Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).
