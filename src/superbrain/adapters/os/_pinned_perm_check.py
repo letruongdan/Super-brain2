@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import os
-import re
 import stat
 import sys
 import threading
@@ -18,8 +17,8 @@ from superbrain.ports.os import PhysicalObjectId
 
 _PINNED_DIR_LOCAL = threading.local()
 _PINNED_FILE_LOCAL = threading.local()
+_AUTO_INHERIT_REQ = 0x0100  # SE_DACL_AUTO_INHERIT_REQ
 _NOT_FOUND_ERRORS = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
-_INHERITED_ACE = re.compile(r"\([A-Z]+;(?:[A-Z]{2})*ID(?:[A-Z]{2})*;")  # SDDL: type, then two-letter flags
 
 
 def _pinned_dir_identity(path: Path) -> PhysicalObjectId | None:
@@ -187,8 +186,9 @@ if sys.platform == "win32":
     ) -> None:
         """Open handle to ``path``, verify identity and parent dir, then restore its DACL.
 
-        ``SetSecurityInfo`` replaces inherited entries by what the present folder passes on, which can be wider for
-        a file moved in from elsewhere, so a DACL that lists inherited entries is written exactly as it was.
+        It is written exactly as it was: ``SetSecurityInfo`` would add what the present folder passes on, which can be
+        wider for a file moved in from elsewhere. Only ``D:AR`` ("auto-inherit required") asks for just that; Windows
+        never keeps this mark on a file, so a DACL read from one cannot carry it.
         """
         from superbrain.adapters.os.physical_fs import stat_physical_identity, win_physical_id_from_handle
 
@@ -201,9 +201,9 @@ if sys.platform == "win32":
                 if (control & win32security.SE_DACL_PROTECTED)
                 else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
             )
-            exact = _INHERITED_ACE.search(acl) is not None  # read as text: pywin32 cannot list conditional entries
+            exact = not control & _AUTO_INHERIT_REQ
             if exact:  # keeps the "auto-inherited" mark, so later changes to the folder still reach the file
-                sd.SetSecurityDescriptorControl(0x0100, 0x0100)  # SE_DACL_AUTO_INHERIT_REQ
+                sd.SetSecurityDescriptorControl(_AUTO_INHERIT_REQ, _AUTO_INHERIT_REQ)
         except (pywintypes.error, OSError) as err:
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
         access = (

@@ -94,7 +94,7 @@ from tests.storage.test_outbox_r10_ack_durability import _repo_root_with_36bf08d
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
-from tests.support.winacl import grant
+from tests.support.winacl import before_handle_acl_write, grant
 
 
 @_POSIX_ONLY
@@ -432,7 +432,7 @@ def test_windows_planned_continue_secures_unsecured_backup_before_apply_and_roll
     applied = e2e.svc.continue_interrupted_journal(journal_id)
     assert applied.status is ProposalStatus.APPLIED
     assert exp.read_bytes() == b"U1 explicit\n"
-    assert _dacl_snapshot(exp) == exp_dacl
+    assert e2e.os_.permissions.object_problems(exp) == []
     assert _data_root_problems(e2e) == []
 
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
@@ -7684,18 +7684,16 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_named(*args: Any, **kwargs: Any) -> Any:
             acl_write_by_path.append(args[0])
             return orig_set_named(*args, **kwargs)
 
-        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_handle(*args: Any, **kwargs: Any) -> None:
             acl_write_by_handle.append(args[0])
-            return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        before_handle_acl_write(monkeypatch, _spy_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
