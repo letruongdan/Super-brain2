@@ -165,3 +165,5 @@ Ngày 2026-12-26 Đan chọn "Sửa thêm một lượt" cho bốn điểm R1 đ
 |---|---|---|---|
 | S1 | Vừa, lần sửa này mở ra | Một yêu cầu xuất hiện ở lượt cũ rồi xuất hiện lại **giống hệt** ở lượt mới thì giữ giờ và loại luồng của lần cũ. Số vẫn đúng. Quá 500 yêu cầu thì nó có thể bị xếp là cũ và bị cắt; bản ghi khi đó vẫn nói là chạm trần | 0 trên 8.631 yêu cầu thật xuất hiện ở hai lượt |
 | S2 | Thấp, phần còn hở của R4 | Thư mục `subagents` bị thay bằng một **file** cùng tên đúng giữa hai lần xem | Claude Code không làm vậy |
+
+**Test trên bản gộp cả F171:** Python 3.14, mọi thư mục: 7.645 bài đạt, 63 bỏ qua, 0 đỏ. Python 3.11: 446 bài của mười file liên quan đạt. ruff, mypy và lint-imports sạch.
