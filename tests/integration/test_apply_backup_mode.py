@@ -119,6 +119,95 @@ def _apply(c: E2ECtx, name: str, new: bytes) -> str:
     return prop.proposal_id
 
 
+def test_a_file_that_cannot_be_secured_is_refused_before_anything_moves(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Another account's file (Codex's sandbox wrote it, or root): failing later would leave the repo without it."""
+    first, theirs = e2e.checkout / "FIRST.md", e2e.checkout / "THEIRS.md"
+    first.write_bytes(b"first\n")
+    theirs.write_bytes(b"theirs\n")
+    targets = tuple(TargetWriteInput(e2e.checkout, p.name, b"new\n", ManagedFormat.RAW, "r") for p in (first, theirs))
+    ask = {"owner_id": OWNER, "kind": "bootstrap", "reason": "r", "resources": (RiskResource("c2"),)}
+    before = digest_tree(e2e.checkout)
+
+    def _refused(call: Any, *args: Any, **kwargs: Any) -> None:
+        with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+            patch.setattr(e2e.os_.permissions, "can_secure", lambda path: path != theirs)
+            call(*args, **kwargs)
+        assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+
+    _refused(e2e.svc.create_proposal, **ask, targets=targets)
+    prop = e2e.svc.create_proposal(**cast(Any, ask), targets=targets)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    sign: dict[str, Any] = {"approval": msg, "signer_id": e2e.signer.signer_id, "channel": ApprovalChannel.SSH_KEY}
+    _refused(e2e.svc.apply_proposal, prop.proposal_id, **sign)
+    assert digest_tree(e2e.checkout) == before
+    # the approval was not used up: the owner puts the file right and applies the same proposal
+    assert e2e.svc.apply_proposal(prop.proposal_id, **sign).status is ProposalStatus.APPLIED
+    applied = digest_tree(e2e.checkout)
+    _refused(e2e.svc.plan_rollback_targets, prop.proposal_id)
+    assert digest_tree(e2e.checkout) == applied != before
+
+
+@pytest.mark.parametrize("probe", ["can_secure", "can_add_to"])
+@pytest.mark.parametrize("ending", ["continue_interrupted_journal", "rollback_interrupted_journal"])
+def test_a_stopped_apply_is_not_taken_up_while_a_file_could_not_come_back(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, probe: str, ending: str  # noqa: F811
+) -> None:
+    """The rights are asked for at each move, not only when the owner signs: they can change while an apply waits."""
+    first, second = e2e.checkout / "FIRST.md", e2e.checkout / "SECOND.md"
+    first.write_bytes(b"first\n")
+    second.write_bytes(b"second\n")
+    targets = tuple(TargetWriteInput(e2e.checkout, p.name, b"new\n", ManagedFormat.RAW, "r") for p in (first, second))
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="r", resources=(RiskResource("c2"),), targets=targets
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    publish = e2e.os_.publisher.publish
+
+    def _second_is_open_elsewhere(staging: Path, final: Path) -> None:
+        if staging == second:
+            raise BrainError(ErrorCode.FILESYSTEM_BUSY, "busy")
+        publish(staging, final)
+
+    with monkeypatch.context() as patch, pytest.raises(BrainError):
+        patch.setattr(e2e.os_.publisher, "publish", _second_is_open_elsewhere)
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    stopped = digest_tree(e2e.checkout)
+    (journal,) = e2e.proposals.list_incomplete_journals()
+    with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+        patch.setattr(e2e.os_.permissions, probe, lambda path, **kwargs: False)
+        getattr(e2e.svc, ending)(journal.journal_id)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+    assert digest_tree(e2e.checkout) == stopped
+    getattr(e2e.svc, ending)(journal.journal_id)
+    done = (b"new\n", b"new\n") if ending.startswith("continue") else (b"first\n", b"second\n")
+    assert (first.read_bytes(), second.read_bytes()) == done
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", ".claude/settings.json"])
+def test_a_folder_that_takes_no_new_file_is_refused_before_the_approval_is_used(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, name: str  # noqa: F811
+) -> None:
+    targets = (TargetWriteInput(e2e.checkout, name, b"{}\n", ManagedFormat.RAW, "r"),)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="r", resources=(RiskResource("c2"),), targets=targets
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    sign: dict[str, Any] = {"approval": msg, "signer_id": e2e.signer.signer_id, "channel": ApprovalChannel.SSH_KEY}
+    with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+        needs_a_folder = "/" in name  # and only then: the two rights are given apart
+        patch.setattr(
+            e2e.os_.permissions, "can_add_to",
+            lambda folder, a_folder: (folder, a_folder) != (e2e.checkout, needs_a_folder),
+        )
+        e2e.svc.apply_proposal(prop.proposal_id, **sign)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+    assert e2e.svc.apply_proposal(prop.proposal_id, **sign).status is ProposalStatus.APPLIED
+
+
 def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umask(trusted_tmp: Path) -> None:
     """A Doctor copy stays private under umask 022 and leaves the separately audited data root owner-only."""
     import os
@@ -6722,7 +6811,7 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     if case == "control_target_file_acl_brain_io_still_fails_closed":
         assert tgt.exists()
         acl_calls = [0]
-        real_check_ancestors = e2e.os_.permissions.check_ancestors
+        real_stat = cast(Any, e2e.os_.physical).stat_physical_identity
 
         def _fault_tgt_acl(p: Path) -> Any:
             if Path(p) == tgt:
@@ -6731,17 +6820,17 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
                     raise BrainError(ErrorCode.IO_ERROR, f"acl probe io error on {p}")
             return real_file_acl(p)
 
-        def _fault_posix_ancestors(p: Path) -> Any:
+        def _fault_posix_stat(p: Path) -> Any:
             if Path(p) == tgt:
                 acl_calls[0] += 1
                 if acl_calls[0] >= 2:
-                    raise BrainError(ErrorCode.IO_ERROR, f"perm probe io error on {p}")
-            return real_check_ancestors(p)
+                    raise BrainError(ErrorCode.IO_ERROR, f"stat probe io error on {p}")
+            return real_stat(p)
 
         if sys.platform == "win32":
             monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
         else:
-            monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _fault_posix_ancestors)
+            monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _fault_posix_stat)
 
         rep_ctrl = reconcile_and_classify_journals(
             e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
@@ -7672,9 +7761,7 @@ def _install_acl_write_spies_r30(
     [
         "same_vol_aba_insecure_parent_app",
         "same_vol_aba_insecure_parent_adapter",
-        "cross_vol_aba_insecure_parent_app",
         "cross_vol_aba_insecure_parent_adapter",
-        "ensure_parent_dirs_aba_insecure_ancestor",
         "parent_initially_absent_app_and_unpinned_zero_mkdir",
         "parent_initially_absent_adapter_and_unpinned_zero_mkdir",
         "positive_handle_pinned_parent_checks_succeed_and_direct_ensure_trusted_unpinned_rejects",
@@ -7802,9 +7889,8 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
         assert not acl_by_path and not acl_by_handle
         return
 
-    if case in ("cross_vol_aba_insecure_parent_app", "cross_vol_aba_insecure_parent_adapter"):
-        use_adapter = case.endswith("_adapter")
-        box = e2e.checkout.parent / f"r32_xv_aba_{int(use_adapter)}"
+    if case == "cross_vol_aba_insecure_parent_adapter":
+        box = e2e.checkout.parent / "r32_xv_aba"
         pa_a = box / "pa"
         pa_b = box / "pa_b"
         pa_tmp = box / "pa_tmp"
@@ -7847,59 +7933,12 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
         monkeypatch.setattr(real_phys, "same_volume", _cross_vol)
         monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _aba_check_ancestors)
         with pytest.raises(BrainError) as exc_xv_aba:
-            if use_adapter:
-                select_apply_staging_dir(troot_a, e2e.root, f"jr32-xv-adp-{int(use_adapter)}", OWNER, e2e.os_)
-            else:
-                select_staging_dir(troot_a, e2e.root, f"jr32-xv-app-{int(use_adapter)}", OWNER, e2e.os_)
+            select_apply_staging_dir(troot_a, e2e.root, "jr32-xv-adp", OWNER, e2e.os_)
         monkeypatch.undo()
         assert aba_calls[0] >= 2
         assert exc_xv_aba.value.code is ErrorCode.UNSAFE_PATH
         assert not any(p.name.startswith(".ensemble-brain-apply-") for p in pa_a.iterdir())
         assert not any(p.name.startswith(".ensemble-brain-apply-") for p in pa_b.iterdir())
-        assert not acl_by_path and not acl_by_handle
-        return
-
-    if case == "ensure_parent_dirs_aba_insecure_ancestor":
-        box = e2e.checkout.parent / "r32_ep_aba_box"
-        shutil.rmtree(box, ignore_errors=True)
-        troot = box / "troot"
-        p1 = troot / "r32_p1"
-        p1_b = box / "p1_b"
-        p1_tmp = box / "p1_tmp"
-        box.mkdir(parents=True, exist_ok=True)
-        troot.mkdir(parents=True, exist_ok=True)
-        p1.mkdir(parents=True, exist_ok=True)
-        p1_b.mkdir(parents=True, exist_ok=True)
-        real_secure_dir(box)
-        real_secure_dir(troot)
-        real_secure_dir(p1)
-        real_secure_dir(p1_b)
-        _make_takeover_insecure(p1)
-
-        nested = p1 / "r32_p2"
-        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
-        aba_ran = [False]
-
-        def _aba_ancestors_ep(p: Path) -> Any:
-            if p == p1 or p == nested:
-                aba_ran[0] = True
-                p1.rename(p1_tmp)
-                p1_b.rename(p1)
-                try:
-                    return real_check_ancestors(p)
-                finally:
-                    p1.rename(p1_b)
-                    p1_tmp.rename(p1)
-            return real_check_ancestors(p)
-
-        monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _aba_ancestors_ep)
-        with pytest.raises(BrainError) as exc_ep_aba:
-            ensure_parent_dirs(nested, troot, e2e.os_)
-        monkeypatch.undo()
-        assert aba_ran[0]
-        assert exc_ep_aba.value.code is ErrorCode.UNSAFE_PATH
-        assert not nested.exists()
-        assert not (p1_b / "r32_p2").exists()
         assert not acl_by_path and not acl_by_handle
         return
 

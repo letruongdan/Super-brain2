@@ -290,7 +290,9 @@ def publish_new_owner_file(
     stage_path: Path | None = None,
     before_stage: Callable[[Path], None] | None = None,
 ) -> None:
-    """Crash-safely create a NEW owner-only file: stage, secure, flush, then publish without replacing anything.
+    """Crash-safely create a NEW owner-only file: stage, secure, write, flush, publish without replacing anything.
+
+    The stage is secured while it is empty: on Windows a new file inherits what its folder grants to other accounts.
 
     No byte ever lands on ``path`` before it is complete and flushed; a pre-existing ``path`` (user file) is refused
     with ``INVALID_INPUT`` and never replaced. A hard kill leaves at most a ``.<name>.stage-<uuid7>`` sibling
@@ -314,9 +316,14 @@ def publish_new_owner_file(
         before_stage(stage)
     created_stage = False
     try:
-        os_.publisher.write_new(stage, data)
+        os_.publisher.write_new(stage, b"")
         created_stage = True
         os_.permissions.secure_file(stage)
+        try:
+            with open(stage, "r+b") as out:
+                out.write(data)
+        except OSError as err:
+            raise map_os_error(err, f"writing {stage}") from err
         os_.publisher.flush_file(stage)
         cast(NoReplacePublisher, os_.publisher).publish_no_replace(stage, path)
         os_.permissions.secure_file(path)

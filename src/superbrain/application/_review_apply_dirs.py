@@ -7,7 +7,29 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId, PinnedDirectoryPermissionGuard
+from superbrain.ports.os import (
+    OsAdapters,
+    PermissionProbe,
+    PhysicalFsPort,
+    PhysicalObjectId,
+    PinnedDirectoryPermissionGuard,
+)
+
+
+def require_replaceable(tgt: Path, os_: OsAdapters, *, exists: bool = True) -> None:
+    """Refuse a target that could not be backed up privately and written again, while it is still in its place.
+
+    ``verified_move_to_backup`` asks this right before every move, so no path to a move can leave it out. It is also
+    asked before an approval is used, so that a refusal does not cost the owner a signature.
+    """
+    guard, phys = os_.permissions, os_.physical
+    if not isinstance(guard, PermissionProbe) or phys is None:
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "permission guard cannot tell what it may secure")
+    parent = tgt.parent
+    while parent != parent.parent and phys.stat_physical_identity(parent) is None:
+        parent = parent.parent
+    if (exists and not guard.can_secure(tgt)) or not guard.can_add_to(parent, a_folder=parent != tgt.parent):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
 
 def resolve_volume_id(phys: PhysicalFsPort, anchor: Path) -> str:
@@ -130,7 +152,6 @@ def select_staging_base_and_pin(
         base.parent,
         approved_vol,
         os_,
-        check_ancestors_target=target_root,
         initial_id=pre_target_parent_id,
         reject_links_target=target_root,
         reject_links_entries=[target_root.parent],

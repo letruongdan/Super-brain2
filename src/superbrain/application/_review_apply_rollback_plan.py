@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from superbrain.application._review_apply_dirs import require_replaceable
 from superbrain.application._review_apply_ops import (
     file_digest,
     platform_uses_acl,
@@ -117,6 +118,7 @@ def plan_rollback_targets_impl(
         tgt = target_path(root, entry.normalized_rel_path)
         if curr_id is None or curr_id.is_link or curr_id.is_dir:
             raise _conflict()
+        require_replaceable(tgt, os_)
         curr_digest = file_digest(tgt)
 
         if curr_digest == entry.replacement_digest and (

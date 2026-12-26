@@ -274,6 +274,7 @@ class CrashProbePublisher(_Passthrough):
 
     The kill writes ``data[:1]`` to the exact path handed to ``write_new`` and aborts WITHOUT the real
     ``write_new`` cleanup (``unlink``): the on-disk state a process kill between ``write`` and ``fsync`` leaves.
+    An owner-only file is created empty and secured before its content, so its byte 1 is written here.
     """
 
     def __init__(self, inner: Any, cfg_dir: Path, kill_at: int | None = None) -> None:
@@ -301,7 +302,7 @@ class CrashProbePublisher(_Passthrough):
         if idx == self._kill_at:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
             with os.fdopen(fd, "wb") as handle:
-                handle.write(data[:1])
+                handle.write(data[:1] or b"{")
             self.partial = path
             raise ProcessKilledError(f"killed after first byte of {path.name}")
         super().write_new(path, data)
@@ -534,7 +535,7 @@ class Killer:  # real SIGKILL stand-in: byte 1 of the kill_at-th write_new, then
         Killer.n += 1
         if Killer.n - 1 == c["kill_at"]:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
-            os.write(fd, data[:1])
+            os.write(fd, data[:1] or b"{")
             os.close(fd)
             Path(c["record_path"]).write_text(str(path), encoding="utf-8")
             os._exit(1)

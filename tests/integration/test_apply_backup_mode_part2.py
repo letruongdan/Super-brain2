@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -8189,7 +8190,6 @@ def test_r31_01_parent_pin_bound_across_trust_checks_and_root_bound(
     real_ensure = real_phys.ensure_dir_on_volume
     real_secure_dir = e2e.os_.permissions.secure_directory
     real_obj_problems = e2e.os_.permissions.object_problems
-    real_check_ancestors = e2e.os_.permissions.check_ancestors
     tag = hashlib.sha256(OWNER.encode("utf-8")).hexdigest()[:12]
     base_dir_name = f".ensemble-brain-apply-{tag}"
 
@@ -8267,24 +8267,32 @@ def test_r31_01_parent_pin_bound_across_trust_checks_and_root_bound(
                     return False
                 return real_same_vol(a, b)
 
-            def _swap_after_ancestors(
+            def _swap_after_check(
                 p: Path,
                 *,
+                checked: Any,
                 tr: Path = troot,
                 src: Path = pa,
                 dst_mv: Path = pa_moved,
                 dst_dc: Path = pa_decoy,
                 sw_flag: list[bool] = swapped,
+                use_adapter: bool = use_adapter,
+                calls: list[int] = [0],  # noqa: B006
+                **kwargs: Any,
             ) -> Any:
-                res = real_check_ancestors(p)
-                if p == tr and not sw_flag[0]:
+                res = checked(p, **kwargs)
+                calls[0] += p == tr
+                if p == tr and not sw_flag[0] and calls[0] >= (1 if use_adapter else 2):
                     sw_flag[0] = True
                     src.rename(dst_mv)
                     dst_dc.rename(src)
                 return res
 
             monkeypatch.setattr(real_phys, "same_volume", _cross_same_vol)
-            monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _swap_after_ancestors)
+            # The app does not check who else may change the folders of a checkout, so there the swap follows the
+            # link check instead: the second one, made after the identities were read.
+            guard, name = (e2e.os_.permissions, "check_ancestors") if use_adapter else (e2e.os_.paths, "reject_links")
+            monkeypatch.setattr(guard, name, partial(_swap_after_check, checked=getattr(guard, name)))
             with pytest.raises(BrainError) as exc_xv:
                 if use_adapter:
                     select_apply_staging_dir(troot, e2e.root, f"jr31-xv-adp-{int(use_adapter)}", OWNER, e2e.os_)
@@ -8614,7 +8622,7 @@ def test_r33_01_pinned_object_problems_never_skips_symlink_and_reads_handle_sd(
     [
         "app_select_staging_aba_swap_during_post_harden_object_problems",
         "adapter_select_apply_staging_aba_swap_during_post_harden_object_problems",
-        "app_ensure_parent_dirs_aba_swap_during_post_harden_check_ancestors",
+        "app_ensure_parent_dirs_aba_swap_during_post_harden_object_problems",
         "post_harden_checks_keep_parent_and_child_pins_active",
         "positive_unswapped_post_harden_hand_off",
     ],
@@ -8680,7 +8688,7 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         assert not (decoy_b / jid).exists()
         return
 
-    if case == "app_ensure_parent_dirs_aba_swap_during_post_harden_check_ancestors":
+    if case == "app_ensure_parent_dirs_aba_swap_during_post_harden_object_problems":
         box = e2e.checkout.parent / "r33_post_ep_box"
         shutil.rmtree(box, ignore_errors=True)
         troot = box / "troot"
@@ -8704,13 +8712,13 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
                 troot.rename(swap_tmp)
                 decoy_troot.rename(troot)
                 try:
-                    return real_check_ancestors(p)
+                    return real_obj_problems(p)
                 finally:
                     troot.rename(decoy_troot)
                     swap_tmp.rename(troot)
-            return real_check_ancestors(p)
+            return real_obj_problems(p)
 
-        monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _swap_troot_post_harden)
+        monkeypatch.setattr(e2e.os_.permissions, "object_problems", _swap_troot_post_harden)
         with pytest.raises(BrainError) as exc_post_ep:
             ensure_parent_dirs(p2, troot, e2e.os_)
         monkeypatch.undo()
@@ -8846,7 +8854,8 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             op_post = [
                 (c, par) for k, path, ex, c, par in observed_pins if k == "object_problems" and path == target and ex
             ]
-            assert ca_post and all(c and p for c, p in ca_post), f"check_ancestors pin missing: {ca_post}"
+            in_checkout = target in (p1, p2)  # there nobody asks who else may change the folders above
+            assert (bool(ca_post) is not in_checkout) and all(c and p for c, p in ca_post), f"{target}: {ca_post}"
             assert op_post and all(c and p for c, p in op_post), f"object_problems pin missing: {op_post}"
 
         for flow_name, target, parent_path, par_id, tgt_id in (
@@ -8863,7 +8872,7 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             sec_idx = sec_indices[-1]
             ca_ev = ("pin_read", "check_ancestors", target, True, parent_path, par_id.token())
             op_ev = ("pin_read", "object_problems", target, True, target, tgt_id.token())
-            assert any(i > sec_idx and ev == ca_ev for i, ev in enumerate(ev_list)), (
+            assert flow_name == "ep" or any(i > sec_idx and ev == ca_ev for i, ev in enumerate(ev_list)), (
                 f"missing post-harden parent pin read for {flow_name}:{target}: {ev_list}"
             )
             assert any(i > sec_idx and ev == op_ev for i, ev in enumerate(ev_list)), (
