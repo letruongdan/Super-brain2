@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -28,6 +29,19 @@ from superbrain.ports.os import OsAdapters
 _REPARSE_POINT = 0x400
 _MAX_TEXT_FILE_BYTES = 1_048_576
 _MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
+_MAX_COUNT = 2**53 - 1  # above it, a reader of JSON may round
+
+
+def known_count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= _MAX_COUNT else None
+
+
+def known_word(value: object, form: str) -> str:
+    return value if isinstance(value, str) and re.fullmatch(form, value) else "unknown"
+
+
+def known_model(value: object) -> str:
+    return known_word(value.removesuffix("[1m]") if isinstance(value, str) else None, r"[a-z0-9.-]{1,64}")
 
 
 class AdapterCaptureStatus(StrEnum):
