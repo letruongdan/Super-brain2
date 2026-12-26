@@ -43,10 +43,14 @@ class ExportedFile:
 
 @dataclass(frozen=True)
 class PublicRevocations:
-    """``families`` are the skills that may not be published; ``public_ids`` go into the next manifest."""
+    """``families`` are the skills that may not be published; ``public_ids`` go into the next manifest.
+
+    ``exported`` is every public ID there is a record of, withdrawn or not.
+    """
 
     families: frozenset[str]
     public_ids: frozenset[str]
+    exported: frozenset[str] = frozenset()
 
 
 class BundleStorePort(Protocol):

@@ -51,6 +51,7 @@ from superbrain.domain.public_bundle import (
     internal_reference,
     is_public_address,
     public_name,
+    states_rights,
     text_parts,
 )
 from superbrain.domain.skills.classifier import classify_skill_risk, detect_project_content_p1_p5
@@ -64,7 +65,7 @@ MAX_BUNDLE_BYTES = 700_000
 MAX_NAME_CHARS = 256
 _SCRIPT = (
     "skill_md_script_or_binary", "executable_resource:", "base64_resource:", "non_plaintext_extension:",
-    "shebang_script:", "non_utf8_binary:",
+    "shebang_script:", "non_utf8_binary:", "binary_nul_byte:", "binary_magic_header:",
 )
 
 
@@ -235,8 +236,9 @@ class PublicBundle:
         files = plan.files(canonical_utc(self._clock.now()))
         if len(files) > MAX_BUNDLE_FILES:
             problems.append("too_many_files")
-        if len(blocked.public_ids) > MAX_PUBLIC_IDS:
-            problems.append("too_many_withdrawn")
+        # one list has to hold them all when the owner states after a loss what was ever published
+        if len(blocked.public_ids | blocked.exported | {skill.public_id for skill in plan.skills}) > MAX_PUBLIC_IDS:
+            problems.append("too_many_published")
         if len(canonical_json([data.decode("utf-8") for _, data in files])) > MAX_BUNDLE_BYTES:
             problems.append("bundle_too_large")
         if any(len(name) > MAX_NAME_CHARS for name, _ in files):
@@ -274,19 +276,20 @@ class PublicBundle:
             reasons.append("withdrawn")
         if len({name.casefold() for name, _ in files}) != len(files):
             reasons.append("file_names_differ_only_in_case")
+        if internal_reference(skill.name, [public_name(item) for item in names]):
+            reasons.append("names_something_private:public_name")
         # the name of a file is published as well
-        parts = [("title", row.title), ("summary", row.l0_summary)]
+        parts = [("title", row.title), ("summary", row.l0_summary), ("public_name", skill.name)]
         parts += [(name, f"{name}\n{text}") for name, text in texts]
         for name, part in parts:
             if internal_reference(part, names):
                 reasons.append(f"names_something_private:{name}")
             # the origin of an import names the digest of its text, which looks like a key and is in the manifest anyway
-            if not self._clean([(name, part.replace(row.l1_ref, "") if name == ORIGIN_FILE else part)]):
+            if not self._clean([(name, _without(part, "text_digest"))]):
                 reasons.append(f"secret_found:{name}")
             if name != LICENSE_FILE or row.source is not SkillSource.CATALOG_IMPORTED:
                 # the address of the author is meant to be there
-                looked_at = part.replace(source, "") if source and name == ORIGIN_FILE else part
-                reasons += [f"{mark}:{name}" for mark in _project_marks(looked_at)]
+                reasons += [f"{mark}:{name}" for mark in _project_marks(_without(part, "source"))]
         return _Examined(row, skill, tuple(dict.fromkeys(reasons)), warnings)
 
     def _script(self, row: SkillRevisionView, texts: Sequence[tuple[str, str]]) -> tuple[list[str], tuple[str, ...]]:
@@ -296,10 +299,13 @@ class PublicBundle:
                 SkillResourceInput(name=name, encoding="utf-8", content=text, executable=name in runnable)
                 for name, text in texts[1:]
             )
+            main_text = SkillResourceInput(name="main.md", encoding="utf-8", content=texts[0][1], executable=False)
         except BrainError:
             return ["file_not_allowed"], ()
         found = classify_skill_risk(skill_md_text=texts[0][1].lstrip("\ufeff"), resources=others).reasons
-        is_script = any(reason.startswith(_SCRIPT) for reason in found)
+        # what counts as binary is only looked for in the other files
+        as_file = classify_skill_risk(skill_md_text="", resources=(main_text,)).reasons
+        is_script = any(reason.startswith(_SCRIPT) for reason in (*found, *as_file))
         return (["has_a_script"] if is_script else []), tuple(item for item in found if not item.startswith(_SCRIPT))
 
     def _origin(self, row: SkillRevisionView) -> list[str]:
@@ -363,18 +369,35 @@ def _refuse_shared_names(found: Sequence[_Examined]) -> tuple[_Examined, ...]:
 def _rights(row: SkillRevisionView, files: Mapping[str, str]) -> tuple[str, str, list[str]]:
     """The licence, the address it came from, and why it may not be given away."""
     if row.source is not SkillSource.CATALOG_IMPORTED:
-        return OWN_LICENSE, "", []
+        named = any(states_rights(name) for name in files)
+        return OWN_LICENSE, "", ["states_its_own_licence_or_origin"] if named else []
     try:
         origin = parse_json(files[ORIGIN_FILE].encode("utf-8"))
-        licence, source = str(origin["license"]), str(origin["source"])  # type: ignore[index,call-overload]
+        licence, source, digest = (str(origin[key]) for key in ("license", "source", "text_digest"))  # type: ignore[index,call-overload]
     except (KeyError, TypeError, BrainError):
         return "", "", ["licence_or_origin_missing"]
     wrong = []
     if licence not in LICENSES or not files.get(LICENSE_FILE, "").strip():
         wrong.append("licence_or_origin_missing")
+    if digest != row.l1_ref:
+        wrong.append("origin_of_another_text")
     if not is_public_address(source):
         wrong.append("source_not_a_public_https_address")
     return licence, source, wrong
+
+
+def _without(part: str, key: str) -> str:
+    """``part`` without this one field, when it is the ``ORIGIN.json`` of an import."""
+    name, _, text = part.partition("\n")
+    if name != ORIGIN_FILE:
+        return part
+    try:
+        origin = parse_json(text.encode("utf-8"))
+    except BrainError:
+        return part
+    if not isinstance(origin, dict):
+        return part
+    return f"{name}\n{canonical_json({**origin, key: ''}).decode('utf-8')}"
 
 
 def _project_marks(text: str) -> tuple[str, ...]:

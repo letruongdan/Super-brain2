@@ -67,7 +67,7 @@ Brain không biết đã mất bản ghi nào. Nó chỉ bảo đảm rằng kh�
 
 ### B2. Hành vi
 
-- `brain skill publish --profile P --to <https://...> <skill_id>...` hiện manifest, toàn văn từng file dưới dạng chữ, lý do bị chặn của từng
+- `brain skill publish --profile P --to <https://...> <skill_id>...` hiện toàn văn từng file của skill dưới dạng chữ, những gì manifest sẽ nói, lý do bị chặn của từng
   skill, danh sách thu hồi sẽ kèm. Không ghi gì.
 - Thêm `--ssh-key K --out FILE.zip`: ký một lần (action `skill_publish`, rủi ro cao), rồi ghi **một file zip**, tạo với điều kiện file chưa tồn tại.
   Lệnh từ chối sớm nếu file đã có, và bước tạo độc quyền lúc ghi mới là bước quyết định. Ghi hỏng thì chạy lại từ đầu.
@@ -92,7 +92,8 @@ skills/<tên>/<resource>
 
 Không có `skill_id`, `revision_epoch`, task, repo, checkout, owner hay đường dẫn. Tên công khai là `[a-z0-9-]`, tối đa 64 ký tự, dựng từ
 tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ khác chữ hoa chữ thường cũng vậy. Tối đa 20 skill và 1.000 file, dưới trần
-1.024 digest của một chữ ký. Tối đa 1.024 định danh trong `revoked`, và trong mỗi lần khai `--published`; vượt thì từ chối trước khi ký.
+1.024 digest của một chữ ký. Tối đa 1.024 định danh **từng phát hành, cộng với gói này**, vì một lần khai `--published`
+sau sự cố phải nêu được hết; vượt thì từ chối trước khi ký.
 
 ### B4. Kiểm từng skill, lúc hiện và lặp lại lúc commit
 
@@ -102,16 +103,18 @@ tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ
 | Khóa khôi phục | Khóa còn bật: từ chối cả lệnh |
 | Thu hồi, cách ly | Skill nằm trong **tập skill bị chặn** ở B5, hoặc closure hay file nào của bản này bị cách ly |
 | Nguồn gốc | Hàm nguồn gốc ở B4a trả "không rõ" hoặc "bị hạn chế" |
-| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
+| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói, và `text_digest` trong `ORIGIN.json` phải đúng với `SKILL.md`. Skill do agent ghi mà có file tự nói về giấy phép hay nguồn (`LICENSE`, `COPYING`, `NOTICE`, `ORIGIN.json`...): bị chặn, vì gói ghi MIT. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
 | Nội dung | Có dấu hiệu ở một trong hai phép kiểm nêu ngay dưới bảng, trong bất kỳ file nào hay trường nào của manifest, kể cả `recipient` |
 | Script | Skill có script hay file nhị phân: bị chặn ở bản đầu |
 
 Skill nhập không được miễn. Phép kiểm chia hai loại:
 
 - **Bắt buộc, không ngoại lệ, trên mọi trường và mọi file:** bộ lọc bí mật; tên, đường dẫn và ID của **mọi** repo và checkout mà policy store còn ghi, kể cả
-  đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không.
+  đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không. Tên công khai dựng từ tiêu đề
+  cũng là một trường: nó được so với tên nội bộ sau khi cả hai cùng qua phép dựng tên.
 - **Mẫu chung của P1 đến P5:** áp cho mọi chỗ trừ hai trường ghi công là `source` và văn bản giấy phép, vì địa chỉ và email tác giả là nội dung hợp lệ ở đó.
-  Đổi lại, `source` và `recipient` phải là `https://` tới máy công cộng, không có tên đăng nhập, tham số `?` hay phần `#`.
+  Đổi lại, `source` và `recipient` phải là `https://` tới một tên máy công cộng (không phải số IP, dù viết cách nào), không có tên đăng nhập, tham số `?` hay phần `#`.
+  Chỉ đúng giá trị của trường `source` được miễn; cùng chuỗi đó ở trường khác vẫn bị kiểm.
 
 ### B4a. Một hàm nguồn gốc
 

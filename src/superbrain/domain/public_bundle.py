@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping
@@ -18,7 +17,7 @@ MANIFEST_FORMAT = 1
 MAX_PUBLISHED_SKILLS = 20
 MAX_BUNDLE_FILES = 1_000
 MAX_PUBLIC_IDS = 1_024
-"""One JSON array of a message or a manifest holds no more."""
+"""Of everything ever published. One JSON array of a message or a manifest holds no more."""
 _PART_CHARS = 16_000
 STATEMENT = "I have the right to distribute every file below under the licence written next to it."
 OWN_LICENSE = "MIT"
@@ -26,6 +25,8 @@ _PUBLIC_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*@sha256:[0-9a-f]{64}")
 _ID_RE = re.compile(
     r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(-?)[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{12}(?![0-9a-fA-F])"
 )
+_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*")
+_RIGHTS_FILE_RE = re.compile(r"(?:(?:un)?licen[cs]e|copying|copyright|notice)(?![a-z0-9]).*|origin\.json")
 _LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet", ".home.arpa")
 _LICENSE_TEXT = """MIT License
 
@@ -79,7 +80,10 @@ def public_name(title: str) -> str:
 
 
 def is_public_address(address: str) -> bool:
-    """``https://`` to a host anyone can reach, with no login, query or fragment that could carry something else."""
+    """``https://`` to a named public host, with no login, query or fragment that could carry something else.
+
+    A host written as a number is refused, public or not: ``127.1`` and ``0x7f.1`` are addresses too.
+    """
     if not address.isascii() or any(char.isspace() or not char.isprintable() or char == "\\" for char in address):
         return False
     try:
@@ -89,10 +93,12 @@ def is_public_address(address: str) -> bool:
         return False
     if parts.scheme != "https" or "@" in parts.netloc or "?" in address or "#" in address or len(address) > 500:
         return False
-    try:
-        return ipaddress.ip_address(host).is_global
-    except ValueError:
-        return "." in host and not host.endswith(_LOCAL_SUFFIXES)
+    return _HOST_RE.fullmatch(host) is not None and not host.endswith(_LOCAL_SUFFIXES)
+
+
+def states_rights(file: str) -> bool:
+    """Whether a file of this name says who made a skill and on what terms, as ``LICENSE.txt`` does."""
+    return _RIGHTS_FILE_RE.fullmatch(file.casefold().rsplit("/", 1)[-1]) is not None
 
 
 def internal_reference(text: str, names: Iterable[str]) -> bool:
@@ -175,5 +181,6 @@ __all__ = [
     "is_public_address",
     "public_name",
     "published_ids",
+    "states_rights",
     "text_parts",
 ]

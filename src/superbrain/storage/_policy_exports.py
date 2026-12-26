@@ -19,6 +19,7 @@ from superbrain.core._kernel_approval import (
     ApprovalReceipt,
     canonical_utc,
 )
+from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.incidents import log_failure
@@ -84,11 +85,12 @@ def public_revocations(
         if (families, ids) == (blocked, withdrawn):
             break
         blocked, withdrawn = families, ids
-    owners = {owner for owner, _ in blocked} | {owner for owner, _ in withdrawn}
+    owners = {row[0] for rows in (blocked, withdrawn, exported) for row in rows}
     return {
         owner: PublicRevocations(
             frozenset(family for who, family in blocked if who == owner),
             frozenset(public_id for who, public_id in withdrawn if who == owner),
+            frozenset(public_id for who, _, public_id in exported if who == owner),
         )
         for owner in owners
     }
@@ -132,6 +134,19 @@ def settle_published(
     )
 
 
+def _require_signed(
+    approval: ApprovalMessage, recipient: str, manifest: bytes, files: Sequence[ExportedFile], revoked: Collection[str]
+) -> None:
+    """The record says what the signed manifest says, whatever the caller worked out."""
+    is_signed = digest_bytes(manifest) in {item.digest for item in approval.resource_digests}
+    said = json.loads(manifest) if is_signed else {"recipient": None, "revoked": [], "skills": []}
+    told = {(skill["public_id"], item["name"], item["digest"]) for skill in said["skills"] for item in skill["files"]}
+    if (said["recipient"], set(said["revoked"]), told) != (
+        recipient, set(revoked), {(item.public_id, item.name, item.digest) for item in files}
+    ):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "this is not what was signed")
+
+
 class PolicyExportMixin:
     """``PolicyStore`` methods for the public skill bundle."""
 
@@ -157,6 +172,7 @@ class PolicyExportMixin:
         """Spend the approval and write the export record, in one transaction, before any byte leaves."""
         if approval.action is not ApprovalAction.SKILL_PUBLISH:
             raise BrainError(ErrorCode.INVALID_INPUT, "approval is not about publishing")
+        _require_signed(approval, recipient, manifest, files, revoked)
         with self._authority_tx() as db:  # type: ignore[attr-defined]
             now = self._now()  # type: ignore[attr-defined]
             receipt = approvals.consume_approval(

@@ -1,6 +1,6 @@
 # SP6 bước 6 phần B: `brain skill publish`
 
-Vòng theo quy tắc dừng: `public bundle / khôi phục và quyền`: vòng 2 (tổng vùng: 2), cả hai là vòng review thiết kế. Mã chưa được review độc lập.
+Vòng theo quy tắc dừng: `public bundle / khôi phục và quyền`: vòng 2, cả hai là vòng review thiết kế; vòng review mã đầu tiên là vòng 3 (tổng vùng: 3), trả lời ở cuối file.
 
 ## Việc 1: đưa skill ra cho người ngoài
 
@@ -43,3 +43,36 @@ Vòng theo quy tắc dừng: `public bundle / khôi phục và quyền`: vòng 2
 ## Thử phá mã
 
 24 lần sửa sai một điều kiện trong mã mới. Lần đầu 9 lần không bị test nào bắt. 8 lần trong đó nay đã có test bắt được. Lần còn lại là phép so chủ của nguồn với chủ của repo: các hàm đọc nguồn đã tự kiểm chủ, dòng này được giữ vì thiết kế nêu đích danh.
+
+## Trả lời review mã lần 1 (Codex, 2178f798)
+
+`public bundle / nội dung rời máy và trần`: vòng 3 (tổng vùng: 3). Tám điểm, đều tái hiện hoặc đọc thấy đúng, trừ một nửa S5. Không thêm trạng thái nào.
+
+| Điểm | Bất biến | Đã rà | Sửa |
+|---|---|---|---|
+| S1 tên công khai để lộ tên repo | Mọi dạng của một tên nội bộ mà gói phát ra đều qua phép kiểm riêng tư | Tiêu đề, tóm tắt, tên file, nơi nhận: đã kiểm sẵn. Bỏ dấu, dấu câu, chữ hoa: cùng một phép dựng tên cho hai phía. Tên cũ trong danh sách thu hồi: giữ, vì đã công khai và không được quên | Tên công khai là một trường được kiểm |
+| S2 file của agent trái với giấy phép ghi kèm | Giấy phép và nguồn ghi trong gói khớp với file đi cùng | Skill nhập: hai file do chủ ký. Bản sửa của skill nhập, skill gộp: đã bị chặn vì `derived_from_third_party`. Thư mục con, chữ hoa, `COPYING`, `NOTICE` | `states_its_own_licence_or_origin` |
+| S3 khai lại không được thứ mình đã phát hành | Mọi manifest phát ra đều dùng được làm lời khai, kể cả gộp nhiều manifest | Một manifest; nhiều manifest; lần khai lặp lại. Chặn ở lúc xuất nên lệnh `brain recover` không phải đổi | Trần tính trên tất cả định danh từng phát hành: `too_many_published` |
+| S4 miễn trừ của `source` che chữ khác | Một miễn trừ chỉ có hiệu lực ở đúng trường của nó | `text_digest` trong phép lọc bí mật có cùng lỗi, sửa cùng cách | So theo trường của JSON, không thay chuỗi |
+| S5 địa chỉ viết bằng số | Địa chỉ nhận và nguồn là tên máy công cộng | `127.1`, `0x7f.1`, số thập phân, IPv6, mã hóa phần trăm, nhãn rỗng. Nửa sau của điểm này sai: `INC-123` trong nơi nhận đã bị từ chối | Chỉ nhận tên máy, không nhận số IP nào |
+| S6 file nhị phân chỉ là cảnh báo | Thứ bộ phân loại gọi là nhị phân thì bị chặn | `SKILL.md` không được bộ phân loại xét chữ ký nhị phân: cùng lỗi, đã xét thêm | Thêm hai nhãn vào danh sách chặn |
+| G1 `ORIGIN.json` của bản khác | Nội dung, nguồn và giấy phép nói về cùng một bản | Không lệnh nào tạo ra được | `origin_of_another_text` |
+| G2 kho ghi điều chưa ký | Hồ sơ đúng bằng thứ đã duyệt | Nơi nhận, manifest, file, danh sách thu hồi. `family_id` và ref không có trong manifest: vẫn dựa vào phép so của tầng ứng dụng | Kho tự so với manifest đã ký |
+
+Lời "đã thấy mọi file" trong thiết kế nói quá: manifest và `LICENSE` ở gốc được dựng sau bản in. Đã viết lại: chủ thấy toàn văn file của skill và những gì manifest sẽ nói.
+
+| Lens | Kết quả |
+|---|---|
+| 1. Chết giữa hai bước | holds: vẫn một giao dịch |
+| 2. Khôi phục | fixed here: S3 |
+| 3. Bản cũ | not applicable: không đổi kho hay định dạng |
+| 4. Mọi đường | fixed here: S4, S6 |
+| 5. Đồng thời | not applicable: không khóa hay luồng mới |
+| 6. Quyền, danh tính | fixed here: S2, G1, G2 |
+| 7. Trần, không rõ | fixed here: S3, S5; JSON không đọc được thì kiểm nguyên văn, không miễn gì |
+| 8. Dữ liệu rời máy | fixed here: S1 |
+| 9. Bên ngoài | holds: brain vẫn không tải gì lên mạng |
+| 10. Bằng chứng | fixed here: mỗi lý do mới có ca được nhận đi kèm |
+| 11. Tài liệu | fixed here: thiết kế B2, B3, B4; F192 |
+
+17 lần sửa sai một điều kiện trong mã vừa thêm đều bị test bắt. Lần chạy đầu có 5 lần sống: bốn đã có thêm test, một là điều kiện thừa và đã bỏ.

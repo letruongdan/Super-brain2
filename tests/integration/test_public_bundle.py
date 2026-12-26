@@ -96,7 +96,7 @@ class PublishDesk(LockedDesk):
             ) if row.ref.skill_id == skill_id
         ]
         if promote:
-            files = (("SKILL.md", row.l1_ref), *((item.relpath, item.digest) for item in row.resources))
+            files = sorted([("SKILL.md", row.l1_ref), *((item.relpath, item.digest) for item in row.resources)])
             item = CanonicalPromotionItem(
                 skill_ref=row.ref, group_id=row.family_id, variant_id=row.variant_key, expected_owner_head_ref=None,
                 closure_resource_digests=tuple(ResourceDigest(name, digest) for name, digest in files),
@@ -201,6 +201,12 @@ def test_the_bundle_holds_the_exact_bytes_and_nothing_internal(trusted_tmp: Path
     ({"text": "# Tidy\n\nSee task 01a2b266-9dce-7698-a0fe-f9d18a1e2b2d.\n"}, "names_something_private:SKILL.md"),
     ({"text": "# Tidy\n\nWrite to someone@example.com.\n"}, "P2_HOST_OR_USER_IDENTITY:SKILL.md"),
     ({"source": "https://git.corp/skills"}, "source_not_a_public_https_address"),
+    ({"source": "https://127.1/skills"}, "source_not_a_public_https_address"),
+    ({"source": "https://a.example/team", "changes": "see https://a.example/team/issues/12"},
+     "P4_INTERNAL_REF_OR_INCIDENT:ORIGIN.json"),
+    ({"source": "https://a.example/team/issues/12"}, None),  # the address of the author itself
+    ({"license_text": "MZ " + MIT}, "has_a_script"),
+    ({"text": "MZ\n\nTidy up.\n"}, "has_a_script"),
 ])
 def test_private_content_is_refused_and_named(
     trusted_tmp: Path, change: dict[str, JsonValue], reason: str | None
@@ -213,6 +219,64 @@ def test_private_content_is_refused_and_named(
         if reason is not None:
             with refused(ErrorCode.REVISION_CONFLICT):
                 desk.ask(PUBLISH, {"to": TO, "skill_ids": [skill_id]})
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ({}, None),
+    ({"title": "Repo Transport A"}, "names_something_private:public_name"),
+    ({"title": "Répo_transport: a"}, "names_something_private:public_name"),
+    ({"title": "Phoenix: labs"}, "names_something_private:public_name"),
+    ({"title": "Inc 123 of the parser"}, "P4_INTERNAL_REF_OR_INCIDENT:public_name"),
+    ({"title": "Repo transports"}, None),
+    ({"resources": ["LICENSE.txt"]}, "states_its_own_licence_or_origin"),
+    ({"resources": ["docs/licence.md"]}, "states_its_own_licence_or_origin"),
+    ({"resources": ["origin.json"]}, "states_its_own_licence_or_origin"),
+    ({"resources": ["notes.md", "licensed-parsers.md"]}, None),
+    ({"resources": ["data.md"], "text": '{"source": "INC-12"}'},
+     "P4_INTERNAL_REF_OR_INCIDENT:data.md"),
+])
+def test_what_an_agent_may_not_name(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], reason: str | None
+) -> None:
+    change = dict(change)
+    names, text = change.pop("resources", []), change.pop("text", "{}")
+    files: list[JsonValue] = [
+        {"name": name, "encoding": "utf-8", "content": text, "executable": False} for name in names
+    ]
+    with _desk(trusted_tmp) as desk:
+        known = desk.rt.policy.private_names()
+        monkeypatch.setattr(desk.rt.policy, "private_names", lambda: known | {"phoenix_labs"})
+        assert desk.reasons(desk.draft(desk.task("one"), resources=files, **change)) == ([reason] if reason else [])
+
+
+def test_everything_ever_published_fits_in_one_statement(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill(), skill("draft-notes"))
+        first, second = desk.skill_id(), desk.skill_id("draft-notes")
+        desk.publish(first)
+        monkeypatch.setattr(public_bundle, "MAX_PUBLIC_IDS", 1)
+        assert desk.show(first)["problems"] == []
+        assert desk.show(second)["problems"] == ["too_many_published"]
+
+
+@pytest.mark.parametrize("change", ["recipient", "manifest", "files", "revoked"])
+def test_the_store_records_only_what_was_signed(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    other: dict[str, object] = {
+        "recipient": TO + "/x", "manifest": b"{}", "files": (), "revoked": {"a@sha256:" + "0" * 64},
+    }
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill())
+        record = desk.rt.policy.record_skill_export
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                desk.rt.policy, "record_skill_export", lambda *a, **k: record(*a, **{**k, change: other[change]})
+            )
+            with refused(ErrorCode.REVISION_CONFLICT):
+                desk.publish(desk.skill_id())
+        assert desk.rt.policy._read().execute("SELECT count(*) FROM skill_exports").fetchone() == (0,)
+        desk.publish(desk.skill_id())
 
 
 def _holding(monkeypatch: pytest.MonkeyPatch, desk: PublishDesk, **files: str) -> None:
@@ -229,6 +293,7 @@ def _holding(monkeypatch: pytest.MonkeyPatch, desk: PublishDesk, **files: str) -
 
 @pytest.mark.parametrize(("files", "reason"), [
     ({"notes_md": "plain"}, None),
+    ({"notes_md": "pla\0in"}, "has_a_script"),
     ({"SKILL_md": "#!/bin/sh\nrm x\n"}, "has_a_script"),
     ({"run_sh": "echo"}, "has_a_script"),
     ({"SKILL_md": "token ghp_" + "a1B2" * 9 + "\n"}, "secret_found:SKILL.md"),
@@ -238,6 +303,8 @@ def _holding(monkeypatch: pytest.MonkeyPatch, desk: PublishDesk, **files: str) -
     ({"notes_md": "a", "Notes_md": "b"}, "file_names_differ_only_in_case"),
     ({"LICENSE_txt": " "}, "licence_or_origin_missing"),
     ({"ORIGIN_json": "{}"}, "licence_or_origin_missing"),
+    ({"ORIGIN_json": '{"license": "MIT", "source": "https://a.example", "text_digest": "sha256:0"}'},
+     "origin_of_another_text"),
     ({"ORIGIN_json": '{"license": "GPL-3.0", "source": "https://a.example"}'}, "licence_or_origin_missing"),
 ])
 def test_what_a_file_may_not_be(
@@ -502,7 +569,7 @@ def test_a_bundle_with_too_much_in_it_or_for_no_public_place(
         skill_id = desk.skill_id()
         for limit, value, problem in (
             ("MAX_BUNDLE_BYTES", 100, "bundle_too_large"), ("MAX_BUNDLE_FILES", 4, "too_many_files"),
-            ("MAX_NAME_CHARS", 20, "file_name_too_long"), ("MAX_PUBLIC_IDS", -1, "too_many_withdrawn"),
+            ("MAX_NAME_CHARS", 20, "file_name_too_long"), ("MAX_PUBLIC_IDS", 0, "too_many_published"),
         ):
             with monkeypatch.context() as patch:
                 patch.setattr(public_bundle, limit, value)
@@ -525,7 +592,7 @@ def test_the_longest_manifest_still_reaches_the_owner(trusted_tmp: Path, monkeyp
     """Once the record is written the bundle counts as published, so an answer that cannot be sent loses it."""
     with _desk(trusted_tmp) as desk:
         desk.add(skill())
-        gone = frozenset(f"{'x' * 60}-{number}@sha256:{number:064x}" for number in range(1_024))
+        gone = frozenset(f"{'x' * 60}-{number}@sha256:{number:064x}" for number in range(1_023))
         policy = desk.rt.policy
         monkeypatch.setattr(policy, "public_revocations", lambda *_: PublicRevocations(frozenset(), gone))
         body: dict[str, JsonValue] = {"to": TO, "skill_ids": [desk.skill_id()]}
@@ -547,13 +614,16 @@ def test_a_file_cannot_print_a_heading(capsys: pytest.CaptureFixture[str]) -> No
 def test_public_names_addresses_and_ids() -> None:
     assert public_name("Đọc kỹ: Parser / Lexer!") == "doc-ky-parser-lexer"
     assert public_name("..") == "" and len(public_name("a" * 90)) == 64
-    for good in (TO, "https://github.com:443/x", "https://8.8.8.8/x"):
+    for good in (TO, "https://github.com:443/x", "https://github.com./x", "https://a-b.xn--p1ai/x"):
         assert is_public_address(good), good
     for bad in (
         "http://github.com/x", "https://me@github.com/x", "https://github.com/x?token=1", "https://github.com/x#a",
         "https://github.com/x?", "https://localhost/x", "https://git/x", "https://git.local/x", "https://git.local./x",
         "https://192.168.1.2/x", "https://[::1]/x", "https://127.0.0.1/", "https://github.com/a b", "https://a\\b.com",
         "https://gít.com", "https://github.com:x/", "https:///x", "https://github.com/" + "x" * 500,
+        "https://127.1/x", "https://10.1/x", "https://0x7f.1/x", "https://2130706433/x", "https://1.0x7f/x",
+        "https://8.8.8.8/x", "https://[::ffff:127.0.0.1]/x", "https://127.0.0.%31/x", "https://a..com/x",
+        "https://-a.com/x",
     ):
         assert not is_public_address(bad), bad
     names = ("C:\\work\\Secret-App", "ws")
