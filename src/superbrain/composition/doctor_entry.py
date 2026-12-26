@@ -227,6 +227,7 @@ def _call_online_doctor(
     leaf_sha256: str,
 ) -> dict[str, JsonValue]:
     from superbrain.adapters.os.daemon_config import read_client_ca, read_client_credential, read_client_endpoint
+    from superbrain.application.bootstrap_status import BOOTSTRAP_STATUS_PATH
     from superbrain.cli_api.loopback import LoopbackTarget
     from superbrain.composition._operator_client import call_operator_target
 
@@ -251,7 +252,12 @@ def _call_online_doctor(
     data = env.get("data")
     if not isinstance(data, Mapping):
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
-    return dict(data)
+    if parsed.fix:
+        return dict(data)
+    from superbrain.composition._doctor_bootstrap import with_bootstrap_status
+
+    # Asked each time, never part of the stored report: an update the owner just applied shows at once.
+    return with_bootstrap_status(data, call_operator_target(target, token, BOOTSTRAP_STATUS_PATH, {}, os_=adapters))
 
 
 def _verify_profile_checkout(

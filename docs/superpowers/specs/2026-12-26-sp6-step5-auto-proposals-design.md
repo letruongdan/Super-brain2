@@ -48,13 +48,18 @@ có nội dung riêng). Vì vậy brain biết cấu hình đã cũ mà **không
 
 1. Lấy mọi proposal `bootstrap` của chủ, gộp theo checkout (đường dẫn đã ký) và công cụ. Công cụ được xác định từ đích MCP:
    `.mcp.json` là Claude Code, `.codex/config.toml` là Codex.
-2. Có proposal ở `applying`, `partially_applied`, `rolling_back` hoặc `recovery_required` thì cặp đó là `unfinished`, kể cả khi
-   chưa từng có lần nào áp dụng xong. Việc này xét trước mọi so sánh.
-3. Không có proposal nào ở `applied` thì không xét. Có thì lấy proposal `applied` mới nhất làm bản đang cài.
+2. Lấy proposal mới nhất đã chạm vào file, tức là không tính `pending`, `approved`, `rejected` và `rolled_back`. Không có thì
+   không xét.
+3. Proposal đó không ở `applied` thì cặp là `unfinished`, kể cả khi chưa từng có lần nào áp dụng xong. Một lần hỏng **cũ hơn** một lần
+   áp dụng xong thì không tính: chủ đã dọn tay và cài lại theo runbook, và proposal hỏng đó còn ở `recovery_required` mãi.
 4. Đọc nội dung mới mà chủ đã ký cho đích MCP trong proposal đó, lấy đúng một giá trị ngay sau `--profile` trong `args`. Cả hai
    kiểu lệnh từng dùng đều có tham số này. Thiếu, có hai, không phải đường dẫn tuyệt đối hay không đọc được thì là `unknown`.
-5. Tính các phần mà bản hiện tại sẽ ghi, bằng đúng hàm lập kế hoạch với file trống. So trọn tập
+5. Tính các phần mà bản hiện tại sẽ ghi, bằng đúng hàm lập kế hoạch. Hàm đó hôm nay luôn đọc đĩa, nên nó nhận thêm cách đọc file
+   từ bên ngoài, và ở đây cách đọc luôn trả "chưa có file", không gọi hệ điều hành. So trọn tập
    `(đường dẫn, định dạng, slice_id, digest)` với tập trong proposal đang cài. Bằng nhau là `current`, khác là `outdated`.
+
+Nội dung một proposal bị mất hay hỏng thì cả phép dò trả một `unknown` chung, vì không còn biết nó thuộc cặp nào. Không bao giờ là
+`current`.
 
 So với đúng một proposal, không với toàn bộ sổ, nên tên phần cũ và phần của công cụ kia không làm báo sai. Quyền "luôn cho phép"
 của Codex không nằm trong digest nên không bị tính.
@@ -64,11 +69,11 @@ không"; câu đó thuộc phần dò lệch sẵn có của doctor và bước 
 
 ### 4.2 Báo
 
-- `brain serve` in một dòng khi đã mở xong, nếu có cặp `outdated`.
-- `brain doctor` nối với `serve` có mục `harness.config_version`: WARN khi có `outdated` hoặc `unknown`, nêu từng cặp và đúng một lệnh cần
-  chạy. `unfinished` đã có cảnh báo riêng nên chỉ được nêu tên.
-- Báo cáo doctor đã lưu chỉ được dùng lại khi mục này tính lại ngay lúc đó vẫn ra cùng kết quả, giống cách hàng đợi thu thập
-  đang được kiểm. `brain doctor --offline` ghi rõ là không kiểm mục này.
+- `brain serve` ghi một dòng cảnh báo lúc mở, nếu có cặp `outdated`. Dòng này chỉ có số lượng và lệnh cần chạy.
+- `brain doctor` nối với `serve` có thêm mục WARN `harness.settings_version` khi có cặp `outdated` hoặc `unknown`, nêu từng cặp và lệnh
+  cần chạy. `unfinished` đã có cảnh báo riêng.
+- Lệnh doctor hỏi danh sách này ngay lúc chạy và thêm vào khi in, không lưu nó vào báo cáo. Vì vậy báo cáo đã lưu không thể làm
+  cảnh báo cũ sống lại, và phần doctor trong `serve` không đổi. `--offline` và `--fix` không có mục này.
 
 Lỗi khi dò chỉ thành `unknown` và một dòng log, không chặn việc mở `serve`.
 
@@ -134,7 +139,7 @@ chạy một lệnh, ký, và công cụ chạy bằng cấu hình mới. Đặc
 | F3 | Việc dở dang được xét trước mọi so sánh | 4.1 bước 2 |
 | F4 | Trạng thái sau khôi phục là trạng thái sau bước tự phục hồi | Mục 5; bỏ câu mâu thuẫn |
 | F5 | Dò không được làm I/O ngoài kho trên luồng chủ | Bỏ hẳn I/O ngoài kho khi dò (4.1). Khi soạn, mỗi yêu cầu chỉ một cặp như hôm nay (4.3) |
-| F6 | Báo cáo dùng lại phải còn đúng lúc này | 4.2, tính lại ở mỗi lần gọi |
+| F6 | Báo cáo dùng lại phải còn đúng lúc này | 4.2, danh sách không nằm trong báo cáo được lưu |
 | F7 | Proposal trả về phải còn áp dụng được | Bỏ việc dùng lại (4.3) |
 | F8 | Lệnh được quảng cáo phải đi hết đường tới server | 4.3 nêu cách gọi, đường mới và quyền |
 

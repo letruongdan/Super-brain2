@@ -100,6 +100,14 @@ brain review approve <proposal_id> --profile <operator_profile> --ssh-key C:\Use
 brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>\.ssh\super-brain2
 ```
 
+Sau khi cập nhật bản cài, cấu hình đã ghi trong các repo có thể là của bản cũ. `brain serve` báo điều này lúc mở, `brain doctor` nối với `serve` báo ở mục `harness.settings_version`. Một lệnh soạn đề xuất cho mọi repo và công cụ cần sửa:
+
+```powershell
+brain bootstrap --outdated --profile <operator_profile>
+```
+
+Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng; bạn ký từng đề xuất. Chạy lệnh hai lần thì có hai đề xuất: chỉ áp dụng một cái, cái còn lại bị từ chối với `revision_conflict` và đóng được bằng `brain review reject`. Mã thoát 1 nghĩa là có repo chưa soạn được đề xuất, kèm mã lỗi. Repo đã xóa hoặc đã chuyển chỗ mà chưa `rollback` vẫn bị báo, và lệnh trả `not_found`. Phép dò chỉ đọc kho của brain, nên không thấy file trong repo bị sửa tay; phần đó `brain doctor --checkout <repo>` kiểm.
+
 `bootstrap` chỉ đề nghị thay đổi và in `proposal_id`. File trong repo chỉ được ghi ở bước `apply`:
 
 - Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.

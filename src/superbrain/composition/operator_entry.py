@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from superbrain.adapters.auth.ssh_sig import SshSigVerifier
+from superbrain.adapters.harness_config.bootstrap_templates import AdapterBootstrapPlanner
 from superbrain.adapters.os import find_ssh_keygen, os_adapters
 from superbrain.application.approvals import (
     BootstrapProposalHandler,
@@ -173,6 +174,7 @@ def build_operator_service(
         lessons=lessons,
         skill_catalog=skill_catalog,
         usage_report=usage_report,
+        bootstrap_planner=AdapterBootstrapPlanner(),
         bootstrap_handler=(
             bootstrap_handler
             if bootstrap_handler is not None

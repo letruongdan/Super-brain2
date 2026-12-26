@@ -9,7 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -357,20 +357,22 @@ def plan_claude_bootstrap(
     checkout_root: Path,
     profile_path: Path,
     expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+    read: Callable[..., str | None] | None = None,
 ) -> BootstrapPlanSpec:
     """Build checkout-scoped D3 bootstrap plan for Claude Code (`.mcp.json`, `CLAUDE.md`, `settings.local.json`)."""
+    read_existing = read if read is not None else _read_existing
     from superbrain.adapters.harness_config.json_hook_groups import HOOK_GROUPS_SLICE, merge_json_slices
     from superbrain.adapters.harness_config.json_keys import merge_json_keys
     from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block
 
-    mcp_text = _read_existing(checkout_root, ".mcp.json")
+    mcp_text = read_existing(checkout_root, ".mcp.json")
     mcp_merge = merge_json_keys(
         mcp_text,
         key_path=("mcpServers", "super-brain"),
         value=_mcp_server_entry(profile_path),
         expected_slice_digest=_expected_digest(expected_slice_digests, ".mcp.json", "mcpServers.super-brain"),
     )
-    md_text = _read_existing(checkout_root, "CLAUDE.md")
+    md_text = read_existing(checkout_root, "CLAUDE.md")
     md_merge = merge_markdown_block(
         md_text,
         slice_id="super-brain-layer1",
@@ -380,7 +382,7 @@ def plan_claude_bootstrap(
     ask_rules = [f"Bash({cmd} *)" for cmd in AUTHORITY_ASK_COMMANDS]
     hook_groups = _managed_hook_groups(profile_path, harness_id="claude-code", checkout_root=checkout_root)
     settings_slice = f"permissions.ask,{HOOK_GROUPS_SLICE}"
-    settings_text = _read_existing(checkout_root, ".claude", "settings.local.json")
+    settings_text = read_existing(checkout_root, ".claude", "settings.local.json")
     settings_expected = _expected_digest(expected_slice_digests, ".claude/settings.local.json", settings_slice)
     settings_merge = merge_json_slices(
         settings_text,
@@ -430,20 +432,22 @@ def plan_codex_bootstrap(
     checkout_root: Path,
     profile_path: Path,
     expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+    read: Callable[..., str | None] | None = None,
 ) -> BootstrapPlanSpec:
     """Build checkout-scoped Codex guidance, MCP, hooks, and authority prompt rules."""
+    read_existing = read if read is not None else _read_existing
     from superbrain.adapters.harness_config.json_hook_groups import HOOK_GROUPS_SLICE, merge_json_slices
     from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block
     from superbrain.adapters.harness_config.toml_tables import merge_toml_table
 
-    md_text = _read_existing(checkout_root, "AGENTS.md")
+    md_text = read_existing(checkout_root, "AGENTS.md")
     md_merge = merge_markdown_block(
         md_text,
         slice_id="super-brain-layer1",
         block_body=_guidance_body(profile_path),
         expected_slice_digest=_expected_digest(expected_slice_digests, "AGENTS.md", "super-brain-layer1"),
     )
-    toml_text = _read_existing(checkout_root, ".codex", "config.toml")
+    toml_text = read_existing(checkout_root, ".codex", "config.toml")
     toml_merge = merge_toml_table(
         toml_text,
         table_path=("mcp_servers", "super-brain"),
@@ -452,7 +456,7 @@ def plan_codex_bootstrap(
             expected_slice_digests, ".codex/config.toml", "mcp_servers.super-brain"
         ),
     )
-    hooks_text = _read_existing(checkout_root, ".codex", "hooks.json")
+    hooks_text = read_existing(checkout_root, ".codex", "hooks.json")
     hooks_expected = _expected_digest(expected_slice_digests, ".codex/hooks.json", HOOK_GROUPS_SLICE)
     if hooks_expected is None:  # a stored legacy digest must still match before its object is upgraded
         _adopt_legacy(hooks_text, expected_slice_digests, ".codex/hooks.json", "hooks.PreToolUse",
@@ -465,7 +469,7 @@ def plan_codex_bootstrap(
     )
     rules_parts = (".codex", "rules", CODEX_LAYER2_RULES_FILENAME)
     rules_path = "/".join(rules_parts)
-    current_rules = _read_existing(checkout_root, *rules_parts)
+    current_rules = read_existing(checkout_root, *rules_parts)
     current_rules_digest = digest_bytes(current_rules.encode("utf-8")) if current_rules is not None else None
     if current_rules_digest != _expected_digest(expected_slice_digests, rules_path, _CODEX_LAYER2_SLICE_ID):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "unmanaged or modified Codex authority rules")
@@ -564,3 +568,9 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
         return plan(
             checkout_root=checkout_root, profile_path=profile_path, expected_slice_digests=expected_slice_digests
         )
+
+    def plan_fresh(self, *, harness_id: str, checkout_root: Path, profile_path: Path) -> BootstrapPlanSpec:
+        if harness_id not in ("claude-code", "codex"):
+            raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
+        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
+        return plan(checkout_root=checkout_root, profile_path=profile_path, read=lambda *_parts: None)

@@ -360,17 +360,14 @@ def _open_owner_session(
         owner_wake()
         if operator is not None:
             from superbrain.composition import _lesson_wiring as wiring
+            from superbrain.composition._bootstrap_wiring import log_outdated_bootstraps
             from superbrain.composition._daemon_handoff_factory import (
                 build_default_skill_promotion_service,
                 build_default_skill_service,
             )
 
             review_apply = build_review_apply_service(
-                rt.store,
-                rt.policy,
-                rt.root.root,
-                adapters,
-                service_cls=ReviewApplyService,
+                rt.store, rt.policy, rt.root.root, adapters, service_cls=ReviewApplyService,
             )
             restore_handler = DaemonRestoreHandler(
                 session=session, adapters=adapters, clock=resolved_clock, executor=executor,
@@ -383,8 +380,7 @@ def _open_owner_session(
                 build_operator_service(
                     rt.policy,
                     os_=adapters, review_apply=review_apply,
-                    restore_handler=restore_handler,
-                    doctor_handler=doctor_runner,
+                    restore_handler=restore_handler, doctor_handler=doctor_runner,
                     skill_activation=build_default_skill_service(rt=rt, clock=resolved_clock),
                     skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
                     lessons=wiring.build_lesson_decisions(rt=rt, clock=resolved_clock),
@@ -400,6 +396,7 @@ def _open_owner_session(
                     ),
                 )
             )
+            log_outdated_bootstraps(review_apply)
         return session
     except BaseException:
         if doctor_runner is not None:
