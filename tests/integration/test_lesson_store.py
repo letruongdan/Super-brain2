@@ -523,7 +523,10 @@ def test_quarantine_outlives_a_restore_to_before_the_lesson(trusted_tmp: Path) -
         assert rig.rows("SELECT COUNT(*) FROM lessons") == [(0,)] and _lesson_blobs(rig) == 0
 
 
-def test_an_older_binary_refuses_the_store_before_writing(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize(("store_version", "policy_version"), [(14, 11), (16, 13)])
+def test_an_older_binary_refuses_the_store_before_writing(
+    trusted_tmp: Path, store_version: int, policy_version: int
+) -> None:
     with _rig(trusted_tmp / "old") as rig:
         rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
         rig.rt.close()
@@ -532,7 +535,8 @@ def test_an_older_binary_refuses_the_store_before_writing(trusted_tmp: Path) -> 
         with pytest.raises(BrainError) as refused:
             admit_existing_pair(
                 rig.data, rig.store_id, rig.os, purpose="serve",
-                store_migrations=KERNEL_STORE_MIGRATIONS[:14], policy_migrations=KERNEL_POLICY_MIGRATIONS[:11],
+                store_migrations=KERNEL_STORE_MIGRATIONS[:store_version],
+                policy_migrations=KERNEL_POLICY_MIGRATIONS[:policy_version],
             )
         assert refused.value.code is ErrorCode.UNSUPPORTED_VERSION
         assert db.read_bytes() == before

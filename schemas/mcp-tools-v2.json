@@ -41,7 +41,7 @@
       "x-implemented-in": "sp2-4 (handoff) / sp3 (skills) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "submit_episode": {
-      "description": "Record what was done in a task, a lesson worth keeping, or a handoff. Example: {\"schema_version\":\"2.0\",\"task_id\":\"<from prepare_task>\",\"session_id\":\"<any id for this session>\",\"evidence\":[{\"kind\":\"test_run\",\"data\":{\"command\":\"<what ran>\",\"result\":\"<what it showed>\"}}],\"candidate_lesson\":{\"title\":\"<one line>\",\"content\":\"<symptom, cause, fix>\",\"kind\":\"bugfix\"},\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. evidence may be [], the lesson may be left out. To hand over, add \"handoff\":{\"working_goal\":\"<goal>\",\"decisions\":[{\"id\":\"d1\",\"decision\":\"<what>\",\"reason\":\"<why>\"}],\"next_action\":{\"summary\":\"<next>\"},\"task_state\":\"open\"},\"base_revision\":0,\"fence\":{\"restore_epoch\":0,\"writer_generation\":0}, with the numbers from handoff_live. Later handoffs add only new decisions, rejected options and constraints; saved ones are kept.",
+      "description": "Record what was done, a lesson, a skill or a handoff. Call it before you finish, also when the task failed. Example: {\"schema_version\":\"2.0\",\"task_id\":\"<from prepare_task>\",\"session_id\":\"<any id for this session>\",\"evidence\":[{\"kind\":\"test_run\",\"data\":{\"result\":\"<what ran and what it showed>\"}}],\"candidate_lesson\":{\"title\":\"<one line>\",\"content\":\"<what worked or failed, and why>\",\"kind\":\"bugfix\"},\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. evidence may be [], the lesson may be left out. To hand over, add \"handoff\":{\"working_goal\":\"<goal>\",\"decisions\":[{\"id\":\"d1\",\"decision\":\"<what>\",\"reason\":\"<why>\"}],\"next_action\":{\"summary\":\"<next>\"},\"task_state\":\"open\"},\"base_revision\":0,\"fence\":{\"restore_epoch\":0,\"writer_generation\":0}, with the numbers from handoff_live. Later handoffs add only what is new.",
       "client_input_ref": "#/$defs/SubmitEpisodeClientArgs",
       "daemon_input_ref": "#/$defs/SubmitEpisodeDaemonArgs",
       "result_ref": "#/$defs/SubmitEpisodeResult",
@@ -52,7 +52,7 @@
       "x-implemented-in": "sp2-4 (handoff) / sp3 (skills+lessons)"
     },
     "record_outcome": {
-      "description": "Say how a task ended after using what prepare_task gave. outcome is success, failure or unknown. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"delivery_id\":\"<from prepare_task>\",\"outcome\":\"success\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Name the lessons and skills you used in applied_refs.",
+      "description": "Say how a task ended: every task, also a failed one. outcome is success, failure or unknown. Before this call, use submit_episode for what you met that may come up again: a fix, or a way that failed and why, as candidate_lesson; several steps that worked together as \"skill_draft\":{\"title\":\"<name>\",\"when_to_use\":\"<when>\",\"procedure\":\"<steps>\",\"pitfalls\":\"<risks>\",\"verification\":\"<check>\"}. Skip it if there is nothing. Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"delivery_id\":\"<from prepare_task>\",\"outcome\":\"success\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. In applied_refs name only what really helped, with the values you were given: {\"kind\":\"lesson\",\"id\":\"<id>\",\"revision_epoch\":0,\"revision\":1,\"digest\":\"<digest>\"}.",
       "client_input_ref": "#/$defs/RecordOutcomeClientArgs",
       "daemon_input_ref": "#/$defs/RecordOutcomeDaemonArgs",
       "result_ref": "#/$defs/RecordOutcomeResult",
@@ -1043,7 +1043,7 @@
         "kind": {
           "type": "string",
           "enum": ["bugfix", "preference", "world", "strategy"],
-          "description": "What the lesson claims. The owner sees it when confirming; it does not verify the lesson."
+          "description": "What the lesson claims: bugfix (a fix that worked), strategy (a way of working that does or does not work, and why), preference (only what the user said should hold from now on), world (another fact). It does not verify the lesson."
         },
         "os_families": {
           "type": "array",

@@ -595,7 +595,8 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
                 "conditions": ["JSON hashing"],
             },
         }, app)["candidate_lesson_id"]
-        assert _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0001"}, app)["lessons"] == []
+        [unsigned_one] = _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0001"}, app)["lessons"]
+        assert unsigned_one["id"] == lesson_id and "not checked by anyone" in unsigned_one["summary"]
 
         confirm = ("lesson", "confirm", lesson_id, "--profile", operator, "--ssh-key")
         stranger, _ = _keypair(folders["cfg"])
@@ -607,7 +608,7 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         assert (refused.returncode, "never the raw text" in refused.stdout) == (1, True)  # shown before it is signed
         _brain("lesson_entry", *confirm, str(key))
         served = _tool(read, "prepare_task", {**work, "idempotency_key": "connect-read-0002"}, app)["lessons"]
-        assert [item["id"] for item in served] == [lesson_id]
+        assert [item["id"] for item in served] == [lesson_id] and "not checked" not in served[0]["summary"]
         _hook(app, "codex", "last-session")
         _age_the_queue(folders["cfg"])
         _brain("review_cli_entry", "rollback", *sign)  # and the owner can still change the configuration

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import datetime
 
 from superbrain.application import handoff_service as _m
 from superbrain.application._lessons_delivery import offer_lessons, prepare_get_lesson
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
-from superbrain.application.lessons import prepare_lesson
+from superbrain.application.lessons import prepare_episode_lessons
 from superbrain.application.lineage import admit_source_snapshot, record_task_lineage, resolve_binding
 from superbrain.application.privacy import filter_policy_for
 from superbrain.application.send_attempts import (
@@ -23,7 +23,6 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import (
     Call,
     CallContext,
-    FilterPolicy,
     ObjectRef,
     Scope,
     StoredResult,
@@ -36,6 +35,7 @@ from superbrain.domain.continuity.handoff_model import HandoffFence, parse_hando
 from superbrain.domain.continuity.merge_rules import apply_handoff_patch
 from superbrain.domain.continuity.rendering import render_handoff_l0
 from superbrain.ports.kernel import KernelTx
+from superbrain.ports.lesson_store import FeedbackSource
 
 
 def _record_episode_acks(
@@ -70,33 +70,6 @@ def _record_episode_acks(
             recorded_acks=recorded_acks,
             now=now,
         )
-
-
-def _prepare_lesson(
-    self: _m.HandoffKernelDomain, args: Mapping[str, JsonValue], ctx: CallContext, *,
-    stored: bool, fpolicy: FilterPolicy, task_id: str, session_ref: str, now: datetime,
-) -> tuple[tuple[bytes, ...], Callable[[KernelTx], tuple[ObjectRef, ...]]]:
-    """Blobs to stage and the extra result refs: none unless a lesson came in and the repo lets it be stored.
-
-    An unusable lesson is left out and the rest of the submission is kept (owner's decision, spec 8.5).
-    """
-    if self._lessons is None or not stored or "candidate_lesson" not in args:
-        return (), lambda _tx: ()
-    try:
-        blobs, apply_lesson = prepare_lesson(
-            self._lessons, self._privacy, args["candidate_lesson"], policy=fpolicy,
-            owner_id=ctx.principal.owner_id, task_id=task_id, session_ref=session_ref, now=now,
-        )
-    except BrainError as exc:
-        if exc.code is not ErrorCode.INVALID_INPUT:
-            raise
-        return (), lambda _tx: ()
-
-    def _refs(tx: KernelTx) -> tuple[ObjectRef, ...]:
-        ref = apply_lesson(tx)
-        return () if ref is None else (ref,)
-
-    return blobs, _refs
 
 
 def _prepare_submit_episode(
@@ -137,6 +110,11 @@ def _prepare_submit_episode(
         else ()
     )
 
+    episode_id = new_id()
+    source = FeedbackSource(
+        task_id=task_id, owner_id=ctx.principal.owner_id, repo_id=hdr.repo_id, harness_id=ctx.principal.harness_id,
+        source_id=episode_id,
+    )
     has_skill_op = any(k in args for k in ("skill_draft", "skill_patch", "skill_pin"))
     if has_skill_op:
         if self._skills is None:
@@ -149,7 +127,6 @@ def _prepare_submit_episode(
             for v in (b.alias, b.repo_id, b.checkout_id)
         )
         chk_paths = tuple(b.checkout_path for b in snap.checkouts.values() if b.repo_id == hdr.repo_id)
-        episode_id = new_id()
         skill_blobs, apply_skill_fn = self._skills.prepare_skill_episode(
             args=args,
             episode_id=episode_id,
@@ -176,8 +153,8 @@ def _prepare_submit_episode(
             raw_session_id=raw_session_id,
             now=now,
         )
-        lesson_blobs, apply_lesson = _prepare_lesson(
-            self, args, ctx, stored=flags.manual_submission, fpolicy=fpolicy, task_id=task_id,
+        lesson_blobs, apply_lessons = prepare_episode_lessons(
+            self._lessons, self._privacy, args, stored=flags.manual_submission, policy=fpolicy, source=source,
             session_ref=session_ref, now=now,
         )
         all_blobs += lesson_blobs
@@ -227,7 +204,7 @@ def _prepare_submit_episode(
                         revision=max(1, mut_res.revision or 1),
                         digest=digest_bytes(episode_id.encode("utf-8")),
                     ),
-                    *apply_lesson(tx),
+                    *apply_lessons(tx),
                 ),
             )
 
@@ -270,7 +247,6 @@ def _prepare_submit_episode(
         agent_bytes = canonical_json(next_state.to_dict())
         next_task_state = next_state.task_state
 
-    episode_id = new_id()
     blobs_list: list[bytes] = [b for _, b in evidence_items]
     if agent_bytes is not None:
         blobs_list.append(agent_bytes)
@@ -282,8 +258,8 @@ def _prepare_submit_episode(
         raw_session_id=raw_session_id,
         now=now,
     )
-    lesson_blobs, apply_lesson = _prepare_lesson(
-        self, args, ctx, stored=flags.manual_submission, fpolicy=fpolicy, task_id=task_id,
+    lesson_blobs, apply_lessons = prepare_episode_lessons(
+        self._lessons, self._privacy, args, stored=flags.manual_submission, policy=fpolicy, source=source,
         session_ref=session_ref, now=now,
     )
 
@@ -329,7 +305,7 @@ def _prepare_submit_episode(
                     revision=max(1, mut_res.revision or 1),
                     digest=digest_bytes(episode_id.encode("utf-8")),
                 ),
-                *apply_lesson(tx),
+                *apply_lessons(tx),
             ),
         )
 

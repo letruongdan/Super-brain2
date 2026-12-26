@@ -1,4 +1,4 @@
-"""Take the lesson an agent submits with an episode into the store, once (spec 8.1, 8.5)."""
+"""Take what an episode says about lessons into the store: a new one, once, and reports about others (spec 8.1, 8.5)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import dataclasses
 from collections.abc import Callable, Mapping
 from datetime import datetime
 
+from superbrain.application._lessons_feedback import lessons_called_wrong, record_wrong
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
@@ -13,7 +14,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import FilterPolicy, ObjectRef
 from superbrain.domain.lessons.lifecycle import absorb_duplicate, propose
 from superbrain.ports.kernel import KernelTx
-from superbrain.ports.lesson_store import LessonStorePort
+from superbrain.ports.lesson_store import FeedbackSource, LessonStorePort
 from superbrain.ports.lessons import AgentReport, LessonConditions, LessonKind, LessonRef, OsFamily
 
 LESSON_REF_KIND = "lesson"
@@ -37,8 +38,8 @@ def _texts(raw: Mapping[str, JsonValue], name: str) -> tuple[str, ...]:
 
 
 def _declared(raw: Mapping[str, JsonValue]) -> tuple[LessonKind, LessonConditions]:
-    """What the agent says the lesson is and where it applies. It is only a claim: the owner sees it before
-    confirming, and it verifies nothing."""
+    """What the agent says the lesson is and where it applies. It is only a claim and verifies
+    nothing."""
     try:
         kind = LessonKind(_text(raw["kind"])) if "kind" in raw else _UNDECLARED_KIND
         families = tuple(OsFamily(item) for item in _texts(raw, "os_families"))
@@ -99,4 +100,37 @@ def prepare_lesson(
     return (() if store.needs_no_blob(proposed) else (proposed.body,)), apply
 
 
-__all__ = ["LESSON_REF_KIND", "ApplyLesson", "prepare_lesson"]
+def prepare_episode_lessons(
+    store: LessonStorePort | None, privacy: PrivacyFilter, args: Mapping[str, JsonValue], *,
+    stored: bool, policy: FilterPolicy, source: FeedbackSource, session_ref: str, now: datetime,
+) -> tuple[tuple[bytes, ...], Callable[[KernelTx], tuple[ObjectRef, ...]]]:
+    """Blobs to stage, and what to do in the submission's transaction. It returns the extra result refs. Nothing is
+    done when the repository does not let agents store anything (``stored``).
+
+    An unusable lesson is left out and the rest of the submission is kept (owner's decision, spec 8.5).
+    """
+    if store is None or not stored:
+        return (), lambda _tx: ()
+    lessons, evidence = store, args.get("evidence")
+    wrong = lessons_called_wrong(evidence if isinstance(evidence, list) else ())
+    blobs: tuple[bytes, ...] = ()
+    add: ApplyLesson | None = None
+    if "candidate_lesson" in args:
+        try:
+            blobs, add = prepare_lesson(
+                lessons, privacy, args["candidate_lesson"], policy=policy, owner_id=source.owner_id,
+                task_id=source.task_id, session_ref=session_ref, now=now,
+            )
+        except BrainError as exc:
+            if exc.code is not ErrorCode.INVALID_INPUT:
+                raise
+
+    def apply(tx: KernelTx) -> tuple[ObjectRef, ...]:
+        record_wrong(lessons, tx, wrong, source, now=now)
+        ref = None if add is None else add(tx)
+        return () if ref is None else (ref,)
+
+    return blobs, apply
+
+
+__all__ = ["LESSON_REF_KIND", "ApplyLesson", "prepare_episode_lessons", "prepare_lesson"]

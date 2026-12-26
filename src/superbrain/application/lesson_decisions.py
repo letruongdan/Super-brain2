@@ -41,6 +41,7 @@ from superbrain.domain.lessons.lifecycle import (
     verify,
 )
 from superbrain.domain.lessons.observed_fixes import ObservedFix, find_observed_fixes
+from superbrain.domain.lessons.serving import ServingRule
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import LessonDecisionStorePort, LessonPolicyPort, LessonRevocation, OwnedLessons
 from superbrain.ports.lessons import (
@@ -165,6 +166,7 @@ class LessonDecisions:
             raise invalid_lesson() from err
         with self._store.transaction() as tx:
             owned = self._store.tx_owned(tx, owner_id)
+            serving = self._serving(tx, owner_id)
         lessons = owned.readable
         found = [item for item in reversed(lessons) if wanted is None or item.state is wanted]
         rest = found
@@ -172,18 +174,21 @@ class LessonDecisions:
             behind = lessons[: lessons.index(_find(owned, after))]
             rest = [item for item in reversed(behind) if wanted is None or item.state is wanted]
         return {
-            "total": len(found), "lessons": [_summary(item) for item in rest[:MAX_LISTED_LESSONS]], **_damaged(owned)
+            "total": len(found),
+            "lessons": [{**_summary(item), "serving": serving(item)} for item in rest[:MAX_LISTED_LESSONS]],
+            **_damaged(owned),
         }
 
     def show_lesson(self, owner_id: str, lesson_id: str) -> dict[str, JsonValue]:
         with self._store.transaction() as tx:
             owned = self._store.tx_owned(tx, owner_id)
+            serving = self._serving(tx, owner_id)
         lesson = _find(owned, lesson_id)
         waits_for: tuple[LessonRef, ...] = ()
         if lesson.state is _S.PENDING_CONFLICT_CHECK:
             waits_for = review(lesson, owned.readable, self._revoked(lesson)).waiting_on
         return {
-            "lesson": _full(lesson), "observed_fixes": self._observed_fixes(lesson),
+            "lesson": _full(lesson), "serving": serving(lesson), "observed_fixes": self._observed_fixes(lesson),
             **_related(lesson, waits_for, owned.readable), **_damaged(owned),
         }
 
@@ -244,6 +249,25 @@ class LessonDecisions:
             plan = plan_for(receipt.approval_id)
             self._store.tx_apply(tx, plan.before, plan.change, now=self._clock.now())
         return _view(proposal_id, plan, lessons)
+
+    def _serving(self, tx: object, owner_id: str) -> Callable[[Lesson], dict[str, JsonValue]]:
+        """Whether agents receive a lesson now where it applies, and what they said about it."""
+        blocked = self._store.serving_blocked()
+        facts = self._store.tx_serving_facts(tx, owner_id)
+        given, rule = self._store.tx_handout_counts(tx, owner_id), ServingRule(facts)
+
+        def told(lesson: Lesson) -> dict[str, JsonValue]:
+            reason = "revocation_history_unknown" if blocked else rule.refusal(lesson, written_here=True)
+            tally = facts.tallies.get(lesson.lesson_id)
+            return {
+                "served": not reason,
+                "reason": reason or None,
+                "handed_out_in_tasks": given.get(lesson.lesson_id, 0),
+                "said_useful_in_tasks": 0 if tally is None else tally.useful,
+                "said_wrong_in_tasks": 0 if tally is None else tally.wrong,
+            }
+
+        return told
 
     # --- internals ---------------------------------------------------------------------------------------------------
 

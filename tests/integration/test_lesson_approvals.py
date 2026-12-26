@@ -47,7 +47,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.visible_text import visible_text
 from superbrain.ports.doctor import MAX_LIST_FINDINGS_PER_GROUP, DoctorScanLimits
-from superbrain.ports.lesson_store import OwnedLessons
+from superbrain.ports.lesson_store import OwnedLessons, ServingFacts
 from superbrain.ports.lessons import (
     Lesson,
     LessonConditions,
@@ -339,6 +339,15 @@ def test_the_largest_lessons_still_fit_in_one_answer() -> None:
 
         def tx_owned(self, _tx: object, _owner_id: str) -> OwnedLessons:
             return OwnedLessons((*basis, last), tuple(str(uuid.uuid4()) for _ in range(1000)))
+
+        def serving_blocked(self) -> bool:
+            return False
+
+        def tx_serving_facts(self, _tx: object, _owner_id: str) -> ServingFacts:
+            return ServingFacts({}, frozenset())
+
+        def tx_handout_counts(self, _tx: object, _owner_id: str) -> dict[str, int]:
+            return {}
 
     class Policy:
         def revoked_with_text(self, _owner_id: str, _text_key: str) -> tuple[LessonRef, ...]:
