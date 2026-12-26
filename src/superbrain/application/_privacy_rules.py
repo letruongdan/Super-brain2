@@ -13,8 +13,8 @@ from functools import lru_cache
 from superbrain.application._privacy_globs import _Glob as _Glob
 from superbrain.application._privacy_globs import _glob_units as _glob_units
 from superbrain.application._privacy_globs import _unit_regex as _unit_regex
-from superbrain.core._filter_policy import blocked_path_components
 from superbrain.core._kernel_base import OPAQUE_ID_RE, SHA256_DIGEST_RE
+from superbrain.core._kernel_workspace import blocked_path_components
 
 REDACTED = "[redacted]"
 REJECTED_MESSAGE = "privacy filter rejected payload"

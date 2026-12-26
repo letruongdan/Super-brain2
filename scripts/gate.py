@@ -305,7 +305,7 @@ def parse_collected(text: str) -> list[str]:
     return ids
 
 
-# Tests asserting wall-clock product deadlines (hook 2 s cap, request budgets, short doctor periods). Parallel
+# Tests asserting wall-clock product deadlines (hook hard cap, request budgets, short doctor periods). Parallel
 # shards deselect them and one serial pytest runs them after the shards, inside the same test-job deadline, so a
 # loaded machine cannot fail them by contention. Deadlines and assertions in the tests stay unchanged.
 SERIAL_NODE_PREFIXES: tuple[str, ...] = (
@@ -481,7 +481,6 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_model_request_capture.py": 6100,  # 1.35 x 4 500 ms, from 3.1 s for 42 cases on Windows
     "tests/integration/test_claude_usage_capture.py": 44550,  # 1.35 x 33 000 ms, from 31.0 s for 152 cases on Windows
     "tests/integration/test_claude_cost_report.py": 47250,  # 1.35 x 35 000 ms, from 29.2 s for 68 cases on Windows
-    "tests/integration/test_hook_load_cost.py": 4050,  # 1.35 x 3 000 ms, an estimate until measured on Windows
     "tests/integration/test_cost_report.py": 20250,  # 1.35 x 15 000 ms, from 11.1 s for 29 cases on Windows
     "tests/integration/test_session_report.py": 43200,  # 1.35 x 32 000 ms, from 25.3 s for 42 cases on Windows
     "tests/domain/test_session_signals.py": 2160,  # 1.35 x 1 600 ms, an estimate

@@ -22,7 +22,7 @@ from superbrain.adapters.harness._common import (
     strip_forbidden_client_keys,
     verify_checkout_containment,
 )
-from superbrain.core._filter_policy import FilterPolicy
+from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import declared_session_id, hook_producer_stream, hook_session_ref, hook_stream_name

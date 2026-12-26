@@ -14,7 +14,7 @@ from superbrain.adapters.harness._common import (
     read_safe_text_file,
     strip_forbidden_client_keys,
 )
-from superbrain.adapters.harness_config.authority_rules import (
+from superbrain.adapters.harness_config.bootstrap_templates import (
     AUTHORITY_ASK_COMMANDS,
     CODEX_LAYER2_RULES_FILENAME,
     codex_layer2_rules_text,

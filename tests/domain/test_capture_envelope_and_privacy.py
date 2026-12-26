@@ -373,7 +373,8 @@ def test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_import
     )
     cold_ns = time.monotonic_ns() - t0_ns
     assert res.returncode == 0, res.stderr.decode(errors="replace")
-    assert cold_ns < 2_000_000_000, f"cold hook subprocess took over 2 s: {cold_ns} ns"
+    # a speed check of one cold hook on its own, not the hard cap
+    assert cold_ns < 2_000_000_000, f"one cold hook took over 2 s: {cold_ns} ns"
 
     from superbrain.adapters.os import os_adapters
     from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK

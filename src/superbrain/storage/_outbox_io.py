@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import stat
 import threading
 import uuid
@@ -236,8 +237,6 @@ def atomic_create_dir(
             raise raise_storage_error(err, f"cannot create directory {target}") from err
         finally:
             if stage.exists() and staging_cleanup_allowed(check_deadline):
-                import shutil  # only here: it costs a capture hook several milliseconds
-
                 shutil.rmtree(stage, ignore_errors=True)
     if is_link_path(target):
         raise BrainError(ErrorCode.UNSAFE_PATH, "directory must not be a link")

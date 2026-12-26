@@ -1,6 +1,6 @@
 """Thread-safe, strictly increasing UUIDv7 generation."""
 
-import os
+import secrets
 import threading
 import time
 import uuid
@@ -35,13 +35,7 @@ class IdGenerator:
         return str(uuid.UUID(int=value))
 
 
-def _random_bits(count: int) -> int:
-    # what ``secrets.randbits`` does; importing ``secrets`` loads five more modules in every capture hook
-    size = (count + 7) // 8
-    return int.from_bytes(os.urandom(size)) >> (size * 8 - count)
-
-
-_default = IdGenerator(lambda: time.time_ns() // 1_000_000, _random_bits)
+_default = IdGenerator(lambda: time.time_ns() // 1_000_000, secrets.randbits)
 
 
 def new_id() -> str:

@@ -1,37 +1,40 @@
 # F152: hook mất thông báo khi máy quá tải, ghi chú tự kiểm
 
-- **Phạm vi:** thời gian của một hook thu phiên. Không đổi dữ liệu, thứ tự ghi, khóa hàng chờ hay cấu hình hook.
-- **Khu vực:** `capture delivery / lens 5, 7`: đã qua mốc dừng (tổng khu vực: 5). Vì vậy lần này không thêm cơ chế, dấu, trạng thái hay lần thử lại nào: chỉ bớt việc mỗi hook phải làm, và đổi một con số.
+- **Thay đổi:** một con số. Trần cứng của hook thu phiên từ 2 lên 6 giây. Không đổi cách ghi, khóa, thứ tự, dữ liệu hay cấu hình đã ký.
+- **Khu vực:** `capture delivery / lens 5, 7`: đã qua mốc dừng (tổng khu vực: 6, tính cả bản thử bị Codex từ chối). Vì vậy bản này bỏ hết phần thêm vào và chọn cách ít nhất.
 - **Đối thủ:** không có. Đây là lỗi khi máy bận.
 
 ## Nguyên nhân
 
-Đo trên Windows (12 luồng, Defender bật), hook thật chạy cùng lúc. Một hook mất khoảng 440 ms, trong đó 282 ms là nạp module; khóa và ổ đĩa khoảng 35 ms. Khi 12 hook chạy cùng lúc, riêng nạp module mất 836 ms, nên phần làm việc chạm trần 2 giây. Hook nạp cả phần duyệt, phần credential, bộ lập kế hoạch `bootstrap`, các định dạng nén và bộ in trợ giúp của `argparse`, mà không dùng tới.
+Đo trên Windows (12 luồng, Defender bật) với hook thật. Một hook chạy riêng mất khoảng 440 ms, trong đó 282 ms là nạp module, còn khóa và ổ đĩa khoảng 35 ms. Khi 12 hook chạy cùng lúc, riêng nạp module mất 836 ms, nên nhiều hook chạm trần 2 giây trước khi ghi được gì.
 
-## Cách sửa
+## Hai cách đã đo
 
-1. **Chỉ nạp phần cần dùng.** `FilterPolicy` và `SafePayload` sang `core/_filter_policy.py`; `RecipientProfile` sang `ports/recipient.py`; danh sách lệnh chỉ người dùng được chạy sang `harness_config/authority_rules.py`. Tên cũ vẫn dùng được ở chỗ cũ. `tempfile`, `shutil` chỉ nạp ở hàm dùng chúng. Hook tự đọc các cặp `--tên giá-trị` mà `bootstrap` ghi; mọi dạng khác vẫn đi qua `argparse`. Mã ngẫu nhiên lấy thẳng từ `os.urandom`, đúng như `secrets.randbits` làm.
-2. **Trần cứng từ 2 lên 6 giây.** Hook xong lúc nào thì thoát lúc đó, nên lúc bình thường không chậm đi. Cấu hình đã ký cho công cụ chờ 10 giây, nên không cần ký lại.
+Lệnh đúng dạng `bootstrap` ghi, có `--profile`, trần 6 giây, chạy xen kẽ, 3 lượt mỗi mức:
 
-## Đo trên máy thật
+| Hook cùng lúc | Chỉ đổi trần: giữ được, chậm nhất | Đổi trần và bớt module: giữ được, chậm nhất |
+|---|---|---|
+| 1 | 3/3, 0,5 giây | 3/3, 0,4 giây |
+| 12 | 36/36, 1,9 giây | 36/36, 2,1 giây |
+| 16 | 48/48, 3,2 giây | 48/48, 2,7 giây |
+| 24 | 72/72, 4,8 giây | 72/72, 3,8 giây |
+| 32 | 85/96, 6,0 giây | 96/96, 4,9 giây (lần đo khác 63/64) |
 
-| Hook cùng lúc | Trước (2 giây) | Bớt module (2 giây) | Bớt module (6 giây) |
-|---|---|---|---|
-| 12 | giữ 20/48 | 48/48 | 12/12 |
-| 16 | 1/64 | 26/64 | 48/48 |
-| 24 | 0/96 | 2/96 | 72/72 |
-| 32 | chưa đo | 0/96 | 96/96, hook chậm nhất 4,3 giây |
+Với trần 2 giây của main, cùng ngày, lệnh không có `--profile`: 12 hook giữ 20/48, 16 hook giữ 1/64, 24 hook giữ 0/96.
 
-Một hook chạy riêng: 471 xuống 395 ms trên Windows, 141 xuống 91 ms trên Linux. Trần 4 giây giữ đủ ở 24 hook nhưng mất 30/96 ở 32.
+Bản bớt module (`af42bba1`) bị Codex từ chối: nó thêm một bộ đọc tham số thứ hai, bài test của nó không dùng đúng lệnh đã cài, và việc nạp muộn chen vào giữa lúc kiểm hạn và lúc xóa. Nó nhanh hơn 6 tới 18%, không đáng với số mã thêm vào. Bản này bỏ nó.
 
 ## Bất biến và những nơi đã kiểm
 
-| Bất biến | Nơi đã kiểm |
+**Bất biến:** một thông báo mà công cụ đã gửi thì được ghi, hoặc để lại dấu, miễn là hook còn trong thời gian công cụ cho phép.
+
+| Nơi dựa vào trần | Kết quả |
 |---|---|
-| Hook chỉ trả giá cho phần nó dùng | Chạy thật cả đường của Claude Code và Codex rồi đọc danh sách module; mọi module nặng trong `-X importtime`. Còn lại là thư viện chuẩn, bộ lọc riêng tư và hàng chờ, đều được dùng |
-| Tách module không đổi hành vi | Tên cũ xuất lại từ chỗ cũ; mypy hai nền tảng; luật tầng; toàn bộ test |
-| Dòng lệnh của hook được hiểu như trước | 11 dạng cho cùng kết quả với `argparse`, 7 dạng sai vẫn bị từ chối với mã 2 |
-| Trần nằm ở một hằng số | Phần làm việc, watchdog, phần dự trữ và mốc sớm nhất đều tính từ hằng số; 10 giây của cấu hình lớn hơn trần; các test đọc hằng số thay vì số 2 |
+| Hạn làm việc, phần dự trữ cho CaptureGap, watchdog, mốc sớm nhất của giờ khởi động | Đều tính từ một hằng số: 5,55; 5,85; 5,98 và 6 giây |
+| Thời gian công cụ chờ hook (cấu hình đã ký) | 10 giây, lớn hơn trần, nên không cần ký lại |
+| Hook in câu trả lời trước khi ghi, đọc transcript của `Stop` (tối đa 500 ms) | Dùng hạn chung, không đổi |
+| Test ép hết giờ bằng số 2 giây | Bốn file lấy số từ hằng số; ba bài đã đỏ, một bài (`test_outbox_r10_ack_durability`) vẫn xanh nhưng không còn kiểm việc hết giờ |
+| Tài liệu và chú thích | Đặc tả 7.1, bảng `sp2-host-capture-matrix`, thiết kế đo token, C13, F45, F50, chú thích trong mã và `gate.py` |
 
 ## 11 lens
 
@@ -39,18 +42,17 @@ Một hook chạy riêng: 471 xuống 395 ms trên Windows, 141 xuống 91 ms tr
 |---|---|
 | 1. Crash giữa hai bước | not applicable: không đổi bước ghi nào |
 | 2. Restore | not applicable: không đổi trạng thái lưu |
-| 3. Binary và dữ liệu cũ | holds: định dạng hàng chờ, tham số hook và cấu hình đã ký không đổi |
-| 4. Mọi đường | holds: đường của hai công cụ, đường ghi khoảng trống, đường log. Đường ít gặp (lượt gọi model có bằng chứng, đổi đoạn phiên) nạp phần nặng khi cần |
-| 5. Đồng thời | fixed here: ít thời gian chờ nhau hơn. Khóa hàng chờ không đổi |
-| 6. Quyền và danh tính | holds: danh sách lệnh chỉ người dùng được chạy chỉ đổi chỗ, vẫn một nguồn cho `bootstrap`, phần kiểm cấu hình và probe |
-| 7. Giới hạn | fixed here: trần 6 giây. Vượt trần thì như trước, xem Giới hạn |
-| 8. Gì đã ra ngoài | holds: bộ lọc và log không đổi |
-| 9. Bên ngoài daemon | holds: công cụ chờ tối đa 10 giây theo cấu hình, lớn hơn trần |
-| 10. Bằng chứng | holds: test chạy lệnh hook thật, đòi sự kiện đã nằm trong hàng chờ rồi mới xét danh sách module |
-| 11. Tài liệu tự khớp | fixed here: đặc tả 7.1, chú thích trong mã, F152, F178 |
+| 3. Binary và dữ liệu cũ | holds: định dạng, tham số và cấu hình không đổi |
+| 4. Mọi đường | holds: mọi đường của hook dùng cùng hằng số |
+| 5. Đồng thời | fixed here: nhiều hook cùng lúc có đủ thời gian để lần lượt lấy khóa |
+| 6. Quyền | not applicable |
+| 7. Giới hạn | fixed here: trần 6 giây; vượt trần thì như trước (F178) |
+| 8. Gì đã ra ngoài | not applicable: bộ lọc và log không đổi |
+| 9. Bên ngoài daemon | holds: công cụ chờ tối đa 10 giây. Nơi hệ điều hành không cho biết giờ khởi động, trần tính từ dòng Python đầu tiên, nên phần dư cho việc khởi động còn 4 giây thay vì 8 |
+| 10. Bằng chứng | holds: đo bằng đúng lệnh đã cài; test đọc hằng số |
+| 11. Tài liệu tự khớp | fixed here |
 
 ## Giới hạn
 
-- Vượt trần 6 giây thì vẫn mất thông báo, phần lớn không để lại CaptureGap, vì lúc đó việc ghi khoảng trống cũng không kịp (F178).
+- Khoảng 32 hook cùng lúc thì vẫn có thể mất, thường không để lại dấu (F178).
 - Hook bị kẹt thật, ví dụ ổ đĩa treo, thì công cụ chờ tới 6 giây thay vì 2, kể cả trước khi chạy tool.
-- Chưa đo trên Windows với hàng chờ có sẵn nhiều sự kiện sau khi sửa. Trước khi sửa, 1.000 sự kiện có sẵn thêm khoảng 30 ms mỗi hook lúc giữ khóa.

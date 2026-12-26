@@ -374,7 +374,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # test_lesson_delivery.py (added 2026-12-24),
 # test_eval_selection.py, test_skill_catalog.py, both files named test_usage_report.py, test_session_signals.py,
 # test_session_report.py, test_model_request_capture.py and test_cost_report.py (added 2026-12-25),
-# test_claude_usage_capture.py, test_claude_cost_report.py and test_hook_load_cost.py (added 2026-12-26),
+# test_claude_usage_capture.py and test_claude_cost_report.py (added 2026-12-26),
 # test_session_linking.py, test_connect_harness.py, test_capture_drain.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day, and tests/mcp/test_call_hints.py.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -545,7 +545,6 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_rollback_edges.py": (35000, 13, 0, 0),
     "tests/integration/test_capture_drain.py": (8000, 18, 0, 0),
     "tests/integration/test_claude_cost_report.py": (35000, 68, 0, 0),
-    "tests/integration/test_hook_load_cost.py": (3000, 20, 0, 0),
     "tests/integration/test_claude_usage_capture.py": (33000, 153, 0, 0),
     "tests/integration/test_cost_report.py": (15000, 32, 0, 0),
     "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),

@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from superbrain.core._filter_policy import FilterPolicy, SafePayload
 from superbrain.core._json_parse import MAX_WIRE_BODY_BYTES
 from superbrain.core._kernel_base import (
     is_strict_int,
@@ -19,6 +18,7 @@ from superbrain.core._kernel_base import (
     require_positive_int,
     require_sha256_digest,
 )
+from superbrain.core._kernel_workspace import FilterPolicy, SafePayload
 from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
@@ -34,7 +34,7 @@ MAX_CAPTURE_ENTRY_BYTES = MAX_WIRE_BODY_BYTES - CAPTURE_WIRE_OVERHEAD_RESERVE_BY
 HOOK_TARGET_BUDGET_NS = 100_000_000
 """Warm hook target latency budget (100 ms)."""
 HOOK_HARD_CAP_NS = 6_000_000_000
-"""Hard wall/monotonic cap for a single hook execution (6 s; 32 hooks at once took up to 4.3 s on Windows)."""
+"""Hard wall/monotonic cap for a single hook execution (6 s; 24 hooks at once took up to 4.8 s on Windows)."""
 MAX_CAPTURE_BATCH_EVENTS = 1024
 """Maximum entries allowed in a single capture ingest batch."""
 OUTBOX_RECORD_EVENT = "event"
