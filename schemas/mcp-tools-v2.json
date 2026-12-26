@@ -8,7 +8,7 @@
   "x-resolution": "single-checkout-owner-profile-v1",
   "x-tools": {
     "prepare_task": {
-      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, the task_id and workspace_id that other calls need, and the delivery_id for record_outcome. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences, then the same in English if it was not in English>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills.",
+      "description": "Call this first in every task, before you plan, answer or edit. It returns lessons and skills learned earlier that apply, open handoffs, the task_id and workspace_id that other calls need, and the delivery_id for record_outcome. Example: {\"schema_version\":\"2.0\",\"description\":\"<the task in one or two sentences, then the same in English if it was not in English>\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. Reuse a key only to repeat the same call. The workspace is filled in for you. A question or a read-only look is a task too. Send \"mode\":\"discover\" in place of description and idempotency_key only to list unfinished work: it never returns lessons or skills. To go on with unfinished work, send task_id too, as in its continue_call: what you record then belongs to that work.",
       "client_input_ref": "#/$defs/PrepareTaskClientArgs",
       "daemon_input_ref": "#/$defs/PrepareTaskDaemonArgs",
       "result_ref": "#/$defs/PrepareTaskResult",
@@ -30,7 +30,7 @@
       "x-implemented-in": "sp3 (skills) / sp4 (full)"
     },
     "get_artifact": {
-      "description": "Read a lesson, skill or handoff named by prepare_task or search_knowledge. level is L0 (summary), L1 (main text) or L2 (all). Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"kind\":\"lesson\",\"artifact_id\":\"<its id>\",\"revision\":1,\"level\":\"L1\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. For a skill send kind \"skill\" and skill_ref, as it was given to you, in place of artifact_id and revision. For a handoff send kind \"handoff\" and the task_id listed beside it, not that of your own task.",
+      "description": "Read a lesson, skill or handoff named by prepare_task or search_knowledge. level is L0 (summary), L1 (main text) or L2 (all). Example: {\"schema_version\":\"2.0\",\"workspace_id\":\"<from prepare_task>\",\"task_id\":\"<from prepare_task>\",\"kind\":\"lesson\",\"artifact_id\":\"<its id>\",\"revision\":1,\"level\":\"L1\",\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. For a skill send kind \"skill\" and skill_ref, as given beside it, in place of artifact_id and revision. For a handoff send kind \"handoff\", its revision_epoch and the task_id listed beside it, not that of your own task.",
       "client_input_ref": "#/$defs/GetArtifactClientArgs",
       "daemon_input_ref": "#/$defs/GetArtifactDaemonArgs",
       "result_ref": "#/$defs/GetArtifactResult",
@@ -41,7 +41,7 @@
       "x-implemented-in": "sp2-4 (handoff) / sp3 (skills) / sp4/sp5 (full) (fixture-in-i2)"
     },
     "submit_episode": {
-      "description": "Record what was done, a lesson, a skill or a handoff. Call it before you finish, also when the task failed. Example: {\"schema_version\":\"2.0\",\"task_id\":\"<from prepare_task>\",\"session_id\":\"<any id for this session>\",\"evidence\":[{\"kind\":\"test_run\",\"data\":{\"result\":\"<what ran and what it showed>\"}}],\"candidate_lesson\":{\"title\":\"<one line>\",\"content\":\"<what worked or failed, and why>\",\"kind\":\"bugfix\"},\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. evidence may be [], the lesson may be left out. To hand over, add \"handoff\":{\"working_goal\":\"<goal>\",\"decisions\":[{\"id\":\"d1\",\"decision\":\"<what>\",\"reason\":\"<why>\"}],\"next_action\":{\"summary\":\"<next>\"},\"task_state\":\"open\"},\"base_revision\":0,\"fence\":{\"restore_epoch\":0,\"writer_generation\":0}, with the numbers from handoff_live. Later handoffs add only what is new.",
+      "description": "Record what was done, a lesson, a skill or a handoff. Call it before you finish, also when the task failed. Example: {\"schema_version\":\"2.0\",\"task_id\":\"<from prepare_task>\",\"session_id\":\"<any id for this session>\",\"evidence\":[{\"kind\":\"test_run\",\"data\":{\"result\":\"<what ran and what it showed>\"}}],\"candidate_lesson\":{\"title\":\"<one line>\",\"content\":\"<what worked or failed, and why>\",\"kind\":\"bugfix\"},\"idempotency_key\":\"<new random text, 16 to 128 of A-Z a-z 0-9 _ ->\"}. evidence may be [], the lesson may be left out. To hand over, add \"handoff\":{\"working_goal\":\"<goal>\",\"decisions\":[{\"id\":\"d1\",\"decision\":\"<what>\",\"reason\":\"<why>\"}],\"next_action\":{\"summary\":\"<next>\"},\"task_state\":\"open\"} and every field of continue_with from the last reply. Later handoffs add only news. After revision_conflict get new ones from prepare_task with that task_id.",
       "client_input_ref": "#/$defs/SubmitEpisodeClientArgs",
       "daemon_input_ref": "#/$defs/SubmitEpisodeDaemonArgs",
       "result_ref": "#/$defs/SubmitEpisodeResult",
@@ -890,6 +890,7 @@
         "summary"
       ],
       "properties": {
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
         "kind": {
           "type": "string",
           "const": "skill"
@@ -936,6 +937,63 @@
         {"$ref": "#/$defs/RedactedItem"}
       ]
     },
+    "ContinueCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "task_id", "description", "idempotency_key"],
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/SchemaVersion"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "description": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "idempotency_key": {"$ref": "#/$defs/NonEmptyBoundedText"}
+      }
+    },
+    "ContinueWith": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_id", "base_revision", "fence"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "base_revision": {"$ref": "#/$defs/NonNegativeInt"},
+        "fence": {"$ref": "#/$defs/HandoffFence"},
+        "takeover": {"$ref": "#/$defs/HandoffTakeoverInput"}
+      }
+    },
+    "HandoffReadCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "workspace_id", "task_id", "kind", "artifact_id", "revision_epoch", "revision", "level", "idempotency_key"],
+      "properties": {
+        "schema_version": {"$ref": "#/$defs/SchemaVersion"},
+        "workspace_id": {"$ref": "#/$defs/OpaqueId"},
+        "task_id": {"$ref": "#/$defs/OpaqueId"},
+        "kind": {"type": "string", "const": "handoff"},
+        "artifact_id": {"$ref": "#/$defs/OpaqueId"},
+        "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
+        "revision": {"$ref": "#/$defs/PositiveInt"},
+        "level": {"type": "string", "const": "L1"},
+        "idempotency_key": {"$ref": "#/$defs/NonEmptyBoundedText"}
+      }
+    },
+    "ResumedHandoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "resources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {"$ref": "#/$defs/ArtifactResource"}
+        },
+        "read_call": {"$ref": "#/$defs/HandoffReadCall"}
+      }
+    },
+    "AskUserFirst": {
+      "type": "string",
+      "const": "The session that holds this handoff was active in the last minutes. Unless that is you, ask the user before you go on. If they agree, put \"acknowledge_active\":true in continue_with.takeover."
+    },
     "DiscoverHandoffItem": {
       "type": "object",
       "additionalProperties": false,
@@ -951,6 +1009,7 @@
         "revision": {"$ref": "#/$defs/PositiveInt"},
         "digest": {"$ref": "#/$defs/Sha256Digest"},
         "summary": {"$ref": "#/$defs/NonEmptyBoundedText"},
+        "continue_call": {"$ref": "#/$defs/ContinueCall"},
         "status": {
           "type": "string",
           "const": "ok"
@@ -1087,6 +1146,7 @@
       "additionalProperties": false,
       "required": ["artifact_id", "kind", "revision", "digest", "summary"],
       "properties": {
+        "skill_ref": {"$ref": "#/$defs/SkillRef"},
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "kind": {"$ref": "#/$defs/ObjectKind"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
@@ -1466,7 +1526,7 @@
       "properties": {
         "next_step": {
           "type": "string",
-          "const": "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with description and idempotency_key in place of mode: that call returns them. To read a handoff listed here, call get_artifact with the task_id beside it."
+          "const": "No lessons or skills were looked up. To go on with a handoff listed here, send its continue_call to prepare_task: you get its content, and what you record then belongs to that work. For any other work, read-only work too, call prepare_task with description and idempotency_key in place of mode."
         },
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "checkout_id": {"$ref": "#/$defs/OpaqueId"},
@@ -1501,6 +1561,22 @@
         "finishing_gates"
       ],
       "properties": {
+        "next_step": {
+          "type": "string",
+          "enum": [
+            "This reply started new work. If you were asked to go on with work listed in open_handoffs, send its continue_call to prepare_task now, and use the task_id and delivery_id of that reply only. Otherwise leave open_handoffs alone.",
+            "You are going on with unfinished work. Read its handoff (send read_call to get_artifact if that is given), compare it with the code, and tell the user the goal, the next step and the decisions you keep. Then, before you edit a file, send submit_episode with a handoff and every field of continue_with. Edit only after the answer handoff_status=stored and writer_status=holder. End with record_outcome and the delivery_id of this reply."
+          ]
+        },
+        "continue_with": {"$ref": "#/$defs/ContinueWith"},
+        "ask_user_first": {"$ref": "#/$defs/AskUserFirst"},
+        "handoff": {"$ref": "#/$defs/ResumedHandoff"},
+        "open_handoffs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {"$ref": "#/$defs/DiscoverContinuityItem"}
+        },
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "checkout_id": {"$ref": "#/$defs/OpaqueId"},
         "source_snapshot_id": {
@@ -1797,6 +1873,8 @@
       "additionalProperties": false,
       "required": ["artifact_id", "revision", "level", "status", "resources"],
       "properties": {
+        "continue_with": {"$ref": "#/$defs/ContinueWith"},
+        "ask_user_first": {"$ref": "#/$defs/AskUserFirst"},
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},
         "revision": {"$ref": "#/$defs/PositiveInt"},
@@ -2092,6 +2170,14 @@
         "writer_status"
       ],
       "properties": {
+        "next_step": {
+          "type": "string",
+          "enum": [
+            "You no longer hold this handoff. Do not edit. Call prepare_task with this task_id to read the latest one.",
+            "The policy of this repository does not store handoffs. If you are taking over unfinished work, do not edit and ask the user how to go on. Otherwise go on as usual."
+          ]
+        },
+        "continue_with": {"$ref": "#/$defs/ContinueWith"},
         "episode_id": {"$ref": "#/$defs/OpaqueId"},
         "evidence_ids": {
           "type": "array",

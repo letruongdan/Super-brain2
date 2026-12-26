@@ -1,6 +1,6 @@
 # Làm tiếp việc dở bằng một lời gọi (F167, F168)
 
-Trạng thái: bản thiết kế, chờ chủ dự án quyết. Khu vực `tool contract shown to agents` đã tới mốc dừng (vòng 5), nên chỉ được viết lại, không vá từng câu.
+Trạng thái: chủ dự án chọn "Viết lại cả chuỗi" ngày 2026-12-26 20:15 (+07). Khu vực `tool contract shown to agents` đã tới mốc dừng (vòng 5), nên chỉ được viết lại, không vá từng câu.
 
 ## 1. Điều đang xảy ra
 

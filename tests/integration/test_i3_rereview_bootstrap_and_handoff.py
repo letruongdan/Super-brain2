@@ -71,8 +71,7 @@ EXPECTED_MOMENTS = (
     "step_completed", "before_long_running_command", "task_ended",
 )
 REQUIRED_7_4_TOKENS = (
-    "takeover.acknowledge_active=true", "active", "user", "handoff_status", "stored", "writer_status", "holder",
-    "not_holder", "discover", "get_artifact", "handoff_live", "not_stored_policy", "manual_submission", "disabled",
+    "take over", "continue_call", "prepare_task", "next_step", "handoff_status=stored", "writer_status=holder",
     "commit_outcome_unknown", "submit_episode", "idempotency_key", "retry", "edit",
 )
 

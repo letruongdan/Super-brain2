@@ -249,7 +249,7 @@ def test_discover_work_get_artifact_resume_and_c5_receipts_end_to_end(trusted_tm
             bridge, rt, "prepare_task", {**where, "description": "Go on", "idempotency_key": "idem-own-task-b-01"},
             cred=cred_b, scope=scope_a,
         )["task_id"]
-        assert disc_b["next_step"].endswith("call get_artifact with the task_id beside it.")
+        assert item["continue_call"]["task_id"] == item["task_id"] == task_id
         read = {
             "workspace_id": disc_b["workspace_id"], "kind": item["kind"], "artifact_id": item["id"],
             "revision": item["revision"], "level": "L1",

@@ -3,6 +3,17 @@
 from __future__ import annotations
 
 from superbrain.application import handoff_service as _m
+from superbrain.application._handoff_continue import (
+    AFTER_RESUME,
+    HANDOFF_NOT_STORED,
+    LOST_HANDOFF,
+    NEW_WORK_BESIDE_OPEN,
+    l1_resources,
+    next_write,
+    open_handoff_items,
+    resumed_handoff,
+    write_guidance,
+)
 from superbrain.application._lessons_delivery import render_offered
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -15,11 +26,13 @@ from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.continuity.handoff_model import HandoffFence
 from superbrain.domain.continuity.rendering import (
     render_handoff_l0,
-    render_handoff_l1,
     render_handoff_l2,
+    select_discover_items,
 )
 from superbrain.ports.handoff import (
+    DeliveryOutcomeRecord,
     DiscoverEntry,
+    HandoffHeaderState,
 )
 
 
@@ -80,29 +93,9 @@ def _render_artifact(
             }
         ]
     else:
-        l1_resources, _ = render_handoff_l1(
-            task_id=bundle.header.task_id,
-            artifact_id=bundle.header.artifact_id,
-            revision=bundle.header.revision,
-            revision_epoch=bundle.header.revision_epoch,
-            handoff_revision=bundle.header.handoff_revision,
-            writer_generation=bundle.header.fence.writer_generation,
-            holder_harness_id=bundle.holder_harness_id,
-            session_state=bundle.session_state,
-            agent_updated_at=bundle.header.agent_updated_at,
-            observed_through=bundle.header.observed_through,
-            task_goal=bundle.task_goal or "",
-            state=bundle.agent_state,
-            observed_sources=bundle.observed_sources,
-            agent_ref=bundle.header.agent_ref,
-            observed_ref=bundle.header.observed_ref,
-            task_state=bundle.header.task_state,
-            task_state_source=bundle.header.task_state_source,
-            restore_epoch_for_header=bundle.header.fence.restore_epoch,
-            events_since_agent=bundle.events_since_agent,
-        )
+        main_text = l1_resources(bundle)
         if rec.level == "L1":
-            resources = l1_resources
+            resources = main_text
         else:
             hist_headers = bundle.revision_history or (bundle.header,)
             rev_hist: list[dict[str, JsonValue]] = [
@@ -123,7 +116,7 @@ def _render_artifact(
                 for h in hist_headers
             ]
             resources = render_handoff_l2(
-                l1_resources=l1_resources,
+                l1_resources=main_text,
                 full_task_goal=bundle.task_goal or "",
                 state=bundle.agent_state,
                 revision_history=rev_hist,
@@ -137,6 +130,7 @@ def _render_artifact(
         "status": "ok",
         "resources": list(resources),
         "handoff_live": bundle.live.handoff_live.to_dict(),
+        **write_guidance(self._handoffs, bundle.live, now=self._clock.now()),
     }
 
 
@@ -210,10 +204,10 @@ def _render_delivery(
                 if code not in degraded_codes:
                     degraded_codes.append(code)
     lesson_items = [] if self._lessons is None else render_offered(self._lessons, delivery_id)
+    effective_budget = (
+        rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
+    )
     if continuity_items:
-        effective_budget = (
-            rec.context_budget_tokens if rec.context_budget_tokens is not None else _m._DEFAULT_BUDGET_TOKENS
-        )
         skill_bytes = sum(len(canonical_json(item)) for item in skill_items)
         cont_bytes = sum(len(canonical_json(item)) for item in continuity_items)
         if (
@@ -221,6 +215,11 @@ def _render_delivery(
             or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > effective_budget
         ):
             continuity_items = []
+    chain = _work_chain(
+        self, rec, hdr, principal, entries if continuity_items else (), effective_budget,
+        spent_bytes=sum(len(canonical_json(item)) for item in (*skill_items, *lesson_items)),
+        degraded_codes=degraded_codes,
+    )
     review_seam: dict[str, JsonValue] | None = None
     if self._skill_review is not None:
         review_codes, review_seam = self._skill_review.query_prepare_task_seam(
@@ -249,10 +248,50 @@ def _render_delivery(
         "continuity": continuity_items,
         "context": [],
         "finishing_gates": [],
+        **chain,
     }
     if review_seam is not None:
         result["skill_review"] = review_seam
     return result
+
+
+def _work_chain(
+    self: _m.HandoffKernelDomain,
+    rec: DeliveryOutcomeRecord,
+    hdr: HandoffHeaderState,
+    principal: Principal,
+    resumed: tuple[DiscoverEntry, ...],
+    budget_tokens: int,
+    *,
+    spent_bytes: int,
+    degraded_codes: list[JsonValue],
+) -> dict[str, JsonValue]:
+    """What the caller does next: go on with the handoff it named, or choose one of those it did not name."""
+    now = self._clock.now()
+    chain: dict[str, JsonValue] = write_guidance(self._handoffs, hdr, now=now)
+    if resumed:
+        content, _ = resumed_handoff(
+            self._handoffs, self._policy, principal, Scope(rec.repo_id, rec.checkout_id),
+            entry=resumed[0], budget_tokens=budget_tokens, now=now,
+        )
+        if content is not None:
+            chain["handoff"] = content
+            chain["next_step"] = AFTER_RESUME
+    elif _m._OPEN_HANDOFFS_PRESENT_CODE in rec.degraded_codes:
+        found = self._handoffs.list_discover(
+            principal_id=principal.principal_id, owner_id=rec.owner_id, repo_id=rec.repo_id,
+            checkout_id=rec.checkout_id, now=now, render_l0=render_handoff_l0,
+        )
+        items, truncated = select_discover_items(
+            open_handoff_items([entry for entry in found if entry.task_id != rec.task_id]),
+            budget_tokens=max(0, budget_tokens - utf8_byte_v1_tokens(spent_bytes)),
+        )
+        if truncated and _m._CONTINUITY_TRUNCATED_CODE not in degraded_codes:
+            degraded_codes.append(_m._CONTINUITY_TRUNCATED_CODE)
+        if items:
+            chain["open_handoffs"] = list(items)
+            chain["next_step"] = NEW_WORK_BESIDE_OPEN
+    return chain
 
 
 def _render_episode(
@@ -291,11 +330,21 @@ def _render_episode(
     else:
         ep_fence = live_fence
         writer_is_live_holder = False
+    status = ep.handoff_status or "not_stored_policy"
+    after: dict[str, JsonValue]
+    if status == "not_stored_policy":
+        after = {"next_step": HANDOFF_NOT_STORED}
+    elif writer_is_live_holder:
+        live = self._handoffs.resolve_task_scope(ep.task_id, principal_id=principal.principal_id, scope=scope)
+        after = {"continue_with": next_write(live, caller_holds=True)}
+    else:
+        after = {"next_step": LOST_HANDOFF}
     return {
         "episode_id": ep.episode_id,
         "evidence_ids": list(ep.evidence_ids),
         "handoff_revision": ep.committed_handoff_revision,
-        "handoff_status": ep.handoff_status or "not_stored_policy",
+        "handoff_status": status,
         "fence": ep_fence.to_dict(),
         "writer_status": "holder" if writer_is_live_holder else "not_holder",
+        **after,
     }

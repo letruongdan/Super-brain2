@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from superbrain.application import handoff_service as _m
+from superbrain.application._handoff_continue import resumed_handoff
 from superbrain.application._lessons_delivery import offer_lessons, prepare_get_lesson
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
 from superbrain.application.lessons import prepare_episode_lessons
@@ -407,7 +408,11 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
             omit_continuity = True
             continuity_tokens = 0
         else:
-            continuity_tokens = measured_cont
+            _, resumed_tokens = resumed_handoff(
+                self._handoffs, self._policy, ctx.principal, Scope(binding.repo_id, binding.checkout_id),
+                entry=cont_entry, budget_tokens=budget_tokens, now=now,
+            )
+            continuity_tokens = measured_cont + resumed_tokens
     skill_budget_tokens = max(0, budget_tokens - continuity_tokens)
     skill_nom = None
     if self._skills is not None:
