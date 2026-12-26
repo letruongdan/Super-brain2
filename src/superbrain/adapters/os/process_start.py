@@ -1,4 +1,4 @@
-"""When did the OS create this process, on the monotonic clock? Lets the capture hook count its 2 s hard cap from
+"""When did the OS create this process, on the monotonic clock? Lets the capture hook count its 6 s hard cap from
 the host's spawn instead of from the first Python line (interpreter start-up and imports included)."""
 
 from __future__ import annotations
