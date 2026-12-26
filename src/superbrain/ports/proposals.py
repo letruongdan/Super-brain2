@@ -39,6 +39,8 @@ class MergeOutput:
     updated_text: str
     slice_digest: str
     changed: bool
+    kept_approvals: tuple[str, ...] = ()
+    """Tools of the brain that the user lets the host call without asking, kept as they are in the file."""
 
 
 @dataclass(frozen=True)
@@ -87,8 +89,12 @@ class ConfigMergerPort(Protocol):
         managed_format: ManagedFormat,
         slice_id: str,
         expected_slice_digest: str | None,
+        earlier_text: str | None = None,
     ) -> MergeOutput:
-        """Remove Brain's managed slice while preserving out-of-band user edits and comments."""
+        """Remove Brain's managed slice while preserving out-of-band user edits and comments.
+
+        A TOML slice that was in ``earlier_text``, the file before the proposal, goes back to its values there.
+        """
         ...
 
 

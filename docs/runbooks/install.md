@@ -112,6 +112,8 @@ foreach ($d in ".codex", ".codex\rules", ".claude") {
 
 Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
+Khi bạn chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi lựa chọn đó vào bảng của brain trong `.codex/config.toml`. Brain giữ nguyên lựa chọn này khi cập nhật, và nêu tên từng tool trong dòng `reason` mà bạn thấy trước khi ký, ví dụ `bootstrap codex; keeps your Codex approvals: record_outcome`. Mọi thay đổi khác trong bảng đó vẫn bị từ chối với `revision_conflict`. Hoàn tác lần cài đầu gỡ cả bảng, gồm các lựa chọn này. Đừng hoàn tác một bản cập nhật nếu còn muốn `bootstrap` lại (F172).
+
 Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi công cụ hỏi có tin repo, server MCP và hook không:
 
 - **Codex chỉ đọc `.codex` của repo đã được tin.** Chưa tin thì nó báo `Untrusted project-local configuration is disabled`, bỏ qua cấu hình của repo và chạy không có brain.
@@ -205,6 +207,8 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | Lỗi | Thường là do |
 |---|---|
 | `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
+| `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một bản cập nhật đã được hoàn tác (F172) |
+| `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
 | `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |
