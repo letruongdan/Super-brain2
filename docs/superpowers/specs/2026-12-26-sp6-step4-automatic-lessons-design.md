@@ -1,0 +1,104 @@
+# SP6 bước 4 · Bài học tự động hoàn toàn
+
+Ngày 2026-12-26. Thay cho [thiết kế giấu bài](2026-12-26-sp6-step4-holdout-design.md), bản đó được hoãn và không viết mã.
+
+## 1. Quyết định của chủ dự án (2026-12-26, 14:41 +07)
+
+- Bài học chạy tự động hoàn toàn, gần giống TokenEconomizer. Người dùng không làm gì và không ký bài nào.
+- Làm đúng trước, không cần nhiều bài. Bài sẽ tự nhiều lên để so sánh thật sau này.
+- Thứ cần đổi là mục tiêu: bao nhiêu bằng chứng thì đóng việc (mục 7).
+
+## 2. Số đo quyết định thiết kế này
+
+Đo trên bản sao kho thật lấy lúc 12:08 cùng ngày: 25 việc, 10 phiên Claude Code có lệnh, 284 lần chạy lệnh, 4 bài học.
+
+- Quy tắc của mục 8.2 đặc tả (lệnh lỗi, sửa file, cùng lệnh chạy đạt) tìm được **0** cặp. Chỉ 5 lệnh vừa là lệnh đơn vừa không bị che chữ, và không lệnh lỗi nào có mã thoát 1.
+- 2 trong 3 bài sửa lỗi được sửa bằng môi trường, không có lượt sửa file nào để thấy. Bài thứ tư là nguyên tắc thiết kế, không lệnh nào chứng minh được.
+- 26 dòng lỗi đọc nới, 1 dòng gặp lại ở phiên sau. Đòi 3 lần xác nhận như TokenEconomizer trước khi dùng thì hôm nay có 0 bài.
+- 4 trong 25 việc có gửi bài học.
+
+Kết luận: đòi bằng chứng **trước** khi dùng thì không bài nào được dùng. Bằng chứng phải đến **khi** dùng, từ agent nhận bài ở việc khác. GitHub Copilot cũng kiểm ghi nhớ lúc dùng; ACE cũng đếm có ích và có hại.
+
+## 3. Quy tắc
+
+1. **Dùng ngay trong repo gốc.** Bài agent viết được đưa cho mọi công cụ trên đúng repo sinh ra nó, từ lần `prepare_task` kế tiếp. Đây là quy tắc skill văn bản phạm vi `project` đang có (đặc tả 8.7). Bài mang nhãn "agent viết, chưa kiểm".
+2. **Không tự ra khỏi repo gốc.** Repo khác chỉ nhận bài khi agent ở đó tự viết ra bài y hệt. Bài chủ đã ký vẫn dùng ở mọi repo như trước.
+3. **Có ích:** một việc **khác** việc viết bài gọi `record_outcome` với `success` và nêu bài trong `applied_refs`. Mô tả tool đã yêu cầu điều này từ trước; hiện daemon bỏ qua ref của bài học.
+4. **Sai:** agent gửi `submit_episode` với evidence `{"kind": "lesson_wrong", "data": {"lesson_id": "...", "reason": "..."}}`. Câu hướng dẫn nằm ngay trong bài được đưa ra. Schema MCP và mô tả tool không đổi, vì `kind` của evidence vốn là chữ tự do.
+5. **Tự ngưng:** bài thôi được đưa ra khi có 1 việc báo sai mà chưa việc nào báo có ích, hoặc khi có 2 việc báo sai.
+6. **Không tự quay lại.** Gửi lại đúng câu chữ đó, dù khai điều kiện khác, không làm bài sống lại. Agent phải viết bài đã sửa.
+
+Mỗi việc chỉ tính một lần cho mỗi loại. Lời báo chỉ được tính khi chính bài và revision đó đã được đưa cho việc đó; riêng việc đã viết bài thì được tự báo sai mà không cần điều kiện này, và không được tự báo có ích.
+
+## 4. Trạng thái: suy ra, không thêm
+
+Không có trạng thái mới, không có bước chuyển tự động, không có việc nền. Máy trạng thái ở mục 8.3 giữ nguyên, và bài agent viết vẫn là `candidate`.
+
+Một bài **được đưa ra** ở repo R khi mọi điều sau đúng, tính lại ở mỗi lần đưa, đọc theo ref, và tìm kiếm:
+
+- `active`; hoặc `candidate` có ít nhất một `AgentReport` mà task của nó thuộc R;
+- điều kiện repo và hệ điều hành khớp (như hiện nay);
+- không bị ngưng theo quy tắc 5;
+- không trùng câu chữ (`text_key`) với bài của cùng chủ đang bị ngưng, `suspended`, `conflicted`, `superseded` hoặc `revoked`, kể cả khi chỉ policy store còn nhớ là đã thu hồi;
+- kho không bị khóa phục vụ.
+
+`verified_by` vẫn là `null` với bài chưa có bằng chứng loại 1 hay chữ ký. "Có ích ở N việc" là lời agent, không phải xác minh, và luôn ghi như vậy.
+
+Ba bài đang `candidate` trên máy chủ dự án được đưa ra ngay sau khi cập nhật, trong repo của chúng.
+
+## 5. Dữ liệu
+
+Bảng mới `lesson_feedback`, chỉ thêm dòng, không sửa, không xóa:
+
+| Cột | Ghi chú |
+|---|---|
+| `lesson_id`, `revision_epoch`, `revision` | bản đã được đưa ra |
+| `task_id` | |
+| `verdict` | `useful` hoặc `wrong` |
+| `owner_id`, `repo_id`, `harness_id` | do server gán |
+| `source_id` | outcome hoặc episode đã báo |
+| `created_at` | |
+
+Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi lại thì bỏ qua. Ghi trong cùng giao dịch với outcome hoặc episode, nên không có trạng thái dở dang.
+
+- Lý do báo sai nằm trong evidence của episode, đã qua bộ lọc riêng tư. Không chép sang bảng này.
+- `lesson_id` lấy từ dữ liệu trước khi lọc, chỉ sau khi qua kiểm tra dạng mã; không ghi gì khác từ đó.
+- Báo về bài không tồn tại, của chủ khác, hay chưa từng đưa cho việc đó: không tính, không báo lỗi, phần còn lại của lần gửi được giữ. Câu trả lời không nói bài có tồn tại hay không.
+- `record_outcome` lưu thêm `outcome` vào `payload_json` cho **mọi** việc. Hiện kết quả chỉ được lưu khi có skill. Đây là dữ liệu cho phép so sánh sau này.
+- Kho lên v17, policy lên v14 làm hàng rào ghép đôi như các lần trước. Bản cũ từ chối mở kho mới.
+- Khôi phục kho về bản cũ thì lời báo sau bản đó mất, và bài có thể được đưa ra lại cho tới lần báo sai kế tiếp. Chấp nhận: đây là chất lượng, không phải quyền hạn. Bài bị chủ thu hồi vẫn không sống lại, như hiện nay.
+
+## 6. Chủ dự án thấy gì
+
+`brain lesson list` và `show` thêm: đang được đưa ra hay không và vì sao, số việc đã đưa, số việc báo có ích, số việc báo sai. Không có lời nhắc, không có việc chờ duyệt. Các lệnh ký cũ vẫn dùng được khi muốn, ví dụ `revoke`, nhưng không bắt buộc.
+
+## 7. Khi nào đóng bước này
+
+1. Test tự động qua hết vòng: viết, đưa ra, báo có ích, báo sai, ngưng, gửi lại câu cũ, gọi lặp, khôi phục kho.
+2. Review độc lập không còn lỗi nặng.
+3. Chạy thật trên máy chủ dự án, mỗi mục một lần:
+   - một bài agent viết được đưa ra mà chủ dự án không làm gì;
+   - bài do công cụ này viết được công cụ kia nhận ở việc khác;
+   - một bài sai bị báo và sau đó không được đưa ra nữa.
+
+Không đòi số bài tối thiểu, và không tuyên bố bài học giúp được bao nhiêu.
+
+## 8. Ai có thể làm sai, và mức hại
+
+- **Agent viết nhầm.** Bài có thể tới các việc sau trong cùng repo trước khi có ai báo sai. Nhãn nói rõ là chưa kiểm và chỉ là dữ liệu tham khảo.
+- **Nội dung độc trong repo** khiến agent viết bài xấu. Bài chỉ quay lại đúng repo đã chứa nội dung đó, nên không mở thêm đường sang repo khác.
+- **Agent báo sai nhầm** làm mất một bài tốt. Câu chữ vẫn còn trong kho; agent có thể viết lại.
+- **Hai bài mâu thuẫn** cùng được đưa ra. Không có model nào so chúng ở phía brain. Agent thấy cả hai và báo bài sai. Đây là thay đổi so với "mọi bài phải qua Conflict Review trước"; với bài chủ ký, quy tắc cũ giữ nguyên.
+
+Không phòng thủ trước agent cố ý phá: nó đã có quyền ghi vào chính repo đó.
+
+## 9. Không làm
+
+- Giấu ngẫu nhiên, điểm suy giảm theo thời gian, tự cất bài lâu không dùng: xét lại khi kho có nhiều bài.
+- Tự đọc lệnh đỏ rồi xanh để xác minh: đo được 0 cặp. Phần hiện bằng chứng cho chủ giữ nguyên.
+- Đưa bài ra mọi repo tự động.
+- Brain tự viết bài thay agent.
+
+## 10. Đặc tả phải sửa
+
+8.1 (bài mới bắt đầu được dùng ngay ở repo gốc), 8.3 ("chỉ `active` mới được đưa ra", "lần đầu luôn sau Conflict Review"), 8.4 (ngưng theo lời báo thay cho holdout), 12.2 (hoãn), 12.4 (SP5: "không tự xác minh…" vẫn đúng, thêm ngoại lệ tự ngưng), 15 M3 (bài học `verified` bằng `tool_observed` thay bằng mục 7), 19.
