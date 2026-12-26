@@ -412,7 +412,9 @@ def _interrupted_apply(
     return journal_id
 
 
-def _tokens_of_handle_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def _tokens_of_acl_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    import win32security
+
     from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
 
     written: list[str] = []
@@ -420,7 +422,15 @@ def _tokens_of_handle_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     def _seen(handle: int, *_args: Any) -> None:
         written.append(win_physical_id_from_handle(int(handle), Path("<handle>")).token())
 
+    real_by_path = win32security.SetNamedSecurityInfo
+
+    def _by_path(path: str, *args: Any) -> None:
+        identity = os_adapters().physical.stat_physical_identity(Path(path))  # type: ignore[union-attr]
+        written.append(identity.token() if identity is not None else path)
+        real_by_path(path, *args)
+
     before_handle_acl_write(monkeypatch, _seen)
+    monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _by_path)
     return written
 
 
@@ -437,7 +447,7 @@ def test_windows_continue_leaves_the_permissions_a_user_set_after_the_stop(
     e2e.os_.permissions.secure_file(target)
     narrowed = _dacl_snapshot(target)
     assert narrowed != given
-    written = _tokens_of_handle_writes(monkeypatch)
+    written = _tokens_of_acl_writes(monkeypatch)
 
     assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
 
@@ -456,7 +466,7 @@ def test_windows_continue_never_gives_an_original_older_permissions(
     journal_id = _interrupted_apply(e2e, exp.name, stop_before=None, narrow_first=stop == "right after the move")
     if stop == "before the move":
         e2e.os_.permissions.secure_file(exp)
-    written = _tokens_of_handle_writes(monkeypatch)
+    written = _tokens_of_acl_writes(monkeypatch)
 
     assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
 

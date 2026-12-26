@@ -1,6 +1,6 @@
 # F69: `brain apply` không khóa file cấu hình trong repo nữa
 
-Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 3 (tổng vùng: 3).
+Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 4 (tổng vùng: 4); từ đây không sửa code nữa.
 
 ## Lỗi
 
@@ -100,6 +100,16 @@ Phần lớn điểm nằm ở những thứ vòng 1 và 2 thêm vào, nên các
 | R3-04: test không theo dõi lần ghi ACL, thiếu file mới | Test nói "không ghi" thì phải thấy được lần ghi | 10 | Thêm |
 | R3-05, R2-06: POSIX đổi theo | Đổi cho Windows thì POSIX giữ nguyên | 4 | Trên POSIX thư mục mới lại được khóa 0700 và kiểm như trước |
 | R3-06: hướng dẫn thiếu một trường hợp | | 11 | Sửa câu |
+
+## Vòng 4: Codex review 1d9bcd21
+
+Một điểm chặn, hai điểm không chặn. Không đổi code: vùng này đã ở vòng 4, và điểm chặn cùng loại với giới hạn đã ghi.
+
+| Điểm | Invariant | Lens | Xử lý |
+|---|---|---|---|
+| R4-01: rollback của `apply` đã xong dừng ngay trước khi khóa `rb-bak-*`, rồi lần chạy lại dừng vì một file khác đã đổi: bản đó giữ quyền của repo | Bản sao lưu còn giữ lại phải theo luật quyền của kho | 1, 4 | Ghi vào F188, đặc tả 5.9 nêu ngoại lệ. Thư mục chứa nó vẫn owner-only; nội dung là file vừa nằm trong repo với đúng quyền ấy |
+| R4-02: thiếu test rollback theo phần cho file có DACL không mang dấu thừa hưởng | Test phải dùng đúng dạng quyền đã gây lỗi | 10 | Chạy tay bốn dạng trên Windows, đều đúng. Chưa có test tự động |
+| R4-03: test của `continue` không thấy lần ghi quyền theo đường dẫn | Test nói "không ghi" thì phải thấy mọi cách ghi | 10 | Thêm |
 
 ## Test đã đổi
 
