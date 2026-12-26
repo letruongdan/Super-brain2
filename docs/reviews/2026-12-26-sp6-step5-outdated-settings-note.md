@@ -69,3 +69,15 @@ nhận trong mô hình một chủ.
   trống `<operator_profile>`; `proposal_id` chỉ có chữ, số và gạch nối.
 - **Test:** trên Windows, PowerShell thật chạy chín đường dẫn và so từng tham số nhận được. Thêm test cho F8 và báo cáo có sẵn lỗi ở F2.
 - **Lens:** 4 và 9 sửa ở đây, 10 có test qua shell thật, 11 đã sửa runbook. Các lens khác giữ như bảng trên, vì chỉ đổi chữ in ra.
+
+## Codex, vòng 3 của phần mã, và số test cuối
+
+APPROVE trên `015f338b`, với hai ghi chú nhỏ đã làm ở `958e7440`: runbook nói rõ lệnh in ra dành cho PowerShell chứ không phải `cmd`, và có test giữ
+trường hợp báo cáo đang `pass` chuyển thành `warn`. Windows tìm ra hai lỗi trên `015f338b`, cả hai sửa ở `958e7440`: một chỗ bắt mọi ngoại lệ chưa nằm trong
+danh sách được phép, và một test so chuỗi `\r\n`.
+
+- **Windows, trọn bộ trên `f8df9dc2`:** 7.761 đạt, 65 bỏ qua, 5 hỏng. Hai lỗi là hai lỗi vừa nêu. Ba lỗi còn lại
+  (`test_an_unavailable_drive_is_promptly_refused`, `test_shutdown_drains_with_one_grace...`, `test_one_look_takes_the_whole_backlog`) xảy ra khi máy chạy
+  năm nhóm test cùng lúc; mỗi test đạt khi chạy riêng. Chưa so chúng với bản gốc, nên "do máy bận" là suy đoán.
+- **Windows trên `958e7440`:** `test_outdated_settings.py` 21 đạt; `tests/architecture` 449 đạt, 4 bỏ qua.
+- **Linux, sau khi ghép `main` có PR 50 (`315359c7`):** trọn bộ 7.495 đạt, 386 bỏ qua, 2 hỏng. Hai test đó cũng hỏng trên `main` sạch ở máy này.
