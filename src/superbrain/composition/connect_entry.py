@@ -38,6 +38,7 @@ from superbrain.composition._tls_identity import (
     resolve_expected_identity,
     verify_profile_tls_identity,
 )
+from superbrain.composition._unsafe_place import explain_unsafe_places
 from superbrain.composition.init_entry import (
     CLI_CREDENTIAL_NAME,
     DAEMON_CONFIG_NAME,
@@ -260,9 +261,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         write_error_code(ErrorCode.INVALID_INPUT)
         return 2
     config_path, request = parsed
+    os_ = os_adapters()
+    places: tuple[Path, ...] = (config_path,)
     try:
-        os_ = os_adapters()
-        report = connect_harness(read_init_request(config_path, os_), request, os_)
+        init = read_init_request(config_path, os_)
+        places = (config_path, init.config_dir, init.data_root)
+        report = connect_harness(init, request, os_)
         data: dict[str, Any] = {
             "harness_profile": str(report.harness_profile_path),
             "operator_profile": str(report.operator_profile_path),
@@ -271,6 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.flush()
     except BrainError as err:
         write_error_code(err.code)
+        explain_unsafe_places(err, places, os_)
         print_failure_detail()
         return 1
     except OSError:

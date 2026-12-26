@@ -262,16 +262,13 @@ def _is_within_checkout(chk_real: Path, cwd_real: Path) -> bool:
 def verify_launch_checkout(checkout_path: Path, launch_cwd: Path, os_: OsAdapters) -> None:
     """Verify that ``launch_cwd`` is a link-free directory inside ``checkout_path``.
 
-    The folders above the checkout must be the owner's. What is inside need not be: agents write there, and a harness
-    sandbox that runs as another account grants itself rights on the checkout and owns the folders it makes. Proposing
-    or writing configuration for a checkout asks for more (``verify_target``).
+    The user decides where a checkout lies, so who else may change it or the folders above it is not checked (spec 5.9):
+    many places are open to other accounts by default, and whoever can swap the checkout could already edit it.
     """
     raw_chk = _validate_dir_spelling(checkout_path, os_)
     raw_cwd = _validate_dir_spelling(launch_cwd, os_)
 
     os_.paths.reject_links(checkout_path)
-    if os_.permissions.check_ancestors(checkout_path):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     phys_chk = physical_checkout(raw_chk)
 
     os_.paths.reject_links(launch_cwd)

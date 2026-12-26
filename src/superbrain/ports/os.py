@@ -64,6 +64,17 @@ class PermissionGuard(Protocol):
         ...
 
 
+@runtime_checkable
+class PermissionProbe(Protocol):
+    def can_secure(self, path: Path) -> bool:
+        """Whether ``secure_file`` would leave ``path`` this account's alone; changes nothing."""
+        ...
+
+    def can_add_to(self, directory: Path, *, a_folder: bool) -> bool:
+        """Whether this account may create a file (or a folder) in ``directory``; changes nothing."""
+        ...
+
+
 class DurabilityTier(StrEnum):
     POWER_LOSS = "power_loss_durable"
     PROCESS_CRASH = "process_crash_durable"

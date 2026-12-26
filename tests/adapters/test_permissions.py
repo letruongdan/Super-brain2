@@ -1,17 +1,19 @@
 import os
 import stat
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from superbrain.adapters.os.clock import SystemClock
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import PermissionGuard
+from superbrain.ports.os import PermissionGuard, PermissionProbe
 from tests.support.clock import FakeClock
 from tests.support.platform import posix_only, windows_only
-from tests.support.winacl import fake_owner, fake_unsupported_ace, grant
+from tests.support.winacl import fake_owner, fake_unsupported_ace, grant, like_a_second_drive, set_only
 
 
 @pytest.fixture
@@ -111,6 +113,111 @@ def test_ancestor_with_takeover_right_for_users_is_reported(
     assert [x for x in guard.check_ancestors(parent / "root") if x.path == parent] == []  # baseline
     grant(parent, "S-1-5-32-545", getattr(ntsecuritycon, right))
     assert [x.path for x in guard.check_ancestors(parent / "root") if x.path == parent] == [parent]
+
+
+def test_what_the_user_owns_can_be_secured_with_no_right_beyond_modify(
+    trusted_tmp: Path, guard: PermissionGuard
+) -> None:
+    shared = trusted_tmp / "shared"
+    shared.mkdir()
+    if sys.platform == "win32":
+        like_a_second_drive(shared)
+    folder, file = shared / "folder", shared / "file"
+    folder.mkdir()
+    file.write_bytes(b"x")
+    assert isinstance(guard, PermissionProbe) and guard.can_secure(file)
+    guard.secure_file(file)
+    guard.secure_directory(folder)
+    assert guard.object_problems(file) == guard.object_problems(folder) == []
+    assert not guard.can_secure(shared / "missing")
+
+
+@posix_only
+def test_a_file_of_another_account_cannot_be_secured(
+    tmp_path: Path, guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "file"
+    file.write_bytes(b"x")
+    monkeypatch.setattr(os, "geteuid", lambda: file.stat().st_uid + 1)
+    assert isinstance(guard, PermissionProbe) and not guard.can_secure(file)
+
+
+@posix_only
+def test_root_cannot_make_a_file_of_another_account_its_own_with_a_mode(
+    tmp_path: Path, guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "file"
+    file.write_bytes(b"x")
+    theirs = SimpleNamespace(st_uid=1000)
+    assert isinstance(guard, PermissionProbe)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "geteuid", lambda: 0)
+        patch.setattr(os, "lstat", lambda path: theirs)
+        assert not guard.can_secure(file)
+
+
+def test_whether_a_folder_takes_new_files(tmp_path: Path, guard: PermissionGuard) -> None:
+    assert isinstance(guard, PermissionProbe)
+    for a_folder in (False, True):
+        assert guard.can_add_to(tmp_path, a_folder=a_folder)
+        assert not guard.can_add_to(tmp_path / "missing", a_folder=a_folder)
+
+
+@windows_only
+def test_the_rights_to_add_a_file_and_a_folder_are_told_apart(tmp_path: Path, guard: PermissionGuard) -> None:
+    """The answer is compared with what Windows then does: an elevated account can pass a DACL that refuses it."""
+    folder = tmp_path / "read-only"
+    folder.mkdir()
+    assert isinstance(guard, PermissionProbe)
+
+    def _done(action: Callable[[], object]) -> bool:
+        try:
+            action()
+        except PermissionError:
+            return False
+        return True
+
+    read = 0x1200A9
+    for mask in (read, read | 0x2, read | 0x4, 0x1301BF):  # read, plus "add file", plus "add folder", Modify
+        set_only(folder, mask)
+        file = tmp_path / f"{mask:x}"
+        file.write_bytes(b"x")
+        may_add_file, may_add_folder = (guard.can_add_to(folder, a_folder=kind) for kind in (False, True))
+        assert may_add_file is _done(lambda file=file: os.rename(file, folder / file.name))  # type: ignore[misc]
+        assert may_add_folder is _done((folder / f"{mask:x}-folder").mkdir)
+        assert may_add_file or not mask & 0x2
+        assert may_add_folder or not mask & 0x4
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("mask", "real_volume", "refused"),
+    [
+        (0x1301BF, True, False),  # "Modify" for every account: the Windows default on the root of a second drive
+        (0x1301BF, False, True),  # a subst drive: its root is a folder that DELETE lets others rename
+        (0x1301BF, None, True),
+        (0x1301BF | 0x40, True, True),  # FILE_DELETE_CHILD: others can rename what is directly below the root
+        (0x1301BF | 0x40000, True, True),  # WRITE_DAC
+    ],
+)
+def test_right_to_delete_a_volume_root_is_no_takeover(
+    guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch, mask: int, real_volume: bool | None, refused: bool
+) -> None:
+    from superbrain.adapters.os import permissions
+
+    root = Path(Path.cwd().anchor)
+    monkeypatch.setattr(permissions, "_owner_and_allowed_aces", lambda _path: ("S-1-5-18", [(0, mask, "S-1-5-11")]))
+    if real_volume is None:  # it cannot be told whether it is one
+
+        def _unknown(_path: Path, *, strict: bool = False) -> str:
+            if strict:
+                raise PermissionError(5, "Access is denied")
+            return str(root)
+
+        monkeypatch.setattr(os.path, "realpath", _unknown)
+    elif not real_volume:
+        monkeypatch.setattr(os.path, "realpath", lambda _path, **_kw: "D:\\some\\folder")
+    assert [x.path for x in guard.check_ancestors(root / "store")] == ([root] if refused else [])
 
 
 @windows_only
