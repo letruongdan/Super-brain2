@@ -156,3 +156,12 @@ Ngày 2026-12-26 Đan chọn "Sửa thêm một lượt" cho bốn điểm R1 đ
 **Lens.** 4 và 7: sửa ở đây (mọi dòng, mọi trần). 5 và 9: sửa ở đây (hết giờ, thư mục biến mất). 6: sửa ở đây (yêu cầu thuộc lượt nào). 10: 30 bài mới, và 10 chỗ cố ý làm hỏng đều bị bắt. 11: thiết kế mục 2 đổi cùng lúc. 1, 2, 3, 8: không đổi; bản ghi giữ đúng dạng cũ, nên bản ghi đã lưu vẫn đọc được.
 
 **Đo lại trên 218 phiên thật, chỉ đếm số.** Số khớp ở cả 218. Lượt cuối: 199 đủ, 18 không có yêu cầu, 1 quá trần, như trước. Đọc lại ở lượt giữa phiên thì có hai lượt không có yêu cầu nào mà mã cũ báo là đủ (R2); nay được báo đúng. Không dòng nào trong 152.808 dòng bị coi là không hiểu. `claude_usage.py` 228 dòng thành 241.
+
+## Review của lần sửa này (Codex, ở `5599a35e`): REJECT, dừng, không sửa
+
+`cost capture`: vòng 7 (tổng khu vực: 7). R1, R2 và R3 đã đóng. Codex không thấy số nào sai ở phiên bình thường.
+
+| # | Mức | Điểm | Khi dùng thật |
+|---|---|---|---|
+| S1 | Vừa, lần sửa này mở ra | Một yêu cầu xuất hiện ở lượt cũ rồi xuất hiện lại **giống hệt** ở lượt mới thì giữ giờ và loại luồng của lần cũ. Số vẫn đúng. Quá 500 yêu cầu thì nó có thể bị xếp là cũ và bị cắt; bản ghi khi đó vẫn nói là chạm trần | 0 trên 8.631 yêu cầu thật xuất hiện ở hai lượt |
+| S2 | Thấp, phần còn hở của R4 | Thư mục `subagents` bị thay bằng một **file** cùng tên đúng giữa hai lần xem | Claude Code không làm vậy |
