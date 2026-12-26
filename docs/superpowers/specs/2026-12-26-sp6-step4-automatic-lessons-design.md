@@ -24,11 +24,21 @@ Kết luận: đòi bằng chứng **trước** khi dùng thì không bài nào 
 1. **Dùng ngay trong repo gốc.** Bài agent viết được đưa cho mọi công cụ trên đúng repo sinh ra nó, từ lần `prepare_task` kế tiếp. Đây là quy tắc skill văn bản phạm vi `project` đang có (đặc tả 8.7). Bài mang nhãn "agent viết, chưa kiểm".
 2. **Không tự ra khỏi repo gốc.** Repo khác chỉ nhận bài khi agent ở đó tự viết ra bài y hệt. Bài chủ đã ký vẫn dùng ở mọi repo như trước.
 3. **Có ích:** một việc **khác** việc viết bài gọi `record_outcome` với `success` và nêu bài trong `applied_refs`. Mô tả tool đã yêu cầu điều này từ trước; hiện daemon bỏ qua ref của bài học.
-4. **Sai:** agent gửi `submit_episode` với evidence `{"kind": "lesson_wrong", "data": {"lesson_id": "...", "reason": "..."}}`. Câu hướng dẫn nằm ngay trong bài được đưa ra. Schema MCP và mô tả tool không đổi, vì `kind` của evidence vốn là chữ tự do.
+4. **Sai:** agent gửi `submit_episode` với evidence `{"kind": "lesson_wrong", "data": {"lesson_id": "...", "reason": "..."}}`. Câu hướng dẫn nằm ngay trong bài được đưa ra. Không thêm trường nào vào schema MCP, vì `kind` của evidence vốn là chữ tự do.
 5. **Tự ngưng:** bài thôi được đưa ra khi có 1 việc báo sai mà chưa việc nào báo có ích, hoặc khi có 2 việc báo sai.
 6. **Không tự quay lại.** Gửi lại đúng câu chữ đó, dù khai điều kiện khác, không làm bài sống lại. Agent phải viết bài đã sửa.
 
 Mỗi việc chỉ tính một lần cho mỗi loại. Lời báo chỉ được tính khi chính bài và revision đó đã được đưa cho việc đó; riêng việc đã viết bài thì được tự báo sai mà không cần điều kiện này, và không được tự báo có ích.
+
+## 3b. Ghi lại cả việc làm sai và việc nhiều bước (chủ dự án đồng ý 14:55 +07)
+
+Số đo: 11 trong 25 việc có gửi tổng kết, 4 việc có gửi bài học, và chưa agent nào tự viết skill. 8 skill trong kho đều là skill nhập.
+
+- **Bài học kiểu "cách này không được, vì sao"** được nhận như mọi bài khác, với loại `strategy`. Không thêm loại mới. Bài không cần cách sửa.
+- **Sở thích của người dùng** (`preference`): hướng dẫn agent chỉ ghi khi người dùng nói rõ là áp dụng về sau.
+- **Nhắc agent trước khi kết thúc việc.** Đổi câu chữ mô tả của `submit_episode` và `record_outcome`, là chỗ cả Claude Code và Codex đều đọc khi sắp kết thúc: việc nhiều bước đã xong thì gửi `skill_draft`, cách đã thử mà hỏng thì gửi `candidate_lesson`, việc hỏng vẫn gọi `record_outcome` với `failure`. Mẫu `submit_episode` thêm dạng ngắn của `skill_draft`, hiện chưa có. Mô tả trường `kind` bỏ câu nói chủ dự án sẽ xác nhận.
+- Khu vực `tool contract shown to agents` đã qua mốc dừng. Chủ dự án chọn đổi phần này; chỉ đổi câu chữ, không đổi trường nào. Không dùng hook để chặn hay bắt agent làm thêm.
+- Lời nhắc không bảo đảm agent sẽ ghi. Lượt rà soát sau phiên để soạn thay agent (đặc tả 8.10) là việc riêng, vì mỗi lượt tốn một lần gọi model.
 
 ## 4. Trạng thái: suy ra, không thêm
 
@@ -64,7 +74,7 @@ Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi l
 - Lý do báo sai nằm trong evidence của episode, đã qua bộ lọc riêng tư. Không chép sang bảng này.
 - `lesson_id` lấy từ dữ liệu trước khi lọc, chỉ sau khi qua kiểm tra dạng mã; không ghi gì khác từ đó.
 - Báo về bài không tồn tại, của chủ khác, hay chưa từng đưa cho việc đó: không tính, không báo lỗi, phần còn lại của lần gửi được giữ. Câu trả lời không nói bài có tồn tại hay không.
-- `record_outcome` lưu thêm `outcome` vào `payload_json` cho **mọi** việc. Hiện kết quả chỉ được lưu khi có skill. Đây là dữ liệu cho phép so sánh sau này.
+- `record_outcome` lưu thêm `outcome` vào `payload_json` cho **mọi** việc có gọi, kể cả `failure`. Hiện kết quả chỉ được lưu khi có skill. Đây là dữ liệu cho phép so sánh sau này.
 - Kho lên v17, policy lên v14 làm hàng rào ghép đôi như các lần trước. Bản cũ từ chối mở kho mới.
 - Khôi phục kho về bản cũ thì lời báo sau bản đó mất, và bài có thể được đưa ra lại cho tới lần báo sai kế tiếp. Chấp nhận: đây là chất lượng, không phải quyền hạn. Bài bị chủ thu hồi vẫn không sống lại, như hiện nay.
 
@@ -79,7 +89,8 @@ Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi l
 3. Chạy thật trên máy chủ dự án, mỗi mục một lần:
    - một bài agent viết được đưa ra mà chủ dự án không làm gì;
    - bài do công cụ này viết được công cụ kia nhận ở việc khác;
-   - một bài sai bị báo và sau đó không được đưa ra nữa.
+   - một bài sai bị báo và sau đó không được đưa ra nữa;
+   - một việc thất bại để lại kết quả `failure` trong kho.
 
 Không đòi số bài tối thiểu, và không tuyên bố bài học giúp được bao nhiêu.
 
