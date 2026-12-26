@@ -96,3 +96,5 @@ Codex review bản đầu (`c49ead83`): REJECT, 12 điểm, đã đối chiếu 
 7. **Trang duyệt** hỏi Đan xác nhận bài này không phải cảnh báo an toàn, bảo mật hay mất dữ liệu, và có giới hạn độ dài.
 8. **Báo cáo:** bài gửi qua `prepare_task` không có biên nhận gửi, nên bằng chứng nhận gần như luôn là `unknown`; dòng của `get_artifact` được ghi trước khi gửi nên chưa chứng minh agent đã nhận. Số việc thiếu kết quả của từng nhóm hiện cạnh tỷ lệ. "Đã thấy trước đó" đổi thành "đã gửi trước đó trong cùng checkout".
 9. **Dùng lại bài đã hạ.** Đặc tả 8.4 đòi bằng chứng mới, còn `suspended` hiện không đòi. *(Cần Đan quyết: thêm điều kiện này, hay để chữ ký của Đan là đủ.)*
+10. **Một danh sách đã lọc cho mọi bước sau.** Các dòng gửi và `_record_sources` cùng dùng danh sách đã bỏ bài bị giấu, nếu không bài đó vẫn vào nguồn gốc của việc. Bài bị cách ly hay thu hồi vẫn bị chặn như hiện nay, kể cả khi holdout tắt.
+11. **Chốt cách gộp kết quả:** khai `unknown` sau có thay `success` trước không, xử lý hai lời khai trái nhau từ hai công cụ, và việc chưa đủ 7 ngày thì đếm riêng.
