@@ -57,20 +57,6 @@ def test_no_hint_without_something_to_say() -> None:
     assert "hint" not in _refused("prepare_task", {}, ErrorCode.NOT_FOUND)["structuredContent"]["error"]
 
 
-def test_a_handoff_that_was_not_found_says_whose_task_id_to_send() -> None:
-    """A session sent the task_id of its own task and was only told ``not found`` (2026-12-25)."""
-    call = {"schema_version": "2.0", "workspace_id": "w", "task_id": "mine", "kind": "handoff", "artifact_id": "a",
-            "revision": 1, "level": "L1", "idempotency_key": _KEY}
-    result = _refused("get_artifact", call, ErrorCode.NOT_FOUND)
-    assert "not that of your own task" in result["structuredContent"]["error"]["hint"]
-    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
-    jsonschema.validate(result["structuredContent"], load_catalog().tools["get_artifact"].output_schema)
-    unnamed = {name: value for name, value in call.items() if name != "kind"}
-    assert "hint" in _refused("get_artifact", unnamed, ErrorCode.NOT_FOUND)["structuredContent"]["error"]
-    for other in ({**call, "kind": "lesson"}, {**call, "kind": "skill"}, {**unnamed, "skill_ref": {}}):
-        assert "hint" not in _refused("get_artifact", other, ErrorCode.NOT_FOUND)["structuredContent"]["error"]
-
-
 _EPISODE: dict[str, Any] = {
     "schema_version": "2.0", "task_id": "t1", "session_id": "s1", "evidence": [], "idempotency_key": _KEY,
 }

@@ -241,7 +241,7 @@
     "tests/integration/test_t9_socket_readiness.py": "sha256:f5e4d6ab153009517b4f2c7cc0d312ca2565f6983d8dcfe33a7c2b64a1b88e14",
     "tests/integration/test_t9_startup_signal_latch.py": "sha256:e4822bc4b539ce9322ff63d2729977b7aeb52490fba59f6da65d5cf2bba7db76",
     "tests/integration/test_usage_report.py": "sha256:8d19a03051ef45f0e404b87ea5a08adbcc250d6b68eacb595f04822ba6f90a2b",
-    "tests/mcp/test_call_hints.py": "sha256:bbfedab9b59fcee74e5e3fc48294f4456f8f905fc3ed2ebe2e3982a687353275",
+    "tests/mcp/test_call_hints.py": "sha256:a3dfc09c5133c316b8e3b566f4745b22af0566c901a9dc5cdb35de905a5fdcca",
     "tests/mcp/test_stdio.py": "sha256:ffc448fd868e6c6623ac994eedbf59658fe1ee22fb53caec553a2b411510c95e",
     "tests/storage/conftest.py": "sha256:86168d5daaf9145ed96fb3701990f0902ae05e827148cf436c47dbbaa05639ae",
     "tests/storage/test_backup.py": "sha256:7357a0e5720fdf3e923f97ccf462df50aac003f9887a75be6aacf6f7714a3e74",

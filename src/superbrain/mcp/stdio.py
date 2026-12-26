@@ -43,10 +43,6 @@ JSONRPC_INTERNAL_ERROR = -32603
 _READ_CHUNK_BYTES = 65_536
 _KNOWN_TOOLS: frozenset[str] | None = None
 _ARGUMENT_ERRORS = frozenset({ErrorCode.INVALID_INPUT.value, ErrorCode.UNSUPPORTED_VERSION.value})
-_HANDOFF_NOT_FOUND = (
-    "a handoff is read with the task_id of the handoff, not that of your own task; prepare_task with"
-    ' "mode":"discover" lists the newest handoffs with their task_id'
-)
 _UNCERTAIN_TEXT = (
     "daemon_unavailable: daemon unavailable; request_may_have_run=true; retry with the same idempotency_key"
 )
@@ -127,17 +123,11 @@ def _with_hint(tool: str, arguments: dict[str, JsonValue], result: dict[str, Jso
     """Add what was wrong with refused arguments. Codex shows its model ``structuredContent`` and not the text."""
     envelope = result["structuredContent"]
     error = envelope.get("error") if isinstance(envelope, dict) else None
-    if not isinstance(error, dict):
+    if not isinstance(error, dict) or error.get("code") not in _ARGUMENT_ERRORS:
         return result
-    hint: str | None = None
-    if error.get("code") in _ARGUMENT_ERRORS:
-        from superbrain.core._wire_hint import describe_refused_call
+    from superbrain.core._wire_hint import describe_refused_call
 
-        hint = describe_refused_call(tool, arguments)
-    elif error.get("code") == ErrorCode.NOT_FOUND.value and tool == "get_artifact":
-        # without a kind it is a handoff too; the same words whether or not such a handoff exists
-        if arguments.get("kind", "handoff") == "handoff" and not {"skill_ref", "delivery_id"} & set(arguments):
-            hint = _HANDOFF_NOT_FOUND
+    hint = describe_refused_call(tool, arguments)
     if hint is None:
         return result
     hinted: dict[str, JsonValue] = {"ok": False, "error": {**error, "hint": hint}}
