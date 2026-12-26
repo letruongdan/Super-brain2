@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
@@ -357,17 +358,20 @@ def execute_interrupted_rollback(
                 raise _conflict("restored target changed after planning")
             if action == "noop_deleted" and curr_id is not None:
                 raise _conflict("deleted target reappeared after planning")
-            if action in ("noop_restored", "noop_deleted", "restore_bak") and (
-                entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
-                and not verify_backup_file(
+            if (
+                action in ("noop_restored", "noop_deleted", "restore_bak")
+                and entry.phase is FileJournalPhase.REPLACEMENT_PUBLISHED
+            ):
+                if not verify_backup_file(
                     hold_path,
                     os_,
                     expected_digest=entry.replacement_digest,
                     expected_physical_id=entry.replacement_physical_id,
                     propagate_io_error=True,
-                )
-            ):
-                raise _conflict("rollback hold file changed after planning")
+                ):
+                    raise _conflict("rollback hold file changed after planning")
+                with suppress(BrainError):  # the earlier run may have stopped right after moving it; the user's file
+                    os_.permissions.secure_file(hold_path)  # comes back even when this fails
             if action in ("restore_bak", "hold_then_restore"):
                 if bak_path is None or not verify_backup_file(
                     bak_path,

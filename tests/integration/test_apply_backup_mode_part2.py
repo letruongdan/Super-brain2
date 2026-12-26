@@ -73,6 +73,7 @@ from tests.integration.test_apply_backup_mode import (
     _dacl_snapshot,
     _data_root_problems,
     _install_acl_write_spies_r30,
+    _is_as_any_new_folder,
     _mode,
     _pending_nonce_count,
     _policy_trust_generation,
@@ -93,7 +94,7 @@ from tests.storage.test_outbox_r10_ack_durability import _repo_root_with_36bf08d
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
-from tests.support.winacl import grant
+from tests.support.winacl import before_handle_acl_write, grant
 
 
 @_POSIX_ONLY
@@ -7683,18 +7684,16 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_named(*args: Any, **kwargs: Any) -> Any:
             acl_write_by_path.append(args[0])
             return orig_set_named(*args, **kwargs)
 
-        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_handle(*args: Any, **kwargs: Any) -> None:
             acl_write_by_handle.append(args[0])
-            return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        before_handle_acl_write(monkeypatch, _spy_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -7763,7 +7762,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         target_dir = troot / "r27_p1" / "r27_p2"
         shutil.rmtree(troot / "r27_p1", ignore_errors=True)
         cross_vol = False
-        shift_after_obj_problems_dir = troot / "r27_p1"
+        shift_on_mkdir_dir = troot / "r27_p1"
 
     shifted = [False]
     real_mkdir = Path.mkdir
@@ -8099,7 +8098,7 @@ def test_r30_01_parent_pin_required_before_open_blocks_vanished_reappeared_and_n
     pos_nested = pos_root / "lvl1" / "lvl2"
     ensure_parent_dirs(pos_nested, pos_root, e2e.os_)
     assert pos_nested.is_dir()
-    assert not e2e.os_.permissions.object_problems(pos_nested)
+    assert _is_as_any_new_folder(e2e, pos_nested)
 
     st_app = select_staging_dir(e2e.checkout, e2e.root, "jr30-pos-app", OWNER, e2e.os_)
     st_adp = select_apply_staging_dir(e2e.checkout, e2e.root, "jr30-pos-adp", OWNER, e2e.os_)
@@ -8156,7 +8155,7 @@ def test_r30_02_pinned_mkdir_preserves_non_bmp_unicode_names_without_truncation(
     assert app_nested.is_dir()
     assert sorted(os.listdir(app_nested.parent)) == [child_name]
     assert sorted(os.listdir(root_dir)) == sorted([child_name, truncated_prefix, f"nested_{child_name}"])
-    assert not e2e.os_.permissions.object_problems(app_nested)
+    assert _is_as_any_new_folder(e2e, app_nested)
 
 
 @pytest.mark.parametrize(
@@ -8436,8 +8435,9 @@ def test_r31_01_parent_pin_bound_across_trust_checks_and_root_bound(
     p_from_existing = pos_nest_root / "a" / "b" / "c"
     ensure_parent_dirs(p_from_existing, pos_nest_root, e2e.os_)
     assert p_from_existing.is_dir()
-    for d in (app_sv, adp_sv, app_xv, adp_xv, p_from_root, p_from_existing):
+    for d in (app_sv, adp_sv, app_xv, adp_xv):
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, p_from_root) and _is_as_any_new_folder(e2e, p_from_existing)
 
 
 @pytest.mark.parametrize(
@@ -8689,6 +8689,8 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         return
 
     if case == "app_ensure_parent_dirs_aba_swap_during_post_harden_object_problems":
+        if sys.platform == "win32":
+            pytest.skip("on Windows a folder made in a checkout inherits, so there is no hardening to follow")
         box = e2e.checkout.parent / "r33_post_ep_box"
         shutil.rmtree(box, ignore_errors=True)
         troot = box / "troot"
@@ -8847,7 +8849,8 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         assert base_id is not None and st_app_id is not None and st_adp_id is not None
         assert p1_id is not None and p2_id is not None
 
-        for target in (base, st_app, st_adp, p1, p2):
+        in_repo = () if sys.platform == "win32" else (p1, p2)  # there they inherit and are not hardened
+        for target in (base, st_app, st_adp, *in_repo):
             ca_post = [
                 (c, par) for k, path, ex, c, par in observed_pins if k == "check_ancestors" and path == target and ex
             ]
@@ -8866,6 +8869,8 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             ("ep", p1, troot, troot_id, p1_id),
             ("ep", p2, p1, p1_id, p2_id),
         ):
+            if flow_name == "ep" and not in_repo:
+                continue
             ev_list = events_by_flow[flow_name]
             sec_indices = [i for i, ev in enumerate(ev_list) if ev == ("secure_done", target)]
             assert sec_indices, f"missing secure_done for {flow_name}:{target}"
@@ -8892,9 +8897,10 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
     st_adp = select_apply_staging_dir(pos_troot, pos_data, "jr33-ok-adp", OWNER, e2e.os_)
     pos_p2 = pos_troot / "p1" / "p2"
     ensure_parent_dirs(pos_p2, pos_troot, e2e.os_)
-    for d in (st_app, st_adp, pos_troot / "p1", pos_p2):
+    for d in (st_app, st_adp):
         assert d.is_dir()
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, pos_troot / "p1") and _is_as_any_new_folder(e2e, pos_p2)
 
 
 @pytest.mark.parametrize(

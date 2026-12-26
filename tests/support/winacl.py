@@ -1,7 +1,10 @@
 """Windows ACL helpers for tests (pywin32 stays out of the test bodies)."""
 
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,6 +23,19 @@ def grant(path: Path, sid_string: str, access_mask: int, flags: int = 0) -> None
     win32security.SetNamedSecurityInfo(
         str(path), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION, None, None, dacl, None
     )
+
+
+def before_handle_acl_write(monkeypatch: pytest.MonkeyPatch, seen: Callable[..., None]) -> None:
+    """Call ``seen`` with the arguments (the open handle first) before each DACL write through a handle."""
+    assert sys.platform == "win32"
+    import win32security
+
+    def _write(real: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+        seen(*args, **kwargs)
+        real(*args, **kwargs)
+
+    for name in ("SetSecurityInfo", "SetKernelObjectSecurity"):
+        monkeypatch.setattr(win32security, name, partial(_write, getattr(win32security, name)))
 
 
 def fake_owner(monkeypatch: pytest.MonkeyPatch, path: Path, sid_string: str) -> None:
