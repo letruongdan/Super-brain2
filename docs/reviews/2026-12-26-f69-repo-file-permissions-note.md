@@ -55,7 +55,7 @@ Không thêm trạng thái, trường journal, file đánh dấu hay lần thử
 - Tài khoản nào sửa được repo thì sửa được `.mcp.json` và `.codex/hooks.json`. Ở ổ khác `C:`, mặc định là mọi tài khoản đăng nhập trên máy. Khớp với quyết định "repo đặt đâu cũng được" của chủ dự án ngày 2026-12-26.
 - File bản cũ đã khóa vẫn khóa: brain không phân biệt được với file người dùng tự khóa. Cách mở một lần nằm trong hướng dẫn cài.
 
-- Nếu brain dừng đúng giữa lúc file vào đích và lúc trả quyền, file đó ở lại dạng chỉ chủ đọc được, kể cả sau `continue`. Chọn chiều này vì chiều kia có thể mở lại một file người dùng vừa khóa. Cách mở như trên.
+- Nếu brain dừng đúng giữa lúc file vào đích và lúc trả quyền, hoặc Windows từ chối bước trả quyền, file đó ở lại dạng chỉ chủ đọc được, kể cả sau `continue`. Chọn chiều này vì chiều kia có thể mở lại một file người dùng vừa khóa. Cách mở như trên.
 
 ## Vòng 1: Codex review 30ea9d0c
 
@@ -67,6 +67,8 @@ Cả bốn điểm đều tái hiện được trên Windows và không có ở 
 | Chủ khóa file gốc trước khi nó được dời, `continue` trả quyền cũ rộng hơn | Quyền ghi lại phải là quyền của đúng file được dời, lúc dời | 9 | lúc dời, so DACL với journal bằng phép so sẵn có; khác thì trả file về chỗ cũ và báo xung đột |
 | Rollback bị ngắt để lại `rb-hold-*` tài khoản khác đọc được | Mọi file trong kho chỉ chủ đọc được khi lệnh kết thúc | 1 | lần rollback sau khóa lại file đó. Lỗi này có sẵn trên POSIX (file 0644) |
 | File chuyển từ thư mục khác vào nhận thêm quyền của thư mục mới | Trả quyền là trả đúng DACL đã lưu, không tính lại | 6 | DACL có mục thừa hưởng được ghi nguyên văn, qua cùng handle đã ghim. Rollback dùng chung nên cũng hết lỗi |
+
+Khi chạy lại trên Windows, bản sửa vòng 1 (69c8434a) hỏng với file có mục quyền theo điều kiện, vì pywin32 không liệt kê được loại mục đó. Nay nhận ra mục thừa hưởng từ chuỗi SDDL, nên mọi loại mục đều qua cùng một đường.
 
 Đã soát thêm: `bak-*` và `rb-bak-*` dời xong mà chưa khóa thì các lần chạy lại đã khóa từ trước; rollback của `apply` đã xong đã so DACL lúc dời từ trước; file mới không có DACL cũ nên chỉ được đặt quyền một lần, ngay sau khi vào đích. Phần sửa không thêm trạng thái, file đánh dấu hay lần thử lại.
 

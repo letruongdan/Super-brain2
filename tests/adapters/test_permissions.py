@@ -335,3 +335,21 @@ def test_object_problems_checks_only_the_object_itself(tmp_path: Path, guard: Pe
     assert guard.object_problems(f.parent) == []
     assert [p.path for p in guard.object_problems(f)] == [f]
     assert [p.path for p in guard.problems(f.parent)] == [f]
+
+
+@pytest.mark.parametrize(
+    ("sddl", "inherited"),
+    [
+        ("D:AI(A;ID;FA;;;SY)", True),
+        ("D:PAI(A;;FA;;;SY)(A;OICIID;FR;;;BU)", True),
+        ('D:AI(A;;FA;;;SY)(XA;ID;FR;;;WD;(@USER.department == "x"))', True),
+        ("D:P(A;;FA;;;SY)", False),
+        ("D:(A;OICI;FA;;;SY)", False),
+        ('D:P(XA;;FR;;;WD;(@USER.department == "fixture"))', False),
+        ("D:", False),
+    ],
+)
+def test_inherited_entries_are_recognised_in_every_kind_of_entry(sddl: str, inherited: bool) -> None:
+    from superbrain.adapters.os._pinned_perm_check import _INHERITED_ACE
+
+    assert (_INHERITED_ACE.search(sddl) is not None) is inherited

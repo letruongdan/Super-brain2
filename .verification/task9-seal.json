@@ -30,7 +30,7 @@
     "tests/adapters/test_native_hook_config_schema.py": "sha256:40da4c74af6abc1b0c156ebd09bb5977a84a174031816d3ce506b4db17d73393",
     "tests/adapters/test_native_host_payload_capture.py": "sha256:a9fd31251ad9fed8ecde587e046b322916263978cd96e77090c385fe3aba8987",
     "tests/adapters/test_paths.py": "sha256:1d47dec2352022466ba65d65e99f63c49c08c71eb2b1e9908d0e6df7ff22557e",
-    "tests/adapters/test_permissions.py": "sha256:11b12d02bf84c910f7da9e67ffa5747ff4935c614cf43a450db6ef718b407da1",
+    "tests/adapters/test_permissions.py": "sha256:d9e006fc996200734f5f26048a779b3c6a8dba49274726053a6a54e0eac42b5d",
     "tests/adapters/test_physical_fs_and_no_replace.py": "sha256:6c04f27d9b978763ca6a4ab7de33270dca9529afd2c4a1eb7046d2081edad6f1",
     "tests/adapters/test_shared_config_mergers.py": "sha256:e0d7e3dd4ec4ce3c24ea445124a761bf4d7283d63d2093a79686243fd0c7729e",
     "tests/application/test_bootstrap_and_doctor.py": "sha256:51ba8140118c84dc03db4c1b05d10595ec9021306571c4ea48da3690d810e2f4",

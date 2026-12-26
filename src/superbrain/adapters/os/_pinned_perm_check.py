@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import sys
 import threading
@@ -18,6 +19,7 @@ from superbrain.ports.os import PhysicalObjectId
 _PINNED_DIR_LOCAL = threading.local()
 _PINNED_FILE_LOCAL = threading.local()
 _NOT_FOUND_ERRORS = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+_INHERITED_ACE = re.compile(r"\([A-Z]+;(?:[A-Z]{2})*ID(?:[A-Z]{2})*;")  # SDDL: type, then two-letter flags
 
 
 def _pinned_dir_identity(path: Path) -> PhysicalObjectId | None:
@@ -199,9 +201,7 @@ if sys.platform == "win32":
                 if (control & win32security.SE_DACL_PROTECTED)
                 else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
             )
-            exact = dacl is not None and any(
-                dacl.GetAce(i)[0][1] & win32security.INHERITED_ACE for i in range(dacl.GetAceCount())
-            )
+            exact = _INHERITED_ACE.search(acl) is not None  # read as text: pywin32 cannot list conditional entries
             if exact:  # keeps the "auto-inherited" mark, so later changes to the folder still reach the file
                 sd.SetSecurityDescriptorControl(0x0100, 0x0100)  # SE_DACL_AUTO_INHERIT_REQ
         except (pywintypes.error, OSError) as err:
