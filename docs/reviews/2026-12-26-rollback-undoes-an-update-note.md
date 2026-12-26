@@ -93,8 +93,34 @@ Kho, checkout và khóa tạm; `brain serve` và dòng lệnh thật; cả hai c
 |---|---|
 | Sáu nơi kết thúc journal: apply, hai kiểu hoàn tác, hai nhánh khi quyền đã hết, `recovery_required` | Cùng đi qua `update_journal`; sáu lần ghi trạng thái riêng đã bỏ |
 | Journal chưa kết thúc (`applying`, `partially_applied`, `rolling_back`) | Vẫn hai lần ghi; dừng ở giữa thì journal vẫn nằm trong danh sách chưa xong nên được xử lý khi mở lại |
-| `_save_recovery_marker` | Hai lần ghi; dừng ở giữa thì proposal giữ trạng thái cũ, không che bản nào |
+| `_save_recovery_marker` | Vẫn hai lần ghi; dừng ở giữa thì proposal giữ trạng thái cũ (xem B4 ở vòng 2) |
 | Hoàn tác một `apply` dở | Đưa chính file gốc về, định danh không đổi |
 | Kho đã kẹt vì điểm 3 trước bản sửa | Không tự gỡ; chưa thấy kho nào như vậy |
 
 **Test.** 14 bài trong `test_rollback_undoes_an_update.py`, 13 bài trong `test_rollback_edges.py`; bỏ từng phần sửa thì có bài đỏ (8 chỗ). Quyền truy cập được so sau mỗi bước, trên Windows là danh sách quyền thật.
+
+## Chạy lại trên Windows (ở `5351fd02`)
+
+Python 3.14, mọi thư mục: 7.449 bài đạt, 63 bỏ qua, 1 đỏ vì máy đang bận nên mất một lần thu phiên (F152); chạy riêng cả file đó thì 39 bài đều đạt. Chạy thật với `brain serve` và dòng lệnh, nhóm Users được cho đọc `CLAUDE.md` và `AGENTS.md` từ đầu:
+
+| Bước | Bản này | Main `14677650` |
+|---|---|---|
+| Hoàn tác P2 | Giống từng byte sau P1 | Giống từng byte |
+| Hoàn tác tiếp P1 | Giống từng byte lúc đầu | Claude Code: file còn khác; Codex: bị từ chối |
+| Quyền truy cập ở cuối | Như lúc đầu ở cả bốn file | Khác lúc đầu, Users mất quyền đọc |
+| Khôi phục kho về trước P1, hoặc giữa P1 và P2, rồi mở `serve` | Mở được, file không đổi | Không mở được, `not_found` |
+
+## Review của Codex: vòng 2 của phần này (ở `5351fd02`): REJECT, dừng, không sửa
+
+`shared config merge / lens 1, 2, 4, 6, 9`: round 2 của phần này (area total: 5). Tới mốc dừng, nên phần còn lại do chủ dự án quyết. Codex xác nhận: quyền truy cập, việc ghi journal và proposal trong một transaction, và lỗi khôi phục kho đã đóng; chuỗi hoàn tác thông thường đúng.
+
+| # | Mức theo Codex | Điểm | Khi nào gặp | Main |
+|---|---|---|---|---|
+| B1 | Cao | Phép nhận "file do một lần hoàn tác đưa về" không so checkout, nên nhận cả file `rules` được chuyển từ checkout khác sang | Tự tay chuyển file `rules` giữa hai checkout, rồi hoàn tác lần cài đầu. Đã chạy thật | Không |
+| B2 | Cao | Proposal ở `recovery_required` che một proposal còn `applied` ở dưới nó | Ba lần thay đổi, lần cuối hoàn tác hỏng, sửa tay về bản giữa, rồi hoàn tác bản đầu | Main không có phép kiểm thứ tự nào |
+| B3 | Vừa | Journal chưa xong được so theo chữ của đường dẫn checkout | Cùng checkout viết khác hoa thường, và đang có thay đổi dở dang | Như B2 |
+| B4 | Vừa | `_save_recovery_marker` vẫn ghi hai lần | Dừng hai lần liền nhau, lần hai đúng giữa hai lần ghi | Có |
+| B5 | Cao | Khôi phục kho về trước một thay đổi còn dở dang: quyền phục hồi kết thúc mà không báo | Brain dừng giữa lúc `apply`, rồi khôi phục kho cũ | Main không khởi động được |
+| B6 | Vừa | Hook của người dùng nằm **chung nhóm** với hook của brain thì bị tách nhóm; mảng rỗng có sẵn ở sự kiện brain dùng thì mất | Tự thêm hook vào nhóm của brain. Lệnh hook vẫn còn. Đã chạy thật | Có |
+
+Cả sáu được ghi ở F177.
