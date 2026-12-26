@@ -179,7 +179,7 @@ Khu vực `public bundle` và `disaster recovery`, vòng 1. Mỗi điểm là m�
 | B3 | File gói không được có trước hồ sơ | B1.4: nói rõ xem trước là xem tại máy. Không đổi cơ chế | Lệnh `get_artifact` và `brain review` cũng cho xem như vậy |
 | B4 | Mọi trường ra ngoài qua cùng một phép lọc, bất kể nguồn | B4, đoạn "không được miễn". Câu giải thích cũ về lúc nhập là sai và đã bỏ | `recipient`, tên, tóm tắt, tên file |
 | B5 | Thứ được duyệt phải là đúng phiên bản sẽ xuất | B5 bản riêng được ký | Bản kê của phần A đã ghim ref đầy đủ |
-| B6 | Không rõ nguồn thì không ra ngoài | B4a | Phép thăng hạng lên `owner` dùng hàm cũ: không đổi ở bước này, ghi thành việc hoãn F188 |
+| B6 | Không rõ nguồn thì không ra ngoài | B4a | Phép thăng hạng lên `owner` dùng hàm cũ: không đổi ở bước này, ghi thành việc hoãn F189 |
 | H1 | Thứ hiện ra và thứ được ký là một tập | A2, A3 | `dormant`, bài `candidate`, chủ khác, mục còn bị chặn |
 | H2 | Cách ly theo bytes khác thu hồi theo phiên bản | A2 `--quarantine`, A3 `text_key` | Sản phẩm hôm nay chưa có lệnh nào tạo cách ly; chỉ hàm nội bộ |
 | H3 | Một tập chặn cho cả từ chối và liệt kê | B5 tập skill bị chặn | Gói chỉ để báo thu hồi |
