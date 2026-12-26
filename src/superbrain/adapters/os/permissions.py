@@ -216,7 +216,7 @@ if sys.platform != "win32":
             except OSError:
                 return False
 
-        def can_add_to(self, directory: Path) -> bool:
+        def can_add_to(self, directory: Path, *, a_folder: bool) -> bool:
             return os.access(directory, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids)
 
         def file_mode(self, path: Path) -> int | None:
@@ -419,8 +419,8 @@ if sys.platform == "win32":
         def can_secure(self, path: Path) -> bool:
             return can_secure(path, _current_user_sid())
 
-        def can_add_to(self, directory: Path) -> bool:
-            return can_add_to(directory)
+        def can_add_to(self, directory: Path, *, a_folder: bool) -> bool:
+            return can_add_to(directory, a_folder)
 
         def file_mode(self, path: Path) -> int | None:
             return None  # access is the file's ACL; Windows keeps its earlier behaviour (spec 5.9)

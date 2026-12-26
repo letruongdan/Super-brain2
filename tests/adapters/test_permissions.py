@@ -157,17 +157,24 @@ def test_root_cannot_make_a_file_of_another_account_its_own_with_a_mode(
 
 def test_whether_a_folder_takes_new_files(tmp_path: Path, guard: PermissionGuard) -> None:
     assert isinstance(guard, PermissionProbe)
-    assert guard.can_add_to(tmp_path) and not guard.can_add_to(tmp_path / "missing")
+    for a_folder in (False, True):
+        assert guard.can_add_to(tmp_path, a_folder=a_folder)
+        assert not guard.can_add_to(tmp_path / "missing", a_folder=a_folder)
 
 
 @windows_only
-def test_a_folder_that_its_owner_may_only_read_takes_no_new_files(tmp_path: Path, guard: PermissionGuard) -> None:
+def test_the_rights_to_add_a_file_and_a_folder_are_told_apart(tmp_path: Path, guard: PermissionGuard) -> None:
     folder = tmp_path / "read-only"
     folder.mkdir()
-    set_only(folder, 0x1200A9)  # "Read and execute"
-    assert isinstance(guard, PermissionProbe) and not guard.can_add_to(folder)
-    set_only(folder, 0x1301BF)  # "Modify"
-    assert guard.can_add_to(folder)
+    assert isinstance(guard, PermissionProbe)
+    read, add_file, add_folder = 0x1200A9, 0x2, 0x4
+    for mask, file_ok, folder_ok in (
+        (read, False, False), (read | add_file, True, False), (read | add_folder, False, True), (0x1301BF, True, True)
+    ):
+        set_only(folder, mask)
+        assert guard.can_add_to(folder, a_folder=False) is file_ok
+        assert guard.can_add_to(folder, a_folder=True) is folder_ok
+    set_only(folder, 0x1301BF)  # "Modify", so that the folder can be removed
 
 
 @windows_only

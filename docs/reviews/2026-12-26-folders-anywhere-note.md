@@ -123,3 +123,18 @@ Test trên Windows 543 đạt, 0 lỗi. Chạy thật với quyền mặc địn
 | 9. Bên ngoài daemon | fixed here: quyền trên thư mục đích |
 | 10. Bằng chứng | fixed here: ca mới cho D1 đến D4; bỏ phép kiểm trong hàm chuyển file thì ca mới báo lỗi |
 | 11. Tài liệu | fixed here: D5, D6, D7, đặc tả 5.9 |
+
+## Sửa sau lượt 3: Codex duyệt `a005640d`
+
+Dựng lại D1, D2, D3 trên Windows: không còn file nào mất khỏi repo. Codex nêu 4 điểm, đều đúng. `chỗ đặt thư mục / lens 9`: round 3 (area total: 3).
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| R1. F182 nói không ghi đè, nhưng bản lưu cùng tên có thể bị đè khi thư mục nháp bị tráo | Rủi ro đã chấp nhận phải được mô tả đủ hậu quả | Sửa F182 |
+| R2. F179 nói chỉ cần ký lại | Hướng dẫn phải tính tới chữ ký đã được ghi nhận | Sửa F179 theo ba kết quả đã thử |
+| R3. Runbook dùng một lệnh cho cả `apply` và `rollback` | Lệnh nêu trong tài liệu phải chạy được đúng như viết | Mở lại `serve` cho cả hai; `review continue` kèm `--profile` chỉ cho `apply` |
+| R4. Đòi quyền tạo thư mục khi chỉ cần tạo file | Phép kiểm trước chỉ đòi quyền mà bước sau dùng | Thư mục đích đã có thì hỏi quyền tạo file, chưa có thì hỏi quyền tạo thư mục |
+
+**Đã rà cho R4:** `can_secure` chỉ xin `WRITE_OWNER` khi phải đổi chủ (R1 của lượt 1). Trên POSIX hai quyền là một. **Lens:** 9 và 11 fixed here, 10 fixed here (ca mới tách hai quyền); 1 đến 8 holds như lượt 2, vì không đổi thứ tự, dữ liệu hay nơi kiểm.
+
+Khi máy bận, hook lại mất sự kiện (F185); phần đó không đổi trong nhánh này.

@@ -28,7 +28,7 @@ def require_replaceable(tgt: Path, os_: OsAdapters, *, exists: bool = True) -> N
     parent = tgt.parent
     while parent != parent.parent and phys.stat_physical_identity(parent) is None:
         parent = parent.parent
-    if (exists and not guard.can_secure(tgt)) or not guard.can_add_to(parent):
+    if (exists and not guard.can_secure(tgt)) or not guard.can_add_to(parent, a_folder=parent != tgt.parent):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
 

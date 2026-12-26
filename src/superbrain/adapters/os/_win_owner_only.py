@@ -73,10 +73,10 @@ if sys.platform == "win32":
         handle.Close()
         return True
 
-    def can_add_to(directory: Path) -> bool:
-        """Whether files and folders may be created in ``directory``; nothing is changed."""
+    def can_add_to(directory: Path, a_folder: bool) -> bool:
+        """Whether a file (or a folder) may be created in ``directory``; nothing is changed."""
         try:
-            handle = _open(directory, ntsecuritycon.FILE_ADD_FILE | ntsecuritycon.FILE_ADD_SUBDIRECTORY)
+            handle = _open(directory, ntsecuritycon.FILE_ADD_SUBDIRECTORY if a_folder else ntsecuritycon.FILE_ADD_FILE)
         except pywintypes.error:
             return False
         handle.Close()

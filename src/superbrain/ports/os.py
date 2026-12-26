@@ -70,8 +70,8 @@ class PermissionProbe(Protocol):
         """Whether ``secure_file`` would leave ``path`` this account's alone; changes nothing."""
         ...
 
-    def can_add_to(self, directory: Path) -> bool:
-        """Whether this account may create files and folders in ``directory``; changes nothing."""
+    def can_add_to(self, directory: Path, *, a_folder: bool) -> bool:
+        """Whether this account may create a file (or a folder) in ``directory``; changes nothing."""
         ...
 
 

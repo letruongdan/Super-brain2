@@ -178,7 +178,7 @@ def test_a_stopped_apply_is_not_taken_up_while_a_file_could_not_come_back(
     stopped = digest_tree(e2e.checkout)
     (journal,) = e2e.proposals.list_incomplete_journals()
     with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
-        patch.setattr(e2e.os_.permissions, probe, lambda path: False)
+        patch.setattr(e2e.os_.permissions, probe, lambda path, **kwargs: False)
         getattr(e2e.svc, ending)(journal.journal_id)
     assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
     assert digest_tree(e2e.checkout) == stopped
@@ -198,7 +198,11 @@ def test_a_folder_that_takes_no_new_file_is_refused_before_the_approval_is_used(
     msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
     sign: dict[str, Any] = {"approval": msg, "signer_id": e2e.signer.signer_id, "channel": ApprovalChannel.SSH_KEY}
     with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
-        patch.setattr(e2e.os_.permissions, "can_add_to", lambda folder: folder != e2e.checkout)
+        needs_a_folder = "/" in name  # and only then: the two rights are given apart
+        patch.setattr(
+            e2e.os_.permissions, "can_add_to",
+            lambda folder, a_folder: (folder, a_folder) != (e2e.checkout, needs_a_folder),
+        )
         e2e.svc.apply_proposal(prop.proposal_id, **sign)
     assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
     assert e2e.svc.apply_proposal(prop.proposal_id, **sign).status is ProposalStatus.APPLIED
