@@ -40,8 +40,8 @@ không có việc nền mới, không đổi schema.
 
 ## 4. Hành vi
 
-**Phát hiện.** Hàm `outdated_bootstraps(owner_id)` xét mọi cặp checkout và công cụ mà bản ghi mới nhất của mọi phần do brain
-quản lý đều là `applied`. Với mỗi cặp:
+**Phát hiện.** Hàm `outdated_bootstraps(owner_id)` xét mọi cặp checkout và công cụ có một lần `bootstrap` đã áp dụng và chưa
+hoàn tác. Cặp có lần áp dụng hay hoàn tác đang dở là `unfinished`. Với mỗi cặp còn lại:
 
 1. Lấy đường dẫn profile từ nội dung proposal đã áp dụng gần nhất, là nội dung chủ đã ký, không lấy từ file trong repo.
 2. Kiểm profile đó bằng đúng `PolicyHarnessProfileValidator`, rồi gọi đúng `plan_bootstrap` mà `brain bootstrap` dùng.
