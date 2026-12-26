@@ -309,8 +309,10 @@ def test_configuration_is_written_on_another_drive_that_other_accounts_can_write
     staging = select_staging_dir(app, home.init.data_root, new_id(), OWNER, home.os)
     ensure_parent_dirs(app / ".codex" / "rules", app, home.os)
     assert staging.parent.parent == parent
-    for made in (staging.parent, staging, app / ".codex", app / ".codex" / "rules"):
-        assert home.os.permissions.object_problems(made) == []  # what the brain makes there is the owner's alone
+    for made in (staging.parent, staging):
+        assert home.os.permissions.object_problems(made) == []  # the brain's own files are the owner's alone
+    for made in (app / ".codex", app / ".codex" / "rules"):  # on Windows as open as the checkout they are part of
+        assert bool(home.os.permissions.object_problems(made)) is (sys.platform == "win32")
 
 
 def test_the_folders_of_the_brain_itself_stay_the_owners(home: Home) -> None:

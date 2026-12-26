@@ -85,7 +85,7 @@ from tests.storage.test_outbox_r10_ack_durability import _repo_root_with_36bf08d
 from tests.support.clock import FakeClock
 from tests.support.fs import digest_tree
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
-from tests.support.winacl import grant, security_sddl
+from tests.support.winacl import before_handle_acl_write, grant, security_sddl, set_only
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes; Windows keeps its ACL behaviour")
 _WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs; POSIX keeps its mode behaviour")
@@ -93,6 +93,7 @@ _WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs
 _USER_MODE = 0o640  # not what any umask default would produce, so a restored mode is really the recorded one
 _USERS_SID = "S-1-5-32-545"  # BUILTIN\Users
 _AUTH_USERS_SID = "S-1-5-11"  # NT AUTHORITY\Authenticated Users
+_EVERYONE_SID = "S-1-1-0"
 _FILE_GENERIC_READ = 0x120089
 _INHERITABLE_ACE_FLAGS = 0x3  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
 _INHERITED_ACE_FLAG = 0x10  # INHERITED_ACE
@@ -254,6 +255,13 @@ def _dacl_snapshot(path: Path) -> tuple[str, bool, list[tuple[int, int, int, str
     return owner_sid, dacl_protected, sorted(aces)
 
 
+def _is_as_any_new_folder(c: E2ECtx, folder: Path) -> bool:
+    """A folder made in a checkout: on Windows it takes its permissions from above, on POSIX it is the owner's."""
+    if sys.platform == "win32":
+        return not _dacl_snapshot(folder)[1]
+    return not c.os_.permissions.object_problems(folder)
+
+
 def _setup_non_owner_targets(c: E2ECtx) -> tuple[Path, Path]:
     """Create one file with an unprotected inherited ``S-1-5-32-545`` ACE and one with protected ``D:P``."""
     shared_dir = c.checkout / "shared"
@@ -296,8 +304,7 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     inh, exp = _setup_non_owner_targets(e2e)
     inh_dacl = _dacl_snapshot(inh)
     exp_dacl = _dacl_snapshot(exp)
-    new_file = e2e.checkout / "NEW.md"
-    assert not new_file.exists()
+    new_file = e2e.checkout / "shared" / "new" / "rules" / "NEW.md"
 
     prop = e2e.svc.create_proposal(
         owner_id=OWNER,
@@ -307,7 +314,7 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
         targets=(
             TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),
             TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r2"),
-            TargetWriteInput(e2e.checkout, "NEW.md", b"U1 new\n", ManagedFormat.RAW, "r3"),
+            TargetWriteInput(e2e.checkout, "shared/new/rules/NEW.md", b"U1 new\n", ManagedFormat.RAW, "r3"),
         ),
     )
     apply_msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
@@ -320,9 +327,12 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     assert len(backups) == 2
     assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
     assert _data_root_problems(e2e) == []
-    assert e2e.os_.permissions.object_problems(inh) == []
-    assert e2e.os_.permissions.object_problems(exp) == []
-    assert e2e.os_.permissions.object_problems(new_file) == []
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
+    for made in (new_file, new_file.parent, new_file.parent.parent):  # as any file or folder made there
+        _, protected, aces = _dacl_snapshot(made)
+        assert not protected
+        assert any(sid == _USERS_SID and flags & _INHERITED_ACE_FLAG for _, flags, _, sid in aces)
 
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
     rb_msg = _sign(
@@ -346,6 +356,266 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     assert _data_root_problems(e2e) == []
     assert _dacl_snapshot(inh) == inh_dacl
     assert _dacl_snapshot(exp) == exp_dacl
+
+
+@_WINDOWS_ONLY
+def test_windows_apply_leaves_a_file_only_its_owner_can_read_that_way(e2e: E2ECtx) -> None:  # noqa: F811
+    own = e2e.checkout / "OWN.md"
+    own.write_bytes(b"U0 own\n")
+    e2e.os_.permissions.secure_file(own)
+    own_dacl = _dacl_snapshot(own)
+    grant(e2e.checkout, _USERS_SID, _FILE_GENERIC_READ, _INHERITABLE_ACE_FLAGS)
+
+    _apply(e2e, "OWN.md", b"U1 own\n")
+
+    assert own.read_bytes() == b"U1 own\n"
+    assert _dacl_snapshot(own) == own_dacl
+    assert e2e.os_.permissions.object_problems(own) == []
+
+
+def _interrupted_apply(
+    c: E2ECtx, name: str, *, stop_before: FileJournalPhase | None, narrow_first: bool = False
+) -> str:
+    """Apply to ``name`` and die before ``stop_before`` is recorded.
+
+    ``None`` dies when the original is moved: before it, or right after it once the user has locked the file.
+    """
+    prop = c.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="interrupted", resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(c.checkout, name, b"U1\n", ManagedFormat.RAW, "r1"),),
+    )
+    msg = _sign(c, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    real_update, real_move = c.proposals.update_journal, c.os_.publisher.publish
+
+    def _update(journal: ApplyJournal) -> ApplyJournal:
+        if stop_before is not None and journal.files[0].phase is stop_before:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        return real_update(journal)
+
+    def _move(source: Path, final: Path) -> None:
+        if stop_before is None and final.name.startswith("bak-"):
+            if narrow_first:
+                c.os_.permissions.secure_file(source)
+                real_move(source, final)
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        real_move(source, final)
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(BrainError) as err:
+        patch.setattr(c.proposals, "update_journal", _update)
+        patch.setattr(c.os_.publisher, "publish", _move)
+        c.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=c.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    assert err.value.code is ErrorCode.DEADLINE_EXCEEDED
+    journal_id = c.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    return journal_id
+
+
+def _tokens_of_acl_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    import win32security
+
+    from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
+
+    written: list[str] = []
+
+    def _seen(handle: int, *_args: Any) -> None:
+        written.append(win_physical_id_from_handle(int(handle), Path("<handle>")).token())
+
+    real_by_path = win32security.SetNamedSecurityInfo
+
+    def _by_path(path: str, *args: Any) -> None:
+        identity = os_adapters().physical.stat_physical_identity(Path(path))  # type: ignore[union-attr]
+        written.append(identity.token() if identity is not None else path)
+        real_by_path(path, *args)
+
+    before_handle_acl_write(monkeypatch, _seen)
+    monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _by_path)
+    return written
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("name", ["EXPLICIT.md", "NEW.md"])
+def test_windows_continue_leaves_the_permissions_a_user_set_after_the_stop(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, name: str  # noqa: F811
+) -> None:
+    _setup_non_owner_targets(e2e)
+    target = e2e.checkout / name
+    journal_id = _interrupted_apply(e2e, name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    assert target.read_bytes() == b"U1\n"
+    given = _dacl_snapshot(target)
+    e2e.os_.permissions.secure_file(target)
+    narrowed = _dacl_snapshot(target)
+    assert narrowed != given
+    written = _tokens_of_acl_writes(monkeypatch)
+
+    assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
+
+    assert _dacl_snapshot(target) == narrowed
+    identity = cast(Any, e2e.os_.physical).stat_physical_identity(target)
+    assert identity.token() not in written
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("stop", ["before the move", "right after the move"])
+def test_windows_continue_never_gives_an_original_older_permissions(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, stop: str  # noqa: F811
+) -> None:
+    """The user locks the file after the journal recorded its permissions; a run that goes on leaves it locked."""
+    _, exp = _setup_non_owner_targets(e2e)
+    journal_id = _interrupted_apply(e2e, exp.name, stop_before=None, narrow_first=stop == "right after the move")
+    if stop == "before the move":
+        e2e.os_.permissions.secure_file(exp)
+    written = _tokens_of_acl_writes(monkeypatch)
+
+    assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
+
+    assert exp.read_bytes() == b"U1\n"
+    assert e2e.os_.permissions.object_problems(exp) == []
+    identity = cast(Any, e2e.os_.physical).stat_physical_identity(exp)
+    assert identity.token() not in written
+
+
+@_WINDOWS_ONLY
+def test_windows_apply_leaves_a_file_locked_that_the_user_locks_while_it_runs(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    inh, exp = _setup_non_owner_targets(e2e)
+    inh_dacl = _dacl_snapshot(inh)
+    real_move = e2e.os_.publisher.publish
+
+    def _lock_the_next_one(source: Path, final: Path) -> None:
+        if final.name == "bak-0":
+            e2e.os_.permissions.secure_file(exp)
+        real_move(source, final)
+
+    monkeypatch.setattr(e2e.os_.publisher, "publish", _lock_the_next_one)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="locked meanwhile", resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, exp.name, b"U1\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    e2e.svc.apply_proposal(
+        prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+    )
+
+    assert inh.read_bytes() == exp.read_bytes() == b"U1\n"
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert e2e.os_.permissions.object_problems(exp) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_new_file_takes_its_own_entries_from_the_staged_file(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """What stands at the target path is never asked: somebody else's file could be there for a moment."""
+    read: list[Path] = []
+    real_acl = e2e.os_.permissions.file_acl
+
+    def _acl(path: Path) -> str | None:
+        read.append(path)
+        return real_acl(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "file_acl", _acl)
+    _apply(e2e, "NEW.md", b"U1\n")
+    assert e2e.checkout / "NEW.md" not in read
+    assert any(path.name == "rep-0" for path in read)
+
+
+def test_a_failure_to_lock_the_set_aside_file_does_not_cost_the_user_theirs(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    target = e2e.checkout / "OPEN.md"
+    target.write_bytes(b"U0\n")
+    journal_id = _interrupted_apply(e2e, target.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _refuse_the_hold(path: Path) -> None:
+        if path.name.startswith("rb-hold-"):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "refused")
+        real_secure(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _refuse_the_hold)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    assert not target.exists()
+
+    assert e2e.svc.rollback_interrupted_journal(journal_id).status is ProposalStatus.ROLLED_BACK
+
+    assert target.read_bytes() == b"U0\n"
+
+
+def test_a_second_rollback_locks_the_replacement_the_first_one_set_aside(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    target = e2e.checkout / "OPEN.md"
+    target.write_bytes(b"U0\n")
+    if sys.platform == "win32":
+        grant(target, _USERS_SID, _FILE_GENERIC_READ)
+    else:
+        target.chmod(0o644)
+    journal_id = _interrupted_apply(e2e, target.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _stop_at_hold(path: Path) -> None:
+        if path.name.startswith("rb-hold-"):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        real_secure(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _stop_at_hold)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    monkeypatch.undo()
+    [hold] = _staging_files(e2e, "rb-hold-")
+    assert e2e.os_.permissions.object_problems(hold)
+
+    assert e2e.svc.rollback_interrupted_journal(journal_id).status is ProposalStatus.ROLLED_BACK
+
+    assert target.read_bytes() == b"U0\n"
+    assert e2e.os_.permissions.object_problems(hold) == []
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("old_folder_passes_on", [True, False])
+def test_windows_a_file_moved_in_from_a_private_folder_stays_private(
+    e2e: E2ECtx, old_folder_passes_on: bool  # noqa: F811
+) -> None:
+    """A moved file keeps its entries, inherited or not; writing them back must not add the new folder's."""
+    private = e2e.checkout / "private"
+    private.mkdir()
+    if old_folder_passes_on:
+        e2e.os_.permissions.secure_directory(private)
+    else:
+        set_only(private, 0x1F01FF)  # nothing to pass on: the file gets its maker's default entries
+    born = private / "MOVED.md"
+    born.write_bytes(b"U0\n")
+    shared = e2e.checkout / "shared"
+    shared.mkdir()
+    grant(shared, _USERS_SID, _FILE_GENERIC_READ, _INHERITABLE_ACE_FLAGS)
+    moved = shared / "MOVED.md"
+    born.rename(moved)
+    sddl, dacl = security_sddl(moved), _dacl_snapshot(moved)
+    assert not dacl[1] and all(bool(flags & _INHERITED_ACE_FLAG) is old_folder_passes_on for _, flags, _, _ in dacl[2])
+    assert not any(sid == _USERS_SID for _, _, _, sid in dacl[2])
+
+    proposal_id = _apply(e2e, "shared/MOVED.md", b"U1\n")
+    assert moved.read_bytes() == b"U1\n"
+    assert (security_sddl(moved), _dacl_snapshot(moved)) == (sddl, dacl)
+
+    plan = e2e.svc.plan_rollback_targets(proposal_id)
+    msg = _sign(
+        e2e, e2e.svc.get_proposal(proposal_id), action=ApprovalAction.ROLLBACK,
+        recovery_scope=RecoveryScope.ROLLBACK, target_files=plan.target_files, resource_digests=plan.resource_digests,
+    )
+    e2e.svc.rollback_applied_proposal(
+        proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+    )
+    assert moved.read_bytes() == b"U0\n"
+    assert (security_sddl(moved), _dacl_snapshot(moved)) == (sddl, dacl)
 
 
 @_WINDOWS_ONLY
@@ -394,8 +664,8 @@ def test_windows_interrupted_apply_rollback_restores_inherited_and_explicit_dacl
 
     assert inh.read_bytes() == b"U1 inherited\n"
     assert exp.read_bytes() == b"U1 explicit\n"
-    assert e2e.os_.permissions.object_problems(inh) == []
-    assert e2e.os_.permissions.object_problems(exp) == []
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
     backups = _staging_files(e2e, "bak-")
     assert len(backups) == 2
     assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
@@ -625,7 +895,7 @@ def test_windows_interrupted_apply_rollback_preserves_conditional_ace(
     monkeypatch.undo()
 
     assert cond.read_bytes() == b"U1 conditional\n"
-    assert e2e.os_.permissions.object_problems(cond) == []
+    assert _dacl_sddl(cond) == orig_dacl_sddl
     backups = _staging_files(e2e, "bak-")
     assert len(backups) == 1
     assert _data_root_problems(e2e) == []
@@ -686,7 +956,7 @@ def _apply_json_slice_and_customize_live(
         prop.proposal_id, approval=apply_msg, signer_id=c.signer.signer_id, channel=ApprovalChannel.SSH_KEY
     )
     assert applied.status is ProposalStatus.APPLIED
-    assert c.os_.permissions.object_problems(mcp) == []
+    assert _dacl_snapshot(mcp) == pre_dacl
 
     mcp_obj = json.loads(mcp.read_text(encoding="utf-8"))
     mcp_obj["u1Setting"] = {"preserve": True}
@@ -832,7 +1102,7 @@ def test_windows_slice_rollback_rejects_live_dacl_change_between_plan_and_execut
         resource_digests=plan1.resource_digests,
     )
 
-    grant(mcp, _USERS_SID, _FILE_GENERIC_READ)
+    grant(mcp, _EVERYONE_SID, _FILE_GENERIC_READ)
     tampered_dacl = _dacl_snapshot(mcp)
     assert tampered_dacl != live_dacl
 
@@ -898,7 +1168,7 @@ def test_windows_slice_rollback_after_policy_turn_intent_crash_checks_live_dacl(
         )
     monkeypatch.undo()
 
-    grant(mcp, _USERS_SID, _FILE_GENERIC_READ)
+    grant(mcp, _EVERYONE_SID, _FILE_GENERIC_READ)
     e2e.rt.close()
     rt_a = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
     try:
@@ -7022,18 +7292,16 @@ def test_r24_02_secure_directory_pins_handle_identity_before_acl_write(
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_set_named(*args: Any, **kwargs: Any) -> Any:
             acl_write_by_path.append(args[0])
             return orig_set_named(*args, **kwargs)
 
-        def _spy_set_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_set_handle(*args: Any, **kwargs: Any) -> None:
             acl_write_by_handle.append(args[0])
-            return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_set_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set_handle)
+        before_handle_acl_write(monkeypatch, _spy_set_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -7096,8 +7364,8 @@ def test_r24_02_secure_directory_pins_handle_identity_before_acl_write(
 @pytest.mark.parametrize(
     "case",
     [
-        "continue_apply_missing_nested_parents_swap_before_acl_write",
-        "continue_apply_missing_nested_parents_positive_handle_write",
+        "continue_apply_missing_nested_parents_swap_once_made",
+        "continue_apply_missing_nested_parents_leaves_their_permissions",
         "unpinned_permission_guard_fails_closed_capability_unavailable",
     ],
 )
@@ -7202,20 +7470,18 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
         from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_set_named(*args: Any, **kwargs: Any) -> Any:
             acl_write_by_path.append(args[0])
             return orig_set_named(*args, **kwargs)
 
-        def _spy_set_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_set_handle(*args: Any, **kwargs: Any) -> None:
             h = int(args[0])
             acl_write_by_handle.append(args[0])
             acl_write_handle_tokens.append(win_physical_id_from_handle(h, Path("<handle>")).token())
-            return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_set_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set_handle)
+        before_handle_acl_write(monkeypatch, _spy_set_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -7245,38 +7511,36 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
         recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
     )
 
-    def _spy_secure_dir(path: Path) -> None:
-        if (
-            path == swap_target
-            and case == "continue_apply_missing_nested_parents_swap_before_acl_write"
-            and not swapped[0]
-        ):
+    real_ensure_dir = cast(Any, e2e.os_.physical).ensure_dir_on_volume
+
+    def _swap_once_made(path: Path, **kwargs: Any) -> Any:
+        made = real_ensure_dir(path, **kwargs)
+        if path == swap_target and case == "continue_apply_missing_nested_parents_swap_once_made":
             swapped[0] = True
             acl_write_by_path.clear()
             acl_write_by_handle.clear()
             swap_target.rename(aside_dir)
             victim_dir.rename(swap_target)
-        elif path == nested_parent and case == "continue_apply_missing_nested_parents_positive_handle_write":
-            acl_write_by_path.clear()
-        real_secure_dir(path)
+        return made
 
-    monkeypatch.setattr(e2e.os_.permissions, "secure_directory", _spy_secure_dir)
+    monkeypatch.setattr(e2e.os_.physical, "ensure_dir_on_volume", _swap_once_made)
 
-    if case == "continue_apply_missing_nested_parents_positive_handle_write":
+    if case == "continue_apply_missing_nested_parents_leaves_their_permissions":
         e2e.svc.apply_proposal(
             prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
         )
         monkeypatch.undo()
         assert (e2e.checkout / nested_rel).read_bytes() == b'{"ok": true}\n'
         parent_path_writes = [
-            p for p in acl_write_by_path if Path(p).resolve().is_relative_to(nested_parent.resolve())
+            p for p in acl_write_by_path if Path(p).resolve() in (nested_parent.resolve(), swap_target.resolve())
         ]
         assert not parent_path_writes, f"ensure_parent_dirs must not write ACL by path: {parent_path_writes}"
         nested_parent_id = real_stat(nested_parent)
         swap_target_id = real_stat(swap_target)
         assert nested_parent_id is not None and swap_target_id is not None
-        assert nested_parent_id.token() in acl_write_handle_tokens
-        assert swap_target_id.token() in acl_write_handle_tokens
+        made = {nested_parent_id.token(), swap_target_id.token()}
+        assert made & set(acl_write_handle_tokens) == (set() if sys.platform == "win32" else made)
+        assert _is_as_any_new_folder(e2e, nested_parent) and _is_as_any_new_folder(e2e, swap_target)
         return
 
     with pytest.raises(BrainError) as exc:
@@ -7381,18 +7645,16 @@ def test_r26_01_volume_mismatch_before_pinning_writes_zero_acls(
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_named(*args: Any, **kwargs: Any) -> Any:
             acl_write_by_path.append(args[0])
             return orig_set_named(*args, **kwargs)
 
-        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_handle(*args: Any, **kwargs: Any) -> None:
             acl_write_by_handle.append(args[0])
-            return orig_set_by_handle(*args, **kwargs)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        before_handle_acl_write(monkeypatch, _spy_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -7580,18 +7842,16 @@ def test_r29_01_pinned_mkdir_binds_to_verified_parent_handle_and_rejects_unpinne
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_named_r29(*a: Any, **kw: Any) -> Any:
             acl_write_by_path.append(a[0])
             return orig_set_named(*a, **kw)
 
-        def _spy_handle_r29(*a: Any, **kw: Any) -> Any:
+        def _spy_handle_r29(*a: Any, **kw: Any) -> None:
             acl_write_by_handle.append(a[0])
-            return orig_set_by_handle(*a, **kw)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named_r29)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle_r29)
+        before_handle_acl_write(monkeypatch, _spy_handle_r29)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -7727,18 +7987,16 @@ def _install_acl_write_spies_r30(
         import win32security
 
         orig_set_named = win32security.SetNamedSecurityInfo
-        orig_set_by_handle = win32security.SetSecurityInfo
 
         def _spy_named(*a: Any, **kw: Any) -> Any:
             acl_write_by_path.append(a[0])
             return orig_set_named(*a, **kw)
 
-        def _spy_handle(*a: Any, **kw: Any) -> Any:
+        def _spy_handle(*a: Any, **kw: Any) -> None:
             acl_write_by_handle.append(a[0])
-            return orig_set_by_handle(*a, **kw)
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        before_handle_acl_write(monkeypatch, _spy_handle)
     else:
         orig_chmod = os.chmod
         orig_fchmod = os.fchmod
@@ -8013,8 +8271,9 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
     pos_nested = pos_nest_root / "p1" / "p2"
     ensure_parent_dirs(pos_nested, pos_nest_root, e2e.os_)
     assert pos_nested.is_dir()
-    for d in (app_sv, adp_sv, app_xv, adp_xv, pos_nested):
+    for d in (app_sv, adp_sv, app_xv, adp_xv):
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, pos_nested)
 
     pos_root_id = real_stat(pos_nest_root)
     assert pos_root_id is not None
@@ -8066,7 +8325,6 @@ def test_r55_codex_r48_rollback_remediations(
     real_restore_mode = e2e.os_.permissions.restore_file_mode
     real_restore_acl = e2e.os_.permissions.restore_file_acl
     real_set_named = win32security.SetNamedSecurityInfo
-    real_set_handle = win32security.SetSecurityInfo
 
     def _done_utc() -> str:
         return e2e.clock.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -8356,10 +8614,9 @@ def test_r55_codex_r48_rollback_remediations(
                 set_named_in_restore.append(str(args[0]))
             return real_set_named(*args, **kwargs)
 
-        def _spy_handle(*args: Any, **kwargs: Any) -> Any:
+        def _spy_handle(*args: Any, **kwargs: Any) -> None:
             if in_restore_acl[0]:
                 set_handle_in_restore[0] += 1
-            return real_set_handle(*args, **kwargs)
 
         def _swap_right_before_acl(path: Path, acl: str | None) -> None:
             if path == fp and not swapped[0]:
@@ -8380,7 +8637,7 @@ def test_r55_codex_r48_rollback_remediations(
                 in_restore_acl[0] = False
 
         monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named)
-        monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle)
+        before_handle_acl_write(monkeypatch, _spy_handle)
         monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _swap_right_before_acl)
         with pytest.raises(BrainError) as exc_swap:
             if is_applied:
@@ -8414,10 +8671,9 @@ def test_r55_codex_r48_rollback_remediations(
             named_targets.append(str(args[0]))
         return real_set_named(*args, **kwargs)
 
-    def _spy_handle_pos(*args: Any, **kwargs: Any) -> Any:
+    def _spy_handle_pos(*args: Any, **kwargs: Any) -> None:
         if in_pos_restore[0]:
             handle_writes[0] += 1
-        return real_set_handle(*args, **kwargs)
 
     def _wrap_pos_acl(path: Path, acl: str | None) -> None:
         in_pos_restore[0] = path in (fp_a, fp_i)
@@ -8427,7 +8683,7 @@ def test_r55_codex_r48_rollback_remediations(
             in_pos_restore[0] = False
 
     monkeypatch.setattr(win32security, "SetNamedSecurityInfo", _spy_named_pos)
-    monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_handle_pos)
+    before_handle_acl_write(monkeypatch, _spy_handle_pos)
     monkeypatch.setattr(e2e.os_.permissions, "restore_file_acl", _wrap_pos_acl)
     j_a = e2e.svc.rollback_applied_proposal(
         pid_a, approval=rb_a, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan_a
@@ -8481,7 +8737,6 @@ def test_r55_pinned_file_permission_helpers(
         if sys.platform != "win32":
             pytest.skip("Win32 ACL helper check requires Windows")
         else:
-            import win32security
 
             from superbrain.adapters.os.permissions import WindowsPermissionGuard
 
@@ -8512,13 +8767,11 @@ def test_r55_pinned_file_permission_helpers(
 
             if case == "win_parent_mismatch_blocks_set_security_info":
                 calls = [0]
-                real_set = win32security.SetSecurityInfo
 
-                def _spy_set(*args: Any, **kwargs: Any) -> Any:
+                def _spy_set(*args: Any, **kwargs: Any) -> None:
                     calls[0] += 1
-                    return real_set(*args, **kwargs)
 
-                monkeypatch.setattr(win32security, "SetSecurityInfo", _spy_set)
+                before_handle_acl_write(monkeypatch, _spy_set)
                 with pytest.raises(BrainError) as exc:
                     win_pinned_restore_file_acl(fp, target_acl, fid.token(), "winvol:wrong:winid:parent")
                 monkeypatch.undo()
@@ -8529,9 +8782,8 @@ def test_r55_pinned_file_permission_helpers(
 
             move_blocked = [False]
             dir_rename_blocked = [False]
-            real_set2 = win32security.SetSecurityInfo
 
-            def _probe_move_before_set(*args: Any, **kwargs: Any) -> Any:
+            def _probe_move_before_set(*args: Any, **kwargs: Any) -> None:
                 try:
                     os.replace(fp, other_dir / fp.name)
                 except PermissionError:
@@ -8540,9 +8792,8 @@ def test_r55_pinned_file_permission_helpers(
                     os.rename(sub, tmp_path / "renamed_parent")
                 except PermissionError:
                     dir_rename_blocked[0] = True
-                return real_set2(*args, **kwargs)
 
-            monkeypatch.setattr(win32security, "SetSecurityInfo", _probe_move_before_set)
+            before_handle_acl_write(monkeypatch, _probe_move_before_set)
             win_pinned_restore_file_acl(fp, target_acl, fid.token(), pid.token())
             monkeypatch.undo()
             assert move_blocked[0] is True

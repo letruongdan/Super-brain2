@@ -17,6 +17,7 @@ from superbrain.ports.os import PhysicalObjectId
 
 _PINNED_DIR_LOCAL = threading.local()
 _PINNED_FILE_LOCAL = threading.local()
+_AUTO_INHERIT_REQ = 0x0100  # SE_DACL_AUTO_INHERIT_REQ
 _NOT_FOUND_ERRORS = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 
 
@@ -183,7 +184,12 @@ if sys.platform == "win32":
     def win_pinned_restore_file_acl(
         path: Path, acl: str, expected_id: str, expected_parent_id: str | None
     ) -> None:
-        """Open handle to ``path``, verify identity and parent dir, then restore DACL via ``SetSecurityInfo``."""
+        """Open handle to ``path``, verify identity and parent dir, then restore its DACL.
+
+        It is written exactly as it was: ``SetSecurityInfo`` would add what the present folder passes on, which can be
+        wider for a file moved in from elsewhere. Only ``D:AR`` ("auto-inherit required") asks for just that; Windows
+        never keeps this mark on a file, so a DACL read from one cannot carry it.
+        """
         from superbrain.adapters.os.physical_fs import stat_physical_identity, win_physical_id_from_handle
 
         try:
@@ -195,6 +201,9 @@ if sys.platform == "win32":
                 if (control & win32security.SE_DACL_PROTECTED)
                 else win32security.UNPROTECTED_DACL_SECURITY_INFORMATION
             )
+            exact = not control & _AUTO_INHERIT_REQ
+            if exact:  # keeps the "auto-inherited" mark, so later changes to the folder still reach the file
+                sd.SetSecurityDescriptorControl(_AUTO_INHERIT_REQ, _AUTO_INHERIT_REQ)
         except (pywintypes.error, OSError) as err:
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, f"cannot restore {path}: {err}") from err
         access = (
@@ -234,6 +243,9 @@ if sys.platform == "win32":
                     raise BrainError(
                         ErrorCode.REVISION_CONFLICT, f"target parent identity changed before ACL restore: {path}"
                     )
+            if exact:
+                win32security.SetKernelObjectSecurity(int(handle), win32security.DACL_SECURITY_INFORMATION, sd)
+                return
             win32security.SetSecurityInfo(
                 int(handle),
                 win32security.SE_FILE_OBJECT,

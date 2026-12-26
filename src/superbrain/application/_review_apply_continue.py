@@ -198,6 +198,18 @@ def _save_partial(
     return saved
 
 
+def _acl_for_the_new_content(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> str | None:
+    """The user's permissions for the file about to be written; ``None`` leaves it owner-only (spec 5.9).
+
+    A file that is there keeps what it has, unless that changed since the journal recorded it. A new one takes the
+    staged file's own entries and, through ``D:AR``, what its folder passes on, as any file made there.
+    """
+    if entry.original is FileOriginalState.PRESENT:
+        return entry.original_acl if os_.permissions.file_acl(tgt) == entry.original_acl else None
+    staged_acl = os_.permissions.file_acl(Path(entry.replacement_staging_path or ""))
+    return None if staged_acl is None else "D:AR" + staged_acl[staged_acl.index("("):]
+
+
 def execute_apply_entries(
     proposals: ProposalStorePort,
     authority: ApplyAuthorityPort,
@@ -322,6 +334,9 @@ def execute_apply_entries(
                 journal = _save_partial(proposals, journal, mut_entries, prop.proposal_id, now_fn)
                 continue
 
+        # A run that finishes an interrupted one cannot know what the user locked meanwhile: its files stay owner-only.
+        gone = curr_id is None and entry.original is FileOriginalState.PRESENT  # refused below
+        user_acl = None if resume or gone else _acl_for_the_new_content(os_, tgt, entry)
         if entry.phase is FileJournalPhase.PLANNED and entry.original is FileOriginalState.PRESENT:
             if (
                 resume
@@ -484,7 +499,7 @@ def execute_apply_entries(
         verify_active_grant(authority, grant.grant_id)
         check_q25_fn(root, entry.normalized_rel_path)
         restore_pinned_target_permissions(
-            os_, tgt, mode=entry.original_mode, acl=None,
+            os_, tgt, mode=entry.original_mode, acl=user_acl,
             expected_physical_id=pub_id.token(), expected_parent_id=entry.parent_physical_id,
         )
         if emit_crashpoints:
