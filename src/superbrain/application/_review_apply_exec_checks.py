@@ -34,7 +34,7 @@ from superbrain.core.proposals import (
     FileJournalPhase,
     FileOriginalState,
 )
-from superbrain.ports.os import OsAdapters, PhysicalFsPort, PhysicalObjectId
+from superbrain.ports.os import OsAdapters, PermissionProbe, PhysicalFsPort, PhysicalObjectId
 from superbrain.ports.proposals import ApplyAuthorityPort, ProposalStorePort
 
 __all__ = [
@@ -88,6 +88,14 @@ def reverify_before_move_revert(
         root, entry.normalized_rel_path, os_, expected_parent_id=entry.parent_physical_id
     )
     os_.paths.reject_links(bak)
+
+
+def require_replaceable(tgt: Path, os_: OsAdapters) -> None:
+    """Refuse a file whose backup could not be secured, before anything is moved: it stays where the user has it."""
+    if not isinstance(os_.permissions, PermissionProbe):
+        raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "permission guard cannot tell what it may secure")
+    if not os_.permissions.can_secure(tgt):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
 
 def verify_target_and_parent(

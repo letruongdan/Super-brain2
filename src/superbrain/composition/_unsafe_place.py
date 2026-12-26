@@ -11,7 +11,7 @@ from superbrain.ports.os import OsAdapters
 
 __all__ = ["explain_unsafe_places"]
 
-_ADVICE = "The brain's own folders must be yours alone. How to choose or lock one: docs/runbooks/install.md, section 1."
+_ADVICE = "These must be yours alone. How to choose a folder or lock it: docs/runbooks/install.md, sections 1 and 3."
 
 
 def explain_unsafe_places(error: BrainError, paths: tuple[Path, ...], os_: OsAdapters) -> None:
@@ -27,7 +27,7 @@ def explain_unsafe_places(error: BrainError, paths: tuple[Path, ...], os_: OsAda
             for problem in problems:
                 found.setdefault(problem.path, problem.reason)
     if found:
-        lines = [f"{path}: {reason}" for path, reason in found.items()]
+        lines = [f"{path}: other accounts can read or change it ({reason})" for path, reason in found.items()]
         with contextlib.suppress(OSError):
             sys.stderr.write("\n".join([*lines, _ADVICE, ""]))
             sys.stderr.flush()

@@ -247,6 +247,21 @@ def _let_a_sandbox_write(folder: Path) -> None:
         folder.chmod(0o777)
 
 
+def _make_a_repo_on_a_second_drive(app: Path) -> None:
+    """A repo below a folder that every account may write to, with rules files of its own; nothing is locked."""
+    if sys.platform == "win32":
+        from tests.support.winacl import like_a_second_drive
+
+        like_a_second_drive(app.parent)
+        app.mkdir()
+    else:
+        app.parent.chmod(0o777)
+        app.mkdir()
+        app.chmod(0o777)
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        (app / name).write_bytes(b"Rules of this repo.\n")
+
+
 @pytest.mark.parametrize("command", ["connect", "repeat an interrupted init", "reset signers"])
 def test_owner_commands_need_no_trusted_app_data_folder(
     home: Home, monkeypatch: pytest.MonkeyPatch, command: str
@@ -498,13 +513,15 @@ def _keypair(folder: Path) -> tuple[Path, str]:
 
 def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_commands(trusted_tmp: Path) -> None:
     os_ = os_adapters()
-    folders = {name: trusted_tmp / name for name in ("cfg", "work", "work/app", "keys")}
+    folders = {name: trusted_tmp / name for name in ("cfg", "work", "keys")}
     for path in folders.values():
         path.mkdir()
         os_.permissions.secure_directory(path)
-    _let_a_sandbox_write(folders["work"])  # a second drive on Windows is like this by default
+    app = folders["work"] / "app"
+    _make_a_repo_on_a_second_drive(app)
+    texts = {name: (app / name).read_bytes() for name in ("CLAUDE.md", "AGENTS.md")}
     key, public_key = _keypair(folders["keys"])
-    init_file, app = folders["cfg"] / "init.json", folders["work/app"]
+    init_file = folders["cfg"] / "init.json"
     init_file.write_bytes(canonical_json({
         "version": 1, "data_root": str(trusted_tmp / "data"), "config_dir": str(folders["cfg"]), "owner_id": OWNER,
         "machine_id": MACHINE, "signer": {"channel": "ssh_key", "public_key": public_key},
@@ -595,4 +612,6 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         _age_the_queue(folders["cfg"])
         _brain("review_cli_entry", "rollback", *sign)  # and the owner can still change the configuration
         assert not (app / ".codex" / "config.toml").exists() and (app / ".mcp.json").exists()
+        assert (app / "AGENTS.md").read_bytes() == texts["AGENTS.md"]
+        assert (app / "CLAUDE.md").read_bytes().startswith(texts["CLAUDE.md"])
     assert _queue_check(json.loads(_brain("doctor_entry", *doctor, "--offline"))["data"]) == waiting

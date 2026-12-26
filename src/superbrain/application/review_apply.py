@@ -11,6 +11,7 @@ from superbrain.application._review_apply_continue import (
     execute_apply_entries,
     stage_apply_journal,
 )
+from superbrain.application._review_apply_exec_checks import require_replaceable
 from superbrain.application._review_apply_ops import (
     file_digest,
     target_path,
@@ -198,6 +199,7 @@ class ReviewApplyService:
             if expected_base is not None and base_present != (expected_base.digest is not None):
                 raise _conflict("bootstrap target changed since planning")
             if base_present:
+                require_replaceable(tgt, self._os)
                 try:
                     base_bytes = tgt.read_bytes()
                 except OSError as err:
@@ -358,6 +360,7 @@ class ReviewApplyService:
                     raise _conflict()
                 if file_digest(tgt) != t.base_digest:
                     raise _conflict()
+                require_replaceable(tgt, self._os)
             elif tgt_id is not None:
                 raise _conflict()
 

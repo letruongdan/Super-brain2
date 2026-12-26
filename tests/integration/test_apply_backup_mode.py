@@ -119,6 +119,36 @@ def _apply(c: E2ECtx, name: str, new: bytes) -> str:
     return prop.proposal_id
 
 
+def test_a_file_that_cannot_be_secured_is_refused_before_anything_moves(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """Another account's file (Codex's sandbox wrote it, or root): failing later would leave the repo without it."""
+    first, theirs = e2e.checkout / "FIRST.md", e2e.checkout / "THEIRS.md"
+    first.write_bytes(b"first\n")
+    theirs.write_bytes(b"theirs\n")
+    targets = tuple(TargetWriteInput(e2e.checkout, p.name, b"new\n", ManagedFormat.RAW, "r") for p in (first, theirs))
+    ask = {"owner_id": OWNER, "kind": "bootstrap", "reason": "r", "resources": (RiskResource("c2"),)}
+    before = digest_tree(e2e.checkout)
+
+    def _refused(call: Any, *args: Any, **kwargs: Any) -> None:
+        with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+            patch.setattr(e2e.os_.permissions, "can_secure", lambda path: path != theirs)
+            call(*args, **kwargs)
+        assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+
+    _refused(e2e.svc.create_proposal, **ask, targets=targets)
+    prop = e2e.svc.create_proposal(**cast(Any, ask), targets=targets)
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    sign: dict[str, Any] = {"approval": msg, "signer_id": e2e.signer.signer_id, "channel": ApprovalChannel.SSH_KEY}
+    _refused(e2e.svc.apply_proposal, prop.proposal_id, **sign)
+    assert digest_tree(e2e.checkout) == before
+    # the approval was not used up: the owner puts the file right and applies the same proposal
+    assert e2e.svc.apply_proposal(prop.proposal_id, **sign).status is ProposalStatus.APPLIED
+    applied = digest_tree(e2e.checkout)
+    _refused(e2e.svc.plan_rollback_targets, prop.proposal_id)
+    assert digest_tree(e2e.checkout) == applied != before
+
+
 def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umask(trusted_tmp: Path) -> None:
     """A Doctor copy stays private under umask 022 and leaves the separately audited data root owner-only."""
     import os

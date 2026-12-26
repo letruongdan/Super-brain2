@@ -64,6 +64,13 @@ class PermissionGuard(Protocol):
         ...
 
 
+@runtime_checkable
+class PermissionProbe(Protocol):
+    def can_secure(self, path: Path) -> bool:
+        """Whether this account may do what ``secure_file`` does to ``path``; changes nothing."""
+        ...
+
+
 class DurabilityTier(StrEnum):
     POWER_LOSS = "power_loss_durable"
     PROCESS_CRASH = "process_crash_durable"

@@ -8,10 +8,10 @@ import pytest
 
 from superbrain.adapters.os.clock import SystemClock
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.os import PermissionGuard
+from superbrain.ports.os import PermissionGuard, PermissionProbe
 from tests.support.clock import FakeClock
 from tests.support.platform import posix_only, windows_only
-from tests.support.winacl import fake_owner, fake_unsupported_ace, grant
+from tests.support.winacl import fake_owner, fake_unsupported_ace, grant, like_a_second_drive
 
 
 @pytest.fixture
@@ -113,24 +113,60 @@ def test_ancestor_with_takeover_right_for_users_is_reported(
     assert [x.path for x in guard.check_ancestors(parent / "root") if x.path == parent] == [parent]
 
 
+def test_what_the_user_owns_can_be_secured_with_no_right_beyond_modify(
+    trusted_tmp: Path, guard: PermissionGuard
+) -> None:
+    shared = trusted_tmp / "shared"
+    shared.mkdir()
+    if sys.platform == "win32":
+        like_a_second_drive(shared)
+    folder, file = shared / "folder", shared / "file"
+    folder.mkdir()
+    file.write_bytes(b"x")
+    assert isinstance(guard, PermissionProbe) and guard.can_secure(file)
+    guard.secure_file(file)
+    guard.secure_directory(folder)
+    assert guard.object_problems(file) == guard.object_problems(folder) == []
+    assert not guard.can_secure(shared / "missing")
+
+
+@posix_only
+def test_a_file_of_another_account_cannot_be_secured(
+    tmp_path: Path, guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "file"
+    file.write_bytes(b"x")
+    monkeypatch.setattr(os, "geteuid", lambda: file.stat().st_uid + 1)
+    assert isinstance(guard, PermissionProbe) and not guard.can_secure(file)
+
+
 @windows_only
 @pytest.mark.parametrize(
     ("mask", "real_volume", "refused"),
     [
         (0x1301BF, True, False),  # "Modify" for every account: the Windows default on the root of a second drive
         (0x1301BF, False, True),  # a subst drive: its root is a folder that DELETE lets others rename
+        (0x1301BF, None, True),
         (0x1301BF | 0x40, True, True),  # FILE_DELETE_CHILD: others can rename what is directly below the root
         (0x1301BF | 0x40000, True, True),  # WRITE_DAC
     ],
 )
 def test_right_to_delete_a_volume_root_is_no_takeover(
-    guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch, mask: int, real_volume: bool, refused: bool
+    guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch, mask: int, real_volume: bool | None, refused: bool
 ) -> None:
     from superbrain.adapters.os import permissions
 
     root = Path(Path.cwd().anchor)
     monkeypatch.setattr(permissions, "_owner_and_allowed_aces", lambda _path: ("S-1-5-18", [(0, mask, "S-1-5-11")]))
-    if not real_volume:
+    if real_volume is None:  # it cannot be told whether it is one
+
+        def _unknown(_path: Path, *, strict: bool = False) -> str:
+            if strict:
+                raise PermissionError(5, "Access is denied")
+            return str(root)
+
+        monkeypatch.setattr(os.path, "realpath", _unknown)
+    elif not real_volume:
         monkeypatch.setattr(os.path, "realpath", lambda _path, **_kw: "D:\\some\\folder")
     assert [x.path for x in guard.check_ancestors(root / "store")] == ([root] if refused else [])
 

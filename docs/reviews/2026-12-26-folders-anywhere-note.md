@@ -53,7 +53,7 @@ Tài khoản OS khác trên cùng máy, có quyền sửa thư mục chứa repo
 | 8. Dữ liệu gửi đi | holds: đường dẫn chỉ in ra cửa sổ của chủ, không vào log |
 | 9. Bên ngoài daemon | fixed here: quyền do Windows, Linux và sandbox của Codex đặt sẵn |
 | 10. Bằng chứng | fixed here: ca đi hết đường nay chạy trong thư mục mở cho tài khoản khác, gồm `bootstrap`, `apply` và `rollback` |
-| 11. Tài liệu | fixed here: đặc tả 5.9, runbook cài đặt mục 1 và 5, F60, F63, F179 đến F181 |
+| 11. Tài liệu | fixed here: đặc tả 5.9, runbook cài đặt mục 1 và 5, F60, F63, F179 đến F183 |
 
 ## Test đã đổi
 
@@ -61,4 +61,36 @@ Ba ca dựa vào thứ tự gọi `check_ancestors` trên checkout được chuy
 
 ## Giới hạn
 
-F179 (thư mục cha chỉ đọc ở ổ khác), F180 (FAT, exFAT). macOS chưa thử trên máy thật.
+F179 (thư mục cha chỉ đọc ở ổ khác), F180 (FAT, exFAT, ổ mạng, điểm gắn), F182 (tráo thư mục lúc ghi), F183 (cách khôi phục khi `apply` lỗi giữa chừng). macOS chưa thử trên máy thật.
+
+## Sửa sau lượt 1: chạy thật trên Windows và Codex duyệt `4044cbcb`
+
+Test trên Windows đạt hết (540), nhưng chạy thật với repo ở `D:` thì `apply` báo `insecure_permissions` và để repo tạm thiếu `CLAUDE.md`. Codex: 4 lỗi cao, 2 lỗi vừa. `chỗ đặt thư mục / lens 9`: round 1 (area total: 1).
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| R1. Chặn: `secure_file` luôn đặt lại chủ sở hữu, việc này cần `WRITE_OWNER`, mà ở `D:` chủ chỉ có Modify | Siết quyền chỉ đòi đúng quyền cần cho thay đổi thật | Đã là chủ thì chỉ đặt DACL. Cả đường theo tên và theo handle |
+| R2. Cao: `apply` phát hiện không siết được quyền sau khi đã chuyển file gốc đi | Mọi điều kiện đã biết phải được kiểm trước bước đổi đầu tiên | Kiểm mọi file có sẵn lúc đề nghị, lúc `apply` trước khi dùng chữ ký, và lúc lập kế hoạch hoàn tác. Gồm cả POSIX: file của root hay tài khoản khác |
+| C1, C2, C3 (Codex). Tài khoản khác tráo thư mục trong lúc ghi | Ghi vào đúng thư mục vật lý đã duyệt | Không sửa: nằm trong đánh đổi chủ dự án chọn; đối thủ vốn sửa được repo. F182 |
+| C4 (Codex). Gốc ổ đĩa không xác định được vẫn có thể được coi là ổ thật | Không rõ thì từ chối | `realpath` ở chế độ nghiêm ngặt, lỗi thì không miễn |
+| C5 (Codex). Thông báo không nêu tên file khóa hay chứng chỉ | Tài liệu nói đúng thứ thông báo nêu | Sửa đặc tả |
+| C6 (Codex). Tài liệu nói ổ nào cũng được | Tài liệu nêu đủ chỗ bị từ chối | Sửa runbook, F179, F180 |
+
+- **Đã rà cho R1:** `secure_directory`, `secure_file`, khóa thư mục qua handle; trả lại ACL và mode chỉ đặt DACL từ trước. Chủ là tài khoản khác hoặc nhóm Administrators thì vẫn đổi chủ như cũ.
+- **Đã rà cho R2:** `create_proposal`, `apply_proposal`, `plan_rollback_targets` (dùng cả lúc đề nghị và lúc chạy). Tiếp tục và phục hồi journal làm việc với file đã được kiểm lúc bắt đầu.
+- **Vì sao test không thấy:** test thêm quyền cho tài khoản khác nhưng để chủ giữ toàn quyền. Ca đi hết đường nay dựng đúng quyền mặc định của `D:` và có sẵn `CLAUDE.md`, `AGENTS.md`.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1. Crash | fixed here: R2, từ chối trước khi ghi journal |
+| 2, 3 | not applicable: không đổi dữ liệu lưu |
+| 4. Mọi đường | fixed here: đề nghị, `apply`, hoàn tác |
+| 5. Tranh chấp | holds: theo handle vẫn so định danh trên chính handle sẽ sửa |
+| 6. Quyền, danh tính | holds: kết quả sau khi siết giống trước, chỉ chủ và SYSTEM |
+| 7. Không rõ | fixed here: C4; bộ kiểm quyền không trả lời được thì từ chối |
+| 8. Dữ liệu gửi đi | holds |
+| 9. Bên ngoài daemon | fixed here: R1 |
+| 10. Bằng chứng | fixed here: ca mới cho R1, R2, C4; chạy thật lại trên Windows |
+| 11. Tài liệu | fixed here: C5, C6, khóa riêng `init.json` |
+
+Thấy thêm khi chạy thật, không do bản sửa này: Codex cấp quyền đọc cho tài khoản sandbox trên các thư mục trong `C:\Users\<tên>`, nên `init.json` không khóa riêng thì lệnh nối bị từ chối. Runbook có thêm bước khóa file.
