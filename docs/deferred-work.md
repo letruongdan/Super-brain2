@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 142 | 3 |
+| F. Sản phẩm và quyết định còn mở | 143 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **178** | **24** |
+| **Tổng** | **179** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -288,6 +288,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F168 | Thấp | Chữ cho agent còn thiếu quanh sổ bàn giao và skill: mẫu `submit_episode` không nhắc `takeover` (câu trong `CLAUDE.md` và `AGENTS.md` có nói); không nói dùng `fence` nào sau khi khôi phục kho; mã skill tên là `id` hoặc `artifact_id` trong câu trả lời nhưng phải gửi là `skill_id`; `not_found` của `get_artifact` không nói phải gửi `task_id` nào (một test an toàn đòi mọi lần từ chối giống hệt nhau); mẫu đọc sổ không nhắc `revision_epoch`. Phiên thật vẫn làm đúng, hoặc chỉ tốn thêm một lời gọi. | Cùng lúc với F167 | [ghi chú](reviews/2026-12-25-sp6-open-handoff-note.md) |
 | [ ] | F169 | Vừa | Tắt `automatic_capture` của một repo thì daemon không nhận thông báo, nhưng hook vẫn ghi hàng chờ trên máy, và phần ghi trong lúc tắt được nhận khi bật lại. Có sẵn với mọi hook, không riêng phần đo token. | Một PR riêng. Chủ dự án chưa quyết: để như vậy, hay bỏ phần ghi trong lúc tắt | [thiết kế](superpowers/specs/2026-12-25-sp6-step3-cost-design.md), mục 4 và câu 5 |
 | [ ] | F170 | Vừa | Giới hạn của số token Claude Code trong `brain report cost`: không có tiền; không có token nén hội thoại; thiếu lượt cuối của phiên nếu mất `Stop`; hai `Stop` liền nhau bị mất thì không bù được; bản chép kiểu cũ (không có dấu phiên gốc) có thể làm một lượt bị tính sang phiên nhánh; Claude Code đổi định dạng transcript thì số thành `unknown`, còn đổi nghĩa một trường mà giữ tên thì không phát hiện được. | Chờ Đan chấp nhận lúc PR 2 | [thiết kế](superpowers/specs/2026-12-25-sp6-step3-cost-design.md), mục 2, 3 và câu 2 |
+| [ ] | F171 | Vừa | Khi người dùng chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi bảng `[mcp_servers.super-brain.tools.<tool>]` vào `.codex/config.toml` của checkout (suy ra; mục `record_outcome` đã thấy thật ngày 2026-12-25). Bảng đó nằm trong phần brain quản lý, nên lần `bootstrap` sau bị từ chối với `revision_conflict`, và checkout không nhận được hook mới. | Một PR riêng, ngay sau PR 2 của SP6 bước 3 | `adapters/harness_config/toml_tables.py` |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
