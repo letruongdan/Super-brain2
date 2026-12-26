@@ -227,6 +227,7 @@ def verify_target(
 def _ensure_trusted_dir(
     path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None,
     approved_vol: str | None = None, expected_parent_id: PhysicalObjectId, in_data_root: bool = False,
+    private: bool = True,
 ) -> PhysicalObjectId:
     if expected_parent_id is None:
         raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
@@ -252,19 +253,21 @@ def _ensure_trusted_dir(
         os_.permissions.pin_directory_identity(path.parent, expected_parent_id),
         os_.permissions.pin_directory_identity(path, pre_id),
     ):
-        os_.permissions.secure_directory(path)
+        if private:
+            os_.permissions.secure_directory(path)
         _check_trusted_dir_vol(phys, path, None, volume_anchor, expected_vol)
         post_id = phys.stat_physical_identity(path)
         if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
             raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
         _check_trusted_dir_vol(phys, path, post_id.volume_id, None, expected_vol)
-        if (in_data_root and os_.permissions.check_ancestors(path)) or os_.permissions.object_problems(path):
+        insecure = private and os_.permissions.object_problems(path)
+        if insecure or (in_data_root and os_.permissions.check_ancestors(path)):
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     return post_id
 
 
 def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
-    """Create missing relative subdirectories under ``root`` safely without following links."""
+    """Create missing folders under ``root`` without following links; on Windows they inherit its permissions."""
     if ".." in directory.parts or ".." in root.parts or (directory != root and root not in directory.parents):
         raise BrainError(ErrorCode.UNSAFE_PATH, f"unsafe path outside root: {directory}")
     os_.paths.reject_links(directory)
@@ -283,14 +286,10 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     if not missing:
         os_.paths.reject_links(directory)
         return
-    if cur == root:
-        cur_id = root_id
-    parent_id = _pin_verified_parent_dir(
-        phys, cur, approved_vol, os_, initial_id=cur_id
-    )
+    parent_id = _pin_verified_parent_dir(phys, cur, approved_vol, os_, initial_id=root_id if cur == root else cur_id)
     for sub in reversed(missing):
         parent_id = _ensure_trusted_dir(
-            sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id
+            sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id, private=False
         )
     os_.paths.reject_links(directory)
 

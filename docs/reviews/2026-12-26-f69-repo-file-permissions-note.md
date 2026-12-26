@@ -1,0 +1,62 @@
+# F69: `brain apply` không khóa file cấu hình trong repo nữa
+
+Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 0 (chưa review; tổng vùng: 0).
+
+## Lỗi
+
+Trên Windows, file thay thế được chuẩn bị ở chỗ riêng của brain với quyền chỉ cho chủ và SYSTEM, rồi đổi tên thành file đích. Quyền đi theo file, và bước trả quyền chỉ trả mode của POSIX. Thư mục brain tạo trong repo (`.codex`, `.codex/rules`) cũng bị khóa. Lệnh chạy trong sandbox của Codex dùng tài khoản khác nên không đọc được `AGENTS.md`.
+
+Đây là điều đặc tả 5.9 ghi từ 2026-11-29, nên bản sửa đổi cả đặc tả.
+
+## Invariant
+
+Ghi nội dung vào một file ngoài kho của brain không được đổi việc ai đọc hay sửa được file đó; thứ brain tạo mới ở đó có quyền như mọi thứ khác được tạo tại chỗ ấy.
+
+## Đã đổi
+
+- File có sẵn: nhận lại đúng DACL đã lưu trong journal trước khi thay.
+- File mới: giữ mục quyền của chủ và SYSTEM, bỏ khóa thừa hưởng, nên có thêm quyền của thư mục chứa nó.
+- Thư mục mới trong repo: không đặt ACL. Vẫn ghim danh tính thư mục cha và con, vẫn từ chối link và đổi ổ đĩa giữa chừng.
+- POSIX không đổi: file cũ giữ mode, file mới 0600, thư mục mới 0700.
+
+Không thêm trạng thái, trường journal, file đánh dấu hay lần thử lại nào.
+
+## Sibling sweep
+
+| Chỗ | Kết quả |
+|---|---|
+| `apply` lần đầu | sửa |
+| `apply` chạy lại khi journal ghi `REPLACEMENT_PUBLISHED` | sửa, cùng một hàm |
+| Chạy lại khi file đã vào đích nhưng journal chưa ghi | sửa, cùng một hàm |
+| Rollback của `apply` dở dang và của `apply` đã xong | đúng từ trước: trả DACL lấy từ journal, file mới thì xóa |
+| Rollback giữ phần người dùng sửa sau | đúng từ trước: giữ DACL lúc lập kế hoạch; DACL đó giờ là của người dùng |
+| Bản sao lưu và file chuẩn bị (`bak-*`, `rep-*`, `rb-*`) | giữ owner-only, có test |
+| Thư mục chuẩn bị trong kho và cạnh repo ở ổ khác | giữ owner-only, có test |
+| File cấu hình trong thư mục người dùng (`~/.claude/settings.json`) | cùng đường `apply`, nhận lại quyền cũ |
+| Bí mật trong các file này | file chỉ chứa đường dẫn tới credential; credential nằm trong kho owner-only |
+
+## Bảng lens
+
+| Lens | Kết quả |
+|---|---|
+| 1. Crash giữa hai bước | giữ. Chết giữa lúc file vào đích và lúc trả quyền thì file tạm owner-only; `continue` hoặc lần mở `serve` sau đi qua cùng hàm. `applied` chỉ được ghi sau khi quyền đã trả |
+| 2. Restore, rollback, migration | giữ. Không có trạng thái mới; rollback của lần `apply` cũ trả DACL trong journal của lần đó |
+| 3. Bản cũ, dữ liệu cũ | giữ. `original_acl` có sẵn trong journal; không đổi định dạng. Journal không có trường đó (`None`) thì không đặt ACL, như trước |
+| 4. Mọi đường | sửa ở đây, xem sibling sweep |
+| 5. Đồng thời, dừng | không áp dụng: không thêm khóa, luồng hay chờ |
+| 6. Quyền và danh tính | sửa ở đây. DACL được ghi qua handle đã ghim danh tính. Hệ quả nêu dưới |
+| 7. Giá trị lạ | giữ. DACL đọc được mà không phải dạng khóa thì để nguyên |
+| 8. Gì đi ra ngoài | không áp dụng: không gửi hay ghi log thêm |
+| 9. Thế giới bên ngoài | giữ. File đích hoặc thư mục cha bị tráo thì không ghi ACL, `apply` báo xung đột như trước |
+| 10. Bằng chứng | sửa ở đây. Test so DACL trước và sau, có cả chiều ngược lại: file chủ tự khóa vẫn khóa; bản sao lưu vẫn owner-only |
+| 11. Tài liệu khớp nhau | sửa ở đây: đặc tả 5.9, F69, hướng dẫn cài |
+
+## Hệ quả và giới hạn
+
+- Tài khoản nào sửa được repo thì sửa được `.mcp.json` và `.codex/hooks.json`. Ở ổ khác `C:`, mặc định là mọi tài khoản đăng nhập trên máy. Khớp với quyết định "repo đặt đâu cũng được" của chủ dự án ngày 2026-12-26.
+- File bản cũ đã khóa vẫn khóa: brain không phân biệt được với file người dùng tự khóa. Cách mở một lần nằm trong hướng dẫn cài.
+
+## Test đã đổi
+
+- Sáu chỗ từng đòi file đích owner-only sau `apply` nay đòi đúng DACL trước đó.
+- Các test tráo thư mục giữa chừng của `ensure_parent_dirs` nay tráo ngay sau khi thư mục được tạo, vì không còn bước đặt ACL để móc vào. Một ca chỉ nói về bước kiểm tra sau khi khóa thư mục trong repo đã bỏ, vì bước đó không còn.

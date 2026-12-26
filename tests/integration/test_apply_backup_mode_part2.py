@@ -73,6 +73,7 @@ from tests.integration.test_apply_backup_mode import (
     _dacl_snapshot,
     _data_root_problems,
     _install_acl_write_spies_r30,
+    _is_as_any_new_folder,
     _mode,
     _pending_nonce_count,
     _policy_trust_generation,
@@ -431,7 +432,7 @@ def test_windows_planned_continue_secures_unsecured_backup_before_apply_and_roll
     applied = e2e.svc.continue_interrupted_journal(journal_id)
     assert applied.status is ProposalStatus.APPLIED
     assert exp.read_bytes() == b"U1 explicit\n"
-    assert e2e.os_.permissions.object_problems(exp) == []
+    assert _dacl_snapshot(exp) == exp_dacl
     assert _data_root_problems(e2e) == []
 
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
@@ -7763,7 +7764,7 @@ def test_r27_01_simultaneous_anchor_and_candidate_volume_shift_writes_zero_acls(
         target_dir = troot / "r27_p1" / "r27_p2"
         shutil.rmtree(troot / "r27_p1", ignore_errors=True)
         cross_vol = False
-        shift_after_obj_problems_dir = troot / "r27_p1"
+        shift_on_mkdir_dir = troot / "r27_p1"
 
     shifted = [False]
     real_mkdir = Path.mkdir
@@ -8099,7 +8100,7 @@ def test_r30_01_parent_pin_required_before_open_blocks_vanished_reappeared_and_n
     pos_nested = pos_root / "lvl1" / "lvl2"
     ensure_parent_dirs(pos_nested, pos_root, e2e.os_)
     assert pos_nested.is_dir()
-    assert not e2e.os_.permissions.object_problems(pos_nested)
+    assert _is_as_any_new_folder(e2e, pos_nested)
 
     st_app = select_staging_dir(e2e.checkout, e2e.root, "jr30-pos-app", OWNER, e2e.os_)
     st_adp = select_apply_staging_dir(e2e.checkout, e2e.root, "jr30-pos-adp", OWNER, e2e.os_)
@@ -8156,7 +8157,7 @@ def test_r30_02_pinned_mkdir_preserves_non_bmp_unicode_names_without_truncation(
     assert app_nested.is_dir()
     assert sorted(os.listdir(app_nested.parent)) == [child_name]
     assert sorted(os.listdir(root_dir)) == sorted([child_name, truncated_prefix, f"nested_{child_name}"])
-    assert not e2e.os_.permissions.object_problems(app_nested)
+    assert _is_as_any_new_folder(e2e, app_nested)
 
 
 @pytest.mark.parametrize(
@@ -8436,8 +8437,9 @@ def test_r31_01_parent_pin_bound_across_trust_checks_and_root_bound(
     p_from_existing = pos_nest_root / "a" / "b" / "c"
     ensure_parent_dirs(p_from_existing, pos_nest_root, e2e.os_)
     assert p_from_existing.is_dir()
-    for d in (app_sv, adp_sv, app_xv, adp_xv, p_from_root, p_from_existing):
+    for d in (app_sv, adp_sv, app_xv, adp_xv):
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, p_from_root) and _is_as_any_new_folder(e2e, p_from_existing)
 
 
 @pytest.mark.parametrize(
@@ -8622,7 +8624,6 @@ def test_r33_01_pinned_object_problems_never_skips_symlink_and_reads_handle_sd(
     [
         "app_select_staging_aba_swap_during_post_harden_object_problems",
         "adapter_select_apply_staging_aba_swap_during_post_harden_object_problems",
-        "app_ensure_parent_dirs_aba_swap_during_post_harden_object_problems",
         "post_harden_checks_keep_parent_and_child_pins_active",
         "positive_unswapped_post_harden_hand_off",
     ],
@@ -8688,46 +8689,6 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         assert not (decoy_b / jid).exists()
         return
 
-    if case == "app_ensure_parent_dirs_aba_swap_during_post_harden_object_problems":
-        box = e2e.checkout.parent / "r33_post_ep_box"
-        shutil.rmtree(box, ignore_errors=True)
-        troot = box / "troot"
-        decoy_troot = box / "decoy_troot"
-        swap_tmp = box / "swap_tmp"
-        box.mkdir(parents=True, exist_ok=True)
-        troot.mkdir(parents=True, exist_ok=True)
-        decoy_troot.mkdir(parents=True, exist_ok=True)
-        real_secure_dir(box)
-        real_secure_dir(troot)
-        real_secure_dir(decoy_troot)
-
-        p1 = troot / "r33_p1"
-        p2 = p1 / "r33_p2"
-        swapped = [False]
-
-        def _swap_troot_post_harden(p: Path) -> Any:
-            # Trigger only on post-hardening _ensure_trusted_dir check after p1 exists.
-            if p == p1 and p1.exists():
-                swapped[0] = True
-                troot.rename(swap_tmp)
-                decoy_troot.rename(troot)
-                try:
-                    return real_obj_problems(p)
-                finally:
-                    troot.rename(decoy_troot)
-                    swap_tmp.rename(troot)
-            return real_obj_problems(p)
-
-        monkeypatch.setattr(e2e.os_.permissions, "object_problems", _swap_troot_post_harden)
-        with pytest.raises(BrainError) as exc_post_ep:
-            ensure_parent_dirs(p2, troot, e2e.os_)
-        monkeypatch.undo()
-        assert swapped[0]
-        assert exc_post_ep.value.code is ErrorCode.UNSAFE_PATH
-        assert not p2.exists()
-        assert not (decoy_troot / "r33_p1" / "r33_p2").exists()
-        return
-
     if case == "post_harden_checks_keep_parent_and_child_pins_active":
         from superbrain.adapters.os import permissions as perm_mod
 
@@ -8740,17 +8701,15 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             real_secure_dir(d)
         real_stat = real_phys.stat_physical_identity
         data_id = real_stat(data)
-        troot_id = real_stat(troot)
-        assert data_id is not None and troot_id is not None
+        assert data_id is not None
 
         observed_pins: list[tuple[str, Path, bool, bool, bool]] = []
         phase_stack: list[tuple[str, Path, bool]] = []
         current_flow = ["app"]
-        hardened_in_flow: dict[str, set[Path]] = {"app": set(), "adapter": set(), "ep": set()}
+        hardened_in_flow: dict[str, set[Path]] = {"app": set(), "adapter": set()}
         events_by_flow: dict[str, list[tuple[Any, ...]]] = {
             "app": [],
             "adapter": [],
-            "ep": [],
         }
 
         def _spy_secure_dir(p: Path) -> None:
@@ -8832,30 +8791,21 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
         assert base.is_dir()
         current_flow[0] = "adapter"
         st_adp = select_apply_staging_dir(troot, data, "jr33-pin-adp", OWNER, e2e.os_)
-        p1 = troot / "r33_a"
-        p2 = p1 / "r33_b"
-        current_flow[0] = "ep"
-        ensure_parent_dirs(p2, troot, e2e.os_)
         monkeypatch.undo()
 
         base_id = real_stat(base)
         st_app_id = real_stat(st_app)
         st_adp_id = real_stat(st_adp)
-        p1_id = real_stat(p1)
-        p2_id = real_stat(p2)
-        assert all(x is not None for x in (base_id, st_app_id, st_adp_id, p1_id, p2_id))
         assert base_id is not None and st_app_id is not None and st_adp_id is not None
-        assert p1_id is not None and p2_id is not None
 
-        for target in (base, st_app, st_adp, p1, p2):
+        for target in (base, st_app, st_adp):
             ca_post = [
                 (c, par) for k, path, ex, c, par in observed_pins if k == "check_ancestors" and path == target and ex
             ]
             op_post = [
                 (c, par) for k, path, ex, c, par in observed_pins if k == "object_problems" and path == target and ex
             ]
-            in_checkout = target in (p1, p2)  # there nobody asks who else may change the folders above
-            assert (bool(ca_post) is not in_checkout) and all(c and p for c, p in ca_post), f"{target}: {ca_post}"
+            assert ca_post and all(c and p for c, p in ca_post), f"{target}: {ca_post}"
             assert op_post and all(c and p for c, p in op_post), f"object_problems pin missing: {op_post}"
 
         for flow_name, target, parent_path, par_id, tgt_id in (
@@ -8863,8 +8813,6 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             ("app", st_app, base, base_id, st_app_id),
             ("adapter", base, data, data_id, base_id),
             ("adapter", st_adp, base, base_id, st_adp_id),
-            ("ep", p1, troot, troot_id, p1_id),
-            ("ep", p2, p1, p1_id, p2_id),
         ):
             ev_list = events_by_flow[flow_name]
             sec_indices = [i for i, ev in enumerate(ev_list) if ev == ("secure_done", target)]
@@ -8872,7 +8820,7 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
             sec_idx = sec_indices[-1]
             ca_ev = ("pin_read", "check_ancestors", target, True, parent_path, par_id.token())
             op_ev = ("pin_read", "object_problems", target, True, target, tgt_id.token())
-            assert flow_name == "ep" or any(i > sec_idx and ev == ca_ev for i, ev in enumerate(ev_list)), (
+            assert any(i > sec_idx and ev == ca_ev for i, ev in enumerate(ev_list)), (
                 f"missing post-harden parent pin read for {flow_name}:{target}: {ev_list}"
             )
             assert any(i > sec_idx and ev == op_ev for i, ev in enumerate(ev_list)), (
@@ -8892,9 +8840,10 @@ def test_r33_02_ensure_trusted_dir_post_harden_checks_stay_handle_pinned(
     st_adp = select_apply_staging_dir(pos_troot, pos_data, "jr33-ok-adp", OWNER, e2e.os_)
     pos_p2 = pos_troot / "p1" / "p2"
     ensure_parent_dirs(pos_p2, pos_troot, e2e.os_)
-    for d in (st_app, st_adp, pos_troot / "p1", pos_p2):
+    for d in (st_app, st_adp):
         assert d.is_dir()
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, pos_troot / "p1") and _is_as_any_new_folder(e2e, pos_p2)
 
 
 @pytest.mark.parametrize(

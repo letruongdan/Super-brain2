@@ -254,6 +254,13 @@ def _dacl_snapshot(path: Path) -> tuple[str, bool, list[tuple[int, int, int, str
     return owner_sid, dacl_protected, sorted(aces)
 
 
+def _is_as_any_new_folder(c: E2ECtx, folder: Path) -> bool:
+    """A folder made in a checkout: on Windows it takes its permissions from above, on POSIX it is the owner's."""
+    if sys.platform == "win32":
+        return not _dacl_snapshot(folder)[1]
+    return not c.os_.permissions.object_problems(folder)
+
+
 def _setup_non_owner_targets(c: E2ECtx) -> tuple[Path, Path]:
     """Create one file with an unprotected inherited ``S-1-5-32-545`` ACE and one with protected ``D:P``."""
     shared_dir = c.checkout / "shared"
@@ -296,8 +303,7 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     inh, exp = _setup_non_owner_targets(e2e)
     inh_dacl = _dacl_snapshot(inh)
     exp_dacl = _dacl_snapshot(exp)
-    new_file = e2e.checkout / "NEW.md"
-    assert not new_file.exists()
+    new_file = e2e.checkout / "shared" / "new" / "rules" / "NEW.md"
 
     prop = e2e.svc.create_proposal(
         owner_id=OWNER,
@@ -307,7 +313,7 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
         targets=(
             TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1 inherited\n", ManagedFormat.RAW, "r1"),
             TargetWriteInput(e2e.checkout, "EXPLICIT.md", b"U1 explicit\n", ManagedFormat.RAW, "r2"),
-            TargetWriteInput(e2e.checkout, "NEW.md", b"U1 new\n", ManagedFormat.RAW, "r3"),
+            TargetWriteInput(e2e.checkout, "shared/new/rules/NEW.md", b"U1 new\n", ManagedFormat.RAW, "r3"),
         ),
     )
     apply_msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
@@ -320,9 +326,12 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     assert len(backups) == 2
     assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
     assert _data_root_problems(e2e) == []
-    assert e2e.os_.permissions.object_problems(inh) == []
-    assert e2e.os_.permissions.object_problems(exp) == []
-    assert e2e.os_.permissions.object_problems(new_file) == []
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
+    for made in (new_file, new_file.parent, new_file.parent.parent):  # as any file or folder made there
+        _, protected, aces = _dacl_snapshot(made)
+        assert not protected
+        assert any(sid == _USERS_SID and flags & _INHERITED_ACE_FLAG for _, flags, _, sid in aces)
 
     plan = e2e.svc.plan_rollback_targets(prop.proposal_id)
     rb_msg = _sign(
@@ -346,6 +355,21 @@ def test_windows_clean_apply_and_applied_rollback_restore_pre_apply_acl(e2e: E2E
     assert _data_root_problems(e2e) == []
     assert _dacl_snapshot(inh) == inh_dacl
     assert _dacl_snapshot(exp) == exp_dacl
+
+
+@_WINDOWS_ONLY
+def test_windows_apply_leaves_a_file_only_its_owner_can_read_that_way(e2e: E2ECtx) -> None:  # noqa: F811
+    own = e2e.checkout / "OWN.md"
+    own.write_bytes(b"U0 own\n")
+    e2e.os_.permissions.secure_file(own)
+    own_dacl = _dacl_snapshot(own)
+    grant(e2e.checkout, _USERS_SID, _FILE_GENERIC_READ, _INHERITABLE_ACE_FLAGS)
+
+    _apply(e2e, "OWN.md", b"U1 own\n")
+
+    assert own.read_bytes() == b"U1 own\n"
+    assert _dacl_snapshot(own) == own_dacl
+    assert e2e.os_.permissions.object_problems(own) == []
 
 
 @_WINDOWS_ONLY
@@ -394,8 +418,8 @@ def test_windows_interrupted_apply_rollback_restores_inherited_and_explicit_dacl
 
     assert inh.read_bytes() == b"U1 inherited\n"
     assert exp.read_bytes() == b"U1 explicit\n"
-    assert e2e.os_.permissions.object_problems(inh) == []
-    assert e2e.os_.permissions.object_problems(exp) == []
+    assert _dacl_snapshot(inh) == inh_dacl
+    assert _dacl_snapshot(exp) == exp_dacl
     backups = _staging_files(e2e, "bak-")
     assert len(backups) == 2
     assert all(e2e.os_.permissions.object_problems(b) == [] for b in backups)
@@ -625,7 +649,7 @@ def test_windows_interrupted_apply_rollback_preserves_conditional_ace(
     monkeypatch.undo()
 
     assert cond.read_bytes() == b"U1 conditional\n"
-    assert e2e.os_.permissions.object_problems(cond) == []
+    assert _dacl_sddl(cond) == orig_dacl_sddl
     backups = _staging_files(e2e, "bak-")
     assert len(backups) == 1
     assert _data_root_problems(e2e) == []
@@ -686,7 +710,7 @@ def _apply_json_slice_and_customize_live(
         prop.proposal_id, approval=apply_msg, signer_id=c.signer.signer_id, channel=ApprovalChannel.SSH_KEY
     )
     assert applied.status is ProposalStatus.APPLIED
-    assert c.os_.permissions.object_problems(mcp) == []
+    assert _dacl_snapshot(mcp) == pre_dacl
 
     mcp_obj = json.loads(mcp.read_text(encoding="utf-8"))
     mcp_obj["u1Setting"] = {"preserve": True}
@@ -7096,8 +7120,8 @@ def test_r24_02_secure_directory_pins_handle_identity_before_acl_write(
 @pytest.mark.parametrize(
     "case",
     [
-        "continue_apply_missing_nested_parents_swap_before_acl_write",
-        "continue_apply_missing_nested_parents_positive_handle_write",
+        "continue_apply_missing_nested_parents_swap_once_made",
+        "continue_apply_missing_nested_parents_leaves_their_permissions",
         "unpinned_permission_guard_fails_closed_capability_unavailable",
     ],
 )
@@ -7245,38 +7269,35 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
         recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK,
     )
 
-    def _spy_secure_dir(path: Path) -> None:
-        if (
-            path == swap_target
-            and case == "continue_apply_missing_nested_parents_swap_before_acl_write"
-            and not swapped[0]
-        ):
+    real_ensure_dir = cast(Any, e2e.os_.physical).ensure_dir_on_volume
+
+    def _swap_once_made(path: Path, **kwargs: Any) -> Any:
+        made = real_ensure_dir(path, **kwargs)
+        if path == swap_target and case == "continue_apply_missing_nested_parents_swap_once_made":
             swapped[0] = True
             acl_write_by_path.clear()
             acl_write_by_handle.clear()
             swap_target.rename(aside_dir)
             victim_dir.rename(swap_target)
-        elif path == nested_parent and case == "continue_apply_missing_nested_parents_positive_handle_write":
-            acl_write_by_path.clear()
-        real_secure_dir(path)
+        return made
 
-    monkeypatch.setattr(e2e.os_.permissions, "secure_directory", _spy_secure_dir)
+    monkeypatch.setattr(e2e.os_.physical, "ensure_dir_on_volume", _swap_once_made)
 
-    if case == "continue_apply_missing_nested_parents_positive_handle_write":
+    if case == "continue_apply_missing_nested_parents_leaves_their_permissions":
         e2e.svc.apply_proposal(
             prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
         )
         monkeypatch.undo()
         assert (e2e.checkout / nested_rel).read_bytes() == b'{"ok": true}\n'
         parent_path_writes = [
-            p for p in acl_write_by_path if Path(p).resolve().is_relative_to(nested_parent.resolve())
+            p for p in acl_write_by_path if Path(p).resolve() in (nested_parent.resolve(), swap_target.resolve())
         ]
         assert not parent_path_writes, f"ensure_parent_dirs must not write ACL by path: {parent_path_writes}"
         nested_parent_id = real_stat(nested_parent)
         swap_target_id = real_stat(swap_target)
         assert nested_parent_id is not None and swap_target_id is not None
-        assert nested_parent_id.token() in acl_write_handle_tokens
-        assert swap_target_id.token() in acl_write_handle_tokens
+        assert not {nested_parent_id.token(), swap_target_id.token()} & set(acl_write_handle_tokens)
+        assert _is_as_any_new_folder(e2e, nested_parent) and _is_as_any_new_folder(e2e, swap_target)
         return
 
     with pytest.raises(BrainError) as exc:
@@ -8013,8 +8034,9 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
     pos_nested = pos_nest_root / "p1" / "p2"
     ensure_parent_dirs(pos_nested, pos_nest_root, e2e.os_)
     assert pos_nested.is_dir()
-    for d in (app_sv, adp_sv, app_xv, adp_xv, pos_nested):
+    for d in (app_sv, adp_sv, app_xv, adp_xv):
         assert not e2e.os_.permissions.object_problems(d)
+    assert _is_as_any_new_folder(e2e, pos_nested)
 
     pos_root_id = real_stat(pos_nest_root)
     assert pos_root_id is not None
