@@ -16,6 +16,7 @@ from superbrain.ports.usage_report import SkillVersion
 
 T = TypeVar("T")
 THREAD_KINDS = ("main", "subagent", "other_thread")
+CODEX, CLAUDE_CODE = "codex", "claude-code"
 
 
 @dataclass(frozen=True)
@@ -73,8 +74,10 @@ class SessionPart(Generic[T]):
 
 @dataclass(frozen=True)
 class ModelRequest:
-    """What Codex said about one request. A number is ``None`` when it is not known."""
+    """What a tool said about one request. A number is ``None`` when it is not known."""
 
+    tool: str
+    """``CODEX`` or ``CLAUDE_CODE``. The numbers of the two do not mean the same."""
     repo_id: str
     session_ref: str | None
     at: str
@@ -84,7 +87,7 @@ class ModelRequest:
     thread: str
     """One of ``THREAD_KINDS``."""
     input: int | None
-    """With what was read from the cache."""
+    """Codex: with what was read from the cache. Claude Code: without any cache."""
     cached: int | None
     cache_write: int | None
     output: int | None
@@ -99,6 +102,9 @@ class RequestPart:
     """Newest first."""
     next: int | None
     """Ask again for what was stored before this place, or ``None`` at the end."""
+    incomplete: int
+    """Records of Claude Code in this part that may lack requests or numbers."""
+    incomplete_last_at: str | None
     repos: Mapping[str, tuple[str, ...]]
     """Names of the repositories in this part."""
     repos_not_captured: int
@@ -119,11 +125,12 @@ class SessionFactsPort(Protocol):
         ...
 
     def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
-        """The next model requests of Codex, from the newest record back, in the same repositories."""
+        """The next model requests, from the newest record back, in the same repositories. A record of Claude Code
+        holds a list of them, and all that is left of it after ``since`` is in one part."""
         ...
 
 
 __all__ = [
-    "THREAD_KINDS", "ModelRequest", "Origin", "RequestPart", "SessionFactsPort", "SessionHead", "SessionOverview",
-    "SessionPart",
+    "CLAUDE_CODE", "CODEX", "THREAD_KINDS", "ModelRequest", "Origin", "RequestPart", "SessionFactsPort", "SessionHead",
+    "SessionOverview", "SessionPart",
 ]

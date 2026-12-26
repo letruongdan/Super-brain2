@@ -178,7 +178,7 @@ brain report cost --profile <operator_profile>
 brain report cost --profile <operator_profile> --since 2026-12-25
 ```
 
-Số là ít nhất, vì phần bị mất không đếm được, trừ khi một yêu cầu không kiểm trùng được bị lưu hai lần. Số có thể cao hơn số Codex tự hiện vì gồm cả agent con và review. "Unknown" nghĩa là không biết, không phải 0. "Not reconciled" nghĩa là các số của yêu cầu đó không khớp nhau, hoặc có ghi cache. Checkout Codex đã nối từ trước cần chạy lại bootstrap, duyệt proposal và tin cậy hook trong `/hooks` thì mới có số.
+Số là ít nhất, vì phần bị mất không đếm được, trừ khi một yêu cầu không kiểm trùng được bị lưu hai lần. Số có thể cao hơn số Codex tự hiện vì gồm cả agent con và review. "Unknown" nghĩa là không biết, không phải 0. "Not reconciled" nghĩa là các số của yêu cầu đó không khớp nhau, hoặc có ghi cache. Checkout Codex đã nối từ trước cần chạy lại bootstrap, duyệt proposal và tin cậy hook trong `/hooks` thì mới có số. Checkout Claude Code đã nối từ trước cũng cần chạy lại bootstrap và duyệt proposal có hook `Stop`. Với Claude Code, "incomplete" nghĩa là có lần không đọc được đủ transcript; lần sau có thể đã bù. Không có token nén hội thoại, và lượt cuối của phiên có thể thiếu.
 
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 

@@ -8,17 +8,20 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.capture import require_iso_utc_timestamp
 from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.session_report import (
+    CLAUDE_CODE,
+    CODEX,
     THREAD_KINDS,
     ModelRequest,
     Origin,
@@ -51,7 +54,7 @@ MAX_PART_REQUESTS = 1_000
 MAX_PART_PLACES = 20_000
 """Records of any kind that one part looks at."""
 PART_STEP = 500
-"""Of those, how many are read before the time is checked."""
+"""Of those, how many are read before the time is checked. After a list it is always checked."""
 
 _START = "0001-01-01T00:00:00.000000Z"
 _AT = canonical_time_sql("recorded_at")
@@ -78,9 +81,11 @@ _BESIDE = f"SELECT {_AT} FROM capture_events WHERE {_WORK} AND producer_stream =
 _BEFORE = f"{_BESIDE} AND sequence < ? ORDER BY sequence DESC LIMIT 1"
 _AFTER = f"{_BESIDE} AND sequence > ? ORDER BY sequence LIMIT 1"
 # ``rowid`` is the order in which the records were stored. A range of it bounds the work, whatever it holds.
+# A list of Claude Code is filtered later, by the time of each request in it.
 _REQUESTS = (
-    f"SELECT repo_id, session_ref, {_AT}, source_metadata_json FROM capture_events WHERE rowid >= ? AND rowid < ?"
-    f" AND kind = '{MODEL_REQUEST_KIND}' AND harness_id = 'codex' AND {_AT} >= ? ORDER BY rowid DESC"
+    f"SELECT rowid, harness_id, repo_id, session_ref, {_AT}, source_metadata_json FROM capture_events"
+    f" WHERE rowid >= ? AND rowid < ? AND kind = '{MODEL_REQUEST_KIND}'"
+    f" AND (harness_id = '{CLAUDE_CODE}' OR harness_id = '{CODEX}' AND {_AT} >= ?) ORDER BY rowid DESC"
 )
 _SKILLS = """
 SELECT r.family_id, o.repo_id, e.session_ref,
@@ -168,18 +173,36 @@ class SessionFactsReader:
     def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
         until, start = self._monotonic_ns() + MAX_PART_NS, _START if since is None else utc_timestamp(since)
         captured, not_captured = self._repos(owner_id)
-        repos, found = set(captured), list[ModelRequest]()
+        repos, found, incomplete = set(captured), list[ModelRequest](), list[str]()
         with self._reading() as db:
             [(newest,)] = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM capture_events")
             place = newest + 1 if before is None else min(before, newest + 1)
             lowest = place - MAX_PART_PLACES
-            while place > 1:
+            more = place > 1
+            while more:
                 low = max(1, place - PART_STEP)
-                rows = db.execute(_REQUESTS, (low, place, start)).fetchall()
-                found += [_request(*row) for row in rows if row[0] in repos]
-                place = low
-                if len(found) + PART_STEP > MAX_PART_REQUESTS or place <= lowest or self._monotonic_ns() >= until:
-                    break
+                # one row at a time: a list can take 160 KB
+                for rowid, tool, repo_id, session_ref, at, metadata in db.execute(_REQUESTS, (low, place, start)):
+                    if repo_id not in repos:
+                        continue
+                    _moment(at)
+                    facts, whole = _object(metadata), True
+                    if tool == CODEX:
+                        requests = [_request(tool, repo_id, session_ref, at, facts)]
+                    else:
+                        requests, whole = _listed(repo_id, session_ref, at, facts, start)
+                    if len(found) + len(requests) > MAX_PART_REQUESTS:
+                        place, more = rowid + 1, False  # the next part starts with this record
+                        break
+                    found += requests
+                    if not whole and at >= start:
+                        incomplete.append(at)
+                    if tool == CLAUDE_CODE and self._monotonic_ns() >= until:
+                        place, more = rowid, False
+                        break
+                else:
+                    place = low
+                    more = place > max(1, lowest) and len(found) < MAX_PART_REQUESTS and self._monotonic_ns() < until
             names: dict[str, tuple[str, ...]] = {}
             for repo_id, alias in db.execute(
                 "SELECT repo_id, alias FROM p_workspace_registry_checkouts"
@@ -188,7 +211,10 @@ class SessionFactsReader:
             ):
                 names[repo_id] = (*names.get(repo_id, ()), alias)
         epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
-        return RequestPart(tuple(found), place if place > 1 else None, names, not_captured, epoch > 0)
+        return RequestPart(
+            tuple(found), place if place > 1 else None, len(incomplete), max(incomplete, default=None), names,
+            not_captured, epoch > 0,
+        )
 
     @contextmanager
     def _reading(self) -> Iterator[sqlite3.Connection]:
@@ -235,11 +261,28 @@ def _object(raw: bytes | str) -> dict[str, JsonValue]:
     return value
 
 
-def _request(repo_id: str, session_ref: str | None, at: str, metadata: bytes | str) -> ModelRequest:
-    """A stored fact that is not in the form the hook gives it is not known. That also keeps a reply small."""
-    _moment(at)
-    facts = _object(metadata)
+def _listed(
+    repo_id: str, session_ref: str | None, recorded_at: str, facts: Mapping[str, JsonValue], start: str
+) -> tuple[list[ModelRequest], bool]:
+    """The requests since ``start`` in one record of Claude Code, the newest first, and whether nothing is missing."""
+    stored = facts.get("requests")
+    listed = [item for item in stored if isinstance(item, dict)] if isinstance(stored, list) else []
+    found = []
+    for item in reversed(listed):
+        try:
+            at = utc_timestamp(_moment(require_iso_utc_timestamp(item.get("at"))))
+        except BrainError:
+            at = recorded_at
+        if at >= start:
+            found.append(_request(CLAUDE_CODE, repo_id, session_ref, at, item))
+    whole = listed == stored and facts.get("incomplete", "") is None and len(found) <= MAX_PART_REQUESTS
+    return found[:MAX_PART_REQUESTS], whole  # the hook stores 500 at most; a longer list would never fit a part
 
+
+def _request(
+    tool: str, repo_id: str, session_ref: str | None, at: str, facts: Mapping[str, JsonValue]
+) -> ModelRequest:
+    """A stored fact that is not in the form the hook gives it is not known. That also keeps a reply small."""
     def word(name: str, form: str) -> str | None:
         value = facts.get(name)
         return value if isinstance(value, str) and re.fullmatch(form, value) else None
@@ -248,10 +291,12 @@ def _request(repo_id: str, session_ref: str | None, at: str, metadata: bytes | s
         value = facts.get(name)
         return value if type(value) is int and 0 <= value < 2**53 else None
 
+    cached, cache_write = ("cached_input_tokens", "cache_write_input_tokens") if tool == CODEX else (
+        "cache_read_input_tokens", "cache_creation_input_tokens")
     return ModelRequest(
-        repo_id, session_ref, at, word("usage_ref", "sha256:[0-9a-f]{64}"),
+        tool, repo_id, session_ref, at, word("usage_ref", "sha256:[0-9a-f]{64}"),
         word("model", "[a-z0-9.-]{1,64}") or "unknown", word("thread_kind", "|".join(THREAD_KINDS)) or "other_thread",
-        count("input_tokens"), count("cached_input_tokens"), count("cache_write_input_tokens"),
+        count("input_tokens"), count(cached), count(cache_write),
         count("output_tokens"), count("reasoning_output_tokens"), count("total_tokens"),
     )
 

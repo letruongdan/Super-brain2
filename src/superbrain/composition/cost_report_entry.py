@@ -54,12 +54,24 @@ def _numbers(item: dict[str, Any]) -> Iterator[str]:
         yield f"    {_requests(item['no_duplicate_check'])} cannot be checked for duplicates"
 
 
+def _tool(name: str, found: dict[str, Any], searched_all: bool) -> Iterator[str]:
+    if found["status"] == "ok":
+        yield f"{name}, all of it"
+        yield from _numbers(found)
+    elif found["status"] == "unknown":
+        yield f"{name}: unknown. Records were stored, but no request could be read from them."
+    elif searched_all:
+        yield f"{name}: no model request was captured. That is missing data, not the absence of use."
+    else:
+        yield f"{name}: no model request in the records that were searched."
+
+
 def render_cost(data: dict[str, Any]) -> Iterator[str]:
     def name(repo: str) -> str:
         return data["repos"].get(repo) or repo
 
-    codex, _claude = data["tools"]
-    coverage = data["coverage"]
+    codex, claude = data["tools"]
+    coverage, stopped = data["coverage"], data["coverage"]["stopped_by"]
     period = f"since {data['since']}" if data["since"] else "everything still kept"
     yield f"Tokens, {data['generated_at']}, {period}, less what is named at the end"
     yield "What was lost on the way is not counted, so these numbers are a minimum, unless a request that cannot be"
@@ -67,13 +79,15 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield "They can be higher than what Codex shows, because they include its sub-agents and reviews."
     yield "Every number is a correlation. It does not show what a task, a skill or a lesson cost."
     yield ""
-    if codex["status"] == "ok":
-        yield "Codex, all of it"
-        yield from _numbers(codex)
-    else:
-        yield "Codex: no model request was captured. That is missing data, not the absence of use."
+    yield from _tool("Codex", codex, stopped is None)
     yield "  Money: unknown. Codex does not say what a request cost."
-    yield "Claude Code: no data yet. The brain does not collect its tokens or its money."
+    yield from _tool("Claude Code", claude, stopped is None)
+    yield "  Money: unknown. Claude Code does not store what a request cost."
+    if count := coverage["incomplete_records"]:
+        yield (f"  {count} record{' is' if count == 1 else 's are'} incomplete, the latest from"
+               f" {coverage['incomplete_last_at']}. A later record may have filled in what was missing.")
+    yield "  Tokens used to compact a conversation are not included."
+    yield "  The last turn of a session may be missing if its Stop hook did not run."
     if data["groups"]:
         yield ""
         yield "By repository, tool and model, the most tokens first"
@@ -92,11 +106,16 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield from _more(data["sessions_omitted"], "sessions")
     yield ""
     yield "Not included"
-    yield f"  Records of a request that was already counted: {coverage['repeated_records']}"
+    yield (f"  Records of a request that was already counted: {coverage['repeated_records']}. Claude Code usually"
+           " stores a request twice, and that is normal.")
     nowhere = coverage["requests_without_a_session"]
     yield f"  Requests stored without a session, so they are in no session above: {nowhere}"
     older = coverage["older_records_not_searched"]
     yield f"  Older captured records of any kind that were not searched, at most: {older}"
+    if stopped is not None:
+        yield (f"  Stopped after {stopped['at']:,} different requests. Older ones are not included."
+               if stopped["limit"] == "requests"
+               else f"  Stopped after {stopped['at']:,} parts. Older records are not included.")
     yield f"  Repositories with automatic capture off: {coverage['repos_not_captured']}"
     if coverage["restored"]:
         yield "  The store was restored from a backup, so numbers from before that may be gone"
