@@ -158,6 +158,7 @@ def test_records_that_differ_in_anything_make_all_numbers_unknown_in_any_order(
     desk: Desk, monkeypatch: pytest.MonkeyPatch, per_part: int, changed: Request
 ) -> None:
     monkeypatch.setattr(session_report, "MAX_PART_REQUESTS", per_part)
+    monkeypatch.setattr(session_report, "MAX_PART_NS", 60_000_000_000)  # a busy machine must not split a part
     for order in ((0, 1), (1, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0)):
         _change(desk.bureau, "DELETE FROM capture_events")
         for which in order:

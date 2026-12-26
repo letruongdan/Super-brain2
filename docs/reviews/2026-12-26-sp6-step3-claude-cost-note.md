@@ -131,4 +131,9 @@ Bảng 11 lens ở trên áp dụng cho cả bốn điểm và cho mã mới.
 | R3 | Vừa | Chạm trần thì là chưa đủ | Hạn giờ tới đúng trong lần đọc cuối. Mọi thứ đã đọc xong, nên số vẫn đúng và đủ |
 | R4 | Vừa | Thứ đã thấy mà chưa xem hết là chưa đủ | Thư mục `subagents` biến mất giữa lúc xem và lúc liệt kê |
 
+Đo lại với cách mới, trên bản đã gộp F171:
+
+- 12 phiên `claude -p` thật trên kho tạm: 58 yêu cầu (42 chính, 16 agent con), bốn tổng bằng số đếm riêng từ transcript, không thiếu, không thừa. Có phiên bị giết rồi mở lại, tách nhánh và agent nền.
+- Python 3.14, mọi thư mục test: 7.605 bài đạt, 63 bài bỏ qua, 1 bài đỏ vì một phần trả lời chạm mốc 200 ms thật khi máy bận; bài đó nay dùng mốc rộng. Python 3.11: 407 bài của mười file liên quan đạt.
+
 Codex xác nhận 96 phép kiểm phần gộp và phiên bình thường (agent, nén, dòng lạ, dòng chép) đều đúng, và không thấy nội dung hội thoại nào đi ra.
