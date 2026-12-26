@@ -1,7 +1,8 @@
 """What an agent says about lessons it received: useful in ``record_outcome``, wrong in ``submit_episode`` (spec 8.3).
 
 A verdict that does not count (an unknown lesson, one this task never received, a revision that is no longer current)
-is left out without a word, so the reply does not tell which lessons exist.
+is left out without a word, so the reply does not tell which lessons exist. A lesson that cannot be read is another
+matter: the call fails and nothing is stored, because a reply of "stored" would lose the report for good.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ def record_useful(
     that is no longer served cannot be brought back this way."""
     gate = LessonGate(store, tx, owner_id=source.owner_id, repo_id=source.repo_id)
     for ref in applied:
-        lesson = store.tx_readable(tx, ref.id, owner_id=source.owner_id)
+        lesson = store.tx_named(tx, ref.id, owner_id=source.owner_id)
         if (
             lesson is not None
             and (ref.revision, ref.digest) == (lesson.revision, lesson.ref.digest)
@@ -63,7 +64,7 @@ def record_wrong(
 ) -> None:
     """Count the lessons this task calls wrong: those it received as they are now, and those it wrote itself."""
     for lesson_id in lesson_ids:
-        lesson = store.tx_readable(tx, lesson_id, owner_id=source.owner_id)
+        lesson = store.tx_named(tx, lesson_id, owner_id=source.owner_id)
         if lesson is not None and (
             _written_by(lesson, source.task_id) or store.tx_was_handed_out(tx, source.task_id, lesson.ref)
         ):

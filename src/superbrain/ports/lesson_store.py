@@ -51,7 +51,7 @@ class LessonVerdict(StrEnum):
 
 @dataclass(frozen=True)
 class LessonTally:
-    """How many tasks said what about the current revision of a lesson. ``text_key`` is that of the lesson."""
+    """How many tasks said what about one revision of a lesson. ``text_key`` is that of the lesson."""
 
     text_key: str
     useful: int = 0
@@ -66,6 +66,8 @@ class ServingFacts:
     """By lesson ID, for the lessons somebody said something about."""
     withdrawn_texts: frozenset[str]
     """The ``text_key`` of every lesson the owner or a policy took out of use, whichever store remembers it."""
+    earlier: tuple[LessonTally, ...] = ()
+    """What was said about revisions the owner has narrowed since. It no longer counts for the lesson itself."""
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,11 @@ class LessonStorePort(Protocol):
     def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
         """The lesson, or ``None`` when this owner has none by that ID or it cannot be read, whatever the reason: a
         failure to read one lesson is logged and never decides about anything else."""
+        ...
+
+    def tx_named(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        """The lesson a caller says something about. ``None`` only when this owner has none by that ID, or its text
+        was erased or quarantined; any failure to read it is raised, so that the caller is not told it was kept."""
         ...
 
     def tx_offerable(self, tx: object, owner_id: str, repo_id: str) -> Iterator[Lesson]:

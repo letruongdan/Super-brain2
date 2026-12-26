@@ -14,9 +14,14 @@ from typing import Any
 
 import pytest
 
+from superbrain.application.lesson_decisions import narrow_request
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.storage._lesson_schema import apply_lesson_store_v17
+from superbrain.storage._skill_models import txn_of
 from superbrain.storage.backup import create_store_backup
+from superbrain.storage.cas import ContentStore
+from superbrain.storage.lessons import LessonStore
 from tests.integration.test_lesson_delivery import HASHING, Office, _ids, _numbered, _office
 from tests.integration.test_lesson_store import LESSON
 from tests.support.kernel_auth import seed_principal_and_credential, seed_repo_grant
@@ -190,18 +195,26 @@ def test_the_task_that_wrote_it_may_take_it_back_but_not_praise_it(trusted_tmp: 
         lesson_id = office.lesson_id(data["task_id"], "own", lesson=LESSON)
         assert _ids(office.prepare(task_id=data["task_id"])["lessons"]) == [lesson_id]
         _outcome(office, data, "success", lesson_id)
-        assert _said(office) == []
-        _say_wrong(office, data["task_id"], lesson_id)
-        assert office.prepare()["lessons"] == []
+        assert _said(office) == [], "it had received the lesson, so only its own authorship is in the way"
+        writer = office.prepare("Paint the fence")
+        assert office.lesson_id(writer["task_id"], "never-received", lesson=_numbered(1)) != lesson_id
+        [(own,)] = office.rows("SELECT lesson_id FROM lessons WHERE lesson_id != ?", lesson_id)
+        assert office.received(writer["task_id"]) == []
+        _say_wrong(office, writer["task_id"], own)
+        assert _ids(office.prepare()["lessons"]) == [lesson_id]
 
 
 @pytest.mark.parametrize("words", ["revoke", "suspend"])
 def test_the_words_of_a_lesson_the_owner_withdrew_stay_out(trusted_tmp: Path, words: str) -> None:
     with _office(trusted_tmp) as office:
-        lesson_id = office.active("a", LESSON)
+        lesson_id, kept = office.active("a", LESSON), office.candidate("kept", _numbered(1))
+        twin = office.candidate("twin", {**LESSON, "topics": ["hash"]})
+        assert set(_ids(office.prepare()["lessons"])) == {lesson_id, twin, kept}
         office.decide(f"lesson.{words}.{lesson_id}")
-        office.candidate("twin", {**LESSON, "topics": ["hash"]})
-        assert office.prepare()["lessons"] == []
+        data = office.prepare()
+        assert _ids(data["lessons"]) == [kept] == _ids(office.search("hash json"))
+        for gone in (lesson_id, twin):
+            office.refused("get_artifact", office.get_args(data["task_id"], gone))
 
 
 def test_words_that_only_the_policy_store_remembers_as_revoked_stay_out(trusted_tmp: Path) -> None:
@@ -236,15 +249,41 @@ def test_only_a_task_that_received_this_lesson_is_heard(trusted_tmp: Path) -> No
         assert _said(office) == [] and _ids(office.prepare()["lessons"]) == [lesson_id]
 
 
+def _narrow_a_stopped_lesson(office: Office, lesson_id: str) -> None:
+    """The owner confirms it, another active lesson holds it back, and the owner narrows it."""
+    office.active("holder", _numbered(8))
+    assert office.decide(f"lesson.confirm.{lesson_id}")["lesson"]["state"] == "pending_conflict_check"
+    office.decide(narrow_request(lesson_id, {"tools": ["pytest"]}))
+    assert office.read(lesson_id).revision == 2
+
+
 def test_a_task_that_received_an_older_revision_is_not_heard(trusted_tmp: Path) -> None:
     with _office(trusted_tmp) as office:
-        lesson_id = office.active("a", LESSON)
-        old = office.prepare()
-        with office.rt.store.transaction() as txn:  # as if the task had received another revision
-            txn.db.execute("UPDATE artifact_get_results SET revision = 9 WHERE task_id = ?", (old["task_id"],))
-        _say_wrong(office, old["task_id"], lesson_id)
-        _outcome(office, old, "success", lesson_id)
+        lesson_id = office.candidate("a", LESSON)
+        old = [office.prepare() for _ in range(2)]
+        _narrow_a_stopped_lesson(office, lesson_id)
+        office.decide(f"lesson.not_conflicting.{lesson_id}")
+        assert office.state(lesson_id) == "active"
+        _say_wrong(office, old[0]["task_id"], lesson_id)
+        _outcome(office, old[1], "success", lesson_id)
         assert _said(office) == []
+        new = office.prepare()
+        assert lesson_id in _ids(new["lessons"])
+        _outcome(office, new, "success", lesson_id)
+        assert _said(office) == [(lesson_id, "useful", "claude-code")]
+
+
+def test_narrowing_a_stopped_lesson_does_not_bring_back_its_unsigned_twin(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        lesson_id = office.candidate("a", LESSON)
+        twin = office.candidate("twin", {**LESSON, "topics": ["hash"]})
+        _say_wrong(office, office.prepare()["task_id"], lesson_id)
+        assert _serving(office, twin)["reason"] == "text_withdrawn"
+        _narrow_a_stopped_lesson(office, lesson_id)
+        office.decide(f"lesson.not_conflicting.{lesson_id}")
+        served = _ids(office.prepare()["lessons"])
+        assert lesson_id in served and twin not in served
+        assert _serving(office, twin)["reason"] == "text_withdrawn"
 
 
 def test_failure_and_unknown_say_nothing_about_a_lesson(trusted_tmp: Path) -> None:
@@ -260,6 +299,7 @@ def test_repeating_an_old_call_counts_nothing_again(trusted_tmp: Path) -> None:
         lesson_id = office.candidate("a", LESSON)
         task_id = office.prepare()["task_id"]
         first = office.submit(task_id, "same", extra=_wrong(lesson_id))
+        assert [verdict for _id, verdict, _harness in _said(office)] == ["wrong"]
         with office.rt.store.transaction() as txn:
             txn.db.execute("DELETE FROM lesson_feedback")
         assert office.submit(task_id, "same", extra=_wrong(lesson_id))["data"] == first["data"]
@@ -288,6 +328,75 @@ def test_a_verdict_is_stored_with_its_episode_or_not_at_all(trusted_tmp: Path) -
             },
         )
         assert refused["ok"] is False and _said(office) == []
+
+
+def test_a_failure_after_the_verdict_takes_the_verdict_back(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _office(trusted_tmp) as office:
+        lesson_id = office.candidate("a", LESSON)
+        task_id = office.prepare()["task_id"]
+        episodes = office.rows("SELECT COUNT(*) FROM episodes")
+        record, seen = LessonStore.tx_record_verdict, []
+
+        def then_fails(self: LessonStore, tx: Any, *args: Any, **kwargs: Any) -> None:
+            record(self, tx, *args, **kwargs)
+            seen.append(txn_of(tx).db.execute("SELECT COUNT(*) FROM lesson_feedback").fetchone())
+            raise BrainError(ErrorCode.IO_ERROR, "disk")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(LessonStore, "tx_record_verdict", then_fails)
+            assert office.submit(task_id, "same", extra=_wrong(lesson_id))["ok"] is False
+        assert seen == [(1,)] and _said(office) == []
+        assert office.rows("SELECT COUNT(*) FROM episodes") == episodes
+        assert office.submit(task_id, "same", extra=_wrong(lesson_id))["ok"] is True
+        assert [verdict for _id, verdict, _harness in _said(office)] == ["wrong"]
+
+
+@pytest.mark.parametrize("error", [ErrorCode.IO_ERROR, ErrorCode.INTEGRITY_FAILURE])
+@pytest.mark.parametrize("verdict", ["wrong", "useful"])
+def test_a_verdict_is_never_lost_behind_a_reply_that_says_stored(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, verdict: str, error: ErrorCode
+) -> None:
+    with _office(trusted_tmp) as office:
+        lesson_id = office.candidate("a", LESSON)
+        data, ref, body = office.prepare(), office.read(lesson_id).ref, office.read(lesson_id).body_digest
+        intact = ContentStore.blob_intact
+
+        def say() -> dict[str, Any]:
+            if verdict == "wrong":
+                return office.submit(data["task_id"], "same", extra=_wrong(lesson_id))
+            applied: JsonValue = [
+                {"kind": "lesson", "id": ref.lesson_id, "revision": ref.revision, "digest": ref.digest}
+            ]
+            return office.call(
+                "record_outcome",
+                {
+                    "workspace_id": office.scope.repo_id, "delivery_id": data["delivery_id"], "outcome": "success",
+                    "applied_refs": applied, "idempotency_key": "sp6-unreadable-0001",
+                },
+            )
+
+        def fails(self: ContentStore, digest: str) -> bool:
+            if digest == body:
+                raise BrainError(error, "held open")
+            return intact(self, digest)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ContentStore, "blob_intact", fails)
+            assert say()["ok"] is False
+        assert _said(office) == []
+        assert say()["ok"] is True, "the same call can be sent again"
+        assert [said for _id, said, _harness in _said(office)] == [verdict]
+
+
+def test_a_verdict_about_erased_text_does_not_stop_the_submission(trusted_tmp: Path) -> None:
+    with _office(trusted_tmp) as office:
+        lesson_id = office.candidate("a", LESSON)
+        task_id = office.prepare()["task_id"]
+        office.erase(lesson_id)
+        _say_wrong(office, task_id, lesson_id)
+        assert _said(office) == []
 
 
 # --- outcomes, storage -----------------------------------------------------------------------------------------------

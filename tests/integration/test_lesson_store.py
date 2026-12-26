@@ -530,8 +530,8 @@ def test_an_older_binary_refuses_the_store_before_writing(
     with _rig(trusted_tmp / "old") as rig:
         rig.lesson_id(rig.task("one"), "one", lesson=LESSON)
         rig.rt.close()
-        db = rig.data / "store" / "brain.db"
-        before = db.read_bytes()
+        stores = (rig.data / "store" / "brain.db", rig.data / "policy" / "policy.db")
+        before = [db.read_bytes() for db in stores]
         with pytest.raises(BrainError) as refused:
             admit_existing_pair(
                 rig.data, rig.store_id, rig.os, purpose="serve",
@@ -539,7 +539,7 @@ def test_an_older_binary_refuses_the_store_before_writing(
                 policy_migrations=KERNEL_POLICY_MIGRATIONS[:policy_version],
             )
         assert refused.value.code is ErrorCode.UNSUPPORTED_VERSION
-        assert db.read_bytes() == before
+        assert [db.read_bytes() for db in stores] == before
 
 
 def test_a_lesson_from_the_previous_schema_survives_the_upgrade() -> None:

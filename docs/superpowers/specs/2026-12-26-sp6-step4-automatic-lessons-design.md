@@ -54,7 +54,7 @@ Một bài **đủ điều kiện được đưa ra** ở repo R khi mọi đi�
 
 Bài không đủ điều kiện: lần đọc mới bằng `get_artifact` trả `not_found`, yêu cầu cũ gửi lại trả `redacted` kèm lý do (`reported_wrong`, `text_withdrawn` hoặc các lý do có sẵn), tìm kiếm thì bỏ qua. Bài chủ đã ký xếp trước bài chưa kiểm khi độ khớp ngang nhau.
 
-Bài đang chờ chủ quyết định (`pending_conflict_check`) không được đưa ra, như trước. Bài đã ký mà bị báo sai cũng ngưng; muốn dùng lại thì chủ thu hẹp điều kiện, vì revision mới được đếm lại từ đầu.
+Bài đang chờ chủ quyết định (`pending_conflict_check`) không được đưa ra, như trước. Bài đã ký mà bị báo sai cũng ngưng; muốn dùng lại thì chủ thu hẹp điều kiện, vì revision mới được đếm lại từ đầu. Câu chữ của revision đã ngưng vẫn bị chặn với các bài chưa ký khác.
 
 `verified_by` vẫn là `null` với bài chưa có bằng chứng loại 1 hay chữ ký. "Có ích ở N việc" là lời agent, không phải xác minh, và luôn ghi như vậy.
 
@@ -74,7 +74,7 @@ Bảng mới `lesson_feedback`, chỉ thêm dòng, không sửa, không xóa:
 | `text_key` | mã câu chữ của revision đó, để chặn gửi lại; tính từ nội dung nên có cả với dòng bài học cũ thiếu cột này |
 | `created_at` | |
 
-Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi lại thì bỏ qua. Ghi trong cùng giao dịch với outcome hoặc episode, nên không có trạng thái dở dang. Trả lời lại một yêu cầu cũ không ghi gì. Repo tắt `manual_submission` thì không lời báo nào được ghi.
+Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi lại thì bỏ qua. Ghi trong cùng giao dịch với outcome hoặc episode, nên không có trạng thái dở dang. Trả lời lại một yêu cầu cũ không ghi gì. Repo tắt `manual_submission` thì không lời báo nào được ghi. Brain không đọc được bài đang được nêu tên (file bị khóa, mất hoặc hỏng) thì **cả lần gửi báo lỗi và không lưu gì**, để agent gửi lại được; chỉ khi không có bài đó, hoặc câu chữ đã bị xóa hay cách ly, thì lời báo mới bị bỏ qua.
 
 Các số đếm và danh sách câu chữ bị chặn được đọc một lần cho cả lượt. Đo trên máy đám mây với 1.000 bài trong một repo: phần này 0,4 ms, đọc cả 1.000 bài 156 ms, cả lần gọi `prepare_task` 215 đến 263 ms; với 200 bài là 55 ms.
 
@@ -82,7 +82,7 @@ Các số đếm và danh sách câu chữ bị chặn được đọc một l�
 - `lesson_id` lấy từ dữ liệu trước khi lọc, chỉ sau khi qua kiểm tra dạng mã; không ghi gì khác từ đó.
 - Báo về bài không tồn tại, của chủ khác, hay chưa từng đưa cho việc đó: không tính, không báo lỗi, phần còn lại của lần gửi được giữ. Câu trả lời không nói bài có tồn tại hay không.
 - `record_outcome` lưu thêm `outcome` vào `payload_json` cho **mọi** việc có gọi, kể cả `failure`. kèm mã việc. Trước đây kết quả chỉ được lưu khi có skill. Đây là dữ liệu cho phép so sánh sau này.
-- Kho lên v17, policy lên v14, cả hai với `min_reader_version` bằng chính số đó, làm hàng rào ghép đôi như các lần trước. Bản cũ từ chối mở kho mới trước khi ghi gì (có test). Migration cũng thêm một chỉ mục cho `artifact_get_results (task_id, artifact_id)`.
+- Kho lên v17, policy lên v14, cả hai với `min_reader_version` bằng chính số đó, làm hàng rào ghép đôi như các lần trước. Bản cũ từ chối mở kho mới trước khi ghi gì: test mô phỏng bằng danh sách migration cũ và so cả hai file kho, và bản cài thật ngày 2026-12-26 cũng đã từ chối một bản sao đã nâng cấp mà không đổi file nào. Migration cũng thêm một chỉ mục cho `artifact_get_results (task_id, artifact_id)`.
 - Khôi phục kho về bản cũ thì lời báo sau bản đó mất, và bài có thể được đưa ra lại cho tới lần báo sai kế tiếp. Chấp nhận: đây là chất lượng, không phải quyền hạn. Bài bị chủ thu hồi vẫn không sống lại, như hiện nay.
 
 ## 6. Chủ dự án thấy gì
@@ -135,7 +135,7 @@ Q9, 8.1, 8.2, 8.3, 8.4, 8.5, 8.12, 12.2, 12.4, 14.1, 15 (M3) và 19.
 | H4 nguồn gốc đổi khi repo khác viết cùng bài; phạm vi hiện sai | Ghi lúc đưa, nêu ở mục 8; `candidate` hiện là `project` |
 | H5 repo tắt lưu | Không ghi lời báo nào |
 | M1 đã đưa khác đã nhận | Nêu giới hạn ở mục 8 |
-| M2 gửi lại yêu cầu cũ | Chỉ ghi ở lần ghi thật |
+| M2 gửi lại yêu cầu cũ | Chỉ ghi ở lần ghi thật; không đọc được bài thì lần gửi thất bại |
 | M3 dòng cũ thiếu `text_key` | Lời báo tự mang `text_key` tính từ nội dung |
 | M4 chỗ đặt câu hướng dẫn | Ở cả L0 và toàn văn, ngoài phần cắt |
 | M5 chi phí tính lại mỗi lần | Đọc một lần cho cả lượt, đã đo |

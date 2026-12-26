@@ -19,9 +19,11 @@ _OFFERABLE_SQL = (
     "WHERE tasks.repo_id = ?))) ORDER BY state != ?, updated_at DESC, rowid"
 )
 _TALLY_SQL = (
-    "SELECT said.lesson_id, said.text_key, SUM(said.verdict = ?), SUM(said.verdict = ?) FROM lesson_feedback said "
-    "JOIN lessons ON lessons.lesson_id = said.lesson_id AND lessons.revision_epoch = said.revision_epoch "
-    "AND lessons.revision = said.revision WHERE said.owner_id = ? GROUP BY said.lesson_id, said.text_key"
+    "SELECT said.lesson_id, lessons.lesson_id IS NOT NULL, said.text_key, SUM(said.verdict = ?),"
+    " SUM(said.verdict = ?) FROM lesson_feedback said "
+    "LEFT JOIN lessons ON lessons.lesson_id = said.lesson_id AND lessons.revision_epoch = said.revision_epoch "
+    "AND lessons.revision = said.revision WHERE said.owner_id = ? "
+    "GROUP BY said.lesson_id, said.revision_epoch, said.revision, said.text_key"
 )
 _WITHDRAWN_SQL = (
     "SELECT text_key FROM lessons WHERE owner_id = ? AND text_key IS NOT NULL "
@@ -42,15 +44,19 @@ def offerable_rows(db: sqlite3.Connection, owner_id: str, repo_id: str) -> list[
 
 
 def serving_facts(db: sqlite3.Connection, owner_id: str, revoked_texts: Iterable[str]) -> ServingFacts:
-    tallies = {
-        str(lesson_id): LessonTally(str(text_key), int(str(useful)), int(str(wrong)))
-        for lesson_id, text_key, useful, wrong in _rows(
-            db, _TALLY_SQL, (LessonVerdict.USEFUL.value, LessonVerdict.WRONG.value, owner_id)
-        )
-    }
+    tallies: dict[str, LessonTally] = {}
+    earlier: list[LessonTally] = []
+    for lesson_id, current, text_key, useful, wrong in _rows(
+        db, _TALLY_SQL, (LessonVerdict.USEFUL.value, LessonVerdict.WRONG.value, owner_id)
+    ):
+        tally = LessonTally(str(text_key), int(str(useful)), int(str(wrong)))
+        if current:
+            tallies[str(lesson_id)] = tally
+        else:
+            earlier.append(tally)
     states = sorted(state.value for state in WITHDRAWN_STATES)
     withdrawn = {str(text_key) for (text_key,) in _rows(db, _WITHDRAWN_SQL, (owner_id, *states))}
-    return ServingFacts(tallies, frozenset(withdrawn.union(revoked_texts)))
+    return ServingFacts(tallies, frozenset(withdrawn.union(revoked_texts)), tuple(earlier))
 
 
 def was_handed_out(db: sqlite3.Connection, task_id: str, ref: LessonRef) -> bool:

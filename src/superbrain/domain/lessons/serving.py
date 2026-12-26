@@ -18,14 +18,17 @@ def is_stopped(tally: LessonTally) -> bool:
 class ServingRule:
     def __init__(self, facts: ServingFacts) -> None:
         self._stopped = frozenset(lesson_id for lesson_id, tally in facts.tallies.items() if is_stopped(tally))
-        self._closed_texts = facts.withdrawn_texts | {facts.tallies[lesson_id].text_key for lesson_id in self._stopped}
+        self._closed_texts = facts.withdrawn_texts | {
+            tally.text_key for tally in (*facts.tallies.values(), *facts.earlier) if is_stopped(tally)
+        }
 
     def refusal(self, lesson: Lesson, *, written_here: bool) -> str:
         """Why agents may not receive this lesson now, or an empty string. ``written_here`` says that a task of the
         asking repository submitted it.
 
         The words of a lesson that was withdrawn or stopped stay closed for candidates, whatever conditions they come
-        back with. An active lesson has the owner's word for it, so there only its own reports count.
+        back with, also after the owner narrowed the stopped one. An active lesson has the owner's word for it, so
+        there only its own reports count.
         """
         if lesson.state is LessonState.REVOKED:
             return "revoked"

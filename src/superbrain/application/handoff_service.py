@@ -327,7 +327,8 @@ class HandoffKernelDomain(KernelToolDomain):
         def count(tx: KernelTx, source: FeedbackSource) -> None:
             if self._repo_flags(source.repo_id).manual_submission:
                 refs = [ObjectRef.from_dict(item) for item in raw if isinstance(item, Mapping)]
-                record_useful(lessons, tx, [ref for ref in refs if ref.kind == LESSON_REF_KIND], source, now=now)
+                if named := [ref for ref in refs if ref.kind == LESSON_REF_KIND]:
+                    record_useful(lessons, tx, named, source, now=now)
 
         return count
 

@@ -58,9 +58,12 @@ def test_only_active_lessons_and_candidates_written_here_are_served(state: Lesso
 def test_the_words_of_a_stopped_or_withdrawn_lesson_do_not_return_under_new_conditions() -> None:
     again = replace(LESSON, lesson_id="lesson-2", conditions=LessonConditions(topics=("hashing",)))
     other = replace(LESSON, lesson_id="lesson-3", content="Something else.")
-    for facts in (_facts((LESSON, 0, 1)), _facts(withdrawn=(LESSON,))):
+    narrowed = ServingFacts({}, frozenset(), (LessonTally(LESSON.text_key, 0, 1),))
+    for facts in (_facts((LESSON, 0, 1)), _facts(withdrawn=(LESSON,)), narrowed):
         rule = ServingRule(facts)
         assert rule.refusal(again, written_here=True) == "text_withdrawn"
         assert rule.refusal(other, written_here=True) == ""
         signed = replace(again, state=LessonState.ACTIVE)
         assert rule.refusal(signed, written_here=False) == "", "the owner signed these words with these conditions"
+    praised = ServingFacts({}, frozenset(), (LessonTally(LESSON.text_key, 1, 1),))
+    assert ServingRule(praised).refusal(again, written_here=True) == "", "that revision was never stopped"

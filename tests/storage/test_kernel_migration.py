@@ -421,6 +421,10 @@ def test_two_target_orchestration_with_injected_sequences_and_noop(
         ("inter-s6-p4", KERNEL_STORE_MIGRATIONS, v4_policy_seq),
         ("inter-s4-p5", v4_store_seq, KERNEL_POLICY_MIGRATIONS),
         ("inter-s5-p5", v5_store_seq, KERNEL_POLICY_MIGRATIONS),
+        # The pair before lesson feedback, and what a crash between its two migrations could leave.
+        ("inter-s16-p13", KERNEL_STORE_MIGRATIONS[:16], KERNEL_POLICY_MIGRATIONS[:13]),
+        ("inter-s16-p14", KERNEL_STORE_MIGRATIONS[:16], KERNEL_POLICY_MIGRATIONS[:14]),
+        ("inter-s17-p13", KERNEL_STORE_MIGRATIONS[:17], KERNEL_POLICY_MIGRATIONS[:13]),
     ):
         inter_root = trusted_tmp / case_name
         rt_inter = open_cloned_runtime(

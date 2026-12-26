@@ -192,6 +192,10 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
         return self._readable(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
 
+    def tx_named(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        found = self._select(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+        return None if found is None else found.lesson
+
     def _readable(self, reads: Txn | _Reader, where: str, params: tuple[object, ...]) -> Lesson | None:
         try:
             found = self._select(reads, where, params)
