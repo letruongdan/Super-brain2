@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import shlex
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -45,8 +49,10 @@ class Desk:
 
     def installations(self, **given: Any) -> dict[str, BootstrapInstallation]:
         svc = self.ctx.svc
+        if "proposals" not in given:
+            given["proposals"] = svc.list_proposals_by_apply()
         kw: dict[str, Any] = {"owner_id": OWNER, "read_payload": svc.read_payload, "planner": self.ctx.planner, **given}
-        return {i.harness_id: i for i in assess_bootstraps(kw.pop("proposals", svc.list_proposals()), **kw)}
+        return {i.harness_id: i for i in assess_bootstraps(kw.pop("proposals"), **kw)}
 
     def states(self) -> dict[str, str]:
         return {harness: i.state for harness, i in self.installations().items()}
@@ -129,6 +135,16 @@ def test_the_answer_needs_neither_the_checkout_nor_the_profile(
 
     monkeypatch.setattr(bootstrap_templates, "_read_existing", no_disk)
     monkeypatch.setattr(bootstrap_templates, "_check_chain_no_links", no_disk)
+    proposals = desk.ctx.svc.list_proposals_by_apply()
+    payloads = {
+        t.replacement_digest: desk.ctx.svc.read_payload(t.replacement_digest)
+        for p in proposals for t in p.targets if t.replacement_digest is not None
+    }
+    with monkeypatch.context() as mp:
+        for name in ("stat", "lstat", "open", "scandir"):
+            mp.setattr(os, name, no_disk)
+        found = desk.installations(proposals=proposals, read_payload=payloads.__getitem__)
+    assert found[harness].state == "current"
     assert desk.states() == {harness: "current"}
 
 
@@ -244,7 +260,7 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
     """Through a real daemon and the real command line."""
     from superbrain.adapters.os.daemon_config import read_daemon_config
 
-    with _open_ctx(trusted_tmp / "live", "live") as ctx:
+    with _open_ctx(trusted_tmp / "live store", "live") as ctx:
         desks = [_desk(ctx, trusted_tmp / name) for name in ("one", "two")]
         with older_brain():
             desks[0].install("claude-code")
@@ -279,9 +295,16 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         assert lines["codex", str(desks[1].checkout)]["state"] == "current"
 
         code, out, _ = _run(capfd, "bootstrap", "--outdated", "--profile", operator)
-        assert code == 1 and claude["proposal_id"] in out and "no proposal, revision_conflict" in out
-        assert "up to date" in out and "brain apply " in out
-        assert {p: p.read_bytes() for p in files} == files
+        assert code == 1 and "no proposal, revision_conflict" in out and "up to date" in out
+        assert f"still waiting, made earlier: {claude['proposal_id']}\n" in out
+        (printed,) = [x.strip() for x in out.splitlines() if x.strip().startswith("brain review show ")]
+        if os.sep == "/":
+            printed_words = shlex.split(printed)
+            assert printed_words[-1] == operator and " " in operator
+            assert printed_words[3] != claude["proposal_id"]  # a second proposal, not the first again
+        else:
+            assert printed.endswith(f'--profile "{operator}"')
+        assert {p: p.read_bytes() for d in desks for p in d.checkout.rglob("*") if p.is_file()} == files
 
         code, _, err = _run(capfd, "bootstrap", "--outdated", "--profile", harness_key)
         assert code == 1 and err.strip().endswith("identity_mismatch")
@@ -340,3 +363,71 @@ def test_only_a_problem_changes_the_doctor_report() -> None:
         assert told(state)["checks"][0] == {"name": "x"} and told(state)["checks"][1]["reason"] == reason
         assert told(state)["remediations"][0] == "y" and len(told(state)["remediations"]) == 2
     assert with_bootstrap_status(report, {"ok": False})["overall_status"] == "warn"
+    many = [{"harness": "codex", "checkout_root": f"/{'r' * 60}{n}", "state": "outdated"} for n in range(20)]
+    detail = with_bootstrap_status(report, {"ok": True, "data": {"installations": cast(Any, many)}})["checks"]
+    text = cast(Any, detail)[1]["detail"]
+    assert text.startswith("20 not up to date: ") and len(text) < 600
+    running: dict[str, Any] = {"status": "running", "job_id": "j"}
+    assert with_bootstrap_status(running, {"ok": False}) == running
+
+
+def test_a_clock_set_back_does_not_hide_the_newest_change(desk: Desk) -> None:
+    with older_brain():
+        desk.install("codex")
+    desk.ctx.clock.advance(timedelta(minutes=-5))
+    desk.install("codex")
+    assert desk.states() == {"codex": "current"}
+
+
+def test_doctor_keeps_its_report_when_the_second_question_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from superbrain.adapters.os import daemon_config
+    from superbrain.cli_api import loopback
+    from superbrain.composition import _operator_client, doctor_entry
+
+    report = {"overall_status": "pass", "checks": [], "remediations": []}
+
+    def call(_target: object, _token: str, path: str, _body: object, **_: object) -> dict[str, Any]:
+        if path != "/v2/operator/doctor/report":
+            raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "gone")
+        return {"ok": True, "data": report}
+
+    monkeypatch.setattr(loopback, "LoopbackTarget", lambda **_: "target")
+    for name in ("read_client_ca", "read_client_credential", "read_client_endpoint"):
+        monkeypatch.setattr(daemon_config, name, lambda *_: "x")
+    monkeypatch.setattr(_operator_client, "call_operator_target", call)
+    parsed = doctor_entry._parse_args(["doctor", "--profile", str(tmp_path / "p.json")])
+    assert parsed is not None
+    told = doctor_entry._call_online_doctor(
+        parsed, adapters=cast(Any, None), endpoint_path=tmp_path, expected_store_id="s", resolved_checkout=None,
+        ca_path=tmp_path, cred_path=tmp_path, leaf_sha256="0" * 64,
+    )
+    assert told["overall_status"] == "warn"
+    assert [c["reason"] for c in cast(Any, told["checks"])] == ["settings_version_unknown"]
+
+
+@pytest.mark.parametrize("broken_store", [False, True])
+def test_a_notice_that_cannot_be_made_or_logged_never_stops_serve(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, broken_store: bool
+) -> None:
+    from superbrain.composition import _bootstrap_wiring as wiring
+
+    with older_brain():
+        desk.install("codex")
+    if broken_store:
+        monkeypatch.setattr(desk.ctx.adapter, "list_proposals_by_apply", lambda: 1 / 0)
+    tried: list[str] = []
+
+    class Broken(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            tried.append(record.getMessage())
+            raise OSError("no space left")
+
+    handler = Broken()
+    wiring._LOGGER.addHandler(handler)
+    try:
+        wiring.log_outdated_bootstraps(desk.ctx.svc)
+    finally:
+        wiring._LOGGER.removeHandler(handler)
+    assert len(tried) == 1 and ("code=internal" in tried[0]) is broken_store

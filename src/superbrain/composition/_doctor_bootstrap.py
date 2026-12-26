@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from superbrain.application._doctor_checks import clip_report_str
 from superbrain.core.jsonvalue import JsonValue
 
 __all__ = ["with_bootstrap_status"]
@@ -26,15 +27,22 @@ def _problem(answer: Mapping[str, JsonValue]) -> tuple[str, str, str] | None:
     if not pairs:
         return None
     outdated = any(i["state"] == "outdated" for i in pairs)
-    detail = "; ".join(f"{i.get('state')}: {i.get('harness')} in {i.get('checkout_root')}" for i in pairs)
+    detail = f"{len(pairs)} not up to date: " + "; ".join(
+        f"{i.get('state')}: {i.get('harness')} in {i.get('checkout_root')}" for i in pairs
+    )
     return ("settings_outdated", detail, _UPDATE) if outdated else ("settings_version_unknown", detail, _LOOK)
 
 
 def with_bootstrap_status(
     report: Mapping[str, JsonValue], answer: Mapping[str, JsonValue]
 ) -> dict[str, JsonValue]:
-    """``report`` with one more WARN when ``answer`` (of ``BOOTSTRAP_STATUS_PATH``) names a problem."""
+    """``report`` with one more WARN when ``answer`` (of ``BOOTSTRAP_STATUS_PATH``) names a problem.
+
+    An answer that only says that the scan still runs holds no checks, and stays as it is.
+    """
     merged = dict(report)
+    if not isinstance(merged.get("overall_status"), str):
+        return merged
     problem = _problem(answer)
     if problem is None:
         return merged
@@ -42,7 +50,7 @@ def with_bootstrap_status(
     checks, remediations = merged.get("checks"), merged.get("remediations")
     merged["checks"] = [
         *(checks if isinstance(checks, list) else []),
-        {"name": _CHECK, "group": "harness", "status": "WARN", "reason": reason, "detail": detail,
+        {"name": _CHECK, "group": "harness", "status": "WARN", "reason": reason, "detail": clip_report_str(detail),
          "remediation": remediation},
     ]
     merged["remediations"] = [*(remediations if isinstance(remediations, list) else []), remediation]

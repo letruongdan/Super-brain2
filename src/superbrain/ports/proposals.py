@@ -106,6 +106,11 @@ class ProposalStorePort(Protocol):
 
     def list_proposals(self) -> tuple[ChangeProposal, ...]: ...
 
+    def list_proposals_by_apply(self) -> tuple[ChangeProposal, ...]:
+        """In the order the store recorded their latest apply step, which a changed clock cannot turn around; those
+        without one come last."""
+        ...
+
     def update_proposal_status(
         self,
         proposal_id: str,

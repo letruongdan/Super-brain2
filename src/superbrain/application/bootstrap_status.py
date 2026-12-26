@@ -108,7 +108,7 @@ def assess_bootstraps(
     proposals: Sequence[ChangeProposal], *, owner_id: str, read_payload: Callable[[str], bytes],
     planner: BootstrapPlannerPort,
 ) -> tuple[BootstrapInstallation, ...]:
-    """Every installation of ``owner_id``; ``proposals`` come oldest first.
+    """Every installation of ``owner_id``; ``proposals`` come as ``list_proposals_by_apply`` gives them.
 
     Only the newest proposal that touched files counts: a bootstrap after a broken one shows that the owner cleaned up.
     """
@@ -140,7 +140,7 @@ def bootstrap_status(
     if review_apply is None or planner is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
     found = assess_bootstraps(
-        review_apply.list_proposals(), owner_id=principal.owner_id, read_payload=review_apply.read_payload,
+        review_apply.list_proposals_by_apply(), owner_id=principal.owner_id, read_payload=review_apply.read_payload,
         planner=planner,
     )
     return {"installations": [i.to_json() for i in found]}

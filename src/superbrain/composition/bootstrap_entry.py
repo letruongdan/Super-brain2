@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -176,21 +177,30 @@ def _propose(client: OperatorEndpointClient, item: Mapping[str, JsonValue]) -> d
     return {**line, "proposal_id": proposal.get("proposal_id"), "reason": proposal.get("reason")}
 
 
+def _quoted(path: Path) -> str:
+    """``path`` as one word of the shell the owner pastes the command into."""
+    text = str(path)
+    if os.sep == "\\":  # PowerShell and cmd both take double quotes; a Windows path cannot hold one
+        return f'"{text}"' if any(c in text for c in " &()'`$,;") else text
+    return shlex.quote(text)
+
+
 def _describe(line: Mapping[str, JsonValue], profile: Path) -> str:
     text = f"{line['harness']} in {line['checkout_root']}: "
-    waiting = line.get("waiting")
     if "proposal_id" in line:
         pid = line["proposal_id"]
         text += f"proposal {pid}\n  {line['reason']}\n"
         for command in ("review show", "review approve", "apply"):
             key = "" if command == "review show" else " --ssh-key <your key>"
-            text += f"  brain {command} {pid} --profile {profile}{key}\n"
-        if isinstance(waiting, list) and waiting:
-            text += f"  also waiting, made earlier: {', '.join(str(w) for w in waiting)}\n"
-        return text
-    if "error" in line:
-        return text + f"no proposal, {line['error']}\n"
-    return text + ("up to date\n" if line["state"] == "current" else f"no proposal, settings are {line['state']}\n")
+            text += f"  brain {command} {pid} --profile {_quoted(profile)}{key}\n"
+    elif "error" in line:
+        text += f"no proposal, {line['error']}\n"
+    else:
+        text += "up to date\n" if line["state"] == "current" else f"no proposal, settings are {line['state']}\n"
+    waiting = line.get("waiting")
+    if isinstance(waiting, list) and waiting:
+        text += f"  still waiting, made earlier: {', '.join(str(w) for w in waiting)}\n"
+    return text
 
 
 def run_outdated_cli(profile: Path, *, as_json: bool, os_: OsAdapters | None = None) -> int:

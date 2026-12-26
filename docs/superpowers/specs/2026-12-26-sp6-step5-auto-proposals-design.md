@@ -49,7 +49,7 @@ có nội dung riêng). Vì vậy brain biết cấu hình đã cũ mà **không
 1. Lấy mọi proposal `bootstrap` của chủ, gộp theo checkout (đường dẫn đã ký) và công cụ. Công cụ được xác định từ đích MCP:
    `.mcp.json` là Claude Code, `.codex/config.toml` là Codex.
 2. Lấy proposal mới nhất đã chạm vào file, tức là không tính `pending`, `approved`, `rejected` và `rolled_back`. Không có thì
-   không xét.
+   không xét. Thứ tự là thứ tự kho ghi các lần áp dụng, không theo đồng hồ.
 3. Proposal đó không ở `applied` thì cặp là `unfinished`, kể cả khi chưa từng có lần nào áp dụng xong. Một lần hỏng **cũ hơn** một lần
    áp dụng xong thì không tính: chủ đã dọn tay và cài lại theo runbook, và proposal hỏng đó còn ở `recovery_required` mãi.
 4. Đọc nội dung mới mà chủ đã ký cho đích MCP trong proposal đó, lấy đúng một giá trị ngay sau `--profile` trong `args`. Cả hai
@@ -74,6 +74,8 @@ không"; câu đó thuộc phần dò lệch sẵn có của doctor và bước 
   cần chạy. `unfinished` đã có cảnh báo riêng.
 - Lệnh doctor hỏi danh sách này ngay lúc chạy và thêm vào khi in, không lưu nó vào báo cáo. Vì vậy báo cáo đã lưu không thể làm
   cảnh báo cũ sống lại, và phần doctor trong `serve` không đổi. `--offline` và `--fix` không có mục này.
+  Câu hỏi thứ hai này hỏng thì báo cáo vẫn được in, kèm mục đó ở dạng không rõ. Khi doctor trả lời là còn đang quét thì không
+  thêm gì. Dòng chi tiết mở đầu bằng số cặp và bị cắt ở giới hạn chung của báo cáo; danh sách đủ do `--outdated` in.
 
 Lỗi khi dò chỉ thành `unknown` và một dòng log, không chặn việc mở `serve`.
 

@@ -257,7 +257,11 @@ def _call_online_doctor(
     from superbrain.composition._doctor_bootstrap import with_bootstrap_status
 
     # Asked each time, never part of the stored report: an update the owner just applied shows at once.
-    return with_bootstrap_status(data, call_operator_target(target, token, BOOTSTRAP_STATUS_PATH, {}, os_=adapters))
+    try:
+        answer = call_operator_target(target, token, BOOTSTRAP_STATUS_PATH, {}, os_=adapters)
+    except BrainError:  # the report itself is good
+        answer = {"ok": False}
+    return with_bootstrap_status(data, answer)
 
 
 def _verify_profile_checkout(

@@ -6,7 +6,8 @@ Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design
 
 - `auto proposals / design: round 1 (area total: 1)`: Codex REJECT, 8 điểm. Trả lời ở mục 8 của thiết kế. Phần dò được thiết kế lại
   để chỉ đọc kho, không thêm lớp bảo vệ nào.
-- Vòng 2 của Codex dừng giữa chừng vì hết credit, không có kết luận. Mã **chưa** có review độc lập.
+- `auto proposals / code: round 1 (area total: 2)`: Codex REJECT trên `6e392c25`, 8 điểm. Trả lời ở cuối ghi chú. Codex không thấy
+  lỗi ở phép so sánh, phần đọc đĩa, tên phần cũ, quyền của Codex hay việc ký.
 
 ## Đã đổi
 
@@ -18,10 +19,11 @@ Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design
 
 ## Kiểm
 
-- 14 test mới, trong đó một test chạy `serve` và dòng lệnh thật: báo, soạn, một cặp bị sửa tay vẫn không chặn cặp kia, áp dụng xong
+- 18 test mới, trong đó một test chạy `serve` và dòng lệnh thật: báo, soạn, một cặp bị sửa tay vẫn không chặn cặp kia, áp dụng xong
   thì doctor hết báo cặp đó dù báo cáo cũ còn dùng được.
 - Thử phá mã ở 10 chỗ. Chín chỗ bị test bắt ngay; chỗ còn lại (trạng thái chung của doctor) đã có thêm test.
-- Windows: chưa chạy.
+- Windows, trên `6e392c25`: chạy thật với kho tạm có khóa riêng (báo, soạn, ký, áp dụng, hết báo, đề xuất thừa bị từ chối, file
+  không đổi khi soạn), và với bản sao của kho thật (báo đúng hai cặp của mẫu cũ, một lần hỏi khoảng 40 ms).
 
 ## Lens của phần mã
 
@@ -38,3 +40,19 @@ Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design
 | 9 Bên ngoài đổi | Giữ: việc soạn đọc file lúc đó và ghim như cũ |
 | 10 Bằng chứng | Mỗi ca âm có ca dương đi kèm |
 | 11 Tài liệu | Đã sửa đặc tả 11.1, runbook và thiết kế |
+
+## Trả lời Codex, vòng 1 của phần mã
+
+| Điểm | Quy tắc | Cách đóng, và chỗ cùng loại đã xem |
+|---|---|---|
+| F1 | Bản đang cài là bản áp dụng sau cùng, dù đồng hồ bị chỉnh | Thứ tự lấy từ số thứ tự kho ghi cho lần áp dụng (`list_proposals_by_apply`). `serve`, doctor và lệnh cùng dùng. Phần áp dụng và hoàn tác vốn đã theo số thứ tự |
+| F2 | Câu hỏi phụ hỏng không được làm mất báo cáo | Bắt lỗi riêng cho câu hỏi thứ hai, ra `settings_version_unknown` |
+| F3 | Báo cáo dạng JSON và dạng chữ phải nói cùng một điều | Câu trả lời "đang quét" được giữ nguyên |
+| F4 | Mục tóm tắt phải nói được có bao nhiêu cặp | Số cặp đứng đầu dòng, dòng bị cắt ở giới hạn chung. Danh sách đủ ở `--outdated` |
+| F5 | Lời báo không bao giờ chặn `serve` | Cả việc ghi log cũng nằm trong phần được che |
+| F6 | Đường gọi của chủ kiểm người gọi | **Không đổi.** Đường này kiểm khóa CLI và lọc theo chủ đúng như các đường đọc khác (`proposal/list`, `lesson/list`, `report`). Không có cách nào tạo ra khóa CLI thứ hai của người khác. Siết riêng một đường thì các đường kia vẫn vậy; việc này thuộc phần nhiều người dùng |
+| F7 | Lệnh in ra phải dán được | Đường dẫn profile được đặt trong dấu nháy khi cần, cả ba lệnh |
+| F8 | Đề xuất đang chờ phải được nêu dù soạn hỏng | In cho mọi trường hợp |
+
+Test yếu Codex nêu: đã sửa năm điểm (đồng hồ lùi, chặn mọi lời gọi `os` khi dò, hai mã đề xuất khác nhau, so cả danh sách file, câu hỏi
+thứ hai hỏng). Chưa sửa: dựng một proposal cũ nguyên bản kèm digest cho lệnh `mcp --profile`; test hiện chỉ kiểm phần đọc profile.

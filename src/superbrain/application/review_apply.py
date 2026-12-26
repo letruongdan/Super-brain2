@@ -251,6 +251,9 @@ class ReviewApplyService:
     def list_proposals(self) -> tuple[ChangeProposal, ...]:
         return self._proposals.list_proposals()
 
+    def list_proposals_by_apply(self) -> tuple[ChangeProposal, ...]:
+        return self._proposals.list_proposals_by_apply()
+
     def get_proposal(self, proposal_id: str) -> ChangeProposal:
         return self._proposals.get_proposal(proposal_id)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from pathlib import Path
@@ -35,27 +36,35 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def log_outdated_bootstraps(review_apply: ReviewApplyService | None) -> None:
-    """Tell the owner once, as ``serve`` starts, that a harness still runs with settings of an older version."""
+    """Tell the owner once, as ``serve`` starts, that a harness still runs with settings of an older version.
+
+    A notice never keeps the daemon from starting, whether the comparison fails or the log does.
+    """
     if review_apply is None:
         return
-    try:
-        proposals = review_apply.list_proposals()
-        found = [
-            i for owner_id in sorted({p.owner_id for p in proposals})
-            for i in assess_bootstraps(
-                proposals, owner_id=owner_id, read_payload=review_apply.read_payload, planner=AdapterBootstrapPlanner()
+    with contextlib.suppress(Exception):
+        try:
+            outdated = _count_outdated(review_apply)
+        except Exception as err:  # noqa: BLE001 - told below, whatever it was
+            code = err.code.value if isinstance(err, BrainError) else "internal"
+            _LOGGER.warning("harness settings could not be compared with this version (code=%s)", code)
+            return
+        if outdated:
+            _LOGGER.warning(
+                "harness settings are of an older version (count=%d): run `brain bootstrap --outdated --profile "
+                "<operator profile>`", outdated,
             )
-        ]
-    except Exception as err:  # noqa: BLE001 - a notice never keeps the daemon from starting
-        code = err.code.value if isinstance(err, BrainError) else "internal"
-        _LOGGER.warning("harness settings could not be compared with this version (code=%s)", code)
-        return
-    outdated = sum(i.state == "outdated" for i in found)
-    if outdated:
-        _LOGGER.warning(
-            "harness settings are of an older version (count=%d): run `brain bootstrap --outdated --profile <operator "
-            "profile>`", outdated,
+
+
+def _count_outdated(review_apply: ReviewApplyService) -> int:
+    proposals, planner = review_apply.list_proposals_by_apply(), AdapterBootstrapPlanner()
+    return sum(
+        i.state == "outdated"
+        for owner_id in {p.owner_id for p in proposals}
+        for i in assess_bootstraps(
+            proposals, owner_id=owner_id, read_payload=review_apply.read_payload, planner=planner
         )
+    )
 
 
 def check_endpoint_path(profile: ClientProfile, os_: OsAdapters) -> None:

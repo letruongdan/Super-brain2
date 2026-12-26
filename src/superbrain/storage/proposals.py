@@ -143,10 +143,18 @@ class StoreProposalAdapter(ProposalStorePort):
         )
 
     def list_proposals(self) -> tuple[ChangeProposal, ...]:
+        return self._list("FROM p_proposals_proposals p ORDER BY p.created_at, p.proposal_id")
+
+    def list_proposals_by_apply(self) -> tuple[ChangeProposal, ...]:
+        return self._list(
+            "FROM p_proposals_proposals p LEFT JOIN (SELECT proposal_id, MAX(sequence) AS step "
+            "FROM p_proposals_journals WHERE direction = 'apply' GROUP BY proposal_id) j "
+            "ON j.proposal_id = p.proposal_id ORDER BY j.step IS NULL, j.step, p.created_at, p.proposal_id"
+        )
+
+    def _list(self, source: str) -> tuple[ChangeProposal, ...]:
         rows = self._query(
-            "SELECT status, subject_revision, payload_digest, active_journal_id, updated_at "
-            "FROM p_proposals_proposals ORDER BY created_at, proposal_id",
-            (),
+            f"SELECT p.status, p.subject_revision, p.payload_digest, p.active_journal_id, p.updated_at {source}", ()
         )
         return tuple(
             decode_proposal(
