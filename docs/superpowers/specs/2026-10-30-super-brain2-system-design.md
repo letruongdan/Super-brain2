@@ -798,7 +798,7 @@ candidate → verified → pending_conflict_check → active
 - **Tự ngưng theo lời báo** (chủ dự án chọn ngày 2026-12-26, thay cho hạ hạng bằng holdout). Bài ngưng được đưa ra, ở mọi repo và kể cả khi đã `active`, khi một việc báo sai mà chưa việc nào báo có ích, hoặc khi hai việc báo sai.
   - *Có ích*: một việc khác việc viết bài gọi `record_outcome` với `success` và nêu bài trong `applied_refs`, khi bài còn đang được đưa ra.
   - *Sai*: `submit_episode` có evidence `kind = lesson_wrong` nêu `lesson_id`. Việc đã viết bài được tự báo sai, không được tự báo có ích.
-  - Chỉ tính khi revision hiện tại đã được ghi là đưa cho việc đó. Mỗi việc tính một lần cho mỗi loại. Lời báo không được tính thì bị bỏ qua, câu trả lời không nói gì về nó. Nhưng khi brain không đọc được bài đang được nêu tên thì cả lần gửi báo lỗi và không lưu gì, để không trả lời "đã lưu" cho một lời báo đã mất. Repo tắt `manual_submission` thì không ghi.
+  - Chỉ tính khi revision hiện tại đã được ghi là đưa cho việc đó. Mỗi việc tính một lần cho mỗi loại. Lời báo không được tính thì bị bỏ qua, câu trả lời không nói gì về nó. Nhưng khi brain không đọc được bài mà lời báo cần ghi thì cả lần gửi báo lỗi và không lưu gì, để không trả lời "đã lưu" cho một lời báo đã mất. Repo tắt `manual_submission` thì không ghi.
   - Lời báo nằm ở bảng `lesson_feedback` (kho v17), chỉ thêm dòng. Trạng thái bài học không đổi. Khôi phục kho về bản cũ thì mất lời báo sau bản đó.
 - Bài đã ngưng không tự quay lại. Agent viết bài đã sửa câu chữ, hoặc chủ thu hẹp điều kiện của bài đã ký (revision mới đếm lại từ đầu; bài chưa ký cùng câu chữ vẫn bị chặn).
 - Trạng thái `dormant` và holdout: hoãn tới khi kho có nhiều bài.

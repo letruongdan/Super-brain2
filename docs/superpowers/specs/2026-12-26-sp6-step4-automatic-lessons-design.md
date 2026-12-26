@@ -74,7 +74,7 @@ Bảng mới `lesson_feedback`, chỉ thêm dòng, không sửa, không xóa:
 | `text_key` | mã câu chữ của revision đó, để chặn gửi lại; tính từ nội dung nên có cả với dòng bài học cũ thiếu cột này |
 | `created_at` | |
 
-Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi lại thì bỏ qua. Ghi trong cùng giao dịch với outcome hoặc episode, nên không có trạng thái dở dang. Trả lời lại một yêu cầu cũ không ghi gì. Repo tắt `manual_submission` thì không lời báo nào được ghi. Brain không đọc được bài đang được nêu tên (file bị khóa, mất hoặc hỏng) thì **cả lần gửi báo lỗi và không lưu gì**, để agent gửi lại được; chỉ khi không có bài đó, hoặc câu chữ đã bị xóa hay cách ly, thì lời báo mới bị bỏ qua.
+Khóa chính: `(lesson_id, revision_epoch, revision, task_id, verdict)`. Gửi lại thì bỏ qua. Ghi trong cùng giao dịch với outcome hoặc episode, nên không có trạng thái dở dang. Trả lời lại một yêu cầu cũ không ghi gì. Repo tắt `manual_submission` thì không lời báo nào được ghi. Brain không đọc được bài mà lời báo cần ghi (file bị khóa, mất hoặc hỏng) thì **cả lần gửi báo lỗi và không lưu gì**, để agent gửi lại được; chỉ khi không có bài đó, hoặc câu chữ đã bị xóa hay cách ly, thì lời báo mới bị bỏ qua. Kết quả `failure` và `unknown` không ghi gì về bài học, nên một bài hỏng không chặn việc lưu chúng.
 
 Các số đếm và danh sách câu chữ bị chặn được đọc một lần cho cả lượt. Đo trên máy đám mây với 1.000 bài trong một repo: phần này 0,4 ms, đọc cả 1.000 bài 156 ms, cả lần gọi `prepare_task` 215 đến 263 ms; với 200 bài là 55 ms.
 
@@ -135,7 +135,7 @@ Q9, 8.1, 8.2, 8.3, 8.4, 8.5, 8.12, 12.2, 12.4, 14.1, 15 (M3) và 19.
 | H4 nguồn gốc đổi khi repo khác viết cùng bài; phạm vi hiện sai | Ghi lúc đưa, nêu ở mục 8; `candidate` hiện là `project` |
 | H5 repo tắt lưu | Không ghi lời báo nào |
 | M1 đã đưa khác đã nhận | Nêu giới hạn ở mục 8 |
-| M2 gửi lại yêu cầu cũ | Chỉ ghi ở lần ghi thật; không đọc được bài thì lần gửi thất bại |
+| M2 gửi lại yêu cầu cũ | Chỉ ghi ở lần ghi thật; không đọc được bài mà lời báo cần ghi thì lần gửi thất bại |
 | M3 dòng cũ thiếu `text_key` | Lời báo tự mang `text_key` tính từ nội dung |
 | M4 chỗ đặt câu hướng dẫn | Ở cả L0 và toàn văn, ngoài phần cắt |
 | M5 chi phí tính lại mỗi lần | Đọc một lần cho cả lượt, đã đo |

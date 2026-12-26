@@ -139,7 +139,13 @@ Chỉ dùng khối này khi thư mục mã nguồn không có file sửa tay: `g
 
 Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
 
-Chạy lại `serve`, rồi mở lại hai công cụ. Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
+Chạy lại `serve`, rồi mở lại hai công cụ. Nếu `serve` dừng với `migration_required` thì bản mới cần nâng cấp kho. Chép cả thư mục kho ra chỗ khác để phòng, rồi chạy lệnh dưới khi không có chương trình nào khác mở kho, và chạy lại `serve`. Kho đã nâng cấp thì bản cài cũ không mở được nữa.
+
+```powershell
+brain migrate --offline --config C:\Users\<tên>\super-brain2\daemon.json
+```
+
+Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
 
 ## 6. Kiểm tra và dùng hằng ngày
 

@@ -44,6 +44,19 @@ Codex (gpt-6.3-astra) review `e137c2f4...fef5b731` và từ chối với 5 đi�
   rõ đâu là mô phỏng, đâu là bản cài thật.
 - **Sibling sweep:** cặp backup khi khôi phục đã có trong danh sách của `restore.py` và test của nó.
 
+## Vòng 2 (`6b3b5a33`)
+
+Codex xác nhận F2, F4, F5 đã đóng và F1 đã sửa cho cả hai loại lời báo, và vẫn từ chối vì một điểm mức vừa: việc kết thúc
+với `failure` hoặc `unknown` mà nêu tên một bài không đọc được thì vẫn được nhận.
+
+**Không sửa.** Kết quả đó không ghi gì về bài học, dù bài có đọc được hay không, nên không có lời báo nào bị mất. Bắt nó
+thất bại sẽ làm một file bài hỏng chặn việc lưu kết quả thất bại, là thứ chủ dự án yêu cầu phải lưu. Thiết kế và đặc tả
+đã viết lại cho rõ: chỉ "bài mà lời báo cần ghi". Invariant của F1 giữ nguyên.
+
+Đã chạy thật trên Windows với một bản sao của kho: nâng cấp, Claude Code gửi bài, Codex nhận, báo sai, bài ngưng ở cả ba
+đường, bản cài cũ từ chối kho đã nâng cấp. Báo sai khi file bị chương trình khác khóa: lỗi, không ghi gì, gửi lại thì ghi
+đúng một lần.
+
 ## Lens
 
 | Lens | |
