@@ -1,6 +1,6 @@
 # SP6 bước 4: tạm giấu bài học để đo lợi ích (holdout)
 
-Ngày 2026-12-26. Trạng thái: **thiết kế, chưa có mã.** Đan đã chọn ngày 2026-12-26: làm đủ nhưng để tắt; khi bật thì mỗi việc giấu tối đa một bài, xác suất 10%; hạ một bài học luôn do Đan quyết. Đọc mã ở main `0a81edcb`; đường dẫn tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`, mục 8.4 và 12.2.
+Ngày 2026-12-26. Trạng thái: **thiết kế, chưa có mã; Codex REJECT bản đầu, phải sửa theo mục 9 trước khi viết mã.** Đan đã chọn ngày 2026-12-26: làm đủ nhưng để tắt; khi bật thì mỗi việc giấu tối đa một bài, xác suất 10%; hạ một bài học luôn do Đan quyết. Đọc mã ở main `0a81edcb`; đường dẫn tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`, mục 8.4 và 12.2.
 
 **Tóm tắt.** Khi bật, `prepare_task` chọn ngẫu nhiên một bài trong các bài sắp gửi, rồi với xác suất 10% thì không gửi bài đó. Mỗi việc được gán một lần và giữ nguyên. `brain report holdout` đếm kết quả hai nhóm. Mặc định tắt, và khi tắt thì `prepare_task` gửi bài học y như hiện nay.
 
@@ -82,3 +82,17 @@ Giấu skill (đặc tả cấm ở rev 17), so sánh Jev, nhãn nhân quả, t�
 
 1. Ghi kết quả của mọi việc (mục 1.2), hai bảng, lệnh bật/tắt và phần gán nhóm.
 2. `brain report holdout`, sửa đặc tả 8.3, 8.4, 12.2 và 19.
+
+## 9. Phải sửa trước khi viết mã
+
+Codex review bản đầu (`c49ead83`): REJECT, 12 điểm, đã đối chiếu với mã. Mục này thắng khi trái với các mục trên.
+
+1. **Mỗi lúc chỉ đo một bài.** Bỏ việc chọn bài trọng tâm và xác suất 1/n ở mục 3. Muốn đo bài khác thì ký lại. Với nhiều bài cùng lúc, mỗi bài cần khoảng 300 nhân số bài, và 300 việc cũng chỉ cho khoảng 53% khả năng đủ 30 việc bị giấu. *(Cần Đan đồng ý.)*
+2. **Chỉ gán ở lần `prepare_task` đầu tiên của việc.** Nếu lần đầu không có bài đủ điều kiện thì việc đó không bao giờ được gán, vì sau đó có thể đã có kết quả.
+3. **Chữ ký ghim `restore_epoch` của cả hai kho.** Restore kho nào thì chữ ký hết hiệu lực và holdout tắt, không cần bước ghi nào. Còn sót: việc cũ được gọi lại sau khi Đan đã ký bật lại.
+4. **Định danh chính sách bằng mã duyệt**, không bằng số thứ tự. Yêu cầu bật đang chờ hết hiệu lực sau lệnh tắt.
+5. **Không lưu cờ "nhiễm".** Báo cáo tính từ các dòng gửi đã có. Khi tắt thì không ghi gì. Gọi lại cùng khóa vẫn trả đúng kết quả cũ (đặc tả 6.3).
+6. **`assignment_id` trong câu trả lời luôn là `null`**, nếu không agent biết mình đang trong phép đo.
+7. **Trang duyệt** hỏi Đan xác nhận bài này không phải cảnh báo an toàn, bảo mật hay mất dữ liệu, và có giới hạn độ dài.
+8. **Báo cáo:** bài gửi qua `prepare_task` không có biên nhận gửi, nên bằng chứng nhận gần như luôn là `unknown`; dòng của `get_artifact` được ghi trước khi gửi nên chưa chứng minh agent đã nhận. Số việc thiếu kết quả của từng nhóm hiện cạnh tỷ lệ. "Đã thấy trước đó" đổi thành "đã gửi trước đó trong cùng checkout".
+9. **Dùng lại bài đã hạ.** Đặc tả 8.4 đòi bằng chứng mới, còn `suspended` hiện không đòi. *(Cần Đan quyết: thêm điều kiện này, hay để chữ ký của Đan là đủ.)*
