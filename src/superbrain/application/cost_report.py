@@ -10,12 +10,14 @@ from typing import Any
 from superbrain.application.session_report import Ask
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.cost_report import build_cost_report
+from superbrain.domain.cost_report import UniqueRequests, build_cost_report
 from superbrain.ports.session_report import ModelRequest, SessionFactsPort
 
 COST_PATH = "/v2/operator/report/cost"
 MAX_REQUESTS = 20_000
-"""One command asks for no further part once it has this many. What is older is counted, not read."""
+"""One command asks for no further part once it has this many different ones. What is older is counted, not read."""
+MAX_PARTS = 100
+"""Nor after this many parts, also when they hold no request."""
 MAX_NAME = 100
 """Of the names of one repository, so that a part with many repositories stays below 1 MiB."""
 
@@ -31,6 +33,8 @@ def cost_reply(
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "requests": [list(astuple(item)) for item in part.requests],
         "next": part.next,
+        "incomplete": part.incomplete,
+        "incomplete_last_at": part.incomplete_last_at,
         "repos": {key: "/".join(names)[:MAX_NAME] for key, names in part.repos.items()},
         "repos_not_captured": part.repos_not_captured,
         "restored": part.restored,
@@ -41,19 +45,29 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
     """From the newest record to the oldest. What arrives in the meantime is for the next report."""
     period: dict[str, JsonValue] = {} if since is None else {"since": since}
     first = part = ask(COST_PATH, period)
-    requests: list[ModelRequest] = []
-    repos: dict[str, str] = {}
+    found, repos, parts = UniqueRequests(), dict[str, str](), 1
+    incomplete, times, stopped_by = 0, set[str](), None
     while True:
-        requests += [ModelRequest(*item) for item in part["requests"]]
+        for item in part["requests"]:
+            found.add(ModelRequest(*item))
         repos.update(part["repos"])
-        if part["next"] is None or len(requests) >= MAX_REQUESTS:
+        incomplete += part["incomplete"]
+        times |= {part["incomplete_last_at"]} - {None}
+        if part["next"] is None:
             break
-        part = ask(COST_PATH, {**period, "before": part["next"]})
+        if len(found.requests) >= MAX_REQUESTS:
+            stopped_by = {"limit": "requests", "at": MAX_REQUESTS}
+            break
+        if parts >= MAX_PARTS:
+            stopped_by = {"limit": "parts", "at": MAX_PARTS}
+            break
+        part, parts = ask(COST_PATH, {**period, "before": part["next"]}), parts + 1
     return build_cost_report(
-        requests, repos, now=first["now"], since=first["since"],
-        not_searched=0 if part["next"] is None else part["next"] - 1,
+        found, repos, now=first["now"], since=first["since"], incomplete=incomplete,
+        incomplete_last_at=max(times, default=None),
+        not_searched=0 if part["next"] is None else part["next"] - 1, stopped_by=stopped_by,
         repos_not_captured=part["repos_not_captured"], restored=part["restored"],
     )
 
 
-__all__ = ["COST_PATH", "MAX_NAME", "MAX_REQUESTS", "collect_cost_report", "cost_reply"]
+__all__ = ["COST_PATH", "MAX_NAME", "MAX_PARTS", "MAX_REQUESTS", "collect_cost_report", "cost_reply"]

@@ -14,6 +14,8 @@ from superbrain.adapters.harness._common import (
     adapt_harness_event,
     read_scoped_transcript_file,
 )
+from superbrain.adapters.harness.claude_usage import STOP_EVENT
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.os import OsAdapters
 
 CLAUDE_EVENT_KIND_MAP: dict[str, str] = {
@@ -35,6 +37,8 @@ CLAUDE_EVENT_KIND_MAP: dict[str, str] = {
     "session_ended": "session_ended",
     "session_resumed": "session_resumed",
 }
+# Only the hook: it has replaced a Stop by the numbers of its turn, which must not end the session.
+_HOOK_EVENT_KIND_MAP = {**CLAUDE_EVENT_KIND_MAP, STOP_EVENT: MODEL_REQUEST_KIND}
 
 
 class ClaudeCodeCaptureAdapter:
@@ -75,7 +79,7 @@ class ClaudeCodeCaptureAdapter:
             raw_event,
             harness_id=self.HARNESS_ID,
             context=context,
-            event_kind_map=CLAUDE_EVENT_KIND_MAP,
+            event_kind_map=_HOOK_EVENT_KIND_MAP,
             os_=self._os,
             inspect_fn=insp,
         )
