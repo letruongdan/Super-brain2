@@ -27,6 +27,7 @@ from superbrain.domain.skills.eligibility import is_readable_in_scope
 from superbrain.ports._skill_ports import SkillPolicyPort, SkillStorePort
 from superbrain.ports.clock import Clock
 from superbrain.ports.kernel import KernelPolicyPort, KernelTx
+from superbrain.ports.lesson_store import FeedbackSource
 from superbrain.ports.skills import SkillUsageBreakdownDTO
 
 
@@ -61,8 +62,10 @@ class SkillUsageServiceMixin:
     _clock: Clock
 
     def prepare_record_outcome(
-        self, call: Call, ctx: CallContext, *, now: datetime
+        self, call: Call, ctx: CallContext, *, now: datetime,
+        also: Callable[[KernelTx, FeedbackSource], None] | None = None,
     ) -> tuple[tuple[bytes, ...], Callable[[KernelTx], StoredResult]]:
+        """``also`` runs in the transaction that stores the outcome, never when an old answer is repeated."""
         args = call.arguments
         workspace_id = require_opaque_id(args.get("workspace_id"), label="workspace_id")
         delivery_id = require_opaque_id(args.get("delivery_id"), label="delivery_id")
@@ -169,6 +172,11 @@ class SkillUsageServiceMixin:
                 applied_skill_refs=tuple(applied_skill_refs),
                 now=now,
             )
+            if also is not None:
+                also(tx, FeedbackSource(
+                    task_id=task_id, owner_id=ctx.principal.owner_id, repo_id=repo_id,
+                    harness_id=ctx.principal.harness_id, source_id=outcome_id,
+                ))
             return StoredResult(
                 result_id=outcome_id,
                 assignment_id=None,

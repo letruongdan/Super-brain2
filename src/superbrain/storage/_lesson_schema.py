@@ -1,10 +1,11 @@
-"""Lesson tables (spec 8.3): store v15 and v16 (``lessons``), policy v13 (``lesson_revocations``), and the
-``lesson.step`` ledger kind."""
+"""Lesson tables (spec 8.3): store v15 and v16 (``lessons``), v17 (``lesson_feedback``), policy v13
+(``lesson_revocations``), and the ``lesson.step`` ledger kind."""
 
 from __future__ import annotations
 
 import sqlite3
 
+from superbrain.ports.lesson_store import LessonVerdict
 from superbrain.ports.lessons import LessonActor, LessonState
 from superbrain.storage.kinds import EntryKind, FieldType
 from superbrain.storage.schema import Migration
@@ -66,6 +67,30 @@ def apply_lesson_store_v16(db: sqlite3.Connection) -> None:
             db.execute(f"ALTER TABLE lessons ADD COLUMN {column} TEXT")
 
 
+def apply_lesson_store_v17(db: sqlite3.Connection) -> None:
+    """What the agent of one task said about one lesson revision it had received. Rows are only added, one for each
+    task and verdict. ``source_id`` is the outcome or episode that said it."""
+    verdicts = ", ".join(f"'{verdict.value}'" for verdict in LessonVerdict)
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_feedback ("
+        "lesson_id TEXT NOT NULL, "
+        "revision_epoch INTEGER NOT NULL CHECK (revision_epoch >= 0), "
+        "revision INTEGER NOT NULL CHECK (revision >= 1), "
+        "task_id TEXT NOT NULL, "
+        f"verdict TEXT NOT NULL CHECK (verdict IN ({verdicts})), "
+        "text_key TEXT NOT NULL, "
+        "owner_id TEXT NOT NULL, "
+        "repo_id TEXT NOT NULL, "
+        "harness_id TEXT NOT NULL, "
+        "source_id TEXT NOT NULL, "
+        "created_at TEXT NOT NULL, "
+        "PRIMARY KEY (lesson_id, revision_epoch, revision, task_id, verdict))"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_artifact_get_results_task ON artifact_get_results (task_id, artifact_id)"
+    )
+
+
 def _policy_v12(db: sqlite3.Connection) -> None:
     """Policy store v12 capability fence paired with store v15 for cross-store restore protection."""
 
@@ -87,13 +112,19 @@ def apply_lesson_policy_v13(db: sqlite3.Connection) -> None:
     )
 
 
+def _policy_v14(db: sqlite3.Connection) -> None:
+    """Policy store v14 capability fence paired with store v17 for cross-store restore protection."""
+
+
 LESSON_STORE_MIGRATIONS: tuple[Migration, ...] = (
     Migration(to_version=15, min_reader_version=15, apply=apply_lesson_store_v15),
     Migration(to_version=16, min_reader_version=16, apply=apply_lesson_store_v16),
+    Migration(to_version=17, min_reader_version=17, apply=apply_lesson_store_v17),
 )
 LESSON_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     Migration(to_version=12, min_reader_version=12, apply=_policy_v12),
     Migration(to_version=13, min_reader_version=13, apply=apply_lesson_policy_v13),
+    Migration(to_version=14, min_reader_version=14, apply=_policy_v14),
 )
 
 
@@ -104,4 +135,5 @@ __all__ = [
     "apply_lesson_policy_v13",
     "apply_lesson_store_v15",
     "apply_lesson_store_v16",
+    "apply_lesson_store_v17",
 ]

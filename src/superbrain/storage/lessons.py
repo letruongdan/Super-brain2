@@ -1,4 +1,4 @@
-"""Lesson repository over store v16: one row per lesson, its text as a held blob, each state change in the ledger.
+"""Lesson repository over store v17: one row per lesson, its text as a held blob, each state change in the ledger.
 
 A lesson that the policy store lists as revoked is read as revoked, whatever its row says. Evidence from tools is
 refused until something captures it.
@@ -20,9 +20,12 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.handoff import ArtifactGetRecord
 from superbrain.ports.lesson_store import (
     CapturedStretch,
+    FeedbackSource,
     LessonDecisionStorePort,
     LessonStorePort,
+    LessonVerdict,
     OwnedLessons,
+    ServingFacts,
     StoredLesson,
 )
 from superbrain.ports.lessons import (
@@ -42,6 +45,13 @@ from superbrain.ports.lessons import (
     invalid_lesson,
 )
 from superbrain.storage._handoff_mutations import insert_artifact_get
+from superbrain.storage._lesson_feedback import (
+    handout_counts,
+    offerable_rows,
+    record_verdict,
+    serving_facts,
+    was_handed_out,
+)
 from superbrain.storage._lesson_work import captured_work
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage._skill_models import txn_of
@@ -182,6 +192,10 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def tx_readable(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
         return self._readable(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
 
+    def tx_named(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        found = self._select(_reads_of(tx), "lesson_id = ? AND owner_id = ?", (lesson_id, owner_id))
+        return None if found is None else found.lesson
+
     def _readable(self, reads: Txn | _Reader, where: str, params: tuple[object, ...]) -> Lesson | None:
         try:
             found = self._select(reads, where, params)
@@ -197,22 +211,30 @@ class LessonStore(LessonStorePort, LessonDecisionStorePort):
     def serving_blocked(self) -> bool:
         return self._policy.is_skill_serving_blocked_by_dr_lock(self.current_restore_epoch())
 
-    def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
+    def tx_offerable(self, tx: object, owner_id: str, repo_id: str) -> Iterator[Lesson]:
         reads = _reads_of(tx)
-        try:
-            found = reads.db.execute(
-                "SELECT rowid FROM lessons WHERE owner_id = ? AND state = ? ORDER BY updated_at DESC, rowid",
-                (owner_id, LessonState.ACTIVE.value),
-            ).fetchall()
-        except sqlite3.Error as exc:
-            raise sqlite_error("cannot read the lessons", exc) from exc
-        for key in found:
+        for key in offerable_rows(reads.db, owner_id, repo_id):
             lesson = self._readable(reads, "rowid = ?", key)
-            if lesson is not None and lesson.state is LessonState.ACTIVE:
+            if lesson is not None:
                 yield lesson
 
+    def tx_serving_facts(self, tx: object, owner_id: str) -> ServingFacts:
+        revoked = (text_key for _lesson_id, text_key in self._policy.lesson_revocation_keys())
+        return serving_facts(_reads_of(tx).db, owner_id, revoked)
+
+    def tx_was_handed_out(self, tx: object, task_id: str, ref: LessonRef) -> bool:
+        return was_handed_out(_reads_of(tx).db, task_id, ref)
+
+    def tx_handout_counts(self, tx: object, owner_id: str) -> Mapping[str, int]:
+        return handout_counts(_reads_of(tx).db, owner_id)
+
+    def tx_record_verdict(
+        self, tx: object, lesson: Lesson, verdict: LessonVerdict, source: FeedbackSource, *, now: datetime
+    ) -> None:
+        record_verdict(txn_of(tx).db, lesson, verdict, source, now)
+
     def tx_task_repo(self, tx: object, task_id: str) -> str | None:
-        row = txn_of(tx).db.execute("SELECT repo_id FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
+        row = _reads_of(tx).db.execute("SELECT repo_id FROM tasks WHERE task_id = ?", (task_id,)).fetchone()
         return None if row is None else str(row[0])
 
     def tx_record_handout(self, tx: object, record: ArtifactGetRecord, *, now: datetime) -> None:

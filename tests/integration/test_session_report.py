@@ -507,9 +507,9 @@ def test_the_latest_offers_are_kept_when_there_are_too_many(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _worked(trusted_tmp) as (bureau, host):
-        _written(bureau, host)
-        bureau.prepare("Hash the JSON body before it is stored")
         lesson, _ = _written(bureau, host)
+        bureau.clock.advance(dt.timedelta(minutes=1))
+        assert not bureau.prepare("Bodies")["lessons"], "only the skill is offered first"
         bureau.decide(f"lesson.confirm.{lesson}")
         bureau.clock.advance(dt.timedelta(minutes=1))
         assert bureau.prepare("Hash the JSON body before it is stored")["lessons"]

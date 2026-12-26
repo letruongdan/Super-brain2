@@ -375,6 +375,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # test_eval_selection.py, test_skill_catalog.py, both files named test_usage_report.py, test_session_signals.py,
 # test_session_report.py, test_model_request_capture.py and test_cost_report.py (added 2026-12-25),
 # test_claude_usage_capture.py and test_claude_cost_report.py (added 2026-12-26),
+# test_lesson_serving.py and test_lesson_feedback.py (added 2026-12-26),
 # test_session_linking.py, test_connect_harness.py, test_capture_drain.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day, and tests/mcp/test_call_hints.py.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -479,6 +480,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_exposure_and_worker_rules.py": (600, 6, 0, 0),
     "tests/domain/test_handoff_limits_and_budget.py": (100, 5, 0, 0),
     "tests/domain/test_lesson_lifecycle.py": (2039, 179, 0, 0),
+    "tests/domain/test_lesson_serving.py": (300, 24, 0, 0),
     "tests/domain/test_observed_fixes.py": (200, 37, 0, 0),
     "tests/domain/test_usage_report.py": (400, 49, 0, 0),
     "tests/domain/test_session_signals.py": (1600, 128, 0, 0),
@@ -548,6 +550,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_claude_usage_capture.py": (33000, 153, 0, 0),
     "tests/integration/test_cost_report.py": (15000, 32, 0, 0),
     "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),
+    "tests/integration/test_lesson_feedback.py": (9000, 33, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),

@@ -58,6 +58,12 @@ class LessonState(StrEnum):
     REVOKED = "revoked"
 
 
+WITHDRAWN_STATES: frozenset[LessonState] = frozenset(
+    {LessonState.SUPERSEDED, LessonState.REVOKED, LessonState.SUSPENDED, LessonState.CONFLICTED}
+)
+"""The owner or a policy took the lesson out of use."""
+
+
 class LessonActor(StrEnum):
     AGENT = "agent"
     SYSTEM = "system"

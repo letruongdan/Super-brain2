@@ -406,7 +406,9 @@ class SkillUsageMixin:
                 },
                 now=now,
             )
-        payload_out: dict[str, object] = {"outcome_id": outcome_id, "status": "declared"}
+        payload_out: dict[str, object] = {
+            "outcome_id": outcome_id, "status": "declared", "outcome": outcome, "task_id": task_id,
+        }
         if checkout_id:
             payload_out["_checkout_id"] = checkout_id
         db.execute(

@@ -14,7 +14,7 @@ Thư mục của brain giữ khóa đăng nhập và toàn bộ trí nhớ, nên
 
 ## 2. Tạo khóa để ký
 
-Mọi thay đổi cấu hình và mọi bài học đều cần chủ ký. Tạo một khóa riêng cho việc này và **đặt passphrase**: lệnh ký in đề nghị và toàn bộ nội dung sẽ ký (thư mục, file, digest) rồi ký luôn, passphrase là lúc duy nhất để dừng lại đọc. Lệnh ký phải chạy trong một cửa sổ dòng lệnh thật.
+Mọi thay đổi cấu hình đều cần chủ ký. Bài học thì không cần: agent viết xong là dùng được trong đúng repo đó. Chỉ ký bài học khi muốn dùng nó ở mọi repo, hoặc muốn tạm dừng hay thu hồi nó. Tạo một khóa riêng cho việc này và **đặt passphrase**: lệnh ký in đề nghị và toàn bộ nội dung sẽ ký (thư mục, file, digest) rồi ký luôn, passphrase là lúc duy nhất để dừng lại đọc. Lệnh ký phải chạy trong một cửa sổ dòng lệnh thật.
 
 ```powershell
 ssh-keygen -t ed25519 -f C:\Users\<tên>\.ssh\super-brain2
@@ -139,7 +139,13 @@ Chỉ dùng khối này khi thư mục mã nguồn không có file sửa tay: `g
 
 Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
 
-Chạy lại `serve`, rồi mở lại hai công cụ. Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
+Chạy lại `serve`, rồi mở lại hai công cụ. Nếu `serve` dừng với `migration_required` thì bản mới cần nâng cấp kho. Chép cả thư mục kho ra chỗ khác để phòng, rồi chạy lệnh dưới khi không có chương trình nào khác mở kho, và chạy lại `serve`. Kho đã nâng cấp thì bản cài cũ không mở được nữa.
+
+```powershell
+brain migrate --offline --config C:\Users\<tên>\super-brain2\daemon.json
+```
+
+Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool đã đổi.
 
 ## 6. Kiểm tra và dùng hằng ngày
 
@@ -197,7 +203,7 @@ Muốn thay nội dung một skill đã nhập: gỡ bản cũ rồi nhập bả
 
 Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
 
-Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
+Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp trong cùng repo, có nhãn "Written by an agent, not checked by anyone.", nếu nó khớp mô tả việc. Bài bị một việc sau báo sai thì ngưng được đưa ra. `brain lesson show <lesson_id>` cho biết ở mục `serving` bài còn được đưa ra không, vì sao, và có bao nhiêu việc báo có ích hay sai.
 
 | Lỗi | Thường là do |
 |---|---|

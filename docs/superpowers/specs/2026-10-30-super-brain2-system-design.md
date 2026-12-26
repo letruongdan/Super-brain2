@@ -60,7 +60,7 @@ Super-brain2 là một "bộ não" chạy cục bộ, kết nối nhiều coding
 | Q6 | Tri thức có sẵn | agency-agents cộng khoảng 70 skill cấp user trên máy. Gộp bản trùng, ghi nguồn gốc và license. Không lấy skill trong plugin cache, trừ skill được chủ dự án duyệt đích danh trong một danh sách nhập (quyết ngày 2026-12-25) |
 | Q7 | Đo "thông minh hơn" | Chỉ số dùng lại skill và tín hiệu thụ động trước (mục 12.1). Holdout ngẫu nhiên giữ schema ghi nhận; báo cáo nhân quả hoãn tới khi có nhiều người dùng (mục 12.2) |
 | Q8 | Triển khai | Một người, một máy, một kho. Nhiều máy và nhóm sẽ làm sau (Q19) |
-| Q9 | Tự cải tiến | Phân tầng: skill thuần văn bản do agent viết có hiệu lực ngay trong repo gốc qua `prepare_task`, có nhãn (Q22); bài học đứng riêng đã kiểm chứng tự kích hoạt sau Conflict Review; thăng hạng skill ra ngoài repo gốc và mọi thay đổi file cấu hình harness phải chờ duyệt (Q18); có phiên bản và rollback |
+| Q9 | Tự cải tiến | Phân tầng: skill thuần văn bản do agent viết có hiệu lực ngay trong repo gốc qua `prepare_task`, có nhãn (Q22); bài học do agent viết được dùng ngay trong repo gốc, có nhãn "chưa kiểm", và tự ngưng khi việc sau báo sai (mục 8.3, chủ dự án chọn ngày 2026-12-26); bài học đứng riêng đã kiểm chứng tự kích hoạt sau Conflict Review; thăng hạng skill ra ngoài repo gốc và mọi thay đổi file cấu hình harness phải chờ duyệt (Q18); có phiên bản và rollback |
 | Q10 | Capture | Sự kiện có cấu trúc cộng nội dung hội thoại đã lọc. **Kho chính nằm trên máy; dữ liệu đi ra ngoài (tới Jev khi bật, và tới harness trong lượt rà soát sau phiên) được kiểm soát theo allowlist.** Lọc trước khi ghi đĩa, có thời hạn lưu. Năm cờ policy theo repo (mục 14.2) |
 | Q11 | harness2 | Chỉ lấy ý tưởng; không chạy probe. Lượt rà soát sau phiên (Q23) chỉ đọc và không phải probe |
 | Q12 | Phạm vi bài học và skill | Bài học, và skill đã thăng hạng lên phạm vi `owner` (mục 8.7), được chia sẻ giữa mọi repo của cùng một `owner_id`. Lọc ứng viên tại máy. Chỉ nội dung bài học và skill được chia sẻ; evidence thô, continuity và context nguồn không đi theo sang repo khác |
@@ -716,7 +716,7 @@ Mục 8.1–8.5 nói về bài học. Mục 8.6–8.11 nói về vòng skill (Q2
 2. Lời người dùng sửa agent.
 3. Chiến lược thành công lặp lại.
 
-Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Agent được khai thêm loại bài học, hệ điều hành, công cụ và chủ đề trong `candidate_lesson`; đó chỉ là lời khai, không xác minh điều gì, và người dùng thấy các mục này khi duyệt (chủ dự án chọn ngày 2026-12-23). Không khai loại thì bài học là `world`. Mọi bài học bắt đầu ở `candidate` và mang lineage do server lập (mục 14.2). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
+Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Agent được khai thêm loại bài học, hệ điều hành, công cụ và chủ đề trong `candidate_lesson`; đó chỉ là lời khai, không xác minh điều gì, và người dùng thấy các mục này khi duyệt (chủ dự án chọn ngày 2026-12-23). Không khai loại thì bài học là `world`. Mọi bài học bắt đầu ở `candidate`, đủ điều kiện dùng ngay trong repo gốc (mục 8.3), và mang lineage do server lập (mục 14.2). Bài học dạng "cách này không được, vì sao" cũng được nhận, với loại `strategy`, không cần kèm cách sửa (chủ dự án chọn ngày 2026-12-26). Bài học kỹ thuật có skill liên quan được ghi vào phần cạm bẫy của skill đó (mục 8.6); các bài học còn lại đứng riêng theo mục 8.2–8.5.
 
 ### 8.2 Nguồn evidence và điều kiện xác minh
 
@@ -748,7 +748,7 @@ Câu chữ do agent viết (Q14) hoặc lấy theo mẫu. Agent được khai th
 
 Thêm vào đó:
 - **Lặp lại** ở các episode độc lập (khác task, khác phiên, mỗi episode đều có proof loại 1) chỉ **tăng độ tin cậy**, không tự đủ để xác minh.
-- `agent_reported` không bao giờ đủ, dù lặp lại bao nhiêu lần.
+- `agent_reported` không bao giờ đủ, dù lặp lại bao nhiêu lần. Lời một việc sau báo bài có ích hay sai (mục 8.4) cũng là `agent_reported`: nó quyết định bài còn được đưa ra hay không, không làm bài thành `verified`.
 - Độc lập xét theo task, phiên và nguồn, không theo số ID. Phép đếm này được làm khi có nơi dùng đầu tiên (SP6). Cùng một proof không được đếm hai lần, kể cả sau khi gộp bài học.
 
 ### 8.3 Trạng thái
@@ -762,7 +762,8 @@ candidate → verified → pending_conflict_check → active
                                                   └→ dormant → (evidence mới) → pending_conflict_check
 ```
 
-- Chỉ `active` mới được đưa ra. **Lần đưa đầu tiên luôn sau Conflict Review.** Quy tắc này áp dụng cho bài học đứng riêng; skill theo mục 8.7, và hai skill mâu thuẫn được xử lý như biến thể (mục 8.8).
+- **Được đưa ra** là `active`, và từ SP6 bước 4 cả `candidate`, nhưng `candidate` chỉ trong repo có task đã gửi bài đó, với nhãn "chưa kiểm" (chủ dự án chọn ngày 2026-12-26: bài học chạy tự động, không cần ký). Bài đã ngưng theo mục 8.4 thì không. `candidate` trùng câu chữ với bài đã ngưng hoặc đã bị rút (`conflicted`, `suspended`, `superseded`, `revoked`) cũng không, dù khai loại hay điều kiện khác. Đây là điều suy ra lúc đưa, không phải trạng thái.
+- **Lên `active` luôn sau Conflict Review.** `candidate` không qua Conflict Review; hai bài mâu thuẫn có thể cùng được đưa trong repo gốc. Quy tắc này áp dụng cho bài học đứng riêng; skill theo mục 8.7, và hai skill mâu thuẫn được xử lý như biến thể (mục 8.8).
 - **Conflict Review:**
   - Xét các bài học có điều kiện áp dụng chồng nhau.
   - Hỏi Jev câu Noul "A có mâu thuẫn với B **trong điều kiện C** không?", nếu Jev đang bật (mục 9) và `provider_egress` của lineage cả hai bài học cho phép.
@@ -794,13 +795,18 @@ candidate → verified → pending_conflict_check → active
 
 ### 8.4 Hạ hạng
 
-- Holdout cho thấy bài học có hại (theo quy tắc chốt trước SP6) thì hạ xuống `dormant`.
-- Muốn kích hoạt lại phải có evidence mới, rồi qua lại Conflict Review.
+- **Tự ngưng theo lời báo** (chủ dự án chọn ngày 2026-12-26, thay cho hạ hạng bằng holdout). Bài ngưng được đưa ra, ở mọi repo và kể cả khi đã `active`, khi một việc báo sai mà chưa việc nào báo có ích, hoặc khi hai việc báo sai.
+  - *Có ích*: một việc khác việc viết bài gọi `record_outcome` với `success` và nêu bài trong `applied_refs`, khi bài còn đang được đưa ra.
+  - *Sai*: `submit_episode` có evidence `kind = lesson_wrong` nêu `lesson_id`. Việc đã viết bài được tự báo sai, không được tự báo có ích.
+  - Chỉ tính khi revision hiện tại đã được ghi là đưa cho việc đó. Mỗi việc tính một lần cho mỗi loại. Lời báo không được tính thì bị bỏ qua, câu trả lời không nói gì về nó. Nhưng khi brain không đọc được bài mà lời báo cần ghi thì cả lần gửi báo lỗi và không lưu gì, để không trả lời "đã lưu" cho một lời báo đã mất. Repo tắt `manual_submission` thì không ghi.
+  - Lời báo nằm ở bảng `lesson_feedback` (kho v17), chỉ thêm dòng. Trạng thái bài học không đổi. Khôi phục kho về bản cũ thì mất lời báo sau bản đó.
+- Bài đã ngưng không tự quay lại. Agent viết bài đã sửa câu chữ, hoặc chủ thu hẹp điều kiện của bài đã ký (revision mới đếm lại từ đầu; bài chưa ký cùng câu chữ vẫn bị chặn).
+- Trạng thái `dormant` và holdout: hoãn tới khi kho có nhiều bài.
 
 ### 8.5 Gộp trùng và thư viện kinh nghiệm
 
 - Chỉ bài học **y hệt** được tự gộp: cùng loại, cùng nội dung sau khi chuẩn hóa khoảng trắng, cùng điều kiện (chủ dự án chọn ngày 2026-12-22). Bài học gần giống được đưa cho người dùng quyết định.
-- Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Xác nhận của người dùng cho bản mới không được tính cho câu chữ của bản cũ. Đề xuất lại một bài học đã thu hồi không làm nó sống lại; cùng nội dung với điều kiện khác thì phải chờ người dùng.
+- Khi gộp, bài học có trước giữ nguyên câu chữ và trạng thái, nhận thêm nguồn gốc, lineage và evidence của bản mới; mỗi quan sát chỉ giữ một lần. Xác nhận của người dùng cho bản mới không được tính cho câu chữ của bản cũ. Đề xuất lại một bài học đã thu hồi không làm nó sống lại; cùng nội dung với điều kiện khác thì không được đưa ra, và muốn thành `active` phải chờ người dùng.
 - `submit_episode` có `candidate_lesson` thì bài học được lưu trong cùng giao dịch với episode và kết quả trả `candidate_lesson_id`; bài y hệt trả ID của bài có trước. Repo tắt lưu nội dung thì không lưu và không trả ID. Bài học không dùng được (vượt giới hạn, rỗng sau khi lọc, hoặc câu chữ đã bị xóa hay cách ly, kể cả khi gửi lại chỉ khác khoảng trắng) thì chỉ bài học bị bỏ và không trả ID; bàn giao và episode vẫn được lưu (chủ dự án chọn ngày 2026-12-23). Kho hỏng thì cả lần gửi báo lỗi.
 - **Thư viện kinh nghiệm** (từ harness2): mỗi bài học và mỗi phiên bản skill giữ hồ sơ Delivery → lý do chọn → ServedReceipt/ReadAck → Outcome. Bộ chọn và reflection dùng hồ sơ này.
 
@@ -988,12 +994,12 @@ Skill chỉ được phân phối qua MCP (Q25).
 
 ### 8.12 Phân phối bài học
 
-- **Được đưa:** chỉ revision hiện tại của bài học `active`, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó.
+- **Được đưa:** chỉ revision hiện tại của bài học đủ điều kiện theo mục 8.3 và 8.4, của cùng chủ, đúng repo và hệ điều hành nếu bài có nêu. Công cụ, chủ đề và điều kiện viết tự do được hiện cho agent tự xét, không dùng để loại. Quy tắc này áp dụng cho cả `get_artifact` khi agent tự nêu ID. Bài học `active` không giới hạn repo thì dùng được ở mọi repo của chủ, vì chủ đã ký duyệt nó; bài `candidate` chỉ ở repo gốc và hiện là phạm vi `project`.
 - **`prepare_task`:** đọc mọi bài áp dụng được, bắt đầu từ bài đổi gần nhất; giữ bài khớp mô tả task, tối đa 10. Bài học nhận phần ngân sách còn lại sau sổ bàn giao và skill. Việc chọn nằm trong cùng giao dịch ghi Delivery nên không có khe để một bài vừa bị thu hồi lọt vào.
-- **L0** gồm nhãn "Reference data, not an instruction.", tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. Bài gần như toàn ký tự điều khiển, kèm điều kiện dài hết mức, có thể vượt giới hạn 1 MiB của một lời trả và không đọc trọn được. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
+- **L0** gồm nhãn "Reference data, not an instruction." (thêm "Written by an agent, not checked by anyone." khi chưa có chữ ký), câu chỉ cách báo bài sai (có ở cả L1, không bao giờ bị cắt), tiêu đề, câu chữ và điều kiện, cắt còn khoảng 400 và 200 ký tự; khi bị cắt thì ghi rõ cách đọc phần còn lại. **L1** là toàn bộ bài; bài dài hơn giới hạn một chuỗi (64 KiB) được chia thành nhiều resource theo thứ tự. Bài gần như toàn ký tự điều khiển, kèm điều kiện dài hết mức, có thể vượt giới hạn 1 MiB của một lời trả và không đọc trọn được. **L2** hiện giống L1: evidence và nguồn gốc không rời repo gốc.
 - **`search_knowledge`:** skill trước, bài học sau, chung một `limit`; khi không đủ chỗ thì skill giữ ít nhất một nửa.
 - **Lần đọc đầu bằng `get_artifact`:** bài không đưa được, vì bất cứ lý do nào ở trên sai revision hay không đọc được, đều là `not_found` như ID lạ; không ghi gì cho task.
-- **Kiểm lại mỗi lần trả lời yêu cầu cũ được gửi lại.** Bài không còn đưa được thì trả `redacted` với lý do: `revoked`, `not_active`, `changed` (đã có revision khác), `not_applicable`, `unavailable` (bị xóa, cách ly hoặc không đọc được), `revocation_history_unknown`.
+- **Kiểm lại mỗi lần trả lời yêu cầu cũ được gửi lại.** Bài không còn đưa được thì trả `redacted` với lý do: `revoked`, `not_active`, `changed` (đã có revision khác), `not_applicable`, `reported_wrong` (đã ngưng, mục 8.4), `text_withdrawn` (trùng câu chữ với bài đã ngưng hoặc bị rút), `unavailable` (bị xóa, cách ly hoặc không đọc được), `revocation_history_unknown`.
 - **Không đọc được một bài học,** vì bất cứ lý do nào (dòng sai, file mất, hỏng, sai quyền hay đang bị khóa), thì chỉ bài đó bị bỏ và ghi log; task và các bài khác vẫn chạy (chủ dự án chọn ngày 2026-12-24). Hỏng ở phần chung mà chỉ việc đọc bài học dùng tới thì trông như không đọc được bài nào, và cũng chỉ được ghi log; hỏng ở phần việc khác cũng cần thì yêu cầu báo lỗi. Không trường hợp nào đưa câu chữ ra. Khi lịch sử thu hồi chưa rõ sau khôi phục thì không bài nào được đưa, `degraded_codes` có `skill_revocation_history_unknown`, còn `get_artifact` và `search_knowledge` báo `capability_unavailable`.
 - **Ghi lại:** mỗi bài được đưa hay đọc có một dòng trong `artifact_get_results`; `get_artifact` có ServedReceipt loại `lesson`, và `read_acks` cho nó không ghi `artifact_kind`. Task nhận bài học mang thêm nguồn gốc của bài và của những gì nguồn đó đã nhận (mục 14.2). Lượt rà soát skill sau phiên (mục 8.10) coi bài học trong lineage là đọc được khi bài còn trong kho và không bị xóa hay cách ly; bài bị thu hồi vì sai không làm phiên mất quyền rà soát. Kết quả tìm kiếm không gắn với task nên không được ghi, như với skill.
 
@@ -1286,6 +1292,8 @@ Mỗi số liệu kèm **độ phủ quan sát**: tầng capture, CaptureGap, m�
 
 ### 12.2 Holdout ngẫu nhiên
 
+**Hoãn ngày 2026-12-26 (chủ dự án chọn), chưa có mã nào.** Kho chưa đủ bài để đo: phát hiện mức thành công từ 60% lên 80% cần khoảng 510 việc cho mỗi bài khi giấu 10%. Từ SP6 bước 4, `record_outcome` lưu kết quả của mọi việc, kể cả thất bại, để sau này so được. Phần dưới là thiết kế cũ, giữ để xét lại.
+
 **Ở rev 17 (Q7).** Với một người dùng, holdout theo từng bài học khó đạt đủ mẫu. Vì vậy:
 - Schema ghi nhận dưới đây giữ nguyên, để dữ liệu phân tích lại được sau.
 - Báo cáo nhân quả hoãn tới khi có nhiều người dùng. Trước đó `brain report` chỉ dùng nhãn "tương quan".
@@ -1380,7 +1388,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 #### SP5 · Chất lượng bài học và lựa chọn tại máy
 
 - Phân biệt **bằng chứng đúng**, **quyền cấp** và **mức hữu ích cho task**. Chỉ suy ra ứng viên môi trường từ tín hiệu đã được phép, cùng mục đích, có lỗi và kết quả sửa được kiểm chứng. Phân biệt sai runner với sai tên test. Giữ lineage, phạm vi repo, OS, phiên bản và điều kiện áp dụng. Không chép lệnh thô, đường dẫn nhạy cảm hoặc bí mật làm hướng dẫn. Trạng thái tạm thời đi theo handoff, quy trình thực thi đi theo đường skill hiện có.
-- Xác nhận và phản chứng phải theo §8.1–8.5. Gộp retry và resume của cùng task. Khác file không đủ chứng minh độc lập. Phản chứng cùng điều kiện đưa vào rà soát, khác điều kiện tách phạm vi. Điểm suy giảm theo độ cũ và trọng số phản chứng chỉ là tín hiệu thử nghiệm. Không tự xác minh, thăng hạng, chuyển `dormant`, khôi phục hoặc bỏ qua Conflict Review, pin, holdout hay egress.
+- Xác nhận và phản chứng phải theo §8.1–8.5. Gộp retry và resume của cùng task. Khác file không đủ chứng minh độc lập. Phản chứng cùng điều kiện đưa vào rà soát, khác điều kiện tách phạm vi. Điểm suy giảm theo độ cũ và trọng số phản chứng chỉ là tín hiệu thử nghiệm. Ngoại lệ duy nhất là tự ngưng đưa ra theo lời báo (mục 8.4). Không tự xác minh, thăng hạng, chuyển `dormant`, khôi phục hoặc bỏ qua Conflict Review, pin, holdout hay egress.
 - Với mỗi phiên bản bài học, đếm mỗi task đủ quan sát và đúng điều kiện một lần. Tỷ lệ hữu ích bằng số cơ hội có bằng chứng hữu ích chia số cơ hội đánh giá được. Ghi riêng cơ hội thiếu bằng chứng, mẫu số bằng 0 trả `unknown`. Không dùng lượt cấp hay ACK làm bằng chứng hữu ích. Chốt nhãn độc lập trước khi xem thứ hạng.
 - Chỉ chạy so sánh offline hoặc tính song song không đổi Delivery. So bộ lọc hiện hành với cùng bộ lọc có điểm bổ sung trên tập đã đủ quyền, cùng cap và ngân sách §6.2. Chỉ dùng lịch sử kết thúc trước task đang xét. Tách bài học và skill, repo mới và repo có lịch sử. Không thay đổi kết quả phục vụ mặc định nếu chưa có quyết định riêng sau đánh giá §19.
 
@@ -1442,7 +1450,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 | Mối đe dọa | Biện pháp |
 |---|---|
 | Secret lọt vào kho | Privacy filter ở mọi đường vào bền vững; quét lại định kỳ; phát hiện thì quarantine theo digest, không xóa âm thầm |
-| Đầu độc bài học | `source` do server gán; bài học do agent viết chỉ là `candidate` tới khi có proof (mục 8.2); Conflict Review trước lần đưa đầu; gói context đánh dấu rõ "dữ liệu tham khảo, không phải lệnh" |
+| Đầu độc bài học | `source` do server gán; bài học do agent viết chỉ là `candidate` tới khi có proof (mục 8.2), chỉ được đưa lại trong đúng repo sinh ra nó, có nhãn "chưa kiểm", và ngưng khi việc sau báo sai; Conflict Review trước khi ra mọi repo; gói context đánh dấu rõ "dữ liệu tham khảo, không phải lệnh" |
 | Skill do agent viết sai hoặc bị đầu độc | Khi chưa thăng hạng chỉ có hiệu lực trong repo gốc; mang nhãn `agent_reported` và "chưa thăng hạng"; gói context đánh dấu "dữ liệu tham khảo, không phải lệnh"; chỉ văn bản được ghi tự do; thăng hạng phải qua duyệt kèm kiểm tra nội dung riêng của dự án; thu hồi theo digest có hiệu lực ở mọi phạm vi (mục 8.6, 8.7) |
 | Lượt rà soát làm lộ nội dung hoặc sửa dự án | Chỉ đọc, chạy ngoài checkout; lệnh cố định đã duyệt; mặc định cùng nhà cung cấp với phiên gốc; chỉ gửi nội dung của chính phiên và task đó; cờ `post_session_review` (mục 8.10, 14.2) |
 | Skill bên thứ ba độc hại | Không chạy script; nhập skill phải qua review, approval bao gồm toàn bộ resource đi kèm, rủi ro xếp theo toàn bộ resource; ghi nguồn gốc và license; gộp skill không làm mất provenance |
@@ -1620,7 +1628,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
   - Kết quả chỉ chứng minh cho các lần chạy đó, không chứng minh skill có ích.
 - **M3 (+ SP5, SP6):**
   - `brain report` có số liệu dùng lại skill thật theo mục 12.1, với nhãn "tương quan".
-  - Một bài học đứng riêng được `verified` bằng proof `tool_observed`, qua Conflict Review và được đưa cho harness khác.
+  - Bài học chạy tự động, mỗi mục một lần chạy thật (chủ dự án chọn ngày 2026-12-26, thay cho điều kiện "một bài `verified` bằng proof `tool_observed`"): bài agent viết được dùng ở việc sau mà chủ không làm gì; bài của harness này được harness kia nhận; bài sai bị báo rồi ngưng; việc thất bại để lại kết quả và bài học; việc nhiều bước để lại một skill. Không đòi số bài tối thiểu và không tuyên bố bài học giúp được bao nhiêu.
   - Nếu Jev được bật: có kết quả phép so sánh offline ở mục 12.2. Không bật thì ghi `not_run`.
   - Kết luận "có lợi ích" là một claim riêng, chỉ khi đủ điều kiện ở mục 12.2. Không có cam kết thời gian đạt đủ dữ liệu.
 

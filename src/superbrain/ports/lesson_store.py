@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 from superbrain.core._kernel_approval import (
@@ -41,6 +42,45 @@ class OwnedLessons:
     damaged: tuple[str, ...] = ()
 
 
+class LessonVerdict(StrEnum):
+    """What the agent of a task said about a lesson. It is that agent's word and verifies nothing."""
+
+    USEFUL = "useful"
+    WRONG = "wrong"
+
+
+@dataclass(frozen=True)
+class LessonTally:
+    """How many tasks said what about one revision of a lesson. ``text_key`` is that of the lesson."""
+
+    text_key: str
+    useful: int = 0
+    wrong: int = 0
+
+
+@dataclass(frozen=True)
+class ServingFacts:
+    """What decides, besides a lesson itself, whether agents may receive it; read once for all lessons of an owner."""
+
+    tallies: Mapping[str, LessonTally]
+    """By lesson ID, for the lessons somebody said something about."""
+    withdrawn_texts: frozenset[str]
+    """The ``text_key`` of every lesson the owner or a policy took out of use, whichever store remembers it."""
+    earlier: tuple[LessonTally, ...] = ()
+    """What was said about revisions the owner has narrowed since. It no longer counts for the lesson itself."""
+
+
+@dataclass(frozen=True)
+class FeedbackSource:
+    """Who said something about a lesson, and in which outcome or episode. All of it is set by the server."""
+
+    task_id: str
+    owner_id: str
+    repo_id: str
+    harness_id: str
+    source_id: str
+
+
 class LessonStorePort(Protocol):
     """What taking lessons from agents and handing them out needs."""
 
@@ -64,8 +104,26 @@ class LessonStorePort(Protocol):
         failure to read one lesson is logged and never decides about anything else."""
         ...
 
-    def tx_active(self, tx: object, owner_id: str) -> Iterator[Lesson]:
-        """The active lessons, last changed first. The rule of ``tx_readable`` leaves out what cannot be read."""
+    def tx_named(self, tx: object, lesson_id: str, *, owner_id: str) -> Lesson | None:
+        """The lesson a caller says something about. ``None`` only when this owner has none by that ID, or its text
+        was erased or quarantined; any failure to read it is raised, so that the caller is not told it was kept."""
+        ...
+
+    def tx_offerable(self, tx: object, owner_id: str, repo_id: str) -> Iterator[Lesson]:
+        """The active lessons, then the candidates written in this repository, each last changed first. The rule of
+        ``tx_readable`` leaves out what cannot be read. ``domain.lessons.serving`` still decides about each one."""
+        ...
+
+    def tx_serving_facts(self, tx: object, owner_id: str) -> ServingFacts: ...
+
+    def tx_was_handed_out(self, tx: object, task_id: str, ref: LessonRef) -> bool:
+        """True when this very revision was recorded as handed out in this task."""
+        ...
+
+    def tx_record_verdict(
+        self, tx: object, lesson: Lesson, verdict: LessonVerdict, source: FeedbackSource, *, now: datetime
+    ) -> None:
+        """Remember the verdict about the current revision; the second one of the same task changes nothing."""
         ...
 
     def tx_task_repo(self, tx: object, task_id: str) -> str | None: ...
@@ -156,6 +214,12 @@ class LessonDecisionStorePort(Protocol):
 
     def tx_owned(self, tx: object, owner_id: str) -> OwnedLessons:
         """Every lesson of the owner, oldest first."""
+        ...
+
+    def tx_serving_facts(self, tx: object, owner_id: str) -> ServingFacts: ...
+
+    def tx_handout_counts(self, tx: object, owner_id: str) -> Mapping[str, int]:
+        """In how many tasks each lesson was handed out, whatever the revision."""
         ...
 
     def tx_apply(self, tx: object, before: Lesson, change: LessonChange, *, now: datetime) -> None:
