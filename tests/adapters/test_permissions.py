@@ -114,6 +114,28 @@ def test_ancestor_with_takeover_right_for_users_is_reported(
 
 
 @windows_only
+@pytest.mark.parametrize(
+    ("mask", "real_volume", "refused"),
+    [
+        (0x1301BF, True, False),  # "Modify" for every account: the Windows default on the root of a second drive
+        (0x1301BF, False, True),  # a subst drive: its root is a folder that DELETE lets others rename
+        (0x1301BF | 0x40, True, True),  # FILE_DELETE_CHILD: others can rename what is directly below the root
+        (0x1301BF | 0x40000, True, True),  # WRITE_DAC
+    ],
+)
+def test_right_to_delete_a_volume_root_is_no_takeover(
+    guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch, mask: int, real_volume: bool, refused: bool
+) -> None:
+    from superbrain.adapters.os import permissions
+
+    root = Path(Path.cwd().anchor)
+    monkeypatch.setattr(permissions, "_owner_and_allowed_aces", lambda _path: ("S-1-5-18", [(0, mask, "S-1-5-11")]))
+    if not real_volume:
+        monkeypatch.setattr(os.path, "realpath", lambda _path, **_kw: "D:\\some\\folder")
+    assert [x.path for x in guard.check_ancestors(root / "store")] == ([root] if refused else [])
+
+
+@windows_only
 def test_unsupported_ace_type_becomes_brain_error(
     tmp_path: Path, guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch
 ) -> None:

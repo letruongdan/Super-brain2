@@ -130,7 +130,6 @@ def select_staging_base_and_pin(
         base.parent,
         approved_vol,
         os_,
-        check_ancestors_target=target_root,
         initial_id=pre_target_parent_id,
         reject_links_target=target_root,
         reject_links_entries=[target_root.parent],

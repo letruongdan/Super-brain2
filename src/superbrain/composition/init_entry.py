@@ -39,6 +39,7 @@ from superbrain.composition._init_recovery import (
 )
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition._owner_scratch import scratch_beside_store
+from superbrain.composition._unsafe_place import explain_unsafe_places
 from superbrain.composition.kernel_projections import kernel_store_extensions
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, ApprovalChannel, SignerEnrollment, SignerRecord
 from superbrain.core._kernel_base import require_opaque_id
@@ -527,9 +528,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_stderr(ErrorCode.INVALID_INPUT.value)
         return 2
     reset, config_path = parsed
+    os_ = os_adapters()
+    places: tuple[Path, ...] = (config_path,)
     try:
-        os_ = os_adapters()
         request = read_init_request(config_path, os_)
+        places = (config_path, request.config_dir, request.data_root)
         if reset:
             result = reset_signers(request.config_dir / DAEMON_CONFIG_NAME, request.signer, os_)
             data: dict[str, Any] = {"store_id": result.store_id, "trust_generation": result.trust_generation}
@@ -540,6 +543,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.flush()
     except BrainError as err:
         _write_stderr(err.code.value)
+        explain_unsafe_places(err, places, os_)
         print_failure_detail()
         return 1
     except OSError:

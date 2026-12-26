@@ -679,13 +679,11 @@ def test_profile_refuses_replaced_file_and_unverified_cwd(monkeypatch: Any) -> N
                 verify_launch_checkout(chk_dir, sub_cwd, os_)
             assert link_cwd_exc.value.code == ErrorCode.UNSAFE_PATH
 
-        # A harness sandbox grants its own account rights on the checkout; the folders above it stay the owner's.
+        # The user decides where a checkout lies: other accounts may have rights on it and on the folders above it.
         _broaden_dir_permissions(sub_cwd)
         _broaden_dir_permissions(chk_dir)
         verify_launch_checkout(chk_dir, sub_cwd, os_)
         _broaden_dir_permissions(base_dir)
-        with pytest.raises(BrainError) as above_exc:
-            verify_launch_checkout(chk_dir, sub_cwd, os_)
-        assert above_exc.value.code == ErrorCode.INSECURE_PERMISSIONS
+        verify_launch_checkout(chk_dir, sub_cwd, os_)
     finally:
         shutil.rmtree(base_dir, ignore_errors=True)

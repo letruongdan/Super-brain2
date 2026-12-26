@@ -20,6 +20,7 @@ import pytest
 
 from superbrain.adapters.os import find_ssh_keygen, os_adapters, workspaces
 from superbrain.adapters.os.daemon_config import publish_new_owner_file, read_client_credential, read_client_profile
+from superbrain.application._review_apply_ops import ensure_parent_dirs, select_staging_dir
 from superbrain.cli.main import _parse_cli_args
 from superbrain.composition import _ssh_approval, connect_entry, init_entry, lesson_entry, review_cli_entry
 from superbrain.composition.connect_entry import ConnectReport, ConnectRequest, connect_harness, parse_args
@@ -276,17 +277,60 @@ def _interrupt(*_args: object) -> None:
     raise KeyboardInterrupt
 
 
-def test_only_the_checkout_itself_may_be_open_to_others(home: Home) -> None:
-    before = home.state()
+def test_a_checkout_may_lie_where_other_accounts_can_write(home: Home) -> None:
     parent, shared = home.folder("work"), home.folder("work/app")
     _let_a_sandbox_write(parent)
-    with pytest.raises(BrainError) as err:
-        connect_harness(home.init, ConnectRequest("codex", shared, "app"), home.os)
-    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
-    assert home.state() == before
-    home.os.permissions.secure_directory(parent)
     _let_a_sandbox_write(shared)
     assert connect_harness(home.init, ConnectRequest("codex", shared, "app"), home.os).harness_profile_path.exists()
+
+
+def test_configuration_is_written_on_another_drive_that_other_accounts_can_write_to(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent, app = home.folder("work"), home.folder("work/app")
+    _let_a_sandbox_write(parent)
+    _let_a_sandbox_write(app)
+    monkeypatch.setattr(home.os.physical, "same_volume", lambda _a, b: b != home.init.data_root)
+    staging = select_staging_dir(app, home.init.data_root, new_id(), OWNER, home.os)
+    ensure_parent_dirs(app / ".codex" / "rules", app, home.os)
+    assert staging.parent.parent == parent
+    for made in (staging.parent, staging, app / ".codex", app / ".codex" / "rules"):
+        assert home.os.permissions.object_problems(made) == []  # what the brain makes there is the owner's alone
+
+
+def test_the_folders_of_the_brain_itself_stay_the_owners(home: Home) -> None:
+    app = home.folder("app")
+    for folder in (home.cfg, home.init.data_root):
+        _let_a_sandbox_write(folder)
+        with pytest.raises(BrainError) as err:
+            connect_harness(home.init, ConnectRequest("codex", app, "app"), home.os)
+        assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+        home.os.permissions.secure_directory(folder)
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_refused_folder_of_the_brain_is_named_on_a_terminal(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], terminal: bool
+) -> None:
+    os_, cfg, shared = os_adapters(), trusted_tmp / "cfg", trusted_tmp / "shared"
+    for folder in (cfg, shared):
+        folder.mkdir()
+        os_.permissions.secure_directory(folder)
+    _let_a_sandbox_write(shared)
+    init_file, signer = cfg / "init.json", ssh_enrollment("dan")
+    init_file.write_bytes(canonical_json({
+        "version": 1, "data_root": str(shared / "data"), "config_dir": str(cfg), "owner_id": OWNER,
+        "machine_id": MACHINE, "signer": {"channel": "ssh_key", "public_key": signer.public_key},
+    }))
+    os_.permissions.secure_file(init_file)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
+    connect = ["init", "--connect", "codex", "--config", str(init_file), "--checkout", str(cfg), "--name", "app"]
+    assert init_entry.main(["init", "--config", str(init_file)]) == 1
+    code, *more = capsys.readouterr().err.splitlines()
+    assert code == "insecure_permissions"
+    assert ([line for line in more if line.startswith(f"{shared}: ")] != []) is terminal
+    assert not any(line.startswith(f"{cfg}: ") for line in more)
+    assert connect_entry.main(connect) == 1
 
 
 def test_the_command_line_takes_exactly_one_connection(tmp_path: Path) -> None:
@@ -454,12 +498,13 @@ def _keypair(folder: Path) -> tuple[Path, str]:
 
 def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_commands(trusted_tmp: Path) -> None:
     os_ = os_adapters()
-    folders = {name: trusted_tmp / name for name in ("cfg", "app", "keys")}
+    folders = {name: trusted_tmp / name for name in ("cfg", "work", "work/app", "keys")}
     for path in folders.values():
         path.mkdir()
         os_.permissions.secure_directory(path)
+    _let_a_sandbox_write(folders["work"])  # a second drive on Windows is like this by default
     key, public_key = _keypair(folders["keys"])
-    init_file, app = folders["cfg"] / "init.json", folders["app"]
+    init_file, app = folders["cfg"] / "init.json", folders["work/app"]
     init_file.write_bytes(canonical_json({
         "version": 1, "data_root": str(trusted_tmp / "data"), "config_dir": str(folders["cfg"]), "owner_id": OWNER,
         "machine_id": MACHINE, "signer": {"channel": "ssh_key", "public_key": public_key},
@@ -492,11 +537,7 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
             assert not (app / written).exists()
             _brain("review_cli_entry", "apply", *sign)
             assert json.dumps(profile["harness_profile"])[1:-1] in (app / written).read_text("utf-8")
-        _let_a_sandbox_write(app)  # Codex has worked here: both harnesses go on, but no configuration is written
-        files = {path: path.read_bytes() for path in app.rglob("*") if path.is_file()}
-        refused = _run("review_cli_entry", "rollback", *sign)
-        assert (refused.returncode, refused.stderr.splitlines()[-1]) == (1, "insecure_permissions")
-        assert {path: path.read_bytes() for path in app.rglob("*") if path.is_file()} == files
+        _let_a_sandbox_write(app)  # Codex has worked here: both harnesses go on
         write, read = _server(app, "claude-code"), _server(app, "codex")
         for harness in ("claude-code", "codex"):
             _hook(app, harness, f"session-of-{harness}")
@@ -552,4 +593,6 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         assert [item["id"] for item in served] == [lesson_id]
         _hook(app, "codex", "last-session")
         _age_the_queue(folders["cfg"])
+        _brain("review_cli_entry", "rollback", *sign)  # and the owner can still change the configuration
+        assert not (app / ".codex" / "config.toml").exists() and (app / ".mcp.json").exists()
     assert _queue_check(json.loads(_brain("doctor_entry", *doctor, "--offline"))["data"]) == waiting

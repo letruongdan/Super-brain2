@@ -185,15 +185,17 @@ def file_digest(path: Path) -> str:
 def verify_target(
     root: Path, rel_path: str, os_: OsAdapters, *, allow_missing_parent: bool = False
 ) -> tuple[PhysicalObjectId, PhysicalObjectId | None, bool]:
-    """Verify target & ancestor safety and return ``(parent_or_ancestor_id, target_id_or_None, parent_existed)``."""
+    """Verify the target and return ``(parent_or_ancestor_id, target_id_or_None, parent_existed)``.
+
+    Who else may change the folders of a checkout is the user's choice of place (spec 5.9), so it is not checked. What
+    a write relies on is that the path has no link and that the caller compares the identities returned here.
+    """
     reject_path_spelling(str(root), os_)
     if not root.is_absolute():
         raise BrainError(ErrorCode.UNSAFE_PATH, "unsafe path")
     norm_rel = normalize_proposal_rel_path(rel_path)
     tgt = target_path(root, norm_rel)
     os_.paths.reject_links(tgt)
-    if os_.permissions.check_ancestors(tgt):
-        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
     phys = require_physical_fs(os_)
     parent_id = phys.stat_physical_identity(tgt.parent)
@@ -223,7 +225,7 @@ def verify_target(
 
 def _ensure_trusted_dir(
     path: Path, os_: OsAdapters, *, volume_anchor: Path | None = None,
-    approved_vol: str | None = None, expected_parent_id: PhysicalObjectId,
+    approved_vol: str | None = None, expected_parent_id: PhysicalObjectId, in_data_root: bool = False,
 ) -> PhysicalObjectId:
     if expected_parent_id is None:
         raise BrainError(ErrorCode.UNSAFE_PATH, "parent directory identity pin is required")
@@ -255,7 +257,7 @@ def _ensure_trusted_dir(
         if post_id is None or post_id.is_link or not post_id.is_dir or post_id.token() != pre_id.token():
             raise BrainError(ErrorCode.UNSAFE_PATH, "staging directory identity changed during hardening")
         _check_trusted_dir_vol(phys, path, post_id.volume_id, None, expected_vol)
-        if os_.permissions.check_ancestors(path) or os_.permissions.object_problems(path):
+        if (in_data_root and os_.permissions.check_ancestors(path)) or os_.permissions.object_problems(path):
             raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
     return post_id
 
@@ -283,7 +285,7 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
     if cur == root:
         cur_id = root_id
     parent_id = _pin_verified_parent_dir(
-        phys, cur, approved_vol, os_, check_ancestors_target=missing[-1], initial_id=cur_id
+        phys, cur, approved_vol, os_, initial_id=cur_id
     )
     for sub in reversed(missing):
         parent_id = _ensure_trusted_dir(
@@ -301,7 +303,7 @@ def select_staging_dir(
     *,
     target_anchor: Path | None = None,
 ) -> Path:
-    """Validate target/data_root ancestors and select/create same- or cross-volume staging dir."""
+    """Validate data_root ancestors and select/create same- or cross-volume staging dir."""
     reject_path_spelling(str(target_root), os_)
     reject_path_spelling(str(data_root), os_)
     if not target_root.is_absolute() or not data_root.is_absolute():
@@ -312,7 +314,7 @@ def select_staging_dir(
     phys = require_physical_fs(os_)
     pre_target_parent_id = phys.stat_physical_identity(target_root.parent)
     pre_data_root_id = phys.stat_physical_identity(data_root)
-    if os_.permissions.check_ancestors(target_root) or os_.permissions.check_ancestors(data_root):
+    if os_.permissions.check_ancestors(data_root):
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
 
     anchor = target_anchor if target_anchor is not None else target_root
@@ -327,10 +329,14 @@ def select_staging_dir(
         target_root, data_root, owner_id, os_, phys, approved_vol, on_data_vol, pre_target_parent_id, pre_data_root_id
     )
     base_id = _ensure_trusted_dir(
-        base, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_parent_id
+        base, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_parent_id,
+        in_data_root=on_data_vol,
     )
     staging = base / journal_id
-    _ensure_trusted_dir(staging, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_id)
+    _ensure_trusted_dir(
+        staging, os_, volume_anchor=anchor, approved_vol=approved_vol, expected_parent_id=base_id,
+        in_data_root=on_data_vol,
+    )
     return staging
 
 

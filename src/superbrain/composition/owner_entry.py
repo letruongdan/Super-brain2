@@ -12,6 +12,7 @@ from typing import Literal
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_daemon_config
 from superbrain.composition._owner_scratch import with_scratch_beside_store
+from superbrain.composition._unsafe_place import explain_unsafe_places
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
@@ -224,6 +225,13 @@ def _run_restore(opts: _OfflineRestoreArgs) -> int:
     return _write_stdout_json({"ok": True, "data": data})
 
 
+def _places(config: Path) -> tuple[Path, ...]:
+    try:
+        return config, read_daemon_config(config, os_adapters()).data_root
+    except (BrainError, OSError):
+        return (config,)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch ``serve``, ``migrate --offline``, or ``restore --offline``."""
     raw_args = list(sys.argv[1:] if argv is None else argv)
@@ -240,6 +248,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_restore(parsed[1])
     except BrainError as err:
         _write_stderr(err.code.value)
+        config = parsed[1] if isinstance(parsed[1], Path) else parsed[1].config
+        explain_unsafe_places(err, _places(config), os_adapters())
         print_failure_detail()
         return 1
     except OSError:

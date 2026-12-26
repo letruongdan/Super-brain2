@@ -333,9 +333,9 @@ if sys.platform == "win32":
         return _sid_str(sd.GetSecurityDescriptorOwner())
 
     def owned_by_current_user(path: Path) -> bool:
-        """Whether ``path`` is owned by the current user's SID."""
+        """Whether ``path`` is the current user's; an elevated shell gives what it makes to the Administrators."""
         try:
-            return _owner_sid(path) == _current_user_sid()
+            return _owner_sid(path) in (_current_user_sid(), _ADMINISTRATORS_SID)
         except FileNotFoundError as err:
             raise _inspect_error(path, err) from err
 
@@ -379,6 +379,10 @@ if sys.platform == "win32":
             owner = _sid_str(sd.GetSecurityDescriptorOwner())
             return owner, _decode_allowed_aces(path, sd)
         return _owner_sid(path), _allowed_aces(path)
+
+    def _is_volume_root(path: Path) -> bool:
+        """Whether ``path`` is the root of a real volume; a ``subst`` drive is a folder that can be renamed."""
+        return path == path.parent and Path(os.path.realpath(path)) == path
 
     class WindowsPermissionGuard:
         @staticmethod
@@ -570,14 +574,10 @@ if sys.platform == "win32":
 
         def check_ancestors(self, path: Path) -> list[PermissionProblem]:
             # Rights that let a holder rename/delete the ancestor or its entries, or rewrite its DACL or owner.
-            # DELETE on the ancestor itself suffices to rename it away (given add-subdirectory elsewhere).
-            takeover = (
-                ntsecuritycon.DELETE
-                | ntsecuritycon.FILE_DELETE_CHILD
-                | ntsecuritycon.WRITE_DAC
-                | ntsecuritycon.WRITE_OWNER
-                | ntsecuritycon.GENERIC_ALL
-            )
+            # DELETE on the ancestor itself suffices to rename it away (given add-subdirectory elsewhere), except for
+            # the root of a volume, which nobody can rename or delete.
+            child_or_acl = ntsecuritycon.FILE_DELETE_CHILD | ntsecuritycon.WRITE_DAC | ntsecuritycon.WRITE_OWNER
+            takeover = child_or_acl | ntsecuritycon.GENERIC_ALL
             found: list[PermissionProblem] = []
             trusted = {_current_user_sid(), _SYSTEM_SID, _ADMINISTRATORS_SID, _TRUSTED_INSTALLER_SID}
             for ancestor in _ancestors(path):
@@ -590,8 +590,9 @@ if sys.platform == "win32":
                 elif aces is None:
                     found.append(PermissionProblem(ancestor, "NULL DACL grants everyone full access"))
                 else:
+                    rights = takeover if _is_volume_root(ancestor) else takeover | ntsecuritycon.DELETE
                     for flags, mask, sid in aces:
-                        if sid not in trusted and not flags & _INHERIT_ONLY_ACE and mask & takeover:
+                        if sid not in trusted and not flags & _INHERIT_ONLY_ACE and mask & rights:
                             found.append(
                                 PermissionProblem(ancestor, f"ACE grants takeover rights to {sid} (mask {mask:#x})")
                             )

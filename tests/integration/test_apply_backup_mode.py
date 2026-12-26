@@ -6722,7 +6722,7 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
     if case == "control_target_file_acl_brain_io_still_fails_closed":
         assert tgt.exists()
         acl_calls = [0]
-        real_check_ancestors = e2e.os_.permissions.check_ancestors
+        real_stat = cast(Any, e2e.os_.physical).stat_physical_identity
 
         def _fault_tgt_acl(p: Path) -> Any:
             if Path(p) == tgt:
@@ -6731,17 +6731,17 @@ def test_r24_01_backup_stat_brain_io_error_preserves_rolling_back_for_retry(
                     raise BrainError(ErrorCode.IO_ERROR, f"acl probe io error on {p}")
             return real_file_acl(p)
 
-        def _fault_posix_ancestors(p: Path) -> Any:
+        def _fault_posix_stat(p: Path) -> Any:
             if Path(p) == tgt:
                 acl_calls[0] += 1
                 if acl_calls[0] >= 2:
-                    raise BrainError(ErrorCode.IO_ERROR, f"perm probe io error on {p}")
-            return real_check_ancestors(p)
+                    raise BrainError(ErrorCode.IO_ERROR, f"stat probe io error on {p}")
+            return real_stat(p)
 
         if sys.platform == "win32":
             monkeypatch.setattr(e2e.os_.permissions, "file_acl", _fault_tgt_acl)
         else:
-            monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _fault_posix_ancestors)
+            monkeypatch.setattr(e2e.os_.physical, "stat_physical_identity", _fault_posix_stat)
 
         rep_ctrl = reconcile_and_classify_journals(
             e2e.proposals, e2e.authority, e2e.os_, data_root=e2e.root, home_dir=e2e.home,
@@ -7672,9 +7672,7 @@ def _install_acl_write_spies_r30(
     [
         "same_vol_aba_insecure_parent_app",
         "same_vol_aba_insecure_parent_adapter",
-        "cross_vol_aba_insecure_parent_app",
         "cross_vol_aba_insecure_parent_adapter",
-        "ensure_parent_dirs_aba_insecure_ancestor",
         "parent_initially_absent_app_and_unpinned_zero_mkdir",
         "parent_initially_absent_adapter_and_unpinned_zero_mkdir",
         "positive_handle_pinned_parent_checks_succeed_and_direct_ensure_trusted_unpinned_rejects",
@@ -7802,9 +7800,8 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
         assert not acl_by_path and not acl_by_handle
         return
 
-    if case in ("cross_vol_aba_insecure_parent_app", "cross_vol_aba_insecure_parent_adapter"):
-        use_adapter = case.endswith("_adapter")
-        box = e2e.checkout.parent / f"r32_xv_aba_{int(use_adapter)}"
+    if case == "cross_vol_aba_insecure_parent_adapter":
+        box = e2e.checkout.parent / "r32_xv_aba"
         pa_a = box / "pa"
         pa_b = box / "pa_b"
         pa_tmp = box / "pa_tmp"
@@ -7847,59 +7844,12 @@ def test_r32_01_parent_acl_check_handle_pinned_blocks_aba_and_initial_absent_and
         monkeypatch.setattr(real_phys, "same_volume", _cross_vol)
         monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _aba_check_ancestors)
         with pytest.raises(BrainError) as exc_xv_aba:
-            if use_adapter:
-                select_apply_staging_dir(troot_a, e2e.root, f"jr32-xv-adp-{int(use_adapter)}", OWNER, e2e.os_)
-            else:
-                select_staging_dir(troot_a, e2e.root, f"jr32-xv-app-{int(use_adapter)}", OWNER, e2e.os_)
+            select_apply_staging_dir(troot_a, e2e.root, "jr32-xv-adp", OWNER, e2e.os_)
         monkeypatch.undo()
         assert aba_calls[0] >= 2
         assert exc_xv_aba.value.code is ErrorCode.UNSAFE_PATH
         assert not any(p.name.startswith(".ensemble-brain-apply-") for p in pa_a.iterdir())
         assert not any(p.name.startswith(".ensemble-brain-apply-") for p in pa_b.iterdir())
-        assert not acl_by_path and not acl_by_handle
-        return
-
-    if case == "ensure_parent_dirs_aba_insecure_ancestor":
-        box = e2e.checkout.parent / "r32_ep_aba_box"
-        shutil.rmtree(box, ignore_errors=True)
-        troot = box / "troot"
-        p1 = troot / "r32_p1"
-        p1_b = box / "p1_b"
-        p1_tmp = box / "p1_tmp"
-        box.mkdir(parents=True, exist_ok=True)
-        troot.mkdir(parents=True, exist_ok=True)
-        p1.mkdir(parents=True, exist_ok=True)
-        p1_b.mkdir(parents=True, exist_ok=True)
-        real_secure_dir(box)
-        real_secure_dir(troot)
-        real_secure_dir(p1)
-        real_secure_dir(p1_b)
-        _make_takeover_insecure(p1)
-
-        nested = p1 / "r32_p2"
-        acl_by_path, acl_by_handle = _install_acl_write_spies_r30(monkeypatch)
-        aba_ran = [False]
-
-        def _aba_ancestors_ep(p: Path) -> Any:
-            if p == p1 or p == nested:
-                aba_ran[0] = True
-                p1.rename(p1_tmp)
-                p1_b.rename(p1)
-                try:
-                    return real_check_ancestors(p)
-                finally:
-                    p1.rename(p1_b)
-                    p1_tmp.rename(p1)
-            return real_check_ancestors(p)
-
-        monkeypatch.setattr(e2e.os_.permissions, "check_ancestors", _aba_ancestors_ep)
-        with pytest.raises(BrainError) as exc_ep_aba:
-            ensure_parent_dirs(nested, troot, e2e.os_)
-        monkeypatch.undo()
-        assert aba_ran[0]
-        assert exc_ep_aba.value.code is ErrorCode.UNSAFE_PATH
-        assert not nested.exists()
-        assert not (p1_b / "r32_p2").exists()
         assert not acl_by_path and not acl_by_handle
         return
 

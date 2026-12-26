@@ -6,10 +6,11 @@
 
 | Thứ | Đặt ở đâu | Không đặt ở đâu |
 |---|---|---|
-| Thư mục của brain | `C:\Users\<tên>\super-brain2` | `D:\…` và `%LOCALAPPDATA%` |
-| Repo muốn nối | Dưới `C:\Users\<tên>`, quyền mặc định là đủ | `D:\…`, trừ khi quyền ở gốc ổ đã siết |
+| Mã nguồn và phần mềm | Tùy bạn | |
+| Repo muốn nối | Tùy bạn, ổ nào cũng được | Ổ định dạng FAT hoặc exFAT |
+| Thư mục của brain | Thư mục riêng của bạn: `C:\Users\<tên>\super-brain2`, hoặc ngay dưới gốc ổ khác như `D:\super-brain2` | `%LOCALAPPDATA%`, hoặc trong một thư mục mà tài khoản khác sửa được |
 
-Brain từ chối (`insecure_permissions`) khi thư mục của nó, hoặc một thư mục cha của repo, cho tài khoản khác sửa. Riêng repo thì Codex được sửa. Windows mặc định cho mọi tài khoản sửa ở gốc ổ D:, và cho ứng dụng đóng gói toàn quyền ở một số chỗ trong `%LOCALAPPDATA%`.
+Thư mục của brain giữ khóa đăng nhập và toàn bộ trí nhớ, nên brain từ chối (`insecure_permissions`) khi tài khoản khác sửa được nó hoặc thư mục chứa nó, và nêu tên thư mục đó. Trên Windows, thư mục tạo ở ổ khác `C:` mặc định cho mọi tài khoản sửa: đặt brain ngay dưới gốc ổ rồi khóa như mục 3, hoặc khóa cả thư mục chứa nó bằng cùng lệnh `icacls`. Trên Linux và macOS: `chmod 700 <thư mục của brain>` và `chmod go-w <thư mục chứa nó>`. Các ví dụ bên dưới dùng `C:\Users\<tên>\super-brain2`; thay bằng chỗ bạn chọn.
 
 ## 2. Tạo khóa để ký
 
@@ -95,20 +96,6 @@ brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>
 
 - Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.
 - Codex: `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/super-brain-layer2.rules`, `AGENTS.md`.
-
-Làm bước này **trước** khi cho Codex ghi file trong repo. Mỗi lần ghi, sandbox của Codex để lại quyền sửa cho tài khoản riêng của nó. Brain vẫn chạy trong repo đó, nhưng `bootstrap`, `apply` và `rollback` sẽ báo `insecure_permissions`. Khi cần cập nhật cấu hình về sau, đóng Codex, trả thư mục repo về quyền thừa hưởng rồi chạy lại:
-
-```powershell
-icacls <repo> /reset
-```
-
-Nếu vẫn lỗi thì chính Codex đã tạo một thư mục chứa cấu hình, nên thư mục đó thuộc tài khoản của sandbox. Lấy lại quyền sở hữu của từng thư mục có mặt rồi chạy lại:
-
-```powershell
-foreach ($d in ".codex", ".codex\rules", ".claude") {
-  if (Test-Path -LiteralPath "<repo>\$d") { takeown /f "<repo>\$d"; icacls "<repo>\$d" /reset }
-}
-```
 
 Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
@@ -206,7 +193,7 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 
 | Lỗi | Thường là do |
 |---|---|
-| `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
+| `insecure_permissions` | Thư mục của brain hoặc một thư mục chứa nó cho tài khoản khác sửa: tên thư mục hiện ngay dưới lỗi (mục 1, mục 3). Khi nối: repo thuộc tài khoản khác |
 | `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một thay đổi trước đang ở `recovery_required`. Gỡ tay phần của brain trong các file đó rồi chạy lại |
 | `revision_conflict` ở `rollback` | Có thay đổi mới hơn ở cùng file: hoàn tác thay đổi mới nhất trước. Hoặc phần của brain đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
