@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import shlex
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -301,9 +303,9 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         if os.sep == "/":
             printed_words = shlex.split(printed)
             assert printed_words[-1] == operator and " " in operator
-            assert printed_words[3] != claude["proposal_id"]  # a second proposal, not the first again
         else:
-            assert printed.endswith(f'--profile "{operator}"')
+            assert printed.endswith(f"--profile '{operator}'")
+        assert printed.split()[3] != claude["proposal_id"]  # a second proposal, not the first again
         assert {p: p.read_bytes() for d in desks for p in d.checkout.rglob("*") if p.is_file()} == files
 
         code, _, err = _run(capfd, "bootstrap", "--outdated", "--profile", harness_key)
@@ -386,7 +388,9 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
     from superbrain.cli_api import loopback
     from superbrain.composition import _operator_client, doctor_entry
 
-    report = {"overall_status": "pass", "checks": [], "remediations": []}
+    report = {
+        "overall_status": "fail", "checks": [{"name": "x", "status": "FAIL"}], "remediations": ["y"], "store_id": "s",
+    }
 
     def call(_target: object, _token: str, path: str, _body: object, **_: object) -> dict[str, Any]:
         if path != "/v2/operator/doctor/report":
@@ -403,8 +407,9 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
         parsed, adapters=cast(Any, None), endpoint_path=tmp_path, expected_store_id="s", resolved_checkout=None,
         ca_path=tmp_path, cred_path=tmp_path, leaf_sha256="0" * 64,
     )
-    assert told["overall_status"] == "warn"
-    assert [c["reason"] for c in cast(Any, told["checks"])] == ["settings_version_unknown"]
+    first, added = cast(Any, told["checks"])
+    assert (told["overall_status"], told["store_id"], first) == ("fail", "s", {"name": "x", "status": "FAIL"})
+    assert added["reason"] == "settings_version_unknown" and cast(Any, told["remediations"])[0] == "y"
 
 
 @pytest.mark.parametrize("broken_store", [False, True])
@@ -431,3 +436,43 @@ def test_a_notice_that_cannot_be_made_or_logged_never_stops_serve(
     finally:
         wiring._LOGGER.removeHandler(handler)
     assert len(tried) == 1 and ("code=internal" in tried[0]) is broken_store
+
+
+def test_waiting_proposals_are_named_whatever_became_of_the_new_one() -> None:
+    from superbrain.composition.bootstrap_entry import _describe
+
+    pair: dict[str, Any] = {"harness": "codex", "checkout_root": "/r", "waiting": ["p1", "p2"]}
+    for rest in ({"state": "outdated", "error": "revision_conflict"}, {"state": "outdated", "proposal_id": "p3",
+                 "reason": "r"}, {"state": "current"}, {"state": "unknown"}, {"state": "unfinished"}):
+        assert _describe({**pair, **rest}, Path("/p")).endswith("still waiting, made earlier: p1, p2\n"), rest
+
+
+LITERAL_PATHS = (
+    r"C:\plain\op.json", r"C:\my dir\op.json", r"C:\my $HOME\op.json", r"C:\%OS%\op.json", r"C:\a`b$(1)\op.json",
+    r"C:\a{b};c&d,e\op.json", r"C:\it's\op.json", "C:\\it\u2019s\\\u0110an\\op.json", "\\\\host\\my share\\op.json",
+)
+
+
+def test_a_printed_profile_path_is_one_literal_word() -> None:
+    from superbrain.composition.bootstrap_entry import _quoted
+
+    assert _quoted(cast(Any, LITERAL_PATHS[0]), windows=True) == LITERAL_PATHS[0]
+    assert _quoted(cast(Any, r"C:\my $x's"), windows=True) == r"'C:\my $x''s'"
+    for path in ("/a b/$HOME", "/it's", "/a`b"):
+        assert shlex.split(_quoted(cast(Any, path), windows=False)) == [path]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs PowerShell")
+def test_powershell_passes_the_printed_path_unchanged(tmp_path: Path) -> None:
+    from superbrain.composition.bootstrap_entry import _quoted
+
+    show = tmp_path / "show.py"
+    show.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="ascii")
+    script = tmp_path / "pasted.ps1"
+    words = " ".join(_quoted(Path(p)) for p in LITERAL_PATHS)
+    script.write_text(f"& {_quoted(Path(sys.executable))} {_quoted(show)} {words}\n", encoding="utf-8-sig")
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], capture_output=True,
+        check=True, timeout=60,
+    )
+    assert json.loads(done.stdout) == list(LITERAL_PATHS)

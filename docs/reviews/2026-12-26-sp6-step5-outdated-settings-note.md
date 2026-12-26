@@ -19,7 +19,7 @@ Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design
 
 ## Kiểm
 
-- 18 test mới, trong đó một test chạy `serve` và dòng lệnh thật: báo, soạn, một cặp bị sửa tay vẫn không chặn cặp kia, áp dụng xong
+- 21 test mới, trong đó một test chạy `serve` và dòng lệnh thật: báo, soạn, một cặp bị sửa tay vẫn không chặn cặp kia, áp dụng xong
   thì doctor hết báo cặp đó dù báo cáo cũ còn dùng được.
 - Thử phá mã ở 10 chỗ. Chín chỗ bị test bắt ngay; chỗ còn lại (trạng thái chung của doctor) đã có thêm test.
 - Windows, trên `6e392c25`: chạy thật với kho tạm có khóa riêng (báo, soạn, ký, áp dụng, hết báo, đề xuất thừa bị từ chối, file
@@ -56,3 +56,16 @@ Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design
 
 Test yếu Codex nêu: đã sửa năm điểm (đồng hồ lùi, chặn mọi lời gọi `os` khi dò, hai mã đề xuất khác nhau, so cả danh sách file, câu hỏi
 thứ hai hỏng). Chưa sửa: dựng một proposal cũ nguyên bản kèm digest cho lệnh `mcp --profile`; test hiện chỉ kiểm phần đọc profile.
+
+## Trả lời Codex, vòng 2 của phần mã
+
+`auto proposals / command rendering: round 2 (area total: 3)`, REJECT trên `f8df9dc2` với một điểm. F1 đến F5 và F8 đã đóng, F6 được chấp
+nhận trong mô hình một chủ.
+
+- **R2-1, quy tắc:** đường dẫn trong lệnh in ra phải tới chương trình nguyên vẹn khi dán vào shell mà runbook dùng. Dấu nháy kép của
+  bản trước vẫn cho PowerShell thay `$HOME`. Nay dùng nháy đơn của PowerShell, nháy đơn bên trong được viết đôi. `cmd` không được hỗ
+  trợ, vì runbook chỉ dùng PowerShell.
+- **Chỗ cùng loại đã xem:** cả ba lệnh dùng chung một hàm; `<your key>` do chủ tự điền; dòng cảnh báo của `serve` và doctor chỉ có chỗ
+  trống `<operator_profile>`; `proposal_id` chỉ có chữ, số và gạch nối.
+- **Test:** trên Windows, PowerShell thật chạy chín đường dẫn và so từng tham số nhận được. Thêm test cho F8 và báo cáo có sẵn lỗi ở F2.
+- **Lens:** 4 và 9 sửa ở đây, 10 có test qua shell thật, 11 đã sửa runbook. Các lens khác giữ như bảng trên, vì chỉ đổi chữ in ra.

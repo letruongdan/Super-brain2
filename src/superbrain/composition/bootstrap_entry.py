@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import shlex
 import sys
 from collections.abc import Mapping, Sequence
@@ -177,12 +178,15 @@ def _propose(client: OperatorEndpointClient, item: Mapping[str, JsonValue]) -> d
     return {**line, "proposal_id": proposal.get("proposal_id"), "reason": proposal.get("reason")}
 
 
-def _quoted(path: Path) -> str:
-    """``path`` as one word of the shell the owner pastes the command into."""
+def _quoted(path: Path, *, windows: bool = os.sep == "\\") -> str:
+    """``path`` as one literal word: of PowerShell on Windows, the shell of the runbook, else of a POSIX shell."""
     text = str(path)
-    if os.sep == "\\":  # PowerShell and cmd both take double quotes; a Windows path cannot hold one
-        return f'"{text}"' if any(c in text for c in " &()'`$,;") else text
-    return shlex.quote(text)
+    if not windows:
+        return shlex.quote(text)
+    if re.fullmatch(r"[\w:\\./-]+", text):
+        return text
+    # Nothing expands inside single quotes. PowerShell takes the typographic ones for quotes too.
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
 
 
 def _describe(line: Mapping[str, JsonValue], profile: Path) -> str:
