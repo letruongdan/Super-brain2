@@ -1,8 +1,8 @@
 # SP6 bước 3, PR 2: token của Claude Code từ transcript, ghi chú tự kiểm
 
 - **Phạm vi:** hook `Stop` của Claude Code đọc số token của hai lượt cuối và ghi một bản ghi; `brain report cost` đọc cả hai công cụ. Thiết kế: `docs/superpowers/specs/2026-12-25-sp6-step3-cost-design.md`. Đan chọn đường transcript ngày 2026-12-26.
-- **Khu vực:** `cost capture`: **vòng 5 (tổng khu vực: 5), đã chạm mốc dừng.** Vòng 1 và 2 là mã của PR 1, vòng 3 và 4 là bản thiết kế, vòng 5 là mã này. Chưa sửa gì sau vòng 5; chờ Đan quyết, xem phần cuối.
-- **Commit:** phần thu `80aa6c8f`, phần báo cáo `c1763ff0`.
+- **Khu vực:** `cost capture`: **vòng 5 (tổng khu vực: 5), đã chạm mốc dừng.** Vòng 1 và 2 là mã của PR 1, vòng 3 và 4 là bản thiết kế, vòng 5 là mã đầu của PR 2. Ngày 2026-12-26 Đan chọn làm lại đơn giản hơn, không vá. Phần đầu, bảng bất biến và bảng lens dưới đây nói về cách mới; cách mới chưa có ai rà. Số vòng không quay về 0.
+- **Commit:** phần thu `80aa6c8f`, phần báo cáo `c1763ff0`; phần làm lại là commit có dòng này.
 
 ## Đối thủ và điều được tin
 
@@ -13,15 +13,18 @@
 
 Trước khi mã nào khác đọc thông báo `Stop`, `reduce_stop` thay nó bằng một thông báo nhỏ và danh sách số dựng từ danh sách cho phép. Không lưu vị trí đã đọc: mỗi lần đọc lại lượt này và lượt trước, báo cáo bỏ trùng theo mã băm của yêu cầu. Không thêm bảng, cờ, chỉ mục, hay lần thử lại.
 
+- **Đủ hay chưa đủ.** Hàm đọc bắt đầu từ "chưa đủ". Nó đếm mỗi dòng, thư mục và file agent hai lần: lúc thấy, và lúc đã hiểu hay đọc tới hết. Chỉ một chỗ, ở cuối hàm, được nói "đủ", khi hai số bằng nhau, lượt trước có giờ bắt đầu, lượt này có yêu cầu, và không chạm trần nào. Từ chỉ lý do chỉ là thông tin thêm; `not_proven` là từ chung.
+- **Hai lần thấy một yêu cầu** phải giống hệt nhau ở bốn số, hai số TTL và tên model. Không thì mọi số của nó là `unknown`, và không bao giờ trở lại thành số.
+
 ## Bất biến và những nơi đã kiểm
 
 | Bất biến | Nơi đã kiểm |
 |---|---|
 | Chỉ trường trong danh sách rời hàm đọc | Hàng chờ, kho, log, stdout; tên sự kiện ở mọi trường; `record_kind` giả; tên thư mục và tên agent; lời lỗi. Đường `read_scoped_transcript` không đổi |
 | Mỗi yêu cầu tính một lần, cho một phiên | Hai `Stop` một lượt; gửi lại; phiên tách nhánh có dấu và không dấu; hai phần của báo cáo; file chính và file agent |
-| Số không phụ thuộc thứ tự | Hai và ba bản ghi khác số, cả hai chiều, cùng phần và khác phần; các dòng của một yêu cầu trong một file; tên model |
-| Đọc thiếu thì nói thiếu, và không bịa yêu cầu | Bảy lý do `incomplete`; đầu lượt bị cắt; hai lượt hỏng giống nhau vẫn là hai bản ghi; danh sách sai dạng trong kho |
-| Mọi việc đọc có trần | 8 MiB, 16 MiB, 500 yêu cầu, 500 ms và hạn của hook; 1.000 yêu cầu một phần, 200 ms, 100 phần, 20.000 yêu cầu khác nhau; đúng trần và trần cộng một |
+| Hai lần thấy một yêu cầu không giống hệt nhau thì mọi số của nó là `unknown`, theo mọi thứ tự | Từng thứ được giữ: bốn số, hai số TTL, tên model; trong một file, file chính và file agent, hai và ba bản ghi, cùng phần và khác phần; hai tầng nối nhau: một `Stop` thấy mâu thuẫn, `Stop` trước và sau thì không. Giờ, phiên, loại luồng không thuộc phép so. Codex không đổi |
+| Chỉ nói đủ khi chứng minh được, và không bịa yêu cầu | Dòng không hiểu được ở trong hai lượt, trước hai lượt và trong file agent; file agent lỗi lúc xem hoặc lúc mở; thư mục mất hoặc bị cấm; liên kết; file ngắn đi; lượt không có giờ; lượt không có yêu cầu; đầu lượt bị cắt; mọi trần; hai lượt hỏng giống nhau vẫn là hai bản ghi; danh sách sai dạng và phần tử không có mã trong kho. Chiều ngược lại: phiên bình thường có agent con, nén, dòng lạ, dòng chép là đủ |
+| Mọi việc đọc có trần | Hạn được xem trước khi mở file chính, mỗi thư mục và mỗi file agent; mỗi file chỉ đọc tới cỡ đã xem; 8 MiB, 16 MiB, 500 yêu cầu, 500 ms và hạn của hook; 1.000 yêu cầu một phần, 200 ms, 100 phần, 20.000 yêu cầu khác nhau; đúng trần và trần cộng một |
 | Hai công cụ không cộng chung | Tổng, nhóm, phiên, input mới, xếp hạng, "chưa đối soát" |
 | Hành vi cũ không đổi | `Stop` không đóng phiên; `SessionEnd` và `Stop` của Codex như cũ; `brain report` và `brain report sessions` cùng số; báo cáo chỉ có Codex giữ số cũ |
 
@@ -32,19 +35,21 @@ Trước khi mã nào khác đọc thông báo `Stop`, `reduce_stop` thay nó b�
 | 1. Crash giữa hai bước | holds: một bản ghi trong một lần ghi hàng chờ; không có vị trí đọc để lệch |
 | 2. Restore | holds: số quay lui cùng kho, báo cáo nói ra; không giữ quyền hay hạn mức |
 | 3. Binary và dữ liệu cũ | holds: không đổi schema; mã của PR 1 bỏ qua bản ghi Claude Code. Dạng trả lời của đường báo cáo đổi, nên dòng lệnh mới cần daemon mới; bản cài cập nhật cả hai cùng lúc |
-| 4. Mọi đường | fixed here: `Stop` được rút gọn ở mọi trường tên sự kiện, trước mã chung; `is_gap` lấy từ bản đã rút gọn, nên cũng sửa một thông báo Codex tự gọi mình là `capture_gap` |
-| 5. Đồng thời | holds: đọc file trước khi giữ khóa hàng chờ; không khóa hay luồng mới. Thêm một tiến trình cho mỗi `Stop` |
+| 4. Mọi đường | fixed here: hàm đọc và báo cáo dùng cùng một luật so hai lần thấy; mọi đường hỏng của hàm đọc rơi vào cùng một phép đếm. `Stop` được rút gọn ở mọi trường tên sự kiện, trước mã chung, trừ đường ở điểm B5 của vòng 5, có sẵn và được xem riêng; `is_gap` lấy từ bản đã rút gọn, nên cũng sửa một thông báo Codex tự gọi mình là `capture_gap` |
+| 5. Đồng thời | holds: đọc file trước khi giữ khóa hàng chờ; file bị xoá, cắt ngắn hay ghi thêm lúc đang đọc thì là chưa đủ, hoặc chỉ đọc tới cỡ đã xem; không khóa hay luồng mới. Thêm một tiến trình cho mỗi `Stop` |
 | 6. Quyền và danh tính | holds cho phần mới: file phải tên đúng phiên, không đi qua liên kết. Còn mở và có sẵn với mọi hook: tắt thu không dừng việc ghi hàng chờ (F169) |
-| 7. Giới hạn và điều chưa biết | fixed here: số sai kiểu, thiếu hay quá lớn là null; mọi trần đều được nói ra |
+| 7. Giới hạn và điều chưa biết | fixed here: mặc định là chưa đủ, chỉ một chỗ nói đủ; số sai kiểu, thiếu hay quá lớn là null và lần đọc là chưa đủ; mọi trần đều được nói ra |
 | 8. Gì đã ra ngoài | holds: không gửi gì ra; bài kiểm dò chữ mồi ở mọi nơi lưu |
-| 9. Bên ngoài daemon | fixed here: dòng dở, file mất, định dạng đổi thành chưa đủ hoặc unknown. Đổi nghĩa một trường thì không thấy được (F170) |
-| 10. Bằng chứng | holds: mỗi bài "không được có" đi cùng số phải có; làm hỏng mã ở 15 chỗ, test bắt được cả 15; chạy thật ở dưới |
-| 11. Tài liệu tự khớp | fixed here: thiết kế, đặc tả 7.1, 12.3, 12.4, hướng dẫn cài đặt, việc hoãn lại |
+| 9. Bên ngoài daemon | fixed here: dòng dở, file mất hay ngắn đi thành chưa đủ; định dạng đổi thành chưa đủ hoặc unknown. Đổi nghĩa một trường thì không thấy được (F170) |
+| 10. Bằng chứng | holds: mỗi bài "không được có" đi cùng số phải có; sau khi làm lại, làm hỏng mã ở 30 chỗ, test bắt được cả 30. Phần chạy thật ở dưới là của mã trước khi làm lại |
+| 11. Tài liệu tự khớp | fixed here: thiết kế mục 2, 3, 6, 10, 11 và đặc tả 12.3 theo cách mới; đặc tả 7.1, 12.4, hướng dẫn cài đặt và việc hoãn lại không cần đổi thêm |
 
 ## Đã chạy thật trên Windows, 2026-12-26
 
+Trừ mục ghi "hàm đọc mới", các số ở đây là của mã **trước khi làm lại** (`cef2c9f0`).
+
 - **Claude Code 2.1.358, 15 phiên `claude -p` trên kho và checkout tạm:** 34 yêu cầu (24 chính, 10 agent con); báo cáo bằng số đếm riêng từ transcript ở cả bốn tổng, không thiếu, không thừa. Có agent con, agent nền, mở lại, tách nhánh, phiên bị giết rồi mở lại.
-- **Hàm đọc trên 214 phiên thật của dự án, chỉ đếm số:** khớp số đếm riêng ở cả 214.
+- **Hàm đọc mới trên 218 phiên thật của dự án, chỉ đếm số:** khớp số đếm riêng ở cả 218. 199 phiên đọc đủ; 18 phiên có lượt cuối không gọi model lần nào và 1 phiên quá trần, đúng như mã cũ. Không dòng nào trong 151.964 dòng bị coi là không hiểu.
 - **Codex 0.180.0 (phần của PR 1, hook sản phẩm):** luồng chính bằng số Codex tự in, sau khi cộng một yêu cầu còn trong hàng chờ. Khi CPU bão hòa thì mất số.
 - **Test:** 7.500 bài đạt và 63 bài bỏ qua trên Python 3.14 (mọi thư mục test, gồm toàn bộ `tests/integration`); 353 bài của chín file liên quan đạt trên Python 3.11. ruff, mypy và lint-imports sạch.
 - **Thời gian hook, trung vị và lâu nhất:**
@@ -81,3 +86,36 @@ Các bảng ở trên nói quá ở ba chỗ mà vòng này chỉ ra: "đọc th
 1. **Thiết kế đơn giản hơn (đề nghị).** Đổi chiều câu hỏi: một lần đọc chỉ là "đủ" khi mọi dòng đã đọc đều hiểu được, mọi file đã thấy đều đọc được, và lượt có giờ bắt đầu. Còn lại là chưa đủ. Với số khác nhau: hai lần thấy của cùng một yêu cầu không giống hệt nhau thì mọi số của nó là `unknown`, thay cho việc xét từng số. Không thêm cờ hay trạng thái. Bớt mã ở phần gộp.
 2. **Bỏ phần Claude Code**, chỉ giữ Codex.
 3. **Chấp nhận rủi ro, gộp như hiện nay.** Khi một trong các ca trên xảy ra, báo cáo có thể thiếu yêu cầu mà không nói.
+
+## Làm lại sau vòng 5
+
+Ngày 2026-12-26 Đan chọn lựa chọn 1: "Làm lại đơn giản hơn: đọc được mọi dòng và mọi file thì mới tính là đủ, còn lại báo là thiếu". Đây là làm lại, không phải vá. `cost capture / 7. Giới hạn và điều chưa biết`: vòng 5 (tổng khu vực: 5), chưa có vòng rà mới.
+
+**Hai luật mới**
+
+1. Một lần đọc chỉ là đủ khi chứng minh được. Hàm đếm thứ đã thấy và thứ đã xong; chỉ một chỗ nói đủ. Bỏ danh sách lý do quyết định kết quả.
+2. Hai lần thấy cùng một yêu cầu không giống hệt nhau thì mọi số của nó là `unknown`, mãi mãi. Bỏ phần xét từng số và tập `_disputed`.
+
+**Ghi chú sửa theo từng điểm**
+
+| Điểm | Bất biến | Những nơi cùng bất biến đã xem |
+|---|---|---|
+| B1 | Thứ đã thấy mà chưa xem hết thì lần đọc là chưa đủ, và không làm mất thứ khác | Lỗi lúc xem giờ, lúc mở, lúc liệt kê, lúc hết hạn, ở thư mục đầu và thư mục con; liên kết. Riêng thư mục `subagents` không tồn tại là không có agent |
+| B2 | Điều không biết không bao giờ trở lại thành điều đã biết | Trong file, hai file, hai và ba bản ghi, hai tầng nối nhau; TTL và tên model. Codex giữ bản mới nhất như cũ |
+| B3 | Dòng không hiểu được có thể là bất kỳ dòng nào, kể cả dòng mở lượt | Dòng trước, trong và sau hai lượt; file agent. Thêm: yêu cầu đứng trước lượt đầu tiên nhận ra được thì được giữ |
+| B4 | Mốc chọn file agent là giờ của chính dòng mở lượt, không đoán | Giờ thiếu, giờ sai dạng, đầu lượt bị cắt |
+| B5 | Không thuộc lần làm lại này | Ghi ở F174: chỉ test dùng đường chung của `run_hook` |
+
+Bảng 11 lens ở trên áp dụng cho cả bốn điểm và cho mã mới.
+
+**Điểm nhẹ:** L1 đến L5 đều xong. L1, L2 và L3 nằm trong cách đọc mới; L4 và L5 là vài dòng ở phần kho và chữ in. Hai số TTL được thêm vào câu trả lời giữa daemon và dòng lệnh, vì không có chúng thì không so được hai bản ghi theo luật 2; schema của kho không đổi.
+
+**Số dòng (`wc -l`)**
+
+| File | Trước | Sau |
+|---|---|---|
+| `adapters/harness/claude_usage.py` | 229 | 228 |
+| `domain/cost_report.py` | 167 | 158 |
+| `storage/session_report.py` | 348 | 348 |
+
+**Hệ quả cần biết.** Một dòng hỏng trong phần file đã đọc làm mọi `Stop` sau đó của phiên là chưa đủ, cho tới khi dòng đó ra khỏi 8 MiB cuối. Số vẫn đúng; chỉ có báo cáo nói là có thể thiếu.

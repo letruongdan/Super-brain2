@@ -15,6 +15,8 @@ from superbrain.ports.session_report import CLAUDE_CODE, CODEX, THREAD_KINDS, Mo
 
 MAX_GROUPS = 50
 MAX_SESSIONS = 20
+_NO_NUMBERS: dict[str, Any] = dict.fromkeys(
+    ("input", "cached", "cache_write", "cache_write_5m", "cache_write_1h", "output"))
 _K = TypeVar("_K", bound=Hashable)
 
 
@@ -24,7 +26,6 @@ class UniqueRequests:
     def __init__(self) -> None:
         self.requests: dict[Hashable, ModelRequest] = {}
         self.repeated = 0
-        self._disputed: set[tuple[Hashable, str]] = set()
 
     def add(self, item: ModelRequest) -> None:
         # without a reference it cannot be recognized, so it gets a key of its own
@@ -33,20 +34,10 @@ class UniqueRequests:
         if kept is item:
             return
         self.repeated += 1
-        if item.tool == CODEX:
-            return
-        # Each fact alone, in any order: one known value is taken, two different ones are unknown from then on.
-        for name, unknown in (
-            ("model", "unknown"), ("input", None), ("cached", None), ("cache_write", None), ("output", None)
-        ):
-            old, new = getattr(kept, name), getattr(item, name)
-            if new in (old, unknown) or (key, name) in self._disputed:
-                continue
-            if old != unknown:
-                self._disputed.add((key, name))
-                new = unknown
-            kept = replace(kept, **{name: new})
-        self.requests[key] = kept
+        # Two that differ in anything say nothing. No numbers differ from any number, so that stays, in any order.
+        if item.tool != CODEX and any(getattr(kept, name) != getattr(item, name) for name in ("model", *_NO_NUMBERS)):
+            model = kept.model if kept.model == item.model else "unknown"
+            self.requests[key] = replace(kept, model=model, **_NO_NUMBERS)
 
 
 def _new_input(item: ModelRequest) -> int | None:

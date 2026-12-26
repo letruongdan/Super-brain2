@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 143 | 3 |
+| F. Sản phẩm và quyết định còn mở | 144 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **179** | **24** |
+| **Tổng** | **180** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -289,6 +289,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F169 | Vừa | Tắt `automatic_capture` của một repo thì daemon không nhận thông báo, nhưng hook vẫn ghi hàng chờ trên máy, và phần ghi trong lúc tắt được nhận khi bật lại. Có sẵn với mọi hook, không riêng phần đo token. | Một PR riêng. Chủ dự án chưa quyết: để như vậy, hay bỏ phần ghi trong lúc tắt | [thiết kế](superpowers/specs/2026-12-25-sp6-step3-cost-design.md), mục 4 và câu 5 |
 | [ ] | F170 | Vừa | Giới hạn của số token Claude Code trong `brain report cost`: không có tiền; không có token nén hội thoại; thiếu lượt cuối của phiên nếu mất `Stop`; hai `Stop` liền nhau bị mất thì không bù được; bản chép kiểu cũ (không có dấu phiên gốc) có thể làm một lượt bị tính sang phiên nhánh; Claude Code đổi định dạng transcript thì số thành `unknown`, còn đổi nghĩa một trường mà giữ tên thì không phát hiện được. | Chờ Đan chấp nhận lúc PR 2 | [thiết kế](superpowers/specs/2026-12-25-sp6-step3-cost-design.md), mục 2, 3 và câu 2 |
 | [ ] | F171 | Vừa | Khi người dùng chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi bảng `[mcp_servers.super-brain.tools.<tool>]` vào `.codex/config.toml` của checkout (suy ra; mục `record_outcome` đã thấy thật ngày 2026-12-25). Bảng đó nằm trong phần brain quản lý, nên lần `bootstrap` sau bị từ chối với `revision_conflict`, và checkout không nhận được hook mới. | Một PR riêng, ngay sau PR 2 của SP6 bước 3 | `adapters/harness_config/toml_tables.py` |
+| [ ] | F174 | Thấp | `run_hook` gọi không có `checkout_root` và `profile_path` thì nhận bản ghi viết sẵn, không qua phần đọc riêng của từng công cụ, nên bản ghi ghi thẳng vào kho như người gọi viết. Hook do `bootstrap` cài luôn có đủ hai tham số; chỉ test dùng đường này (khoảng 15 chỗ trong 5 file, phần lớn kiểm giới hạn thời gian và hàng chờ). Bỏ được khi các bài đó chuyển sang đường của hook thật. Có từ trước SP6. | Khi sửa tiếp `hook_entry.py` | `docs/reviews/2026-12-26-sp6-step3-claude-cost-note.md`, điểm B5 |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

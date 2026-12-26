@@ -113,7 +113,7 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     older = coverage["older_records_not_searched"]
     yield f"  Older captured records of any kind that were not searched, at most: {older}"
     if stopped is not None:
-        yield (f"  Stopped after {stopped['at']:,} different requests. Older ones are not included."
+        yield (f"  Stopped at the limit of {stopped['at']:,} different requests. Older ones are not included."
                if stopped["limit"] == "requests"
                else f"  Stopped after {stopped['at']:,} parts. Older records are not included.")
     yield f"  Repositories with automatic capture off: {coverage['repos_not_captured']}"

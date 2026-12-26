@@ -93,7 +93,11 @@ class ModelRequest:
     output: int | None
     """With the reasoning."""
     reasoning: int | None
+    """Only Codex gives this and a total."""
     total: int | None
+    cache_write_5m: int | None = None
+    """Only Claude Code says for how long. It is not shown, but two records of one request must agree on it."""
+    cache_write_1h: int | None = None
 
 
 @dataclass(frozen=True)

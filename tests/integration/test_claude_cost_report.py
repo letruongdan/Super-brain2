@@ -6,7 +6,6 @@ Requirement source: docs/superpowers/specs/2026-12-25-sp6-step3-cost-design.md (
 from __future__ import annotations
 
 import datetime as dt
-import itertools
 import json
 import tracemalloc
 from collections.abc import Iterator
@@ -20,6 +19,7 @@ from superbrain.application.cost_report import COST_PATH
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import ErrorCode
 from superbrain.core.wire import encode_envelope, make_success_envelope
+from superbrain.ports.session_report import ModelRequest
 from superbrain.storage import session_report
 from tests.integration.test_claude_usage_capture import ONE, TWO, _asked, _prompt
 from tests.integration.test_claude_usage_capture import Host as Claude
@@ -144,39 +144,67 @@ def test_two_stops_of_a_real_hook_are_counted_once_and_shown(trusted_tmp: Path) 
 # --- one request in several records -----------------------------------------------------------------------------------
 
 
+COUNTED = ("new_input", "cache_read", "cache_write", "output")
+UNKNOWN: Request = dict.fromkeys(name for name in _one(1) if name.endswith("_tokens"))
+
+
 @pytest.mark.parametrize("per_part", [1, 1_000])
-@pytest.mark.parametrize(("values", "expected"), [
-    ((7, 8), None), ((7, 8, 7), None), ((7, 8, 8), None), ((7, 8, None), None),
-    ((7, 7), 7), ((7, None), 7), ((7, None, None), 7), ((None, None), None),
+@pytest.mark.parametrize("changed", [
+    {"input_tokens": 3}, {"cache_read_input_tokens": 3}, {"cache_creation_input_tokens": 3}, {"output_tokens": 8},
+    {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 0}, {"ephemeral_1h_input_tokens": None},
+    {"output_tokens": None}, {"model": "claude-other"}, UNKNOWN,
 ])
-def test_records_that_disagree_make_one_number_unknown_in_any_order(
-    desk: Desk, monkeypatch: pytest.MonkeyPatch, per_part: int, values: tuple[int | None, ...], expected: int | None
+def test_records_that_differ_in_anything_make_all_numbers_unknown_in_any_order(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, per_part: int, changed: Request
 ) -> None:
     monkeypatch.setattr(session_report, "MAX_PART_REQUESTS", per_part)
-    for order in sorted(set(itertools.permutations(values)), key=str):
+    for order in ((0, 1), (1, 0), (0, 0, 1), (0, 1, 0), (1, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0)):
         _change(desk.bureau, "DELETE FROM capture_events")
-        for value in order:
-            desk.claude(_one(1, output_tokens=value))
+        for which in order:
+            desk.claude(_one(1, **(changed if which else {})))
         assert desk.parts() == ([1] * len(order) if per_part == 1 else [len(order)])
         report = desk.ask()
         claude = _tools(report)[1]
         assert (claude["requests"], report["coverage"]["repeated_records"]) == (1, len(order) - 1)
-        assert claude["output"] == {"known_total": expected, "unknown_requests": int(expected is None)}, order
-        assert [claude[name] for name in ("new_input", "cache_read", "cache_write")] == [
-            _known(2), _known(100), _known(10)]
+        assert [claude[name] for name in COUNTED] == [{"known_total": None, "unknown_requests": 1}] * 4, order
+        assert [group["model"] for group in report["groups"]] == [
+            "unknown" if "model" in changed else "claude-opus-5-6"]
 
 
-def test_a_model_name_is_joined_like_a_number_and_codex_keeps_its_newest_record(desk: Desk) -> None:
-    for names, expected in ((("claude-a", "unknown"), "claude-a"), (("claude-a", "claude-b"), "unknown")):
-        for order in (names, names[::-1]):
-            _change(desk.bureau, "DELETE FROM capture_events")
-            for model in order:
-                desk.claude(_one(1, model=model))
-            assert [group["model"] for group in desk.ask()["groups"]] == [expected]
-    _change(desk.bureau, "DELETE FROM capture_events")
+def test_records_that_agree_keep_their_numbers_whatever_else_differs(desk: Desk) -> None:
+    desk.claude(_one(1), minute=1)
+    desk.claude(_one(1, at=_at(5), thread_kind="subagent"), minute=2, session_ref="sha256:" + "a" * 64)
+    desk.claude(_one(1), incomplete="not_proven", minute=3)
+    report = desk.ask()
+    claude = _tools(report)[1]
+    assert [claude[name] for name in COUNTED] == [_known(2), _known(100), _known(10), _known(7)]
+    assert (claude["requests"], report["coverage"]["repeated_records"]) == (1, 2)
+
+
+@pytest.mark.parametrize("disputed", [0, 1, 2])
+def test_a_request_that_one_stop_saw_with_two_numbers_stays_unknown(trusted_tmp: Path, disputed: int) -> None:
+    """Both steps after each other: the hook joins the lines of a file, the report joins the records."""
+    with _worked(trusted_tmp) as (bureau, worker):
+        host = Claude(trusted_tmp)
+        for stop in range(3):
+            second = [_asked("a", 2, usage={"output_tokens": 8})] if stop == disputed else []
+            # another request each time, or the third Stop would be the first one again
+            host.write(_prompt(ONE), _asked("a"), *second, _asked(f"b{stop}", 3))
+            host.stop(ONE)
+            worker.deliver()
+        report = _ask(bureau)
+        claude = _tools(report)[1]
+        assert (claude["requests"], report["coverage"]["repeated_records"]) == (4, 2)
+        assert [claude[name] for name in COUNTED] == [_known(6, 1), _known(300, 1), _known(30, 1), _known(21, 1)]
+        assert report["coverage"]["incomplete_records"] == 1
+
+
+def test_codex_keeps_its_newest_record(desk: Desk) -> None:
     desk.codex(1, facts={"output_tokens": 41})
     desk.codex(1, facts={"output_tokens": None})
-    assert _tools(desk.ask())[0]["output"] == {"known_total": None, "unknown_requests": 1}
+    codex = _tools(desk.ask())[0]
+    assert codex["output"] == {"known_total": None, "unknown_requests": 1}
+    assert codex["cache_read"] == _known(11392)
 
 
 def test_the_newest_record_of_a_request_names_its_session(desk: Desk) -> None:
@@ -186,11 +214,26 @@ def test_the_newest_record_of_a_request_names_its_session(desk: Desk) -> None:
     assert (session["session_ref"], session["requests"]) == ("sha256:" + "b" * 64, 1)
 
 
-def test_requests_without_a_reference_are_counted_one_by_one(desk: Desk) -> None:
-    desk.claude(_one(None), _one(None))
-    desk.claude(_one(None))
-    claude = _tools(desk.ask())[1]
-    assert (claude["requests"], claude["no_duplicate_check"], claude["output"]) == (3, 3, _known(21))
+@pytest.mark.parametrize("other", [_one(None), _one(1, usage_ref="r" * 9), _one(1, usage_ref=5), {}, 5, None])
+def test_an_entry_without_a_reference_is_no_request_and_the_record_is_incomplete(desk: Desk, other: Any) -> None:
+    desk.claude(_one(1), _one(2))
+    assert desk.ask()["coverage"]["incomplete_records"] == 0
+    desk.claude(_one(3), other, _one(4))
+    report = desk.ask()
+    claude = _tools(report)[1]
+    assert (claude["requests"], claude["no_duplicate_check"], claude["output"]) == (4, 0, _known(28))
+    assert report["coverage"]["incomplete_records"] == 1
+
+
+def test_claude_code_has_no_reasoning_and_no_total_whatever_a_record_says(desk: Desk) -> None:
+    desk.claude(_one(1, reasoning_output_tokens=3, total_tokens=9))
+    desk.codex(2)
+    codex, claude = _tools(desk.ask())
+    assert claude["reasoning_in_output"] == {"known_total": None, "unknown_requests": 1}
+    assert codex["reasoning_in_output"] == _known(7)
+    part = _call(desk.bureau, COST_PATH, {})
+    totals = {item.tool: item.total for item in (ModelRequest(*row) for row in part["requests"])}
+    assert totals["claude-code"] is None and totals["codex"] is not None
 
 
 # --- parts ------------------------------------------------------------------------------------------------------------
@@ -326,7 +369,7 @@ def test_the_text_names_what_claude_code_never_shows(desk: Desk) -> None:
 
 
 @pytest.mark.parametrize("facts", [
-    {}, {"requests": 5, "incomplete": None}, {"requests": [5], "incomplete": None}, {"requests": []},
+    {}, {"requests": 5, "incomplete": None}, {"requests": None, "incomplete": None}, {"requests": []},
 ])
 def test_a_list_in_another_form_is_incomplete_and_the_other_records_stay(desk: Desk, facts: dict[str, Any]) -> None:
     desk.claude(_one(1))
@@ -338,11 +381,11 @@ def test_a_list_in_another_form_is_incomplete_and_the_other_records_stay(desk: D
 
 
 def test_a_fact_in_another_form_is_unknown(desk: Desk) -> None:
-    desk.claude({"usage_ref": "r" * 9_000, "model": "M" * 9_000, "thread_kind": [1], "at": "9" * 9_000,
+    desk.claude({"usage_ref": f"sha256:{1:064x}", "model": "M" * 9_000, "thread_kind": [1], "at": "9" * 9_000,
                  "input_tokens": True, "cache_read_input_tokens": -1, "output_tokens": 2**60})
     report = desk.ask()
     [group], [session] = report["groups"], report["sessions"]
-    assert (group["model"], group["no_duplicate_check"], list(group["by_thread"])) == ("unknown", 1, ["other_thread"])
+    assert (group["model"], group["requests"], list(group["by_thread"])) == ("unknown", 1, ["other_thread"])
     assert {group[name]["known_total"] for name in ("new_input", "cache_read", "cache_write", "output")} == {None}
     assert session["first_at"] == _at(0) and "new input unknown, cache read unknown" in _text(report)
 
@@ -400,18 +443,18 @@ def test_the_limit_counts_different_requests(desk: Desk, monkeypatch: pytest.Mon
     monkeypatch.setattr(collecting, "MAX_REQUESTS", 3)
     monkeypatch.setattr(session_report, "MAX_PART_NS", 0)
     desk.claude(_one(9))
-    for names in ((None,), (1, 2), (1, 2), (1, 2)):
+    for names in ((3,), (1, 2), (1, 2), (1, 2)):
         desk.claude(*map(_one, names))
     report = desk.ask()
     assert (_tools(report)[1]["requests"], report["coverage"]["repeated_records"]) == (3, 4)
     assert report["coverage"]["stopped_by"] == {"limit": "requests", "at": 3}
     assert report["coverage"]["older_records_not_searched"] == 1
-    assert "Stopped after 3 different requests. Older ones are not included." in _text(report)
+    assert "Stopped at the limit of 3 different requests. Older ones are not included." in _text(report)
     _change(desk.bureau, "DELETE FROM capture_events WHERE event_id = 'made-1'")
     _change(desk.bureau, "UPDATE capture_events SET rowid = rowid - 1")
     report = desk.ask()  # exactly as many as the limit, and nothing older
     assert (_tools(report)[1]["requests"], report["coverage"]["stopped_by"]) == (3, None)
-    assert "Stopped after" not in _text(report)
+    assert "Stopped" not in _text(report)
 
 
 @pytest.mark.parametrize("facts", [{"requests": [], "incomplete": None}, {"requests": [_one(1)], "incomplete": None}])

@@ -186,11 +186,9 @@ class SessionFactsReader:
                     if repo_id not in repos:
                         continue
                     _moment(at)
-                    facts, whole = _object(metadata), True
-                    if tool == CODEX:
-                        requests = [_request(tool, repo_id, session_ref, at, facts)]
-                    else:
-                        requests, whole = _listed(repo_id, session_ref, at, facts, start)
+                    facts = _object(metadata)
+                    requests, whole = _listed(repo_id, session_ref, at, facts, start) if tool == CLAUDE_CODE else (
+                        [_request(tool, repo_id, session_ref, at, facts)], True)
                     if len(found) + len(requests) > MAX_PART_REQUESTS:
                         place, more = rowid + 1, False  # the next part starts with this record
                         break
@@ -266,17 +264,18 @@ def _listed(
 ) -> tuple[list[ModelRequest], bool]:
     """The requests since ``start`` in one record of Claude Code, the newest first, and whether nothing is missing."""
     stored = facts.get("requests")
-    listed = [item for item in stored if isinstance(item, dict)] if isinstance(stored, list) else []
-    found = []
-    for item in reversed(listed):
+    found, whole = list[ModelRequest](), facts.get("incomplete", "") is None
+    for entry in reversed(stored if isinstance(stored, list) else [None]):
+        item = {**entry, "reasoning_output_tokens": None, "total_tokens": None} if isinstance(entry, dict) else {}
         try:
             at = utc_timestamp(_moment(require_iso_utc_timestamp(item.get("at"))))
         except BrainError:
             at = recorded_at
-        if at >= start:
-            found.append(_request(CLAUDE_CODE, repo_id, session_ref, at, item))
-    whole = listed == stored and facts.get("incomplete", "") is None and len(found) <= MAX_PART_REQUESTS
-    return found[:MAX_PART_REQUESTS], whole  # the hook stores 500 at most; a longer list would never fit a part
+        request = _request(CLAUDE_CODE, repo_id, session_ref, at, item)
+        whole &= request.usage_ref is not None  # the hook always gives one, so without it this is no request
+        if request.usage_ref is not None and at >= start:
+            found.append(request)
+    return found[:MAX_PART_REQUESTS], whole and len(found) <= MAX_PART_REQUESTS  # the hook stores 500 at most
 
 
 def _request(
@@ -296,8 +295,9 @@ def _request(
     return ModelRequest(
         tool, repo_id, session_ref, at, word("usage_ref", "sha256:[0-9a-f]{64}"),
         word("model", "[a-z0-9.-]{1,64}") or "unknown", word("thread_kind", "|".join(THREAD_KINDS)) or "other_thread",
-        count("input_tokens"), count(cached), count(cache_write),
-        count("output_tokens"), count("reasoning_output_tokens"), count("total_tokens"),
+        count("input_tokens"), count(cached), count(cache_write), count("output_tokens"),
+        count("reasoning_output_tokens"), count("total_tokens"),
+        count("ephemeral_5m_input_tokens"), count("ephemeral_1h_input_tokens"),
     )
 
 

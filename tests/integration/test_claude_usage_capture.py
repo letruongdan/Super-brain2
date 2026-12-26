@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import itertools
 import json
 import os
 import re
@@ -46,6 +47,11 @@ Line = dict[str, Any]
 
 def _at(second: float) -> str:
     return (T0 + dt.timedelta(seconds=second)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _kept(second: float) -> str:
+    """The same time as it is stored: always with six digits, so that times sort as text."""
+    return (T0 + dt.timedelta(seconds=second)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _prompt(prompt: str, second: float = 0) -> Line:
@@ -147,7 +153,7 @@ def test_the_two_last_turns_are_stored_in_exactly_this_form(host: Host) -> None:
     found = record["source_metadata"]
     found.pop("config_digest", None)
     assert found == {"incomplete": None, "requests": [
-        {"usage_ref": _ref(name), "at": _at(second), "model": "claude-opus-5-6", "thread_kind": "main", **NUMBERS}
+        {"usage_ref": _ref(name), "at": _kept(second), "model": "claude-opus-5-6", "thread_kind": "main", **NUMBERS}
         for name, second in (("a", 11), ("b", 13), ("c", 21))
     ]}
     assert record["session_ref"] == hook_session_ref("claude-code", host.base / "chk", RAW)
@@ -163,6 +169,12 @@ def test_an_earlier_turn_makes_up_for_a_lost_stop(host: Host) -> None:
 def test_the_first_turn_of_a_session_is_complete(host: Host) -> None:
     host.write({"type": "summary"}, _prompt(ONE), _asked("a"))
     host.names("a", prompt=ONE)
+
+
+def test_requests_before_the_first_prompt_that_can_be_told_are_kept(host: Host) -> None:
+    unnamed = {"type": "user", "timestamp": _at(0)}  # it may have opened the turn before
+    host.write(unnamed, _asked("a"), _prompt(TWO, 10), _asked("b", 11))
+    host.names("a", "b")
 
 
 # --- copied lines -----------------------------------------------------------------------------------------------------
@@ -224,22 +236,127 @@ def test_agent_files_are_read_newest_first_up_to_the_limit(host: Host, extra: in
     host.write(_prompt(TWO), _asked("m"))
     small, last = _text([_asked("new", 8)]), _text([_asked("tail", 3)])
     first = _text([_asked("head", 2)])
-    filler = AGENT_BYTES + extra - len(small) - len(last) - len(first) - 2
+    filler = AGENT_BYTES + extra - len(small) - len(last) - len(first)
     host.agent("agent-new.jsonl", raw=small, changed=8)
-    host.agent("agent-big.jsonl", raw=first + b'"' + b"x" * (filler - 1) + b'"\n' + last, changed=3)
-    found, word = host.facts()
-    # the filler is no object, so the whole file also reports a broken line; the limit is named first
-    assert word == ("over_limit" if extra else "line_broken")
-    assert set(found) == {_ref(name) for name in ("m", "new", "tail", *(() if extra else ("head",)))}
+    host.agent("agent-big.jsonl", raw=first + b" " * (filler - 1) + b"\n" + last, changed=3)
+    host.names("m", "new", "tail", *(() if extra else ("head",)), incomplete="over_limit" if extra else None)
 
 
 def test_agents_past_the_limit_are_not_opened(host: Host) -> None:
     host.write(_prompt(TWO), _asked("m"))
     line = _text([_asked("big", 8)])
-    host.agent("agent-big.jsonl", raw=line + b"\n" * (AGENT_BYTES - len(line)), changed=8)
+    host.agent("agent-big.jsonl", raw=line + b" " * (AGENT_BYTES - len(line)), changed=8)
     host.names("m", "big")
     host.agent("agent-old.jsonl", _asked("old", 3), changed=3)
     host.names("m", "big", incomplete="over_limit")
+
+
+@pytest.mark.parametrize("failing", ["agent-1.jsonl", "agent-2.jsonl", "agent-3.jsonl", "deep/agent-4.jsonl"])
+@pytest.mark.parametrize("step", ["look", "open"])
+@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
+def test_an_agent_file_that_fails_at_any_step_costs_only_itself_and_is_said(
+    host: Host, monkeypatch: pytest.MonkeyPatch, failing: str, step: str, error: type[OSError]
+) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    paths = {name: host.agent(name, _asked(name)) for name in (
+        "agent-1.jsonl", "agent-2.jsonl", "agent-3.jsonl", "deep/agent-4.jsonl")}
+    host.names("m", *paths)
+    gone = paths[failing]
+    real_lstat, real_open = os.lstat, Path.open
+
+    def lstat(path: Any, **more: Any) -> os.stat_result:
+        if step == "look" and Path(path) == gone:
+            raise error
+        return real_lstat(path, **more)
+
+    def opened(path: Path, *args: Any, **more: Any) -> Any:
+        if step == "open" and path == gone:
+            raise error
+        return real_open(path, *args, **more)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(Path, "open", opened)
+    host.names("m", *(name for name in paths if name != failing), incomplete="not_proven")
+
+
+@pytest.mark.parametrize(("folder", "error", "lost", "word"), [
+    ("subagents", FileNotFoundError, ("top", "deep"), None),  # a session without agents
+    ("subagents", PermissionError, ("top", "deep"), "not_proven"),
+    ("deep", FileNotFoundError, ("deep",), "not_proven"),
+])
+def test_only_a_missing_top_folder_means_that_there_are_no_agents(
+    host: Host, monkeypatch: pytest.MonkeyPatch, folder: str, error: type[OSError], lost: tuple[str, ...],
+    word: str | None,
+) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    host.agent("agent-1.jsonl", _asked("top"))
+    host.agent("deep/agent-2.jsonl", _asked("deep"))
+    host.names("m", "top", "deep")
+    real = os.listdir
+
+    def listdir(path: Any) -> Any:
+        if Path(path).name == folder:
+            raise error
+        return real(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    host.names(*({"m", "top", "deep"} - set(lost)), incomplete=word)
+
+
+@pytest.mark.parametrize("time_of_line", [None, "soon"])
+def test_a_turn_without_a_start_time_reads_every_agent_and_is_incomplete(host: Host, time_of_line: object) -> None:
+    host.agent("agent-1.jsonl", _asked("old", 1), changed=1)
+    rest = [_asked("a", 50), _prompt(TWO, 60), _asked("b", 61)]
+    host.write({**_prompt(ONE), "timestamp": time_of_line}, *rest)
+    host.names("a", "b", "old", incomplete="not_proven")
+    host.write(_prompt(ONE, 0), *rest)
+    host.names("a", "b", "old")
+    host.write(_prompt(ONE, 40), *rest)
+    host.names("a", "b")
+
+
+@pytest.mark.parametrize("which", ["session", "agent", "agent-before-it-is-opened"])
+def test_a_file_that_is_shorter_than_when_its_size_was_seen_is_incomplete(
+    host: Host, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    agent = host.agent("agent-1.jsonl", _asked("a"), _asked("b"))
+    host.names("m", "a", "b")
+    target, more = (host.transcript if which == "session" else agent), 100
+    real_fstat, real_lstat = os.fstat, os.lstat
+
+    def longer(seen: os.stat_result) -> Any:
+        return SimpleNamespace(st_size=seen.st_size + more, st_mode=seen.st_mode, st_mtime=seen.st_mtime)
+
+    def fstat(number: int) -> Any:
+        seen = real_fstat(number)
+        return longer(seen) if seen.st_size == target.stat().st_size else seen
+
+    def lstat(path: Any, **options: Any) -> Any:
+        seen = real_lstat(path, **options)
+        return longer(seen) if Path(path) == target else seen
+
+    if which == "agent-before-it-is-opened":
+        monkeypatch.setattr(os, "lstat", lstat)
+    else:
+        monkeypatch.setattr(os, "fstat", fstat)
+    host.names("m", "a", "b", incomplete="not_proven")
+
+
+def test_a_file_that_grows_while_it_is_read_is_read_up_to_the_size_that_was_seen(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    real = os.fstat
+
+    def fstat(number: int) -> os.stat_result:
+        seen = real(number)
+        with host.transcript.open("ab") as file:
+            file.write(_text([_asked("later")]))
+        return seen
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    host.names("m")
 
 
 # --- limits of the session file ---------------------------------------------------------------------------------------
@@ -248,7 +365,7 @@ def test_agents_past_the_limit_are_not_opened(host: Host) -> None:
 @pytest.mark.parametrize("extra", [0, 1])
 def test_the_session_file_is_read_up_to_its_limit(host: Host, extra: int) -> None:
     head, rest = _text([_prompt(ONE)]), _text([_asked("a"), _prompt(TWO, 10), _asked("b", 11)])
-    host.transcript.write_bytes(head + b"\n" * (MAIN_BYTES + extra - len(head) - len(rest)) + rest)
+    host.transcript.write_bytes(head + b" " * (MAIN_BYTES + extra - len(head) - len(rest) - 1) + b"\n" + rest)
     host.names("a", "b", incomplete="over_limit" if extra else None)
 
 
@@ -294,12 +411,28 @@ def _read(host: Host, ticks: list[int], deadline: int) -> tuple[set[object], str
     return {item["usage_ref"] for item in found}, word
 
 
-def test_no_file_is_opened_after_the_deadline(host: Host) -> None:
+def test_no_file_and_no_folder_is_opened_after_the_deadline(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
     host.write(_prompt(TWO), _asked("m"))
     host.agent("agent-1.jsonl", _asked("a"))
-    assert _read(host, [0], 1) == ({_ref("m"), _ref("a")}, None)
-    assert _read(host, [1], 1) == ({_ref("m")}, "over_limit")
-    assert _read(host, [0, 1], 1) == ({_ref("m")}, "over_limit")
+    opened: list[str] = []
+    real_open, real_listdir = Path.open, os.listdir
+
+    def open_file(path: Path, *args: Any, **more: Any) -> Any:
+        opened.append(path.name)
+        return real_open(path, *args, **more)
+
+    def listdir(path: Any) -> Any:
+        opened.append(Path(path).name)
+        return real_listdir(path)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(os, "listdir", listdir)
+    steps = [host.transcript.name, "subagents", "agent-1.jsonl"]
+    assert (_read(host, [0], 1), opened) == (({_ref("m"), _ref("a")}, None), steps)
+    for checks, reached in ((0, 0), (1, 1), (2, 2), (3, 2)):  # the third check is for the entry in the folder
+        opened.clear()
+        found, word = _read(host, [0] * checks + [1], 1)
+        assert (found, word, opened) == ({_ref("m")} if checks else set(), "over_limit", steps[:reached])
 
 
 def test_the_time_for_reading_is_within_the_time_of_the_hook(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -352,7 +485,7 @@ def test_a_linked_transcript_or_agent_folder_is_not_read(host: Host) -> None:
         _winapi.CreateJunction(str(real.parent), str(link))
     else:
         link.symlink_to(real.parent, target_is_directory=True)
-    host.names("a", "b", incomplete="file_unreadable")
+    host.names("a", "b", incomplete="not_proven")
 
 
 def test_a_prompt_that_is_not_in_the_file_leaves_an_empty_list(host: Host) -> None:
@@ -368,38 +501,105 @@ def test_a_turn_without_a_request_keeps_what_the_turn_before_had(host: Host) -> 
     host.names("a", incomplete="turn_without_request")
 
 
-@pytest.mark.parametrize("bad", [
+NOT_UNDERSTOOD: list[dict[str, Any]] = [
     {"requestId": None}, {"requestId": ""}, {"requestId": 5}, {"requestId": "\ud800"}, {"message": None},
     {"message": {"model": "claude-opus-5-6"}}, {"message": {"model": "claude-opus-5-6", "usage": [1]}},
-])
+    {"requestSessionId": 5},
+]
+
+
+@pytest.mark.parametrize("bad", NOT_UNDERSTOOD)
 def test_a_request_without_an_id_or_numbers_is_not_made_up(host: Host, bad: dict[str, Any]) -> None:
     host.write(_prompt(TWO), _asked("a"), {**_asked("x", 2), **bad})
-    host.names("a", incomplete="request_unusable")
-    host.write(_prompt(ONE, -20), {**_asked("x", -19), **bad}, _prompt(THREE, -10), _prompt(TWO), _asked("a"))
-    host.names("a")  # older than the turns that are read
+    host.names("a", incomplete="not_proven")
+    host.write(_prompt(TWO), _asked("a"))
+    host.agent("agent-1.jsonl", {**_asked("x", 2), **bad}, _asked("b", 3))
+    host.names("a", "b", incomplete="not_proven")
 
 
-@pytest.mark.parametrize("broken", [b'{"type": "assistant", "requ', b"[1]\n", b"\xff\n", b"[" * 200_000 + b"\n"])
+BROKEN = [b'{"type": "assistant", "requ', b"[1]\n", b"\xff\n", b"[" * 200_000 + b"\n", b"\0\0\n"]
+
+
+@pytest.mark.parametrize("broken", BROKEN)
 def test_a_broken_or_unfinished_line_is_reported_and_the_others_stay(host: Host, broken: bytes) -> None:
     host.write(_prompt(TWO), _asked("a"), tail=broken)
-    host.names("a", incomplete="line_broken")
+    host.names("a", incomplete="not_proven")
     host.write(_prompt(TWO), _asked("a"), tail=_text([_asked("b")]).rstrip())  # whole, only the line end is missing
     host.names("a", "b")
 
 
-@pytest.mark.parametrize("turned", [False, True])
-def test_lines_of_a_request_that_disagree_make_the_number_unknown(host: Host, turned: bool) -> None:
-    lines = [_asked("a", 1), _asked("a", 2, usage={"output_tokens": 8})]
-    if turned:
-        lines.reverse()
-    first = lines[0]["timestamp"]
-    host.write(_prompt(TWO), *lines, _asked("a", 3), _asked("b", 4))
+@pytest.mark.parametrize("bad", [
+    *(broken.rstrip(b"\n") + b"\n" for broken in BROKEN),
+    *(_text([{**_asked("x", -19), **bad}]) for bad in NOT_UNDERSTOOD),
+])
+def test_a_line_before_the_two_turns_that_is_not_understood_counts_too(host: Host, bad: bytes) -> None:
+    """It may have been the start of one of the two turns."""
+    turns = _text([_prompt(THREE, -10), _asked("c", -9), _prompt(TWO), _asked("a")])
+    host.transcript.write_bytes(_text([_prompt(ONE, -20)]) + bad + turns)
+    host.names("c", "a", incomplete="not_proven")
+    host.transcript.write_bytes(_text([_prompt(ONE, -20), _asked("x", -19)]) + turns)
+    host.names("c", "a")
+
+
+def test_a_broken_start_of_the_turn_before_is_not_said_to_be_complete(host: Host) -> None:
+    lines = [_prompt(ONE, 0), _asked("a"), _prompt(THREE, 10), _asked("b", 11), _prompt(TWO, 20), _asked("c", 21)]
+    host.write(*lines)
+    host.names("b", "c")
+    text = _text(lines).split(b"\n")
+    host.transcript.write_bytes(b"\n".join([*text[:2], text[2][:-9], *text[3:]]))
     found, word = host.facts()
-    assert word == "numbers_conflict"
-    assert found[_ref("a")] == {
-        **NUMBERS, "output_tokens": None, "usage_ref": _ref("a"), "at": first, "model": "claude-opus-5-6",
-        "thread_kind": "main"}
-    assert found[_ref("b")]["output_tokens"] == 7
+    assert word == "not_proven" and {_ref("b"), _ref("c")} <= set(found)
+
+
+def test_an_ordinary_session_is_complete(host: Host) -> None:
+    """Agents, a compaction, lines of an unknown kind, copied lines and lines that Claude Code wrote itself."""
+    host.write(
+        {"type": "summary", "summary": "x"}, {"type": "new-kind", "deep": [1]}, {"no": "type"},
+        _prompt(ONE), _asked("copied", requestSessionId=OTHER, message=None), _asked("first", 1),
+        _asked("s", 2, model="<synthetic>", usage={"input_tokens": None}, requestId=None),
+        _prompt(THREE, 10), _asked("a", 11), {"type": "system", "subtype": "compact_boundary"},
+        {**_prompt(THREE, 12), "isCompactSummary": True}, _asked("b", 13), {"type": "attachment", "timestamp": None},
+        _prompt(TWO, 20), _asked("c", 21), _asked("c", 22), {"type": "file-history-snapshot"}, tail=b"\n  \n",
+    )
+    host.agent("agent-1.jsonl", {**_prompt(TWO, 21), "isSidechain": True}, _asked("d", 22), changed=22)
+    host.agent("workflows/wf_1/agent-2.jsonl", _asked("e", 12), {"type": "new-kind"}, changed=12)
+    host.agent("workflows/wf_1/notes.txt", raw=b"no json", changed=12)
+    host.agent("agent-3.jsonl", raw=b"broken, but older than the two turns", changed=9)
+    host.agent("agent-4.jsonl", raw=b"", changed=22)
+    host.names("a", "b", "c", "d", "e")
+
+
+UNKNOWN = dict.fromkeys(NUMBERS)
+OTHER_TTL = {"cache_creation": {"ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 0}}
+
+
+@pytest.mark.parametrize("changed", [
+    {"usage": {"input_tokens": 3}}, {"usage": {"cache_read_input_tokens": 3}}, {"usage": {"output_tokens": 8}},
+    {"usage": {"cache_creation_input_tokens": 3}}, {"usage": OTHER_TTL}, {"usage": {"output_tokens": None}},
+    {"model": "claude-other"},
+])
+def test_lines_of_a_request_that_differ_in_anything_make_all_its_numbers_unknown(
+    host: Host, changed: dict[str, Any]
+) -> None:
+    for order, files in itertools.product(((0, 1), (1, 0), (0, 1, 1), (1, 0, 0), (0, 1, 0), (0, 0, 1)), (1, 2)):
+        lines = [_asked("a", 1 + number, **(changed if which else {})) for number, which in enumerate(order)]
+        split = len(lines) if files == 1 else 1
+        host.write(_prompt(TWO), *lines[:split], _asked("b", 4))
+        host.agent("agent-1.jsonl", *lines[split:])
+        (first, second), word = read_turn_requests(
+            str(host.transcript), RAW, TWO, os_=os_adapters(), monotonic_ns=lambda: 0, deadline_ns=1)
+        assert word == "not_proven"
+        assert first == {
+            **UNKNOWN, "usage_ref": _ref("a"), "at": _kept(1), "thread_kind": "main",
+            "model": "unknown" if "model" in changed else "claude-opus-5-6"}, (order, files)
+        assert {key: second[key] for key in NUMBERS} == NUMBERS
+
+
+def test_lines_of_a_request_that_agree_are_one_also_with_another_time_or_file(host: Host) -> None:
+    host.write(_prompt(TWO), _asked("a", 1), _asked("a", 2, model="claude-opus-5-6[1m]"))
+    host.agent("agent-1.jsonl", _asked("a", 3))
+    found, word = host.facts()
+    assert word is None and {key: found[_ref("a")][key] for key in NUMBERS} == NUMBERS
 
 
 # --- the numbers ------------------------------------------------------------------------------------------------------
@@ -409,7 +609,7 @@ def test_lines_of_a_request_that_disagree_make_the_number_unknown(host: Host, tu
 def test_a_number_that_is_not_a_count_is_unknown_and_the_others_stay(host: Host, bad: object) -> None:
     host.write(_prompt(TWO), _asked("a", usage={"output_tokens": bad}), _asked("b", usage={"output_tokens": 2**53 - 1}))
     found, word = host.facts()
-    assert word is None and found[_ref("b")]["output_tokens"] == 2**53 - 1
+    assert word == "not_proven" and found[_ref("b")]["output_tokens"] == 2**53 - 1
     assert {key: found[_ref("a")][key] for key in NUMBERS} == {**NUMBERS, "output_tokens": None}
 
 
@@ -419,8 +619,8 @@ def test_a_number_that_is_not_a_count_is_unknown_and_the_others_stay(host: Host,
 ])
 def test_parts_that_do_not_add_up_to_the_cache_written_are_unknown(host: Host, usage: dict[str, Any]) -> None:
     host.write(_prompt(TWO), _asked("a", usage=usage))
-    found, _ = host.facts()
-    assert {key: found[_ref("a")][key] for key in NUMBERS} == {
+    found, word = host.facts()
+    assert word is None and {key: found[_ref("a")][key] for key in NUMBERS} == {
         **NUMBERS, "ephemeral_5m_input_tokens": None, "ephemeral_1h_input_tokens": None}
 
 
@@ -440,7 +640,16 @@ def test_a_model_name_that_is_hidden_costs_only_the_name_of_that_request(host: H
 def test_a_time_that_is_none_is_unknown(host: Host, time_of_line: object) -> None:
     host.write(_prompt(TWO), {**_asked("a"), "timestamp": time_of_line}, _asked("b", 2))
     found, word = host.facts()
-    assert (found[_ref("a")]["at"], found[_ref("b")]["at"], word) == (None, _at(2), None)
+    assert (found[_ref("a")]["at"], found[_ref("b")]["at"], word) == (None, _kept(2), "not_proven")
+
+
+def test_requests_are_in_the_order_of_their_time_however_it_is_written(host: Host) -> None:
+    times = {"a": "2026-12-26T00:00:01Z", "b": "2026-12-26T00:00:01.05Z", "c": "2026-12-26T00:00:01.5Z"}
+    host.write(_prompt(TWO), *({**_asked(name), "timestamp": times[name]} for name in "cab"))
+    host.stop()
+    [record] = host.records()
+    assert [(item["usage_ref"], item["at"]) for item in record["source_metadata"]["requests"]] == [
+        (_ref("a"), _kept(1)), (_ref("b"), _kept(1.05)), (_ref("c"), _kept(1.5))]
 
 
 # --- nothing else leaves ----------------------------------------------------------------------------------------------
@@ -471,7 +680,7 @@ def test_nothing_but_the_listed_facts_reaches_the_queue_the_store_the_log_or_the
         text = bytes(rig.rt.store.cas.read(digest))
         stored = json.loads(metadata)
         stored.pop("config_digest", None)
-        assert kind == "model_request" and stored["incomplete"] == "line_broken"
+        assert kind == "model_request" and stored["incomplete"] == "not_proven"
         assert [item["usage_ref"] for item in stored["requests"]] == sorted([_ref("a"), _ref("b")])
         assert all({key: item[key] for key in NUMBERS} == NUMBERS for item in stored["requests"])
         everything = waiting + text + bytes(metadata)

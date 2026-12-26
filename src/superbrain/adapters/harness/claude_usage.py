@@ -27,15 +27,12 @@ MAX_REQUESTS = 500
 READ_NS = 500_000_000
 _TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
 _TTL_TOKENS = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
-# Why a list may lack requests or numbers. With several reasons, the first one here is stored.
-_REASONS = (
-    "file_unreadable", "prompt_not_found", "over_limit", "line_broken", "request_unusable", "numbers_conflict",
-    "turn_without_request",
-)
+_NUMBERS = (*_TOKENS, *_TTL_TOKENS)
 # The privacy filter hides a long word after "token", so this text must not have one.
 _NOTE = "The model requests of the last two turns. The numbers are in source_metadata."
 
 Request = dict[str, JsonValue]
+_File = tuple[float, str, int]
 
 
 def _id(value: object) -> str | None:
@@ -43,30 +40,34 @@ def _id(value: object) -> str | None:
 
 
 def _time(value: object) -> str | None:
+    """Always with six digits, so that times sort as text."""
     try:
-        return require_iso_utc_timestamp(value)
+        at = datetime.fromisoformat(require_iso_utc_timestamp(value))
     except BrainError:
         return None
+    return at.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _object(value: object) -> Mapping[str, object]:
     return value if isinstance(value, dict) else {}
 
 
-def _read_end(path: Path, limit: int, os_: OsAdapters) -> tuple[list[object], int]:
-    """The lines in the last ``limit`` bytes, without one that is cut, and the size of the file."""
+def _read_end(path: Path, seen: int, limit: int, os_: OsAdapters) -> tuple[list[object], int]:
+    """The lines in the last ``limit`` bytes, without one that is cut, and the size of the file.
+
+    What is no line in JSON is ``None``, and so is what is missing of the size that was ``seen`` before.
+    """
     os_.paths.reject_unsafe_path(str(path))
     os_.paths.reject_links(path)
     if not stat.S_ISREG(os.lstat(path).st_mode):
         raise OSError
     with path.open("rb") as file:
-        size = os.fstat(file.fileno()).st_size
-        if size > limit:
-            file.seek(size - limit - 1)
-            file.readline()
-        data = file.read(max(0, size - file.tell()))
-    lines: list[object] = []
-    for line in data.split(b"\n"):
+        size = max(seen, os.fstat(file.fileno()).st_size)
+        start = max(0, size - limit - 1)
+        file.seek(start)
+        data = file.read(size - start)
+    lines: list[object] = [None] if len(data) < size - start else []
+    for line in (data.partition(b"\n")[2] if size > limit else data).split(b"\n"):
         if line.strip():
             try:
                 lines.append(json.loads(line))
@@ -75,83 +76,86 @@ def _read_end(path: Path, limit: int, os_: OsAdapters) -> tuple[list[object], in
     return lines, size
 
 
-class _Found:
+def _request(line: object, session: str, thread_kind: str) -> tuple[Request | None, bool]:
+    """The request that this line reports, if any, and whether the line is understood."""
+    if not isinstance(line, dict) or line.get("type") != "assistant":
+        return None, isinstance(line, dict)
+    owner, message = line.get("requestSessionId"), _object(line.get("message"))
+    # a branched session starts with lines copied from the first one, marked with the session they belong to
+    if owner not in (None, session):
+        return None, _id(owner) is not None
+    if message.get("model") == "<synthetic>":  # written by Claude Code itself, without a request
+        return None, True
+    request, usage, at = _id(line.get("requestId")), message.get("usage"), _time(line.get("timestamp"))
+    if request is None or not isinstance(usage, dict):
+        return None, False
+    ttl = _object(usage.get("cache_creation"))
+    numbers = [known_count(usage.get(name)) for name in _TOKENS]
+    parts = [known_count(ttl.get(name)) for name in _TTL_TOKENS]
+    if None in parts or sum(part or 0 for part in parts) != known_count(usage.get("cache_creation_input_tokens")):
+        parts = [None, None]
+    return {
+        "usage_ref": digest_bytes(canonical_json(["claude-code", request])), "at": at,
+        "model": known_model(message.get("model")), "thread_kind": thread_kind,
+        **dict(zip(_NUMBERS, numbers + parts, strict=True)),
+    }, at is not None and None not in numbers
+
+
+class _Reading:
+    """``seen`` goes up before a line, a folder or an agent file is looked at, ``done`` when it is understood to its
+    end. So a failure on any path leaves them apart, and no path has to report it."""
+
     def __init__(self, session: str) -> None:
-        self.session, self.requests, self.reasons = session, dict[str, Request](), set[str]()
+        self.session, self.requests = session, dict[str, Request]()
+        self.seen = self.done = 0
 
-    def add(self, line: object, thread_kind: str) -> bool:
-        """Keep the request this line reports, if any; ``False`` when there is none."""
-        if not isinstance(line, dict):
-            self.reasons.add("line_broken")
-            return False
-        # a branched session starts with lines copied from the first one, marked with the session they belong to
-        if line.get("type") != "assistant" or line.get("requestSessionId") not in (None, self.session):
-            return False
-        message = _object(line.get("message"))
-        if message.get("model") == "<synthetic>":  # written by Claude Code itself, without a request
-            return False
-        request, usage = _id(line.get("requestId")), message.get("usage")
-        if request is None or not isinstance(usage, dict):
-            self.reasons.add("request_unusable")
-            return False
-        ref, ttl = digest_bytes(canonical_json(["claude-code", request])), _object(usage.get("cache_creation"))
-        numbers: Request = {
-            "model": known_model(message.get("model")),
-            **{name: known_count(usage.get(name)) for name in _TOKENS},
-            **{name: known_count(ttl.get(name)) for name in _TTL_TOKENS},
-        }
-        kept = self.requests.setdefault(
-            ref, {"usage_ref": ref, "at": _time(line.get("timestamp")), "thread_kind": thread_kind, **numbers})
-        for name, value in numbers.items():
-            if kept[name] != value:
-                kept[name] = "unknown" if name == "model" else None
-                self.reasons.add("numbers_conflict")
-        return True
+    def line(self, line: object, thread_kind: str, keep: bool = True) -> bool:
+        """Whether it reports a request. With ``keep`` that is kept, once, and without numbers if two lines differ."""
+        item, understood = _request(line, self.session, thread_kind)
+        self.seen += 1
+        if item is not None and keep:
+            kept = self.requests.setdefault(str(item["usage_ref"]), item)
+            if any(kept[name] != item[name] for name in ("model", *_NUMBERS)):
+                model = kept["model"] if kept["model"] == item["model"] else "unknown"
+                kept.update(dict.fromkeys(_NUMBERS), model=model)
+                understood = False
+        self.done += understood
+        return item is not None
 
-    def result(self) -> tuple[list[Request], str | None]:
-        found = sorted(self.requests.values(), key=lambda item: (str(item["at"] or ""), str(item["usage_ref"])))
-        if len(found) > MAX_REQUESTS:
-            self.reasons.add("over_limit")
-        for item in found:
-            parts = [item[name] for name in _TTL_TOKENS]
-            if None in parts or sum(part for part in parts if type(part) is int) != item["cache_creation_input_tokens"]:
-                item.update(dict.fromkeys(_TTL_TOKENS))
-        return found[-MAX_REQUESTS:], next((word for word in _REASONS if word in self.reasons), None)
-
-
-def _agent_files(top: Path, since: float, found: _Found, os_: OsAdapters, late: Callable[[], bool]) -> list[Path]:
-    """The agent files below ``top`` that changed at ``since`` or later, the newest first."""
-    files: list[tuple[float, str]] = []
-    folders = [top]
-    while folders:
-        folder = folders.pop()
-        try:
-            os_.paths.reject_links(folder)
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if late():
-                        found.reasons.add("over_limit")
-                        return [Path(name) for _, name in sorted(files, reverse=True)]
-                    if entry.is_dir():
-                        folders.append(Path(entry.path))
-                    elif entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
-                        changed = os.lstat(entry.path).st_mtime
-                        if changed >= since:
-                            files.append((changed, entry.path))
-        except (BrainError, OSError) as err:
-            if folder != top or not isinstance(err, FileNotFoundError):  # most sessions have no agents
-                found.reasons.add("file_unreadable")
-    return [Path(name) for _, name in sorted(files, reverse=True)]
+    def agent_files(self, top: Path, since: float, os_: OsAdapters, late: Callable[[], bool]) -> list[_File]:
+        """Time, path and size of the agent files below ``top`` that changed at ``since`` or later, newest first."""
+        files, paths = list[_File](), [top]
+        self.seen += 1
+        while paths and not late():
+            path = paths.pop()
+            try:
+                found = os.lstat(path)
+                if stat.S_ISDIR(found.st_mode) or stat.S_ISLNK(found.st_mode):
+                    os_.paths.reject_links(path)
+                    inside = [path / name for name in os.listdir(path)]
+                    self.seen += len(inside)
+                    paths += inside
+                elif path.match("agent-*.jsonl") and found.st_mtime >= since:
+                    files.append((found.st_mtime, str(path), found.st_size))
+                    continue  # it is done when it has been read
+                self.done += 1
+            except (BrainError, OSError) as err:
+                self.done += path == top and isinstance(err, FileNotFoundError)  # most sessions have no agents
+        return sorted(files, reverse=True)
 
 
 def read_turn_requests(
     transcript: object, session: object, prompt: str | None, *, os_: OsAdapters, monotonic_ns: Callable[[], int],
     deadline_ns: int,
 ) -> tuple[list[Request], str | None]:
-    """The requests of the turn ``prompt`` and of the one before, and a word for what may be missing or ``None``.
+    """The requests of the turn ``prompt`` and of the one before, and ``None`` if nothing can be missing, else a word.
 
     The turn before makes up for a Stop that was lost and for lines written late, so no read position is kept.
+    Only the last line says that nothing is missing. The word is a hint for people; nothing depends on it.
     """
+    def late() -> bool:
+        return monotonic_ns() >= deadline_ns
+
     try:
         path = Path(transcript if isinstance(transcript, str) else "")
         # not a defence: a program that could forge the path can read the file itself. It must be this session's file.
@@ -159,49 +163,44 @@ def read_turn_requests(
             not path.is_absolute() or path.name != f"{session}.jsonl"
         ):
             return [], "file_unreadable"
-        lines, size = _read_end(path, MAIN_BYTES, os_)
+        if late():
+            return [], "over_limit"
+        lines, size = _read_end(path, 0, MAIN_BYTES, os_)
     except (BrainError, OSError, ValueError):
         return [], "file_unreadable"
     starts: dict[str | None, int] = {}
     for number, line in enumerate(lines):
-        if (seen := _id(_object(line).get("promptId"))) is not None:
-            starts.setdefault(seen, number)
+        if (turn := _id(_object(line).get("promptId"))) is not None:
+            starts.setdefault(turn, number)
     if prompt not in starts:
         return [], "prompt_not_found"
-    found, turns = _Found(session), list(starts)
-    place, first = turns.index(prompt), 0
-    if size > MAIN_BYTES and place < 2:  # without a third turn in front, the start of these two may be cut off
-        found.reasons.add("over_limit")
-    else:
-        first = starts[turns[max(0, place - 1)]]
+    reading, turns = _Reading(session), list(starts)
+    place = turns.index(prompt)
+    cut = size > MAIN_BYTES and place < 2  # without a third turn in front, the start of these two may be cut off
+    start = starts[turns[max(0, place - 1)]]
     asked = False
-    for number, line in enumerate(lines[first:], first):
-        asked |= found.add(line, "main") and number >= starts[prompt]
-    if not asked:
-        found.reasons.add("turn_without_request")
+    for number, line in enumerate(lines):
+        asked |= reading.line(line, "main", keep=place < 2 or number >= start) and number >= starts[prompt]
 
-    began = next((at for line in lines[first:] if (at := _time(_object(line).get("timestamp")))), None)
+    began = None if cut else _time(_object(lines[start]).get("timestamp"))
     since = datetime.fromisoformat(began).timestamp() if began else 0.0
     left = AGENT_BYTES
-
-    def late() -> bool:
-        return monotonic_ns() >= deadline_ns
-
-    for file in _agent_files(path.with_suffix("") / "subagents", since, found, os_, late):
+    for _, name, seen in reading.agent_files(path.with_suffix("") / "subagents", since, os_, late):
         if left <= 0 or late():
-            found.reasons.add("over_limit")
             break
         try:
-            lines, size = _read_end(file, left, os_)
+            lines, size = _read_end(Path(name), seen, left, os_)
         except (BrainError, OSError, ValueError):
-            found.reasons.add("file_unreadable")
             continue
-        if size > left:
-            found.reasons.add("over_limit")
-        left -= size
         for line in lines:
-            found.add(line, "subagent")
-    return found.result()
+            reading.line(line, "subagent")
+        reading.done += size <= left
+        left -= size
+    found = sorted(reading.requests.values(), key=lambda item: (str(item["at"] or ""), str(item["usage_ref"])))
+    whole = began is not None and asked and len(found) <= MAX_REQUESTS and reading.done == reading.seen
+    word = "over_limit" if cut or left <= 0 or len(found) > MAX_REQUESTS or late() else (
+        "not_proven" if asked else "turn_without_request")
+    return found[-MAX_REQUESTS:], None if whole else word
 
 
 def reduce_stop(
