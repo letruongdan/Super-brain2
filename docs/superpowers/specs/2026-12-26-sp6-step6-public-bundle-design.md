@@ -1,6 +1,6 @@
 # SP6 bước 6: mở khóa sau khôi phục thảm họa (F108) và gói skill công khai
 
-Trạng thái: bản thiết kế, chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
+Trạng thái: bản thiết kế, chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
 2026-12-26 18:51 (+07), đóng O1. Đặc tả gốc: mục 8.7 "Xuất gói công khai", 5.7, 14.2, kịch bản 104.
 
 Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước vì phần B dùng lại đúng cửa đó khi mất hồ sơ xuất.
@@ -41,7 +41,9 @@ Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước
 - Ghi thu hồi, cách ly và gỡ khóa trong **một** transaction của policy store. Kho chính không bị ghi.
 - `policy_revision()` chỉ đếm vài loại bản ghi, nên không dùng nó làm bằng chứng rằng danh sách chặn chưa đổi: danh sách đó được đọc lại
   trong transaction và phải khớp nhóm "vẫn bị chặn" đã ký.
-- Kho chính đổi giữa lúc hiện và lúc ký thì chữ ký không khớp và phải chạy lại lệnh.
+- **Lệnh ký tự hiện bản kê của chính nó** rồi mới xin chữ ký, đúng như `brain skill import` hôm nay: daemon trả bản kê cùng thông điệp cần ký, lệnh in ra cả bản kê
+  lẫn từng quyết định, và chữ ký ghim digest của đúng bản vừa in. Lần chạy chỉ xem trước đó là để tham khảo, không mang quyền gì.
+- Kho chính đổi giữa lúc in và lúc commit thì chữ ký không khớp và phải chạy lại lệnh.
 - Mọi `active` trong khi khóa bật vẫn bị từ chối (F109), không đổi.
 
 ### A4. Giới hạn nói thẳng
@@ -101,8 +103,12 @@ tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ
 | Nội dung | Bộ lọc bí mật, và P1 đến P5, trên mọi file và mọi trường của manifest, kể cả `recipient`, với tên repo, checkout và định danh của mọi dự án đang nối |
 | Script | Skill có script hay file nhị phân: bị chặn ở bản đầu |
 
-Skill nhập không được miễn. Chỉ hai trường ghi công là được bỏ qua **mẫu chung** của P1 đến P5: `source` (phải là địa chỉ `https://`, và không phải
-máy nội bộ) và văn bản giấy phép. Hai trường đó vẫn được so với tên repo, checkout và định danh nội bộ có thật, và vẫn qua bộ lọc bí mật.
+Skill nhập không được miễn. Phép kiểm chia hai loại:
+
+- **Bắt buộc, không ngoại lệ, trên mọi trường và mọi file:** bộ lọc bí mật; tên, đường dẫn và ID của **mọi** repo và checkout mà policy store còn ghi, kể cả
+  đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không.
+- **Mẫu chung của P1 đến P5:** áp cho mọi chỗ trừ hai trường ghi công là `source` và văn bản giấy phép, vì địa chỉ và email tác giả là nội dung hợp lệ ở đó.
+  Đổi lại, `source` và `recipient` phải là `https://` tới máy công cộng, không có tên đăng nhập, tham số `?` hay phần `#`.
 
 ### B4a. Một hàm nguồn gốc
 
@@ -124,9 +130,10 @@ Không rõ thì chặn. Lệnh nêu nguồn nào chặn, chỉ trên máy của 
   - `public_skill_revocations`: `(owner_id, public_id)`. Một `public_id` đã vào đây thì không bao giờ ra.
 - Tăng version policy và store theo cặp, với `min_reader` mới, để binary cũ không mở và không khôi phục đè được.
 - **Tập skill bị chặn** được tính ở một chỗ, và dùng cho cả hai việc: từ chối xuất và dựng `revoked`. Một skill bị chặn khi có bất kỳ phiên bản nào
-  bị thu hồi, hoặc closure hay file của bất kỳ bản **đã xuất** nào bị cách ly, hoặc có `public_id` trong `public_skill_revocations`. Khi đó mọi
+  bị thu hồi, hoặc closure hay file của bất kỳ phiên bản nào còn biết tới (trong kho chính hoặc trong hồ sơ xuất) bị cách ly, hoặc có `public_id` đã xuất nằm trong
+  `public_skill_revocations`. Khi đó mọi
   bản đã xuất của skill vào `revoked`, và mọi bản của nó thôi không xuất được, kể cả bản đã bỏ file bị cách ly (đúng câu chữ 8.7). `revoked` là
-  hợp của phép tính này và bảng trên, cho mọi nơi nhận.
+  hợp của phép tính này và bảng trên, cho mọi nơi nhận. Ngoài ra, một bản có đúng `public_id` nằm trong `revoked` luôn bị từ chối, dù có hồ sơ hay không.
 - **Thứ được ký là một bản riêng, không phải manifest.** Bản riêng gồm: ref đầy đủ của từng skill theo thứ tự, `restore_epoch`, nơi nhận, digest
   của manifest, digest từng file, câu xác nhận quyền. Hai phiên bản khác nhau có cùng bytes vì vậy không dùng chung chữ ký được.
 - Lúc commit daemon dựng lại bản riêng từ kho hiện hành, tính lại mọi phép kiểm ở B4 và tập skill bị chặn **trong transaction** ghi policy store, dưới khóa ghi
@@ -139,12 +146,12 @@ Không rõ thì chặn. Lệnh nêu nguồn nào chặn, chỉ trên máy của 
   bỏ, bản đang dựng nhận thêm mọi `public_id` mà kho đang sống coi là bị thu hồi. Skill có thể được phục vụ lại trong nhà, nhưng bản đã xuất vẫn nằm trong `revoked`.
 - **Không đọc được:** khóa ở phần A chặn xuất. `brain recover` khi đó đòi thêm đúng một trong hai: `--published <manifest.json>` (lặp lại được) hoặc
   `--nothing-published`. Lựa chọn nằm trong bản được ký.
-- Từ các manifest, brain lấy hợp của mọi `public_id` đã xuất và mọi `public_id` trong `revoked`:
-  - nằm trong một `revoked` nào đó: vào bảng thu hồi;
-  - khớp digest với một hay nhiều phiên bản trong kho chính: ghi hồ sơ cho **tất cả** bản khớp. Một trong số đó bị chặn thì `public_id` bị thu hồi. Không cần
-    đoán bản nào là gốc;
-  - không khớp bản nào: vào bảng thu hồi, vì từ đó brain không theo dõi được nó.
-  Hồ sơ dựng lại mang `approval_id` của lần `recover` và giữ bytes của manifest gốc.
+- **Mọi `public_id` có trong các manifest đó, dù ở phần skill hay phần `revoked`, vào bảng thu hồi công khai.** Brain không dựng lại hồ sơ và không đoán skill nào là gốc.
+  Các bản đã phát hành trước thảm họa vì vậy được báo là đã rút, và muốn phát hành lại thì cần một bản có nội dung mới. Đây là cái giá có chủ ý: việc này chỉ xảy ra khi mất
+  hẳn policy store, còn mọi cách ghép lại theo digest đều có thứ tự khôi phục làm nó ghép sai.
+- Skill từng bị thu hồi mà bản ghi đã mất thì hiện trong bản kê ở A2. Chủ xác nhận nó là một quyết định mới, đã ký; `public_id` cũ vẫn ở trong `revoked`.
+- **Giới hạn:** kho chính bị khôi phục về trước một phiên bản **chưa từng xuất** thì brain không còn biết phiên bản đó dùng file bị cách ly nào, nên skill có thể xuất lại được.
+  Phiên bản đã xuất thì luôn còn trong hồ sơ.
 - **Giới hạn:** sau khi mất hết hồ sơ, brain không chứng minh được chủ đã đưa đủ manifest, kể cả gói đã ghi hồ sơ rồi crash. Lệnh nói rõ điều này trước khi ký.
 
 ### B7. Kẻ đối đầu và phần không làm
@@ -165,7 +172,7 @@ Mỗi lệnh chạy thật qua `serve` và dòng lệnh thật trên bản sao k
   chối; bài học thêm vào giữa lúc hiện và ký thì từ chối; khôi phục thảm họa lần hai khóa lại.
 - Cả hai: khôi phục từng kho, cả hai kho theo hai thứ tự, và lặp lại hai lần; mỗi lần có một skill đã xuất rồi bị thu hồi, một bị cách ly qua file
   đính kèm, và một không bị gì (vẫn xuất được, không bị liệt kê).
-- B: toàn bộ kịch bản 104; cách ly file, khôi phục policy đọc được, `revoked` vẫn có; hai skill cùng bytes; skill nhập có đường dẫn máy trong phần sửa đổi bị chặn; gói xuất ra không chứa định danh nội bộ nào của kho; crash ngay sau commit thì lần sau vẫn liệt kê khi thu hồi;
+- B: toàn bộ kịch bản 104; cách ly file, khôi phục policy đọc được, `revoked` vẫn có; hai skill cùng bytes; mất hẳn policy store rồi khôi phục kho chính hai lần, không định danh đã phát hành nào rời `revoked`; skill nhập có đường dẫn máy trong phần sửa đổi bị chặn; gói xuất ra không chứa định danh nội bộ nào của kho; crash ngay sau commit thì lần sau vẫn liệt kê khi thu hồi;
   skill nhập giữ nguyên giấy phép; mọi dòng ở bảng B4.
 
 ## D. Trả lời Codex vòng 1
@@ -175,7 +182,7 @@ Khu vực `public bundle` và `disaster recovery`, vòng 1. Mỗi điểm là m�
 | Điểm | Quy tắc bị vi phạm | Chỗ sửa | Nơi khác cùng quy tắc đã soát |
 |---|---|---|---|
 | B1 | Đã phải báo thu hồi công khai thì không khôi phục nào được xóa nghĩa vụ đó | B5 bảng thu hồi công khai, B6 | Thu hồi skill và bài học vốn đã được mang sang; tombstone không đưa `public_id` vào danh sách nhưng chặn xuất qua B4a |
-| B2 | Khôi phục phải giữ mọi định danh có thể đã ra ngoài, và không đoán bản gốc | B6: khớp mọi bản cùng digest, không khớp thì thu hồi | Mục chỉ có trong `revoked` của manifest; manifest trùng; bản kê thiếu là giới hạn được nói rõ |
+| B2 | Khôi phục phải giữ mọi định danh có thể đã ra ngoài, và không đoán bản gốc | B6, cách làm ở mục E | Mục chỉ có trong `revoked`; manifest trùng |
 | B3 | File gói không được có trước hồ sơ | B1.4: nói rõ xem trước là xem tại máy. Không đổi cơ chế | Lệnh `get_artifact` và `brain review` cũng cho xem như vậy |
 | B4 | Mọi trường ra ngoài qua cùng một phép lọc, bất kể nguồn | B4, đoạn "không được miễn". Câu giải thích cũ về lúc nhập là sai và đã bỏ | `recipient`, tên, tóm tắt, tên file |
 | B5 | Thứ được duyệt phải là đúng phiên bản sẽ xuất | B5 bản riêng được ký | Bản kê của phần A đã ghim ref đầy đủ |
@@ -200,3 +207,16 @@ Khu vực `public bundle` và `disaster recovery`, vòng 1. Mỗi điểm là m�
 | 9 Thế giới ngoài daemon | Sửa: M2 |
 | 10 Bằng chứng | Sửa: phần kiểm thử có cặp dương cho mỗi cặp âm |
 | 11 Tài liệu | Đặc tả 8.7 sẽ được sửa cùng PR B: thêm bảng thu hồi công khai và quy tắc dựng lại hồ sơ |
+
+## E. Trả lời Codex vòng 2
+
+`public bundle`: vòng 2. `disaster recovery`: vòng 2.
+
+| Điểm | Quy tắc bị vi phạm | Cách sửa | Nơi khác cùng quy tắc |
+|---|---|---|---|
+| R1, R2 | Dựng lại quan hệ giữa định danh công khai và skill sau khi mất hồ sơ không bao giờ chắc chắn | **Bỏ hẳn phép ghép.** B6: mọi định danh đã phát hành thành đã rút. Không còn gì phải ghép lại khi kho chính đổi lần nữa | Khôi phục đọc được: hồ sơ thật được mang sang, không cần ghép |
+| R3 | Chỉ được ký đúng bản đã in ra | A3: lệnh ký tự in bản kê của nó | `publish` theo cùng cách; `skill import` đã làm vậy |
+| R4 | Dấu vết nội bộ không được miễn ở trường nào | B4: tách phép kiểm bắt buộc khỏi mẫu chung; cấm `?` và `#` trong địa chỉ | `recipient`, `ORIGIN.json`, repo đã ngắt |
+| R5 | Một quy tắc chặn ở cấp skill cho mọi phiên bản | B5: tính trên mọi phiên bản còn biết; giới hạn sau khôi phục được nói rõ ở B6 | Bản `pending`, `dormant` |
+
+Lens: 2 và 6 sửa ở R1 đến R3, bằng cách bớt cơ chế; 4, 8 và 11 sửa ở R4 và R5. Các lens khác không đổi so với mục D. Dòng B2 của mục D được thay bằng dòng R1, R2 ở đây.
