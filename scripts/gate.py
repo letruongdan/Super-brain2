@@ -471,6 +471,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_lesson_evidence.py": 15600,  # 1.35 x 11 500 ms, an estimate
     "tests/integration/test_lesson_delivery.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_connect_harness.py": 30375,  # 1.35 x 22 500 ms, an estimate
+    "tests/integration/test_codex_kept_approvals.py": 27000,  # 1.35 x 20 000 ms, from 15 s for 18 cases on Windows
     "tests/integration/test_capture_drain.py": 10800,  # 1.35 x 8 000 ms, an estimate
     "tests/integration/test_skill_catalog.py": 32400,  # 1.35 x 24 000 ms, partly an estimate
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate

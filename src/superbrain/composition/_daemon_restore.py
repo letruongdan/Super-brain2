@@ -101,12 +101,14 @@ class LazyConfigMerger(ConfigMergerPort):
         managed_format: ManagedFormat,
         slice_id: str,
         expected_slice_digest: str | None,
+        earlier_text: str | None = None,
     ) -> MergeOutput:
         return self._get().remove_slice(
             existing_text,
             managed_format=managed_format,
             slice_id=slice_id,
             expected_slice_digest=expected_slice_digest,
+            earlier_text=earlier_text,
         )
 
 

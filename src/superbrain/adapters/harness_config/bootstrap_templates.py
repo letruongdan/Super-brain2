@@ -194,6 +194,7 @@ class BootstrapPlan:
     profile_path: Path
     resources: tuple[RiskResource, ...]
     targets: tuple[BootstrapTargetPlan, ...]
+    kept_approvals: tuple[str, ...] = ()
 
 
 def _mcp_server_entry(profile_path: Path) -> dict[str, object]:
@@ -488,6 +489,7 @@ def plan_codex_bootstrap(
         checkout_root=checkout_root,
         profile_path=profile_path,
         resources=_HIGH_RISK_RESOURCES,
+        kept_approvals=toml_merge.kept_approvals,
         targets=(
             BootstrapTargetPlan(
                 rel_path="AGENTS.md",
@@ -585,13 +587,8 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
             profile_path=plan.profile_path,
             resources=plan.resources,
             targets=tuple(
-                BootstrapTargetSpec(
-                    rel_path=t.rel_path,
-                    managed_format=t.managed_format,
-                    slice_id=t.slice_id,
-                    slice_digest=t.slice_digest,
-                    preview_text=t.preview_text,
-                )
+                BootstrapTargetSpec(t.rel_path, t.managed_format, t.slice_id, t.slice_digest, t.preview_text)
                 for t in plan.targets
             ),
+            kept_approvals=plan.kept_approvals,
         )

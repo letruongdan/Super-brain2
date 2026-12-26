@@ -15,7 +15,7 @@ from superbrain.adapters.harness_config.json_hook_groups import (
 )
 from superbrain.adapters.harness_config.json_keys import _parse_json_root, merge_json_keys, remove_json_keys
 from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block, remove_markdown_block
-from superbrain.adapters.harness_config.toml_tables import merge_toml_table, remove_toml_table
+from superbrain.adapters.harness_config.toml_tables import merge_toml_table, restore_toml_table
 from superbrain.core._json_parse import parse_json
 from superbrain.core.proposals import ManagedFormat
 from superbrain.ports.proposals import ConfigMergerPort, MergeOutput
@@ -90,6 +90,7 @@ class SharedConfigMergerAdapter(ConfigMergerPort):
         managed_format: ManagedFormat,
         slice_id: str,
         expected_slice_digest: str | None,
+        earlier_text: str | None = None,
     ) -> MergeOutput:
         if managed_format is ManagedFormat.MARKDOWN:
             return remove_markdown_block(
@@ -132,9 +133,10 @@ class SharedConfigMergerAdapter(ConfigMergerPort):
                 expected_slice_digest=expected_slice_digest,
             )
         if managed_format is ManagedFormat.TOML:
-            return remove_toml_table(
+            return restore_toml_table(
                 existing_text,
                 table_path=_dotted_path(slice_id),
+                earlier_text=earlier_text,
                 expected_slice_digest=expected_slice_digest,
             )
         raise invalid_config()

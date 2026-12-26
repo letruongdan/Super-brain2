@@ -38,6 +38,7 @@ class BootstrapPlanSpec:
     profile_path: Path
     resources: tuple[RiskResource, ...]
     targets: tuple[BootstrapTargetSpec, ...]
+    kept_approvals: tuple[str, ...] = ()
 
 
 class HarnessProfileValidatorPort(Protocol):

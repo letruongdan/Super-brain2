@@ -81,10 +81,13 @@ def create_bootstrap_proposal(
         )
         for t in plan.targets
     )
+    reason = reason if reason is not None else f"bootstrap {harness_id}"
+    if plan.kept_approvals:  # names of the brain's own tools; the owner reads this line before signing
+        reason += f"; keeps your Codex approvals: {', '.join(plan.kept_approvals)}"
     return review_apply.create_proposal(
         owner_id=owner_id,
         kind="bootstrap",
-        reason=reason if reason is not None else f"bootstrap {harness_id}",
+        reason=reason,
         resources=plan.resources,
         targets=writes,
     )
