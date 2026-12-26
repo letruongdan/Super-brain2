@@ -111,7 +111,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 | | Codex | Claude Code (Đan chọn 2026-12-26) |
 |---|---|---|
 | File | `.codex/hooks.json` trong checkout | `.claude/settings.local.json` trong checkout, file bootstrap đang quản lý |
-| Thêm | nhóm `PostModelRequest`, `matcher: "*"` như các nhóm khác; có hay không có matcher hook đều chạy [P] (`adapters/harness_config/bootstrap_templates.py:302-310`) | nhóm `Stop`, cùng lệnh hook đang có; có `matcher` hay không thì phải thử |
+| Thêm | nhóm `PostModelRequest`, `matcher: "*"` như các nhóm khác; có hay không có matcher hook đều chạy [P] (`adapters/harness_config/bootstrap_templates.py:302-310`) | nhóm `Stop`, cùng lệnh hook đang có; có `matcher: "*"` hay không hook đều chạy (mục 10) |
 | Ai làm | bootstrap tạo proposal; Đan duyệt, rồi tin cậy hook trong `/hooks` | bootstrap tạo proposal; Đan duyệt |
 
 - Hoàn tác bằng `brain rollback` proposal đó. Checkout đã nối cần một proposal mới. Trước khi Đan tin cậy lại, Codex bỏ qua hook đã đổi [T2].
@@ -151,7 +151,8 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 - Codex, **đã đo nhưng chưa chắc**: script thử chạy riêng mất 90 đến 130 ms. Có vẻ Codex không chờ hook xong hẳn mới chạy công cụ kế tiếp. Hook thật của brain chưa đo.
 - Codex, **chưa kiểm**: phiên tương tác; yêu cầu lỗi hoặc thử lại; nén hội thoại; `token_usage` là null; cache ghi khác 0.
 - Claude Code, **đã đếm** trên [R]: cả 30.651 dòng `assistant` có `timestamp`; dòng chép sang phiên nhánh giữ giờ cũ, nên `--since` đúng; không yêu cầu nào nằm ở cả file chính và file agent; phần 5 phút cộng 1 giờ luôn bằng tổng cache ghi.
-- Claude Code, **chưa kiểm, phải kiểm trước khi gộp PR 2**: lượt bị ngắt trong phiên tương tác; `Stop` có `matcher`; thời gian thật của hook khi máy bận và có nhiều agent; bản Claude Code khác 2.1.358, và macOS, Linux.
+- Claude Code, **đã chạy thật** ngày 2026-12-26 trên Windows, 15 phiên `claude -p`, bản 2.1.358, với hook, hàng chờ, shim, daemon và dòng lệnh của mã này: báo cáo bằng số đếm riêng từ transcript (34 yêu cầu, bốn tổng), gồm agent con, agent nền, mở lại, tách nhánh, và phiên bị giết rồi mở lại. `Stop` chạy cả khi có và không có `matcher`. Hook mất 0,43 tới 0,67 giây khi máy rảnh; khi CPU bão hòa thì 1,5 tới 2 giây và có lúc chạm trần, ngay cả với file rất nhỏ.
+- Claude Code, **chưa kiểm**: lượt bị ngắt trong phiên tương tác; ứng dụng desktop; bản khác 2.1.358; macOS, Linux.
 - Cả hai: mất thông báo khi chạy song song (F152). PR 1 thêm một hook cho mỗi yêu cầu Codex, PR 2 một hook cho mỗi `Stop`, nên phải đo lại.
 
 ## 11. Tự kiểm theo review-lens
