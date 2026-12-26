@@ -167,3 +167,5 @@ Ngày 2026-12-26 Đan chọn "Sửa thêm một lượt" cho bốn điểm R1 đ
 | S2 | Thấp, phần còn hở của R4 | Thư mục `subagents` bị thay bằng một **file** cùng tên đúng giữa hai lần xem | Claude Code không làm vậy |
 
 **Test trên bản gộp cả F171:** Python 3.14, mọi thư mục: 7.645 bài đạt, 63 bỏ qua, 0 đỏ. Python 3.11: 446 bài của mười file liên quan đạt. ruff, mypy và lint-imports sạch.
+
+Chủ dự án chấp nhận S1 và S2 ngày 2026-12-26; ghi ở F176.
