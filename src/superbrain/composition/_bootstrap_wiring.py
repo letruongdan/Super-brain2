@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from superbrain.adapters.os.daemon_config import (
 from superbrain.adapters.os.workspaces import physical_checkout, verify_launch_checkout
 from superbrain.application._approvals_types import BootstrapProposalHandler
 from superbrain.application.bootstrap import create_bootstrap_proposal
+from superbrain.application.bootstrap_status import assess_bootstraps
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.composition._tls_identity import resolve_expected_identity, verify_profile_tls_identity
 from superbrain.core.client_profile import ClientProfile
@@ -25,7 +28,43 @@ from superbrain.ports.approval import ApprovalPolicyPort
 from superbrain.ports.bootstrap import HarnessProfileValidatorPort
 from superbrain.ports.os import OsAdapters
 
-__all__ = ["PolicyHarnessProfileValidator", "check_endpoint_path", "make_default_bootstrap_handler"]
+__all__ = [
+    "PolicyHarnessProfileValidator", "check_endpoint_path", "log_outdated_bootstraps", "make_default_bootstrap_handler",
+]
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def log_outdated_bootstraps(review_apply: ReviewApplyService | None) -> None:
+    """Tell the owner once, as ``serve`` starts, that a harness still runs with settings of an older version.
+
+    A notice never keeps the daemon from starting, whether the comparison fails or the log does.
+    """
+    if review_apply is None:
+        return
+    with contextlib.suppress(Exception):
+        try:
+            outdated = _count_outdated(review_apply)
+        except Exception as err:  # noqa: BLE001 - told below, whatever it was
+            code = err.code.value if isinstance(err, BrainError) else "internal"
+            _LOGGER.warning("harness settings could not be compared with this version (code=%s)", code)
+            return
+        if outdated:
+            _LOGGER.warning(
+                "harness settings are of an older version (count=%d): run `brain bootstrap --outdated --profile "
+                "<operator profile>`", outdated,
+            )
+
+
+def _count_outdated(review_apply: ReviewApplyService) -> int:
+    proposals, planner = review_apply.list_proposals_by_apply(), AdapterBootstrapPlanner()
+    return sum(
+        i.state == "outdated"
+        for owner_id in {p.owner_id for p in proposals}
+        for i in assess_bootstraps(
+            proposals, owner_id=owner_id, read_payload=review_apply.read_payload, planner=planner
+        )
+    )
 
 
 def check_endpoint_path(profile: ClientProfile, os_: OsAdapters) -> None:

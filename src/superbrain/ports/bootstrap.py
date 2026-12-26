@@ -67,3 +67,8 @@ class BootstrapPlannerPort(Protocol):
         profile_path: Path,
         expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
     ) -> BootstrapPlanSpec: ...
+
+    def plan_fresh(self, *, harness_id: str, checkout_root: Path, profile_path: Path) -> BootstrapPlanSpec:
+        """The plan for a checkout with none of the files; touches no disk. The digests of the managed parts are those
+        of ``plan_bootstrap``, whatever else the files hold."""
+        ...

@@ -251,8 +251,15 @@ class ReviewApplyService:
     def list_proposals(self) -> tuple[ChangeProposal, ...]:
         return self._proposals.list_proposals()
 
+    def list_proposals_by_apply(self) -> tuple[ChangeProposal, ...]:
+        return self._proposals.list_proposals_by_apply()
+
     def get_proposal(self, proposal_id: str) -> ChangeProposal:
         return self._proposals.get_proposal(proposal_id)
+
+    def read_payload(self, digest: str) -> bytes:
+        """The exact bytes a proposal would write, as the owner signed them."""
+        return self._proposals.read_payload_bytes(digest)
 
     def get_journal(self, journal_id: str) -> ApplyJournal:
         return self._proposals.get_journal(journal_id)

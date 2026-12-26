@@ -1108,6 +1108,8 @@ Skill chỉ được phân phối qua MCP (Q25).
 
 Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (mục 11.3).
 
+**Trạng thái (SP6 bước 5, 2026-12-26):** chủ dự án chọn chỉ làm một nguồn, là cấu hình harness do bản brain cũ ghi. Brain tự phát hiện và báo; `brain bootstrap --outdated` soạn `ChangeProposal` cho từng repo và công cụ, chủ ký như mọi bootstrap. Chưa làm: lời sửa lặp lại → rule, vì hook không thu được lời người dùng; bài học có ích → rule, vì chưa có bài nào đủ số liệu và nó đụng phần hoàn tác còn giới hạn (F177, F186). Sửa skill và tạo skill đi theo mục 8.9, không qua kênh này. Thiết kế: `docs/superpowers/specs/2026-12-26-sp6-step5-auto-proposals-design.md`.
+
 ### 11.2 Review và apply
 
 - **Lệnh CLI:**

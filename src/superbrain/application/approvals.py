@@ -41,6 +41,7 @@ from superbrain.application._approvals_types import (
 from superbrain.application._approvals_types import (
     _b64 as _b64,
 )
+from superbrain.application.bootstrap_status import BOOTSTRAP_STATUS_PATH, bootstrap_status
 from superbrain.application.cost_report import COST_PATH
 from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.review_apply import ReviewApplyService
@@ -61,6 +62,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import Principal
 from superbrain.ports.approval import ApprovalPolicyPort, SshApprovalVerifierPort, WebAuthnApprovalVerifierPort
+from superbrain.ports.bootstrap import BootstrapPlannerPort
 
 _R = TypeVar("_R")
 
@@ -117,6 +119,7 @@ class OperatorService:
         review_apply: ReviewApplyService | None = None,
         restore_handler: RestoreHandler | None = None,
         bootstrap_handler: BootstrapProposalHandler | None = None,
+        bootstrap_planner: BootstrapPlannerPort | None = None,
         live_layer2_check: Callable[[], None] | None = None,
         doctor_handler: DoctorOperatorHandler | None = None,
         skill_activation: SkillActivationOperatorPort | None = None,
@@ -131,6 +134,7 @@ class OperatorService:
         self._review_apply = review_apply
         self._restore_handler = restore_handler
         self._bootstrap_handler = bootstrap_handler
+        self._bootstrap_planner = bootstrap_planner
         self._live_layer2_check = live_layer2_check
         self._doctor_handler = doctor_handler
         self._skill_activation = skill_activation
@@ -279,6 +283,9 @@ class OperatorService:
             return prepare_bootstrap_call(
                 principal, body, self._review_apply, self._bootstrap_handler, policy=self._policy
             )
+        if path == BOOTSTRAP_STATUS_PATH:
+            status = bootstrap_status(principal, body, self._review_apply, self._bootstrap_planner)
+            return PreparedOperatorCall(immediate=status)
         if path in _approvals_lessons.LESSON_PATHS:
             return _approvals_lessons._prepare_lesson(self, path, principal, token, body)
         if path in _approvals_catalog.CATALOG_PATHS:

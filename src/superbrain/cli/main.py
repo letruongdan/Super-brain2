@@ -44,6 +44,11 @@ def _is_valid_abs_path(raw: str) -> bool:
 
 
 def _parse_bootstrap_args(args: list[str]) -> tuple[str, list[str]] | None:
+    if "--outdated" in args:
+        rest = [a for a in args[1:] if a not in ("--outdated", "--json")]
+        if args.count("--outdated") > 1 or args.count("--json") > 1 or len(rest) != 2 or rest[0] != "--profile":
+            return None
+        return ("superbrain.composition.bootstrap_entry", args) if _is_valid_abs_path(rest[1]) else None
     harness: str | None = None
     checkout: str | None = None
     profile: str | None = None
