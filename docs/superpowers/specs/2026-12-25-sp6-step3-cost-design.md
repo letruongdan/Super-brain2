@@ -1,6 +1,6 @@
 # SP6 bước 3: chi phí và token mỗi phiên
 
-Ngày 2026-12-25, sửa phần Claude Code ngày 2026-12-26. Trạng thái: **Codex và `brain report cost` (PR 1) đã có mã và đã gộp. Phần Claude Code (PR 2) CHƯA DUYỆT, chưa có mã.** Ngày 2026-12-25 Đan chọn OpenTelemetry cho phần này; sau khi đo, bản này đề nghị đọc transcript, và Đan chưa chọn đường đó. Đọc mã của PR 1 ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
+Ngày 2026-12-25, sửa phần Claude Code ngày 2026-12-26. Trạng thái: **Codex và `brain report cost` (PR 1) đã có mã và đã gộp. Phần Claude Code (PR 2): hook `Stop` đã có mã, phần đọc của báo cáo (mục 6) chưa.** Ngày 2026-12-25 Đan chọn OpenTelemetry cho phần này; sau khi đo, Đan chọn đường transcript ngày 2026-12-26; ngoại lệ chỉ có hiệu lực trong một checkout sau khi Đan duyệt proposal bootstrap của checkout đó. Đọc mã của PR 1 ở commit `ce0371fc`; đường dẫn mã tính từ `src/superbrain/`. "Đặc tả" là `2026-10-30-super-brain2-system-design.md`.
 
 **Tóm tắt.** Codex gửi số token qua một sự kiện hook mới. Với Claude Code, hook `Stop` đọc số token của hai lượt cuối trong transcript của phiên và ghi **một** bản ghi. Cả hai vào bảng `capture_events` đang có, nên không đổi schema. `brain report cost` đọc ra.
 
@@ -106,7 +106,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 - **PR 2 sửa ở đây:** `read_requests` lấy cả `claude-code` và tách danh sách. Bản ghi làm quá 1.000 yêu cầu thì để lại cho phần sau, và vị trí chỉ qua các bản ghi đã dùng hết. Đọc từng dòng thay cho 500 dòng một lần, vì một bản ghi có thể nặng 161 KB. `--since` lọc theo giờ từng yêu cầu. `ModelRequest` thêm tên công cụ; nhóm, xếp hạng, input mới và "chưa đối soát" tính theo công cụ, và xếp hạng Claude Code gồm cả cache. TTL được lưu, chưa hiện. Mỗi yêu cầu Claude Code thường nằm ở hai bản ghi, nên dòng lệnh bỏ trùng **trong lúc đọc** và đếm trần 20.000 trên yêu cầu khác nhau; nó cũng dừng sau 100 phần, kể cả phần trống (con số này là lựa chọn, chưa đo). Báo cáo nói dừng vì trần nào, và nói bản ghi lặp là bình thường.
 
 ## 7. Cấu hình, duyệt và hoàn tác
-| | Codex | Claude Code (chưa duyệt) |
+| | Codex | Claude Code (Đan chọn 2026-12-26) |
 |---|---|---|
 | File | `.codex/hooks.json` trong checkout | `.claude/settings.local.json` trong checkout, file bootstrap đang quản lý |
 | Thêm | nhóm `PostModelRequest`, `matcher: "*"` như các nhóm khác; có hay không có matcher hook đều chạy [P] (`adapters/harness_config/bootstrap_templates.py:302-310`) | nhóm `Stop`, cùng lệnh hook đang có; có `matcher` hay không thì phải thử |
@@ -116,7 +116,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 - Hook `Stop` không in gì và luôn thoát 0. Mỗi `Stop` chờ thêm khoảng nửa giây khi máy rảnh (suy ra từ hook đang có); hook tự dừng ở 2 giây. Hook `Stop` của người dùng được giữ nguyên.
 
 ## 8. Câu đã đổi trong đặc tả 12.4
-Đặc tả cấm thêm hook và quyền ghi cấu hình, trừ đúng hai ngoại lệ. Ngoại lệ (1), `PostModelRequest` của Codex, không đổi. Ngoại lệ (2) đổi từ sáu khóa OpenTelemetry sang hook `Stop` của Claude Code trong cấu hình của chính checkout, chỉ đọc số đo từ transcript của phiên đó, và ghi rõ **chưa duyệt**.
+Đặc tả cấm thêm hook và quyền ghi cấu hình, trừ đúng hai ngoại lệ. Ngoại lệ (1), `PostModelRequest` của Codex, không đổi. Ngoại lệ (2) đổi từ sáu khóa OpenTelemetry sang hook `Stop` của Claude Code trong cấu hình của chính checkout, chỉ đọc số đo từ transcript của phiên đó, và ghi rõ: Đan chọn đường transcript ngày 2026-12-26; ngoại lệ chỉ có hiệu lực trong một checkout sau khi Đan duyệt proposal bootstrap của checkout đó.
 
 Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.2.
 
@@ -124,12 +124,12 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 | Phương án | Được | Giá |
 |---|---|---|
 | **A. Chỉ Codex** (đang có) | Token Codex. | Claude Code là chưa có dữ liệu. |
-| **B. A cộng đọc transcript** (đề nghị, **chưa duyệt**) | Cả hai công cụ, có TTL. Không cổng, không ghi ngoài checkout, thường bù được một `Stop` bị mất. | Định dạng nội bộ; không có tiền và token nén; mỗi lượt thêm một hook. |
+| **B. A cộng đọc transcript** (**Đan chọn ngày 2026-12-26**) | Cả hai công cụ, có TTL. Không cổng, không ghi ngoài checkout, thường bù được một `Stop` bị mất. | Định dạng nội bộ; không có tiền và token nén; mỗi lượt thêm một hook. |
 | **C. B cộng bảng riêng** | Database tự chặn trùng, truy vấn dễ hơn. | Đổi schema, phải migrate khi tắt daemon và sửa ít nhất chục bài kiểm [K]. |
 | **D. Mod `turn.step` của Claude Code** | Không phụ thuộc định dạng transcript. | Không có mã yêu cầu, TTL hay tiền [K]; phải cài và giữ một plugin. Chưa thử. |
 | **E. OpenTelemetry** (Đan chọn trước khi đo) | Định dạng có tài liệu, có `cost_usd`; khớp từng số ở phiên chạy trọn [P2]. | [P2]: mọi sự kiện mang email, mã tổ chức, mã người dùng dù đã tắt; khóa trong file của dự án không có tác dụng, nên phải ghi `~/.claude/settings.json`; bộ nhận tắt 16 giây hay phiên bị giết thì mất số. Cần một cổng HTTP. |
 
-**Đề nghị B.** Không muốn dựa vào định dạng nội bộ thì dừng ở A và bỏ ngoại lệ (2). Chỉ E có tiền của từng yêu cầu. Chuyển sang C chỉ khi đọc chậm.
+**Đã chọn B.** Checkout nào không muốn dựa vào định dạng nội bộ thì không duyệt proposal có `Stop`, và ở lại A. Chỉ E có tiền của từng yêu cầu. Chuyển sang C chỉ khi đọc chậm.
 
 **Bỏ lại:** bảng giá cho Codex và so lệch giá; chi phí trên mỗi việc thành công; token theo skill; thời gian từng yêu cầu; cảnh báo ngân sách; mọi can thiệp vào phiên. 12.4 vẫn đòi hai mục đầu, nên bước này **chưa đóng hết** 12.4.
 
@@ -167,12 +167,11 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 | 10 Bằng chứng | Fixed here: mục 10 tách bài tự động, điều đã kiểm và chưa kiểm. |
 | 11 Tài liệu tự khớp | Fixed here: đặc tả đã sửa cùng bản này (mục 8). |
 
-**Số vòng.** Khu vực `cost capture`: vòng 4 (tổng 4). Vòng 1 và 2 là mã của PR 1. Vòng 3 và 4 là bản thiết kế này: Codex REJECT cả hai lần, đã sửa chữ theo các điểm đúng, chưa duyệt lại. Mốc dừng là vòng 5.
+**Số vòng.** Khu vực `cost capture`: vòng 4 (tổng 4). Vòng 1 và 2 là mã của PR 1. Vòng 3 và 4 là bản thiết kế này: Codex REJECT cả hai lần, đã sửa chữ theo các điểm đúng; Codex chưa rà lại. Mốc dừng là vòng 5.
 
 ## Việc chỉ Đan quyết định được
-Đều trước PR 2:
-1. Có cho hook `Stop` đọc transcript của phiên (phương án B) thay cho OpenTelemetry không? Một bản Claude Code mới có thể làm số thành `unknown`.
-2. Có chấp nhận thiếu token nén hội thoại và lượt cuối bị mất, và không có tiền không?
+1. **Đã trả lời.** Đan chọn đường transcript ngày 2026-12-26; ngoại lệ chỉ có hiệu lực trong một checkout sau khi Đan duyệt proposal bootstrap của checkout đó. Một bản Claude Code mới có thể làm số thành `unknown`.
+2. **Chưa chấp nhận, cần trả lời lúc gộp PR 2:** thiếu token nén hội thoại, và lượt cuối của phiên có thể bị mất.
 3. Có cho chạy thử thêm với Claude Code thật, có tốn token, để kiểm các điều chưa biết ở mục 10 không?
-4. Tiền của cả hai công cụ để `unknown`, hay làm bảng giá ở một bước sau?
+4. **Đã trả lời ở thẻ việc:** không có tiền; để `unknown`.
 5. Khi tắt `automatic_capture`: để như hiện nay (hàng chờ giữ lại, bật lên thì nhận), hay bỏ phần ghi trong lúc tắt? Việc này áp dụng cho mọi hook, nên là một PR riêng.
