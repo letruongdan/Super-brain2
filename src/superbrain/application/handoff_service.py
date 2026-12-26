@@ -53,7 +53,8 @@ from superbrain.ports.lesson_store import LessonStorePort
 _DEFAULT_BUDGET_TOKENS = 4000
 _AFTER_DISCOVER = (
     "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with "
-    "description and idempotency_key in place of mode: that call returns them."
+    "description and idempotency_key in place of mode: that call returns them. "
+    "To read a handoff listed here, call get_artifact with the task_id beside it."
 )
 _UNAVAILABLE_SECTION_CODES: tuple[str, ...] = (
     "skills_unavailable",
@@ -82,6 +83,7 @@ def _discover_entries_to_dicts(entries: Sequence[DiscoverEntry]) -> list[dict[st
                 {
                     "kind": "handoff",
                     "id": entry.artifact_id,
+                    "task_id": entry.task_id,
                     "revision_epoch": entry.revision_epoch,
                     "revision": entry.revision,
                     "digest": entry.digest,

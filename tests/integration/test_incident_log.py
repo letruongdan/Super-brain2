@@ -264,9 +264,10 @@ def test_the_log_rotates_itself_expires_old_files_and_yields_to_doctor(logs_dir:
             with logged_suppress("filler"):
                 _handler_with_a_new_bug()
         deadline = time.monotonic() + WAIT_S
-        while not (logs_dir / "brain.log.1").exists() and time.monotonic() < deadline:
+        # one look decides: the next rotation takes the file away for a moment
+        while not (rotated_once := (logs_dir / "brain.log.1").exists()) and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert (logs_dir / "brain.log.1").exists()
+        assert rotated_once
     with _bound(logs_dir) as sink:  # a file far from its own limit, so that only doctor rotates it
         with logged_suppress("before_doctor"):
             _handler_with_a_new_bug()
