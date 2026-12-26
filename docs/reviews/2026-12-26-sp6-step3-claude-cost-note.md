@@ -120,9 +120,9 @@ Bảng 11 lens ở trên áp dụng cho cả bốn điểm và cho mã mới.
 
 **Hệ quả cần biết.** Một dòng hỏng trong phần file đã đọc làm mọi `Stop` sau đó của phiên là chưa đủ, cho tới khi dòng đó ra khỏi 8 MiB cuối. Số vẫn đúng; chỉ có báo cáo nói là có thể thiếu.
 
-## Review của lần làm lại (Codex, ở `25b497bc`): REJECT, chưa sửa
+## Review của lần làm lại (Codex, ở `25b497bc`): REJECT, đã sửa ở mục sau
 
-`cost capture`: vòng 6 (tổng khu vực: 6). Không vá; chờ Đan quyết. Tôi tái hiện được ba điểm đầu bằng file tự tạo và đọc mã xác nhận điểm bốn. 8.631 yêu cầu trong các phiên thật của dự án không có trường hợp nào của điểm 1 và 2.
+`cost capture`: vòng 6 (tổng khu vực: 6). Tôi tái hiện được ba điểm đầu bằng file tự tạo và đọc mã xác nhận điểm bốn. 8.631 yêu cầu trong các phiên thật của dự án không có trường hợp nào của điểm 1 và 2.
 
 | # | Mức | Bất biến bị vi phạm | Khi nào |
 |---|---|---|---|
@@ -137,3 +137,22 @@ Bảng 11 lens ở trên áp dụng cho cả bốn điểm và cho mã mới.
 - Python 3.14, mọi thư mục test: 7.605 bài đạt, 63 bài bỏ qua, 1 bài đỏ vì một phần trả lời chạm mốc 200 ms thật khi máy bận; bài đó nay dùng mốc rộng. Python 3.11: 407 bài của mười file liên quan đạt.
 
 Codex xác nhận 96 phép kiểm phần gộp và phiên bình thường (agent, nén, dòng lạ, dòng chép) đều đúng, và không thấy nội dung hội thoại nào đi ra.
+
+## Sửa một lượt sau vòng 6
+
+Ngày 2026-12-26 Đan chọn "Sửa thêm một lượt" cho bốn điểm R1 đến R4. Một luật bao cả bốn, không thêm trạng thái, cờ hay vị trí lưu:
+
+> Thứ gì đã đọc hay đã thấy thì đều tính, và trần chỉ làm một lần đọc thành chưa đủ khi nó để lại thứ chưa đọc hay chưa ghi.
+
+| Điểm | Bất biến | Các chỗ cùng loại đã xem |
+|---|---|---|
+| R1 | Mọi dòng đã đọc của một yêu cầu đều tham gia phép so, dù ở lượt nào | Dòng cũ trước hoặc sau khác dòng mới; file chính với file agent; hai dòng cũ khác nhau mà yêu cầu không được ghi: vẫn là chưa đủ. Báo cáo: `UniqueRequests` so mọi bản ghi nó đọc, qua mọi phần, và nói ra khi dừng sớm |
+| R2 | Yêu cầu chỉ chứng minh cho lượt chứa nó | Một hay hai lượt sau; lượt này chỉ có dòng `<synthetic>` hay dòng chép; lượt đi tiếp sau khi nén vẫn là lượt đó. Yêu cầu của lượt sau vẫn được ghi, vì nó có thật và chỉ tính một lần |
+| R3 | "Đủ" nghĩa là đã đọc hết, không phải đọc nhanh | Hết giờ sau file cuối, sau thư mục cuối, hay khi không có agent: đủ. Hết giờ khi còn file: chưa đủ. Vừa đúng 16 MiB hay 500 yêu cầu: đủ. Mã đã làm vậy; thiết kế nay nói cùng một câu |
+| R4 | Thứ đã thấy rồi mất là chưa đủ | Thư mục `subagents`, thư mục con, file agent: cùng một luật. Chỉ thư mục `subagents` không có ngay từ lần xem đầu là không có agent; không xem được vì quyền thì là chưa đủ |
+
+**Giới hạn còn lại của R1.** Phép so chỉ có trong phần đã đọc: 8 MiB cuối của transcript, và các yêu cầu trong khoảng thời gian người dùng hỏi bằng `--since`.
+
+**Lens.** 4 và 7: sửa ở đây (mọi dòng, mọi trần). 5 và 9: sửa ở đây (hết giờ, thư mục biến mất). 6: sửa ở đây (yêu cầu thuộc lượt nào). 10: 30 bài mới, và 10 chỗ cố ý làm hỏng đều bị bắt. 11: thiết kế mục 2 đổi cùng lúc. 1, 2, 3, 8: không đổi; bản ghi giữ đúng dạng cũ, nên bản ghi đã lưu vẫn đọc được.
+
+**Đo lại trên 218 phiên thật, chỉ đếm số.** Số khớp ở cả 218. Lượt cuối: 199 đủ, 18 không có yêu cầu, 1 quá trần, như trước. Đọc lại ở lượt giữa phiên thì có hai lượt không có yêu cầu nào mà mã cũ báo là đủ (R2); nay được báo đúng. Không dòng nào trong 152.808 dòng bị coi là không hiểu. `claude_usage.py` 228 dòng thành 241.

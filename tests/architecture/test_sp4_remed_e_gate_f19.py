@@ -543,7 +543,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_codex_kept_approvals.py": (40000, 53, 0, 0),
     "tests/integration/test_capture_drain.py": (8000, 18, 0, 0),
     "tests/integration/test_claude_cost_report.py": (35000, 68, 0, 0),
-    "tests/integration/test_claude_usage_capture.py": (33000, 123, 0, 0),
+    "tests/integration/test_claude_usage_capture.py": (33000, 153, 0, 0),
     "tests/integration/test_cost_report.py": (15000, 32, 0, 0),
     "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),

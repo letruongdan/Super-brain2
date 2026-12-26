@@ -303,6 +303,22 @@ def test_an_agent_folder_that_was_seen_and_cannot_be_listed_is_said(
     host.names(*({"m", "top", "deep"} - set(lost)), incomplete=word)
 
 
+def test_an_agent_folder_that_cannot_be_looked_at_is_not_taken_for_missing(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    host.agent("agent-1.jsonl", _asked("a"))
+    real = os.lstat
+
+    def lstat(path: Any, **more: Any) -> os.stat_result:
+        if Path(path).name == "subagents":
+            raise PermissionError
+        return real(path, **more)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    host.names("m", incomplete="not_proven")
+
+
 @pytest.mark.parametrize("time_of_line", [None, "soon"])
 def test_a_turn_without_a_start_time_reads_every_agent_and_is_incomplete(host: Host, time_of_line: object) -> None:
     host.agent("agent-1.jsonl", _asked("old", 1), changed=1)
