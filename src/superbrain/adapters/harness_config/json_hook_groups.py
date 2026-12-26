@@ -208,8 +208,15 @@ def merge_json_slices(
     return MergeOutput(updated_text=json.dumps(doc, indent=2) + "\n", slice_digest=new_digest, changed=True)
 
 
-def remove_json_slices(existing_text: str, *, parts: Sequence[str], expected_slice_digest: str | None) -> MergeOutput:
-    """Remove a combined managed slice (key paths and/or ``hooks#super-brain``), keeping every user entry."""
+def restore_json_slices(
+    existing_text: str, *, parts: Sequence[str], earlier_text: str | None, expected_slice_digest: str | None
+) -> MergeOutput:
+    """Put each part of a combined managed slice (key paths and/or ``hooks#super-brain``) back to what it is in
+    ``earlier_text``, or remove it when it is not there, keeping every user entry."""
+    earlier = _parse_json_root(earlier_text)
+    hooks = earlier.get("hooks")
+    if HOOK_GROUPS_SLICE in parts and isinstance(hooks, Mapping) and any(map(_is_legacy_object, hooks.values())):
+        raise revision_conflict("the earlier hooks have a form that is no longer written")
     doc = _parse_json_root(existing_text)
     current: dict[str, JsonValue] = {}
     for part in parts:
@@ -220,8 +227,12 @@ def remove_json_slices(existing_text: str, *, parts: Sequence[str], expected_sli
     if expected_slice_digest is not None and digest_json_value(current) != expected_slice_digest:
         raise revision_conflict("JSON managed slice modified out-of-band")
     for part in parts:
+        held, value = _current_part(earlier, part)
         if part == HOOK_GROUPS_SLICE:
-            _set_hook_groups(doc, {})
+            _set_hook_groups(doc, cast(Mapping[str, Any], value))
+            continue
+        if held:
+            _set_key_path(doc, part, value)
             continue
         key_path = part.split(".")
         trail: list[tuple[dict[str, Any], str]] = []

@@ -306,9 +306,9 @@ class StoreProposalAdapter(ProposalStorePort):
             "SELECT m.target_key_digest, m.manifest_digest, p.status "
             "FROM p_proposals_manifests m "
             "JOIN p_proposals_proposals p ON m.proposal_id = p.proposal_id "
-            "WHERE p.owner_id = ? "
+            "WHERE p.owner_id = ? AND p.status <> ? "
             "ORDER BY m.sequence DESC",
-            (owner_id,),
+            (owner_id, ProposalStatus.ROLLED_BACK.value),
         )
         seen_keys: set[str] = set()
         out: list[tuple[ManagedSliceManifest, ProposalStatus]] = []

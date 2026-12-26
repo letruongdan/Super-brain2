@@ -207,7 +207,7 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | Lỗi | Thường là do |
 |---|---|
 | `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
-| `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một bản cập nhật đã được hoàn tác (F172) |
+| `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |

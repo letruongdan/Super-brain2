@@ -6,7 +6,7 @@ from superbrain.adapters.harness_config._common import check_clean_text, invalid
 from superbrain.core.canonical import digest_bytes
 from superbrain.ports.proposals import MergeOutput
 
-__all__ = ["merge_markdown_block", "remove_markdown_block"]
+__all__ = ["merge_markdown_block", "remove_markdown_block", "restore_markdown_block"]
 
 
 def _markers(slice_id: str) -> tuple[str, str]:
@@ -125,3 +125,18 @@ def remove_markdown_block(
     else:
         updated = after_clean
     return MergeOutput(updated_text=updated, slice_digest=_slice_digest(current_block), changed=True)
+
+
+def restore_markdown_block(
+    existing_text: str, *, slice_id: str, earlier_text: str | None, expected_slice_digest: str | None
+) -> MergeOutput:
+    """Put back the block that ``earlier_text`` holds, or remove the block when there is none."""
+    begin, end = _markers(slice_id)
+    earlier = check_clean_text(earlier_text)
+    span = _locate_block(earlier, begin, end)
+    if span is None:
+        return remove_markdown_block(existing_text, slice_id=slice_id, expected_slice_digest=expected_slice_digest)
+    return merge_markdown_block(
+        existing_text, slice_id=slice_id, expected_slice_digest=expected_slice_digest,
+        block_body=earlier[span[0] + len(begin) : span[1] - len(end)],
+    )

@@ -21,7 +21,6 @@ from superbrain.application._review_apply_ops import (
     with_journal_entry,
 )
 from superbrain.application._review_apply_rollback import (
-    plan_rollback_targets_impl,
     run_applied_rollback_entries,
     stage_applied_rollback_journal,
 )
@@ -29,6 +28,7 @@ from superbrain.application._review_apply_rollback_int import (
     execute_interrupted_rollback,
     verify_settled_interrupted_hold,
 )
+from superbrain.application._review_apply_rollback_plan import plan_rollback_targets_impl
 from superbrain.core._kernel_approval import (
     ApprovalAction,
     ApprovalMessage,
