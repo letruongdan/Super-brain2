@@ -26,7 +26,7 @@ class KnownSkill:
 
 @dataclass(frozen=True)
 class KnownLesson:
-    """``lesson`` is ``None`` when the text cannot be read; ``erased`` says that it was erased or quarantined."""
+    """``lesson`` is ``None`` when the text cannot be read, whatever the reason."""
 
     ref: LessonRef
     owner_id: str
@@ -34,7 +34,6 @@ class KnownLesson:
     lesson: Lesson | None
     text_key: str
     body_digest: str
-    erased: bool
 
     @property
     def title(self) -> str | None:
@@ -49,8 +48,8 @@ class LessonFate(StrEnum):
 
 @dataclass(frozen=True)
 class LessonDisposition:
-    """What the signed answer says about one lesson. ``BLOCKED`` keeps a quarantine or erasure that is still known,
-    and ``CONFIRMED`` needs a text the owner could read."""
+    """What the signed answer says about one lesson. ``BLOCKED`` is a quarantine, and ``CONFIRMED`` needs a text
+    the owner could read."""
 
     lesson: KnownLesson
     fate: LessonFate

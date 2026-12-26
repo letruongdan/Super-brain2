@@ -98,7 +98,7 @@ def compute_skill_reconcile_manifest_digest(
         "reapplied_quarantined_digests": digs,
         "confirmed_active_refs": _sort_refs(confirmed_active_refs),
         "lessons": [
-            [r.lesson_id, r.revision_epoch, r.revision, r.digest, answer.fate.value]
+            [r.lesson_id, r.revision_epoch, r.revision, r.digest, answer.lesson.text_key, answer.fate.value]
             for answer in sorted(lessons, key=lambda item: item.lesson.ref.lesson_id) for r in (answer.lesson.ref,)
         ],
         "shown_digest": shown_digest,

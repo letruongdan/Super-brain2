@@ -199,7 +199,7 @@
     "tests/integration/test_lesson_store.py": "sha256:8879e9ee7f5e49e0886fc9000082fd446dc8c8f1ce1ebd8f7d2294772d218246",
     "tests/integration/test_model_request_capture.py": "sha256:3fbaa684564845455079e7299ab4b6e5d819e06148fbeecf7d752d353a545046",
     "tests/integration/test_outdated_settings.py": "sha256:3efba0281eced0878314200f31764f175a8052dc3ac522140036672e9bb306a0",
-    "tests/integration/test_recover.py": "sha256:9ed7751d28684e5e3df26df963b5572ce4d8805db2bae69bc271089603152909",
+    "tests/integration/test_recover.py": "sha256:16e99d55322c54c427a6cad53b4608b850314ade0338ff084d25c766c03e7de0",
     "tests/integration/test_restore_and_migration_i3.py": "sha256:d0d6273137a9b383289ab821b2ad9c14507422740f7626f8404d77fbe9fc516f",
     "tests/integration/test_review_apply_cli_and_operator.py": "sha256:56ade715f3a51fc3689537f452dc2e3c40f29cf38f82b38d14e39d77817a7258",
     "tests/integration/test_rollback_edges.py": "sha256:ac4d88cb621ff7931c584076b716290015e269147b2e1ab7e3f0f6c209fb7bd9",

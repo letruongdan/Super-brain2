@@ -21,13 +21,15 @@ from superbrain.ports.recovery import KnownLesson, KnownSkill
 from superbrain.storage._policy_skills_schema import check_dr_lock_rows, query_dr_locks
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.errors import sqlite_error
+from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
-from superbrain.storage.schema import read_schema_info
+from superbrain.storage.schema import ensure_readable, read_schema_info
 from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.store import Store
 
+_FIRST_POLICY_WITH_LOCKS = 9
 _SKILLS = (
     "SELECT skill_id, revision_epoch, revision, digest, owner_id, title, status, l1_ref, resources_json"
     " FROM skill_revisions ORDER BY title, skill_id, revision_epoch, revision"
@@ -64,18 +66,16 @@ class RecoveryReader:
 
     def _lesson(self, row: Sequence[Any]) -> KnownLesson:
         lesson_id, epoch, revision, digest, owner_id, state, text_key, body_digest = row
-        ref = LessonRef(lesson_id, epoch, revision, digest)
-        erased, lesson = False, None
         try:
-            lesson = self._lessons.read(ref.lesson_id, owner_id=str(owner_id))
-        except BrainError:  # still listed: the owner may want to drop it, and its row says which lesson it is
+            lesson = self._lessons.read(str(lesson_id), owner_id=str(owner_id))
+        except BrainError:  # still listed: its row says which lesson it is
             log_failure("recover_lesson_not_readable")
-        else:
-            erased = lesson is None
-            if lesson is not None:
-                text_key = lesson.text_key
+            lesson = None
+        # Rows older than schema 16 may have no key. A stored one is never worked out again: it may be the one an
+        # earlier recovery had to fall back on.
+        key = text_key or (body_digest if lesson is None else lesson.text_key)
         return KnownLesson(
-            ref, str(owner_id), str(state), lesson, str(text_key or body_digest), str(body_digest), erased
+            LessonRef(lesson_id, epoch, revision, digest), str(owner_id), str(state), lesson, str(key), str(body_digest)
         )
 
     def _rows(self, sql: str) -> list[tuple[Any, ...]]:
@@ -87,20 +87,27 @@ class RecoveryReader:
 
 def read_recovery_lock(root: DataRoot, os_: OsAdapters) -> bool:
     """Whether skills and lessons are locked, for a store that no daemon has open. Changes no file."""
-    scratch = Path(tempfile.mkdtemp(prefix="sb-recovery-", dir=os_.traits.resolved_temp_dir()))
+    scratch = None
     try:
+        scratch = Path(tempfile.mkdtemp(prefix="sb-recovery-", dir=os_.traits.resolved_temp_dir()))
         for path in (root.policy_db, root.store_db):
             os_.paths.reject_links(path)
-        info = read_schema_info(root.store_db, scratch_dir=scratch)
-        if info is None:
-            raise BrainError(ErrorCode.NOT_FOUND, "no main store")
+        store = read_schema_info(root.store_db, scratch_dir=scratch)
+        policy = read_schema_info(root.policy_db, scratch_dir=scratch)
+        if store is None or policy is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "a store is missing")
+        ensure_readable(policy, KERNEL_POLICY_MIGRATIONS)
+        if policy.schema_version < _FIRST_POLICY_WITH_LOCKS:
+            return False
         with contextlib.closing(open_readonly(root.policy_db, scratch_dir=scratch)) as db:
+            db.execute("SELECT 1 FROM skill_block_reconcile_locks LIMIT 1")  # a store without it is damaged
             locks = query_dr_locks(db)
-        return check_dr_lock_rows(locks, read_restore_epoch(root, schema_version=info.schema_version, os_=os_))
-    except (sqlite3.Error, OSError) as exc:
+        return check_dr_lock_rows(locks, read_restore_epoch(root, schema_version=store.schema_version, os_=os_))
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise BrainError(ErrorCode.IO_ERROR, "cannot read the recovery lock") from exc
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 __all__ = ["RecoveryReader", "read_recovery_lock"]

@@ -20,10 +20,10 @@ Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước
 
 - `brain recover --profile P` hiện **một bản kê**: mọi phiên bản skill và mọi bài học trong kho chính, không phân biệt chủ hay trạng thái.
   Bản kê chia bốn nhóm, và chữ ký phủ đúng bốn nhóm đó. Nhóm được tính bằng đúng phép quyết định việc phục vụ (`ServingRule` cho bài học, digest cho skill):
-  - **sẽ hoạt động lại**: đọc được ngay sau khi mở khóa, gồm skill `active` và `dormant`, bài học `active` và `candidate`;
+  - **có thể được dùng lại**: ngay sau khi mở khóa, ở nơi hợp điều kiện của nó (điều kiện của bài học tùy task hỏi, nên không tính ở đây), gồm skill `active` và `dormant`, bài học `active` và `candidate`;
   - **chưa hoạt động nhưng có thể sau này**: `pending_approval`, `suspended` và tương tự, bài đã bị báo sai, và bài `candidate` cùng câu chữ với một bài bị thu hồi;
   - **vẫn bị chặn**: brain còn giữ bản ghi thu hồi hay cách ly, hoặc chính bản kê này cách ly. Nhóm này giữ nguyên lệnh chặn, không được tính là đã xác nhận.
-  - **sẽ bị bỏ khi ký**: mục được nêu ở `--drop`, mọi skill có cùng nội dung với nó, và bài học không đọc được câu chữ. Một bài như vậy không thể được xác nhận, vì câu chữ có thể trở lại sau khi ký mà chủ chưa từng thấy.
+  - **sẽ bị bỏ khi ký**: mục được nêu ở `--drop`, mọi skill có cùng nội dung với nó, và bài học không đọc được câu chữ, dù đã xóa hay bị mất. Một bài như vậy không thể được xác nhận, vì câu chữ có thể trở lại sau khi ký mà chủ chưa từng thấy.
   Mỗi dòng có tên hoặc câu chính, ID, phiên bản, trạng thái, và digest của từng file. Không có khóa thì báo không có gì phải làm.
 - `brain recover --profile P --ssh-key K [--drop ID ...] [--quarantine DIGEST ...]` ký **một lần** cho cả bản kê.
   - `--drop ID` thu hồi **mọi phiên bản** của skill đó, hoặc bài học đó. Mỗi lệnh nêu được tối đa 1.024 mục, như mọi danh sách gửi tới daemon. Danh sách trả về đi theo trang, không quá 1.024 dòng và 800.000 byte một trang.
@@ -37,7 +37,8 @@ Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước
 - Mở rộng `reconcile_skill_blocks`, không viết đường thứ hai. Bản kê được ký thêm phần bài học, mỗi mục ghim
   `(lesson_id, revision_epoch, revision, digest)`. Bản kê không có phần bài học bị từ chối.
 - Phần hiện ra và phần được ký dựng từ **cùng một hàm** đọc kho chính. Hàm đó chạy lại lúc commit, ngay trước khi lấy khóa ghi, trên cùng luồng là luồng duy nhất ghi kho chính. Dưới khóa, cửa ở kho policy đối chiếu lại tập phiên bản skill và digest của chúng, và mọi cột của bài học mà chữ ký dựa vào.
-- Cửa đó tự kiểm từng câu trả lời về bài học: `blocked` phải có cách ly hoặc xóa, `confirmed` phải đọc được và không bị thu hồi hay cách ly.
+- Cửa đó tự kiểm từng câu trả lời về bài học: `blocked` phải có cách ly, `confirmed` phải đọc được và không bị thu hồi hay cách ly. `text_key` nằm trong bản được ký, và khóa đã ghi ở kho chính thì không bao giờ được tính lại.
+- Giới hạn: với bài cũ chưa có `text_key`, cửa không tự tính lại khóa từ nội dung; nó tin hàm dựng bản kê, vốn nằm cùng tiến trình.
 - Dòng thu hồi bài học lấy đủ `owner_id` và `text_key` từ chính bản đọc dưới khóa. `text_key` rỗng (dòng cũ hơn v16) thì được tính lại từ nội dung;
   không đọc được nội dung thì bài đó không phục vụ được, và vẫn được thu hồi với khóa chữ là digest nội dung.
 - Ghi thu hồi, cách ly và gỡ khóa trong **một** transaction của policy store. Kho chính không bị ghi.

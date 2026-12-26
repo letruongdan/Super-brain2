@@ -26,7 +26,7 @@ from superbrain.core.visible_text import visible_text
 from superbrain.ports.os import OsAdapters
 
 _GROUPS = {
-    "active_again": "WILL BE USED AGAIN when you sign",
+    "active_again": "CAN BE USED AGAIN when you sign, where its conditions fit",
     "could_later": "not in use after you sign, but it could be later",
     "still_blocked": "stays out of use after you sign",
     "dropped": "WILL BE DROPPED when you sign",

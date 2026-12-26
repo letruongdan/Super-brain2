@@ -1,6 +1,6 @@
 # SP6 bước 6 phần A: `brain recover` (F108)
 
-Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 3 (tổng vùng: 3). Hai vòng đầu review thiết kế, vòng 3 review mã.
+Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 4 (tổng vùng: 4). Hai vòng đầu review thiết kế, hai vòng sau review mã. Nếu vòng 5 còn lỗi thì dừng và hỏi chủ dự án.
 
 ## F108: khóa sau khôi phục thảm họa không có lối ra, và lối ra trong mã bỏ sót bài học
 
@@ -15,7 +15,7 @@ Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`:
 | Bài học mất nội dung | Vẫn hiện; từ vòng 3 thì bị bỏ khi ký |
 | Phần còn hồ sơ thu hồi hay cách ly | Giữ nguyên lệnh chặn, nằm ở nhóm riêng, không được gọi là đã xác nhận |
 | Lệnh in danh sách rồi mới ký | Lệnh từ chối ký khi digest của thử thách khác danh sách đã in |
-| Kho chính đổi hoặc bị khôi phục sau khi in | `restore_epoch` và danh sách được đọc lại dưới khóa ghi lúc commit |
+| Kho chính đổi hoặc bị khôi phục sau khi in | Danh sách được dựng lại ngay trước khi lấy khóa ghi; dưới khóa, `restore_epoch`, tập skill và các cột của bài học được đối chiếu lại |
 | Người không phải chủ kho | Bị từ chối trước khi thấy nội dung |
 | `brain doctor`, cả khi chạy qua daemon lẫn khi có repo | Báo `storage.recovery_lock` |
 | Không có lệnh tạo bản sao lưu; `brain restore` chỉ nhận file duyệt làm tay | Chưa sửa, ghi ở F190 và F191 |
@@ -77,3 +77,23 @@ Người review là agy, vì Codex hết tín dụng; agy chỉ đọc mã, khô
 | 9 | holds: `--offline` từ chối đường dẫn là link, và dùng thư mục tạm bị xóa sau khi đọc |
 | 10 | fixed here: điểm 8; 14 lần sửa sai mã mới đều bị test bắt (một lần sót ở lượt đầu, đã thêm test) |
 | 11 | fixed here: A2, A3, runbook doctor mục 2 và 6 |
+
+## Vòng 4: review mã 27f60343
+
+Người review là Codex, chỉ đọc mã. Kết luận REJECTED với 9 điểm. Không điểm nào cho phép thứ gì hoạt động lại qua lệnh thường mà chủ chưa thấy. Vì vùng này đã ở vòng 4, cách sửa là **bớt trạng thái**, không thêm phép kiểm: bỏ hẳn cờ `erased`, và khóa chữ đã ghi thì không tính lại.
+
+| # | Bất biến | Kết quả |
+|---|---|---|
+| 1 | Mọi trạng thái mà một lần mở khóa thành công để lại phải mở khóa được lần nữa | Sửa: khóa chữ đã ghi ở kho chính luôn được dùng nguyên. Trước đó, bài cũ bị mất rồi có lại câu chữ làm lần mở khóa sau luôn bị từ chối. Test sáu trường hợp, mỗi trường hợp hai lần thảm họa |
+| 2 | Cửa ghi chỉ nhận "bị chặn" khi có dữ kiện bền | Sửa bằng cách bỏ cờ: "bị chặn" chỉ còn nghĩa là có cách ly trong kho policy; bài đã xóa hay bị mất thì bị bỏ |
+| 3 | Khóa chữ được thu hồi phải là khóa đã ký | Sửa: `text_key` nằm trong bản được ký. Còn lại: cửa không tự tính khóa của bài cũ, ghi là giới hạn ở A3 |
+| 4 | Lời hứa trong danh sách không được rộng hơn điều đã xét | Sửa lời: "có thể được dùng lại, ở nơi hợp điều kiện của nó" |
+| 5 | Chỉ kho đã đọc và hiểu được mới được nói là không có khóa | Sửa: thiếu file, file rỗng, thiếu bảng, dòng hỏng, kho mới hơn mã đều thành "không rõ". Có test cho từng trường hợp |
+| 6 | Chẩn đoán offline chỉ ghi ngoài thư mục dữ liệu | Không sửa, F196: chỉ xảy ra khi chính chủ đặt `TEMP` trong thư mục dữ liệu |
+| 7 | Báo cáo hứa điều gì thì phải có điều đó | Sửa runbook: `--fix` không có mục này, hãy chạy lại `brain doctor` |
+| 8 | "Không có" chỉ có nghĩa trong một báo cáo hợp lệ | Sửa test: đọc báo cáo JSON và kiểm một mục luôn có trước |
+| 9 | Ghi chú khớp với mã | Sửa bảng rà ở trên |
+
+**Rà các chỗ cùng bất biến.** Khóa chữ còn được tính ở `finish_revocations` và lúc ghi bài: `finish_revocations` chép đúng khóa mà kho policy đã ghi, nên hai kho luôn nói cùng một khóa. Cờ `erased` chỉ có ở phần này. Phần đọc báo cáo doctor cũ đã coi file rỗng và kho mới hơn là lỗi riêng của nó.
+
+**Bảng 11 góc nhìn cho phần vừa sửa.** 1 holds (vẫn một giao dịch). 2 fixed here (điểm 1). 3 fixed here (dòng cũ thiếu khóa, kho mới hơn mã). 4 fixed here (điểm 7). 5 holds (không thêm luồng hay khóa). 6 fixed here (điểm 2, 3). 7 fixed here (điểm 5). 8 holds (chỉ in cho chủ). 9 holds, trừ F196. 10 fixed here (điểm 8, thử phá mã). 11 fixed here (điểm 4, 7, 9).

@@ -162,7 +162,7 @@ def apply_lesson_answers(
             "SELECT 1 FROM quarantine WHERE digest = ?", (lesson.body_digest,)
         ).fetchone()
         if answer.fate is LessonFate.BLOCKED:
-            if quarantined is None and not lesson.erased:
+            if quarantined is None:
                 raise BrainError(ErrorCode.REVISION_CONFLICT, "nothing blocks a lesson that is called blocked")
         elif quarantined is not None or lesson.lesson is None or lesson.state == LessonState.REVOKED:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "a confirmed lesson is blocked or cannot be read")

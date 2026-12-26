@@ -212,17 +212,19 @@ class Recovery:
         return {item.ref for item in skills if item.ref not in revoked and blocked & set(_digests(item))}
 
     def _answer(self, item: KnownLesson, drop: frozenset[str], digests: frozenset[str]) -> LessonDisposition:
-        if item.ref.lesson_id in drop or item.state == LessonState.REVOKED or self._policy.is_lesson_revoked(
-            item.ref.lesson_id
-        ):
+        if item.ref.lesson_id in drop or self._known_revoked(item):
             return LessonDisposition(item, LessonFate.REVOKED)
-        if item.erased or item.body_digest in digests or self._policy.is_quarantined(item.body_digest):
+        if item.body_digest in digests or self._policy.is_quarantined(item.body_digest):
             return LessonDisposition(item, LessonFate.BLOCKED)
-        # A text that cannot be read now may come back later, and the owner would never have seen it.
+        # A text that was erased or lost may come back with a later restore, and the owner would never have seen it.
         return LessonDisposition(item, LessonFate.REVOKED if item.lesson is None else LessonFate.CONFIRMED)
 
+    def _known_revoked(self, item: KnownLesson) -> bool:
+        return item.state == LessonState.REVOKED or self._policy.is_lesson_revoked(item.ref.lesson_id)
+
     def _lesson_groups(self, answers: tuple[LessonDisposition, ...], drop: frozenset[str]) -> list[str]:
-        """What agents will get, by the rule that decides it (``ServingRule``) and the revocations of this answer."""
+        """What agents can get, by the rule that decides it (``ServingRule``) and the revocations of this answer. The
+        conditions of a lesson are left out: they depend on the task that asks."""
         closed = {answer.lesson.text_key for answer in answers if answer.fate is LessonFate.REVOKED}
         rules: dict[str, ServingRule] = {}
         groups: list[str] = []
@@ -236,7 +238,7 @@ class Recovery:
                     )
                 refused = rules[item.owner_id].refusal(item.lesson, written_here=True)
                 groups.append(COULD_LATER if refused else ACTIVE_AGAIN)
-            elif item.ref.lesson_id in drop or (item.lesson is None and answer.fate is LessonFate.REVOKED):
+            elif item.ref.lesson_id in drop or not (answer.fate is LessonFate.BLOCKED or self._known_revoked(item)):
                 groups.append(DROPPED)
             else:
                 groups.append(STILL_BLOCKED)

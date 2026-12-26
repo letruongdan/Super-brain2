@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -38,6 +39,7 @@ from superbrain.storage.backup import create_policy_backup, create_store_backup
 from superbrain.storage.cas import blob_path
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS
 from superbrain.storage.policy_store import PolicyStore
+from superbrain.storage.recovery import read_recovery_lock
 from superbrain.storage.restore import restore_policy
 from superbrain.storage.sqlite import db_files
 from tests.integration.test_connect_harness import _keypair, _run
@@ -274,7 +276,6 @@ def test_what_only_one_of_the_two_stores_knows_as_blocked_stays_blocked(trusted_
         desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": desk.read(lesson).body_digest})
         _reads(
             desk, skill=lambda item: replace(item, status="revoked") if item.name == "tidy-branch" else item,
-            lesson=lambda item: replace(item, erased=False),
         )
         groups = [row["group"] for row in desk.ask(LIST, {})["rows"]]
         assert sorted(groups) == ["active_again"] * 2 + ["still_blocked"] * 2
@@ -291,6 +292,20 @@ def test_a_signature_covers_the_names_and_states_that_were_shown(trusted_tmp: Pa
         _reads(desk, skill=lambda item: replace(item, status="dormant"))
         with refused(ErrorCode.REVISION_CONFLICT):
             desk.ask(UNLOCK, {"approval": approval})
+        assert desk.ask(STATUS, {}) == {"locked": True}
+
+
+def test_a_signature_covers_the_words_that_are_closed(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        with desk.rt.store.transaction() as tx:  # written before schema 16, so the store has nothing to compare with
+            tx.db.execute("UPDATE lessons SET text_key = NULL")
+        desk.disaster(desk.policy_backup())
+        body: dict[str, JsonValue] = {"drop": [lesson]}
+        approval = desk.approval(desk.ask(UNLOCK, body))
+        _reads(desk, lesson=lambda item: replace(item, text_key="sha256:" + "0" * 64))
+        with refused(ErrorCode.REVISION_CONFLICT):
+            desk.ask(UNLOCK, {**body, "approval": approval})
         assert desk.ask(STATUS, {}) == {"locked": True}
 
 
@@ -336,6 +351,62 @@ def test_a_lesson_whose_text_is_lost_is_dropped_whether_or_not_it_is_named(trust
         assert (lesson, key) in desk.rt.policy.lesson_revocation_keys()
         blob.write_bytes(raw)  # the text comes back, and nobody ever saw what it says
         assert desk.offered() == {BAD["title"]}
+
+
+@pytest.mark.parametrize("old_row", [True, False])
+@pytest.mark.parametrize("back", ["before_restart", "after_restart", "never"])
+def test_a_store_can_be_unlocked_again_after_a_lost_text_was_dropped(
+    trusted_tmp: Path, old_row: bool, back: str
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        task = desk.task("one")
+        lesson = desk.lesson_id(task, "good", lesson=GOOD)
+        desk.lesson_id(task, "other", lesson=BAD)
+        blob = blob_path(desk.rt.store.root.cas_dir, desk.read(lesson).body_digest)
+        raw = blob.read_bytes()
+        if old_row:  # written before schema 16
+            with desk.rt.store.transaction() as tx:
+                tx.db.execute("UPDATE lessons SET text_key = NULL WHERE lesson_id = ?", (lesson,))
+        blob.unlink()
+        desk.disaster(desk.policy_backup())
+        desk.sign(UNLOCK, {})
+        if back == "before_restart":
+            blob.write_bytes(raw)
+        desk.restart()
+        if back == "after_restart":
+            blob.write_bytes(raw)
+        for body in ({}, {"drop": [lesson]}):
+            desk.disaster(desk.policy_backup())
+            assert desk.ask(STATUS, {}) == {"locked": True}
+            desk.sign(UNLOCK, body)  # type: ignore[arg-type]
+            assert desk.ask(STATUS, {}) == {"locked": False}
+            assert desk.offered() == {BAD["title"]}
+
+
+@pytest.mark.parametrize("damage", ["none", "missing", "empty", "no_table", "bad_row", "newer"])
+def test_offline_only_a_store_that_was_understood_counts_as_not_locked(trusted_tmp: Path, damage: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        root, os_ = desk.rt.store.root, desk.os
+        desk.disaster(desk.policy_backup())
+        desk.sign(UNLOCK, {})
+        desk.rt.close()
+        if damage in ("missing", "empty"):
+            for file in db_files(root.policy_db):
+                file.unlink(missing_ok=True)
+            if damage == "empty":
+                root.policy_db.touch()
+        elif damage != "none":
+            with contextlib.closing(sqlite3.connect(root.policy_db, isolation_level=None)) as db:
+                db.execute({
+                    "no_table": "DROP TABLE skill_block_reconcile_locks",
+                    "bad_row": "UPDATE skill_block_reconcile_locks SET created_at = 'x', reapplied_revocations = 'x'",
+                    "newer": "UPDATE meta SET value = '999' WHERE key IN ('schema_version', 'min_reader_version')",
+                }[damage])
+        if damage == "none":
+            assert read_recovery_lock(root, os_) is False
+        else:
+            with pytest.raises(BrainError):
+                read_recovery_lock(root, os_)
 
 
 def test_only_the_owner_of_the_store_sees_the_list_and_bad_requests_change_nothing(trusted_tmp: Path) -> None:
@@ -619,18 +690,23 @@ def test_the_installed_command_works_with_the_real_daemon(trusted_tmp: Path) -> 
             root, lease, os_, backup, store_id=store_id, now=os_.clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
         )
 
-    offline = _run("doctor_entry", "doctor", *owner, "--offline").stdout
-    assert "skills_and_lessons_locked" in offline and "brain recover" in offline
+    def lock(*more: str) -> list[str]:
+        """The status of the lock in a whole report; no entry means that nothing is locked."""
+        report = json.loads(_run("doctor_entry", "doctor", *owner, *more, "--json").stdout)["data"]
+        assert "storage.policy_reconcile" in {check["name"] for check in report["checks"]}
+        return [check["status"] for check in report["checks"] if check["name"] == "storage.recovery_lock"]
+
+    assert lock("--offline") == ["FAIL"]
     with serve():
         shown = brain("recover_entry", "recover", *owner)
-        assert "WILL BE USED AGAIN" in shown and all(name in shown for name in names)
-        assert "skills_and_lessons_locked" in _run("doctor_entry", "doctor", *owner).stdout
+        assert "CAN BE USED AGAIN" in shown and all(name in shown for name in names)
+        assert lock() == ["FAIL"]
         drop = ("--drop", ids["draft-notes"])
         brain("recover_entry", "recover", *owner, "--drop", "unknown", code=1)
         done = brain("recover_entry", "recover", *owner, *drop, *sign)
         assert "WILL BE DROPPED" in done and '"locked": false' in done
         assert "Nothing is locked" in brain("recover_entry", "recover", *owner)
-        assert "storage.recovery_lock" not in _run("doctor_entry", "doctor", *owner).stdout
+        assert lock() == []
         assert {item["name"]: item["state"] for item in json.loads(brain(
             "skill_entry", "skill", "list", *owner))["skills"]} == {"tidy-branch": "active", "draft-notes": "removed"}
-    assert "storage.recovery_lock" not in _run("doctor_entry", "doctor", *owner, "--offline").stdout
+    assert lock("--offline") == []
