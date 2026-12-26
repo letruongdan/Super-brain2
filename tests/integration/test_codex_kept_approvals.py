@@ -10,6 +10,7 @@ import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -115,6 +116,36 @@ def test_a_choice_made_after_the_proposal_needs_a_new_proposal(desk: Desk, held:
     assert desk.text().endswith(SECOND)
 
 
+@pytest.mark.parametrize(("harness", "path"), [
+    ("codex", ".codex/config.toml"), ("codex", ".codex/hooks.json"), ("codex", "AGENTS.md"),
+    ("codex", ".codex/rules/super-brain-layer2.rules"),
+    ("claude-code", ".mcp.json"), ("claude-code", "CLAUDE.md"), ("claude-code", ".claude/settings.local.json"),
+])
+@pytest.mark.parametrize("installed", [True, False])
+def test_a_file_that_changes_while_the_proposal_is_made_refuses_it(
+    trusted_tmp: Path, harness: Any, path: str, installed: bool
+) -> None:
+    """The planner reads each file once, and the proposal must be about what it read."""
+    with _open_ctx(trusted_tmp / "race", "race") as ctx:
+        checkout = trusted_tmp / "app"
+        ctx.mk(checkout, checkout / ".codex", checkout / ".codex" / "rules", checkout / ".claude")
+        _, _, _, profile = ctx.setup(harness, checkout, "app", "x")
+        if installed:
+            ctx.apply(ctx.propose(harness, checkout, profile).proposal_id)
+        plan = ctx.planner.plan_bootstrap
+
+        def edited_meanwhile(**given: Any) -> Any:
+            done = plan(**given)
+            with (checkout / path).open("ab") as file:
+                file.write(b"\n")
+            return done
+
+        ctx.planner.plan_bootstrap = edited_meanwhile  # type: ignore[method-assign]
+        with pytest.raises(BrainError) as err:
+            ctx.propose(harness, checkout, profile)
+        assert err.value.code is ErrorCode.REVISION_CONFLICT
+
+
 @pytest.mark.parametrize(("before", "after"), [(KEPT, ""), ("", KEPT), (KEPT, SECOND), (KEPT, SECOND + OTHER)])
 def test_rolling_an_update_back_gives_the_earlier_file_with_the_approvals_of_now(
     desk: Desk, before: str, after: str
@@ -146,6 +177,21 @@ def test_rolling_the_first_bootstrap_back_takes_the_approvals_along(desk: Desk) 
     desk.ctx.rollback(first)
     assert tomllib.loads(desk.text()) == {"model": "gpt-6", "mcp_servers": {"other": {"command": "x"}}}
     assert "# mine" in desk.text()
+
+
+@pytest.mark.parametrize("choice", [
+    'tools.record_outcome.approval_mode = "approve"\n',
+    '[mcp_servers.super-brain.tools]\nrecord_outcome.approval_mode = "approve"\n',
+    '[mcp_servers.super-brain.tools]\nrecord_outcome = { approval_mode = "approve" }\n',
+])
+@pytest.mark.parametrize("next_table", ["", '[other]\nx = 1\n', '[mcp_servers.other]\ncommand = "x"\n'])
+def test_a_comment_after_the_approvals_stays_however_they_are_written(
+    desk: Desk, choice: str, next_table: str
+) -> None:
+    first = desk.apply(desk.old)
+    desk.add(choice + "# mine\n" + next_table)
+    desk.ctx.rollback(first)
+    assert "# mine\n" in desk.text() and tomllib.loads(desk.text()) == tomllib.loads(next_table)
 
 
 def test_the_brain_going_back_to_an_older_table_drops_what_only_the_newer_one_had(

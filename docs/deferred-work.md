@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 13 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 9 | 0 |
-| F. Sản phẩm và quyết định còn mở | 141 | 3 |
+| F. Sản phẩm và quyết định còn mở | 142 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 6 | 0 |
-| **Tổng** | **177** | **24** |
+| **Tổng** | **178** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng.
 
@@ -288,6 +288,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F168 | Thấp | Chữ cho agent còn thiếu quanh sổ bàn giao và skill: mẫu `submit_episode` không nhắc `takeover` (câu trong `CLAUDE.md` và `AGENTS.md` có nói); không nói dùng `fence` nào sau khi khôi phục kho; mã skill tên là `id` hoặc `artifact_id` trong câu trả lời nhưng phải gửi là `skill_id`; `not_found` của `get_artifact` không nói phải gửi `task_id` nào (một test an toàn đòi mọi lần từ chối giống hệt nhau); mẫu đọc sổ không nhắc `revision_epoch`. Phiên thật vẫn làm đúng, hoặc chỉ tốn thêm một lời gọi. | Cùng lúc với F167 | [ghi chú](reviews/2026-12-25-sp6-open-handoff-note.md) |
 | [x] | F171 | Vừa | Khi người dùng chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi bảng `[mcp_servers.super-brain.tools.<tool>]` vào `.codex/config.toml` của checkout. Bảng đó nằm trong phần brain quản lý, nên lần `bootstrap` sau bị từ chối với `revision_conflict`, và checkout không nhận được hook mới. | Xong 2026-12-26: brain giữ nguyên lựa chọn đó và nêu tên nó trong lý do của proposal | `docs/reviews/2026-12-26-codex-kept-approvals-note.md` |
 | [ ] | F172 | Vừa | Sau khi hoàn tác một bản **cập nhật** của `bootstrap`, brain không còn coi phần cấu hình cũ là của mình: `bootstrap` lại bị từ chối với `revision_conflict` ở cả hai công cụ, và ở Codex thì hoàn tác lần cài đầu cũng bị từ chối. Đã chạy thật trên Windows; có từ trước F171. Đường vòng: gỡ tay phần của brain trong các file rồi `bootstrap` lại. Cùng chỗ đó, khi file đã được sửa thêm sau bản cập nhật, hoàn tác trả bảng của Codex về giá trị cũ nhưng gỡ hẳn khối trong file Markdown và JSON. | Trước khi cần hoàn tác một bản cập nhật thật | `ReviewApplyService.active_slice_digests`, `application/_review_apply_rollback.py` |
+| [ ] | F173 | Thấp | Ba giới hạn khi brain ghi `.codex/config.toml`, chỉ với cách viết tay lạ: bảng của brain bị tách ra nhiều chỗ trong file thì hoàn tác lần cài đầu làm mất ghi chú đứng ngay sau các phần đó; ghi chú nằm **trong** danh sách `args` mất khi cập nhật; `mcp_servers = { … }` viết một dòng thì lần cài đầu báo lỗi. Hai giới hạn sau có từ trước. Không mất cấu hình nào của người dùng. | Khi có người gặp | `docs/reviews/2026-12-26-codex-kept-approvals-note.md` |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

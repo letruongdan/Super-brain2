@@ -28,10 +28,9 @@ def _extract_trailing_trivia(tbl: Any) -> list[tuple[None, Any]]:
     if not isinstance(body, list):
         return []
     last_kv = max((i for i, (k, _) in enumerate(body) if k is not None), default=-1)
-    if last_kv >= 0 and isinstance(body[last_kv][1], Table):
-        return _extract_trailing_trivia(body[last_kv][1])
+    inner = _extract_trailing_trivia(body[last_kv][1]) if last_kv >= 0 else []  # a sub-table holds what follows it
     tail = [(None, item) for k, item in body[last_kv + 1 :] if k is None and isinstance(item, (Comment, Whitespace))]
-    return tail if any(isinstance(item, Comment) for _, item in tail) else []
+    return inner + (tail if any(isinstance(item, Comment) for _, item in tail) else [])
 
 
 def _locate_leaf_slot(
