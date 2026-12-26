@@ -80,6 +80,7 @@ from superbrain.core.kernel import (
 from superbrain.core.proposals import ManagedFormat
 from superbrain.core.wire import SCHEMA_VERSION
 from superbrain.ports.capture import (
+    HOOK_HARD_CAP_NS,
     OUTBOX_RECORD_EVENT,
     OUTBOX_RECORD_GAP,
     CaptureBatchAck,
@@ -1116,12 +1117,12 @@ def test_p1_finding2_bootstrap_and_installed_hook_adapters_end_to_end(trusted_tm
                 env=clean_installed_subprocess_env(),
                 input=json.dumps(payload).encode("utf-8"),
                 capture_output=True,
-                timeout=5.0,
+                timeout=HOOK_HARD_CAP_NS / 1e9 + 10.0,
                 check=False,
             )
             elapsed = time.perf_counter() - t0
             assert proc.returncode == 0
-            assert elapsed < 2.0
+            assert elapsed < HOOK_HARD_CAP_NS / 1e9
 
         # Prepare transcripts: one valid in allowed dir, one outside allowed root, one with chk_b cross-leak.
         outside_tr = chk_b / "outside-transcript.jsonl"
@@ -2307,12 +2308,12 @@ def _run_installed_hook_cmd(cmd: list[str], payload: dict[str, Any], *, cwd: Pat
         env=clean_installed_subprocess_env(),
         input=json.dumps(payload).encode("utf-8"),
         capture_output=True,
-        timeout=5.0,
+        timeout=HOOK_HARD_CAP_NS / 1e9 + 10.0,
         check=False,
     )
     elapsed = time.perf_counter() - t0
     assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
-    assert elapsed < 2.0
+    assert elapsed < HOOK_HARD_CAP_NS / 1e9
 
 
 def _capture_events_for_stream(loop: OwnerLoop, producer_stream: str) -> list[tuple[int, str, str]]:

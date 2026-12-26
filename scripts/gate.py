@@ -305,7 +305,7 @@ def parse_collected(text: str) -> list[str]:
     return ids
 
 
-# Tests asserting wall-clock product deadlines (hook 2 s cap, request budgets, short doctor periods). Parallel
+# Tests asserting wall-clock product deadlines (hook hard cap, request budgets, short doctor periods). Parallel
 # shards deselect them and one serial pytest runs them after the shards, inside the same test-job deadline, so a
 # loaded machine cannot fail them by contention. Deadlines and assertions in the tests stay unchanged.
 SERIAL_NODE_PREFIXES: tuple[str, ...] = (

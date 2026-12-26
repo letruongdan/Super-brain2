@@ -136,7 +136,9 @@ def test_the_hard_cap_is_counted_from_the_hosts_spawn(trusted_tmp: Path) -> None
     import subprocess
 
     from superbrain.adapters.os.process_start import process_start_monotonic_ns
+    from superbrain.ports.capture import HOOK_HARD_CAP_NS
 
+    cap_s = HOOK_HARD_CAP_NS / 1e9
     if process_start_monotonic_ns() is None:
         pytest.skip("this OS does not report the process creation time; the cap then counts from module entry")
     t0 = time.monotonic()
@@ -148,14 +150,14 @@ def test_the_hard_cap_is_counted_from_the_hosts_spawn(trusted_tmp: Path) -> None
         assert proc.stdin is not None
         proc.stdin.write(b'{"partial": ')  # never EOF: only the watchdog ends the hook
         proc.stdin.flush()
-        rc = proc.wait(timeout=10.0)
+        rc = proc.wait(timeout=cap_s + 8.0)
         elapsed = time.monotonic() - t0
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
     assert rc == 0
-    assert elapsed < 2.6, f"the host waited {elapsed:.2f} s although the cap is 2 s from its spawn"
+    assert elapsed < cap_s + 0.6, f"the host waited {elapsed:.2f} s although the cap is {cap_s} s from its spawn"
 
 
 def test_process_start_is_before_now_and_recent() -> None:

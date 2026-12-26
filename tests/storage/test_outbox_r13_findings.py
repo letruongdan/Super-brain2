@@ -14,7 +14,7 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.capture import CaptureEventRecord
+from superbrain.ports.capture import HOOK_HARD_CAP_NS, CaptureEventRecord
 from superbrain.storage.outbox import OutboxSpool
 from tests.storage.test_outbox_r10_ack_durability import _ack, _enqueue_hook, _mk_event, _mk_gap, _stream_dir
 from tests.storage.test_outbox_r12_findings import _pending, _raw_event
@@ -110,7 +110,7 @@ def test_r13_2_fallback_gap_uses_the_real_slot_atomically(trusted_tmp: Path, mon
     def _mono() -> int:
         clock["calls"] = int(clock["calls"] or 0) + 1
         exp = clock["expire_at"]
-        return 1_960_000_000 if exp is not None and int(clock["calls"] or 0) >= exp else 0
+        return HOOK_HARD_CAP_NS - 40_000_000 if exp is not None and int(clock["calls"] or 0) >= exp else 0
 
     def _factory(d: Path) -> OutboxSpool:
         return OutboxSpool(d, permissions=perms, monotonic_ns=_mono)

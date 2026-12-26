@@ -3,7 +3,7 @@ from pathlib import Path
 
 from superbrain.adapters.os import os_adapters
 from superbrain.composition.hook_entry import run_hook
-from superbrain.ports.capture import CaptureBatchAck
+from superbrain.ports.capture import HOOK_HARD_CAP_NS, CaptureBatchAck
 from superbrain.storage.outbox import OutboxSpool
 
 
@@ -26,7 +26,7 @@ def test_fallback_retry_after_gap_ack_cannot_create_new_gap_identity(trusted_tmp
         def mono() -> int:
             nonlocal clock_reads
             clock_reads += 1
-            return 1_960_000_000 if clock_reads >= 3 else 0
+            return HOOK_HARD_CAP_NS - 40_000_000 if clock_reads >= 3 else 0
 
         return run_hook(
             payload, outbox_dir=box, monotonic_ns=mono, default_harness_id="claude-code",

@@ -283,7 +283,7 @@ MANAGED_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse")
 # Claude Code reports a failed tool call on its own event, Codex on PostToolUse. Codex reports each model request; for
 # Claude Code the hook reads their numbers at the end of a turn.
 _EXTRA_HOOK_EVENTS = {"claude-code": ("PostToolUseFailure", "Stop"), "codex": ("PostModelRequest",)}
-_HOOK_TIMEOUT_S = 10  # seconds: the hook stops itself at its 2 s hard cap; this only bounds interpreter start-up
+_HOOK_TIMEOUT_S = 10  # seconds: the hook stops itself at its 6 s hard cap; this only bounds interpreter start-up
 
 
 def managed_hook_events(harness_id: str) -> tuple[str, ...]:
