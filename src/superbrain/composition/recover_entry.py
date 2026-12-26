@@ -27,13 +27,14 @@ from superbrain.ports.os import OsAdapters
 
 _GROUPS = {
     "active_again": "WILL BE USED AGAIN when you sign",
-    "could_later": "not in use now, but nothing will block it",
-    "still_blocked": "stays blocked, the brain still knows why",
+    "could_later": "not in use after you sign, but it could be later",
+    "still_blocked": "stays out of use after you sign",
     "dropped": "WILL BE DROPPED when you sign",
 }
 _NOTE = (
-    "The brain cannot know which records of removed skills and lessons were lost. Read the first list: drop anything "
-    "in it that you had removed, with --drop <id>, or block one file wherever it is used, with --quarantine <digest>."
+    "The brain cannot know which records of removed skills and lessons were lost. Read the first two lists: drop "
+    "anything in them that you had removed, with --drop <id>, or block one file wherever it is used, with "
+    "--quarantine <digest>. Text that cannot be read is dropped: do not sign if you can bring the file back first."
 )
 
 
@@ -69,14 +70,15 @@ def parse_args(args: Sequence[str]) -> ParsedRecoverCli | None:
     return ParsedRecoverCli(profile, tuple(given.get("--drop", ())), tuple(given.get("--quarantine", ())), key)
 
 
-def _write(text: str) -> None:
+def _write(text: str, *, keep: str = "") -> None:
+    """One line, unless ``keep`` says otherwise: no name an agent chose may look like a line of this list."""
     encoding = sys.stdout.encoding or "utf-8"
-    sys.stdout.write(visible_text(text).encode(encoding, "backslashreplace").decode(encoding) + "\n")
+    sys.stdout.write(visible_text(text, keep=keep).encode(encoding, "backslashreplace").decode(encoding) + "\n")
     sys.stdout.flush()
 
 
 def _print(data: object) -> None:
-    _write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+    _write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), keep="\n")
 
 
 def _read_list(client: OperatorEndpointClient, subject: dict[str, object]) -> tuple[list[dict[str, JsonValue]], str]:
@@ -107,7 +109,9 @@ def _print_list(rows: Sequence[dict[str, JsonValue]]) -> None:
         _write(f"===== {title}: {len(members)} =====")
         for row in members:
             name = "(text cannot be read)" if row.get("name") is None else row["name"]
-            _write(f"{row['kind']} {row['id']} revision {row['revision']} ({row['status']}): {name}")
+            revision = f"{row['revision']} (epoch {row['revision_epoch']})"
+            _write(f"{row['kind']} {row['id']} revision {revision}, {row['status']}, owner {row['owner_id']}: {name}")
+            _write(f"    whole {row['kind']} {row['digest']}")
             files = row.get("files")
             for item in files if isinstance(files, list) else []:
                 if isinstance(item, dict):

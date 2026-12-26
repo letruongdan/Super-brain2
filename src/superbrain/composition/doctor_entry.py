@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from superbrain.application.doctor import DoctorReport
     from superbrain.ports.doctor import CaptureDoctorProbePort, DoctorScanLimits, PrivacyScannerPort
     from superbrain.ports.os import OsAdapters
+    from superbrain.storage.layout import DataRoot
 
 __all__ = ["main", "run_doctor", "run_doctor_cli"]
 
@@ -198,6 +199,17 @@ def run_doctor(
     return merge_sp2_report(report, sp2_report)
 
 
+def _with_offline_lock(report: dict[str, JsonValue], root: DataRoot, adapters: OsAdapters) -> dict[str, JsonValue]:
+    from superbrain.composition._doctor_bootstrap import with_recovery_status
+    from superbrain.storage.recovery import read_recovery_lock
+
+    try:
+        answer: dict[str, JsonValue] = {"ok": True, "data": {"locked": read_recovery_lock(root, adapters)}}
+    except BrainError:  # the report itself says what is wrong with the store
+        answer = {"ok": False}
+    return with_recovery_status(report, answer)
+
+
 def _raise_error_from_envelope(env: Mapping[str, JsonValue]) -> None:
     err_obj = env.get("error")
     code = ErrorCode.INTEGRITY_FAILURE
@@ -327,13 +339,13 @@ def _execute_cli_doctor(parsed: _ParsedDoctorCli, adapters: OsAdapters) -> dict[
         if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
             _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)
         _validate_checkout(resolved_checkout, adapters)
-        return run_doctor(
+        return _with_offline_lock(run_doctor(
             parsed.source_path,
             checkout_root=resolved_checkout,
             is_profile=parsed.is_profile,
             os_=adapters,
             outbox_dir=parsed.outbox_dir,
-        ).to_dict()
+        ).to_dict(), root, adapters)
 
     if not endpoint_exists:
         if writer_held or parsed.fix:
@@ -341,13 +353,13 @@ def _execute_cli_doctor(parsed: _ParsedDoctorCli, adapters: OsAdapters) -> dict[
         if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
             _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)
         _validate_checkout(resolved_checkout, adapters)
-        return run_doctor(
+        return _with_offline_lock(run_doctor(
             parsed.source_path,
             checkout_root=resolved_checkout,
             is_profile=parsed.is_profile,
             os_=adapters,
             outbox_dir=parsed.outbox_dir,
-        ).to_dict()
+        ).to_dict(), root, adapters)
 
     if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
         _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)

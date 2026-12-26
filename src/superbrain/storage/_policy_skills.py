@@ -180,7 +180,7 @@ def apply_reconcile_skill_blocks_in_tx(
             revision_epoch=ref.revision_epoch,
             revision=ref.revision,
             digest=ref.digest,
-        ):
+        ) or db.execute("SELECT 1 FROM skill_revocations WHERE digest = ?", (ref.digest,)).fetchone() is not None:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "confirmed active skill is revoked in policy")
         l1_d, r_digs = details.get(ref, ("", ()))
         check_digs = [ref.digest, *([l1_d] if l1_d else []), *r_digs]

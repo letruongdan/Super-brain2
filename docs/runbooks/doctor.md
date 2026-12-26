@@ -26,7 +26,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | Nhóm | Mã check |
 |---|---|
 | daemon | `daemon.schema_version`, `daemon.writer_lock` |
-| storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals` |
+| storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals`, `storage.recovery_lock` (chỉ hiện khi có khóa, hoặc khi không hỏi được: WARN `recovery_lock_unknown`; hỏi lại ở mỗi lần chạy `brain doctor`, cả với `--offline`, và không nằm trong `get_health(deep=true)`) |
 | permissions | `permissions.tree` (quyền rộng, link, reparse point) |
 | identity | `identity.signers`, `identity.credentials` |
 | privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
@@ -128,7 +128,7 @@ brain recover --profile <operator_profile>
 brain recover --profile <operator_profile> --drop <id> --quarantine <digest> --ssh-key <khóa>
 ```
 
-1. Lệnh đầu chỉ hiện danh sách, không đổi gì. Danh sách chia bốn nhóm: sẽ được dùng lại khi bạn ký (`active_again`), hiện chưa dùng nhưng sẽ không còn gì chặn (`could_later`), vẫn bị chặn vì brain còn biết lý do (`still_blocked`), và sẽ bị bỏ (`dropped`).
+1. Lệnh đầu chỉ hiện danh sách, không đổi gì. Danh sách chia bốn nhóm: sẽ được dùng lại khi bạn ký (`active_again`), chưa dùng sau khi ký nhưng có thể về sau (`could_later`), tiếp tục không dùng (`still_blocked`), và sẽ bị bỏ (`dropped`). Bài học không đọc được câu chữ nằm ở nhóm cuối: nếu có thể khôi phục file đó thì khôi phục trước, đừng ký vội.
 2. Đọc kỹ hai nhóm đầu. Thứ gì bạn nhớ là đã gỡ thì thêm `--drop <id>`. Muốn chặn một nội dung ở mọi nơi dùng nó thì thêm `--quarantine <digest>`. Hai tùy chọn này dùng được nhiều lần trong một lệnh.
 3. Chạy lại với `--ssh-key`. Lệnh in lại danh sách rồi hỏi passphrase ngay, và chữ ký chỉ đúng cho danh sách vừa in. Nếu kho đổi trong lúc đó, lệnh dừng với `revision_conflict` và không mở khóa gì: chạy lại từ bước 1.
 

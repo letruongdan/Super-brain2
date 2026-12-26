@@ -1,6 +1,6 @@
 # SP6 bước 6 phần A: `brain recover` (F108)
 
-Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 2 (tổng vùng: 2), cả hai là vòng review thiết kế. Mã chưa được review độc lập.
+Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 3 (tổng vùng: 3). Hai vòng đầu review thiết kế, vòng 3 review mã.
 
 ## F108: khóa sau khôi phục thảm họa không có lối ra, và lối ra trong mã bỏ sót bài học
 
@@ -12,7 +12,7 @@ Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`:
 |---|---|
 | Phiên bản skill, mọi chủ, mọi trạng thái | Đã có trong `reconcile_skill_blocks`, giữ nguyên |
 | Bài học, mọi chủ, mọi trạng thái | Sửa ở đây: bản kê thiếu phần bài học bị từ chối ngay ở kho policy |
-| Bài học mất nội dung | Vẫn hiện và vẫn bỏ được |
+| Bài học mất nội dung | Vẫn hiện; từ vòng 3 thì bị bỏ khi ký |
 | Phần còn hồ sơ thu hồi hay cách ly | Giữ nguyên lệnh chặn, nằm ở nhóm riêng, không được gọi là đã xác nhận |
 | Lệnh in danh sách rồi mới ký | Lệnh từ chối ký khi digest của thử thách khác danh sách đã in |
 | Kho chính đổi hoặc bị khôi phục sau khi in | `restore_epoch` và danh sách được đọc lại dưới khóa ghi lúc commit |
@@ -39,3 +39,41 @@ Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`:
 ## Thử phá mã
 
 17 lần sửa sai một điều kiện trong mã mới. Lần đầu 6 lần không bị test nào bắt; 5 test được thêm và cả 6 bị bắt khi chạy lại. Lần thứ 7 không bị bắt là phép kiểm chủ của chữ ký trong `Recovery.commit`: cửa duyệt chung đã kiểm điều đó trước (`approvals.py`), nên dòng thừa được bỏ.
+
+## Vòng 3: review mã 426bebb0
+
+Người review là agy, vì Codex hết tín dụng; agy chỉ đọc mã, không chạy test. Kết luận REJECTED với 8 điểm. Bốn điểm (1, 3, 4, 6a) đã được tái hiện trên kho thử trước khi sửa.
+
+| # | Bất biến | Kết quả |
+|---|---|---|
+| 1 | Mỗi trang trả về phải qua được mọi trần của kênh gửi | Sửa: trang dừng ở 1.024 dòng hoặc 800.000 byte. Test với 1.025 dòng đi qua đúng phép kiểm của kênh gửi |
+| 2 | Cửa ghi tự chứng minh thứ gọi là chặn thì đang bị chặn, thứ gọi là xác nhận thì không | Sửa ở `apply_lesson_answers`, `check_lessons_unchanged` (thêm `text_key`) và phép so digest của skill |
+| 3 | Nhóm chủ thấy phải là kết quả của đúng phép quyết định việc phục vụ | Sửa: skill xét theo digest như lúc phục vụ; bài học đi qua chính `ServingRule`, kèm các câu chữ mà bản kê này thu hồi |
+| 4 | Thứ không đọc được không thể thành thứ đã xác nhận | Sửa: bài học không đọc được câu chữ bị bỏ khi ký, và bản in nói rõ |
+| 5 | Bản kê và mã phải mô tả cùng một cơ chế | Sửa tài liệu A3. Không có đường nào để kho đổi giữa hai bước: cùng một lời gọi, trên luồng duy nhất ghi kho |
+| 6 | Tên do agent đặt không được tạo ra dòng của bản in; thứ được ký phải được in | Sửa: mỗi dòng in ra là một dòng; in thêm chủ, epoch và digest của cả mục |
+| 7 | Mọi cách chạy `brain doctor` đều báo khóa | Sửa: `--offline` cũng báo; không hỏi được thì WARN. `get_health(deep=true)` không báo, ghi trong runbook, vì lần chạy đã lưu có thể cũ hơn chữ ký |
+| 8 | Mỗi test chỉ kiểm "không có" phải có cặp "có" | Sửa sáu test cũ; test thảm họa lần hai có bài học và có cả bản sao lưu sau khi mở khóa; test daemon thật chạy `brain doctor` sau khi mở khóa, cả `--offline` |
+
+**Rà các chỗ cùng bất biến.**
+
+- Trần của kênh gửi (1): `quarantine` và `drop` là danh sách trong yêu cầu nên đã bị chặn ở 1.024 trước khi tới đây; một skill có tối đa 16 file phụ; một dòng luôn nhỏ hơn trần. Giới hạn 1.024 mục cho `--drop` được ghi vào thiết kế.
+- Phép quyết định việc phục vụ (3): bài đã bị báo sai trước đây cũng bị gọi nhầm là sẽ dùng lại, cùng lớp lỗi, đã sửa và có test.
+- Bản in (6): `brain skill` và `brain lesson` in JSON nên dấu xuống dòng đã được mã hóa; trang review dùng `keep=""`.
+- Không đọc được (4): skill luôn có tên trong dòng của nó nên chủ vẫn thấy; `resources_json` hỏng thì cả bản kê dừng, không mở khóa.
+
+**Bảng 11 góc nhìn cho phần vừa sửa.**
+
+| # | Kết luận |
+|---|---|
+| 1 | holds: vẫn một giao dịch của kho policy |
+| 2 | holds: `text_key` rỗng của dòng cũ vẫn được chấp nhận; test khôi phục lần hai mở rộng |
+| 3 | holds: không đổi schema |
+| 4 | fixed here: điểm 3 và 7 |
+| 5 | holds: không thêm luồng hay khóa |
+| 6 | fixed here: điểm 2, 3, 6 |
+| 7 | fixed here: điểm 1, 4 và WARN khi không hỏi được |
+| 8 | holds: phần đọc `--offline` không ghi gì vào kho; bản in chỉ tới chủ kho |
+| 9 | holds: `--offline` từ chối đường dẫn là link, và dùng thư mục tạm bị xóa sau khi đọc |
+| 10 | fixed here: điểm 8; 14 lần sửa sai mã mới đều bị test bắt (một lần sót ở lượt đầu, đã thêm test) |
+| 11 | fixed here: A2, A3, runbook doctor mục 2 và 6 |

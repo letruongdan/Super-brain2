@@ -25,10 +25,13 @@ from superbrain.composition import recover_entry
 from superbrain.composition._doctor_bootstrap import with_recovery_status
 from superbrain.composition._lesson_wiring import build_recovery, build_skill_catalog
 from superbrain.composition.skill_entry import SubjectBackend
+from superbrain.core._json_parse import _validate_wire_structure
 from superbrain.core._kernel_approval import ApprovalAction, RecoveryScope
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.lesson_store import LessonTally, ServingFacts
 from superbrain.ports.policy import IntentKind
 from superbrain.ports.recovery import KnownLesson, KnownSkill, LessonDisposition, LessonFate
 from superbrain.storage.backup import create_policy_backup, create_store_backup
@@ -131,14 +134,14 @@ def test_what_the_owner_confirms_is_used_again_and_what_the_owner_drops_is_not(t
 
 def test_a_removal_the_backup_does_not_know_is_shown_and_never_confirmed_in_silence(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
-        desk.add(skill())
+        desk.add(skill(), skill("draft-notes"))
         early = desk.policy_backup()
         desk.sign(REMOVE, {"skill_id": desk.skill_id()})
         desk.disaster(early)
         # the brain has forgotten the removal, so the owner has to see the skill among those that come back
-        assert desk.groups() == {"tidy-branch": "active_again"}
+        assert desk.groups() == {"tidy-branch": "active_again", "draft-notes": "active_again"}
         desk.sign(UNLOCK, {"drop": [desk.rows_by_name()["tidy-branch"]["id"]]})
-        assert desk.found() == []
+        assert [item["artifact_id"] for item in desk.found()] == [desk.skill_id("draft-notes")]
 
 
 def test_blocks_the_brain_still_knows_stay_and_are_not_called_confirmed(trusted_tmp: Path) -> None:
@@ -163,20 +166,22 @@ def test_blocks_the_brain_still_knows_stay_and_are_not_called_confirmed(trusted_
 def test_a_quarantine_covers_every_skill_that_holds_the_file(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.add(skill(), skill("draft-notes"), skill("write-tests", license_text=skill()["license_text"] + "x"))  # type: ignore[operator]
-        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        task = desk.task("one")
+        lesson = desk.lesson_id(task, "good", lesson=GOOD)
+        desk.lesson_id(task, "bad", lesson=BAD)
         body_digest = desk.read(lesson).body_digest
         desk.disaster(desk.policy_backup())
         files = {item["name"]: item["digest"] for item in desk.rows_by_name()["tidy-branch"]["files"]}
         body: dict[str, JsonValue] = {"quarantine": [files["LICENSE.txt"], body_digest]}
         assert desk.groups(**body) == {
             "tidy-branch": "still_blocked", "draft-notes": "still_blocked", "write-tests": "active_again",
-            GOOD["title"]: "still_blocked",
+            GOOD["title"]: "still_blocked", BAD["title"]: "active_again",
         }
         desk.sign(UNLOCK, body)
         assert {item["name"]: item["state"] for item in desk.ask(SKILLS, {})["skills"]} == {
             "tidy-branch": "quarantined", "draft-notes": "quarantined", "write-tests": "active",
         }
-        assert desk.offered() == set()
+        assert desk.offered() == {BAD["title"]}
 
 
 @pytest.mark.parametrize("change", ["new_lesson", "other_drop", "other_quarantine"])
@@ -238,7 +243,9 @@ def test_the_policy_store_refuses_to_confirm_a_lesson_that_it_blocks(
 ) -> None:
     """The gate itself, whatever its caller worked out."""
     with _desk(trusted_tmp) as desk:
-        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        task = desk.task("one")
+        lesson = desk.lesson_id(task, "good", lesson=GOOD)
+        desk.lesson_id(task, "bad", lesson=BAD)
         digest, backup = desk.read(lesson).body_digest, desk.policy_backup()
         desk.disaster(backup)
         if blocked == "quarantined":
@@ -254,22 +261,26 @@ def test_the_policy_store_refuses_to_confirm_a_lesson_that_it_blocks(
                 desk.sign(UNLOCK, {})
         assert desk.ask(STATUS, {}) == {"locked": True}
         desk.sign(UNLOCK, {})
-        assert desk.offered() == set()
+        assert desk.offered() == {BAD["title"]}
 
 
 def test_what_only_one_of_the_two_stores_knows_as_blocked_stays_blocked(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
-        desk.add(skill())
-        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        desk.add(skill(), skill("draft-notes"))
+        task = desk.task("one")
+        lesson = desk.lesson_id(task, "good", lesson=GOOD)
+        desk.lesson_id(task, "bad", lesson=BAD)
         desk.disaster(desk.policy_backup())
         desk.rt.policy.record_intent(IntentKind.QUARANTINE, {"digest": desk.read(lesson).body_digest})
         _reads(
-            desk, skill=lambda item: replace(item, status="revoked"), lesson=lambda item: replace(item, erased=False)
+            desk, skill=lambda item: replace(item, status="revoked") if item.name == "tidy-branch" else item,
+            lesson=lambda item: replace(item, erased=False),
         )
-        assert [row["group"] for row in desk.ask(LIST, {})["rows"]] == ["still_blocked"] * 2
+        groups = [row["group"] for row in desk.ask(LIST, {})["rows"]]
+        assert sorted(groups) == ["active_again"] * 2 + ["still_blocked"] * 2
         desk.sign(UNLOCK, {})
-        assert desk.found() == []
-        assert desk.offered() == set()
+        assert [item["artifact_id"] for item in desk.found()] == [desk.skill_id("draft-notes")]
+        assert desk.offered() == {BAD["title"]}
 
 
 def test_a_signature_covers_the_names_and_states_that_were_shown(trusted_tmp: Path) -> None:
@@ -286,12 +297,20 @@ def test_a_signature_covers_the_names_and_states_that_were_shown(trusted_tmp: Pa
 def test_a_later_disaster_or_restore_of_the_main_store_locks_again(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.add(skill())
+        task = desk.task("one")
+        desk.lesson_id(task, "good", lesson=GOOD)
+        bad = desk.lesson_id(task, "bad", lesson=BAD)
         backup, main = desk.policy_backup(), create_store_backup(desk.rt.store, desk.os, desk.clock.now())
         desk.disaster(backup)
-        desk.sign(UNLOCK, {})
+        desk.sign(UNLOCK, {"drop": [bad]})
+        assert desk.offered() == {GOOD["title"]}
         desk.restore(main)
         assert desk.ask(STATUS, {}) == {"locked": True}
         desk.sign(UNLOCK, {})
+        assert desk.offered() == {GOOD["title"]}
+        desk.disaster(desk.policy_backup())  # this backup knows what was dropped, and is locked all the same
+        assert desk.ask(STATUS, {}) == {"locked": True}
+        assert desk.groups()[str(BAD["title"])] == "still_blocked"
         desk.disaster(backup)
         assert desk.ask(STATUS, {}) == {"locked": True}
         desk.sign(UNLOCK, {})
@@ -299,16 +318,24 @@ def test_a_later_disaster_or_restore_of_the_main_store_locks_again(trusted_tmp: 
         assert [item["state"] for item in desk.ask(SKILLS, {})["skills"]] == ["active"]
 
 
-def test_a_lesson_whose_text_is_lost_is_listed_and_can_be_dropped(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize("named", [True, False])
+def test_a_lesson_whose_text_is_lost_is_dropped_whether_or_not_it_is_named(trusted_tmp: Path, named: bool) -> None:
     with _desk(trusted_tmp) as desk:
-        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        task = desk.task("one")
+        lesson = desk.lesson_id(task, "good", lesson=GOOD)
+        desk.lesson_id(task, "other", lesson=BAD)
+        body: dict[str, JsonValue] = {"drop": [lesson]} if named else {}
         key = desk.read(lesson).text_key
-        blob_path(desk.rt.store.root.cas_dir, desk.read(lesson).body_digest).unlink()
+        blob = blob_path(desk.rt.store.root.cas_dir, desk.read(lesson).body_digest)
+        raw = blob.read_bytes()
+        blob.unlink()
         desk.disaster(desk.policy_backup())
-        [row] = desk.ask(LIST, {})["rows"]
-        assert (row["id"], row["name"], row["group"]) == (lesson, None, "could_later")
-        desk.sign(UNLOCK, {"drop": [lesson]})
+        row = desk.ask(LIST, body)["rows"][0]
+        assert (row["id"], row["name"], row["group"]) == (lesson, None, "dropped")
+        desk.sign(UNLOCK, body)
         assert (lesson, key) in desk.rt.policy.lesson_revocation_keys()
+        blob.write_bytes(raw)  # the text comes back, and nobody ever saw what it says
+        assert desk.offered() == {BAD["title"]}
 
 
 def test_only_the_owner_of_the_store_sees_the_list_and_bad_requests_change_nothing(trusted_tmp: Path) -> None:
@@ -351,6 +378,135 @@ def test_a_long_list_comes_in_pages_of_one_list(trusted_tmp: Path, monkeypatch: 
         assert (rows, digest) == (whole["rows"], whole["list_digest"])
 
 
+def test_every_page_fits_the_envelope_that_carries_it(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill())
+        desk.disaster(desk.policy_backup())
+        service = desk.operator._recovery
+        assert service is not None
+        whole = service._reader
+        [one] = whole.skills()
+        many = tuple(replace(one, ref=replace(one.ref, revision=number + 1)) for number in range(1_025))
+        service._reader = MagicMock(wraps=whole, skills=lambda: many)
+
+        class _Client:
+            def call(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+                env = {"ok": True, "data": desk.ask(path, body)}
+                _validate_wire_structure(env)
+                return env
+
+        rows, _digest = recover_entry._read_list(_Client(), {})  # type: ignore[arg-type]
+        assert [row["revision"] for row in rows] == [*range(1, 1_026)]
+
+
+def test_dropping_one_copy_says_what_happens_to_the_others(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill(), skill("draft-notes"))
+        with desk.rt.store.transaction() as tx:  # the table allows two skills with the same content
+            columns = [row[1] for row in tx.db.execute("PRAGMA table_info(skill_revisions)")]
+            row = dict(zip(columns, tx.db.execute(
+                "SELECT * FROM skill_revisions WHERE title = 'tidy-branch'").fetchone(), strict=True))
+            row.update(skill_id=new_id(), title="copy-of-tidy")
+            marks = ", ".join("?" * len(columns))
+            tx.db.execute(f"INSERT INTO skill_revisions VALUES ({marks})", tuple(row.values()))
+        task = desk.task("one")
+        bad = desk.lesson_id(task, "bad", lesson=BAD)
+        desk.lesson_id(task, "twin", lesson={**BAD, "conditions": ["windows"]})
+        desk.lesson_id(task, "good", lesson=GOOD)
+        desk.disaster(desk.policy_backup())
+        body: dict[str, JsonValue] = {"drop": [bad, desk.rows_by_name()["tidy-branch"]["id"]]}
+        rows = desk.ask(LIST, body)["rows"]
+        assert {row["name"]: row["group"] for row in rows if row["kind"] == "skill"} == {
+            "tidy-branch": "dropped", "copy-of-tidy": "dropped", "draft-notes": "active_again",
+        }
+        assert [row["group"] for row in rows if row["kind"] == "lesson"] == ["dropped", "could_later", "active_again"]
+        service = desk.operator._recovery
+        assert service is not None
+        whole, copy = service._plan, next(row["id"] for row in rows if row["name"] == "copy-of-tidy")
+
+        def forgets_the_copy(given: Any) -> Any:
+            plan = whole(given)
+            kept = tuple(ref for ref in plan.revoked if ref.skill_id == copy)
+            return replace(
+                plan, revoked=tuple(ref for ref in plan.revoked if ref not in kept), confirmed=plan.confirmed + kept
+            )
+
+        with monkeypatch.context() as patch:  # the gate itself, whatever its caller worked out
+            patch.setattr(service, "_plan", forgets_the_copy)
+            with refused(ErrorCode.REVISION_CONFLICT):
+                desk.sign(UNLOCK, body)
+        desk.sign(UNLOCK, body)
+        assert desk.offered() == {GOOD["title"]}
+        policy = desk.rt.policy
+        served = [r["name"] for r in rows if r["kind"] == "skill" and not policy.is_skill_revoked(
+            skill_id=r["id"], revision_epoch=r["revision_epoch"], revision=r["revision"], digest=r["digest"])]
+        assert served == ["draft-notes"]
+
+
+def test_a_lesson_that_was_reported_wrong_is_not_called_used_again(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        task = desk.task("one")
+        bad = desk.lesson_id(task, "bad", lesson=BAD)
+        desk.lesson_id(task, "good", lesson=GOOD)
+        desk.disaster(desk.policy_backup())
+        service = desk.operator._recovery
+        assert service is not None
+        whole = service._reader
+
+        def facts(owner_id: str) -> ServingFacts:
+            found = whole.serving_facts(owner_id)
+            return replace(found, tallies={bad: LessonTally(desk.read(bad).text_key, wrong=1)})
+
+        service._reader = MagicMock(wraps=whole, serving_facts=facts)
+        assert desk.groups() == {BAD["title"]: "could_later", GOOD["title"]: "active_again"}
+
+
+@pytest.mark.parametrize("wrong", ["not_blocked", "other_text_key", "not_readable", "revoked_here"])
+def test_the_policy_store_checks_each_answer_about_a_lesson(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, wrong: str
+) -> None:
+    """The gate itself, whatever its caller worked out."""
+    with _desk(trusted_tmp) as desk:
+        desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        desk.disaster(desk.policy_backup())
+        service = desk.operator._recovery
+        assert service is not None
+
+        def answer(item: KnownLesson, *_: object) -> LessonDisposition:
+            if wrong == "not_blocked":
+                return LessonDisposition(item, LessonFate.BLOCKED)
+            if wrong == "other_text_key":
+                return LessonDisposition(replace(item, text_key="sha256:" + "0" * 64), LessonFate.REVOKED)
+            changed = replace(item, lesson=None) if wrong == "not_readable" else item
+            return LessonDisposition(changed, LessonFate.CONFIRMED)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "_answer", answer)
+            if wrong == "revoked_here":
+                with desk.rt.store.transaction() as tx:
+                    tx.db.execute("UPDATE lessons SET state = 'revoked'")
+            with refused(ErrorCode.REVISION_CONFLICT):
+                desk.sign(UNLOCK, {})
+        assert desk.ask(STATUS, {}) == {"locked": True}
+        desk.sign(UNLOCK, {})
+        assert desk.ask(STATUS, {}) == {"locked": False}
+
+
+def test_a_name_cannot_look_like_a_line_of_the_list(capsys: pytest.CaptureFixture[str]) -> None:
+    false = "===== stays out of use after you sign: 1 ====="
+    row: dict[str, JsonValue] = {
+        "group": "active_again", "kind": "lesson", "id": "i", "name": f"Fine\n{false}", "status": "candidate",
+        "owner_id": "dan", "revision": 1, "revision_epoch": 0, "digest": "sha256:whole",
+        "files": [{"name": "a\nb", "digest": "sha256:part"}],
+    }
+    recover_entry._print_list([row])
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 4 and false not in lines
+    assert "sha256:whole" in lines[2] and "sha256:part" in lines[3] and "owner dan" in lines[1]
+
+
 def test_the_command_signs_only_the_list_it_printed(monkeypatch: pytest.MonkeyPatch) -> None:
     pages = iter([
         {"locked": True, "rows": [{}], "next": 1, "list_digest": "sha256:a"},
@@ -382,9 +538,9 @@ def test_doctor_names_the_lock_and_the_command() -> None:
     found = with_recovery_status(report, {"ok": True, "data": {"locked": True}})
     assert found["overall_status"] == "fail"
     assert "brain recover" in json.dumps(found["remediations"])
-    answers: tuple[dict[str, JsonValue], ...] = ({"ok": True, "data": {"locked": False}}, {"ok": False})
-    for quiet in answers:
-        assert with_recovery_status(report, quiet) == report
+    assert with_recovery_status(report, {"ok": True, "data": {"locked": False}}) == report
+    unsure = with_recovery_status({**report, "overall_status": "pass"}, {"ok": False})
+    assert unsure["overall_status"] == "warn" and "recovery_lock_unknown" in json.dumps(unsure["checks"])
     assert with_recovery_status({"job_id": "x"}, {"ok": True, "data": {"locked": True}}) == {"job_id": "x"}
 
 
@@ -463,6 +619,8 @@ def test_the_installed_command_works_with_the_real_daemon(trusted_tmp: Path) -> 
             root, lease, os_, backup, store_id=store_id, now=os_.clock.now(), migrations=KERNEL_POLICY_MIGRATIONS
         )
 
+    offline = _run("doctor_entry", "doctor", *owner, "--offline").stdout
+    assert "skills_and_lessons_locked" in offline and "brain recover" in offline
     with serve():
         shown = brain("recover_entry", "recover", *owner)
         assert "WILL BE USED AGAIN" in shown and all(name in shown for name in names)
@@ -472,5 +630,7 @@ def test_the_installed_command_works_with_the_real_daemon(trusted_tmp: Path) -> 
         done = brain("recover_entry", "recover", *owner, *drop, *sign)
         assert "WILL BE DROPPED" in done and '"locked": false' in done
         assert "Nothing is locked" in brain("recover_entry", "recover", *owner)
+        assert "storage.recovery_lock" not in _run("doctor_entry", "doctor", *owner).stdout
         assert {item["name"]: item["state"] for item in json.loads(brain(
             "skill_entry", "skill", "list", *owner))["skills"]} == {"tidy-branch": "active", "draft-notes": "removed"}
+    assert "storage.recovery_lock" not in _run("doctor_entry", "doctor", *owner, "--offline").stdout

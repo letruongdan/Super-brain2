@@ -9,7 +9,8 @@ from typing import Protocol
 
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalChannel, ApprovalMessage, IssuedNonce, RiskLevel
 from superbrain.core._kernel_skills import SkillRef
-from superbrain.ports.lessons import LessonRef
+from superbrain.ports.lesson_store import ServingFacts
+from superbrain.ports.lessons import Lesson, LessonRef
 
 
 @dataclass(frozen=True)
@@ -25,15 +26,19 @@ class KnownSkill:
 
 @dataclass(frozen=True)
 class KnownLesson:
-    """``title`` is ``None`` when the text cannot be read; ``erased`` says that it was erased or quarantined."""
+    """``lesson`` is ``None`` when the text cannot be read; ``erased`` says that it was erased or quarantined."""
 
     ref: LessonRef
     owner_id: str
     state: str
-    title: str | None
+    lesson: Lesson | None
     text_key: str
     body_digest: str
     erased: bool
+
+    @property
+    def title(self) -> str | None:
+        return None if self.lesson is None else self.lesson.title
 
 
 class LessonFate(StrEnum):
@@ -44,7 +49,8 @@ class LessonFate(StrEnum):
 
 @dataclass(frozen=True)
 class LessonDisposition:
-    """What the signed answer says about one lesson. ``BLOCKED`` keeps a quarantine or erasure that is still known."""
+    """What the signed answer says about one lesson. ``BLOCKED`` keeps a quarantine or erasure that is still known,
+    and ``CONFIRMED`` needs a text the owner could read."""
 
     lesson: KnownLesson
     fate: LessonFate
@@ -56,6 +62,8 @@ class RecoveryStorePort(Protocol):
     def skills(self) -> tuple[KnownSkill, ...]: ...
 
     def lessons(self) -> tuple[KnownLesson, ...]: ...
+
+    def serving_facts(self, owner_id: str) -> ServingFacts: ...
 
 
 class RecoveryPolicyPort(Protocol):

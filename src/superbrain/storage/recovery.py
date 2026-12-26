@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import shutil
 import sqlite3
+import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from superbrain.core._kernel_skills import SkillRef
-from superbrain.core.errors import BrainError
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
+from superbrain.ports.lesson_store import ServingFacts
 from superbrain.ports.lessons import LessonRef
+from superbrain.ports.os import OsAdapters
 from superbrain.ports.recovery import KnownLesson, KnownSkill
+from superbrain.storage._policy_skills_schema import check_dr_lock_rows, query_dr_locks
 from superbrain.storage._restore_epoch import read_restore_epoch
 from superbrain.storage.errors import sqlite_error
+from superbrain.storage.layout import DataRoot
 from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
+from superbrain.storage.schema import read_schema_info
+from superbrain.storage.sqlite import open_readonly
 from superbrain.storage.store import Store
 
 _SKILLS = (
@@ -49,10 +59,13 @@ class RecoveryReader:
     def lessons(self) -> tuple[KnownLesson, ...]:
         return tuple(self._lesson(row) for row in self._rows(_LESSONS))
 
+    def serving_facts(self, owner_id: str) -> ServingFacts:
+        return self._lessons.tx_serving_facts(self._lessons.reader(), owner_id)
+
     def _lesson(self, row: Sequence[Any]) -> KnownLesson:
         lesson_id, epoch, revision, digest, owner_id, state, text_key, body_digest = row
         ref = LessonRef(lesson_id, epoch, revision, digest)
-        erased, title = False, None
+        erased, lesson = False, None
         try:
             lesson = self._lessons.read(ref.lesson_id, owner_id=str(owner_id))
         except BrainError:  # still listed: the owner may want to drop it, and its row says which lesson it is
@@ -60,9 +73,9 @@ class RecoveryReader:
         else:
             erased = lesson is None
             if lesson is not None:
-                title, text_key = lesson.title, lesson.text_key
+                text_key = lesson.text_key
         return KnownLesson(
-            ref, str(owner_id), str(state), title, str(text_key or body_digest), str(body_digest), erased
+            ref, str(owner_id), str(state), lesson, str(text_key or body_digest), str(body_digest), erased
         )
 
     def _rows(self, sql: str) -> list[tuple[Any, ...]]:
@@ -72,4 +85,22 @@ class RecoveryReader:
             raise sqlite_error("cannot read the main store", exc) from exc
 
 
-__all__ = ["RecoveryReader"]
+def read_recovery_lock(root: DataRoot, os_: OsAdapters) -> bool:
+    """Whether skills and lessons are locked, for a store that no daemon has open. Changes no file."""
+    scratch = Path(tempfile.mkdtemp(prefix="sb-recovery-", dir=os_.traits.resolved_temp_dir()))
+    try:
+        for path in (root.policy_db, root.store_db):
+            os_.paths.reject_links(path)
+        info = read_schema_info(root.store_db, scratch_dir=scratch)
+        if info is None:
+            raise BrainError(ErrorCode.NOT_FOUND, "no main store")
+        with contextlib.closing(open_readonly(root.policy_db, scratch_dir=scratch)) as db:
+            locks = query_dr_locks(db)
+        return check_dr_lock_rows(locks, read_restore_epoch(root, schema_version=info.schema_version, os_=os_))
+    except (sqlite3.Error, OSError) as exc:
+        raise BrainError(ErrorCode.IO_ERROR, "cannot read the recovery lock") from exc
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+__all__ = ["RecoveryReader", "read_recovery_lock"]

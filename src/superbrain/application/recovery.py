@@ -8,8 +8,9 @@ stores when the signature arrives, so whatever changed since the list was printe
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from superbrain.core._json_parse import MAX_WIRE_ARRAY_LEN
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
@@ -24,6 +25,7 @@ from superbrain.core.canonical import canonical_digest, canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import ResourceDigest, SkillRef, SkillStatus
+from superbrain.domain.lessons.serving import ServingRule
 from superbrain.ports.lessons import LessonState
 from superbrain.ports.recovery import (
     KnownLesson,
@@ -39,7 +41,6 @@ MAX_PAGE_BYTES = 800_000
 ACTIVE_AGAIN, COULD_LATER, STILL_BLOCKED, DROPPED = "active_again", "could_later", "still_blocked", "dropped"
 _READABLE_SKILLS = (SkillStatus.ACTIVE, SkillStatus.DORMANT)
 _CLOSED_SKILLS = (SkillStatus.REVOKED, SkillStatus.REJECTED)
-_SERVED_LESSONS = (LessonState.ACTIVE, LessonState.CANDIDATE)
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class Recovery:
         size = 0
         for row in plan.rows[start:]:
             size += len(canonical_json(row))
-            if page and size > MAX_PAGE_BYTES:
+            if page and (size > MAX_PAGE_BYTES or len(page) == MAX_WIRE_ARRAY_LEN):
                 break
             page.append(row)
         end = start + len(page)
@@ -178,11 +179,15 @@ class Recovery:
         parts = {digest for item in skills for digest in _digests(item)} | {item.body_digest for item in lessons}
         if not drop <= known or not digests <= parts:
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
-        revoked = {item.ref for item in skills if item.ref.skill_id in drop or self._revoked(item)}
+        # The brain refuses every revision with the digest of a revoked one, so dropping a skill drops its copies.
+        dropped = {item.ref.digest for item in skills if item.ref.skill_id in drop}
+        gone = dropped | {item.ref.digest for item in skills if self._revoked(item)}
+        revoked = {item.ref for item in skills if item.ref.digest in gone}
         quarantined = self._quarantined(skills, revoked, digests)
-        rows = [_skill_row(item, _group(item, drop, revoked, quarantined)) for item in skills]
+        rows = [_skill_row(item, _group(item, dropped, revoked, quarantined)) for item in skills]
         answers = tuple(self._answer(item, drop, digests) for item in lessons)
-        rows += [_lesson_row(answer, drop) for answer in answers]
+        groups = self._lesson_groups(answers, drop)
+        rows += [_lesson_row(answer, group) for answer, group in zip(answers, groups, strict=True)]
         return _Plan(
             tuple(rows), tuple(item.ref for item in skills if item.ref in revoked),
             tuple(item.ref for item in skills if item.ref in quarantined),
@@ -213,15 +218,37 @@ class Recovery:
             return LessonDisposition(item, LessonFate.REVOKED)
         if item.erased or item.body_digest in digests or self._policy.is_quarantined(item.body_digest):
             return LessonDisposition(item, LessonFate.BLOCKED)
-        return LessonDisposition(item, LessonFate.CONFIRMED)
+        # A text that cannot be read now may come back later, and the owner would never have seen it.
+        return LessonDisposition(item, LessonFate.REVOKED if item.lesson is None else LessonFate.CONFIRMED)
+
+    def _lesson_groups(self, answers: tuple[LessonDisposition, ...], drop: frozenset[str]) -> list[str]:
+        """What agents will get, by the rule that decides it (``ServingRule``) and the revocations of this answer."""
+        closed = {answer.lesson.text_key for answer in answers if answer.fate is LessonFate.REVOKED}
+        rules: dict[str, ServingRule] = {}
+        groups: list[str] = []
+        for answer in answers:
+            item = answer.lesson
+            if answer.fate is LessonFate.CONFIRMED and item.lesson is not None:
+                if item.owner_id not in rules:
+                    facts = self._reader.serving_facts(item.owner_id)
+                    rules[item.owner_id] = ServingRule(
+                        replace(facts, withdrawn_texts=facts.withdrawn_texts | closed)
+                    )
+                refused = rules[item.owner_id].refusal(item.lesson, written_here=True)
+                groups.append(COULD_LATER if refused else ACTIVE_AGAIN)
+            elif item.ref.lesson_id in drop or (item.lesson is None and answer.fate is LessonFate.REVOKED):
+                groups.append(DROPPED)
+            else:
+                groups.append(STILL_BLOCKED)
+        return groups
 
 
 def _digests(item: KnownSkill) -> tuple[str, ...]:
     return (item.ref.digest, *(digest for _name, digest in item.files))
 
 
-def _group(item: KnownSkill, drop: frozenset[str], revoked: set[SkillRef], quarantined: set[SkillRef]) -> str:
-    if item.ref.skill_id in drop:
+def _group(item: KnownSkill, dropped: set[str], revoked: set[SkillRef], quarantined: set[SkillRef]) -> str:
+    if item.ref.digest in dropped:
         return DROPPED
     if item.ref in revoked or item.ref in quarantined or item.status in _CLOSED_SKILLS:
         return STILL_BLOCKED
@@ -237,12 +264,9 @@ def _skill_row(item: KnownSkill, group: str) -> dict[str, JsonValue]:
     }
 
 
-def _lesson_row(answer: LessonDisposition, drop: frozenset[str]) -> dict[str, JsonValue]:
+def _lesson_row(answer: LessonDisposition, group: str) -> dict[str, JsonValue]:
     item = answer.lesson
     ref = item.ref
-    group = ACTIVE_AGAIN if item.state in _SERVED_LESSONS and item.title is not None else COULD_LATER
-    if answer.fate is not LessonFate.CONFIRMED:
-        group = DROPPED if ref.lesson_id in drop else STILL_BLOCKED
     return {
         "group": group, "kind": "lesson", "id": ref.lesson_id, "name": item.title, "status": item.state,
         "owner_id": item.owner_id, "revision": ref.revision, "revision_epoch": ref.revision_epoch,

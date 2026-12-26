@@ -1,4 +1,4 @@
-"""Add to a doctor report what only the running daemon knows: outdated harness settings, and a store to unlock."""
+"""Add to a doctor report what has to be asked each time: outdated harness settings, and a store to unlock."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from superbrain.core.jsonvalue import JsonValue
 __all__ = ["with_bootstrap_status", "with_recovery_status"]
 
 _CHECK = "harness.settings_version"
+_LOCK = "storage.recovery_lock"
 _UPDATE = "Run `brain bootstrap --outdated --profile <operator_profile>`, then sign each proposal it prints."
 _RECOVER = "Run `brain recover --profile <operator_profile>`, read the list, then run it again with `--ssh-key <key>`."
 _LOOK = (
@@ -52,13 +53,20 @@ def with_bootstrap_status(
 
 
 def with_recovery_status(report: Mapping[str, JsonValue], answer: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """``report`` with one more FAIL while no skill or lesson is served because the policy store was lost (spec 5.7)."""
+    """``report`` with one more FAIL while no skill or lesson is served because the policy store was lost (spec 5.7),
+    or one more WARN when ``answer`` does not say."""
     merged = dict(report)
     data = answer.get("data")
-    if not isinstance(merged.get("overall_status"), str) or not isinstance(data, Mapping) or not data.get("locked"):
+    locked = data.get("locked") if answer.get("ok") is True and isinstance(data, Mapping) else None
+    if not isinstance(merged.get("overall_status"), str) or locked is False:
         return merged
+    if locked is not True:
+        return _with_check(
+            merged, _LOCK, "storage", "WARN", "recovery_lock_unknown",
+            "nobody could say whether a restore stopped skills and lessons", "Run `brain doctor` again.",
+        )
     return _with_check(
-        merged, "storage.recovery_lock", "storage", "FAIL", "skills_and_lessons_locked",
+        merged, _LOCK, "storage", "FAIL", "skills_and_lessons_locked",
         "a restore lost the policy store, so no skill or lesson is served", _RECOVER,
     )
 

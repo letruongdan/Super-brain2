@@ -411,7 +411,8 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
         )
 
     told = ask()
-    first, added = cast(Any, told["checks"])
+    first, added, lock = cast(Any, told["checks"])
+    assert (lock["name"], lock["status"], lock["reason"]) == ("storage.recovery_lock", "WARN", "recovery_lock_unknown")
     assert (told["overall_status"], told["store_id"], first) == ("fail", "s", {"name": "x", "status": "FAIL"})
     report["overall_status"] = "pass"
     assert ask()["overall_status"] == "warn"

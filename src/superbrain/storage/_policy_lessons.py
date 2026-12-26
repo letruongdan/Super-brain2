@@ -16,7 +16,7 @@ from superbrain.core._kernel_approval import (
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.ports.lesson_store import LessonRevocation
-from superbrain.ports.lessons import LessonRef
+from superbrain.ports.lessons import LessonRef, LessonState
 from superbrain.ports.recovery import LessonDisposition, LessonFate
 from superbrain.storage import _policy_approvals as approvals
 from superbrain.storage.sqlite import open_readonly
@@ -125,13 +125,17 @@ def check_lessons_unchanged(store_db: sqlite3.Connection, answered: Sequence[Les
         now: list[tuple[object, ...]] = []
     else:
         now = store_db.execute(
-            "SELECT lesson_id, revision_epoch, revision, digest, owner_id, state, body_digest FROM main.lessons"
+            "SELECT lesson_id, revision_epoch, revision, digest, owner_id, state, body_digest, text_key"
+            " FROM main.lessons"
         ).fetchall()
     signed = [
         (r.lesson_id, r.revision_epoch, r.revision, r.digest, item.owner_id, item.state, item.body_digest)
         for item in (answer.lesson for answer in answered) for r in (item.ref,)
     ]
-    if len(signed) != len(now) or set(signed) != set(now):
+    keys = {str(row[0]): row[7] for row in now}  # none in rows older than schema 16
+    if len(signed) != len(now) or set(signed) != {row[:7] for row in now} or any(
+        keys[answer.lesson.ref.lesson_id] not in (None, answer.lesson.text_key) for answer in answered
+    ):
         raise BrainError(ErrorCode.REVISION_CONFLICT, "the answer does not cover the lessons of the store")
 
 
@@ -157,8 +161,13 @@ def apply_lesson_answers(
         quarantined = policy_db.execute(
             "SELECT 1 FROM quarantine WHERE digest = ?", (lesson.body_digest,)
         ).fetchone()
-        if revoked is not None or (answer.fate is LessonFate.CONFIRMED and quarantined is not None):
-            raise BrainError(ErrorCode.REVISION_CONFLICT, "a confirmed lesson is blocked in the policy store")
+        if answer.fate is LessonFate.BLOCKED:
+            if quarantined is None and not lesson.erased:
+                raise BrainError(ErrorCode.REVISION_CONFLICT, "nothing blocks a lesson that is called blocked")
+        elif quarantined is not None or lesson.lesson is None or lesson.state == LessonState.REVOKED:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "a confirmed lesson is blocked or cannot be read")
+        if revoked is not None:
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "a revoked lesson is not answered as revoked")
 
 
 __all__ = [
