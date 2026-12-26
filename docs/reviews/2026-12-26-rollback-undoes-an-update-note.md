@@ -97,4 +97,4 @@ Kho, checkout và khóa tạm; `brain serve` và dòng lệnh thật; cả hai c
 | Hoàn tác một `apply` dở | Đưa chính file gốc về, định danh không đổi |
 | Kho đã kẹt vì điểm 3 trước bản sửa | Không tự gỡ; chưa thấy kho nào như vậy |
 
-**Test.** 27 bài trong `test_rollback_undoes_an_update.py`; bỏ từng phần sửa thì có bài đỏ (8 chỗ). Quyền truy cập được so sau mỗi bước, trên Windows là danh sách quyền thật.
+**Test.** 14 bài trong `test_rollback_undoes_an_update.py`, 13 bài trong `test_rollback_edges.py`; bỏ từng phần sửa thì có bài đỏ (8 chỗ). Quyền truy cập được so sau mỗi bước, trên Windows là danh sách quyền thật.
