@@ -149,3 +149,13 @@ Test trên Windows 510 đạt, 0 lỗi; R4 chạy thật đạt. Codex không th
 | N2. Runbook hứa `serve` luôn tự làm nốt | Hướng dẫn phải tách việc tiếp tục được với việc cần sửa tay | Runbook thêm cách làm khi `recovery_required`; F186 |
 
 **Đã rà:** mọi chỗ tài liệu của đợt này nói tới ký lại, `continue` và mở lại `serve`: F179, F183, dòng `insecure_permissions` và dòng "repo thiếu một file" trong runbook. **Lens:** 1 và 11 fixed here; các lens khác not applicable vì không đổi code hay dữ liệu.
+
+## Sửa một test sau CI của `de2974ae`
+
+Chỉ đổi test, không đổi `src`. Test tách quyền tạo file và tạo thư mục báo lỗi trên máy CI Windows, vì tài khoản ở đó có quyền quản trị và vượt được danh sách quyền của thư mục.
+
+- **Bất biến:** test của một phép kiểm quyền phải so với việc Windows thật sự cho làm, không so với danh sách quyền vừa đặt.
+- **Đã rà:** trong `test_permissions.py` chỉ test này so thẳng với danh sách quyền và báo lỗi trên CI. Các ca khác dùng `winacl.set_only` ở `tests/` đều đạt trong cùng lượt CI.
+- **Lens:** 10 fixed here; các lens khác not applicable vì không đổi code, dữ liệu hay hướng dẫn.
+
+Cùng lượt CI, `test_cli_review_continue_and_operator_proposal_continue` lỗi một lần trên Windows 3.11: đầu ra có byte NUL ở trước `not_found`. Chưa dựng lại được. Nhiều khả năng test xóa bộ đệm đầu ra đúng lúc luồng daemon đang ghi; nhánh này không đổi phần đó.
