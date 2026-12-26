@@ -280,11 +280,11 @@ def test_an_agent_file_that_fails_at_any_step_costs_only_itself_and_is_said(
 
 
 @pytest.mark.parametrize(("folder", "error", "lost", "word"), [
-    ("subagents", FileNotFoundError, ("top", "deep"), None),  # a session without agents
+    ("subagents", FileNotFoundError, ("top", "deep"), "not_proven"),  # it was there a moment ago
     ("subagents", PermissionError, ("top", "deep"), "not_proven"),
     ("deep", FileNotFoundError, ("deep",), "not_proven"),
 ])
-def test_only_a_missing_top_folder_means_that_there_are_no_agents(
+def test_an_agent_folder_that_was_seen_and_cannot_be_listed_is_said(
     host: Host, monkeypatch: pytest.MonkeyPatch, folder: str, error: type[OSError], lost: tuple[str, ...],
     word: str | None,
 ) -> None:
@@ -429,10 +429,22 @@ def test_no_file_and_no_folder_is_opened_after_the_deadline(host: Host, monkeypa
     monkeypatch.setattr(os, "listdir", listdir)
     steps = [host.transcript.name, "subagents", "agent-1.jsonl"]
     assert (_read(host, [0], 1), opened) == (({_ref("m"), _ref("a")}, None), steps)
+    opened.clear()
+    # a limit counts only when it leaves something unread: here all was read when the time ran out
+    assert (_read(host, [0] * 4 + [1], 1), opened) == (({_ref("m"), _ref("a")}, None), steps)
     for checks, reached in ((0, 0), (1, 1), (2, 2), (3, 2)):  # the third check is for the entry in the folder
         opened.clear()
         found, word = _read(host, [0] * checks + [1], 1)
         assert (found, word, opened) == ({_ref("m")} if checks else set(), "over_limit", steps[:reached])
+
+
+def test_a_session_without_agents_is_complete_when_the_time_runs_out_after_it_was_read(host: Host) -> None:
+    host.write(_prompt(TWO), _asked("m"))
+    assert _read(host, [0, 1], 1) == ({_ref("m")}, None)
+    host.transcript.with_suffix("").mkdir()
+    assert _read(host, [0, 1], 1) == ({_ref("m")}, None)
+    (host.transcript.with_suffix("") / "subagents").mkdir()
+    assert _read(host, [0, 1], 1) == ({_ref("m")}, "over_limit")
 
 
 def test_the_time_for_reading_is_within_the_time_of_the_hook(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,6 +511,25 @@ def test_a_prompt_that_is_not_in_the_file_leaves_an_empty_list(host: Host) -> No
 def test_a_turn_without_a_request_keeps_what_the_turn_before_had(host: Host) -> None:
     host.write(_prompt(ONE), _asked("a"), _prompt(TWO, 10), _asked("s", 11, model="<synthetic>"))
     host.names("a", incomplete="turn_without_request")
+
+
+@pytest.mark.parametrize("own", [[], [_asked("s", 11, model="<synthetic>")], [_asked("s", 11, requestSessionId="x")]])
+@pytest.mark.parametrize("later", [1, 2])
+def test_a_request_of_a_later_turn_does_not_speak_for_this_one(host: Host, own: list[Line], later: int) -> None:
+    """The next prompt may be in the file before the hook of this turn reads it."""
+    after = [line for turn in range(later) for line in (
+        _prompt(f"later-{turn}", 20 + turn * 10), _asked(f"c{turn}", 21 + turn * 10))]
+    names = {f"c{turn}" for turn in range(later)}
+    host.write(_prompt(ONE), _asked("a"), _prompt(TWO, 10), *own, *after)
+    host.names("a", *names, incomplete="turn_without_request")
+    host.write(_prompt(ONE), _asked("a"), _prompt(TWO, 10), *own, _asked("b", 12), *after)
+    host.names("a", "b", *names)
+
+
+def test_a_turn_that_goes_on_after_compaction_has_its_request(host: Host) -> None:
+    host.write(_prompt(ONE), _asked("a"), _prompt(TWO, 10), {"type": "system", "subtype": "compact_boundary"},
+               _prompt(TWO, 12), _asked("b", 13))
+    host.names("a", "b")
 
 
 NOT_UNDERSTOOD: list[dict[str, Any]] = [
@@ -593,6 +624,32 @@ def test_lines_of_a_request_that_differ_in_anything_make_all_its_numbers_unknown
             **UNKNOWN, "usage_ref": _ref("a"), "at": _kept(1), "thread_kind": "main",
             "model": "unknown" if "model" in changed else "claude-opus-5-6"}, (order, files)
         assert {key: second[key] for key in NUMBERS} == NUMBERS
+
+
+@pytest.mark.parametrize("changed", [
+    {"usage": {"input_tokens": 3}}, {"usage": OTHER_TTL}, {"usage": {"output_tokens": None}}, {"model": "claude-other"},
+    {},
+])
+@pytest.mark.parametrize("where", ["main", "agent"])
+@pytest.mark.parametrize("near", [0, 1])
+def test_a_line_from_a_far_turn_is_compared_too(host: Host, changed: dict[str, Any], where: str, near: int) -> None:
+    """Every line that was read takes part, however far before the two turns it is."""
+    first, second = ({}, changed) if near else (changed, {})
+    again = _asked("r", 31, **second)
+    host.write(_prompt("far", 0), _asked("r", 1, **first), _asked("only-far", 2), _prompt(ONE, 10), _asked("a", 11),
+               _prompt(TWO, 30), _asked("b", 32), *([again] if where == "main" else []))
+    if where == "agent":
+        host.agent("agent-1.jsonl", again, changed=40)
+    found, word = host.facts()
+    assert set(found) == {_ref("r"), _ref("a"), _ref("b")}
+    assert {key: found[_ref("r")][key] for key in NUMBERS} == (UNKNOWN if changed else NUMBERS)
+    assert word == ("not_proven" if changed else None)
+
+
+def test_far_lines_that_differ_are_said_even_when_their_request_is_not_stored(host: Host) -> None:
+    host.write(_prompt("far", 0), _asked("r", 1), _asked("r", 2, usage={"input_tokens": 3}), _prompt(ONE, 10),
+               _asked("a", 11), _prompt(TWO, 30), _asked("b", 32))
+    host.names("a", "b", incomplete="not_proven")
 
 
 def test_lines_of_a_request_that_agree_are_one_also_with_another_time_or_file(host: Host) -> None:

@@ -109,22 +109,29 @@ class _Reading:
         self.session, self.requests = session, dict[str, Request]()
         self.seen = self.done = 0
 
-    def line(self, line: object, thread_kind: str, keep: bool = True) -> bool:
-        """Whether it reports a request. With ``keep`` that is kept, once, and without numbers if two lines differ."""
+    def line(self, line: object, thread_kind: str) -> str | None:
+        """The reference of the request it reports, if any. That is kept once, without numbers if two lines differ."""
         item, understood = _request(line, self.session, thread_kind)
         self.seen += 1
-        if item is not None and keep:
-            kept = self.requests.setdefault(str(item["usage_ref"]), item)
+        ref = None if item is None else str(item["usage_ref"])
+        if item is not None and ref is not None:
+            kept = self.requests.setdefault(ref, item)
             if any(kept[name] != item[name] for name in ("model", *_NUMBERS)):
                 model = kept["model"] if kept["model"] == item["model"] else "unknown"
                 kept.update(dict.fromkeys(_NUMBERS), model=model)
                 understood = False
         self.done += understood
-        return item is not None
+        return ref
 
     def agent_files(self, top: Path, since: float, os_: OsAdapters, late: Callable[[], bool]) -> list[_File]:
         """Time, path and size of the agent files below ``top`` that changed at ``since`` or later, newest first."""
         files, paths = list[_File](), [top]
+        try:
+            os.lstat(top)
+        except FileNotFoundError:
+            return []  # most sessions have no agents
+        except OSError:
+            pass  # it is there, and will fail again below
         self.seen += 1
         while paths and not late():
             path = paths.pop()
@@ -139,8 +146,8 @@ class _Reading:
                     files.append((found.st_mtime, str(path), found.st_size))
                     continue  # it is done when it has been read
                 self.done += 1
-            except (BrainError, OSError) as err:
-                self.done += path == top and isinstance(err, FileNotFoundError)  # most sessions have no agents
+            except (BrainError, OSError):
+                continue
         return sorted(files, reverse=True)
 
 
@@ -151,7 +158,8 @@ def read_turn_requests(
     """The requests of the turn ``prompt`` and of the one before, and ``None`` if nothing can be missing, else a word.
 
     The turn before makes up for a Stop that was lost and for lines written late, so no read position is kept.
-    Only the last line says that nothing is missing. The word is a hint for people; nothing depends on it.
+    All that was read takes part: a line of an older turn is compared too, and a limit counts if it left something
+    unread. Only the last line says that nothing is missing. The word is a hint for people; nothing depends on it.
     """
     def late() -> bool:
         return monotonic_ns() >= deadline_ns
@@ -178,9 +186,13 @@ def read_turn_requests(
     place = turns.index(prompt)
     cut = size > MAIN_BYTES and place < 2  # without a third turn in front, the start of these two may be cut off
     start = starts[turns[max(0, place - 1)]]
-    asked = False
+    wanted, asked, turn = set[str | None](), False, None
     for number, line in enumerate(lines):
-        asked |= reading.line(line, "main", keep=place < 2 or number >= start) and number >= starts[prompt]
+        turn = _id(_object(line).get("promptId")) or turn
+        ref = reading.line(line, "main")
+        asked |= ref is not None and turn == prompt
+        if place < 2 or number >= start:
+            wanted.add(ref)
 
     began = None if cut else _time(_object(lines[start]).get("timestamp"))
     since = datetime.fromisoformat(began).timestamp() if began else 0.0
@@ -193,10 +205,11 @@ def read_turn_requests(
         except (BrainError, OSError, ValueError):
             continue
         for line in lines:
-            reading.line(line, "subagent")
+            wanted.add(reading.line(line, "subagent"))
         reading.done += size <= left
         left -= size
-    found = sorted(reading.requests.values(), key=lambda item: (str(item["at"] or ""), str(item["usage_ref"])))
+    found = sorted((item for ref, item in reading.requests.items() if ref in wanted),
+                   key=lambda item: (str(item["at"] or ""), str(item["usage_ref"])))
     whole = began is not None and asked and len(found) <= MAX_REQUESTS and reading.done == reading.seen
     word = "over_limit" if cut or left <= 0 or len(found) > MAX_REQUESTS or late() else (
         "not_proven" if asked else "turn_without_request")
