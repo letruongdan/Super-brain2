@@ -119,3 +119,16 @@ Bảng 11 lens ở trên áp dụng cho cả bốn điểm và cho mã mới.
 | `storage/session_report.py` | 348 | 348 |
 
 **Hệ quả cần biết.** Một dòng hỏng trong phần file đã đọc làm mọi `Stop` sau đó của phiên là chưa đủ, cho tới khi dòng đó ra khỏi 8 MiB cuối. Số vẫn đúng; chỉ có báo cáo nói là có thể thiếu.
+
+## Review của lần làm lại (Codex, ở `25b497bc`): REJECT, chưa sửa
+
+`cost capture`: vòng 6 (tổng khu vực: 6). Không vá; chờ Đan quyết. Tôi tái hiện được ba điểm đầu bằng file tự tạo và đọc mã xác nhận điểm bốn. 8.631 yêu cầu trong các phiên thật của dự án không có trường hợp nào của điểm 1 và 2.
+
+| # | Mức | Bất biến bị vi phạm | Khi nào |
+|---|---|---|---|
+| R1 | Cao | Mọi lần thấy một yêu cầu đều phải tham gia so | Một yêu cầu xuất hiện lại ở lượt cách từ hai lượt trở lên, với số khác. Bản cũ được đọc nhưng không được so |
+| R2 | Vừa | Yêu cầu chỉ chứng minh cho lượt của chính nó | `Stop` của một lượt không có yêu cầu nào đọc file sau khi lượt kế tiếp đã có yêu cầu |
+| R3 | Vừa | Chạm trần thì là chưa đủ | Hạn giờ tới đúng trong lần đọc cuối. Mọi thứ đã đọc xong, nên số vẫn đúng và đủ |
+| R4 | Vừa | Thứ đã thấy mà chưa xem hết là chưa đủ | Thư mục `subagents` biến mất giữa lúc xem và lúc liệt kê |
+
+Codex xác nhận 96 phép kiểm phần gộp và phiên bình thường (agent, nén, dòng lạ, dòng chép) đều đúng, và không thấy nội dung hội thoại nào đi ra.
