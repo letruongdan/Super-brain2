@@ -198,23 +198,16 @@ def _save_partial(
     return saved
 
 
-def _give_applied_file_its_permissions(
-    os_: OsAdapters, tgt: Path, entry: FileJournalEntry, *, expected_physical_id: str, resume: bool
-) -> None:
-    """Give the file just written its user's permissions instead of the staged file's owner-only ones (spec 5.9).
+def _acl_for_the_new_content(os_: OsAdapters, tgt: Path, entry: FileJournalEntry) -> str | None:
+    """The user's permissions for the file about to be written; ``None`` leaves it owner-only (spec 5.9).
 
-    A file that was there keeps what it had. A new one also takes what its folder passes on, as any file made there.
-    A run that finishes an interrupted one cannot know what the user locked meanwhile: its files stay owner-only.
+    A file that is there keeps what it has, unless that changed since the journal recorded it. A new one takes the
+    staged file's own entries and, through ``D:AR``, what its folder passes on, as any file made there.
     """
-    acl = None if resume else entry.original_acl
-    if entry.original is FileOriginalState.ABSENT and not resume:
-        staged_acl = os_.permissions.file_acl(tgt)
-        if staged_acl is not None and staged_acl.startswith("D:P") and "(" in staged_acl:
-            acl = "D:AR" + staged_acl[staged_acl.index("("):]
-    restore_pinned_target_permissions(
-        os_, tgt, mode=entry.original_mode, acl=acl,
-        expected_physical_id=expected_physical_id, expected_parent_id=entry.parent_physical_id,
-    )
+    if entry.original is FileOriginalState.PRESENT:
+        return entry.original_acl if os_.permissions.file_acl(tgt) == entry.original_acl else None
+    staged_acl = os_.permissions.file_acl(Path(entry.replacement_staging_path or ""))
+    return None if staged_acl is None else "D:AR" + staged_acl[staged_acl.index("("):]
 
 
 def execute_apply_entries(
@@ -275,8 +268,9 @@ def execute_apply_entries(
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
                 try:
-                    _give_applied_file_its_permissions(
-                        os_, tgt, entry, expected_physical_id=curr_id.token(), resume=True
+                    restore_pinned_target_permissions(
+                        os_, tgt, mode=entry.original_mode, acl=None,
+                        expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
                     )
                 except BrainError as err:
                     if is_perm_restore_drift_error(err):
@@ -330,8 +324,9 @@ def execute_apply_entries(
                 else:
                     verify_active_grant(authority, grant.grant_id)
                     check_q25_fn(root, entry.normalized_rel_path)
-                _give_applied_file_its_permissions(
-                    os_, tgt, entry, expected_physical_id=curr_id.token(), resume=True
+                restore_pinned_target_permissions(
+                    os_, tgt, mode=entry.original_mode, acl=None,
+                    expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
                 )
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
@@ -339,6 +334,9 @@ def execute_apply_entries(
                 journal = _save_partial(proposals, journal, mut_entries, prop.proposal_id, now_fn)
                 continue
 
+        # A run that finishes an interrupted one cannot know what the user locked meanwhile: its files stay owner-only.
+        gone = curr_id is None and entry.original is FileOriginalState.PRESENT  # refused below
+        user_acl = None if resume or gone else _acl_for_the_new_content(os_, tgt, entry)
         if entry.phase is FileJournalPhase.PLANNED and entry.original is FileOriginalState.PRESENT:
             if (
                 resume
@@ -399,7 +397,6 @@ def execute_apply_entries(
                     bak=bak,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
-                    expected_acl=None if resume else entry.original_acl,
                     reverify_before_revert_fn=partial(
                         reverify_before_move_revert,
                         os_,
@@ -501,7 +498,10 @@ def execute_apply_entries(
             raise BrainError(ErrorCode.INTEGRITY_FAILURE, "published target verification failed")
         verify_active_grant(authority, grant.grant_id)
         check_q25_fn(root, entry.normalized_rel_path)
-        _give_applied_file_its_permissions(os_, tgt, entry, expected_physical_id=pub_id.token(), resume=resume)
+        restore_pinned_target_permissions(
+            os_, tgt, mode=entry.original_mode, acl=user_acl,
+            expected_physical_id=pub_id.token(), expected_parent_id=entry.parent_physical_id,
+        )
         if emit_crashpoints:
             crashpoint("apply.after_publish_before_phase")
         mut_entries[idx] = with_journal_entry(

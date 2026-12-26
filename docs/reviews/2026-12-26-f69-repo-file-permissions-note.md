@@ -1,6 +1,6 @@
 # F69: `brain apply` không khóa file cấu hình trong repo nữa
 
-Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 2 (tổng vùng: 2).
+Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 3 (tổng vùng: 3).
 
 ## Lỗi
 
@@ -17,7 +17,7 @@ Ghi nội dung vào một file ngoài kho của brain không được đổi vi�
 - File có sẵn: nhận lại đúng DACL đã lưu trong journal trước khi thay.
 - File mới: giữ mục quyền của chủ và SYSTEM, bỏ khóa thừa hưởng, nên có thêm quyền của thư mục chứa nó.
 - Thư mục mới trong repo: không đặt ACL. Vẫn ghim danh tính thư mục cha và con, vẫn từ chối link và đổi ổ đĩa giữa chừng.
-- POSIX không đổi: file cũ giữ mode, file mới 0600, thư mục mới 0700. Thư mục do chương trình khác vừa tạo trước brain thì giữ mode của nó.
+- POSIX không đổi: file cũ giữ mode, file mới 0600, thư mục mới 0700.
 
 Không thêm trạng thái, trường journal, file đánh dấu hay lần thử lại nào.
 
@@ -55,7 +55,7 @@ Không thêm trạng thái, trường journal, file đánh dấu hay lần thử
 - Tài khoản nào sửa được repo thì sửa được `.mcp.json` và `.codex/hooks.json`. Ở ổ khác `C:`, mặc định là mọi tài khoản đăng nhập trên máy. Khớp với quyết định "repo đặt đâu cũng được" của chủ dự án ngày 2026-12-26.
 - File bản cũ đã khóa vẫn khóa: brain không phân biệt được với file người dùng tự khóa. Cách mở một lần nằm trong hướng dẫn cài.
 - `apply` bị ngắt rồi chạy tiếp, hoặc Windows từ chối bước trả quyền: file ghi trong lần đó ở lại dạng chỉ chủ đọc được, như bản trước F69. Chọn chiều này vì chiều kia có thể mở lại một file người dùng vừa khóa. Cách mở như trên.
-- Người dùng khóa file gốc đúng lúc `apply` đang chạy: file được trả về nguyên vẹn, proposal vào `recovery_required` với `integrity_failure`, và phải chạy lại `bootstrap`.
+- Người dùng đổi quyền file gốc sau khi journal ghi nó: file mới ở lại dạng chỉ chủ đọc được. Brain so quyền ngay trước khi dời file; thay đổi rơi vào khoảng giữa lần so và lần dời thì không thấy được.
 - Rollback bị ngắt có hai giới hạn, ghi ở F188.
 
 ## Vòng 1: Codex review 30ea9d0c
@@ -83,13 +83,26 @@ Sáu điểm, đều tái hiện được. Sửa hai, bằng cách bớt đườ
 | R2-01 với rollback; R2-03: rollback chạy lại đặt lại DACL gốc dù chủ vừa khóa file | không | F188 |
 | R2-02: file có quyền riêng, không thừa hưởng, chuyển vào thư mục khác thì nhận thêm quyền | có | DACL đọc từ file luôn được ghi nguyên văn. Chỉ file mới xin thừa hưởng, bằng dấu `D:AR` mà Windows không bao giờ lưu trên file |
 | R2-04: rollback dừng trước khi khóa `rb-hold-*`, rồi bị từ chối vì file khác đã đổi | có | Không sửa, F188. Bản đó là nội dung brain vừa ghi vào repo với đúng quyền ấy, và nằm trong thư mục owner-only |
-| R2-05: khóa file gốc lúc `apply` chạy thì lỗi ghi `integrity_failure` | có | Hành vi đúng, sửa câu trong đặc tả và ghi ở giới hạn |
-| R2-06: trên POSIX, thư mục chương trình khác tạo trước vài phần nghìn giây giữ 0755 | có | Đúng invariant: brain không đổi quyền thứ nó không tạo |
+| R2-05: khóa file gốc lúc `apply` chạy thì lỗi ghi `integrity_failure` | có | Không còn lỗi này, xem vòng 3 |
+| R2-06: trên POSIX, thư mục chương trình khác tạo trước vài phần nghìn giây giữ 0755 | có | POSIX làm lại đúng như trước F69, xem vòng 3 |
 
 Các test theo dõi "không ghi ACL" nay theo dõi cả hai hàm ghi qua handle của Windows.
+
+## Vòng 3: Codex review 536c4e79
+
+Phần lớn điểm nằm ở những thứ vòng 1 và 2 thêm vào, nên cách sửa là gỡ chúng.
+
+| Điểm | Invariant | Lens | Xử lý |
+|---|---|---|---|
+| R3-01: quyền của file mới đọc theo đường dẫn đích, nơi chương trình khác có thể tráo file | Quyền riêng của file mới lấy từ file brain đã chuẩn bị | 9, 6 | Đọc từ file trong chỗ chuẩn bị owner-only, trước khi đưa vào repo |
+| R3-02 (không tái hiện được), và N1 do lần thử trên Windows tìm ra: Windows tính DACL đọc được theo thư mục đang chứa file, nên so trước và sau khi dời làm `apply` từ chối vĩnh viễn một số file không ai đụng tới | Chỉ so hai lần đọc ở cùng một chỗ | 9 | Bỏ phép so sau khi dời. So tại chỗ, trước khi dời; khác thì chỉ không trả quyền, không từ chối. R2-05 hết theo |
+| R3-03: khóa lại `rb-hold-*` bị từ chối một lần thì file của người dùng không về | Việc dọn chỗ riêng của brain không được chặn việc trả file cho người dùng | 1, 7 | Khóa hết sức có thể; lỗi ở bước này được bỏ qua |
+| R3-04: test không theo dõi lần ghi ACL, thiếu file mới | Test nói "không ghi" thì phải thấy được lần ghi | 10 | Thêm |
+| R3-05, R2-06: POSIX đổi theo | Đổi cho Windows thì POSIX giữ nguyên | 4 | Trên POSIX thư mục mới lại được khóa 0700 và kiểm như trước |
+| R3-06: hướng dẫn thiếu một trường hợp | | 11 | Sửa câu |
 
 ## Test đã đổi
 
 - `test_connect_harness.py` từng đòi `.codex` mới tạo là owner-only; nay chỉ chỗ chuẩn bị của brain phải vậy.
 - Sáu chỗ từng đòi file đích owner-only sau `apply` nay đòi đúng DACL trước đó.
-- Các test tráo thư mục giữa chừng của `ensure_parent_dirs` nay tráo ngay sau khi thư mục được tạo, vì không còn bước đặt ACL để móc vào. Một ca chỉ nói về bước kiểm tra sau khi khóa thư mục trong repo đã bỏ, vì bước đó không còn.
+- Các test tráo thư mục giữa chừng của `ensure_parent_dirs` nay tráo ngay sau khi thư mục được tạo, vì trên Windows không còn bước đặt ACL để móc vào. Ca chỉ nói về bước kiểm tra sau khi khóa thư mục trong repo nay chỉ chạy trên POSIX.

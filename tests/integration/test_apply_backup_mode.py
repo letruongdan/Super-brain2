@@ -412,54 +412,130 @@ def _interrupted_apply(
     return journal_id
 
 
+def _tokens_of_handle_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from superbrain.adapters.os.physical_fs import win_physical_id_from_handle
+
+    written: list[str] = []
+
+    def _seen(handle: int, *_args: Any) -> None:
+        written.append(win_physical_id_from_handle(int(handle), Path("<handle>")).token())
+
+    before_handle_acl_write(monkeypatch, _seen)
+    return written
+
+
 @_WINDOWS_ONLY
-def test_windows_continue_leaves_the_permissions_a_user_set_after_the_stop(e2e: E2ECtx) -> None:  # noqa: F811
-    _, exp = _setup_non_owner_targets(e2e)
-    exp_dacl = _dacl_snapshot(exp)
-    journal_id = _interrupted_apply(e2e, exp.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
-    assert exp.read_bytes() == b"U1\n"
-    assert _dacl_snapshot(exp) == exp_dacl
-    e2e.os_.permissions.secure_file(exp)
-    narrowed = _dacl_snapshot(exp)
+@pytest.mark.parametrize("name", ["EXPLICIT.md", "NEW.md"])
+def test_windows_continue_leaves_the_permissions_a_user_set_after_the_stop(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, name: str  # noqa: F811
+) -> None:
+    _setup_non_owner_targets(e2e)
+    target = e2e.checkout / name
+    journal_id = _interrupted_apply(e2e, name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    assert target.read_bytes() == b"U1\n"
+    given = _dacl_snapshot(target)
+    e2e.os_.permissions.secure_file(target)
+    narrowed = _dacl_snapshot(target)
+    assert narrowed != given
+    written = _tokens_of_handle_writes(monkeypatch)
 
     assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
 
-    assert _dacl_snapshot(exp) == narrowed != exp_dacl
+    assert _dacl_snapshot(target) == narrowed
+    identity = cast(Any, e2e.os_.physical).stat_physical_identity(target)
+    assert identity.token() not in written
 
 
 @_WINDOWS_ONLY
 @pytest.mark.parametrize("stop", ["before the move", "right after the move"])
-def test_windows_continue_never_gives_an_original_older_permissions(e2e: E2ECtx, stop: str) -> None:  # noqa: F811
+def test_windows_continue_never_gives_an_original_older_permissions(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, stop: str  # noqa: F811
+) -> None:
     """The user locks the file after the journal recorded its permissions; a run that goes on leaves it locked."""
     _, exp = _setup_non_owner_targets(e2e)
     journal_id = _interrupted_apply(e2e, exp.name, stop_before=None, narrow_first=stop == "right after the move")
     if stop == "before the move":
         e2e.os_.permissions.secure_file(exp)
+    written = _tokens_of_handle_writes(monkeypatch)
 
     assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
 
     assert exp.read_bytes() == b"U1\n"
     assert e2e.os_.permissions.object_problems(exp) == []
+    identity = cast(Any, e2e.os_.physical).stat_physical_identity(exp)
+    assert identity.token() not in written
 
 
 @_WINDOWS_ONLY
-def test_windows_apply_puts_back_an_original_locked_while_it_runs(
+def test_windows_apply_leaves_a_file_locked_that_the_user_locks_while_it_runs(
     e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
-    _, exp = _setup_non_owner_targets(e2e)
+    inh, exp = _setup_non_owner_targets(e2e)
+    inh_dacl = _dacl_snapshot(inh)
     real_move = e2e.os_.publisher.publish
 
-    def _lock_then_move(source: Path, final: Path) -> None:
-        if final.name.startswith("bak-"):
-            e2e.os_.permissions.secure_file(source)
+    def _lock_the_next_one(source: Path, final: Path) -> None:
+        if final.name == "bak-0":
+            e2e.os_.permissions.secure_file(exp)
         real_move(source, final)
 
-    monkeypatch.setattr(e2e.os_.publisher, "publish", _lock_then_move)
-    with pytest.raises(BrainError) as err:
-        _apply(e2e, exp.name, b"U1\n")
-    assert err.value.code is ErrorCode.INTEGRITY_FAILURE
-    assert exp.read_bytes() == b"U0 explicit\n"
+    monkeypatch.setattr(e2e.os_.publisher, "publish", _lock_the_next_one)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="locked meanwhile", resources=(RiskResource("c2"),),
+        targets=(
+            TargetWriteInput(e2e.checkout, "shared/INHERITED.md", b"U1\n", ManagedFormat.RAW, "r1"),
+            TargetWriteInput(e2e.checkout, exp.name, b"U1\n", ManagedFormat.RAW, "r2"),
+        ),
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    e2e.svc.apply_proposal(
+        prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+    )
+
+    assert inh.read_bytes() == exp.read_bytes() == b"U1\n"
+    assert _dacl_snapshot(inh) == inh_dacl
     assert e2e.os_.permissions.object_problems(exp) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_new_file_takes_its_own_entries_from_the_staged_file(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """What stands at the target path is never asked: somebody else's file could be there for a moment."""
+    read: list[Path] = []
+    real_acl = e2e.os_.permissions.file_acl
+
+    def _acl(path: Path) -> str | None:
+        read.append(path)
+        return real_acl(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "file_acl", _acl)
+    _apply(e2e, "NEW.md", b"U1\n")
+    assert e2e.checkout / "NEW.md" not in read
+    assert any(path.name == "rep-0" for path in read)
+
+
+def test_a_failure_to_lock_the_set_aside_file_does_not_cost_the_user_theirs(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    target = e2e.checkout / "OPEN.md"
+    target.write_bytes(b"U0\n")
+    journal_id = _interrupted_apply(e2e, target.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _refuse_the_hold(path: Path) -> None:
+        if path.name.startswith("rb-hold-"):
+            raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "refused")
+        real_secure(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _refuse_the_hold)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    assert not target.exists()
+
+    assert e2e.svc.rollback_interrupted_journal(journal_id).status is ProposalStatus.ROLLED_BACK
+
+    assert target.read_bytes() == b"U0\n"
 
 
 def test_a_second_rollback_locks_the_replacement_the_first_one_set_aside(
@@ -7452,7 +7528,8 @@ def test_r25_02_ensure_parent_dirs_and_unpinned_guard_require_handle_pinning(
         nested_parent_id = real_stat(nested_parent)
         swap_target_id = real_stat(swap_target)
         assert nested_parent_id is not None and swap_target_id is not None
-        assert not {nested_parent_id.token(), swap_target_id.token()} & set(acl_write_handle_tokens)
+        made = {nested_parent_id.token(), swap_target_id.token()}
+        assert made & set(acl_write_handle_tokens) == (set() if sys.platform == "win32" else made)
         assert _is_as_any_new_folder(e2e, nested_parent) and _is_as_any_new_folder(e2e, swap_target)
         return
 

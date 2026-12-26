@@ -287,9 +287,10 @@ def ensure_parent_dirs(directory: Path, root: Path, os_: OsAdapters) -> None:
         os_.paths.reject_links(directory)
         return
     parent_id = _pin_verified_parent_dir(phys, cur, approved_vol, os_, initial_id=root_id if cur == root else cur_id)
+    private = os_.traits.platform != "win32"
     for sub in reversed(missing):
         parent_id = _ensure_trusted_dir(
-            sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id, private=False
+            sub, os_, volume_anchor=root, approved_vol=approved_vol, expected_parent_id=parent_id, private=private
         )
     os_.paths.reject_links(directory)
 

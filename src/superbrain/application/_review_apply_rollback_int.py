@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
@@ -369,7 +370,8 @@ def execute_interrupted_rollback(
                     propagate_io_error=True,
                 ):
                     raise _conflict("rollback hold file changed after planning")
-                os_.permissions.secure_file(hold_path)  # the earlier run may have stopped right after moving it
+                with suppress(BrainError):  # the earlier run may have stopped right after moving it; the user's file
+                    os_.permissions.secure_file(hold_path)  # comes back even when this fails
             if action in ("restore_bak", "hold_then_restore"):
                 if bak_path is None or not verify_backup_file(
                     bak_path,
