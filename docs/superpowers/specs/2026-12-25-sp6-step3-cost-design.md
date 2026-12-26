@@ -170,7 +170,7 @@ Cũng đã sửa: 7.1, 12.3, và bỏ bộ nhận OpenTelemetry khỏi 14.1, 14.
 | 10 Bằng chứng | Fixed here: mục 10 tách bài tự động, điều đã kiểm và chưa kiểm. |
 | 11 Tài liệu tự khớp | Fixed here: đặc tả đã sửa cùng bản này (mục 8). |
 
-**Số vòng.** Khu vực `cost capture`: vòng 4 (tổng 4). Vòng 1 và 2 là mã của PR 1. Vòng 3 và 4 là bản thiết kế này: Codex REJECT cả hai lần, đã sửa chữ theo các điểm đúng; Codex chưa rà lại. Mã của PR 2 chưa được rà, nên số vòng chưa đổi. Mốc dừng là vòng 5.
+**Số vòng.** Khu vực `cost capture`: vòng 5 (tổng 5), đã chạm mốc dừng. Vòng 1 và 2 là mã của PR 1. Vòng 3 và 4 là bản thiết kế này: Codex REJECT cả hai lần, đã sửa chữ theo các điểm đúng; Codex chưa rà lại. Vòng 5 là mã của PR 2: Codex REJECT, chưa sửa, chờ Đan chọn (`docs/reviews/2026-12-26-sp6-step3-claude-cost-note.md`).
 
 ## Việc chỉ Đan quyết định được
 1. **Đã trả lời.** Đan chọn đường transcript ngày 2026-12-26; ngoại lệ chỉ có hiệu lực trong một checkout sau khi Đan duyệt proposal bootstrap của checkout đó. Một bản Claude Code mới có thể làm số thành `unknown`.

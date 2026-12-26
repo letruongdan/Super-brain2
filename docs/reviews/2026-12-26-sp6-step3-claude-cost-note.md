@@ -1,7 +1,7 @@
 # SP6 bước 3, PR 2: token của Claude Code từ transcript, ghi chú tự kiểm
 
 - **Phạm vi:** hook `Stop` của Claude Code đọc số token của hai lượt cuối và ghi một bản ghi; `brain report cost` đọc cả hai công cụ. Thiết kế: `docs/superpowers/specs/2026-12-25-sp6-step3-cost-design.md`. Đan chọn đường transcript ngày 2026-12-26.
-- **Khu vực:** `cost capture`: vòng 4 (tổng khu vực: 4). Vòng 1 và 2 là mã của PR 1, vòng 3 và 4 là bản thiết kế này. Mốc dừng là vòng 5.
+- **Khu vực:** `cost capture`: **vòng 5 (tổng khu vực: 5), đã chạm mốc dừng.** Vòng 1 và 2 là mã của PR 1, vòng 3 và 4 là bản thiết kế, vòng 5 là mã này. Chưa sửa gì sau vòng 5; chờ Đan quyết, xem phần cuối.
 - **Commit:** phần thu `80aa6c8f`, phần báo cáo `c1763ff0`.
 
 ## Đối thủ và điều được tin
@@ -59,3 +59,25 @@ Trước khi mã nào khác đọc thông báo `Stop`, `reduce_stop` thay nó b�
 ## Giới hạn cần chấp nhận lúc gộp
 
 F169 và F170 trong `docs/deferred-work.md`. Chưa kiểm: lượt bị ngắt trong phiên tương tác, ứng dụng desktop, bản Claude Code khác, macOS và Linux.
+
+## Vòng 5 (Codex, ở `cef2c9f0`): REJECT, chưa sửa
+
+Các bảng ở trên nói quá ở ba chỗ mà vòng này chỉ ra: "đọc thiếu thì nói thiếu", "số không phụ thuộc thứ tự", và "`Stop` được rút gọn ở mọi đường".
+
+| Điểm | Đã tái hiện | Trên transcript thật của dự án (228 phiên, 224 file agent, 180.496 dòng) |
+|---|---|---|
+| B1. Một file agent biến mất giữa lúc liệt kê và lúc xem giờ: các file còn lại bị bỏ qua, không báo thiếu | Có | Chưa thấy ca nào; chưa đo được trực tiếp |
+| B2. Một lần `Stop` thấy hai số khác nhau nên ghi `null`; báo cáo lấy lại số của lần trước như số chắc chắn | Có | 0 trên 10.188 nhóm dòng khác số |
+| B3. Dòng mở đầu lượt trước bị hỏng: yêu cầu của lượt đó bị bỏ, không báo thiếu | Có | 0 dòng hỏng |
+| B4. Lượt không có giờ: agent con cũ hơn dòng có giờ đầu tiên bị bỏ, không báo thiếu | Có | 0 trên 12.006 dòng mở lượt thiếu giờ |
+| B5. `run_hook` gọi không kèm checkout và profile nhận nguyên một `Stop` đã ở dạng phong bì | Đọc mã | Có từ trước PR này; hook do bootstrap ghi luôn có `--checkout` và `--profile` nên không đi đường đó |
+
+Điểm nhẹ: L1 file chính vẫn được mở khi đã hết giờ đọc; L2 file ngắn đi hoặc dài ra giữa lúc đọc; L3 xếp giờ theo chữ, sai khi hai dòng viết phần lẻ của giây khác nhau; L4 bản ghi hỏng trong kho có thể thành một yêu cầu, và có reasoning cho Claude Code; L5 chữ in nói dừng sau 20.000 dù có thể đã đếm tới 20.999.
+
+**Gốc chung của B1 đến B4:** mã liệt kê từng lý do thiếu, nên đường nào quên lý do thì trông như đủ.
+
+**Ba lựa chọn cho Đan**
+
+1. **Thiết kế đơn giản hơn (đề nghị).** Đổi chiều câu hỏi: một lần đọc chỉ là "đủ" khi mọi dòng đã đọc đều hiểu được, mọi file đã thấy đều đọc được, và lượt có giờ bắt đầu. Còn lại là chưa đủ. Với số khác nhau: hai lần thấy của cùng một yêu cầu không giống hệt nhau thì mọi số của nó là `unknown`, thay cho việc xét từng số. Không thêm cờ hay trạng thái. Bớt mã ở phần gộp.
+2. **Bỏ phần Claude Code**, chỉ giữ Codex.
+3. **Chấp nhận rủi ro, gộp như hiện nay.** Khi một trong các ca trên xảy ra, báo cáo có thể thiếu yêu cầu mà không nói.
