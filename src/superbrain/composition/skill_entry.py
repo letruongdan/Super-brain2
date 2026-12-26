@@ -127,8 +127,8 @@ def _print_texts(skills: Sequence[Mapping[str, JsonValue]]) -> None:
             _write(str(item[field]).replace("\r\n", "\n"))
 
 
-class _CatalogBackend(DaemonReviewBackend):
-    """Asks for and hands in the approval of one skill request, which carries its whole subject each time."""
+class SubjectBackend(DaemonReviewBackend):
+    """Asks for and hands in the approval of one request, which carries its whole subject each time."""
 
     def __init__(self, client: OperatorEndpointClient, path: str, subject: dict[str, object]) -> None:
         super().__init__(client)
@@ -169,7 +169,7 @@ def _run(parsed: ParsedSkillCli, os_: OsAdapters) -> int:
     assert parsed.ssh_key is not None
     _print(approve_with_ssh_key(
         parsed.profile_path, "", ApprovalAction.SKILL_PROMOTE, parsed.ssh_key,
-        show=_print, os_=os_, backend=_CatalogBackend(client, path, subject),
+        show=_print, os_=os_, backend=SubjectBackend(client, path, subject),
     ))
     return 0
 

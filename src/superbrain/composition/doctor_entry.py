@@ -227,6 +227,7 @@ def _call_online_doctor(
     leaf_sha256: str,
 ) -> dict[str, JsonValue]:
     from superbrain.adapters.os.daemon_config import read_client_ca, read_client_credential, read_client_endpoint
+    from superbrain.application._approvals_catalog import RECOVER_STATUS_PATH
     from superbrain.application.bootstrap_status import BOOTSTRAP_STATUS_PATH
     from superbrain.cli_api.loopback import LoopbackTarget
     from superbrain.composition._operator_client import call_operator_target
@@ -254,14 +255,16 @@ def _call_online_doctor(
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
     if parsed.fix:
         return dict(data)
-    from superbrain.composition._doctor_bootstrap import with_bootstrap_status
+    from superbrain.composition._doctor_bootstrap import with_bootstrap_status, with_recovery_status
 
-    # Asked each time, never part of the stored report: an update the owner just applied shows at once.
-    try:
-        answer = call_operator_target(target, token, BOOTSTRAP_STATUS_PATH, {}, os_=adapters)
-    except BrainError:  # the report itself is good
-        answer = {"ok": False}
-    return with_bootstrap_status(data, answer)
+    # Asked each time, never part of the stored report: what the owner just did shows at once.
+    answers: list[Mapping[str, JsonValue]] = []
+    for path in (BOOTSTRAP_STATUS_PATH, RECOVER_STATUS_PATH):
+        try:
+            answers.append(call_operator_target(target, token, path, {}, os_=adapters))
+        except BrainError:  # the report itself is good
+            answers.append({"ok": False})
+    return with_recovery_status(with_bootstrap_status(data, answers[0]), answers[1])
 
 
 def _verify_profile_checkout(

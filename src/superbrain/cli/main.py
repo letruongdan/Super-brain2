@@ -354,6 +354,8 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         return ("superbrain.composition.lesson_entry", args)
     if args[0] == "skill":
         return ("superbrain.composition.skill_entry", args)
+    if args[0] == "recover":
+        return ("superbrain.composition.recover_entry", args)
     if args[:2] == ["report", "sessions"]:
         return ("superbrain.composition.session_report_entry", args)
     if args[:2] == ["report", "cost"]:

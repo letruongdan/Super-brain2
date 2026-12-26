@@ -309,7 +309,7 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         assert {p: p.read_bytes() for d in desks for p in d.checkout.rglob("*") if p.is_file()} == files
 
         code, _, err = _run(capfd, "bootstrap", "--outdated", "--profile", harness_key)
-        assert code == 1 and err.strip().endswith("identity_mismatch")
+        assert code == 1 and "identity_mismatch" in err.splitlines()
 
     with _open_ctx_again(ctx) as desk_ctx:
         desk_ctx.apply(claude["proposal_id"])

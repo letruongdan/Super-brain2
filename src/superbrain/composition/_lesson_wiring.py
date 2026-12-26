@@ -1,16 +1,18 @@
-"""Build the services behind ``brain lesson``, ``brain skill`` and ``brain report`` over an open runtime."""
+"""Build the services behind the commands ``lesson``, ``skill``, ``recover`` and ``report`` over an open runtime."""
 
 from __future__ import annotations
 
 import os
 
 from superbrain.application.lesson_decisions import LessonDecisions
+from superbrain.application.recovery import Recovery
 from superbrain.application.skill_catalog import SkillCatalog
 from superbrain.application.usage_report import UsageReport
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport, OsAdapters
 from superbrain.storage.lessons import LessonStore
+from superbrain.storage.recovery import RecoveryReader
 from superbrain.storage.runtime import Runtime
 from superbrain.storage.session_report import SessionFactsReader
 from superbrain.storage.skills import SkillStore
@@ -36,6 +38,13 @@ def build_skill_catalog(*, rt: Runtime, clock: Clock) -> SkillCatalog | None:
     return SkillCatalog(rt.store, SkillStore(rt.store, rt.policy), rt.policy, clock)
 
 
+def build_recovery(rt: Runtime) -> Recovery | None:
+    """``None`` for a pair of stores that cannot record a revoked lesson."""
+    if rt.store.schema_version < 16 or rt.policy.schema_version < 13:
+        return None
+    return Recovery(rt.store, RecoveryReader(rt.store, rt.policy), rt.policy)
+
+
 def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageReport | None:
     """``None`` for stores that lack one of the tables it reads."""
     if rt.store.schema_version < 16 or rt.policy.schema_version < 13:
@@ -53,4 +62,10 @@ def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageRe
     return UsageReport(usage, sessions, clock, durability=durability)
 
 
-__all__ = ["build_lesson_decisions", "build_lesson_store", "build_skill_catalog", "build_usage_report"]
+__all__ = [
+    "build_lesson_decisions",
+    "build_lesson_store",
+    "build_recovery",
+    "build_skill_catalog",
+    "build_usage_report",
+]

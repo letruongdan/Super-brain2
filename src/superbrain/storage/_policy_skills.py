@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -26,7 +26,9 @@ from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.recovery import LessonDisposition
 from superbrain.storage import _policy_approvals as approvals
+from superbrain.storage._policy_lessons import apply_lesson_answers, check_lessons_unchanged
 from superbrain.storage._policy_skill_promotion import PolicySkillPromotionMixin
 from superbrain.storage._policy_skills_schema import (
     POLICY_V9_TABLES,
@@ -79,8 +81,10 @@ def compute_skill_reconcile_manifest_digest(
     reapplied_quarantines: Iterable[SkillRef] = (),
     reapplied_quarantined_digests: Iterable[str] = (),
     confirmed_active_refs: Iterable[SkillRef] = (),
+    lessons: Iterable[LessonDisposition] = (),
+    shown_digest: str | None = None,
 ) -> str:
-    """Canonical digest binding 100% snapshot coverage AND per-ref DR dispositions."""
+    """Canonical digest binding 100% snapshot coverage AND per-ref DR dispositions, and the list the owner saw."""
 
     def _sort_refs(refs: Iterable[SkillRef]) -> list[dict[str, JsonValue]]:
         uniq = sorted(set(refs), key=lambda r: (r.skill_id, r.revision_epoch, r.revision, r.digest))
@@ -93,6 +97,11 @@ def compute_skill_reconcile_manifest_digest(
         "reapplied_quarantines": _sort_refs(reapplied_quarantines),
         "reapplied_quarantined_digests": digs,
         "confirmed_active_refs": _sort_refs(confirmed_active_refs),
+        "lessons": [
+            [r.lesson_id, r.revision_epoch, r.revision, r.digest, answer.fate.value]
+            for answer in sorted(lessons, key=lambda item: item.lesson.ref.lesson_id) for r in (answer.lesson.ref,)
+        ],
+        "shown_digest": shown_digest,
     }
     return "sha256:" + hashlib.sha256(canonical_json(payload)).hexdigest()
 
@@ -106,6 +115,7 @@ def apply_reconcile_skill_blocks_in_tx(
     reapplied_quarantines: tuple[SkillRef, ...] = (),
     reapplied_quarantined_digests: tuple[str, ...] = (),
     confirmed_active_refs: tuple[SkillRef, ...] = (),
+    lessons: Sequence[LessonDisposition] = (),
     store_id: str,
     trust_generation: int,
     base_restore_epoch: int,
@@ -161,6 +171,7 @@ def apply_reconcile_skill_blocks_in_tx(
                 (q_dig, q_intent_id),
             )
 
+    apply_lesson_answers(db, lessons, approval_id=receipt.approval_id, stamp=stamp)
     details = digests_by_ref or {}
     for ref in confirmed_active_refs:
         if query_skill_revoked(
@@ -287,6 +298,8 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
         locks = query_dr_locks(self._read())  # type: ignore[attr-defined]
         return check_dr_lock_rows(locks, live_restore_epoch)
 
+    reconcile_digest = staticmethod(compute_skill_reconcile_manifest_digest)
+
     def reconcile_skill_blocks(
         self: object,
         *,
@@ -304,6 +317,8 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
         reapplied_quarantines: Iterable[SkillRef] = (),
         reapplied_quarantined_digests: Iterable[str] = (),
         confirmed_active_refs: Iterable[SkillRef] = (),
+        lessons: Sequence[LessonDisposition] = (),
+        shown_digest: str | None = None,
     ) -> tuple[SkillBlockReconcileLockRecord, ...]:
         if not is_strict_int(base_restore_epoch) or base_restore_epoch < 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
@@ -342,14 +357,17 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
         for l1_d, r_digs in digests_by_ref.values():
             all_known_digs.add(l1_d)
             all_known_digs.update(r_digs)
+        all_known_digs.update(answer.lesson.body_digest for answer in lessons)
         if not set(qdig_tup).issubset(all_known_digs):
-            raise BrainError(ErrorCode.INVALID_INPUT, "quarantined digest does not belong to snapshot skills")
+            raise BrainError(ErrorCode.INVALID_INPUT, "quarantined digest does not belong to the snapshot")
         expected_cov = compute_skill_reconcile_manifest_digest(
             store_refs=store_refs,
             reapplied_revocations=rev_tup,
             reapplied_quarantines=quar_tup,
             reapplied_quarantined_digests=qdig_tup,
             confirmed_active_refs=act_tup,
+            lessons=lessons,
+            shown_digest=shown_digest,
         )
         if snapshot_coverage_digest != expected_cov:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "snapshot_coverage_digest does not match reconcile manifest")
@@ -396,6 +414,7 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
                         ErrorCode.REVISION_CONFLICT,
                         "live store snapshot changed before skill DR reconcile commit",
                     )
+                check_lessons_unchanged(snap_conn, lessons)
                 return apply_reconcile_skill_blocks_in_tx(
                     db,
                     store_refs=store_refs,
@@ -404,6 +423,7 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
                     reapplied_quarantines=quar_tup,
                     reapplied_quarantined_digests=qdig_tup,
                     confirmed_active_refs=act_tup,
+                    lessons=lessons,
                     store_id=self._store_id,  # type: ignore[attr-defined]
                     trust_generation=trust_gen,
                     base_restore_epoch=base_restore_epoch,

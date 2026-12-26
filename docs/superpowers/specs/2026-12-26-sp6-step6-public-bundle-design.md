@@ -1,6 +1,6 @@
 # SP6 bước 6: mở khóa sau khôi phục thảm họa (F108) và gói skill công khai
 
-Trạng thái: bản thiết kế, chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
+Trạng thái: phần A đã có mã, chưa review mã; phần B chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
 2026-12-26 18:51 (+07), đóng O1. Đặc tả gốc: mục 8.7 "Xuất gói công khai", 5.7, 14.2, kịch bản 104.
 
 Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước vì phần B dùng lại đúng cửa đó khi mất hồ sơ xuất.

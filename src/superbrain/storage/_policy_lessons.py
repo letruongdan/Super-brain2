@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 from superbrain.core._kernel_approval import (
@@ -16,6 +17,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.ports.lesson_store import LessonRevocation
 from superbrain.ports.lessons import LessonRef
+from superbrain.ports.recovery import LessonDisposition, LessonFate
 from superbrain.storage import _policy_approvals as approvals
 from superbrain.storage.sqlite import open_readonly
 
@@ -117,4 +119,52 @@ def recover_lesson_revocations(store_path: Path, staged_db: sqlite3.Connection) 
     )
 
 
-__all__ = ["PolicyLessonMixin", "carry_forward_lesson_revocations", "recover_lesson_revocations"]
+def check_lessons_unchanged(store_db: sqlite3.Connection, answered: Sequence[LessonDisposition]) -> None:
+    """Every lesson of the store has exactly one answer, for the revision the store has now."""
+    if store_db.execute("SELECT 1 FROM main.sqlite_master WHERE name = 'lessons'").fetchone() is None:
+        now: list[tuple[object, ...]] = []
+    else:
+        now = store_db.execute(
+            "SELECT lesson_id, revision_epoch, revision, digest, owner_id, state, body_digest FROM main.lessons"
+        ).fetchall()
+    signed = [
+        (r.lesson_id, r.revision_epoch, r.revision, r.digest, item.owner_id, item.state, item.body_digest)
+        for item in (answer.lesson for answer in answered) for r in (item.ref,)
+    ]
+    if len(signed) != len(now) or set(signed) != set(now):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, "the answer does not cover the lessons of the store")
+
+
+def apply_lesson_answers(
+    policy_db: sqlite3.Connection, answered: Sequence[LessonDisposition], *, approval_id: str, stamp: str
+) -> None:
+    """In the transaction that opens the lock, after its quarantines were written."""
+    for answer in answered:
+        lesson = answer.lesson
+        ref = lesson.ref
+        if answer.fate is LessonFate.REVOKED:
+            policy_db.execute(
+                f"INSERT OR IGNORE INTO lesson_revocations ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ref.lesson_id, lesson.owner_id, ref.revision_epoch, ref.revision, ref.digest, lesson.text_key,
+                    approval_id, stamp,
+                ),
+            )
+            continue
+        revoked = policy_db.execute(
+            "SELECT 1 FROM lesson_revocations WHERE lesson_id = ?", (ref.lesson_id,)
+        ).fetchone()
+        quarantined = policy_db.execute(
+            "SELECT 1 FROM quarantine WHERE digest = ?", (lesson.body_digest,)
+        ).fetchone()
+        if revoked is not None or (answer.fate is LessonFate.CONFIRMED and quarantined is not None):
+            raise BrainError(ErrorCode.REVISION_CONFLICT, "a confirmed lesson is blocked in the policy store")
+
+
+__all__ = [
+    "PolicyLessonMixin",
+    "apply_lesson_answers",
+    "carry_forward_lesson_revocations",
+    "check_lessons_unchanged",
+    "recover_lesson_revocations",
+]
