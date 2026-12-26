@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -23,12 +24,14 @@ __all__ = ["merge_toml_table", "remove_toml_table", "restore_toml_table"]
 
 def _extract_trailing_trivia(tbl: Any) -> list[tuple[None, Any]]:
     """The comments after the last key: they stand before the next table and are the user's."""
+    if not isinstance(tbl, Table):  # what is inside braces belongs to the braces
+        return []
     value = getattr(tbl, "value", None)
     body = getattr(value, "body", None)
     if not isinstance(body, list):
         return []
     last_kv = max((i for i, (k, _) in enumerate(body) if k is not None), default=-1)
-    inner = _extract_trailing_trivia(body[last_kv][1]) if last_kv >= 0 else []  # a sub-table holds what follows it
+    inner = _extract_trailing_trivia(body[last_kv][1]) if last_kv >= 0 else []  # a sub-table holds what follows
     tail = [(None, item) for k, item in body[last_kv + 1 :] if k is None and isinstance(item, (Comment, Whitespace))]
     return inner + (tail if any(isinstance(item, Comment) for _, item in tail) else [])
 
@@ -109,6 +112,33 @@ def _split_approvals(table: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[st
     return own, tuple(sorted(tools))
 
 
+def _others(doc: Mapping[str, Any], table_path: tuple[str, ...]) -> tuple[str, Any]:
+    """All that is not the brain's table, as text to compare, and the brain's table."""
+    root = _plain_dict(doc)
+    holders = [root]
+    for part in table_path[:-1]:
+        holders.append(holders[-1].get(part, {}))
+    table = holders[-1].pop(table_path[-1], None)
+    for holder, part in zip(reversed(holders[:-1]), reversed(table_path[:-1]), strict=True):
+        if holder.get(part) == {}:  # a parent comes and goes with the brain's table
+            del holder[part]
+    return json.dumps(root, sort_keys=True, default=repr), table
+
+
+def _written(
+    doc: tomlkit.TOMLDocument, before: str | None, table_path: tuple[str, ...], table: dict[str, Any] | None
+) -> str:
+    """The text to write. Every change passes here: it must parse again, hold ``table``, and change nothing else."""
+    text = tomlkit.dumps(doc)
+    try:
+        now = _others(tomlkit.parse(text), table_path)
+    except TOMLKitError as err:
+        raise revision_conflict("this TOML layout cannot be changed safely") from err
+    if now != (_others(_parse_toml(before), table_path)[0], table):
+        raise revision_conflict("this TOML layout cannot be changed safely")
+    return text
+
+
 def merge_toml_table(
     existing_text: str | None,
     *,
@@ -157,7 +187,9 @@ def merge_toml_table(
             del leaf_tbl[old_key]
         for key, val in plain_values.items():  # in place: what else is in the table stays as it is
             leaf_tbl[key] = val
-        return MergeOutput(tomlkit.dumps(doc), new_digest, changed=True, kept_approvals=approvals)
+        kept = {"tools": _plain_dict(existing_leaf)["tools"]} if approvals else {}
+        text = _written(doc, existing_text, table_path, {**plain_values, **kept})
+        return MergeOutput(text, new_digest, changed=True, kept_approvals=approvals)
     elif expected_slice_digest is not None:
         raise revision_conflict("expected TOML table is missing")
 
@@ -165,7 +197,7 @@ def merge_toml_table(
     for key, val in plain_values.items():
         new_tbl.add(key, val)
     cursor.add(leaf, new_tbl)
-    return MergeOutput(updated_text=tomlkit.dumps(doc), slice_digest=new_digest, changed=True)
+    return MergeOutput(_written(doc, existing_text, table_path, plain_values), new_digest, changed=True)
 
 
 def remove_toml_table(
@@ -225,7 +257,7 @@ def remove_toml_table(
             imm_body = getattr(getattr(imm_tbl, "value", None), "body", None)
             if isinstance(imm_body, list):
                 _insert_trivia(imm_body, imm_idx, trailing_trivia)
-    return MergeOutput(updated_text=tomlkit.dumps(doc), slice_digest=curr_digest, changed=True)
+    return MergeOutput(_written(doc, existing_text, table_path, None), curr_digest, changed=True)
 
 
 def restore_toml_table(
