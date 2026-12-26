@@ -1,6 +1,6 @@
 # F69: `brain apply` không khóa file cấu hình trong repo nữa
 
-Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 0 (chưa review; tổng vùng: 0).
+Chủ dự án yêu cầu sửa ngày 2026-12-26. Vùng: `quyền file trong repo / lens 6`, vòng 1 (tổng vùng: 1).
 
 ## Lỗi
 
@@ -26,8 +26,7 @@ Không thêm trạng thái, trường journal, file đánh dấu hay lần thử
 | Chỗ | Kết quả |
 |---|---|
 | `apply` lần đầu | sửa |
-| `apply` chạy lại khi journal ghi `REPLACEMENT_PUBLISHED` | sửa, cùng một hàm |
-| Chạy lại khi file đã vào đích nhưng journal chưa ghi | sửa, cùng một hàm |
+| Chạy lại khi file đã vào đích (journal đã ghi hay chưa) | không đặt DACL, xem vòng 1 |
 | Rollback của `apply` dở dang và của `apply` đã xong | đúng từ trước: trả DACL lấy từ journal, file mới thì xóa |
 | Rollback giữ phần người dùng sửa sau | đúng từ trước: giữ DACL lúc lập kế hoạch; DACL đó giờ là của người dùng |
 | Bản sao lưu và file chuẩn bị (`bak-*`, `rep-*`, `rb-*`) | giữ owner-only, có test |
@@ -39,7 +38,7 @@ Không thêm trạng thái, trường journal, file đánh dấu hay lần thử
 
 | Lens | Kết quả |
 |---|---|
-| 1. Crash giữa hai bước | giữ. Chết giữa lúc file vào đích và lúc trả quyền thì file tạm owner-only; `continue` hoặc lần mở `serve` sau đi qua cùng hàm. `applied` chỉ được ghi sau khi quyền đã trả |
+| 1. Crash giữa hai bước | giữ. Chết giữa lúc file vào đích và lúc trả quyền thì file tạm owner-only; `continue` để nguyên như vậy (xem giới hạn) |
 | 2. Restore, rollback, migration | giữ. Không có trạng thái mới; rollback của lần `apply` cũ trả DACL trong journal của lần đó |
 | 3. Bản cũ, dữ liệu cũ | giữ. `original_acl` có sẵn trong journal; không đổi định dạng. Journal không có trường đó (`None`) thì không đặt ACL, như trước |
 | 4. Mọi đường | sửa ở đây, xem sibling sweep |
@@ -55,6 +54,21 @@ Không thêm trạng thái, trường journal, file đánh dấu hay lần thử
 
 - Tài khoản nào sửa được repo thì sửa được `.mcp.json` và `.codex/hooks.json`. Ở ổ khác `C:`, mặc định là mọi tài khoản đăng nhập trên máy. Khớp với quyết định "repo đặt đâu cũng được" của chủ dự án ngày 2026-12-26.
 - File bản cũ đã khóa vẫn khóa: brain không phân biệt được với file người dùng tự khóa. Cách mở một lần nằm trong hướng dẫn cài.
+
+- Nếu brain dừng đúng giữa lúc file vào đích và lúc trả quyền, file đó ở lại dạng chỉ chủ đọc được, kể cả sau `continue`. Chọn chiều này vì chiều kia có thể mở lại một file người dùng vừa khóa. Cách mở như trên.
+
+## Vòng 1: Codex review 30ea9d0c
+
+Cả bốn điểm đều tái hiện được trên Windows và không có ở bản trước.
+
+| Điểm | Invariant | Lens | Cách sửa |
+|---|---|---|---|
+| Chủ khóa file sau khi lệnh bị ngắt, `continue` mở lại | Quyền chỉ được trả cho file mà từ lúc brain đặt vào chưa ai khác có thể đụng tới | 1, 9 | `continue` không đặt DACL cho file đã ở đích. Bớt hai chỗ ghi quyền |
+| Chủ khóa file gốc trước khi nó được dời, `continue` trả quyền cũ rộng hơn | Quyền ghi lại phải là quyền của đúng file được dời, lúc dời | 9 | lúc dời, so DACL với journal bằng phép so sẵn có; khác thì trả file về chỗ cũ và báo xung đột |
+| Rollback bị ngắt để lại `rb-hold-*` tài khoản khác đọc được | Mọi file trong kho chỉ chủ đọc được khi lệnh kết thúc | 1 | lần rollback sau khóa lại file đó. Lỗi này có sẵn trên POSIX (file 0644) |
+| File chuyển từ thư mục khác vào nhận thêm quyền của thư mục mới | Trả quyền là trả đúng DACL đã lưu, không tính lại | 6 | DACL có mục thừa hưởng được ghi nguyên văn, qua cùng handle đã ghim. Rollback dùng chung nên cũng hết lỗi |
+
+Đã soát thêm: `bak-*` và `rb-bak-*` dời xong mà chưa khóa thì các lần chạy lại đã khóa từ trước; rollback của `apply` đã xong đã so DACL lúc dời từ trước; file mới không có DACL cũ nên chỉ được đặt quyền một lần, ngay sau khi vào đích. Phần sửa không thêm trạng thái, file đánh dấu hay lần thử lại.
 
 ## Test đã đổi
 

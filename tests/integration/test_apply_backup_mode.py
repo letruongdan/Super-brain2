@@ -93,6 +93,7 @@ _WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs
 _USER_MODE = 0o640  # not what any umask default would produce, so a restored mode is really the recorded one
 _USERS_SID = "S-1-5-32-545"  # BUILTIN\Users
 _AUTH_USERS_SID = "S-1-5-11"  # NT AUTHORITY\Authenticated Users
+_EVERYONE_SID = "S-1-1-0"
 _FILE_GENERIC_READ = 0x120089
 _INHERITABLE_ACE_FLAGS = 0x3  # OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
 _INHERITED_ACE_FLAG = 0x10  # INHERITED_ACE
@@ -370,6 +371,138 @@ def test_windows_apply_leaves_a_file_only_its_owner_can_read_that_way(e2e: E2ECt
     assert own.read_bytes() == b"U1 own\n"
     assert _dacl_snapshot(own) == own_dacl
     assert e2e.os_.permissions.object_problems(own) == []
+
+
+def _interrupted_apply(c: E2ECtx, name: str, *, stop_before: FileJournalPhase | None) -> str:
+    """Apply to ``name`` and die before ``stop_before`` is recorded, or before anything moved when it is ``None``."""
+    prop = c.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="interrupted", resources=(RiskResource("c2"),),
+        targets=(TargetWriteInput(c.checkout, name, b"U1\n", ManagedFormat.RAW, "r1"),),
+    )
+    msg = _sign(c, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    real_update, real_move = c.proposals.update_journal, c.os_.publisher.publish
+
+    def _update(journal: ApplyJournal) -> ApplyJournal:
+        if stop_before is not None and journal.files[0].phase is stop_before:
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        return real_update(journal)
+
+    def _move(source: Path, final: Path) -> None:
+        if stop_before is None and final.name.startswith("bak-"):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        real_move(source, final)
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(BrainError) as err:
+        patch.setattr(c.proposals, "update_journal", _update)
+        patch.setattr(c.os_.publisher, "publish", _move)
+        c.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=c.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    assert err.value.code is ErrorCode.DEADLINE_EXCEEDED
+    journal_id = c.svc.get_proposal(prop.proposal_id).active_journal_id
+    assert journal_id is not None
+    return journal_id
+
+
+@_WINDOWS_ONLY
+def test_windows_continue_leaves_the_permissions_a_user_set_after_the_stop(e2e: E2ECtx) -> None:  # noqa: F811
+    _, exp = _setup_non_owner_targets(e2e)
+    exp_dacl = _dacl_snapshot(exp)
+    journal_id = _interrupted_apply(e2e, exp.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    assert exp.read_bytes() == b"U1\n"
+    assert _dacl_snapshot(exp) == exp_dacl
+    e2e.os_.permissions.secure_file(exp)
+    narrowed = _dacl_snapshot(exp)
+
+    assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
+
+    assert _dacl_snapshot(exp) == narrowed != exp_dacl
+
+
+@_WINDOWS_ONLY
+@pytest.mark.parametrize("narrowed", [True, False])
+def test_windows_continue_never_gives_an_unmoved_original_older_permissions(
+    e2e: E2ECtx, narrowed: bool  # noqa: F811
+) -> None:
+    _, exp = _setup_non_owner_targets(e2e)
+    journal_id = _interrupted_apply(e2e, exp.name, stop_before=None)
+    assert exp.read_bytes() == b"U0 explicit\n"
+    if narrowed:
+        e2e.os_.permissions.secure_file(exp)
+    before = _dacl_snapshot(exp)
+
+    if narrowed:
+        with pytest.raises(BrainError):
+            e2e.svc.continue_interrupted_journal(journal_id)
+        assert e2e.svc.get_journal(journal_id).status is ProposalStatus.RECOVERY_REQUIRED
+    else:
+        assert e2e.svc.continue_interrupted_journal(journal_id).status is ProposalStatus.APPLIED
+    assert exp.read_bytes() == (b"U0 explicit\n" if narrowed else b"U1\n")
+    assert _dacl_snapshot(exp) == before
+
+
+def test_a_second_rollback_locks_the_replacement_the_first_one_set_aside(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    target = e2e.checkout / "OPEN.md"
+    target.write_bytes(b"U0\n")
+    if sys.platform == "win32":
+        grant(target, _USERS_SID, _FILE_GENERIC_READ)
+    else:
+        target.chmod(0o644)
+    journal_id = _interrupted_apply(e2e, target.name, stop_before=FileJournalPhase.REPLACEMENT_PUBLISHED)
+    real_secure = e2e.os_.permissions.secure_file
+
+    def _stop_at_hold(path: Path) -> None:
+        if path.name.startswith("rb-hold-"):
+            raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "simulated stop")
+        real_secure(path)
+
+    monkeypatch.setattr(e2e.os_.permissions, "secure_file", _stop_at_hold)
+    with pytest.raises(BrainError):
+        e2e.svc.rollback_interrupted_journal(journal_id)
+    monkeypatch.undo()
+    [hold] = _staging_files(e2e, "rb-hold-")
+    assert e2e.os_.permissions.object_problems(hold)
+
+    assert e2e.svc.rollback_interrupted_journal(journal_id).status is ProposalStatus.ROLLED_BACK
+
+    assert target.read_bytes() == b"U0\n"
+    assert e2e.os_.permissions.object_problems(hold) == []
+    assert _data_root_problems(e2e) == []
+
+
+@_WINDOWS_ONLY
+def test_windows_a_file_moved_in_from_a_private_folder_stays_private(e2e: E2ECtx) -> None:  # noqa: F811
+    """Windows keeps the old folder's inherited entries on a moved file; writing them back must not swap them."""
+    private = e2e.checkout / "private"
+    private.mkdir()
+    e2e.os_.permissions.secure_directory(private)
+    born = private / "MOVED.md"
+    born.write_bytes(b"U0\n")
+    shared = e2e.checkout / "shared"
+    shared.mkdir()
+    grant(shared, _USERS_SID, _FILE_GENERIC_READ, _INHERITABLE_ACE_FLAGS)
+    moved = shared / "MOVED.md"
+    born.rename(moved)
+    sddl, dacl = security_sddl(moved), _dacl_snapshot(moved)
+    assert not dacl[1] and all(flags & _INHERITED_ACE_FLAG for _, flags, _, _ in dacl[2])
+    assert not any(sid == _USERS_SID for _, _, _, sid in dacl[2])
+
+    proposal_id = _apply(e2e, "shared/MOVED.md", b"U1\n")
+    assert moved.read_bytes() == b"U1\n"
+    assert (security_sddl(moved), _dacl_snapshot(moved)) == (sddl, dacl)
+
+    plan = e2e.svc.plan_rollback_targets(proposal_id)
+    msg = _sign(
+        e2e, e2e.svc.get_proposal(proposal_id), action=ApprovalAction.ROLLBACK,
+        recovery_scope=RecoveryScope.ROLLBACK, target_files=plan.target_files, resource_digests=plan.resource_digests,
+    )
+    e2e.svc.rollback_applied_proposal(
+        proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
+    )
+    assert moved.read_bytes() == b"U0\n"
+    assert (security_sddl(moved), _dacl_snapshot(moved)) == (sddl, dacl)
 
 
 @_WINDOWS_ONLY
@@ -856,7 +989,7 @@ def test_windows_slice_rollback_rejects_live_dacl_change_between_plan_and_execut
         resource_digests=plan1.resource_digests,
     )
 
-    grant(mcp, _USERS_SID, _FILE_GENERIC_READ)
+    grant(mcp, _EVERYONE_SID, _FILE_GENERIC_READ)
     tampered_dacl = _dacl_snapshot(mcp)
     assert tampered_dacl != live_dacl
 
@@ -922,7 +1055,7 @@ def test_windows_slice_rollback_after_policy_turn_intent_crash_checks_live_dacl(
         )
     monkeypatch.undo()
 
-    grant(mcp, _USERS_SID, _FILE_GENERIC_READ)
+    grant(mcp, _EVERYONE_SID, _FILE_GENERIC_READ)
     e2e.rt.close()
     rt_a = reopen_kernel_job_runtime(e2e.root, store_id, e2e.os_)
     try:

@@ -274,7 +274,10 @@ def execute_apply_entries(
                     mark_recovery_required_state(proposals, authority, journal, mut_entries, now_fn(), os_=os_)
                     raise _conflict()
                 try:
-                    _give_applied_file_its_permissions(os_, tgt, entry, expected_physical_id=curr_id.token())
+                    restore_pinned_target_permissions(  # never its ACL: the user may have set another one since
+                        os_, tgt, mode=entry.original_mode, acl=None,
+                        expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
+                    )
                 except BrainError as err:
                     if is_perm_restore_drift_error(err):
                         mut_entries[idx] = with_journal_entry(entry, phase=FileJournalPhase.CONFLICT)
@@ -327,7 +330,10 @@ def execute_apply_entries(
                 else:
                     verify_active_grant(authority, grant.grant_id)
                     check_q25_fn(root, entry.normalized_rel_path)
-                _give_applied_file_its_permissions(os_, tgt, entry, expected_physical_id=curr_id.token())
+                restore_pinned_target_permissions(  # never its ACL: the user may have set another one since
+                    os_, tgt, mode=entry.original_mode, acl=None,
+                    expected_physical_id=curr_id.token(), expected_parent_id=entry.parent_physical_id,
+                )
                 mut_entries[idx] = with_journal_entry(
                     entry, phase=FileJournalPhase.REPLACEMENT_PUBLISHED, backup_path=bak_str
                 )
@@ -394,6 +400,7 @@ def execute_apply_entries(
                     bak=bak,
                     expected_digest=entry.original_digest,
                     expected_physical_id=entry.original_physical_id,
+                    expected_acl=entry.original_acl,
                     reverify_before_revert_fn=partial(
                         reverify_before_move_revert,
                         os_,
