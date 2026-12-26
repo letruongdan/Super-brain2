@@ -207,7 +207,8 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | Lỗi | Thường là do |
 |---|---|
 | `insecure_permissions` | Thư mục của brain hoặc một thư mục cha cho tài khoản khác sửa (mục 1, mục 3). Ở `bootstrap`, `apply`, `rollback`: Codex đã ghi trong repo (mục 5) |
-| `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một bản cập nhật đã được hoàn tác (F172) |
+| `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một thay đổi trước đang ở `recovery_required`. Gỡ tay phần của brain trong các file đó rồi chạy lại |
+| `revision_conflict` ở `rollback` | Có thay đổi mới hơn ở cùng file: hoàn tác thay đổi mới nhất trước. Hoặc phần của brain đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
 | `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
@@ -218,5 +219,7 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 | `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
 | `daemon_unavailable` | `brain serve` chưa chạy |
 | `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
+
+**Khôi phục kho từ bản sao lưu.** Đừng khôi phục khi một lần `apply` hay `rollback` còn dở dang: mở `brain serve` để nó xử lý xong trước. Nếu bản sao lưu có trước một lần `bootstrap`, brain vẫn mở được và không đụng tới file cấu hình, nhưng không còn nhận phần của mình trong các file đó. Khi ấy gỡ tay phần của brain rồi `bootstrap` lại.
 
 Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).

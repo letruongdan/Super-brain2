@@ -261,7 +261,8 @@ def test_r01_pins_replacement_physical_id_before_publish_and_closes_grant_before
     )
     assert seen_pinned == [True], "replacement_physical_id must be durably pinned BEFORE publish_no_replace!"
     assert events.index("end_grant:applied") < events.index("update_journal:applied")
-    assert events.index("end_grant:applied") < events.index("update_proposal:applied")
+    assert "update_proposal:applied" not in events, "the journal and its proposal close in one transaction"
+    assert rctx.svc.get_proposal(prop.proposal_id).status is ProposalStatus.APPLIED
 
     # Verify same policy-before-store order on post-applied rollback.
     events.clear()
@@ -279,7 +280,8 @@ def test_r01_pins_replacement_physical_id_before_publish_and_closes_grant_before
         prop.proposal_id, approval=rb_msg, signer_id=rctx.signer.signer_id, channel=ApprovalChannel.SSH_KEY, plan=plan
     )
     assert events.index("end_grant:rolled_back") < events.index("update_journal:rolled_back")
-    assert events.index("end_grant:rolled_back") < events.index("update_proposal:rolled_back")
+    assert "update_proposal:rolled_back" not in events
+    assert rctx.svc.get_proposal(prop.proposal_id).status is ProposalStatus.ROLLED_BACK
 
 
 def test_r01_interrupted_rollback_planned_move_all_backups_first_fileexists_and_ended_grant(

@@ -1173,6 +1173,10 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
     - Hướng `rollback` tiếp tục hoàn tất các pha rollback nêu trên. Kiểm đúng định danh và digest trước khi dời file đã publish hoặc đưa bản gốc về từ backup. Đưa bản gốc về dùng điều kiện đích vắng.
   - File nào bị người dùng sửa giữa chừng → `recovery_required`. Cần approval mới; không tự ghi đè.
   - **Rollback thông thường** (`brain rollback` sau khi đã `applied`) là một action riêng, cần approval mới.
+    - Nó hoàn tác đúng thay đổi mới nhất: file và phần brain ghi nhận là mình quản lý cùng về trạng thái trước thay đổi đó, nên sau đó vẫn cập nhật hoặc hoàn tác tiếp được. Đã có thay đổi mới hơn, hoặc một thay đổi chưa xong, ở cùng phần của file thì phải hoàn tác thay đổi đó trước.
+    - File ở đích là của brain khi đúng digest và đúng định danh, là định danh brain ghi lúc áp dụng hoặc lúc một lần hoàn tác sau đó đưa file về. Trùng nội dung không đủ.
+    - Journal kết thúc và trạng thái cuối của proposal được ghi trong cùng một transaction.
+    - File đã được người dùng sửa thêm ở ngoài phần của brain thì giữ phần sửa đó. Phần của brain về giá trị trong file trước thay đổi, và chỉ bị gỡ khi file đó chưa có nó.
   - Chỉ báo "đã cài xong / sẵn sàng" khi mọi file đích đúng digest đã duyệt **và** kiểm tra bắt buộc đã qua (ví dụ `doctor` nhóm Harness).
 - **Bootstrap:** lần cài đặt đầu tiên cho mỗi harness (MCP config, hook, rule lớp 1–2) là một ChangeProposal rủi ro cao. Bản review/apply tối thiểu thuộc **SP1**. SP6 bổ sung tự sinh proposal và đo lường.
 

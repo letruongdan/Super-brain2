@@ -490,9 +490,6 @@ def mark_recovery_required_state(
         updated_at=now,
     )
     proposals.update_journal(updated)
-    proposals.update_proposal_status(
-        journal.proposal_id, ProposalStatus.RECOVERY_REQUIRED, active_journal_id=journal.journal_id, updated_at=now
-    )
 
 
 def verify_active_grant(authority: ApplyAuthorityPort, grant_id: str) -> RecoveryGrant:

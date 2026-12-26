@@ -91,10 +91,8 @@ class ConfigMergerPort(Protocol):
         expected_slice_digest: str | None,
         earlier_text: str | None = None,
     ) -> MergeOutput:
-        """Remove Brain's managed slice while preserving out-of-band user edits and comments.
-
-        A TOML slice that was in ``earlier_text``, the file before the proposal, goes back to its values there.
-        """
+        """Take the proposal's slice out and keep the user's edits around it: the slice goes back to what it was in
+        ``earlier_text``, the file before the proposal, and is removed when it was not there."""
         ...
 
 
@@ -122,7 +120,10 @@ class ProposalStorePort(Protocol):
 
     def save_journal(self, journal: ApplyJournal) -> ApplyJournal: ...
 
-    def update_journal(self, journal: ApplyJournal) -> ApplyJournal: ...
+    def update_journal(self, journal: ApplyJournal) -> ApplyJournal:
+        """Save the journal. One that ends (applied, rolled back, recovery required) gives its proposal the same status
+        in the same transaction, so no crash can leave the two apart."""
+        ...
 
     def get_journal(self, journal_id: str) -> ApplyJournal: ...
 
@@ -130,13 +131,18 @@ class ProposalStorePort(Protocol):
 
     def list_incomplete_journals(self) -> tuple[ApplyJournal, ...]: ...
 
+    def list_finished_rollbacks(self) -> tuple[ApplyJournal, ...]: ...
+
     def save_manifests(self, manifests: Sequence[ManagedSliceManifest]) -> None: ...
 
     def list_manifests(self, proposal_id: str) -> tuple[ManagedSliceManifest, ...]: ...
 
     def list_latest_manifests_for_owner(
         self, owner_id: str
-    ) -> tuple[tuple[ManagedSliceManifest, ProposalStatus], ...]: ...
+    ) -> tuple[tuple[ManagedSliceManifest, ProposalStatus], ...]:
+        """Newest first, one per target and slice. A proposal that was rolled back does not count: what was there
+        before it is in place again."""
+        ...
 
 
 class ApplyAuthorityPort(Protocol):

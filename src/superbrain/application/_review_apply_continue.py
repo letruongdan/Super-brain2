@@ -512,11 +512,7 @@ def execute_apply_entries(
         created_at=journal.created_at,
         updated_at=done_at,
     )
-    final_journal = proposals.update_journal(final_journal)
-    proposals.update_proposal_status(
-        prop.proposal_id, ProposalStatus.APPLIED, active_journal_id=None, updated_at=done_at
-    )
-    return final_journal
+    return proposals.update_journal(final_journal)
 
 
 def continue_apply_journal_impl(

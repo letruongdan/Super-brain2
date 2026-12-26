@@ -604,7 +604,7 @@ def test_f4_rollback_clears_manifest_for_clean_rebootstrap_but_rejects_unmanaged
 
 
 def test_f4_r2_f4_1_mixed_case_active_slice_digests_and_rollback(trusted_tmp: Path) -> None:
-    """R2-F4-1: newer physical-match manifest wins across path spellings, & newer ROLLED_BACK masks older APPLIED."""
+    """R2-F4-1: newer physical-match manifest wins across path spellings, & once it is rolled back the older counts."""
     co = trusted_tmp / "CoMixed"
     low_co = co.with_name(co.name.lower())
     with _open_ctx(trusted_tmp / "r2f4", "r2a") as ctx:
@@ -637,7 +637,7 @@ def test_f4_r2_f4_1_mixed_case_active_slice_digests_and_rollback(trusted_tmp: Pa
         key = ("CLAUDE.md", "super-brain-layer1")
         assert ctx.svc.active_slice_digests(co, owner_id=OWNER) == {key: d2}
         ctx.adapter.update_proposal_status(p2_id, ProposalStatus.ROLLED_BACK, updated_at="2026-11-20T12:02:00Z")
-        assert ctx.svc.active_slice_digests(co, owner_id=OWNER) == {}
+        assert ctx.svc.active_slice_digests(co, owner_id=OWNER) == {key: d1}
 
     if is_ci:
         co_e = trusted_tmp / "CoMixedE2E"
@@ -666,5 +666,5 @@ def test_f4_r2_f4_1_mixed_case_active_slice_digests_and_rollback(trusted_tmp: Pa
             md_file.write_text(md_file.read_text("utf-8") + "\n# user post-apply note\n", "utf-8")
             ctx.rollback(p2.proposal_id)
             md_after = md_file.read_text("utf-8")
-            assert "# user post-apply note" in md_after and "super-brain-layer1" not in md_after
-            assert ctx.svc.active_slice_digests(co_e, owner_id=OWNER) == {}
+            assert "# user post-apply note" in md_after and "super-brain-layer1" in md_after
+            assert ctx.svc.active_slice_digests(co_e, owner_id=OWNER) == d1_map

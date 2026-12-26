@@ -68,6 +68,9 @@ def kernel_proposal_extensions() -> tuple[tuple[ProjectionHandler, ...], KindReg
     return (ProposalProjectionHandler(),), KindRegistry(KERNEL_PROPOSAL_KINDS)
 
 
+_CLOSED = (ProposalStatus.APPLIED, ProposalStatus.ROLLED_BACK, ProposalStatus.RECOVERY_REQUIRED)
+
+
 def _as_int(value: object) -> int:
     if type(value) is not int:
         raise _corrupt(None, "integer column has wrong type")
@@ -225,6 +228,20 @@ class StoreProposalAdapter(ProposalStorePort):
                 },
                 refs=[journal_digest],
             )
+            if journal.status in _CLOSED:
+                closed = journal.status is not ProposalStatus.RECOVERY_REQUIRED
+                txn.append(
+                    "proposal.status_set",
+                    actor=_ACTOR,
+                    owner_id=prop.owner_id,
+                    meta={
+                        "proposal_id": journal.proposal_id,
+                        "status": journal.status.value,
+                        "subject_revision": prop.subject_revision,
+                        "active_journal_id": None if closed else journal.journal_id,
+                        "updated_at": journal.updated_at,
+                    },
+                )
         return self.get_journal(journal.journal_id)
 
     def get_journal(self, journal_id: str) -> ApplyJournal:
@@ -251,6 +268,14 @@ class StoreProposalAdapter(ProposalStorePort):
         rows = self._query(
             "SELECT journal_digest FROM p_proposals_journals "
             "WHERE status IN ('applying', 'partially_applied', 'rolling_back') ORDER BY sequence",
+            (),
+        )
+        return tuple(decode_journal(self._store.cas.read(str(row[0]))) for row in rows)
+
+    def list_finished_rollbacks(self) -> tuple[ApplyJournal, ...]:
+        rows = self._query(
+            "SELECT journal_digest FROM p_proposals_journals "
+            "WHERE status = 'rolled_back' AND direction = 'rollback' ORDER BY sequence DESC",
             (),
         )
         return tuple(decode_journal(self._store.cas.read(str(row[0]))) for row in rows)
@@ -306,9 +331,9 @@ class StoreProposalAdapter(ProposalStorePort):
             "SELECT m.target_key_digest, m.manifest_digest, p.status "
             "FROM p_proposals_manifests m "
             "JOIN p_proposals_proposals p ON m.proposal_id = p.proposal_id "
-            "WHERE p.owner_id = ? "
+            "WHERE p.owner_id = ? AND p.status <> ? "
             "ORDER BY m.sequence DESC",
-            (owner_id,),
+            (owner_id, ProposalStatus.ROLLED_BACK.value),
         )
         seen_keys: set[str] = set()
         out: list[tuple[ManagedSliceManifest, ProposalStatus]] = []

@@ -16,7 +16,7 @@ from superbrain.core._json_parse import parse_json
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.proposals import MergeOutput
 
-__all__ = ["merge_json_keys", "merge_json_multi_keys", "remove_json_keys"]
+__all__ = ["merge_json_keys", "merge_json_multi_keys", "remove_json_keys", "restore_json_keys"]
 
 
 def _parse_json_root(existing_text: str | None) -> dict[str, Any]:
@@ -203,6 +203,20 @@ def remove_json_keys(
             break
     rendered = json.dumps(doc, indent=2) + "\n"
     return MergeOutput(updated_text=rendered, slice_digest=curr_digest, changed=True)
+
+
+def restore_json_keys(
+    existing_text: str, *, key_path: tuple[str, ...], earlier_text: str | None, expected_slice_digest: str | None
+) -> MergeOutput:
+    """Put back the value ``key_path`` has in ``earlier_text``, or remove it when it has none."""
+    earlier: Any = _parse_json_root(earlier_text)
+    for part in key_path:
+        if not isinstance(earlier, dict) or part not in earlier:
+            return remove_json_keys(existing_text, key_path=key_path, expected_slice_digest=expected_slice_digest)
+        earlier = earlier[part]
+    return merge_json_keys(
+        existing_text, key_path=key_path, value=earlier, expected_slice_digest=expected_slice_digest
+    )
 
 
 _ = JsonValue
