@@ -16,6 +16,7 @@ from superbrain.ports.maintenance import PolicyRestoreAuthorityDiff
 from superbrain.ports.os import OsAdapters
 from superbrain.storage import _policy_approvals as approvals
 from superbrain.storage._policy_accounting import ensure_accounting_schema
+from superbrain.storage._policy_exports import carry_forward_exports
 from superbrain.storage._policy_layer2 import SIGNER_RESET_META_KEY, mark_restored_layer2_stale
 from superbrain.storage._policy_lessons import carry_forward_lesson_revocations, recover_lesson_revocations
 from superbrain.storage._policy_skills import (
@@ -162,7 +163,9 @@ def preview_policy_restore(
     )
 
 
-def _carry_forward_from_live(live_path: Path, staged_db: sqlite3.Connection) -> None:
+def _carry_forward_from_live(
+    live_path: Path, staged_db: sqlite3.Connection, *, store_path: Path, stamp: str
+) -> None:
     live_db = open_readonly(live_path)
     try:
         tables = {str(r[0]) for r in live_db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -212,6 +215,7 @@ def _carry_forward_from_live(live_path: Path, staged_db: sqlite3.Connection) -> 
                 )
         carry_forward_skill_policy_from_live(live_db, staged_db)
         carry_forward_lesson_revocations(live_db, staged_db)
+        carry_forward_exports(live_db, staged_db, store_path=store_path, stamp=stamp)
     finally:
         live_db.close()
 
@@ -254,7 +258,7 @@ def stage_policy_restore_effects(
                     (lock_key, period, manifest.created_at, stamp),
                 )
             if live_carry_forward and live_path is not None:
-                _carry_forward_from_live(live_path, staged_db)
+                _carry_forward_from_live(live_path, staged_db, store_path=root.store_db, stamp=stamp)
             else:
                 recover_lesson_revocations(root.store_db, staged_db)
             stage_skill_dr_lock_if_needed(

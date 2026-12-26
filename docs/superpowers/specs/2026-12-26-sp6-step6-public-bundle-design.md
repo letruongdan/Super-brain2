@@ -1,6 +1,6 @@
 # SP6 bước 6: mở khóa sau khôi phục thảm họa (F108) và gói skill công khai
 
-Trạng thái: phần A đã có mã, chưa review mã; phần B chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
+Trạng thái: phần A đã có mã, chưa review mã; phần B đã có mã và test, chưa review mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
 2026-12-26 18:51 (+07), đóng O1. Đặc tả gốc: mục 8.7 "Xuất gói công khai", 5.7, 14.2, kịch bản 104.
 
 Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước vì phần B dùng lại đúng cửa đó khi mất hồ sơ xuất.
@@ -92,7 +92,7 @@ skills/<tên>/<resource>
 
 Không có `skill_id`, `revision_epoch`, task, repo, checkout, owner hay đường dẫn. Tên công khai là `[a-z0-9-]`, tối đa 64 ký tự, dựng từ
 tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ khác chữ hoa chữ thường cũng vậy. Tối đa 20 skill và 1.000 file, dưới trần
-1.024 digest của một chữ ký.
+1.024 digest của một chữ ký. Tối đa 1.024 định danh trong `revoked`, và trong mỗi lần khai `--published`; vượt thì từ chối trước khi ký.
 
 ### B4. Kiểm từng skill, lúc hiện và lặp lại lúc commit
 
@@ -120,7 +120,9 @@ Skill nhập không được miễn. Phép kiểm chia hai loại:
 - mỗi phiên bản do agent ghi trong chuỗi tổ tiên phải có đúng dòng ghi nhận lúc gửi (`skill_submission_outcomes`) hoặc bản ghi gộp đã duyệt.
   Không có, đọc không được, hay thiếu bằng chứng: **không rõ**;
 - lineage của task đã gửi nó (`p_task_lineage_sources`) được gộp vào; task có dấu nguồn không rõ: **không rõ**;
-- mọi nguồn đi qua đúng phép kiểm hiện có `evaluate_egress_eligibility`: repo còn đó, đúng chủ, cho phép gửi ra ngoài, không bị cách ly hay xóa;
+- mọi nguồn phải đọc lại được: repo còn đó, đúng chủ, nguồn không bị cách ly hay xóa. Nguồn là bài học thì nội dung phải còn đọc được; bài bị báo sai không chặn;
+- cờ `provider_egress` của repo **không** được hỏi (sửa khi viết mã). Cờ đó nói về thứ brain tự gửi đi; ở đây chủ đọc từng byte và ký cho đúng một nơi nhận. Trong mã cờ này
+  mặc định tắt và chưa có lệnh nào bật, nên hỏi nó thì không skill nào do agent viết xuất được (F193);
 - skill nhập kết thúc chuỗi: nguồn là `ORIGIN.json` mà chủ đã ký lúc nhập.
 
 Không rõ thì chặn. Lệnh nêu nguồn nào chặn, chỉ trên máy của chủ.

@@ -198,8 +198,8 @@ def _enroll_ssh_signer(policy: PolicyStore, *, owner_id: str) -> str:
 
 
 def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path) -> None:
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 17
-    assert code_version(KERNEL_POLICY_MIGRATIONS) == 14
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 18
+    assert code_version(KERNEL_POLICY_MIGRATIONS) == 15
     assert "restoring.store.after_pin_loss_stage" in KNOWN_CRASHPOINTS
 
     clock = FakeClock(dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC))
@@ -229,7 +229,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_POLICY_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_pol.from_version == 8 and rep_pol.to_version == 14
+        assert rep_pol.from_version == 8 and rep_pol.to_version == 15
 
         pol = PolicyStore.open(root, lease, adapters, migrations=KERNEL_POLICY_MIGRATIONS)
         create_policy_backup(pol, adapters, clock.now())
@@ -243,7 +243,7 @@ def test_store_v12_and_policy_v9_migration_and_version_fences(trusted_tmp: Path)
             migrations=KERNEL_STORE_MIGRATIONS,
             now=clock.now(),
         )
-        assert rep_store.from_version == 11 and rep_store.to_version == 17
+        assert rep_store.from_version == 11 and rep_store.to_version == 18
 
     # Pre-v13 / pre-v10 binaries (both (11, 8) and (12, 9)) cannot admit the upgraded pair.
     for old_s, old_p in ((11, 10), (12, 10)):
@@ -645,7 +645,7 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
                 store=rt_locked.store,
                 base_policy_revision=pol_rev,
                 base_restore_epoch=epoch_a,
-                snapshot_coverage_digest=wrong_cov,
+                snapshot_coverage_digest=wrong_cov, published=(),
                 approval=apr_bad,
                 signer_id=signer_id,
                 channel=ApprovalChannel.SSH_KEY,
@@ -656,7 +656,7 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
         all_refs_l = skills_l.list_all_refs()
         assert all_refs_l == (ref_s,)
         full_cov = compute_skill_reconcile_manifest_digest(
-            store_refs=all_refs_l,
+            store_refs=all_refs_l, published=(),
             reapplied_revocations=(ref_s,),
         )
         good_subj = policy_change_subject_id(
@@ -690,7 +690,7 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
                 store=rt_locked.store,
                 base_policy_revision=pol_rev,
                 base_restore_epoch=epoch_a,
-                snapshot_coverage_digest=full_cov,
+                snapshot_coverage_digest=full_cov, published=(),
                 approval=apr_ok,
                 signer_id=signer_id,
                 channel=ApprovalChannel.SSH_KEY,
@@ -702,7 +702,7 @@ def test_skill_revocations_and_dr_lock_reconcile_across_restore_orders(trusted_t
             store=rt_locked.store,
             base_policy_revision=pol_rev,
             base_restore_epoch=epoch_a,
-            snapshot_coverage_digest=full_cov,
+            snapshot_coverage_digest=full_cov, published=(),
             approval=apr_ok,
             signer_id=signer_id,
             channel=ApprovalChannel.SSH_KEY,
@@ -894,7 +894,7 @@ def test_empty_snapshot_dr_lock_reconcile_and_pin_loss_crashpoint(trusted_tmp: P
         assert len(skills_e.list_pin_losses(repo_id=ws.repo_id)) == 1
         ep_e = skills_e.current_restore_epoch()
         assert is_skill_serving_blocked_by_dr_lock(rt_empty.policy, ep_e) is True
-        cov_empty = compute_skill_reconcile_manifest_digest(store_refs=())
+        cov_empty = compute_skill_reconcile_manifest_digest(store_refs=(), published=())
         pol_rev = rt_empty.policy.policy_revision()
         t_gen = rt_empty.policy.trust_generation()
         subj = policy_change_subject_id(
@@ -930,7 +930,7 @@ def test_empty_snapshot_dr_lock_reconcile_and_pin_loss_crashpoint(trusted_tmp: P
             store=rt_empty.store,
             base_policy_revision=pol_rev,
             base_restore_epoch=ep_e,
-            snapshot_coverage_digest=cov_empty,
+            snapshot_coverage_digest=cov_empty, published=(),
             approval=apr,
             signer_id=signer_id,
             channel=ApprovalChannel.SSH_KEY,
@@ -1284,12 +1284,12 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         )
         # Partial disposition coverage fails REVISION_CONFLICT (C1)
         subj_partial = compute_skill_reconcile_manifest_digest(
-            store_refs=all_dr,
+            store_refs=all_dr, published=(),
             confirmed_active_refs=(ref_ow, ref_pj),
         )
         # Path & sqlite3.Connection strictly validate epoch (+1 fails REVISION_CONFLICT; :memory: fails closed)
         subj_ok = compute_skill_reconcile_manifest_digest(
-            store_refs=all_dr,
+            store_refs=all_dr, published=(),
             reapplied_quarantines=(ref_res,),
             reapplied_quarantined_digests=(res_dig,),
             confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1308,7 +1308,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         with pytest.raises(BrainError) as exc_part:
             rt_dr.policy.reconcile_skill_blocks(
                 store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                snapshot_coverage_digest=subj_partial, approval=apr_mem,
+                snapshot_coverage_digest=subj_partial, published=(), approval=apr_mem,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                 confirmed_active_refs=(ref_ow, ref_pj),
             )
@@ -1317,7 +1317,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError):
                 rt_dr.policy.reconcile_skill_blocks(
                     store=mem_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1325,7 +1325,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         with pytest.raises(BrainError) as exc_path_ep:
             rt_dr.policy.reconcile_skill_blocks(
                 store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr + 1,
-                snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                 reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                 confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1339,7 +1339,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         with pytest.raises(BrainError) as exc_bkp_p:
             rt_dr.policy.reconcile_skill_blocks(
                 store=bkp_copy, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                 reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                 confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1350,7 +1350,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_bkp_c:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=bkp_conn, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1364,7 +1364,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_intx:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=live_conn, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1391,7 +1391,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                 (ep_dr, fake_dig, fake_dig),
             )
             subj_forged = compute_skill_reconcile_manifest_digest(
-                store_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
+                store_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),), published=(),
                 confirmed_active_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
             )
             s_id_fg = policy_change_subject_id(
@@ -1408,7 +1408,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_temp:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=temp_conn, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_forged, approval=apr_fg,
+                    snapshot_coverage_digest=subj_forged, published=(), approval=apr_fg,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     confirmed_active_refs=(SkillRef("sk-temp", ep_dr, 1, fake_dig),),
                 )
@@ -1438,7 +1438,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_alias:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=bad_alias, base_policy_revision=pol_rev, base_restore_epoch=forged_epoch_val,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1458,7 +1458,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_spoof:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=_SpoofStore(), base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1509,7 +1509,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
                     _ex_snap(overlong_conn, expected_store_id=store_id, epoch_root=rt_dr.root)
                 assert exc_over_sv.value.code is ErrorCode.IDENTITY_MISMATCH, repr(bad_sv[:32])
         finally:
-            overlong_conn.execute("UPDATE meta SET value = '17' WHERE key = 'schema_version'")
+            overlong_conn.execute("UPDATE meta SET value = '18' WHERE key = 'schema_version'")
             overlong_conn.close()
 
         # C1: Concurrent uncommitted writer holding write lock on brain.db -> immediate REVISION_CONFLICT
@@ -1519,7 +1519,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_busy:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1562,7 +1562,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             with pytest.raises(BrainError) as exc_mid:
                 rt_dr.policy.reconcile_skill_blocks(
                     store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                    snapshot_coverage_digest=subj_ok, approval=apr_mem,
+                    snapshot_coverage_digest=subj_ok, published=(), approval=apr_mem,
                     signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                     reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                     confirmed_active_refs=(ref_ow, ref_pj, ref_lp),
@@ -1577,7 +1577,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         all_dr_now = sk_dr.list_all_refs()
         assert set(all_dr_now) == {ref_ow, ref_pj, ref_res, ref_lp, ref_mid}
         subj_unlock = compute_skill_reconcile_manifest_digest(
-            store_refs=all_dr_now,
+            store_refs=all_dr_now, published=(),
             reapplied_quarantines=(ref_res,),
             reapplied_quarantined_digests=(res_dig,),
             confirmed_active_refs=(ref_ow, ref_pj, ref_lp, ref_mid),
@@ -1620,7 +1620,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         try:
             rt_dr.policy.reconcile_skill_blocks(
                 store=rt_dr.root.store_db, base_policy_revision=pol_rev, base_restore_epoch=ep_dr,
-                snapshot_coverage_digest=subj_unlock, approval=apr_unlock,
+                snapshot_coverage_digest=subj_unlock, published=(), approval=apr_unlock,
                 signer_id=signer_id, channel=ApprovalChannel.SSH_KEY,
                 reapplied_quarantines=(ref_res,), reapplied_quarantined_digests=(res_dig,),
                 confirmed_active_refs=(ref_ow, ref_pj, ref_lp, ref_mid),
@@ -2460,7 +2460,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         from superbrain.storage.workspaces import KernelWorkspaceStore as _KWS
 
         kws_lin = _KWS(rt_lin.store, rt_lin.policy)
-        assert rt_lin.store.schema_version == 17 and rt_lin.policy.schema_version == 14
+        assert rt_lin.store.schema_version == 18 and rt_lin.policy.schema_version == 15
         lin_set, _ = kws_lin.transact(lambda tx: tx.read_task_lineage("t-lin-bd"))
         assert len(lin_set) == 1
         assert rt_lin.store.rebuild_projections() is not None
@@ -2499,10 +2499,10 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     finally:
         rt_cf_13.close()
     with _closing_sb(sqlite3.connect(str(cur_fence_14_10 / "store" / "brain.db"))) as _c14:
-        _c14.execute("UPDATE meta SET value='18' WHERE key IN ('schema_version','min_reader_version')")
+        _c14.execute("UPDATE meta SET value='19' WHERE key IN ('schema_version','min_reader_version')")
         _c14.commit()
     with _closing_sb(sqlite3.connect(str(cur_fence_13_11 / "policy" / "policy.db"))) as _c11:
-        _c11.execute("UPDATE meta SET value='15' WHERE key IN ('schema_version','min_reader_version')")
+        _c11.execute("UPDATE meta SET value='16' WHERE key IN ('schema_version','min_reader_version')")
         _c11.commit()
 
     def _full_dir_snap(d: Path) -> list[tuple[str, str | _UnreadableTarget]]:
@@ -2529,7 +2529,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
 
     class _FakePol10:
         store_id = lin_sid
-        schema_version = 14
+        schema_version = 15
 
     dr11 = _HeadDR.at(cur_fence_13_11)
     with _head_aw(dr11, adapters) as l11:
@@ -2574,41 +2574,41 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         _cw13.commit()
     with closing(sqlite3.connect(str(dr_w14 / "store" / "brain.db"))) as _cw14:
         _cw14.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
-        _cw14.execute("UPDATE meta SET value = '18' WHERE key IN ('schema_version', 'min_reader_version')")
+        _cw14.execute("UPDATE meta SET value = '19' WHERE key IN ('schema_version', 'min_reader_version')")
         _cw14.commit()
     with closing(sqlite3.connect(str(dr_s14_r13_same / "store" / "brain.db"))) as _cs14r13:
-        _cs14r13.execute("UPDATE meta SET value = '18' WHERE key = 'schema_version'")
-        _cs14r13.execute("UPDATE meta SET value = '17' WHERE key = 'min_reader_version'")
+        _cs14r13.execute("UPDATE meta SET value = '19' WHERE key = 'schema_version'")
+        _cs14r13.execute("UPDATE meta SET value = '18' WHERE key = 'min_reader_version'")
         _cs14r13.commit()
     with closing(sqlite3.connect(str(dr_s14_r13_other / "store" / "brain.db"))) as _cs14r13o:
         _cs14r13o.execute("UPDATE meta SET value = ? WHERE key = 'store_id'", (dr_other_id,))
-        _cs14r13o.execute("UPDATE meta SET value = '18' WHERE key = 'schema_version'")
-        _cs14r13o.execute("UPDATE meta SET value = '17' WHERE key = 'min_reader_version'")
+        _cs14r13o.execute("UPDATE meta SET value = '19' WHERE key = 'schema_version'")
+        _cs14r13o.execute("UPDATE meta SET value = '18' WHERE key = 'min_reader_version'")
         _cs14r13o.commit()
     with closing(sqlite3.connect(str(dr_s14_r14_same / "store" / "brain.db"))) as _cs14r14:
-        _cs14r14.execute("UPDATE meta SET value = '18' WHERE key IN ('schema_version', 'min_reader_version')")
+        _cs14r14.execute("UPDATE meta SET value = '19' WHERE key IN ('schema_version', 'min_reader_version')")
         _cs14r14.commit()
     with closing(sqlite3.connect(str(dr_s13_r14_inc / "store" / "brain.db"))) as _cs13r14:
-        _cs13r14.execute("UPDATE meta SET value = '17' WHERE key = 'schema_version'")
-        _cs13r14.execute("UPDATE meta SET value = '18' WHERE key = 'min_reader_version'")
+        _cs13r14.execute("UPDATE meta SET value = '18' WHERE key = 'schema_version'")
+        _cs13r14.execute("UPDATE meta SET value = '19' WHERE key = 'min_reader_version'")
         _cs13r14.commit()
     # Verify symmetric UNSUPPORTED_VERSION before store_id across BOTH check_store_restore_fences and
-    # check_policy_restore_fences (including separated schema=18/reader=17 vs schema=18/reader=18),
+    # check_policy_restore_fences (including separated schema=19/reader=18 vs schema=19/reader=19),
     # plus inconsistent min_reader > schema_version -> INTEGRITY_FAILURE and target=13/10 reader fences.
     for _sym_dir in (dr_s14_r13_same, dr_s14_r13_other, dr_s14_r14_same, dr_w14):
         _sym_dr = _HeadDR.at(_sym_dir)
         with pytest.raises(BrainError) as _ex_sf:
-            _check_st_f(_sym_dr, sb_v13, store_id=lin_sid, policy_schema=14, target=17)
+            _check_st_f(_sym_dr, sb_v13, store_id=lin_sid, policy_schema=15, target=18)
         assert _ex_sf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_sf.value.code)
         with pytest.raises(BrainError) as _ex_pf:
-            _check_pol_dr(_sym_dr, store_id=lin_sid, target=14, allow_corrupt_live=False)
+            _check_pol_dr(_sym_dr, store_id=lin_sid, target=15, allow_corrupt_live=False)
         assert _ex_pf.value.code is ErrorCode.UNSUPPORTED_VERSION, (_sym_dir.name, _ex_pf.value.code)
-    # Inconsistent meta (schema=17 < min_reader=18): _meta raises INTEGRITY_FAILURE;
+    # Inconsistent meta (schema=18 < min_reader=19): _meta raises INTEGRITY_FAILURE;
     # check_store_restore_fences(target>=3) tolerates corrupt target brain.db while
     # check_policy_restore_fences(allow_corrupt_live=False) rejects with INTEGRITY_FAILURE.
-    _check_st_f(_HeadDR.at(dr_s13_r14_inc), sb_v13, store_id=lin_sid, policy_schema=14, target=17)
+    _check_st_f(_HeadDR.at(dr_s13_r14_inc), sb_v13, store_id=lin_sid, policy_schema=15, target=18)
     with pytest.raises(BrainError) as _ex_inc_pol:
-        _check_pol_dr(_HeadDR.at(dr_s13_r14_inc), store_id=lin_sid, target=14, allow_corrupt_live=False)
+        _check_pol_dr(_HeadDR.at(dr_s13_r14_inc), store_id=lin_sid, target=15, allow_corrupt_live=False)
     assert _ex_inc_pol.value.code is ErrorCode.INTEGRITY_FAILURE
     with pytest.raises(BrainError) as _ex_t12:
         _check_st_f(_HeadDR.at(dr_ok_miss_pol), sb_v13, store_id=lin_sid, policy_schema=10, target=13)
@@ -2636,7 +2636,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     ):
         dr_neg = _HeadDR.at(dr_neg_dir)
         with pytest.raises(BrainError) as exc_dr_n:
-            _check_pol_dr(dr_neg, store_id=lin_sid, target=14, allow_corrupt_live=True)
+            _check_pol_dr(dr_neg, store_id=lin_sid, target=15, allow_corrupt_live=True)
         assert exc_dr_n.value.code is exp_err, (dr_neg_dir.name, exc_dr_n.value.code)
         with _head_aw(dr_neg, adapters) as l_dr_n:
             with pytest.raises(BrainError) as exc_dr_rp:
@@ -2684,7 +2684,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             for p_rm in (dr_pos_dir / "policy").glob("policy.db*"):
                 p_rm.unlink()
         dr_pos = _HeadDR.at(dr_pos_dir)
-        gen_p, pub_p = _check_pol_dr(dr_pos, store_id=lin_sid, target=14, allow_corrupt_live=True)
+        gen_p, pub_p = _check_pol_dr(dr_pos, store_id=lin_sid, target=15, allow_corrupt_live=True)
         assert gen_p == 0 and pub_p is exp_pub, (dr_pos_dir.name, gen_p, pub_p, exp_pub)
         with _head_aw(dr_pos, adapters) as l_dr_p:
             rep_p = _head_rp(
@@ -2730,7 +2730,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
     for op_lbl, op_sql_target, op_sql, op_params, op_err in (
         (
             "store-v18", "store",
-            "UPDATE meta SET value = '18' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            "UPDATE meta SET value = '19' WHERE key IN ('schema_version', 'min_reader_version')", (),
             ErrorCode.UNSUPPORTED_VERSION,
         ),
         (
@@ -2740,7 +2740,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         ),
         (
             "policy-v15", "policy",
-            "UPDATE meta SET value = '15' WHERE key IN ('schema_version', 'min_reader_version')", (),
+            "UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')", (),
             ErrorCode.UNSUPPORTED_VERSION,
         ),
     ):
@@ -2795,7 +2795,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
         for mut_lbl, mut_rel, mut_sql, mut_args, mut_err in (
             (
                 "store-v18", Path("store") / "brain.db",
-                "UPDATE meta SET value = '18' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                "UPDATE meta SET value = '19' WHERE key IN ('schema_version', 'min_reader_version')", (),
                 ErrorCode.UNSUPPORTED_VERSION,
             ),
             (
@@ -2805,7 +2805,7 @@ def test_codex_remediation_c1_c3_i6_i9_m2(trusted_tmp: Path) -> None:
             ),
             (
                 "policy-v15", Path("policy") / "policy.db",
-                "UPDATE meta SET value = '15' WHERE key IN ('schema_version', 'min_reader_version')", (),
+                "UPDATE meta SET value = '16' WHERE key IN ('schema_version', 'min_reader_version')", (),
                 ErrorCode.UNSUPPORTED_VERSION,
             ),
         ):
@@ -3366,14 +3366,14 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     report = migrate_offline(cfg, adapters)
     assert (report.store_report.status, report.store_report.from_version, report.store_report.to_version) == (
-        "migrated", 11, 17
+        "migrated", 11, 18
     )
     assert (report.policy_report.status, report.policy_report.from_version, report.policy_report.to_version) == (
-        "migrated", 8, 14
+        "migrated", 8, 15
     )
-    assert read_schema_info(root.store_db) == SchemaInfo(17, 17, cfg.expected_store_id)
-    assert read_schema_info(root.policy_db) == SchemaInfo(14, 14, cfg.expected_store_id)
-    assert read_restore_epoch(root, schema_version=17, os_=adapters) == restore_epoch
+    assert read_schema_info(root.store_db) == SchemaInfo(18, 18, cfg.expected_store_id)
+    assert read_schema_info(root.policy_db) == SchemaInfo(15, 15, cfg.expected_store_id)
+    assert read_restore_epoch(root, schema_version=18, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     with closing(sqlite3.connect(root.store_db)) as sdb:
@@ -3412,9 +3412,9 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
 
     no_op = migrate_offline(cfg, adapters)
     assert no_op.noop
-    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (17, 14)
+    assert (no_op.store_report.from_version, no_op.policy_report.from_version) == (18, 15)
     assert set(root.backups_dir.iterdir()) == backups
-    assert read_restore_epoch(root, schema_version=17, os_=adapters) == restore_epoch
+    assert read_restore_epoch(root, schema_version=18, os_=adapters) == restore_epoch
     assert _legacy_snap(root) == before_rows
 
     admitted = admit_existing_pair(cfg.data_root, cfg.expected_store_id, adapters, purpose="serve")
@@ -3436,7 +3436,7 @@ def test_sp3_2_offline_migration_preserves_legacy_rows_epoch_and_refuses_mixed_p
             rep = migrate_database(
                 m_adm.root, m_adm.lease, adapters, target=new_target, migrations=migs, now=adapters.clock.now()
             )
-            assert rep.to_version == (17 if new_target == "store" else 14)
+            assert rep.to_version == (18 if new_target == "store" else 15)
             assert read_schema_info(tgt_db) == SchemaInfo(rep.to_version, rep.to_version, m_cfg.expected_store_id)
         finally:
             m_adm.release()
@@ -3804,7 +3804,7 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
             )
     assert _cur_tree(cur_m13_9) == m13_9_before
     assert _cur_tree(cur_m12_10) == m12_10_before
-    assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(17, 17, cur_sid)
+    assert read_schema_info(cur_root / "store" / "brain.db") == SchemaInfo(18, 18, cur_sid)
 
     # 2) Build exact Round-1 (12, 9) DB pair lacking source_revision_epoch, context_budget_tokens & grant_action
     r1_root = trusted_tmp / "r1-v12-root"
@@ -4033,10 +4033,10 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     r1_cert.write_bytes(b"c")
     r1_key.write_bytes(b"k")
     mig_r1 = migrate_offline(DaemonConfig(1, r1_root, r1_sid, r1_cert, r1_key), adapters)
-    assert (mig_r1.store_report.from_version, mig_r1.store_report.to_version) == (12, 17)
-    assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 14)
-    assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(17, 17, r1_sid)
-    assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(14, 14, r1_sid)
+    assert (mig_r1.store_report.from_version, mig_r1.store_report.to_version) == (12, 18)
+    assert (mig_r1.policy_report.from_version, mig_r1.policy_report.to_version) == (9, 15)
+    assert read_schema_info(r1_root / "store" / "brain.db") == SchemaInfo(18, 18, r1_sid)
+    assert read_schema_info(r1_root / "policy" / "policy.db") == SchemaInfo(15, 15, r1_sid)
     r1_up_probe = trusted_tmp / "r1-up-04e-probe"
     shutil.copytree(r1_root, r1_up_probe)
 
@@ -4330,6 +4330,6 @@ def test_r4_v12_r1_upgrade_to_v13_and_04e51fc_rejection_and_null_budget(trusted_
     assert rt_13_9_res.returncode == 0 and "OK:04e-r1-m13-9-rt" in rt_13_9_res.stdout, (
         rt_13_9_res.stderr + rt_13_9_res.stdout
     )
-    assert read_schema_info(r1_m13_9 / "store" / "brain.db") == SchemaInfo(17, 17, r1_sid)
+    assert read_schema_info(r1_m13_9 / "store" / "brain.db") == SchemaInfo(18, 18, r1_sid)
     assert read_schema_info(r1_m13_9 / "policy" / "policy.db") == SchemaInfo(9, 9, r1_sid)
     _ = json, canonical_json

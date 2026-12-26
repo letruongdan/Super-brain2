@@ -10,7 +10,7 @@ import contextlib
 import json
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,12 @@ class LockedDesk(Desk):
             self.rt.policy, ssh_verifier=_Keygen, skill_catalog=build_skill_catalog(rt=self.rt, clock=self.clock),
             recovery=build_recovery(self.rt),
         )
+
+    def ask(self, path: str, body: Mapping[str, JsonValue]) -> dict[str, Any]:
+        """Says that nothing was ever published where that has to be said and the test is about something else."""
+        if path == UNLOCK and "published" not in body and self.rt.policy.published_statement_needed():
+            body = {**body, "published": []}
+        return super().ask(path, body)
 
     def policy_backup(self) -> Path:
         return create_policy_backup(self.rt.policy, self.os, self.clock.now())
@@ -445,8 +451,8 @@ def test_a_long_list_comes_in_pages_of_one_list(trusted_tmp: Path, monkeypatch: 
                 return {"ok": True, "data": desk.ask(path, body)}
 
         assert desk.ask(LIST, {})["next"] is not None
-        rows, digest = recover_entry._read_list(_Client(), {})  # type: ignore[arg-type]
-        assert (rows, digest) == (whole["rows"], whole["list_digest"])
+        read = recover_entry._read_list(_Client(), {})  # type: ignore[arg-type]
+        assert read == (whole["rows"], whole["list_digest"], True)
 
 
 def test_every_page_fits_the_envelope_that_carries_it(trusted_tmp: Path) -> None:
@@ -466,7 +472,7 @@ def test_every_page_fits_the_envelope_that_carries_it(trusted_tmp: Path) -> None
                 _validate_wire_structure(env)
                 return env
 
-        rows, _digest = recover_entry._read_list(_Client(), {})  # type: ignore[arg-type]
+        rows, *_ = recover_entry._read_list(_Client(), {})  # type: ignore[arg-type]
         assert [row["revision"] for row in rows] == [*range(1, 1_026)]
 
 
@@ -622,7 +628,14 @@ def test_the_command_line(trusted_tmp: Path) -> None:
         ["recover", "--profile", profile, "--drop", "a", "--ssh-key", key, "--drop", "b", "--quarantine", "sha256:c"]
     )
     assert parsed == recover_entry.ParsedRecoverCli(Path(profile), ("a", "b"), ("sha256:c",), Path(key))
+    assert parsed is not None and parsed.published is None
+    nothing = recover_entry.parse_args(["recover", "--profile", profile, "--nothing-published"])
+    assert nothing is not None and nothing.published == ()
+    named = recover_entry.parse_args(["recover", "--profile", profile, "--published", key, "--published", profile])
+    assert named is not None and named.published == (Path(key), Path(profile))
     for wrong in (
+        ["recover", "--profile", profile, "--nothing-published", "--published", key],
+        ["recover", "--profile", profile, "--published", "relative"],
         ["recover"], ["recover", "--profile"], ["recover", "--profile", "relative"], ["recover", "x"],
         ["recover", "--profile", profile, "--profile", profile], ["recover", "--profile", profile, "--drop"],
         ["recover", "--profile", profile, "--drop", "--ssh-key"],
@@ -703,7 +716,9 @@ def test_the_installed_command_works_with_the_real_daemon(trusted_tmp: Path) -> 
         assert lock() == ["FAIL"]
         drop = ("--drop", ids["draft-notes"])
         brain("recover_entry", "recover", *owner, "--drop", "unknown", code=1)
-        done = brain("recover_entry", "recover", *owner, *drop, *sign)
+        assert "The record of what you published was lost too" in shown
+        brain("recover_entry", "recover", *owner, *drop, *sign, code=1)  # not said what was published
+        done = brain("recover_entry", "recover", *owner, *drop, *sign, "--nothing-published")
         assert "WILL BE DROPPED" in done and '"locked": false' in done
         assert "Nothing is locked" in brain("recover_entry", "recover", *owner)
         assert lock() == []

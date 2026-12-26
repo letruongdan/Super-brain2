@@ -130,11 +130,7 @@ def check_store_restore_fences(
             policy_schema + 3
             if target >= 13 and policy_schema > target - 3
             else next(
-                (
-                    s
-                    for p, s in ((14, 17), (13, 16), (12, 15), (11, 14), (10, 13), (9, 12), (8, 11), (7, 10), (6, 9))
-                    if target < s and policy_schema >= p
-                ),
+                (policy + 3 for policy in range(15, 5, -1) if target < policy + 3 and policy_schema >= policy),
                 None,
             )
         )

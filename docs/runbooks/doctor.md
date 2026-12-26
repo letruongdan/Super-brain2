@@ -132,6 +132,8 @@ brain recover --profile <operator_profile> --drop <id> --quarantine <digest> --s
 2. Đọc kỹ hai nhóm đầu. Thứ gì bạn nhớ là đã gỡ thì thêm `--drop <id>`. Muốn chặn một nội dung ở mọi nơi dùng nó thì thêm `--quarantine <digest>`. Hai tùy chọn này dùng được nhiều lần trong một lệnh.
 3. Chạy lại với `--ssh-key`. Lệnh in lại danh sách rồi hỏi passphrase ngay, và chữ ký chỉ đúng cho danh sách vừa in. Nếu kho đổi trong lúc đó, lệnh dừng với `revision_conflict` và không mở khóa gì: chạy lại từ bước 1.
 
+4. Nếu lệnh nói hồ sơ xuất cũng mất, thêm `--published <manifest.json>` cho **mọi** gói skill bạn từng phát hành (dùng được nhiều lần), hoặc `--nothing-published` nếu chưa phát hành gói nào. Mọi skill trong các gói đó sẽ được báo là đã rút trong gói kế tiếp. Brain không kiểm được bạn đã đưa đủ hay chưa.
+
 Chỉ chủ kho làm được việc này. Sau khi ký, chạy `brain doctor` để thấy `storage.recovery_lock` đã qua.
 
 ## 7. Bằng chứng nghiệm thu

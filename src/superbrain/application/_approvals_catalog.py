@@ -14,11 +14,17 @@ SKILL_LIST_PATH = "/v2/operator/skill/list"
 SKILL_PREVIEW_PATH = "/v2/operator/skill/preview"
 SKILL_IMPORT_PATH = "/v2/operator/skill/import"
 SKILL_REMOVE_PATH = "/v2/operator/skill/remove"
+PUBLISH_PREVIEW_PATH = "/v2/operator/skill/publish/preview"
+PUBLISH_PATH = "/v2/operator/skill/publish"
+PUBLISH_PATHS = frozenset({PUBLISH_PREVIEW_PATH, PUBLISH_PATH})
 RECOVER_PATH = "/v2/operator/recover"
 RECOVER_LIST_PATH = "/v2/operator/recover/list"
 RECOVER_STATUS_PATH = "/v2/operator/recover/status"
 RECOVER_PATHS = frozenset({RECOVER_PATH, RECOVER_LIST_PATH, RECOVER_STATUS_PATH})
-CATALOG_PATHS = frozenset({SKILL_LIST_PATH, SKILL_PREVIEW_PATH, SKILL_IMPORT_PATH, SKILL_REMOVE_PATH}) | RECOVER_PATHS
+CATALOG_PATHS = (
+    frozenset({SKILL_LIST_PATH, SKILL_PREVIEW_PATH, SKILL_IMPORT_PATH, SKILL_REMOVE_PATH})
+    | PUBLISH_PATHS | RECOVER_PATHS
+)
 
 
 def _prepare_catalog(
@@ -29,6 +35,15 @@ def _prepare_catalog(
     catalog, owner_id = self._skill_catalog, principal.owner_id
     if catalog is None:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+    if path in PUBLISH_PATHS:
+        if catalog.bundle is None:
+            raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+        if path == PUBLISH_PREVIEW_PATH:
+            return PreparedOperatorCall(immediate=catalog.bundle.preview(owner_id, body))
+        wanted = {name: value for name, value in body.items() if name != "approval"}
+        if "approval" not in body:
+            return PreparedOperatorCall(immediate=catalog.bundle.challenge(owner_id, wanted))
+        return _awaiting_signature(self, path, principal, token, body["approval"], wanted)
     if path == SKILL_LIST_PATH:
         if body:
             raise _invalid()
@@ -92,6 +107,11 @@ def _commit_catalog(
         )
     if catalog is None or pending.path in RECOVER_PATHS:
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+    if pending.path == PUBLISH_PATH and catalog.bundle is not None and isinstance(subject, dict):
+        return catalog.bundle.commit(
+            owner_id, subject, pending.message,
+            signer_id=signer_id, channel=pending.channel, new_sign_count=new_sign_count,
+        )
     if pending.path == SKILL_REMOVE_PATH:
         return catalog.commit_remove(
             owner_id, _skill_id(subject), pending.message,

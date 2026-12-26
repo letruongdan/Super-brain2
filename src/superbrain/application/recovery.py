@@ -26,6 +26,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import ResourceDigest, SkillRef, SkillStatus
 from superbrain.domain.lessons.serving import ServingRule
+from superbrain.domain.public_bundle import checked_public_ids
 from superbrain.ports.lessons import LessonState
 from superbrain.ports.recovery import (
     KnownLesson,
@@ -51,10 +52,14 @@ class _Plan:
     confirmed: tuple[SkillRef, ...]
     digests: tuple[str, ...]
     lessons: tuple[LessonDisposition, ...]
+    published: frozenset[str] | None
 
     @property
     def shown_digest(self) -> str:
-        return canonical_digest("recovery_list", {"rows": list(self.rows), "quarantine": list(self.digests)})
+        return canonical_digest("recovery_list", {
+            "rows": list(self.rows), "quarantine": list(self.digests),
+            "published": None if self.published is None else [*sorted(self.published)],
+        })
 
     @property
     def counts(self) -> dict[str, JsonValue]:
@@ -73,7 +78,7 @@ class Recovery:
     def show(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         """One page of the list, from row ``start``. Every page says which list it belongs to."""
         self._check_owner(owner_id)
-        if set(body) - {"drop", "quarantine", "start"}:
+        if set(body) - {"drop", "quarantine", "published", "start"}:
             raise _invalid()
         if not self._locked():
             return {"locked": False}
@@ -92,6 +97,7 @@ class Recovery:
         return {
             "locked": True, "rows": page, "next": end if end < len(plan.rows) else None, "counts": plan.counts,
             "quarantine": list(plan.digests), "list_digest": plan.shown_digest,
+            "published_needed": self._policy.published_statement_needed(),
         }
 
     def status(self, owner_id: str) -> dict[str, JsonValue]:
@@ -123,6 +129,7 @@ class Recovery:
             "challenge": message.to_dict(),
             "proposal": {
                 "unlock": plan.counts, "quarantine": list(plan.digests), "list_digest": plan.shown_digest,
+                "published": len(plan.published or ()),
             },
         }
 
@@ -139,6 +146,7 @@ class Recovery:
             new_sign_count=new_sign_count, reapplied_revocations=plan.revoked,
             reapplied_quarantines=plan.quarantined, reapplied_quarantined_digests=plan.digests,
             confirmed_active_refs=plan.confirmed, lessons=plan.lessons, shown_digest=plan.shown_digest,
+            published=plan.published,
         )
         return {"locked": self._locked(), "counts": plan.counts}
 
@@ -153,10 +161,12 @@ class Recovery:
         return self._policy.is_skill_serving_blocked_by_dr_lock(self._reader.restore_epoch())
 
     def _locked_body(self, body: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
-        if set(body) - {"drop", "quarantine"}:
+        if set(body) - {"drop", "quarantine", "published"}:
             raise _invalid()
         if not self._locked():
             raise BrainError(ErrorCode.REVISION_CONFLICT, "nothing is locked")
+        if self._policy.published_statement_needed() != ("published" in body):
+            raise BrainError(ErrorCode.INVALID_INPUT, "what was published before the loss has to be stated")
         return body
 
     def _subject(self, plan: _Plan) -> tuple[str, str, int, int]:
@@ -165,6 +175,7 @@ class Recovery:
             store_refs=(*plan.revoked, *plan.quarantined, *plan.confirmed), reapplied_revocations=plan.revoked,
             reapplied_quarantines=plan.quarantined, reapplied_quarantined_digests=plan.digests,
             confirmed_active_refs=plan.confirmed, lessons=plan.lessons, shown_digest=plan.shown_digest,
+            published=plan.published,
         )
         subject = policy_change_subject_id(
             repo_id_or_global="global", base_policy_revision=revision,
@@ -192,7 +203,7 @@ class Recovery:
             tuple(rows), tuple(item.ref for item in skills if item.ref in revoked),
             tuple(item.ref for item in skills if item.ref in quarantined),
             tuple(item.ref for item in skills if item.ref not in revoked | quarantined), tuple(sorted(digests)),
-            answers,
+            answers, checked_public_ids(body["published"]) if "published" in body else None,
         )
 
     def _revoked(self, item: KnownSkill) -> bool:

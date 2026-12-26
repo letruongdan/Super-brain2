@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -83,12 +83,17 @@ class RecoveryPolicyPort(Protocol):
 
     def is_quarantined(self, digest: str) -> bool: ...
 
+    def published_statement_needed(self) -> bool:
+        """Whether the record of what was published was lost, so the owner has to say it."""
+        ...
+
     def issue_nonce(self, *, action: ApprovalAction, subject_id: str, risk_level: RiskLevel) -> IssuedNonce: ...
 
     def reconcile_digest(
         self, *, store_refs: Iterable[SkillRef], reapplied_revocations: Iterable[SkillRef],
         reapplied_quarantines: Iterable[SkillRef], reapplied_quarantined_digests: Iterable[str],
         confirmed_active_refs: Iterable[SkillRef], lessons: Sequence[LessonDisposition], shown_digest: str,
+        published: Collection[str] | None,
     ) -> str:
         """What the owner signs: the whole answer and the list that was shown."""
         ...
@@ -99,6 +104,7 @@ class RecoveryPolicyPort(Protocol):
         reapplied_revocations: Iterable[SkillRef] = (), reapplied_quarantines: Iterable[SkillRef] = (),
         reapplied_quarantined_digests: Iterable[str] = (), confirmed_active_refs: Iterable[SkillRef] = (),
         lessons: Sequence[LessonDisposition] = (), shown_digest: str | None = None,
+        published: Collection[str] | None = None,
     ) -> object:
         """Spend the approval, write every block it names and open the lock, in one transaction."""
         ...

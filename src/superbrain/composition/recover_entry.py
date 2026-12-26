@@ -18,11 +18,13 @@ from superbrain.composition._operator_client import OperatorEndpointClient, load
 from superbrain.composition._ssh_approval import approve_with_ssh_key
 from superbrain.composition.review_web_entry import unwrap_operator_data
 from superbrain.composition.skill_entry import SubjectBackend
+from superbrain.core._json_parse import parse_json
 from superbrain.core._kernel_approval import ApprovalAction, ApprovalMessage, RecoveryScope
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.visible_text import visible_text
+from superbrain.domain.public_bundle import published_ids
 from superbrain.ports.os import OsAdapters
 
 _GROUPS = {
@@ -31,6 +33,15 @@ _GROUPS = {
     "still_blocked": "stays out of use after you sign",
     "dropped": "WILL BE DROPPED when you sign",
 }
+_OPTIONS = frozenset(
+    {"--profile", "--ssh-key", "--drop", "--quarantine", "--published", "--nothing-published"}
+)
+_ASK_PUBLISHED = (
+    "The record of what you published was lost too. Name the manifest.json of every bundle you ever published, with "
+    "--published <file>, or say --nothing-published. Everything named there is called withdrawn in the next bundle. "
+    "The brain cannot check that nothing is missing."
+)
+_MAX_MANIFEST_BYTES = 1_048_576
 _NOTE = (
     "The brain cannot know which records of removed skills and lessons were lost. Read the first two lists: drop "
     "anything in them that you had removed, with --drop <id>, or block one file wherever it is used, with "
@@ -44,6 +55,8 @@ class ParsedRecoverCli:
     drop: tuple[str, ...] = ()
     quarantine: tuple[str, ...] = ()
     ssh_key: Path | None = None
+    published: tuple[Path, ...] | None = None
+    """Manifests of published bundles; empty when the owner says there are none, ``None`` when nothing was said."""
 
 
 def parse_args(args: Sequence[str]) -> ParsedRecoverCli | None:
@@ -53,21 +66,20 @@ def parse_args(args: Sequence[str]) -> ParsedRecoverCli | None:
     given: dict[str, list[str]] = {}
     rest = iter(args[1:])
     for token in rest:
-        value = next(rest, "")
-        if token not in ("--profile", "--ssh-key", "--drop", "--quarantine") or not value or value.startswith("-"):
+        value = "yes" if token == "--nothing-published" else next(rest, "")
+        if token not in _OPTIONS or not value or value.startswith("-"):
             return None
         given.setdefault(token, []).append(value)
-    paths: list[Path | None] = []
-    for name in ("--profile", "--ssh-key"):
-        values = given.get(name, [])
-        path = Path(values[0]) if values else None
-        if len(values) > 1 or (path is not None and (not path.is_absolute() or ".." in path.parts)):
-            return None
-        paths.append(path)
-    profile, key = paths
-    if profile is None:
+    paths = {name: tuple(map(Path, given.get(name, ()))) for name in ("--profile", "--ssh-key", "--published")}
+    if any(not path.is_absolute() or ".." in path.parts for found in paths.values() for path in found):
         return None
-    return ParsedRecoverCli(profile, tuple(given.get("--drop", ())), tuple(given.get("--quarantine", ())), key)
+    profile, key, published = paths.values()
+    if len(profile) != 1 or len(key) > 1 or ("--nothing-published" in given and published):
+        return None
+    return ParsedRecoverCli(
+        profile[0], tuple(given.get("--drop", ())), tuple(given.get("--quarantine", ())), key[0] if key else None,
+        published if published or "--nothing-published" in given else None,
+    )
 
 
 def _write(text: str, *, keep: str = "") -> None:
@@ -81,21 +93,37 @@ def _print(data: object) -> None:
     _write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), keep="\n")
 
 
-def _read_list(client: OperatorEndpointClient, subject: dict[str, object]) -> tuple[list[dict[str, JsonValue]], str]:
-    """Every row and the digest of the list, or no digest when nothing is locked."""
+def _published(paths: Sequence[Path]) -> list[str]:
+    found: set[str] = set()
+    for path in paths:
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+        try:
+            found |= published_ids(parse_json(raw))
+        except BrainError:
+            sys.stderr.write(f"not the manifest of a bundle: {visible_text(str(path))}\n")
+            raise
+    return sorted(found)
+
+
+def _read_list(
+    client: OperatorEndpointClient, subject: dict[str, object]
+) -> tuple[list[dict[str, JsonValue]], str, bool]:
+    """Every row, the digest of the list (none when nothing is locked), and whether it has to be said what was
+    published."""
     rows: list[dict[str, JsonValue]] = []
     digest, start = "", 0
     while True:
         page = unwrap_operator_data(client.call(RECOVER_LIST_PATH, {**subject, "start": start}))
         if page.get("locked") is not True:
-            return [], ""
+            return [], "", False
         found, name, following = page.get("rows"), page.get("list_digest"), page.get("next")
         if not isinstance(found, list) or not isinstance(name, str) or (digest and name != digest):
             raise BrainError(ErrorCode.REVISION_CONFLICT, "the list changed while it was read")
         rows += [row for row in found if isinstance(row, dict)]
         digest = name
         if following is None:
-            return rows, digest
+            return rows, digest, page.get("published_needed") is True
         if type(following) is not int or following <= start:
             raise BrainError(ErrorCode.IO_ERROR, "the list does not go on")
         start = following
@@ -137,12 +165,20 @@ class _ShownListBackend(SubjectBackend):
 def _run(parsed: ParsedRecoverCli, os_: OsAdapters) -> int:
     client = load_operator_client(parsed.profile_path, os_=os_)
     subject: dict[str, object] = {"drop": list(parsed.drop), "quarantine": list(parsed.quarantine)}
-    rows, digest = _read_list(client, subject)
+    if parsed.published is not None:
+        subject["published"] = _published(parsed.published)
+    rows, digest, published_needed = _read_list(client, subject)
     if not digest:
         _write("Nothing is locked. There is nothing to recover.")
         return 0
     _print_list(rows)
     _write(_NOTE)
+    for public_id in subject.get("published") or ():  # type: ignore[attr-defined]
+        _write(f"called withdrawn from now on: {public_id}")
+    if published_needed:
+        _write(_ASK_PUBLISHED)
+        if parsed.ssh_key is not None and parsed.published is None:
+            raise BrainError(ErrorCode.INVALID_INPUT, "what was published has to be stated")
     if parsed.ssh_key is None:
         _write("Nothing was changed. Add --ssh-key <key> to sign this list.")
         return 0

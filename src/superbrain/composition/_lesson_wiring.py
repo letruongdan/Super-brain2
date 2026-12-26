@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from superbrain.application.lesson_decisions import LessonDecisions
+from superbrain.application.public_bundle import PublicBundle
 from superbrain.application.recovery import Recovery
 from superbrain.application.skill_catalog import SkillCatalog
 from superbrain.application.usage_report import UsageReport
@@ -12,6 +13,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport, OsAdapters
 from superbrain.storage.lessons import LessonStore
+from superbrain.storage.public_bundle import BundleReader
 from superbrain.storage.recovery import RecoveryReader
 from superbrain.storage.runtime import Runtime
 from superbrain.storage.session_report import SessionFactsReader
@@ -35,7 +37,10 @@ def build_skill_catalog(*, rt: Runtime, clock: Clock) -> SkillCatalog | None:
     """``None`` for stores too old for skills that are shared by every repository."""
     if rt.store.schema_version < 14 or rt.policy.schema_version < 11:
         return None
-    return SkillCatalog(rt.store, SkillStore(rt.store, rt.policy), rt.policy, clock)
+    skills, bundle = SkillStore(rt.store, rt.policy), None
+    if rt.store.schema_version >= 18 and rt.policy.schema_version >= 15:  # older stores cannot record an export
+        bundle = PublicBundle(BundleReader(rt.store, rt.policy, skills), skills, rt.policy, clock)
+    return SkillCatalog(rt.store, skills, rt.policy, clock, bundle=bundle)
 
 
 def build_recovery(rt: Runtime) -> Recovery | None:

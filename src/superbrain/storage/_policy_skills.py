@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.recovery import LessonDisposition
 from superbrain.storage import _policy_approvals as approvals
+from superbrain.storage._policy_exports import settle_published
 from superbrain.storage._policy_lessons import apply_lesson_answers, check_lessons_unchanged
 from superbrain.storage._policy_skill_promotion import PolicySkillPromotionMixin
 from superbrain.storage._policy_skills_schema import (
@@ -83,6 +84,7 @@ def compute_skill_reconcile_manifest_digest(
     confirmed_active_refs: Iterable[SkillRef] = (),
     lessons: Iterable[LessonDisposition] = (),
     shown_digest: str | None = None,
+    published: Iterable[str] | None = None,
 ) -> str:
     """Canonical digest binding 100% snapshot coverage AND per-ref DR dispositions, and the list the owner saw."""
 
@@ -102,6 +104,7 @@ def compute_skill_reconcile_manifest_digest(
             for answer in sorted(lessons, key=lambda item: item.lesson.ref.lesson_id) for r in (answer.lesson.ref,)
         ],
         "shown_digest": shown_digest,
+        "published": None if published is None else sorted(published),
     }
     return "sha256:" + hashlib.sha256(canonical_json(payload)).hexdigest()
 
@@ -116,6 +119,7 @@ def apply_reconcile_skill_blocks_in_tx(
     reapplied_quarantined_digests: tuple[str, ...] = (),
     confirmed_active_refs: tuple[SkillRef, ...] = (),
     lessons: Sequence[LessonDisposition] = (),
+    published: Collection[str] | None = None,
     store_id: str,
     trust_generation: int,
     base_restore_epoch: int,
@@ -172,6 +176,7 @@ def apply_reconcile_skill_blocks_in_tx(
             )
 
     apply_lesson_answers(db, lessons, approval_id=receipt.approval_id, stamp=stamp)
+    settle_published(db, approval.owner_id, published, stamp=stamp)
     details = digests_by_ref or {}
     for ref in confirmed_active_refs:
         if query_skill_revoked(
@@ -319,6 +324,7 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
         confirmed_active_refs: Iterable[SkillRef] = (),
         lessons: Sequence[LessonDisposition] = (),
         shown_digest: str | None = None,
+        published: Collection[str] | None = None,
     ) -> tuple[SkillBlockReconcileLockRecord, ...]:
         if not is_strict_int(base_restore_epoch) or base_restore_epoch < 0:
             raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
@@ -368,6 +374,7 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
             confirmed_active_refs=act_tup,
             lessons=lessons,
             shown_digest=shown_digest,
+            published=published,
         )
         if snapshot_coverage_digest != expected_cov:
             raise BrainError(ErrorCode.REVISION_CONFLICT, "snapshot_coverage_digest does not match reconcile manifest")
@@ -424,6 +431,7 @@ class PolicySkillMixin(PolicySkillPromotionMixin):
                     reapplied_quarantined_digests=qdig_tup,
                     confirmed_active_refs=act_tup,
                     lessons=lessons,
+                    published=published,
                     store_id=self._store_id,  # type: ignore[attr-defined]
                     trust_generation=trust_gen,
                     base_restore_epoch=base_restore_epoch,

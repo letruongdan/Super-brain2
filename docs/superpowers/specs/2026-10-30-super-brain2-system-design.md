@@ -867,6 +867,11 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
 - Resource bị thay sau khi duyệt thì approval không còn dùng được.
 - **Phạm vi thu hồi:** brain không lấy lại được bytes đã phát hành. Thu hồi hoặc quarantine một skill, hoặc một resource thành phần của nó, chặn mọi lần xuất sau, và đưa định danh công khai của mọi bản đã xuất của skill đó vào danh sách thu hồi trong manifest của lần xuất kế tiếp. Việc tra dùng hồ sơ xuất chứ không dùng kho chính, nên vẫn đúng khi kho chính đã bị restore về trước lần xuất.
 - Restore policy store có thể làm mất hồ sơ xuất. Khi đó brain chặn lần xuất kế tiếp cho tới khi chủ dự án đối soát với gói đã phát hành.
+- **Cách làm ở SP6 (2026-12-26).** `brain skill publish` ghi một file zip trên máy; brain không tải lên mạng.
+  - Lọc là **từ chối**: skill có nội dung riêng tư thì không xuất được, và bytes xuất ra bằng đúng bytes trong kho. Skill có script, và skill agent sửa từ skill của bên thứ ba, cũng bị từ chối.
+  - Trạng thái "có thể đã xuất" không phải một trạng thái riêng: hồ sơ được ghi một lần trước khi trả gói, và ghi rồi thì coi như đã xuất mãi mãi.
+  - Định danh đã vào danh sách thu hồi thì không bao giờ ra. Khôi phục policy store đọc được bản đang sống thì hồ sơ và danh sách được mang sang.
+  - Mất hẳn policy store thì `brain recover` đòi chủ đưa manifest của mọi gói đã phát hành (`--published`), hoặc nói là chưa có (`--nothing-published`). Mọi định danh trong các manifest đó thành đã thu hồi; brain không đoán lại chúng thuộc skill nào.
 
 ### 8.8 Nhóm skill, phiên bản, biến thể và ghim
 
@@ -1541,7 +1546,7 @@ Filter duyệt cả object và list lồng nhau. **Filter lỗi thì không lưu
 - Ref nguồn và lineage chỉ nằm trong metadata nội bộ, không nằm trong payload gửi đi.
 - Trước mỗi lần gửi, brain kiểm tra lại quyền đọc, tombstone, quarantine và các cờ hiện hành của từng nguồn.
 
-**Tới gói công khai:** chỉ qua approval `skill_publish`, với các kiểm tra về lineage, thu hồi và quyền phân phối ở mục 8.7. Không có đường xuất nào khác.
+**Tới gói công khai:** chỉ qua approval `skill_publish`, với các kiểm tra về lineage, thu hồi và quyền phân phối ở mục 8.7. Cờ `provider_egress` không áp dụng: chủ đọc từng byte và ký cho đúng một nơi nhận. Không có đường xuất nào khác.
 
 **Tới Jev:**
 
@@ -1704,7 +1709,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 
 | # | Việc | Khi nào xử lý |
 |---|---|---|
-| O1 | Giấy phép của dự án và của gói skill công khai | Trước lần public đầu tiên lên GitHub (Q24) |
+| O1 | **Đã chốt** ngày 2026-12-26: MIT. Giấy phép của dự án và của gói skill công khai | Trước lần public đầu tiên lên GitHub (Q24) |
 | O2 | Codex app desktop: hook, vị trí transcript, cơ chế quyền cho lớp 2 | Bước khảo sát trong SP2 |
 | O3 | Antigravity `agy` 1.4.8 và OpenCode 2.2.0: hook/plugin, định dạng transcript, cơ chế quyền | Bước khảo sát trong SP7 |
 | O4 | Độ trễ Jev thực tế trên mạng của chủ dự án; ngưỡng confidence | Canary trong SP5, nếu bật Jev |

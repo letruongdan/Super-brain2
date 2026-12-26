@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.application.public_bundle import PublicBundle
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
@@ -72,8 +73,10 @@ class SkillCatalog:
     """Everything runs on the owner thread."""
 
     def __init__(
-        self, store: CatalogTransactions, skills: CatalogStorePort, policy: CatalogPolicyPort, clock: Clock
+        self, store: CatalogTransactions, skills: CatalogStorePort, policy: CatalogPolicyPort, clock: Clock,
+        *, bundle: PublicBundle | None = None,
     ) -> None:
+        self.bundle = bundle
         self._store = store
         self._skills = skills
         self._policy = policy

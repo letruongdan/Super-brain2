@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from superbrain.core.ids import new_id
 from superbrain.storage._continuity_schema import apply_continuity_store_v7
+from superbrain.storage._export_schema import EXPORT_POLICY_MIGRATIONS, EXPORT_STORE_MIGRATIONS
 from superbrain.storage._kernel_schema_v4 import _policy_v4 as _policy_v4
 from superbrain.storage._kernel_schema_v4 import _store_v4 as _store_v4
 from superbrain.storage._lesson_schema import LESSON_POLICY_MIGRATIONS, LESSON_STORE_MIGRATIONS
@@ -567,6 +568,7 @@ KERNEL_POLICY_MIGRATIONS: tuple[Migration, ...] = (
     POLICY_V10_MIGRATION,
     POLICY_V11_MIGRATION,
     *LESSON_POLICY_MIGRATIONS,
+    *EXPORT_POLICY_MIGRATIONS,
 )
 KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     *STORE_MIGRATIONS,
@@ -584,4 +586,5 @@ KERNEL_STORE_MIGRATIONS: tuple[Migration, ...] = (
     STORE_V13_MIGRATION,
     STORE_V14_MIGRATION,
     *LESSON_STORE_MIGRATIONS,
+    *EXPORT_STORE_MIGRATIONS,
 )
