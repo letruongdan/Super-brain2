@@ -298,7 +298,7 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
 
         code, out, _ = _run(capfd, "bootstrap", "--outdated", "--profile", operator)
         assert code == 1 and "no proposal, revision_conflict" in out and "up to date" in out
-        assert f"still waiting, made earlier: {claude['proposal_id']}\n" in out
+        assert f"  still waiting, made earlier: {claude['proposal_id']}" in out.splitlines()
         (printed,) = [x.strip() for x in out.splitlines() if x.strip().startswith("brain review show ")]
         if os.sep == "/":
             printed_words = shlex.split(printed)
@@ -388,7 +388,7 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
     from superbrain.cli_api import loopback
     from superbrain.composition import _operator_client, doctor_entry
 
-    report = {
+    report: dict[str, Any] = {
         "overall_status": "fail", "checks": [{"name": "x", "status": "FAIL"}], "remediations": ["y"], "store_id": "s",
     }
 
@@ -403,12 +403,18 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
     monkeypatch.setattr(_operator_client, "call_operator_target", call)
     parsed = doctor_entry._parse_args(["doctor", "--profile", str(tmp_path / "p.json")])
     assert parsed is not None
-    told = doctor_entry._call_online_doctor(
-        parsed, adapters=cast(Any, None), endpoint_path=tmp_path, expected_store_id="s", resolved_checkout=None,
-        ca_path=tmp_path, cred_path=tmp_path, leaf_sha256="0" * 64,
-    )
+
+    def ask() -> dict[str, Any]:
+        return doctor_entry._call_online_doctor(
+            parsed, adapters=cast(Any, None), endpoint_path=tmp_path, expected_store_id="s", resolved_checkout=None,
+            ca_path=tmp_path, cred_path=tmp_path, leaf_sha256="0" * 64,
+        )
+
+    told = ask()
     first, added = cast(Any, told["checks"])
     assert (told["overall_status"], told["store_id"], first) == ("fail", "s", {"name": "x", "status": "FAIL"})
+    report["overall_status"] = "pass"
+    assert ask()["overall_status"] == "warn"
     assert added["reason"] == "settings_version_unknown" and cast(Any, told["remediations"])[0] == "y"
 
 

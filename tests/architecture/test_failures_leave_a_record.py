@@ -33,6 +33,8 @@ ALLOWED = {
         "cleanup while the original exception is re-raised",
     ("adapters/os/_o9_win32_job.py", "with contextlib.suppress(Exception):"):
         "last attempt to load kernel32 only to close handles",
+    ("composition/_bootstrap_wiring.py", "with contextlib.suppress(Exception):"):
+        "only the log call itself can fail here; a failed comparison is logged inside",
 }
 
 

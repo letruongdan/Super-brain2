@@ -106,7 +106,7 @@ Sau khi cập nhật bản cài, cấu hình đã ghi trong các repo có thể 
 brain bootstrap --outdated --profile <operator_profile>
 ```
 
-Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng để dán vào PowerShell (hoặc shell của macOS, Linux); bạn ký từng đề xuất. Chạy lệnh hai lần thì có hai đề xuất: chỉ áp dụng một cái, cái còn lại bị từ chối với `revision_conflict` và đóng được bằng `brain review reject`. Mã thoát 1 nghĩa là có repo chưa soạn được đề xuất, kèm mã lỗi. Repo đã xóa hoặc đã chuyển chỗ mà chưa `rollback` vẫn bị báo, và lệnh trả `not_found`. Phép dò chỉ đọc kho của brain, nên không thấy file trong repo bị sửa tay; phần đó `brain doctor --checkout <repo>` kiểm.
+Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng để dán vào PowerShell, không phải `cmd` (trên macOS và Linux là shell thường); bạn ký từng đề xuất. Chạy lệnh hai lần thì có hai đề xuất: chỉ áp dụng một cái, cái còn lại bị từ chối với `revision_conflict` và đóng được bằng `brain review reject`. Mã thoát 1 nghĩa là có repo chưa soạn được đề xuất, kèm mã lỗi. Repo đã xóa hoặc đã chuyển chỗ mà chưa `rollback` vẫn bị báo, và lệnh trả `not_found`. Phép dò chỉ đọc kho của brain, nên không thấy file trong repo bị sửa tay; phần đó `brain doctor --checkout <repo>` kiểm.
 
 `bootstrap` chỉ đề nghị thay đổi và in `proposal_id`. File trong repo chỉ được ghi ở bước `apply`:
 
