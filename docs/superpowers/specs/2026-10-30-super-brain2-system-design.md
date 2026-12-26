@@ -1121,7 +1121,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 - **Quyền sở hữu nội dung trong file dùng chung, theo định dạng:**
   - **Markdown:** khối có đánh dấu `<!-- ensemble-brain:begin … end -->`.
   - **JSON:** chỉ các khóa do brain quản lý (ví dụ `mcpServers.ensemble-brain`).
-  - **TOML:** chỉ các bảng do brain quản lý.
+  - **TOML:** chỉ các bảng do brain quản lý. Trong bảng của brain, `tools.<một tool của brain>.approval_mode = "approve"` là lựa chọn "luôn cho phép" mà Codex ghi cho người dùng: brain giữ nguyên nó khi cập nhật và khi hoàn tác một bản cập nhật, và nêu tên tool trong lý do của proposal. Mọi thay đổi khác trong bảng là xung đột. Hoàn tác về lúc chưa có brain thì gỡ cả bảng, vì Codex không đọc được cấu hình có `tools` mà không có `command`.
   - Mỗi phần được quản lý có digest trong manifest. Phần đó bị người dùng tự sửa thì **từ chối ghi** và hiện diff.
 - **ApplyJournal cho proposal nhiều file.** Trước khi ghi file đầu tiên, journal được ghi bền với từng file đích: digest bản gốc, digest dự kiến, ref backup. Trạng thái:
 

@@ -159,6 +159,8 @@ def plan_rollback_targets_impl(
                 managed_format=entry.managed_format,
                 slice_id=entry.slice_id,
                 expected_slice_digest=manifest.slice_digest,
+                earlier_text=None if entry.original_digest is None
+                else proposals.read_payload_bytes(entry.original_digest).decode("utf-8"),
             )
             rep_bytes = removed.updated_text.encode("utf-8")
             rep_digest = digest_bytes(rep_bytes)

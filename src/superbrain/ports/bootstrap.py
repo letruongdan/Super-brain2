@@ -27,6 +27,8 @@ class BootstrapTargetSpec:
     slice_id: str
     slice_digest: str
     preview_text: str
+    base_text: str | None
+    """The file that ``preview_text`` was made from; ``None`` when there was none."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class BootstrapPlanSpec:
     profile_path: Path
     resources: tuple[RiskResource, ...]
     targets: tuple[BootstrapTargetSpec, ...]
+    kept_approvals: tuple[str, ...] = ()
 
 
 class HarnessProfileValidatorPort(Protocol):

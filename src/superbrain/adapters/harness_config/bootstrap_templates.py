@@ -23,8 +23,6 @@ from superbrain.ports.bootstrap import BootstrapPlannerPort, BootstrapPlanSpec, 
 __all__ = [
     "AUTHORITY_ASK_COMMANDS",
     "AdapterBootstrapPlanner",
-    "BootstrapPlan",
-    "BootstrapTargetPlan",
     "CODEX_LAYER2_RULES_FILENAME",
     "HANDOFF_RULE_TEXT",
     "HANDOFF_UPDATE_MOMENTS",
@@ -176,24 +174,6 @@ _HIGH_RISK_RESOURCES: tuple[RiskResource, ...] = (
     RiskResource("c2", executable=True, command_reference=True),
     RiskResource("c5", outside_guidance_block=True, command_reference=True),
 )
-
-
-@dataclass(frozen=True)
-class BootstrapTargetPlan:
-    rel_path: str
-    managed_format: ManagedFormat
-    slice_id: str
-    slice_digest: str
-    preview_text: str
-
-
-@dataclass(frozen=True)
-class BootstrapPlan:
-    harness_id: str
-    checkout_root: Path
-    profile_path: Path
-    resources: tuple[RiskResource, ...]
-    targets: tuple[BootstrapTargetPlan, ...]
 
 
 def _mcp_server_entry(profile_path: Path) -> dict[str, object]:
@@ -376,20 +356,22 @@ def plan_claude_bootstrap(
     checkout_root: Path,
     profile_path: Path,
     expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
-) -> BootstrapPlan:
+) -> BootstrapPlanSpec:
     """Build checkout-scoped D3 bootstrap plan for Claude Code (`.mcp.json`, `CLAUDE.md`, `settings.local.json`)."""
     from superbrain.adapters.harness_config.json_hook_groups import HOOK_GROUPS_SLICE, merge_json_slices
     from superbrain.adapters.harness_config.json_keys import merge_json_keys
     from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block
 
+    mcp_text = _read_existing(checkout_root, ".mcp.json")
     mcp_merge = merge_json_keys(
-        _read_existing(checkout_root, ".mcp.json"),
+        mcp_text,
         key_path=("mcpServers", "super-brain"),
         value=_mcp_server_entry(profile_path),
         expected_slice_digest=_expected_digest(expected_slice_digests, ".mcp.json", "mcpServers.super-brain"),
     )
+    md_text = _read_existing(checkout_root, "CLAUDE.md")
     md_merge = merge_markdown_block(
-        _read_existing(checkout_root, "CLAUDE.md"),
+        md_text,
         slice_id="super-brain-layer1",
         block_body=_guidance_body(profile_path),
         expected_slice_digest=_expected_digest(expected_slice_digests, "CLAUDE.md", "super-brain-layer1"),
@@ -408,32 +390,35 @@ def plan_claude_bootstrap(
             "permissions.ask,hooks.PreToolUse", ("permissions.ask", "hooks.PreToolUse"),
         ),
     )
-    return BootstrapPlan(
+    return BootstrapPlanSpec(
         harness_id="claude-code",
         checkout_root=checkout_root,
         profile_path=profile_path,
         resources=_HIGH_RISK_RESOURCES,
         targets=(
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path=".mcp.json",
                 managed_format=ManagedFormat.JSON,
                 slice_id="mcpServers.super-brain",
                 slice_digest=mcp_merge.slice_digest,
                 preview_text=mcp_merge.updated_text,
+                base_text=mcp_text,
             ),
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path="CLAUDE.md",
                 managed_format=ManagedFormat.MARKDOWN,
                 slice_id="super-brain-layer1",
                 slice_digest=md_merge.slice_digest,
                 preview_text=md_merge.updated_text,
+                base_text=md_text,
             ),
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path=".claude/settings.local.json",
                 managed_format=ManagedFormat.JSON,
                 slice_id=settings_slice,
                 slice_digest=settings_merge.slice_digest,
                 preview_text=settings_merge.updated_text,
+                base_text=settings_text,
             ),
         ),
     )
@@ -444,20 +429,22 @@ def plan_codex_bootstrap(
     checkout_root: Path,
     profile_path: Path,
     expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
-) -> BootstrapPlan:
+) -> BootstrapPlanSpec:
     """Build checkout-scoped Codex guidance, MCP, hooks, and authority prompt rules."""
     from superbrain.adapters.harness_config.json_hook_groups import HOOK_GROUPS_SLICE, merge_json_slices
     from superbrain.adapters.harness_config.markdown_blocks import merge_markdown_block
     from superbrain.adapters.harness_config.toml_tables import merge_toml_table
 
+    md_text = _read_existing(checkout_root, "AGENTS.md")
     md_merge = merge_markdown_block(
-        _read_existing(checkout_root, "AGENTS.md"),
+        md_text,
         slice_id="super-brain-layer1",
         block_body=_guidance_body(profile_path),
         expected_slice_digest=_expected_digest(expected_slice_digests, "AGENTS.md", "super-brain-layer1"),
     )
+    toml_text = _read_existing(checkout_root, ".codex", "config.toml")
     toml_merge = merge_toml_table(
-        _read_existing(checkout_root, ".codex", "config.toml"),
+        toml_text,
         table_path=("mcp_servers", "super-brain"),
         values=_mcp_server_entry(profile_path),
         expected_slice_digest=_expected_digest(
@@ -483,39 +470,44 @@ def plan_codex_bootstrap(
         raise BrainError(ErrorCode.REVISION_CONFLICT, "unmanaged or modified Codex authority rules")
     rules_text = codex_layer2_rules_text()
 
-    return BootstrapPlan(
+    return BootstrapPlanSpec(
         harness_id="codex",
         checkout_root=checkout_root,
         profile_path=profile_path,
         resources=_HIGH_RISK_RESOURCES,
+        kept_approvals=toml_merge.kept_approvals,
         targets=(
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path="AGENTS.md",
                 managed_format=ManagedFormat.MARKDOWN,
                 slice_id="super-brain-layer1",
                 slice_digest=md_merge.slice_digest,
                 preview_text=md_merge.updated_text,
+                base_text=md_text,
             ),
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path=".codex/config.toml",
                 managed_format=ManagedFormat.TOML,
                 slice_id="mcp_servers.super-brain",
                 slice_digest=toml_merge.slice_digest,
                 preview_text=toml_merge.updated_text,
+                base_text=toml_text,
             ),
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path=".codex/hooks.json",
                 managed_format=ManagedFormat.JSON,
                 slice_id=HOOK_GROUPS_SLICE,
                 slice_digest=hooks_merge.slice_digest,
                 preview_text=hooks_merge.updated_text,
+                base_text=hooks_text,
             ),
-            BootstrapTargetPlan(
+            BootstrapTargetSpec(
                 rel_path=rules_path,
                 managed_format=ManagedFormat.RAW,
                 slice_id=_CODEX_LAYER2_SLICE_ID,
                 slice_digest=digest_bytes(rules_text.encode("utf-8")),
                 preview_text=rules_text,
+                base_text=current_rules,
             ),
         ),
     )
@@ -565,33 +557,9 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
         profile_path: Path,
         expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
     ) -> BootstrapPlanSpec:
-        if harness_id == "claude-code":
-            plan = plan_claude_bootstrap(
-                checkout_root=checkout_root,
-                profile_path=profile_path,
-                expected_slice_digests=expected_slice_digests,
-            )
-        elif harness_id == "codex":
-            plan = plan_codex_bootstrap(
-                checkout_root=checkout_root,
-                profile_path=profile_path,
-                expected_slice_digests=expected_slice_digests,
-            )
-        else:
+        if harness_id not in ("claude-code", "codex"):
             raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-        return BootstrapPlanSpec(
-            harness_id=plan.harness_id,
-            checkout_root=plan.checkout_root,
-            profile_path=plan.profile_path,
-            resources=plan.resources,
-            targets=tuple(
-                BootstrapTargetSpec(
-                    rel_path=t.rel_path,
-                    managed_format=t.managed_format,
-                    slice_id=t.slice_id,
-                    slice_digest=t.slice_digest,
-                    preview_text=t.preview_text,
-                )
-                for t in plan.targets
-            ),
+        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
+        return plan(
+            checkout_root=checkout_root, profile_path=profile_path, expected_slice_digests=expected_slice_digests
         )
