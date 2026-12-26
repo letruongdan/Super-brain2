@@ -138,3 +138,14 @@ Dựng lại D1, D2, D3 trên Windows: không còn file nào mất khỏi repo. 
 **Đã rà cho R4:** `can_secure` chỉ xin `WRITE_OWNER` khi phải đổi chủ (R1 của lượt 1). Trên POSIX hai quyền là một. **Lens:** 9 và 11 fixed here, 10 fixed here (ca mới tách hai quyền); 1 đến 8 holds như lượt 2, vì không đổi thứ tự, dữ liệu hay nơi kiểm.
 
 Khi máy bận, hook lại mất sự kiện (F185); phần đó không đổi trong nhánh này.
+
+## Sửa sau lượt 4: Codex duyệt riêng phần sửa `a005640d..2a0072e0`
+
+Test trên Windows 510 đạt, 0 lỗi; R4 chạy thật đạt. Codex không thấy lỗi trong code, còn 2 câu hướng dẫn sai, cả hai dựng lại được. `chỗ đặt thư mục / lens 11`: round 4 (area total: 4). Từ đây chỉ sửa chữ, không sửa code.
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| N1. F179 khuyên ký lại, làm theo thì proposal kẹt ở `recovery_required` | Hướng dẫn khôi phục phải tính tới mọi việc đã ghi nhận mà chưa xong | Sửa F179: sửa quyền rồi mở lại `serve`, đừng ký lại |
+| N2. Runbook hứa `serve` luôn tự làm nốt | Hướng dẫn phải tách việc tiếp tục được với việc cần sửa tay | Runbook thêm cách làm khi `recovery_required`; F186 |
+
+**Đã rà:** mọi chỗ tài liệu của đợt này nói tới ký lại, `continue` và mở lại `serve`: F179, F183, dòng `insecure_permissions` và dòng "repo thiếu một file" trong runbook. **Lens:** 1 và 11 fixed here; các lens khác not applicable vì không đổi code hay dữ liệu.
