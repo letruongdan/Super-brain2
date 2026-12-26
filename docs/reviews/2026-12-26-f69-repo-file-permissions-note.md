@@ -74,5 +74,6 @@ Khi chạy lại trên Windows, bản sửa vòng 1 (69c8434a) hỏng với file
 
 ## Test đã đổi
 
+- `test_connect_harness.py` từng đòi `.codex` mới tạo là owner-only; nay chỉ chỗ chuẩn bị của brain phải vậy.
 - Sáu chỗ từng đòi file đích owner-only sau `apply` nay đòi đúng DACL trước đó.
 - Các test tráo thư mục giữa chừng của `ensure_parent_dirs` nay tráo ngay sau khi thư mục được tạo, vì không còn bước đặt ACL để móc vào. Một ca chỉ nói về bước kiểm tra sau khi khóa thư mục trong repo đã bỏ, vì bước đó không còn.

@@ -143,7 +143,7 @@
     "tests/integration/test_claude_usage_capture.py": "sha256:2aa2c7085943806ec163adf3a4d94b9e35b2391a37e85506156d8586266afb37",
     "tests/integration/test_cli_init_and_authority.py": "sha256:afd89fa776920122a088319d508636ab98e65c909ccec05810d9d1be56d1f568",
     "tests/integration/test_codex_kept_approvals.py": "sha256:09ca72f70409af359c5a385dda676adc4d48d2e4fcdd727436a67785937c4898",
-    "tests/integration/test_connect_harness.py": "sha256:1932a6ca58cee67e19eb668cfa77b82fc4dfcdccc58e54e2ee3b902bae50a53c",
+    "tests/integration/test_connect_harness.py": "sha256:89c834101107cf6b5b0cf7e018ddaeb7abe07347faa0568c273a501be0b4df2a",
     "tests/integration/test_cost_report.py": "sha256:338648ff70e779327309a895c6c32eb2f717dafb7202ac6ad63bee3bc2d44748",
     "tests/integration/test_deep_health_one_vocabulary.py": "sha256:02060aba4a026be4ab8e225edf9fc4d40d04da5ac79d72a0fe09b85e4c1e3a99",
     "tests/integration/test_doctor_cli.py": "sha256:4f8c27916a8e6a686f41ec26422b2ec0eef5e29f7fc0d6c66aae6189bef6fd16",
