@@ -1,12 +1,13 @@
-"""Hand active lessons to agents: ``prepare_task``, ``search_knowledge`` and ``get_artifact`` (spec 6.1, 8.3, 9).
+"""Hand lessons to agents: ``prepare_task``, ``search_knowledge`` and ``get_artifact`` (spec 6.1, 8.3, 9).
 
-Only the current revision of an ``active`` lesson is ever rendered, and that is checked again on every reply, also
-when an agent repeats an old request. What was handed out in which task stays recorded.
+``LessonGate`` is the one answer to "may this repository receive this lesson now". It is asked again on every reply,
+also when an agent repeats an old request, and only the current revision is ever rendered. What was handed out in
+which task stays recorded.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 
 from superbrain.application._skills_delivery_tx import encode_artifact_resource
@@ -28,11 +29,12 @@ from superbrain.core.kernel import (
 )
 from superbrain.core.wire import MAX_WIRE_TEXT_BYTES
 from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
+from superbrain.domain.lessons.serving import ServingRule
 from superbrain.domain.selection.local import (
     DEFAULT_CONTEXT_BUDGET_TOKENS,
     DEFAULT_RETURN_CAP_LESSONS,
-    LESSON_LABEL,
     LessonCandidate,
+    lesson_label,
     select_local,
 )
 from superbrain.ports.handoff import ArtifactGetRecord
@@ -45,6 +47,11 @@ _LESSON_KIND = "lesson"
 _SUMMARY_CHARS = 400
 _CONDITION_CHARS = 200
 _CUT_NOTE = " Cut short: get_artifact with kind=lesson and level=L1 returns all of it."
+_REPORT_WRONG = (
+    'If this lesson is wrong, say so in submit_episode evidence: '
+    '{"kind":"lesson_wrong","data":{"lesson_id":"<its id>","reason":"<why>"}}'
+)
+"""Said with every lesson, in its short and its whole form."""
 
 
 def _cut(text: str, limit: int) -> tuple[str, bool]:
@@ -64,34 +71,39 @@ def _conditions_text(lesson: Lesson) -> str:
     return "; ".join(f"{name}: {', '.join(values)}" for name, values in parts.items() if values)
 
 
-def _candidate(lesson: Lesson, rank: int = 1) -> LessonCandidate:
+def _candidate(lesson: Lesson, repo_id: str, rank: int = 1) -> LessonCandidate:
+    """``repo_id`` is the repository that asks: what an agent wrote there is known there only."""
     summary, summary_cut = _cut(lesson.content, _SUMMARY_CHARS)
     where, where_cut = _cut(_conditions_text(lesson), _CONDITION_CHARS)
-    repo_id = lesson.conditions.repo_id
+    only_in = repo_id if lesson.state is LessonState.CANDIDATE else lesson.conditions.repo_id
     return LessonCandidate(
         lesson_id=lesson.lesson_id,
         revision_epoch=lesson.revision_epoch,
         revision=lesson.revision,
         digest=lesson.ref.digest,
-        scope=SkillScope.OWNER if repo_id is None else SkillScope.PROJECT,
-        repo_id=repo_id,
+        scope=SkillScope.OWNER if only_in is None else SkillScope.PROJECT,
+        repo_id=only_in,
         owner_id=lesson.owner_id,
         status=lesson.state.value,
         quarantined=False,  # the store never returns a lesson whose text is quarantined
-        revoked=False,  # nor an active one that the policy store lists as revoked
+        revoked=False,  # nor one that the policy store lists as revoked as anything but revoked
         required_capabilities=(),
         title=" ".join(lesson.title.split()),
         summary=summary,
         tags=(*lesson.conditions.tools, *lesson.conditions.topics),
         recency_rank=rank,
-        note=(f" Applies to: {where}." if where else "") + (_CUT_NOTE if summary_cut or where_cut else ""),
+        note=(f" Applies to: {where}." if where else "") + (_CUT_NOTE if summary_cut or where_cut else "")
+        + f" {_REPORT_WRONG}",
     )
 
 
 def _whole(lesson: Lesson) -> str:
     where = _conditions_text(lesson)
     applies = f"Applies to: {where}\n" if where else ""
-    return f"# {lesson.title}\n\n{LESSON_LABEL}\nKind: {lesson.kind.value}\n{applies}\n{lesson.content}\n"
+    label = lesson_label(lesson.state.value)
+    return (
+        f"# {lesson.title}\n\n{label}\n{_REPORT_WRONG}\nKind: {lesson.kind.value}\n{applies}\n{lesson.content}\n"
+    )
 
 
 def _applies(store: LessonStorePort, lesson: Lesson, repo_id: str) -> bool:
@@ -101,37 +113,55 @@ def _applies(store: LessonStorePort, lesson: Lesson, repo_id: str) -> bool:
     return said.repo_id in (None, repo_id) and (not said.os_families or store.os_family in said.os_families)
 
 
-def _refusal(store: LessonStorePort, lesson: Lesson | None, record: ArtifactGetRecord) -> str:
+class LessonGate:
+    """What decides about every lesson is read once, when the gate is built."""
+
+    def __init__(self, store: LessonStorePort, tx: object, *, owner_id: str, repo_id: str) -> None:
+        self._store = store
+        self._tx = tx
+        self._repo_id = repo_id
+        self._rule = ServingRule(store.tx_serving_facts(tx, owner_id))
+
+    def refusal(self, lesson: Lesson) -> str:
+        """Why this repository may not receive the lesson now; empty when it may."""
+        written_here = any(
+            isinstance(item, AgentReport) and self._store.tx_task_repo(self._tx, item.task_id) == self._repo_id
+            for item in lesson.evidence
+        )
+        reason = self._rule.refusal(lesson, written_here=written_here)
+        return reason or ("" if _applies(self._store, lesson, self._repo_id) else "not_applicable")
+
+
+def _refusal(gate: LessonGate, lesson: Lesson | None, record: ArtifactGetRecord) -> str:
     """Why this revision may not be shown in this repository now; empty when it may."""
     if lesson is None:
         return "unavailable"
-    if lesson.state is LessonState.REVOKED:
-        return "revoked"
-    if (lesson.revision_epoch, lesson.revision) != (record.revision_epoch, record.revision):
+    if lesson.state is not LessonState.REVOKED and (
+        (lesson.revision_epoch, lesson.revision) != (record.revision_epoch, record.revision)
+    ):
         return "changed"
-    if lesson.state is not LessonState.ACTIVE:
-        return "not_active"
-    return "" if _applies(store, lesson, record.repo_id) else "not_applicable"
+    return gate.refusal(lesson)
 
 
 def _select(
     store: LessonStorePort, tx: object, *, owner_id: str, repo_id: str, query: str, budget_tokens: int, limit: int
 ) -> tuple[list[LessonCandidate], dict[str, Lesson]]:
-    applicable: dict[str, Lesson] = {}
+    usable: dict[str, Lesson] = {}
     if not store.serving_blocked():
-        for lesson in store.tx_active(tx, owner_id):
-            if _applies(store, lesson, repo_id):
-                applicable[lesson.lesson_id] = lesson
+        gate = LessonGate(store, tx, owner_id=owner_id, repo_id=repo_id)
+        for lesson in store.tx_offerable(tx, owner_id, repo_id):
+            if not gate.refusal(lesson):
+                usable[lesson.lesson_id] = lesson
     chosen = select_local(
         skills=(),
-        lessons=[_candidate(lesson, rank) for rank, lesson in enumerate(applicable.values(), start=1)],
+        lessons=[_candidate(lesson, repo_id, rank) for rank, lesson in enumerate(usable.values(), start=1)],
         owner_id=owner_id,
         repo_id=repo_id,
         query=query,
         context_budget_tokens=budget_tokens,
         max_lessons=limit,
     )
-    return list(chosen.lessons), applicable
+    return list(chosen.lessons), usable
 
 
 def _record_sources(store: LessonStorePort, tx: KernelTx, task_id: str, lessons: Iterable[Lesson]) -> None:
@@ -184,24 +214,31 @@ def offer_lessons(
     _record_sources(store, tx, task_id, [lessons[item.lesson_id] for item in chosen])
 
 
-def _servable(store: LessonStorePort, record: ArtifactGetRecord) -> tuple[Lesson | None, str]:
-    """The lesson when exactly this revision may be shown now, else the reason why not."""
+def _servable(store: LessonStorePort, records: Sequence[ArtifactGetRecord]) -> Iterator[tuple[Lesson | None, str]]:
+    """For each record, all of one repository, the lesson when exactly this revision may be shown now, else the
+    reason why not."""
+    if not records:
+        return
     if store.serving_blocked():
-        return None, "revocation_history_unknown"
-    lesson = store.tx_readable(store.reader(), record.artifact_id, owner_id=record.owner_id)
-    reason = _refusal(store, lesson, record)
-    return (None, reason) if reason else (lesson, "")
+        yield from ((None, "revocation_history_unknown") for _record in records)
+        return
+    reads = store.reader()
+    gate = LessonGate(store, reads, owner_id=records[0].owner_id, repo_id=records[0].repo_id)
+    for record in records:
+        lesson = store.tx_readable(reads, record.artifact_id, owner_id=record.owner_id)
+        reason = _refusal(gate, lesson, record)
+        yield (None, reason) if reason else (lesson, "")
 
 
 def render_offered(store: LessonStorePort, delivery_id: str) -> list[JsonValue]:
     """The lessons recorded for this delivery, each as it may be shown now."""
     items: list[JsonValue] = []
-    for record in store.handouts(delivery_id):
-        lesson, reason = _servable(store, record)
+    records = store.handouts(delivery_id)
+    for record, (lesson, reason) in zip(records, _servable(store, records), strict=True):
         if lesson is None:
             items.append({"kind": _LESSON_KIND, "id": record.artifact_id, "status": "redacted", "reason": reason})
         else:
-            items.append(_candidate(lesson).to_l0_wire_dict())
+            items.append(_candidate(lesson, record.repo_id).to_l0_wire_dict())
     return items
 
 
@@ -256,7 +293,7 @@ def prepare_get_lesson(
             level=level, owner_id=principal.owner_id, repo_id=scope.repo_id, checkout_id=scope.checkout_id,
             principal_id=principal.principal_id,
         )
-        if _refusal(store, lesson, record):
+        if _refusal(LessonGate(store, tx, owner_id=record.owner_id, repo_id=record.repo_id), lesson, record):
             raise BrainError(ErrorCode.NOT_FOUND, "not found")
         store.tx_record_handout(tx, record, now=now)
         _record_sources(store, tx, task_id, [lesson])
@@ -281,7 +318,7 @@ def _resources(name: str, text: str) -> list[JsonValue]:
 
 
 def render_get_lesson(store: LessonStorePort, record: ArtifactGetRecord) -> dict[str, JsonValue]:
-    lesson, reason = _servable(store, record)
+    [(lesson, reason)] = _servable(store, [record])
     out: dict[str, JsonValue] = {
         "artifact_id": record.artifact_id, "revision_epoch": record.revision_epoch, "revision": record.revision,
         "level": record.level,
@@ -289,7 +326,7 @@ def render_get_lesson(store: LessonStorePort, record: ArtifactGetRecord) -> dict
     if lesson is None:
         return {**out, "status": "redacted", "reason": reason, "resources": []}
     if record.level == "L0":
-        resources = _resources("lesson_l0", str(_candidate(lesson).to_l0_wire_dict()["summary"]))
+        resources = _resources("lesson_l0", str(_candidate(lesson, record.repo_id).to_l0_wire_dict()["summary"]))
     else:  # L2 has nothing to add: evidence and origin stay in the repository they come from (Q12)
         resources = _resources("LESSON.md", _whole(lesson))
     return {**out, "status": "ok", "resources": resources}
@@ -320,6 +357,7 @@ def describe_lesson_send(
 
 __all__ = [
     "LESSON_RESULT_KIND",
+    "LessonGate",
     "add_found_lessons",
     "describe_lesson_send",
     "offer_lessons",

@@ -3474,8 +3474,8 @@ def test_windows_real_fa5571d_upgrade_and_downgrade_base_acl_and_journal_v3(
                 assert props_k.get_proposal(pid_k).status is ProposalStatus.ROLLED_BACK
         finally:
             rt_k.close()
-        assert read_schema_info(dr_k.store_db) == SchemaInfo(16, 16, store_id)
-        assert read_schema_info(dr_k.policy_db) == SchemaInfo(13, 13, store_id)
+        assert read_schema_info(dr_k.store_db) == SchemaInfo(17, 17, store_id)
+        assert read_schema_info(dr_k.policy_db) == SchemaInfo(14, 14, store_id)
 
     assert sl_drift_path.read_bytes() == sl_drift_bytes
     assert _dacl_snapshot(sl_drift_path) == drifted_dacl

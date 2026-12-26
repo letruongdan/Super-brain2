@@ -740,10 +740,10 @@ def test_offline_store5_to_store6_migration_and_installed_hook_wheel(
         inc2_installed_env, "brain", ["migrate", "--offline", "--config", str(cfg_path)], cwd=cfg_dir
     )
     assert mig.returncode == 0, mig.stderr.decode(errors="replace")
-    assert read_schema_info(DataRoot.at(root_path).store_db) == SchemaInfo(16, 16, store_id)
-    assert read_schema_info(DataRoot.at(root_path).policy_db) == SchemaInfo(13, 13, store_id)
-    assert read_restore_epoch(DataRoot.at(root_path), schema_version=16, os_=adapters) == 0
-    assert code_version(KERNEL_STORE_MIGRATIONS) == 16
+    assert read_schema_info(DataRoot.at(root_path).store_db) == SchemaInfo(17, 17, store_id)
+    assert read_schema_info(DataRoot.at(root_path).policy_db) == SchemaInfo(14, 14, store_id)
+    assert read_restore_epoch(DataRoot.at(root_path), schema_version=17, os_=adapters) == 0
+    assert code_version(KERNEL_STORE_MIGRATIONS) == 17
 
     with contextlib.closing(open_readonly(DataRoot.at(root_path).store_db, scratch_dir=cfg_dir)) as conn:
         tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}

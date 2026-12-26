@@ -13,6 +13,7 @@ from types import MappingProxyType
 
 from superbrain.domain.lessons.conditions import conditions_may_overlap, is_narrower
 from superbrain.ports.lessons import (
+    WITHDRAWN_STATES,
     AgentReport,
     Lesson,
     LessonActor,
@@ -54,8 +55,6 @@ ALLOWED_TRANSITIONS: Mapping[tuple[LessonState | None, LessonState], frozenset[L
     }
 )
 """The whole state machine; a pair that is not here does not exist."""
-
-_WITHDRAWN = TERMINAL_STATES | {_S.SUSPENDED, _S.CONFLICTED}
 
 
 @dataclass(frozen=True)
@@ -237,7 +236,7 @@ def _withdrawn_twins(lesson: Lesson, lessons: Sequence[Lesson]) -> tuple[Lesson,
     """Lessons with this very claim that the owner or a policy took out of use, whatever their conditions."""
     return tuple(
         other for other in lessons
-        if other.state in _WITHDRAWN and other.text_key == lesson.text_key
+        if other.state in WITHDRAWN_STATES and other.text_key == lesson.text_key
     )
 
 

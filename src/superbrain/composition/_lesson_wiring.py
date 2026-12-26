@@ -18,8 +18,8 @@ from superbrain.storage.usage_report import UsageFactsReader
 
 
 def build_lesson_store(rt: Runtime) -> LessonStore | None:
-    """``None`` for a pair of stores older than v16 and v13, which cannot hold every lesson state."""
-    if rt.store.schema_version < 16 or rt.policy.schema_version < 13:
+    """``None`` for a pair of stores older than v17 and v14, which cannot hold what agents say about lessons."""
+    if rt.store.schema_version < 17 or rt.policy.schema_version < 14:
         return None
     return LessonStore(rt.store, rt.policy)
 

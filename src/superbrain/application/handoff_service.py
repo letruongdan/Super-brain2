@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 from superbrain.application import _handoff_prepare, _handoff_render
@@ -12,6 +12,7 @@ from superbrain.application._lessons_delivery import (
     describe_lesson_send,
     render_get_lesson,
 )
+from superbrain.application._lessons_feedback import record_useful
 from superbrain.application.dispatch import KernelToolDomain, PreparedEffect
 from superbrain.application.lessons import LESSON_REF_KIND
 from superbrain.application.lineage import resolve_binding
@@ -24,6 +25,7 @@ from superbrain.core.kernel import (
     ArtifactSendSpec,
     Call,
     CallContext,
+    ObjectRef,
     Principal,
     RepoFlags,
     ResourceDigest,
@@ -47,8 +49,8 @@ from superbrain.ports.handoff import (
     ResumeRefSpec,
     SeenHandoffSpec,
 )
-from superbrain.ports.kernel import KernelPolicyPort, KernelSendAttemptPort
-from superbrain.ports.lesson_store import LessonStorePort
+from superbrain.ports.kernel import KernelPolicyPort, KernelSendAttemptPort, KernelTx
+from superbrain.ports.lesson_store import FeedbackSource, LessonStorePort
 
 _DEFAULT_BUDGET_TOKENS = 4000
 _AFTER_DISCOVER = (
@@ -303,7 +305,9 @@ class HandoffKernelDomain(KernelToolDomain):
         if call.tool == "record_outcome":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            blobs, apply_fn = self._skills.prepare_record_outcome(call, ctx, now=now)
+            blobs, apply_fn = self._skills.prepare_record_outcome(
+                call, ctx, now=now, also=self._lessons_applied(call, now)
+            )
             return PreparedEffect(blobs=blobs, apply=apply_fn)
         if call.tool == "request_improvement":
             job_kind = call.arguments.get("job_kind", "improvement")
@@ -313,6 +317,20 @@ class HandoffKernelDomain(KernelToolDomain):
                 call, ctx, selected_scope=call.selected_scope, now=now
             )
         raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
+
+    def _lessons_applied(self, call: Call, now: datetime) -> Callable[[KernelTx, FeedbackSource], None] | None:
+        """Counts the lessons a successful outcome names as applied, where the repository lets agents store things."""
+        lessons, raw = self._lessons, call.arguments.get("applied_refs")
+        if lessons is None or call.arguments.get("outcome") != "success" or not isinstance(raw, list):
+            return None
+
+        def count(tx: KernelTx, source: FeedbackSource) -> None:
+            if self._repo_flags(source.repo_id).manual_submission:
+                refs = [ObjectRef.from_dict(item) for item in raw if isinstance(item, Mapping)]
+                if named := [ref for ref in refs if ref.kind == LESSON_REF_KIND]:
+                    record_useful(lessons, tx, named, source, now=now)
+
+        return count
 
     def _prepare_work_task(self, call: Call, ctx: CallContext, *, now: datetime) -> PreparedEffect:
         return _handoff_prepare._prepare_work_task(self, call, ctx, now=now)
