@@ -73,6 +73,15 @@ if sys.platform == "win32":
         handle.Close()
         return True
 
+    def can_add_to(directory: Path) -> bool:
+        """Whether files and folders may be created in ``directory``; nothing is changed."""
+        try:
+            handle = _open(directory, ntsecuritycon.FILE_ADD_FILE | ntsecuritycon.FILE_ADD_SUBDIRECTORY)
+        except pywintypes.error:
+            return False
+        handle.Close()
+        return True
+
     def secure(path: Path, user_sid: str, inherit_flags: int) -> None:
         """Give ``path`` a protected owner-only DACL."""
         user = _user_and_system(user_sid)[0]

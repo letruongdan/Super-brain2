@@ -67,7 +67,11 @@ class PermissionGuard(Protocol):
 @runtime_checkable
 class PermissionProbe(Protocol):
     def can_secure(self, path: Path) -> bool:
-        """Whether this account may do what ``secure_file`` does to ``path``; changes nothing."""
+        """Whether ``secure_file`` would leave ``path`` this account's alone; changes nothing."""
+        ...
+
+    def can_add_to(self, directory: Path) -> bool:
+        """Whether this account may create files and folders in ``directory``; changes nothing."""
         ...
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from superbrain.application._review_apply_exec_checks import require_replaceable
+from superbrain.application._review_apply_dirs import require_replaceable
 from superbrain.application._review_apply_ops import (
     file_digest,
     platform_uses_acl,

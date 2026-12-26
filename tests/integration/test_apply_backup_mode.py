@@ -149,6 +149,61 @@ def test_a_file_that_cannot_be_secured_is_refused_before_anything_moves(
     assert digest_tree(e2e.checkout) == applied != before
 
 
+@pytest.mark.parametrize("probe", ["can_secure", "can_add_to"])
+@pytest.mark.parametrize("ending", ["continue_interrupted_journal", "rollback_interrupted_journal"])
+def test_a_stopped_apply_is_not_taken_up_while_a_file_could_not_come_back(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, probe: str, ending: str  # noqa: F811
+) -> None:
+    """The rights are asked for at each move, not only when the owner signs: they can change while an apply waits."""
+    first, second = e2e.checkout / "FIRST.md", e2e.checkout / "SECOND.md"
+    first.write_bytes(b"first\n")
+    second.write_bytes(b"second\n")
+    targets = tuple(TargetWriteInput(e2e.checkout, p.name, b"new\n", ManagedFormat.RAW, "r") for p in (first, second))
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="r", resources=(RiskResource("c2"),), targets=targets
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    publish = e2e.os_.publisher.publish
+
+    def _second_is_open_elsewhere(staging: Path, final: Path) -> None:
+        if staging == second:
+            raise BrainError(ErrorCode.FILESYSTEM_BUSY, "busy")
+        publish(staging, final)
+
+    with monkeypatch.context() as patch, pytest.raises(BrainError):
+        patch.setattr(e2e.os_.publisher, "publish", _second_is_open_elsewhere)
+        e2e.svc.apply_proposal(
+            prop.proposal_id, approval=msg, signer_id=e2e.signer.signer_id, channel=ApprovalChannel.SSH_KEY
+        )
+    stopped = digest_tree(e2e.checkout)
+    (journal,) = e2e.proposals.list_incomplete_journals()
+    with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+        patch.setattr(e2e.os_.permissions, probe, lambda path: False)
+        getattr(e2e.svc, ending)(journal.journal_id)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+    assert digest_tree(e2e.checkout) == stopped
+    getattr(e2e.svc, ending)(journal.journal_id)
+    done = (b"new\n", b"new\n") if ending.startswith("continue") else (b"first\n", b"second\n")
+    assert (first.read_bytes(), second.read_bytes()) == done
+
+
+@pytest.mark.parametrize("name", ["CLAUDE.md", ".claude/settings.json"])
+def test_a_folder_that_takes_no_new_file_is_refused_before_the_approval_is_used(
+    e2e: E2ECtx, monkeypatch: pytest.MonkeyPatch, name: str  # noqa: F811
+) -> None:
+    targets = (TargetWriteInput(e2e.checkout, name, b"{}\n", ManagedFormat.RAW, "r"),)
+    prop = e2e.svc.create_proposal(
+        owner_id=OWNER, kind="bootstrap", reason="r", resources=(RiskResource("c2"),), targets=targets
+    )
+    msg = _sign(e2e, prop, action=ApprovalAction.APPLY, recovery_scope=RecoveryScope.CONTINUE_OR_ROLLBACK)
+    sign: dict[str, Any] = {"approval": msg, "signer_id": e2e.signer.signer_id, "channel": ApprovalChannel.SSH_KEY}
+    with monkeypatch.context() as patch, pytest.raises(BrainError) as err:
+        patch.setattr(e2e.os_.permissions, "can_add_to", lambda folder: folder != e2e.checkout)
+        e2e.svc.apply_proposal(prop.proposal_id, **sign)
+    assert err.value.code is ErrorCode.INSECURE_PERMISSIONS
+    assert e2e.svc.apply_proposal(prop.proposal_id, **sign).status is ProposalStatus.APPLIED
+
+
 def test_doctor_snapshot_leaves_the_data_root_owner_only_under_a_permissive_umask(trusted_tmp: Path) -> None:
     """A Doctor copy stays private under umask 022 and leaves the separately audited data root owner-only."""
     import os

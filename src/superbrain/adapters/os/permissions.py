@@ -212,9 +212,12 @@ if sys.platform != "win32":
 
         def can_secure(self, path: Path) -> bool:
             try:
-                return os.geteuid() in (0, os.lstat(path).st_uid)
+                return os.lstat(path).st_uid == os.geteuid()  # for root too: the mode alone leaves it the other's
             except OSError:
                 return False
+
+        def can_add_to(self, directory: Path) -> bool:
+            return os.access(directory, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids)
 
         def file_mode(self, path: Path) -> int | None:
             try:
@@ -297,7 +300,7 @@ if sys.platform == "win32":
     import win32con
     import win32security
 
-    from superbrain.adapters.os._win_owner_only import can_secure, secure, secure_pinned_directory
+    from superbrain.adapters.os._win_owner_only import can_add_to, can_secure, secure, secure_pinned_directory
 
     _USER_SID_CACHE: list[str] = []
     _KNOWN_PYSIDS: list[tuple[Any, str]] = [
@@ -415,6 +418,9 @@ if sys.platform == "win32":
 
         def can_secure(self, path: Path) -> bool:
             return can_secure(path, _current_user_sid())
+
+        def can_add_to(self, directory: Path) -> bool:
+            return can_add_to(directory)
 
         def file_mode(self, path: Path) -> int | None:
             return None  # access is the file's ACL; Windows keeps its earlier behaviour (spec 5.9)

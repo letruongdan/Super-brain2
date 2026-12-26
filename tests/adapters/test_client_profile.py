@@ -687,3 +687,30 @@ def test_profile_refuses_replaced_file_and_unverified_cwd(monkeypatch: Any) -> N
         verify_launch_checkout(chk_dir, sub_cwd, os_)
     finally:
         shutil.rmtree(base_dir, ignore_errors=True)
+
+
+def test_no_byte_of_a_new_owner_only_file_is_written_before_the_file_is_secured(
+    trusted_tmp: Path, monkeypatch: Any
+) -> None:
+    """The folder may let another account read what is created in it, as Codex's sandbox has it on Windows."""
+    from superbrain.adapters.os import os_adapters
+    from superbrain.adapters.os.daemon_config import publish_new_owner_file
+
+    os_ = os_adapters()
+    folder = _make_secure_dir(trusted_tmp / "config")
+    if sys.platform == "win32":
+        from tests.support.winacl import grant
+
+        grant(folder, "S-1-5-32-545", 0x120089, 0x3)  # Users: read, inherited by files and folders
+    secured: list[bytes] = []
+    secure_file = os_.permissions.secure_file
+
+    def _spy(path: Path) -> None:
+        secured.append(path.read_bytes())
+        secure_file(path)
+
+    monkeypatch.setattr(os_.permissions, "secure_file", _spy)
+    publish_new_owner_file(folder / "a.credential", b"secret\n", os_)
+    assert secured[0] == b""
+    assert (folder / "a.credential").read_bytes() == b"secret\n"
+    assert os_.permissions.object_problems(folder / "a.credential") == []

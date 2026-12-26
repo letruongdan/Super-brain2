@@ -3,6 +3,7 @@ import stat
 import sys
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,7 +12,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import PermissionGuard, PermissionProbe
 from tests.support.clock import FakeClock
 from tests.support.platform import posix_only, windows_only
-from tests.support.winacl import fake_owner, fake_unsupported_ace, grant, like_a_second_drive
+from tests.support.winacl import fake_owner, fake_unsupported_ace, grant, like_a_second_drive, set_only
 
 
 @pytest.fixture
@@ -138,6 +139,35 @@ def test_a_file_of_another_account_cannot_be_secured(
     file.write_bytes(b"x")
     monkeypatch.setattr(os, "geteuid", lambda: file.stat().st_uid + 1)
     assert isinstance(guard, PermissionProbe) and not guard.can_secure(file)
+
+
+@posix_only
+def test_root_cannot_make_a_file_of_another_account_its_own_with_a_mode(
+    tmp_path: Path, guard: PermissionGuard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "file"
+    file.write_bytes(b"x")
+    theirs = SimpleNamespace(st_uid=1000)
+    assert isinstance(guard, PermissionProbe)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "geteuid", lambda: 0)
+        patch.setattr(os, "lstat", lambda path: theirs)
+        assert not guard.can_secure(file)
+
+
+def test_whether_a_folder_takes_new_files(tmp_path: Path, guard: PermissionGuard) -> None:
+    assert isinstance(guard, PermissionProbe)
+    assert guard.can_add_to(tmp_path) and not guard.can_add_to(tmp_path / "missing")
+
+
+@windows_only
+def test_a_folder_that_its_owner_may_only_read_takes_no_new_files(tmp_path: Path, guard: PermissionGuard) -> None:
+    folder = tmp_path / "read-only"
+    folder.mkdir()
+    set_only(folder, 0x1200A9)  # "Read and execute"
+    assert isinstance(guard, PermissionProbe) and not guard.can_add_to(folder)
+    set_only(folder, 0x1301BF)  # "Modify"
+    assert guard.can_add_to(folder)
 
 
 @windows_only

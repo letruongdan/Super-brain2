@@ -81,13 +81,20 @@ def security_sddl(path: Path) -> str:
 
 def like_a_second_drive(folder: Path) -> None:
     """Default permissions below ``D:\\``: every account may modify, and the owner has no right beyond that."""
+    _set_dacl(folder, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;AU)")
+
+
+def set_only(path: Path, access_mask: int) -> None:
+    """Every account has ``access_mask`` on ``path`` and nothing more, administrators included."""
+    _set_dacl(path, f"D:P(A;;{access_mask:#x};;;AU)")
+
+
+def _set_dacl(path: Path, sddl: str) -> None:
     assert sys.platform == "win32"
     import win32security
 
-    sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(
-        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;AU)", win32security.SDDL_REVISION_1
-    )
+    sd = win32security.ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, win32security.SDDL_REVISION_1)
     info = win32security.DACL_SECURITY_INFORMATION | win32security.PROTECTED_DACL_SECURITY_INFORMATION
     win32security.SetNamedSecurityInfo(
-        str(folder), win32security.SE_FILE_OBJECT, info, None, None, sd.GetSecurityDescriptorDacl(), None
+        str(path), win32security.SE_FILE_OBJECT, info, None, None, sd.GetSecurityDescriptorDacl(), None
     )

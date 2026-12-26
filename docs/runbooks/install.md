@@ -59,6 +59,8 @@ Khóa riêng file này. Codex tự cấp quyền đọc cho tài khoản sandbox
 icacls C:\Users\<tên>\super-brain2\init.json /inheritance:r /grant:r "${env:USERNAME}:F"
 ```
 
+Nên đóng Codex tới khi `brain init` xong: Codex đang chạy có thể thêm lại quyền đọc đó vào chính thư mục của brain. Nếu `brain init` vẫn báo `insecure_permissions` và nêu thư mục này, khóa lại nó bằng lệnh `icacls` ở đầu mục 3 rồi chạy lại ngay.
+
 ```powershell
 brain init --config C:\Users\<tên>\super-brain2\init.json
 ```
@@ -199,7 +201,8 @@ Một bài học do Claude Code ghi chỉ tới Codex sau khi chủ ký.
 
 | Lỗi | Thường là do |
 |---|---|
-| `insecure_permissions` | Thư mục của brain hoặc một thư mục chứa nó cho tài khoản khác sửa: tên thư mục hiện ngay dưới lỗi (mục 1, mục 3). Khi nối: repo thuộc tài khoản khác. Ở `bootstrap`, `apply`, `rollback`: một file cấu hình có sẵn trong repo thuộc tài khoản khác, ví dụ do sandbox của Codex tạo; brain chưa đổi gì. Chép file đó ra tên khác, xóa bản cũ rồi đổi tên lại |
+| `insecure_permissions` | Thư mục của brain hoặc một thư mục chứa nó cho tài khoản khác sửa: tên thư mục hiện ngay dưới lỗi (mục 1, mục 3). Khi nối: repo thuộc tài khoản khác. Ở `bootstrap`, `apply`, `rollback`: một file cấu hình có sẵn trong repo thuộc tài khoản khác, ví dụ do sandbox của Codex tạo, hoặc bạn không tạo được file trong thư mục chứa nó; brain để nguyên file đó. Với file của tài khoản khác: chép ra tên khác, xóa bản cũ, đổi tên lại, rồi chạy `bootstrap` **lại từ đầu**, vì proposal đã có gắn với đúng file cũ. Chỉ thiếu quyền thì sửa quyền rồi chạy lại đúng lệnh đó |
+| Repo thiếu một file cấu hình sau khi `apply` hay `rollback` báo lỗi | Lệnh bị ngắt khi đang thay file. Đừng tạo lại file đó. Sửa nguyên nhân (đóng chương trình đang mở file, trả lại quyền ghi) rồi `brain review continue <proposal_id>`; đóng và mở lại `brain serve` cũng làm nốt việc này. Bản gốc còn trong `data\apply_staging\<mã>` của kho hoặc, khi repo ở ổ khác với kho, trong `.ensemble-brain-apply-…\<mã>` cạnh repo (thư mục ẩn trên Linux và macOS) |
 | `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một thay đổi trước đang ở `recovery_required`. Gỡ tay phần của brain trong các file đó rồi chạy lại |
 | `revision_conflict` ở `rollback` | Có thay đổi mới hơn ở cùng file: hoàn tác thay đổi mới nhất trước. Hoặc phần của brain đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |

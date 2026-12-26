@@ -53,7 +53,7 @@ Tài khoản OS khác trên cùng máy, có quyền sửa thư mục chứa repo
 | 8. Dữ liệu gửi đi | holds: đường dẫn chỉ in ra cửa sổ của chủ, không vào log |
 | 9. Bên ngoài daemon | fixed here: quyền do Windows, Linux và sandbox của Codex đặt sẵn |
 | 10. Bằng chứng | fixed here: ca đi hết đường nay chạy trong thư mục mở cho tài khoản khác, gồm `bootstrap`, `apply` và `rollback` |
-| 11. Tài liệu | fixed here: đặc tả 5.9, runbook cài đặt mục 1 và 5, F60, F63, F179 đến F183 |
+| 11. Tài liệu | fixed here: đặc tả 5.9, runbook cài đặt mục 1 và 5, F60, F63, F179 đến F185 |
 
 ## Test đã đổi
 
@@ -94,3 +94,32 @@ Test trên Windows đạt hết (540), nhưng chạy thật với repo ở `D:` 
 | 11. Tài liệu | fixed here: C5, C6, khóa riêng `init.json` |
 
 Thấy thêm khi chạy thật, không do bản sửa này: Codex cấp quyền đọc cho tài khoản sandbox trên các thư mục trong `C:\Users\<tên>`, nên `init.json` không khóa riêng thì lệnh nối bị từ chối. Runbook có thêm bước khóa file.
+
+## Sửa sau lượt 2: chạy thật trên Windows và Codex duyệt `f2247aa8`
+
+Test trên Windows 543 đạt, 0 lỗi. Chạy thật với quyền mặc định của `D:` đạt: `apply`, hook, MCP, `rollback`, nội dung có sẵn của người dùng còn nguyên. Codex nêu 7 điểm; 5 điểm dựng lại được đủ, D5 một phần, D4 chưa thử được trên Windows. `chỗ đặt thư mục / lens 9`: round 2 (area total: 2).
+
+| Phát hiện | Bất biến bị vi phạm | Cách xử lý |
+|---|---|---|
+| D2, D3. Tiếp tục một lần ghi bị ngắt không kiểm quyền; thư mục chỉ đọc thì file gốc đi mà file mới không vào được | File của người dùng chỉ rời chỗ khi brain giữ kín được nó và đặt được file khác vào chỗ đó | Đưa phép kiểm vào `verified_move_to_backup`, nơi duy nhất chuyển file đi, nên không đường nào bỏ qua được. Kiểm thêm quyền tạo file ở thư mục đích, cả cho file chưa có |
+| D1. File khóa đăng nhập được ghi nội dung trước khi khóa | Bí mật phải kín từ byte đầu tiên | Tạo file trống, khóa, rồi mới ghi. Khoảnh khắc file trống: F184 |
+| D4. Chạy bằng root, file của tài khoản khác được coi là siết được | Bản lưu phải thuộc hẳn tài khoản của brain | Root cũng phải là chủ file |
+| D5. Không tạo được thư mục nháp ở ổ khác thì chữ ký đã dùng | Tài liệu nói đủ hậu quả | Không thêm phép kiểm: repo không đổi, chỉ phải ký lại. Ghi ở F179 |
+| D6. Lời khuyên thay file làm proposal cũ hết dùng được | Cách khôi phục phải nói khi nào cần làm lại từ đầu | Sửa runbook, thêm cách lấy lại file khi bị ngắt |
+| D7. Nói sai chỗ giữ bản gốc | Tài liệu nêu đúng chỗ giữ file của người dùng | Sửa F183 và runbook |
+
+- **Đã rà cho D2, D3:** ba nơi gọi hàm chuyển file (`apply` mới hay tiếp tục; `rollback`; hoàn tác một lần ghi bị ngắt, kể cả bước giữ tạm). Chỉ còn một lệnh khác lấy file ra khỏi repo: `rollback` rút lại bản lưu nó vừa trả về, trong cùng lệnh, khi phép kiểm ngay sau đó không khớp; bản đó đã được siết quyền từ trước.
+- **Đã rà cho D1:** mọi file khóa, chứng chỉ, hồ sơ, `daemon.json` và dấu khởi tạo đi qua `publish_new_owner_file`. File nháp của `apply` và `rollback` được tạo trong thư mục đã khóa.
+
+| Lens | Kết quả cho phần sửa |
+|---|---|
+| 1. Crash | fixed here: từ chối khi file còn ở chỗ cũ. Ngắt giữa lúc tạo và ghi file khóa chỉ để lại file nháp, như trước |
+| 2, 3 | not applicable: không đổi dữ liệu lưu |
+| 4. Mọi đường | fixed here: một chỗ kiểm cho mọi lần chuyển |
+| 5. Tranh chấp | holds: quyền đổi đúng giữa lúc kiểm và lúc chuyển thì như F183 |
+| 6. Quyền, danh tính | fixed here: D1, D4 |
+| 7. Không rõ | holds: không mở được thì coi là không có quyền |
+| 8. Dữ liệu gửi đi | holds |
+| 9. Bên ngoài daemon | fixed here: quyền trên thư mục đích |
+| 10. Bằng chứng | fixed here: ca mới cho D1 đến D4; bỏ phép kiểm trong hàm chuyển file thì ca mới báo lỗi |
+| 11. Tài liệu | fixed here: D5, D6, D7, đặc tả 5.9 |

@@ -19,6 +19,7 @@ from superbrain.application._review_apply_acl import (
 from superbrain.application._review_apply_dirs import check_trusted_dir_vol as _check_trusted_dir_vol
 from superbrain.application._review_apply_dirs import pin_verified_parent_dir as _pin_verified_parent_dir
 from superbrain.application._review_apply_dirs import require_parent_dir_id as _require_parent_dir_id
+from superbrain.application._review_apply_dirs import require_replaceable
 from superbrain.application._review_apply_dirs import resolve_volume_id as _resolve_volume_id
 from superbrain.application._review_apply_dirs import select_staging_base_and_pin as _select_staging_base_and_pin
 from superbrain.core._kernel_approval import RecoveryGrant, TargetFile
@@ -574,7 +575,7 @@ def verified_move_to_backup(
     On mismatch, re-verifies gates and attempts ``publish_no_replace(bak, tgt)``; if gated, occupied, or
     revert fails, preserves ``bak`` when present (propagating stat ``IO_ERROR``) and returns ``(False, str(bak))``.
     """
-    _ = require_physical_fs(os_)
+    require_replaceable(tgt, os_)
     os_.publisher.publish(tgt, bak)
     acl_ok = True
     if expected_acl is not None:
