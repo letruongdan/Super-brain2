@@ -82,7 +82,7 @@ def test_capture_port_constants_and_record_round_trips() -> None:
 
     assert DEFAULT_OUTBOX_MAX_BYTES == 104_857_600
     assert HOOK_TARGET_BUDGET_NS == 100_000_000
-    assert HOOK_HARD_CAP_NS == 2_000_000_000
+    assert HOOK_HARD_CAP_NS == 6_000_000_000
     assert MAX_CAPTURE_BATCH_EVENTS == 1024
     assert OUTBOX_RECORD_EVENT == "event"
     assert OUTBOX_RECORD_GAP == "capture_gap"
@@ -345,6 +345,8 @@ def test_outbox_rules_contiguous_watermark_separated_eviction_and_batch_partitio
 def test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_imports_minimal(
     trusted_tmp: Path,
 ) -> None:
+    from superbrain.ports.capture import HOOK_HARD_CAP_NS
+
     outbox_dir = trusted_tmp / "outbox"
     log_path = trusted_tmp / "hook.log"
     secret = "github_pat_" + ("Z9y8X7w6" * 5)
@@ -373,7 +375,7 @@ def test_hook_entry_subprocess_enqueues_sanitized_stays_within_budget_and_import
     )
     cold_ns = time.monotonic_ns() - t0_ns
     assert res.returncode == 0, res.stderr.decode(errors="replace")
-    assert cold_ns < 2_000_000_000, f"cold hook subprocess exceeded 2s hard cap: {cold_ns} ns"
+    assert cold_ns < HOOK_HARD_CAP_NS, f"cold hook subprocess exceeded its hard cap: {cold_ns} ns"
 
     from superbrain.adapters.os import os_adapters
     from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
@@ -1514,7 +1516,10 @@ def _spawn_hook(outbox_dir: Path, log_path: Path) -> subprocess.Popen[bytes]:
 
 
 def test_hook_entry_hard_cap_covers_stdin_that_never_ends(trusted_tmp: Path) -> None:
-    """Spec 7.1: the hook hands control back within the 2 s hard cap even when its input never reaches EOF."""
+    """Spec 7.1: the hook hands control back within the hard cap even when its input never reaches EOF."""
+    from superbrain.ports.capture import HOOK_HARD_CAP_NS
+
+    cap_s = HOOK_HARD_CAP_NS / 1e9
     outbox_dir = trusted_tmp / "outbox-open-stdin"
     log_path = trusted_tmp / "hook-open-stdin.log"
     t0 = time.monotonic()
@@ -1524,9 +1529,9 @@ def test_hook_entry_hard_cap_covers_stdin_that_never_ends(trusted_tmp: Path) -> 
         proc.stdin.write(b'{"partial": ')  # some bytes, never EOF
         proc.stdin.flush()
         try:
-            rc = proc.wait(timeout=10.0)
+            rc = proc.wait(timeout=cap_s + 8.0)
         except subprocess.TimeoutExpired:
-            pytest.fail("hook still blocked on an open stdin 10 s after start (2 s hard cap)")
+            pytest.fail(f"hook still blocked on an open stdin 8 s after its {cap_s} s hard cap")
         elapsed = time.monotonic() - t0
     finally:
         if proc.poll() is None:
@@ -1535,8 +1540,8 @@ def test_hook_entry_hard_cap_covers_stdin_that_never_ends(trusted_tmp: Path) -> 
         if proc.stdin is not None:
             proc.stdin.close()
     assert rc == 0
-    # 2 s cap counted from the spawn (or module entry where the OS does not report it); far below the 10 s wait.
-    assert elapsed < 3.5, f"hook waited {elapsed:.2f} s on an open stdin"
+    # The cap counts from the spawn (or module entry where the OS does not report it); far below the wait above.
+    assert elapsed < cap_s + 1.5, f"hook waited {elapsed:.2f} s on an open stdin"
     # the diagnostic log is best effort inside the cap: a loaded machine may leave it out, but never a wrong outcome
     if log_path.exists():
         line = log_path.read_text(encoding="utf-8").strip()
@@ -1544,7 +1549,7 @@ def test_hook_entry_hard_cap_covers_stdin_that_never_ends(trusted_tmp: Path) -> 
 
 
 def test_hook_entry_slow_input_with_normal_eof_is_still_enqueued(trusted_tmp: Path) -> None:
-    """Positive twin: input that arrives late but within the cap is captured normally."""
+    """Positive twin: input that arrives late but within the cap is captured normally, also past the former 2 s cap."""
     from superbrain.adapters.os import os_adapters
     from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
     from superbrain.storage.outbox import OutboxSpool
@@ -1555,10 +1560,10 @@ def test_hook_entry_slow_input_with_normal_eof_is_still_enqueued(trusted_tmp: Pa
     proc = _spawn_hook(outbox_dir, log_path)
     try:
         assert proc.stdin is not None
-        threading.Event().wait(0.3)
+        threading.Event().wait(2.5)
         proc.stdin.write(raw)
         proc.stdin.close()
-        rc = proc.wait(timeout=10.0)
+        rc = proc.wait(timeout=15.0)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1586,6 +1591,9 @@ he.main(sys.argv[2:])
 
 def test_hook_entry_hard_cap_includes_a_stalled_timeout_log(trusted_tmp: Path) -> None:
     """Spec 7.1: the hard cap covers the exit path too; a log sink that does not progress cannot extend it."""
+    from superbrain.ports.capture import HOOK_HARD_CAP_NS
+
+    cap_s = HOOK_HARD_CAP_NS / 1e9
     outbox_dir = trusted_tmp / "outbox-slow-log"
     log_path = trusted_tmp / "hook-slow-log.log"
     stamp = trusted_tmp / "main-start.txt"
@@ -1604,9 +1612,9 @@ def test_hook_entry_hard_cap_includes_a_stalled_timeout_log(trusted_tmp: Path) -
         proc.stdin.write(b'{"partial": ')  # never EOF
         proc.stdin.flush()
         try:
-            rc = proc.wait(timeout=10.0)
+            rc = proc.wait(timeout=cap_s + 8.0)
         except subprocess.TimeoutExpired:
-            pytest.fail("hook still running 10 s after start")
+            pytest.fail("hook still running 8 s after its hard cap")
         ended = time.monotonic()
     finally:
         if proc.poll() is None:
@@ -1616,5 +1624,5 @@ def test_hook_entry_hard_cap_includes_a_stalled_timeout_log(trusted_tmp: Path) -
             proc.stdin.close()
     assert rc == 0
     elapsed = ended - float(stamp.read_text(encoding="utf-8"))
-    # 2 s cap from main(); the slack only covers process teardown, far below the 1.3 s stalled log.
-    assert elapsed < 2.3, f"hook left {elapsed:.2f} s after main() with a stalled log sink"
+    # The cap counts from main(); the slack only covers process teardown, far below the 1.3 s stalled log.
+    assert elapsed < cap_s + 0.3, f"hook left {elapsed:.2f} s after main() with a stalled log sink"

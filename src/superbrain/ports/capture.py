@@ -33,8 +33,8 @@ MAX_CAPTURE_ENTRY_BYTES = MAX_WIRE_BODY_BYTES - CAPTURE_WIRE_OVERHEAD_RESERVE_BY
 """Maximum canonical serialized bytes for any single capture record."""
 HOOK_TARGET_BUDGET_NS = 100_000_000
 """Warm hook target latency budget (100 ms)."""
-HOOK_HARD_CAP_NS = 2_000_000_000
-"""Hard wall/monotonic cap for a single hook execution (2 s)."""
+HOOK_HARD_CAP_NS = 6_000_000_000
+"""Hard wall/monotonic cap for a single hook execution (6 s; 24 hooks at once took up to 4.8 s on Windows)."""
 MAX_CAPTURE_BATCH_EVENTS = 1024
 """Maximum entries allowed in a single capture ingest batch."""
 OUTBOX_RECORD_EVENT = "event"

@@ -125,7 +125,7 @@ Báo cáo tính các bản ghi cùng `usage_ref` một lần và đếm số b�
 | Ai làm | bootstrap tạo proposal; Đan duyệt, rồi tin cậy hook trong `/hooks` | bootstrap tạo proposal; Đan duyệt |
 
 - Hoàn tác bằng `brain rollback` proposal đó. Checkout đã nối cần một proposal mới. Trước khi Đan tin cậy lại, Codex bỏ qua hook đã đổi [T2].
-- Hook `Stop` không in gì và luôn thoát 0. Mỗi `Stop` chờ thêm khoảng nửa giây khi máy rảnh (suy ra từ hook đang có); hook tự dừng ở 2 giây. Hook `Stop` của người dùng được giữ nguyên.
+- Hook `Stop` không in gì và luôn thoát 0. Mỗi `Stop` chờ thêm khoảng nửa giây khi máy rảnh (suy ra từ hook đang có); hook tự dừng ở 6 giây (2 giây trước 2026-12-26, xem F152). Hook `Stop` của người dùng được giữ nguyên.
 
 ## 8. Câu đã đổi trong đặc tả 12.4
 Đặc tả cấm thêm hook và quyền ghi cấu hình, trừ đúng hai ngoại lệ. Ngoại lệ (1), `PostModelRequest` của Codex, không đổi. Ngoại lệ (2) đổi từ sáu khóa OpenTelemetry sang hook `Stop` của Claude Code trong cấu hình của chính checkout, chỉ đọc số đo từ transcript của phiên đó, và ghi rõ: Đan chọn đường transcript ngày 2026-12-26; ngoại lệ chỉ có hiệu lực trong một checkout sau khi Đan duyệt proposal bootstrap của checkout đó.

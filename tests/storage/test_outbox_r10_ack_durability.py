@@ -19,7 +19,13 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.ports.capture import CaptureBatchAck, CaptureEventRecord, OutboxPermissionsPort, ProducerCaptureGap
+from superbrain.ports.capture import (
+    HOOK_HARD_CAP_NS,
+    CaptureBatchAck,
+    CaptureEventRecord,
+    OutboxPermissionsPort,
+    ProducerCaptureGap,
+)
 from superbrain.storage import _outbox_acks, _outbox_bindings, _outbox_seq
 from superbrain.storage._outbox_io import _STREAMS_DIR, replace_file_resilient, stream_dir_key
 from superbrain.storage._outbox_seq import read_stream_cursor
@@ -1070,7 +1076,7 @@ def test_r10_f18_enqueue_never_reports_failure_after_frame_publication(
     def _expire_after_frame(src: Path, dst: Path) -> None:
         real_replace(src, dst)
         if str(dst).endswith(".frame"):
-            now[0] = 1_960_000_000
+            now[0] = HOOK_HARD_CAP_NS - 40_000_000
 
     raw = json.dumps({
         "event_id": "ev-r11-f18-2", "producer_stream": stream_a, "sequence": 2, "harness_id": "claude-code",
