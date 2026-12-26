@@ -16,20 +16,21 @@ Nguyên nhân chung: bản ghi mới nhất của mỗi phần luôn che bản c
 
 **Bất biến: hoàn tác là phép ngược của đúng thay đổi mới nhất, trong file và trong bản ghi.**
 
-1. Bản ghi của một proposal `rolled_back` không còn được tính. Phần đó thuộc về proposal cũ hơn còn hiệu lực. Các trạng thái dở dang (`rolling_back`, `partially_applied`, `recovery_required`) vẫn che như cũ, nên lúc đó `bootstrap` vẫn bị từ chối.
+1. Bản ghi của một proposal `rolled_back` không còn được tính. Phần đó thuộc về proposal cũ hơn còn hiệu lực. Bản ghi của proposal ở `recovery_required` vẫn che như cũ, nên `bootstrap` coi file là chưa có phần nào của brain.
 2. Markdown và JSON, như TOML, trả phần của brain về giá trị trong file trước thay đổi. File đó chưa có phần này thì gỡ.
-3. File ở đích có đúng bytes mà proposal đã ghi thì được đưa về bản gốc, kể cả khi định danh đã đổi vì một lần hoàn tác trước đó.
-4. Đã có thay đổi mới hơn ở cùng phần thì từ chối, và nói phải hoàn tác thay đổi đó trước.
+3. File ở đích là của brain khi đúng digest **và** đúng định danh: định danh lúc áp dụng, hoặc định danh mà journal của một lần hoàn tác sau đó ghi khi đưa chính bytes này về. Khi đó quyền truy cập cũng về bản gốc.
+4. Có thay đổi mới hơn đang áp dụng, hoặc chưa xong, ở cùng phần thì từ chối.
+5. Journal kết thúc và trạng thái cuối của proposal được ghi trong một transaction, thay cho hai.
 
 Không thêm trạng thái, cờ, bảng hay schema; dữ liệu cũ đọc như trước. Phần lập kế hoạch hoàn tác chuyển nguyên sang `_review_apply_rollback_plan.py` vì file cũ sát trần 600 dòng.
 
 **Kẻ địch nào?** Không chống chương trình chạy cùng tài khoản. Chủ dự án vẫn ký từng lần hoàn tác, trên digest và định danh thật của file.
 
-**Về điểm 3 và quy tắc "không nhận chủ quyền bằng nội dung".** Quy tắc đó bảo vệ bytes của người dùng. Ở đây bytes bị thay chính là bytes brain đã ghi và còn trong kho, nên không mất gì; file đang có được ghim định danh trong kế hoạch chủ ký, và được dời ra nơi giữ chứ không xóa. Phục hồi sau sự cố không dùng nhánh này, vẫn đòi đúng định danh.
-
-## Một test cũ phải đổi
+## Hai test cũ phải đổi
 
 `test_f4_r2_f4_1_mixed_case_active_slice_digests_and_rollback` ghi rõ hành vi cũ: hoàn tác P2 xong thì brain không quản lý gì (`{}`), và khối trong `CLAUDE.md` mất hẳn. Hai kỳ vọng đó chính là F172, nên được đổi thành: P1 lại có hiệu lực, khối về bản của P1. Phần còn lại của bài (đường dẫn viết khác hoa thường) giữ nguyên.
+
+`test_r01_pins_replacement_physical_id_before_publish_and_closes_grant_before_store` đòi một lần ghi trạng thái proposal riêng, sau khi đóng quyền phục hồi. Lần ghi riêng đó chính là khoảng hở ở điểm 3 của review, nên bài nay đòi: không có lần ghi riêng, và trạng thái đã đúng ngay khi journal kết thúc. Thứ tự "đóng quyền trước, ghi kho sau" vẫn được kiểm.
 
 ## Các chỗ cùng dựa vào bất biến
 
@@ -47,14 +48,53 @@ Không thêm trạng thái, cờ, bảng hay schema; dữ liệu cũ đọc như
 
 | Lens | Kết quả |
 |---|---|
-| 1. Dừng giữa hai bước | Giữ: journal và các pha không đổi; trạng thái dở dang vẫn che bản cũ |
-| 2. Khôi phục và hoàn tác | Sửa ở đây |
+| 1. Dừng giữa hai bước | Sửa ở đây: bỏ khoảng hở giữa journal kết thúc và trạng thái của proposal |
+| 2. Khôi phục và hoàn tác | Sửa ở đây, cả khi kho được khôi phục về trước một proposal |
 | 3. Bản cũ, dữ liệu cũ | Giữ: không đổi dạng dữ liệu. Kho đã hoàn tác bằng bản cũ được gỡ kẹt ngay nếu file chưa sửa thêm; file bị bản cũ gỡ hẳn khối thì vẫn bị từ chối và phải đưa khối về tay |
 | 4. Mọi đường tới bất biến | Sửa ở đây: xem bảng trên |
 | 5. Đồng thời | Giữ: kế hoạch được so lại với file thật ngay trước khi dời, như trước |
 | 6. Quyền | Giữ: mỗi lần hoàn tác vẫn cần chữ ký riêng |
 | 7. Đóng khi không rõ | Giữ: phần của brain bị sửa, trạng thái dở, thay đổi mới hơn đều là từ chối |
 | 8. Thứ gì đi ra | Giữ: thông báo lỗi là chữ cố định |
-| 9. Thế giới bên ngoài | Giữ: phần người dùng sửa ở ngoài khối được giữ. Trên Windows, file có định danh mới giữ quyền truy cập đang có, vì không còn bằng chứng về quyền trước đó |
+| 9. Thế giới bên ngoài | Giữ: phần người dùng sửa ở ngoài khối được giữ. File do người khác tạo lại không bị nhận nhầm dù trùng nội dung |
 | 10. Bằng chứng | Sửa ở đây: test đi qua `bootstrap`, `apply`, `rollback` thật cho cả hai công cụ, so toàn bộ file và bản ghi sau mỗi bước |
 | 11. Tài liệu khớp nhau | Sửa ở đây: đặc tả 11.2, `deferred-work.md` |
+
+## Chạy thật trên Windows (ở `632b007c`)
+
+Kho, checkout và khóa tạm; `brain serve` và dòng lệnh thật; cả hai công cụ. Cập nhật, hoàn tác, cập nhật lại, hoàn tác lại, rồi hoàn tác lần đầu: mỗi lần file giống từng byte với trạng thái trước đó. Sửa thêm ở mọi file sau bản cập nhật rồi hoàn tác: phần của brain về bản cũ, phần người dùng viết còn nguyên. Codex thật đọc được cấu hình sau mọi bước. Quyền truy cập không về bản gốc sau P1, P2 rồi hoàn tác cả hai; sửa ở dưới (điểm 2).
+
+## Review của Codex: vòng 1 của phần này (ở `632b007c`): REJECT
+
+`shared config merge / lens 1, 2, 4, 6, 9`: round 1 của phần này (area total: 4). Tôi kiểm lại từng điểm trong mã.
+
+| # | Mức | Điểm | Xử lý |
+|---|---|---|---|
+| 1 | Cao | File tạo lại, trùng nội dung, bị coi là của brain | Sửa: bỏ hẳn nhánh nhận bằng nội dung |
+| 2 | Cao | Hoàn tác hết mà quyền truy cập không về bản gốc | Sửa, cùng một chỗ với điểm 1 |
+| 3 | Cao, có từ trước | Dừng giữa hai lần ghi cuối thì proposal kẹt ở `rolling_back` và che bản cũ mãi | Sửa: một transaction |
+| 4 | Cao, một phần có từ trước | Bản cập nhật dở dang chưa có bản ghi nên không được coi là thay đổi mới hơn | Sửa: journal chưa xong cũng tính |
+| 5 | Cao, có từ trước | Kho khôi phục về trước một proposal: phục hồi báo `not_found` và brain không khởi động được | Sửa: bỏ qua lượt đó và kết thúc quyền phục hồi của nó; file giữ nguyên |
+| 6 | Cao, tôi xếp thấp | Tên file khác hoa thường; bản ghi cũ không có thư mục gốc | F175: tên file là hằng số trong mã, không đến từ người dùng |
+| 7 | Vừa | Proposal ở `recovery_required` chặn mãi bản cũ hơn | Sửa: chỉ `applied` hoặc chưa xong mới chặn; lối ra bằng tay ghi trong hướng dẫn cài |
+| 8 | Vừa, có từ trước | Hook của brain đổi chỗ trong mảng; sự kiện rỗng của người dùng bị xóa | Sửa: đặt vào đúng chỗ cũ, giữ sự kiện rỗng |
+
+**Bất biến.**
+
+1. Và 2: chủ quyền với một file đến từ định danh đã ghi trước, và thứ gì về theo chủ quyền đó thì về đủ, cả bytes lẫn quyền.
+3. Hai sự kiện phải cùng đúng thì ghi cùng lúc.
+4. Và 7: thứ tự hoàn tác tính mọi thay đổi còn sẽ được hoàn tất hay hoàn tác, và chỉ những thay đổi đó.
+5. Kho cũ hơn kho quyền không được làm brain ngừng chạy.
+8. Thay phần của brain không được đổi thứ tự hay xóa phần của người dùng.
+
+**Các chỗ cùng loại.**
+
+| Chỗ | Kết quả |
+|---|---|
+| Sáu nơi kết thúc journal: apply, hai kiểu hoàn tác, hai nhánh khi quyền đã hết, `recovery_required` | Cùng đi qua `update_journal`; sáu lần ghi trạng thái riêng đã bỏ |
+| Journal chưa kết thúc (`applying`, `partially_applied`, `rolling_back`) | Vẫn hai lần ghi; dừng ở giữa thì journal vẫn nằm trong danh sách chưa xong nên được xử lý khi mở lại |
+| `_save_recovery_marker` | Hai lần ghi; dừng ở giữa thì proposal giữ trạng thái cũ, không che bản nào |
+| Hoàn tác một `apply` dở | Đưa chính file gốc về, định danh không đổi |
+| Kho đã kẹt vì điểm 3 trước bản sửa | Không tự gỡ; chưa thấy kho nào như vậy |
+
+**Test.** 27 bài trong `test_rollback_undoes_an_update.py`; bỏ từng phần sửa thì có bài đỏ (8 chỗ). Quyền truy cập được so sau mỗi bước, trên Windows là danh sách quyền thật.

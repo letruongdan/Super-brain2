@@ -21,7 +21,14 @@ from superbrain.core._kernel_approval import TargetFile
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.proposals import FileOriginalState, ManagedFormat, ManagedSliceManifest, ProposalStatus
+from superbrain.core.proposals import (
+    ChangeProposal,
+    FileJournalEntry,
+    FileOriginalState,
+    ManagedFormat,
+    ManagedSliceManifest,
+    ProposalStatus,
+)
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.proposals import ConfigMergerPort, ProposalStorePort, RollbackPlan, RollbackPlanTarget
 
@@ -47,6 +54,34 @@ def newest_manifests(
         if m_id == target_id if m_id is not None else str(m_root.resolve()) == resolved_root:
             newest.setdefault((manifest.normalized_rel_path, manifest.slice_id), (manifest, status))
     return newest
+
+
+def _has_later_change(
+    proposals: ProposalStorePort, os_: OsAdapters, prop: ChangeProposal, entry: FileJournalEntry
+) -> bool:
+    """A newer proposal is in place, or is not finished, in the same part of this file."""
+    parts = set(entry.slice_id.split(","))
+    newest = newest_manifests(proposals, os_, Path(entry.target_root), owner_id=prop.owner_id)
+    for (rel_path, slice_id), (manifest, status) in newest.items():
+        if rel_path == entry.normalized_rel_path and parts & set(slice_id.split(",")):
+            if status is ProposalStatus.APPLIED and manifest.proposal_id != prop.proposal_id:
+                return True
+            break
+    return any(
+        (other.target_root, other.normalized_rel_path) == (entry.target_root, entry.normalized_rel_path)
+        and parts & set(other.slice_id.split(","))
+        for journal in proposals.list_incomplete_journals() if journal.proposal_id != prop.proposal_id
+        for other in journal.files
+    )
+
+
+def _put_back_by_a_rollback(proposals: ProposalStorePort, entry: FileJournalEntry, physical_id: str) -> bool:
+    """The file at the target is the one a rollback of a later change published to give this proposal's bytes back."""
+    return any(
+        (put.replacement_physical_id, put.replacement_digest, put.normalized_rel_path)
+        == (physical_id, entry.replacement_digest, entry.normalized_rel_path)
+        for journal in proposals.list_finished_rollbacks() for put in journal.files
+    )
 
 
 def plan_rollback_targets_impl(
@@ -77,30 +112,25 @@ def plan_rollback_targets_impl(
         parent_id, curr_id, _ = verify_target(root, entry.normalized_rel_path, os_)
         if entry.parent_physical_id is not None and parent_id.token() != entry.parent_physical_id:
             raise BrainError(ErrorCode.UNSAFE_PATH, "target parent identity changed")
-        newest = newest_manifests(proposals, os_, root, owner_id=prop.owner_id)
-        last = next((m for (path, slice_id), (m, _) in newest.items() if path == entry.normalized_rel_path
-                     and set(slice_id.split(",")) & set(entry.slice_id.split(","))), None)
-        if last is not None and last.proposal_id != proposal_id:
+        if _has_later_change(proposals, os_, prop, entry):
             raise _conflict("a later change of this file is in place: roll that one back first")
         tgt = target_path(root, entry.normalized_rel_path)
         if curr_id is None or curr_id.is_link or curr_id.is_dir:
             raise _conflict()
         curr_digest = file_digest(tgt)
 
-        if curr_digest == entry.replacement_digest:
-            # The same bytes in another file: a later change was rolled back, or the user saved it again. The bytes go
-            # back as they were, and the file keeps the access rules it has now.
-            own_file = curr_id.token() == entry.replacement_physical_id
+        if curr_digest == entry.replacement_digest and (
+            curr_id.token() == entry.replacement_physical_id
+            or _put_back_by_a_rollback(proposals, entry, curr_id.token())
+        ):
             if entry.original is FileOriginalState.PRESENT:
                 assert entry.original_digest is not None
-                no_acl = entry.original_acl is None and entry.legacy_missing_original_acl
-                if own_file and no_acl and platform_uses_acl(os_, root):
+                if platform_uses_acl(os_, root) and entry.original_acl is None and entry.legacy_missing_original_acl:
                     raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "missing original_acl on Windows apply journal")
                 rep_bytes: bytes | None = proposals.read_payload_bytes(entry.original_digest)
                 rep_digest: str | None = entry.original_digest
-                live_acl = None if own_file else os_.permissions.file_acl(tgt)
-                rep_acl: str | None = entry.original_acl if own_file else live_acl
-                base_acl: str | None = live_acl
+                rep_acl: str | None = entry.original_acl
+                base_acl: str | None = None
             else:
                 rep_bytes = None
                 rep_digest = None

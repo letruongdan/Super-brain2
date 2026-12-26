@@ -401,11 +401,7 @@ def run_applied_rollback_entries(
         created_at=journal.created_at,
         updated_at=done_at,
     )
-    final_j = proposals.update_journal(final_j)
-    proposals.update_proposal_status(
-        prop.proposal_id, ProposalStatus.ROLLED_BACK, active_journal_id=None, updated_at=done_at
-    )
-    return final_j
+    return proposals.update_journal(final_j)
 
 
 def execute_applied_rollback(

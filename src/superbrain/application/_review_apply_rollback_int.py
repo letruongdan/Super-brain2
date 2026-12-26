@@ -578,8 +578,4 @@ def execute_interrupted_rollback(
         created_at=journal.created_at,
         updated_at=done_at,
     )
-    final_j = proposals.update_journal(final_j)
-    proposals.update_proposal_status(
-        journal.proposal_id, ProposalStatus.ROLLED_BACK, active_journal_id=None, updated_at=done_at
-    )
-    return final_j
+    return proposals.update_journal(final_j)

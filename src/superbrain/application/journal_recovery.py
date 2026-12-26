@@ -252,7 +252,16 @@ def _project_missing_turns(
             continue
         if grant.state != "active" and grant.end_reason == "journal_closed" and turn.state == "recovery_required":
             continue
-        prop = proposals.get_proposal(grant.subject_id)
+        try:
+            prop = proposals.get_proposal(grant.subject_id)
+        except BrainError as err:
+            if err.code is not ErrorCode.NOT_FOUND:
+                raise
+            if grant.state == "active":  # the store was restored to before this proposal
+                authority.end_recovery_grant(
+                    grant_id=grant.grant_id, reason="journal_closed", final_status="recovery_required"
+                )
+            continue
         if grant.state != "active" or grant.trust_generation != authority.trust_generation():
             _save_recovery_marker(
                 proposals, authority, grant, turn, data_root / "apply_staging" / turn.journal_id, now_utc_fn()
@@ -363,9 +372,6 @@ def _settle_case93_ended_grant(
                     updated_at=now_utc,
                 )
             )
-            proposals.update_proposal_status(
-                prop.proposal_id, ProposalStatus.APPLIED, active_journal_id=None, updated_at=now_utc
-            )
             return "continued", journal.journal_id
     elif grant.end_reason == "journal_closed" and turn is not None and turn.state == "rolled_back":
         if _verify_rolled_back_on_disk(journal, os_):
@@ -401,9 +407,6 @@ def _settle_case93_ended_grant(
                     created_at=journal.created_at,
                     updated_at=now_utc,
                 )
-            )
-            proposals.update_proposal_status(
-                journal.proposal_id, ProposalStatus.ROLLED_BACK, active_journal_id=None, updated_at=now_utc
             )
             return "rolled_back", journal.journal_id
 

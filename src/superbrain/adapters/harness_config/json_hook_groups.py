@@ -122,10 +122,16 @@ def _set_hook_groups(doc: dict[str, Any], groups: Mapping[str, Any]) -> None:
     hooks = doc.setdefault("hooks", {})
     if not isinstance(hooks, dict):
         raise invalid_config("hooks entry is not an object")
+    place: dict[str, int] = {}
+    """Where the first managed group of each event stood: the new ones go there."""
     for event in list(hooks):
-        kept = []
+        kept: list[Any] = []
+        if hooks[event] == []:
+            continue  # the user's own empty event
         for group in _event_list(hooks, event):  # a legacy object reads as no groups and is replaced
-            if not is_managed_group(group):
+            if is_managed_group(group):
+                place.setdefault(event, len(kept))
+            else:
                 kept.append(group)
                 continue
             rest = [h for h in group["hooks"] if not is_managed_handler(h)]
@@ -140,7 +146,9 @@ def _set_hook_groups(doc: dict[str, Any], groups: Mapping[str, Any]) -> None:
             is_managed_group(g) and all(is_managed_handler(h) for h in g["hooks"]) for g in event_groups
         ):
             raise invalid_config("managed hook slice holds a handler that does not run the capture hook")
-        hooks[event] = [*_event_list(hooks, event), *event_groups]
+        others = _event_list(hooks, event)
+        at = place.get(event, len(others))
+        hooks[event] = [*others[:at], *event_groups, *others[at:]]
     if not hooks:
         del doc["hooks"]
 
