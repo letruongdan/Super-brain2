@@ -86,9 +86,9 @@ def test_claude_settings_use_matcher_groups_with_exec_form_handlers(trusted_tmp:
     chk, prof = _checkout(trusted_tmp, "chk-claude")
     doc = _preview(plan_claude_bootstrap(checkout_root=chk, profile_path=prof), ".claude/settings.local.json")
     handlers = _validate(doc, _CLAUDE_EVENTS, _CLAUDE_HANDLER)
-    # tool use, its result, and the separate event Claude Code sends when a tool call fails
+    # tool use, its result, the separate event Claude Code sends when a tool call fails, and the end of a turn
     assert set(doc["hooks"]) == set(managed_hook_events("claude-code")) == {
-        "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+        "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"}
     assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in doc["hooks"]} == {("*",)}
     # exec form: what Claude Code spawns is exactly the capture hook argv, no shell in between
     assert handlers and all([h["command"], *h["args"]] == _expected_argv("claude-code", chk, prof) for h in handlers)
@@ -118,7 +118,7 @@ def test_user_hooks_survive_merge_replan_and_rollback(trusted_tmp: Path) -> None
     target = next(t for t in plan.targets if t.rel_path == ".claude/settings.local.json")
     doc = json.loads(target.preview_text)
     assert doc["theme"] == "dark"
-    assert doc["hooks"]["Stop"] == [user_stop]
+    assert doc["hooks"]["Stop"][0] == user_stop and is_managed_group(doc["hooks"]["Stop"][1])
     assert doc["hooks"]["PreToolUse"][0] == user_pre and is_managed_group(doc["hooks"]["PreToolUse"][1])
     _write(settings, target.preview_text)
 
@@ -144,7 +144,8 @@ def test_user_hooks_survive_merge_replan_and_rollback(trusted_tmp: Path) -> None
         expected_slice_digest=target.slice_digest)
     left = json.loads(removed.updated_text)
     assert left["theme"] == "dark" and "permissions" not in left
-    assert left["hooks"] == {"PreToolUse": [user_pre], "Stop": doc["hooks"]["Stop"]}
+    later = {"hooks": [{"type": "command", "command": "echo later"}]}
+    assert left["hooks"] == {"PreToolUse": [user_pre], "Stop": [user_stop, later]}
     assert HOOK_GROUPS_SLICE in target.slice_id
 
 
@@ -231,7 +232,10 @@ def test_a_fully_applied_legacy_claude_bootstrap_upgrades_with_its_stored_digest
     assert "super_brain" not in json.dumps(doc["hooks"])
 
 
-def test_a_checkout_bootstrapped_before_the_failure_event_gains_it_on_the_next_bootstrap(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize("event", ["PostToolUseFailure", "Stop"])
+def test_a_checkout_bootstrapped_before_an_event_was_added_gains_it_on_the_next_bootstrap(
+    trusted_tmp: Path, event: str
+) -> None:
     from superbrain.adapters.harness_config._common import digest_json_value
 
     chk, prof = _checkout(trusted_tmp, "chk-two-events")
@@ -239,13 +243,13 @@ def test_a_checkout_bootstrapped_before_the_failure_event_gains_it_on_the_next_b
     target = next(t for t in plan_claude_bootstrap(checkout_root=chk, profile_path=prof).targets
                   if t.rel_path == ".claude/settings.local.json")
     doc = json.loads(target.preview_text)
-    del doc["hooks"]["PostToolUseFailure"]  # what the previous version applied and recorded
+    del doc["hooks"][event]  # what the previous version applied and recorded
     applied = digest_json_value({"permissions.ask": doc["permissions"]["ask"], HOOK_GROUPS_SLICE: doc["hooks"]})
-    doc["hooks"]["PostToolUseFailure"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]
+    doc["hooks"][event] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]
     _write(settings, json.dumps(doc))
     again = _preview(plan_claude_bootstrap(checkout_root=chk, profile_path=prof, expected_slice_digests={
         (".claude/settings.local.json", target.slice_id): applied}), ".claude/settings.local.json")
-    mine, ours = again["hooks"]["PostToolUseFailure"]
+    mine, ours = again["hooks"][event]
     assert mine["hooks"][0]["command"] == "echo mine" and is_managed_group(ours)
     assert [len(again["hooks"][e]) for e in MANAGED_HOOK_EVENTS] == [1, 1]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -153,6 +154,7 @@ class PreparedNativeHook:
     build_record: Callable[[int, str, str], CaptureEventRecord | ProducerCaptureGap] | None
     answer: bytes | None = None
     """What the host is to read on stdout, whether or not the event itself can be kept."""
+    is_gap: bool = False
 
 
 def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None) -> str | None:
@@ -298,6 +300,8 @@ def prepare_native_hook(
     producer_stream: str | None = None,
     sequence: int | None = None,
     raw_session_id: str | None = None,
+    monotonic_ns: Callable[[], int] = time.monotonic_ns,
+    deadline_ns: int | None = None,
 ) -> PreparedNativeHook:
     """Validate host context/scope and prepare an adapter builder for native Claude Code or Codex hook payloads."""
     raw_hid = default_harness_id or parsed.get("harness_id")
@@ -312,6 +316,12 @@ def prepare_native_hook(
         if MODEL_REQUEST_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_model_request(parsed)
             facts = _hidden_as_unknown(facts)
+    else:
+        from superbrain.adapters.harness.claude_usage import STOP_EVENT, reduce_stop
+
+        if STOP_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
+            parsed, facts = reduce_stop(
+                parsed, os_=os_, hide=_hidden_as_unknown, monotonic_ns=monotonic_ns, deadline_ns=deadline_ns)
 
     repo_id = "unknown"
     checkout_id = "unknown"
@@ -400,7 +410,7 @@ def prepare_native_hook(
     )
 
     # Hosts pass ``transcript_path`` under their own data directory, outside the checkout. The hook event on stdin is
-    # the observation; the transcript file is never read here.
+    # the observation; only ``reduce_stop`` reads the file, for numbers.
 
     dedup_key = _compute_dedup_key(
         parsed,
@@ -415,7 +425,7 @@ def prepare_native_hook(
     if eff_raw_sid is not None:
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
     if harness_id == "claude-code" and eff_raw_sid is not None:
-        facts = _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
+        facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
 
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)
@@ -470,6 +480,7 @@ def prepare_native_hook(
         skip_code=None,
         build_record=_build,
         answer=answer,
+        is_gap=parsed.get("record_kind") == "capture_gap",
     )
 
 

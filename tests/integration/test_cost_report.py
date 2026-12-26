@@ -95,7 +95,7 @@ def test_every_kind_of_token_is_added_by_repository_model_and_thread(trusted_tmp
         text = _text(report)
         assert "ws, codex, gpt-6.3-astra" in text and f"new input {4 * NEW:,}, cache read 45,568" in text
         assert "output 168 (28 of it reasoning)" in text and "subagent: 1 request" in text
-        assert "Claude Code: no data yet" in text and "Money: unknown" in text
+        assert "Claude Code: no model request was captured" in text and "Money: unknown" in text
 
 
 def test_the_sessions_that_used_most_come_first_and_the_rest_is_counted(

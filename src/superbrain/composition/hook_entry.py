@@ -146,6 +146,8 @@ def run_hook(
                 producer_stream=producer_stream,
                 sequence=sequence,
                 raw_session_id=raw_session_id,
+                monotonic_ns=monotonic_ns,
+                deadline_ns=work_deadline_ns,
             )
             effective_raw_sid = prep.raw_session_id
             if prep.answer is not None and answer is not None:
@@ -170,7 +172,7 @@ def run_hook(
             from superbrain.domain.capture.privacy_gate import CapturePrivacyGate
 
             gate = CapturePrivacyGate(PrivacyFilter(monotonic_ns=monotonic_ns), monotonic_ns=monotonic_ns)
-            if parsed.get("record_kind") == "capture_gap":
+            if prep.is_gap:
                 gap_rec = prep.build_record(
                     prep.explicit_sequence if prep.explicit_sequence is not None else 1,
                     prep.explicit_event_id or f"gap-{new_id()}",
