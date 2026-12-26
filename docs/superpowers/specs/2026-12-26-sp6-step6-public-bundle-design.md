@@ -100,7 +100,7 @@ tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ
 | Thu hồi, cách ly | Skill nằm trong **tập skill bị chặn** ở B5, hoặc closure hay file nào của bản này bị cách ly |
 | Nguồn gốc | Hàm nguồn gốc ở B4a trả "không rõ" hoặc "bị hạn chế" |
 | Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
-| Nội dung | Bộ lọc bí mật, và P1 đến P5, trên mọi file và mọi trường của manifest, kể cả `recipient`, với tên repo, checkout và định danh của mọi dự án đang nối |
+| Nội dung | Có dấu hiệu ở một trong hai phép kiểm nêu ngay dưới bảng, trong bất kỳ file nào hay trường nào của manifest, kể cả `recipient` |
 | Script | Skill có script hay file nhị phân: bị chặn ở bản đầu |
 
 Skill nhập không được miễn. Phép kiểm chia hai loại:
