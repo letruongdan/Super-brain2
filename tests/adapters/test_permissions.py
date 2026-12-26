@@ -1,6 +1,7 @@
 import os
 import stat
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -164,17 +165,28 @@ def test_whether_a_folder_takes_new_files(tmp_path: Path, guard: PermissionGuard
 
 @windows_only
 def test_the_rights_to_add_a_file_and_a_folder_are_told_apart(tmp_path: Path, guard: PermissionGuard) -> None:
+    """The answer is compared with what Windows then does: an elevated account can pass a DACL that refuses it."""
     folder = tmp_path / "read-only"
     folder.mkdir()
     assert isinstance(guard, PermissionProbe)
-    read, add_file, add_folder = 0x1200A9, 0x2, 0x4
-    for mask, file_ok, folder_ok in (
-        (read, False, False), (read | add_file, True, False), (read | add_folder, False, True), (0x1301BF, True, True)
-    ):
+
+    def _done(action: Callable[[], object]) -> bool:
+        try:
+            action()
+        except PermissionError:
+            return False
+        return True
+
+    read = 0x1200A9
+    for mask in (read, read | 0x2, read | 0x4, 0x1301BF):  # read, plus "add file", plus "add folder", Modify
         set_only(folder, mask)
-        assert guard.can_add_to(folder, a_folder=False) is file_ok
-        assert guard.can_add_to(folder, a_folder=True) is folder_ok
-    set_only(folder, 0x1301BF)  # "Modify", so that the folder can be removed
+        file = tmp_path / f"{mask:x}"
+        file.write_bytes(b"x")
+        may_add_file, may_add_folder = (guard.can_add_to(folder, a_folder=kind) for kind in (False, True))
+        assert may_add_file is _done(lambda file=file: os.rename(file, folder / file.name))  # type: ignore[misc]
+        assert may_add_folder is _done((folder / f"{mask:x}-folder").mkdir)
+        assert may_add_file or not mask & 0x2
+        assert may_add_folder or not mask & 0x4
 
 
 @windows_only
