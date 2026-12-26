@@ -3,7 +3,6 @@
 # ruff: noqa: E402 - the process-entry timestamp must precede the imports whose time it counts
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
@@ -14,6 +13,7 @@ _PROCESS_T0_NS = time.monotonic_ns()  # as close to process entry as Python allo
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from superbrain.adapters.os import os_adapters
@@ -290,12 +290,30 @@ def run_hook(
         return 0
 
 
-def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> int:
-    """CLI entry point for ``python -I -m superbrain.composition.hook_entry``.
+_PATH_OPTIONS = ("outbox", "log", "checkout", "profile")
+_TEXT_OPTIONS = ("harness", "producer_stream")
 
-    ``start_ns`` is the process entry time; the hard cap counts from it so the harness never waits longer.
+
+def _parse_args(argv: list[str]) -> SimpleNamespace:
+    """Read the ``--name value`` pairs bootstrap writes; anything else goes to argparse, which knows every form.
+
+    argparse loads ten more modules (terminal size, colours, archives), a sixth of what a hook spends on imports.
     """
-    start_ns = time.monotonic_ns() if start_ns is None else start_ns
+    known = {f"--{name.replace('_', '-')}": name for name in (*_PATH_OPTIONS, *_TEXT_OPTIONS)}
+    values: dict[str, str | None] = dict.fromkeys((*_PATH_OPTIONS, *_TEXT_OPTIONS))
+    names, given = argv[::2], argv[1::2]
+    if len(names) != len(given) or "--outbox" not in names or any(n not in known for n in names) or any(
+        v.startswith("-") for v in given
+    ):
+        return _parse_any_args(argv)
+    values.update((known[name], value) for name, value in zip(names, given, strict=True))
+    paths = {name: None if (v := values[name]) is None else Path(v) for name in _PATH_OPTIONS}
+    return SimpleNamespace(**paths, **{name: values[name] for name in _TEXT_OPTIONS}, sequence=None)
+
+
+def _parse_any_args(argv: list[str]) -> SimpleNamespace:
+    import argparse
+
     parser = argparse.ArgumentParser(description="Bounded Super-brain2 capture hook entry point")
     parser.add_argument("--outbox", required=True, type=Path, help="Local outbox spool directory")
     parser.add_argument("--log", default=None, type=Path, help="Optional static diagnostic log file")
@@ -304,7 +322,16 @@ def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> i
     parser.add_argument("--profile", default=None, type=Path, help="Pinned harness ClientProfile JSON path")
     parser.add_argument("--producer-stream", default=None, help="Optional default producer_stream")
     parser.add_argument("--sequence", default=None, type=int, help="Optional sequence number when omitted")
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    return parser.parse_args(argv, SimpleNamespace())
+
+
+def main(argv: Sequence[str] | None = None, *, start_ns: int | None = None) -> int:
+    """CLI entry point for ``python -I -m superbrain.composition.hook_entry``.
+
+    ``start_ns`` is the process entry time; the hard cap counts from it so the harness never waits longer.
+    """
+    start_ns = time.monotonic_ns() if start_ns is None else start_ns
+    args = _parse_args(list(sys.argv[1:] if argv is None else argv))
     done = threading.Event()
 
     def _body() -> None:

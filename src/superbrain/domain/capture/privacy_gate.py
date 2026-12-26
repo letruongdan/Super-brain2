@@ -6,8 +6,8 @@ import dataclasses
 import time
 from collections.abc import Callable, Mapping
 
+from superbrain.core._filter_policy import FilterPolicy
 from superbrain.core._json_parse import _validate_wire_structure
-from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.capture import (
     CaptureEventRecord,

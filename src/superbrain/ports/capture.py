@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from superbrain.core._filter_policy import FilterPolicy, SafePayload
 from superbrain.core._json_parse import MAX_WIRE_BODY_BYTES
 from superbrain.core._kernel_base import (
     is_strict_int,
@@ -18,7 +19,6 @@ from superbrain.core._kernel_base import (
     require_positive_int,
     require_sha256_digest,
 )
-from superbrain.core._kernel_workspace import FilterPolicy, SafePayload
 from superbrain.core.canonical import canonical_json, validate_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue

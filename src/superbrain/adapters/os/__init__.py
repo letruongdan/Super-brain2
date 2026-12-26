@@ -2,7 +2,6 @@
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from superbrain.adapters.os.clock import SystemClock, SystemMonotonicClock
@@ -44,6 +43,8 @@ def _default_windows_scratch_base() -> Path | None:
 
 
 def _system_temp_dir() -> Path:
+    import tempfile  # only when asked: it costs a capture hook several milliseconds
+
     return Path(tempfile.gettempdir())
 
 

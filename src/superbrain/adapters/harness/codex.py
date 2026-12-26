@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from superbrain.adapters.harness._checkout_config import compute_checkout_config_digest
 from superbrain.adapters.harness._common import (
     AdaptedCaptureEvent,
     HarnessCaptureContext,
@@ -95,6 +94,8 @@ class CodexCaptureAdapter:
         self._os = os_
 
     def inspect_checkout_config(self, checkout_root: Path) -> HarnessConfigInspection:
+        from superbrain.adapters.harness._checkout_config import compute_checkout_config_digest
+
         cfg_dig, files, hooks_ok, ask_covered = compute_checkout_config_digest(
             harness_id=self.HARNESS_ID,
             checkout_root=checkout_root,

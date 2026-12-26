@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from superbrain.core._kernel_base import require_opaque_id, require_sha256_digest
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -19,12 +20,11 @@ from superbrain.ports.capture import (
     CaptureEventRecord,
     ProducerCaptureGap,
 )
-from superbrain.ports.continuity import (
-    ModelExchangeProof,
-    RecipientProfile,
-    SessionSegmentRecord,
-)
 from superbrain.ports.os import OsAdapters
+from superbrain.ports.recipient import RecipientProfile
+
+if TYPE_CHECKING:
+    from superbrain.ports.continuity import ModelExchangeProof, SessionSegmentRecord
 
 _REPARSE_POINT = 0x400
 _MAX_TEXT_FILE_BYTES = 1_048_576
@@ -392,6 +392,8 @@ def adapt_harness_event(
         and isinstance(mc.get("id"), str)
         and mc["id"].strip()
     ):
+        from superbrain.ports.continuity import ModelExchangeProof
+
         if context.active_segment is not None and not seg_changed:
             seg_id = context.active_segment.segment_id
         else:
@@ -500,6 +502,8 @@ def read_scoped_transcript_file(
         events.append(adapted)
         seq += 1
         if adapted.segment_changed and isinstance(adapted.record, CaptureEventRecord):
+            from superbrain.ports.continuity import SessionSegmentRecord
+
             next_seg = SessionSegmentRecord(
                 segment_id=f"seg-{digest_bytes(canonical_json(list(adapted.recipient_profile.segment_key())))[7:19]}",
                 session_ref=cur_ctx.session_ref,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shlex
 import stat
@@ -13,6 +12,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from superbrain.adapters.harness_config.authority_rules import (
+    AUTHORITY_ASK_COMMANDS,
+    CODEX_LAYER2_RULES_FILENAME,
+    codex_layer2_rules_text,
+)
 from superbrain.core._kernel_approval import RiskResource
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -143,32 +147,7 @@ def evaluate_takeover_edit_gate(
         action="proceed_edit",
     )
 
-AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
-    "brain init",
-    "brain review approve",
-    "brain review reject",
-    "brain apply",
-    "brain rollback",
-    "brain lesson confirm",
-    "brain signer",
-    "brain policy",
-    "brain credential",
-    "brain restore",
-    "brain workspace link",
-)
-
-CODEX_LAYER2_RULES_FILENAME = "super-brain-layer2.rules"
 _CODEX_LAYER2_SLICE_ID = "super-brain-layer2"
-
-
-def codex_layer2_rules_text() -> str:
-    """Render checkout-local authority prompts for both CLI command spellings."""
-    lines = ["# Managed by Super-brain. Use an approved bootstrap proposal to update."]
-    for command in AUTHORITY_ASK_COMMANDS:
-        pattern = json.dumps([["brain", "brain.exe"], *command.split()[1:]])
-        lines.append(f'prefix_rule(pattern = {pattern}, decision="prompt")')
-    return "\n".join(lines) + "\n"
-
 
 _HIGH_RISK_RESOURCES: tuple[RiskResource, ...] = (
     RiskResource("c2", executable=True, command_reference=True),

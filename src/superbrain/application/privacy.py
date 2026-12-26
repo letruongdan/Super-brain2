@@ -21,7 +21,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from superbrain.application import _privacy_entropy
 from superbrain.application._privacy_commands import is_secret_option, redact_argument, redact_named_secrets
@@ -62,15 +62,14 @@ from superbrain.application._privacy_scan import (
     _shipped_rules_active,
     _TextScans,
 )
+from superbrain.core._filter_policy import FilterPolicy, SafePayload
 from superbrain.core._kernel_base import OPAQUE_ID_RE
-from superbrain.core._kernel_workspace import (
-    FilterPolicy,
-    RepoFlags,
-    SafePayload,
-)
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
+
+if TYPE_CHECKING:
+    from superbrain.core._kernel_workspace import RepoFlags
 
 _CountKeyT = TypeVar("_CountKeyT", str, int)
 
@@ -424,6 +423,8 @@ def project_manual_submission(value: JsonValue, policy: FilterPolicy) -> JsonVal
 
 def filter_policy_for(flags: RepoFlags, base: FilterPolicy | None = None) -> FilterPolicy:
     """The filter policy for a repo's current flags (``manual_submission`` follows the repo flag)."""
+    from superbrain.core._kernel_workspace import RepoFlags  # a capture hook never needs it
+
     if not isinstance(flags, RepoFlags):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     return dataclasses.replace(base if base is not None else FilterPolicy(), manual_submission=flags.manual_submission)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
@@ -36,6 +35,8 @@ def _sweep_stage(entry: os.DirEntry[str]) -> None:
         dl = _io.active_deadline_check()
         if dl is not None:
             dl()
+        import shutil  # only here: it costs a capture hook several milliseconds
+
         shutil.rmtree(entry.path, ignore_errors=True)
     else:
         _io.unlink_before_deadline(Path(entry.path))
