@@ -15,7 +15,7 @@ from superbrain.ports._handoff_types import (
     HandoffAgentState,
     HandoffFence,
 )
-from superbrain.ports.continuity import SessionState, decide_session_liveness
+from superbrain.ports.continuity import SessionState
 from superbrain.ports.handoff import (
     HandoffHeaderState,
 )
@@ -29,7 +29,7 @@ from superbrain.storage._handoff_rows import _row_to_header as _row_to_header
 from superbrain.storage._handoff_rows import _row_to_rev_header as _row_to_rev_header
 from superbrain.storage._handoff_rows import _txn_of as _txn_of
 from superbrain.storage._handoff_rows import _unique_codes as _unique_codes
-from superbrain.storage._sessions_sql import parse_iso_utc
+from superbrain.storage._handoff_rows import holder_session_state
 from superbrain.storage.ledger import utc_timestamp
 
 
@@ -125,13 +125,10 @@ def read_task_header_scoped(
     return hdr
 
 
-def _is_session_active(self: _m.HandoffStore, db: sqlite3.Connection, session_ref: str, *, now: datetime) -> bool:
+def _is_session_active(
+    self: _m.HandoffStore, db: sqlite3.Connection, session_ref: str, *, written_at: str | None, now: datetime
+) -> bool:
     row = db.execute("SELECT state, last_event_at FROM sessions WHERE session_ref = ?", (session_ref,)).fetchone()
     if row is None:
         return False
-    dec = decide_session_liveness(
-        recorded_state=SessionState(str(row[0])),
-        last_event_at=parse_iso_utc(str(row[1])),
-        now=now,
-    )
-    return dec.state is SessionState.ACTIVE
+    return holder_session_state(str(row[0]), str(row[1]), written_at, now=now) is SessionState.ACTIVE

@@ -101,3 +101,11 @@ Lời "đã thấy mọi file" trong thiết kế nói quá: manifest và `LICEN
 | 9. Bên ngoài | holds |
 | 10. Bằng chứng | fixed here: test cũ của G2 dùng manifest chưa ký nên không thấy lỗi; đã thêm ca có ký. 18 lần phá mã, hai lần sống nay đã có test |
 | 11. Tài liệu | fixed here: thiết kế B4, F192, câu sai ở lần 1 |
+
+## Review mã lần 3 (Codex, 8d54f458), mốc dừng
+
+`public bundle`: vòng 5 (tổng vùng: 5). Năm điểm nhỏ, chủ dự án chấp nhận ngày 2026-12-27, ghi ở F192 (8). Cùng lúc chủ dự án cho sửa đúng một lỗi khác tìm thấy khi kiểm:
+
+- **Bất biến:** đường dẫn máy là đường dẫn máy; một địa chỉ web không phải là đường dẫn máy.
+- **Đã rà:** `https://` và `http://` bị đọc thành ổ đĩa `s:/`, `p:/`; mã như `Total:\n`; đường `/home/...` bên trong địa chỉ web. `file://` vẫn bị bắt ở mọi dạng; ổ đĩa, `/home`, `\\server` ngoài địa chỉ web vẫn bị bắt. Mẫu này dùng chung cho lúc nhập, lúc chia sẻ và lúc soạn từ phiên: cả ba bớt cảnh báo nhầm. Nơi nhận vẫn bỏ nhãn P1 của cả địa chỉ và xét riêng phần sau `https://`, nên chặt hơn: `/home/x` trong nơi nhận vẫn bị từ chối.
+- **Bảng 11 góc nhìn:** 4 fixed here (mọi nơi dùng chung một mẫu). 7 holds (địa chỉ web kết thúc ở dấu cách, ngoặc, phẩy, gạch chéo ngược, nên không nuốt đường dẫn đứng sau). 8 holds (tên nội bộ và bí mật được tìm trên nguyên văn, không bỏ địa chỉ). 10 fixed here (ca nhận và ca từ chối). 11 fixed here (F192). 1, 2, 3, 5, 6, 9 not applicable: chỉ đổi một mẫu nhận dạng.

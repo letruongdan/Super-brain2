@@ -978,15 +978,8 @@
     "ResumedHandoff": {
       "type": "object",
       "additionalProperties": false,
-      "minProperties": 1,
-      "maxProperties": 1,
+      "required": ["read_call"],
       "properties": {
-        "resources": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 1024,
-          "items": {"$ref": "#/$defs/ArtifactResource"}
-        },
         "read_call": {"$ref": "#/$defs/HandoffReadCall"}
       }
     },
@@ -1526,7 +1519,7 @@
       "properties": {
         "next_step": {
           "type": "string",
-          "const": "No lessons or skills were looked up. To go on with a handoff listed here, send its continue_call to prepare_task: you get its content, and what you record then belongs to that work. For any other work, read-only work too, call prepare_task with description and idempotency_key in place of mode."
+          "const": "No lessons or skills were looked up. To go on with a handoff listed here, send its continue_call to prepare_task: you get the call that reads it, and what you record then belongs to that work. For any other work, read-only work too, call prepare_task with description and idempotency_key in place of mode."
         },
         "workspace_id": {"$ref": "#/$defs/OpaqueId"},
         "checkout_id": {"$ref": "#/$defs/OpaqueId"},
@@ -1565,7 +1558,8 @@
           "type": "string",
           "enum": [
             "This reply started new work. If you were asked to go on with work listed in open_handoffs, send its continue_call to prepare_task now, and use the task_id and delivery_id of that reply only. Otherwise leave open_handoffs alone.",
-            "You are going on with unfinished work. Read its handoff (send read_call to get_artifact if that is given), compare it with the code, and tell the user the goal, the next step and the decisions you keep. Then, before you edit a file, send submit_episode with a handoff and every field of continue_with. Edit only after the answer handoff_status=stored and writer_status=holder. End with record_outcome and the delivery_id of this reply."
+            "This work has a handoff. Send handoff.read_call to get_artifact, compare the text with the code, and tell the user the goal, the next step and the decisions you keep. Then, before you edit a file, send submit_episode with a handoff and every field of continue_with from that reply; handoff.task_state is open, done or abandoned. Edit only after the answer handoff_status=stored and writer_status=holder. End with record_outcome and the delivery_id of this reply.",
+            "There was no task with this task_id, so this reply started a new one without any earlier decisions. If you were asked to go on with unfinished work, do not edit: call prepare_task with \"mode\":\"discover\", and tell the user if that work is not listed."
           ]
         },
         "continue_with": {"$ref": "#/$defs/ContinueWith"},
@@ -1874,6 +1868,7 @@
       "required": ["artifact_id", "revision", "level", "status", "resources"],
       "properties": {
         "continue_with": {"$ref": "#/$defs/ContinueWith"},
+        "next_step": {"type": "string", "const": "This is a summary or an older text of the handoff, so it comes without the fields for writing. Before you edit, call prepare_task with this task_id: its read_call gets the latest text and those fields."},
         "ask_user_first": {"$ref": "#/$defs/AskUserFirst"},
         "artifact_id": {"$ref": "#/$defs/OpaqueId"},
         "revision_epoch": {"$ref": "#/$defs/NonNegativeInt"},

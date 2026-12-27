@@ -1,6 +1,6 @@
 # SP6 bước 6 phần A: `brain recover` (F108)
 
-Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 4 (tổng vùng: 4). Hai vòng đầu review thiết kế, hai vòng sau review mã. Nếu vòng 5 còn lỗi thì dừng và hỏi chủ dự án.
+Vòng theo quy tắc dừng: `disaster recovery / đường cùng bất biến`: vòng 5 (tổng vùng: 5), đã dừng. Hai vòng đầu review thiết kế, hai vòng sau review mã. Nếu vòng 5 còn lỗi thì dừng và hỏi chủ dự án.
 
 ## F108: khóa sau khôi phục thảm họa không có lối ra, và lối ra trong mã bỏ sót bài học
 
@@ -97,3 +97,7 @@ Người review là Codex, chỉ đọc mã. Kết luận REJECTED với 9 đi�
 **Rà các chỗ cùng bất biến.** Khóa chữ còn được tính ở `finish_revocations` và lúc ghi bài: `finish_revocations` chép đúng khóa mà kho policy đã ghi, nên hai kho luôn nói cùng một khóa. Cờ `erased` chỉ có ở phần này. Phần đọc báo cáo doctor cũ đã coi file rỗng và kho mới hơn là lỗi riêng của nó.
 
 **Bảng 11 góc nhìn cho phần vừa sửa.** 1 holds (vẫn một giao dịch). 2 fixed here (điểm 1). 3 fixed here (dòng cũ thiếu khóa, kho mới hơn mã). 4 fixed here (điểm 7). 5 holds (không thêm luồng hay khóa). 6 fixed here (điểm 2, 3). 7 fixed here (điểm 5). 8 holds (chỉ in cho chủ). 9 holds, trừ F196. 10 fixed here (điểm 8, thử phá mã). 11 fixed here (điểm 4, 7, 9).
+
+## Vòng 5: review mã 8ba95ba8, mốc dừng
+
+Codex nêu 3 điểm: khóa chữ của bài rất cũ, dòng khóa bị sửa tay khi chẩn đoán offline, và một câu chữ. Theo quy tắc dừng, không sửa thêm. Chủ dự án chọn "Chấp nhận, ghi vào việc hoãn" ngày 2026-12-27: F197.

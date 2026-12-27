@@ -8,10 +8,13 @@ from superbrain.application._handoff_continue import (
     HANDOFF_NOT_STORED,
     LOST_HANDOFF,
     NEW_WORK_BESIDE_OPEN,
+    NO_SUCH_TASK,
+    NO_SUCH_TASK_CODE,
+    NOT_THE_LATEST_TEXT,
     l1_resources,
     next_write,
     open_handoff_items,
-    resumed_handoff,
+    read_call,
     write_guidance,
 )
 from superbrain.application._lessons_delivery import render_offered
@@ -122,6 +125,10 @@ def _render_artifact(
                 revision_history=rev_hist,
                 conversation_excerpts=bundle.conversation_sources,
             )
+    # whoever writes over the latest words has been given them; a newer revision may only add what hooks saw
+    after: dict[str, JsonValue] = {"next_step": NOT_THE_LATEST_TEXT}
+    if rec.level != "L0" and bundle.header.agent_ref == bundle.live.agent_ref:
+        after = write_guidance(self._handoffs, bundle.live, now=self._clock.now())
     return {
         "artifact_id": rec.artifact_id,
         "revision_epoch": rec.revision_epoch,
@@ -130,7 +137,7 @@ def _render_artifact(
         "status": "ok",
         "resources": list(resources),
         "handoff_live": bundle.live.handoff_live.to_dict(),
-        **write_guidance(self._handoffs, bundle.live, now=self._clock.now()),
+        **after,
     }
 
 
@@ -215,8 +222,10 @@ def _render_delivery(
             or utf8_byte_v1_tokens(cont_bytes + skill_bytes) > effective_budget
         ):
             continuity_items = []
+            if _m._CONTINUITY_TRUNCATED_CODE not in degraded_codes:
+                degraded_codes.append(_m._CONTINUITY_TRUNCATED_CODE)
     chain = _work_chain(
-        self, rec, hdr, principal, entries if continuity_items else (), effective_budget,
+        self, rec, hdr, principal, effective_budget,
         spent_bytes=sum(len(canonical_json(item)) for item in (*skill_items, *lesson_items)),
         degraded_codes=degraded_codes,
     )
@@ -260,23 +269,22 @@ def _work_chain(
     rec: DeliveryOutcomeRecord,
     hdr: HandoffHeaderState,
     principal: Principal,
-    resumed: tuple[DiscoverEntry, ...],
     budget_tokens: int,
     *,
     spent_bytes: int,
     degraded_codes: list[JsonValue],
 ) -> dict[str, JsonValue]:
-    """What the caller does next: go on with the handoff it named, or choose one of those it did not name."""
+    """What the caller does next: read the handoff of this task, or choose one of those it did not name."""
     now = self._clock.now()
+    if hdr.handoff_live.revision is not None and self._handoffs.render_delivery_handoff_l0(
+        task_id=rec.task_id, owner_id=rec.owner_id, repo_id=rec.repo_id, checkout_id=rec.checkout_id,
+        revision_epoch=hdr.revision_epoch, revision=hdr.revision, served_digest=None, now=now,
+        render_l0=render_handoff_l0,
+    ).status == "ok":
+        return {"handoff": {"read_call": read_call(hdr)}, "next_step": AFTER_RESUME}
     chain: dict[str, JsonValue] = write_guidance(self._handoffs, hdr, now=now)
-    if resumed:
-        content, _ = resumed_handoff(
-            self._handoffs, self._policy, principal, Scope(rec.repo_id, rec.checkout_id),
-            entry=resumed[0], budget_tokens=budget_tokens, now=now,
-        )
-        if content is not None:
-            chain["handoff"] = content
-            chain["next_step"] = AFTER_RESUME
+    if NO_SUCH_TASK_CODE in rec.degraded_codes:
+        chain["next_step"] = NO_SUCH_TASK
     elif _m._OPEN_HANDOFFS_PRESENT_CODE in rec.degraded_codes:
         found = self._handoffs.list_discover(
             principal_id=principal.principal_id, owner_id=rec.owner_id, repo_id=rec.repo_id,

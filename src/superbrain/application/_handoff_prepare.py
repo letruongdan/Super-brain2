@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from superbrain.application import handoff_service as _m
-from superbrain.application._handoff_continue import resumed_handoff
+from superbrain.application._handoff_continue import NO_SUCH_TASK_CODE
 from superbrain.application._lessons_delivery import offer_lessons, prepare_get_lesson
 from superbrain.application.dispatch import PreparedEffect, submit_episode_scope
 from superbrain.application.lessons import prepare_episode_lessons
@@ -364,6 +364,8 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
     else:
         snapshot_status = "unavailable"
         base_codes = [_m._SNAPSHOT_UNAVAILABLE_CODE, *_m._UNAVAILABLE_SECTION_CODES]
+    if create_task and raw_tid is not None:
+        base_codes.append(NO_SUCH_TASK_CODE)
     raw_budget = args.get("context_budget_tokens", _m._DEFAULT_BUDGET_TOKENS)
     budget_tokens = raw_budget if type(raw_budget) is int and raw_budget >= 1 else _m._DEFAULT_BUDGET_TOKENS
     continuity_tokens = 0
@@ -406,13 +408,10 @@ def _prepare_work_task(self: _m.HandoffKernelDomain, call: Call, ctx: CallContex
         measured_cont = utf8_byte_v1_tokens(len(canonical_json(cont_item)))
         if measured_cont > budget_tokens:
             omit_continuity = True
+            base_codes.append(_m._CONTINUITY_TRUNCATED_CODE)
             continuity_tokens = 0
         else:
-            _, resumed_tokens = resumed_handoff(
-                self._handoffs, self._policy, ctx.principal, Scope(binding.repo_id, binding.checkout_id),
-                entry=cont_entry, budget_tokens=budget_tokens, now=now,
-            )
-            continuity_tokens = measured_cont + resumed_tokens
+            continuity_tokens = measured_cont
     skill_budget_tokens = max(0, budget_tokens - continuity_tokens)
     skill_nom = None
     if self._skills is not None:

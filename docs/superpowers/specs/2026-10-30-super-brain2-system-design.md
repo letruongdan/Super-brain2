@@ -639,16 +639,18 @@ Job kiểm tra cờ hiện hành khi bắt đầu và khi commit. Dữ liệu c�
 
 | Trạng thái | Nghĩa |
 |---|---|
-| `active` | Có event trong 5 phút gần đây |
+| `active` | Có event trong 5 phút gần đây. Với phiên đang giữ sổ, lần ghi sổ cũng tính như một event; phiên đã `ended` thì không |
 | `in_progress_unknown` | Im lặng, không rõ đã dừng hay chưa |
 | `ended` | Harness báo phiên đã kết thúc. Event đến sau mốc này được gộp vào phần quan sát nhưng không đổi trạng thái; chỉ sự kiện `session_resumed` của adapter mới đổi |
 
-**Đường đọc.** Từ 2026-12-26 mỗi câu trả lời mang sẵn lời gọi kế tiếp, và đường đi thường chỉ có ba lời gọi: tìm sổ, `prepare_task` theo `continue_call`, rồi `submit_episode` với `continue_with`. `get_artifact` và `resume_ref` vẫn dùng được khi cần đọc trước hoặc cần bằng chứng đọc.
+**Đường đọc.** Từ 2026-12-26 mỗi câu trả lời mang sẵn lời gọi kế tiếp, và đường đi có bốn lời gọi: tìm sổ, `prepare_task` theo `continue_call`, `get_artifact` theo `read_call`, rồi `submit_episode` với `continue_with`. `resume_ref` vẫn dùng được khi cần bằng chứng đọc.
 1. **Tìm sổ.** Đầu phiên agent gọi `prepare_task` với `mode=discover`. Lần gọi này chỉ đọc, không có `idempotency_key`, không tạo task, Delivery hay Job, không gọi Jev, không có holdout, không thuộc mẫu số đo lường. Kết quả là L0 của tối đa 3 sổ còn mở trên checkout, mới nhất trước. Mỗi item mang `continue_call` (tham số `prepare_task` để làm tiếp, có `task_id` của sổ) và ref bất biến đủ `id`, `task_id` (việc của sổ, phải gửi khi đọc sổ bằng `get_artifact`), `revision_epoch`, `revision`, với `revision_epoch` đã commit, có thể khác `restore_epoch` hiện hành sau restore.
    - Sổ còn mở là sổ có `task_state=open` và có cập nhật trong 14 ngày.
    - Truyền `task_id` thì nhận đúng bản mới nhất của sổ đó dù nằm ngoài top 3 hoặc đã đóng, sau khi kiểm tra binding. Đây cũng là đường lấy bản mới nhất sau `revision_conflict`.
 2. **Đọc.** Agent chọn sổ và gọi `get_artifact` L1 với `task_id` bằng `id` của item. ServedReceipt gắn với principal và task đó.
-   - `prepare_task` với `task_id` của sổ trả luôn nội dung L1 trong `handoff.resources`, nếu nó chiếm không quá một nửa ngân sách. Dài hơn thì trả `handoff.read_call`, là tham số `get_artifact` để đọc. Phần này cần quyền `get_artifact`, và Delivery ghi đúng revision đã đưa ra.
+   - `prepare_task` cho một việc đã có sổ luôn trả `handoff.read_call`, là tham số `get_artifact` để đọc **bản mới nhất**, kể cả khi lời gọi được gửi lại hay ngân sách không đủ cho tóm tắt (khi đó có `continuity_truncated`). Câu trả lời này không mang `continue_with`.
+   - `continue_with` chỉ đi cùng lời của sổ: `get_artifact` L1 hoặc L2 mà phần agent viết đúng là phần đang hiệu lực. Bản cũ hoặc L0 thì có `next_step` chỉ đường tới bản mới nhất. Bản mới hơn chỉ thêm phần quan sát thì vẫn được `continue_with`. Sổ đã bị ẩn nội dung thì `prepare_task` trả `continue_with`, vì không còn gì để đọc.
+   - `task_id` không có trong kho (ví dụ sau restore): một việc mới được tạo, với mã `task_id_not_found` và câu bảo agent không sửa gì nếu nó đang làm tiếp việc dở.
 3. **Resume có bằng chứng (tùy chọn).** Agent gọi `prepare_task` với `mode=work`, `task_id` và `resume_ref` gồm `artifact_id`, `revision`, `handoff_revision`, `fence` **đã commit** của revision đã đọc (`restore_epoch` trong đó chính là `revision_epoch`, không phải fence sống) và `served_receipt_id` nếu có. Delivery mới gắn với task cũ, dùng lại scope đã ghim, sau khi kiểm tra lại quyền và policy hiện hành. Snapshot thiếu xử lý theo S1 như mọi Delivery.
    - Server so `handoff_revision` và `fence` trong `resume_ref` với header bất biến của chính `revision` đó, kể cả khi không có receipt. Không khớp thì trả `revision_conflict`.
    - `served_receipt_id` phải là lần phục vụ **L1** của đúng principal, task, artifact và revision, và có tập digest của các resource bắt buộc, kể cả mục đã `redacted`. Sai thì trả `not_found`; receipt còn `pending` thì trả `in_progress`.

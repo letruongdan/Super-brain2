@@ -200,6 +200,10 @@ def test_the_bundle_holds_the_exact_bytes_and_nothing_internal(trusted_tmp: Path
     ({"changes": "for\nPR #12"}, "P4_INTERNAL_REF_OR_INCIDENT:ORIGIN.json"),
     ({"changes": "for\nyou\tand C:\\new"}, "P1_ABSOLUTE_PATH:ORIGIN.json"),
     ({"changes": "shorter\nand clearer"}, None),
+    ({"text": "# T\n\nhttps://docs.example.org/home/guide, http://a.example/x and `print(\"Total:\\n\")`.\n"}, None),
+    ({"text": "# Tidy\n\nSee https://docs.example.org/guide or /home/someone/x.\n"}, "P1_ABSOLUTE_PATH:SKILL.md"),
+    ({"text": "# Tidy\n\nSee file://server/share/x.\n"}, "P1_ABSOLUTE_PATH:SKILL.md"),
+    ({"text": "# Tidy\n\nSee (https://a.example/x)C:/work/x.\n"}, "P1_ABSOLUTE_PATH:SKILL.md"),
     ({"summary": "Use when work in repo-transport-a ends"}, "names_something_private:summary"),
     ({"license_text": MIT + "\nsee /home/someone/notes"}, None),  # the words of the author stay as they are
     ({"license_text": MIT + "\nfor repo-transport-a"}, "names_something_private:LICENSE.txt"),

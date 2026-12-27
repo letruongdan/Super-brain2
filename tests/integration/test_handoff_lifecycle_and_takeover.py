@@ -2775,7 +2775,9 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             scope=scope,
         )
         assert work_explicit_new_tid["continuity"] == []
-        assert work_explicit_new_tid["degraded_codes"] == ["snapshot_unavailable", *work_unavailable_codes]
+        assert work_explicit_new_tid["degraded_codes"] == [
+            "snapshot_unavailable", *work_unavailable_codes, "task_id_not_found",
+        ]
 
         with rt.store.transaction() as txn:
             rows = {
@@ -2795,6 +2797,7 @@ def test_prepare_task_degraded_codes_discover_work_resume_and_replay(trusted_tmp
             assert rows[str(work_explicit_new_tid["delivery_id"])][1] == [
                 "snapshot_unavailable",
                 *work_unavailable_codes,
+                "task_id_not_found",
             ]
 
         # 3. Observed-only update on task_1: rev 1 resume gets observed_newer and survives close on replay.

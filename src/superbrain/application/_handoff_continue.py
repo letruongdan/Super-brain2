@@ -8,18 +8,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from superbrain.core.canonical import canonical_json
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Principal, Scope
 from superbrain.core.wire import SCHEMA_VERSION
-from superbrain.domain.continuity.budget import utf8_byte_v1_tokens
 from superbrain.domain.continuity.rendering import render_handoff_l1
 from superbrain.ports.handoff import DiscoverEntry, HandoffContentBundle, HandoffHeaderState, HandoffStorePort
-from superbrain.ports.kernel import KernelPolicyPort
 
 AFTER_DISCOVER = (
     "No lessons or skills were looked up. To go on with a handoff listed here, send its continue_call to "
-    "prepare_task: you get its content, and what you record then belongs to that work. For any other work, "
+    "prepare_task: you get the call that reads it, and what you record then belongs to that work. For any other work, "
     "read-only work too, call prepare_task with description and idempotency_key in place of mode."
 )
 NEW_WORK_BESIDE_OPEN = (
@@ -28,11 +24,22 @@ NEW_WORK_BESIDE_OPEN = (
     "Otherwise leave open_handoffs alone."
 )
 AFTER_RESUME = (
-    "You are going on with unfinished work. Read its handoff (send read_call to get_artifact if that is given), "
-    "compare it with the code, and tell the user the goal, the next step and the decisions you keep. Then, before "
-    "you edit a file, send submit_episode with a handoff and every field of continue_with. Edit only after the "
-    "answer handoff_status=stored and writer_status=holder. End with record_outcome and the delivery_id of this reply."
+    "This work has a handoff. Send handoff.read_call to get_artifact, compare the text with the code, and tell the "
+    "user the goal, the next step and the decisions you keep. Then, before you edit a file, send submit_episode with "
+    "a handoff and every field of continue_with from that reply; handoff.task_state is open, done or abandoned. Edit "
+    "only after the answer handoff_status=stored and writer_status=holder. End with record_outcome and the "
+    "delivery_id of this reply."
 )
+NOT_THE_LATEST_TEXT = (
+    "This is a summary or an older text of the handoff, so it comes without the fields for writing. Before you edit, "
+    "call prepare_task with this task_id: its read_call gets the latest text and those fields."
+)
+NO_SUCH_TASK = (
+    "There was no task with this task_id, so this reply started a new one without any earlier decisions. If you were "
+    "asked to go on with unfinished work, do not edit: call prepare_task with \"mode\":\"discover\", and tell the "
+    "user if that work is not listed."
+)
+NO_SUCH_TASK_CODE = "task_id_not_found"
 ASK_USER_FIRST = (
     "The session that holds this handoff was active in the last minutes. Unless that is you, ask the user before "
     "you go on. If they agree, put \"acknowledge_active\":true in continue_with.takeover."
@@ -45,7 +52,6 @@ HANDOFF_NOT_STORED = (
     "and ask the user how to go on. Otherwise go on as usual."
 )
 _NEW_KEY = "<new random text, 16 to 128 of A-Z a-z 0-9 _ ->"
-_RESUMED_SHARE = 2  # a resumed handoff may take one half of the budget; lessons and skills keep the other
 
 
 def open_handoff_items(entries: Sequence[DiscoverEntry]) -> list[dict[str, JsonValue]]:
@@ -127,40 +133,16 @@ def l1_resources(bundle: HandoffContentBundle) -> list[dict[str, JsonValue]]:
     return resources
 
 
-def resumed_handoff(
-    handoffs: HandoffStorePort,
-    policy: KernelPolicyPort,
-    principal: Principal,
-    scope: Scope,
-    *,
-    entry: DiscoverEntry,
-    budget_tokens: int,
-    now: datetime,
-) -> tuple[dict[str, JsonValue] | None, int]:
-    """The main text of the handoff being resumed and its tokens, or the call that reads it when it is too long.
-
-    ``None`` when this caller may not read it, or when its content is no longer there.
-    """
-    if entry.status != "ok" or not policy.allows(principal, scope, action="get_artifact"):
-        return None, 0
-    bundle = handoffs.read_handoff_content_bundle(
-        artifact_id=entry.artifact_id, revision_epoch=entry.revision_epoch, revision=entry.revision,
-        task_id=entry.task_id, principal_id=principal.principal_id, scope=scope, now=now,
-    )
-    content: dict[str, JsonValue] = {"resources": list(l1_resources(bundle))}
-    tokens = utf8_byte_v1_tokens(len(canonical_json(content)))
-    if tokens <= budget_tokens // _RESUMED_SHARE:
-        return content, tokens
+def read_call(live: HandoffHeaderState) -> dict[str, JsonValue]:
+    """The call that reads the latest text of a handoff. The fields for writing come with that text, not before."""
     return {
-        "read_call": {
-            "schema_version": SCHEMA_VERSION,
-            "workspace_id": scope.repo_id,
-            "task_id": entry.task_id,
-            "kind": "handoff",
-            "artifact_id": entry.artifact_id,
-            "revision_epoch": entry.revision_epoch,
-            "revision": entry.revision,
-            "level": "L1",
-            "idempotency_key": _NEW_KEY,
-        }
-    }, 0
+        "schema_version": SCHEMA_VERSION,
+        "workspace_id": live.repo_id,
+        "task_id": live.task_id,
+        "kind": "handoff",
+        "artifact_id": live.artifact_id,
+        "revision_epoch": live.revision_epoch,
+        "revision": live.revision,
+        "level": "L1",
+        "idempotency_key": _NEW_KEY,
+    }

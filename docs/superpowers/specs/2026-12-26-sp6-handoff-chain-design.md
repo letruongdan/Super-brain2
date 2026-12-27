@@ -19,14 +19,14 @@ Chỉ có **một** cách làm tiếp: gọi `prepare_task` với `task_id` củ
 |---|---|---|
 | Bắt đầu, có sổ mở | Một mã `open_handoffs_present` | Tối đa ba sổ, mỗi sổ có tóm tắt và lời gọi `prepare_task` điền sẵn để làm tiếp |
 | Xem sổ (`discover`) | Câu chỉ dẫn dẫn tới việc mới | Cùng danh sách và cùng lời gọi điền sẵn như trên |
-| Làm tiếp | Tóm tắt một dòng | Nội dung chính của sổ (mức L1), cùng khối `continue_with` |
+| Làm tiếp | Tóm tắt một dòng | Lời gọi điền sẵn để đọc sổ; nội dung sổ (mức L1) đi cùng khối `continue_with` |
 | Ghi kết quả | Agent tự ghép `base_revision`, `fence`, `takeover` | Chép nguyên khối `continue_with` vào `submit_episode` |
 | Dùng lại skill | `id` hoặc `artifact_id`, phải tự đổi thành `skill_id` | Mỗi skill có sẵn `skill_ref` đúng dạng phải gửi |
 
 - `continue_with` chỉ có `takeover` khi người giữ sổ là phiên khác. Nếu phiên đó còn hoạt động, khối nói phải hỏi người dùng trước và không điền sẵn sự đồng ý.
 - Sau khi khôi phục kho, `fence` trong khối luôn là bản hiện hành, nên agent không phải chọn.
 - Đoạn quy tắc về sổ trong `CLAUDE.md` và `AGENTS.md` được rút còn ba câu. Repo đã nối sẽ được báo cấu hình cũ, và chủ cập nhật bằng `brain bootstrap --outdated`.
-- Nội dung sổ nằm trong cùng ngân sách token. Quá ngân sách thì trả tóm tắt và nói rõ cách đọc phần còn lại.
+- Tóm tắt nằm trong ngân sách token; lời gọi để đọc sổ thì luôn có. Bản đầu (2026-12-26) trả thẳng nội dung sổ khi vừa nửa ngân sách. Tám phiên thật không lần nào nhận được nó, và review chỉ ra nó tách quyền ghi khỏi lời đã đọc, nên đã bỏ ngày 2026-12-27.
 
 ## 3. Không làm
 
