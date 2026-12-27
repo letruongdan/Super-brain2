@@ -1433,6 +1433,7 @@ def test_r8_f2_entry_stat_direct_junction_result_fails_closed_without_descending
         assert any("forbidden symlink/reparse point" in p for p in perm2), perm2
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r8_f2_entry_stat_direct_symlink_mode_fails_closed_without_physical(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

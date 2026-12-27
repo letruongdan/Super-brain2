@@ -29,6 +29,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from superbrain.adapters.os import os_adapters
 from superbrain.application.lineage import resolve_binding
 from superbrain.composition.kernel_projections import kernel_store_extensions
@@ -237,6 +239,7 @@ def _current_entries(entries: Iterable[LedgerEntry]) -> list[dict[str, object]]:
     ]
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_exact_007_v1_register_entry_with_subject_opens_with_current_mirror(trusted_tmp: Path, os_: OsAdapters) -> None:
     for rev in (WRITER_007, MIGRATOR_FF4):
         present = subprocess.run(

@@ -4086,6 +4086,7 @@ def test_wheel_probe_builder_avoids_toctou_when_owner_jsonl_grows_mid_build(
         shutil.rmtree(case_dir, ignore_errors=True)
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_t9_r01_verifier_single_read_and_run_observed_owner_config_digest(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,

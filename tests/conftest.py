@@ -51,3 +51,27 @@ def _cleanup_sp4_promotion_stores() -> Iterator[None]:
         cleanup = getattr(mod, "cleanup_runtime_promotion_stores", None)
         if callable(cleanup):
             cleanup()
+
+
+@pytest.fixture(autouse=True)
+def _known_umask() -> Iterator[None]:
+    """Start every test with umask 022, whatever ran before it in the same process.
+
+    Opening a store in this process sets umask 077 for good, so a test that needs it passed or failed by its place
+    in the shard. 022 is what a user's shell normally has.
+    """
+    if sys.platform == "win32":
+        yield
+        return
+    previous = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(previous)
+
+
+@pytest.fixture
+def private_umask(_known_umask: None) -> None:
+    """The umask of the daemon, for a test that builds by hand the files the daemon would have written."""
+    if sys.platform != "win32":
+        os.umask(0o077)
