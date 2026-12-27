@@ -3,9 +3,9 @@
 CI run 52087642899 (PR 52), attempt 2: `test_r9_p1_v3_boundary_upgrade...` failed on Ubuntu 3.11 and 3.14 in part 0/2,
 always with `insecure_permissions`. The test and the code it covers did not change in the PR.
 
-**Cause.** Opening a store sets the process umask to 077 (`storage/layout.py`), on purpose and for good. The test makes
-an outbox folder with a plain `mkdir` and passed only when an earlier test in the same process had opened a store.
-The new test files of the PR changed how files are spread over the shards, so nothing opened a store before it.
+**Cause.** Preparing a data root for a store sets the process umask to 077 (`storage/layout.py`), on purpose and for good. The test makes
+an outbox folder with a plain `mkdir` and passed only when an earlier test in the same process had prepared one.
+The new test files of the PR changed how files are spread over the shards, so nothing did that before it.
 Run alone it fails every time (24 of 24). The product code is right to refuse that folder.
 
 **Invariant.** A test's result does not depend on which tests ran before it in the same process.
@@ -20,3 +20,5 @@ Other state that leaks between tests was not swept.
 1, 2, 3, 5, 6, 7, 8, 9: not applicable, no product code changed. 11 holds (no document describes the umask of tests).
 
 Round: `test isolation / evidence and oracles`: round 1 (area total: 1).
+
+Codex review of 23d18bdd: approved, no findings; one sentence above was too broad and is corrected.
