@@ -74,3 +74,7 @@ Từ phiên thật: Codex bốn lần gửi `task_state` là `completed`; câu d
 `handoff_live` trong câu trả lời của `prepare_task` vẫn mang số và fence hiện hành như trước nay: đó là dữ kiện cho người gọi tự khôi phục sau `revision_conflict`, không phải trường để chép vào lần ghi.
 
 19 lần phá mã: một lần sống là mã `continuity_truncated` khi gửi lại mà tóm tắt dài ra; chưa có đường nào tạo ra trường hợp đó, giữ lại vì trước đây nhánh này bỏ sổ mà không nói. Các lần sống khác ở lượt đầu nay đã có test.
+
+## Review mã lần 2 (Codex, 6f986fdc), dừng
+
+`tool contract shown to agents`: vòng 7 (tổng vùng: 7). R4, G1, G2 và các ca gốc của R1, R2, R3, R5 đã đóng. Codex nêu thêm 6 điểm tới được, hai điểm xếp HIGH (F199 (1) và (2)), và một điểm chỉ tới được bằng lỗi trong mã của brain (`agent_state` rỗng mà digest vẫn trùng). Tất cả đều tái hiện được hoặc đọc thấy đúng. Không điểm nào xảy ra trong đường dùng thường: mỗi điểm cần hai phiên chung mã, một lần tiếp quản trái câu dẫn, hoặc một lần khôi phục giữa hai lời gọi. Lần sửa duy nhất được phép đã dùng, nên không sửa thêm; F199 chờ chủ dự án chấp nhận.
