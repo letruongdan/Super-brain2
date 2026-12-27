@@ -19,7 +19,6 @@ from superbrain.core.kernel import Scope, require_aware_utc
 from superbrain.ports._handoff_types import (
     HandoffAgentState,
 )
-from superbrain.ports.continuity import SessionState, decide_session_liveness
 from superbrain.ports.handoff import (
     CreateWorkTaskResult,
     DeliveryOutcomeRecord,
@@ -39,7 +38,7 @@ from superbrain.storage._handoff_rows import _row_to_header as _row_to_header
 from superbrain.storage._handoff_rows import _row_to_rev_header as _row_to_rev_header
 from superbrain.storage._handoff_rows import _txn_of as _txn_of
 from superbrain.storage._handoff_rows import _unique_codes as _unique_codes
-from superbrain.storage._sessions_sql import parse_iso_utc
+from superbrain.storage._handoff_rows import holder_session_state
 from superbrain.storage.ledger import utc_timestamp
 from superbrain.storage.sessions import SessionStore
 
@@ -469,11 +468,7 @@ def _render_l0_row(
             (holder_sref,),
         ).fetchone()
         if srow is not None:
-            sess_state = decide_session_liveness(
-                recorded_state=SessionState(str(srow[0])),
-                last_event_at=parse_iso_utc(str(srow[1])),
-                now=now_utc,
-            ).state.value
+            sess_state = holder_session_state(str(srow[0]), str(srow[1]), agent_at, now=now_utc).value
         other_row = self._store._db.execute(
             "SELECT 1 FROM sessions WHERE repo_id = ? AND checkout_id = ? AND state = 'active' "
             "AND session_ref != ? LIMIT 1",

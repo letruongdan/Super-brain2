@@ -53,21 +53,15 @@ HANDOFF_UPDATE_MOMENTS: tuple[str, ...] = (
     "task_ended",
 )
 
+# The replies say what to do with a handoff (``next_step``, ``continue_call``, ``continue_with``), so that can change
+# without a new bootstrap. Here is only what an agent needs before the first reply, or when none came.
 HANDOFF_RULE_TEXT = (
     "Session Handoff Protocol (7.4): update handoff at 6 moments "
     "(plan_created_or_changed, decision_or_rejection_recorded, user_constraint_added, "
     "step_completed, before_long_running_command, task_ended). "
-    "When holding session state is active, notify the user and pass takeover.acknowledge_active=true "
-    "for takeover. When taking over an open handoff, do not edit any checkout file until "
-    "takeover ACK returns BOTH handoff_status=stored and writer_status=holder. "
-    "If handoff_status=stored and writer_status=not_holder, do not edit and re-read the latest handoff via "
-    "prepare_task(mode=discover), get_artifact L1, and handoff_live. "
-    "If handoff_status=not_stored_policy (manual_submission=false, disabled by policy; "
-    "no holder or revision change): when taking over an open handoff, do not edit and "
-    "notify the user or ask the user how to proceed; for ordinary work that is not taking over "
-    "an open handoff, proceed normally under the repo policy even if writer_status=not_holder is also reported. "
-    "If commit_outcome_unknown is reported, retry submit_episode with the same idempotency_key "
-    "before any edit."
+    "To take over an open handoff, send its continue_call to prepare_task, do what next_step in each reply says, and "
+    "edit no checkout file until submit_episode answers handoff_status=stored and writer_status=holder. "
+    "If commit_outcome_unknown is reported, retry submit_episode with the same idempotency_key before any edit."
 )
 
 SKILL_LOOP_MOMENTS: tuple[str, ...] = (

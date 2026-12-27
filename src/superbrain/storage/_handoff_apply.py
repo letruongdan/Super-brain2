@@ -135,7 +135,7 @@ def _apply_handoff_mutation_in_tx(
         if (
             cur.holder_session_ref is not None
             and cur.holder_session_ref != session_ref
-            and self._is_session_active(db, cur.holder_session_ref, now=now)
+            and self._is_session_active(db, cur.holder_session_ref, written_at=cur.agent_updated_at, now=now)
             and not takeover_acknowledge_active
         ):
             raise BrainError(ErrorCode.INVALID_INPUT, "takeover requires acknowledge_active=true")
@@ -211,7 +211,8 @@ def _apply_handoff_mutation_in_tx(
         "VALUES (?, ?, 'agent', ?, ?, ?)",
         (task_id, next_hrev, eff_agent_ref, cur.observed_ref, stamp),
     )
-    sess_state_str = "active" if self._is_session_active(db, session_ref, now=now) else "in_progress_unknown"
+    is_active = self._is_session_active(db, session_ref, written_at=stamp, now=now)
+    sess_state_str = "active" if is_active else "in_progress_unknown"
     db.execute(
         "INSERT INTO handoff_revision_headers ("
         "artifact_id, revision_epoch, revision, handoff_revision, task_id, task_state, task_state_source, "

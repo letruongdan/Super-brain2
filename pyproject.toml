@@ -7,6 +7,8 @@ name = "super-brain2"
 version = "0.1.0"
 description = "Super-brain2: local-first knowledge store with layered architecture"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "cryptography>=44,<51",
     "pywin32>=311; sys_platform == 'win32'",

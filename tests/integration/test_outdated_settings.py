@@ -309,7 +309,7 @@ def test_the_owner_is_told_and_one_command_proposes_the_updates(
         assert {p: p.read_bytes() for d in desks for p in d.checkout.rglob("*") if p.is_file()} == files
 
         code, _, err = _run(capfd, "bootstrap", "--outdated", "--profile", harness_key)
-        assert code == 1 and err.strip().endswith("identity_mismatch")
+        assert code == 1 and "identity_mismatch" in err.splitlines()
 
     with _open_ctx_again(ctx) as desk_ctx:
         desk_ctx.apply(claude["proposal_id"])
@@ -411,7 +411,8 @@ def test_doctor_keeps_its_report_when_the_second_question_fails(
         )
 
     told = ask()
-    first, added = cast(Any, told["checks"])
+    first, added, lock = cast(Any, told["checks"])
+    assert (lock["name"], lock["status"], lock["reason"]) == ("storage.recovery_lock", "WARN", "recovery_lock_unknown")
     assert (told["overall_status"], told["store_id"], first) == ("fail", "s", {"name": "x", "status": "FAIL"})
     report["overall_status"] = "pass"
     assert ask()["overall_status"] == "warn"

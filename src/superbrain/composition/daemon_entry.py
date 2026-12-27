@@ -385,6 +385,7 @@ def _open_owner_session(
                     skill_promotion=build_default_skill_promotion_service(rt=rt, clock=resolved_clock),
                     lessons=wiring.build_lesson_decisions(rt=rt, clock=resolved_clock),
                     skill_catalog=wiring.build_skill_catalog(rt=rt, clock=resolved_clock),
+                    recovery=wiring.build_recovery(rt),
                     usage_report=wiring.build_usage_report(rt=rt, clock=resolved_clock, os_=adapters),
                     expected_endpoint_path=rt.root.endpoint_path,
                     expected_leaf_cert_sha256=verified_tls.leaf_cert_sha256,

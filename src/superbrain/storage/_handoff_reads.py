@@ -18,7 +18,6 @@ from superbrain.ports._handoff_types import (
     HandoffRevisionHeader,
     ResolvedSourceContent,
 )
-from superbrain.ports.continuity import SessionState, decide_session_liveness
 from superbrain.ports.handoff import (
     ArtifactGetRecord,
     DiscoverEntry,
@@ -34,8 +33,8 @@ from superbrain.storage._handoff_rows import _row_to_header as _row_to_header
 from superbrain.storage._handoff_rows import _row_to_rev_header as _row_to_rev_header
 from superbrain.storage._handoff_rows import _txn_of as _txn_of
 from superbrain.storage._handoff_rows import _unique_codes as _unique_codes
+from superbrain.storage._handoff_rows import holder_session_state
 from superbrain.storage._sessions_sources import live_event_record
-from superbrain.storage._sessions_sql import parse_iso_utc
 from superbrain.storage.kinds import is_uuid
 from superbrain.storage.ledger import utc_timestamp
 
@@ -263,11 +262,7 @@ def read_handoff_content_bundle(
             (hdr.holder_session_ref,),
         ).fetchone()
         if srow is not None:
-            sess_state = decide_session_liveness(
-                recorded_state=SessionState(str(srow[0])),
-                last_event_at=parse_iso_utc(str(srow[1])),
-                now=now_utc,
-            ).state.value
+            sess_state = holder_session_state(str(srow[0]), str(srow[1]), hdr.agent_updated_at, now=now_utc).value
             if holder_harness_id is None:
                 holder_harness_id = str(srow[2])
         if scope.checkout_id is not None:

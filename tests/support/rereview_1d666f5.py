@@ -10,7 +10,6 @@ import base64
 import hashlib
 import json
 import os
-import re
 import ssl
 import struct
 import subprocess
@@ -33,6 +32,12 @@ from superbrain.adapters.harness_config.bootstrap_templates import (
 )
 from superbrain.adapters.os.daemon_config import read_daemon_config
 from superbrain.adapters.os.tls_material import create_store_tls, verify_server_tls_files
+from superbrain.application._handoff_continue import (
+    AFTER_RESUME,
+    ASK_USER_FIRST,
+    HANDOFF_NOT_STORED,
+    LOST_HANDOFF,
+)
 from superbrain.composition.init_entry import InitRequest, init_store
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, ApprovalChannel, SignerEnrollment
 from superbrain.core._kernel_auth import parse_bearer_token
@@ -106,34 +111,25 @@ def rotated_tls(store_id: str, tls_dir: Path, owner_id: str, clock: Clock, os_: 
 
 
 def assert_f2_rule_scope(rule_text: str) -> None:
-    """F2: the takeover edit gate is scoped to open-handoff takeover; ``not_stored_policy`` has both branches."""
+    """F2: the edit gate is scoped to taking over an open handoff, and a repository that stores no handoff has both
+    branches. Since 2026-12-26 the rule states the gate and sends the agent to ``next_step``; the replies state the
+    rest (``test_resume_open_work.py`` checks which reply carries which sentence)."""
     low = " ".join(rule_text.lower().split())
     assert "never edit any checkout file" not in low
     gate = [s for s in low.split(". ") if "writer_status=holder" in s]
     assert gate, "missing stored+holder takeover ACK gate"
     for sentence in gate:
-        assert "open handoff" in sentence and any(w in sentence for w in ("takeover", "taking over", "take over"))
-    at = low.index("not_stored_policy")
-    clause = low[at : at + 500]
-    assert "taking over an open handoff" in clause, "branch (i) takeover not stated"
-    assert "do not edit" in clause and ("notify" in clause or "ask" in clause), "branch (i) must block + notify/ask"
-    assert any(p in clause for p in ("not taking over", "without taking over", "no open handoff", "ordinary")), (
-        "branch (ii) ordinary work not stated"
-    )
-    assert "proceed" in clause or "continue" in clause, "branch (ii) must proceed normally"
-    assert "policy" in clause and "manual_submission" in low
-    # 0f3c6d6 F2: ``not_stored_policy`` ACKs still carry the live ``writer_status`` (spec §7.4), so a ``not_holder``
-    # stop/re-read is only valid for an open-handoff takeover or a stored book, never as ordinary-work order.
-    stop_words = ("do not edit", "re-read", "reread", "block", "stop")
-    scoped_clauses = 0
-    for part in re.split(r"[.;:]\s", low):
-        if "not_holder" not in part or not any(w in part for w in stop_words):
-            continue
-        ordinary = any(p in part for p in ("not taking over", "without taking over", "no open handoff", "ordinary"))
-        takeover = any(p in part for p in ("taking over", "takeover", "take over", "open handoff"))
-        assert "handoff_status=stored" in part or (takeover and not ordinary), f"unconditional not_holder: {part!r}"
-        scoped_clauses += 1
-    assert scoped_clauses, "missing scoped writer_status=not_holder stop + re-read clause"
+        assert "open handoff" in sentence and "take over" in sentence and "handoff_status=stored" in sentence
+        assert "next_step" in sentence and "edit no checkout file until" in sentence
+    assert "not_holder" not in low and "not_stored_policy" not in low, "said once, by the reply it is about"
+
+    takeover, ordinary = HANDOFF_NOT_STORED.split(" Otherwise ")
+    assert "taking over unfinished work, do not edit and ask the user" in takeover and "policy" in takeover
+    assert ordinary == "go on as usual."
+    assert "Do not edit." in LOST_HANDOFF and "prepare_task" in LOST_HANDOFF
+    assert "ask the user" in ASK_USER_FIRST and '"acknowledge_active":true in continue_with.takeover' in ASK_USER_FIRST
+    assert "before you edit a file" in AFTER_RESUME
+    assert "Edit only after the answer handoff_status=stored and writer_status=holder." in AFTER_RESUME
 
 
 def assert_not_stored_policy_not_holder_ack_pair() -> None:

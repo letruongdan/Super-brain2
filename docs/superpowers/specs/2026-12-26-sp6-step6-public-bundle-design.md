@@ -1,6 +1,6 @@
 # SP6 bước 6: mở khóa sau khôi phục thảm họa (F108) và gói skill công khai
 
-Trạng thái: bản thiết kế, chưa có mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
+Trạng thái: phần A đã có mã, chưa review mã; phần B đã có mã và test, chưa review mã. Codex REJECT bản đầu (90e1fdaf) với 12 điểm; bản này trả lời ở mục D, và 5 điểm của vòng 2 ở mục E. Chủ dự án chọn giấy phép **MIT** cho mã nguồn và gói skill ngày
 2026-12-26 18:51 (+07), đóng O1. Đặc tả gốc: mục 8.7 "Xuất gói công khai", 5.7, 14.2, kịch bản 104.
 
 Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước vì phần B dùng lại đúng cửa đó khi mất hồ sơ xuất.
@@ -19,13 +19,14 @@ Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước
 ### A2. Hành vi
 
 - `brain recover --profile P` hiện **một bản kê**: mọi phiên bản skill và mọi bài học trong kho chính, không phân biệt chủ hay trạng thái.
-  Bản kê chia ba nhóm, và chữ ký phủ đúng ba nhóm đó:
-  - **sẽ hoạt động lại**: đọc được ngay sau khi mở khóa, gồm skill `active` và `dormant`, bài học `active` và `candidate`;
-  - **chưa hoạt động nhưng có thể sau này**: `pending_approval`, `suspended` và tương tự;
-  - **vẫn bị chặn**: brain còn giữ bản ghi thu hồi hay cách ly. Nhóm này giữ nguyên lệnh chặn, không được tính là đã xác nhận.
+  Bản kê chia bốn nhóm, và chữ ký phủ đúng bốn nhóm đó. Nhóm được tính bằng đúng phép quyết định việc phục vụ (`ServingRule` cho bài học, digest cho skill):
+  - **có thể được dùng lại**: ngay sau khi mở khóa, ở nơi hợp điều kiện của nó (điều kiện của bài học tùy task hỏi, nên không tính ở đây), gồm skill `active` và `dormant`, bài học `active` và `candidate`;
+  - **chưa hoạt động nhưng có thể sau này**: `pending_approval`, `suspended` và tương tự, bài đã bị báo sai, và bài `candidate` cùng câu chữ với một bài bị thu hồi;
+  - **vẫn bị chặn**: brain còn giữ bản ghi thu hồi hay cách ly, hoặc chính bản kê này cách ly. Nhóm này giữ nguyên lệnh chặn, không được tính là đã xác nhận.
+  - **sẽ bị bỏ khi ký**: mục được nêu ở `--drop`, mọi skill có cùng nội dung với nó, và bài học không đọc được câu chữ, dù đã xóa hay bị mất. Một bài như vậy không thể được xác nhận, vì câu chữ có thể trở lại sau khi ký mà chủ chưa từng thấy.
   Mỗi dòng có tên hoặc câu chính, ID, phiên bản, trạng thái, và digest của từng file. Không có khóa thì báo không có gì phải làm.
 - `brain recover --profile P --ssh-key K [--drop ID ...] [--quarantine DIGEST ...]` ký **một lần** cho cả bản kê.
-  - `--drop ID` thu hồi **mọi phiên bản** của skill đó, hoặc bài học đó.
+  - `--drop ID` thu hồi **mọi phiên bản** của skill đó, hoặc bài học đó. Mỗi lệnh nêu được tối đa 1.024 mục, như mọi danh sách gửi tới daemon. Danh sách trả về đi theo trang, không quá 1.024 dòng và 800.000 byte một trang.
   - `--quarantine DIGEST` cách ly lại một file. Bản kê hiện mọi skill và bài học dùng file đó. Hàm hiện có đã hỗ trợ việc này.
   - Không nêu gì thì hai nhóm đầu được xác nhận. ID hay digest không có trong bản kê thì từ chối.
 - Bản kê là của cả kho, nên chỉ chủ của kho chạy được; người khác bị từ chối trước khi thấy nội dung.
@@ -35,7 +36,9 @@ Bước này là hai phần, làm theo thứ tự. Phần A phải xong trước
 
 - Mở rộng `reconcile_skill_blocks`, không viết đường thứ hai. Bản kê được ký thêm phần bài học, mỗi mục ghim
   `(lesson_id, revision_epoch, revision, digest)`. Bản kê không có phần bài học bị từ chối.
-- Phần hiện ra và phần được ký dựng từ **cùng một hàm** đọc kho chính, và hàm đó chạy lại dưới khóa ghi lúc commit.
+- Phần hiện ra và phần được ký dựng từ **cùng một hàm** đọc kho chính. Hàm đó chạy lại lúc commit, ngay trước khi lấy khóa ghi, trên cùng luồng là luồng duy nhất ghi kho chính. Dưới khóa, cửa ở kho policy đối chiếu lại tập phiên bản skill và digest của chúng, và mọi cột của bài học mà chữ ký dựa vào.
+- Cửa đó tự kiểm từng câu trả lời về bài học: `blocked` phải có cách ly, `confirmed` phải đọc được và không bị thu hồi hay cách ly. `text_key` nằm trong bản được ký, và khóa đã ghi ở kho chính thì không bao giờ được tính lại.
+- Giới hạn: với bài cũ chưa có `text_key`, cửa không tự tính lại khóa từ nội dung; nó tin hàm dựng bản kê, vốn nằm cùng tiến trình.
 - Dòng thu hồi bài học lấy đủ `owner_id` và `text_key` từ chính bản đọc dưới khóa. `text_key` rỗng (dòng cũ hơn v16) thì được tính lại từ nội dung;
   không đọc được nội dung thì bài đó không phục vụ được, và vẫn được thu hồi với khóa chữ là digest nội dung.
 - Ghi thu hồi, cách ly và gỡ khóa trong **một** transaction của policy store. Kho chính không bị ghi.
@@ -64,7 +67,7 @@ Brain không biết đã mất bản ghi nào. Nó chỉ bảo đảm rằng kh�
 
 ### B2. Hành vi
 
-- `brain skill publish --profile P --to <https://...> <skill_id>...` hiện manifest, toàn văn từng file dưới dạng chữ, lý do bị chặn của từng
+- `brain skill publish --profile P --to <https://...> <skill_id>...` hiện toàn văn từng file của skill dưới dạng chữ, những gì manifest sẽ nói, lý do bị chặn của từng
   skill, danh sách thu hồi sẽ kèm. Không ghi gì.
 - Thêm `--ssh-key K --out FILE.zip`: ký một lần (action `skill_publish`, rủi ro cao), rồi ghi **một file zip**, tạo với điều kiện file chưa tồn tại.
   Lệnh từ chối sớm nếu file đã có, và bước tạo độc quyền lúc ghi mới là bước quyết định. Ghi hỏng thì chạy lại từ đầu.
@@ -89,7 +92,8 @@ skills/<tên>/<resource>
 
 Không có `skill_id`, `revision_epoch`, task, repo, checkout, owner hay đường dẫn. Tên công khai là `[a-z0-9-]`, tối đa 64 ký tự, dựng từ
 tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ khác chữ hoa chữ thường cũng vậy. Tối đa 20 skill và 1.000 file, dưới trần
-1.024 digest của một chữ ký.
+1.024 digest của một chữ ký. Tối đa 1.024 định danh **từng phát hành, cộng với gói này**, vì một lần khai `--published`
+sau sự cố phải nêu được hết; vượt thì từ chối trước khi ký.
 
 ### B4. Kiểm từng skill, lúc hiện và lặp lại lúc commit
 
@@ -99,16 +103,19 @@ tiêu đề; hai skill trùng tên thì từ chối, và hai file có tên chỉ
 | Khóa khôi phục | Khóa còn bật: từ chối cả lệnh |
 | Thu hồi, cách ly | Skill nằm trong **tập skill bị chặn** ở B5, hoặc closure hay file nào của bản này bị cách ly |
 | Nguồn gốc | Hàm nguồn gốc ở B4a trả "không rõ" hoặc "bị hạn chế" |
-| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
+| Quyền phân phối | Skill nhập: thiếu `LICENSE.txt` hay `ORIGIN.json`, hoặc giấy phép không phải MIT hay Apache-2.0; hai file đó đi cùng gói, và `text_digest` trong `ORIGIN.json` phải đúng với `SKILL.md`. Skill do agent ghi mà có file tên `LICENSE.txt` hay `ORIGIN.json`: bị chặn, vì gói gán nghĩa cho đúng hai tên đó. Mọi file khác được phát hành theo MIT như dòng in ngay trên nó; một câu trái lại viết trong file là điều người ký phải đọc. Skill do agent ghi mà tổ tiên là skill nhập: bị chặn ở bản đầu (`derived_from_third_party`). Mọi trường hợp đều cần câu xác nhận quyền ở B2: nhãn `agent_reported` chỉ nói ai gửi, không chứng minh quyền |
 | Nội dung | Có dấu hiệu ở một trong hai phép kiểm nêu ngay dưới bảng, trong bất kỳ file nào hay trường nào của manifest, kể cả `recipient` |
 | Script | Skill có script hay file nhị phân: bị chặn ở bản đầu |
 
 Skill nhập không được miễn. Phép kiểm chia hai loại:
 
 - **Bắt buộc, không ngoại lệ, trên mọi trường và mọi file:** bộ lọc bí mật; tên, đường dẫn và ID của **mọi** repo và checkout mà policy store còn ghi, kể cả
-  đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không.
+  đã ngắt; và mọi chuỗi có dạng ID của brain (UUID, có hay không có gạch nối), dù brain còn nhận ra nó hay không. Tên công khai dựng từ tiêu đề
+  cũng là một trường: nó được so với tên nội bộ sau khi cả hai cùng qua phép dựng tên. Mỗi chỗ được xét cả dạng viết lẫn dạng đã đọc
+  (`\n`, `\u0020`, `%20`), vì tên đứng sau dấu thoát không còn là một từ riêng.
 - **Mẫu chung của P1 đến P5:** áp cho mọi chỗ trừ hai trường ghi công là `source` và văn bản giấy phép, vì địa chỉ và email tác giả là nội dung hợp lệ ở đó.
-  Đổi lại, `source` và `recipient` phải là `https://` tới máy công cộng, không có tên đăng nhập, tham số `?` hay phần `#`.
+  Đổi lại, `source` và `recipient` phải là `https://` tới một tên máy công cộng (không phải số IP, dù viết cách nào), không có tên đăng nhập, tham số `?` hay phần `#`.
+  Nơi nhận cũng qua mẫu chung. Chỉ đúng giá trị của trường `source` được miễn; cùng chuỗi đó ở trường khác vẫn bị kiểm.
 
 ### B4a. Một hàm nguồn gốc
 
@@ -117,7 +124,9 @@ Skill nhập không được miễn. Phép kiểm chia hai loại:
 - mỗi phiên bản do agent ghi trong chuỗi tổ tiên phải có đúng dòng ghi nhận lúc gửi (`skill_submission_outcomes`) hoặc bản ghi gộp đã duyệt.
   Không có, đọc không được, hay thiếu bằng chứng: **không rõ**;
 - lineage của task đã gửi nó (`p_task_lineage_sources`) được gộp vào; task có dấu nguồn không rõ: **không rõ**;
-- mọi nguồn đi qua đúng phép kiểm hiện có `evaluate_egress_eligibility`: repo còn đó, đúng chủ, cho phép gửi ra ngoài, không bị cách ly hay xóa;
+- mọi nguồn phải đọc lại được: repo còn đó, đúng chủ, nguồn không bị cách ly hay xóa. Nguồn là bài học thì nội dung phải còn đọc được; bài bị báo sai không chặn;
+- cờ `provider_egress` của repo **không** được hỏi (sửa khi viết mã). Cờ đó nói về thứ brain tự gửi đi; ở đây chủ đọc từng byte và ký cho đúng một nơi nhận. Trong mã cờ này
+  mặc định tắt và chưa có lệnh nào bật, nên hỏi nó thì không skill nào do agent viết xuất được (F193);
 - skill nhập kết thúc chuỗi: nguồn là `ORIGIN.json` mà chủ đã ký lúc nhập.
 
 Không rõ thì chặn. Lệnh nêu nguồn nào chặn, chỉ trên máy của chủ.

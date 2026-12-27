@@ -44,9 +44,10 @@ _RUNNER_PREFIX_RE = (
 )
 
 _ABS_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:[/\\][^\s\"'`]+|/(?:Users|home|var|etc|opt|tmp|srv|Volumes)/[^\s\"'`]+|"
-    r"file:///[^\s\"'`]+|\\\\[A-Za-z0-9._-]+\\[^\s\"'`]+)"
+    r"(?:(?<![A-Za-z0-9])[A-Za-z]:[/\\][^\s\"'`]+|/(?:Users|home|var|etc|opt|tmp|srv|Volumes)/[^\s\"'`]+|"
+    r"file://[^\s\"'`]+|\\\\[A-Za-z0-9._-]+\\[^\s\"'`]+)"
 )
+_WEB_ADDRESS_RE = re.compile(r"\bhttps?://[^\s\"'`<>()\[\]{},;\\]+", re.IGNORECASE)
 _HOST_OR_IDENTITY_RE = re.compile(
     r"(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
     r"@[A-Za-z0-9._-]+\b|"
@@ -184,7 +185,7 @@ def detect_project_content_p1_p5(
     combined_folded = combined.casefold()
 
     warnings: list[str] = []
-    if _ABS_PATH_RE.search(combined):
+    if _ABS_PATH_RE.search(_WEB_ADDRESS_RE.sub(" ", combined)):  # the path of a web address is no path of a machine
         warnings.append("P1_ABSOLUTE_PATH")
     if _HOST_OR_IDENTITY_RE.search(combined):
         warnings.append("P2_HOST_OR_USER_IDENTITY")

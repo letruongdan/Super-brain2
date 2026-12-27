@@ -456,6 +456,8 @@ class HandoffStorePort(Protocol):
         scope: Scope,
     ) -> tuple[bool, HandoffFence]: ...
 
+    def holder_is_active(self, live: HandoffHeaderState, *, now: datetime) -> bool: ...
+
 
 __all__ = [
     "ArtifactGetRecord",

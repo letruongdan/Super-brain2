@@ -15,15 +15,30 @@ from superbrain.ports._handoff_types import (
     HandoffFence,
     HandoffRevisionHeader,
 )
+from superbrain.ports.continuity import SessionState, decide_session_liveness
 from superbrain.ports.handoff import (
     HandoffHeaderState,
 )
 from superbrain.storage._restore_epoch import read_restore_epoch
+from superbrain.storage._sessions_sql import parse_iso_utc
 from superbrain.storage.cas import HOLDERS_TABLE, read_held_blob_or_none
 from superbrain.storage.kinds import RetentionClass, is_uuid
 from superbrain.storage.ledger import Txn, utc_timestamp
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
+
+
+def holder_session_state(
+    state: str, last_event_at: str, written_at: str | None, *, now: datetime
+) -> SessionState:
+    """Of the session that holds a handoff. Writing that handoff is a sign of life like an event of a hook, and for a
+    client without hooks the only one. A session that ended stays ended."""
+    heard = parse_iso_utc(last_event_at)
+    return decide_session_liveness(
+        recorded_state=SessionState(state),
+        last_event_at=heard if written_at is None else max(heard, parse_iso_utc(written_at)),
+        now=now,
+    ).state
 
 
 def _unique_codes(codes: Sequence[str]) -> list[str]:

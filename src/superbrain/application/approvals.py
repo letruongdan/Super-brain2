@@ -44,6 +44,7 @@ from superbrain.application._approvals_types import (
 from superbrain.application.bootstrap_status import BOOTSTRAP_STATUS_PATH, bootstrap_status
 from superbrain.application.cost_report import COST_PATH
 from superbrain.application.lesson_decisions import LessonDecisions
+from superbrain.application.recovery import Recovery
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH
 from superbrain.application.skill_catalog import SkillCatalog
@@ -126,6 +127,7 @@ class OperatorService:
         skill_promotion: SkillPromotionOperatorPort | None = None,
         lessons: LessonDecisions | None = None,
         skill_catalog: SkillCatalog | None = None,
+        recovery: Recovery | None = None,
         usage_report: UsageReport | None = None,
     ) -> None:
         self._policy = policy
@@ -140,7 +142,7 @@ class OperatorService:
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
         self._lessons = lessons
-        self._skill_catalog = skill_catalog
+        self._skill_catalog, self._recovery = skill_catalog, recovery
         self._usage_report = usage_report
         self._verified_promotions: set[tuple[bytes, str, str]] = set()
 
@@ -154,6 +156,7 @@ class OperatorService:
         skill_promotion: SkillPromotionOperatorPort | None = None,
         lessons: LessonDecisions | None = None,
         skill_catalog: SkillCatalog | None = None,
+        recovery: Recovery | None = None,
         usage_report: UsageReport | None = None,
     ) -> None:
         """Update the live policy authority and review-apply service after an online restore."""
@@ -162,7 +165,7 @@ class OperatorService:
         self._skill_activation = skill_activation
         self._skill_promotion = skill_promotion
         self._lessons = lessons
-        self._skill_catalog = skill_catalog
+        self._skill_catalog, self._recovery = skill_catalog, recovery
         self._usage_report = usage_report
         self._verified_promotions.clear()
         if live_layer2_check is not None:

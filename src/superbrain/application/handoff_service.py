@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import datetime
 
 from superbrain.application import _handoff_prepare, _handoff_render
+from superbrain.application._handoff_continue import AFTER_DISCOVER, open_handoff_items
 from superbrain.application._lessons_delivery import (
     LESSON_RESULT_KIND,
     add_found_lessons,
@@ -44,7 +45,6 @@ from superbrain.domain.continuity.rendering import (
 from superbrain.ports.clock import Clock
 from superbrain.ports.handoff import (
     ArtifactGetRecord,
-    DiscoverEntry,
     HandoffStorePort,
     ResumeRefSpec,
     SeenHandoffSpec,
@@ -53,11 +53,6 @@ from superbrain.ports.kernel import KernelPolicyPort, KernelSendAttemptPort, Ker
 from superbrain.ports.lesson_store import FeedbackSource, LessonStorePort
 
 _DEFAULT_BUDGET_TOKENS = 4000
-_AFTER_DISCOVER = (
-    "No lessons or skills were looked up. Before any work, read-only work too, call prepare_task again with "
-    "description and idempotency_key in place of mode: that call returns them. "
-    "To read a handoff listed here, call get_artifact with the task_id beside it."
-)
 _UNAVAILABLE_SECTION_CODES: tuple[str, ...] = (
     "skills_unavailable",
     "lessons_unavailable",
@@ -65,35 +60,8 @@ _UNAVAILABLE_SECTION_CODES: tuple[str, ...] = (
     "finishing_gates_unavailable",
 )
 _CONTINUITY_TRUNCATED_CODE = "continuity_truncated"
+_OPEN_HANDOFFS_PRESENT_CODE = "open_handoffs_present"
 _SNAPSHOT_UNAVAILABLE_CODE = "snapshot_unavailable"
-
-
-def _discover_entries_to_dicts(entries: Sequence[DiscoverEntry]) -> list[dict[str, JsonValue]]:
-    items: list[dict[str, JsonValue]] = []
-    for entry in entries:
-        if entry.status == "redacted":
-            items.append(
-                {
-                    "kind": "handoff",
-                    "id": entry.artifact_id,
-                    "status": "redacted",
-                    "reason": entry.reason or "redacted",
-                }
-            )
-        else:
-            items.append(
-                {
-                    "kind": "handoff",
-                    "id": entry.artifact_id,
-                    "task_id": entry.task_id,
-                    "revision_epoch": entry.revision_epoch,
-                    "revision": entry.revision,
-                    "digest": entry.digest,
-                    "summary": entry.summary,
-                    "status": "ok",
-                }
-            )
-    return items
 
 
 def _selector_from_args(args: Mapping[str, JsonValue]) -> WorkspaceSelector:
@@ -281,7 +249,7 @@ class HandoffKernelDomain(KernelToolDomain):
             render_l0=render_handoff_l0,
         )
         selected, truncated = select_discover_items(
-            _discover_entries_to_dicts(entries),
+            open_handoff_items(entries),
             budget_tokens=budget_tokens,
         )
         degraded: list[JsonValue] = list(_UNAVAILABLE_SECTION_CODES)
@@ -292,7 +260,7 @@ class HandoffKernelDomain(KernelToolDomain):
             "checkout_id": binding.checkout_id,
             "continuity": list(selected[:3]),
             "degraded_codes": degraded,
-            "next_step": _AFTER_DISCOVER,
+            "next_step": AFTER_DISCOVER,
         }
 
     def prepare_mutation(self, call: Call, ctx: CallContext, *, now: datetime) -> PreparedEffect:

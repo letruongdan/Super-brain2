@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from superbrain.application.doctor import DoctorReport
     from superbrain.ports.doctor import CaptureDoctorProbePort, DoctorScanLimits, PrivacyScannerPort
     from superbrain.ports.os import OsAdapters
+    from superbrain.storage.layout import DataRoot
 
 __all__ = ["main", "run_doctor", "run_doctor_cli"]
 
@@ -198,6 +199,17 @@ def run_doctor(
     return merge_sp2_report(report, sp2_report)
 
 
+def _with_offline_lock(report: dict[str, JsonValue], root: DataRoot, adapters: OsAdapters) -> dict[str, JsonValue]:
+    from superbrain.composition._doctor_bootstrap import with_recovery_status
+    from superbrain.storage.recovery import read_recovery_lock
+
+    try:
+        answer: dict[str, JsonValue] = {"ok": True, "data": {"locked": read_recovery_lock(root, adapters)}}
+    except BrainError:  # the report itself says what is wrong with the store
+        answer = {"ok": False}
+    return with_recovery_status(report, answer)
+
+
 def _raise_error_from_envelope(env: Mapping[str, JsonValue]) -> None:
     err_obj = env.get("error")
     code = ErrorCode.INTEGRITY_FAILURE
@@ -227,6 +239,7 @@ def _call_online_doctor(
     leaf_sha256: str,
 ) -> dict[str, JsonValue]:
     from superbrain.adapters.os.daemon_config import read_client_ca, read_client_credential, read_client_endpoint
+    from superbrain.application._approvals_catalog import RECOVER_STATUS_PATH
     from superbrain.application.bootstrap_status import BOOTSTRAP_STATUS_PATH
     from superbrain.cli_api.loopback import LoopbackTarget
     from superbrain.composition._operator_client import call_operator_target
@@ -254,14 +267,16 @@ def _call_online_doctor(
         raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
     if parsed.fix:
         return dict(data)
-    from superbrain.composition._doctor_bootstrap import with_bootstrap_status
+    from superbrain.composition._doctor_bootstrap import with_bootstrap_status, with_recovery_status
 
-    # Asked each time, never part of the stored report: an update the owner just applied shows at once.
-    try:
-        answer = call_operator_target(target, token, BOOTSTRAP_STATUS_PATH, {}, os_=adapters)
-    except BrainError:  # the report itself is good
-        answer = {"ok": False}
-    return with_bootstrap_status(data, answer)
+    # Asked each time, never part of the stored report: what the owner just did shows at once.
+    answers: list[Mapping[str, JsonValue]] = []
+    for path in (BOOTSTRAP_STATUS_PATH, RECOVER_STATUS_PATH):
+        try:
+            answers.append(call_operator_target(target, token, path, {}, os_=adapters))
+        except BrainError:  # the report itself is good
+            answers.append({"ok": False})
+    return with_recovery_status(with_bootstrap_status(data, answers[0]), answers[1])
 
 
 def _verify_profile_checkout(
@@ -324,13 +339,13 @@ def _execute_cli_doctor(parsed: _ParsedDoctorCli, adapters: OsAdapters) -> dict[
         if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
             _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)
         _validate_checkout(resolved_checkout, adapters)
-        return run_doctor(
+        return _with_offline_lock(run_doctor(
             parsed.source_path,
             checkout_root=resolved_checkout,
             is_profile=parsed.is_profile,
             os_=adapters,
             outbox_dir=parsed.outbox_dir,
-        ).to_dict()
+        ).to_dict(), root, adapters)
 
     if not endpoint_exists:
         if writer_held or parsed.fix:
@@ -338,13 +353,13 @@ def _execute_cli_doctor(parsed: _ParsedDoctorCli, adapters: OsAdapters) -> dict[
         if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
             _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)
         _validate_checkout(resolved_checkout, adapters)
-        return run_doctor(
+        return _with_offline_lock(run_doctor(
             parsed.source_path,
             checkout_root=resolved_checkout,
             is_profile=parsed.is_profile,
             os_=adapters,
             outbox_dir=parsed.outbox_dir,
-        ).to_dict()
+        ).to_dict(), root, adapters)
 
     if parsed.is_profile and profile.workspace is not None and parsed.checkout_root is not None:
         _verify_profile_checkout(profile.workspace.checkout_path, parsed.checkout_root, adapters)

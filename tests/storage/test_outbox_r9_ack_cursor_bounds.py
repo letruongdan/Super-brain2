@@ -180,6 +180,7 @@ def test_r9_p1_sparse_ack_boundary_v3_upgrade_retry_and_new_enqueue(trusted_tmp:
     assert [e.sequence for e in spool2.read_pending(limit=10, producer_stream=stream)] == [47435]
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r9_p1_v3_boundary_upgrade_via_pending_binding_and_gap_and_ack_page_cap(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,

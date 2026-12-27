@@ -252,6 +252,7 @@ def test_r10_f2_recovery_at_max_ack_pages_during_transitional_page_swap(
         assert {p.name: p.read_bytes() for p in sorted(acks_dir.iterdir())} == before_acks
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r10_f3_v3_upgrade_storage_full_leaves_bindings_and_frames_untouched(trusted_tmp: Path) -> None:
     """Finding 3: v3 upgrade failing with STORAGE_FULL must not mutate .bindings or publish frames."""
     perms = os_adapters().permissions
@@ -335,6 +336,7 @@ def test_r10_f4_missing_tampered_extra_ack_pages_and_orphan_acks_fail_closed(tru
     assert e_orphan.value.code is ErrorCode.INTEGRITY_FAILURE
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r10_f5_version_fence_blocks_legacy_writers_and_future_versions_pre_publication(
     trusted_tmp: Path,
 ) -> None:
@@ -548,6 +550,7 @@ def test_r10_f9_write_ack_pages_skips_replace_after_fsync_deadline(
     assert {p.name for p in (sdir / ".acks").iterdir()} == before_files
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r10_f10_recovery_capacity_overflow_is_pure_preflight(trusted_tmp: Path) -> None:
     """v3 cursor recovery fitting at 1024 pages must still reject an overflowing apply_ack with zero disk writes."""
     perms = os_adapters().permissions

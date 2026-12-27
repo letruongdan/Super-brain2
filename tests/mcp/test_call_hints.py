@@ -229,8 +229,10 @@ def test_each_description_opens_with_a_call_that_works(tool: str) -> None:
 
 def test_the_handoff_in_the_description_works() -> None:
     text = load_catalog().tools["submit_episode"].description
-    extra = json.loads("{" + text[text.index('"handoff":'):text.index(", with the numbers")] + "}")
-    call = {**_EPISODE, **{name: _fill(name, value) for name, value in extra.items()}}
+    extra = json.loads("{" + text[text.index('"handoff":'):text.index(" and every field of continue_with")] + "}")
+    copied = {"task_id": "t1", "base_revision": 0, "fence": {"restore_epoch": 0, "writer_generation": 0},
+              "takeover": {}}
+    call = {**_EPISODE, **{name: _fill(name, value) for name, value in extra.items()}, **copied}
     assert describe_refused_call("submit_episode", call) is None
     normalize_call("submit_episode", call, Principal("p", "o", "codex", "m"), selected_scope=None)
 

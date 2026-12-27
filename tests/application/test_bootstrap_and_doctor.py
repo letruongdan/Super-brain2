@@ -132,20 +132,12 @@ def test_bootstrap_templates_embed_section_7_4_handoff_rules_and_nonblocking_hoo
     for moment in expected_moments:
         assert moment in HANDOFF_RULE_TEXT, f"missing §7.4 update moment {moment!r}"
     required_tokens = (
-        "takeover.acknowledge_active=true",
-        "active",
-        "user",
-        "handoff_status",
-        "stored",
-        "writer_status",
-        "holder",
-        "not_holder",
-        "discover",
-        "get_artifact",
-        "handoff_live",
-        "not_stored_policy",
-        "manual_submission",
-        "disabled",
+        "take over",
+        "continue_call",
+        "prepare_task",
+        "next_step",
+        "handoff_status=stored",
+        "writer_status=holder",
         "commit_outcome_unknown",
         "submit_episode",
         "idempotency_key",
@@ -608,7 +600,7 @@ def test_doctor_strictly_readonly_and_surfaces_handover_states_drift_and_locks(
     snap_checkout_before = digest_tree(checkout)
 
     report = doctor_entry.run_doctor(cfg_path, checkout_root=checkout, os_=os_)
-    assert report.schema.store_version == 17 and report.schema.policy_version == 14
+    assert report.schema.store_version == 18 and report.schema.policy_version == 15
     assert report.restore_epoch == 0
     assert report.trust_generation is not None and report.trust_generation >= 3
     assert report.signer_reset_recorded is True
@@ -625,7 +617,7 @@ def test_doctor_strictly_readonly_and_surfaces_handover_states_drift_and_locks(
     out_json = json.loads(capfd.readouterr().out)
     assert out_json["ok"] is True
     d = out_json["data"]
-    assert d["schema"]["store_version"] == 17 and d["schema"]["policy_version"] == 14
+    assert d["schema"]["store_version"] == 18 and d["schema"]["policy_version"] == 15
     assert d["signer_reset_recorded"] is True
     assert d["terminal_channel_eligible"] is False
     assert len(d["unresolved_accounting_locks"]) >= 1

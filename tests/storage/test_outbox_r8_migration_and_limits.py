@@ -245,6 +245,7 @@ def test_r8_finding1_legacy_v1_v2_cursor_survives_gap_event_ack_and_backfills_di
     assert conflict_v1_2.value.code is ErrorCode.IDEMPOTENCY_CONFLICT
 
 
+@pytest.mark.usefixtures("private_umask")
 def test_r8_finding2_interrupted_migration_and_frame_reconcile_preserve_binding_count_cap(
     trusted_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,

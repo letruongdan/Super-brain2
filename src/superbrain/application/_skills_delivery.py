@@ -99,6 +99,7 @@ def revision_to_l0_wire(rev: SkillRevisionView) -> dict[str, JsonValue]:
     return {
         "kind": "skill",
         "id": rev.ref.skill_id,
+        "skill_ref": rev.ref.to_dict(),
         "revision_epoch": rev.ref.revision_epoch,
         "revision": rev.ref.revision,
         "digest": rev.ref.digest,
@@ -283,6 +284,7 @@ def search_skills_readonly(
         {
             "artifact_id": s.ref.skill_id,
             "kind": "skill",
+            "skill_ref": s.ref.to_dict(),
             "revision_epoch": s.ref.revision_epoch,
             "revision": s.ref.revision,
             "digest": s.ref.digest,

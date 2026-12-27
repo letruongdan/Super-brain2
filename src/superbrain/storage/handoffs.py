@@ -246,8 +246,16 @@ class HandoffStore(HandoffStorePort):
             goal_holder_id=goal_holder_id, delivery_id=delivery_id, now=now,
         )
 
-    def _is_session_active(self, db: sqlite3.Connection, session_ref: str, *, now: datetime) -> bool:
-        return _handoff_headers._is_session_active(self, db, session_ref, now=now)
+    def _is_session_active(
+        self, db: sqlite3.Connection, session_ref: str, *, written_at: str | None, now: datetime
+    ) -> bool:
+        return _handoff_headers._is_session_active(self, db, session_ref, written_at=written_at, now=now)
+
+    def holder_is_active(self, live: HandoffHeaderState, *, now: datetime) -> bool:
+        ref = live.holder_session_ref
+        return ref is not None and self._is_session_active(
+            self._store._db, ref, written_at=live.agent_updated_at, now=now
+        )
 
     def commit_handoff_mutation(
         self,

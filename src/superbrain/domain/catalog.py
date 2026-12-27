@@ -29,7 +29,7 @@ ENTRY_FIELDS = frozenset(
     {"name", "summary", "text", "source", "version", "license", "license_text", "changes"}
 )
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-_LICENSE_MARKS = {
+LICENSES = {
     "MIT": ("Permission is hereby granted, free of charge",),
     "Apache-2.0": ("Apache License", "Version 2.0"),
 }
@@ -67,7 +67,7 @@ class CatalogSkill:
 
     def problems(self) -> tuple[str, ...]:
         """Why this entry cannot be imported. Whether it holds a secret or is a script is looked at elsewhere."""
-        marks = _LICENSE_MARKS.get(self.license)
+        marks = LICENSES.get(self.license)
         found = {
             "name_not_valid": len(self.name) > 64 or _NAME_RE.fullmatch(self.name) is None,
             "summary_missing_or_too_long": not _fits(self.summary, MAX_L0_SUMMARY_BYTES),
@@ -113,4 +113,12 @@ def _invalid() -> BrainError:
     return BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
 
-__all__ = ["ENTRY_FIELDS", "LICENSE_FILE", "MAX_IMPORTED_SKILLS", "ORIGIN_FILE", "CatalogSkill", "parse_catalog"]
+__all__ = [
+    "ENTRY_FIELDS",
+    "LICENSES",
+    "LICENSE_FILE",
+    "MAX_IMPORTED_SKILLS",
+    "ORIGIN_FILE",
+    "CatalogSkill",
+    "parse_catalog",
+]

@@ -26,7 +26,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | Nhóm | Mã check |
 |---|---|
 | daemon | `daemon.schema_version`, `daemon.writer_lock` |
-| storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals` |
+| storage | `storage.sqlite_integrity`, `storage.wal_size`, `storage.cas_sample`, `storage.orphan_blobs`, `storage.ledger_projection_match`, `storage.policy_reconcile`, `storage.disk_space`, `storage.latest_backup`, `storage.durability`, `storage.accounting_locks`, `storage.pending_restore_tombstones`, `storage.active_turn_intents`, `storage.incomplete_journals`, `storage.recovery_lock` (chỉ hiện khi có khóa, hoặc khi không hỏi được: WARN `recovery_lock_unknown`; hỏi lại ở mỗi lần chạy `brain doctor`, cả với `--offline`, và không nằm trong `get_health(deep=true)` hay kết quả của `--fix`: sau `--fix` hãy chạy lại `brain doctor`) |
 | permissions | `permissions.tree` (quyền rộng, link, reparse point) |
 | identity | `identity.signers`, `identity.credentials` |
 | privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
@@ -116,8 +116,26 @@ Mỗi thao tác kiểm principal thuộc `store_owner` đã ghim (nếu lệch h
 | `status: running` mãi không xong | Đọc lại theo `job_id`, rồi xem `get_health(deep=true)`. Job lỗi sẽ kết thúc ở `failed` hoặc `dead_letter` và không chặn lượt kế tiếp. |
 | `permissions.tree` hay `storage.ledger_projection_match` FAIL | Dùng credential operator của `store_owner` đã ghim để chạy `brain doctor --config|--profile <ABS> --fix`, hoặc gọi API `POST /v2/operator/doctor/fix` với `tighten_permissions` hay `rebuild_projections` |
 | `sp2.capture_queue` WARN | Để `brain serve` chạy rồi mở Claude Code hoặc Codex trong repo đó: mỗi công cụ tự chuyển sự kiện của mình trong vài giây. Codex có thể để lại vài sự kiện cuối tới lần mở sau, đó là bình thường. Vẫn còn sau vài phút khi công cụ đang mở thì xem dòng `capture_drain` trong log MCP của công cụ: `invalid_input` hoặc `identity_mismatch` là kho từ chối riêng sự kiện đó, các sự kiện khác vẫn vào kho. Đừng xóa thư mục hàng đợi: số thứ tự sẽ đếm lại từ đầu, kho từ chối sự kiện mới và có thể ngừng nhận hẳn từ công cụ đó |
+| `storage.recovery_lock` FAIL, `skills_and_lessons_locked` | Kho policy vừa được khôi phục, hoặc tạo lại, mà không còn danh sách những gì đã gỡ. Skill và bài học ngừng được đưa ra cho tới khi bạn xem danh sách và ký: xem mục 6 |
 | Có Capture gap | Sự kiện đã mất, không khôi phục được. Số đếm chỉ để biết phần nào thiếu |
 
-## 6. Bằng chứng nghiệm thu
+## 6. Dùng lại skill và bài học sau khi mất kho policy
+
+Kho policy (`data/policy.db`) giữ danh sách những gì bạn đã gỡ, thu hồi hoặc cách ly. Khi khôi phục kho đó mà không còn bản đang chạy để đối chiếu, brain không biết mình đã quên điều gì, nên ngừng đưa ra mọi skill và bài học. Tìm kiếm và `prepare_task` không trả hai loại đó cho tới khi bạn mở khóa.
+
+```powershell
+brain recover --profile <operator_profile>
+brain recover --profile <operator_profile> --drop <id> --quarantine <digest> --ssh-key <khóa>
+```
+
+1. Lệnh đầu chỉ hiện danh sách, không đổi gì. Danh sách chia bốn nhóm: có thể được dùng lại khi bạn ký, ở nơi hợp điều kiện của nó (`active_again`), chưa dùng sau khi ký nhưng có thể về sau (`could_later`), tiếp tục không dùng (`still_blocked`), và sẽ bị bỏ (`dropped`). Bài học không đọc được câu chữ nằm ở nhóm cuối: nếu có thể khôi phục file đó thì khôi phục trước, đừng ký vội.
+2. Đọc kỹ hai nhóm đầu. Thứ gì bạn nhớ là đã gỡ thì thêm `--drop <id>`. Muốn chặn một nội dung ở mọi nơi dùng nó thì thêm `--quarantine <digest>`. Hai tùy chọn này dùng được nhiều lần trong một lệnh.
+3. Chạy lại với `--ssh-key`. Lệnh in lại danh sách rồi hỏi passphrase ngay, và chữ ký chỉ đúng cho danh sách vừa in. Nếu kho đổi trong lúc đó, lệnh dừng với `revision_conflict` và không mở khóa gì: chạy lại từ bước 1.
+
+4. Nếu lệnh nói hồ sơ xuất cũng mất, thêm `--published <manifest.json>` cho **mọi** gói skill bạn từng phát hành (dùng được nhiều lần), hoặc `--nothing-published` nếu chưa phát hành gói nào. Mọi skill trong các gói đó sẽ được báo là đã rút trong gói kế tiếp. Brain không kiểm được bạn đã đưa đủ hay chưa.
+
+Chỉ chủ kho làm được việc này. Sau khi ký, chạy `brain doctor` để thấy `storage.recovery_lock` đã qua.
+
+## 7. Bằng chứng nghiệm thu
 
 Receipt gate nằm ngoài cây tracked: `.gate/receipt-<sha>-<python>-<platform>-*.json` trong checkout nghiệm thu, cùng thư mục `--evidence-dir` của mỗi lượt. Biên bản nghiệm thu I4 (fix note R1 tới R11 và A1/A2, ghi chú gói B, kế hoạch bàn giao `2026-11-25-sp1-increment4-acceptance-handoff.md`) nằm trong `docs/reviews/` và `docs/superpowers/plans/` của checkout điều phối.

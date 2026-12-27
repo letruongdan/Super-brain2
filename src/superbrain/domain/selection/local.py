@@ -94,6 +94,7 @@ class SkillCandidate:
         return {
             "kind": "skill",
             "id": self.ref.skill_id,
+            "skill_ref": self.ref.to_dict(),
             "revision_epoch": self.ref.revision_epoch,
             "revision": self.ref.revision,
             "digest": self.ref.digest,

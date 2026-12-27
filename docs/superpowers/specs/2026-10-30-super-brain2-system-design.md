@@ -343,6 +343,7 @@ Mọi bản ghi mang `owner_id`, `actor` (principal hoặc tác nhân hệ thố
   - Một lời gọi `outcome_unknown` giữ nguyên reservation của nó cho tới khi đối soát.
   - Restore policy store làm mất bằng chứng về số đã dùng. Khi đó brain chặn lời gọi mới trong phạm vi bị ảnh hưởng (kỳ ngân sách hiện tại, trần ngày hiện tại) cho tới khi chủ dự án đối soát bằng `policy_change`, hoặc tới khi kỳ đó kết thúc. Khóa này là một phần của chính lần restore: nó đã có hiệu lực ở lời gọi đầu tiên sau khi hoán đổi.
 - **Restore policy store** là một hành động riêng, rủi ro cao. Trước khi duyệt, brain hiện chính xác trạng thái nào bị quay lui: credential nào sống lại, người ký nào, quarantine nào bị gỡ.
+  - Khi lần restore không đọc được kho policy đang sống, danh sách thu hồi và quarantine có thể thiếu. Mọi skill và bài học ngừng được phục vụ cho tới khi chủ kho xem bản kê của `brain recover` và ký. Một chữ ký phủ đúng bản kê đã in: mọi phiên bản skill và mọi bài học của kho chính. Kho đổi sau đó thì chữ ký không dùng được. `brain doctor` báo khóa đang bật.
   - Mỗi lần restore policy store, `trust_generation` **tăng lên** so với giá trị lớn nhất từng có. Giá trị này được ghi cả trong `writer.lock`, vốn không bao giờ bị hoán đổi.
   - Approval message mang `trust_generation`. Approval và nonce của thế hệ cũ đều mất hiệu lực, nên chữ ký cũ không thể dùng lại sau restore dù nonce trong snapshot đang ở trạng thái chưa dùng.
   - Mỗi lần restore kho chính, `restore_epoch` được đặt bằng `writer_epoch` của lease đang giữ và ghi vào một file metadata bên trong `store/` đang dựng, **trước** khi hoán đổi, không đụng bytes của `brain.db`. Nó đổi cùng lúc với bản kho trong cùng một lần hoán đổi. `writer_epoch` tăng sau mỗi lần hoán đổi, nên mỗi lần restore có một giá trị riêng.
@@ -638,27 +639,30 @@ Job kiểm tra cờ hiện hành khi bắt đầu và khi commit. Dữ liệu c�
 
 | Trạng thái | Nghĩa |
 |---|---|
-| `active` | Có event trong 5 phút gần đây |
+| `active` | Có event trong 5 phút gần đây. Với phiên đang giữ sổ, lần ghi sổ cũng tính như một event; phiên đã `ended` thì không |
 | `in_progress_unknown` | Im lặng, không rõ đã dừng hay chưa |
 | `ended` | Harness báo phiên đã kết thúc. Event đến sau mốc này được gộp vào phần quan sát nhưng không đổi trạng thái; chỉ sự kiện `session_resumed` của adapter mới đổi |
 
-**Đường đọc:**
-1. **Tìm sổ.** Đầu phiên agent gọi `prepare_task` với `mode=discover`. Lần gọi này chỉ đọc, không có `idempotency_key`, không tạo task, Delivery hay Job, không gọi Jev, không có holdout, không thuộc mẫu số đo lường. Kết quả là L0 của tối đa 3 sổ còn mở trên checkout, mới nhất trước. Mỗi item mang ref bất biến đủ `id`, `task_id` (việc của sổ, phải gửi khi đọc sổ bằng `get_artifact`), `revision_epoch`, `revision`, với `revision_epoch` đã commit, có thể khác `restore_epoch` hiện hành sau restore.
+**Đường đọc.** Từ 2026-12-26 mỗi câu trả lời mang sẵn lời gọi kế tiếp, và đường đi có bốn lời gọi: tìm sổ, `prepare_task` theo `continue_call`, `get_artifact` theo `read_call`, rồi `submit_episode` với `continue_with`. `resume_ref` vẫn dùng được khi cần bằng chứng đọc.
+1. **Tìm sổ.** Đầu phiên agent gọi `prepare_task` với `mode=discover`. Lần gọi này chỉ đọc, không có `idempotency_key`, không tạo task, Delivery hay Job, không gọi Jev, không có holdout, không thuộc mẫu số đo lường. Kết quả là L0 của tối đa 3 sổ còn mở trên checkout, mới nhất trước. Mỗi item mang `continue_call` (tham số `prepare_task` để làm tiếp, có `task_id` của sổ) và ref bất biến đủ `id`, `task_id` (việc của sổ, phải gửi khi đọc sổ bằng `get_artifact`), `revision_epoch`, `revision`, với `revision_epoch` đã commit, có thể khác `restore_epoch` hiện hành sau restore.
    - Sổ còn mở là sổ có `task_state=open` và có cập nhật trong 14 ngày.
    - Truyền `task_id` thì nhận đúng bản mới nhất của sổ đó dù nằm ngoài top 3 hoặc đã đóng, sau khi kiểm tra binding. Đây cũng là đường lấy bản mới nhất sau `revision_conflict`.
 2. **Đọc.** Agent chọn sổ và gọi `get_artifact` L1 với `task_id` bằng `id` của item. ServedReceipt gắn với principal và task đó.
-3. **Resume.** Agent gọi `prepare_task` với `mode=work`, `task_id` và `resume_ref` gồm `artifact_id`, `revision`, `handoff_revision`, `fence` **đã commit** của revision đã đọc (`restore_epoch` trong đó chính là `revision_epoch`, không phải fence sống) và `served_receipt_id` nếu có. Delivery mới gắn với task cũ, dùng lại scope đã ghim, sau khi kiểm tra lại quyền và policy hiện hành. Snapshot thiếu xử lý theo S1 như mọi Delivery.
+   - `prepare_task` cho một việc đã có sổ luôn trả `handoff.read_call`, là tham số `get_artifact` để đọc **bản mới nhất**, kể cả khi lời gọi được gửi lại hay ngân sách không đủ cho tóm tắt (khi đó có `continuity_truncated`). Câu trả lời này không mang `continue_with`.
+   - `continue_with` chỉ đi cùng lời của sổ: `get_artifact` L1 hoặc L2 mà phần agent viết đúng là phần đang hiệu lực. Bản cũ hoặc L0 thì có `next_step` chỉ đường tới bản mới nhất. Bản mới hơn chỉ thêm phần quan sát thì vẫn được `continue_with`. Sổ đã bị ẩn nội dung thì `prepare_task` trả `continue_with`, vì không còn gì để đọc.
+   - `task_id` không có trong kho (ví dụ sau restore): một việc mới được tạo, với mã `task_id_not_found` và câu bảo agent không sửa gì nếu nó đang làm tiếp việc dở.
+3. **Resume có bằng chứng (tùy chọn).** Agent gọi `prepare_task` với `mode=work`, `task_id` và `resume_ref` gồm `artifact_id`, `revision`, `handoff_revision`, `fence` **đã commit** của revision đã đọc (`restore_epoch` trong đó chính là `revision_epoch`, không phải fence sống) và `served_receipt_id` nếu có. Delivery mới gắn với task cũ, dùng lại scope đã ghim, sau khi kiểm tra lại quyền và policy hiện hành. Snapshot thiếu xử lý theo S1 như mọi Delivery.
    - Server so `handoff_revision` và `fence` trong `resume_ref` với header bất biến của chính `revision` đó, kể cả khi không có receipt. Không khớp thì trả `revision_conflict`.
    - `served_receipt_id` phải là lần phục vụ **L1** của đúng principal, task, artifact và revision, và có tập digest của các resource bắt buộc, kể cả mục đã `redacted`. Sai thì trả `not_found`; receipt còn `pending` thì trả `in_progress`.
    - Bằng chứng ghi vào `exposure_evidence`: có ReadAck khớp digest thực tế là `read_ack`; có receipt hợp lệ là `served_only`; không có receipt là `unknown`.
    - Sau đó so với **header đã commit của bản mới nhất**: `handoff_revision` hoặc fence đã đổi kể từ `revision` đã đọc thì trả `revision_conflict`, phải đọc lại. Restore chỉ đổi fence sống, không đổi header, nên không chặn resume; agent vẫn phải tiếp quản bằng fence sống.
    - Chỉ `revision` tăng (phần quan sát mới hơn) thì vẫn đi tiếp, và `degraded_codes` có `observed_newer`.
 4. **Kiểm tra trước khi làm.** Agent so sổ với trạng thái thật của code, nói lại ngắn gọn cho người dùng: mục tiêu, bước đang làm, các quyết định sẽ giữ.
-5. **Tiếp quản** bằng lần ghi đầu, dùng fence từ `handoff_live`, theo quy tắc ở trên.
+5. **Tiếp quản** bằng lần ghi đầu, gửi mọi trường của `continue_with` (`task_id`, `base_revision`, fence sống, và `takeover` khi sổ đã từng có người giữ). Người giữ còn `active` thì có thêm `ask_user_first`; brain không điền sẵn `acknowledge_active`. ACK của lần ghi mang `continue_with` cho lần ghi sau, hoặc `next_step` khi không còn giữ sổ hay repo không lưu sổ.
 
 Sau restore hoặc `revision_conflict`, thứ tự phục hồi là: tìm sổ bằng `task_id`, đọc L1, lấy `handoff_live`, resume, rồi tiếp quản.
 
-Không có sổ phù hợp thì agent gọi `mode=work` như thường. `mode=work` không kèm `task_id` không trả nội dung sổ nào; nếu checkout có sổ còn mở thì `degraded_codes` có `open_handoffs_present`, để agent bỏ qua bước tìm sổ vẫn được nhắc. Agent dùng thông tin từ L0 đã xem cho một task mới thì khai `seen_handoff_refs`; server kiểm binding rồi thêm vào lineage. Không khai thì đó là nội dung agent tự chép, thuộc giới hạn ở mục 14.2.
+Không có sổ phù hợp thì agent gọi `mode=work` như thường. `mode=work` không kèm `task_id`, khi checkout có sổ còn mở, thì `degraded_codes` có `open_handoffs_present` và câu trả lời có `open_handoffs`: cùng danh sách L0 như `discover`, trong phần ngân sách còn lại, để agent bỏ qua bước tìm sổ vẫn đi tiếp được. Agent dùng thông tin từ L0 đã xem cho một task mới thì khai `seen_handoff_refs`; server kiểm binding rồi thêm vào lineage. Không khai thì đó là nội dung agent tự chép, thuộc giới hạn ở mục 14.2.
 
 **Ngân sách.** L0 không bị cắt đôi. Brain lấy nhiều sổ nhất vừa `context_budget_tokens`, mới nhất trước, tính theo mục 6.2. Không đủ thì bỏ các sổ còn lại và trả `continuity_truncated`. Sổ bị bỏ vẫn tìm được bằng `task_id`.
 
@@ -691,7 +695,7 @@ Không có sổ phù hợp thì agent gọi `mode=work` như thường. `mode=wo
 - `SubmitEpisodeResult`: thêm `handoff_revision`, `handoff_status` (`stored` hoặc `not_stored_policy`), `fence`, `writer_status`. Chỉ phát các trường này khi request có `handoff` hoặc `takeover`. Request chỉ xin tiếp quản là một nhánh có fixture riêng.
 - `ArtifactSendAttempt`: thêm `level` để kiểm receipt L1, và `revision_epoch`.
 - `GetArtifactClientArgs`, `GetArtifactDaemonArgs`: thêm `revision_epoch`, bắt buộc với sổ bàn giao.
-- `GetArtifactOkResult` (với sổ bàn giao) và `PrepareTaskResult` (`mode=work`): thêm `handoff_live`.
+- `GetArtifactOkResult` (với sổ bàn giao) và `PrepareTaskResult` (`mode=work`): thêm `handoff_live`, `continue_with`, `ask_user_first`. `PrepareTaskResult` (`mode=work`) có thêm `handoff`, `open_handoffs`, `next_step`. `SubmitEpisodeResult` có thêm `continue_with` hoặc `next_step`. Item của skill có thêm `skill_ref`, đúng dạng phải gửi lại. Mọi câu chỉ dẫn là hằng số trong schema.
 - `writer.lock` **không đổi định dạng**: `restore_epoch` nằm trong file metadata bên trong `store/` (mục 5.7).
 - Item trong `continuity` có `kind=handoff`, dùng `summary` cho L0, và thêm `revision_epoch`. Thêm các `degraded_codes` `open_handoffs_present`, `continuity_truncated`, `observed_newer`.
 - **Nhận diện schema.** `GET /v2/identity` trả thêm `schema_digest`; shim so với digest catalog của mình trên socket đã pin trước khi gửi tool call. Shim cũng gửi `schema_digest` trong private envelope để daemon kiểm tra chiều ngược lại. Thiếu hoặc khác ở bất kỳ chiều nào đều trả `unsupported_version` và không chạy tool. Không có chế độ tương thích; nâng cấp bằng cách dừng daemon, cài bản mới, khởi động daemon, rồi khởi động lại các shim. Yêu cầu trả `unsupported_version` áp cho mọi thành phần từ SP2 trở đi ở cả hai chiều (shim SP2 gặp daemon I2 thiếu `schema_digest`, shim SP2 gặp `schema_digest` lệch, daemon SP2 gặp private envelope thiếu/lệch `schema_digest`); ca đối chiếu với wheel lịch sử I2 nguyên bản (`5d00a88`/`972ae5a`/`035a4cd`) giữ nguyên kết quả quan sát `(code="identity_mismatch", bearer_sent=0, dispatches=0)` do decoder I2 chỉ nhận đúng 4 khóa danh tính.
@@ -866,6 +870,11 @@ Skill là quy trình làm một loại việc, do agent rút ra từ công việ
 - Resource bị thay sau khi duyệt thì approval không còn dùng được.
 - **Phạm vi thu hồi:** brain không lấy lại được bytes đã phát hành. Thu hồi hoặc quarantine một skill, hoặc một resource thành phần của nó, chặn mọi lần xuất sau, và đưa định danh công khai của mọi bản đã xuất của skill đó vào danh sách thu hồi trong manifest của lần xuất kế tiếp. Việc tra dùng hồ sơ xuất chứ không dùng kho chính, nên vẫn đúng khi kho chính đã bị restore về trước lần xuất.
 - Restore policy store có thể làm mất hồ sơ xuất. Khi đó brain chặn lần xuất kế tiếp cho tới khi chủ dự án đối soát với gói đã phát hành.
+- **Cách làm ở SP6 (2026-12-26).** `brain skill publish` ghi một file zip trên máy; brain không tải lên mạng.
+  - Lọc là **từ chối**: skill có nội dung riêng tư thì không xuất được, và bytes xuất ra bằng đúng bytes trong kho. Skill có script, và skill agent sửa từ skill của bên thứ ba, cũng bị từ chối.
+  - Trạng thái "có thể đã xuất" không phải một trạng thái riêng: hồ sơ được ghi một lần trước khi trả gói, và ghi rồi thì coi như đã xuất mãi mãi.
+  - Định danh đã vào danh sách thu hồi thì không bao giờ ra. Khôi phục policy store đọc được bản đang sống thì hồ sơ và danh sách được mang sang.
+  - Mất hẳn policy store thì `brain recover` đòi chủ đưa manifest của mọi gói đã phát hành (`--published`), hoặc nói là chưa có (`--nothing-published`). Mọi định danh trong các manifest đó thành đã thu hồi; brain không đoán lại chúng thuộc skill nào.
 
 ### 8.8 Nhóm skill, phiên bản, biến thể và ghim
 
@@ -1540,7 +1549,7 @@ Filter duyệt cả object và list lồng nhau. **Filter lỗi thì không lưu
 - Ref nguồn và lineage chỉ nằm trong metadata nội bộ, không nằm trong payload gửi đi.
 - Trước mỗi lần gửi, brain kiểm tra lại quyền đọc, tombstone, quarantine và các cờ hiện hành của từng nguồn.
 
-**Tới gói công khai:** chỉ qua approval `skill_publish`, với các kiểm tra về lineage, thu hồi và quyền phân phối ở mục 8.7. Không có đường xuất nào khác.
+**Tới gói công khai:** chỉ qua approval `skill_publish`, với các kiểm tra về lineage, thu hồi và quyền phân phối ở mục 8.7. Cờ `provider_egress` không áp dụng: chủ đọc từng byte và ký cho đúng một nơi nhận. Không có đường xuất nào khác.
 
 **Tới Jev:**
 
@@ -1703,7 +1712,7 @@ Mọi phần đã giao cho SP1 ở trên đều phải nằm trong một đợt.
 
 | # | Việc | Khi nào xử lý |
 |---|---|---|
-| O1 | Giấy phép của dự án và của gói skill công khai | Trước lần public đầu tiên lên GitHub (Q24) |
+| O1 | **Đã chốt** ngày 2026-12-26: MIT. Giấy phép của dự án và của gói skill công khai | Trước lần public đầu tiên lên GitHub (Q24) |
 | O2 | Codex app desktop: hook, vị trí transcript, cơ chế quyền cho lớp 2 | Bước khảo sát trong SP2 |
 | O3 | Antigravity `agy` 1.4.8 và OpenCode 2.2.0: hook/plugin, định dạng transcript, cơ chế quyền | Bước khảo sát trong SP7 |
 | O4 | Độ trễ Jev thực tế trên mạng của chủ dự án; ngưỡng confidence | Canary trong SP5, nếu bật Jev |
