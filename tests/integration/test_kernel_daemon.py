@@ -2884,7 +2884,7 @@ def test_reserve_enqueue_race_settles_once_on_stop_or_full(
         t_stopper = threading.Thread(target=lambda: stop_holder.append(loop.stop(grace_s=2.0).state), daemon=True)
         t_stopper.start()
 
-        # Wait with bounded deadline until stop() has closed the queue (after ready and AuthGate), then release r_stop!
+        # Wait with bounded deadline until stop() has closed the queue and cleared ready, then release r_stop!
         _wait_until(
             lambda: loop.ready is None and cast(Any, loop)._session._bridge._coordinator._closed,
             desc="OwnerLoop.stop() to clear ready and close the request queue",
@@ -2917,6 +2917,164 @@ def test_reserve_enqueue_race_settles_once_on_stop_or_full(
         assert count == 1 + DAEMON_QUEUE_DEPTH + 1
     finally:
         rt_verify.close()
+
+
+@pytest.mark.parametrize("overrun", [False, True], ids=["owner-finished", "stop-overran"])
+def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
+    trusted_tmp: Path,
+    _daemon_template: _DaemonTemplate,
+    overrun: bool,
+) -> None:
+    """A request admitted before a stop, and queued after the owner thread ended or the stop ran out, is answered."""
+    _, _, cfg = _instantiate_case(trusted_tmp, f"late-queue-{overrun}", _daemon_template)
+    clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
+    mono = _FakeMonotonicClock()  # never advances: no request deadline may answer in place of the stop
+    ws_a = _daemon_template.ws_a
+    late_armed, late_paused, late_go = threading.Event(), threading.Event(), threading.Event()
+    stop_declared, stop_go = threading.Event(), threading.Event()
+
+    def _after_reserve(_res: Reservation) -> None:
+        if late_armed.is_set():
+            late_paused.set()
+            late_go.wait(timeout=BOUND_WAIT_S)
+
+    domain = _DaemonTestDomain(ws_a=ws_a, pause_idem_keys={"idem-late-hold-0000"})
+    domain.allow_apply_finish.clear()
+    loop = create_daemon_owner_loop(
+        os_=os_adapters(clock=clock, monotonic=mono),
+        clock=clock,
+        monotonic_clock=mono,
+        domain=domain,
+        hooks=DaemonTestHooks(after_reserve_before_enqueue=_after_reserve),
+    )
+
+    def _submit(key: str) -> Future[CallResult]:
+        command = ToolCommand(
+            "submit_episode",
+            _episode_args(ws_a, key),
+            token=_daemon_template.cred_a.token,
+            selected_scope=Scope(ws_a.repo_id, ws_a.checkout_id),
+        )
+        return loop.submit(command, mono.now + TOTAL_REQUEST_BUDGET_NS)
+
+    late_futs: list[Future[CallResult]] = []
+    late_answers: list[CallResult] = []
+    reports: list[ShutdownState] = []
+    unavailable = {"ok": False, "error": {"code": "daemon_unavailable", "message": "daemon unavailable"}}
+
+    def _submit_late() -> None:
+        fut = _submit("idem-late-queue-0001")
+        fut.add_done_callback(lambda done: late_answers.append(done.result()))
+        late_futs.append(fut)
+
+    late_thread = threading.Thread(target=_submit_late, daemon=True)
+    stopper = threading.Thread(
+        target=lambda: reports.append(loop.stop(grace_s=0.0 if overrun else BOUND_WAIT_S).state), daemon=True
+    )
+    try:
+        loop.start(cfg)
+        session = cast(Any, loop)._session
+        real_begin_stop = session.begin_stop
+
+        def _slow_begin_stop() -> None:
+            stop_declared.set()
+            stop_go.wait(timeout=BOUND_WAIT_S)
+            real_begin_stop()
+
+        session.begin_stop = _slow_begin_stop
+
+        held = _submit("idem-late-hold-0000")
+        assert domain.apply_entered.wait(timeout=BOUND_WAIT_S)
+        late_armed.set()
+        late_thread.start()
+        assert late_paused.wait(timeout=BOUND_WAIT_S)
+        stopper.start()
+        assert stop_declared.wait(timeout=BOUND_WAIT_S)
+
+        if overrun:
+            stop_go.set()
+            stopper.join(timeout=BOUND_WAIT_S)
+            assert reports == [ShutdownState.OVERRUN]
+        else:
+            # The busy owner sees the stop by itself and ends while the stopping thread is still at its first step.
+            domain.allow_apply_finish.set()
+            assert loop.wait_closed(timeout=BOUND_WAIT_S / 2) is not None
+
+        late_go.set()
+        late_thread.join(timeout=BOUND_WAIT_S)
+        assert late_futs[0].result(timeout=1.0) == unavailable
+        # The other queue, for operator calls and capture batches, refuses at the same moment.
+        with pytest.raises(BrainError) as refused:
+            loop.run_owner_action(lambda: None).result(timeout=1.0)
+        assert refused.value.code is ErrorCode.DAEMON_UNAVAILABLE
+
+        stop_go.set()
+        domain.allow_apply_finish.set()
+        assert held.result(timeout=BOUND_WAIT_S)["ok"] is True
+        assert loop.wait_closed(timeout=BOUND_WAIT_S) is not None
+        stopper.join(timeout=BOUND_WAIT_S)
+        assert reports == [ShutdownState.OVERRUN if overrun else ShutdownState.STOPPED]
+        _wait_until(lambda: bool(late_answers), desc="the callback of the late request")
+        assert late_answers == [unavailable]
+        assert domain.executed_keys == ["idem-late-hold-0000"]
+    finally:
+        for event in (late_go, stop_go, domain.allow_apply_finish):
+            event.set()
+        with contextlib.suppress(BrainError):
+            loop.stop()
+
+
+def test_queued_request_is_answered_when_the_owner_thread_is_ended_during_a_stop(
+    trusted_tmp: Path,
+    _daemon_template: _DaemonTemplate,
+) -> None:
+    """Whatever ends the owner thread, requests still in the queue are answered and the stop is not called clean."""
+    _, _, cfg = _instantiate_case(trusted_tmp, "owner-ended", _daemon_template)
+    clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
+    mono = _FakeMonotonicClock()
+    ws_a = _daemon_template.ws_a
+    entered, go = threading.Event(), threading.Event()
+
+    def _end_thread(_key: str, _result_id: str) -> None:
+        entered.set()
+        go.wait(timeout=BOUND_WAIT_S)
+        raise SystemExit
+
+    domain = _DaemonTestDomain(ws_a=ws_a, on_apply_hook=_end_thread)
+    loop = create_daemon_owner_loop(
+        os_=os_adapters(clock=clock, monotonic=mono), clock=clock, monotonic_clock=mono, domain=domain
+    )
+    reports: list[ShutdownState] = []
+    stopper = threading.Thread(target=lambda: reports.append(loop.stop(grace_s=BOUND_WAIT_S).state), daemon=True)
+    try:
+        loop.start(cfg)
+        running, waiting = (
+            loop.submit(
+                ToolCommand(
+                    "submit_episode",
+                    _episode_args(ws_a, key),
+                    token=_daemon_template.cred_a.token,
+                    selected_scope=Scope(ws_a.repo_id, ws_a.checkout_id),
+                ),
+                mono.now + TOTAL_REQUEST_BUDGET_NS,
+            )
+            for key in ("idem-owner-ended-00", "idem-owner-ended-01")
+        )
+        assert entered.wait(timeout=BOUND_WAIT_S)
+        stopper.start()
+        _wait_until(lambda: loop.is_stopping, desc="the stop to be declared")
+        go.set()
+        stopper.join(timeout=BOUND_WAIT_S)
+        assert running.result(timeout=1.0)["ok"] is False
+        assert waiting.result(timeout=1.0) == {
+            "ok": False,
+            "error": {"code": "daemon_unavailable", "message": "daemon unavailable"},
+        }
+        assert reports == [ShutdownState.CLOSE_FAILED]
+    finally:
+        go.set()
+        with contextlib.suppress(BrainError):
+            loop.stop()
 
 
 # ===========================================================================

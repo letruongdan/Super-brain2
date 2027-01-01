@@ -496,6 +496,7 @@ class _AdmittedOwnerSession(OwnerSession):
         self._bridge.reservations.pin_stop_cutoff(deadline, expire)
 
     def mark_stopping(self) -> None:
+        self._bridge.close_admissions()
         with self._metrics_lock:
             self._stopping = True
 
@@ -521,7 +522,6 @@ class _AdmittedOwnerSession(OwnerSession):
     def begin_stop(self) -> None:
         self._listener.close()
         self._auth_gate.close()
-        self._bridge.close_admissions()
         self._close_claim_gate()
         if self._doctor_runner is not None:
             self._doctor_runner.begin_stop()

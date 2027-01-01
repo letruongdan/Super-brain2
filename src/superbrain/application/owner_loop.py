@@ -335,9 +335,9 @@ class OwnerLoop:
                 session.pin_stop_cutoff(candidate_deadline, expire)
                 self._stop_wall_deadline = candidate_deadline
                 self._stop_requested = True
+                session.mark_stopping()  # closes the queue; the owner may end as soon as it sees ``_stopping``
                 self._stopping = True
                 self._ready_value = None
-                session.mark_stopping()
                 wall_deadline = candidate_deadline
             else:
                 wall_deadline = self._stop_wall_deadline
@@ -534,7 +534,7 @@ class OwnerLoop:
                     self._owner_wake.wait(timeout=wait_s)
                 else:
                     self._owner_wake.wait()
-        except Exception as err:  # noqa: BLE001
+        except BaseException as err:  # noqa: BLE001
             unexpected_error_code = err.code if isinstance(err, BrainError) else ErrorCode.INTEGRITY_FAILURE
             _LOGGER.error("owner loop exited unexpectedly (code=%s)", unexpected_error_code.value)
             with self._lifecycle_lock:
