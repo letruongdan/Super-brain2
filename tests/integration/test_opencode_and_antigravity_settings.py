@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,7 @@ import pytest
 
 from superbrain.adapters.harness_config.agent_folder_plans import opencode_permissions
 from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK_COMMANDS, AdapterBootstrapPlanner
+from superbrain.adapters.harness_config.toml_tables import merge_toml_table, restore_toml_table
 from superbrain.composition.antigravity_guard_entry import authority_command, main
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.harnesses import HarnessId
@@ -95,6 +97,48 @@ def test_the_users_own_settings_and_agents_md_survive_install_and_rollback(
         assert json.loads(path.read_text(encoding="utf-8")) == own
         assert (desk.checkout / "AGENTS.md").read_bytes() == shared
         assert desk.states() == {"codex": "current"}
+
+
+@pytest.mark.parametrize(
+    ("harness", "rel_path", "own"),
+    [
+        ("opencode", ".opencode/opencode.json", {"mcp": {"servers": {}}}),
+        ("opencode", ".opencode/opencode.json", {"mcp": {}}),
+        ("opencode", ".opencode/opencode.json", {"model": "a/b"}),
+        ("antigravity", ".agents/mcp_config.json", {"mcpServers": {}}),
+        ("antigravity", ".agents/mcp_config.json", {}),
+        ("claude-code", ".mcp.json", {"mcpServers": {}}),
+        ("claude-code", ".claude/settings.local.json", {"hooks": {}}),
+        ("claude-code", ".claude/settings.local.json", {"permissions": {}}),
+        ("codex", ".codex/hooks.json", {"hooks": {}}),
+    ],
+)
+def test_rollback_after_an_edit_leaves_the_empty_settings_the_user_had(
+    trusted_tmp: Path, harness: HarnessId, rel_path: str, own: dict[str, Any]
+) -> None:
+    with _open_ctx(trusted_tmp / "the store", "s") as ctx:
+        desk: Desk = _desk(ctx, trusted_tmp / "my app")
+        path = desk.checkout / rel_path
+        ctx.mk(path.parent)
+        path.write_text(json.dumps(own), encoding="utf-8")
+        proposal = desk.install(harness)
+        merged = json.loads(path.read_text(encoding="utf-8"))
+        assert merged != own
+        path.write_text(json.dumps({**merged, "later": 1}), encoding="utf-8")
+        ctx.rollback(proposal)
+        assert json.loads(path.read_text(encoding="utf-8")) == {**own, "later": 1}
+
+
+@pytest.mark.parametrize("own", ["[mcp_servers]\n", "# mine\n[mcp_servers]\n# servers\n", 'model = "m"\n'])
+def test_rollback_after_an_edit_leaves_the_empty_toml_table_the_user_had(own: str) -> None:
+    path = ("mcp_servers", "super-brain")
+    merged = merge_toml_table(own, table_path=path, values={"command": "x"}, expected_slice_digest=None)
+    edited = merged.updated_text + "\n[later]\nmine = 1\n"
+    restored = restore_toml_table(
+        edited, table_path=path, earlier_text=own, expected_slice_digest=merged.slice_digest
+    ).updated_text
+    assert tomllib.loads(restored) == {**tomllib.loads(own), "later": {"mine": 1}}
+    assert all(line in restored for line in own.splitlines())
 
 
 @pytest.mark.parametrize(

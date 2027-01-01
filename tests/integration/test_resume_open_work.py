@@ -35,6 +35,7 @@ from superbrain.storage.ledger import utc_timestamp
 from tests.integration.test_lesson_store import Rig, _rig
 from tests.integration.test_session_linking import SUBMIT, Session, _shim_call
 from tests.support.inc2_transport import register_workspace_direct
+from tests.support.kernel_auth import seed_principal_and_credential
 
 _QUIET = dt.timedelta(minutes=10)
 _HANDOFF: dict[str, Any] = {
@@ -154,6 +155,12 @@ class HostAgent(Agent):
     def __init__(self, rig: Rig, base: Path, harness: str, raw: str) -> None:
         super().__init__(rig, "made-up")
         self.base, self.harness, self.raw = base, harness, raw
+        # as ``init --connect`` does it: an identity of its own for each tool, for the same checkout
+        self.cred = seed_principal_and_credential(rig.rt.policy, owner_id="dan", harness_id=harness, machine_id="m1")
+        ws = register_workspace_direct(
+            rig.rt, rig.clock, self.cred.principal, alias="ws", checkout_dir=base / "chk"
+        )
+        assert (ws.repo_id, ws.checkout_id) == (rig.scope.repo_id, rig.scope.checkout_id)
 
     def send(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         if tool == "submit_episode":
@@ -163,6 +170,7 @@ class HostAgent(Agent):
             else:
                 args = _shim_call(self.base / "chk", tool, args, {self._meta[self.harness]: self.raw})
             assert args["session_id"].startswith("hook-session.")
+        self.rig.cred = self.cred
         return super().send(tool, args)
 
     def go_on(self, expected: str, news: dict[str, Any]) -> str:
@@ -190,6 +198,7 @@ def test_work_goes_from_one_tool_to_another_and_back(trusted_tmp: Path, first: s
         rig.clock.advance(_QUIET)
 
         two = HostAgent(rig, trusted_tmp / "a", second, "raw-two")
+        assert one.cred.principal.principal_id != two.cred.principal.principal_id
         taken = two.go_on("read it line by line", {"next_action": {"summary": "test the encoder"}})
         assert taken == prepared["task_id"]
         # the first tool is no longer the writer, and what it still sends does not replace the newer text

@@ -108,3 +108,49 @@ rare. The daemon's signature check does not depend on this guard.
 **Sibling sweep.** Literal, unclosed and escaped quotes (`\'`, `\"`, `` `" ``) and a comment, before each separator and with
 plain and quoted arguments: tested. OpenCode splits the line itself: not changed. Lens table: as in round 1; lens 4 fixed
 here, lens 10 fixed here (the tests name the harmless line that is refused), lens 11 fixed here.
+
+## Codex review of e133df30, round 3 (two findings, both accepted)
+
+### 1. `session linking` / lens 10: round 2 (area total: 2)
+
+**Invariant.** A handover is proved with the identities a real installation has, not with one that all tools share.
+
+**Fix.** In the handover test each tool has its own principal and credential, registered for the same checkout as
+`init --connect` does it. All four directions pass, so the product needed no change.
+
+**Sibling sweep.** Finding, reading, taking over, writing and the late write all go through the tool's own credential now.
+The other tests of `test_resume_open_work.py` are about one tool that continues its own work: unchanged. HTTPS and the
+real tools remain for the live run.
+
+### 2. `settings rollback` / lens 9: round 1 (area total: 1)
+
+**Invariant.** A rollback removes what the brain added and nothing that the user had, also when that is an empty container.
+
+This code is older than SP7 and is shared by all tools; `main` has the defect too.
+
+**Sibling sweep**
+
+| Place | Result |
+|---|---|
+| `restore_json_keys` (`.mcp.json`, `.agents/mcp_config.json`, `.agents/hooks.json`) | fixed here |
+| `restore_json_slices`, key paths (`.opencode/opencode.json`, Claude Code settings) | fixed here |
+| `restore_json_slices`, `hooks` (Claude Code, Codex `hooks.json`) | fixed here |
+| `restore_toml_table` (`[mcp_servers]` of Codex) | fixed here |
+| Containers the user did not have | holds: still removed, tested for each form |
+| Files unchanged since the install | holds: the original bytes come back, this path is not used |
+| Managed text blocks | holds: no containers |
+
+**Lens**
+
+| Lens | Result |
+|---|---|
+| 1 Crash between two steps | holds: the restored text is computed before the journal writes it, as before |
+| 2 Restore, 3 Old data | holds: the earlier text was stored already; no format changes, so older installs profit too |
+| 4 Every path | fixed here: see the sweeps |
+| 5 Concurrency | not applicable |
+| 6 Authority | holds: each identity sees the work through its own grant on the repository |
+| 7 Unknown | holds: no earlier text means no container is kept |
+| 8 What leaves the machine | not applicable |
+| 9 The world outside | fixed here |
+| 10 Evidence | fixed here: the new rollback cases fail without the fix, apart from the twins where nothing is to be kept |
+| 11 Documents | fixed here: this note |

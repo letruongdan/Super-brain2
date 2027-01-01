@@ -13,7 +13,7 @@ import shlex
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
-from superbrain.adapters.harness_config._common import digest_json_value, invalid_config, revision_conflict
+from superbrain.adapters.harness_config._common import digest_json_value, holds_key, invalid_config, revision_conflict
 from superbrain.adapters.harness_config.json_keys import _parse_json_root, _validate_path
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.proposals import MergeOutput
@@ -238,6 +238,8 @@ def restore_json_slices(
         held, value = _current_part(earlier, part)
         if part == HOOK_GROUPS_SLICE:
             _set_hook_groups(doc, cast(Mapping[str, Any], value))
+            if holds_key(earlier, ("hooks",)):
+                doc.setdefault("hooks", {})
             continue
         if held:
             _set_key_path(doc, part, value)
@@ -253,8 +255,9 @@ def restore_json_slices(
             cursor = cursor[seg]
         if isinstance(cursor, dict) and key_path[-1] in cursor:
             del cursor[key_path[-1]]
-            for parent, key in reversed(trail):
-                if parent[key]:
+            for depth in range(len(trail), 0, -1):
+                parent, key = trail[depth - 1]
+                if parent[key] or holds_key(earlier, key_path[:depth]):
                     break
                 del parent[key]
     return MergeOutput(updated_text=json.dumps(doc, indent=2) + "\n", slice_digest=digest_json_value(current),

@@ -9,6 +9,7 @@ from typing import Any, cast
 from superbrain.adapters.harness_config._common import (
     check_clean_text,
     digest_json_value,
+    holds_key,
     invalid_config,
     revision_conflict,
 )
@@ -169,8 +170,10 @@ def remove_json_keys(
     *,
     key_path: tuple[str, ...],
     expected_slice_digest: str | None,
+    earlier: object = None,
 ) -> MergeOutput:
-    """Remove ``key_path`` from a JSON object while keeping sibling keys and user additions."""
+    """Remove ``key_path`` from a JSON object while keeping sibling keys and user additions, and the containers that
+    the ``earlier`` settings had."""
     _validate_path(key_path)
     doc = _parse_json_root(existing_text)
     trail: list[tuple[dict[str, Any], str]] = []
@@ -195,12 +198,11 @@ def remove_json_keys(
         raise revision_conflict("JSON managed key modified out-of-band")
 
     del cursor[leaf]
-    for parent_dict, parent_key in reversed(trail):
-        child_dict = parent_dict[parent_key]
-        if not child_dict:
-            del parent_dict[parent_key]
-        else:
+    for depth in range(len(trail), 0, -1):
+        parent_dict, parent_key = trail[depth - 1]
+        if parent_dict[parent_key] or holds_key(earlier, key_path[:depth]):
             break
+        del parent_dict[parent_key]
     rendered = json.dumps(doc, indent=2) + "\n"
     return MergeOutput(updated_text=rendered, slice_digest=curr_digest, changed=True)
 
@@ -210,9 +212,11 @@ def restore_json_keys(
 ) -> MergeOutput:
     """Put back the value ``key_path`` has in ``earlier_text``, or remove it when it has none."""
     earlier: Any = _parse_json_root(earlier_text)
+    if not holds_key(earlier, key_path):
+        return remove_json_keys(
+            existing_text, key_path=key_path, expected_slice_digest=expected_slice_digest, earlier=earlier
+        )
     for part in key_path:
-        if not isinstance(earlier, dict) or part not in earlier:
-            return remove_json_keys(existing_text, key_path=key_path, expected_slice_digest=expected_slice_digest)
         earlier = earlier[part]
     return merge_json_keys(
         existing_text, key_path=key_path, value=earlier, expected_slice_digest=expected_slice_digest
