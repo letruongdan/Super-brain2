@@ -105,6 +105,6 @@ which one runs.
 agent is told why and goes on. The text must hold a separator directly followed by one of the owner's commands, which is
 rare. The daemon's signature check does not depend on this guard.
 
-**Sibling sweep.** Literal, unclosed and escaped quotes (`\\'`, `\\"`, `` `" ``) and a comment, before each separator and with
+**Sibling sweep.** Literal, unclosed and escaped quotes (`\'`, `\"`, `` `" ``) and a comment, before each separator and with
 plain and quoted arguments: tested. OpenCode splits the line itself: not changed. Lens table: as in round 1; lens 4 fixed
 here, lens 10 fixed here (the tests name the harmless line that is refused), lens 11 fixed here.
