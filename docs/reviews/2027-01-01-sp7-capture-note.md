@@ -1,6 +1,6 @@
 # SP7 steps 4 and 5: tool calls and token numbers of OpenCode and Antigravity
 
-Areas `agent capture` (new) and `doctor privacy rescan` (round 4, area total 4, finding F214). Design:
+Areas `agent capture` (new) and `doctor privacy rescan` (area total 5, hard stop, finding F214). Design:
 [SP7](../superpowers/specs/2027-01-01-sp7-design.md), section 9.
 
 **Adversary:** none new. The hook runs as the user and reads what the host already wrote. A program that could forge an
@@ -81,6 +81,33 @@ round there stops the patching.
 **Lenses on the fixes.** 3: fixed here (11). 4: fixed here (1, 2, 8). 5: fixed here (5, 6); the steps of another session
 are not waited for. 6: fixed here (4). 7: fixed here (3, 7, 8, 9). 8: fixed here (1). 9: fixed here (5, 10). 10: each fix has a
 test that fails without it. 11: fixed here (12). 1 and 2: not applicable, no stored state was added.
+
+## Review round 2 (Codex on 6ba7dc70: 5 of the 12 closed, 11 findings)
+
+Counts: `agent capture`: round 2 (area total: 2). `doctor privacy rescan` / lens 7: round 3 (**area total: 5, hard
+stop**): R2-02 is not patched; the owner chooses between a simpler design, no exception, or the risk.
+
+| Finding | Invariant | Fix and sibling sweep |
+|---|---|---|
+| R2-01 The id of the session above stays in the name of a model | No raw session id that the hook was told is in the stored record | What the reducers take out is cleaned like the payload, for both ids, keys and lists included, for every tool |
+| R2-02 A stream name that ends at a 32 KB cut hides what follows | Cutting the input does not change what is spared | **Open, hard stop.** Only the later check by `brain doctor`; the filter that runs before storing does not use the exception |
+| R2-03 An answer with an invalid place vanishes and the record looks complete | Each answer has a valid place or the record is incomplete | The number of answers must equal the number of requests, and each place is an integer. Tested with none, a float, a text and one above the limit |
+| R2-04 A last step whose start was not seen is not waited for | What is being handed over is waited for, whatever came before | It is entered when it ends. The test has such a step beside the matched ones |
+| R2-05 A registration that never settles blocks the plugin | Each wait on the host has a limit | One limit around the three registrations together; tested |
+| R2-06 A refused subscription escapes | No error of the optional capture reaches OpenCode | The promise is awaited inside the `try`; tested. Not seen in OpenCode 2.6.7 |
+| R2-07 Steps that never end pile up without `experimental.idle` | What is kept for unfinished work is bounded | A session takes one step at a time, so a new step retires the older one that is not being sent: at most one left per session, as before |
+| R2-08 Two commands that differ only in the id look the same | Hiding does not make two things equal | The id of the session above gets its own mark, `[session above]`. Claude Code and Codex know one id. Comparisons stay inside one session, where one mark is one id |
+| R2-09 An older reader puts losses of Antigravity on Claude Code | An old field keeps its population | `incomplete` and its time are about Claude Code only; the rest is in `incomplete_by_tool` |
+| R2-10 The warning about the last turn is gone for Antigravity | Each tool's report names each loss it cannot count | It is back; OpenCode has its own sentence about closing |
+| R2-11 The plugin test depends on the order of arrival | A test takes each order that is allowed | The numbers are taken by the id of the event |
+
+**Lenses on the fixes.** 3: fixed here (R2-09). 4: fixed here (R2-08). 5: fixed here (R2-04, R2-05, R2-07). 7: fixed here
+(R2-03); R2-02 open. 8: fixed here (R2-01). 9: fixed here (R2-06). 10: fixed here (R2-11). 11: fixed here (R2-10). 6: holds,
+nothing here approves. 1 and 2: not applicable, no stored state was added.
+
+**Live, on 6ba7dc70.** OpenCode handed over 14 of 14 steps, both last steps of a session with a child included; the
+numbers of the 13 already stored match, the last was still in the queue. Closing takes 0.5 to 0.9 s longer. One turn of
+Antigravity matches its own JSON output. The fixes of round 2 have not run live yet.
 
 **Known limits.** On Windows `%NAME%` in a path of the install is expanded by `cmd`. `patch` of OpenCode is stored as a
 call but not counted as an edit inside the checkout. Antigravity reports 1 for every exit code that is not 0. The id of a call

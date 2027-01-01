@@ -59,26 +59,37 @@ const parentOf = async (ctx, sessionID) => {
 }
 
 const follow = async (ctx, steps) => {
+  const open = (id, sessionID, model) => {
+    const step = { sessionID, model }
+    step.sent = new Promise((done) => (step.done = done))
+    steps.set(id, step)
+    return step
+  }
   const count = async ({ id, type, created, data }) => {
     const { sessionID, assistantMessageID, tokens } = data
     if (type === "session.step.started") {
-      const step = { model: data.model, sessionID }
-      step.sent = new Promise((done) => (step.done = done))
-      steps.set(assistantMessageID, step)
+      // a session takes one step at a time, so an earlier one that was not reported never will be
+      for (const [old, step] of steps)
+        if (step.sessionID === sessionID && !step.sending) {
+          steps.delete(old)
+          step.done()
+        }
+      open(assistantMessageID, sessionID, data.model)
       return
     }
-    const step = steps.get(assistantMessageID)
+    const step = steps.get(assistantMessageID) ?? open(assistantMessageID, sessionID)
+    step.sending = true
     try {
-      const event = { id, sessionID, model: step?.model, tokens }
+      const event = { id, sessionID, model: step.model, tokens }
       event.parentID = await parentOf(ctx, sessionID)
       await send("model.request", ctx.location.directory, new Date(created), event)
     } finally {
       steps.delete(assistantMessageID)
-      step?.done()
+      step.done()
     }
   }
   try {
-    for await (const event of ctx.event.subscribe())
+    for await (const event of await ctx.event.subscribe())
       if (/^session\\.step\\.(started|ended|failed)$/.test(event.type)) count(event).catch(() => {})
   } catch {} // no numbers then; the tool calls still come
 }
@@ -89,19 +100,24 @@ export default {
     const steps = new Map() // those whose numbers are not handed over yet
     const settle = async (rested) => {
       const mine = ([, step]) => !rested?.sessionID || step.sessionID === rested.sessionID
-      const open = [...steps].filter(mine)
-      await within(Promise.all(open.map(([, step]) => step.sent)))
-      for (const [id] of open) steps.delete(id) // one that never ends is waited for once
+      const wanted = [...steps].filter(mine)
+      await within(Promise.all(wanted.map(([, step]) => step.sent)))
+      for (const [id] of wanted) steps.delete(id) // one that never ends is waited for once
     }
     const on = async (domain, hook, run) => {
       try {
         await ctx[domain].hook(hook, run)
       } catch {} // this version does not have it
     }
-    for (const hook of ["execute.before", "execute.after"])
-      await on("tool", hook, (call) => record(hook, ctx.location.directory, call))
-    // "opencode run" ends right after this one, often before the last step is reported
-    await on("session", "experimental.idle", settle)
+    const tool = (hook) => on("tool", hook, (call) => record(hook, ctx.location.directory, call))
+    await within(
+      Promise.all([
+        tool("execute.before"),
+        tool("execute.after"),
+        // "opencode run" ends right after this one, often before the last step is reported
+        on("session", "experimental.idle", settle),
+      ]),
+    )
     follow(ctx, steps)
     return () => settle()
   },

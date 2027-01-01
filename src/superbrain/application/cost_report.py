@@ -34,9 +34,9 @@ def cost_reply(
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "requests": [list(astuple(item)) for item in part.requests],
         "next": part.next,
-        # the first two for a command line from before SP7, which reads only these
-        "incomplete": sum(part.incomplete.values()),
-        "incomplete_last_at": max(part.incomplete_last_at.values(), default=None),
+        # the first two are about Claude Code only, as a command line from before SP7 takes them
+        "incomplete": part.incomplete.get(CLAUDE_CODE, 0),
+        "incomplete_last_at": part.incomplete_last_at.get(CLAUDE_CODE),
         "incomplete_by_tool": {tool: [count, part.incomplete_last_at[tool]] for tool, count in part.incomplete.items()},
         "repos": {key: "/".join(names)[:MAX_NAME] for key, names in part.repos.items()},
         "repos_not_captured": part.repos_not_captured,

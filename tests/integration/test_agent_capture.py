@@ -171,7 +171,7 @@ def test_the_id_of_the_session_above_is_hidden_as_well(trusted_tmp: Path) -> Non
     event = _agy(child.repo, "run_command", {"CommandLine": f"ls {root}"}, "1", _agy_shell(f"in {root}", 0))
     child.hook({**event, "rootConversationId": root})
     [record] = child.stored()
-    assert root not in json.dumps(record.to_dict()) and "ls [session]" in json.dumps(record.to_dict())
+    assert root not in json.dumps(record.to_dict()) and "ls [session above]" in json.dumps(record.to_dict())
 
 
 def test_an_edit_outside_the_checkout_or_one_that_failed_is_not_an_edit_inside(tool: Tool) -> None:

@@ -52,7 +52,8 @@ _RAW_SESSION_KEYS: tuple[str, ...] = (
     "thread_id",
     "thread-id",
 )
-SESSION_MARK = "[session]"
+SESSION_MARK, ROOT_MARK = "[session]", "[session above]"
+"""Two marks, so that two commands that differ only in the id stay different."""
 _STRIPPED_HOOK_KEYS: frozenset[str] = frozenset({*_RAW_SESSION_KEYS, "session_ref"})
 _NATIVE_ID_KEYS: tuple[str, ...] = (
     "tool_use_id",
@@ -182,17 +183,17 @@ def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None
     return candidates[0]
 
 
-def _without_session(value: JsonValue, raw_session_id: str) -> JsonValue:
+def _without_session(value: JsonValue, raw_session_id: str, mark: str) -> JsonValue:
     """``value`` with the host's session id taken out of its words; Claude Code writes it into its own notes."""
     if isinstance(value, str):
-        return value.replace(raw_session_id, SESSION_MARK)
+        return value.replace(raw_session_id, mark)
     if isinstance(value, Mapping):
         return {
-            key.replace(raw_session_id, SESSION_MARK): _without_session(item, raw_session_id)
+            key.replace(raw_session_id, mark): _without_session(item, raw_session_id, mark)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [_without_session(item, raw_session_id) for item in value]
+        return [_without_session(item, raw_session_id, mark) for item in value]
     return value
 
 
@@ -383,7 +384,8 @@ def prepare_native_hook(
     os_.paths.reject_links(resolved_checkout)
 
     eff_raw_sid = _extract_raw_session_id(parsed, raw_session_id)
-    known_sids = [sid for sid in (eff_raw_sid, root_sid) if isinstance(sid, str) and sid]
+    known_sids = [(sid, mark) for sid, mark in ((eff_raw_sid, SESSION_MARK), (root_sid, ROOT_MARK))
+                  if isinstance(sid, str) and sid]
     sid_token = eff_raw_sid if eff_raw_sid is not None else "anonymous"
     session_ref = hook_session_ref(harness_id, session_checkout or resolved_checkout, sid_token)
 
@@ -459,6 +461,9 @@ def prepare_native_hook(
     if harness_id != "codex" and eff_raw_sid is not None:
         facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
 
+    for sid, mark in known_sids:
+        facts = {key: _without_session(value, sid, mark) for key, value in facts.items()}
+
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)
         candidate["sequence"] = seq_val
@@ -475,8 +480,8 @@ def prepare_native_hook(
         if known_sids:
             # only what was said: an event or stream named after the session is still refused by the privacy gate
             payload: JsonValue = clone_json_mapping(record.payload)
-            for sid in known_sids:
-                payload = _without_session(payload, sid)
+            for sid, mark in known_sids:
+                payload = _without_session(payload, sid, mark)
             assert isinstance(payload, dict)
             record = replace(record, payload=freeze_json_mapping(payload))
         return replace(record, source_metadata={**record.source_metadata, **facts}) if facts else record

@@ -33,7 +33,8 @@ _TOOLS = {
         _NO_COMPACTION),
     ANTIGRAVITY: ("Antigravity", "Money: unknown. Antigravity does not say what a request cost.",
         "Its output includes the reasoning, and what was written to the cache is not stated.",
-        "Its Stop hook does not run after a refused call. The next one makes up for one turn before it, not for more."),
+        "Its Stop hook does not run after a refused call. The next one makes up for one turn before it, not for more.",
+        _LAST_TURN),
 }
 
 

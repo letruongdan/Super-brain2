@@ -120,7 +120,9 @@ def _last_turns(
     # what a tool answered goes back to the model, so a turn that ended has a request after it
     said = [step for step in steps if step.get("type") != "SYSTEM_MESSAGE"]
     first = places[0] if places else None
-    whole = type(first) is int and places == list(range(first, first + len(places)))
+    answers = sum(map(_is_answer, steps))
+    whole = all(type(place) is int for place in places) and len(found) == answers
+    whole &= type(first) is int and places == list(range(first, first + len(places)))
     whole &= bool(said) and _is_answer(said[-1])
     whole &= all(None not in (item["at"], item["input_tokens"], item["cache_read_input_tokens"], item["output_tokens"])
                  for item in found)

@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,7 @@ async function* subscribe() {
   yield at("e2", "session.usage.updated", { tokens })
   yield { id: "e3", type: "session.step.ended" }
   yield at("e8", "session.step.started", { assistantMessageID: "b", sessionID: "child", model })
+  yield at("e9", "session.step.ended", { assistantMessageID: "z", sessionID: "late", tokens })
   yield at("e4", "session.step.failed", { assistantMessageID: "b", sessionID: "child" })
   yield at("e5", "session.step.started", { assistantMessageID: "c", sessionID: "gone", model })
   yield at("e7", "session.step.started", { assistantMessageID: "d", sessionID: "busy", model })
@@ -107,7 +109,7 @@ await resting
 const before = Date.now()
 await hooks["experimental.idle"]({ sessionID: "gone" })
 if (Date.now() - before > 7000) throw new Error("waited for the step of another session")
-await Promise.all(["s", "child"].map((sessionID) => hooks["experimental.idle"]({ sessionID })))
+await Promise.all(["s", "child", "late"].map((sessionID) => hooks["experimental.idle"]({ sessionID })))
 process.exit(0) // as "opencode run" does: the plugin is not told
 """
 
@@ -124,12 +126,14 @@ def test_the_plugin_sends_the_numbers_of_each_step_before_opencode_closes(truste
     got = [json.loads(line) for line in text.splitlines()]
     assert {(g["hook"], g["directory"], g["time"]) for g in got} == {
         ("model.request", "/repo", "2027-01-01T12:00:00.000Z")}
-    model, tokens = {"id": "m-1", "providerID": "p"}, got[0]["event"]["tokens"]
+    model = {"id": "m-1", "providerID": "p"}
+    tokens = next(g["event"]["tokens"] for g in got if g["event"]["id"] == "e1")  # they arrive in any order
     assert tokens == {"input": 1, "output": 2, "reasoning": 3, "cache": {"read": 4, "write": 5}}
     assert sorted((g["event"] for g in got), key=lambda event: str(event["id"])) == [
         {"id": "e1", "sessionID": "s", "model": model, "parentID": None, "tokens": tokens},
         {"id": "e4", "sessionID": "child", "model": model, "parentID": "s"},
         {"id": "e6", "sessionID": "gone", "model": model, "tokens": tokens},
+        {"id": "e9", "sessionID": "late", "parentID": None, "tokens": tokens},
     ]
     assert "private" not in text
 
@@ -258,6 +262,37 @@ def test_a_stop_stores_the_requests_of_the_last_two_turns(tool: Tool) -> None:
 
 
 @only_antigravity
+def test_no_raw_session_id_hides_in_the_name_of_a_model(tool: Tool) -> None:
+    root = "0b9ad3de-4f0c-4f5e-9d57-3a1f0e6f2c11"
+    host = Transcript(tool)
+    host.turn(1)
+    host.lines[-1]["model"] = f"gemini-{root}"
+    assert root not in json.dumps(host.stop(rootConversationId=root))
+
+
+_REFUSING = """
+import plugin from "./super-brain.mjs"
+const pending = new Promise(() => setInterval(() => {}, 1000))
+process.on("unhandledRejection", () => process.exit(3))
+const before = Date.now()
+await plugin.setup({
+  location: { directory: "/repo" }, tool: { hook: () => pending }, session: { hook: () => pending },
+  event: { subscribe: async () => { throw new Error("refused") } } })
+if (Date.now() - before > 1900) process.exit(4)
+await new Promise((done) => setTimeout(done, 20))
+process.exit(0)
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_version_that_never_answers_or_refuses_does_not_stop_opencode(trusted_tmp: Path) -> None:
+    (trusted_tmp / "driver.mjs").write_text(_REFUSING, encoding="utf-8")
+    text = opencode_plugin_text(["no-such-program"]).replace("LIMIT_MS = 8000", "LIMIT_MS = 1000")
+    (trusted_tmp / "super-brain.mjs").write_text(text, encoding="utf-8")
+    subprocess.run(["node", "driver.mjs"], cwd=trusted_tmp, check=True, timeout=60)
+
+
+@only_antigravity
 @pytest.mark.parametrize("damage", ["cut line", "no answer yet", "gap", "no number", "no time", "no input"])
 def test_a_transcript_that_may_lack_something_is_said_to_be_incomplete(tool: Tool, damage: str) -> None:
     host = Transcript(tool)
@@ -289,11 +324,17 @@ def test_a_request_keeps_its_name_when_the_response_gets_an_id(tool: Tool) -> No
 
 
 @only_antigravity
-def test_answers_without_a_place_are_not_taken_for_one_request(tool: Tool) -> None:
+@pytest.mark.parametrize("place", [None, float, str, lambda _place: 2**60])
+def test_answers_without_a_place_are_not_taken_for_one_request(
+    tool: Tool, place: Callable[[int], object] | None
+) -> None:
     host = Transcript(tool)
     host.turn(3)
     for line in host.lines[2], host.lines[4]:
-        del line["step_index"]
+        if place is None:
+            del line["step_index"]
+        else:
+            line["step_index"] = place(line["step_index"])
     found = host.stop()
     assert (len(found["requests"]), found["incomplete"]) == (1, "not_proven")
 
@@ -330,10 +371,10 @@ def test_a_brain_and_a_command_line_from_before_sp7_still_understand_each_other(
     desk.claude(incomplete="file_unreadable", minute=1)
     desk.put({"requests": [], "incomplete": "not_proven"}, harness_id="antigravity", minute=2)
     part = _call(desk.bureau, COST_PATH, {})
-    assert (part["incomplete"], part["incomplete_last_at"]) == (2, "2026-12-20T08:02:00.000000Z")
+    assert (part["incomplete"], part["incomplete_last_at"]) == (1, "2026-12-20T08:01:00.000000Z")
     del part["incomplete_by_tool"]
     report = collect_cost_report(lambda _path, _body: part, None)
-    assert [item["incomplete_records"] for item in report["tools"]] == [0, 2, 0, 0]
+    assert [item["incomplete_records"] for item in report["tools"]] == [0, 1, 0, 0]
     part |= {"incomplete": 0, "incomplete_last_at": None}
     assert collect_cost_report(lambda _path, _body: part, None)["coverage"]["incomplete_last_at"] is None
 
