@@ -28,7 +28,7 @@ authenticated before the stop then entered a queue nobody reads, and `stop` stil
 | A start that fails | read only: its own handler, unchanged |
 | A request held between its reservation and the queue | answered as soon as its thread runs again; its connection is closed at the deadline (F209) |
 | Two requests that expire together, and the first one's callback blocks | the second waits for the callback; its connection is closed at the deadline (F209, older than this change) |
-| An operator call that is running when the stop begins | answered once, but with `daemon_unavailable` although it may still commit (F208, older than this change) |
+| An operator call that is running when the stop begins | answered once, but it can be with `daemon_unavailable` although the call commits afterwards (F208, older than this change) |
 
 **Lens.**
 
@@ -58,3 +58,20 @@ By another tool than the one that wrote the fix, read only. It rejected the chan
 | F4 medium, lens 10: the tests pass when the new order is turned back | A test for an order fails on the other order | Fixed: the test records that the queue is closed before `_stopping` is set |
 
 `daemon shutdown queue` / lens 4 and 10: round 1 (area total: 1).
+
+## Independent review, round 2
+
+Rejected with four smaller findings; it confirmed the order in the product, and by forcing it on real sockets that the
+connection is closed at the deadline (F209).
+
+| Finding | Invariant | Answer |
+|---|---|---|
+| R2-1 medium, lens 5: a callback of the call that ends the owner thread can hold up the end of that thread | Answering one caller never delays how the daemon ends | Fixed: the answer is set at once and the callbacks run on the notifier, as in the overrun path. No callback in the product blocks |
+| R2-2 medium, lens 10: the order test looks at the call, not at the closing of the queue | As F4 | Fixed: it now records `_stopping` at the moment the queue is closed |
+| R2-3 low, lens 11: F208 says "always" where it is "can" | A text says what was shown | Fixed in F208 and above |
+| R2-4 low, lens 11: the note on F207 (6) claims every character | As R2-3 | Fixed: letters, digits, `_` and dashes only |
+
+**Sibling sweep.** Other owner tasks settle on the owner thread as before; a blocking callback there delays later work but
+loses nothing, and those in the product only log or forward an answer. Other order checks: the test of C10 already waits for the queue itself.
+
+`daemon shutdown queue` / lens 5 and 10: round 2 (area total: 2).

@@ -2974,14 +2974,15 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
     try:
         loop.start(cfg)
         session = cast(Any, loop)._session
-        real_begin_stop, real_mark_stopping = session.begin_stop, session.mark_stopping
+        coordinator = session._bridge._coordinator
+        real_begin_stop, real_close_queue = session.begin_stop, coordinator.close_admissions
         owner_could_end_first: list[bool] = []
 
-        def _mark_stopping() -> None:
+        def _close_queue() -> None:
+            real_close_queue()
             owner_could_end_first.append(cast(Any, loop)._stopping)
-            real_mark_stopping()
 
-        session.mark_stopping = _mark_stopping
+        coordinator.close_admissions = _close_queue
 
         def _slow_begin_stop() -> None:
             stop_declared.set()
@@ -3040,17 +3041,26 @@ def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
     clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
     loop = create_daemon_owner_loop(os_=os_adapters(clock=clock), clock=clock)
 
+    go, callback_go = threading.Event(), threading.Event()
+
     def _end_thread() -> None:
+        go.wait(timeout=BOUND_WAIT_S)
         raise SystemExit
 
     try:
         loop.start(cfg)
+        fut = loop.run_owner_action(_end_thread)
+        fut.add_done_callback(lambda _done: callback_go.wait(timeout=2 * BOUND_WAIT_S))
+        go.set()
         with pytest.raises(BrainError) as caught:
-            loop.run_owner_action(_end_thread).result(timeout=BOUND_WAIT_S)
+            fut.result(timeout=BOUND_WAIT_S)
         assert caught.value.code is ErrorCode.INTEGRITY_FAILURE
         report = loop.wait_closed(timeout=BOUND_WAIT_S)
-        assert report is not None and report.state is ShutdownState.CLOSE_FAILED
+        assert report is not None, "the callback of the caller must not hold up the end of the owner"
+        assert report.state is ShutdownState.CLOSE_FAILED
     finally:
+        go.set()
+        callback_go.set()
         with contextlib.suppress(BrainError):
             loop.stop()
 

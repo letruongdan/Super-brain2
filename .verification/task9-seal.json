@@ -184,7 +184,7 @@
     "tests/integration/test_incident_log.py": "sha256:51aa4d479aec5cce07c8b688eabca5985f8504509cfce8a15b4164070407d2e2",
     "tests/integration/test_kernel_cli.py": "sha256:e4d5b6c9eea1f21dc0e27fe9272dfe00c570dc9fcf28fc3378a82d9808613199",
     "tests/integration/test_kernel_crash_recovery.py": "sha256:ac18d511afa9302d70ceebf6ba4e4b4b0d4cbf64e9ff51f2d81e1254fbf1c8f0",
-    "tests/integration/test_kernel_daemon.py": "sha256:e26c484a3fda67646e29c98cacc5cff0d9702aeb2c079551b6edcd68c3a61bfc",
+    "tests/integration/test_kernel_daemon.py": "sha256:75dcef9564395e1ca2a096aafb85afee8a696b7dc0c704746d09bde2c6dff648",
     "tests/integration/test_kernel_native_receipt_contract.py": "sha256:5fbb75a51e208d03328d19668c74ca2698b83d6bb123320c6c5ecf0ef2d832e2",
     "tests/integration/test_kernel_performance.py": "sha256:e42e2b20055c05f030c9934ca4a9cb26ba825cac33b8aeebea92a8ac4cadf5ae",
     "tests/integration/test_kernel_privacy_persistence.py": "sha256:e515555c10d15d6f11039a4864d9fdcc3be0611ad027ce108050637db74dec0a",
