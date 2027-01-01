@@ -41,3 +41,15 @@ another spelling finds one; it then meets the owner's signature, which is unchan
 | 9 The world outside | holds with a limit: Antigravity goes on when its hook fails, and OpenCode has `--auto`. Layer 3 does not depend on either |
 | 10 Evidence | holds: the file forms are the ones OpenCode 2.6.7 and agy 1.6.7 loaded on Windows. Not run: the desktop app, interactive screens, macOS and Linux hosts |
 | 11 Documents | fixed here: install runbook, spec 11.3, SP7 design |
+
+## After the first runs
+
+- The two new plans moved to `adapters/harness_config/agent_folder_plans.py` (600-line rule) and the shell quoting to
+  `adapters/os/shell.py` (only that package may look at the operating system). Same files are written as before.
+- Windows, commit 8f78aded: the four test files named above pass, 157 of 157. OpenCode joins the `instructions` of the
+  user's own `opencode.json` and of `.opencode/opencode.json`; both files reached the model. Both tools refused
+  `brain apply p1` and `brain.exe apply p1` (a fake `brain`) and went on working.
+- Linux: two failures are on `main` too, in the container used here (root user, Python 3.13):
+  `test_gate_receipt[aggregate_manifest_artifact_read_oserror]` and
+  `test_doctor_snapshot_groups_and_durability_tier`.
+- Not done yet: handoffs between the four tools on a temporary store.

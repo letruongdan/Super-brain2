@@ -33,10 +33,8 @@ __all__ = [
     "codex_layer2_rules_text",
     "evaluate_takeover_edit_gate",
     "managed_hook_events",
-    "plan_antigravity_bootstrap",
     "plan_claude_bootstrap",
     "plan_codex_bootstrap",
-    "plan_opencode_bootstrap",
 ]
 
 LAYER1_RULE_TEXT = (
@@ -533,119 +531,6 @@ def plan_codex_bootstrap(
     )
 
 
-_OPENCODE_SLICE = "mcp.servers.super-brain,instructions,permissions"
-_OPENCODE_GUIDANCE = (".opencode", "super-brain.md")
-
-
-def opencode_permissions() -> list[JsonValue]:
-    """Refuse the authority commands in the spellings an agent writes by itself.
-
-    ``deny`` and not ``ask``: on ``ask`` OpenCode offers to allow every ``brain`` command from then on. Other spellings
-    still run, so this only reminds the agent; what stops it is that the daemon wants the owner's signature.
-    """
-    return [
-        {"action": "shell", "resource": f"{program}{command.removeprefix('brain')} *", "effect": "deny"}
-        for command in AUTHORITY_ASK_COMMANDS
-        for program in ("brain", "brain.exe", "*/brain.exe")
-    ]
-
-
-def plan_opencode_bootstrap(
-    *,
-    checkout_root: Path,
-    profile_path: Path,
-    expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
-    read: Callable[..., str | None] | None = None,
-) -> BootstrapPlanSpec:
-    """Build the OpenCode 2 plan: everything lies in ``.opencode``, whose settings win over the user's
-    ``opencode.json``. A file of its own holds the rules, because ``AGENTS.md`` belongs to the Codex plan."""
-    from superbrain.adapters.harness_config.json_hook_groups import merge_json_slices
-
-    read_existing = read if read is not None else _read_existing
-    rel_path = ".opencode/opencode.json"
-    text = read_existing(checkout_root, ".opencode", "opencode.json")
-    server = _mcp_server_argv(profile_path)
-    merge = merge_json_slices(
-        text,
-        entries=[
-            ("mcp.servers.super-brain", {"type": "local", "command": list(server)}),
-            ("instructions", ["/".join(_OPENCODE_GUIDANCE)]),
-            ("permissions", opencode_permissions()),
-        ],
-        expected_slice_digest=_expected_digest(expected_slice_digests, rel_path, _OPENCODE_SLICE),
-    )
-    return BootstrapPlanSpec(
-        harness_id="opencode",
-        checkout_root=checkout_root,
-        profile_path=profile_path,
-        resources=_HIGH_RISK_RESOURCES,
-        targets=(
-            _whole_file(read_existing, checkout_root, _OPENCODE_GUIDANCE, "super-brain-layer1",
-                        _guidance_body(profile_path) + "\n", expected_slice_digests),
-            BootstrapTargetSpec(
-                rel_path=rel_path,
-                managed_format=ManagedFormat.JSON,
-                slice_id=_OPENCODE_SLICE,
-                slice_digest=merge.slice_digest,
-                preview_text=merge.updated_text,
-                base_text=text,
-            ),
-        ),
-    )
-
-
-def _antigravity_guard_command() -> str:
-    """Antigravity runs the string with ``cmd /s /c`` on Windows and a POSIX shell elsewhere."""
-    python, args = sys.executable or "python", "-I -m superbrain.composition.antigravity_guard_entry"
-    return f'"{python}" {args}' if os.name == "nt" else f"{shlex.quote(python)} {args}"
-
-
-def plan_antigravity_bootstrap(
-    *,
-    checkout_root: Path,
-    profile_path: Path,
-    expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
-    read: Callable[..., str | None] | None = None,
-) -> BootstrapPlanSpec:
-    """Build the Antigravity plan in ``.agents``. Its permission rules match only a whole command line on Windows and
-    are kept outside the checkout, so a hook refuses the authority commands."""
-    from superbrain.adapters.harness_config.json_keys import merge_json_keys
-
-    read_existing = read if read is not None else _read_existing
-
-    def json_target(name: str, key_path: tuple[str, ...], value: object) -> BootstrapTargetSpec:
-        rel_path, slice_id = f".agents/{name}", ".".join(key_path)
-        text = read_existing(checkout_root, ".agents", name)
-        merge = merge_json_keys(
-            text, key_path=key_path, value=value,
-            expected_slice_digest=_expected_digest(expected_slice_digests, rel_path, slice_id),
-        )
-        return BootstrapTargetSpec(
-            rel_path=rel_path,
-            managed_format=ManagedFormat.JSON,
-            slice_id=slice_id,
-            slice_digest=merge.slice_digest,
-            preview_text=merge.updated_text,
-            base_text=text,
-        )
-
-    guard = {"type": "command", "command": _antigravity_guard_command(), "timeout": _HOOK_TIMEOUT_S}
-    return BootstrapPlanSpec(
-        harness_id="antigravity",
-        checkout_root=checkout_root,
-        profile_path=profile_path,
-        resources=_HIGH_RISK_RESOURCES,
-        targets=(
-            # without this header Antigravity does not load the file
-            _whole_file(read_existing, checkout_root, (".agents", "rules", "super-brain.md"), "super-brain-layer1",
-                        f"---\ntrigger: always_on\n---\n{_guidance_body(profile_path)}\n", expected_slice_digests),
-            json_target("mcp_config.json", ("mcpServers", "super-brain"), _mcp_server_entry(profile_path)),
-            json_target("hooks.json", ("super-brain",),
-                        {"PreToolUse": [{"matcher": "run_command", "hooks": [guard]}]}),
-        ),
-    )
-
-
 def build_capture_hook_command(
     harness_id: str,
     *,
@@ -679,14 +564,6 @@ def build_capture_hook_command(
     return tuple(args)
 
 
-_PLANS: Mapping[str, Callable[..., BootstrapPlanSpec]] = {
-    "claude-code": plan_claude_bootstrap,
-    "codex": plan_codex_bootstrap,
-    "opencode": plan_opencode_bootstrap,
-    "antigravity": plan_antigravity_bootstrap,
-}
-
-
 class AdapterBootstrapPlanner(BootstrapPlannerPort):
     """Adapter implementing ``BootstrapPlannerPort`` for every connectable tool."""
 
@@ -709,6 +586,14 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
 
 
 def _plan_for(harness_id: str) -> Callable[..., BootstrapPlanSpec]:
-    if harness_id not in _PLANS:
+    from superbrain.adapters.harness_config import agent_folder_plans
+
+    plans: dict[str, Callable[..., BootstrapPlanSpec]] = {
+        "claude-code": plan_claude_bootstrap,
+        "codex": plan_codex_bootstrap,
+        "opencode": agent_folder_plans.plan_opencode_bootstrap,
+        "antigravity": agent_folder_plans.plan_antigravity_bootstrap,
+    }
+    if harness_id not in plans:
         raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-    return _PLANS[harness_id]
+    return plans[harness_id]

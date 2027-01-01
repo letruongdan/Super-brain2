@@ -13,11 +13,8 @@ from typing import Any
 
 import pytest
 
-from superbrain.adapters.harness_config.bootstrap_templates import (
-    AUTHORITY_ASK_COMMANDS,
-    AdapterBootstrapPlanner,
-    opencode_permissions,
-)
+from superbrain.adapters.harness_config.agent_folder_plans import opencode_permissions
+from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK_COMMANDS, AdapterBootstrapPlanner
 from superbrain.composition.antigravity_guard_entry import authority_command, main
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.harnesses import HarnessId
