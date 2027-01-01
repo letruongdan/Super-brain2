@@ -28,7 +28,6 @@ __all__ = [
     "HANDOFF_UPDATE_MOMENTS",
     "HandoffTakeoverEditDecision",
     "LAYER1_RULE_TEXT",
-    "SKILL_LOOP_MOMENTS",
     "SKILL_LOOP_RULE_TEXT",
     "build_capture_hook_command",
     "codex_layer2_rules_text",
@@ -64,18 +63,20 @@ HANDOFF_RULE_TEXT = (
     "If commit_outcome_unknown is reported, retry submit_episode with the same idempotency_key before any edit."
 )
 
-SKILL_LOOP_MOMENTS: tuple[str, ...] = (
-    "task_start",
-    "when_reusing",
-    "task_end",
-)
-
+# Steps, not moments to look for a skill: with the earlier wording ("check skills at 3 moments") 0 of 6 real sessions
+# called prepare_task first and 1 of 6 recorded an outcome; with these steps 6 of 6 did both (2027-01-01 comparison).
 SKILL_LOOP_RULE_TEXT = (
-    "Skill Loop Protocol (8.6-8.11): check skills at 3 moments "
-    "(task_start via prepare_task, when_reusing via search_knowledge and get_artifact, "
-    "task_end via submit_episode and record_outcome). Search via search_knowledge before creating a new "
-    "skill_draft; prefer skill_patch over duplicating an existing skill. Never write to harness skill "
-    "folders or self-approve; submit changes via MCP and SP1 ChangeProposal review."
+    "Work loop with super-brain. These steps belong to every task, also read-only ones, short ones and ones that fail. "
+    "1. Before any other step, call prepare_task with what the user asked. If the super-brain tools are listed only by "
+    "name, load prepare_task, submit_episode and record_outcome first. Leave context_budget_tokens out. Read the "
+    "lessons and skills in the reply and use those that fit. "
+    "2. Before your final answer, call submit_episode and then record_outcome, whether the task worked or not. Record "
+    "a lesson for each mistake you corrected and each way that did not work, with the reason, but only what someone "
+    "on a different task will need, not what the code or your change already says. Record a skill_draft when the task "
+    "took several steps someone will repeat. Say in record_outcome which received lessons helped and which were wrong. "
+    "Search with search_knowledge before a new skill_draft, and prefer skill_patch to a second skill on the same "
+    "subject. Never write to harness skill folders or approve your own changes; submit them through MCP and "
+    "ChangeProposal review."
 )
 
 

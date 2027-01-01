@@ -172,9 +172,7 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
                 if self._is_quiesced() or self._stop_event.is_set():
                     break
                 if _passes(err):
-                    _m._LOGGER.warning(
-                        "loopback accept failed, will retry (phase=loopback_accept, errno=%s)", err.errno
-                    )
+                    _m._LOGGER.warning("loopback accept failed, will retry (phase=loopback_accept)")
                     self._stop_event.wait(_ACCEPT_RETRY_S)
                     continue
                 with self._lock:
