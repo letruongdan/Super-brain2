@@ -384,14 +384,17 @@ def test_the_stored_scan_does_not_suspect_the_event_streams_brain_names(harness_
     scanner = KernelPrivacyScanner()
     names = [hook_stream_name(harness_id, f"{harness_id}:repo:{n}") for n in range(300)]
     assert [n for n in names if scanner.scan_stored_bytes(canonical_json({"producer_stream": n}))] == []
-    assert [n for n in names if scanner.scan_stored_bytes(f"last event from {n}:12".encode())] == []
-    assert [n for n in names if scanner.scan_stored_bytes(f'stream "{n}".'.encode())] == []
-    # A word that holds more than the name is not spared, even if the rest would be too short to be suspected.
+    assert [n for n in names if scanner.scan_stored_bytes(canonical_json([{"streams": [n]}]))] == []
+    # Only a JSON value that is the name and nothing else is spared. Text is scanned in pieces, so a name at the edge of
+    # one, or alone in the last one, says nothing about what it was joined to.
+    suspected = next(n for n in names if scanner.scan_stored_bytes(n.encode()))
+    edge = 32 * 1024
+    for text in (" " * (edge - len(suspected)) + f"{suspected}+q7Zk2Vx9Lm4Rt8Wb1Ny6", "x " * (edge // 2) + suspected):
+        assert scanner.scan_stored_bytes(text.encode())
     for part in ("+", ".", "/", "=", ":", '"', ","):
-        for text in (f"{names[0]}{part}q7Zk2Vx9Lm4Rt8Wb1Ny6", f"q7Zk2Vx9Lm4Rt8Wb1Ny6{part}{names[0]}"):
+        for text in (f"{suspected}{part}q7Zk2Vx9Lm4Rt8Wb1Ny6", f"q7Zk2Vx9Lm4Rt8Wb1Ny6{part}{suspected}"):
             assert scanner.scan_stored_bytes(text.encode()), text
             assert scanner.scan_stored_bytes(canonical_json({"note": text})), text
-    # Only the exact name is spared, and only from looking random: what is next to it is still checked.
     secret = "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc"
     name = names[0]
     for text in (f"{name} {secret}", f"{name}{secret}", f"hook-{secret}", f"{name} password=hunter2hunter2"):

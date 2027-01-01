@@ -18,7 +18,7 @@ from superbrain.application._privacy_scan import _PRIVATE_MARK
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError
-from superbrain.core.hook_session import HOOK_STREAM_RE
+from superbrain.core.hook_session import is_hook_stream_name
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import FilterPolicy
 from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
@@ -74,14 +74,17 @@ def _reject_nonfinite(tok: str) -> object:
     raise ValueError(f"non-finite JSON constant: {tok}")
 
 
-def _mask_known_text(value: JsonValue) -> JsonValue:
-    """Mask file paths and the names brain gives its event streams before Shannon-entropy scoring only."""
+def _mask_known_text(value: JsonValue, text: bool) -> JsonValue:
+    """Mask file paths before Shannon-entropy scoring only, and JSON values that are the name of an event stream.
+
+    ``text``: a piece cut from plain text, where nothing says what was joined to a name that stands alone.
+    """
     if isinstance(value, str):
-        return HOOK_STREAM_RE.sub(" ", _FS_PATH_TOKEN_RE.sub(" ", value))
+        return " " if not text and is_hook_stream_name(value) else _FS_PATH_TOKEN_RE.sub(" ", value)
     if isinstance(value, list):
-        return [_mask_known_text(elem) for elem in value]
+        return [_mask_known_text(elem, text) for elem in value]
     if isinstance(value, dict):
-        return {k: _mask_known_text(v) for k, v in value.items()}
+        return {k: _mask_known_text(v, text) for k, v in value.items()}
     return value
 
 
@@ -128,7 +131,9 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 )
         return tuple(results)
 
-    def _apply_two_stage(self, payload: JsonValue, rules: list[str], stored: bool, own_report: bool) -> None:
+    def _apply_two_stage(
+        self, payload: JsonValue, rules: list[str], stored: bool, own_report: bool, text: bool
+    ) -> None:
         """Run all deterministic rules unmasked, then entropy scoring with safe OS paths and stream names masked.
 
         ``stored``: a blob does not say whether it is a skill, so text the skill check keeps is not reported,
@@ -142,7 +147,8 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 rules.append("privacy_filter_redacted")
             if own_report or stored and self._filter.apply(payload, _STORED_POLICY).redacted_count == 0:
                 return
-            entropy_safe = self._filter.apply(_mask_known_text(payload), _STORED_POLICY if stored else FilterPolicy())
+            policy = _STORED_POLICY if stored else FilterPolicy()
+            entropy_safe = self._filter.apply(_mask_known_text(payload, text), policy)
             if (entropy_safe.redacted_count > 0 or entropy_safe.stripped_keys_count > 0) and (
                 "privacy_filter_redacted" not in rules
             ):
@@ -181,7 +187,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         try:
             loaded = json.loads(decoded, parse_constant=_reject_nonfinite)
             if isinstance(loaded, (dict, list)):
-                self._apply_two_stage(cast(JsonValue, loaded), rules, stored, own_report)
+                self._apply_two_stage(cast(JsonValue, loaded), rules, stored, own_report, text=False)
                 return tuple(rules)
         except ValueError:
             pass
@@ -191,6 +197,6 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         chunk_size = 32 * 1024
         for offset in range(0, len(sanitized), chunk_size):
             chunk = sanitized[offset : offset + chunk_size]
-            self._apply_two_stage({"content": chunk}, rules, stored, own_report)
+            self._apply_two_stage({"content": chunk}, rules, stored, own_report, text=True)
 
         return tuple(rules)

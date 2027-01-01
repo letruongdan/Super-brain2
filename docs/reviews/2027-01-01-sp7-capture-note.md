@@ -1,6 +1,6 @@
 # SP7 steps 4 and 5: tool calls and token numbers of OpenCode and Antigravity
 
-Areas `agent capture` (new) and `doctor privacy rescan` (area total 5, hard stop, finding F214). Design:
+Areas `agent capture` (new) and `doctor privacy rescan` (area total 5, redesigned by the owner's choice, finding F214). Design:
 [SP7](../superpowers/specs/2027-01-01-sp7-design.md), section 9.
 
 **Adversary:** none new. The hook runs as the user and reads what the host already wrote. A program that could forge an
@@ -25,7 +25,7 @@ fact, and words of the user that were never meant to be stored.
 **Sibling sweep.** Other names that the brain makes: paths (already excepted), `sha256:` digests and UUIDs (not found by
 the entropy rule in the doctor's report), `hook-<tool>-<16 hex>` (fixed here, for all four tools). Only the search for
 random text skips the name; every rule that knows a form of secret still sees it. Measured before the fix on 2,000 names:
-16% to 99% false alarms; after it, none in the four new cases.
+16% to 99% false alarms; after it, none for a name that is the whole value of a JSON record, as the brain stores it.
 
 ## Capture and numbers
 
@@ -85,12 +85,12 @@ test that fails without it. 11: fixed here (12). 1 and 2: not applicable, no sto
 ## Review round 2 (Codex on 6ba7dc70: 5 of the 12 closed, 11 findings)
 
 Counts: `agent capture`: round 2 (area total: 2). `doctor privacy rescan` / lens 7: round 3 (**area total: 5, hard
-stop**): R2-02 is not patched; the owner chooses between a simpler design, no exception, or the risk.
+stop**). On 2027-01-01 the owner chose a simpler design over no exception and over accepting the risk.
 
 | Finding | Invariant | Fix and sibling sweep |
 |---|---|---|
 | R2-01 The id of the session above stays in the name of a model | No raw session id that the hook was told is in the stored record | What the reducers take out is cleaned like the payload, for both ids, keys and lists included, for every tool |
-| R2-02 A stream name that ends at a 32 KB cut hides what follows | Cutting the input does not change what is spared | **Open, hard stop.** Only the later check by `brain doctor`; the filter that runs before storing does not use the exception |
+| R2-02 A stream name that ends at a 32 KB cut hides what follows | Cutting the input does not change what is spared | Redesigned. The search for a name inside a text is gone: only a value of a JSON record that is the name and nothing else is spared, and plain text, which is the only input that is cut, has no exception. Price: a name inside a sentence or a log can still be suspected. The filter that runs before storing never had the exception |
 | R2-03 An answer with an invalid place vanishes and the record looks complete | Each answer has a valid place or the record is incomplete | The number of answers must equal the number of requests, and each place is an integer. Tested with none, a float, a text and one above the limit |
 | R2-04 A last step whose start was not seen is not waited for | What is being handed over is waited for, whatever came before | It is entered when it ends. The test has such a step beside the matched ones |
 | R2-05 A registration that never settles blocks the plugin | Each wait on the host has a limit | One limit around the three registrations together; tested |
@@ -102,7 +102,7 @@ stop**): R2-02 is not patched; the owner chooses between a simpler design, no ex
 | R2-11 The plugin test depends on the order of arrival | A test takes each order that is allowed | The numbers are taken by the id of the event |
 
 **Lenses on the fixes.** 3: fixed here (R2-09). 4: fixed here (R2-08). 5: fixed here (R2-04, R2-05, R2-07). 7: fixed here
-(R2-03); R2-02 open. 8: fixed here (R2-01). 9: fixed here (R2-06). 10: fixed here (R2-11). 11: fixed here (R2-10). 6: holds,
+(R2-03, R2-02). 8: fixed here (R2-01). 9: fixed here (R2-06). 10: fixed here (R2-11). 11: fixed here (R2-10). 6: holds,
 nothing here approves. 1 and 2: not applicable, no stored state was added.
 
 **Live, on 6ba7dc70.** OpenCode handed over 14 of 14 steps, both last steps of a session with a child included; the

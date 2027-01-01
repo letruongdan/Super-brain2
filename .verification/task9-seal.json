@@ -53,7 +53,7 @@
     "tests/application/test_remediation_i2_t3_privacy.py": "sha256:7130bc70734f9055f1871d64ebca04460b6c3ee6dfa4ef24f3f243dc0689f99e",
     "tests/application/test_remediation_i2_t4bc.py": "sha256:03ed86d24651a09ca4e75e137ba5e68c60a10c019bd8ecbd7fe6856a9e468536",
     "tests/application/test_remediation_i2_t5_worker.py": "sha256:eeb4b79c4bc3f1017faa38aa6c370e35cc0febd27563a829d3c6058990beee77",
-    "tests/application/test_skill_code_tokens.py": "sha256:0361c0df858d451a0818ef8864500d05d07dad7865a93eef7f17c3591787c95e",
+    "tests/application/test_skill_code_tokens.py": "sha256:b35fa3902cc9d914f0a34b8cbb63c1f05ea0e7ae6f476378f8a90668eca1b54c",
     "tests/application/test_t8_closure_prequeue.py": "sha256:da4ced8b96a96f3d598b4ae709b5eaddce643351e699c7e2a03a91d298755b0c",
     "tests/application/test_t8_closure_privacy.py": "sha256:1c63d5c44b406f037dd782850dcd95eb99a86ad3db05a3cef0d43b4f0dfb6679",
     "tests/application/test_t8_closure_privacy_r2.py": "sha256:528a84e0858d45d8fcb8cff3fef4c71a52bf20f7ed8ecff4fa3ea443a91a6d35",
