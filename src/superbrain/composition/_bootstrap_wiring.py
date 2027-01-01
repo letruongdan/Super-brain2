@@ -22,6 +22,7 @@ from superbrain.application.review_apply import ReviewApplyService
 from superbrain.composition._tls_identity import resolve_expected_identity, verify_profile_tls_identity
 from superbrain.core.client_profile import ClientProfile
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.kernel import Scope
 from superbrain.core.proposals import ChangeProposal
 from superbrain.ports.approval import ApprovalPolicyPort
@@ -179,30 +180,18 @@ def make_default_bootstrap_handler(
             expected_leaf_cert_sha256=expected_leaf_cert_sha256,
             server_cert_path=server_cert_path,
         )
-        if harness_id == "claude-code":
-            return create_bootstrap_proposal(
-                review_apply,
-                owner_id=owner_id,
-                harness_id="claude-code",
-                checkout_root=checkout_root,
-                harness_profile_path=harness_profile_path,
-                planner=planner,
-                profile_validator=validator,
-                os_=adapters,
-                reason=reason,
-            )
-        if harness_id == "codex":
-            return create_bootstrap_proposal(
-                review_apply,
-                owner_id=owner_id,
-                harness_id="codex",
-                checkout_root=checkout_root,
-                harness_profile_path=harness_profile_path,
-                planner=planner,
-                profile_validator=validator,
-                os_=adapters,
-                reason=reason,
-            )
-        raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        if harness_id not in CONNECTABLE_HARNESSES:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        return create_bootstrap_proposal(
+            review_apply,
+            owner_id=owner_id,
+            harness_id=harness_id,
+            checkout_root=checkout_root,
+            harness_profile_path=harness_profile_path,
+            planner=planner,
+            profile_validator=validator,
+            os_=adapters,
+            reason=reason,
+        )
 
     return _handle

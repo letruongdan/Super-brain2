@@ -13,16 +13,16 @@ from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.hook_session import (
-    codex_session_id,
     declared_session_id,
     declared_session_ref,
     hook_session_ref,
+    meta_session,
 )
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.mcp.stdio import ArgumentAmender, run_stdio
 
-__all__ = ["declare_codex_session", "main"]
+__all__ = ["declare_host_session", "main"]
 
 
 def _write_stderr(code: str) -> None:
@@ -46,15 +46,15 @@ def _parse_shim_profile_arg(args: list[str]) -> Path | None:
     return path if path.is_absolute() else None
 
 
-def declare_codex_session(checkout: Path) -> ArgumentAmender:
-    """Submit an episode of Codex under the session its hooks record. Claude Code sends no id; its hook does this."""
+def declare_host_session(checkout: Path) -> ArgumentAmender:
+    """Submit an episode under the session the host names in the call. Claude Code names none; its hook does this."""
 
     def amend(tool: str, arguments: dict[str, JsonValue], meta: JsonValue) -> dict[str, JsonValue]:
-        raw = codex_session_id(meta) if tool == "submit_episode" else None
+        host = meta_session(meta) if tool == "submit_episode" else None
         chosen = arguments.get("session_id")
-        if raw is None or (isinstance(chosen, str) and declared_session_ref(chosen) is not None):
+        if host is None or (isinstance(chosen, str) and declared_session_ref(chosen) is not None):
             return arguments
-        return {**arguments, "session_id": declared_session_id(hook_session_ref("codex", checkout, raw))}
+        return {**arguments, "session_id": declared_session_id(hook_session_ref(host[0], checkout, host[1]))}
 
     return amend
 
@@ -83,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with stderr_incidents(), CaptureDrainer(profile_path, profile, adapters):
         workspace = profile.workspace
-        amend = None if workspace is None else declare_codex_session(workspace.checkout_path)
+        amend = None if workspace is None else declare_host_session(workspace.checkout_path)
         return run_stdio(sys.stdin.buffer, sys.stdout.buffer, caller, amend)
 
 

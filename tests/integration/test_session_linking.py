@@ -25,7 +25,8 @@ from superbrain.application.capture_ingest import CaptureIngestService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.composition import shim_entry
 from superbrain.composition.hook_entry import run_hook
-from superbrain.composition.shim_entry import declare_codex_session
+from superbrain.composition.shim_entry import declare_host_session
+from superbrain.core.hook_session import declared_session_id, hook_session_ref
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
 from superbrain.mcp.stdio import ToolCaller, run_stdio
@@ -462,7 +463,7 @@ def _recorder(seen: list[dict[str, Any]]) -> ToolCaller:
 def _shim_call(checkout: Path, tool: str, args: dict[str, Any], meta: object) -> dict[str, Any]:
     """The arguments the brain receives for one ``tools/call`` that Codex sends to the shim."""
     seen: list[dict[str, Any]] = []
-    assert run_stdio(_frames(tool, args, meta), io.BytesIO(), _recorder(seen), declare_codex_session(checkout)) == 0
+    assert run_stdio(_frames(tool, args, meta), io.BytesIO(), _recorder(seen), declare_host_session(checkout)) == 0
     [received] = seen
     return received
 
@@ -517,6 +518,21 @@ def test_a_codex_submission_has_the_same_session_as_the_codex_hooks(
         assert rig.submit(task, "one", session=args["session_id"]).get("ok") is True
         host.work()
         assert host.deliver() == [task]
+
+
+@pytest.mark.parametrize(
+    ("harness", "key"),
+    [("opencode", "ai.opencode/sessionID"), ("antigravity", "antigravity.google/conversation_id")],
+)
+def test_the_shim_declares_the_session_opencode_and_antigravity_name(
+    trusted_tmp: Path, harness: str, key: str
+) -> None:
+    got = _shim_call(trusted_tmp, "submit_episode", {"session_id": "made-up"}, {key: RAW, "progressToken": 3})
+    assert got == {"session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, RAW))}
+    assert RAW not in json.dumps(got)
+    for unusable in ("", 5, None):
+        assert _shim_call(trusted_tmp, "submit_episode", {"session_id": "mine"}, {key: unusable}) == {
+            "session_id": "mine"}
 
 
 @pytest.mark.parametrize(

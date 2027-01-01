@@ -22,6 +22,7 @@ from superbrain.composition._operator_client import (
     write_error_code,
 )
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
 
@@ -58,7 +59,7 @@ def _parse_args(args: list[str]) -> _ParsedBootstrapCli | None:
             as_json = True
             i += 1
         elif tok == "--harness":
-            if harness is not None or i + 1 >= len(args) or args[i + 1] not in ("claude-code", "codex"):
+            if harness is not None or i + 1 >= len(args) or args[i + 1] not in CONNECTABLE_HARNESSES:
                 return None
             harness = args[i + 1]
             i += 2

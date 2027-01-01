@@ -28,6 +28,7 @@ from superbrain.composition.init_entry import InitRequest, init_store, reset_sig
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage, SignerEnrollment, SignerRecord
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.wire import SCHEMA_VERSION
@@ -102,7 +103,7 @@ def test_two_harnesses_share_one_repository_with_their_own_credentials(home: Hom
 
 def test_every_harness_that_can_be_connected_is_offered_skills_with_requirements(home: Home) -> None:
     """Selection looks up the harness name of the registered principal; an unknown name hides every such skill."""
-    for harness in connect_entry._HARNESSES:
+    for harness in CONNECTABLE_HARNESSES:
         before = home.state()[1]
         home.connect(harness)
         named = next(row for row in home.state()[1] if row not in before)[1]

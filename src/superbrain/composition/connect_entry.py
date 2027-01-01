@@ -1,4 +1,4 @@
-"""``brain init --connect``: let Claude Code or Codex use this brain from one checkout (spec 11.3).
+"""``brain init --connect``: let a coding tool use this brain from one checkout (spec 11.3).
 
 Offline under the writer lock like the rest of ``brain init``: it registers the checkout, issues the harness its own
 credential and writes the owner-only client profiles that ``brain bootstrap`` and the other commands ask for. Host
@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import (
@@ -52,6 +52,7 @@ from superbrain.core._kernel_base import require_workspace_alias
 from superbrain.core.canonical import canonical_json
 from superbrain.core.client_profile import CLIENT_PROFILE_VERSION
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES, HarnessId
 from superbrain.core.ids import new_id
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
@@ -64,13 +65,12 @@ __all__ = ["OPERATOR_PROFILE_NAME", "ConnectReport", "ConnectRequest", "connect_
 ensure_maintenance_backend()
 
 OPERATOR_PROFILE_NAME = "operator.profile.json"
-_HARNESSES = ("claude-code", "codex")
 _AUTHORIZATION_TTL = timedelta(minutes=10)
 
 
 @dataclass(frozen=True)
 class ConnectRequest:
-    harness: Literal["claude-code", "codex"]
+    harness: HarnessId
     checkout: Path
     name: str
     """The workspace alias of the checkout: one name for one checkout, shared by every harness."""
@@ -238,7 +238,7 @@ def _connect_offline(
 
 def parse_args(args: Sequence[str]) -> tuple[Path, ConnectRequest] | None:
     """``init --connect <harness> --config <init file> --checkout <dir> --name <name> [--remote <url>]``."""
-    if len(args) < 3 or args[0] != "init" or args[1] != "--connect" or args[2] not in _HARNESSES:
+    if len(args) < 3 or args[0] != "init" or args[1] != "--connect" or args[2] not in CONNECTABLE_HARNESSES:
         return None
     given: dict[str, str] = {}
     rest = list(args[3:])
@@ -251,7 +251,7 @@ def parse_args(args: Sequence[str]) -> tuple[Path, ConnectRequest] | None:
     paths = [given.get(name, "") for name in ("--config", "--checkout")]
     if "--name" not in given or any("\x00" in raw or not Path(raw).is_absolute() for raw in paths):
         return None
-    harness = cast(Literal["claude-code", "codex"], args[2])
+    harness = args[2]
     return Path(paths[0]), ConnectRequest(harness, Path(paths[1]), given["--name"], given.get("--remote"))
 
 
