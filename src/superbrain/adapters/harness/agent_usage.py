@@ -77,10 +77,14 @@ def reduce_opencode_request(raw: Mapping[str, object]) -> tuple[dict[str, object
     return kept, facts
 
 
+def _is_answer(line: Mapping[str, object]) -> bool:
+    return line.get("type") == "PLANNER_RESPONSE" or "input_tokens" in line
+
+
 def _step_request(line: Mapping[str, object], session: str, thread_kind: str) -> Request:
-    answer = _id(line.get("response_id")) or f"step {known_count(line.get('step_index'))}"
+    """``step_index`` names it: a session counts on over its turns, and ``response_id`` could still be missing."""
     return {
-        "usage_ref": digest_bytes(canonical_json(["antigravity", session, answer])),
+        "usage_ref": digest_bytes(canonical_json(["antigravity", session, line["step_index"]])),
         "at": _time(line.get("created_at")), "model": known_model(line.get("model")), "thread_kind": thread_kind,
         "input_tokens": known_count(line.get("input_tokens")),
         "cache_read_input_tokens": known_count(line.get("cache_read_tokens")),
@@ -109,11 +113,15 @@ def _last_turns(
     wanted = lines[starts[-2]:] if len(starts) > 1 else lines
     steps = [_object(line) for line in wanted]
     places = [step.get("step_index") for step in steps]
-    found = [_step_request(step, str(session), thread_kind) for step in steps if "input_tokens" in step]
+    found = [
+        _step_request(step, str(session), thread_kind) for step in steps
+        if _is_answer(step) and known_count(step.get("step_index")) is not None
+    ]
     # what a tool answered goes back to the model, so a turn that ended has a request after it
     said = [step for step in steps if step.get("type") != "SYSTEM_MESSAGE"]
     first = places[0] if places else None
-    whole = type(first) is int and places == list(range(first, first + len(places))) and "input_tokens" in said[-1]
+    whole = type(first) is int and places == list(range(first, first + len(places)))
+    whole &= bool(said) and _is_answer(said[-1])
     whole &= all(None not in (item["at"], item["input_tokens"], item["cache_read_input_tokens"], item["output_tokens"])
                  for item in found)
     if len(found) > MAX_REQUESTS or (size > MAIN_BYTES and len(starts) < 2):

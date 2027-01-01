@@ -501,8 +501,7 @@ def test_the_largest_part_fits_the_wire(desk: Desk, monkeypatch: pytest.MonkeyPa
     reader: Any = desk.bureau.reports._usage_report._sessions
     monkeypatch.setattr(reader, "_repos", lambda _owner: (repos, 0))
     reply = _call(desk.bureau, COST_PATH, {})
-    assert (len(reply["requests"]), reply["incomplete"], reply["next"]) == (
-        1_000, {"claude-code": 2}, None)
+    assert (len(reply["requests"]), reply["incomplete"], reply["next"]) == (1_000, 2, None)
     names: Any = {f"r{number:0127d}": "n" * collecting.MAX_NAME for number in range(1_000)}
     assert len(encode_envelope(make_success_envelope({**reply, "repos": names}))) < 950_000
     assert _tools(desk.ask())[1]["cache_write"] == _known(1_000 * most)

@@ -316,6 +316,7 @@ def prepare_native_hook(
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     harness_id = str(raw_hid)
     facts: dict[str, JsonValue] = {}
+    root_sid = parsed.get("rootConversationId") if harness_id == "antigravity" else None  # of the session above
     if harness_id == "codex":
         from superbrain.adapters.harness.codex import MODEL_REQUEST_EVENT, reduce_model_request
 
@@ -382,6 +383,7 @@ def prepare_native_hook(
     os_.paths.reject_links(resolved_checkout)
 
     eff_raw_sid = _extract_raw_session_id(parsed, raw_session_id)
+    known_sids = [sid for sid in (eff_raw_sid, root_sid) if isinstance(sid, str) and sid]
     sid_token = eff_raw_sid if eff_raw_sid is not None else "anonymous"
     session_ref = hook_session_ref(harness_id, session_checkout or resolved_checkout, sid_token)
 
@@ -470,9 +472,11 @@ def prepare_native_hook(
         record = adapted.record
         if not isinstance(record, CaptureEventRecord):
             return record
-        if eff_raw_sid is not None:
+        if known_sids:
             # only what was said: an event or stream named after the session is still refused by the privacy gate
-            payload = _without_session(clone_json_mapping(record.payload), eff_raw_sid)
+            payload: JsonValue = clone_json_mapping(record.payload)
+            for sid in known_sids:
+                payload = _without_session(payload, sid)
             assert isinstance(payload, dict)
             record = replace(record, payload=freeze_json_mapping(payload))
         return replace(record, source_metadata={**record.source_metadata, **facts}) if facts else record

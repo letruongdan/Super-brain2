@@ -19,8 +19,11 @@ _DECLARED = re.compile(r"hook-session\.([0-9a-f]{64})")
 
 # The harnesses whose hooks queue events for the brain.
 HOOK_HARNESSES = CONNECTABLE_HARNESSES
-# A name made by ``hook_stream_name``: it looks random and holds no secret.
-HOOK_STREAM_RE = re.compile(rf"(?<![\w-])hook-(?:{'|'.join(CONNECTABLE_HARNESSES)})-[0-9a-f]{{16}}(?![\w-])")
+# A name made by ``hook_stream_name``, which looks random and holds no secret. Only a word that is nothing else: with
+# anything more in the word, the rest would be too short to be suspected by itself.
+HOOK_STREAM_RE = re.compile(
+    rf"(?<!\S)[\"'(\[]*hook-(?:{'|'.join(CONNECTABLE_HARNESSES)})-[0-9a-f]{{16}}(?::[0-9]{{1,19}})?[\"')\].,;]*(?!\S)"
+)
 
 
 def hook_producer_stream(harness_id: str, repo_id: str, checkout_id: str) -> str:

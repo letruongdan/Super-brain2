@@ -109,7 +109,7 @@ class RequestPart:
     next: int | None
     """Ask again for what was stored before this place, or ``None`` at the end."""
     incomplete: Mapping[str, int]
-    """By tool: records in this part that may lack requests or numbers."""
+    """By tool: how many records in this part may lack requests or numbers."""
     incomplete_last_at: Mapping[str, str]
     repos: Mapping[str, tuple[str, ...]]
     """Names of the repositories in this part."""

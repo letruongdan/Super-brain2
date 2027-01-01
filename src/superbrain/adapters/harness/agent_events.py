@@ -48,6 +48,11 @@ def _required(value: object) -> str:
     return value
 
 
+def _failed(message: object) -> dict[str, object]:
+    """What the host itself says about a call that did not run to its end. Its words never state an exit code."""
+    return {"error": f"The tool failed: {_text(message)}", "is_interrupt": False}
+
+
 def _ended(code: int | None, text: str) -> dict[str, object]:
     """How a shell command ended, as Claude Code says it."""
     if code is None:
@@ -85,7 +90,7 @@ def translate_opencode(raw: Mapping[str, object]) -> dict[str, object] | None:
     )
     failed = finished and event.get("status") != "completed"
     if failed:
-        outcome = {"error": _text(_mapping(event.get("error")).get("message")), "is_interrupt": False}
+        outcome = _failed(_mapping(event.get("error")).get("message"))
     if tool == "shell":
         name = "Bash"
         tool_input: dict[str, object] = {"command": given.get("command")}
@@ -93,7 +98,10 @@ def translate_opencode(raw: Mapping[str, object]) -> dict[str, object] | None:
         if finished and not failed:
             output = _mapping(result.get("output"))
             code = output.get("exitCode", _mapping(result.get("metadata")).get("exit"))
-            outcome = _ended(code if type(code) is int else None, _text(output.get("output")) or said)
+            shown = _text(output.get("output")) or said
+            if output.get("truncated") not in (None, False):
+                shown += "\n(the rest of the lines truncated by OpenCode)"  # so that nobody compares it as a whole
+            outcome = _ended(code if type(code) is int else None, shown)
     elif tool in ("write", "edit"):
         name = tool.capitalize()
         tool_input = {_OPENCODE_FIELDS.get(key, key): value for key, value in given.items() if key != "path"}
@@ -121,7 +129,7 @@ def translate_antigravity(raw: Mapping[str, object]) -> dict[str, object] | None
     finished, said, error = hook == "PostToolUse", _text(raw.get("result")), _text(raw.get("error"))
     outcome: dict[str, object] = {}
     if finished:
-        outcome = {"error": error, "is_interrupt": False} if error else {"tool_response": {"output": said}}
+        outcome = _failed(error) if error else {"tool_response": {"output": said}}
     if tool == "run_command":
         name, tool_input = "Bash", {"command": given.get("CommandLine")}
         ended = _EXITED.match(said)

@@ -13,11 +13,13 @@ import pytest
 
 from superbrain.adapters.harness import agent_usage
 from superbrain.adapters.harness_config.opencode_plugin import opencode_plugin_text
+from superbrain.application.cost_report import COST_PATH, collect_cost_report
 from tests.integration.test_agent_capture import SESSION, Tool
 from tests.integration.test_agent_capture import tool as tool  # the fixture
 from tests.integration.test_claude_cost_report import Desk
 from tests.integration.test_claude_cost_report import desk as desk  # the fixture
 from tests.integration.test_cost_report import _known, _text
+from tests.integration.test_session_report import _call
 
 TOKENS = {"input": 20, "output": 7, "reasoning": 5, "cache": {"read": 300, "write": 10}}
 NOTHING = {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}
@@ -205,7 +207,7 @@ def test_a_stop_stores_the_requests_of_the_last_two_turns(tool: Tool) -> None:
 
 
 @only_antigravity
-@pytest.mark.parametrize("damage", ["cut line", "no answer yet", "gap", "no number", "no time"])
+@pytest.mark.parametrize("damage", ["cut line", "no answer yet", "gap", "no number", "no time", "no input"])
 def test_a_transcript_that_may_lack_something_is_said_to_be_incomplete(tool: Tool, damage: str) -> None:
     host = Transcript(tool)
     host.turn(2)
@@ -215,10 +217,44 @@ def test_a_transcript_that_may_lack_something_is_said_to_be_incomplete(tool: Too
         host.add("GENERIC")
     elif damage == "gap":
         del host.lines[3]
+    elif damage == "no input":
+        del host.lines[2]["input_tokens"]  # the first of the two: its other numbers stay
     else:
         host.lines[-1]["output_tokens" if damage == "no number" else "created_at"] = None
     found = host.stop()
     assert (len(found["requests"]), found["incomplete"]) == (2, "not_proven")
+
+
+@only_antigravity
+def test_a_request_keeps_its_name_when_the_response_gets_an_id(tool: Tool) -> None:
+    host = Transcript(tool)
+    host.turn(1)
+    del host.lines[-1]["response_id"]
+    [early] = host.stop()["requests"]
+    host.lines[-1]["response_id"] = "r1"
+    host.turn(1)
+    found = host.stop()["requests"]
+    assert found[0] == early and found[1]["usage_ref"] != early["usage_ref"]
+
+
+@only_antigravity
+def test_answers_without_a_place_are_not_taken_for_one_request(tool: Tool) -> None:
+    host = Transcript(tool)
+    host.turn(3)
+    for line in host.lines[2], host.lines[4]:
+        del line["step_index"]
+    found = host.stop()
+    assert (len(found["requests"]), found["incomplete"]) == (1, "not_proven")
+
+
+@only_antigravity
+@pytest.mark.parametrize("kind", [None, "SYSTEM_MESSAGE", "USER_INPUT"])
+def test_a_transcript_without_an_answer_is_incomplete(tool: Tool, kind: str | None) -> None:
+    host = Transcript(tool)
+    if kind is not None:
+        host.add(kind)
+    found = host.stop()
+    assert (found["requests"], found["incomplete"]) == ([], "not_proven")
 
 
 @only_antigravity
@@ -237,6 +273,18 @@ def test_a_long_transcript_is_read_from_its_end(tool: Tool, monkeypatch: pytest.
     assert [len(host.stop()["requests"]), host.stop()["incomplete"]] == [4, None]
     monkeypatch.setattr(agent_usage, "MAIN_BYTES", 900)
     assert host.stop()["incomplete"] == "over_limit"
+
+
+def test_a_brain_and_a_command_line_from_before_sp7_still_understand_each_other(desk: Desk) -> None:
+    desk.claude(incomplete="file_unreadable", minute=1)
+    desk.put({"requests": [], "incomplete": "not_proven"}, harness_id="antigravity", minute=2)
+    part = _call(desk.bureau, COST_PATH, {})
+    assert (part["incomplete"], part["incomplete_last_at"]) == (2, "2026-12-20T08:02:00.000000Z")
+    del part["incomplete_by_tool"]
+    report = collect_cost_report(lambda _path, _body: part, None)
+    assert [item["incomplete_records"] for item in report["tools"]] == [0, 2, 0, 0]
+    part |= {"incomplete": 0, "incomplete_last_at": None}
+    assert collect_cost_report(lambda _path, _body: part, None)["coverage"]["incomplete_last_at"] is None
 
 
 def test_the_report_counts_a_request_of_antigravity_once(desk: Desk) -> None:

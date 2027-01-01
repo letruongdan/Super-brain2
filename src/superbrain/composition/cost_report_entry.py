@@ -31,7 +31,8 @@ _TOOLS = {
         "OpenCode writes 0 for a number that the provider did not give, so a 0 in a sum may be missing.",
         "The request that gives a session its name is not included.", _NO_COMPACTION),
     ANTIGRAVITY: ("Antigravity", "Money: unknown. Antigravity does not say what a request cost.",
-        "Its output includes the reasoning, and what was written to the cache is not stated.", _LAST_TURN),
+        "Its output includes the reasoning, and what was written to the cache is not stated.",
+        "Its Stop hook does not run after a refused call. The next one makes up for one turn before it, not for more."),
 }
 
 

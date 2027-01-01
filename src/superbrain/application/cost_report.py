@@ -12,7 +12,7 @@ from superbrain.application.session_report import Ask
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.cost_report import UniqueRequests, build_cost_report
-from superbrain.ports.session_report import ModelRequest, SessionFactsPort
+from superbrain.ports.session_report import CLAUDE_CODE, ModelRequest, SessionFactsPort
 
 COST_PATH = "/v2/operator/report/cost"
 MAX_REQUESTS = 20_000
@@ -34,8 +34,10 @@ def cost_reply(
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "requests": [list(astuple(item)) for item in part.requests],
         "next": part.next,
-        "incomplete": dict(part.incomplete),
-        "incomplete_last_at": dict(part.incomplete_last_at),
+        # the first two for a command line from before SP7, which reads only these
+        "incomplete": sum(part.incomplete.values()),
+        "incomplete_last_at": max(part.incomplete_last_at.values(), default=None),
+        "incomplete_by_tool": {tool: [count, part.incomplete_last_at[tool]] for tool, count in part.incomplete.items()},
         "repos": {key: "/".join(names)[:MAX_NAME] for key, names in part.repos.items()},
         "repos_not_captured": part.repos_not_captured,
         "restored": part.restored,
@@ -52,8 +54,10 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
         for item in part["requests"]:
             found.add(ModelRequest(*item))
         repos.update(part["repos"])
-        incomplete.update(part["incomplete"])
-        for tool, at in part["incomplete_last_at"].items():
+        # a brain from before SP7 knows only records of Claude Code that are incomplete
+        before = {CLAUDE_CODE: [part["incomplete"], part["incomplete_last_at"]]} if part["incomplete"] else {}
+        for tool, (count, at) in part.get("incomplete_by_tool", before).items():
+            incomplete[tool] += count
             last[tool] = max(at, last.get(tool, at))
         if part["next"] is None:
             break

@@ -385,6 +385,12 @@ def test_the_stored_scan_does_not_suspect_the_event_streams_brain_names(harness_
     names = [hook_stream_name(harness_id, f"{harness_id}:repo:{n}") for n in range(300)]
     assert [n for n in names if scanner.scan_stored_bytes(canonical_json({"producer_stream": n}))] == []
     assert [n for n in names if scanner.scan_stored_bytes(f"last event from {n}:12".encode())] == []
+    assert [n for n in names if scanner.scan_stored_bytes(f'stream "{n}".'.encode())] == []
+    # A word that holds more than the name is not spared, even if the rest would be too short to be suspected.
+    for part in ("+", ".", "/", "=", ":", '"', ","):
+        for text in (f"{names[0]}{part}q7Zk2Vx9Lm4Rt8Wb1Ny6", f"q7Zk2Vx9Lm4Rt8Wb1Ny6{part}{names[0]}"):
+            assert scanner.scan_stored_bytes(text.encode()), text
+            assert scanner.scan_stored_bytes(canonical_json({"note": text})), text
     # Only the exact name is spared, and only from looking random: what is next to it is still checked.
     secret = "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc"
     name = names[0]

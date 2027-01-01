@@ -18,10 +18,12 @@ from superbrain.adapters.harness_config.bootstrap_templates import AdapterBootst
 from superbrain.adapters.harness_config.opencode_plugin import opencode_plugin_text
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
+from superbrain.adapters.os.shell import shell_command
 from superbrain.composition.hook_entry import run_hook
 from superbrain.core.harnesses import HarnessId
 from superbrain.core.hook_session import hook_producer_stream, hook_session_ref
 from superbrain.domain.lessons.observed_fixes import exit_code, find_observed_fixes
+from superbrain.domain.session_signals import output_digest
 from superbrain.ports.capture import CaptureEventRecord
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.storage.outbox import OutboxSpool
@@ -137,6 +139,38 @@ def test_an_end_the_host_does_not_state_is_not_taken_for_a_pass(tool: Tool) -> N
     ends = [r.payload for r in tool.stored() if r.kind == "command_result"]
     assert [exit_code(payload) for payload in ends] == [None, None]
     assert "error" in ends[0] and "error" not in ends[1]
+
+
+@pytest.mark.parametrize("words", ["Exit code 9", "Exit code -1\nstopped", ""])
+def test_what_the_host_says_about_its_own_failure_is_no_exit_code(tool: Tool, words: str) -> None:
+    if tool.harness == "opencode":
+        tool.call("shell", {"command": "make"}, {"status": "error", "error": {"message": words}})
+    else:
+        tool.call("run_command", {"CommandLine": "make"}, {"error": words or "denied", "result": ""})
+    [end] = [r.payload for r in tool.stored() if r.kind == "command_result"]
+    assert exit_code(end) is None and words in str(end["error"])
+
+
+def test_output_that_the_host_cut_is_not_compared(trusted_tmp: Path) -> None:
+    def failed(**more: Any) -> str:
+        end = _opencode_shell("AssertionError: 5", 1)
+        end["result"]["output"] |= more
+        event = translate_opencode(_opencode(trusted_tmp, "shell", {"command": "make"}, "1", end))
+        assert event is not None and exit_code(event) == 1  # type: ignore[arg-type]
+        return output_digest(str(event["error"]))
+
+    assert failed() != "" and failed(truncated=True) == ""
+
+
+def test_the_id_of_the_session_above_is_hidden_as_well(trusted_tmp: Path) -> None:
+    child = Tool("antigravity", trusted_tmp / "checkout", trusted_tmp / "outbox")
+    child.repo.mkdir()
+    os_adapters().permissions.secure_directory(child.repo)
+    root = "0b9ad3de-4f0c-4f5e-9d57-3a1f0e6f2c11"
+    event = _agy(child.repo, "run_command", {"CommandLine": f"ls {root}"}, "1", _agy_shell(f"in {root}", 0))
+    child.hook({**event, "rootConversationId": root})
+    [record] = child.stored()
+    assert root not in json.dumps(record.to_dict()) and "ls [session]" in json.dumps(record.to_dict())
 
 
 def test_an_edit_outside_the_checkout_or_one_that_failed_is_not_an_edit_inside(tool: Tool) -> None:
@@ -265,3 +299,9 @@ def test_the_installed_files_queue_a_call_where_the_brain_looks_for_it(
     assert {record.producer_stream for record in found} == {
         hook_producer_stream(harness, place.repo_id, place.checkout_id)}
     assert {record.session_ref for record in found} == {hook_session_ref(harness, place.checkout_path, SESSION)}
+
+
+def test_a_path_that_ends_with_a_backslash_does_not_swallow_the_next_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert shell_command("C:\\a b\\py.exe", ["--checkout", "D:\\", "--profile", "C:\\p & q.json"]) == (
+        '"C:\\a b\\py.exe" "--checkout" "D:\\\\" "--profile" "C:\\p & q.json"')
