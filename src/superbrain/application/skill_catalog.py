@@ -64,6 +64,7 @@ class _Examined:
 
 
 MAX_LISTED = 200  # with the longest names and summaries this still fits in one reply
+_LISTED_FIRST = {"active": 0, "only_where_pinned": 0, "removed": 2}  # what is in use is the last to be cut
 
 
 @dataclass(frozen=True)
@@ -89,8 +90,8 @@ class SkillCatalog:
         self._privacy = PrivacyFilter()
 
     def list_skills(self, owner_id: str) -> dict[str, JsonValue]:
-        rows = self.sharing.written_by_agents(owner_id)
-        use, names = self.sharing.use(owner_id, rows), self.sharing.repository_names()
+        rows, imported = self.sharing.written_by_agents(owner_id), self._skills.list_imported(owner_id)
+        use, names = self.sharing.use(owner_id, (*rows, *imported)), self.sharing.repository_names()
         written: list[dict[str, JsonValue]] = []
         for row in rows:
             state = self._state(row)
@@ -101,9 +102,13 @@ class SkillCatalog:
                 "repository": names.get(row.repo_key, row.repo_key) if row.scope is SkillScope.PROJECT
                 else "every repository",
             })
-        written.sort(key=lambda item: item["state"] == "removed")  # so that removing one makes room for another
+        written.sort(key=lambda item: _LISTED_FIRST.get(str(item["state"]), 1))
+        skills = [self._listed(row) for row in imported]
+        for row, item in zip(imported, skills, strict=True):
+            if item["state"] == "active":
+                item["state"] = use[row.ref]
         return {
-            "skills": [self._listed(row) for row in self._skills.list_imported(owner_id)],
+            "skills": list(skills),
             "written_by_agents": list(written[:MAX_LISTED]), "not_shown": max(0, len(written) - MAX_LISTED),
         }
 

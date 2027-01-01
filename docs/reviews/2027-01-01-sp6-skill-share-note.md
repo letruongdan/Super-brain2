@@ -53,3 +53,20 @@ Người review là một Claude riêng, chỉ đọc (Codex hết credit, agy c
 **Sibling sweep.** Phần thăng hạng cũ (`_skill_promotion_batch.py`) cũng chỉ nhận bản là head, nên bản đang dùng nằm dưới một bản chờ duyệt thì cả hai đường đều từ chối, cùng lý do; hệ quả còn lại ghi ở F205. Biến thể mặc định đã bị gỡ: F205. Skill nhập từ ngoài không có bản chờ, biến thể hay fork tại chỗ; agent sửa nó thì bản sửa là `agent_reported` và nằm trong danh sách. Tên file không chứa được ký tự xuống dòng. `brain skill import` giới hạn tên skill nên không giả được tiêu đề.
 
 Vùng `skill sharing` / lens 4: round 1 (area total: 1).
+
+## Review độc lập, vòng 2
+
+Cả 8 điểm vòng 1 đã đạt. Còn 4 điểm, đều tái hiện được, đã sửa.
+
+| Điểm | Invariant | Xử lý |
+|---|---|---|
+| R2-1 vừa, lens 4 | Mọi trạng thái trong `list` lấy từ luật chọn skill cho agent | Skill nhập từ ngoài cũng qua `SkillSharing.use` |
+| R2-2 vừa, lens 4 và 10 | Chia sẻ được, và `active`, nghĩa là có ít nhất một công cụ nhận được | `some_harness_has`, dùng cho cả danh sách và `share` (`needs_something_no_tool_has`) |
+| R2-3 thấp, lens 7 | Khi cắt danh sách, bản đang dùng bị cắt sau cùng | Xếp bản đang dùng trước, bản đã gỡ sau cùng |
+| R2-4 thấp, lens 11 | Đặc tả nói đúng cái gì được kiểm lại lúc ghi | Sửa câu trong đặc tả. Đường ghi từ SP4 không đổi: hai lệnh ký chồng nhau mới gặp, và `list` vẫn báo đúng |
+
+**Sibling sweep.** Các điều kiện của bộ chọn: bị gỡ, cách ly, trạng thái, phạm vi, năng lực, pin, head, biến thể mặc định, khóa phục hồi. Nay `use` cùng `_state` phủ đủ. Nhập lại một skill đã bị thay vẫn trả `already_imported`; `list` cho thấy nó `not_offered`. Trạng thái `dormant` chưa xảy ra được vì chưa có gì gọi lượt quét.
+
+**Lens.** 4, 7, 10, 11: fixed here. 1, 2, 3, 8, 9: như bảng đầu, phần sửa chỉ đọc. 5: R2-4. 6: holds, phần ký không đổi.
+
+Vùng `skill sharing` / lens 4: round 2 (area total: 2).

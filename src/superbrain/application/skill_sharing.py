@@ -22,6 +22,7 @@ from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import SkillRef, SkillScope, SkillStatus
+from superbrain.domain.selection.local import some_harness_has
 from superbrain.domain.skills._project_content import check_project_content
 from superbrain.domain.skills.promotion import (
     CanonicalPromotionManifest,
@@ -74,13 +75,14 @@ class SkillSharing:
             ref for repo_id in self._policy.snapshot().repo_policies
             for ref in self._skills.list_pins_for_repo(repo_id=repo_id).values()
         }
+        usable = {row.ref for row in rows if some_harness_has(row.capabilities)}
         local = {
             repo_id: self._offered(owner_id, repo_id)
             for repo_id in {row.repo_key for row in rows if row.scope is SkillScope.PROJECT}
         }
         return {
             row.ref: "active" if row.ref in (local[row.repo_key] if row.scope is SkillScope.PROJECT else shared)
-            else "only_where_pinned" if row.ref in pinned else "not_offered"
+            else "only_where_pinned" if row.ref in pinned & usable else "not_offered"
             for row in rows
         }
 
@@ -88,7 +90,8 @@ class SkillSharing:
         pins = self._skills.list_pins_for_repo(repo_id=repo_id) if repo_id else {}
         return frozenset(
             row.ref for row in self._skills.list_active_candidates_in_scope(owner_id=owner_id, repo_id=repo_id)
-            if row.status is SkillStatus.ACTIVE and (row.is_head or pins.get(row.family_id) == row.ref)
+            if row.status is SkillStatus.ACTIVE and some_harness_has(row.capabilities)
+            and (row.is_head or pins.get(row.family_id) == row.ref)
         )
 
     def repository_names(self) -> dict[str, str]:
@@ -119,6 +122,8 @@ class SkillSharing:
             return _view(row, ("not_the_latest_version",))
         if self._skills.read_owner_default_variant(owner_id, row.family_id) not in (None, row.variant_key):
             return _view(row, ("another_variant_is_shared",))  # only that one would be offered
+        if not some_harness_has(row.capabilities):
+            return _view(row, ("needs_something_no_tool_has",))
         try:
             files, _, scripted = load_verified_promotion_resources(
                 self._skills, self._policy, ref=row.ref, l1_ref=row.l1_ref, resources_meta=row.resources,

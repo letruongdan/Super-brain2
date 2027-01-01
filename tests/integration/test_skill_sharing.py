@@ -289,8 +289,28 @@ def test_a_long_list_is_cut_and_says_so(trusted_tmp: Path, monkeypatch: pytest.M
         monkeypatch.setattr(skill_catalog, "MAX_LISTED", 2)
         reply = desk.ask(LIST, {})
         assert [len(reply["written_by_agents"]), reply["not_shown"]] == [2, 1]
+        for tag in ("four", "five"):  # newer, but nobody uses them
+            desk.draft(desk.task(tag), promote=False, title=f"Review {tag}", resources=[SCRIPT])
+        assert {state for state, _ in _written(desk).values()} == {"active"}
         desk.sign(REMOVE, {"skill_id": ids[2]})  # removing one makes room for the one that was cut
         assert set(_written(desk)) == set(ids[:2])
+
+
+def test_an_imported_skill_that_was_replaced_is_not_called_active(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill())
+        imported = desk.skill_id()
+        sections: dict[str, JsonValue] = {key: DRAFT[key] for key in DRAFT if key != "title"}
+        _share(desk, _patch(desk, imported, "fork", **sections, harness_notes="None.", resources=[]))
+        assert imported not in {item["artifact_id"] for item in desk.found()}
+        assert [item["state"] for item in desk.ask(LIST, {})["skills"]] == ["not_offered"]
+
+
+def test_a_skill_no_tool_can_use_is_not_shared_or_called_active(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        skill_id = desk.draft(desk.task("one"), promote=False, capabilities=["telepathy"])
+        assert _written(desk) == {skill_id: ("not_offered", "ws")} and _found(desk) == set()
+        assert _reasons(desk, skill_id) == ["needs_something_no_tool_has"]
 
 
 def test_a_skill_from_claude_code_reaches_codex_in_another_repository_by_installed_commands(trusted_tmp: Path) -> None:

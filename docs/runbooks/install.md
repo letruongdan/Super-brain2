@@ -217,7 +217,7 @@ brain skill share <skill_id> --profile <operator_profile>
 brain skill share <skill_id> --profile <operator_profile> --ssh-key <khóa>
 ```
 
-`list` để skill của agent ở mục `written_by_agents`, kèm tên repo bạn đặt khi nối. Mục này có mọi bản agent còn có thể nhận, kể cả bản cũ đang được ghim, và bản mới nhất nếu nó đang chờ duyệt hay đã bị từ chối. `active` là đang được đưa ra; `only_where_pinned` là chỉ ở repo đã ghim; `not_offered` là không được đưa ra vì có bản hay biến thể khác thay chỗ. Mục hiện tối đa 200 bản; `not_shown` là số bản chưa hiện.
+`list` để skill của agent ở mục `written_by_agents`, kèm tên repo bạn đặt khi nối. Mục này có mọi bản agent còn có thể nhận, kể cả bản cũ đang được ghim, và bản mới nhất nếu nó đang chờ duyệt hay đã bị từ chối. `active` là đang được đưa ra; `only_where_pinned` là chỉ ở repo đã ghim; `not_offered` là không được đưa ra vì có bản hay biến thể khác thay chỗ, hoặc không công cụ nào có năng lực nó cần. Skill nhập từ ngoài ở mục `skills` dùng cùng các trạng thái này. Mục hiện tối đa 200 bản, bản đang dùng đứng trước; `not_shown` là số bản chưa hiện.
 
  Lệnh `share` không có khóa chỉ hiện toàn văn từng file và lý do nếu không đưa ra được; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. Skill nêu tên, đường dẫn hay mã của một repo thì bị từ chối, và brain không sửa hộ: cần một bản mới không có phần đó. Nếu chia sẻ sẽ thay một skill đang dùng chung, lệnh nói tên skill đó; gỡ bản mới không đưa bản bị thay trở lại. Muốn rút lại thì dùng `brain skill remove`; bản đó ngừng được đưa ra ở mọi repo, kể cả repo đã viết ra nó, và không lấy lại được.
 
@@ -227,6 +227,7 @@ brain skill share <skill_id> --profile <operator_profile> --ssh-key <khóa>
 | `not_in_use` | Đang chờ duyệt, đã bị từ chối hay đã ngừng dùng |
 | `not_the_latest_version` | Repo đó có bản mới hơn, kể cả bản đang chờ duyệt hay đã bị từ chối |
 | `another_variant_is_shared` | Một cách giải khác của cùng việc đang dùng chung, nên bản này sẽ không được đưa ra |
+| `needs_something_no_tool_has` | Skill ghi một năng lực không công cụ nào có, nên sẽ không được đưa ra |
 | `withdrawn` | Đã bị gỡ |
 | `quarantined_or_made_from_something_withdrawn` | Bị cách ly, hoặc viết từ một skill hay nguồn đã bị gỡ hay không rõ |
 | `repository_is_turned_off`, `blocked_until_recovery`, `damaged` | Repo bị tắt, cần `brain recover`, hoặc nội dung trong kho bị hỏng |

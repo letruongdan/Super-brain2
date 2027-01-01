@@ -42,6 +42,14 @@ _HARNESS_CAPABILITIES: dict[str, frozenset[str]] = {
 def harness_capabilities_for(harness_id: str) -> frozenset[str]:
     """Return canonical advertised capability set for a registered harness id."""
     return _HARNESS_CAPABILITIES.get(harness_id, frozenset())
+
+
+def some_harness_has(capabilities: Iterable[str]) -> bool:
+    """Whether a skill that needs all of these can be given to any harness."""
+    needed = frozenset(capabilities)
+    return any(needed <= known for known in _HARNESS_CAPABILITIES.values())
+
+
 DEFAULT_RETURN_CAP_SKILLS = 10
 DEFAULT_RETURN_CAP_LESSONS = 10
 DEFAULT_CONTEXT_BUDGET_TOKENS = 4000
