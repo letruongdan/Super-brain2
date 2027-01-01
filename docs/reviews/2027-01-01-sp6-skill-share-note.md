@@ -70,3 +70,7 @@ Cả 8 điểm vòng 1 đã đạt. Còn 4 điểm, đều tái hiện được,
 **Lens.** 4, 7, 10, 11: fixed here. 1, 2, 3, 8, 9: như bảng đầu, phần sửa chỉ đọc. 5: R2-4. 6: holds, phần ký không đổi.
 
 Vùng `skill sharing` / lens 4: round 2 (area total: 2).
+
+## Review độc lập, vòng 3
+
+Chấp nhận, không có điểm mới. Ghi lại để nhớ: nếu sau này có gì gọi lượt quét `dormant`, xem lại skill `dormant` được ghim, vì nó vẫn được đưa ra.
