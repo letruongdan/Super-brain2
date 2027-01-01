@@ -156,6 +156,7 @@ def plan_antigravity_bootstrap(
                 {
                     "PreToolUse": [{"matcher": "run_command", "hooks": [guard]}, every_tool],
                     "PostToolUse": [every_tool],
+                    "Stop": [capture],  # no matcher, and for the token numbers only
                 },
             ),
         ),

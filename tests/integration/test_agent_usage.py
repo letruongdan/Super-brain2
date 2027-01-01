@@ -1,4 +1,4 @@
-"""SP7 step 5: the token numbers of OpenCode's model requests, from the plugin to ``brain report cost``."""
+"""SP7 step 5: the token numbers of OpenCode and Antigravity, from the host to ``brain report cost``."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from superbrain.adapters.harness import agent_usage
 from superbrain.adapters.harness_config.opencode_plugin import opencode_plugin_text
 from tests.integration.test_agent_capture import SESSION, Tool
 from tests.integration.test_agent_capture import tool as tool  # the fixture
@@ -143,3 +144,111 @@ def test_two_records_that_differ_in_the_reasoning_say_nothing(desk: Desk) -> Non
     desk.put(_opencode(1, reasoning_output_tokens=4), harness_id="opencode")
     [mine] = [item for item in desk.ask()["tools"] if item["tool"] == "opencode"]
     assert {mine[name]["known_total"] for name in ("new_input", "output", "reasoning_in_output")} == {None}
+
+
+# --- Antigravity ------------------------------------------------------------------------------------------------------
+
+
+only_antigravity = pytest.mark.parametrize("tool", ["antigravity"], indirect=True)
+
+
+class Transcript:
+    """The file of one session as agy 1.6.7 writes it."""
+
+    def __init__(self, tool: Tool) -> None:
+        self.tool, self.lines = tool, list[Any]()
+        self.path = tool.repo.parent / "brain" / SESSION / ".system_generated" / "logs" / "transcript_full.jsonl"
+        self.path.parent.mkdir(parents=True)
+
+    def add(self, kind: str, **more: Any) -> None:
+        number = len(self.lines)
+        self.lines.append({"step_index": number, "source": "MODEL", "type": kind, "status": "DONE",
+                           "created_at": f"2027-01-01T12:00:{number:02}Z", **more})
+
+    def turn(self, answers: int) -> None:
+        self.add("USER_INPUT", content="private words")
+        self.add("SYSTEM_MESSAGE", content="private words")
+        for number in range(answers):
+            if number:
+                self.add("GENERIC", content="private words")
+            self.add("PLANNER_RESPONSE", model="gemini-4-hydrogen-low", input_tokens=20, cache_read_tokens=300,
+                     output_tokens=12, response_id=f"r{len(self.lines)}", tool_calls=[])
+
+    def stop(self, **changed: Any) -> dict[str, Any]:
+        """What the newest record says, after a Stop."""
+        self.path.write_text("".join(
+            (line if isinstance(line, str) else json.dumps(line)) + "\n" for line in self.lines), encoding="utf-8")
+        self.tool.hook({"hookEventName": "Stop", "conversationId": SESSION, "rootConversationId": SESSION,
+                        "cwd": str(self.tool.repo), "lastUserInput": "private words", "executionNum": 0,
+                        "transcriptPath": str(self.path), "terminationReason": "NO_TOOL_CALL", **changed})
+        record = self.tool.stored()[-1]
+        assert record.kind == "model_request" and "private words" not in json.dumps(record.to_dict())
+        return dict(record.source_metadata)
+
+
+@only_antigravity
+def test_a_stop_stores_the_requests_of_the_last_two_turns(tool: Tool) -> None:
+    host = Transcript(tool)
+    host.turn(2)
+    first = host.stop()
+    assert (len(first["requests"]), first["incomplete"]) == (2, None)
+    one = first["requests"][0]
+    assert [one[name] for name in NAMES] == [20, 300, None, 12, None]
+    assert (one["model"], one["thread_kind"], one["at"]) == (
+        "gemini-4-hydrogen-low", "main", "2027-01-01T12:00:02.000000Z")
+    host.turn(1)  # its Stop did not run
+    host.turn(3)
+    last = host.stop(rootConversationId="another")
+    assert (len(last["requests"]), last["incomplete"]) == (4, None)
+    assert {item["thread_kind"] for item in last["requests"]} == {"subagent"}
+    assert not {item["usage_ref"] for item in first["requests"]} & {item["usage_ref"] for item in last["requests"]}
+
+
+@only_antigravity
+@pytest.mark.parametrize("damage", ["cut line", "no answer yet", "gap", "no number", "no time"])
+def test_a_transcript_that_may_lack_something_is_said_to_be_incomplete(tool: Tool, damage: str) -> None:
+    host = Transcript(tool)
+    host.turn(2)
+    if damage == "cut line":
+        host.lines.append('{"step_index": 5, "input_to')
+    elif damage == "no answer yet":
+        host.add("GENERIC")
+    elif damage == "gap":
+        del host.lines[3]
+    else:
+        host.lines[-1]["output_tokens" if damage == "no number" else "created_at"] = None
+    found = host.stop()
+    assert (len(found["requests"]), found["incomplete"]) == (2, "not_proven")
+
+
+@only_antigravity
+@pytest.mark.parametrize("path", [None, "transcript.jsonl", "/nowhere/else.jsonl"])
+def test_a_file_that_is_not_of_this_session_is_not_read(tool: Tool, path: str | None) -> None:
+    found = Transcript(tool).stop(transcriptPath=path)
+    assert (found["requests"], found["incomplete"]) == ([], "file_unreadable")
+
+
+@only_antigravity
+def test_a_long_transcript_is_read_from_its_end(tool: Tool, monkeypatch: pytest.MonkeyPatch) -> None:
+    host = Transcript(tool)
+    for _ in range(4):
+        host.turn(2)
+    monkeypatch.setattr(agent_usage, "MAIN_BYTES", 3_200)
+    assert [len(host.stop()["requests"]), host.stop()["incomplete"]] == [4, None]
+    monkeypatch.setattr(agent_usage, "MAIN_BYTES", 900)
+    assert host.stop()["incomplete"] == "over_limit"
+
+
+def test_the_report_counts_a_request_of_antigravity_once(desk: Desk) -> None:
+    def one(name: int) -> dict[str, Any]:
+        return _opencode(name, reasoning_output_tokens=None, cache_creation_input_tokens=None,
+                         at=f"2026-12-20T08:0{name}:00Z")
+
+    desk.put({"requests": [one(1)], "incomplete": None}, harness_id="antigravity")
+    desk.put({"requests": [one(1), one(2)], "incomplete": "not_proven"}, harness_id="antigravity")
+    report = desk.ask()
+    mine = report["tools"][3]
+    assert (mine["tool"], mine["requests"], mine["incomplete_records"]) == ("antigravity", 2, 1)
+    assert [mine[name] for name in ("new_input", "cache_read", "output")] == [_known(40), _known(600), _known(24)]
+    assert mine["cache_write"] == mine["reasoning_in_output"] == {"known_total": None, "unknown_requests": 2}
+    assert report["tools"][1]["incomplete_records"] == 0 and report["coverage"]["repeated_records"] == 1

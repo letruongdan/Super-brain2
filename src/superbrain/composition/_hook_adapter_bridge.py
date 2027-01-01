@@ -331,11 +331,18 @@ def prepare_native_hook(
                 parsed, os_=os_, hide=_hidden_as_unknown, monotonic_ns=monotonic_ns, deadline_ns=deadline_ns)
     else:
         from superbrain.adapters.harness.agent_events import AGENT_TRANSLATORS
-        from superbrain.adapters.harness.agent_usage import OPENCODE_REQUEST, reduce_opencode_request
+        from superbrain.adapters.harness.agent_usage import (
+            OPENCODE_REQUEST,
+            STOP_EVENT,
+            reduce_antigravity_stop,
+            reduce_opencode_request,
+        )
 
         if harness_id == "opencode" and parsed.get("hook") == OPENCODE_REQUEST:
             parsed, facts = reduce_opencode_request(parsed)
             facts = _hidden_as_unknown(facts)
+        elif harness_id == "antigravity" and parsed.get("hookEventName") == STOP_EVENT:
+            parsed, facts = reduce_antigravity_stop(parsed, os_=os_, hide=_hidden_as_unknown)
         elif (translated := AGENT_TRANSLATORS[harness_id](parsed)) is not None:
             parsed = translated
         else:
@@ -433,7 +440,7 @@ def prepare_native_hook(
     )
 
     # Hosts pass ``transcript_path`` under their own data directory, outside the checkout. The hook event on stdin is
-    # the observation; only ``reduce_stop`` reads the file, for numbers.
+    # the observation; only the two reducers of a ``Stop`` read the file, for numbers.
 
     dedup_key = _compute_dedup_key(
         parsed,

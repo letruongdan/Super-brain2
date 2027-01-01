@@ -164,7 +164,8 @@ def test_events_of_another_kind_or_folder_leave_nothing(tool: Tool) -> None:
         tool.call("execute", {"code": "await tools.x()"}, {"status": "completed"})  # its calls come by themselves
         tool.hook({"hook": "other", "directory": str(tool.repo), "event": {}})
     else:
-        tool.hook({"hookEventName": "Stop", "conversationId": SESSION, "cwd": str(tool.repo), "lastUserInput": SAID})
+        tool.hook({"hookEventName": "SessionStart", "conversationId": SESSION, "cwd": str(tool.repo),
+                   "lastUserInput": SAID})
     other = tool.repo.parent / "elsewhere"
     other.mkdir()
     tool.repo, home = other, tool.repo
@@ -248,6 +249,7 @@ def test_the_installed_files_queue_a_call_where_the_brain_looks_for_it(
             subprocess.run(["node", "driver.mjs"], cwd=trusted_tmp, check=True, timeout=120)
         else:
             hooks = json.loads(files[".agents/hooks.json"])["super-brain"]
+            assert hooks["Stop"] == hooks["PostToolUse"][-1]["hooks"]  # without a matcher
             for name, end in (("PreToolUse", None), ("PostToolUse", _agy_shell("", 0))):
                 command = hooks[name][-1]["hooks"][0]["command"]
                 shell = f'cmd /s /c "{command}"' if os.name == "nt" else command

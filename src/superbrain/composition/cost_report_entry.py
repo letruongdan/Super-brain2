@@ -29,8 +29,9 @@ _TOOLS = {
     OPENCODE: (
         "OpenCode", "Money: unknown. What OpenCode shows is worked out from a list of prices.",
         "OpenCode writes 0 for a number that the provider did not give, so a 0 in a sum may be missing.",
-        _NO_COMPACTION),
-    ANTIGRAVITY: ("Antigravity", "Money: unknown. Antigravity does not say what a request cost.", _LAST_TURN),
+        "The request that gives a session its name is not included.", _NO_COMPACTION),
+    ANTIGRAVITY: ("Antigravity", "Money: unknown. Antigravity does not say what a request cost.",
+        "Its output includes the reasoning, and what was written to the cache is not stated.", _LAST_TURN),
 }
 
 
