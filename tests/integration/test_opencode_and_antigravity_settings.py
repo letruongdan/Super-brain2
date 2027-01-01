@@ -38,7 +38,8 @@ def _argv(profile: Path) -> list[str]:
 def test_opencode_gets_its_server_rules_and_refused_commands(trusted_tmp: Path) -> None:
     profile = trusted_tmp / "my profile.json"
     files = _files(trusted_tmp, "opencode", profile)
-    assert set(files) == {".opencode/super-brain.md", ".opencode/opencode.json"}
+    assert set(files) == {
+        ".opencode/super-brain.md", ".opencode/opencode.json", ".opencode/plugins/super-brain.js"}
     settings = json.loads(files[".opencode/opencode.json"])
     assert settings["mcp"]["servers"] == {"super-brain": {"type": "local", "command": _argv(profile)}}
     assert settings["instructions"] == [".opencode/super-brain.md"]  # OpenCode reads it from the project folder
@@ -59,8 +60,9 @@ def test_antigravity_gets_its_server_rules_and_guard(trusted_tmp: Path) -> None:
     assert json.loads(files[".agents/mcp_config.json"]) == {
         "mcpServers": {"super-brain": {"command": command, "args": args}}}
     assert files[".agents/rules/super-brain.md"].startswith("---\ntrigger: always_on\n---\n")
-    [group] = json.loads(files[".agents/hooks.json"])["super-brain"]["PreToolUse"]
-    assert group["matcher"] == "run_command"
+    hooks = json.loads(files[".agents/hooks.json"])["super-brain"]
+    group, capture = hooks["PreToolUse"]
+    assert group["matcher"] == "run_command" and hooks["PostToolUse"] == [capture]
     [hook] = group["hooks"]
     call = {"toolCall": {"name": "run_command", "args": {"CommandLine": "brain apply p1"}}}
     shell = f'cmd /s /c "{hook["command"]}"' if os.name == "nt" else hook["command"]

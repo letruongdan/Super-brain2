@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import astuple
 from datetime import datetime
@@ -11,7 +12,7 @@ from superbrain.application.session_report import Ask
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.cost_report import UniqueRequests, build_cost_report
-from superbrain.ports.session_report import ModelRequest, SessionFactsPort
+from superbrain.ports.session_report import CLAUDE_CODE, ModelRequest, SessionFactsPort
 
 COST_PATH = "/v2/operator/report/cost"
 MAX_REQUESTS = 20_000
@@ -33,8 +34,10 @@ def cost_reply(
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "requests": [list(astuple(item)) for item in part.requests],
         "next": part.next,
-        "incomplete": part.incomplete,
-        "incomplete_last_at": part.incomplete_last_at,
+        # the first two are about Claude Code only, as a command line from before SP7 takes them
+        "incomplete": part.incomplete.get(CLAUDE_CODE, 0),
+        "incomplete_last_at": part.incomplete_last_at.get(CLAUDE_CODE),
+        "incomplete_by_tool": {tool: [count, part.incomplete_last_at[tool]] for tool, count in part.incomplete.items()},
         "repos": {key: "/".join(names)[:MAX_NAME] for key, names in part.repos.items()},
         "repos_not_captured": part.repos_not_captured,
         "restored": part.restored,
@@ -46,13 +49,16 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
     period: dict[str, JsonValue] = {} if since is None else {"since": since}
     first = part = ask(COST_PATH, period)
     found, repos, parts = UniqueRequests(), dict[str, str](), 1
-    incomplete, times, stopped_by = 0, set[str](), None
+    incomplete, last, stopped_by = Counter[str](), dict[str, str](), None
     while True:
         for item in part["requests"]:
             found.add(ModelRequest(*item))
         repos.update(part["repos"])
-        incomplete += part["incomplete"]
-        times |= {part["incomplete_last_at"]} - {None}
+        # a brain from before SP7 knows only records of Claude Code that are incomplete
+        before = {CLAUDE_CODE: [part["incomplete"], part["incomplete_last_at"]]} if part["incomplete"] else {}
+        for tool, (count, at) in part.get("incomplete_by_tool", before).items():
+            incomplete[tool] += count
+            last[tool] = max(at, last.get(tool, at))
         if part["next"] is None:
             break
         if len(found.requests) >= MAX_REQUESTS:
@@ -64,7 +70,7 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
         part, parts = ask(COST_PATH, {**period, "before": part["next"]}), parts + 1
     return build_cost_report(
         found, repos, now=first["now"], since=first["since"], incomplete=incomplete,
-        incomplete_last_at=max(times, default=None),
+        incomplete_last_at=last,
         not_searched=0 if part["next"] is None else part["next"] - 1, stopped_by=stopped_by,
         repos_not_captured=part["repos_not_captured"], restored=part["restored"],
     )

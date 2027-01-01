@@ -28,7 +28,7 @@ from superbrain.composition._doctor_sp2_merge import queue_problem
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.composition.hook_entry import run_hook
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import hook_producer_stream
+from superbrain.core.hook_session import HOOK_HARNESSES, hook_producer_stream
 from superbrain.core.kernel import (
     CAPABILITY_CAPTURE_PRODUCER,
     AuthSnapshot,
@@ -348,6 +348,9 @@ def test_a_harness_credential_delivers_its_own_hooks_and_nothing_else() -> None:
     def _as(**changed: str) -> AuthSnapshot:
         who = replace(record.principal, **changed)
         return replace(snap, credentials={cred_id: replace(record, principal=who)}, principals={"p-1": who})
+
+    for harness in HOOK_HARNESSES:
+        assert _authorize(_as(harness_id=harness), token, harness=harness).principal_id == "p-1"
 
     refused: list[Callable[[], object]] = [
         lambda: _authorize(snap, token, harness="codex"),

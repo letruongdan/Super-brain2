@@ -20,8 +20,10 @@ from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.clock import Clock
 from superbrain.ports.lesson_store import CapturedCall
 from superbrain.ports.session_report import (
+    ANTIGRAVITY,
     CLAUDE_CODE,
     CODEX,
+    OPENCODE,
     THREAD_KINDS,
     ModelRequest,
     Origin,
@@ -59,7 +61,7 @@ PART_STEP = 500
 _START = "0001-01-01T00:00:00.000000Z"
 _AT = canonical_time_sql("recorded_at")
 _WORK = f"kind != '{MODEL_REQUEST_KIND}'"
-# Only the hook of Claude Code adds a ``call_ref``, and only to a shell command or a file edit in a known session.
+# Only the hook of a readable tool adds a ``call_ref``, and only to a shell command or a file edit in a known session.
 _USABLE = "instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0"
 _HEADS = (
     f"SELECT repo_id, harness_id, producer_stream, session_ref, MIN({_AT}), MAX({_AT}), SUM({_USABLE}),"
@@ -81,11 +83,12 @@ _BESIDE = f"SELECT {_AT} FROM capture_events WHERE {_WORK} AND producer_stream =
 _BEFORE = f"{_BESIDE} AND sequence < ? ORDER BY sequence DESC LIMIT 1"
 _AFTER = f"{_BESIDE} AND sequence > ? ORDER BY sequence LIMIT 1"
 # ``rowid`` is the order in which the records were stored. A range of it bounds the work, whatever it holds.
-# A list of Claude Code is filtered later, by the time of each request in it.
+# A list is filtered later, by the time of each request in it.
+_LISTS, _SINGLE = (CLAUDE_CODE, ANTIGRAVITY), (CODEX, OPENCODE)
 _REQUESTS = (
     f"SELECT rowid, harness_id, repo_id, session_ref, {_AT}, source_metadata_json FROM capture_events"
     f" WHERE rowid >= ? AND rowid < ? AND kind = '{MODEL_REQUEST_KIND}'"
-    f" AND (harness_id = '{CLAUDE_CODE}' OR harness_id = '{CODEX}' AND {_AT} >= ?) ORDER BY rowid DESC"
+    f" AND (harness_id IN {_LISTS} OR harness_id IN {_SINGLE} AND {_AT} >= ?) ORDER BY rowid DESC"
 )
 _SKILLS = """
 SELECT r.family_id, o.repo_id, e.session_ref,
@@ -173,7 +176,7 @@ class SessionFactsReader:
     def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
         until, start = self._monotonic_ns() + MAX_PART_NS, _START if since is None else utc_timestamp(since)
         captured, not_captured = self._repos(owner_id)
-        repos, found, incomplete = set(captured), list[ModelRequest](), list[str]()
+        repos, found, incomplete = set(captured), list[ModelRequest](), dict[str, list[str]]()
         with self._reading() as db:
             [(newest,)] = db.execute("SELECT COALESCE(MAX(rowid), 0) FROM capture_events")
             place = newest + 1 if before is None else min(before, newest + 1)
@@ -187,15 +190,15 @@ class SessionFactsReader:
                         continue
                     _moment(at)
                     facts = _object(metadata)
-                    requests, whole = _listed(repo_id, session_ref, at, facts, start) if tool == CLAUDE_CODE else (
+                    requests, whole = _listed(tool, repo_id, session_ref, at, facts, start) if tool in _LISTS else (
                         [_request(tool, repo_id, session_ref, at, facts)], True)
                     if len(found) + len(requests) > MAX_PART_REQUESTS:
                         place, more = rowid + 1, False  # the next part starts with this record
                         break
                     found += requests
                     if not whole and at >= start:
-                        incomplete.append(at)
-                    if tool == CLAUDE_CODE and self._monotonic_ns() >= until:
+                        incomplete.setdefault(tool, []).append(at)
+                    if tool in _LISTS and self._monotonic_ns() >= until:
                         place, more = rowid, False
                         break
                 else:
@@ -210,8 +213,8 @@ class SessionFactsReader:
                 names[repo_id] = (*names.get(repo_id, ()), alias)
         epoch = read_restore_epoch(self._store.root, schema_version=self._store.schema_version)
         return RequestPart(
-            tuple(found), place if place > 1 else None, len(incomplete), max(incomplete, default=None), names,
-            not_captured, epoch > 0,
+            tuple(found), place if place > 1 else None, {tool: len(times) for tool, times in incomplete.items()},
+            {tool: max(times) for tool, times in incomplete.items()}, names, not_captured, epoch > 0,
         )
 
     @contextmanager
@@ -260,18 +263,18 @@ def _object(raw: bytes | str) -> dict[str, JsonValue]:
 
 
 def _listed(
-    repo_id: str, session_ref: str | None, recorded_at: str, facts: Mapping[str, JsonValue], start: str
+    tool: str, repo_id: str, session_ref: str | None, recorded_at: str, facts: Mapping[str, JsonValue], start: str,
 ) -> tuple[list[ModelRequest], bool]:
-    """The requests since ``start`` in one record of Claude Code, the newest first, and whether nothing is missing."""
+    """The requests since ``start`` in one record with a list, the newest first, and whether nothing is missing."""
     stored = facts.get("requests")
     found, whole = list[ModelRequest](), facts.get("incomplete", "") is None
     for entry in reversed(stored if isinstance(stored, list) else [None]):
-        item = {**entry, "reasoning_output_tokens": None, "total_tokens": None} if isinstance(entry, dict) else {}
+        item = entry if isinstance(entry, dict) else {}
         try:
             at = utc_timestamp(_moment(require_iso_utc_timestamp(item.get("at"))))
         except BrainError:
             at = recorded_at
-        request = _request(CLAUDE_CODE, repo_id, session_ref, at, item)
+        request = _request(tool, repo_id, session_ref, at, item)
         whole &= request.usage_ref is not None  # the hook always gives one, so without it this is no request
         if request.usage_ref is not None and at >= start:
             found.append(request)
@@ -296,7 +299,8 @@ def _request(
         tool, repo_id, session_ref, at, word("usage_ref", "sha256:[0-9a-f]{64}"),
         word("model", "[a-z0-9.-]{1,64}") or "unknown", word("thread_kind", "|".join(THREAD_KINDS)) or "other_thread",
         count("input_tokens"), count(cached), count(cache_write), count("output_tokens"),
-        count("reasoning_output_tokens"), count("total_tokens"),
+        None if tool == CLAUDE_CODE else count("reasoning_output_tokens"),
+        count("total_tokens") if tool == CODEX else None,
         count("ephemeral_5m_input_tokens"), count("ephemeral_1h_input_tokens"),
     )
 

@@ -381,7 +381,7 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # test_claude_usage_capture.py and test_claude_cost_report.py (added 2026-12-26),
 # test_lesson_serving.py, test_lesson_feedback.py, test_outdated_settings.py, test_recover.py and
 # test_public_bundle.py and test_resume_open_work.py (added 2026-12-26), test_skill_sharing.py and
-# test_opencode_and_antigravity_settings.py (added 2027-01-01),
+# test_opencode_and_antigravity_settings.py, test_agent_capture.py and test_agent_usage.py (added 2027-01-01),
 # test_session_linking.py, test_connect_harness.py, test_capture_drain.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day, and tests/mcp/test_call_hints.py.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -418,7 +418,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/application/test_remediation_i2_t3_privacy.py": (100, 49, 0, 0),
     "tests/application/test_remediation_i2_t4bc.py": (2200, 5, 0, 0),
     "tests/application/test_remediation_i2_t5_worker.py": (700, 2, 0, 0),
-    "tests/application/test_skill_code_tokens.py": (900, 170, 0, 0),
+    "tests/application/test_skill_code_tokens.py": (900, 174, 0, 0),
     "tests/application/test_t8_closure_prequeue.py": (100, 13, 0, 0),
     "tests/application/test_t8_closure_privacy.py": (1500, 21, 0, 0),
     "tests/application/test_t8_closure_privacy_r2.py": (1200, 39, 0, 0),
@@ -490,6 +490,8 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/domain/test_observed_fixes.py": (200, 37, 0, 0),
     "tests/domain/test_usage_report.py": (400, 49, 0, 0),
     "tests/domain/test_session_signals.py": (1600, 128, 0, 0),
+    "tests/integration/test_agent_capture.py": (6000, 34, 0, 0),
+    "tests/integration/test_agent_usage.py": (5000, 38, 0, 0),
     "tests/integration/test_apply_backup_mode.py": (73800, 119, 0, 0),  # standalone max; 119 cases
     "tests/integration/test_apply_backup_mode_part2.py": (66300, 169, 0, 0),  # standalone max; 169 cases
     "tests/integration/test_apply_journal_crash_matrix.py": (78100, 15, 0, 0),
@@ -555,7 +557,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_claude_cost_report.py": (35000, 68, 0, 0),
     "tests/integration/test_claude_usage_capture.py": (33000, 153, 0, 0),
     "tests/integration/test_cost_report.py": (15000, 32, 0, 0),
-    "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),
+    "tests/integration/test_lesson_evidence.py": (11500, 23, 0, 0),
     "tests/integration/test_lesson_feedback.py": (9000, 33, 0, 0),
     "tests/integration/test_resume_open_work.py": (14000, 43, 0, 0),
     "tests/integration/test_opencode_and_antigravity_settings.py": (4500, 115, 0, 0),
@@ -613,7 +615,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_t9_socket_readiness.py": (4600, 10, 0, 0),
     "tests/integration/test_t9_startup_signal_latch.py": (1700, 6, 0, 0),
     "tests/integration/test_usage_report.py": (24000, 34, 0, 0),
-    "tests/integration/test_session_report.py": (32000, 46, 0, 0),
+    "tests/integration/test_session_report.py": (32000, 47, 0, 0),
     "tests/mcp/test_call_hints.py": (800, 53, 0, 0),
     "tests/mcp/test_stdio.py": (800, 6, 0, 0),
     "tests/storage/test_backup.py": (15200, 54, 0, 0),

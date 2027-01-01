@@ -102,8 +102,8 @@ def desk(trusted_tmp: Path) -> Iterator[Desk]:
 
 
 def _tools(report: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    codex, claude = report["tools"]
-    assert (codex["tool"], claude["tool"]) == ("codex", "claude-code")
+    codex, claude, *_ = report["tools"]
+    assert [item["tool"] for item in report["tools"]] == ["codex", "claude-code", "opencode", "antigravity"]
     return codex, claude
 
 
@@ -362,7 +362,7 @@ def test_an_empty_record_that_is_complete_is_no_data(desk: Desk) -> None:
 
 def test_the_text_names_what_claude_code_never_shows(desk: Desk) -> None:
     desk.claude(_one(1))
-    text = _text(desk.ask())
+    text = _text(desk.ask()).partition("Claude Code, all of it")[2].partition("OpenCode: ")[0]
     for line in ("Money: unknown. Claude Code does not store what a request cost.",
                  "Tokens used to compact a conversation are not included.",
                  "The last turn of a session may be missing if its Stop hook did not run."):

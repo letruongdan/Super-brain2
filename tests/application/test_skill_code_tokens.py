@@ -22,6 +22,8 @@ from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
+from superbrain.core.hook_session import hook_stream_name
 from superbrain.core.kernel import DEFAULT_SENSITIVE_KEYS, FilterPolicy
 from superbrain.domain.skills.model import SkillResourceInput, render_skill_md
 from superbrain.ports.doctor import DoctorScanLimits
@@ -375,3 +377,26 @@ def test_one_very_long_line_is_scanned_once(monkeypatch: pytest.MonkeyPatch) -> 
     starts = [m.start() for m in re.finditer("docs", text)]
     assert [lines.named_at(start) for start in starts] == [False] * 5000 + [True] * 5000
     assert spans == [(0, len(plain)), (len(plain) + 1, len(text))]
+
+
+@pytest.mark.parametrize("harness_id", CONNECTABLE_HARNESSES)
+def test_the_stored_scan_does_not_suspect_the_event_streams_brain_names(harness_id: str) -> None:
+    scanner = KernelPrivacyScanner()
+    names = [hook_stream_name(harness_id, f"{harness_id}:repo:{n}") for n in range(300)]
+    assert [n for n in names if scanner.scan_stored_bytes(canonical_json({"producer_stream": n}))] == []
+    assert [n for n in names if scanner.scan_stored_bytes(canonical_json([{"streams": [n]}]))] == []
+    # Only a JSON value that is the name and nothing else is spared. Text is scanned in pieces, so a name at the edge of
+    # one, or alone in the last one, says nothing about what it was joined to.
+    suspected = next(n for n in names if scanner.scan_stored_bytes(n.encode()))
+    edge = 32 * 1024
+    for text in (" " * (edge - len(suspected)) + f"{suspected}+q7Zk2Vx9Lm4Rt8Wb1Ny6", "x " * (edge // 2) + suspected):
+        assert scanner.scan_stored_bytes(text.encode())
+    for part in ("+", ".", "/", "=", ":", '"', ","):
+        for text in (f"{suspected}{part}q7Zk2Vx9Lm4Rt8Wb1Ny6", f"q7Zk2Vx9Lm4Rt8Wb1Ny6{part}{suspected}"):
+            assert scanner.scan_stored_bytes(text.encode()), text
+            assert scanner.scan_stored_bytes(canonical_json({"note": text})), text
+    secret = "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc"
+    name = names[0]
+    for text in (f"{name} {secret}", f"{name}{secret}", f"hook-{secret}", f"{name} password=hunter2hunter2"):
+        assert scanner.scan_stored_bytes(text.encode()), text
+        assert scanner.scan_stored_bytes(canonical_json({"note": text})), text

@@ -126,6 +126,17 @@ def test_the_owner_sees_the_fix_when_looking_and_when_confirming_and_still_has_t
         assert "observed_fixes" not in revoke
 
 
+@pytest.mark.parametrize(("harness", "total"), [("opencode", 1), ("antigravity", 1), ("codex", 0)])
+def test_the_fix_is_seen_in_each_tool_that_says_how_a_command_ended(
+    trusted_tmp: Path, harness: str, total: int
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        lesson_id = _submitted(desk, Host(desk, trusted_tmp))
+        with desk.rt.store.transaction() as txn:
+            txn.db.execute("UPDATE capture_events SET harness_id = ?", (harness,))
+        assert _seen(desk, lesson_id)["total"] == total
+
+
 def _page(desk: Desk, request: str) -> dict[str, Any]:
     """What the passkey page of ``brain lesson confirm`` gets to draw."""
     state: dict[str, Any] = open_review_session(DaemonReviewBackend(_Client(desk)), request).render_state()

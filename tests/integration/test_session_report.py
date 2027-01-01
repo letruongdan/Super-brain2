@@ -105,6 +105,17 @@ def test_real_notifications_become_sessions_and_nothing_is_written(trusted_tmp: 
         assert (found["error"], found["sessions"]) == ("KeyError: 'total'", 2)
 
 
+def test_each_tool_that_says_how_a_command_ended_has_a_group(trusted_tmp: Path) -> None:
+    with _worked(trusted_tmp) as (bureau, host):
+        _loop(host, "first")
+        host.deliver()
+        bureau.clock.advance(dt.timedelta(hours=1))
+        for harness, readable in (("opencode", True), ("antigravity", True), ("codex", False)):
+            _change(bureau, "UPDATE capture_events SET harness_id = ?", harness)
+            report = _ask(bureau)
+            assert [(group["tool"], group["failed"]) for group in report["groups"]] == [(harness, 4)] * readable
+
+
 def _written(bureau: Bureau, host: Host) -> tuple[str, dict[str, Any]]:
     """A lesson and a skill from the session ``origin``, which failed once."""
     host.command(RED, session="origin")

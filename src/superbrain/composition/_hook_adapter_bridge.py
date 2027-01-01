@@ -6,13 +6,14 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from superbrain.adapters.harness.agent_events import AgentCaptureAdapter
     from superbrain.adapters.harness.claude_code import ClaudeCodeCaptureAdapter
     from superbrain.adapters.harness.codex import CodexCaptureAdapter
 
@@ -25,7 +26,13 @@ from superbrain.adapters.harness._common import (
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import declared_session_id, hook_producer_stream, hook_session_ref, hook_stream_name
+from superbrain.core.hook_session import (
+    HOOK_HARNESSES,
+    declared_session_id,
+    hook_producer_stream,
+    hook_session_ref,
+    hook_stream_name,
+)
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import (
@@ -45,7 +52,8 @@ _RAW_SESSION_KEYS: tuple[str, ...] = (
     "thread_id",
     "thread-id",
 )
-SESSION_MARK = "[session]"
+SESSION_MARK, ROOT_MARK = "[session]", "[session above]"
+"""Two marks, so that two commands that differ only in the id stay different."""
 _STRIPPED_HOOK_KEYS: frozenset[str] = frozenset({*_RAW_SESSION_KEYS, "session_ref"})
 _NATIVE_ID_KEYS: tuple[str, ...] = (
     "tool_use_id",
@@ -175,22 +183,27 @@ def _extract_raw_session_id(parsed: Mapping[str, Any], kwarg_raw_sid: str | None
     return candidates[0]
 
 
-def _without_session(value: JsonValue, raw_session_id: str) -> JsonValue:
+def _without_session(value: JsonValue, raw_session_id: str, mark: str) -> JsonValue:
     """``value`` with the host's session id taken out of its words; Claude Code writes it into its own notes."""
     if isinstance(value, str):
-        return value.replace(raw_session_id, SESSION_MARK)
+        return value.replace(raw_session_id, mark)
     if isinstance(value, Mapping):
         return {
-            key.replace(raw_session_id, SESSION_MARK): _without_session(item, raw_session_id)
+            key.replace(raw_session_id, mark): _without_session(item, raw_session_id, mark)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [_without_session(item, raw_session_id) for item in value]
+        return [_without_session(item, raw_session_id, mark) for item in value]
     return value
 
 
-def _hidden_as_unknown(facts: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """The privacy filter hides some long model names; the stored fact then says ``unknown``, not a mask."""
+def _hidden_as_unknown(facts: dict[str, JsonValue], ids: Iterable[object] = ()) -> dict[str, JsonValue]:
+    """The privacy filter hides some long model names; the stored fact then says ``unknown``, not a mask.
+
+    So does a model name that holds one of ``ids``: it is the only word of the host among the facts.
+    """
+    if any(isinstance(sid, str) and sid and sid in str(facts.get("model")) for sid in ids):
+        facts = {**facts, "model": "unknown"}
     from superbrain.application.privacy import PrivacyFilter
 
     kept = PrivacyFilter().apply(facts, FilterPolicy(manual_submission=True)).value
@@ -303,12 +316,13 @@ def prepare_native_hook(
     monotonic_ns: Callable[[], int] = time.monotonic_ns,
     deadline_ns: int | None = None,
 ) -> PreparedNativeHook:
-    """Validate host context/scope and prepare an adapter builder for native Claude Code or Codex hook payloads."""
+    """Validate host context/scope and prepare an adapter builder for the hook payload of a connected tool."""
     raw_hid = default_harness_id or parsed.get("harness_id")
-    if raw_hid not in ("claude-code", "codex"):
+    if raw_hid not in HOOK_HARNESSES:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     harness_id = str(raw_hid)
     facts: dict[str, JsonValue] = {}
+    root_sid = parsed.get("rootConversationId") if harness_id == "antigravity" else None  # of the session above
     if harness_id == "codex":
         from superbrain.adapters.harness.codex import MODEL_REQUEST_EVENT, reduce_model_request
 
@@ -316,12 +330,35 @@ def prepare_native_hook(
         if MODEL_REQUEST_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_model_request(parsed)
             facts = _hidden_as_unknown(facts)
-    else:
+    elif harness_id == "claude-code":
         from superbrain.adapters.harness.claude_usage import STOP_EVENT, reduce_stop
 
         if STOP_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_stop(
                 parsed, os_=os_, hide=_hidden_as_unknown, monotonic_ns=monotonic_ns, deadline_ns=deadline_ns)
+    else:
+        from superbrain.adapters.harness.agent_events import AGENT_TRANSLATORS
+        from superbrain.adapters.harness.agent_usage import (
+            OPENCODE_REQUEST,
+            STOP_EVENT,
+            reduce_antigravity_stop,
+            reduce_opencode_request,
+        )
+
+        given = parsed.get("event")
+        event = given if isinstance(given, Mapping) else {}
+        ids = (event.get("sessionID"), event.get("parentID"), parsed.get("conversationId"), root_sid)
+        if harness_id == "opencode" and parsed.get("hook") == OPENCODE_REQUEST:
+            parsed, facts = reduce_opencode_request(parsed)
+            facts = _hidden_as_unknown(facts, ids)
+        elif harness_id == "antigravity" and parsed.get("hookEventName") == STOP_EVENT:
+            parsed, facts = reduce_antigravity_stop(
+                parsed, os_=os_, hide=lambda request: _hidden_as_unknown(request, ids))
+        elif (translated := AGENT_TRANSLATORS[harness_id](parsed)) is not None:
+            parsed = translated
+        else:
+            return PreparedNativeHook(
+                "", None, None, None, None, _resolve_recorded_at({}, os_), "unsupported_event", None)
 
     repo_id = "unknown"
     checkout_id = "unknown"
@@ -356,6 +393,8 @@ def prepare_native_hook(
     os_.paths.reject_links(resolved_checkout)
 
     eff_raw_sid = _extract_raw_session_id(parsed, raw_session_id)
+    known_sids = [(sid, mark) for sid, mark in ((eff_raw_sid, SESSION_MARK), (root_sid, ROOT_MARK))
+                  if isinstance(sid, str) and sid]
     sid_token = eff_raw_sid if eff_raw_sid is not None else "anonymous"
     session_ref = hook_session_ref(harness_id, session_checkout or resolved_checkout, sid_token)
 
@@ -392,11 +431,15 @@ def prepare_native_hook(
     if "channel_kind" not in hook_base:
         hook_base["channel_kind"] = "local_capture"
 
-    adapter: ClaudeCodeCaptureAdapter | CodexCaptureAdapter
+    adapter: ClaudeCodeCaptureAdapter | CodexCaptureAdapter | AgentCaptureAdapter
     if harness_id == "claude-code":
         from superbrain.adapters.harness.claude_code import ClaudeCodeCaptureAdapter
 
         adapter = ClaudeCodeCaptureAdapter(os_)
+    elif harness_id != "codex":
+        from superbrain.adapters.harness.agent_events import AgentCaptureAdapter
+
+        adapter = AgentCaptureAdapter(harness_id, os_)
     else:
         from superbrain.adapters.harness.codex import CodexCaptureAdapter
 
@@ -410,7 +453,7 @@ def prepare_native_hook(
     )
 
     # Hosts pass ``transcript_path`` under their own data directory, outside the checkout. The hook event on stdin is
-    # the observation; only ``reduce_stop`` reads the file, for numbers.
+    # the observation; only the two reducers of a ``Stop`` read the file, for numbers.
 
     dedup_key = _compute_dedup_key(
         parsed,
@@ -424,7 +467,7 @@ def prepare_native_hook(
     answer = None
     if eff_raw_sid is not None:
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
-    if harness_id == "claude-code" and eff_raw_sid is not None:
+    if harness_id != "codex" and eff_raw_sid is not None:
         facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
 
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
@@ -440,9 +483,11 @@ def prepare_native_hook(
         record = adapted.record
         if not isinstance(record, CaptureEventRecord):
             return record
-        if eff_raw_sid is not None:
+        if known_sids:
             # only what was said: an event or stream named after the session is still refused by the privacy gate
-            payload = _without_session(clone_json_mapping(record.payload), eff_raw_sid)
+            payload: JsonValue = clone_json_mapping(record.payload)
+            for sid, mark in known_sids:
+                payload = _without_session(payload, sid, mark)
             assert isinstance(payload, dict)
             record = replace(record, payload=freeze_json_mapping(payload))
         return replace(record, source_metadata={**record.source_metadata, **facts}) if facts else record
@@ -495,7 +540,7 @@ def adapt_native_hook_payload(
     sequence: int | None = None,
     raw_session_id: str | None = None,
 ) -> tuple[CaptureEventRecord | ProducerCaptureGap | None, str | None, str | None]:
-    """Translate native Claude Code / Codex hook JSON via host adapter; fail closed on mismatch."""
+    """Translate the hook JSON of a connected tool via its adapter; fail closed on mismatch."""
     prep = prepare_native_hook(
         parsed,
         os_=os_,

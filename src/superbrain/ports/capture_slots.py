@@ -6,10 +6,12 @@ import re
 
 from superbrain.core.canonical import digest_bytes
 
-__all__ = ["HOOK_FACT_KEYS", "MODEL_REQUEST_KIND", "fallback_gap_id", "is_legacy_fallback_gap"]
+__all__ = ["HOOK_FACT_KEYS", "MODEL_REQUEST_KIND", "READABLE_TOOLS", "fallback_gap_id", "is_legacy_fallback_gap"]
 
 HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
-"""What the Claude Code hook adds to ``source_metadata`` about a shell command or a file edit since SP5."""
+"""What the hook of a readable tool adds to ``source_metadata`` about a shell command or a file edit."""
+READABLE_TOOLS = ("claude-code", "opencode", "antigravity")
+"""The tools of which it was checked that their notifications say how a command ended."""
 MODEL_REQUEST_KIND = "model_request"
 """The numbers of one model request. It is no work of a session, so whoever reads work must leave it out."""
 

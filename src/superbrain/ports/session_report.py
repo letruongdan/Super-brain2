@@ -16,7 +16,8 @@ from superbrain.ports.usage_report import SkillVersion
 
 T = TypeVar("T")
 THREAD_KINDS = ("main", "subagent", "other_thread")
-CODEX, CLAUDE_CODE = "codex", "claude-code"
+CODEX, CLAUDE_CODE, OPENCODE, ANTIGRAVITY = COST_TOOLS = ("codex", "claude-code", "opencode", "antigravity")
+"""The tools whose model requests are known, in the order of the report."""
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class ModelRequest:
     """What a tool said about one request. A number is ``None`` when it is not known."""
 
     tool: str
-    """``CODEX`` or ``CLAUDE_CODE``. The numbers of the two do not mean the same."""
+    """One of ``COST_TOOLS``. The numbers of Codex do not mean the same as those of the others."""
     repo_id: str
     session_ref: str | None
     at: str
@@ -87,14 +88,15 @@ class ModelRequest:
     thread: str
     """One of ``THREAD_KINDS``."""
     input: int | None
-    """Codex: with what was read from the cache. Claude Code: without any cache."""
+    """Codex: with what was read from the cache. The others: without any cache."""
     cached: int | None
     cache_write: int | None
     output: int | None
     """With the reasoning."""
     reasoning: int | None
-    """Only Codex gives this and a total."""
+    """Claude Code does not give it."""
     total: int | None
+    """Only Codex gives it."""
     cache_write_5m: int | None = None
     """Only Claude Code says for how long. It is not shown, but two records of one request must agree on it."""
     cache_write_1h: int | None = None
@@ -106,9 +108,9 @@ class RequestPart:
     """Newest first."""
     next: int | None
     """Ask again for what was stored before this place, or ``None`` at the end."""
-    incomplete: int
-    """Records of Claude Code in this part that may lack requests or numbers."""
-    incomplete_last_at: str | None
+    incomplete: Mapping[str, int]
+    """By tool: how many records in this part may lack requests or numbers."""
+    incomplete_last_at: Mapping[str, str]
     repos: Mapping[str, tuple[str, ...]]
     """Names of the repositories in this part."""
     repos_not_captured: int
@@ -129,12 +131,13 @@ class SessionFactsPort(Protocol):
         ...
 
     def read_requests(self, owner_id: str, since: datetime | None, before: int | None) -> RequestPart:
-        """The next model requests, from the newest record back, in the same repositories. A record of Claude Code
-        holds a list of them, and all that is left of it after ``since`` is in one part."""
+        """The next model requests, from the newest record back, in the same repositories. A record of a tool
+        that is read from its transcript holds a list of them, and all that is left of it after ``since`` is in one
+        part."""
         ...
 
 
 __all__ = [
-    "CLAUDE_CODE", "CODEX", "THREAD_KINDS", "ModelRequest", "Origin", "RequestPart", "SessionFactsPort", "SessionHead",
-    "SessionOverview", "SessionPart",
+    "ANTIGRAVITY", "CLAUDE_CODE", "CODEX", "COST_TOOLS", "OPENCODE", "THREAD_KINDS", "ModelRequest", "Origin",
+    "RequestPart", "SessionFactsPort", "SessionHead", "SessionOverview", "SessionPart",
 ]

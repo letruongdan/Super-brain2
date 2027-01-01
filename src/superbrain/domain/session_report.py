@@ -18,12 +18,11 @@ from typing import Any
 
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.session_signals import MIN_REPEATS, NOT_COMPARED, LaterZero, SameFailure, SessionSignals
+from superbrain.ports.capture_slots import READABLE_TOOLS
 from superbrain.ports.session_report import SessionHead, SessionOverview
 
 QUIET = timedelta(minutes=30)
 """No hook says that a session ended. One without any notification for this long counts as ended."""
-READABLE_TOOL = "claude-code"
-"""The only tool of which it was checked that its notifications say how a command ended."""
 MAX_SESSIONS = 50
 MAX_ERRORS = 20
 MAX_ITEMS = 50
@@ -75,15 +74,15 @@ def build_session_report(
     now: datetime, since: datetime | None,
 ) -> dict[str, JsonValue]:
     """``judged``: the ended sessions with a command or an edit, newest first. ``not_read``: those left out of it."""
-    groups = sorted({(head.repo_id, head.tool) for head in overview.sessions if head.tool == READABLE_TOOL})
+    groups = sorted({(head.repo_id, head.tool) for head in overview.sessions if head.tool in READABLE_TOOLS})
     repeated = _repeated(judged)
-    in_the_dark = [*not_read, *(head for head in overview.sessions if head.tool == READABLE_TOOL and not head.usable
+    in_the_dark = [*not_read, *(head for head in overview.sessions if head.tool in READABLE_TOOLS and not head.usable
                                 and head.holes and has_ended(head, now))]
     items, without = _before_and_after(overview, judged, in_the_dark)
     same = _listed(judged, lambda signals: signals.same_failures)
     same.sort(key=lambda item: item["times"], reverse=True)  # of those with as many, the newest session first
     zeros = _listed(judged, lambda signals: signals.later_zeros)
-    others = Counter((head.repo_id, head.tool) for head in overview.sessions if head.tool != READABLE_TOOL)
+    others = Counter((head.repo_id, head.tool) for head in overview.sessions if head.tool not in READABLE_TOOLS)
     return {
         "label": "correlation",
         "generated_at": _stamp(now),
@@ -240,4 +239,4 @@ def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-__all__ = ["DEFINITIONS", "QUIET", "READABLE_TOOL", "JudgedSession", "build_session_report", "has_ended"]
+__all__ = ["DEFINITIONS", "QUIET", "JudgedSession", "build_session_report", "has_ended"]
