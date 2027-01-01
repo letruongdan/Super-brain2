@@ -209,6 +209,16 @@ Lệnh đầu chỉ hiện nội dung và kết quả kiểm; hãy đọc xong r
 
 Muốn thay nội dung một skill đã nhập: gỡ bản cũ rồi nhập bản mới. Bản đã gỡ không nhập lại y hệt được, nên phải bỏ mục đó khỏi danh sách trước khi nhập danh sách lần nữa.
 
+Xem skill do agent viết, và cho một skill dùng ở mọi repo:
+
+```powershell
+brain skill list --profile <operator_profile>
+brain skill share <skill_id> --profile <operator_profile>
+brain skill share <skill_id> --profile <operator_profile> --ssh-key <khóa>
+```
+
+`list` để skill của agent ở mục `written_by_agents`, kèm repo đang dùng nó. Lệnh `share` không có khóa chỉ hiện toàn văn từng file và lý do nếu không đưa ra được; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. Skill nêu tên, đường dẫn hay mã của một repo thì bị từ chối, và brain không sửa hộ: cần một bản mới không có phần đó. Muốn rút lại thì dùng `brain skill remove`; bản đó ngừng được đưa ra ở mọi repo, kể cả repo đã viết ra nó, và không lấy lại được.
+
 Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
 
 Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp trong cùng repo, có nhãn "Written by an agent, not checked by anyone.", nếu nó khớp mô tả việc. Bài bị một việc sau báo sai thì ngưng được đưa ra. `brain lesson show <lesson_id>` cho biết ở mục `serving` bài còn được đưa ra không, vì sao, và có bao nhiêu việc báo có ích hay sai.

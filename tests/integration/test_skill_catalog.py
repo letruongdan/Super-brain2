@@ -28,7 +28,7 @@ from superbrain.core._kernel_approval import CLI_HARNESS_ID, ApprovalAction, App
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Scope, SkillRef, SkillScope, SkillSource
+from superbrain.core.kernel import Scope, SkillRef
 from superbrain.domain.catalog import MAX_IMPORTED_SKILLS
 from superbrain.ports.policy import IntentKind
 from superbrain.storage.backup import create_policy_backup, create_store_backup
@@ -374,17 +374,11 @@ def test_a_removal_needs_its_own_signature(trusted_tmp: Path) -> None:
         assert {item["state"] for item in desk.ask(LIST, {})["skills"]} == {"active"}
 
 
-def test_only_an_imported_skill_is_listed_and_can_be_removed_here(trusted_tmp: Path) -> None:
+def test_an_unknown_skill_cannot_be_removed(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
-        ref = SkillRef("made-by-an-agent", 0, 1, "sha256:" + "1" * 64)
-        SkillStore(desk.rt.store, desk.rt.policy).create_and_activate_revision(
-            ref=ref, family_id="fam-a", variant_key="default", owner_id="dan", scope=SkillScope.OWNER, repo_key="",
-            source=SkillSource.AGENT_REPORTED, title="own", l0_summary="own", skill_md_bytes=b"own", resources=(),
-            tags=(), capabilities=(), principal_id="p", approval_id="a", now=desk.clock.now(),
-        )
-        assert desk.ask(LIST, {})["skills"] == []
+        desk.add(skill())
         absent, wrong = ErrorCode.NOT_FOUND, ErrorCode.INVALID_INPUT
-        for skill_id, code in ((ref.skill_id, absent), ("0" * 32, absent), ("", wrong), (7, wrong)):
+        for skill_id, code in (("0" * 32, absent), ("", wrong), (7, wrong)):
             with refused(code):
                 desk.ask(REMOVE, {"skill_id": skill_id})
 

@@ -482,6 +482,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_rollback_edges.py": 47250,  # 1.35 x 35 000 ms, an estimate for 13 cases
     "tests/integration/test_capture_drain.py": 10800,  # 1.35 x 8 000 ms, an estimate
     "tests/integration/test_skill_catalog.py": 32400,  # 1.35 x 24 000 ms, partly an estimate
+    "tests/integration/test_skill_sharing.py": 21600,  # 1.35 x 16 000 ms, an estimate
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/integration/test_usage_report.py": 32400,  # 1.35 x 24 000 ms, from 13.8 s for 18 cases on Windows
     "tests/integration/test_model_request_capture.py": 6100,  # 1.35 x 4 500 ms, from 3.1 s for 42 cases on Windows

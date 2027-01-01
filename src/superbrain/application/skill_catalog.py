@@ -1,4 +1,4 @@
-"""The owner imports a short list of third-party skills, or removes one (spec 8.7, 11.3, 14.1).
+"""The owner imports a short list of third-party skills, lists all skills, or removes one (spec 8.7, 11.3, 14.1).
 
 The caller sends the content of the list each time and the server keeps nothing in between: the signature covers the
 digest of every new skill, so what is stored is what was shown. Importing is all or nothing. As with lessons, the
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.application.public_bundle import PublicBundle
+from superbrain.application.skill_sharing import SkillSharing
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
@@ -74,8 +75,9 @@ class SkillCatalog:
 
     def __init__(
         self, store: CatalogTransactions, skills: CatalogStorePort, policy: CatalogPolicyPort, clock: Clock,
-        *, bundle: PublicBundle | None = None,
+        *, sharing: SkillSharing, bundle: PublicBundle | None = None,
     ) -> None:
+        self.sharing = sharing
         self.bundle = bundle
         self._store = store
         self._skills = skills
@@ -83,8 +85,18 @@ class SkillCatalog:
         self._clock = clock
         self._privacy = PrivacyFilter()
 
-    def list_imported(self, owner_id: str) -> dict[str, JsonValue]:
-        return {"skills": [self._listed(row) for row in self._skills.list_imported(owner_id)]}
+    def list_skills(self, owner_id: str) -> dict[str, JsonValue]:
+        return {
+            "skills": [self._listed(row) for row in self._skills.list_imported(owner_id)],
+            "written_by_agents": [
+                {
+                    "name": row.title, "skill_id": row.ref.skill_id, "summary": row.l0_summary,
+                    "state": self._state(row) if row.status is SkillStatus.ACTIVE else row.status.value,
+                    "repository": row.repo_key if row.scope is SkillScope.PROJECT else "every repository",
+                }
+                for row in self.sharing.written_by_agents(owner_id)
+            ],
+        }
 
     # --- importing ---------------------------------------------------------------------------------------------------
 
@@ -219,7 +231,7 @@ class SkillCatalog:
         return {"challenge": message.to_dict(), "proposal": proposal}
 
     def _find(self, owner_id: str, skill_id: str) -> SkillRevisionView:
-        for row in self._skills.list_imported(owner_id):
+        for row in (*self._skills.list_imported(owner_id), *self.sharing.written_by_agents(owner_id)):
             if row.ref.skill_id == skill_id and not self._removed(row):
                 return row
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
