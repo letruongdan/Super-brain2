@@ -534,7 +534,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_incident_log.py": (8400, 23, 0, 0),
     "tests/integration/test_kernel_cli.py": (35600, 3, 0, 0),
     "tests/integration/test_kernel_crash_recovery.py": (90900, 15, 11600, 1),
-    "tests/integration/test_kernel_daemon.py": (36800, 32, 4900, 5),
+    "tests/integration/test_kernel_daemon.py": (36800, 36, 4900, 5),
     "tests/integration/test_kernel_native_receipt_contract.py": (49800, 37, 0, 0),
     "tests/integration/test_kernel_performance.py": (5300, 72, 0, 0),
     "tests/integration/test_kernel_privacy_persistence.py": (9300, 4, 0, 0),

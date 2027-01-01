@@ -1,0 +1,60 @@
+# A request that arrives while the daemon stops (C10)
+
+Area `daemon shutdown queue`. Found by forcing the race suspected in C10.
+
+**Adversary:** none. Two threads of our own daemon, in an order that a busy machine can produce.
+
+**Invariant.** Every request that was accepted is answered exactly once, or its connection is closed, within the shared
+stop deadline.
+
+**Cause.** `OwnerLoop.stop` set `_stopping` first and closed the queue later, in `begin_stop()`. The owner thread ends
+when it sees `_stopping` and an empty queue, so it could be gone before the queue refused new work. A request that was
+authenticated before the stop then entered a queue nobody reads, and `stop` still reported `STOPPED`.
+
+**Fix.** No new lock, flag or queue.
+
+- `mark_stopping()` closes the queue, and `stop` calls it before it sets `_stopping`.
+- `_owner_main` cleans up after any `BaseException`, so requests still in the queue are answered when the thread is ended.
+- An owner task that ends the thread answers its own caller first (`_owner_loop_queue.py`).
+
+**Sibling sweep.**
+
+| Path | Result |
+|---|---|
+| Other ways into the request queue | none: `submit` goes through `submit_reply` |
+| Operator calls, capture batches, worker commands | adding work and checking `_stopping` share one lock; what is left is answered when the owner ends. The task that was running is fixed here |
+| A stop that overruns | closes the queue and answers what is not committed; a commit that hangs leaves its connection to be closed at the deadline |
+| Restore | read only: it rebinds the stores on the same queue and does not open a closed one |
+| A start that fails | read only: its own handler, unchanged |
+| A request held between its reservation and the queue | answered as soon as its thread runs again; its connection is closed at the deadline (F209) |
+| Two requests that expire together, and the first one's callback blocks | the second waits for the callback; its connection is closed at the deadline (F209, older than this change) |
+| An operator call that is running when the stop begins | answered once, but with `daemon_unavailable` although it may still commit (F208, older than this change) |
+
+**Lens.**
+
+| Lens | Result |
+|---|---|
+| 1 Crash between two steps | not applicable: nothing new is written |
+| 2 Restore | holds: see the sweep |
+| 3 Old binaries and data | not applicable: no stored or sent format changes |
+| 4 Every path | fixed here: queued requests and the running owner task |
+| 5 Concurrency | fixed here: the queue closes before the owner may end. `mark_stopping()` takes the queue lock inside the lifecycle lock; no path takes them the other way round, and the wake-up only sets an event |
+| 6 Authority | not applicable: who may call what is unchanged |
+| 7 Unknown outcomes | fixed here: an ended thread reports `CLOSE_FAILED` and its callers get an error; F208 stays open |
+| 8 What leaves the machine | holds: the log names an error code only |
+| 9 The world outside | holds: closing connections at the deadline is unchanged |
+| 10 Evidence | fixed here after review: each of the three changes has a test that fails without it |
+| 11 Documents | fixed here: rows C10, C12, F208 and F209 |
+
+## Independent review, round 1
+
+By another tool than the one that wrote the fix, read only. It rejected the change with four findings and reproduced each.
+
+| Finding | Invariant | Answer |
+|---|---|---|
+| F1 high, lens 4: an operator call that ends the owner thread is never answered | Work taken from a queue keeps someone who answers it, whatever ends the thread | Fixed. Not seen in practice: nothing in the product ends this thread on purpose |
+| F2 high, lens 4: a reservation stays open when its thread is held before the queue | The invariant above | Holds over HTTP, where the connection is closed at the deadline. Recorded as F209 |
+| F3 high, lens 5: a callback that blocks delays another request's answer | The invariant above | Same, and older than this change. Recorded as F209 |
+| F4 medium, lens 10: the tests pass when the new order is turned back | A test for an order fails on the other order | Fixed: the test records that the queue is closed before `_stopping` is set |
+
+`daemon shutdown queue` / lens 4 and 10: round 1 (area total: 1).

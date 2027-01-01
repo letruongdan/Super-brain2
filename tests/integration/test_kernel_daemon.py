@@ -2974,7 +2974,14 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
     try:
         loop.start(cfg)
         session = cast(Any, loop)._session
-        real_begin_stop = session.begin_stop
+        real_begin_stop, real_mark_stopping = session.begin_stop, session.mark_stopping
+        owner_could_end_first: list[bool] = []
+
+        def _mark_stopping() -> None:
+            owner_could_end_first.append(cast(Any, loop)._stopping)
+            real_mark_stopping()
+
+        session.mark_stopping = _mark_stopping
 
         def _slow_begin_stop() -> None:
             stop_declared.set()
@@ -2990,6 +2997,7 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
         assert late_paused.wait(timeout=BOUND_WAIT_S)
         stopper.start()
         assert stop_declared.wait(timeout=BOUND_WAIT_S)
+        assert owner_could_end_first == [False], "the owner may end at ``_stopping``, so the queue closes before it"
 
         if overrun:
             stop_go.set()
@@ -3020,6 +3028,29 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
     finally:
         for event in (late_go, stop_go, domain.allow_apply_finish):
             event.set()
+        with contextlib.suppress(BrainError):
+            loop.stop()
+
+
+def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
+    trusted_tmp: Path,
+    _daemon_template: _DaemonTemplate,
+) -> None:
+    _, _, cfg = _instantiate_case(trusted_tmp, "operator-ended", _daemon_template)
+    clock = FakeClock(_daemon_template.base_time + dt.timedelta(minutes=5))
+    loop = create_daemon_owner_loop(os_=os_adapters(clock=clock), clock=clock)
+
+    def _end_thread() -> None:
+        raise SystemExit
+
+    try:
+        loop.start(cfg)
+        with pytest.raises(BrainError) as caught:
+            loop.run_owner_action(_end_thread).result(timeout=BOUND_WAIT_S)
+        assert caught.value.code is ErrorCode.INTEGRITY_FAILURE
+        report = loop.wait_closed(timeout=BOUND_WAIT_S)
+        assert report is not None and report.state is ShutdownState.CLOSE_FAILED
+    finally:
         with contextlib.suppress(BrainError):
             loop.stop()
 

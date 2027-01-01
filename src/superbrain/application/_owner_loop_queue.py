@@ -95,9 +95,11 @@ def _enqueue_internal(self: _m.OwnerLoop, fn: Callable[[_m.OwnerSession], _m._T]
             except BrainError as err:
                 log_failure("owner_task", level=logging.INFO)
                 safe_set_exception(fut, BrainError(err.code, err.message))
-            except Exception:  # noqa: BLE001
+            except BaseException as err:  # noqa: BLE001
                 log_failure("owner_task")
                 safe_set_exception(fut, BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure"))
+                if not isinstance(err, Exception):
+                    raise  # it ends the owner thread, but its caller has an answer
             else:
                 safe_set_result(fut, res)
 
