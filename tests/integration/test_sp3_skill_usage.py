@@ -480,6 +480,9 @@ def test_skill_loop_real_daemon_two_harnesses_and_bootstrap_template(trusted_tmp
     # 1. Verify SKILL_LOOP_RULE_TEXT & bootstrap templates (no writes to harness skill folders)
     assert "search_knowledge" in SKILL_LOOP_RULE_TEXT
     assert "skill_patch" in SKILL_LOOP_RULE_TEXT
+    order = ("call prepare_task", "call submit_episode", "then record_outcome")
+    steps = [SKILL_LOOP_RULE_TEXT.index(part) for part in order]
+    assert steps == sorted(steps)
     checkout_b = trusted_tmp / "boot-chk"
     checkout_b.mkdir()
     prof_b = trusted_tmp / "prof" / "profile.json"

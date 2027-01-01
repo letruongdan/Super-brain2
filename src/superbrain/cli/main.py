@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import signal
 import sys
@@ -13,6 +14,44 @@ from typing import Any
 from superbrain.core.errors import ErrorCode, safe_wire_message
 
 __all__ = ["main"]
+
+# One line for each form of a command that ``_parse_cli_args`` and the parser behind it accept.
+_USAGE = """\
+init --config <file> [--reset-signers]
+init --connect claude-code|codex --config <file> --checkout <dir> --name <name> [--remote <url>]
+serve --config <file>
+migrate --offline --config <file>
+restore --offline --kind store|policy --backup <path> --config <file> (--preview | --approval-file <file>)
+status --profile <file>
+mcp --profile <file>
+bootstrap --harness claude-code|codex --checkout <dir> --profile <file> --harness-profile <file> [--json]
+bootstrap --outdated --profile <file> [--json]
+doctor (--config <file> | --profile <file>) [--checkout <dir>] [--outbox <dir>] [--offline | --fix] [--rescan] \
+[--wait-ms <0-10000>] [--json]
+review list --profile <file> [--json]
+review show|continue <proposal_id> --profile <file> [--json]
+review approve|reject <proposal_id> --profile <file> (--ssh-key <file> | --approval-file <file>) [--json]
+review --web <proposal_id> --profile <file> [--action approve|reject|apply|rollback] [--print-url-only]
+apply|rollback <proposal_id> --profile <file> (--ssh-key <file> | --approval-file <file>) [--json]
+lesson list --profile <file> [--state <state>] [--after <lesson_id>]
+lesson show <lesson_id> --profile <file>
+lesson confirm|revoke|suspend|reopen|not-conflicting <lesson_id> --profile <file> \
+[--ssh-key <file> | --approval-file <file> | --challenge]
+lesson narrow <lesson_id> --profile <file> (--os <os> | --tool <tool> | --topic <topic>)... \
+[--ssh-key <file> | --approval-file <file> | --challenge]
+lesson supersede <lesson_id> --with <lesson_id> --profile <file> \
+[--ssh-key <file> | --approval-file <file> | --challenge]
+lesson conflicting <lesson_id> (--with <lesson_id>)... --profile <file> \
+[--ssh-key <file> | --approval-file <file> | --challenge]
+skill list --profile <file>
+skill import <file> --profile <file> [--ssh-key <file>]
+skill remove <skill_id> --profile <file> --ssh-key <file>
+skill publish [<skill_id>]... --profile <file> --to <url> [--ssh-key <file> --out <file>]
+recover --profile <file> [--drop <id>]... [--quarantine <digest>]... \
+[(--published <file>)... | --nothing-published] [--ssh-key <file>]
+report --profile <file> [--since <date or time with zone>] [--json]
+report sessions|cost --profile <file> [--since <date or time with zone>] [--json]
+"""
 
 
 def _write_stderr(code: str) -> None:
@@ -35,6 +74,20 @@ def _write_json_error(code: ErrorCode) -> None:
         sys.stdout.flush()
     except OSError:
         pass
+
+
+def _help(args: list[str]) -> str | None:
+    """Usage of the command that ``args`` name, of every command if they name none, ``None`` if there is no such one."""
+    words = list(itertools.takewhile(lambda arg: not arg.startswith("-"), args))
+    for count in range(len(words), min(len(words), 1) - 1, -1):  # what follows the command may be an ID or a file
+        named = words[:count]
+        lines = [
+            line for line in _USAGE.splitlines()
+            if all(word in part.split("|") for word, part in zip(named, line.split(), strict=False))
+        ]
+        if lines:
+            return "".join(f"brain {line}\n" for line in lines) + "Every <file>, <dir> and <path> must be absolute.\n"
+    return None
 
 
 def _is_valid_abs_path(raw: str) -> bool:
@@ -370,6 +423,12 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Validate CLI arguments and launch the target composition module under ``python -I``."""
     raw_args = list(sys.argv[1:] if argv is None else argv)
+    usage = _help(raw_args) if "--help" in raw_args else None
+    if usage is not None:
+        with contextlib.suppress(OSError):
+            sys.stdout.write(usage)
+            sys.stdout.flush()
+        return 0
     parsed = _parse_cli_args(raw_args)
     if parsed is None:
         if raw_args and raw_args[0] == "doctor" and "--json" in raw_args[1:]:

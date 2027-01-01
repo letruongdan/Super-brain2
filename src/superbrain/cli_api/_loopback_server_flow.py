@@ -5,6 +5,7 @@ Names that tests patch on ``_loopback_server`` are reached through that module (
 from __future__ import annotations
 
 import contextlib
+import errno
 import socket
 import ssl
 import threading
@@ -143,8 +144,24 @@ def _conn_worker(self: _m.LoopbackServer, conn_id: int, raw_sock: socket.socket,
         self._release_conn(conn_id, raw_sock, ssl_sock, drain=handshake_completed and not clean_done)
 
 
+# The machine is short of memory, sockets or descriptors, or the peer left before it was accepted. The listener itself
+# still works, so the daemon waits and goes on. Windows reports its own numbers in ``winerror``.
+_PASSING_ACCEPT_ERRNOS = frozenset(
+    {errno.ENOBUFS, errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ECONNABORTED, errno.ECONNRESET, errno.EINTR}
+)
+_PASSING_ACCEPT_WINERRORS = frozenset({8, 14, 1450, 1455, 10004, 10024, 10053, 10054, 10055})
+_ACCEPT_RETRY_S = 0.5
+
+
+def _passes(err: OSError | MemoryError) -> bool:
+    if isinstance(err, MemoryError):
+        return True
+    return err.errno in _PASSING_ACCEPT_ERRNOS or getattr(err, "winerror", None) in _PASSING_ACCEPT_WINERRORS
+
+
 def _accept_loop(self: _m.LoopbackServer) -> None:
     ready_signaled = False
+    failed_in_a_row = 0
     try:
         while not self._stop_event.is_set():
             if self._is_quiesced():
@@ -152,11 +169,22 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
             try:
                 raw_sock, peer_addr = self._listener.accept()
             except TimeoutError:
+                failed_in_a_row = 0
                 ready_signaled = self._signal_accept_ready(ready_signaled)
                 continue
-            except OSError:
+            except (OSError, MemoryError) as err:
                 if self._is_quiesced() or self._stop_event.is_set():
                     break
+                if _passes(err):
+                    failed_in_a_row += 1
+                    if failed_in_a_row.bit_count() == 1:  # 1st, 2nd, 4th, 8th...: a long shortage must not fill the log
+                        with contextlib.suppress(MemoryError):  # the line is worth less than the daemon
+                            _m._LOGGER.warning(
+                                "loopback accept failed, will retry (phase=loopback_accept, in_a_row=%d)",
+                                failed_in_a_row,
+                            )
+                    self._stop_event.wait(_ACCEPT_RETRY_S)
+                    continue
                 with self._lock:
                     self._unexpected_error = True
                 _m._LOGGER.error(
@@ -166,6 +194,7 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
                 self._stop_event.set()
                 break
 
+            failed_in_a_row = 0
             accept_ns = int(self._monotonic_ns())
             peer_ip = peer_addr[0] if isinstance(peer_addr, tuple) and len(peer_addr) >= 1 else ""
             if peer_ip != "127.0.0.1":
@@ -195,19 +224,26 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
                 ready_signaled = self._signal_accept_ready(ready_signaled)
                 continue
 
-            worker = threading.Thread(
-                target=self._conn_worker,
-                args=(conn_id, raw_sock, accept_ns),
-                name=f"superbrain-loopback-conn-{conn_id}",
-                daemon=True,
-            )
-            with self._lock:
-                self._workers[conn_id] = worker
             try:
+                worker = threading.Thread(
+                    target=self._conn_worker,
+                    args=(conn_id, raw_sock, accept_ns),
+                    name=f"superbrain-loopback-conn-{conn_id}",
+                    daemon=True,
+                )
+                with self._lock:
+                    self._workers[conn_id] = worker
                 worker.start()
-            except RuntimeError:
+            except (RuntimeError, MemoryError):
                 self._release_conn(conn_id, raw_sock, None, drain=False)
             ready_signaled = self._signal_accept_ready(ready_signaled)
+    except Exception:  # noqa: BLE001
+        # A daemon that runs on without this loop answers nobody and looks alive, so it stops instead.
+        self._unexpected_error = True
+        self._stop_event.set()  # before the log line, which may itself find no memory
+        _m._LOGGER.error(
+            "loopback accept loop failed (phase=loopback_accept, code=%s)", ErrorCode.INTEGRITY_FAILURE.value
+        )
     finally:
         self._accept_ready.set()
 

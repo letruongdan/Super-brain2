@@ -122,6 +122,44 @@ def test_brain_init_routes_to_the_isolated_init_entry(trusted_tmp: Path, capfd: 
         assert capfd.readouterr().err.strip().splitlines()[-1] == ErrorCode.NOT_FOUND.value, argv
 
 
+def test_help_answers_with_usage_for_every_command_and_starts_nothing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_child(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("help must not start a command")
+
+    monkeypatch.setattr("subprocess.Popen", no_child)
+    monkeypatch.setattr("os.execv", no_child)
+
+    def usage(*args: str) -> list[str]:
+        assert brain_main([*args, "--help"]) == 0, args
+        out, err = capsys.readouterr()
+        *lines, note = out.splitlines()
+        assert lines and note.startswith("Every <file>") and not err, args
+        return [line.removeprefix("brain ") for line in lines]
+
+    groups = {
+        "review": "list show continue approve reject",
+        "lesson": "list show confirm revoke suspend reopen narrow supersede conflicting not-conflicting",
+        "skill": "list import remove publish",
+        "report": "sessions cost",
+    }
+    single = "init serve migrate restore status mcp bootstrap doctor apply rollback recover".split()
+    assert {word for line in usage() for word in line.split()[0].split("|")} == {*single, *groups}
+    for command in [*single, *groups]:
+        assert all(command in line.split()[0].split("|") for line in usage(command)), command
+    for group, names in groups.items():
+        for name in names.split():
+            assert all(name in line.split()[1].split("|") for line in usage(group, name)), (group, name)
+
+    # A whole command with --help at its end is only explained, not run.
+    asked = usage("skill", "remove", "an-id", "--profile", "p", "--ssh-key", "k")
+    assert asked == ["skill remove <skill_id> --profile <file> --ssh-key <file>"]
+    for wrong in (["nonsense", "--help"], ["serve"], []):
+        assert brain_main(wrong) == 2, wrong
+        assert capsys.readouterr() == ("", "invalid_input\n"), wrong
+
+
 def test_main_with_explicit_argv_never_replaces_the_calling_process(
     trusted_tmp: Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
