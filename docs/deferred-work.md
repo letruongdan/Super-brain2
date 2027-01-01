@@ -110,7 +110,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | E4 | Vừa | `find_host_executable` bỏ qua thư mục junction trên PATH và tìm bản `codex.exe` thật phía sau. Mã hiện chưa xử lý | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12); gồm lượt CI macOS xanh trên `main` chuyển từ A1 | Có máy thật. CI macOS đã xanh trên `main` tại `74eda749` | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
 | [ ] | E6 | Thấp | Đo thời gian macOS với cách chia phần hiện tại | Có máy macOS chạy đủ | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
-| [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | đặc tả O3; kế hoạch SP7 |
+| [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | [đề xuất phạm vi](superpowers/specs/2027-01-01-sp7-design.md), chờ duyệt; đặc tả O3; kế hoạch SP7 |
 | [ ] | E8 | Thấp | Adapter Cursor | Khi Cursor được cài | đặc tả Q4 |
 | [ ] | E9 | Thấp | Test liên kết file trên Windows bị bỏ qua khi tài khoản thiếu quyền | Chạy bằng tài khoản có quyền | [bàn giao SP1 đợt 1](design/sp1-increment1-handover.md) |
 
