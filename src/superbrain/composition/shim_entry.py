@@ -12,12 +12,7 @@ from superbrain.composition._capture_drainer import CaptureDrainer
 from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import (
-    declared_session_id,
-    declared_session_ref,
-    hook_session_ref,
-    meta_session,
-)
+from superbrain.core.hook_session import declared_session_id, hook_session_ref, meta_session
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.mcp.stdio import ArgumentAmender, run_stdio
@@ -47,12 +42,12 @@ def _parse_shim_profile_arg(args: list[str]) -> Path | None:
 
 
 def declare_host_session(checkout: Path) -> ArgumentAmender:
-    """Submit an episode under the session the host names in the call. Claude Code names none; its hook does this."""
+    """Submit an episode under the session the host names in the call, whatever id the agent wrote: it may have copied
+    one of an earlier session. Claude Code names none, so what its hook filled in stays."""
 
     def amend(tool: str, arguments: dict[str, JsonValue], meta: JsonValue) -> dict[str, JsonValue]:
         host = meta_session(meta) if tool == "submit_episode" else None
-        chosen = arguments.get("session_id")
-        if host is None or (isinstance(chosen, str) and declared_session_ref(chosen) is not None):
+        if host is None:
             return arguments
         return {**arguments, "session_id": declared_session_id(hook_session_ref(host[0], checkout, host[1]))}
 

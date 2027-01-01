@@ -550,9 +550,22 @@ def test_the_shim_leaves_every_other_call_as_it_was(trusted_tmp: Path, tool: str
     assert _shim_call(trusted_tmp, tool, {"session_id": "mine"}, meta) == {"session_id": "mine"}
 
 
-def test_the_shim_keeps_an_id_a_hook_already_filled_in(trusted_tmp: Path) -> None:
+def test_the_shim_keeps_the_id_the_hook_of_claude_code_filled_in(trusted_tmp: Path) -> None:
     args = {"session_id": "hook-session." + "a" * 64}
-    assert _shim_call(trusted_tmp, "submit_episode", args, {"sessionId": RAW}) == args
+    assert _shim_call(trusted_tmp, "submit_episode", args, {"claudecode/toolUseId": "toolu_1"}) == args
+
+
+@pytest.mark.parametrize(
+    ("harness", "key"),
+    [("codex", "sessionId"), ("opencode", "ai.opencode/sessionID"),
+     ("antigravity", "antigravity.google/conversation_id")],
+)
+def test_an_id_copied_from_an_earlier_session_gives_way_to_the_one_the_host_names(
+    trusted_tmp: Path, harness: str, key: str
+) -> None:
+    copied = {"session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, OTHER))}
+    assert _shim_call(trusted_tmp, "submit_episode", copied, {key: RAW}) == {
+        "session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, RAW))}
 
 
 def test_an_id_the_agent_wrote_itself_is_still_hidden_behind_the_store_key(trusted_tmp: Path) -> None:

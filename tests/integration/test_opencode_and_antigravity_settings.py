@@ -131,6 +131,32 @@ def test_rollback_after_an_edit_leaves_the_empty_settings_the_user_had(
         assert json.loads(path.read_text(encoding="utf-8")) == {**own, "later": 1}
 
 
+@pytest.mark.parametrize(
+    ("harness", "rel_path"),
+    [("opencode", ".opencode/opencode.json"), ("antigravity", ".agents/mcp_config.json"),
+     ("claude-code", ".mcp.json"), ("codex", ".codex/hooks.json")],
+)
+def test_settings_that_would_grow_past_what_the_brain_reads_are_refused(
+    trusted_tmp: Path, harness: HarnessId, rel_path: str
+) -> None:
+    def text(size: int) -> str:
+        notes = ["x" * 60_000] * 17
+        return json.dumps({"mine": [*notes, "x" * (size - len(json.dumps({"mine": [*notes, ""]})))]})
+
+    with _open_ctx(trusted_tmp / "the store", "s") as ctx:
+        desk: Desk = _desk(ctx, trusted_tmp / "my app")
+        path = desk.checkout / rel_path
+        ctx.mk(path.parent)
+        path.write_text(text(1_048_576), encoding="utf-8")  # read, but the brain's part does not fit
+        with pytest.raises(BrainError, match="size limit") as err:
+            desk.propose(harness)
+        assert err.value.code is ErrorCode.INVALID_INPUT and path.stat().st_size == 1_048_576
+        path.write_text(text(1_030_000), encoding="utf-8")
+        proposal = desk.install(harness)
+        ctx.rollback(proposal)
+        assert path.stat().st_size == 1_030_000
+
+
 def test_a_hook_the_user_added_to_an_empty_event_stays_after_the_rollback(trusted_tmp: Path) -> None:
     mine = {"matcher": "x", "hooks": [{"type": "command", "command": "mine"}]}
     with _open_ctx(trusted_tmp / "the store", "s") as ctx:

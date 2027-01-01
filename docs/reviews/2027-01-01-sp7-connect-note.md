@@ -178,3 +178,43 @@ does not come back.
 
 Lens table: as in round 3; lens 4 and 10 fixed here (both tools, two used events and one that is not used, a hook added by
 the user, an event removed by the user). The gate's time table has the real number of cases now.
+
+## Codex review of d238284e, round 5 (two findings, both accepted; both are on `main` too)
+
+### 1. `session linking` / lens 6: round 1 (area total: 3)
+
+**Invariant.** When the host names the session of a call, that is the session, whatever the agent wrote.
+
+**Simpler design.** The shim had an exception: an id that looks like one of the brain's own stayed. It was meant for the
+hook of Claude Code, but Claude Code names no session in the call, so it never reaches that place. The exception is gone.
+
+**Sibling sweep**
+
+| Who submits | Result |
+|---|---|
+| Codex, OpenCode, Antigravity | fixed here: an id copied from an earlier session gives way, tested for each |
+| Claude Code | holds: no session in `_meta`, so the id its hook filled in stays, tested. Its hook replaces what the agent wrote already |
+| A host that names no session | unchanged: what the agent wrote stays, also an id it copied. The id only groups work and grants nothing |
+
+### 2. `connect settings` / lens 7: round 1 (area total: 3)
+
+**Invariant.** The brain writes no settings file that it refuses to read later.
+
+**Fix.** One check where all four tools' proposals are made: a file that would grow past 1 MiB is refused before there is a
+proposal, and the user's file is not touched.
+
+**Sibling sweep.** JSON, TOML, text blocks and whole files pass through the same place: fixed here, tested for a file of
+each tool. Settings the user lets grow past the limit after the install: a limit, as before; the brain says so and changes nothing.
+
+**Lens**
+
+| Lens | Result |
+|---|---|
+| 1, 2, 5, 8 | not applicable: nothing new is stored, run in parallel or sent |
+| 3 Old data | holds: episodes already stored keep their session |
+| 4 Every path | fixed here: see the sweeps |
+| 6 Authority | fixed here: the channel names the session, not the payload |
+| 7 Limits | fixed here: exactly 1 MiB is still fine, one byte more is refused |
+| 9 The world outside | holds: if Claude Code starts to name a session in a key of another tool, the linking test must be looked at again |
+| 10 Evidence | fixed here: each refusal has a twin that installs |
+| 11 Documents | fixed here: this note and the text in the shim |
