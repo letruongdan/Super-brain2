@@ -189,7 +189,7 @@
     "tests/integration/test_kernel_receipts.py": "sha256:9c60ec9a03ec2a8325b582bbd203ca593433c784e69a33b35e0aaa40136fd563",
     "tests/integration/test_kernel_serve_signal_lifecycle.py": "sha256:62edcfaa8987b3aa11408cc519321756d218204bcf2dfd1a3e816c814f34892c",
     "tests/integration/test_kernel_shim.py": "sha256:23659737b75f1e6e2748f6dae5b855dadb7413f914ab7c0c2594e0ee30989a17",
-    "tests/integration/test_kernel_transport.py": "sha256:a8a083e63b2297d2931d5fa1ade684839dbe2a1e496f0415d5141c3cc6101d02",
+    "tests/integration/test_kernel_transport.py": "sha256:b9f0362b6ce99542c53a9beaf27cd2f72b6cd5f33144a82c54650c87798b098b",
     "tests/integration/test_layer2_invalidation.py": "sha256:15d3c055fc58f3bb29b466eaadc5211dd2afc7a87ea1143306a59b0850b54c6b",
     "tests/integration/test_layer2_runtime_intents_applied.py": "sha256:eb3def9b6ce673cf331c3a8db400b18301887c0c512ca711cf2fd20f7d19707e",
     "tests/integration/test_lesson_approvals.py": "sha256:c54f252e8982bd4f9892c0ac26b8259311365f8ce48e3a8b73cd5918b0386644",

@@ -44,9 +44,10 @@ incidents out of the log. Any other error stops it, such as 10038 when the liste
 worker can't start is let go and its slot freed.
 **Found in our own check of the first version (round 1 of area `daemon accept loop`, total 1).** A `MemoryError` left the
 loop but not the daemon: it looked alive and answered nobody. Invariant: whatever leaves the accept loop is either waited
-out or stops the daemon. Swept: `accept`, building and starting the worker, every other exception in the loop.
+out or stops the daemon. Swept: `accept`, building and starting the worker, every other exception in the loop. Not
+covered: releasing a connection while memory is short (F200).
 **Sibling sweep.** `review_web/server.py` has its own accept loop: it lives for one review and is started by the owner,
-left as it is. A connection worker that can't start is already released. Background work that raises `MemoryError` still
+left as it is. Background work that raises `MemoryError` still
 ends the owner loop, and nothing restarts a stopped daemon: F200.
 **Test changed.** The shutdown test used `ECONNABORTED` as its crash; that error is now waited out, so it uses `EBADF`.
 
@@ -80,3 +81,11 @@ ends the owner loop, and nothing restarts a stopped daemon: F200.
 | `--help` after wrong words prints usage, exit 0 | Accepted: nothing runs |
 | Usage lines | Agree with the parser |
 | `continue_call` and `search_knowledge` missing in the rule | Added. A `skill_draft` can't go with a handoff in one call; the refusal names the field in its hint, not the way out (F203) |
+
+## Second review, 642e40b6..3e93e63f (agy): 9 findings, `daemon accept loop` / lens 7 round 2 (area total: 2)
+
+Fixed: a quiet poll now ends a row of failures, so a later shortage is logged again; the "will retry" line may itself
+find no memory without ending the daemon (invariant as in section 3; sweep: the only log call on that path). Tests now
+also check the slot count, the sockets and `winerror` 14. Recorded in F200: a shortage while a connection is taken or
+released, and no log line for a worker that can't start. No change: the flag set without the lock (the stop event follows
+at once); `get_artifact` is not in the rule's list of tools to load.

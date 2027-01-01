@@ -169,6 +169,7 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
             try:
                 raw_sock, peer_addr = self._listener.accept()
             except TimeoutError:
+                failed_in_a_row = 0
                 ready_signaled = self._signal_accept_ready(ready_signaled)
                 continue
             except (OSError, MemoryError) as err:
@@ -177,9 +178,11 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
                 if _passes(err):
                     failed_in_a_row += 1
                     if failed_in_a_row.bit_count() == 1:  # 1st, 2nd, 4th, 8th...: a long shortage must not fill the log
-                        _m._LOGGER.warning(
-                            "loopback accept failed, will retry (phase=loopback_accept, in_a_row=%d)", failed_in_a_row
-                        )
+                        with contextlib.suppress(MemoryError):  # the line is worth less than the daemon
+                            _m._LOGGER.warning(
+                                "loopback accept failed, will retry (phase=loopback_accept, in_a_row=%d)",
+                                failed_in_a_row,
+                            )
                     self._stop_event.wait(_ACCEPT_RETRY_S)
                     continue
                 with self._lock:

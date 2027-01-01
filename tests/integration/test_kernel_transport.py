@@ -360,9 +360,10 @@ class TestTransportAdmission:
                     with pytest.raises(OSError):
                         h.open_raw_tls_socket()
                 until = time.monotonic() + 5.0
-                while (h.server._slot_owners or h.server._workers) and time.monotonic() < until:
+                while h.server._active_slots and time.monotonic() < until:
                     time.sleep(0.01)
-                assert not no_thread and not h.server._slot_owners and not h.server._workers
+                assert not no_thread and not h.server._active_slots
+                assert not h.server._slot_owners and not h.server._workers and not h.server._sockets
                 with h.open_raw_tls_socket() as s:
                     assert b"200" in h.send_raw_http(s, request).split(b"\r\n", 1)[0]
             assert sum("will retry" in r.getMessage() for r in caplog.records) == 3  # the 1st, 2nd and 4th
@@ -394,9 +395,39 @@ class TestTransportAdmission:
 
         assert outcome(Windows("no buffer space"))
         assert outcome(OSError(errno.ENOMEM, "x"))
+        Windows.winerror = 14
+        assert outcome(Windows("out of memory"))
         assert not outcome(OSError(errno.EBADF, "x"))
         assert not outcome(OSError(errno.EINVAL, "x"))
         assert not outcome(ValueError("anything else would leave a daemon that answers nobody"))
+
+    def test_accept_loop_logs_each_new_shortage_and_survives_a_log_line_without_memory(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A quiet poll ends a row of failures, and a warning that finds no memory does not end the daemon."""
+        idle, short = TimeoutError(), OSError(errno.ENOBUFS, "x")
+        script: list[Exception] = [short, idle, short, short, short, idle, short]
+        logged: list[int] = []
+        stop = threading.Event()
+
+        def accept() -> None:
+            if script:
+                raise script.pop(0)
+            stop.set()
+            raise idle
+
+        def warning(_text: str, in_a_row: int) -> None:
+            logged.append(in_a_row)
+            raise MemoryError
+
+        monkeypatch.setattr(_loopback_server._LOGGER, "warning", warning)
+        server = SimpleNamespace(
+            _stop_event=SimpleNamespace(is_set=stop.is_set, set=stop.set, wait=lambda _s: False),
+            _is_quiesced=lambda: False, _listener=SimpleNamespace(accept=accept), _lock=threading.Lock(),
+            _unexpected_error=False, _accept_ready=threading.Event(), _signal_accept_ready=lambda ready: ready,
+        )
+        _loopback_server_flow._accept_loop(cast(Any, server))
+        assert logged == [1, 1, 2, 1] and not script and not server._unexpected_error
 
     def test_untrusted_http_admission_never_reaches_owner(
         self,
