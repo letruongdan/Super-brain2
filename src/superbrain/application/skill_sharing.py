@@ -6,7 +6,7 @@ text it stands for and the reasons for which that service would refuse it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 from superbrain.application._skill_promotion_batch import SkillBatchStorePort
@@ -17,21 +17,31 @@ from superbrain.application._skill_promotion_eval import (
     privacy_filter_check,
 )
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.core._kernel_auth import AuthSnapshot
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import SkillScope, SkillSource, SkillStatus
+from superbrain.core.kernel import SkillRef, SkillScope, SkillStatus
 from superbrain.domain.skills._project_content import check_project_content
 from superbrain.domain.skills.promotion import (
     CanonicalPromotionManifest,
-    PromotionSkillResource,
     build_batch_promotion_manifest,
 )
-from superbrain.ports._skill_ports import SkillRevisionView
+from superbrain.ports._skill_ports import SkillCandidateRevisionView, SkillRevisionView
 from superbrain.ports.clock import Clock
 
 
 class SharingStorePort(SkillBatchStorePort, Protocol):
+    def list_written_by_agents(self, owner_id: str) -> tuple[SkillRevisionView, ...]: ...
+
+    def list_active_candidates_in_scope(
+        self, *, owner_id: str, repo_id: str
+    ) -> Sequence[SkillCandidateRevisionView]: ...
+
+    def list_pins_for_repo(self, *, repo_id: str) -> Mapping[str, SkillRef]: ...
+
+    def read_owner_default_variant(self, owner_id: str, group_id: str) -> str | None: ...
+
     def list_scope_head_rows(  # type: ignore[override]
         self, *, owner_id: str, scope: SkillScope, repo_key: str | None = ""
     ) -> tuple[SkillRevisionView, ...]: ...
@@ -40,6 +50,8 @@ class SharingStorePort(SkillBatchStorePort, Protocol):
 class SharingPolicyPort(PromotionPolicyReadPort, Protocol):
     @property
     def store_id(self) -> str: ...
+
+    def snapshot(self) -> AuthSnapshot: ...
 
 
 class SkillSharing:
@@ -52,13 +64,39 @@ class SkillSharing:
         self._privacy = PrivacyFilter()
 
     def written_by_agents(self, owner_id: str) -> tuple[SkillRevisionView, ...]:
-        """The latest revision of each, the shared ones first."""
-        rows = [
-            row for scope in (SkillScope.OWNER, SkillScope.PROJECT)
-            for row in self._skills.list_scope_head_rows(owner_id=owner_id, scope=scope, repo_key=None)
-            if row.source is SkillSource.AGENT_REPORTED
-        ]
-        return tuple(sorted(rows, key=lambda row: (row.scope is SkillScope.PROJECT, row.title, row.ref.skill_id)))
+        """Every revision an agent can still be given, and the latest one where that waits or was refused."""
+        return self._skills.list_written_by_agents(owner_id)
+
+    def use(self, owner_id: str, rows: Sequence[SkillRevisionView]) -> dict[SkillRef, str]:
+        """How each active revision is used, by the same rules that choose what an agent is offered."""
+        shared = self._offered(owner_id, "")
+        pinned = {
+            ref for repo_id in self._policy.snapshot().repo_policies
+            for ref in self._skills.list_pins_for_repo(repo_id=repo_id).values()
+        }
+        local = {
+            repo_id: self._offered(owner_id, repo_id)
+            for repo_id in {row.repo_key for row in rows if row.scope is SkillScope.PROJECT}
+        }
+        return {
+            row.ref: "active" if row.ref in (local[row.repo_key] if row.scope is SkillScope.PROJECT else shared)
+            else "only_where_pinned" if row.ref in pinned else "not_offered"
+            for row in rows
+        }
+
+    def _offered(self, owner_id: str, repo_id: str) -> frozenset[SkillRef]:
+        pins = self._skills.list_pins_for_repo(repo_id=repo_id) if repo_id else {}
+        return frozenset(
+            row.ref for row in self._skills.list_active_candidates_in_scope(owner_id=owner_id, repo_id=repo_id)
+            if row.status is SkillStatus.ACTIVE and (row.is_head or pins.get(row.family_id) == row.ref)
+        )
+
+    def repository_names(self) -> dict[str, str]:
+        """What the owner called each repository when it was connected."""
+        names: dict[str, set[str]] = {}
+        for checkout in self._policy.snapshot().checkouts.values():
+            names.setdefault(checkout.repo_id, set()).add(checkout.alias)
+        return {repo_id: ", ".join(sorted(found)) for repo_id, found in names.items()}
 
     def preview(self, owner_id: str, skill_id: str) -> dict[str, JsonValue]:
         row = next((item for item in self.written_by_agents(owner_id) if item.ref.skill_id == skill_id), None)
@@ -72,6 +110,15 @@ class SkillSharing:
             return _view(row, ("blocked_until_recovery",))
         if not self._policy.repo_policy_flags(row.repo_key)[2]:
             return _view(row, ("repository_is_turned_off",))
+        latest = {
+            item.ref for item in self._skills.list_scope_head_rows(
+                owner_id=owner_id, scope=SkillScope.PROJECT, repo_key=row.repo_key
+            )
+        }
+        if row.ref not in latest:
+            return _view(row, ("not_the_latest_version",))
+        if self._skills.read_owner_default_variant(owner_id, row.family_id) not in (None, row.variant_key):
+            return _view(row, ("another_variant_is_shared",))  # only that one would be offered
         try:
             files, _, scripted = load_verified_promotion_resources(
                 self._skills, self._policy, ref=row.ref, l1_ref=row.l1_ref, resources_meta=row.resources,
@@ -80,8 +127,15 @@ class SkillSharing:
         except BrainError as err:
             if err.code not in (ErrorCode.QUARANTINED, ErrorCode.REVISION_CONFLICT):
                 raise
-            return _view(row, ("withdrawn" if err.code is ErrorCode.QUARANTINED else "damaged",))
-        manifest = self._manifest(owner_id, row, files)
+            return _view(row, (self._blocked(row) if err.code is ErrorCode.QUARANTINED else "damaged",))
+        replaced = next((
+            item for item in self._skills.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")
+            if (item.family_id, item.variant_key) == (row.family_id, row.variant_key)
+        ), None)
+        manifest = build_batch_promotion_manifest(
+            store_id=self._policy.store_id, owner_id=owner_id, source_repo_id=row.repo_key,
+            entries=[(row.ref, row.family_id, row.variant_key, files, None if replaced is None else replaced.ref)],
+        )
         reasons = list(check_project_content(
             files, forbidden_identifiers=forbidden_identifiers_for_owner(self._skills, self._policy, owner_id),
             privacy_check=lambda payload, extra: privacy_filter_check(self._privacy, payload, extra),
@@ -93,6 +147,9 @@ class SkillSharing:
             reasons.append(f"{decided}_before")
         return {
             **_view(row, reasons), "has_a_script": scripted,
+            "replaces": None if replaced is None else {
+                "name": replaced.title, "skill_id": replaced.ref.skill_id, "summary": replaced.l0_summary,
+            },
             "files": [
                 {
                     "name": item.name, "digest": digest_bytes(item.content),
@@ -103,19 +160,12 @@ class SkillSharing:
             "proposal_id": f"skill_promote.batch.{manifest.manifest_digest()}", "promotion": _payload(manifest),
         }
 
-    def _manifest(
-        self, owner_id: str, row: SkillRevisionView, files: Sequence[PromotionSkillResource]
-    ) -> CanonicalPromotionManifest:
-        shared = {
-            (item.family_id, item.variant_key): item.ref
-            for item in self._skills.list_scope_head_rows(owner_id=owner_id, scope=SkillScope.OWNER, repo_key="")
-        }
-        return build_batch_promotion_manifest(
-            store_id=self._policy.store_id, owner_id=owner_id, source_repo_id=row.repo_key,
-            entries=[(
-                row.ref, row.family_id, row.variant_key, files, shared.get((row.family_id, row.variant_key))
-            )],
+    def _blocked(self, row: SkillRevisionView) -> str:
+        ref = row.ref
+        withdrawn = self._policy.is_skill_revoked(
+            skill_id=ref.skill_id, revision_epoch=ref.revision_epoch, revision=ref.revision, digest=ref.digest
         )
+        return "withdrawn" if withdrawn else "quarantined_or_made_from_something_withdrawn"
 
 
 def _view(row: SkillRevisionView, reasons: Sequence[str]) -> dict[str, JsonValue]:

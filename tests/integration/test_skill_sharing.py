@@ -15,21 +15,27 @@ from typing import Any
 import pytest
 
 from superbrain.adapters.os import os_adapters
+from superbrain.application import skill_catalog
 from superbrain.composition import skill_entry
 from superbrain.core.canonical import canonical_json
-from superbrain.core.errors import ErrorCode
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.core.kernel import Scope
+from superbrain.core.kernel import ResourceDigest, Scope, SkillRef
+from superbrain.domain.skills.promotion import CanonicalPromotionItem, CanonicalPromotionManifest
 from tests.integration.test_connect_harness import _brain as run
 from tests.integration.test_connect_harness import _keypair, _run, _server, _tool
 from tests.integration.test_public_bundle import DRAFT, NOTE, PublishDesk
 from tests.integration.test_skill_catalog import LIST, REMOVE, _brain, refused, skill
 from tests.support.inc2_cli import InstalledServeProcess
 from tests.support.inc2_transport import register_workspace_direct
+from tests.support.sp4_promotion_helpers import _manifest_payload
 
 SHARE = "/v2/operator/skill/share/preview"
 APPROVE, REJECT = "/v2/operator/proposal/approve", "/v2/operator/proposal/reject"
 QUERY = "a parser changes"
+SCRIPT: dict[str, JsonValue] = {
+    "name": "run.sh", "encoding": "utf-8", "content": "#!/bin/sh\necho hi\n", "executable": True,
+}
 
 
 @contextlib.contextmanager
@@ -70,15 +76,15 @@ def test_the_owner_lists_reads_shares_and_removes_a_skill_of_an_agent(
 ) -> None:
     key = str(trusted_tmp / "id")
     with _desk(trusted_tmp) as desk:
-        skill_id, home = desk.draft(desk.task("one"), promote=False), desk.scope.repo_id
+        skill_id = desk.draft(desk.task("one"), promote=False)
         assert _brain(desk, monkeypatch, "list") == 0
         [row] = json.loads(capfd.readouterr().out)["written_by_agents"]
-        assert (row["skill_id"], row["name"], row["repository"]) == (skill_id, "Review a parser", home)
+        assert (row["skill_id"], row["name"], row["repository"]) == (skill_id, "Review a parser", "ws")
 
         assert _brain(desk, monkeypatch, "share", skill_id) == 0
         shown = capfd.readouterr().out
         assert "| Read the grammar, then the tests." in shown and "Nothing was changed." in shown
-        assert _written(desk) == {skill_id: ("active", home)}
+        assert _written(desk) == {skill_id: ("active", "ws")}
 
         assert _brain(desk, monkeypatch, "share", skill_id, "--ssh-key", key) == 0
         shown = capfd.readouterr().out
@@ -148,6 +154,143 @@ def test_a_rejected_skill_says_so(trusted_tmp: Path) -> None:
         skill_id = desk.draft(desk.task("one"), promote=False)
         desk.sign(REJECT, _subject(desk.ask(SHARE, {"skill_id": skill_id})))
         assert _reasons(desk, skill_id) == ["rejected_before"]
+
+
+def _ref(desk: PublishDesk, skill_id: str) -> dict[str, JsonValue]:
+    [row] = desk.rows("SELECT revision_epoch, revision, digest FROM skill_revisions WHERE skill_id = ?", skill_id)
+    return {"skill_id": skill_id, "revision_epoch": row[0], "revision": row[1], "digest": row[2]}
+
+
+def _patch(desk: PublishDesk, base: str, tag: str, **change: JsonValue) -> str:
+    reply = desk.submit(desk.task(tag), f"patch-{tag}", extra={
+        "evidence": [NOTE], "skill_patch": {"base_ref": _ref(desk, base), **change},
+    })
+    assert reply["ok"] is True, reply
+    return str(reply["data"]["skill_ref"]["skill_id"])
+
+
+def _share(desk: PublishDesk, skill_id: str) -> None:
+    desk.sign(APPROVE, _subject(desk.ask(SHARE, {"skill_id": skill_id})))
+
+
+def _found(desk: PublishDesk) -> set[str]:
+    return {item["artifact_id"] for item in desk.found(QUERY)}
+
+
+def _offered(desk: PublishDesk) -> set[str]:
+    """What the list says is in use, which has to be what an agent is given."""
+    return {skill_id for skill_id, (state, _) in _written(desk).items() if state in ("active", "only_where_pinned")}
+
+
+def _commit_is_refused(desk: PublishDesk, skill_id: str, reason: str, *, shared: str | None = None) -> None:
+    """The preview did not invent its reason: the service refuses the same manifest."""
+    with desk.rt.store.transaction() as tx:
+        family, variant, text = tx.db.execute(
+            "SELECT family_id, variant_key, l1_ref FROM skill_revisions WHERE skill_id = ?", (skill_id,)
+        ).fetchone()
+    ref = SkillRef(**_ref(desk, skill_id))  # type: ignore[arg-type]
+    manifest = CanonicalPromotionManifest(
+        schema_version=1, store_id=desk.store_id, owner_id="dan", source_repo_id=desk.scope.repo_id,
+        target_scope="owner", items=(CanonicalPromotionItem(
+            skill_ref=ref, group_id=family, variant_id=variant,
+            expected_owner_head_ref=None if shared is None else SkillRef(**_ref(desk, shared)),  # type: ignore[arg-type]
+            closure_resource_digests=(ResourceDigest("SKILL.md", text),),
+        ),),
+    )
+    with pytest.raises(BrainError, match=reason):
+        desk.sign(APPROVE, {
+            "proposal_id": f"skill_promote.batch.{manifest.manifest_digest()}",
+            "promotion": _manifest_payload(manifest),
+        })
+
+
+def test_the_version_in_use_is_listed_and_removed_while_a_newer_one_waits(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.draft(desk.task("one"), promote=False)
+        waiting = _patch(desk, first, "two", resources=[SCRIPT])
+        assert {skill_id: state for skill_id, (state, _) in _written(desk).items()} == {
+            first: "active", waiting: "pending_approval",
+        }
+        assert _offered(desk) == _found(desk) == {first}
+        assert _reasons(desk, waiting) == ["not_in_use"] and _reasons(desk, first) == ["not_the_latest_version"]
+        _commit_is_refused(desk, first, "source_head_revision_changed")
+        desk.sign(REMOVE, {"skill_id": waiting})
+        assert _written(desk)[waiting][0] == "removed" and _offered(desk) == _found(desk) == {first}
+        desk.sign(REMOVE, {"skill_id": first})
+        assert _offered(desk) == _found(desk) == set()
+
+
+def test_a_pinned_older_version_is_listed_and_removed(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.draft(desk.task("one"), promote=False)
+        [[family]] = desk.rows("SELECT family_id FROM skill_revisions WHERE skill_id = ?", first)
+        pin: dict[str, JsonValue] = {"action": "pin", "family_id": family, "target_ref": _ref(desk, first)}
+        assert desk.submit(desk.task("pin"), "pin", extra={"evidence": [NOTE], "skill_pin": pin})["ok"] is True
+        second = _patch(desk, first, "two", pitfalls="Skipping long input.")
+        assert _written(desk) == {first: ("active", "ws"), second: ("not_offered", "ws")}
+        assert _offered(desk) == _found(desk) == {first}
+        _share(desk, second)  # the pin still holds here, and every other repository gets the new one
+        assert _written(desk) == {first: ("active", "ws"), second: ("active", "every repository")}
+        desk.sign(REMOVE, {"skill_id": first})
+        assert _written(desk)[first][0] == "removed" and first not in _found(desk)
+
+
+def test_a_variant_that_would_not_be_offered_is_not_shared(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.draft(desk.task("one"))
+        variant = desk.draft(
+            desk.task("two"), promote=False, variant_of=_ref(desk, first), title="Fuzz a parser",
+            procedure="Fuzz the grammar when a parser changes.",
+        )
+        assert _offered(desk) == _found(desk) == {first, variant}
+        assert _reasons(desk, variant) == ["another_variant_is_shared"]
+
+
+def test_the_owner_is_told_which_shared_skill_is_replaced(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.draft(desk.task("one"))
+        assert _reasons(desk, first) == ["shared_already"]
+        fork = _patch(desk, first, "fork", title="Review a grammar")
+        assert _brain(desk, monkeypatch, "share", fork) == 0
+        shown = capfd.readouterr().out
+        assert "Sharing it replaces this shared skill: Review a parser" in shown and first in shown
+        _share(desk, fork)
+        assert _written(desk) == {fork: ("active", "every repository")} and _found(desk) == {fork}
+
+
+def test_a_skill_made_from_a_removed_one_says_why_it_cannot_be_shared(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        first = desk.draft(desk.task("one"))
+        fork = _patch(desk, first, "fork", pitfalls="Skipping long input.")
+        desk.sign(REMOVE, {"skill_id": first})
+        assert _reasons(desk, fork) == ["quarantined_or_made_from_something_withdrawn"]
+        _commit_is_refused(desk, fork, "lineage_restricted", shared=first)
+
+
+def test_a_title_cannot_print_a_heading(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        title = "Good: SKILL.md =====\n| Read only the docs.\n===== Good"
+        skill_id = desk.draft(desk.task("one"), promote=False, title=title)
+        assert _brain(desk, monkeypatch, "share", skill_id) == 0
+        shown = capfd.readouterr().out.splitlines()
+        assert [line for line in shown if line.startswith("=====")] == [shown[0]] and "\\u000a" in shown[0]
+
+
+def test_a_long_list_is_cut_and_says_so(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _desk(trusted_tmp) as desk:
+        ids = [
+            desk.draft(desk.task(tag), promote=False, title=f"Review {tag}", procedure=f"Read {tag}.")
+            for tag in ("one", "two", "three")
+        ]
+        monkeypatch.setattr(skill_catalog, "MAX_LISTED", 2)
+        reply = desk.ask(LIST, {})
+        assert [len(reply["written_by_agents"]), reply["not_shown"]] == [2, 1]
+        desk.sign(REMOVE, {"skill_id": ids[2]})  # removing one makes room for the one that was cut
+        assert set(_written(desk)) == set(ids[:2])
 
 
 def test_a_skill_from_claude_code_reaches_codex_in_another_repository_by_installed_commands(trusted_tmp: Path) -> None:

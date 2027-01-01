@@ -132,12 +132,15 @@ def _print_texts(skills: Sequence[Mapping[str, JsonValue]]) -> None:
 
 
 def _print_shared(view: Mapping[str, JsonValue]) -> None:
-    files = view.get("files")
+    files, replaced = view.get("files"), view.get("replaces")
+    title = visible_text(str(view["name"]), keep="")
     for item in files if isinstance(files, list) else []:
         if isinstance(item, dict):
-            _write(f"===== {view['name']}: {item['name']} =====")
+            _write(f"===== {title}: {item['name']} =====")
             for line in str(item["text"]).replace("\r\n", "\n").split("\n"):
                 _write(f"| {line}")  # so no file can print a heading of its own
+    if isinstance(replaced, dict):
+        _write(f"Sharing it replaces this shared skill: {visible_text(str(replaced['name']), keep='')}")
     _print({name: value for name, value in view.items() if name not in ("files", "promotion")})
 
 

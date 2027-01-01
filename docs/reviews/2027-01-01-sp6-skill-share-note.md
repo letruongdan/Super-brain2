@@ -26,13 +26,30 @@ Trước đây đưa một skill của agent ra ngoài repo gốc đòi một fi
 | 1 Dừng giữa hai bước | not applicable: phần mới chỉ đọc; ghi vẫn là một bước của đường duyệt cũ |
 | 2 Restore | holds: gỡ ghi ở policy store; manifest có `revision_epoch` |
 | 3 Bản cũ | not applicable: không đổi kho; bản cũ không biết đường mới thì trả lỗi |
-| 4 Mọi đường tới cùng luật | holds: xem bảng trên; lúc ghi kiểm tra lại tất cả |
+| 4 Mọi đường tới cùng luật | fixed here sau review (F1, F2): danh sách và trạng thái lấy từ cùng luật chọn skill cho agent; lúc ghi kiểm tra lại tất cả |
 | 5 Chạy đồng thời | holds: skill đổi giữa lúc xem và lúc ký thì digest hoặc head không khớp, đường duyệt từ chối |
-| 6 Quyền | holds: chữ ký phủ ref đầy đủ, digest từng file và repo nguồn |
-| 7 Giá trị lạ | holds: thiếu hay thừa trường, sai kiểu đều `invalid_input`; khóa sau thảm họa, repo tắt, skill chưa dùng đều bị từ chối |
+| 6 Quyền | fixed here sau review (F3): lệnh nói skill nào bị thay; chữ ký phủ ref đầy đủ, digest từng file và repo nguồn |
+| 7 Giá trị lạ | fixed here sau review (F5): danh sách cắt ở 200 và nói số còn lại. Ngoài ra thiếu hay thừa trường, sai kiểu đều `invalid_input`; khóa sau thảm họa, repo tắt, skill chưa dùng đều bị từ chối |
 | 8 Cái gì đi ra ngoài | holds: toàn văn chỉ về terminal của chủ; log không có nội dung |
-| 9 Thế giới bên ngoài | holds: dòng của file được in sau `|` nên không giả được tiêu đề |
-| 10 Bằng chứng | holds: mỗi lần từ chối có cặp đạt; một test chạy daemon thật, hai công cụ, hai repo |
+| 9 Thế giới bên ngoài | fixed here sau review (F4): dòng của file được in sau dấu gạch đứng, và tên skill không xuống dòng được |
+| 10 Bằng chứng | fixed here sau review (F8): mỗi lần từ chối có cặp đạt; một test chạy daemon thật, hai công cụ, hai repo |
 | 11 Tài liệu | fixed here: đặc tả 8.7 và 11.3, hai runbook, F194 |
 
-Vùng `skill sharing`: round 0.
+## Review độc lập, vòng 1
+
+Người review là một Claude riêng, chỉ đọc (Codex hết credit, agy chưa đăng nhập). Kết luận: từ chối, 8 điểm, đều tái hiện được hoặc đúng khi đọc mã; cả 8 đã xử lý. Đường ký và ghi không có lỗi.
+
+| Điểm | Invariant | Xử lý |
+|---|---|---|
+| F1 cao, lens 4 | Mọi bản mà brain còn có thể đưa ra thì chủ thấy được và gỡ được | `list_written_by_agents` lấy bản mới nhất, bản đang dùng và bản được ghim. Trạng thái lấy từ `list_active_candidates_in_scope` cùng pin. Bản đã gỡ báo `removed` dù chưa từng có hiệu lực |
+| F2 cao, lens 4 và 10 | Chia sẻ thành công nghĩa là mọi repo nhận được | Từ chối biến thể không phải mặc định: `another_variant_is_shared` |
+| F3 vừa, lens 6 | Mọi tác dụng mà chữ ký cho phép phải hiện ra trước khi ký | `replaces` và một dòng nêu tên skill dùng chung bị thay |
+| F4 vừa, lens 9 | Không chữ nào của agent tạo được khung của màn hình ký | Tên skill in trên một dòng, ký tự xuống dòng thành mã |
+| F5 thấp, lens 7 | Danh sách quá dài thì bị cắt và nói ra, không mất | Tối đa 200, `not_shown`; gỡ vẫn tìm trong tất cả |
+| F6 thấp, lens 11 | Lý do nêu ra khớp nguyên nhân | `withdrawn` chỉ khi chính bản đó bị gỡ |
+| F7 thấp, lens 11 | Chủ nhận ra được repo | Hiện tên chủ đặt khi nối |
+| F8 thấp, lens 10 | Mỗi luật có test làm nó sai được | Thêm 7 test; hai lý do mới được đối chiếu với lời từ chối của đường ghi |
+
+**Sibling sweep.** Phần thăng hạng cũ (`_skill_promotion_batch.py`) cũng chỉ nhận bản là head, nên bản đang dùng nằm dưới một bản chờ duyệt thì cả hai đường đều từ chối, cùng lý do; hệ quả còn lại ghi ở F205. Biến thể mặc định đã bị gỡ: F205. Skill nhập từ ngoài không có bản chờ, biến thể hay fork tại chỗ; agent sửa nó thì bản sửa là `agent_reported` và nằm trong danh sách. Tên file không chứa được ký tự xuống dòng. `brain skill import` giới hạn tên skill nên không giả được tiêu đề.
+
+Vùng `skill sharing` / lens 4: round 1 (area total: 1).

@@ -63,6 +63,9 @@ class _Examined:
         return RiskLevel.HIGH if self.high_risk else RiskLevel.LOW
 
 
+MAX_LISTED = 200  # with the longest names and summaries this still fits in one reply
+
+
 @dataclass(frozen=True)
 class _Request:
     subject_id: str
@@ -86,16 +89,22 @@ class SkillCatalog:
         self._privacy = PrivacyFilter()
 
     def list_skills(self, owner_id: str) -> dict[str, JsonValue]:
+        rows = self.sharing.written_by_agents(owner_id)
+        use, names = self.sharing.use(owner_id, rows), self.sharing.repository_names()
+        written: list[dict[str, JsonValue]] = []
+        for row in rows:
+            state = self._state(row)
+            if state == "active":
+                state = use[row.ref] if row.status is SkillStatus.ACTIVE else row.status.value
+            written.append({
+                "name": row.title, "skill_id": row.ref.skill_id, "summary": row.l0_summary, "state": state,
+                "repository": names.get(row.repo_key, row.repo_key) if row.scope is SkillScope.PROJECT
+                else "every repository",
+            })
+        written.sort(key=lambda item: item["state"] == "removed")  # so that removing one makes room for another
         return {
             "skills": [self._listed(row) for row in self._skills.list_imported(owner_id)],
-            "written_by_agents": [
-                {
-                    "name": row.title, "skill_id": row.ref.skill_id, "summary": row.l0_summary,
-                    "state": self._state(row) if row.status is SkillStatus.ACTIVE else row.status.value,
-                    "repository": row.repo_key if row.scope is SkillScope.PROJECT else "every repository",
-                }
-                for row in self.sharing.written_by_agents(owner_id)
-            ],
+            "written_by_agents": list(written[:MAX_LISTED]), "not_shown": max(0, len(written) - MAX_LISTED),
         }
 
     # --- importing ---------------------------------------------------------------------------------------------------
