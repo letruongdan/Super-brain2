@@ -111,3 +111,11 @@ Vùng `skill sharing` / lens 6: round 2 (area total: 4). Thêm một vòng có �
 Chấp nhận, không điểm nào chặn PR. Ba điểm thấp còn lại về chữ mô tả việc gỡ, ghi ở F206.
 
 Vùng `skill sharing` / lens 6: round 3 (area total: 5). Đã tới mức dừng cứng: không sửa mã hay chữ trong vùng này nữa cho tới khi chủ dự án chọn chấp nhận giới hạn, bỏ bớt, hay thiết kế lại.
+
+## Codex review cả PR ở `3bc02e66`
+
+Codex từ chối: 1 điểm cao, 4 vừa, 3 thấp. Đã đọc mã, cả tám đều có thật. Điểm Codex chấm cao (bản cũ vẫn đọc được bằng mã đầy đủ và không gỡ được) được hạ xuống vừa: đường đọc đó có từ trước, brain không tự đưa bản cũ ra, và chỉ agent vốn được đọc skill mới dùng được. Codex không tìm thấy cách để agent tự chia sẻ hay gỡ skill, hoặc để chữ ký áp vào nội dung khác.
+
+Không sửa mã vì vùng này đã tới mức dừng cứng. Tám điểm ghi ở F207, chờ chủ dự án chọn: chấp nhận giới hạn, thiết kế lại phần gỡ, hoặc tách riêng bản sửa F202. Câu "không bao giờ gỡ thiếu" ở F206 sai và đã được sửa.
+
+Vùng `skill sharing` / lens 4: round 4 (area total: 6).
