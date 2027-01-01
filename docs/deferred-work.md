@@ -320,7 +320,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F200 | Vừa | Máy hết bộ nhớ làm `brain serve` tắt hẳn (thấy thật ngày 2026-12-27, tắt tới 2027-01-01 mới biết). Lỗi khi nhận kết nối (`WinError 10055` và cùng loại) đã sửa: chờ 1 giây rồi thử lại. Còn lại: (1) `MemoryError` trong việc nền vẫn kết thúc vòng lặp chính và báo thành `integrity_failure`; (2) không có gì mở lại `serve` sau khi nó tắt hoặc sau khi máy khởi động lại, và chủ dự án không được báo. |
 | [ ] | F201 | Vừa | Báo thành công bằng `record_outcome` không đổi trạng thái của việc, nên số việc `open` tăng mãi (28 ngày 2026-12-27, đa số không có sổ bàn giao). Chưa thấy ảnh hưởng tới danh sách việc dở, vì danh sách chỉ hiện tối đa 3 việc. |
 | [ ] | F202 | Thấp | `test_r7_ensure_scratch_base_concurrent_barrier_race` hỏng một lần trên Windows 3.14 với `WinError 32` lúc đổi tên thư mục tạm (CI của PR 52). 13.485 lần lặp trên máy thật không tái hiện được. |
-| [ ] | F203 | Vừa | `submit_episode` từ chối khi một lần gọi có cả `skill_draft` và sổ bàn giao, nhưng chỉ trả `invalid input`, không nói phải tách thành hai lần gọi. Có thể là một lý do agent chưa tự viết được skill nào; chưa kiểm chứng trong phiên thật. |
+| [ ] | F203 | Vừa | Trong các phiên thật, chưa agent nào thử viết skill (`skill_draft`). Mô tả của `submit_episode` nói có thể gửi skill nhưng ví dụ chỉ có bài học và sổ bàn giao; ví dụ về `skill_draft` lại nằm trong mô tả của `record_outcome`, lệnh không nhận trường đó. Agent thường chép đúng ví dụ, nên đây có thể là lý do; chưa kiểm chứng. Ngoài ra, khi gửi `skill_draft` cùng sổ bàn giao trong một lần gọi, gợi ý lỗi nêu đúng trường nhưng không nói phải tách thành hai lần gọi. |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

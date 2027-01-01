@@ -79,4 +79,4 @@ ends the owner loop, and nothing restarts a stopped daemon: F200.
 | The code comment and the note claimed too much | Corrected |
 | `--help` after wrong words prints usage, exit 0 | Accepted: nothing runs |
 | Usage lines | Agree with the parser |
-| `continue_call` and `search_knowledge` missing in the rule | Added. A `skill_draft` can't go with a handoff in one call, and the refusal says only `invalid input`: F203 |
+| `continue_call` and `search_knowledge` missing in the rule | Added. A `skill_draft` can't go with a handoff in one call; the refusal names the field in its hint, not the way out (F203) |
