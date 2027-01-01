@@ -218,3 +218,25 @@ each tool. Settings the user lets grow past the limit after the install: a limit
 | 9 The world outside | holds: if Claude Code starts to name a session in a key of another tool, the linking test must be looked at again |
 | 10 Evidence | fixed here: each refusal has a twin that installs |
 | 11 Documents | fixed here: this note and the text in the shim |
+
+## Live trial on Windows at 61228763
+
+Done with the owner's yes for this one trial: a temporary store with its own daemon and a temporary key, now deleted. All
+four tools were connected, signed for and applied in a scratch repo. Cheap models, no screen, brain's tools allowed for
+each run, no auto-approve flag.
+
+| From | To | What the next tool was told | Result |
+|---|---|---|---|
+| Claude Code | OpenCode | "go on with the unfinished work" | took the work over at once |
+| OpenCode | Claude Code | the same, then one sentence of consent | took the work over |
+| Codex | Antigravity | the same, then one sentence of consent | took the work over |
+| Antigravity | Codex | the same, then one sentence of consent | took the work over |
+
+Each time brain answered `handoff_status=stored` and `writer_status=holder`, and the session in the store was the one the
+tool named. No tool had to be told which brain tool to call. Brain asks for the consent when the earlier session was active
+minutes ago; OpenCode confirmed without asking (F216). Claude Code, told to stop half way, wrote the handoff only when asked.
+
+Rollback of Antigravity kept a hook of the user's own and left the 11 other files the same byte for byte. Doctor raised a
+false `privacy.rescan` alarm (F214, older than SP7) and disagrees with `--outdated` on drift (F215).
+
+**Not tried:** the desktop apps, the interactive screens, macOS, Linux, and OpenCode with a paid model.
