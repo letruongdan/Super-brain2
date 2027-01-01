@@ -16,7 +16,8 @@ from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK
 __all__ = ["authority_command", "main"]
 
 _MAX_INPUT = 1_048_576
-_SEPARATORS = re.compile(r"[;&|\r\n]+")
+# One command of the line. A separator in quotes does not end it; a quote that is never closed is an ordinary character.
+_COMMANDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^;&|\r\n])+""")
 _WORDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 _PROGRAMS = frozenset({"brain", "brain.exe"})
 _AUTHORITY = tuple(tuple(command.split()[1:]) for command in AUTHORITY_ASK_COMMANDS)
@@ -24,7 +25,7 @@ _AUTHORITY = tuple(tuple(command.split()[1:]) for command in AUTHORITY_ASK_COMMA
 
 def authority_command(line: str) -> str | None:
     """The authority command that one of the commands in ``line`` starts with."""
-    for part in _SEPARATORS.split(line):
+    for part in _COMMANDS.findall(line):
         words = [word.strip("\"'") for word in _WORDS.findall(part)]
         if not words or words[0].replace("\\", "/").rsplit("/", 1)[-1].lower() not in _PROGRAMS:
             continue

@@ -126,10 +126,19 @@ def test_the_guard_knows_every_authority_command(command: str) -> None:
         assert authority_command(line) == command, line
 
 
+@pytest.mark.parametrize("before", ["echo x", 'echo "x; y"', "echo 'x | y'", 'echo "x; y\' z"', 'echo "x', "echo it's"])
+@pytest.mark.parametrize("separator", [";", "|", "||", "&", "&&", "\n", "\r\n"])
+def test_the_guard_sees_an_authority_command_after_a_real_separator(before: str, separator: str) -> None:
+    assert authority_command(f"{before}{separator} brain apply p1") == "brain apply"
+    assert authority_command(f"{before}{separator}brain apply p1{separator} echo done") == "brain apply"
+
+
 @pytest.mark.parametrize(
     "line",
     ["brain status --profile p", "brain review list", "brain review show p1", "git commit -m 'brain apply'",
-     "python brain/apply.py", "echo brain init", "brain", "", "brainstorm init"],
+     "python brain/apply.py", "echo brain init", "brain", "", "brainstorm init",
+     *(f"git commit -m {q}Document changes{sep} brain apply p1{q}"
+       for q in "\"'" for sep in (";", "|", "||", "&", "&&", "\n", "\r\n"))],
 )
 def test_the_guard_leaves_other_commands_alone(line: str) -> None:
     assert authority_command(line) is None

@@ -52,4 +52,41 @@ another spelling finds one; it then meets the owner's signature, which is unchan
 - Linux: two failures are on `main` too, in the container used here (root user, Python 3.13):
   `test_gate_receipt[aggregate_manifest_artifact_read_oserror]` and
   `test_doctor_snapshot_groups_and_durability_tier`.
-- Not done yet: handoffs between the four tools on a temporary store.
+- Not done yet: handoffs between the four real tools on a temporary store.
+
+## Codex review of 80015e54 (two findings, both accepted)
+
+### 1. `connect settings` / lens 4: round 1 (area total: 1)
+
+**Invariant.** The guard refuses a command that runs an authority command, and no command that only mentions one.
+
+**Sibling sweep**
+
+| Place | Result |
+|---|---|
+| Separators in double or single quotes: `;` `\|` `\|\|` `&` `&&`, line breaks | fixed here, each tested, also with a real separator after them |
+| A quote that is never closed | holds: it is an ordinary character, so the separator after it still counts |
+| `\"` inside double quotes, the lines of a here-document | limit, on the side of refusing: cmd and PowerShell do not escape with `\`, a POSIX shell does, and the hook is not told which one runs. The agent gets the reason and goes on |
+| `$(brain apply x)`, `sh -c "brain apply x"` | limit, as before: it passes the guard, and the daemon still wants the signature |
+| OpenCode `brain ...` and `brain.exe ...` rules | holds: they match from the start of a command that OpenCode split itself |
+| OpenCode `*/brain.exe ...` rule | limit: `*` is any text, so a command that mentions such a path followed by `apply` is refused |
+| Claude Code and Codex rules | unchanged by SP7: their hosts split the command |
+
+### 2. `session linking` / lens 10: round 1 (area total: 1)
+
+**Invariant.** What a tool is said to hand over is proved up to the store and the next tool, not up to the last call this side makes.
+
+**Sibling sweep.** New test `test_work_goes_from_one_tool_to_another_and_back`: both pairs of the design in both
+directions and back again, with the session named the way each tool does it (hook or `_meta`), a real store, the
+`stored` and `holder` answers, the text the next tool reads, and the refusal of the first tool's late write. It calls the
+service in one process. Not covered by it: HTTPS, one credential per tool, and the real tools; the live run covers those.
+
+| Lens | Result |
+|---|---|
+| 4 Every path | fixed here |
+| 5 Concurrency | holds: the late writer is refused, tested |
+| 7 Unknown | holds: an unreadable hook call says nothing, as before |
+| 9 The world outside | holds with the limits above |
+| 10 Evidence | fixed here; every refused spelling has an allowed twin |
+| 11 Documents | fixed here: this note |
+| 1, 2, 3, 6, 8 | not applicable: no stored state, format, authority or outgoing data changes |
