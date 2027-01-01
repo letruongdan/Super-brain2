@@ -2884,10 +2884,10 @@ def test_reserve_enqueue_race_settles_once_on_stop_or_full(
         t_stopper = threading.Thread(target=lambda: stop_holder.append(loop.stop(grace_s=2.0).state), daemon=True)
         t_stopper.start()
 
-        # Wait with bounded deadline until stop() clears ready and closes AuthGate, then release r_stop!
+        # Wait with bounded deadline until stop() has closed the queue (after ready and AuthGate), then release r_stop!
         _wait_until(
-            lambda: loop.ready is None and loop.auth_gate.closed,
-            desc="OwnerLoop.stop() to clear ready and close AuthGate",
+            lambda: loop.ready is None and cast(Any, loop)._session._bridge._coordinator._closed,
+            desc="OwnerLoop.stop() to clear ready and close the request queue",
         )
         release_hook.set()
 
