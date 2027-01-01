@@ -49,7 +49,7 @@ another spelling finds one; it then meets the owner's signature, which is unchan
 - Windows, commit 8f78aded: the four test files named above pass, 157 of 157. OpenCode joins the `instructions` of the
   user's own `opencode.json` and of `.opencode/opencode.json`; both files reached the model. Both tools refused
   `brain apply p1` and `brain.exe apply p1` (a fake `brain`) and went on working.
-- Linux: two failures are on `main` too, in the container used here (root user, Python 3.13):
+- Linux, whole suite on b627cf2f: 7,808 passed, 2 failed. The two failures are on `main` too, in the container used here (root user, Python 3.13):
   `test_gate_receipt[aggregate_manifest_artifact_read_oserror]` and
   `test_doctor_snapshot_groups_and_durability_tier`.
 - Not done yet: handoffs between the four real tools on a temporary store.
@@ -64,9 +64,7 @@ another spelling finds one; it then meets the owner's signature, which is unchan
 
 | Place | Result |
 |---|---|
-| Separators in double or single quotes: `;` `\|` `\|\|` `&` `&&`, line breaks | fixed here, each tested, also with a real separator after them |
-| A quote that is never closed | holds: it is an ordinary character, so the separator after it still counts |
-| `\"` inside double quotes, the lines of a here-document | limit, on the side of refusing: cmd and PowerShell do not escape with `\`, a POSIX shell does, and the hook is not told which one runs. The agent gets the reason and goes on |
+| A separator inside quotes, a comment or a here-document | accepted limit since round 2, on the side of refusing (see below) |
 | `$(brain apply x)`, `sh -c "brain apply x"` | limit, as before: it passes the guard, and the daemon still wants the signature |
 | OpenCode `brain ...` and `brain.exe ...` rules | holds: they match from the start of a command that OpenCode split itself |
 | OpenCode `*/brain.exe ...` rule | limit: `*` is any text, so a command that mentions such a path followed by `apply` is refused |
@@ -90,3 +88,23 @@ service in one process. Not covered by it: HTTPS, one credential per tool, and t
 | 10 Evidence | fixed here; every refused spelling has an allowed twin |
 | 11 Documents | fixed here: this note |
 | 1, 2, 3, 6, 8 | not applicable: no stored state, format, authority or outgoing data changes |
+
+## Codex review of b627cf2f, round 2 (one finding, accepted)
+
+### `connect settings` / lens 4: round 2 (area total: 2)
+
+The round 1 fix read quotes, and so a literal quote (in a comment, or escaped as the shell in use does it) hid a real
+command after it. Reading quotes right needs the rules of cmd, PowerShell and the POSIX shells, and the hook is not told
+which one runs.
+
+**Simpler design.** The guard does not look at quotes any more. It splits at every separator, as before round 1.
+
+**Invariant.** The guard may refuse a harmless line, but no quote hides an authority command that starts after a separator.
+
+**What this costs.** `git commit -m "Document changes; brain apply p1"` is refused, which is the finding of round 1. The
+agent is told why and goes on. The text must hold a separator directly followed by one of the owner's commands, which is
+rare. The daemon's signature check does not depend on this guard.
+
+**Sibling sweep.** Literal, unclosed and escaped quotes (`\\'`, `\\"`, `` `" ``) and a comment, before each separator and with
+plain and quoted arguments: tested. OpenCode splits the line itself: not changed. Lens table: as in round 1; lens 4 fixed
+here, lens 10 fixed here (the tests name the harmless line that is refused), lens 11 fixed here.

@@ -16,8 +16,9 @@ from superbrain.adapters.harness_config.bootstrap_templates import AUTHORITY_ASK
 __all__ = ["authority_command", "main"]
 
 _MAX_INPUT = 1_048_576
-# One command of the line. A separator in quotes does not end it; a quote that is never closed is an ordinary character.
-_COMMANDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^;&|\r\n])+""")
+# Quotes are not looked at: every shell reads them another way, and a wrong guess hides a command. So a text with a
+# separator and then an authority command in it is refused too, and the agent goes on without that text.
+_SEPARATORS = re.compile(r"[;&|\r\n]+")
 _WORDS = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 _PROGRAMS = frozenset({"brain", "brain.exe"})
 _AUTHORITY = tuple(tuple(command.split()[1:]) for command in AUTHORITY_ASK_COMMANDS)
@@ -25,7 +26,7 @@ _AUTHORITY = tuple(tuple(command.split()[1:]) for command in AUTHORITY_ASK_COMMA
 
 def authority_command(line: str) -> str | None:
     """The authority command that one of the commands in ``line`` starts with."""
-    for part in _COMMANDS.findall(line):
+    for part in _SEPARATORS.split(line):
         words = [word.strip("\"'") for word in _WORDS.findall(part)]
         if not words or words[0].replace("\\", "/").rsplit("/", 1)[-1].lower() not in _PROGRAMS:
             continue

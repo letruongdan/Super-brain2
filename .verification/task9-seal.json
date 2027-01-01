@@ -200,7 +200,7 @@
     "tests/integration/test_lesson_feedback.py": "sha256:cf84c249c2ff8653e062637d6c76c9497f1237b99bb300b6d9abc600dec84294",
     "tests/integration/test_lesson_store.py": "sha256:8879e9ee7f5e49e0886fc9000082fd446dc8c8f1ce1ebd8f7d2294772d218246",
     "tests/integration/test_model_request_capture.py": "sha256:3fbaa684564845455079e7299ab4b6e5d819e06148fbeecf7d752d353a545046",
-    "tests/integration/test_opencode_and_antigravity_settings.py": "sha256:5e110e1f01b93e29b5bce53b6963cf1483a3a6f5139b5496d6813c0aa3eb2053",
+    "tests/integration/test_opencode_and_antigravity_settings.py": "sha256:dc1f6c4c99aebc452733390e19ed9ad1655ca3203a7fa17c7fc3dd9c08ba7b6a",
     "tests/integration/test_outdated_settings.py": "sha256:94e686e510b6a27a5195c3bbc9ad588c56a448d7ada6d05b4fc0d25b39e880b4",
     "tests/integration/test_public_bundle.py": "sha256:442a2a2a8e81daa06ede1ce38f15f483c9dfcb6ec8504c4c4e309f63e2a5f63d",
     "tests/integration/test_recover.py": "sha256:3a77e7f440450904fb6d1d609a0058a13deaad42de3e62d1fc90fba4c090efcf",
