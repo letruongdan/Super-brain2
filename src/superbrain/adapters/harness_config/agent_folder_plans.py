@@ -9,6 +9,7 @@ from pathlib import Path
 from superbrain.adapters.harness_config import bootstrap_templates as templates
 from superbrain.adapters.harness_config.json_hook_groups import merge_json_slices
 from superbrain.adapters.harness_config.json_keys import merge_json_keys
+from superbrain.adapters.harness_config.opencode_plugin import opencode_plugin_text
 from superbrain.adapters.os.shell import shell_command
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import ManagedFormat
@@ -18,6 +19,14 @@ __all__ = ["opencode_permissions", "plan_antigravity_bootstrap", "plan_opencode_
 
 _OPENCODE_SLICE = "mcp.servers.super-brain,instructions,permissions"
 _OPENCODE_GUIDANCE = (".opencode", "super-brain.md")
+
+
+def _capture_argv(harness_id: str, checkout_root: Path, profile_path: Path) -> tuple[str, ...]:
+    outbox, log = templates._checkout_capture_paths(harness_id, checkout_root, profile_path)
+    return templates.build_capture_hook_command(
+        harness_id, outbox_dir=outbox, log_path=log, python_executable=sys.executable or "python",
+        checkout_root=checkout_root, profile_path=profile_path,
+    )
 
 
 def opencode_permissions() -> list[JsonValue]:
@@ -69,6 +78,14 @@ def plan_opencode_bootstrap(
                 templates._guidance_body(profile_path) + "\n",
                 expected_slice_digests,
             ),
+            templates._whole_file(
+                read_existing,
+                checkout_root,
+                (".opencode", "plugins", "super-brain.js"),
+                "super-brain-capture",
+                opencode_plugin_text(_capture_argv("opencode", checkout_root, profile_path)),
+                expected_slice_digests,
+            ),
             BootstrapTargetSpec(
                 rel_path=rel_path,
                 managed_format=ManagedFormat.JSON,
@@ -111,7 +128,12 @@ def plan_antigravity_bootstrap(
     command = shell_command(
         sys.executable or "python", ("-I", "-m", "superbrain.composition.antigravity_guard_entry")
     )
-    guard = {"type": "command", "command": command, "timeout": templates._HOOK_TIMEOUT_S}
+    program, *args = _capture_argv("antigravity", checkout_root, profile_path)
+    guard, capture = (
+        {"type": "command", "command": line, "timeout": templates._HOOK_TIMEOUT_S}
+        for line in (command, shell_command(program, args))
+    )
+    every_tool = {"matcher": "*", "hooks": [capture]}
     return BootstrapPlanSpec(
         harness_id="antigravity",
         checkout_root=checkout_root,
@@ -129,7 +151,12 @@ def plan_antigravity_bootstrap(
             ),
             json_target("mcp_config.json", ("mcpServers", "super-brain"), templates._mcp_server_entry(profile_path)),
             json_target(
-                "hooks.json", ("super-brain",), {"PreToolUse": [{"matcher": "run_command", "hooks": [guard]}]}
+                "hooks.json",
+                ("super-brain",),
+                {
+                    "PreToolUse": [{"matcher": "run_command", "hooks": [guard]}, every_tool],
+                    "PostToolUse": [every_tool],
+                },
             ),
         ),
     )

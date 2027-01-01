@@ -18,7 +18,7 @@ _DECLARED = re.compile(r"hook-session\.([0-9a-f]{64})")
 
 
 # The harnesses whose hooks queue events for the brain.
-HOOK_HARNESSES = ("claude-code", "codex")
+HOOK_HARNESSES = CONNECTABLE_HARNESSES
 # A name made by ``hook_stream_name``: it looks random and holds no secret.
 HOOK_STREAM_RE = re.compile(rf"(?<![\w-])hook-(?:{'|'.join(CONNECTABLE_HARNESSES)})-[0-9a-f]{{16}}(?![\w-])")
 

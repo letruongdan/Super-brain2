@@ -16,6 +16,7 @@ from pathlib import Path
 from superbrain.core._kernel_approval import RiskResource
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.proposals import ManagedFormat
 from superbrain.ports.bootstrap import BootstrapPlannerPort, BootstrapPlanSpec, BootstrapTargetSpec
@@ -541,7 +542,7 @@ def build_capture_hook_command(
     profile_path: Path | None = None,
 ) -> tuple[str, ...]:
     """Build bounded isolated CLI args invoking ``superbrain.composition.hook_entry``."""
-    if harness_id not in {"claude-code", "codex"}:
+    if harness_id not in CONNECTABLE_HARNESSES:
         raise BrainError(ErrorCode.INVALID_INPUT, "unsupported hook harness")
     if not isinstance(python_executable, str) or not python_executable.strip():
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid python executable")

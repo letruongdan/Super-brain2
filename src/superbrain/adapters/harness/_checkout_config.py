@@ -24,6 +24,11 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.os import OsAdapters
 
 _MAX_RULE_DIRECTORY_ENTRIES = 256
+# What decides how these tools run and what they record: the settings, and last the file with the capture hook.
+_AGENT_FOLDER_FILES = {
+    "opencode": (".opencode/opencode.json", ".opencode/plugins/super-brain.js"),
+    "antigravity": (".agents/mcp_config.json", ".agents/hooks.json"),
+}
 
 
 def _codex_rule_file_digests(directory: Path, os_: OsAdapters) -> dict[str, str] | None:
@@ -141,6 +146,15 @@ def compute_checkout_config_digest(
         if toml_text is not None:
             payload_obj["config_toml"] = toml_text
         return digest_bytes(canonical_json(payload_obj)), tuple(present), hooks_ok, ask_covered
+
+    if harness_id in _AGENT_FOLDER_FILES:
+        texts = {
+            rel: text for rel in _AGENT_FOLDER_FILES[harness_id]
+            if (text := read_safe_text_file(checkout_root.joinpath(*rel.split("/")), os_)) is not None
+        }
+        hooks_ok = "superbrain.composition.hook_entry" in texts.get(_AGENT_FOLDER_FILES[harness_id][-1], "")
+        # no prompt to check: both tools refuse the authority commands instead of asking
+        return digest_bytes(canonical_json(dict(texts))) if texts else None, tuple(texts), hooks_ok, False
 
     return None, (), False, False
 

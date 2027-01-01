@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from superbrain.adapters.harness.agent_events import AgentCaptureAdapter
     from superbrain.adapters.harness.claude_code import ClaudeCodeCaptureAdapter
     from superbrain.adapters.harness.codex import CodexCaptureAdapter
 
@@ -25,7 +26,13 @@ from superbrain.adapters.harness._common import (
 from superbrain.core._kernel_workspace import FilterPolicy
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.core.hook_session import declared_session_id, hook_producer_stream, hook_session_ref, hook_stream_name
+from superbrain.core.hook_session import (
+    HOOK_HARNESSES,
+    declared_session_id,
+    hook_producer_stream,
+    hook_session_ref,
+    hook_stream_name,
+)
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.capture import (
@@ -303,9 +310,9 @@ def prepare_native_hook(
     monotonic_ns: Callable[[], int] = time.monotonic_ns,
     deadline_ns: int | None = None,
 ) -> PreparedNativeHook:
-    """Validate host context/scope and prepare an adapter builder for native Claude Code or Codex hook payloads."""
+    """Validate host context/scope and prepare an adapter builder for the hook payload of a connected tool."""
     raw_hid = default_harness_id or parsed.get("harness_id")
-    if raw_hid not in ("claude-code", "codex"):
+    if raw_hid not in HOOK_HARNESSES:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     harness_id = str(raw_hid)
     facts: dict[str, JsonValue] = {}
@@ -316,12 +323,20 @@ def prepare_native_hook(
         if MODEL_REQUEST_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_model_request(parsed)
             facts = _hidden_as_unknown(facts)
-    else:
+    elif harness_id == "claude-code":
         from superbrain.adapters.harness.claude_usage import STOP_EVENT, reduce_stop
 
         if STOP_EVENT in [parsed.get(key) for key in _EVENT_NAME_KEYS]:
             parsed, facts = reduce_stop(
                 parsed, os_=os_, hide=_hidden_as_unknown, monotonic_ns=monotonic_ns, deadline_ns=deadline_ns)
+    else:
+        from superbrain.adapters.harness.agent_events import AGENT_TRANSLATORS
+
+        translated = AGENT_TRANSLATORS[harness_id](parsed)
+        if translated is None:
+            return PreparedNativeHook(
+                "", None, None, None, None, _resolve_recorded_at({}, os_), "unsupported_event", None)
+        parsed = translated
 
     repo_id = "unknown"
     checkout_id = "unknown"
@@ -392,11 +407,15 @@ def prepare_native_hook(
     if "channel_kind" not in hook_base:
         hook_base["channel_kind"] = "local_capture"
 
-    adapter: ClaudeCodeCaptureAdapter | CodexCaptureAdapter
+    adapter: ClaudeCodeCaptureAdapter | CodexCaptureAdapter | AgentCaptureAdapter
     if harness_id == "claude-code":
         from superbrain.adapters.harness.claude_code import ClaudeCodeCaptureAdapter
 
         adapter = ClaudeCodeCaptureAdapter(os_)
+    elif harness_id != "codex":
+        from superbrain.adapters.harness.agent_events import AgentCaptureAdapter
+
+        adapter = AgentCaptureAdapter(harness_id, os_)
     else:
         from superbrain.adapters.harness.codex import CodexCaptureAdapter
 
@@ -424,7 +443,7 @@ def prepare_native_hook(
     answer = None
     if eff_raw_sid is not None:
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
-    if harness_id == "claude-code" and eff_raw_sid is not None:
+    if harness_id != "codex" and eff_raw_sid is not None:
         facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
 
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
@@ -495,7 +514,7 @@ def adapt_native_hook_payload(
     sequence: int | None = None,
     raw_session_id: str | None = None,
 ) -> tuple[CaptureEventRecord | ProducerCaptureGap | None, str | None, str | None]:
-    """Translate native Claude Code / Codex hook JSON via host adapter; fail closed on mismatch."""
+    """Translate the hook JSON of a connected tool via its adapter; fail closed on mismatch."""
     prep = prepare_native_hook(
         parsed,
         os_=os_,
