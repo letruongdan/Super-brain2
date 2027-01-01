@@ -33,7 +33,7 @@ from typing import Any, cast
 
 import pytest
 
-from superbrain.adapters.os import os_adapters
+from superbrain.adapters.os import durable, os_adapters
 from superbrain.application._doctor_fix import ensure_no_links_in_tree, tighten_data_root_permissions
 from superbrain.composition.operator_entry import _verified_ssh_scratch_dir
 from superbrain.core.errors import BrainError, ErrorCode
@@ -422,6 +422,43 @@ def test_r7_ensure_scratch_base_concurrent_barrier_race(trusted_tmp: Path) -> No
         assert not real_os.permissions.object_problems(base.parent)
         assert not real_os.permissions.object_problems(base)
         assert {p.name for p in base.parent.iterdir()} == {"superbrain-scratch"}
+
+
+@pytest.mark.parametrize(("failures", "code"), [(2, None), (99, ErrorCode.FILESYSTEM_BUSY)])
+def test_scratch_base_waits_out_a_program_that_holds_the_staged_directory(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, failures: int, code: ErrorCode | None
+) -> None:
+    """A short open by another program does not fail the creation; one that stays is named, and no stage is left."""
+    calls: list[str] = []
+
+    def held_move(src: str, dst: str, _flags: int) -> None:
+        calls.append(dst)
+        if len(calls) <= failures:
+            held = PermissionError(errno.EACCES, "held")
+            cast(Any, held).winerror = 32
+            raise held
+        os.replace(src, dst)
+
+    monkeypatch.setattr(durable, "_move_file_ex", held_move)
+    real_os = os_adapters()
+    adapters = replace(
+        real_os,
+        publisher=durable.WindowsPublisher(sleep=lambda _s: None),
+        traits=replace(real_os.traits, stage_private_dirs=True),
+    )
+    root = trusted_tmp / "data-root"
+    root.mkdir()
+    real_os.permissions.secure_directory(root)
+    base = trusted_tmp / "superbrain-scratch"
+    if code is None:
+        _ensure_scratch_base(base, root, adapters)
+        assert len(calls) == failures + 1
+        assert base.is_dir() and not real_os.permissions.object_problems(base)
+    else:
+        with pytest.raises(BrainError) as caught:
+            _ensure_scratch_base(base, root, adapters)
+        assert caught.value.code is code and not base.exists()
+    assert {p.name for p in trusted_tmp.iterdir()} == ({"data-root", base.name} if code is None else {"data-root"})
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows parent ACE inheritance window on mkdir()")

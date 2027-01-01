@@ -200,12 +200,10 @@ def _create_private_directory(directory: Path, os_: OsAdapters, label: str) -> N
                     ErrorCode.INSECURE_PERMISSIONS, f"{label} {directory} could not be restricted to owner-only"
                 )
             try:
-                os.rename(stage, directory)
+                os_.publisher.rename_dir(stage, directory)  # waits out an antivirus or indexer that holds ``stage``
             except FileExistsError:
                 shutil.rmtree(stage, ignore_errors=True)
                 _verify_existing_private_directory(directory, os_, label)
-            except OSError as exc:
-                raise os_error(f"cannot create {label} {directory}", exc) from exc
         finally:
             if os.path.lexists(stage):
                 shutil.rmtree(stage, ignore_errors=True)
@@ -233,7 +231,7 @@ def ensure_private_directory_tree(
 ) -> None:
     """Ensure ``target`` and any missing ancestors exist cleanly as owner-only directories.
 
-    On Windows each missing directory is staged, secured owner-only, and published atomically via ``os.rename`` so
+    On Windows each missing directory is staged, secured owner-only, and published atomically by one rename so
     concurrent callers never observe a newly created directory before DACL restriction. Pre-existing directories are
     strictly verified and never re-secured.
     """
