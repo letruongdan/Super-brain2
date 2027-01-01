@@ -1,4 +1,4 @@
-"""D3 checkout-scoped bootstrap plan templates for Claude Code and Codex (spec 11.3, D3, I3-2)."""
+"""D3 checkout-scoped bootstrap plan templates for every tool the brain connects to (spec 11.3, D3, I3-2)."""
 
 from __future__ import annotations
 
@@ -33,8 +33,10 @@ __all__ = [
     "codex_layer2_rules_text",
     "evaluate_takeover_edit_gate",
     "managed_hook_events",
+    "plan_antigravity_bootstrap",
     "plan_claude_bootstrap",
     "plan_codex_bootstrap",
+    "plan_opencode_bootstrap",
 ]
 
 LAYER1_RULE_TEXT = (
@@ -176,10 +178,12 @@ _HIGH_RISK_RESOURCES: tuple[RiskResource, ...] = (
 def _mcp_server_entry(profile_path: Path) -> dict[str, object]:
     """The interpreter by its full path, as for the capture hook: a host finds neither a virtual environment's
     ``brain`` nor a shell alias, and another installation may be on PATH."""
-    return {
-        "command": sys.executable or "python",
-        "args": ["-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
-    }
+    command, *args = _mcp_server_argv(profile_path)
+    return {"command": command, "args": args}
+
+
+def _mcp_server_argv(profile_path: Path) -> tuple[str, ...]:
+    return (sys.executable or "python", "-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile_path))
 
 
 _REPARSE_POINT = 0x400
@@ -349,6 +353,30 @@ def _expected_digest(
     return expected_slice_digests.get((rel_path, slice_id))
 
 
+def _whole_file(
+    read_existing: Callable[..., str | None],
+    checkout_root: Path,
+    rel_parts: tuple[str, ...],
+    slice_id: str,
+    text: str,
+    expected_slice_digests: Mapping[tuple[str, str], str] | None,
+) -> BootstrapTargetSpec:
+    """A file that is the brain's alone: one that someone else wrote or changed is a conflict."""
+    rel_path = "/".join(rel_parts)
+    current = read_existing(checkout_root, *rel_parts)
+    current_digest = digest_bytes(current.encode("utf-8")) if current is not None else None
+    if current_digest != _expected_digest(expected_slice_digests, rel_path, slice_id):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, f"unmanaged or modified {rel_path}")
+    return BootstrapTargetSpec(
+        rel_path=rel_path,
+        managed_format=ManagedFormat.RAW,
+        slice_id=slice_id,
+        slice_digest=digest_bytes(text.encode("utf-8")),
+        preview_text=text,
+        base_text=current,
+    )
+
+
 def plan_claude_bootstrap(
     *,
     checkout_root: Path,
@@ -464,13 +492,10 @@ def plan_codex_bootstrap(
                                                           checkout_root=checkout_root))],
         expected_slice_digest=hooks_expected,
     )
-    rules_parts = (".codex", "rules", CODEX_LAYER2_RULES_FILENAME)
-    rules_path = "/".join(rules_parts)
-    current_rules = read_existing(checkout_root, *rules_parts)
-    current_rules_digest = digest_bytes(current_rules.encode("utf-8")) if current_rules is not None else None
-    if current_rules_digest != _expected_digest(expected_slice_digests, rules_path, _CODEX_LAYER2_SLICE_ID):
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "unmanaged or modified Codex authority rules")
-    rules_text = codex_layer2_rules_text()
+    rules = _whole_file(
+        read_existing, checkout_root, (".codex", "rules", CODEX_LAYER2_RULES_FILENAME), _CODEX_LAYER2_SLICE_ID,
+        codex_layer2_rules_text(), expected_slice_digests,
+    )
 
     return BootstrapPlanSpec(
         harness_id="codex",
@@ -503,14 +528,120 @@ def plan_codex_bootstrap(
                 preview_text=hooks_merge.updated_text,
                 base_text=hooks_text,
             ),
+            rules,
+        ),
+    )
+
+
+_OPENCODE_SLICE = "mcp.servers.super-brain,instructions,permissions"
+_OPENCODE_GUIDANCE = (".opencode", "super-brain.md")
+
+
+def opencode_permissions() -> list[JsonValue]:
+    """Refuse the authority commands in the spellings an agent writes by itself.
+
+    ``deny`` and not ``ask``: on ``ask`` OpenCode offers to allow every ``brain`` command from then on. Other spellings
+    still run, so this only reminds the agent; what stops it is that the daemon wants the owner's signature.
+    """
+    return [
+        {"action": "shell", "resource": f"{program}{command.removeprefix('brain')} *", "effect": "deny"}
+        for command in AUTHORITY_ASK_COMMANDS
+        for program in ("brain", "brain.exe", "*/brain.exe")
+    ]
+
+
+def plan_opencode_bootstrap(
+    *,
+    checkout_root: Path,
+    profile_path: Path,
+    expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+    read: Callable[..., str | None] | None = None,
+) -> BootstrapPlanSpec:
+    """Build the OpenCode 2 plan: everything lies in ``.opencode``, whose settings win over the user's
+    ``opencode.json``. A file of its own holds the rules, because ``AGENTS.md`` belongs to the Codex plan."""
+    from superbrain.adapters.harness_config.json_hook_groups import merge_json_slices
+
+    read_existing = read if read is not None else _read_existing
+    rel_path = ".opencode/opencode.json"
+    text = read_existing(checkout_root, ".opencode", "opencode.json")
+    server = _mcp_server_argv(profile_path)
+    merge = merge_json_slices(
+        text,
+        entries=[
+            ("mcp.servers.super-brain", {"type": "local", "command": list(server)}),
+            ("instructions", ["/".join(_OPENCODE_GUIDANCE)]),
+            ("permissions", opencode_permissions()),
+        ],
+        expected_slice_digest=_expected_digest(expected_slice_digests, rel_path, _OPENCODE_SLICE),
+    )
+    return BootstrapPlanSpec(
+        harness_id="opencode",
+        checkout_root=checkout_root,
+        profile_path=profile_path,
+        resources=_HIGH_RISK_RESOURCES,
+        targets=(
+            _whole_file(read_existing, checkout_root, _OPENCODE_GUIDANCE, "super-brain-layer1",
+                        _guidance_body(profile_path) + "\n", expected_slice_digests),
             BootstrapTargetSpec(
-                rel_path=rules_path,
-                managed_format=ManagedFormat.RAW,
-                slice_id=_CODEX_LAYER2_SLICE_ID,
-                slice_digest=digest_bytes(rules_text.encode("utf-8")),
-                preview_text=rules_text,
-                base_text=current_rules,
+                rel_path=rel_path,
+                managed_format=ManagedFormat.JSON,
+                slice_id=_OPENCODE_SLICE,
+                slice_digest=merge.slice_digest,
+                preview_text=merge.updated_text,
+                base_text=text,
             ),
+        ),
+    )
+
+
+def _antigravity_guard_command() -> str:
+    """Antigravity runs the string with ``cmd /s /c`` on Windows and a POSIX shell elsewhere."""
+    python, args = sys.executable or "python", "-I -m superbrain.composition.antigravity_guard_entry"
+    return f'"{python}" {args}' if os.name == "nt" else f"{shlex.quote(python)} {args}"
+
+
+def plan_antigravity_bootstrap(
+    *,
+    checkout_root: Path,
+    profile_path: Path,
+    expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
+    read: Callable[..., str | None] | None = None,
+) -> BootstrapPlanSpec:
+    """Build the Antigravity plan in ``.agents``. Its permission rules match only a whole command line on Windows and
+    are kept outside the checkout, so a hook refuses the authority commands."""
+    from superbrain.adapters.harness_config.json_keys import merge_json_keys
+
+    read_existing = read if read is not None else _read_existing
+
+    def json_target(name: str, key_path: tuple[str, ...], value: object) -> BootstrapTargetSpec:
+        rel_path, slice_id = f".agents/{name}", ".".join(key_path)
+        text = read_existing(checkout_root, ".agents", name)
+        merge = merge_json_keys(
+            text, key_path=key_path, value=value,
+            expected_slice_digest=_expected_digest(expected_slice_digests, rel_path, slice_id),
+        )
+        return BootstrapTargetSpec(
+            rel_path=rel_path,
+            managed_format=ManagedFormat.JSON,
+            slice_id=slice_id,
+            slice_digest=merge.slice_digest,
+            preview_text=merge.updated_text,
+            base_text=text,
+        )
+
+    guard = {"type": "command", "command": _antigravity_guard_command(), "timeout": _HOOK_TIMEOUT_S}
+    return BootstrapPlanSpec(
+        harness_id="antigravity",
+        checkout_root=checkout_root,
+        profile_path=profile_path,
+        resources=_HIGH_RISK_RESOURCES,
+        targets=(
+            # without this header Antigravity does not load the file
+            _whole_file(read_existing, checkout_root, (".agents", "rules", "super-brain.md"), "super-brain-layer1",
+                        f"---\ntrigger: always_on\n---\n{_guidance_body(profile_path)}\n", expected_slice_digests),
+            json_target("mcp_config.json", ("mcpServers", "super-brain"), _mcp_server_entry(profile_path)),
+            json_target("hooks.json", ("super-brain",),
+                        {"PreToolUse": [{"matcher": "run_command", "hooks": [guard]}]}),
         ),
     )
 
@@ -548,8 +679,16 @@ def build_capture_hook_command(
     return tuple(args)
 
 
+_PLANS: Mapping[str, Callable[..., BootstrapPlanSpec]] = {
+    "claude-code": plan_claude_bootstrap,
+    "codex": plan_codex_bootstrap,
+    "opencode": plan_opencode_bootstrap,
+    "antigravity": plan_antigravity_bootstrap,
+}
+
+
 class AdapterBootstrapPlanner(BootstrapPlannerPort):
-    """Adapter implementing ``BootstrapPlannerPort`` for Claude Code and Codex."""
+    """Adapter implementing ``BootstrapPlannerPort`` for every connectable tool."""
 
     def plan_bootstrap(
         self,
@@ -559,15 +698,17 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
         profile_path: Path,
         expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
     ) -> BootstrapPlanSpec:
-        if harness_id not in ("claude-code", "codex"):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
-        return plan(
+        return _plan_for(harness_id)(
             checkout_root=checkout_root, profile_path=profile_path, expected_slice_digests=expected_slice_digests
         )
 
     def plan_fresh(self, *, harness_id: str, checkout_root: Path, profile_path: Path) -> BootstrapPlanSpec:
-        if harness_id not in ("claude-code", "codex"):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
-        return plan(checkout_root=checkout_root, profile_path=profile_path, read=lambda *_parts: None)
+        return _plan_for(harness_id)(
+            checkout_root=checkout_root, profile_path=profile_path, read=lambda *_parts: None
+        )
+
+
+def _plan_for(harness_id: str) -> Callable[..., BootstrapPlanSpec]:
+    if harness_id not in _PLANS:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
+    return _PLANS[harness_id]

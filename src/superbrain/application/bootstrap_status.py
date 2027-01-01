@@ -26,7 +26,12 @@ __all__ = ["BOOTSTRAP_STATUS_PATH", "BootstrapInstallation", "assess_bootstraps"
 BOOTSTRAP_STATUS_PATH = "/v2/operator/bootstrap/status"
 
 State = Literal["current", "outdated", "unfinished", "unknown"]
-_MCP_TARGETS = {".mcp.json": "claude-code", ".codex/config.toml": "codex"}
+_MCP_TARGETS = {
+    ".mcp.json": "claude-code",
+    ".codex/config.toml": "codex",
+    ".opencode/opencode.json": "opencode",
+    ".agents/mcp_config.json": "antigravity",
+}
 _WAITING = frozenset({ProposalStatus.PENDING, ProposalStatus.APPROVED})
 _WITHOUT_EFFECT = _WAITING | {ProposalStatus.REJECTED, ProposalStatus.ROLLED_BACK}
 
@@ -64,10 +69,12 @@ def _signed_profile(target: ProposalTarget, read_payload: Callable[[str], bytes]
         return None
     try:
         text = read_payload(target.replacement_digest).decode("utf-8")
-        if target.normalized_rel_path == ".mcp.json":
-            args = json.loads(text)["mcpServers"]["super-brain"]["args"]
-        else:
+        if target.normalized_rel_path == ".codex/config.toml":
             args = tomllib.loads(text)["mcp_servers"]["super-brain"]["args"]
+        elif target.normalized_rel_path == ".opencode/opencode.json":
+            args = json.loads(text)["mcp"]["servers"]["super-brain"]["command"]
+        else:
+            args = json.loads(text)["mcpServers"]["super-brain"]["args"]
     except (BrainError, ValueError, KeyError, TypeError):
         return None
     if not isinstance(args, list) or args.count("--profile") != 1 or args[-1] == "--profile":
