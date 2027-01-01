@@ -22,12 +22,15 @@ from superbrain.adapters.harness._common import (
     HarnessConfigInspection,
     adapt_harness_event,
 )
+from superbrain.adapters.harness.agent_usage import REQUEST_EVENT
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.ports.capture_slots import MODEL_REQUEST_KIND
 from superbrain.ports.os import OsAdapters
 
 __all__ = ["AGENT_TRANSLATORS", "AgentCaptureAdapter", "translate_antigravity", "translate_opencode"]
 
-_EVENT_KINDS = {"PreToolUse": "tool_use", "PostToolUse": "command_result", "PostToolUseFailure": "command_result"}
+_EVENT_KINDS = {"PreToolUse": "tool_use", "PostToolUse": "command_result", "PostToolUseFailure": "command_result",
+                REQUEST_EVENT: MODEL_REQUEST_KIND}
 _EXITED = re.compile(r"Command exited with code (-?[0-9]{1,10})\.(?:\r?\n|\Z)")
 
 

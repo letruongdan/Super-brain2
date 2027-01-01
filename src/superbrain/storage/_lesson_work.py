@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Sequence
 
+from superbrain.ports.capture_slots import READABLE_TOOLS
 from superbrain.ports.lesson_store import CapturedCall, CapturedGap, CapturedStretch
 from superbrain.ports.lessons import AgentReport
 from superbrain.storage.ledger import Txn, canonical_time_sql
@@ -25,7 +26,7 @@ _AT = canonical_time_sql("recorded_at")
 _CALLS_SQL = (
     f"SELECT producer_stream, sequence, session_ref, kind, {_AT}, payload_digest, cas_holder_id, "
     "source_metadata_json FROM capture_events WHERE repo_id = ? AND checkout_id = ? AND committed_at >= ? "
-    f"AND {_AT} >= ? AND {_AT} <= ? AND harness_id = 'claude-code' "
+    f"AND {_AT} >= ? AND {_AT} <= ? AND harness_id IN {READABLE_TOOLS} "
     "AND kind IN ('tool_use', 'command_result') AND instr(CAST(source_metadata_json AS TEXT), '\"call_ref\"') > 0 "
     f"ORDER BY {_AT} DESC, sequence DESC LIMIT ?"
 )

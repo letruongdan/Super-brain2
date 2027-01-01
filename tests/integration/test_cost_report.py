@@ -89,7 +89,7 @@ def test_every_kind_of_token_is_added_by_repository_model_and_thread(trusted_tmp
             "main": 2, "subagent": 1, "other_thread": 1,
         }
         assert big["by_thread"]["subagent"]["new_input"] == _known(NEW)
-        codex, claude = report["tools"]
+        codex, claude, *_ = report["tools"]
         assert (codex["tool"], codex["requests"], codex["output"], codex["money"]) == ("codex", 5, _known(210), None)
         assert (claude["tool"], claude["status"], claude["money"]) == ("claude-code", "no_data", None)
         text = _text(report)

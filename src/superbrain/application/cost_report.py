@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import astuple
 from datetime import datetime
@@ -33,8 +34,8 @@ def cost_reply(
         "now": now.isoformat(), "since": None if since is None else since.isoformat(),
         "requests": [list(astuple(item)) for item in part.requests],
         "next": part.next,
-        "incomplete": part.incomplete,
-        "incomplete_last_at": part.incomplete_last_at,
+        "incomplete": dict(part.incomplete),
+        "incomplete_last_at": dict(part.incomplete_last_at),
         "repos": {key: "/".join(names)[:MAX_NAME] for key, names in part.repos.items()},
         "repos_not_captured": part.repos_not_captured,
         "restored": part.restored,
@@ -46,13 +47,14 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
     period: dict[str, JsonValue] = {} if since is None else {"since": since}
     first = part = ask(COST_PATH, period)
     found, repos, parts = UniqueRequests(), dict[str, str](), 1
-    incomplete, times, stopped_by = 0, set[str](), None
+    incomplete, last, stopped_by = Counter[str](), dict[str, str](), None
     while True:
         for item in part["requests"]:
             found.add(ModelRequest(*item))
         repos.update(part["repos"])
-        incomplete += part["incomplete"]
-        times |= {part["incomplete_last_at"]} - {None}
+        incomplete.update(part["incomplete"])
+        for tool, at in part["incomplete_last_at"].items():
+            last[tool] = max(at, last.get(tool, at))
         if part["next"] is None:
             break
         if len(found.requests) >= MAX_REQUESTS:
@@ -64,7 +66,7 @@ def collect_cost_report(ask: Ask, since: str | None) -> dict[str, Any]:
         part, parts = ask(COST_PATH, {**period, "before": part["next"]}), parts + 1
     return build_cost_report(
         found, repos, now=first["now"], since=first["since"], incomplete=incomplete,
-        incomplete_last_at=max(times, default=None),
+        incomplete_last_at=last,
         not_searched=0 if part["next"] is None else part["next"] - 1, stopped_by=stopped_by,
         repos_not_captured=part["repos_not_captured"], restored=part["restored"],
     )

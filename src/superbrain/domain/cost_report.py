@@ -1,8 +1,8 @@
 """Add up the numbers of the model requests for ``brain report cost`` (SP6 step 3).
 
 ``input_tokens`` of Codex includes what was read from the cache, and its output includes the reasoning. The input of
-Claude Code includes no cache. So the two are never added together. A number that is missing is counted as missing and
-never as zero.
+the other tools includes no cache. So no two tools are added together. A number that is missing is counted as missing
+and never as zero.
 """
 
 from __future__ import annotations
@@ -11,12 +11,12 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, TypeVar
 
-from superbrain.ports.session_report import CLAUDE_CODE, CODEX, THREAD_KINDS, ModelRequest
+from superbrain.ports.session_report import CODEX, COST_TOOLS, THREAD_KINDS, ModelRequest
 
 MAX_GROUPS = 50
 MAX_SESSIONS = 20
 _NO_NUMBERS: dict[str, Any] = dict.fromkeys(
-    ("input", "cached", "cache_write", "cache_write_5m", "cache_write_1h", "output"))
+    ("input", "cached", "cache_write", "cache_write_5m", "cache_write_1h", "output", "reasoning"))
 _K = TypeVar("_K", bound=Hashable)
 
 
@@ -104,9 +104,9 @@ def _most_first(groups: Mapping[_K, list[ModelRequest]]) -> list[_K]:
 
 
 def build_cost_report(
-    found: UniqueRequests, repos: Mapping[str, str], *, now: str, since: str | None, incomplete: int,
-    incomplete_last_at: str | None, not_searched: int, stopped_by: Mapping[str, Any] | None, repos_not_captured: int,
-    restored: bool,
+    found: UniqueRequests, repos: Mapping[str, str], *, now: str, since: str | None,
+    incomplete: Mapping[str, int], incomplete_last_at: Mapping[str, str], not_searched: int,
+    stopped_by: Mapping[str, Any] | None, repos_not_captured: int, restored: bool,
 ) -> dict[str, Any]:
     requests = list(found.requests.values())
     tools = _by(requests, lambda item: item.tool)
@@ -117,14 +117,18 @@ def build_cost_report(
     )
 
     def status(tool: str) -> str:
-        return "ok" if tool in tools else "unknown" if tool == CLAUDE_CODE and incomplete else "no_data"
+        return "ok" if tool in tools else "unknown" if incomplete.get(tool) else "no_data"
 
     ranked, busiest = _most_first(groups), _most_first(sessions)
     shown = {key[0] for key in (*ranked[:MAX_GROUPS], *busiest[:MAX_SESSIONS])}
     return {
         "label": "correlation", "generated_at": now, "since": since,
         "tools": [
-            {"tool": tool, "status": status(tool), **_split(tools.get(tool, []))} for tool in (CODEX, CLAUDE_CODE)
+            {
+                "tool": tool, "status": status(tool), **_split(tools.get(tool, [])),
+                "incomplete_records": incomplete.get(tool, 0), "incomplete_last_at": incomplete_last_at.get(tool),
+            }
+            for tool in COST_TOOLS
         ],
         "groups": [
             {"repo": repo, "tool": tool, "model": model, **_split(groups[repo, tool, model])}
@@ -144,8 +148,8 @@ def build_cost_report(
         "repos": {key: name for key, name in repos.items() if key in shown},
         "coverage": {
             "repeated_records": found.repeated,
-            "incomplete_records": incomplete,
-            "incomplete_last_at": incomplete_last_at,
+            "incomplete_records": sum(incomplete.values()),
+            "incomplete_last_at": max(incomplete_last_at.values(), default=None),
             "requests_without_a_session": sum(item.session_ref is None for item in requests),
             "older_records_not_searched": not_searched,
             "stopped_by": stopped_by,

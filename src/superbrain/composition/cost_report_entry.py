@@ -12,11 +12,26 @@ from typing import Any
 from superbrain.application.cost_report import collect_cost_report
 from superbrain.composition.report_entry import ParsedReportCli, _more, parse_args
 from superbrain.composition.session_report_entry import run_collected_report
+from superbrain.ports.session_report import ANTIGRAVITY, CLAUDE_CODE, CODEX, OPENCODE
 
 
 def parse_cost_args(args: Sequence[str]) -> ParsedReportCli | None:
     """``None`` for anything that is not exactly this command."""
     return parse_args(["report", *args[2:]]) if list(args[:2]) == ["report", "cost"] else None
+
+
+_NO_COMPACTION = "Tokens used to compact a conversation are not included."
+_LAST_TURN = "The last turn of a session may be missing if its Stop hook did not run."
+_TOOLS = {
+    CODEX: ("Codex", "Money: unknown. Codex does not say what a request cost."),
+    CLAUDE_CODE: (
+        "Claude Code", "Money: unknown. Claude Code does not store what a request cost.", _NO_COMPACTION, _LAST_TURN),
+    OPENCODE: (
+        "OpenCode", "Money: unknown. What OpenCode shows is worked out from a list of prices.",
+        "OpenCode writes 0 for a number that the provider did not give, so a 0 in a sum may be missing.",
+        _NO_COMPACTION),
+    ANTIGRAVITY: ("Antigravity", "Money: unknown. Antigravity does not say what a request cost.", _LAST_TURN),
+}
 
 
 def _requests(count: int) -> str:
@@ -70,7 +85,6 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     def name(repo: str) -> str:
         return data["repos"].get(repo) or repo
 
-    codex, claude = data["tools"]
     coverage, stopped = data["coverage"], data["coverage"]["stopped_by"]
     period = f"since {data['since']}" if data["since"] else "everything still kept"
     yield f"Tokens, {data['generated_at']}, {period}, less what is named at the end"
@@ -79,15 +93,13 @@ def render_cost(data: dict[str, Any]) -> Iterator[str]:
     yield "They can be higher than what Codex shows, because they include its sub-agents and reviews."
     yield "Every number is a correlation. It does not show what a task, a skill or a lesson cost."
     yield ""
-    yield from _tool("Codex", codex, stopped is None)
-    yield "  Money: unknown. Codex does not say what a request cost."
-    yield from _tool("Claude Code", claude, stopped is None)
-    yield "  Money: unknown. Claude Code does not store what a request cost."
-    if count := coverage["incomplete_records"]:
-        yield (f"  {count} record{' is' if count == 1 else 's are'} incomplete, the latest from"
-               f" {coverage['incomplete_last_at']}. A later record may have filled in what was missing.")
-    yield "  Tokens used to compact a conversation are not included."
-    yield "  The last turn of a session may be missing if its Stop hook did not run."
+    for found in data["tools"]:
+        title, *notes = _TOOLS[found["tool"]]
+        yield from _tool(title, found, stopped is None)
+        if count := found["incomplete_records"]:
+            yield (f"  {count} record{' is' if count == 1 else 's are'} incomplete, the latest from"
+                   f" {found['incomplete_last_at']}. A later record may have filled in what was missing.")
+        yield from (f"  {note}" for note in notes)
     if data["groups"]:
         yield ""
         yield "By repository, tool and model, the most tokens first"

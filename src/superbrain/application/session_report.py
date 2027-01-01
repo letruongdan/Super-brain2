@@ -10,9 +10,10 @@ from typing import Any
 
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
-from superbrain.domain.session_report import READABLE_TOOL, JudgedSession, build_session_report, has_ended
+from superbrain.domain.session_report import JudgedSession, build_session_report, has_ended
 from superbrain.domain.session_signals import Step, StepKind, read_session, read_step
 from superbrain.domain.usage_report import skills_in_use
+from superbrain.ports.capture_slots import READABLE_TOOLS
 from superbrain.ports.session_report import Origin, SessionFactsPort, SessionHead, SessionOverview
 
 SESSIONS_PATH = "/v2/operator/report/sessions"
@@ -81,7 +82,7 @@ def collect_session_report(ask: Ask, since: str | None) -> dict[str, Any]:
     not_read: list[SessionHead] = []
     room = MAX_NOTIFICATIONS
     for head in overview.sessions:
-        if head.tool != READABLE_TOOL or not head.usable or not has_ended(head, now):
+        if head.tool not in READABLE_TOOLS or not head.usable or not has_ended(head, now):
             continue
         if not_read or (judged and head.usable > room):
             not_read.append(head)

@@ -331,12 +331,16 @@ def prepare_native_hook(
                 parsed, os_=os_, hide=_hidden_as_unknown, monotonic_ns=monotonic_ns, deadline_ns=deadline_ns)
     else:
         from superbrain.adapters.harness.agent_events import AGENT_TRANSLATORS
+        from superbrain.adapters.harness.agent_usage import OPENCODE_REQUEST, reduce_opencode_request
 
-        translated = AGENT_TRANSLATORS[harness_id](parsed)
-        if translated is None:
+        if harness_id == "opencode" and parsed.get("hook") == OPENCODE_REQUEST:
+            parsed, facts = reduce_opencode_request(parsed)
+            facts = _hidden_as_unknown(facts)
+        elif (translated := AGENT_TRANSLATORS[harness_id](parsed)) is not None:
+            parsed = translated
+        else:
             return PreparedNativeHook(
                 "", None, None, None, None, _resolve_recorded_at({}, os_), "unsupported_event", None)
-        parsed = translated
 
     repo_id = "unknown"
     checkout_id = "unknown"
