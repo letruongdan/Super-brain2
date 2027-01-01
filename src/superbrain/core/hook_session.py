@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping
 
 from superbrain.core.canonical import digest_bytes
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 
 _PREFIX = "hook-session."
 _DECLARED = re.compile(r"hook-session\.([0-9a-f]{64})")
@@ -18,6 +19,8 @@ _DECLARED = re.compile(r"hook-session\.([0-9a-f]{64})")
 
 # The harnesses whose hooks queue events for the brain.
 HOOK_HARNESSES = ("claude-code", "codex")
+# A name made by ``hook_stream_name``: it looks random and holds no secret.
+HOOK_STREAM_RE = re.compile(rf"(?<![\w-])hook-(?:{'|'.join(CONNECTABLE_HARNESSES)})-[0-9a-f]{{16}}(?![\w-])")
 
 
 def hook_producer_stream(harness_id: str, repo_id: str, checkout_id: str) -> str:

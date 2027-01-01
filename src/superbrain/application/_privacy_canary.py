@@ -18,6 +18,7 @@ from superbrain.application._privacy_scan import _PRIVATE_MARK
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError
+from superbrain.core.hook_session import HOOK_STREAM_RE
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import FilterPolicy
 from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
@@ -73,14 +74,14 @@ def _reject_nonfinite(tok: str) -> object:
     raise ValueError(f"non-finite JSON constant: {tok}")
 
 
-def _mask_fs_paths(value: JsonValue) -> JsonValue:
-    """Mask verified-safe filesystem path tokens before Shannon-entropy scoring only."""
+def _mask_known_text(value: JsonValue) -> JsonValue:
+    """Mask file paths and the names brain gives its event streams before Shannon-entropy scoring only."""
     if isinstance(value, str):
-        return _FS_PATH_TOKEN_RE.sub(" ", value)
+        return HOOK_STREAM_RE.sub(" ", _FS_PATH_TOKEN_RE.sub(" ", value))
     if isinstance(value, list):
-        return [_mask_fs_paths(elem) for elem in value]
+        return [_mask_known_text(elem) for elem in value]
     if isinstance(value, dict):
-        return {k: _mask_fs_paths(v) for k, v in value.items()}
+        return {k: _mask_known_text(v) for k, v in value.items()}
     return value
 
 
@@ -128,7 +129,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         return tuple(results)
 
     def _apply_two_stage(self, payload: JsonValue, rules: list[str], stored: bool, own_report: bool) -> None:
-        """Run all deterministic rules unmasked, then entropy scoring with safe OS paths masked.
+        """Run all deterministic rules unmasked, then entropy scoring with safe OS paths and stream names masked.
 
         ``stored``: a blob does not say whether it is a skill, so text the skill check keeps is not reported,
         whether or not a path elsewhere in the blob looks random. ``own_report``: only the deterministic rules.
@@ -141,7 +142,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
                 rules.append("privacy_filter_redacted")
             if own_report or stored and self._filter.apply(payload, _STORED_POLICY).redacted_count == 0:
                 return
-            entropy_safe = self._filter.apply(_mask_fs_paths(payload), _STORED_POLICY if stored else FilterPolicy())
+            entropy_safe = self._filter.apply(_mask_known_text(payload), _STORED_POLICY if stored else FilterPolicy())
             if (entropy_safe.redacted_count > 0 or entropy_safe.stripped_keys_count > 0) and (
                 "privacy_filter_redacted" not in rules
             ):
