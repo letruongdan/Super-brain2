@@ -330,8 +330,18 @@ class TestTransportAdmission:
         """A machine out of memory or sockets fails ``accept``; the daemon waits and serves the next client."""
         with open_test_loopback_transport(transport_template, name="accept-retry") as h:
             orig_accept = socket.socket.accept
-            failures = [OSError(errno.ENOBUFS, "no buffer space"), OSError(errno.EMFILE, "too many open files")]
+            failures: list[Exception] = [
+                OSError(errno.ENOBUFS, "no buffer space"), OSError(errno.EMFILE, "too many open files"),
+                MemoryError(), MemoryError(),
+            ]
             drained = threading.Event()
+            orig_start = threading.Thread.start
+            no_thread: list[Exception] = [MemoryError(), RuntimeError("can't start new thread")]
+
+            def start_later(thread: threading.Thread) -> None:
+                if thread.name.startswith("superbrain-loopback-conn-") and no_thread:
+                    raise no_thread.pop(0)
+                orig_start(thread)
 
             def short_of_resources(sock_self: socket.socket) -> tuple[socket.socket, tuple[str, int]]:
                 if sock_self is h.bound.sock:
@@ -345,9 +355,17 @@ class TestTransportAdmission:
                 mp.setattr(_loopback_server_flow, "_ACCEPT_RETRY_S", 0.01)
                 mp.setattr(socket.socket, "accept", short_of_resources)
                 assert drained.wait(timeout=5.0), "the accept loop did not try again"
+                mp.setattr(threading.Thread, "start", start_later)
+                for _ in range(2):  # no memory for its worker: this client is let go, and its slot is free again
+                    with pytest.raises(OSError):
+                        h.open_raw_tls_socket()
+                until = time.monotonic() + 5.0
+                while (h.server._slot_owners or h.server._workers) and time.monotonic() < until:
+                    time.sleep(0.01)
+                assert not no_thread and not h.server._slot_owners and not h.server._workers
                 with h.open_raw_tls_socket() as s:
                     assert b"200" in h.send_raw_http(s, request).split(b"\r\n", 1)[0]
-            assert sum("will retry" in r.getMessage() for r in caplog.records) == 2
+            assert sum("will retry" in r.getMessage() for r in caplog.records) == 3  # the 1st, 2nd and 4th
 
     def test_accept_loop_stops_when_the_listener_itself_is_broken(self) -> None:
         """Only a passing shortage is waited out; any other failure still ends the server as before."""
@@ -355,7 +373,7 @@ class TestTransportAdmission:
         class Windows(OSError):
             winerror = 10055
 
-        def outcome(err: OSError) -> bool:
+        def outcome(err: Exception) -> bool:
             listener = SimpleNamespace(accept=lambda: (_ for _ in ()).throw(err))
             waits: list[float] = []
             stop = threading.Event()
@@ -371,13 +389,14 @@ class TestTransportAdmission:
                 _unexpected_error=False, _accept_ready=threading.Event(),
             )
             _loopback_server_flow._accept_loop(cast(Any, server))
-            assert bool(waits) is not server._unexpected_error
+            assert stop.is_set() and bool(waits) is not server._unexpected_error
             return bool(waits)
 
         assert outcome(Windows("no buffer space"))
         assert outcome(OSError(errno.ENOMEM, "x"))
         assert not outcome(OSError(errno.EBADF, "x"))
         assert not outcome(OSError(errno.EINVAL, "x"))
+        assert not outcome(ValueError("anything else would leave a daemon that answers nobody"))
 
     def test_untrusted_http_admission_never_reaches_owner(
         self,
