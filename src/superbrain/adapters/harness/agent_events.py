@@ -31,6 +31,7 @@ __all__ = ["AGENT_TRANSLATORS", "AgentCaptureAdapter", "translate_antigravity", 
 
 _EVENT_KINDS = {"PreToolUse": "tool_use", "PostToolUse": "command_result", "PostToolUseFailure": "command_result",
                 REQUEST_EVENT: MODEL_REQUEST_KIND}
+_OUTPUT = re.compile(r"\A\s*(?:Command output:\r?\n)?")
 _EXITED = re.compile(r"Command exited with code (-?[0-9]{1,10})\.(?:\r?\n|\Z)")
 
 
@@ -134,7 +135,7 @@ def translate_antigravity(raw: Mapping[str, object]) -> dict[str, object] | None
         name, tool_input = "Bash", {"command": given.get("CommandLine")}
         ended = _EXITED.match(said)
         if finished and not error:
-            outcome = _ended(int(ended[1]) if ended else None, said[ended.end():].lstrip("\r\n") if ended else said)
+            outcome = _ended(int(ended[1]) if ended else None, _OUTPUT.sub("", said[ended.end():]) if ended else said)
     elif tool == "write_file":
         name, tool_input = "Write", {"file_path": _required(given.get("Path")), "content": given.get("Content")}
     elif tool == "edit_file":

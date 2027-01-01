@@ -45,47 +45,65 @@ const record = async (hook, directory, call) => {
   await send(hook, directory, new Date(), { tool, sessionID, id, input, status, result, error })
 }
 
-// null: the session has no parent. undefined: nobody knows.
-const parentOf = async (ctx, sessionID) => {
+// Whatever OpenCode waits for, it waits LIMIT_MS at most.
+const within = (work) => {
   let timer
-  try {
-    const late = new Promise((done) => (timer = setTimeout(done, LIMIT_MS)))
-    const session = await Promise.race([ctx.session.get({ sessionID }), late])
-    return session ? (session.parentID ?? null) : undefined
-  } catch {
-    return undefined
-  } finally {
-    clearTimeout(timer)
-  }
+  const late = new Promise((done) => (timer = setTimeout(done, LIMIT_MS)))
+  return Promise.race([work, late]).catch(() => {}).finally(() => clearTimeout(timer))
 }
 
-const follow = async (ctx, sent) => {
-  const models = new Map()
+// null: the session has no parent. undefined: nobody knows.
+const parentOf = async (ctx, sessionID) => {
+  const session = await within((async () => ctx.session.get({ sessionID }))())
+  return session ? (session.parentID ?? null) : undefined
+}
+
+const follow = async (ctx, steps) => {
   const count = async ({ id, type, created, data }) => {
     const { sessionID, assistantMessageID, tokens } = data
-    if (type === "session.step.started") return models.set(sessionID, [assistantMessageID, data.model])
-    const [step, model] = models.get(sessionID) ?? []
-    const event = { id, sessionID, model: step === assistantMessageID ? model : undefined, tokens }
-    event.parentID = await parentOf(ctx, sessionID)
-    await send("model.request", ctx.location.directory, new Date(created), event)
+    if (type === "session.step.started") {
+      const step = { model: data.model, sessionID }
+      step.sent = new Promise((done) => (step.done = done))
+      steps.set(assistantMessageID, step)
+      return
+    }
+    const step = steps.get(assistantMessageID)
+    try {
+      const event = { id, sessionID, model: step?.model, tokens }
+      event.parentID = await parentOf(ctx, sessionID)
+      await send("model.request", ctx.location.directory, new Date(created), event)
+    } finally {
+      steps.delete(assistantMessageID)
+      step?.done()
+    }
   }
   try {
     for await (const event of ctx.event.subscribe())
-      if (/^session\\.step\\.(started|ended|failed)$/.test(event.type)) {
-        sent.last = count(event).catch(() => {})
-        await sent.last
-      }
+      if (/^session\\.step\\.(started|ended|failed)$/.test(event.type)) count(event).catch(() => {})
   } catch {} // no numbers then; the tool calls still come
 }
 
 export default {
   id: "super-brain",
   setup: async (ctx) => {
+    const steps = new Map() // those whose numbers are not handed over yet
+    const settle = async (rested) => {
+      const mine = ([, step]) => !rested?.sessionID || step.sessionID === rested.sessionID
+      const open = [...steps].filter(mine)
+      await within(Promise.all(open.map(([, step]) => step.sent)))
+      for (const [id] of open) steps.delete(id) // one that never ends is waited for once
+    }
+    const on = async (domain, hook, run) => {
+      try {
+        await ctx[domain].hook(hook, run)
+      } catch {} // this version does not have it
+    }
     for (const hook of ["execute.before", "execute.after"])
-      await ctx.tool.hook(hook, (call) => record(hook, ctx.location.directory, call))
-    const sent = {}
-    follow(ctx, sent)
-    return () => sent.last
+      await on("tool", hook, (call) => record(hook, ctx.location.directory, call))
+    // "opencode run" ends right after this one, often before the last step is reported
+    await on("session", "experimental.idle", settle)
+    follow(ctx, steps)
+    return () => settle()
   },
 }
 """

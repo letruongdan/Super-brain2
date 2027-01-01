@@ -123,6 +123,7 @@ def test_a_failed_command_an_edit_and_a_pass_are_read_as_an_observed_fix(tool: T
     (fix,) = find_observed_fixes(_seen(stored), ())
     assert (fix.command, fix.exit_code) == ("python check.py", 1) and not fix.may_be_incomplete
     text = json.dumps([r.to_dict() for r in stored])
+    assert "Command output:" not in text
     assert SESSION not in text and SAID not in text and "AssertionError: 5" in text
 
 

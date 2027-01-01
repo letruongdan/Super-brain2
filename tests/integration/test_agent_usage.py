@@ -77,25 +77,43 @@ import plugin from "./super-brain.mjs"
 const model = { id: "m-1", providerID: "p" }
 const at = (id, type, data) => ({ id, type, created: 1798804800000, data: { sessionID: "s", ...data } })
 const tokens = { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } }
+const hooks = {}
+let idle
+const resting = new Promise((done) => (idle = done))
 async function* subscribe() {
   yield at("e0", "session.step.started", { assistantMessageID: "a", model })
   yield at("e1", "session.step.ended", { assistantMessageID: "a", tokens, text: "private" })
   yield at("e2", "session.usage.updated", { tokens })
   yield { id: "e3", type: "session.step.ended" }
+  yield at("e8", "session.step.started", { assistantMessageID: "b", sessionID: "child", model })
   yield at("e4", "session.step.failed", { assistantMessageID: "b", sessionID: "child" })
-  yield at("e5", "session.step.ended", { assistantMessageID: "c", sessionID: "gone", tokens })
+  yield at("e5", "session.step.started", { assistantMessageID: "c", sessionID: "gone", model })
+  yield at("e7", "session.step.started", { assistantMessageID: "d", sessionID: "busy", model })
+  idle()
+  await new Promise((done) => setTimeout(done, 50))
+  yield at("e6", "session.step.ended", { assistantMessageID: "c", sessionID: "gone", tokens })
+  await new Promise(() => setInterval(() => {}, 1000)) // the stream stays open
 }
-const session = { get: async ({ sessionID }) => {
-  if (sessionID === "gone") throw new Error("no such session")
-  return sessionID === "child" ? { parentID: "s" } : {}
-} }
-const ctx = { location: { directory: "/repo" }, tool: { hook: async () => {} }, event: { subscribe }, session }
-await plugin.setup(ctx)
+const session = {
+  get: async ({ sessionID }) => {
+    if (sessionID === "gone") throw new Error("no such session")
+    return sessionID === "child" ? { parentID: "s" } : {}
+  },
+  hook: async (name, run) => { hooks[name] = run },
+}
+const tool = { hook: async () => { throw new Error("not in this version") } }
+await plugin.setup({ location: { directory: "/repo" }, tool, event: { subscribe }, session })
+await resting
+const before = Date.now()
+await hooks["experimental.idle"]({ sessionID: "gone" })
+if (Date.now() - before > 7000) throw new Error("waited for the step of another session")
+await Promise.all(["s", "child"].map((sessionID) => hooks["experimental.idle"]({ sessionID })))
+process.exit(0) // as "opencode run" does: the plugin is not told
 """
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_the_plugin_sends_the_numbers_of_each_step(trusted_tmp: Path) -> None:
+def test_the_plugin_sends_the_numbers_of_each_step_before_opencode_closes(trusted_tmp: Path) -> None:
     log, sink = trusted_tmp / "log", trusted_tmp / "sink.py"
     sink.write_text("import sys\nopen(sys.argv[1], 'ab').write(sys.stdin.buffer.read() + b'\\n')\n")
     (trusted_tmp / "driver.mjs").write_text(_DRIVER, encoding="utf-8")
@@ -106,13 +124,46 @@ def test_the_plugin_sends_the_numbers_of_each_step(trusted_tmp: Path) -> None:
     got = [json.loads(line) for line in text.splitlines()]
     assert {(g["hook"], g["directory"], g["time"]) for g in got} == {
         ("model.request", "/repo", "2027-01-01T12:00:00.000Z")}
-    assert [g["event"] for g in got] == [
-        {"id": "e1", "sessionID": "s", "model": {"id": "m-1", "providerID": "p"}, "parentID": None,
-         "tokens": {"input": 1, "output": 2, "reasoning": 3, "cache": {"read": 4, "write": 5}}},
-        {"id": "e4", "sessionID": "child", "parentID": "s"},
-        {"id": "e5", "sessionID": "gone", "tokens": got[0]["event"]["tokens"]},
+    model, tokens = {"id": "m-1", "providerID": "p"}, got[0]["event"]["tokens"]
+    assert tokens == {"input": 1, "output": 2, "reasoning": 3, "cache": {"read": 4, "write": 5}}
+    assert sorted((g["event"] for g in got), key=lambda event: str(event["id"])) == [
+        {"id": "e1", "sessionID": "s", "model": model, "parentID": None, "tokens": tokens},
+        {"id": "e4", "sessionID": "child", "model": model, "parentID": "s"},
+        {"id": "e6", "sessionID": "gone", "model": model, "tokens": tokens},
     ]
     assert "private" not in text
+
+
+_STUCK = """
+import plugin from "./super-brain.mjs"
+const wait = new Promise(() => setInterval(() => {}, 1000))
+let idle, first
+const seen = new Promise((done) => (first = done))
+async function* subscribe() {
+  yield { id: "e0", type: "session.step.started", created: 0, data: { sessionID: "s", assistantMessageID: "a" } }
+  first()
+  yield { id: "e1", type: "session.step.ended", created: 0, data: { sessionID: "s", assistantMessageID: "a" } }
+}
+const session = { get: () => wait, hook: async (_name, run) => { idle = run } }
+const settle = await plugin.setup({
+  location: { directory: "/repo" }, tool: { hook: async () => {} }, event: { subscribe }, session })
+await seen
+const before = Date.now()
+await idle()
+await settle()
+console.log(Date.now() - before)
+process.exit(0)
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_opencode_waits_no_longer_than_the_limit_for_everything_together(trusted_tmp: Path) -> None:
+    (trusted_tmp / "driver.mjs").write_text(_STUCK, encoding="utf-8")
+    text = opencode_plugin_text([sys.executable, "-c", "import time; time.sleep(60)"])
+    assert "const LIMIT_MS = 8000\n" in text
+    (trusted_tmp / "super-brain.mjs").write_text(text.replace("= 8000", "= 1000"), encoding="utf-8")
+    done = subprocess.run(["node", "driver.mjs"], cwd=trusted_tmp, check=True, timeout=60, capture_output=True)
+    assert 900 <= int(done.stdout) < 1_900  # not once for the parent and once more for the hook
 
 
 def _opencode(name: int, **changed: Any) -> dict[str, Any]:
