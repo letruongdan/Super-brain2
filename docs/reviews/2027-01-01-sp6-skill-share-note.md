@@ -87,3 +87,21 @@ Chấp nhận, không có điểm mới. Ghi lại để nhớ: nếu sau này c
 **Lens.** 4, 10, 11: fixed here. 1, 2, 3, 5, 6, 7, 8, 9: không đổi, phần sửa chỉ đổi chữ hiện ra, không đổi cái được ký hay được ghi.
 
 Vùng `skill sharing` / lens 4: round 3 (area total: 3).
+
+## Review độc lập, vòng 4
+
+Phần sửa theo Graphify đạt. Ba điểm mới, đều tái hiện được.
+
+| Điểm | Invariant | Xử lý |
+|---|---|---|
+| R4-1 vừa, lens 6 và 11: gỡ một bản thì không bản nào của skill phát hành được nữa | Trước khi ký, chủ được nói mọi tác dụng của chữ ký, và tài liệu nói cùng điều đó | Màn hình gỡ có `effect`, một câu cố định nói phạm vi của việc gỡ. Sửa đặc tả 8.7 và runbook |
+| R4-2 vừa, lens 6 và 11: skill có nội dung y hệt cũng bị gỡ | như trên | cùng câu đó, và `same_content` nêu mã các skill đang có cùng nội dung |
+| R4-3 thấp, lens 9: nội dung skill nhập giả được tiêu đề (mã có từ trước) | Không chữ nào của bên ngoài tạo được khung của màn hình ký | `import` in mỗi dòng sau dấu gạch đứng như `share`, dùng chung một hàm |
+
+Việc gỡ và luật xuất gói không đổi: cả hai là thiết kế đã có, chỉ là trước đây không nói ra. Câu `effect` cố định nên đúng cho mọi biến thể: gỡ bản ghim, fork, biến thể, và bản quay về nội dung cũ.
+
+**Sibling sweep.** Mọi chữ ký khác về skill: `share` nói skill bị thay; `import` và `publish` hiện toàn văn; `recover` có bảng riêng. Gỡ skill nhập dùng cùng màn hình nên cũng có `effect`.
+
+**Lens.** 6, 9, 11: fixed here; 10: một test đi qua cả hai tác dụng thật rồi so với câu đã hiện. 1, 2, 3, 4, 5, 7, 8: không đổi, không có gì mới được ghi.
+
+Vùng `skill sharing` / lens 6: round 2 (area total: 4). Thêm một vòng có điểm mới thì dừng và hỏi chủ dự án.

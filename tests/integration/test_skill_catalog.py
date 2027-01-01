@@ -556,7 +556,7 @@ def test_hidden_characters_are_shown_before_signing(
         (trusted_tmp / "skills" / "tidy-branch" / "SKILL.md").write_bytes("a\u202eb\r\nc\rd".encode())
         assert _brain(desk, monkeypatch, "import", path) == 0
         shown = capfd.readouterr().out
-        assert "a\\u202eb\nc" in shown and "c\\u000dd" in shown and "\u202e" not in shown
+        assert "| a\\u202eb\n| c" in shown and "c\\u000dd" in shown and "\u202e" not in shown
 
 
 @pytest.mark.parametrize("extra", ["run.sh", "notes.md", "scripts"])

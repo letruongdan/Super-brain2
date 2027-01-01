@@ -124,11 +124,16 @@ def _print(data: object) -> None:
     _write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def _write_file(text: JsonValue) -> None:
+    for line in str(text).replace("\r\n", "\n").split("\n"):
+        _write(f"| {line}")  # so no file can print a heading of its own
+
+
 def _print_texts(skills: Sequence[Mapping[str, JsonValue]]) -> None:
     for item in skills:
         for title, field in (("SKILL.md", "text"), ("LICENSE", "license_text")):
             _write(f"===== {item['name']}: {title} =====")
-            _write(str(item[field]).replace("\r\n", "\n"))
+            _write_file(item[field])
 
 
 def _print_shared(view: Mapping[str, JsonValue]) -> None:
@@ -137,8 +142,7 @@ def _print_shared(view: Mapping[str, JsonValue]) -> None:
     for item in files if isinstance(files, list) else []:
         if isinstance(item, dict):
             _write(f"===== {title}: {item['name']} =====")
-            for line in str(item["text"]).replace("\r\n", "\n").split("\n"):
-                _write(f"| {line}")  # so no file can print a heading of its own
+            _write_file(item["text"])
     if isinstance(replaced, dict):
         _write(f"Sharing it replaces this shared skill: {visible_text(str(replaced['name']), keep='')}")
     _print({name: value for name, value in view.items() if name not in ("files", "promotion")})

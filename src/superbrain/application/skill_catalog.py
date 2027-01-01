@@ -64,6 +64,11 @@ class _Examined:
 
 
 MAX_LISTED = 200  # with the longest names and summaries this still fits in one reply
+REMOVAL_EFFECT = (
+    "This version is withdrawn for good, and so is every skill with the same content, also one written later. Other "
+    "versions stay in use, but no version of this skill can be published any more, and the next bundle you publish "
+    "says that a published one is withdrawn."
+)
 _LISTED_FIRST = {"active": 0, "only_where_pinned": 0, "removed": 2}  # what is in use is the last to be cut
 
 
@@ -211,7 +216,11 @@ class SkillCatalog:
 
     def challenge_remove(self, owner_id: str, skill_id: str) -> dict[str, JsonValue]:
         row = self._find(owner_id, skill_id)
-        return self._challenge(owner_id, _remove_request(row), {"remove": self._entries(owner_id, (row,))[0]})
+        known = (*self._skills.list_imported(owner_id), *self.sharing.written_by_agents(owner_id))
+        same = [other.ref.skill_id for other in known if other.ref.digest == row.ref.digest and other.ref != row.ref]
+        return self._challenge(owner_id, _remove_request(row), {
+            "remove": self._entries(owner_id, (row,))[0], "same_content": list(same), "effect": REMOVAL_EFFECT,
+        })
 
     def commit_remove(
         self, owner_id: str, skill_id: str, message: ApprovalMessage, *, signer_id: str | None,

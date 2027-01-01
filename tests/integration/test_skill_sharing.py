@@ -238,6 +238,21 @@ def test_the_owner_signs_a_removal_with_the_same_facts_as_in_the_list(
             assert desk.ask(REMOVE, {"skill_id": skill_id})["proposal"]["remove"] == row
 
 
+def test_the_owner_is_told_how_far_a_removal_reaches(trusted_tmp: Path) -> None:
+    with _desk(trusted_tmp) as desk:
+        shared, twin = desk.draft(desk.task("one")), desk.draft(desk.task("two"), promote=False)
+        waiting = _patch(desk, shared, "three", resources=[SCRIPT])
+        assert desk.reasons(shared) == []
+        proposal = desk.ask(REMOVE, {"skill_id": waiting})["proposal"]
+        assert proposal["same_content"] == [] and "no version of this skill can be published" in proposal["effect"]
+        desk.sign(REMOVE, {"skill_id": waiting})
+        assert _written(desk)[shared][0] == "active" and desk.reasons(shared) == ["withdrawn"]
+        proposal = desk.ask(REMOVE, {"skill_id": twin})["proposal"]
+        assert proposal["same_content"] == [shared] and "every skill with the same content" in proposal["effect"]
+        desk.sign(REMOVE, {"skill_id": twin})
+        assert {state for state, _ in _written(desk).values()} == {"removed"}
+
+
 def test_a_pinned_older_version_is_listed_and_removed(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         first = desk.draft(desk.task("one"), promote=False)
