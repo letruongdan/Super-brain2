@@ -33,14 +33,15 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from superbrain.adapters.os import os_adapters
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.application.owner_loop import OwnerLoop
-from superbrain.cli_api import _loopback_server
+from superbrain.cli_api import _loopback_server, _loopback_server_flow
 from superbrain.cli_api._loopback_server import (
     MAX_ACTIVE_CONNECTIONS,
     LoopbackServer,
@@ -319,6 +320,64 @@ class TestTransportAdmission:
                     except (ConnectionError, ssl.SSLError):
                         pass
             assert h.submit_count == 1
+
+    def test_server_outlives_an_accept_that_fails_for_want_of_resources(
+        self,
+        transport_template: TransportTemplate,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A machine out of memory or sockets fails ``accept``; the daemon waits and serves the next client."""
+        with open_test_loopback_transport(transport_template, name="accept-retry") as h:
+            orig_accept = socket.socket.accept
+            failures = [OSError(errno.ENOBUFS, "no buffer space"), OSError(errno.EMFILE, "too many open files")]
+            drained = threading.Event()
+
+            def short_of_resources(sock_self: socket.socket) -> tuple[socket.socket, tuple[str, int]]:
+                if sock_self is h.bound.sock:
+                    if failures:
+                        raise failures.pop(0)
+                    drained.set()
+                return orig_accept(sock_self)
+
+            request = f"GET /v2/identity HTTP/1.1\r\nHost: 127.0.0.1:{h.ready.endpoint.port}\r\n\r\n".encode("ascii")
+            with monkeypatch.context() as mp:
+                mp.setattr(_loopback_server_flow, "_ACCEPT_RETRY_S", 0.01)
+                mp.setattr(socket.socket, "accept", short_of_resources)
+                assert drained.wait(timeout=5.0), "the accept loop did not try again"
+                with h.open_raw_tls_socket() as s:
+                    assert b"200" in h.send_raw_http(s, request).split(b"\r\n", 1)[0]
+            assert sum("will retry" in r.getMessage() for r in caplog.records) == 2
+
+    def test_accept_loop_stops_when_the_listener_itself_is_broken(self) -> None:
+        """Only a passing shortage is waited out; any other failure still ends the server as before."""
+
+        class Windows(OSError):
+            winerror = 10055
+
+        def outcome(err: OSError) -> bool:
+            listener = SimpleNamespace(accept=lambda: (_ for _ in ()).throw(err))
+            waits: list[float] = []
+            stop = threading.Event()
+
+            def wait(seconds: float) -> bool:
+                waits.append(seconds)
+                stop.set()
+                return True
+
+            server = SimpleNamespace(
+                _stop_event=SimpleNamespace(is_set=stop.is_set, set=stop.set, wait=wait),
+                _is_quiesced=lambda: False, _listener=listener, _lock=threading.Lock(),
+                _unexpected_error=False, _accept_ready=threading.Event(),
+            )
+            _loopback_server_flow._accept_loop(cast(Any, server))
+            assert bool(waits) is not server._unexpected_error
+            return bool(waits)
+
+        assert outcome(Windows("no buffer space"))
+        assert outcome(OSError(errno.ENOMEM, "x"))
+        assert not outcome(OSError(errno.EBADF, "x"))
+        assert not outcome(OSError(errno.EINVAL, "x"))
 
     def test_untrusted_http_admission_never_reaches_owner(
         self,
@@ -1467,7 +1526,7 @@ class TestTransportLifecycleAndRelease:
                         accept_count += 1
                         if accept_count == 1:
                             return orig_accept(self_sock)
-                        raise OSError(errno.ECONNABORTED, "Software caused connection abort")
+                        raise OSError(errno.EBADF, "Bad file descriptor")
                     return orig_accept(self_sock)
 
                 orig_loop_stop = OwnerLoop.stop

@@ -5,6 +5,7 @@ Names that tests patch on ``_loopback_server`` are reached through that module (
 from __future__ import annotations
 
 import contextlib
+import errno
 import socket
 import ssl
 import threading
@@ -143,6 +144,19 @@ def _conn_worker(self: _m.LoopbackServer, conn_id: int, raw_sock: socket.socket,
         self._release_conn(conn_id, raw_sock, ssl_sock, drain=handshake_completed and not clean_done)
 
 
+# The machine is short of memory, sockets or descriptors, or the peer left before it was accepted. The listener itself
+# still works, so the daemon waits and goes on. Windows reports its own numbers in ``winerror``.
+_PASSING_ACCEPT_ERRNOS = frozenset(
+    {errno.ENOBUFS, errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ECONNABORTED, errno.ECONNRESET, errno.EINTR}
+)
+_PASSING_ACCEPT_WINERRORS = frozenset({8, 1450, 1455, 10004, 10024, 10053, 10054, 10055})
+_ACCEPT_RETRY_S = 1.0
+
+
+def _passes(err: OSError) -> bool:
+    return err.errno in _PASSING_ACCEPT_ERRNOS or getattr(err, "winerror", None) in _PASSING_ACCEPT_WINERRORS
+
+
 def _accept_loop(self: _m.LoopbackServer) -> None:
     ready_signaled = False
     try:
@@ -154,9 +168,15 @@ def _accept_loop(self: _m.LoopbackServer) -> None:
             except TimeoutError:
                 ready_signaled = self._signal_accept_ready(ready_signaled)
                 continue
-            except OSError:
+            except OSError as err:
                 if self._is_quiesced() or self._stop_event.is_set():
                     break
+                if _passes(err):
+                    _m._LOGGER.warning(
+                        "loopback accept failed, will retry (phase=loopback_accept, errno=%s)", err.errno
+                    )
+                    self._stop_event.wait(_ACCEPT_RETRY_S)
+                    continue
                 with self._lock:
                     self._unexpected_error = True
                 _m._LOGGER.error(
