@@ -110,7 +110,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | E4 | Vừa | `find_host_executable` bỏ qua thư mục junction trên PATH và tìm bản `codex.exe` thật phía sau. Mã hiện chưa xử lý | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
 | [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12); gồm lượt CI macOS xanh trên `main` chuyển từ A1 | Có máy thật. CI macOS đã xanh trên `main` tại `74eda749` | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
 | [ ] | E6 | Thấp | Đo thời gian macOS với cách chia phần hiện tại | Có máy macOS chạy đủ | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
-| [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | [phạm vi](superpowers/specs/2027-01-01-sp7-design.md), đã duyệt; đặc tả O3; kế hoạch SP7 |
+| [x] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | [phạm vi](superpowers/specs/2027-01-01-sp7-design.md), đã duyệt; đặc tả O3; kế hoạch SP7 |
 | [ ] | E8 | Thấp | Adapter Cursor | Khi Cursor được cài | đặc tả Q4 |
 | [ ] | E9 | Thấp | Test liên kết file trên Windows bị bỏ qua khi tài khoản thiếu quyền | Chạy bằng tài khoản có quyền | [bàn giao SP1 đợt 1](design/sp1-increment1-handover.md) |
 
@@ -335,6 +335,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F215 | Thấp | Khi người dùng sửa phần riêng của mình trong file cấu hình, doctor cảnh báo `content_drift` còn `brain bootstrap --outdated` vẫn báo "up to date". | Khi sửa doctor hoặc `--outdated` | [ghi chú SP7](reviews/2027-01-01-sp7-connect-note.md) |
 | [ ] | F216 | Thấp | Khi phiên trước vừa hoạt động, brain yêu cầu công cụ sau hỏi người dùng rồi mới nhận việc. OpenCode (model miễn phí) tự xác nhận mà không hỏi. Brain không biết được người dùng đã trả lời hay chưa. | Khi gặp lại với model khác | [ghi chú SP7](reviews/2027-01-01-sp7-connect-note.md) |
 | [ ] | F217 | Thấp | Hai giới hạn của phần thu phiên OpenCode và Antigravity, chưa gặp khi chạy thật. (1) Plugin OpenCode giữ một mục nhỏ cho mỗi phiên bị ngắt giữa chừng nếu `experimental.idle` không chạy cho phiên đó; đóng OpenCode là hết. (2) Mã phiên được thay bằng `[session]` hoặc `[session above]`, nên một lệnh gõ sẵn đúng chữ đó, hoặc cùng một lỗi ở hai phiên chỉ khác mã phiên, bị coi là giống nhau. | Khi gặp thật | [ghi chú](reviews/2027-01-01-sp7-capture-note.md) |
+| [ ] | F218 | Vừa | Dùng thật OpenCode và Antigravity vài ngày: bàn giao và dùng lại skill trong việc thật, gọi tool của brain từ `agy` ở màn hình tương tác, Antigravity desktop, độ trễ của hook. | Trong việc hằng ngày, không dựng tình huống giả | [báo cáo đóng SP7](reviews/2027-01-01-sp7-closure.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
