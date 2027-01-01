@@ -1,7 +1,8 @@
-"""``brain skill``: the owner imports third-party skills from a list file, looks at them and removes one (spec 14.1).
+"""``brain skill``: the owner imports third-party skills, lists all skills, shares or removes one (spec 8.7, 14.1).
 
 ``import`` without a key only shows what the list holds and what the brain says about it. With ``--ssh-key`` the owner
-signs exactly the bytes that were read and shown; the files are not read again.
+signs exactly the bytes that were read and shown; the files are not read again. ``share`` works the same way for a skill
+an agent wrote: the signature covers the digest of every file that was shown.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from superbrain.application._approvals_catalog import (
     SKILL_LIST_PATH,
     SKILL_PREVIEW_PATH,
     SKILL_REMOVE_PATH,
+    SKILL_SHARE_PREVIEW_PATH,
 )
 from superbrain.composition._operator_client import OperatorEndpointClient, load_operator_client, write_error_code
 from superbrain.composition._ssh_approval import approve_with_ssh_key
@@ -31,6 +33,7 @@ from superbrain.core.visible_text import visible_text
 from superbrain.ports.os import OsAdapters
 
 _MAX_FILE_BYTES = 65_536
+_APPROVE_PATH = "/v2/operator/proposal/approve"
 _LIST_FIELDS = frozenset({"name", "summary", "file", "source", "version", "license", "license_file", "changes"})
 
 
@@ -71,6 +74,7 @@ def parse_args(args: Sequence[str]) -> ParsedSkillCli | None:
         return ParsedSkillCli(profile, command)
     if len(names) == 1 and (
         (command == "import" and _absolute(names[0]) is not None) or (command == "remove" and key is not None)
+        or command == "share"
     ):
         return ParsedSkillCli(profile, command, names[0], key)
     return None
@@ -120,11 +124,28 @@ def _print(data: object) -> None:
     _write(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def _write_file(text: JsonValue) -> None:
+    for line in str(text).replace("\r\n", "\n").split("\n"):
+        _write(f"| {line}")  # so no file can print a heading of its own
+
+
 def _print_texts(skills: Sequence[Mapping[str, JsonValue]]) -> None:
     for item in skills:
         for title, field in (("SKILL.md", "text"), ("LICENSE", "license_text")):
             _write(f"===== {item['name']}: {title} =====")
-            _write(str(item[field]).replace("\r\n", "\n"))
+            _write_file(item[field])
+
+
+def _print_shared(view: Mapping[str, JsonValue]) -> None:
+    files, replaced = view.get("files"), view.get("replaces")
+    title = visible_text(str(view["name"]), keep="")
+    for item in files if isinstance(files, list) else []:
+        if isinstance(item, dict):
+            _write(f"===== {title}: {item['name']} =====")
+            _write_file(item["text"])
+    if isinstance(replaced, dict):
+        _write(f"Sharing it replaces this shared skill: {visible_text(str(replaced['name']), keep='')}")
+    _print({name: value for name, value in view.items() if name not in ("files", "promotion")})
 
 
 class SubjectBackend(DaemonReviewBackend):
@@ -166,6 +187,16 @@ def _run(parsed: ParsedSkillCli, os_: OsAdapters) -> int:
         if parsed.ssh_key is None or view.get("can_import") is not True:
             _print(view)
             return 0 if view.get("can_import") is True else 1
+    elif parsed.command == "share":
+        view = unwrap_operator_data(client.call(SKILL_SHARE_PREVIEW_PATH, subject))
+        _print_shared(view)
+        if view.get("can_share") is not True:
+            _write("This skill cannot be shared. The reasons are above.")
+            return 1
+        if parsed.ssh_key is None:
+            _write("Nothing was changed. Add --ssh-key <key> to share this skill with every repository.")
+            return 0
+        path, subject = _APPROVE_PATH, {"proposal_id": view["proposal_id"], "promotion": view["promotion"]}
     assert parsed.ssh_key is not None
     _print(approve_with_ssh_key(
         parsed.profile_path, "", ApprovalAction.SKILL_PROMOTE, parsed.ssh_key,

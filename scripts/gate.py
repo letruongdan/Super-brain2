@@ -474,6 +474,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_outdated_settings.py": 13500,  # 1.35 x 10 000 ms, an estimate
     "tests/integration/test_recover.py": 17550,  # 1.35 x 13 000 ms, an estimate
     "tests/integration/test_public_bundle.py": 27000,  # 1.35 x 20 000 ms, an estimate
+    "tests/integration/test_cli_usage_matches_parser.py": 2160,  # 1.35 x 1 600 ms, from 1.54 s for 4 cases on Windows
     "tests/integration/test_lesson_delivery.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_connect_harness.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_codex_kept_approvals.py": 54000,  # 1.35 x 40 000 ms, from 39.9 s for 53 cases on Windows
@@ -481,6 +482,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_rollback_edges.py": 47250,  # 1.35 x 35 000 ms, an estimate for 13 cases
     "tests/integration/test_capture_drain.py": 10800,  # 1.35 x 8 000 ms, an estimate
     "tests/integration/test_skill_catalog.py": 32400,  # 1.35 x 24 000 ms, partly an estimate
+    "tests/integration/test_skill_sharing.py": 27000,  # 1.35 x 20 000 ms, an estimate
     "tests/integration/test_session_linking.py": 12500,  # 1.35 x 9 200 ms, an estimate
     "tests/integration/test_usage_report.py": 32400,  # 1.35 x 24 000 ms, from 13.8 s for 18 cases on Windows
     "tests/integration/test_model_request_capture.py": 6100,  # 1.35 x 4 500 ms, from 3.1 s for 42 cases on Windows

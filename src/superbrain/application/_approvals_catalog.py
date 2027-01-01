@@ -14,6 +14,7 @@ SKILL_LIST_PATH = "/v2/operator/skill/list"
 SKILL_PREVIEW_PATH = "/v2/operator/skill/preview"
 SKILL_IMPORT_PATH = "/v2/operator/skill/import"
 SKILL_REMOVE_PATH = "/v2/operator/skill/remove"
+SKILL_SHARE_PREVIEW_PATH = "/v2/operator/skill/share/preview"
 PUBLISH_PREVIEW_PATH = "/v2/operator/skill/publish/preview"
 PUBLISH_PATH = "/v2/operator/skill/publish"
 PUBLISH_PATHS = frozenset({PUBLISH_PREVIEW_PATH, PUBLISH_PATH})
@@ -22,7 +23,7 @@ RECOVER_LIST_PATH = "/v2/operator/recover/list"
 RECOVER_STATUS_PATH = "/v2/operator/recover/status"
 RECOVER_PATHS = frozenset({RECOVER_PATH, RECOVER_LIST_PATH, RECOVER_STATUS_PATH})
 CATALOG_PATHS = (
-    frozenset({SKILL_LIST_PATH, SKILL_PREVIEW_PATH, SKILL_IMPORT_PATH, SKILL_REMOVE_PATH})
+    frozenset({SKILL_LIST_PATH, SKILL_PREVIEW_PATH, SKILL_IMPORT_PATH, SKILL_REMOVE_PATH, SKILL_SHARE_PREVIEW_PATH})
     | PUBLISH_PATHS | RECOVER_PATHS
 )
 
@@ -47,7 +48,11 @@ def _prepare_catalog(
     if path == SKILL_LIST_PATH:
         if body:
             raise _invalid()
-        return PreparedOperatorCall(immediate=catalog.list_imported(owner_id))
+        return PreparedOperatorCall(immediate=catalog.list_skills(owner_id))
+    if path == SKILL_SHARE_PREVIEW_PATH:
+        if set(body) != {"skill_id"}:
+            raise _invalid()
+        return PreparedOperatorCall(immediate=catalog.sharing.preview(owner_id, _skill_id(body["skill_id"])))
     field = "skill_id" if path == SKILL_REMOVE_PATH else "skills"
     if set(body) - {"approval"} != {field}:
         raise _invalid()

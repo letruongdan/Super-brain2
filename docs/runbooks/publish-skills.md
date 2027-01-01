@@ -8,7 +8,7 @@
 brain skill publish --profile <operator_profile> --to https://github.com/<bạn>/<kho> <skill_id> <skill_id>
 ```
 
-Lệnh hiện toàn văn từng file, giấy phép, và skill nào không xuất được cùng lý do. Không có gì được ghi. Mã của skill nhập từ ngoài lấy từ `brain skill list`. Skill do agent viết phải được bạn cho dùng ở mọi repo trước; việc đó hiện chưa có lệnh gọn (F194).
+Lệnh hiện toàn văn từng file, giấy phép, và skill nào không xuất được cùng lý do. Không có gì được ghi. Mã của skill lấy từ `brain skill list`. Skill do agent viết phải được bạn cho dùng ở mọi repo trước, bằng `brain skill share` ([cách làm](install.md)).
 
 | Lý do | Nghĩa là |
 |---|---|

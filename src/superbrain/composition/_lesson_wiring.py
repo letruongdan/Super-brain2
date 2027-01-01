@@ -8,6 +8,7 @@ from superbrain.application.lesson_decisions import LessonDecisions
 from superbrain.application.public_bundle import PublicBundle
 from superbrain.application.recovery import Recovery
 from superbrain.application.skill_catalog import SkillCatalog
+from superbrain.application.skill_sharing import SkillSharing
 from superbrain.application.usage_report import UsageReport
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.clock import Clock
@@ -40,7 +41,8 @@ def build_skill_catalog(*, rt: Runtime, clock: Clock) -> SkillCatalog | None:
     skills, bundle = SkillStore(rt.store, rt.policy), None
     if rt.store.schema_version >= 18 and rt.policy.schema_version >= 15:  # older stores cannot record an export
         bundle = PublicBundle(BundleReader(rt.store, rt.policy, skills), skills, rt.policy, clock)
-    return SkillCatalog(rt.store, skills, rt.policy, clock, bundle=bundle)
+    sharing = SkillSharing(skills, rt.policy, clock)
+    return SkillCatalog(rt.store, skills, rt.policy, clock, sharing=sharing, bundle=bundle)
 
 
 def build_recovery(rt: Runtime) -> Recovery | None:

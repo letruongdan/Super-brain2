@@ -429,6 +429,17 @@ class SkillPromotionStoreMixin:
             (owner_id,), _sm.decode_revision_row,
         )
 
+    def list_written_by_agents(self, owner_id: str) -> tuple[SkillRevisionRow, ...]:
+        """Every revision that is the latest, the one in use, or the one some repository pinned; newest first."""
+        return self._fetch_many_decoded(
+            "skill_revisions", _sm.REV_COLS,
+            "owner_id = ? AND source = 'agent_reported' AND (skill_id, revision_epoch, revision, digest) IN ("
+            "SELECT head_skill_id, head_revision_epoch, head_revision, head_digest FROM skill_heads "
+            "UNION SELECT active_skill_id, active_revision_epoch, active_revision, active_digest FROM skill_heads "
+            "UNION SELECT skill_id, revision_epoch, revision, digest FROM skill_pins)",
+            "created_at DESC, skill_id, revision DESC", (owner_id,), _sm.decode_revision_row,
+        )
+
     def list_scope_head_rows(
         self, *, owner_id: str, scope: SkillScope, repo_key: str | None = ""
     ) -> tuple[SkillRevisionRow, ...]:

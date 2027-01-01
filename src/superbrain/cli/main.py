@@ -46,6 +46,7 @@ lesson conflicting <lesson_id> (--with <lesson_id>)... --profile <file> \
 skill list --profile <file>
 skill import <file> --profile <file> [--ssh-key <file>]
 skill remove <skill_id> --profile <file> --ssh-key <file>
+skill share <skill_id> --profile <file> [--ssh-key <file>]
 skill publish [<skill_id>]... --profile <file> --to <url> [--ssh-key <file> --out <file>]
 recover --profile <file> [--drop <id>]... [--quarantine <digest>]... \
 [(--published <file>)... | --nothing-published] [--ssh-key <file>]

@@ -46,6 +46,7 @@ OPERATOR_PATHS: frozenset[str] = frozenset(
         "/v2/operator/skill/preview",
         "/v2/operator/skill/import",
         "/v2/operator/skill/remove",
+        "/v2/operator/skill/share/preview",
         "/v2/operator/skill/publish",
         "/v2/operator/skill/publish/preview",
         "/v2/operator/recover",

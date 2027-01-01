@@ -1,4 +1,4 @@
-"""The owner imports a short list of third-party skills, or removes one (spec 8.7, 11.3, 14.1).
+"""The owner imports a short list of third-party skills, lists all skills, or removes one (spec 8.7, 11.3, 14.1).
 
 The caller sends the content of the list each time and the server keeps nothing in between: the signature covers the
 digest of every new skill, so what is stored is what was shown. Importing is all or nothing. As with lessons, the
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from superbrain.application._skills_activate import apply_skill_privacy_op
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.application.public_bundle import PublicBundle
+from superbrain.application.skill_sharing import SkillSharing
 from superbrain.core._kernel_approval import (
     RISK_POLICY_VERSION,
     ApprovalAction,
@@ -62,6 +63,15 @@ class _Examined:
         return RiskLevel.HIGH if self.high_risk else RiskLevel.LOW
 
 
+MAX_LISTED = 200  # with the longest names and summaries this still fits in one reply
+REMOVAL_EFFECT = (
+    "This version is withdrawn for good, and so is every skill with the same content, also one written later. Other "
+    "versions stay in use, but no version of this skill can be published any more, and the next bundle you publish "
+    "says that a published one is withdrawn."
+)
+_LISTED_FIRST = {"active": 0, "only_where_pinned": 0, "removed": 2}  # what is in use is the last to be cut
+
+
 @dataclass(frozen=True)
 class _Request:
     subject_id: str
@@ -74,8 +84,9 @@ class SkillCatalog:
 
     def __init__(
         self, store: CatalogTransactions, skills: CatalogStorePort, policy: CatalogPolicyPort, clock: Clock,
-        *, bundle: PublicBundle | None = None,
+        *, sharing: SkillSharing, bundle: PublicBundle | None = None,
     ) -> None:
+        self.sharing = sharing
         self.bundle = bundle
         self._store = store
         self._skills = skills
@@ -83,8 +94,32 @@ class SkillCatalog:
         self._clock = clock
         self._privacy = PrivacyFilter()
 
-    def list_imported(self, owner_id: str) -> dict[str, JsonValue]:
-        return {"skills": [self._listed(row) for row in self._skills.list_imported(owner_id)]}
+    def list_skills(self, owner_id: str) -> dict[str, JsonValue]:
+        written = self._entries(owner_id, self.sharing.written_by_agents(owner_id))
+        written.sort(key=lambda item: _LISTED_FIRST.get(str(item["state"]), 1))
+        return {
+            "skills": list(self._entries(owner_id, self._skills.list_imported(owner_id))),
+            "written_by_agents": list(written[:MAX_LISTED]), "not_shown": max(0, len(written) - MAX_LISTED),
+        }
+
+    def _entries(self, owner_id: str, rows: Sequence[SkillRevisionView]) -> list[dict[str, JsonValue]]:
+        """What the owner is told about each skill, in the list and before one is removed."""
+        use, names = self.sharing.use(owner_id, rows), self.sharing.repository_names()
+        entries: list[dict[str, JsonValue]] = []
+        for row in rows:
+            if row.source is SkillSource.CATALOG_IMPORTED:
+                entry = self._listed(row)
+            else:
+                entry = {
+                    "name": row.title, "skill_id": row.ref.skill_id, "digest": row.ref.digest,
+                    "summary": row.l0_summary, "state": self._state(row),
+                    "repository": names.get(row.repo_key, row.repo_key) if row.scope is SkillScope.PROJECT
+                    else "every repository",
+                }
+            if entry["state"] == "active":
+                entry["state"] = use[row.ref] if row.status is SkillStatus.ACTIVE else row.status.value
+            entries.append(entry)
+        return entries
 
     # --- importing ---------------------------------------------------------------------------------------------------
 
@@ -181,7 +216,11 @@ class SkillCatalog:
 
     def challenge_remove(self, owner_id: str, skill_id: str) -> dict[str, JsonValue]:
         row = self._find(owner_id, skill_id)
-        return self._challenge(owner_id, _remove_request(row), {"remove": self._listed(row)})
+        known = (*self._skills.list_imported(owner_id), *self.sharing.written_by_agents(owner_id))
+        same = [other.ref.skill_id for other in known if other.ref.digest == row.ref.digest and other.ref != row.ref]
+        return self._challenge(owner_id, _remove_request(row), {
+            "remove": self._entries(owner_id, (row,))[0], "same_content": list(same), "effect": REMOVAL_EFFECT,
+        })
 
     def commit_remove(
         self, owner_id: str, skill_id: str, message: ApprovalMessage, *, signer_id: str | None,
@@ -219,7 +258,7 @@ class SkillCatalog:
         return {"challenge": message.to_dict(), "proposal": proposal}
 
     def _find(self, owner_id: str, skill_id: str) -> SkillRevisionView:
-        for row in self._skills.list_imported(owner_id):
+        for row in (*self._skills.list_imported(owner_id), *self.sharing.written_by_agents(owner_id)):
             if row.ref.skill_id == skill_id and not self._removed(row):
                 return row
         raise BrainError(ErrorCode.NOT_FOUND, "not found")
