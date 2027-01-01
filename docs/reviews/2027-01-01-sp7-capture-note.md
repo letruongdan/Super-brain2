@@ -74,7 +74,7 @@ round there stops the patching.
 | 7 Output that OpenCode cut is compared as a whole | Only output known to be whole is compared | The text says that lines are truncated, which the comparison already knows. Antigravity does not state it |
 | 8 Words of the host become an exit code | Only a stated outcome is an outcome | The host's own words get a prefix, for both tools and every kind of call |
 | 9 A transcript without an answer raises | Each readable transcript gives a record | The empty case is incomplete; tested with none, a system line and a user line |
-| 10 `D:\\` swallows the next word on Windows | A path reaches the program unchanged | A backslash at the end is doubled. The guard command has no such word. The plugin runs without a shell |
+| 10 `D:\` swallows the next word on Windows | A path reaches the program unchanged | A backslash at the end is doubled. The guard command has no such word. The plugin runs without a shell |
 | 11 The reply of `report cost` changed its fields | A field keeps its meaning for an older reader | The old fields are back; the numbers by tool are a new field, and a reply without it is understood |
 | 12 The report does not say what two missed Stops lose | The report names each loss it cannot count | Said in the report, for both tools |
 
