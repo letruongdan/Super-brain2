@@ -71,7 +71,7 @@ _VALUES = {
     "<0-10000>": "10000", "<date or time with zone>": "2027-01-01",
 }
 _TOKEN = re.compile(r"<[^>]*>|\.\.\.|[\[\]()]|(?<=\s)\|(?=\s)|[^\s\[\]()<>]+")
-_WORD = re.compile(r"(?:--)?[a-z][a-z-]*")
+_WORD = re.compile(r"-{0,2}\w[\w-]*")
 _NO_WORD = "no-such-word"
 _NO_OPTION = "--no-such-option"
 
@@ -134,8 +134,8 @@ def _compared_words(parser: Callable[..., object]) -> set[str]:
         if not isinstance(compare, ast.Compare):
             continue
         for node in ast.walk(compare):
-            if isinstance(node, ast.Constant):
-                words.add(str(node.value))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):  # not the 2 of len(args) == 2
+                words.add(node.value)
             elif isinstance(node, ast.Name):
                 named = names.get(node.id)
                 words.update(map(str, named) if isinstance(named, tuple | frozenset | dict) else ())
@@ -195,3 +195,23 @@ def test_each_line_that_help_leaves_out_is_found(capsys: pytest.CaptureFixture[s
     lines = _listed(capsys)
     unnoticed = [line for line in lines if not _not_listed([other for other in lines if other != line])]
     assert unnoticed == []
+
+
+def test_a_command_or_option_with_a_digit_that_help_leaves_out_is_found(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse = cli._parse_cli_args
+
+    def parse_more(args: list[str]) -> tuple[str, list[str]] | None:
+        if args[:1] == ["mcp2"] or args[:1] == ["2fa"]:
+            return parse(["mcp", *args[1:]])
+        if args[:1] == ["serve"] and args[-1] == "--http2":
+            return parse(args[:-1])
+        return parse(args)
+
+    monkeypatch.setattr(cli, "_parse_known_args", parse, raising=False)  # its words are still to be read
+    monkeypatch.setattr(cli, "_parse_cli_args", parse_more)
+    lines = _listed(capsys)
+    assert _not_listed(lines) == {"mcp2", "2fa", "--http2"}
+    added = ["mcp2 --profile <file>", "2fa --profile <file>", "serve --config <file> --http2"]
+    assert _not_listed([*lines, *added]) == set()

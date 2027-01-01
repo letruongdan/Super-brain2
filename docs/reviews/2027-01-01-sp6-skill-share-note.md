@@ -119,3 +119,23 @@ Codex từ chối: 1 điểm cao, 4 vừa, 3 thấp. Đã đọc mã, cả tám 
 Không sửa mã vì vùng này đã tới mức dừng cứng. Tám điểm ghi ở F207, chờ chủ dự án chọn: chấp nhận giới hạn, thiết kế lại phần gỡ, hoặc tách riêng bản sửa F202. Câu "không bao giờ gỡ thiếu" ở F206 sai và đã được sửa.
 
 Vùng `skill sharing` / lens 4: round 4 (area total: 6).
+
+## F207 điểm (6): test so `brain --help` với bộ đọc tham số
+
+Đúng, đã sửa, chỉ đổi test. Trước khi sửa, thêm lệnh `mcp2` vào bộ đọc tham số mà không thêm vào `--help` thì test vẫn qua.
+
+**Invariant.** Mọi lệnh và tuỳ chọn mà mã của bộ đọc tham số so sánh đều được đối chiếu với `--help`, dù tên viết bằng ký tự gì.
+
+**Sửa.** `_WORD` nhận mọi chữ, chữ số và `_`, kể cả ở đầu tên, và tuỳ chọn một gạch. Chỉ hằng chuỗi được tính là từ, nếu không số `2` trong `len(args) == 2` cũng thành tên lệnh. Test mới thêm lệnh `mcp2`, `2fa` và tuỳ chọn `--http2` vào bộ đọc: thiếu trong `--help` thì cả ba bị báo, có đủ thì không báo gì. Với mẫu cũ, test này đỏ.
+
+**Sibling sweep.** `_WORD` dùng ở hai chỗ, từ trong mã và từ trong `--help`; chỗ sau trước đây đọc `mcp2` thành `mcp`, nay cũng đúng. `_TOKEN` tách theo dấu ngoặc và khoảng trắng nên đã nhận chữ số. `_command` và `_help` của sản phẩm so nguyên từ, không dùng mẫu ký tự.
+
+| Lens | Kết luận |
+|---|---|
+| 1, 2, 3, 5, 6, 8, 9 | not applicable: chỉ đổi test, không có trạng thái, quyền hay dữ liệu gửi đi |
+| 4 | fixed here: lệnh một từ và tuỳ chọn có test mới; lệnh hai từ dùng chung danh sách từ |
+| 7 | fixed here: tên có ký tự lạ trước đây bị bỏ qua không báo |
+| 10 | fixed here: test mới có cả chiều phải báo và chiều không được báo |
+| 11 | fixed here: dòng F207, số đo và trọng số của file test đã cập nhật |
+
+Vùng `test so --help` / lens 10: round 1 (area total: 1). Vùng này tách khỏi `skill sharing`: không đổi mã hay chữ nào của việc chia sẻ và gỡ skill.
