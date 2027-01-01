@@ -424,9 +424,10 @@ def test_r7_ensure_scratch_base_concurrent_barrier_race(trusted_tmp: Path) -> No
         assert {p.name for p in base.parent.iterdir()} == {"superbrain-scratch"}
 
 
+@pytest.mark.parametrize("winerror", [32, 5])
 @pytest.mark.parametrize(("failures", "code"), [(2, None), (99, ErrorCode.FILESYSTEM_BUSY)])
 def test_scratch_base_waits_out_a_program_that_holds_the_staged_directory(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, failures: int, code: ErrorCode | None
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, winerror: int, failures: int, code: ErrorCode | None
 ) -> None:
     """A short open by another program does not fail the creation; one that stays is named, and no stage is left."""
     calls: list[str] = []
@@ -435,7 +436,7 @@ def test_scratch_base_waits_out_a_program_that_holds_the_staged_directory(
         calls.append(dst)
         if len(calls) <= failures:
             held = PermissionError(errno.EACCES, "held")
-            cast(Any, held).winerror = 32
+            cast(Any, held).winerror = winerror
             raise held
         os.replace(src, dst)
 
@@ -457,6 +458,7 @@ def test_scratch_base_waits_out_a_program_that_holds_the_staged_directory(
     else:
         with pytest.raises(BrainError) as caught:
             _ensure_scratch_base(base, root, adapters)
+        assert 1 < len(calls) <= failures
         assert caught.value.code is code and not base.exists()
     assert {p.name for p in trusted_tmp.iterdir()} == ({"data-root", base.name} if code is None else {"data-root"})
 

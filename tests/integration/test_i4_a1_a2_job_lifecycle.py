@@ -889,12 +889,17 @@ def test_p2_6_restore_fences_and_drops_pending_retry_without_executing_stale_wor
         env.clock.advance(DELAY + timedelta(milliseconds=1))
         d.loop.run_owner_action(lambda: None).result(timeout=BOUND_WAIT_S)
         assert fault_fired.wait(timeout=BOUND_WAIT_S)
-        assert _wait_until(lambda: busy_hits[0] >= 1, BOUND_WAIT_S)
-
         runner = _runner(d)
+
+        def _settle_pending() -> bool:
+            with runner._lock:
+                return runner._pending_settle is not None
+
+        # The fault counter advances before the worker publishes the retry.
+        assert _wait_until(_settle_pending, BOUND_WAIT_S)
+        assert busy_hits[0] >= 1
         with runner._lock:
             gen_before = runner._generation
-            assert runner._pending_settle is not None
 
         _run_online_restore_helper(d.ready, env.rep, env.ca_pem, env.cli_token, env.priv, env.os_, "store", store_bak)
         with runner._lock:
