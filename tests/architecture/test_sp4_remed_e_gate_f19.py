@@ -363,7 +363,9 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Exception: tests/application/test_privacy_command_secrets.py (added 2026-12-23) is measured the same way
 # (2 849 ms, 547 cases).
 # Exception: tests/integration/test_cli_usage_matches_parser.py (added 2027-01-01) is measured the same way
-# (1 600 ms, 4 cases).
+# (2 900 ms, 5 cases, remeasured 2027-01-01 after a case was added).
+# F207(7): test_i4_r7_remediation.py, 83 cases on Windows, 2027-01-01. JUnit sums were 1 924 ms
+# on Python 3.11 and 2 291 ms on 3.14. Round the larger up to 2 300 ms.
 # Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
 # median of an earlier, larger version, to be remeasured.
 # Exception: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is measured the same way (2 039 ms with 148
@@ -522,7 +524,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_i4_r6_job_payload_holder.py": (20100, 16, 0, 0),
     "tests/integration/test_i4_r6_maintenance_snapshot.py": (8300, 2, 0, 0),
     "tests/integration/test_i4_r7_leased_payload_settlement.py": (20000, 20, 0, 0),
-    "tests/integration/test_i4_r7_remediation.py": (2700, 79, 0, 0),
+    "tests/integration/test_i4_r7_remediation.py": (2300, 83, 0, 0),
     "tests/integration/test_i4_r8_blob_verify_transient.py": (9600, 12, 0, 0),
     "tests/integration/test_i4_r8_doctor_integrity_settle.py": (13400, 9, 0, 0),
     "tests/integration/test_i4_r9_doctor_payload_fault_classification.py": (16800, 11, 0, 0),
@@ -532,7 +534,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_incident_log.py": (8400, 23, 0, 0),
     "tests/integration/test_kernel_cli.py": (35600, 3, 0, 0),
     "tests/integration/test_kernel_crash_recovery.py": (90900, 15, 11600, 1),
-    "tests/integration/test_kernel_daemon.py": (36800, 32, 4900, 5),
+    "tests/integration/test_kernel_daemon.py": (36800, 36, 4900, 5),
     "tests/integration/test_kernel_native_receipt_contract.py": (49800, 37, 0, 0),
     "tests/integration/test_kernel_performance.py": (5300, 72, 0, 0),
     "tests/integration/test_kernel_privacy_persistence.py": (9300, 4, 0, 0),
@@ -558,7 +560,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_outdated_settings.py": (10000, 21, 0, 0),
     "tests/integration/test_recover.py": (13000, 20, 0, 0),
     "tests/integration/test_public_bundle.py": (20000, 48, 0, 0),
-    "tests/integration/test_cli_usage_matches_parser.py": (1600, 4, 0, 0),
+    "tests/integration/test_cli_usage_matches_parser.py": (2900, 5, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),

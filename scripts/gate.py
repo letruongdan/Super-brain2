@@ -474,7 +474,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_outdated_settings.py": 13500,  # 1.35 x 10 000 ms, an estimate
     "tests/integration/test_recover.py": 17550,  # 1.35 x 13 000 ms, an estimate
     "tests/integration/test_public_bundle.py": 27000,  # 1.35 x 20 000 ms, an estimate
-    "tests/integration/test_cli_usage_matches_parser.py": 2160,  # 1.35 x 1 600 ms, from 1.54 s for 4 cases on Windows
+    "tests/integration/test_cli_usage_matches_parser.py": 3915,  # 1.35 x 2 900 ms, from 2.88 s for 5 cases on Windows
     "tests/integration/test_lesson_delivery.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_connect_harness.py": 30375,  # 1.35 x 22 500 ms, an estimate
     "tests/integration/test_codex_kept_approvals.py": 54000,  # 1.35 x 40 000 ms, from 39.9 s for 53 cases on Windows
@@ -588,7 +588,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/architecture/test_remediation_c08_r13_unavailable_drive.py": 3100,
     "tests/cli_api/test_t9_tcp_latency.py": 3100,
     "tests/storage/test_remediation_c02_r7_live_marker.py": 3100,
-    "tests/integration/test_i4_r7_remediation.py": 3000,
+    "tests/integration/test_i4_r7_remediation.py": 3105,  # 1.35 x 2 300 ms on Windows
     "tests/storage/test_remediation_c05_r2_resync.py": 2800,
     "tests/architecture/test_remediation_i2_os01.py": 2600,
     "tests/integration/test_t9_r21_shutdown_wait.py": 2600,
