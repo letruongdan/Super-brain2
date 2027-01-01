@@ -6,7 +6,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -197,8 +197,13 @@ def _without_session(value: JsonValue, raw_session_id: str, mark: str) -> JsonVa
     return value
 
 
-def _hidden_as_unknown(facts: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    """The privacy filter hides some long model names; the stored fact then says ``unknown``, not a mask."""
+def _hidden_as_unknown(facts: dict[str, JsonValue], ids: Iterable[object] = ()) -> dict[str, JsonValue]:
+    """The privacy filter hides some long model names; the stored fact then says ``unknown``, not a mask.
+
+    So does a model name that holds one of ``ids``: it is the only word of the host among the facts.
+    """
+    if any(isinstance(sid, str) and sid and sid in str(facts.get("model")) for sid in ids):
+        facts = {**facts, "model": "unknown"}
     from superbrain.application.privacy import PrivacyFilter
 
     kept = PrivacyFilter().apply(facts, FilterPolicy(manual_submission=True)).value
@@ -340,11 +345,15 @@ def prepare_native_hook(
             reduce_opencode_request,
         )
 
+        given = parsed.get("event")
+        event = given if isinstance(given, Mapping) else {}
+        ids = (event.get("sessionID"), event.get("parentID"), parsed.get("conversationId"), root_sid)
         if harness_id == "opencode" and parsed.get("hook") == OPENCODE_REQUEST:
             parsed, facts = reduce_opencode_request(parsed)
-            facts = _hidden_as_unknown(facts)
+            facts = _hidden_as_unknown(facts, ids)
         elif harness_id == "antigravity" and parsed.get("hookEventName") == STOP_EVENT:
-            parsed, facts = reduce_antigravity_stop(parsed, os_=os_, hide=_hidden_as_unknown)
+            parsed, facts = reduce_antigravity_stop(
+                parsed, os_=os_, hide=lambda request: _hidden_as_unknown(request, ids))
         elif (translated := AGENT_TRANSLATORS[harness_id](parsed)) is not None:
             parsed = translated
         else:
@@ -460,9 +469,6 @@ def prepare_native_hook(
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
     if harness_id != "codex" and eff_raw_sid is not None:
         facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
-
-    for sid, mark in known_sids:
-        facts = {key: _without_session(value, sid, mark) for key, value in facts.items()}
 
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)

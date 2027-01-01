@@ -99,6 +99,7 @@ async function* subscribe() {
 const session = {
   get: async ({ sessionID }) => {
     if (sessionID === "gone") throw new Error("no such session")
+    if (sessionID === "late") await new Promise((done) => setTimeout(done, 1000)) // still asking when it rests
     return sessionID === "child" ? { parentID: "s" } : {}
   },
   hook: async (name, run) => { hooks[name] = run },
@@ -263,11 +264,28 @@ def test_a_stop_stores_the_requests_of_the_last_two_turns(tool: Tool) -> None:
 
 @only_antigravity
 def test_no_raw_session_id_hides_in_the_name_of_a_model(tool: Tool) -> None:
-    root = "0b9ad3de-4f0c-4f5e-9d57-3a1f0e6f2c11"
+    root = "aaaaaaaa-0000-4000-8000-aaaaaaaaaaaa"  # not random enough for the privacy filter to hide it by itself
     host = Transcript(tool)
     host.turn(1)
     host.lines[-1]["model"] = f"gemini-{root}"
-    assert root not in json.dumps(host.stop(rootConversationId=root))
+    assert [item["model"] for item in host.stop(rootConversationId="another")["requests"]] == [f"gemini-{root}"]
+    assert [item["model"] for item in host.stop(rootConversationId=root)["requests"]] == ["unknown"]
+
+
+@only_antigravity
+@pytest.mark.parametrize("root", ["input", "usage", "main"])
+def test_hiding_an_id_leaves_the_numbers_alone(tool: Tool, root: str) -> None:
+    host = Transcript(tool)
+    host.turn(1)
+    plain, hidden = (host.stop(rootConversationId=name)["requests"] for name in ("another", root))
+    assert plain == hidden
+
+
+@only_opencode
+def test_no_raw_session_id_of_opencode_hides_in_the_name_of_a_model(tool: Tool) -> None:
+    tool.hook(_step(tool.repo, parentID="parent-123", model={"id": "gemini-parent-123"}))
+    [record] = tool.stored()
+    assert (record.source_metadata["model"], record.source_metadata["thread_kind"]) == ("unknown", "subagent")
 
 
 _REFUSING = """

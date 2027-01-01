@@ -89,14 +89,14 @@ stop**). On 2027-01-01 the owner chose a simpler design over no exception and ov
 
 | Finding | Invariant | Fix and sibling sweep |
 |---|---|---|
-| R2-01 The id of the session above stays in the name of a model | No raw session id that the hook was told is in the stored record | What the reducers take out is cleaned like the payload, for both ids, keys and lists included, for every tool |
+| R2-01 The id of the session above stays in the name of a model | No raw session id that the hook was told is in the stored record | Replaced in round 3 (F1, F4) |
 | R2-02 A stream name that ends at a 32 KB cut hides what follows | Cutting the input does not change what is spared | Redesigned. The search for a name inside a text is gone: only a value of a JSON record that is the name and nothing else is spared, and plain text, which is the only input that is cut, has no exception. Price: a name inside a sentence or a log can still be suspected. The filter that runs before storing never had the exception |
 | R2-03 An answer with an invalid place vanishes and the record looks complete | Each answer has a valid place or the record is incomplete | The number of answers must equal the number of requests, and each place is an integer. Tested with none, a float, a text and one above the limit |
 | R2-04 A last step whose start was not seen is not waited for | What is being handed over is waited for, whatever came before | It is entered when it ends. The test has such a step beside the matched ones |
 | R2-05 A registration that never settles blocks the plugin | Each wait on the host has a limit | One limit around the three registrations together; tested |
 | R2-06 A refused subscription escapes | No error of the optional capture reaches OpenCode | The promise is awaited inside the `try`; tested. Not seen in OpenCode 2.6.7 |
 | R2-07 Steps that never end pile up without `experimental.idle` | What is kept for unfinished work is bounded | A session takes one step at a time, so a new step retires the older one that is not being sent: at most one left per session, as before |
-| R2-08 Two commands that differ only in the id look the same | Hiding does not make two things equal | The id of the session above gets its own mark, `[session above]`. Claude Code and Codex know one id. Comparisons stay inside one session, where one mark is one id |
+| R2-08 Two commands that differ only in the id look the same | Hiding does not make two things equal | The id of the session above gets its own mark, `[session above]`. Claude Code and Codex know one id. Limits: see F3 of round 3 |
 | R2-09 An older reader puts losses of Antigravity on Claude Code | An old field keeps its population | `incomplete` and its time are about Claude Code only; the rest is in `incomplete_by_tool` |
 | R2-10 The warning about the last turn is gone for Antigravity | Each tool's report names each loss it cannot count | It is back; OpenCode has its own sentence about closing |
 | R2-11 The plugin test depends on the order of arrival | A test takes each order that is allowed | The numbers are taken by the id of the event |
@@ -107,7 +107,25 @@ nothing here approves. 1 and 2: not applicable, no stored state was added.
 
 **Live, on 6ba7dc70.** OpenCode handed over 14 of 14 steps, both last steps of a session with a child included; the
 numbers of the 13 already stored match, the last was still in the queue. Closing takes 0.5 to 0.9 s longer. One turn of
-Antigravity matches its own JSON output. The fixes of round 2 have not run live yet.
+Antigravity matches its own JSON output. On 95b6e09e 17 of 17 steps and the turn of Antigravity match
+again, and `report sessions` shows the failed command that passed after an edit, for both tools.
+
+## Review round 3 (Codex on 95b6e09e: 8 of the 11 closed, 5 findings, all P3)
+
+Counts: `agent capture`: round 3 (area total: 3). `doctor privacy rescan`: no finding, total stays 5. Codex could not
+show F1 to F4 with the installed tools, only with inputs made by hand.
+
+| Finding | Invariant | Fix and sibling sweep |
+|---|---|---|
+| F1 The id of the session above OpenCode names stays in a model name | No raw session id that the hook was told is in the stored record | The model name is the only word of the host among the facts; the rest are digests, times, counts and fixed words. A name that holds any id of the event becomes `unknown`, for both tools |
+| F4 The cleaning of round 2 could rename `input_tokens` or `usage_ref` | Hiding an id does not change a number or its name | That cleaning is gone. Tested with ids that are field names |
+| F5 Two tests could pass without their fix | A test fails when what it protects is taken out | The id is one that the filter does not hide by itself, with a control; the step without a start is still being asked about when OpenCode rests. Taking the fix out fails the test |
+| F2 Steps that never end stay, one for each session | What is kept for unfinished work is bounded | **Not changed (F217).** One small entry for each session that broke off, and only where `experimental.idle` does not run; it runs in the OpenCode in use. Gone when OpenCode closes |
+| F3 A mark in the text can make two things look the same | Hiding does not make two things equal | **Not changed (F217).** It takes a command that has the words `[session above]` typed in it, or the same error in two sessions that differs only in an id; the report then counts that error as one, which is also how a person would read it |
+
+**Lenses on the fixes.** 4 and 8: fixed here (F1). 7: fixed here (F4). 10: fixed here (F5). 5: F2 stays open. 11: the
+note no longer says that comparisons stay inside one session. 1, 2, 3, 6, 9: not touched by these fixes; no stored state,
+field or authority changed.
 
 **Known limits.** On Windows `%NAME%` in a path of the install is expanded by `cmd`. `patch` of OpenCode is stored as a
 call but not counted as an edit inside the checkout. Antigravity reports 1 for every exit code that is not 0. The id of a call

@@ -473,7 +473,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_resume_open_work.py": 18900,  # 1.35 x 14 000 ms, an estimate
     "tests/integration/test_opencode_and_antigravity_settings.py": 6100,  # 1.35 x 4 500 ms, an estimate
     "tests/integration/test_agent_capture.py": 8100,  # 1.35 x 6 000 ms, an estimate
-    "tests/integration/test_agent_usage.py": 5400,  # 1.35 x 4 000 ms, an estimate
+    "tests/integration/test_agent_usage.py": 6750,  # 1.35 x 5 000 ms, an estimate
     "tests/integration/test_outdated_settings.py": 13500,  # 1.35 x 10 000 ms, an estimate
     "tests/integration/test_recover.py": 17550,  # 1.35 x 13 000 ms, an estimate
     "tests/integration/test_public_bundle.py": 27000,  # 1.35 x 20 000 ms, an estimate
