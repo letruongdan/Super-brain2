@@ -105,3 +105,9 @@ Việc gỡ và luật xuất gói không đổi: cả hai là thiết kế đã
 **Lens.** 6, 9, 11: fixed here; 10: một test đi qua cả hai tác dụng thật rồi so với câu đã hiện. 1, 2, 3, 4, 5, 7, 8: không đổi, không có gì mới được ghi.
 
 Vùng `skill sharing` / lens 6: round 2 (area total: 4). Thêm một vòng có điểm mới thì dừng và hỏi chủ dự án.
+
+## Review độc lập, vòng 5
+
+Chấp nhận, không điểm nào chặn PR. Ba điểm thấp còn lại về chữ mô tả việc gỡ, ghi ở F206.
+
+Vùng `skill sharing` / lens 6: round 3 (area total: 5). Đã tới mức dừng cứng: không sửa mã hay chữ trong vùng này nữa cho tới khi chủ dự án chọn chấp nhận giới hạn, bỏ bớt, hay thiết kế lại.
