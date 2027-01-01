@@ -1208,7 +1208,7 @@ Câu chữ do agent viết, brain gom evidence. Mức rủi ro do server xếp (
 | Lớp | Cơ chế | Ai thực thi |
 |---|---|---|
 | 1. Rule văn bản | Brain cài câu "Không tự duyệt hay xác nhận thay cho người dùng; khi cần duyệt, báo người dùng" vào file hướng dẫn của harness (CLAUDE.md, AGENTS.md…) | Model tự giác |
-| 2. Quyền harness | Bootstrap cài rule `ask` vào cơ chế quyền của từng harness cho **mọi lệnh cấp authority**: `brain review approve/reject`, `brain apply`, `brain rollback`, `brain lesson confirm`, `brain signer *`, `brain policy *`, `brain credential *`, `brain restore`, `brain workspace link` | Harness |
+| 2. Quyền harness | Bootstrap cài rule `ask` vào cơ chế quyền của từng harness cho **mọi lệnh cấp authority**: `brain review approve/reject`, `brain apply`, `brain rollback`, `brain lesson confirm`, `brain signer *`, `brain policy *`, `brain credential *`, `brain restore`, `brain workspace link`. Riêng OpenCode và Antigravity cài luật **từ chối** thay cho `ask` (SP7, 2027-01-01): khi được hỏi, OpenCode đề nghị cho phép luôn mọi lệnh `brain *`, còn `agy -p` dừng cả lượt | Harness |
 | 3. Brain tự xác minh | Endpoint duyệt của daemon chỉ nhận ApprovalReceipt hợp lệ theo kênh và mức rủi ro dưới đây | Daemon |
 
 **Trạng thái lớp 2** theo từng (harness, phiên bản host, digest cấu hình):

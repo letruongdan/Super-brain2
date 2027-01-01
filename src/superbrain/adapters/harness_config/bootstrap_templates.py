@@ -1,4 +1,4 @@
-"""D3 checkout-scoped bootstrap plan templates for Claude Code and Codex (spec 11.3, D3, I3-2)."""
+"""D3 checkout-scoped bootstrap plan templates for every tool the brain connects to (spec 11.3, D3, I3-2)."""
 
 from __future__ import annotations
 
@@ -176,10 +176,12 @@ _HIGH_RISK_RESOURCES: tuple[RiskResource, ...] = (
 def _mcp_server_entry(profile_path: Path) -> dict[str, object]:
     """The interpreter by its full path, as for the capture hook: a host finds neither a virtual environment's
     ``brain`` nor a shell alias, and another installation may be on PATH."""
-    return {
-        "command": sys.executable or "python",
-        "args": ["-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile_path)],
-    }
+    command, *args = _mcp_server_argv(profile_path)
+    return {"command": command, "args": args}
+
+
+def _mcp_server_argv(profile_path: Path) -> tuple[str, ...]:
+    return (sys.executable or "python", "-I", "-m", "superbrain.composition.shim_entry", "--profile", str(profile_path))
 
 
 _REPARSE_POINT = 0x400
@@ -349,6 +351,30 @@ def _expected_digest(
     return expected_slice_digests.get((rel_path, slice_id))
 
 
+def _whole_file(
+    read_existing: Callable[..., str | None],
+    checkout_root: Path,
+    rel_parts: tuple[str, ...],
+    slice_id: str,
+    text: str,
+    expected_slice_digests: Mapping[tuple[str, str], str] | None,
+) -> BootstrapTargetSpec:
+    """A file that is the brain's alone: one that someone else wrote or changed is a conflict."""
+    rel_path = "/".join(rel_parts)
+    current = read_existing(checkout_root, *rel_parts)
+    current_digest = digest_bytes(current.encode("utf-8")) if current is not None else None
+    if current_digest != _expected_digest(expected_slice_digests, rel_path, slice_id):
+        raise BrainError(ErrorCode.REVISION_CONFLICT, f"unmanaged or modified {rel_path}")
+    return BootstrapTargetSpec(
+        rel_path=rel_path,
+        managed_format=ManagedFormat.RAW,
+        slice_id=slice_id,
+        slice_digest=digest_bytes(text.encode("utf-8")),
+        preview_text=text,
+        base_text=current,
+    )
+
+
 def plan_claude_bootstrap(
     *,
     checkout_root: Path,
@@ -464,13 +490,10 @@ def plan_codex_bootstrap(
                                                           checkout_root=checkout_root))],
         expected_slice_digest=hooks_expected,
     )
-    rules_parts = (".codex", "rules", CODEX_LAYER2_RULES_FILENAME)
-    rules_path = "/".join(rules_parts)
-    current_rules = read_existing(checkout_root, *rules_parts)
-    current_rules_digest = digest_bytes(current_rules.encode("utf-8")) if current_rules is not None else None
-    if current_rules_digest != _expected_digest(expected_slice_digests, rules_path, _CODEX_LAYER2_SLICE_ID):
-        raise BrainError(ErrorCode.REVISION_CONFLICT, "unmanaged or modified Codex authority rules")
-    rules_text = codex_layer2_rules_text()
+    rules = _whole_file(
+        read_existing, checkout_root, (".codex", "rules", CODEX_LAYER2_RULES_FILENAME), _CODEX_LAYER2_SLICE_ID,
+        codex_layer2_rules_text(), expected_slice_digests,
+    )
 
     return BootstrapPlanSpec(
         harness_id="codex",
@@ -503,14 +526,7 @@ def plan_codex_bootstrap(
                 preview_text=hooks_merge.updated_text,
                 base_text=hooks_text,
             ),
-            BootstrapTargetSpec(
-                rel_path=rules_path,
-                managed_format=ManagedFormat.RAW,
-                slice_id=_CODEX_LAYER2_SLICE_ID,
-                slice_digest=digest_bytes(rules_text.encode("utf-8")),
-                preview_text=rules_text,
-                base_text=current_rules,
-            ),
+            rules,
         ),
     )
 
@@ -549,7 +565,7 @@ def build_capture_hook_command(
 
 
 class AdapterBootstrapPlanner(BootstrapPlannerPort):
-    """Adapter implementing ``BootstrapPlannerPort`` for Claude Code and Codex."""
+    """Adapter implementing ``BootstrapPlannerPort`` for every connectable tool."""
 
     def plan_bootstrap(
         self,
@@ -559,15 +575,25 @@ class AdapterBootstrapPlanner(BootstrapPlannerPort):
         profile_path: Path,
         expected_slice_digests: Mapping[tuple[str, str], str] | None = None,
     ) -> BootstrapPlanSpec:
-        if harness_id not in ("claude-code", "codex"):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
-        return plan(
+        return _plan_for(harness_id)(
             checkout_root=checkout_root, profile_path=profile_path, expected_slice_digests=expected_slice_digests
         )
 
     def plan_fresh(self, *, harness_id: str, checkout_root: Path, profile_path: Path) -> BootstrapPlanSpec:
-        if harness_id not in ("claude-code", "codex"):
-            raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
-        plan = plan_claude_bootstrap if harness_id == "claude-code" else plan_codex_bootstrap
-        return plan(checkout_root=checkout_root, profile_path=profile_path, read=lambda *_parts: None)
+        return _plan_for(harness_id)(
+            checkout_root=checkout_root, profile_path=profile_path, read=lambda *_parts: None
+        )
+
+
+def _plan_for(harness_id: str) -> Callable[..., BootstrapPlanSpec]:
+    from superbrain.adapters.harness_config import agent_folder_plans
+
+    plans: dict[str, Callable[..., BootstrapPlanSpec]] = {
+        "claude-code": plan_claude_bootstrap,
+        "codex": plan_codex_bootstrap,
+        "opencode": agent_folder_plans.plan_opencode_bootstrap,
+        "antigravity": agent_folder_plans.plan_antigravity_bootstrap,
+    }
+    if harness_id not in plans:
+        raise BrainError(ErrorCode.INVALID_INPUT, "unsupported bootstrap harness")
+    return plans[harness_id]

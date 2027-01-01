@@ -25,7 +25,8 @@ from superbrain.application.capture_ingest import CaptureIngestService
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.composition import shim_entry
 from superbrain.composition.hook_entry import run_hook
-from superbrain.composition.shim_entry import declare_codex_session
+from superbrain.composition.shim_entry import declare_host_session
+from superbrain.core.hook_session import declared_session_id, hook_session_ref
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CaptureBatchCommand, RepoPolicy
 from superbrain.mcp.stdio import ToolCaller, run_stdio
@@ -462,7 +463,7 @@ def _recorder(seen: list[dict[str, Any]]) -> ToolCaller:
 def _shim_call(checkout: Path, tool: str, args: dict[str, Any], meta: object) -> dict[str, Any]:
     """The arguments the brain receives for one ``tools/call`` that Codex sends to the shim."""
     seen: list[dict[str, Any]] = []
-    assert run_stdio(_frames(tool, args, meta), io.BytesIO(), _recorder(seen), declare_codex_session(checkout)) == 0
+    assert run_stdio(_frames(tool, args, meta), io.BytesIO(), _recorder(seen), declare_host_session(checkout)) == 0
     [received] = seen
     return received
 
@@ -520,6 +521,21 @@ def test_a_codex_submission_has_the_same_session_as_the_codex_hooks(
 
 
 @pytest.mark.parametrize(
+    ("harness", "key"),
+    [("opencode", "ai.opencode/sessionID"), ("antigravity", "antigravity.google/conversation_id")],
+)
+def test_the_shim_declares_the_session_opencode_and_antigravity_name(
+    trusted_tmp: Path, harness: str, key: str
+) -> None:
+    got = _shim_call(trusted_tmp, "submit_episode", {"session_id": "made-up"}, {key: RAW, "progressToken": 3})
+    assert got == {"session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, RAW))}
+    assert RAW not in json.dumps(got)
+    for unusable in ("", 5, None):
+        assert _shim_call(trusted_tmp, "submit_episode", {"session_id": "mine"}, {key: unusable}) == {
+            "session_id": "mine"}
+
+
+@pytest.mark.parametrize(
     ("tool", "meta"),
     [
         ("submit_episode", None),
@@ -534,9 +550,22 @@ def test_the_shim_leaves_every_other_call_as_it_was(trusted_tmp: Path, tool: str
     assert _shim_call(trusted_tmp, tool, {"session_id": "mine"}, meta) == {"session_id": "mine"}
 
 
-def test_the_shim_keeps_an_id_a_hook_already_filled_in(trusted_tmp: Path) -> None:
+def test_the_shim_keeps_the_id_the_hook_of_claude_code_filled_in(trusted_tmp: Path) -> None:
     args = {"session_id": "hook-session." + "a" * 64}
-    assert _shim_call(trusted_tmp, "submit_episode", args, {"sessionId": RAW}) == args
+    assert _shim_call(trusted_tmp, "submit_episode", args, {"claudecode/toolUseId": "toolu_1"}) == args
+
+
+@pytest.mark.parametrize(
+    ("harness", "key"),
+    [("codex", "sessionId"), ("opencode", "ai.opencode/sessionID"),
+     ("antigravity", "antigravity.google/conversation_id")],
+)
+def test_an_id_copied_from_an_earlier_session_gives_way_to_the_one_the_host_names(
+    trusted_tmp: Path, harness: str, key: str
+) -> None:
+    copied = {"session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, OTHER))}
+    assert _shim_call(trusted_tmp, "submit_episode", copied, {key: RAW}) == {
+        "session_id": declared_session_id(hook_session_ref(harness, trusted_tmp, RAW))}
 
 
 def test_an_id_the_agent_wrote_itself_is_still_hidden_behind_the_store_key(trusted_tmp: Path) -> None:

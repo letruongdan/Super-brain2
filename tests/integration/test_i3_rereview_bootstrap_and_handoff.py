@@ -46,6 +46,7 @@ from superbrain.core._kernel_approval import (
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import HarnessId
 from superbrain.core.kernel import WorkspaceBinding
 from superbrain.core.proposals import (
     ChangeProposal,
@@ -129,7 +130,7 @@ class _Ctx:
         self.os_.permissions.secure_file(cf)
         return cred, ws, cf, self.profile(f"{tag}.profile.json", cf, _ws_dict(ws))
 
-    def propose(self, harness: Literal["claude-code", "codex"], co: Path, prof: Path) -> ChangeProposal:
+    def propose(self, harness: HarnessId, co: Path, prof: Path) -> ChangeProposal:
         return create_bootstrap_proposal(
             self.svc, owner_id=OWNER, harness_id=harness, checkout_root=co,
             harness_profile_path=prof, planner=self.planner, profile_validator=self.validator, os_=self.os_,

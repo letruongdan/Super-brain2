@@ -34,6 +34,8 @@ PROJECT_SCOPE_WEIGHT = 0.015
 _HARNESS_CAPABILITIES: dict[str, frozenset[str]] = {
     "claude-code": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
     "codex": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
+    "opencode": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
+    "antigravity": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
     "codex-cli": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
     "gemini-cli": frozenset({"read", "edit", "bash", "mcp", "git", "search"}),
 }

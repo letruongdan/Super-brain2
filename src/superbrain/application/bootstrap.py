@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
 
 from superbrain.application.review_apply import ReviewApplyService, TargetBasePrecondition, TargetWriteInput
+from superbrain.core._json_parse import MAX_WIRE_BODY_BYTES
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES, HarnessId
 from superbrain.core.proposals import ChangeProposal
 from superbrain.ports.bootstrap import BootstrapPlannerPort, HarnessProfileValidatorPort
 from superbrain.ports.os import OsAdapters
 
 __all__ = ["BootstrapHarnessId", "create_bootstrap_proposal"]
 
-BootstrapHarnessId = Literal["claude-code", "codex"]
-_SUPPORTED_HARNESSES = frozenset({"claude-code", "codex"})
+BootstrapHarnessId = HarnessId
 
 
 def _validate_abs_path(path: Path, os_: OsAdapters) -> None:
@@ -43,7 +43,7 @@ def create_bootstrap_proposal(
     reason: str | None = None,
 ) -> ChangeProposal:
     """Validate harness profile, plan checkout-scoped edits, and store a ``HIGH``-risk ``PENDING`` proposal."""
-    if harness_id not in _SUPPORTED_HARNESSES:
+    if harness_id not in CONNECTABLE_HARNESSES:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     _validate_abs_path(checkout_root, os_)
     _validate_abs_path(harness_profile_path, os_)
@@ -65,6 +65,9 @@ def create_bootstrap_proposal(
         profile_path=harness_profile_path,
         expected_slice_digests=expected_digests,
     )
+    if any(len(t.preview_text.encode("utf-8")) > MAX_WIRE_BODY_BYTES for t in plan.targets):
+        # the next bootstrap and the rollback could not read such a file
+        raise BrainError(ErrorCode.INVALID_INPUT, "bootstrap target would exceed the size limit")
     writes = tuple(
         TargetWriteInput(
             root_path=checkout_root,

@@ -380,7 +380,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # test_session_report.py, test_model_request_capture.py and test_cost_report.py (added 2026-12-25),
 # test_claude_usage_capture.py and test_claude_cost_report.py (added 2026-12-26),
 # test_lesson_serving.py, test_lesson_feedback.py, test_outdated_settings.py, test_recover.py and
-# test_public_bundle.py and test_resume_open_work.py (added 2026-12-26), test_skill_sharing.py (added 2027-01-01),
+# test_public_bundle.py and test_resume_open_work.py (added 2026-12-26), test_skill_sharing.py and
+# test_opencode_and_antigravity_settings.py (added 2027-01-01),
 # test_session_linking.py, test_connect_harness.py, test_capture_drain.py (added 2026-12-24) and the
 # cases added to test_native_host_payload_capture.py the same day, and tests/mcp/test_call_hints.py.
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
@@ -556,8 +557,9 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_cost_report.py": (15000, 32, 0, 0),
     "tests/integration/test_lesson_evidence.py": (11500, 20, 0, 0),
     "tests/integration/test_lesson_feedback.py": (9000, 33, 0, 0),
-    "tests/integration/test_resume_open_work.py": (12000, 29, 0, 0),
-    "tests/integration/test_outdated_settings.py": (10000, 21, 0, 0),
+    "tests/integration/test_resume_open_work.py": (14000, 43, 0, 0),
+    "tests/integration/test_opencode_and_antigravity_settings.py": (4500, 115, 0, 0),
+    "tests/integration/test_outdated_settings.py": (14000, 29, 0, 0),
     "tests/integration/test_recover.py": (13000, 20, 0, 0),
     "tests/integration/test_public_bundle.py": (20000, 48, 0, 0),
     "tests/integration/test_cli_usage_matches_parser.py": (2900, 5, 0, 0),
@@ -565,7 +567,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
     "tests/integration/test_review_apply_cli_and_operator.py": (3700, 1, 0, 0),
-    "tests/integration/test_session_linking.py": (9200, 43, 0, 0),
+    "tests/integration/test_session_linking.py": (9200, 48, 0, 0),
     "tests/integration/test_skill_catalog.py": (24000, 81, 0, 0),
     "tests/integration/test_skill_sharing.py": (20000, 17, 0, 0),
     "tests/integration/test_sp2_5_production_wiring.py": (44700, 9, 68400, 4),

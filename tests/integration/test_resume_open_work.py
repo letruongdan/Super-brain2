@@ -33,7 +33,9 @@ from superbrain.ports.policy import IntentKind
 from superbrain.storage.backup import create_store_backup
 from superbrain.storage.ledger import utc_timestamp
 from tests.integration.test_lesson_store import Rig, _rig
+from tests.integration.test_session_linking import SUBMIT, Session, _shim_call
 from tests.support.inc2_transport import register_workspace_direct
+from tests.support.kernel_auth import seed_principal_and_credential
 
 _QUIET = dt.timedelta(minutes=10)
 _HANDOFF: dict[str, Any] = {
@@ -141,6 +143,71 @@ def test_what_the_next_session_records_lands_on_the_open_work(trusted_tmp: Path,
         assert again["writer_status"] == "holder"
         agent.finish(prepared)
         assert _outcome_tasks(rig) == [open_task]
+
+
+class HostAgent(Agent):
+    """An agent whose tool names the session by itself: a hook of Claude Code, the call's ``_meta`` in the others."""
+
+    _meta = {
+        "codex": "sessionId", "opencode": "ai.opencode/sessionID", "antigravity": "antigravity.google/conversation_id",
+    }
+
+    def __init__(self, rig: Rig, base: Path, harness: str, raw: str) -> None:
+        super().__init__(rig, "made-up")
+        self.base, self.harness, self.raw = base, harness, raw
+        # as ``init --connect`` does it: an identity of its own for each tool, for the same checkout
+        self.cred = seed_principal_and_credential(rig.rt.policy, owner_id="dan", harness_id=harness, machine_id="m1")
+        ws = register_workspace_direct(
+            rig.rt, rig.clock, self.cred.principal, alias="ws", checkout_dir=base / "chk"
+        )
+        assert (ws.repo_id, ws.checkout_id) == (rig.scope.repo_id, rig.scope.checkout_id)
+
+    def send(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        if tool == "submit_episode":
+            if self.harness == "claude-code":
+                host = Session(self.rig, self.base)
+                args = host.hook("PreToolUse", SUBMIT, args, self.raw)["hookSpecificOutput"]["updatedInput"]
+            else:
+                args = _shim_call(self.base / "chk", tool, args, {self._meta[self.harness]: self.raw})
+            assert args["session_id"].startswith("hook-session.")
+        self.rig.cred = self.cred
+        return super().send(tool, args)
+
+    def go_on(self, expected: str, news: dict[str, Any]) -> str:
+        """Find the open work, take it over, and write; ``expected`` is what the tool before it wrote.
+
+        Returns the task."""
+        [listed] = self.ok("prepare_task", {"mode": "discover"})["continuity"]
+        prepared, read = self.resume(listed["continue_call"])
+        assert read["continue_with"]["task_id"] == prepared["task_id"]
+        assert expected in "".join(part["content"] for part in read["resources"])
+        written = self.write(read["continue_with"], news)["data"]
+        assert (written["handoff_status"], written["writer_status"]) == ("stored", "holder")
+        return str(prepared["task_id"])
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("claude-code", "opencode"), ("opencode", "claude-code"), ("codex", "antigravity"), ("antigravity", "codex")],
+)
+def test_work_goes_from_one_tool_to_another_and_back(trusted_tmp: Path, first: str, second: str) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        one = HostAgent(rig, trusted_tmp / "a", first, "raw-one")
+        prepared = one.ok("prepare_task", {"description": "parse the garden log"})
+        begun = one.write(prepared["continue_with"], _HANDOFF)["data"]
+        rig.clock.advance(_QUIET)
+
+        two = HostAgent(rig, trusted_tmp / "a", second, "raw-two")
+        assert one.cred.principal.principal_id != two.cred.principal.principal_id
+        taken = two.go_on("read it line by line", {"next_action": {"summary": "test the encoder"}})
+        assert taken == prepared["task_id"]
+        # the first tool is no longer the writer, and what it still sends does not replace the newer text
+        stale = one.write(begun["continue_with"], {"next_action": {"summary": "start again"}})
+        assert stale["error"]["code"] == "revision_conflict"
+
+        rig.clock.advance(_QUIET)
+        back = HostAgent(rig, trusted_tmp / "a", first, "raw-three").go_on("test the encoder", {"task_state": "done"})
+        assert back == prepared["task_id"]
 
 
 def test_other_work_keeps_a_task_of_its_own(trusted_tmp: Path) -> None:

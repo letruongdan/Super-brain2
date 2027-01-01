@@ -1,4 +1,4 @@
-# Runbook · Cài brain và nối Claude Code, Codex
+# Runbook · Cài brain và nối Claude Code, Codex, OpenCode, Antigravity
 
 Đặc tả §11.2, §11.3. Làm theo thứ tự từ trên xuống. Mọi đường dẫn trong lệnh `brain` phải là đường dẫn tuyệt đối. Ví dụ dùng PowerShell trên Windows; thay `<tên>` bằng tên thư mục của tài khoản trong `C:\Users` (có thể khác tên đăng nhập).
 
@@ -74,11 +74,13 @@ Lệnh này cần kho đang đóng, nên chạy khi `brain serve` **chưa** ch�
 ```powershell
 brain init --connect claude-code --config <init.json> --checkout <repo> --name <tên-repo>
 brain init --connect codex       --config <init.json> --checkout <repo> --name <tên-repo>
+brain init --connect opencode    --config <init.json> --checkout <repo> --name <tên-repo>
+brain init --connect antigravity --config <init.json> --checkout <repo> --name <tên-repo>
 ```
 
 - `--name` là tên ngắn của repo. Một tên chỉ trỏ tới một repo.
 - `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Giá trị được chốt ở lần nối đầu; viết cùng một địa chỉ cho mọi bản clone.
-- Hai lệnh cho cùng một repo phải có cùng `--name`, và `--remote` phải chỉ tới cùng một địa chỉ. Brain so địa chỉ sau khi chuẩn hóa: chữ hoa ở tên máy chủ, cổng mặc định và đuôi `.git` không tính, còn dạng `https` và dạng `ssh` là hai địa chỉ khác nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
+- Chỉ chạy dòng của công cụ bạn dùng. Các lệnh cho cùng một repo phải có cùng `--name`, và `--remote` phải chỉ tới cùng một địa chỉ. Brain so địa chỉ sau khi chuẩn hóa: chữ hoa ở tên máy chủ, cổng mặc định và đuôi `.git` không tính, còn dạng `https` và dạng `ssh` là hai địa chỉ khác nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
 - Chạy lại lệnh không đổi gì. Bị ngắt giữa chừng thì chạy lại.
 
 Mỗi lệnh in ra hai đường dẫn: `harness_profile` (của công cụ đó) và `operator_profile` (của chủ, dùng cho mọi lệnh ký).
@@ -91,7 +93,7 @@ Mở một cửa sổ riêng và để nó mở. Đóng cửa sổ là brain d�
 brain serve --config C:\Users\<tên>\super-brain2\daemon.json
 ```
 
-Ở cửa sổ khác, làm lần lượt cho `claude-code` rồi `codex`:
+Ở cửa sổ khác, làm lần lượt cho từng công cụ đã nối (`claude-code`, `codex`, `opencode`, `antigravity`):
 
 ```powershell
 brain bootstrap --harness claude-code --checkout <repo> --profile <operator_profile> --harness-profile <harness_profile>
@@ -112,6 +114,10 @@ Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng đ�
 
 - Claude Code: `.mcp.json`, `CLAUDE.md`, `.claude/settings.local.json`.
 - Codex: `.codex/config.toml`, `.codex/hooks.json`, `.codex/rules/super-brain-layer2.rules`, `AGENTS.md`.
+- OpenCode: `.opencode/opencode.json`, `.opencode/super-brain.md`. Cần OpenCode 2; file `opencode.json` ở gốc repo không bị đụng tới. Nếu `.opencode/opencode.json` đã có `permissions` hoặc `instructions` của bạn thì lệnh báo `revision_conflict`: chuyển chúng sang `opencode.json` ở gốc.
+- Antigravity: `.agents/mcp_config.json`, `.agents/hooks.json`, `.agents/rules/super-brain.md`.
+
+OpenCode và Antigravity cũng đọc `AGENTS.md`, nên khi repo đã nối Codex thì chúng thấy phần chỉ dẫn hai lần. Việc này chỉ tốn thêm token.
 
 Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
 
@@ -123,6 +129,9 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 - **Codex không chạy hook nào chưa được duyệt**, kể cả khi repo đã được tin. Mở Codex trong repo, gõ `/hooks`, xem hai hook `PreToolUse` và `PostToolUse` của `super-brain` rồi chọn tin. Chưa làm bước này thì brain vẫn trả lời Codex, nhưng không thu được việc Codex làm. `codex exec` không có chỗ để duyệt. Lệnh của hook đổi (ví dụ cài lại ở thư mục khác) thì phải duyệt lại.
 - Codex hỏi trước khi gọi tool của brain. `codex exec` không hỏi được nên hủy lời gọi (`interactive approval is unavailable in exec mode`), trừ khi chủ đã cho phép sẵn các tool đó trong cấu hình Codex.
 - Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
+- **OpenCode và `agy` từ chối, không hỏi,** các lệnh chỉ chủ được chạy (`brain apply`, `brain review approve`…). Bạn tự chạy chúng ở cửa sổ của mình. Đây chỉ là lớp nhắc: một cách viết lạ vẫn lọt, và khi đó brain vẫn đòi chữ ký của bạn.
+- Antigravity hỏi trước khi gọi tool của brain. `agy -p` không hỏi được nên từ chối lời gọi, trừ khi bạn đã cho phép sẵn các tool đó.
+- OpenCode và Antigravity chưa có phần thu sự kiện: brain chỉ biết những gì agent tự ghi.
 - Việc hook thu được nằm trong `capture-outbox` cạnh các file profile, rồi vào kho khi công cụ đó đang mở và `brain serve` đang chạy. Đóng brain không làm mất gì: phiên sau chuyển tiếp.
 
 ### Cập nhật bản cài

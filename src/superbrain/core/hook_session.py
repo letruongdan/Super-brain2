@@ -1,7 +1,7 @@
 """One session id for what the hooks of a host session record and what its agent submits (spec 7.4).
 
 An agent is not told its own session id, so the id it declares cannot be compared with the one the hooks see. The hook
-(Claude Code) or the MCP shim (Codex) therefore puts ``hook-session.<digest>`` into ``submit_episode``, where the digest
+(Claude Code) or the MCP shim (every other tool) puts ``hook-session.<digest>`` into ``submit_episode``: the digest
 is the one the hooks already store as ``session_ref``. The host's own id never leaves the process that read it.
 """
 
@@ -55,6 +55,24 @@ def codex_session_id(meta: object) -> str | None:
     return None
 
 
+# Where these tools put the id of their session in the ``_meta`` of an MCP call (seen in OpenCode 2.6.7 and agy 1.6.7).
+_META_SESSION_KEYS = {
+    "opencode": "ai.opencode/sessionID",
+    "antigravity": "antigravity.google/conversation_id",
+}
+
+
+def meta_session(meta: object) -> tuple[str, str] | None:
+    """``(harness, id)`` of the host session an MCP call comes from; ``None`` when the host does not say."""
+    if isinstance(meta, Mapping):
+        for harness, key in _META_SESSION_KEYS.items():
+            found = meta.get(key)
+            if isinstance(found, str) and found:
+                return harness, found
+    raw = codex_session_id(meta)
+    return None if raw is None else ("codex", raw)
+
+
 __all__ = [
     "HOOK_HARNESSES",
     "codex_session_id",
@@ -63,4 +81,5 @@ __all__ = [
     "hook_producer_stream",
     "hook_session_ref",
     "hook_stream_name",
+    "meta_session",
 ]

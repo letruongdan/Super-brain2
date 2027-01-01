@@ -12,19 +12,22 @@ from pathlib import Path
 from typing import Any
 
 from superbrain.core.errors import ErrorCode, safe_wire_message
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 
 __all__ = ["main"]
 
 # One line for each form of a command that ``_parse_cli_args`` and the parser behind it accept.
 _USAGE = """\
 init --config <file> [--reset-signers]
-init --connect claude-code|codex --config <file> --checkout <dir> --name <name> [--remote <url>]
+init --connect claude-code|codex|opencode|antigravity --config <file> --checkout <dir> \
+--name <name> [--remote <url>]
 serve --config <file>
 migrate --offline --config <file>
 restore --offline --kind store|policy --backup <path> --config <file> (--preview | --approval-file <file>)
 status --profile <file>
 mcp --profile <file>
-bootstrap --harness claude-code|codex --checkout <dir> --profile <file> --harness-profile <file> [--json]
+bootstrap --harness claude-code|codex|opencode|antigravity --checkout <dir> \
+--profile <file> --harness-profile <file> [--json]
 bootstrap --outdated --profile <file> [--json]
 doctor (--config <file> | --profile <file>) [--checkout <dir>] [--outbox <dir>] [--offline | --fix] [--rescan] \
 [--wait-ms <0-10000>] [--json]
@@ -117,7 +120,7 @@ def _parse_bootstrap_args(args: list[str]) -> tuple[str, list[str]] | None:
             as_json = True
             i += 1
         elif tok == "--harness":
-            if harness is not None or i + 1 >= len(args) or args[i + 1] not in ("claude-code", "codex"):
+            if harness is not None or i + 1 >= len(args) or args[i + 1] not in CONNECTABLE_HARNESSES:
                 return None
             harness = args[i + 1]
             i += 2

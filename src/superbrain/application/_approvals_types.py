@@ -25,6 +25,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core._kernel_base import ResourceDigest
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import Principal, SkillRef
 from superbrain.core.proposals import ApplyJournal, ChangeProposal
@@ -477,7 +478,7 @@ def prepare_bootstrap_call(
     reason = body.get("reason")
     if (
         not isinstance(harness, str)
-        or harness not in ("claude-code", "codex")
+        or harness not in CONNECTABLE_HARNESSES
         or not isinstance(checkout_raw, str)
         or not checkout_raw
         or "\x00" in checkout_raw

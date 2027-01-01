@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import pytest
 
@@ -22,6 +22,7 @@ from superbrain.adapters.harness_config._common import digest_json_value
 from superbrain.application.bootstrap_status import BootstrapInstallation, assess_bootstraps
 from superbrain.cli.main import main as brain
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.harnesses import CONNECTABLE_HARNESSES, HarnessId
 from superbrain.core.proposals import ChangeProposal, ProposalStatus
 from tests.adapters.test_native_hook_config_schema import _legacy_object
 from tests.integration.test_i3_4_restore_regressions import _daemon
@@ -29,10 +30,16 @@ from tests.integration.test_i3_rereview_bootstrap_and_handoff import MACHINE, OW
 from tests.support.inc2_transport import register_workspace_direct
 from tests.support.kernel_auth import seed_principal_and_credential
 
-Harness = Literal["claude-code", "codex"]
-HARNESSES: tuple[Harness, ...] = ("claude-code", "codex")
-GUIDANCE = {"claude-code": "CLAUDE.md", "codex": "AGENTS.md"}
-MCP = {"claude-code": ".mcp.json", "codex": ".codex/config.toml"}
+Harness = HarnessId
+HARNESSES = CONNECTABLE_HARNESSES
+GUIDANCE = {
+    "claude-code": "CLAUDE.md", "codex": "AGENTS.md",
+    "opencode": ".opencode/super-brain.md", "antigravity": ".agents/rules/super-brain.md",
+}
+MCP = {
+    "claude-code": ".mcp.json", "codex": ".codex/config.toml",
+    "opencode": ".opencode/opencode.json", "antigravity": ".agents/mcp_config.json",
+}
 
 
 @dataclass
@@ -64,17 +71,18 @@ def _desk(ctx: _Ctx, checkout: Path) -> Desk:
     ctx.mk(checkout, checkout / ".codex", checkout / ".codex" / "rules", checkout / ".claude")
     name = checkout.name.replace(" ", "-")
     _, workspace, _, profile = ctx.setup("claude-code", checkout, name, name)
-    codex = seed_principal_and_credential(ctx.rt.policy, owner_id=OWNER, harness_id="codex", machine_id=MACHINE)
-    register_workspace_direct(
-        ctx.rt, ctx.clock, codex.principal, alias=name, checkout_dir=checkout,
-        remote=f"https://github.example/dan/{name}.git",
-    )
-    key = ctx.cfg_dir / f"{name}-codex.cred"
-    key.write_text(f"{codex.token}\n", encoding="ascii")
-    ctx.os_.permissions.secure_file(key)
-    return Desk(ctx, checkout, {
-        "claude-code": profile, "codex": ctx.profile(f"{name}-codex.profile.json", key, _ws_dict(workspace)),
-    })
+    profiles = {"claude-code": profile}
+    for harness in HARNESSES[1:]:
+        seeded = seed_principal_and_credential(ctx.rt.policy, owner_id=OWNER, harness_id=harness, machine_id=MACHINE)
+        register_workspace_direct(
+            ctx.rt, ctx.clock, seeded.principal, alias=name, checkout_dir=checkout,
+            remote=f"https://github.example/dan/{name}.git",
+        )
+        key = ctx.cfg_dir / f"{name}-{harness}.cred"
+        key.write_text(f"{seeded.token}\n", encoding="ascii")
+        ctx.os_.permissions.secure_file(key)
+        profiles[harness] = ctx.profile(f"{name}-{harness}.profile.json", key, _ws_dict(workspace))
+    return Desk(ctx, checkout, profiles)
 
 
 @pytest.fixture
@@ -221,7 +229,13 @@ def _toml_args(args: object) -> bytes:
     return f"[mcp_servers.super-brain]\ncommand = 'x'\nargs = {json.dumps(args)}\n".encode()
 
 
-@pytest.mark.parametrize(("harness", "write"), [("claude-code", _json_args), ("codex", _toml_args)])
+def _opencode_args(args: object) -> bytes:
+    return json.dumps({"mcp": {"servers": {"super-brain": {"type": "local", "command": args}}}}).encode()
+
+
+@pytest.mark.parametrize(("harness", "write"), [
+    ("claude-code", _json_args), ("codex", _toml_args), ("opencode", _opencode_args), ("antigravity", _json_args),
+])
 def test_the_profile_is_read_from_what_was_signed_or_the_answer_is_unknown(
     desk: Desk, harness: Harness, write: Callable[[object], bytes]
 ) -> None:
@@ -244,7 +258,7 @@ def test_the_profile_is_read_from_what_was_signed_or_the_answer_is_unknown(
     old_form = found(write(["mcp", "--profile", profile]))
     assert (old_form.state, old_form.profile_path) == ("current", profile)  # " " in its name, and the older command
     for bad in (["mcp"], ["--profile"], ["--profile", profile, "--profile", profile], ["--profile", "p.json"],
-                ["--profile", 3 if harness == "claude-code" else ""], "--profile"):
+                ["--profile", "" if harness == "codex" else 3], "--profile"):
         assert found(write(bad)).state == "unknown", bad
     for payload in (None, b"\xff", b"{", b"[]", b""):
         assert found(payload).state == "unknown", payload

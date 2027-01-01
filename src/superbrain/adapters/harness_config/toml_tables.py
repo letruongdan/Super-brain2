@@ -13,6 +13,7 @@ from tomlkit.items import Comment, Table, Whitespace
 from superbrain.adapters.harness_config._common import (
     check_clean_text,
     digest_json_value,
+    holds_key,
     invalid_config,
     revision_conflict,
 )
@@ -205,8 +206,10 @@ def remove_toml_table(
     *,
     table_path: tuple[str, ...],
     expected_slice_digest: str | None,
+    earlier: object = None,
 ) -> MergeOutput:
-    """Remove Brain's TOML table while keeping user comments, formatting and sibling tables untouched."""
+    """Remove Brain's TOML table while keeping user comments, formatting and sibling tables untouched, and the
+    tables that the ``earlier`` settings had."""
     _validate_path(table_path)
     doc = _parse_toml(existing_text)
     trail: list[tuple[Any, str]] = []
@@ -241,9 +244,10 @@ def remove_toml_table(
     top_item_before = raw_body[doc_idx][1] if isinstance(raw_body, list) and doc_idx is not None else None
     del cursor[leaf]
     removed_top = cursor is doc
-    for parent_tbl, parent_key in reversed(trail):
+    for depth in range(len(trail), 0, -1):
+        parent_tbl, parent_key = trail[depth - 1]
         child_tbl = parent_tbl[parent_key]
-        if isinstance(child_tbl, (Table, Mapping)) and len(child_tbl) == 0:
+        if len(child_tbl) == 0 and not holds_key(earlier, table_path[:depth]):
             del parent_tbl[parent_key]
             if parent_tbl is doc:
                 removed_top = True
@@ -272,11 +276,14 @@ def restore_toml_table(
     Removing takes the approvals along: Codex cannot read a config with a server that has ``tools`` and no command.
     """
     _validate_path(table_path)
-    earlier: Any = _parse_toml(earlier_text)
+    before = _parse_toml(earlier_text)
+    earlier: Any = before
     for part in table_path:
         earlier = earlier.get(part) if isinstance(earlier, Mapping) else None
     if not isinstance(earlier, Mapping):
-        return remove_toml_table(existing_text, table_path=table_path, expected_slice_digest=expected_slice_digest)
+        return remove_toml_table(
+            existing_text, table_path=table_path, expected_slice_digest=expected_slice_digest, earlier=before
+        )
     return merge_toml_table(
         existing_text, table_path=table_path, values=_split_approvals(earlier)[0],
         expected_slice_digest=expected_slice_digest,
