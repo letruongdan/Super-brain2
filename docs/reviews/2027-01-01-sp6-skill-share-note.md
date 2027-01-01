@@ -74,3 +74,16 @@ Vùng `skill sharing` / lens 4: round 2 (area total: 2).
 ## Review độc lập, vòng 3
 
 Chấp nhận, không có điểm mới. Ghi lại để nhớ: nếu sau này có gì gọi lượt quét `dormant`, xem lại skill `dormant` được ghim, vì nó vẫn được đưa ra.
+
+## Điểm của Graphify trên PR 54
+
+| Điểm | Kết luận |
+|---|---|
+| Xem trước khi gỡ skill của agent báo `unreadable` và ghi một sự cố giả | Đúng, đã sửa. **Invariant:** màn hình ký nói đúng những gì `list` nói về cùng một skill. Danh sách và bước gỡ nay dùng chung `_entries`; một test so hai nơi cho skill nhập, skill đang dùng, bản bị thay và bản chờ duyệt |
+| `promotion` bị ẩn khi ký | Không đúng. Thông điệp được ký, với mã của skill và mã băm từng file, được in đầy đủ ở phần `signing`; skill bị thay cũng có dòng riêng. Phần ẩn là dạng thô của cùng các giá trị đó |
+
+**Sibling sweep.** Bước nhập dùng `view()` của chính nó, không đọc kho. `share` tự kiểm trạng thái. `publish` có phần xem riêng. Trước bản sửa, skill nhập đã bị thay cũng hiện `active` ở bước gỡ; nay là `not_offered`.
+
+**Lens.** 4, 10, 11: fixed here. 1, 2, 3, 5, 6, 7, 8, 9: không đổi, phần sửa chỉ đổi chữ hiện ra, không đổi cái được ký hay được ghi.
+
+Vùng `skill sharing` / lens 4: round 3 (area total: 3).

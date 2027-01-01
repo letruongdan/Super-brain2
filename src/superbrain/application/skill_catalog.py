@@ -90,27 +90,31 @@ class SkillCatalog:
         self._privacy = PrivacyFilter()
 
     def list_skills(self, owner_id: str) -> dict[str, JsonValue]:
-        rows, imported = self.sharing.written_by_agents(owner_id), self._skills.list_imported(owner_id)
-        use, names = self.sharing.use(owner_id, (*rows, *imported)), self.sharing.repository_names()
-        written: list[dict[str, JsonValue]] = []
-        for row in rows:
-            state = self._state(row)
-            if state == "active":
-                state = use[row.ref] if row.status is SkillStatus.ACTIVE else row.status.value
-            written.append({
-                "name": row.title, "skill_id": row.ref.skill_id, "summary": row.l0_summary, "state": state,
-                "repository": names.get(row.repo_key, row.repo_key) if row.scope is SkillScope.PROJECT
-                else "every repository",
-            })
+        written = self._entries(owner_id, self.sharing.written_by_agents(owner_id))
         written.sort(key=lambda item: _LISTED_FIRST.get(str(item["state"]), 1))
-        skills = [self._listed(row) for row in imported]
-        for row, item in zip(imported, skills, strict=True):
-            if item["state"] == "active":
-                item["state"] = use[row.ref]
         return {
-            "skills": list(skills),
+            "skills": list(self._entries(owner_id, self._skills.list_imported(owner_id))),
             "written_by_agents": list(written[:MAX_LISTED]), "not_shown": max(0, len(written) - MAX_LISTED),
         }
+
+    def _entries(self, owner_id: str, rows: Sequence[SkillRevisionView]) -> list[dict[str, JsonValue]]:
+        """What the owner is told about each skill, in the list and before one is removed."""
+        use, names = self.sharing.use(owner_id, rows), self.sharing.repository_names()
+        entries: list[dict[str, JsonValue]] = []
+        for row in rows:
+            if row.source is SkillSource.CATALOG_IMPORTED:
+                entry = self._listed(row)
+            else:
+                entry = {
+                    "name": row.title, "skill_id": row.ref.skill_id, "digest": row.ref.digest,
+                    "summary": row.l0_summary, "state": self._state(row),
+                    "repository": names.get(row.repo_key, row.repo_key) if row.scope is SkillScope.PROJECT
+                    else "every repository",
+                }
+            if entry["state"] == "active":
+                entry["state"] = use[row.ref] if row.status is SkillStatus.ACTIVE else row.status.value
+            entries.append(entry)
+        return entries
 
     # --- importing ---------------------------------------------------------------------------------------------------
 
@@ -207,7 +211,7 @@ class SkillCatalog:
 
     def challenge_remove(self, owner_id: str, skill_id: str) -> dict[str, JsonValue]:
         row = self._find(owner_id, skill_id)
-        return self._challenge(owner_id, _remove_request(row), {"remove": self._listed(row)})
+        return self._challenge(owner_id, _remove_request(row), {"remove": self._entries(owner_id, (row,))[0]})
 
     def commit_remove(
         self, owner_id: str, skill_id: str, message: ApprovalMessage, *, signer_id: str | None,

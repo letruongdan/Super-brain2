@@ -220,6 +220,24 @@ def test_the_version_in_use_is_listed_and_removed_while_a_newer_one_waits(truste
         assert _offered(desk) == _found(desk) == set()
 
 
+def test_the_owner_signs_a_removal_with_the_same_facts_as_in_the_list(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _desk(trusted_tmp) as desk:
+        desk.add(skill())
+        imported = desk.skill_id()
+        sections: dict[str, JsonValue] = {key: DRAFT[key] for key in DRAFT if key != "title"}
+        _share(desk, _patch(desk, imported, "fork", **sections, harness_notes="None.", resources=[]))
+        first = desk.draft(desk.task("one"), promote=False)
+        _patch(desk, first, "two", resources=[SCRIPT])
+        monkeypatch.setattr(skill_catalog, "log_failure", lambda *args: pytest.fail("a failure that is none"))
+        reply = desk.ask(LIST, {})
+        rows = {row["skill_id"]: row for row in (*reply["skills"], *reply["written_by_agents"])}
+        assert sorted(row["state"] for row in rows.values()) == ["active", "active", "not_offered", "pending_approval"]
+        for skill_id, row in rows.items():
+            assert desk.ask(REMOVE, {"skill_id": skill_id})["proposal"]["remove"] == row
+
+
 def test_a_pinned_older_version_is_listed_and_removed(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         first = desk.draft(desk.task("one"), promote=False)
