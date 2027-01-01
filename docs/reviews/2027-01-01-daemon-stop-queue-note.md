@@ -75,3 +75,18 @@ connection is closed at the deadline (F209).
 loses nothing, and those in the product only log or forward an answer. Other order checks: the test of C10 already waits for the queue itself.
 
 `daemon shutdown queue` / lens 5 and 10: round 2 (area total: 2).
+
+## Independent review, round 3
+
+Rejected with four findings. None of them shows an accepted request without an answer.
+
+| Finding | Invariant | Answer |
+|---|---|---|
+| R3-1 medium, lens 5: a callback added after the answer can run before an older one that still waits | Callbacks of one future run in the order they were added | Not changed: it needs a busy notifier that cannot start a thread, it is older than this change, and no code in the product depends on that order. Recorded as F210 |
+| R3-2 medium, lens 10: the test of the ended thread passes when the callback is dropped | A test of a hand-over sees the thing arrive | Fixed: the callback must run, once, and only end after the owner has ended |
+| R3-3 medium, lens 10: the order test passes when the first closing does nothing | A test of a state looks at the state | Fixed: it reads that the queue is closed while `_stopping` is not set |
+| R3-4 low, lens 11: the note on F207 (6) still claims more than the test reads | A text says what was shown | Fixed: names written in the comparison, or in a group of constants the test reads |
+
+**Sibling sweep.** The other new test (queued request, ended thread) waits for the answer itself and for the reported state.
+
+`daemon shutdown queue` / lens 5 and 10: round 3 (area total: 3).

@@ -2976,11 +2976,11 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
         session = cast(Any, loop)._session
         coordinator = session._bridge._coordinator
         real_begin_stop, real_close_queue = session.begin_stop, coordinator.close_admissions
-        owner_could_end_first: list[bool] = []
+        closed_and_stopping: list[tuple[bool, bool]] = []
 
         def _close_queue() -> None:
             real_close_queue()
-            owner_could_end_first.append(cast(Any, loop)._stopping)
+            closed_and_stopping.append((coordinator._closed, cast(Any, loop)._stopping))
 
         coordinator.close_admissions = _close_queue
 
@@ -2998,7 +2998,7 @@ def test_request_that_reaches_the_queue_late_in_a_stop_is_answered_once(
         assert late_paused.wait(timeout=BOUND_WAIT_S)
         stopper.start()
         assert stop_declared.wait(timeout=BOUND_WAIT_S)
-        assert owner_could_end_first == [False], "the owner may end at ``_stopping``, so the queue closes before it"
+        assert closed_and_stopping == [(True, False)], "the owner may end at ``_stopping``, so the queue closes first"
 
         if overrun:
             stop_go.set()
@@ -3043,14 +3043,23 @@ def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
 
     go, callback_go = threading.Event(), threading.Event()
 
+    callback_entered, callback_left = threading.Event(), threading.Event()
+    callback_calls: list[object] = []
+
     def _end_thread() -> None:
-        go.wait(timeout=BOUND_WAIT_S)
+        assert go.wait(timeout=BOUND_WAIT_S)
         raise SystemExit
+
+    def _slow_callback(done: object) -> None:
+        callback_calls.append(done)
+        callback_entered.set()
+        callback_go.wait(timeout=2 * BOUND_WAIT_S)
+        callback_left.set()
 
     try:
         loop.start(cfg)
         fut = loop.run_owner_action(_end_thread)
-        fut.add_done_callback(lambda _done: callback_go.wait(timeout=2 * BOUND_WAIT_S))
+        fut.add_done_callback(_slow_callback)
         go.set()
         with pytest.raises(BrainError) as caught:
             fut.result(timeout=BOUND_WAIT_S)
@@ -3058,6 +3067,11 @@ def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
         report = loop.wait_closed(timeout=BOUND_WAIT_S)
         assert report is not None, "the callback of the caller must not hold up the end of the owner"
         assert report.state is ShutdownState.CLOSE_FAILED
+        assert callback_entered.wait(timeout=BOUND_WAIT_S), "the callback is handed over, not dropped"
+        assert not callback_left.is_set()
+        callback_go.set()
+        assert callback_left.wait(timeout=BOUND_WAIT_S)
+        assert callback_calls == [fut]
     finally:
         go.set()
         callback_go.set()

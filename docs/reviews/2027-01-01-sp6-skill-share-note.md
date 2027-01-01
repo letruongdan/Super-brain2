@@ -124,7 +124,7 @@ Vùng `skill sharing` / lens 4: round 4 (area total: 6).
 
 Đúng, đã sửa, chỉ đổi test. Trước khi sửa, thêm lệnh `mcp2` vào bộ đọc tham số mà không thêm vào `--help` thì test vẫn qua.
 
-**Invariant.** Mọi lệnh và tuỳ chọn mà mã của bộ đọc tham số so sánh đều được đối chiếu với `--help`, khi tên chỉ gồm chữ, chữ số, `_` và gạch ngang. Tên có ký tự khác, như `mcp.2`, test chưa thấy.
+**Invariant.** Mọi lệnh và tuỳ chọn mà mã của bộ đọc tham số so sánh bằng chuỗi viết thẳng, hoặc bằng nhóm hằng mà test đọc được, đều được đối chiếu với `--help`, khi tên chỉ gồm chữ, chữ số, `_` và gạch ngang. Tên có ký tự khác, như `mcp.2`, hoặc đặt trong một biến chuỗi riêng, test chưa thấy.
 
 **Sửa.** `_WORD` nhận mọi chữ, chữ số và `_`, kể cả ở đầu tên, và tuỳ chọn một gạch. Chỉ hằng chuỗi được tính là từ, nếu không số `2` trong `len(args) == 2` cũng thành tên lệnh. Test mới thêm lệnh `mcp2`, `2fa` và tuỳ chọn `--http2` vào bộ đọc: thiếu trong `--help` thì cả ba bị báo, có đủ thì không báo gì. Với mẫu cũ, test này đỏ.
 
