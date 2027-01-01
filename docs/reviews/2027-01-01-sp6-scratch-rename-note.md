@@ -51,3 +51,29 @@ program does this on the CI machines is not known.
 5. Recorded in F204: the doctor worker does not retry `filesystem_busy`. It failed before too, as `io_error`.
 6. Fixed: F203 now names the 0 of 6 and where the evidence is.
 7. Fixed: F202 names its commit; the sweep lists the two other users of `rename_dir`.
+
+## F207(7) Scratch rename regression test
+
+Private directory creation / lens 10: round 1 (area total: 2).
+
+**Invariant.** The regression must detect loss of retry handling for each supported Windows busy error,
+both when the hold clears and when it persists.
+
+**Sibling sweep.** Runtime scratch creation and SSH verification use the same private directory tree helper.
+The race and ACL tests cover concurrent creation. Prune and swap also use the publisher but do not create
+scratch directories. The adapter tests distinguish existing targets, disk full and unrelated I/O errors.
+The gap was the single error injected at the move boundary in the F202 test.
+
+| Lens | Result |
+|---|---|
+| 1 Crash | not applicable, no new durable steps |
+| 2 Restore | not applicable, no store changes |
+| 3 Versions | not applicable, no format changes |
+| 4 Paths | fixed here, both 32 and 5 cross both hold durations |
+| 5 Concurrency | holds, deterministic failures and no real sleep |
+| 6 Authority | holds, success still requires a private directory |
+| 7 Limits | holds, a persistent hold must retry and end busy without publishing |
+| 8 Disclosure | not applicable, no outbound data |
+| 9 External programs | holds, only the move failure is simulated. F204 still covers a hold during cleanup |
+| 10 Evidence | fixed here, dropping 5 from retries passed the old test. Dropping either code now fails its two cases |
+| 11 Documents | fixed here, F207 tracks this item separately and CI timing reflects all 83 cases |

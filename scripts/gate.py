@@ -588,7 +588,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/architecture/test_remediation_c08_r13_unavailable_drive.py": 3100,
     "tests/cli_api/test_t9_tcp_latency.py": 3100,
     "tests/storage/test_remediation_c02_r7_live_marker.py": 3100,
-    "tests/integration/test_i4_r7_remediation.py": 3000,
+    "tests/integration/test_i4_r7_remediation.py": 3105,  # 1.35 x 2 300 ms on Windows
     "tests/storage/test_remediation_c05_r2_resync.py": 2800,
     "tests/architecture/test_remediation_i2_os01.py": 2600,
     "tests/integration/test_t9_r21_shutdown_wait.py": 2600,
