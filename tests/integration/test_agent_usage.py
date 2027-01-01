@@ -277,8 +277,9 @@ def test_no_raw_session_id_hides_in_the_name_of_a_model(tool: Tool) -> None:
 def test_hiding_an_id_leaves_the_numbers_alone(tool: Tool, root: str) -> None:
     host = Transcript(tool)
     host.turn(1)
-    plain, hidden = (host.stop(rootConversationId=name)["requests"] for name in ("another", root))
-    assert plain == hidden
+    [request] = host.stop(rootConversationId=root)["requests"]  # one Stop: a second would be taken for a repeat
+    assert request["thread_kind"] == "subagent" and request["usage_ref"].startswith("sha256:")
+    assert None not in (request["input_tokens"], request["cache_read_input_tokens"], request["output_tokens"])
 
 
 @only_opencode

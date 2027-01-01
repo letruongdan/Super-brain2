@@ -121,11 +121,14 @@ show F1 to F4 with the installed tools, only with inputs made by hand.
 | F4 The cleaning of round 2 could rename `input_tokens` or `usage_ref` | Hiding an id does not change a number or its name | That cleaning is gone. Tested with ids that are field names |
 | F5 Two tests could pass without their fix | A test fails when what it protects is taken out | The id is one that the filter does not hide by itself, with a control; the step without a start is still being asked about when OpenCode rests. Taking the fix out fails the test |
 | F2 Steps that never end stay, one for each session | What is kept for unfinished work is bounded | **Not changed (F217).** One small entry for each session that broke off, and only where `experimental.idle` does not run; it runs in the OpenCode in use. Gone when OpenCode closes |
-| F3 A mark in the text can make two things look the same | Hiding does not make two things equal | **Not changed (F217).** It takes a command that has the words `[session above]` typed in it, or the same error in two sessions that differs only in an id; the report then counts that error as one, which is also how a person would read it |
+| F3 A mark in the text can make two things look the same | Hiding does not make two things equal | **Not changed (F217).** It takes a command that has the words `[session]` or `[session above]` typed in it, or the same error in two sessions that differs only in an id; the report then counts that error as one, which is also how a person would read it |
 
 **Lenses on the fixes.** 4 and 8: fixed here (F1). 7: fixed here (F4). 10: fixed here (F5). 5: F2 stays open. 11: the
 note no longer says that comparisons stay inside one session. 1, 2, 3, 6, 9: not touched by these fixes; no stored state,
 field or authority changed.
+
+Codex on ca8e8810: no blocking finding. One P3, fixed: the test of F4 compared two `Stop` events that count as one. Full
+suite on Windows at 95b6e09e: 8,234 passed, 0 failed; the affected tests again at ca8e8810: 321 passed.
 
 **Known limits.** On Windows `%NAME%` in a path of the install is expanded by `cmd`. `patch` of OpenCode is stored as a
 call but not counted as an edit inside the checkout. Antigravity reports 1 for every exit code that is not 0. The id of a call
