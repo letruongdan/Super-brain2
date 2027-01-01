@@ -131,7 +131,7 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 - Claude Code hỏi trước khi dùng server trong `.mcp.json`. Từ chối thì nó chạy không có brain.
 - **OpenCode và `agy` từ chối, không hỏi,** các lệnh chỉ chủ được chạy (`brain apply`, `brain review approve`…). Bạn tự chạy chúng ở cửa sổ của mình. Đây chỉ là lớp nhắc: một cách viết lạ vẫn lọt, và khi đó brain vẫn đòi chữ ký của bạn.
 - Antigravity hỏi trước khi gọi tool của brain. `agy -p` không hỏi được nên từ chối lời gọi, trừ khi bạn đã cho phép sẵn các tool đó.
-- OpenCode và Antigravity chưa có phần thu sự kiện: brain chỉ biết những gì agent tự ghi.
+- OpenCode và Antigravity tự ghi lời gọi công cụ và số token sau khi nối, không cần duyệt hook riêng. Checkout đã nối bằng bản trước 2027-01-01 (PR 58) thì phải đề xuất và ký lại cấu hình mới có phần này.
 - Việc hook thu được nằm trong `capture-outbox` cạnh các file profile, rồi vào kho khi công cụ đó đang mở và `brain serve` đang chạy. Đóng brain không làm mất gì: phiên sau chuyển tiếp.
 
 ### Cập nhật bản cài
