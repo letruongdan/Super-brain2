@@ -82,7 +82,7 @@ Rejected with four findings. None of them shows an accepted request without an a
 
 | Finding | Invariant | Answer |
 |---|---|---|
-| R3-1 medium, lens 5: a callback added after the answer can run before an older one that still waits | Callbacks of one future run in the order they were added | Not changed: it needs a busy notifier that cannot start a thread, it is older than this change, and no code in the product depends on that order. Recorded as F210 |
+| R3-1 medium, lens 5: a callback added after the answer can run before an older one that still waits | Callbacks of one future run in the order they were added | Not changed: it is older than this change, and no code in the product depends on that order. Recorded as F210 |
 | R3-2 medium, lens 10: the test of the ended thread passes when the callback is dropped | A test of a hand-over sees the thing arrive | Fixed: the callback must run, once, and only end after the owner has ended |
 | R3-3 medium, lens 10: the order test passes when the first closing does nothing | A test of a state looks at the state | Fixed: it reads that the queue is closed while `_stopping` is not set |
 | R3-4 low, lens 11: the note on F207 (6) still claims more than the test reads | A text says what was shown | Fixed: names written in the comparison, or in a group of constants the test reads |
@@ -90,3 +90,16 @@ Rejected with four findings. None of them shows an accepted request without an a
 **Sibling sweep.** The other new test (queued request, ended thread) waits for the answer itself and for the reported state.
 
 `daemon shutdown queue` / lens 5 and 10: round 3 (area total: 3).
+
+## Independent review, round 4
+
+Rejected with three findings about a test and a text; it found no new defect in the product and agreed that F210 can wait.
+
+| Finding | Invariant | Answer |
+|---|---|---|
+| R4-1 low, lens 11: F210 does not need a busy notifier | One way to show a limit is not its condition | Fixed in F210 and above |
+| R4-2 medium, lens 10: the callback in the test gives up after 16 s, so a very slow machine fails it | A test holds a step until it lets it go | Fixed: no time limit; `finally` always releases it |
+| R4-3 low, lens 10: several waits of 8 s in a row can outlast the first one | The same | Not changed: read, not run, and every test of this file uses this bound. It can fail a run on a very slow machine, not pass a wrong product |
+
+`daemon shutdown queue` / lens 10 and 11: round 4 (area total: 4). The review stops here: the last two edits were not
+reviewed again, and a further round would reach the hard stop of this area.

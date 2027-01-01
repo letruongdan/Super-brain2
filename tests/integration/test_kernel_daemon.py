@@ -3053,7 +3053,7 @@ def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
     def _slow_callback(done: object) -> None:
         callback_calls.append(done)
         callback_entered.set()
-        callback_go.wait(timeout=2 * BOUND_WAIT_S)
+        callback_go.wait()  # released in ``finally``
         callback_left.set()
 
     try:
@@ -3068,7 +3068,6 @@ def test_running_operator_call_is_answered_when_it_ends_the_owner_thread(
         assert report is not None, "the callback of the caller must not hold up the end of the owner"
         assert report.state is ShutdownState.CLOSE_FAILED
         assert callback_entered.wait(timeout=BOUND_WAIT_S), "the callback is handed over, not dropped"
-        assert not callback_left.is_set()
         callback_go.set()
         assert callback_left.wait(timeout=BOUND_WAIT_S)
         assert callback_calls == [fut]
