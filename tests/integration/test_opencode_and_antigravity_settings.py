@@ -111,6 +111,8 @@ def test_the_users_own_settings_and_agents_md_survive_install_and_rollback(
         ("claude-code", ".claude/settings.local.json", {"hooks": {}}),
         ("claude-code", ".claude/settings.local.json", {"permissions": {}}),
         ("codex", ".codex/hooks.json", {"hooks": {}}),
+        *((harness, path, {"hooks": {"PreToolUse": [], "PostToolUse": [], "Other": []}})
+          for harness, path in (("claude-code", ".claude/settings.local.json"), ("codex", ".codex/hooks.json"))),
     ],
 )
 def test_rollback_after_an_edit_leaves_the_empty_settings_the_user_had(
@@ -127,6 +129,22 @@ def test_rollback_after_an_edit_leaves_the_empty_settings_the_user_had(
         path.write_text(json.dumps({**merged, "later": 1}), encoding="utf-8")
         ctx.rollback(proposal)
         assert json.loads(path.read_text(encoding="utf-8")) == {**own, "later": 1}
+
+
+def test_a_hook_the_user_added_to_an_empty_event_stays_after_the_rollback(trusted_tmp: Path) -> None:
+    mine = {"matcher": "x", "hooks": [{"type": "command", "command": "mine"}]}
+    with _open_ctx(trusted_tmp / "the store", "s") as ctx:
+        desk: Desk = _desk(ctx, trusted_tmp / "my app")
+        path = desk.checkout / ".codex" / "hooks.json"
+        ctx.mk(path.parent)
+        path.write_text('{"hooks": {"PreToolUse": [], "Other": []}}', encoding="utf-8")
+        proposal = desk.install("codex")
+        merged = json.loads(path.read_text(encoding="utf-8"))
+        merged["hooks"]["PreToolUse"].append(mine)
+        del merged["hooks"]["Other"]
+        path.write_text(json.dumps(merged), encoding="utf-8")
+        ctx.rollback(proposal)
+        assert json.loads(path.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": [mine]}}
 
 
 @pytest.mark.parametrize("own", ["[mcp_servers]\n", "# mine\n[mcp_servers]\n# servers\n", 'model = "m"\n'])

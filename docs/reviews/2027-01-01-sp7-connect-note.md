@@ -154,3 +154,27 @@ This code is older than SP7 and is shared by all tools; `main` has the defect to
 | 9 The world outside | fixed here |
 | 10 Evidence | fixed here: the new rollback cases fail without the fix, apart from the twins where nothing is to be kept |
 | 11 Documents | fixed here: this note |
+
+## Codex review of 37a4d528, round 4 (one finding, accepted)
+
+### `settings rollback` / lens 4: round 2 (area total: 2)
+
+**Invariant.** As in round 3: what the user had before the install is there after the rollback, also when it is empty.
+The sweep of round 3 listed the `hooks` object and missed the lists inside it.
+
+**Fix.** An event that the brain used and that was an empty list before is an empty list again, unless the user added
+hooks to it, which then stay. An empty event the brain did not use is never touched, so one that the user removed later
+does not come back.
+
+**Sibling sweep, by kind of container**
+
+| Container | Result |
+|---|---|
+| JSON objects on the way to a managed key | fixed in round 3 |
+| The managed key itself, empty before (`instructions`, `permissions`) | holds: a conflict, nothing is installed |
+| `hooks` object; event lists in it | fixed in round 3; fixed here for Claude Code and Codex |
+| A user's hook group without handlers | holds: it is not a managed group and is never touched |
+| TOML tables | fixed in round 3; the brain's table has no lists of the user in it |
+
+Lens table: as in round 3; lens 4 and 10 fixed here (both tools, two used events and one that is not used, a hook added by
+the user, an event removed by the user). The gate's time table has the real number of cases now.

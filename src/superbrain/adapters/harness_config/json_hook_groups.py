@@ -238,8 +238,11 @@ def restore_json_slices(
         held, value = _current_part(earlier, part)
         if part == HOOK_GROUPS_SLICE:
             _set_hook_groups(doc, cast(Mapping[str, Any], value))
-            if holds_key(earlier, ("hooks",)):
-                doc.setdefault("hooks", {})
+            if isinstance(hooks, Mapping):  # what the user had stays, also when it is empty
+                left = doc.setdefault("hooks", {})
+                for event in cast(Mapping[str, Any], current[part]):
+                    if hooks.get(event) == []:
+                        left.setdefault(event, [])
             continue
         if held:
             _set_key_path(doc, part, value)
