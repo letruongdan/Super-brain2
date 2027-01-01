@@ -104,11 +104,11 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 
 | | Mã | Mức | Việc | Điều kiện hoặc người làm | Nguồn |
 |---|---|---|---|---|---|
-| [ ] | E1 | Vừa | O9 trên macOS: cách ly tiến trình và đo thật. Hiện luôn từ chối chạy | Cuối SP6 | [bàn giao SP4-6 §7](notes/2026-12-07-sp4-6-acceptance-handover.md) |
-| [ ] | E2 | Vừa | O9 trên Linux: như E1 | Cuối SP6 | như trên |
+| [ ] | E1 | Vừa | O9 trên macOS: cách ly tiến trình và đo thật. Hiện luôn từ chối chạy | Có máy thật (SP6 đã đóng) | [bàn giao SP4-6 §7](notes/2026-12-07-sp4-6-acceptance-handover.md) |
+| [ ] | E2 | Vừa | O9 trên Linux: như E1 | Có máy thật (SP6 đã đóng) | như trên |
 | [ ] | E3 | Vừa | Codex CLI làm bộ review: đang `unsupported` vì không tắt được shell | Khi Codex CLI có chế độ không tool | như trên |
 | [ ] | E4 | Vừa | `find_host_executable` bỏ qua thư mục junction trên PATH và tìm bản `codex.exe` thật phía sau. Mã hiện chưa xử lý | SP5 | [ledger SP4](notes/2026-12-10-sp4-remediation-ledger.md) |
-| [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12); gồm lượt CI macOS xanh trên `main` chuyển từ A1 | Cuối SP6, sau ít nhất 3 lần dùng lại skill thành công | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
+| [ ] | E5 | Vừa | Nghiệm thu đầy đủ macOS và Linux, và các kênh duyệt ngoài kênh ký chính (O12); gồm lượt CI macOS xanh trên `main` chuyển từ A1 | Có máy thật. CI macOS đã xanh trên `main` tại `74eda749` | [kế hoạch song song](superpowers/plans/2026-11-10-super-brain2-parallel-development.md); đặc tả O12 |
 | [ ] | E6 | Thấp | Đo thời gian macOS với cách chia phần hiện tại | Có máy macOS chạy đủ | [hiệu chỉnh G1](reviews/2026-12-20-sp4-g1-shard-calibration-fix-note.md) |
 | [ ] | E7 | Vừa | OpenCode và Antigravity: khảo sát hook, transcript, quyền; viết adapter (O3) | SP7 | đặc tả O3; kế hoạch SP7 |
 | [ ] | E8 | Thấp | Adapter Cursor | Khi Cursor được cài | đặc tả Q4 |
@@ -328,6 +328,9 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F208 | Thấp | Daemon bắt đầu dừng khi một lệnh của chủ (operator) đang chạy thì người gọi có thể nhận `daemon_unavailable`, dù lệnh đó sau đấy vẫn được ghi (nếu lệnh xong ngay trong lượt chờ thì vẫn nhận kết quả đúng). Câu trả lời đúng hơn là `commit_outcome_unknown`. Có từ trước, thấy khi sửa C10. | Khi sửa `_await_owner_future` | [ghi chú](reviews/2027-01-01-daemon-stop-queue-note.md) |
 | [ ] | F209 | Thấp | Khi daemon dừng, hai trường hợp không có câu trả lời đúng hạn bên trong tiến trình: yêu cầu bị giữ giữa lúc đặt chỗ và lúc vào hàng đợi, và yêu cầu hết hạn cùng lúc với một yêu cầu khác có callback bị treo. Kết nối HTTP vẫn bị đóng khi hết hạn dừng, nên người gọi không chờ mãi. Chỉ đọc mã phần đóng kết nối, chưa ép qua HTTP thật. | Khi gặp trong việc thật, hoặc khi sửa bảng đặt chỗ | [ghi chú](reviews/2027-01-01-daemon-stop-queue-note.md) |
 | [ ] | F210 | Thấp | Một future có hai callback thì callback đăng ký sau khi đã có kết quả có thể chạy trước callback đăng ký trước đó, nếu callback cũ còn chờ ở hàng báo; hàng báo bận hay rảnh đều có thể gặp. Có từ trước ở mọi đường dùng `settle_and_submit_callbacks`. Trong `src` không có đường nào dựa vào thứ tự này. | Khi có mã cần thứ tự callback | [ghi chú](reviews/2027-01-01-daemon-stop-queue-note.md) |
+| [ ] | F211 | Thấp | Dừng daemon khi `brain doctor` còn đang quét thì hết hạn dừng: `brain.log` ghi `worker join timed out` và `state=overrun`. Gặp hai lần khi cập nhật bản cài (2026-12-27 và 2027-01-01), không mất dữ liệu. Nguyên nhân suy từ log, chưa ép lại. Cách tránh: chờ quét xong rồi mới dừng. | Khi sửa phần dừng hoặc `doctor` | [báo cáo đóng SP6](reviews/2027-01-01-sp6-closure.md) |
+| [ ] | F212 | Thấp | `test_sp2_4_wheel_crash_matrix[handoff-serve@artifact_send.after_pending_before_flush]` hỏng một lần trên macOS 3.14 (lượt 53122346202, `main` tại `79481b83`): lần gọi `get_artifact` đầu tiên sau khi daemon mở lại trả `ok=false`. Test không in mã lỗi nên chưa biết nguyên nhân. Bốn lượt song song trên Linux đều đạt. Nên cho test in cả câu trả lời. | Khi sửa test lần tới | [báo cáo đóng SP6](reviews/2027-01-01-sp6-closure.md) |
+| [ ] | F213 | Vừa | Phần SP6 đóng khi chưa kiểm thật (chủ dự án chọn ngày 2027-01-01): việc thất bại để lại kết quả và bài học; bài sai bị báo rồi ngưng; một lần dùng lại rõ cho skill thứ hai. Không dựng tình huống giả. | Khi gặp trong việc thật | [báo cáo đóng SP6](reviews/2027-01-01-sp6-closure.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
