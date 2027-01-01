@@ -362,6 +362,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (700 ms, 63 cases).
 # Exception: tests/application/test_privacy_command_secrets.py (added 2026-12-23) is measured the same way
 # (2 849 ms, 547 cases).
+# Exception: tests/integration/test_cli_usage_matches_parser.py (added 2027-01-01) is measured the same way
+# (1 600 ms, 4 cases).
 # Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
 # median of an earlier, larger version, to be remeasured.
 # Exception: tests/domain/test_lesson_lifecycle.py (added 2026-12-23) is measured the same way (2 039 ms with 148
@@ -556,6 +558,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_outdated_settings.py": (10000, 21, 0, 0),
     "tests/integration/test_recover.py": (13000, 20, 0, 0),
     "tests/integration/test_public_bundle.py": (20000, 48, 0, 0),
+    "tests/integration/test_cli_usage_matches_parser.py": (1600, 4, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),
