@@ -60,6 +60,7 @@ recover --profile <file> [--drop <id>]... [--quarantine <digest>]... \
 [(--published <file>)... | --nothing-published] [--ssh-key <file>]
 report --profile <file> [--since <date or time with zone>] [--json]
 report sessions|cost --profile <file> [--since <date or time with zone>] [--json]
+dashboard --profile <file> [--print-url-only]
 """
 
 
@@ -434,6 +435,8 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         return ("superbrain.composition.cost_report_entry", args)
     if args[0] == "report":
         return ("superbrain.composition.report_entry", args)
+    if args[0] == "dashboard":
+        return ("superbrain.composition.dashboard_entry", args)
     return None
 
 

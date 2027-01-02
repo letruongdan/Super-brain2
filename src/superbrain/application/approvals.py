@@ -48,7 +48,7 @@ from superbrain.application.recovery import Recovery
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.session_report import SESSION_PART_PATH, SESSIONS_PATH
 from superbrain.application.skill_catalog import SkillCatalog
-from superbrain.application.usage_report import REPORT_PATH, UsageReport
+from superbrain.application.usage_report import REPORT_PATH, STATUS_PATH, UsageReport
 from superbrain.core._kernel_approval import (
     CLI_HARNESS_ID,
     ApprovalAction,
@@ -293,13 +293,13 @@ class OperatorService:
             return _approvals_lessons._prepare_lesson(self, path, principal, token, body)
         if path in _approvals_catalog.CATALOG_PATHS:
             return _approvals_catalog._prepare_catalog(self, path, principal, token, body)
-        if path in (REPORT_PATH, SESSIONS_PATH, SESSION_PART_PATH, COST_PATH):
+        if path in (REPORT_PATH, SESSIONS_PATH, SESSION_PART_PATH, COST_PATH, STATUS_PATH):
             if self._usage_report is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
             report = self._usage_report
             ask = {
                 REPORT_PATH: report.report, SESSIONS_PATH: report.sessions, SESSION_PART_PATH: report.session_part,
-                COST_PATH: report.cost,
+                COST_PATH: report.cost, STATUS_PATH: report.status,
             }
             return PreparedOperatorCall(immediate=ask[path](principal.owner_id, body))
         if path == "/v2/operator/restore":

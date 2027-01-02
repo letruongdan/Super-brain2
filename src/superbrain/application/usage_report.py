@@ -17,6 +17,7 @@ from superbrain.ports.session_report import SessionFactsPort
 from superbrain.ports.usage_report import UsageFactsPort
 
 REPORT_PATH = "/v2/operator/report"
+STATUS_PATH = "/v2/operator/report/status"
 
 
 class UsageReport:
@@ -24,12 +25,13 @@ class UsageReport:
 
     def __init__(
         self, facts: UsageFactsPort, sessions: SessionFactsPort, clock: Clock, *,
-        durability: Callable[[], DurabilityReport],
+        durability: Callable[[], DurabilityReport], status: Callable[[str, datetime], dict[str, JsonValue]],
     ) -> None:
         self._facts = facts
         self._sessions = sessions
         self._clock = clock
         self._durability = durability
+        self._status = status
 
     def report(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         now, since = self._period(body)
@@ -45,6 +47,12 @@ class UsageReport:
     def cost(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
         now, since = self._period({key: value for key, value in body.items() if key != "before"})
         return cost_reply(self._sessions, owner_id, now, since, body)
+
+    def status(self, owner_id: str, body: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+        """What is known already. The report of the doctor is the last one that was stored: this starts no check."""
+        if body:
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        return self._status(owner_id, self._clock.now())
 
     def _period(self, body: Mapping[str, JsonValue]) -> tuple[datetime, datetime | None]:
         if set(body) - {"since"}:
@@ -77,4 +85,4 @@ def parse_since(value: JsonValue) -> datetime:
     raise BrainError(ErrorCode.INVALID_INPUT, "since is not a time with a time zone")
 
 
-__all__ = ["REPORT_PATH", "UsageReport", "parse_since"]
+__all__ = ["REPORT_PATH", "STATUS_PATH", "UsageReport", "parse_since"]

@@ -1,6 +1,6 @@
 # Trang xem trực tiếp, chỉ đọc
 
-**Trạng thái: chờ chủ dự án duyệt.** Chủ dự án chọn trang xem trực tiếp ngày 2027-01-02 22:00 (+07), thay cho trang tĩnh mà [kế hoạch gói 5](../plans/2027-01-02-web-dashboard.md) đề xuất. Tài liệu này là phần WEB-0. Chưa viết mã của trang trước khi thiết kế được duyệt.
+**Chủ dự án duyệt cách A ngày 2027-01-02 22:07 (+07).** Chủ dự án chọn trang xem trực tiếp ngày 2027-01-02 22:00 (+07), thay cho trang tĩnh mà [kế hoạch gói 5](../plans/2027-01-02-web-dashboard.md) đề xuất. Tài liệu này là phần WEB-0.
 
 ## 1. Mục tiêu
 

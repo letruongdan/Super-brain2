@@ -10,6 +10,7 @@ from superbrain.application.recovery import Recovery
 from superbrain.application.skill_catalog import SkillCatalog
 from superbrain.application.skill_sharing import SkillSharing
 from superbrain.application.usage_report import UsageReport
+from superbrain.composition._brain_status import brain_status
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import DurabilityReport, OsAdapters
@@ -66,7 +67,8 @@ def build_usage_report(*, rt: Runtime, clock: Clock, os_: OsAdapters) -> UsageRe
 
     usage = UsageFactsReader(rt.store, rt.policy)
     sessions = SessionFactsReader(rt.store, rt.policy, usage, clock, os_.monotonic.monotonic_ns)
-    return UsageReport(usage, sessions, clock, durability=durability)
+    return UsageReport(
+        usage, sessions, clock, durability=durability, status=lambda owner_id, now: brain_status(rt, owner_id, now))
 
 
 __all__ = [
