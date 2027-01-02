@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
+from superbrain.application.bootstrap_status import MCP_TARGETS
 from superbrain.application.review_apply import ReviewApplyService, TargetBasePrecondition, TargetWriteInput
 from superbrain.core._json_parse import MAX_WIRE_BODY_BYTES
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.harnesses import CONNECTABLE_HARNESSES, HarnessId
-from superbrain.core.proposals import ChangeProposal
+from superbrain.core.proposals import ChangeProposal, ProposalStatus
 from superbrain.ports.bootstrap import BootstrapPlannerPort, HarnessProfileValidatorPort
 from superbrain.ports.os import OsAdapters
 
@@ -28,6 +30,33 @@ def _validate_abs_path(path: Path, os_: OsAdapters) -> None:
     os_.paths.reject_unsafe_path(raw)
     if os.path.lexists(path):
         os_.paths.reject_links(path)
+
+
+def _first_spelling(
+    review_apply: ReviewApplyService, os_: OsAdapters, owner_id: str, harness_id: str, on_disk: Path
+) -> Path:
+    """The checkout as the last bootstrap of this harness spelled it, else as the disk does.
+
+    The path names the queue of the hooks. Another spelling of the same checkout would start a second queue that
+    counts from 1, and the store refuses its events as numbers it already has (F130). A bootstrap that was rolled back
+    counts too: its queue is still there.
+    """
+    applied = [
+        target.target_root
+        for proposal in review_apply.list_proposals_by_apply()
+        if proposal.owner_id == owner_id and proposal.kind == "bootstrap"
+        and proposal.status in (ProposalStatus.APPLIED, ProposalStatus.ROLLED_BACK)
+        for target in proposal.targets
+        if MCP_TARGETS.get(target.normalized_rel_path) == harness_id
+    ]
+    physical = os_.physical
+    here = physical.stat_physical_identity(on_disk) if physical is not None else None
+    for spelling in reversed(applied):
+        root = Path(spelling)
+        with contextlib.suppress(BrainError):  # another checkout that cannot be looked at is not this one
+            if str(root) == str(on_disk) or (physical and here and physical.stat_physical_identity(root) == here):
+                return root
+    return on_disk
 
 
 def create_bootstrap_proposal(
@@ -52,12 +81,13 @@ def create_bootstrap_proposal(
     if reason is not None and (not isinstance(reason, str) or not reason or "\x00" in reason):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
 
-    profile_validator.validate_harness_profile(
+    on_disk = profile_validator.validate_harness_profile(
         owner_id=owner_id,
         harness_id=harness_id,
         checkout_root=checkout_root,
         harness_profile_path=harness_profile_path,
     )
+    checkout_root = _first_spelling(review_apply, os_, owner_id, harness_id, on_disk)
     expected_digests = review_apply.active_slice_digests(checkout_root, owner_id=owner_id)
     plan = planner.plan_bootstrap(
         harness_id=harness_id,

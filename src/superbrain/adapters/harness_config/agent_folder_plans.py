@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from superbrain.adapters.harness_config import bootstrap_templates as templates
+from superbrain.adapters.harness_config.hook_events import HOOK_TIMEOUT_S
 from superbrain.adapters.harness_config.json_hook_groups import merge_json_slices
 from superbrain.adapters.harness_config.json_keys import merge_json_keys
 from superbrain.adapters.harness_config.opencode_plugin import opencode_plugin_text
@@ -130,7 +131,7 @@ def plan_antigravity_bootstrap(
     )
     program, *args = _capture_argv("antigravity", checkout_root, profile_path)
     guard, capture = (
-        {"type": "command", "command": line, "timeout": templates._HOOK_TIMEOUT_S}
+        {"type": "command", "command": line, "timeout": HOOK_TIMEOUT_S}
         for line in (command, shell_command(program, args))
     )
     every_tool = {"matcher": "*", "hooks": [capture]}

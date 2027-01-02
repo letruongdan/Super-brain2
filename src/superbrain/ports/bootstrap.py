@@ -53,7 +53,9 @@ class HarnessProfileValidatorPort(Protocol):
         harness_id: str,
         checkout_root: Path,
         harness_profile_path: Path,
-    ) -> None: ...
+    ) -> Path:
+        """The checkout as the disk spells it."""
+        ...
 
 
 class BootstrapPlannerPort(Protocol):

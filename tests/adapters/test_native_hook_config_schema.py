@@ -82,14 +82,20 @@ def _expected_argv(harness_id: str, chk: Path, prof: Path) -> list[str]:
                                            python_executable=sys.executable, checkout_root=chk, profile_path=prof))
 
 
+def _matchers(doc: dict[str, Any]) -> dict[str, list[str]]:
+    return {event: [g["matcher"] for g in groups] for event, groups in doc["hooks"].items()}
+
+
 def test_claude_settings_use_matcher_groups_with_exec_form_handlers(trusted_tmp: Path) -> None:
     chk, prof = _checkout(trusted_tmp, "chk-claude")
     doc = _preview(plan_claude_bootstrap(checkout_root=chk, profile_path=prof), ".claude/settings.local.json")
     handlers = _validate(doc, _CLAUDE_EVENTS, _CLAUDE_HANDLER)
-    # tool use, its result, the separate event Claude Code sends when a tool call fails, and the end of a turn
+    # tool use, its result, the separate event Claude Code sends when a tool call fails, the end of a turn, and a
+    # session that is closed or opened again
     assert set(doc["hooks"]) == set(managed_hook_events("claude-code")) == {
-        "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"}
-    assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in doc["hooks"]} == {("*",)}
+        "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SessionStart", "SessionEnd"}
+    assert _matchers(doc) == {**dict.fromkeys(doc["hooks"], ["*"]), "SessionStart": ["resume"]}
+    assert {h["timeout"] for h in handlers} == {10}
     # exec form: what Claude Code spawns is exactly the capture hook argv, no shell in between
     assert handlers and all([h["command"], *h["args"]] == _expected_argv("claude-code", chk, prof) for h in handlers)
 
@@ -98,9 +104,13 @@ def test_codex_hooks_json_uses_matcher_groups_with_command_strings(trusted_tmp: 
     chk, prof = _checkout(trusted_tmp, "chk-codex")
     doc = _preview(plan_codex_bootstrap(checkout_root=chk, profile_path=prof), ".codex/hooks.json")
     handlers = _validate(doc, _CODEX_EVENTS, _CODEX_HANDLER)
-    # tool use, its result, and the numbers of each model request
-    assert set(doc["hooks"]) == set(managed_hook_events("codex")) == {"PreToolUse", "PostToolUse", "PostModelRequest"}
-    assert {tuple(g["matcher"] for g in doc["hooks"][e]) for e in doc["hooks"]} == {("*",)}
+    # tool use, its result, the numbers of each model request, and a session that is closed or opened again
+    assert set(doc["hooks"]) == set(managed_hook_events("codex")) == {
+        "PreToolUse", "PostToolUse", "PostModelRequest", "SessionStart", "SessionEnd"}
+    assert _matchers(doc) == {**dict.fromkeys(doc["hooks"], ["*"]), "SessionStart": ["resume"]}
+    # Codex gives a SessionEnd hook 3 seconds at the most
+    assert {e: g[0]["hooks"][0]["timeout"] for e, g in doc["hooks"].items()} == {
+        **dict.fromkeys(doc["hooks"], 10), "SessionEnd": 3}
     # the shell string and the Windows string both parse back to exactly the capture hook argv
     assert handlers
     for h in handlers:
@@ -232,7 +242,7 @@ def test_a_fully_applied_legacy_claude_bootstrap_upgrades_with_its_stored_digest
     assert "super_brain" not in json.dumps(doc["hooks"])
 
 
-@pytest.mark.parametrize("event", ["PostToolUseFailure", "Stop"])
+@pytest.mark.parametrize("event", ["PostToolUseFailure", "Stop", "SessionStart", "SessionEnd"])
 def test_a_checkout_bootstrapped_before_an_event_was_added_gains_it_on_the_next_bootstrap(
     trusted_tmp: Path, event: str
 ) -> None:

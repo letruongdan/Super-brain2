@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from superbrain.composition._config_merger import LazyConfigMerger
 from superbrain.core.errors import BrainError, ErrorCode, brain_error_wire_message
 from superbrain.core.jsonvalue import JsonValue
 
@@ -181,6 +182,7 @@ def run_doctor(
         privacy_scanner=scanner,
         capture_probe=capture_probe,
         limits=limits,
+        config_merger=LazyConfigMerger(),
     )
     report = inspect_doctor_snapshot(snapshot, privacy_scanner=scanner)
     from superbrain.composition.doctor_probes_sp2_store import run_sp2_doctor_probes

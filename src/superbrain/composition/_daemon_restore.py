@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import threading
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -21,6 +20,7 @@ from superbrain.application.maintenance import (
     validate_restore_approval_target,
 )
 from superbrain.application.review_apply import ReviewApplyService
+from superbrain.composition._config_merger import LazyConfigMerger as LazyConfigMerger
 from superbrain.composition._daemon_handoff_factory import ReviewProfile
 from superbrain.composition._daemon_session import _AdmittedOwnerSession, _DaemonCompositeDomain
 from superbrain.composition._endpoint import publish_endpoint
@@ -39,10 +39,8 @@ from superbrain.core.kernel import (
     RequestAuthView,
     ShallowHealthMeta,
 )
-from superbrain.core.proposals import ManagedFormat
 from superbrain.ports.clock import Clock
 from superbrain.ports.os import OsAdapters
-from superbrain.ports.proposals import ConfigMergerPort, MergeOutput
 from superbrain.storage.capture_events import KernelCaptureStore
 from superbrain.storage.idempotency import StagedKernelStore
 from superbrain.storage.jobs import has_legacy_incomplete_settled_projections
@@ -59,57 +57,6 @@ from superbrain.storage.runtime import Runtime
 from superbrain.storage.sessions import SessionStore
 from superbrain.storage.store import Store
 from superbrain.workers.executor import JobExecutor
-
-
-class LazyConfigMerger(ConfigMergerPort):
-    """Defer importing harness-config parsers (tomlkit/json) until config slice merge/remove is needed."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._inner: ConfigMergerPort | None = None
-
-    def _get(self) -> ConfigMergerPort:
-        if self._inner is None:
-            with self._lock:
-                if self._inner is None:
-                    from superbrain.adapters.harness_config.merger import SharedConfigMergerAdapter
-
-                    self._inner = SharedConfigMergerAdapter()
-        return self._inner
-
-    def apply_slice(
-        self,
-        existing_text: str | None,
-        *,
-        managed_format: ManagedFormat,
-        slice_id: str,
-        replacement_bytes: bytes,
-        expected_slice_digest: str | None,
-    ) -> MergeOutput:
-        return self._get().apply_slice(
-            existing_text,
-            managed_format=managed_format,
-            slice_id=slice_id,
-            replacement_bytes=replacement_bytes,
-            expected_slice_digest=expected_slice_digest,
-        )
-
-    def remove_slice(
-        self,
-        existing_text: str,
-        *,
-        managed_format: ManagedFormat,
-        slice_id: str,
-        expected_slice_digest: str | None,
-        earlier_text: str | None = None,
-    ) -> MergeOutput:
-        return self._get().remove_slice(
-            existing_text,
-            managed_format=managed_format,
-            slice_id=slice_id,
-            expected_slice_digest=expected_slice_digest,
-            earlier_text=earlier_text,
-        )
 
 
 def build_review_apply_service(

@@ -26,6 +26,7 @@ from superbrain.application._handoff_continue import (
     NO_SUCH_TASK_CODE,
     NOT_THE_LATEST_TEXT,
 )
+from superbrain.composition.hook_entry import run_hook
 from superbrain.core.canonical import canonical_json
 from superbrain.core.ids import new_id
 from superbrain.core.wire import load_catalog
@@ -423,6 +424,46 @@ def test_a_write_is_a_sign_of_life(trusted_tmp: Path, since_write: int, ended: b
         for text in (listed["summary"], json.dumps(read["resources"])):
             assert bool(re.search(r"session(_state)?\W+active", text)) is asked, text
         assert second.write(read["continue_with"], {"task_state": "done"})["ok"] is not asked
+
+
+def _host_says(rig: Rig, base: Path, agent: HostAgent, event: str, **more: str) -> str:
+    """What the host sends when a session starts or ends, through the hook and the queue; returns the stored kind."""
+    rig.clock.advance(dt.timedelta(seconds=1))
+    rig.cred = agent.cred
+    host = Session(rig, base, harness=agent.harness)
+    body = {"session_id": agent.raw, "transcript_path": str(base / "t.jsonl"), "cwd": str(base / "chk"),
+            "hook_event_name": event, "timestamp": rig.clock.now().isoformat(), **more}
+    answers: list[bytes] = []
+    assert run_hook(json.dumps(body).encode(), outbox_dir=host.outbox, default_harness_id=agent.harness,
+                    checkout_root=host.checkout, producer_stream="hook-one", cap_ns=20_000_000_000,
+                    answer=answers.append) == 0
+    assert answers == []  # the host would put any output before the agent
+    sent = json.loads(host.spool().read_pending(limit=9)[-1].payload_json)
+    host.deliver()
+    return str(sent["kind"])
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
+def test_a_closed_session_lets_go_at_once_and_a_resumed_one_holds_again(trusted_tmp: Path, harness: str) -> None:
+    """F198: the next tool need not ask the user for five minutes after a session was closed."""
+    base = trusted_tmp / "a"
+
+    def asked() -> bool:
+        other = HostAgent(rig, base, "opencode", "raw-two")
+        _, read = other.resume(other.ok("prepare_task", {"mode": "discover"})["continuity"][0]["continue_call"])
+        return "ask_user_first" in read
+
+    with _rig(base) as rig:
+        one = HostAgent(rig, base, harness, "raw-one")
+        one.write(one.ok("prepare_task", {"description": "parse the garden log"})["continue_with"], _HANDOFF)
+        assert asked()
+        assert _host_says(rig, base, one, "SessionEnd", reason="other") == "session_ended"
+        assert not asked()
+        assert _host_says(rig, base, one, "SessionStart", source="resume") == "session_resumed"
+        assert asked()
+        bystander = HostAgent(rig, base, harness, "raw-three")
+        assert _host_says(rig, base, bystander, "SessionEnd", reason="other") == "session_ended"
+        assert asked()  # the end of another session says nothing about this one
 
 
 def test_an_event_after_the_last_write_counts_too(trusted_tmp: Path) -> None:

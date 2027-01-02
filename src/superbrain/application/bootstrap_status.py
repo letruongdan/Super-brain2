@@ -21,12 +21,12 @@ from superbrain.core.kernel import Principal
 from superbrain.core.proposals import ChangeProposal, ProposalStatus, ProposalTarget
 from superbrain.ports.bootstrap import BootstrapPlannerPort
 
-__all__ = ["BOOTSTRAP_STATUS_PATH", "BootstrapInstallation", "assess_bootstraps", "bootstrap_status"]
+__all__ = ["BOOTSTRAP_STATUS_PATH", "MCP_TARGETS", "BootstrapInstallation", "assess_bootstraps", "bootstrap_status"]
 
 BOOTSTRAP_STATUS_PATH = "/v2/operator/bootstrap/status"
 
 State = Literal["current", "outdated", "unfinished", "unknown"]
-_MCP_TARGETS = {
+MCP_TARGETS = {
     ".mcp.json": "claude-code",
     ".codex/config.toml": "codex",
     ".opencode/opencode.json": "opencode",
@@ -59,7 +59,7 @@ class BootstrapInstallation:
 
 
 def _mcp_target(proposal: ChangeProposal) -> ProposalTarget | None:
-    found = [t for t in proposal.targets if t.normalized_rel_path in _MCP_TARGETS]
+    found = [t for t in proposal.targets if t.normalized_rel_path in MCP_TARGETS]
     return found[0] if len(found) == 1 else None
 
 
@@ -91,7 +91,7 @@ def _assess(
 ) -> BootstrapInstallation:
     target = _mcp_target(proposal)
     assert target is not None
-    harness, root = _MCP_TARGETS[target.normalized_rel_path], target.target_root
+    harness, root = MCP_TARGETS[target.normalized_rel_path], target.target_root
     if proposal.status is not ProposalStatus.APPLIED:
         return BootstrapInstallation(harness, root, "unfinished", waiting=waiting)
     profile = _signed_profile(target, read_payload)

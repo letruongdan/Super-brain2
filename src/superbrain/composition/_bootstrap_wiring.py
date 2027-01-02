@@ -103,7 +103,7 @@ class PolicyHarnessProfileValidator(HarnessProfileValidatorPort):
         harness_id: str,
         checkout_root: Path,
         harness_profile_path: Path,
-    ) -> None:
+    ) -> Path:
         profile = read_client_profile(harness_profile_path, self._os)
         if profile.workspace is None:
             raise BrainError(ErrorCode.INVALID_INPUT, "harness profile must declare workspace")
@@ -149,6 +149,7 @@ class PolicyHarnessProfileValidator(HarnessProfileValidatorPort):
             server_cert_path=self._server_cert_path,
         )
         verify_profile_tls_identity(profile, expected, ca_pem)
+        return Path(phys_chk.checkout_path)
 
 
 def make_default_bootstrap_handler(

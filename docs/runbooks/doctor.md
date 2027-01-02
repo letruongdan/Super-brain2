@@ -31,7 +31,7 @@ Mỗi mục check có các trường `group`, `name`, `status` (`PASS`, `WARN` h
 | identity | `identity.signers`, `identity.credentials` |
 | privacy | `privacy.canaries`, `privacy.rescan` (báo cáo do chính doctor lưu được quét bằng các luật nhận dạng, bỏ phép tìm chuỗi ngẫu nhiên) |
 | retention | `retention.tombstones` |
-| harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` |
+| harness | `harness.layer2`, `harness.proposals`, `harness.bootstrap_drift` (WARN kèm tên file khi phần do brain ghi bị đổi hoặc mất; phần bạn tự viết trong cùng file, kể cả lựa chọn "luôn cho phép" của Codex, không tính) |
 | capture | `capture.probe` (số liệu do SP2 cấp qua adapter) |
 | sp2 | `sp2.capture_queue` (WARN `capture_queue_not_delivered` khi có sự kiện hook chờ quá 10 phút mà chưa vào kho; WARN `capture_queue_unreadable` khi không đọc được một hàng đợi; `get_health(deep=true)` đọc lại mục này ở mỗi lần gọi), `sp2.capture_hook_errors` (WARN `capture_hook_failed` khi hook ghi lỗi vào log trong 24 giờ qua, kèm số lần theo từng mã; WARN `capture_hook_log_unreadable` khi không đọc được log; cũng được đọc lại ở mỗi lần gọi), `sp2.capture_gaps`, `sp2.layer2_drift`, `sp2.integrity` |
 | jev | `jev.passive` (kiểm thụ động không nối mạng: `ok` hoặc `price_drift`) |

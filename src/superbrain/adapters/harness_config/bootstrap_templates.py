@@ -5,14 +5,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
 import stat
-import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from superbrain.adapters.harness_config.hook_events import (
+    HOOK_MATCHERS,
+    MANAGED_HOOK_EVENTS,
+    capture_handler,
+    managed_hook_events,
+)
 from superbrain.core._kernel_approval import RiskResource
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
@@ -30,6 +34,7 @@ __all__ = [
     "HANDOFF_UPDATE_MOMENTS",
     "HandoffTakeoverEditDecision",
     "LAYER1_RULE_TEXT",
+    "MANAGED_HOOK_EVENTS",
     "SKILL_LOOP_RULE_TEXT",
     "build_capture_hook_command",
     "codex_layer2_rules_text",
@@ -149,6 +154,17 @@ AUTHORITY_ASK_COMMANDS: tuple[str, ...] = (
     "brain apply",
     "brain rollback",
     "brain lesson confirm",
+    "brain lesson revoke",
+    "brain lesson suspend",
+    "brain lesson reopen",
+    "brain lesson not-conflicting",
+    "brain lesson conflicting",
+    "brain lesson narrow",
+    "brain lesson supersede",
+    "brain skill import",
+    "brain skill remove",
+    "brain skill share",
+    "brain skill publish",
     "brain signer",
     "brain policy",
     "brain credential",
@@ -275,29 +291,6 @@ def _checkout_capture_paths(harness_id: str, checkout_root: Path, profile_path: 
     )
 
 
-# Host hook events the capture adapters map (tool use and tool result); one matcher group per event, all tools.
-MANAGED_HOOK_EVENTS: tuple[str, ...] = ("PreToolUse", "PostToolUse")
-# Claude Code reports a failed tool call on its own event, Codex on PostToolUse. Codex reports each model request; for
-# Claude Code the hook reads their numbers at the end of a turn.
-_EXTRA_HOOK_EVENTS = {"claude-code": ("PostToolUseFailure", "Stop"), "codex": ("PostModelRequest",)}
-_HOOK_TIMEOUT_S = 10  # seconds: the hook stops itself at its 6 s hard cap; this only bounds interpreter start-up
-
-
-def managed_hook_events(harness_id: str) -> tuple[str, ...]:
-    """Every host event the managed capture hook is registered for."""
-    return MANAGED_HOOK_EVENTS + _EXTRA_HOOK_EVENTS.get(harness_id, ())
-
-
-def _capture_handler(harness_id: str, argv: tuple[str, ...]) -> dict[str, JsonValue]:
-    """One ``type: command`` handler in the host's own schema."""
-    if harness_id == "claude-code":
-        # exec form: Claude Code spawns ``command`` with ``args`` directly, no shell, so no quoting is involved
-        return {"type": "command", "command": argv[0], "args": list(argv[1:]), "timeout": _HOOK_TIMEOUT_S}
-    # Codex takes a command string; Windows reads ``commandWindows``
-    return {"type": "command", "command": shlex.join(argv), "commandWindows": subprocess.list2cmdline(list(argv)),
-            "timeout": _HOOK_TIMEOUT_S}
-
-
 def _managed_hook_groups(
     profile_path: Path,
     *,
@@ -307,7 +300,7 @@ def _managed_hook_groups(
     log_path: Path | None = None,
     python_executable: str | None = None,
 ) -> dict[str, JsonValue]:
-    """The managed ``hooks#super-brain`` slice: per event, one all-tools matcher group running the capture hook."""
+    """The managed ``hooks#super-brain`` slice: per event, one matcher group running the capture hook."""
     default_outbox, default_log = _checkout_capture_paths(harness_id, checkout_root, profile_path)
     hook_cmd = build_capture_hook_command(
         harness_id,
@@ -317,8 +310,10 @@ def _managed_hook_groups(
         checkout_root=checkout_root,
         profile_path=profile_path,
     )
-    handler = _capture_handler(harness_id, hook_cmd)
-    return {event: [{"matcher": "*", "hooks": [handler]}] for event in managed_hook_events(harness_id)}
+    return {
+        event: [{"matcher": HOOK_MATCHERS.get(event, "*"), "hooks": [capture_handler(harness_id, hook_cmd, event)]}]
+        for event in managed_hook_events(harness_id)
+    }
 
 
 def _adopt_legacy(
