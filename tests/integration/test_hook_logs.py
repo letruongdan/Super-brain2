@@ -10,11 +10,12 @@ from pathlib import Path
 import pytest
 
 from superbrain.adapters.os import os_adapters
+from superbrain.application._privacy_canary import KernelPrivacyScanner
 from superbrain.composition._doctor_sp2_merge import capture_problems
 from superbrain.composition._hook_logs import HookErrorStatus, delete_old_hook_logs, probe_hook_errors_readonly
 from superbrain.composition.doctor_entry import run_doctor
 from superbrain.composition.doctor_probes_sp2_store import Sp2OutboxStatus
-from superbrain.composition.hook_entry import run_hook
+from superbrain.composition.hook_entry import _write_static_log, run_hook
 from superbrain.ports.hook_logs import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES, daily_hook_log
 from tests.integration.test_doctor_cli import _call_operator_json, _init_store_with_tls, _running_serve
 from tests.support.clock import FakeClock
@@ -57,6 +58,26 @@ def test_doctor_reads_them_with_and_without_a_running_brain(trusted_tmp: Path) -
         )
     [online] = [one for one in reply["data"]["checks"] if one["name"] == "privacy.rescan"]
     assert online["status"] == "FAIL" and "log:x.log" in online["detail"]
+
+
+def test_the_time_of_a_failure_is_not_taken_for_a_secret(trusted_tmp: Path) -> None:
+    own = trusted_tmp / CAPTURE_LOG_DIR / f"codex-{TAG}.log"
+    try:
+        raise TimeoutError
+    except TimeoutError:
+        _write_static_log(own, phase="hook", code="io_error")
+    [written] = own.parent.iterdir()
+    line = written.read_text("utf-8")
+    [stamp] = [word.removeprefix("time=") for word in line.split() if word.startswith("time=")]
+    start = datetime(2027, 1, 1, tzinfo=UTC)
+    times = [start + timedelta(milliseconds=n * 86_413_579) for n in range(300)]
+    stamps = [one.isoformat(timespec="milliseconds").replace("+00:00", "Z") for one in times]
+    scanner = KernelPrivacyScanner()
+    assert not scanner.scan_stored_bytes("".join(line.replace(stamp, one) for one in stamps).encode())
+
+    for secret in ("password=hunter2-canary-value", "q8Zk3Lw9Xv2Bn7Rt5Yp1Df6Hg4Jm0Sc"):
+        assert scanner.scan_stored_bytes(f"{line.strip()} {secret}\n".encode()), secret
+    assert scanner.scan_stored_bytes(line.replace(stamp, f"{stamp}q8Zk3Lw9Xv2Bn7Rt5Yp1").encode())
 
 
 def test_a_hook_starts_a_new_file_each_day_in_the_folder_of_the_brain_only(trusted_tmp: Path) -> None:

@@ -33,6 +33,8 @@ _STORED_POLICY = FilterPolicy(allow_code_tokens=True)
 # the parts of a token, are together in one of them unless they are longer than the overlap or stand further apart.
 _OVERLAP = 4096
 _MCP_SERVER_ID_RE = re.compile(r"(?<![\w-])mcp__[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}__")
+# The time a capture hook writes in its log, and nothing joined to it: one in four looks random.
+_HOOK_LOG_TIME_RE = re.compile(r"(?<!\S)time=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z(?!\S)", re.ASCII)
 _FS_PATH_TOKEN_RE = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"'<>@:|?*]+[\\/][^\s\"'<>@:|?*]+"
     r"|(?<![A-Za-z0-9+.-]:)/(?!/)[^\s\"'<>@]+/[^\s\"'<>@]+)"
@@ -118,13 +120,15 @@ def _between_words(text: str, first: int, last: int) -> int:
 
 def _mask_known_text(value: JsonValue, text: bool) -> JsonValue:
     """Mask what looks random and is not, for the entropy rule only: file paths, the id in the name of an MCP tool
-    (``mcp__<uuid>__name``), and JSON values that are an id brain made itself.
+    (``mcp__<uuid>__name``), JSON values that are an id brain made itself, and in plain text the time of a hook log.
 
     ``text``: a piece cut from plain text, where nothing says what was joined to a name that stands alone.
     """
     if isinstance(value, str):
         if not text and is_name_made_by_brain(value):
             return " "
+        if text:
+            value = _HOOK_LOG_TIME_RE.sub(" ", value)
         return _FS_PATH_TOKEN_RE.sub(" ", _MCP_SERVER_ID_RE.sub(" ", value))
     if isinstance(value, list):
         return [_mask_known_text(elem, text) for elem in value]
