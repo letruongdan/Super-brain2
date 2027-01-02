@@ -288,6 +288,17 @@ def _effective_target_db(root: DataRoot, target: Target, os_: OsAdapters) -> tup
     return _check_db_companions(effective_dir, effective_dir / db_name, os_), extra_ready_stage_db
 
 
+def require_store_id(path: Path, expected_store_id: str, os_: OsAdapters) -> None:
+    """Refuse unless the store in ``path``, open or closed, is ``expected_store_id``. Changes nothing."""
+    os_.paths.reject_links(path)
+    policy_db, _ = _effective_target_db(DataRoot.at(path), "policy", os_)
+    info = None if policy_db is None else read_schema_info(policy_db)
+    if info is None:
+        raise BrainError(ErrorCode.NOT_FOUND, f"no initialized databases at {path}")
+    if info.store_id != expected_store_id:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id does not match expected_store_id")
+
+
 def _ensure_scratch_base(base: Path, root: Path, os_: OsAdapters) -> None:
     os_.paths.reject_unsafe_path(str(base))
     if base == root or root in base.parents or base in root.parents:

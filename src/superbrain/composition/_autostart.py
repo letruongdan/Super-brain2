@@ -181,8 +181,11 @@ def is_answering(config: DaemonConfig, os_: OsAdapters, deadline_ns: int) -> boo
     """Whether the brain of this store, and no other program, answers at its address. Nothing secret is sent."""
     from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget, LoopbackTransportError
 
-    leaf = ssl.PEM_cert_to_DER_cert(read_client_ca(config.cert_path, os_))
-    ca_pem = read_client_ca(config.cert_path.parent / CA_NAME, os_)
+    leaf_pem, ca_pem = (read_client_ca(path, os_) for path in (config.cert_path, config.cert_path.parent / CA_NAME))
+    try:
+        leaf, _ = (ssl.PEM_cert_to_DER_cert(pem) for pem in (leaf_pem, ca_pem))
+    except ValueError as err:
+        raise BrainError(ErrorCode.INVALID_INPUT, "invalid certificate") from err
     try:
         target = LoopbackTarget(
             endpoint=read_client_endpoint(config.data_root / ENDPOINT_NAME, os_),

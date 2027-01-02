@@ -132,6 +132,44 @@ Bảng lens của phần sửa: 4, 5, 6, 7 fixed here; 1 holds (từ chối xả
 | 10. Bằng chứng | fixed here: điểm P2 thứ ba |
 | 11. Tài liệu | fixed here: runbook, `--help`, ghi chú này |
 
+## Codex review lần 6 và lần sửa cuối
+
+`brain autostart: round 6 (area total: 6)`. Bốn điểm, đều tái hiện được trên kho tạm và đều hiếm gặp. Vì đã qua mốc dừng, chủ dự án được hỏi ngày 2027-01-02 và chọn "Sửa một lần cuối rồi xin gộp": lỗi nhỏ tìm thấy sau lần này thì ghi lại, không sửa tiếp; lỗi nặng thì hỏi lại. Lần sửa không thêm file, cờ hay trạng thái nào.
+
+**[P1] Kiểm mã kho trước khi đụng dấu dừng** (lens 4) và **[P1] Từ chối thư mục kho là đường nối** (lens 6)
+
+- Bất biến: *một lệnh chỉ được đổi kho sau khi biết chắc đó là kho mà cấu hình nói tới.*
+- Sửa: `require_store_id` từ chối đường nối và đọc mã kho (chỉ đọc), chạy trước khi `start` xóa dấu và trước khi `stop` tạo dấu. Kho hỏng đến mức không đọc được mã: `stop` vẫn giữ đóng, vì muốn khôi phục kho thì phải đóng được nó; `start` báo lỗi và để nguyên dấu.
+- Đã soát: `autostart` chỉ ghi cạnh file cấu hình, với kho thì chỉ đọc; `BrainKeeper` chỉ đọc dấu, rồi `serve` tự kiểm kho; `serve`, `migrate`, `restore` đã kiểm mã và đường nối khi nhận kho; vòng chờ của brain đang mở chạy sau bước kiểm đó.
+
+**[P2] `brain start` chờ hết 60 giây khi lệnh khác giữ kho trong chốc lát** (lens 5)
+
+- Bất biến: *kho đang bị giữ không có nghĩa là có brain đang mở; điều đó phải được xem lại trong lúc chờ.*
+- Sửa: mỗi lượt chờ xem lại khóa, mở brain khi khóa được nhả. Brain vừa mở mà thua lệnh kia thì được mở lại khi khóa được nhả.
+- Đã soát: `stop` chờ khóa được nhả, ai giữ cũng đúng; `BrainKeeper` không dựa vào khóa, hỏng thì nghỉ 60 giây rồi thử lại ở lần gọi sau.
+
+**[P2] Chứng chỉ hỏng làm `brain start` in traceback** (lens 7)
+
+- Bất biến: *file hỏng của chủ luôn cho ra một mã lỗi.*
+- Sửa: cả chứng chỉ của brain và `ca.pem` được giải mã trong cùng một chỗ, hỏng thì `invalid_input`.
+- Đã soát: `serve` đã báo `invalid_input`; `BrainKeeper.ensure` bắt mọi lỗi; `daemon.json` và `endpoint.json` hỏng đã có mã lỗi.
+
+| Lens | Kết quả |
+|---|---|
+| 1. Chết giữa hai bước | holds: phần kiểm không ghi gì; sau nó vẫn là một thao tác trên một file |
+| 2. Khôi phục | fixed here: `stop` chạy được với kho hỏng, để khôi phục được |
+| 3. Bản cũ | holds: mã kho nằm ở bảng `meta` của mọi phiên bản kho |
+| 4. Mọi đường | fixed here |
+| 5. Đồng thời, tắt máy | fixed here. Đọc mã khi brain đang mở dùng chế độ chỉ đọc, như `doctor` |
+| 6. Quyền | fixed here |
+| 7. Không rõ thì từ chối | fixed here; ngoại lệ có chủ ý là `stop` với kho hỏng |
+| 8. Dữ liệu rời máy | not applicable: không có gì được gửi |
+| 9. Thế giới bên ngoài | holds: có test đường nối (junction trên Windows) |
+| 10. Bằng chứng | holds: mỗi điểm có test đỏ trước khi sửa; test so từng byte của kho trước và sau khi bị từ chối |
+| 11. Tài liệu | holds: lệnh và cách dùng không đổi |
+
+Giới hạn còn lại: gõ `brain start` ngay khi `brain stop` đang chờ thì lệnh `start` thắng, `stop` báo `deadline_exceeded` và brain vẫn mở.
+
 ## Việc kèm theo
 
 - **C6:** brain tự bắt tay TLS một lần trong bộ nhớ trước khi công bố địa chỉ. Đây là cách sửa cho nguyên nhân nghi ngờ, chưa chứng minh trên CI.

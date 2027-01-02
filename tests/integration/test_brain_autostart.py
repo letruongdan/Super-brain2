@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -21,6 +22,7 @@ from superbrain.composition import _autostart, connect_entry, control_entry, own
 from superbrain.composition._autostart import BrainKeeper, hold_closed, is_held, read_autostart, write_autostart
 from superbrain.composition._endpoint import build_server_ssl_context
 from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.ids import new_id
 from tests.integration.test_connect_harness import Home
 
 YES, NO = True, False
@@ -240,6 +242,88 @@ def test_a_stop_holds_for_the_store_whichever_configuration_is_used(
         assert capfd.readouterr().err.startswith("store_busy\n")
 
 
+def _contents(data: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in sorted(data.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("wrong", ["another store", "a linked folder"])
+def test_start_and_stop_leave_a_store_alone_that_is_not_theirs(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, wrong: str, held: bool
+) -> None:
+    home = Connected(trusted_tmp)
+    if held:
+        hold_closed(home.data, home.os)
+    said, code = json.loads(home.config.read_bytes()), ErrorCode.IDENTITY_MISMATCH
+    if wrong == "another store":
+        said["expected_store_id"] = new_id()
+    else:
+        link, code = trusted_tmp / "linked", ErrorCode.UNSAFE_PATH
+        if sys.platform == "win32":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(home.data)], check=True, capture_output=True)
+        else:
+            link.symlink_to(home.data, target_is_directory=True)
+        said["data_root"] = str(link)
+    replace_owner_file(home.config, json.dumps(said).encode(), home.os)
+    monkeypatch.setattr(control_entry, "launch_serve_hidden", lambda _config: pytest.fail("launched"))
+    before = _contents(home.data)
+    for command in (control_entry.start_brain, control_entry.stop_brain):
+        with pytest.raises(BrainError) as refused:
+            command(home.config, home.os)
+        assert refused.value.code is code
+    assert _contents(home.data) == before and is_held(home.data) is held
+
+
+def test_a_store_too_damaged_to_name_itself_can_be_closed_but_not_opened(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    (home.data / "policy" / "policy.db").write_bytes(b"not a database " * 400)
+    assert control_entry.stop_brain(home.config, home.os) is False and is_held(home.data)
+    with pytest.raises(BrainError) as refused:
+        control_entry.start_brain(home.config, home.os)
+    assert refused.value.code is ErrorCode.INTEGRITY_FAILURE and is_held(home.data)
+
+
+@pytest.mark.parametrize("launched_first", [False, True])
+def test_start_opens_the_brain_once_another_command_lets_go_of_the_store(
+    brain: Connected, monkeypatch: pytest.MonkeyPatch, launched_first: bool
+) -> None:
+    """Also when that command took the store just before the brain that was launched could."""
+    launch, launches, lock = brain_process.launch_serve_hidden, list[Any](), brain.data / "writer.lock"
+    taken = [] if launched_first else [brain.os.locks.acquire(lock)]
+
+    def launched(config: Path) -> Any:
+        if launched_first and not launches:
+            taken.append(brain.os.locks.acquire(lock))
+        launches.append(launch(config))
+        return launches[-1]
+
+    def let_go() -> None:
+        while launched_first and not (launches and launches[0].poll() is not None):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        taken[0].release()
+
+    monkeypatch.setattr(control_entry, "launch_serve_hidden", launched)
+    other = threading.Thread(target=let_go)
+    other.start()
+    try:
+        control_entry.start_brain(brain.config, brain.os, wait_s=40.0)
+    finally:
+        other.join()
+    assert brain.open() and len(launches) == 1 + launched_first
+
+
+@pytest.mark.parametrize("name", ["leaf", "ca"])
+def test_a_damaged_certificate_is_reported_as_an_error(
+    brain: Connected, capfd: pytest.CaptureFixture[str], name: str
+) -> None:
+    config = read_daemon_config(brain.config, brain.os)
+    damaged = config.cert_path if name == "leaf" else config.cert_path.parent / "ca.pem"
+    replace_owner_file(damaged, b"-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n", brain.os)
+    assert control_entry.main(["start", "--config", str(brain.config)]) == 1
+    assert capfd.readouterr().err.startswith("invalid_input\n")
+
+
 def test_an_open_brain_that_cannot_look_for_a_stop_goes_on(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -307,16 +391,11 @@ def test_a_brain_launched_before_a_stop_cannot_open_after_it(
     """The launch and the stop overlap: this process starts serving only once the stop has said that it is done."""
     home = Connected(trusted_tmp)
     control_entry.stop_brain(home.config, home.os)
-    data = trusted_tmp / "data"
-
-    def contents() -> dict[Path, bytes]:
-        return {path: path.read_bytes() for path in sorted(data.rglob("*")) if path.is_file()}
-
-    before = contents()
+    before = _contents(home.data)
     assert owner_entry.main(["serve", "--config", str(home.cfg / "daemon.json")]) == 1
     err = capfd.readouterr().err
     assert err.startswith("store_busy\n") and "brain start" in err
-    assert contents() == before and not home.open()  # not even the writer epoch moved
+    assert _contents(home.data) == before and not home.open()  # not even the writer epoch moved
 
     control_entry.start_brain(home.config, home.os)
     assert home.open() and not is_held(home.data)

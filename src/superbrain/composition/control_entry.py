@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -41,21 +42,39 @@ def _lock_held(config: DaemonConfig, os_: OsAdapters) -> bool:
 
 
 def start_brain(config_path: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S) -> None:
+    from superbrain.storage.runtime import require_store_id
+
     config = read_daemon_config(config_path, os_)
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
+    require_store_id(config.data_root, config.expected_store_id, os_)
     let_open(config.data_root)
-    launched = None if _lock_held(config, os_) else launch_serve_hidden(config_path)  # None: one is open or opening
+    launched: subprocess.Popen[bytes] | None = None
 
-    def ended() -> bool:  # ours ended, and not because another one got in first
-        return launched is not None and launched.poll() is not None and not _lock_held(config, os_)
+    def failed() -> bool:
+        """Launch one once the store is free. Whoever holds it is a brain, or a command that lets go of it soon."""
+        nonlocal launched
+        ended = launched is not None and launched.poll() is not None
+        if _lock_held(config, os_):
+            launched = None if ended else launched  # the holder got in first: ours is no answer about the store
+            return False
+        if launched is None:
+            launched = launch_serve_hidden(config_path)
+        return ended
 
-    if not wait_until_answering(config, os_, deadline_ns, give_up=ended):
+    if failed() or not wait_until_answering(config, os_, deadline_ns, give_up=failed):
         raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
 
 
 def stop_brain(config_path: Path, os_: OsAdapters, *, wait_s: float = _STOP_WAIT_S) -> bool:
     """Have the brain close itself and wait until its store is free; ``False`` if it was closed already."""
+    from superbrain.storage.runtime import require_store_id
+
     config = read_daemon_config(config_path, os_)
+    try:
+        require_store_id(config.data_root, config.expected_store_id, os_)
+    except BrainError as err:  # one too damaged to say which it is must still be closed, to restore it
+        if err.code not in (ErrorCode.INTEGRITY_FAILURE, ErrorCode.IO_ERROR, ErrorCode.NOT_FOUND):
+            raise
     hold_closed(config.data_root, os_)
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
     was_running = False
