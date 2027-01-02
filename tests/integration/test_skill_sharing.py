@@ -307,6 +307,9 @@ def test_a_skill_made_from_a_removed_one_says_why_it_cannot_be_shared(trusted_tm
     "DELETE FROM skill_submission_outcomes",
     "UPDATE skill_submission_outcomes SET payload_json = 'x'",
     "INSERT INTO p_task_lineage_unknown SELECT task_id, '' FROM episodes",
+    "ALTER TABLE p_task_lineage_sources RENAME TO lost",
+    "ALTER TABLE p_task_lineage_unknown RENAME TO lost",
+    "ALTER TABLE episode_evidence RENAME TO lost",
 ])
 def test_a_skill_whose_origin_cannot_be_proven_stays_in_its_repository(trusted_tmp: Path, sql: str) -> None:
     with _desk(trusted_tmp) as desk:

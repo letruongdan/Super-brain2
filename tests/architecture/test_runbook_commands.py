@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from superbrain.cli.main import _help, _parse_cli_args
+from superbrain.cli.main import _USAGE, _parse_cli_args
 
 RUNBOOKS = Path(__file__).resolve().parents[2] / "docs" / "runbooks"
 _ID = "11111111-2222-4333-8444-555555555555"
@@ -61,7 +61,16 @@ def test_brain_takes_every_command_a_runbook_shows(tmp_path: Path, capsys: pytes
     assert _refused("brain lesson list --config <daemon.json>", tmp_path, capsys)  # the mistake this looks for
 
 
+def _exists(name: str) -> bool:
+    """``name`` is a command in full, or the group that several commands start with."""
+    words = name.split()
+    shown = [[part.strip("[]").split("|") for part in line.split()] for line in _USAGE.splitlines()]
+    return any(len(parts) >= len(words) and all(w in part for w, part in zip(words, parts, strict=False))
+               for parts in shown)
+
+
 def test_every_command_a_runbook_names_exists() -> None:
+    assert _exists("skill publish") and not _exists("skill publsih")
     for book in RUNBOOKS.glob("*.md"):
         for name in re.findall(r"`brain ([a-z][a-z -]*?)(?= --|`| <| …)", book.read_text("utf-8")):
-            assert _help(name.split()) is not None, (book.name, name)
+            assert _exists(name), (book.name, name)

@@ -51,10 +51,26 @@ def test_a_full_file_takes_no_more_failures_that_day(trusted_tmp: Path) -> None:
     run_hook(b"{", outbox_dir=trusted_tmp / "outbox", log_path=own)
     (written,) = own.parent.iterdir()
     with open(written, "ab") as fh:
-        fh.write(b"x" * MAX_HOOK_LOG_BYTES)
-    size = written.stat().st_size
+        fh.write(b"x" * (MAX_HOOK_LOG_BYTES - written.stat().st_size - 1))
     run_hook(b"{", outbox_dir=trusted_tmp / "outbox", log_path=own)
-    assert written.stat().st_size == size
+    assert written.stat().st_size == MAX_HOOK_LOG_BYTES - 1
+
+
+def test_what_the_brain_does_not_collect_leaves_room_for_failures(trusted_tmp: Path) -> None:
+    own = trusted_tmp / CAPTURE_LOG_DIR / f"claude-code-{TAG}.log"
+
+    def hook(sent: bytes) -> int:
+        assert run_hook(sent, outbox_dir=trusted_tmp / "outbox", log_path=own, default_harness_id="claude-code",
+                        checkout_root=trusted_tmp, producer_stream="hook-one") == 0
+        return own.with_name(daily_hook_log(own, datetime.now(UTC)).name).read_bytes().count(b"phase=")
+
+    unknown = b'{"hook_event_name": "SomethingNew", "session_id": "one"}'
+    assert hook(unknown) == 1
+    (written,) = own.parent.iterdir()
+    with open(written, "ab") as fh:
+        fh.write(b"x" * (MAX_HOOK_LOG_BYTES // 2 - written.stat().st_size) + b"\n")
+    assert (hook(unknown), hook(b"{")) == (1, 2)
+    assert probe_hook_errors_readonly(trusted_tmp, datetime.now(UTC)).codes == (("invalid_input", 1),)
 
 
 def test_only_failures_of_the_last_day_are_reported(tmp_path: Path) -> None:

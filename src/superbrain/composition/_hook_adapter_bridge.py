@@ -42,6 +42,7 @@ from superbrain.ports.capture import (
     freeze_json_mapping,
     require_iso_utc_timestamp,
 )
+from superbrain.ports.capture_slots import HOOK_TIME_KEY
 from superbrain.ports.os import OsAdapters
 
 _RAW_SESSION_KEYS: tuple[str, ...] = (
@@ -231,8 +232,15 @@ def _resolve_event_name(parsed: Mapping[str, Any]) -> str | None:
     return None
 
 
+_HOST_TIME_KEYS = ("recorded_at", "observed_at", "timestamp", "created_at")
+
+
+def _hook_time(os_: OsAdapters) -> str:
+    return os_.clock.now().astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
 def _resolve_recorded_at(parsed: Mapping[str, Any], os_: OsAdapters) -> str:
-    for key in ("recorded_at", "observed_at", "timestamp", "created_at"):
+    for key in _HOST_TIME_KEYS:
         val = parsed.get(key)
         if val is None:
             continue
@@ -257,7 +265,7 @@ def _resolve_recorded_at(parsed: Mapping[str, Any], os_: OsAdapters) -> str:
             except (ValueError, OverflowError, OSError) as err:
                 raise BrainError(ErrorCode.INVALID_INPUT, "invalid input") from err
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    return os_.clock.now().astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return _hook_time(os_)
 
 
 def _extract_native_payload(parsed: Mapping[str, Any], event_name: str | None) -> object:
@@ -469,6 +477,9 @@ def prepare_native_hook(
         answer = _session_answer(parsed, raw_ev_name, harness_id=harness_id, session_ref=session_ref)
     if harness_id != "codex" and eff_raw_sid is not None:
         facts |= _call_facts(parsed, raw_ev_name, session_ref=session_ref, checkout=resolved_checkout, os_=os_)
+
+    if any(parsed.get(key) is not None for key in _HOST_TIME_KEYS):  # the record then carries the time of the host
+        facts = {**facts, HOOK_TIME_KEY: _hook_time(os_)}
 
     def _build(seq_val: int, ev_id_val: str, rec_at_val: str) -> CaptureEventRecord | ProducerCaptureGap:
         candidate = dict(hook_base)

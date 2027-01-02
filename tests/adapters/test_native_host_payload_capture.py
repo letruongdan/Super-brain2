@@ -247,17 +247,21 @@ def test_nothing_a_refused_notification_said_is_kept(trusted_tmp: Path) -> None:
 def test_a_repeat_of_what_the_previous_version_queued_is_accepted(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """That version kept the digest of the whole record, which had no call reference."""
+    """That version kept the digest of the whole record, which had no call reference and no time of the hook."""
     from superbrain.composition import _hook_adapter_bridge
     from superbrain.core.canonical import canonical_json, digest_bytes
     from superbrain.ports.capture import CaptureBatchAck
     from superbrain.storage import _outbox_io
 
+    def whole_record(record: dict[str, Any]) -> str:
+        known = {key: value for key, value in record["source_metadata"].items() if key != "hook_at"}
+        return digest_bytes(canonical_json({**record, "source_metadata": known}))
+
     hook = _Hook(trusted_tmp)
     body = {"tool_input": {"command": "x"}}
     with monkeypatch.context() as earlier:
         earlier.setattr(_hook_adapter_bridge, "_call_facts", lambda *_a, **_k: {})
-        earlier.setattr(_outbox_io, "replay_digest", lambda record: digest_bytes(canonical_json(dict(record))))
+        earlier.setattr(_outbox_io, "replay_digest", whole_record)
         hook.send("PreToolUse", "Bash", "toolu_one", body)
     [first] = hook.records()
     hook.spool().apply_ack(CaptureBatchAck(

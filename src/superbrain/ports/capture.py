@@ -268,6 +268,7 @@ def compute_contiguous_event_acked_through(committed_sequences: Iterable[int]) -
 
 class CaptureStorePort(Protocol):
     """Port implemented by ``storage.capture_events.KernelCaptureStore``."""
+    def stored_slots(self, producer_stream: str, sequences: Iterable[int]) -> Mapping[int, str]: ...
 
     def commit_staged_batch(
         self,

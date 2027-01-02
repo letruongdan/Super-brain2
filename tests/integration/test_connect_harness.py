@@ -475,6 +475,8 @@ def _hook_log_checks(cfg: Path, app: Path, server: list[str], operator: str) -> 
     ((reason, detail),) = reasons()  # not the stored report of a moment ago
     assert reason == "capture_hook_failed" and "invalid_input=1" in detail
     assert "sp2.capture_hook_errors" in _deep_health(server, app)
+    _hook(app, "codex", "a-session", sent="not json")
+    assert "invalid_input=2" in reasons()[0][1]  # one more of the same kind is news too
     log.unlink()
     assert reasons() == [] and "sp2.capture_hook_errors" not in _deep_health(server, app)
 

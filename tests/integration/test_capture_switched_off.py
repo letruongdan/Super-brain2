@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,9 +10,15 @@ from typing import Any
 
 import pytest
 
+from superbrain.adapters.os import os_adapters
+from superbrain.application.capture_ingest import CaptureIngestService
+from superbrain.application.privacy import PrivacyFilter
 from superbrain.composition.doctor_probes_sp2_store import probe_sp2_store_readonly
+from superbrain.composition.hook_entry import run_hook
+from superbrain.core.errors import BrainError
+from superbrain.core.kernel import CaptureBatchCommand, Principal, RepoPolicy
 from superbrain.domain.capture.off_periods import off_periods, recorded_while_off
-from superbrain.ports.capture import CaptureBatchAck, CaptureEventRecord
+from superbrain.ports.capture import CaptureBatchAck, CaptureEventRecord, ProducerCaptureGap, StagedCaptureEvent
 from superbrain.storage.capture_events import KernelCaptureStore
 from superbrain.storage.outbox import OutboxSpool
 from tests.integration.test_capture_drain import HARNESS, Client
@@ -101,6 +108,101 @@ def test_dropping_on_purpose_is_not_reported_as_a_loss(client: Client, tmp_path:
     gaps, _sessions = probe_sp2_store_readonly(
         client.h.data_root / "brain.db", scratch, now=datetime.now(UTC), errors=[])
     assert (gaps.open_daemon_gaps, gaps.producer_gaps) == (0, 0)
+
+
+def _sent(client: Client, *records: CaptureEventRecord | ProducerCaptureGap, stream: str = "") -> CaptureBatchAck:
+    """Straight to the service, as a queue that was copied or damaged could send it."""
+    w, stream = client.workspace, stream or client.stream
+    def act(rt: Any) -> CaptureBatchAck:
+        bound: list[StagedCaptureEvent] = []
+        ack = CaptureIngestService(
+            capture_store=KernelCaptureStore(rt.store), privacy_filter=PrivacyFilter(), clock=rt.policy._os.clock,
+        ).ingest_batch(
+            CaptureBatchCommand(stream, w.repo_id, w.checkout_id, tuple(r.to_dict() for r in records), "token"),
+            principal=Principal("one", "owner", HARNESS, "box"), repo_policy=RepoPolicy(w.repo_id, "owner"),
+            layer2_lookup=lambda _h: None, before_commit=bound.extend, switches=[(_T, False), (_T + _MINUTE, True)],
+        )
+        assert {ev.record.sequence for ev in bound} <= set(ack.committed_event_sequences)
+        return ack
+    found = client.on_store(act)
+    assert isinstance(found, CaptureBatchAck)
+    return found
+
+
+_MINUTE = timedelta(minutes=1)
+_OFF, _ON = "2027-01-02T10:00:30.000000Z", "2027-01-02T10:05:00.000000Z"
+
+
+def _event(at: str, sequence: int = 1, event_id: str = "ev-1", stream: str = "stream", **more: Any) -> Any:
+    return CaptureEventRecord(event_id=event_id, producer_stream=stream, sequence=sequence, harness_id=HARNESS,
+                              kind="tool_post", recorded_at=at, payload={"n": 1}, source_metadata=more)
+
+
+def _own_gap(sequence: int = 1) -> ProducerCaptureGap:
+    return ProducerCaptureGap(gap_id="gap-own", producer_stream="stream", sequence=sequence, reason="hook_timeout",
+                              recorded_at=_OFF)
+
+
+def test_a_place_that_was_dropped_stays_dropped(client: Client) -> None:
+    """Whatever time a later copy carries, in the same batch or after it, before the brain restarts or after."""
+    assert _sent(client, _event(_ON), _event(_OFF), stream="stream").committed_event_sequences == (1,)
+    for again in (_event(_ON), _event(_OFF), _event(_ON, event_id="ev-other")):
+        ack = _sent(client, again, stream="stream")
+        assert (ack.committed_event_sequences, ack.accepted_count) == ((1,), 0)
+    assert (client.stored(), _gaps(client)) == ([], [(1, "policy_disabled")])
+
+
+def test_two_queues_may_drop_an_event_with_the_same_name(client: Client) -> None:
+    for stream, sequence in (("stream", 1), ("stream", 2), ("other", 1)):
+        ack = _sent(client, _event(_OFF, sequence, stream=stream), stream=stream)
+        assert ack.committed_event_sequences == (sequence,)
+    assert _gaps(client) == [(1, "policy_disabled"), (1, "policy_disabled"), (2, "policy_disabled")]
+
+
+@pytest.mark.parametrize("batches", ["gap event", "event gap", "gap,event", "event,gap"])
+def test_a_gap_of_the_hook_for_the_same_place_does_not_stop_the_queue(client: Client, batches: str) -> None:
+    """A hook that ran out of time leaves a gap, and its event may have been written all the same."""
+    one = {"gap": _own_gap(), "event": _event(_OFF)}
+    acks = [_sent(client, *(one[name] for name in batch.split()), stream="stream") for batch in batches.split(",")]
+    assert {seq for ack in acks for seq in ack.committed_event_sequences} == {1}
+    assert {seq for ack in acks for seq in ack.acked_producer_gap_sequences} == {1}
+    later = _sent(client, _event(_ON), _own_gap(), stream="stream")
+    assert (later.committed_event_sequences, later.acked_producer_gap_sequences) == ((1,), (1,))
+    assert (client.stored(), _gaps(client)) == ([], [(1, "policy_disabled")])
+
+
+def test_what_was_taken_while_capture_was_on_stays_as_it_is(client: Client) -> None:
+    assert _sent(client, _event(_ON), stream="stream").accepted_count == 1
+    with pytest.raises(BrainError, match="idempotency conflict"):
+        _sent(client, _event(_OFF), stream="stream")
+    assert (client.stored(), _gaps(client)) == ([1], [])
+
+
+@pytest.mark.parametrize("hook_at,stored", [(_OFF, []), (_ON, [1]), ("yesterday", [1]), (7, [1])])
+def test_the_time_a_host_sends_cannot_bring_an_event_in(client: Client, hook_at: object, stored: list[int]) -> None:
+    before = "2027-01-02T09:00:00Z"
+    _sent(client, _event(before, hook_at=hook_at), stream="stream")
+    assert client.stored() == stored
+
+
+@pytest.mark.parametrize("key", ["recorded_at", "observed_at", "timestamp", "created_at"])
+def test_a_hook_says_when_it_ran_where_the_host_gave_the_time(trusted_tmp: Path, key: str) -> None:
+    def sent(**more: object) -> dict[str, Any]:
+        box = OutboxSpool(trusted_tmp / f"outbox-{len(more)}", permissions=os_adapters().permissions)
+        body = {"session_id": "one", "cwd": str(trusted_tmp), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_use_id": "call", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "a"}, **more}
+        assert run_hook(json.dumps(body).encode(), outbox_dir=box._root, default_harness_id=HARNESS,
+                        checkout_root=trusted_tmp, producer_stream="stream", spool_factory=lambda _d: box) == 0
+        (entry,) = box.read_pending(limit=10)
+        record: dict[str, Any] = json.loads(entry.payload_json)
+        return record
+
+    started = datetime.now(UTC)
+    record = sent(**{key: 1_700_000_000})
+    assert record["recorded_at"].startswith("2023-11-14")
+    assert started <= datetime.fromisoformat(record["source_metadata"]["hook_at"]) <= datetime.now(UTC)
+    record = sent()
+    assert "hook_at" not in record["source_metadata"] and datetime.fromisoformat(record["recorded_at"]) >= started
 
 
 @pytest.mark.parametrize("recorded_at,dropped", [

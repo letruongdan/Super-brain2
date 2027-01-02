@@ -48,3 +48,40 @@ Chủ dự án chọn thứ tự làm việc và cách xử lý F169 ngày 2027-
 ## Còn lại
 
 F224: chưa có lệnh để chủ tắt hay bật thu, nên F169 mới là phần chặn sẵn trong kho.
+
+## Vòng review 1 (Codex, `565fc464`): tám điểm
+
+| # | Mức | Bất biến | Sửa | Lens |
+|---|---|---|---|---|
+| 1 | P1 | Giờ do bên ngoài gửi không tự đưa được một sự kiện vào kho | Hook ghi thêm giờ nó chạy (`source_metadata.hook_at`) khi giờ của bản ghi là giờ harness gửi. Brain bỏ sự kiện nếu một trong hai giờ nằm trong lúc tắt | 6, 9 |
+| 2 | P1 | Một số thứ tự đã bỏ thì bỏ hẳn | Brain xem kho giữ gì ở từng số trước khi lọc, gắn phiên hay lưu nội dung | 1, 4 |
+| 3 | P1 | Kho thiếu bảng ghi nguồn là kho không biết nguồn | Thiếu bảng nguồn của việc, bảng "không rõ", bảng nộp skill hay bảng bằng chứng đều tính là không rõ | 7 |
+| 4 | P2 | Mã của một khoảng trống là duy nhất trong cả kho | Mã lấy từ luồng và số thứ tự, cùng cách với khoảng trống của hook | 4 |
+| 5 | P2 | Báo cáo dùng lại phải nói đúng tình trạng lúc hỏi | So cả số lần, mã lỗi và giờ lỗi cuối, không chỉ tên lỗi | 5 |
+| 6 | P2 | Thứ không phải lỗi không chiếm chỗ của lỗi | Dòng `hook_adapter` chỉ được dùng nửa file; không dòng nào vượt trần | 4 |
+| 7 | P2 | File được kiểm phải là file được đọc | Không sửa: cùng quyền với chủ, hậu quả nhỏ. Ghi ở F225 | 9 |
+| 8 | P3 | Test nhận đúng thứ sản phẩm nhận | So từng từ với danh sách lệnh, không dùng phần trợ giúp vốn đoán theo tiền tố | 10 |
+
+**Các chỗ cùng loại đã soát**
+
+- **1:** cả bốn khóa giờ harness gửi được (`recorded_at`, `observed_at`, `timestamp`, `created_at`), dạng số giây và dạng không múi giờ. Plugin OpenCode gửi `time` cũng đi đường này. Gửi lại dùng giờ của lần đầu đã ghi bền. `hook_at` không nằm trong phép so bản gửi lại, nên không tạo xung đột, kể cả với mã so sánh mà bản trước SP5 đã giữ (`earlier_digest`). Bỏ hẳn giờ harness bị loại: thứ tự việc trong phiên sẽ sai khi công cụ gửi trễ, và việc làm lúc tắt mà hook chạy sau khi bật sẽ lọt. Bản ghi gửi thẳng bằng giấy phép của chủ, không qua hook, chỉ có giờ của chính nó: chấp nhận. Sự kiện hook cũ đã xếp hàng trước khi cập nhật không có `hook_at`: xét như trước, và hiện chưa có cách tắt thu (F224).
+- **2:** tìm thêm hai ca khi sửa. Một: hook hết giờ để lại khoảng trống của nó, rồi sự kiện cùng số bị bỏ; bản trước báo xung đột và hàng đợi dừng hẳn. Nay khoảng trống "chủ đã tắt" thay khoảng trống của hook. Hai: sự kiện đã lưu lúc đang bật được gửi lại với giờ trong lúc tắt; kho so như mọi bản gửi lại khác, không ghi thêm khoảng trống. Hai bản trong cùng một lô, theo cả hai thứ tự, cho cùng kết quả.
+- **3:** đường đưa lên mọi dự án, đường xuất công khai và đường rà soát phiên (`_read_task_lineage`) cùng đổi. Thiếu bảng gộp skill thì bản gộp đã thiếu hồ sơ nộp nên đã là không rõ.
+- **5:** hàng đợi vẫn so theo tên lỗi: số sự kiện đang chờ đổi theo từng lần gọi công cụ, so cả số thì không báo cáo nào dùng lại được.
+- **6:** lỗi đầy file trong ngày vẫn hiện, vì nửa file còn lại chỉ chứa lỗi và mỗi ngày có file mới.
+
+| Lens | Kết quả trên phần vừa thêm |
+|---|---|
+| 1. Chết giữa hai bước | holds: thay khoảng trống nằm trong cùng giao dịch với lô |
+| 2. Khôi phục | holds: khôi phục kho về trước lúc bỏ thì hàng đợi đã xoá sự kiện, không có gì để nhận lại |
+| 3. Bản cũ | holds: không đổi lược đồ; `hook_at` là khóa thêm, bản cũ bỏ qua |
+| 4. Mọi đường | fixed here: mục trên |
+| 5. Đồng thời | holds: kho chỉ có một luồng ghi; xem kho và ghi lô là một lượt của luồng đó |
+| 6. Quyền | holds: chỉ mã suy ra từ luồng và số mới thay được khoảng trống có sẵn; khoảng trống khác vẫn xung đột |
+| 7. Không rõ thì từ chối | fixed here: điểm 3. `hook_at` không đọc được thì chỉ xét giờ của bản ghi, không chặn hàng đợi |
+| 8. Dữ liệu rời máy | not applicable: không thêm gì được gửi đi; `hook_at` chỉ là giờ |
+| 9. Thế giới bên ngoài | fixed here: điểm 1; điểm 7 ghi ở F225 |
+| 10. Bằng chứng | holds: gỡ riêng từng phần sửa (12 chỗ) thì test đều hỏng |
+| 11. Tài liệu | fixed here: đặc tả §7.1 nói rõ hai giờ, hai ranh giới và số đã bỏ; F225 |
+
+`capture switch / every path: round 1 (area total: 1)` · `hook logs / design: round 1 (area total: 1)` · `skill origin / fail closed: round 1 (area total: 1)` · `runbook test / evidence: round 1 (area total: 1)`. Không thêm file đánh dấu, khóa, cờ hay trạng thái thử lại nào.

@@ -6,10 +6,13 @@ import re
 
 from superbrain.core.canonical import digest_bytes
 
-__all__ = ["HOOK_FACT_KEYS", "MODEL_REQUEST_KIND", "READABLE_TOOLS", "fallback_gap_id", "is_legacy_fallback_gap"]
+__all__ = ["HOOK_FACT_KEYS", "HOOK_TIME_KEY", "MODEL_REQUEST_KIND", "READABLE_TOOLS", "SWITCHED_OFF", "fallback_gap_id",
+           "is_legacy_fallback_gap", "switched_off_gap_id"]
 
 HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
 """What the hook of a readable tool adds to ``source_metadata`` about a shell command or a file edit."""
+HOOK_TIME_KEY = "hook_at"
+"""In ``source_metadata``: when the hook ran, where ``recorded_at`` is the time the host sent."""
 READABLE_TOOLS = ("claude-code", "opencode", "antigravity")
 """The tools of which it was checked that their notifications say how a command ended."""
 MODEL_REQUEST_KIND = "model_request"
@@ -20,6 +23,15 @@ def fallback_gap_id(producer_stream: str, sequence: int) -> str:
     """Gap id derived from the slot, so every fallback for one slot names the same gap (hook/daemon contract)."""
     slot = (producer_stream + "\n" + str(sequence)).encode()
     return "gap-" + digest_bytes(slot)[7:39]
+
+
+SWITCHED_OFF = "policy_disabled"
+"""Reason of the gap that stands for an event recorded while the owner had capture off."""
+
+
+def switched_off_gap_id(producer_stream: str, sequence: int) -> str:
+    """Gap id of a place whose event was dropped because capture was off; gap ids are unique in the whole store."""
+    return "off-" + fallback_gap_id(producer_stream, sequence).removeprefix("gap-")
 
 
 # What binaries before the slot-derived id (up to 4e33772) commit for a hook fallback: ``f"gap-{new_id()}"`` (UUIDv7)

@@ -68,10 +68,12 @@ def _write_static_log(
             ensure_dir_tree_atomic(resolved.parent, perms, renamer, verify_existing=False,
                                    stage_marker=FOREIGN_STAGE_MARKER)
             ensure_secure_regular_file_atomic(resolved, perms, stage_marker=FOREIGN_STAGE_MARKER)
-            if os.lstat(resolved).st_size >= MAX_HOOK_LOG_BYTES:
+            line = f"phase={phase} error.code={code}{detail}\n".encode()
+            # a host may send what the brain does not collect all day long: half the file stays free for failures
+            limit = MAX_HOOK_LOG_BYTES // 2 if phase == "hook_adapter" else MAX_HOOK_LOG_BYTES
+            if os.lstat(resolved).st_size + len(line) > limit:
                 return
-            line = f"phase={phase} error.code={code}{detail}\n"
-            atomic_append_no_follow(resolved, line.encode(), timeout_s=timeout_s)
+            atomic_append_no_follow(resolved, line, timeout_s=timeout_s)
     except (OSError, BrainError):
         pass
 

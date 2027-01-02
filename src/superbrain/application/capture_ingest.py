@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -16,7 +17,7 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.capture.envelope import normalize_capture_record
-from superbrain.domain.capture.off_periods import off_periods, recorded_while_off
+from superbrain.domain.capture.off_periods import OffPeriod, off_periods, recorded_while_off
 from superbrain.domain.capture.privacy_gate import CapturePrivacyGate
 from superbrain.ports.capture import (
     MAX_CAPTURE_BATCH_EVENTS,
@@ -26,7 +27,9 @@ from superbrain.ports.capture import (
     CaptureStorePort,
     ProducerCaptureGap,
     StagedCaptureEvent,
+    require_iso_utc_timestamp,
 )
+from superbrain.ports.capture_slots import HOOK_TIME_KEY, SWITCHED_OFF, switched_off_gap_id
 from superbrain.ports.clock import Clock
 
 __all__ = [
@@ -58,6 +61,14 @@ def parse_capture_batch_ack(result: Mapping[str, JsonValue]) -> CaptureBatchAck:
             code = ErrorCode.INTEGRITY_FAILURE
         raise BrainError(code, msg)
     raise BrainError(ErrorCode.INTEGRITY_FAILURE, "integrity failure")
+
+
+def _was_off(record: CaptureEventRecord, periods: Sequence[OffPeriod]) -> bool:
+    """It happened, or the hook took it, while capture was off. The time a host sends cannot bring it in by itself."""
+    times = [record.recorded_at]
+    with contextlib.suppress(BrainError):
+        times.append(require_iso_utc_timestamp(record.source_metadata.get(HOOK_TIME_KEY)))
+    return any(recorded_while_off(at, periods) for at in times)
 
 
 class CaptureIngestService:
@@ -128,24 +139,30 @@ class CaptureIngestService:
         staged_events: list[StagedCaptureEvent] = []
         gaps: list[ProducerCaptureGap] = []
         was_off = off_periods(switches)
-        dropped: set[int] = set()
+        dropped: dict[int, ProducerCaptureGap] = {}
+        settled_gaps: set[int] = set()
         l2_cache: dict[str, tuple[str, str] | None] = {}
 
-        for raw in command.events:
+        records = [normalize_capture_record(raw) for raw in command.events]
+        if any(record.producer_stream != command.producer_stream for record in records):
+            raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+        kept = self._store.stored_slots(command.producer_stream, {record.sequence for record in records})
+        for record in records:
             if deadline_ns is not None and int(self._monotonic_ns()) >= deadline_ns:
                 raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
-            record = normalize_capture_record(raw)
-            if record.producer_stream != command.producer_stream:
-                raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
+            slot = kept.get(record.sequence)
             if isinstance(record, ProducerCaptureGap):
+                if slot == SWITCHED_OFF:
+                    settled_gaps.add(record.sequence)
+                    continue
                 gaps.append(self._privacy_gate.validate_gap(record, deadline_ns=deadline_ns))
                 continue
             assert isinstance(record, CaptureEventRecord)
-            if recorded_while_off(record.recorded_at, was_off):
-                dropped.add(record.sequence)
-                gaps.append(ProducerCaptureGap(
-                    gap_id=f"off-{digest_bytes(record.event_id.encode()).rpartition(':')[2]}",
-                    producer_stream=record.producer_stream, sequence=record.sequence, reason="policy_disabled",
+            # a place that was dropped stays dropped, whatever time a later copy of the event carries
+            if slot == SWITCHED_OFF or (slot != "event" and _was_off(record, was_off)):
+                dropped.setdefault(record.sequence, ProducerCaptureGap(
+                    gap_id=switched_off_gap_id(record.producer_stream, record.sequence),
+                    producer_stream=record.producer_stream, sequence=record.sequence, reason=SWITCHED_OFF,
                     recorded_at=record.recorded_at,
                 ))
                 continue
@@ -172,7 +189,12 @@ class CaptureIngestService:
                 )
             )
 
-        staged_tuple = tuple(staged_events)
+        staged_tuple = tuple(ev for ev in staged_events if ev.record.sequence not in dropped)
+        # one gap a place: the hook may send one of its own, for an event it could not be sure to have written
+        settled_gaps.update(gap.sequence for gap in gaps if gap.sequence in dropped)
+        gaps = [gap for gap in gaps if gap.sequence not in dropped]
+        again = {seq for seq in dropped if kept.get(seq) == SWITCHED_OFF}
+        gaps.extend(gap for seq, gap in dropped.items() if seq not in again)
         if before_commit is not None and staged_tuple:
             before_commit(staged_tuple)
 
@@ -186,8 +208,10 @@ class CaptureIngestService:
             now=self._clock.now(),
             on_event_committed_in_tx=on_event_committed_in_tx,
         )
-        return ack if not dropped else dataclasses.replace(
-            ack, committed_event_sequences=tuple(sorted(dropped.union(ack.committed_event_sequences)))
+        return dataclasses.replace(
+            ack, deduped_count=ack.deduped_count + len(settled_gaps) + len(again),
+            committed_event_sequences=tuple(sorted({*dropped, *ack.committed_event_sequences})),
+            acked_producer_gap_sequences=tuple(sorted({*settled_gaps, *ack.acked_producer_gap_sequences})),
         )
 
     @staticmethod

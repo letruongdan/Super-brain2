@@ -553,6 +553,8 @@ def collect_transitive_ancestors_sql(
 
 def read_skill_evidence_lineage_sql(conn: sqlite3.Connection, ref: SkillRef) -> tuple[tuple[LineageRef, ...], bool]:
     """Return ``(evidence LineageRefs, missing_anchor)`` for ``ref`` across submissions & transitive merges."""
+    if not (_table_exists(conn, "skill_submission_outcomes") and _table_exists(conn, "episode_evidence")):
+        return (), True  # nothing says what the skill rests on
     out: dict[str, LineageRef] = {}
     missing = False
     chain, _, merges = collect_transitive_ancestors_sql(conn, ref)
@@ -577,23 +579,21 @@ def read_skill_evidence_lineage_sql(conn: sqlite3.Connection, ref: SkillRef) -> 
         else:
             out[ev_id] = res
 
-    if _table_exists(conn, "skill_submission_outcomes") and _table_exists(conn, "episode_evidence"):
-        for owner_id, repo_id, raw_p in conn.execute(
-            "SELECT owner_id, repo_id, payload_json FROM skill_submission_outcomes"
-        ):
-            try:
-                p = json.loads(str(raw_p))
-            except ValueError:
-                continue
-            if p.get("skill_ref") in target_dicts:
-                exp_map = p.get("expected_evidence") if isinstance(p.get("expected_evidence"), dict) else {}
-                for ev_id in p.get("evidence_ids") or ():
-                    raw_exp = exp_map.get(str(ev_id))
-                    _add_ev(str(ev_id), (str(owner_id), str(repo_id)), raw_exp if isinstance(raw_exp, dict) else None)
-    if _table_exists(conn, "episode_evidence"):
-        for m_rec in merges:
-            for item in json.loads(m_rec.merged_lineage_json):
-                if item.get("kind") == "evidence" and isinstance(ev_id := item.get("id"), str) and ev_id not in out:
-                    _add_ev(ev_id, exp_owner=m_rec.owner_id)
+    for owner_id, repo_id, raw_p in conn.execute(
+        "SELECT owner_id, repo_id, payload_json FROM skill_submission_outcomes"
+    ):
+        try:
+            p = json.loads(str(raw_p))
+        except ValueError:
+            continue
+        if p.get("skill_ref") in target_dicts:
+            exp_map = p.get("expected_evidence") if isinstance(p.get("expected_evidence"), dict) else {}
+            for ev_id in p.get("evidence_ids") or ():
+                raw_exp = exp_map.get(str(ev_id))
+                _add_ev(str(ev_id), (str(owner_id), str(repo_id)), raw_exp if isinstance(raw_exp, dict) else None)
+    for m_rec in merges:
+        for item in json.loads(m_rec.merged_lineage_json):
+            if item.get("kind") == "evidence" and isinstance(ev_id := item.get("id"), str) and ev_id not in out:
+                _add_ev(ev_id, exp_owner=m_rec.owner_id)
     return tuple(out[k] for k in sorted(out)), missing
 

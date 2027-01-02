@@ -45,13 +45,17 @@ from superbrain.composition import _daemon_doctor as _m
 
 
 def _capture_report_is_current(self: _m.DaemonDoctorRunner, report: Mapping[str, JsonValue]) -> bool:
-    """A stored report says what was wrong with the hooks and their queues then; the owner asks what is wrong now."""
+    """A stored report says what was wrong with the hooks and their queues then; the owner asks what is wrong now.
+
+    The numbers of the hook failures count too: one more failure is news, also while the day already had some.
+    """
     checks = report.get("checks")
     said = {c.get("name"): c.get("reason") for c in checks
             if isinstance(c, Mapping) and c.get("name") in LIVE_CAPTURE_CHECKS} if isinstance(checks, list) else {}
     config_dir, now = self._fix_hooks.config_dir, self._clock.now()
-    return said == capture_problems(
-        probe_capture_queues_readonly(config_dir), probe_hook_errors_readonly(config_dir, now), now)
+    errors = probe_hook_errors_readonly(config_dir, now)
+    return report.get("hook_errors") == errors.to_dict() and said == capture_problems(
+        probe_capture_queues_readonly(config_dir), errors, now)
 
 
 def prepare_report(
