@@ -11,7 +11,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -288,6 +288,17 @@ def _effective_target_db(root: DataRoot, target: Target, os_: OsAdapters) -> tup
     return _check_db_companions(effective_dir, effective_dir / db_name, os_), extra_ready_stage_db
 
 
+def require_store_id(path: Path, expected_store_id: str, os_: OsAdapters) -> None:
+    """Refuse unless the store in ``path``, open or closed, is ``expected_store_id``. Changes nothing."""
+    os_.paths.reject_links(path)
+    policy_db, _ = _effective_target_db(DataRoot.at(path), "policy", os_)
+    info = None if policy_db is None else read_schema_info(policy_db)
+    if info is None:
+        raise BrainError(ErrorCode.NOT_FOUND, f"no initialized databases at {path}")
+    if info.store_id != expected_store_id:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "store_id does not match expected_store_id")
+
+
 def _ensure_scratch_base(base: Path, root: Path, os_: OsAdapters) -> None:
     os_.paths.reject_unsafe_path(str(base))
     if base == root or root in base.parents or base in root.parents:
@@ -405,8 +416,12 @@ def admit_existing_pair(
     store_migrations: Sequence[Migration] = KERNEL_STORE_MIGRATIONS,
     policy_migrations: Sequence[Migration] = KERNEL_POLICY_MIGRATIONS,
     scratch_base: Path | None = None,
+    under_lock: Callable[[], None] = lambda: None,
 ) -> AdmittedWriter:
-    """Verify and admit an existing ``(policy, store)`` pair before mutating ``writer.lock`` or swaps."""
+    """Verify and admit an existing ``(policy, store)`` pair before mutating ``writer.lock`` or swaps.
+
+    ``under_lock`` may refuse by raising: it runs once the lock is held and before anything is written.
+    """
     require_opaque_id(expected_store_id, label="expected_store_id")
     if purpose not in ("serve", "migrate"):
         raise BrainError(ErrorCode.INVALID_INPUT, f"unknown admission purpose {purpose!r}")
@@ -416,6 +431,7 @@ def admit_existing_pair(
     root = verify_existing_data_root(path, os_)
     lease = acquire_writer_unbumped(root, os_)
     try:
+        under_lock()
         check_endpoint_entries_under_lease(root, lease, os_)
         eff_policy_db, extra_policy_stage = _effective_target_db(root, "policy", os_)
         eff_store_db, extra_store_stage = _effective_target_db(root, "store", os_)

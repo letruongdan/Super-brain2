@@ -20,8 +20,11 @@ __all__ = ["main"]
 _USAGE = """\
 init --config <file> [--reset-signers]
 init --connect claude-code|codex|opencode|antigravity --config <file> --checkout <dir> \
---name <name> [--remote <url>]
+--name <name> [--remote <url>] [--autostart on|off]
 serve --config <file>
+start --config <file>
+stop --config <file>
+autostart [on|off] --config <file>
 migrate --offline --config <file>
 restore --offline --kind store|policy --backup <path> --config <file> (--preview | --approval-file <file>)
 status --profile <file>
@@ -389,6 +392,8 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         if _is_valid_abs_path(args[2]):
             return ("superbrain.composition.shim_entry", ["--profile", args[2]])
         return None
+    if args[0] in ("start", "stop", "autostart"):
+        return ("superbrain.composition.control_entry", args)
     if args[:2] == ["init", "--connect"]:
         return ("superbrain.composition.connect_entry", args)
     if len(args) >= 3 and args[0] == "init":

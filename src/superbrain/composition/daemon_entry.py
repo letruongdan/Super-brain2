@@ -18,6 +18,7 @@ from superbrain.application.deadlines import Reservation
 from superbrain.application.dispatch import KernelToolDomain
 from superbrain.application.owner_loop import AuthGate, OwnerLoop, OwnerSession
 from superbrain.application.review_apply import ReviewApplyService
+from superbrain.composition._autostart import admit_unless_held, watch_for_stop
 from superbrain.composition._daemon_doctor import DaemonDoctorRunner
 from superbrain.composition._daemon_review_profile import resolve_startup_review_profile
 from superbrain.composition._daemon_session import (
@@ -119,7 +120,7 @@ def _open_owner_session(
     from superbrain.storage.idempotency import StagedKernelStore
     from superbrain.storage.jobs import has_legacy_incomplete_settled_projections
     from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
-    from superbrain.storage.runtime import admit_existing_pair, open_runtime_under_lease
+    from superbrain.storage.runtime import open_runtime_under_lease
     from superbrain.storage.sessions import SessionStore
 
     adapters = os_ if os_ is not None else os_adapters(clock=clock, monotonic=monotonic_clock)
@@ -136,7 +137,7 @@ def _open_owner_session(
     if hooks.after_tls_verify is not None:
         hooks.after_tls_verify()
 
-    admitted = admit_existing_pair(config.data_root, config.expected_store_id, adapters, purpose="serve")
+    admitted = admit_unless_held(config, adapters)
     proj_handlers, proj_kinds = kernel_store_extensions()
     rt = open_runtime_under_lease(admitted, handlers=proj_handlers, kinds=proj_kinds)
 
@@ -533,8 +534,7 @@ def serve(
                 stop_event=effective_stop,
                 operator=make_operator_executor(loop, operator_handle, resolved_mono.monotonic_ns),
             )
-            # The synchronous signal latch is authoritative during startup;
-            # the background Event conversion may not have run yet.
+            # The synchronous signal latch decides during startup: the background Event may not be set yet.
             if signalled() or effective_stop.is_set():
                 raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
             server.start()
@@ -563,13 +563,13 @@ def serve(
         try:
             if on_ready is not None:
                 on_ready(ready, loop)
-            try:
-                while not effective_stop.wait(timeout=0.02):
+            stop_wanted = watch_for_stop(config.data_root)
+            with contextlib.suppress(KeyboardInterrupt):
+                while not effective_stop.wait(timeout=0.02) and not stop_wanted():
                     if loop.is_stopping or loop.wait_closed(timeout=0.0) is not None:
                         break
-            except KeyboardInterrupt:
-                effective_stop.set()
         finally:
+            effective_stop.set()
             stop_deadline = time.perf_counter() + float(shutdown_grace_s)
             quiesce_ok = True
             try:

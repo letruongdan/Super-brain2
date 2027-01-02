@@ -8,6 +8,7 @@ from pathlib import Path
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile
+from superbrain.composition._autostart import BrainKeeper
 from superbrain.composition._capture_drainer import CaptureDrainer
 from superbrain.composition._stderr_incidents import stderr_incidents
 from superbrain.composition.client_entry import build_tool_caller
@@ -77,9 +78,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     with stderr_incidents(), CaptureDrainer(profile_path, profile, adapters):
+        keeper = BrainKeeper(profile_path, adapters)
+        keeper.start()
         workspace = profile.workspace
         amend = None if workspace is None else declare_host_session(workspace.checkout_path)
-        return run_stdio(sys.stdin.buffer, sys.stdout.buffer, caller, amend)
+        return run_stdio(sys.stdin.buffer, sys.stdout.buffer, keeper.wrap(caller), amend)
 
 
 if __name__ == "__main__":

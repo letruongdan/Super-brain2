@@ -80,7 +80,18 @@ def connect(
         raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         rem_s = _m._remaining_budget_s(self._monotonic_ns, connect_deadline_ns, request_may_have_run=False)
         raw_sock.settimeout(rem_s)
-        raw_sock.connect(("127.0.0.1", target.endpoint.port))
+        try:
+            raw_sock.connect(("127.0.0.1", target.endpoint.port))
+        except TimeoutError as err:
+            # A running brain's port takes a connection at once. Windows asks a closed one again for two seconds
+            # before it reports it, so this is a closed brain, unless the caller's own time ran out first.
+            if explicit_dl is not None and int(self._monotonic_ns()) >= explicit_dl:
+                raise
+            raise _m.LoopbackTransportError(
+                ErrorCode.DAEMON_UNAVAILABLE,
+                "daemon unavailable",
+                request_may_have_run=False,
+            ) from err
 
         _m._remaining_budget_s(self._monotonic_ns, connect_deadline_ns, request_may_have_run=False)
         ssl_sock = ctx.wrap_socket(

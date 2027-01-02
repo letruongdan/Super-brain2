@@ -11,6 +11,7 @@ from typing import Literal
 
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.daemon_config import read_daemon_config
+from superbrain.composition._autostart import HELD_MESSAGE
 from superbrain.composition._owner_scratch import with_scratch_beside_store
 from superbrain.composition._unsafe_place import explain_unsafe_places
 from superbrain.core.canonical import canonical_json
@@ -249,6 +250,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BrainError as err:
         _write_stderr(err.code.value)
         config = parsed[1] if isinstance(parsed[1], Path) else parsed[1].config
+        if err.message.endswith(HELD_MESSAGE):
+            _write_stderr(HELD_MESSAGE)
         explain_unsafe_places(err, _places(config), os_adapters())
         print_failure_detail()
         return 1
