@@ -65,6 +65,21 @@ Kết quả trên Windows, 5.800 blob: mỗi bản 112 đến 116 giây, trong �
 
 `brain backup / durable steps: round 1 (area total: 1)`. Không thêm file đánh dấu, khóa hay trạng thái nào.
 
+## Review lần 2 (Codex)
+
+| | Điểm | Bất biến | Xử lý |
+|---|---|---|---|
+| 1 | P1, `backups` bị thay bằng junction khi brain đang mở | Brain chỉ xóa trong kho của chính nó | `look()` từ chối liên kết ở `backups` và các thư mục cha trước khi tạo, đổi tên hay xóa |
+| 2 | P1, khôi phục khi brain mở không gắn danh sách bài sống lại vào chữ ký | Chủ ký đúng những gì đã thấy | Không sửa: chưa lệnh nào dùng đường này; ghi ở F220 (6). Đường `--offline` từ chối với `revision_conflict` nếu brain đã mở giữa lúc xem và lúc ký |
+| 3 | P2, kho 0 byte cho danh sách rỗng | Không đọc được thì nói không đọc được | Kho đang dùng phải qua `integrity_check` và có bảng `lessons` như bản sao lưu; không thì là null |
+| 4 | P2, phần xóa dở không được xóa tiếp khi sao lưu lỗi | Việc xóa đã quyết định không phụ thuộc bản sao mới | Dọn trong `finally`; 7 bản mới nhất vẫn được giữ |
+
+**Các chỗ cùng loại đã soát:** `brain backup` chỉ tạo thư mục mới, không xóa; `migrate` kiểm lại cả kho khi mở rồi mới dọn. `live_trust_generation` đã kiểm `integrity_check`. Bản sao lưu có trước khi có bài học thì danh sách rỗng là đúng.
+
+**Lens cho phần sửa:** 1 fixed here (điểm 4); 2, 7 fixed here (điểm 3); 3 holds (kho cũ chưa có bảng `lessons`: có test); 4 holds (`--preview` và `--ssh-key` dùng chung); 5 holds, không thêm khóa; 6 accepted (điểm 2); 8 not applicable; 9 fixed here (điểm 1); 10 holds, mỗi phần sửa có test; 11 fixed here (F220, runbook).
+
+`brain backup / outside world: round 2 (area total: 2)`. Không thêm file đánh dấu, khóa hay trạng thái nào.
+
 ## Đo
 
-Kho tạm 5.800 blob trên Linux: 1,9 đến 2,2 giây, trong lúc đó mọi lời gọi `get_health` đều trả lời, chậm nhất 0,3 giây. Trên Windows trước review lần 1: 112 đến 116 giây, không lời gọi nào hỏng, chậm nhất 1,34 giây (ngoài lúc sao lưu: 0,97 giây). Sau khi sửa: chưa đo lại.
+Kho tạm 5.800 blob trên Linux: 1,9 đến 2,2 giây, trong lúc đó mọi lời gọi `get_health` đều trả lời, chậm nhất 0,3 giây. Trên Windows trước review lần 1: 112 đến 116 giây, không lời gọi nào hỏng, chậm nhất 1,34 giây (ngoài lúc sao lưu: 0,97 giây). Sau khi sửa: lần đầu 111 giây, các lần sau 18,7 giây; khi có lời gọi liên tục 26,5 giây, 27 lời gọi, không lời gọi nào hỏng, chậm nhất 1,23 giây. Lần đầu chậm vì Windows giữ lại lần mở đầu tiên của từng blob, nhiều khả năng do Defender quét. Khôi phục kho: 15,6 giây trước khi hỏi passphrase, 26,9 giây sau đó.

@@ -286,7 +286,7 @@ Brain đang mở tự sao lưu mỗi ngày một lần, lần đầu khoảng 2 
 brain backup --config <daemon.json>
 ```
 
-Lệnh in đường dẫn hai thư mục trong `data\backups` của kho: `store-…` (tri thức) và `policy-…` (quyền, người ký, khóa). Hai bản là cùng một thời điểm. Brain giữ 7 bản mới nhất của mỗi loại và xóa bản cũ hơn. Mỗi bản là bản sao đầy đủ, nên cần chỗ trống gấp khoảng 7 lần kích thước kho.
+Lệnh in đường dẫn hai thư mục trong `data\backups` của kho: `store-…` (tri thức) và `policy-…` (quyền, người ký, khóa). Hai bản là cùng một thời điểm. Trên Windows, với khoảng 6.000 mục, lần đầu mất gần 2 phút và các lần sau khoảng 20 giây; brain vẫn trả lời trong lúc đó. Brain giữ 7 bản mới nhất của mỗi loại và xóa bản cũ hơn. Mỗi bản là bản sao đầy đủ, nên cần chỗ trống gấp khoảng 7 lần kích thước kho.
 
 - Bản sao nằm **cùng ổ đĩa** với kho. Để phòng hỏng ổ, chép hai thư mục đó sang ổ khác. Chúng chứa mọi thứ trong kho, chưa mã hóa.
 - Dữ liệu hết hạn lưu (mặc định 90 ngày) hoặc đã xóa vẫn còn trong các bản sao lưu cũ cho tới khi chúng bị xóa.

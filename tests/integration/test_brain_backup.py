@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -218,6 +220,40 @@ def test_one_backup_a_day(
     with pytest.raises(BrainError, match="closing"):
         _backups(home, _ClosingOwner()).look()
     assert made == [home.report.store_id] * due
+
+
+def test_what_an_earlier_deletion_left_goes_also_when_no_backup_can_be_made(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Connected(trusted_tmp)
+    before = _names(home)
+    left = _root(home).backups_dir / _old(home, "store", timedelta(days=6))
+    left.rename(left.with_name(f"{left.name}.deleting-{new_id()}"))
+
+    def full(*_args: Any, **_options: Any) -> None:
+        raise BrainError(ErrorCode.STORAGE_FULL, "no space left")
+
+    monkeypatch.setattr(live_backup, "create_live_backup", full)
+    with pytest.raises(BrainError, match="no space left"):
+        _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+    assert _names(home) == before
+
+
+def test_backups_moved_away_behind_a_link_are_left_alone(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    folder, away = _root(home).backups_dir, trusted_tmp / "archive"
+    left = folder / _old(home, "store", timedelta(days=6))
+    left.rename(left.with_name(f"{left.name}.deleting-{new_id()}"))
+    before = _names(home)
+    folder.rename(away)
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(away)], check=True, capture_output=True)
+    else:
+        folder.symlink_to(away, target_is_directory=True)
+    with pytest.raises(BrainError) as err:
+        _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+    assert err.value.code is ErrorCode.UNSAFE_PATH
+    assert sorted(path.name for path in away.iterdir()) == before
 
 
 def test_a_folder_without_a_manifest_is_no_backup(trusted_tmp: Path) -> None:

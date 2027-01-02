@@ -199,8 +199,19 @@ def test_the_lessons_that_come_back_are_named_before_the_signature(home: Signed)
     assert revived_lessons(home.root, home.store) == tuple(
         RevivedLesson(f"was-{state}", state) for state in ("conflicted", "superseded", "suspended")
     )
-    _garbage(home.root.store_db)
-    assert revived_lessons(home.root, home.store) is None
+    whole = home.root.store_db.read_bytes()
+    for damage in (_garbage, _empty, _torn, _gone):
+        home.root.store_db.write_bytes(whole)
+        damage(home.root.store_db)
+        assert revived_lessons(home.root, home.store) is None, damage.__name__
+
+
+def test_a_backup_from_before_lessons_brings_none_back(home: Signed) -> None:
+    with closing(sqlite3.connect(home.store / "brain.db")) as db:
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("DROP TABLE lessons")
+        db.commit()
+    assert revived_lessons(home.root, home.store) == ()
 
 
 @pytest.mark.parametrize(

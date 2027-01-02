@@ -40,17 +40,23 @@ class BrainBackups:
         self._first_look_s, self._look_every_s = first_look_s, look_every_s
 
     def look(self) -> None:
-        """Make the backup of the day if it is missing. Then delete the old ones, also after one the owner made."""
+        """Make the backup of the day if it is missing. Then delete the old ones, also after one the owner made.
+
+        Also when none could be made: what is left of an earlier deletion may be what fills the disk.
+        """
         from superbrain.storage.layout import DataRoot
         from superbrain.storage.live_backup import create_live_backup
         from superbrain.storage.prune import delete_set_aside, newest_backup_at
 
         root, now = DataRoot.at(self._root), self._os.clock.now()
+        self._os.paths.reject_links(root.backups_dir)  # a link put there since the brain opened leads elsewhere
         newest = [newest_backup_at(root.backups_dir, kind) for kind in ("store", "policy")]
-        if not all(at is not None and now - BACKUP_EVERY < at <= now for at in newest):
-            create_live_backup(root, self._os, now, store_id=self._store_id)
-        self._owner.run_owner_action(self._set_aside).result(timeout=_OWNER_WAIT_S)
-        delete_set_aside(root.backups_dir)
+        try:
+            if not all(at is not None and now - BACKUP_EVERY < at <= now for at in newest):
+                create_live_backup(root, self._os, now, store_id=self._store_id)
+        finally:
+            self._owner.run_owner_action(self._set_aside).result(timeout=_OWNER_WAIT_S)
+            delete_set_aside(root.backups_dir)
 
     def _set_aside(self) -> None:
         service = self._operator.service()

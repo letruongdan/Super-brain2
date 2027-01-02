@@ -33,9 +33,9 @@ def live_trust_generation(root: DataRoot) -> int | None:
         return None
 
 
-def _states(db: sqlite3.Connection) -> dict[str, str]:
+def _states(db: sqlite3.Connection) -> dict[str, str] | None:
     if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lessons'").fetchone() is None:
-        return {}  # made before there were lessons
+        return None
     return {str(lesson_id): str(state) for lesson_id, state in db.execute("SELECT lesson_id, state FROM lessons")}
 
 
@@ -46,10 +46,15 @@ def revived_lessons(root: DataRoot, backup: Path) -> tuple[RevivedLesson, ...] |
     """
     with closing(open_immutable(backup / "brain.db")) as db:
         then = _states(db)
+    if then is None:
+        return ()  # made before there were lessons: none can come back
     try:
         with closing(open_readonly(root.store_db)) as db:
-            now = _states(db)
+            whole = db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            now = _states(db) if whole else None  # what a damaged one still says may be only a part
     except (BrainError, sqlite3.Error):
+        return None
+    if now is None:
         return None
     out = (LessonState.ACTIVE.value, LessonState.REVOKED.value)
     return tuple(
