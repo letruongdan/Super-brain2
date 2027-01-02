@@ -15,8 +15,9 @@ import pytest
 from superbrain.adapters.os import find_ssh_keygen
 from superbrain.composition import owner_entry
 from superbrain.core._kernel_approval import ApprovalChannel, SignerEnrollment
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.maintenance import RevivedLesson
-from superbrain.storage._restore_preview import revived_lessons
+from superbrain.storage._restore_preview import restore_signers, revived_lessons
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.live_backup import create_live_backup
 from superbrain.storage.sqlite import open_readonly
@@ -112,6 +113,47 @@ def test_a_broken_policy_store_is_restored_where_it_lies(
     assert home.generation() > 1
 
 
+def _without_signers(backup: Path) -> None:
+    with closing(sqlite3.connect(backup / "policy.db")) as db:
+        db.execute("DROP TABLE signer")
+        db.commit()
+
+
+@pytest.mark.parametrize("broken_live", [True, False])
+@pytest.mark.parametrize("damage", ["wrong-folder", "garbage", "no-signers"])
+def test_a_folder_that_is_no_policy_backup_is_refused_and_left_as_it_is(
+    home: Signed, capfd: pytest.CaptureFixture[str], damage: str, broken_live: bool
+) -> None:
+    if broken_live:
+        _garbage(home.root.policy_db)
+    right = home.policy
+    if damage == "wrong-folder":
+        home.policy = home.store
+    elif damage == "garbage":
+        _garbage(home.policy / "policy.db")
+    else:
+        _without_signers(home.policy)
+    before = {path: path.read_bytes() for path in home.policy.rglob("*") if path.is_file()}
+    assert home.restore("policy") == 1
+    assert capfd.readouterr().err.startswith("integrity_failure")
+    assert {path: path.read_bytes() for path in home.policy.rglob("*") if path.is_file()} == before
+    if damage == "wrong-folder":
+        home.policy = right
+        assert home.restore("policy") == 0 and home.restore("store") == 0
+
+
+def test_signers_that_cannot_be_read_are_an_error_not_a_crash(home: Signed) -> None:
+    _garbage(home.root.policy_db)
+    _without_signers(home.policy)
+    with pytest.raises(BrainError) as err:
+        restore_signers(home.root, home.policy)
+    assert err.value.code is ErrorCode.IO_ERROR
+    (home.policy / "policy.db").unlink()
+    with pytest.raises(BrainError):
+        restore_signers(home.root, home.policy)
+    assert not (home.policy / "policy.db").exists()
+
+
 def test_a_store_restore_says_when_the_policy_store_comes_first(
     home: Signed, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -120,8 +162,7 @@ def test_a_store_restore_says_when_the_policy_store_comes_first(
         capfd.readouterr()
         code = home.restore("store", *how)
         err = capfd.readouterr().err
-        if not how:
-            assert code == 1 and err.startswith("integrity_failure") and "--kind policy" in err
+        assert code == 1 and err.startswith("integrity_failure") and "--kind policy" in err
 
 
 def test_a_key_that_is_not_enrolled_changes_nothing(home: Signed, capfd: pytest.CaptureFixture[str]) -> None:

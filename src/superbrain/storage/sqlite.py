@@ -143,18 +143,19 @@ def open_readonly(path: Path, *, scratch_dir: Path | None = None) -> sqlite3.Con
     if scratch_dir is not None:
         if _wal_size(wal) > WAL_HEADER_SIZE:
             return _recovered_copy(path, scratch_dir=scratch_dir)
-        return sqlite3.connect(f"{uri}?immutable=1", uri=True, isolation_level=None)
+        return sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True, isolation_level=None)
     if os.path.exists(wal) and os.path.exists(shm):
         return sqlite3.connect(f"{uri}?mode=ro", uri=True, isolation_level=None)
     if _wal_size(wal) > WAL_HEADER_SIZE:
         return _recovered_copy(path)
-    return sqlite3.connect(f"{uri}?immutable=1", uri=True, isolation_level=None)
+    return sqlite3.connect(f"{uri}?mode=ro&immutable=1", uri=True, isolation_level=None)
 
 
 def open_immutable(path: Path) -> sqlite3.Connection:
-    """Open the closed, self-contained database file ``path`` with ``immutable=1``: no lock, no file created or
-    changed, and any ``-wal``/``-shm`` ignored. For backup snapshots, which never have companions."""
-    return sqlite3.connect(f"{path.absolute().as_uri()}?immutable=1", uri=True, isolation_level=None)
+    """Open the closed, self-contained database file ``path`` with ``immutable=1``: no lock, no file created
+    (``mode=ro``: a missing one is an error) or changed, and any ``-wal``/``-shm`` ignored. For backup snapshots,
+    which never have companions."""
+    return sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&immutable=1", uri=True, isolation_level=None)
 
 
 def apply_durability_pragmas(

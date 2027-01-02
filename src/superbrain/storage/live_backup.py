@@ -9,8 +9,7 @@ from pathlib import Path
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import OsAdapters
 from superbrain.storage import backup
-from superbrain.storage.backup import snapshot_live_db_pair, verify_backup
-from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
+from superbrain.storage.backup import snapshot_live_db_pair
 from superbrain.storage.layout import DataRoot
 
 __all__ = ["create_live_backup"]
@@ -19,11 +18,14 @@ _PAIR_ATTEMPTS = 5
 
 
 def create_live_backup(root: DataRoot, os_: OsAdapters, now: datetime, *, store_id: str) -> tuple[Path, Path]:
-    """Write and verify a ``store`` and a ``policy`` backup of the same moment; returns their folders.
+    """Write a ``store`` and a ``policy`` backup of the same moment; returns their folders.
 
     Nothing here needs the writer lease: it reads two databases and blobs, which never change once written, and it
     writes only folders of its own. A blob that garbage collection removes meanwhile fails the backup; it is not
-    left out silently. Whatever fails, both folders are removed, so only a crash leaves one without a manifest.
+    left out silently. The copied databases are checked, and each blob is as it is copied; a manifest, which makes
+    a folder a backup, comes only after all of that. The files are not read a second time here: ``doctor`` does that
+    with the newest backup and ``restore`` with the one it is given. Whatever fails, both folders are removed, so
+    only a crash leaves one without a manifest.
     """
     made: list[Path] = []
     try:
@@ -39,17 +41,16 @@ def create_live_backup(root: DataRoot, os_: OsAdapters, now: datetime, *, store_
             raise BrainError(ErrorCode.STORE_BUSY, "store busy")
         backup._secure_snapshot(store_db, os_)
         backup._secure_snapshot(policy_db, os_)
+        for snapshot in (store_db, policy_db):
+            if backup._schema_info(snapshot).store_id != store_id:
+                raise backup._fail("store_id", f"{snapshot.name} belongs to another store")
+            with backup._open_snapshot(snapshot) as db:
+                backup._integrity(db)
         with backup._open_snapshot(store_db) as db:
             roots = backup._roots(db)
         backup.copy_blobs(root.cas_dir, store_dir / "cas", roots, os_)
         backup._write_manifest(policy_dir, "policy", (), now, os_)
         backup._write_manifest(store_dir, "store", sorted(roots), now, os_)
-        verify_backup(
-            store_dir, expected_kind="store", expected_store_id=store_id, migrations=KERNEL_STORE_MIGRATIONS, os_=os_
-        )
-        verify_backup(
-            policy_dir, expected_kind="policy", expected_store_id=store_id, migrations=KERNEL_POLICY_MIGRATIONS, os_=os_
-        )
     except BaseException:
         for folder in made:
             shutil.rmtree(folder, ignore_errors=True)

@@ -38,13 +38,16 @@ def restore_with_ssh_key(
     backend: MaintenanceStoragePort,
     show: Callable[[Mapping[str, JsonValue]], None],
 ) -> RestoreOutcome:
-    """The preview is shown before ``ssh-keygen`` asks for the passphrase, which is where the owner can still stop."""
+    """The preview is shown before ``ssh-keygen`` asks for the passphrase, which is where the owner can still stop.
+
+    It comes before anything else, because it verifies ``backup``.
+    """
     from superbrain.composition.operator_entry import make_lazy_ssh_verifier
 
-    signer = _signer_for(key, restore_signers(DataRoot.at(config.data_root), target, backup))
     shown = restore_offline_preview_payload(
         config.data_root, os_, target=target, backup=backup, store_id=config.expected_store_id, backend=backend
     )
+    signer = _signer_for(key, restore_signers(DataRoot.at(config.data_root), backup))
     challenge = cast(Mapping[str, JsonValue], shown["challenge"])
     message = ApprovalMessage(
         store_id=config.expected_store_id,

@@ -6,13 +6,13 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Literal
 
 from superbrain.core._kernel_approval import SignerRecord
-from superbrain.core.errors import BrainError, ErrorCode
+from superbrain.core.errors import BrainError
 from superbrain.ports.lessons import LessonState
-from superbrain.ports.maintenance import POLICY_FIRST, RevivedLesson
+from superbrain.ports.maintenance import RevivedLesson
 from superbrain.storage import _policy_approvals
+from superbrain.storage.errors import sqlite_error
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.sqlite import open_immutable, open_readonly
 
@@ -59,12 +59,14 @@ def revived_lessons(root: DataRoot, backup: Path) -> tuple[RevivedLesson, ...] |
     )
 
 
-def restore_signers(root: DataRoot, target: Literal["store", "policy"], backup: Path) -> tuple[SignerRecord, ...]:
-    """Who may sign: the signers of the live policy store, or of the backup when that store is what is broken."""
-    if live_trust_generation(root) is not None:
-        with closing(open_readonly(root.policy_db)) as db:
+def restore_signers(root: DataRoot, backup: Path) -> tuple[SignerRecord, ...]:
+    """Who may sign: the signers of the live policy store, or of the backup when that store is what is broken.
+
+    ``backup`` must have passed the preview, which verifies it: who may sign is not read from an unchecked folder.
+    """
+    alive = live_trust_generation(root) is not None
+    try:
+        with closing(open_readonly(root.policy_db) if alive else open_immutable(backup / "policy.db")) as db:
             return _policy_approvals.active_signers(db)
-    if target == "store":
-        raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"the live policy store cannot be read; {POLICY_FIRST}")
-    with closing(open_immutable(backup / "policy.db")) as db:
-        return _policy_approvals.active_signers(db)
+    except sqlite3.Error as exc:
+        raise sqlite_error("cannot read the signers", exc) from exc

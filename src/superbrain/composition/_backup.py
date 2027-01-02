@@ -46,8 +46,8 @@ class BrainBackups:
         from superbrain.storage.prune import delete_set_aside, newest_backup_at
 
         root, now = DataRoot.at(self._root), self._os.clock.now()
-        newest = newest_backup_at(root.backups_dir, "store")
-        if newest is None or not now - BACKUP_EVERY < newest <= now:
+        newest = [newest_backup_at(root.backups_dir, kind) for kind in ("store", "policy")]
+        if not all(at is not None and now - BACKUP_EVERY < at <= now for at in newest):
             create_live_backup(root, self._os, now, store_id=self._store_id)
         self._owner.run_owner_action(self._set_aside).result(timeout=_OWNER_WAIT_S)
         delete_set_aside(root.backups_dir)

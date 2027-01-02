@@ -303,6 +303,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         root = verify_existing_data_root(root_path, os_)
         lease = acquire_writer_unbumped(root, os_)
         try:
+            if target == "store" and _read_live_trust_generation(root) is None:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"live policy store missing or corrupt; {POLICY_FIRST}")
             manifest, _ = _preflight_restore_fences(
                 root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
             )

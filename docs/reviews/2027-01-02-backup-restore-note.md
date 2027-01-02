@@ -2,7 +2,7 @@
 
 ## Thiết kế
 
-- **Sao lưu một brain đang mở** (`storage/live_backup.py`): chụp hai kho thành một cặp cùng thời điểm bằng cách doctor đã dùng (`snapshot_live_db_pair`), chép blob, ghi manifest, rồi kiểm tra bản sao như lúc khôi phục. Không cần khóa ghi và không chặn brain, vì nó chỉ đọc và chỉ ghi vào thư mục mới của mình.
+- **Sao lưu một brain đang mở** (`storage/live_backup.py`): chụp hai kho thành một cặp cùng thời điểm bằng cách doctor đã dùng (`snapshot_live_db_pair`), kiểm hai cơ sở dữ liệu vừa chụp, chép blob (kiểm từng blob khi chép), rồi mới ghi manifest. Không cần khóa ghi và không chặn brain, vì nó chỉ đọc và chỉ ghi vào thư mục mới của mình.
 - **`brain backup`** chạy ngay trong tiến trình của lệnh, không qua brain, nên không vướng hạn 15 giây của lời gọi. Lệnh chỉ chạy khi brain trả lời: khi đó brain giữ khóa ghi nên không có `restore` hay `migrate` nào đang thay kho.
 - **Mỗi ngày một bản** (`composition/_backup.py`): một luồng riêng trong brain. Không có file trạng thái: tên thư mục cho biết bản gần nhất có từ lúc nào. Việc đổi tên bản cũ cần khóa ghi nên chạy trên luồng chủ; việc xóa hàng nghìn file thì không, để không làm chậm lời gọi.
 - **`restore --ssh-key`** (`composition/_restore_signing.py`): dùng lại bản xem trước và đường duyệt có sẵn. Chữ ký gắn với đúng bản sao lưu vừa hiện ra.
@@ -37,6 +37,34 @@
 
 `brain backup / design: round 0 (area total: 0)`
 
+## Review lần 1 (Codex) và thử trên Windows
+
+Kết quả trên Windows, 5.800 blob: mỗi bản 112 đến 116 giây, trong đó đọc lại để kiểm là 93 giây, gần hết ở lần mở đầu tiên của file vừa ghi. Có 5 điểm của Codex và 1 lỗi tự tìm thấy (điểm 6).
+
+| | Điểm | Bất biến | Cách sửa |
+|---|---|---|---|
+| 1 | P1, lấy manifest trước khi kiểm | Một thư mục chỉ được tính là bản sao lưu sau bước kiểm cuối cùng | Bỏ lần đọc lại sau khi ghi manifest. Hai cơ sở dữ liệu được kiểm trước, blob được kiểm lúc chép, manifest là bước cuối. Cũng bỏ luôn phần chậm nhất |
+| 2 | P1, kho bị thay giữa lúc chụp | Hai bản trong một cặp đọc từ đúng hai file đang dùng, từ đầu đến cuối | `snapshot_live_db_pair` so danh tính file trước và sau khi chụp; khác thì chụp lại |
+| 3 | P1, xóa thư mục chủ tự đổi tên | Brain chỉ xóa thứ do chính nó đặt tên | So khớp cả tên, gồm mã ở cuối |
+| 4 | P2, chỉ xem bản `store` | Bản của ngày là đủ cả hai loại | Thiếu hoặc cũ một trong hai thì làm lại cả cặp |
+| 5 | P2, lỗi SQLite khi tìm người ký | Không đọc gì trong một bản sao lưu chưa được kiểm | Xem trước (có kiểm bản sao) chạy trước khi tìm người ký; lỗi SQLite thành lỗi thường của lệnh |
+| 6 | Gõ nhầm thư mục để lại `policy.db` rỗng, bản tốt bị từ chối | Đọc một bản sao lưu không bao giờ tạo file | `open_immutable` và hai chỗ cùng kiểu trong `open_readonly` mở với `mode=ro` |
+
+**Các chỗ cùng loại đã soát:**
+
+1. `create_store_backup`, `create_policy_backup`, `create_maintenance_backup`: manifest đã là bước cuối; `migrate` kiểm bản sao của mình trước khi đổi kho. Giữa hai manifest của một cặp: nếu dừng ở đó thì chỉ có bản `policy`, nó đã được kiểm và điểm 4 khiến lần sau làm lại cả cặp.
+2. Ảnh chụp của doctor dùng chung `snapshot_live_db_pair` nên được sửa cùng. Blob được kiểm theo mã băm nên không lẫn được.
+3. `prune_backups` chỉ xóa tên nó vừa đặt. Thư mục `.incomplete` không bao giờ bị xóa.
+4. Doctor chỉ xem bản mới nhất, không xem riêng từng loại: giữ nguyên.
+5. `revived_lessons` chạy sau khi bản sao đã được kiểm. Khôi phục `store` khi kho quyền hỏng: `--preview` trước đây không nói phải khôi phục `policy` trước, nay nói như `--ssh-key`.
+6. Mọi chỗ mở `immutable=1` trong `src` (ba chỗ, cùng `storage/sqlite.py`).
+
+**Thêm mới:** `verify_backup` đọc blob bằng 8 luồng, vì `restore` và doctor vẫn đọc lại (thử riêng trên Windows: 1.000 file mới mất 18 giây với 1 luồng, 3,5 giây với 8 luồng). Thứ tự báo lỗi không đổi.
+
+**Lens cho phần sửa:** 1 fixed here (điểm 1, 4); 2 holds (khôi phục vẫn tự kiểm bản sao); 3 holds (định dạng không đổi); 4 fixed here (`--preview` và `--ssh-key`, điểm 5); 5 fixed here (điểm 2), các luồng đọc kết thúc trong lời gọi; 6 fixed here (người ký chỉ lấy từ bản đã kiểm); 7 fixed here (điểm 3: tên lạ thì để yên); 8 not applicable, không gửi gì; 9 fixed here (điểm 2, 6); 10 holds, đã bỏ thử từng phần sửa 2, 3, 4, 5 và test hỏng theo; test của điểm 6 chỉ hỏng được trên Windows, vì Linux không tạo file; 11 fixed here (F220, runbook, note này).
+
+`brain backup / durable steps: round 1 (area total: 1)`. Không thêm file đánh dấu, khóa hay trạng thái nào.
+
 ## Đo
 
-Kho tạm 5.800 blob trên Linux: 2,4 giây, trong lúc đó mọi lời gọi `get_health` đều trả lời, chậm nhất 0,3 giây. Trên Windows: chưa đo.
+Kho tạm 5.800 blob trên Linux: 1,9 đến 2,2 giây, trong lúc đó mọi lời gọi `get_health` đều trả lời, chậm nhất 0,3 giây. Trên Windows trước review lần 1: 112 đến 116 giây, không lời gọi nào hỏng, chậm nhất 1,34 giây (ngoài lúc sao lưu: 0,97 giây). Sau khi sửa: chưa đo lại.

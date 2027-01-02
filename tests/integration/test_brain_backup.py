@@ -17,7 +17,8 @@ import pytest
 from superbrain.composition import control_entry
 from superbrain.composition._backup import BrainBackups
 from superbrain.core.errors import BrainError, ErrorCode
-from superbrain.storage import live_backup
+from superbrain.core.ids import new_id
+from superbrain.storage import backup, live_backup
 from superbrain.storage.backup import verify_backup
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.layout import DataRoot
@@ -76,10 +77,12 @@ def test_old_backups_go_also_when_the_owner_made_the_last_one(trusted_tmp: Path)
     kept = [_old(home, kind, timedelta(hours=hours)) for hours in range(1, 8) for kind in ("store", "policy")]
     _old(home, "store", timedelta(days=5))
     _old(home, "policy", timedelta(days=5))
-    left = root.backups_dir / (_old(home, "store", timedelta(days=6)) + ".deleting-1")  # cut short last time
+    left = root.backups_dir / (_old(home, "store", timedelta(days=6)) + f".deleting-{new_id()}")  # cut short last time
     (root.backups_dir / left.name.partition(".")[0]).rename(left)
     foreign = root.backups_dir / "mine.deleting-1"
     foreign.mkdir()
+    renamed = root.backups_dir / _old(home, "store", timedelta(days=7))  # the owner keeps this one
+    renamed = renamed.rename(renamed.with_name(renamed.name + ".deleting-keep"))
     with acquire_writer(root, home.os) as lease:
         store = PolicyStore.open(root, lease, home.os, migrations=KERNEL_POLICY_MIGRATIONS)
         try:
@@ -87,7 +90,7 @@ def test_old_backups_go_also_when_the_owner_made_the_last_one(trusted_tmp: Path)
             _backups(home, _Owner(), operator).look()
         finally:
             store.close()
-    assert _names(home) == sorted([*kept, foreign.name])
+    assert _names(home) == sorted([*kept, foreign.name, renamed.name])
 
 
 def test_a_closed_brain_says_so(trusted_tmp: Path) -> None:
@@ -97,7 +100,7 @@ def test_a_closed_brain_says_so(trusted_tmp: Path) -> None:
     assert err.value.code in (ErrorCode.DAEMON_UNAVAILABLE, ErrorCode.NOT_FOUND)
 
 
-@pytest.mark.parametrize("step", ["snapshot_live_db_pair", "verify_backup"])
+@pytest.mark.parametrize("step", ["snapshot_live_db_pair", "_integrity", "copy_blobs"])
 def test_a_backup_that_fails_leaves_nothing(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
@@ -107,10 +110,64 @@ def test_a_backup_that_fails_leaves_nothing(
     def broken(*_args: Any, **_options: Any) -> Any:
         raise BrainError(ErrorCode.IO_ERROR, "the disk is full")
 
-    monkeypatch.setattr(live_backup, step, broken)
+    monkeypatch.setattr(live_backup if step == "snapshot_live_db_pair" else backup, step, broken)
     with pytest.raises(BrainError, match="disk is full"):
         _make(home)
     assert _names(home) == before
+
+
+def test_a_folder_becomes_a_backup_only_after_every_check(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Killed at any step before its manifest, a folder counts neither as the newest backup nor against the seven."""
+    home, seen = Connected(trusted_tmp), list[str]()
+    steps: dict[str, Any] = {name: getattr(backup, name) for name in ("_integrity", "copy_blobs", "_write_manifest")}
+
+    def watch(name: str) -> Callable[..., Any]:
+        def step(*args: Any, **options: Any) -> Any:
+            seen.append(name)
+            if name != "_write_manifest":
+                assert not list(_root(home).backups_dir.glob("*/manifest.json"))
+            return steps[name](*args, **options)
+
+        return step
+
+    for name in steps:
+        monkeypatch.setattr(backup, name, watch(name))
+    _make(home)
+    assert seen == ["_integrity", "_integrity", "copy_blobs", "_write_manifest", "_write_manifest"]
+
+
+def test_a_backup_of_another_store_is_refused(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    before = _names(home)
+    with pytest.raises(BrainError) as err:
+        create_live_backup(_root(home), home.os, home.os.clock.now(), store_id=new_id())
+    assert err.value.code is ErrorCode.INTEGRITY_FAILURE and _names(home) == before
+
+
+@pytest.mark.parametrize("which", ["store_db", "policy_db"])
+def test_a_store_replaced_meanwhile_is_copied_again(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    """What a restore does: another file takes the place of a database between the two copies."""
+    home, copies = Connected(trusted_tmp), list[Path]()
+    live, take = getattr(_root(home), which), backup._snapshot_db
+    ids = backup._file_ids
+
+    def moved(*paths: Path) -> list[tuple[int, int]]:
+        # Windows does not let an open database be replaced, so there only the answer changes
+        found = ids(*paths)
+        return [(dev, ino + (path == live and len(copies) >= 2)) for path, (dev, ino) in zip(paths, found, strict=True)]
+
+    def counted(source: Any, dest: Path, os_: Any) -> None:
+        copies.append(dest)
+        take(source, dest, os_)
+
+    monkeypatch.setattr(backup, "_snapshot_db", counted)
+    monkeypatch.setattr(backup, "_file_ids", moved)
+    _make(home)
+    assert len(copies) == 4
 
 
 def test_stores_that_never_hold_still_are_not_backed_up_apart(
@@ -144,16 +201,18 @@ def _backups(home: Connected, owner: object, operator: object = None, **waits: f
 
 
 @pytest.mark.parametrize(
-    ("ages", "due"),
-    [([], True), ([timedelta(hours=1)], False), ([timedelta(hours=25)], True), ([timedelta(days=-2)], True),
-     ([timedelta(hours=25), timedelta(hours=2)], False)],
+    ("ages", "missing", "due"),
+    [([], None, True), ([timedelta(hours=1)], None, False), ([timedelta(hours=25)], None, True),
+     ([timedelta(days=-2)], None, True), ([timedelta(hours=25), timedelta(hours=2)], None, False),
+     ([timedelta(hours=1)], "store", True), ([timedelta(hours=1)], "policy", True)],
 )
 def test_one_backup_a_day(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, ages: list[timedelta], due: bool
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, ages: list[timedelta], missing: str | None, due: bool
 ) -> None:
     home = Connected(trusted_tmp)
     for age in ages:
-        _old(home, "store", age)
+        for kind in {"store", "policy"} - {missing}:
+            _old(home, kind, age)
     made: list[str] = []
     monkeypatch.setattr(live_backup, "create_live_backup", lambda *_, store_id: made.append(store_id))
     with pytest.raises(BrainError, match="closing"):

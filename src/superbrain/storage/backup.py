@@ -375,6 +375,13 @@ def _data_version(db: sqlite3.Connection, name: str) -> int:
         raise sqlite_error(f"cannot read the data version of {name}", exc) from exc
 
 
+def _file_ids(*paths: Path) -> list[tuple[int, int]]:
+    try:
+        return [(st.st_dev, st.st_ino) for st in map(os.stat, paths)]
+    except OSError as err:
+        raise os_error("cannot find the databases", err) from err
+
+
 def snapshot_live_db_pair(first: Path, second: Path, first_dest: Path, second_dest: Path, os_: OsAdapters) -> bool:
     """Snapshot two live WAL databases into the new files ``*_dest`` as one pair, off the writer's thread.
 
@@ -383,7 +390,9 @@ def snapshot_live_db_pair(first: Path, second: Path, first_dest: Path, second_de
     ``second``'s copy, the pair may mix two moments, so both files are removed and False is returned (the caller
     retries or degrades). True means ``first`` was unchanged throughout, so the pair is the state at ``second``'s
     copy. ``second`` is opened only for its own copy and nothing is pinned, so the writer is never blocked.
+    A restore that puts another file in the place of either database meanwhile is a change too.
     """
+    files = _file_ids(first, second)
     db = _open_live_readonly(first)
     try:
         before = _data_version(db, first.name)
@@ -393,7 +402,7 @@ def snapshot_live_db_pair(first: Path, second: Path, first_dest: Path, second_de
             _snapshot_db(second_db, second_dest, os_)
         finally:
             second_db.close()
-        consistent = _data_version(db, first.name) == before
+        consistent = _data_version(db, first.name) == before and _file_ids(first, second) == files
     finally:
         db.close()
     if not consistent:

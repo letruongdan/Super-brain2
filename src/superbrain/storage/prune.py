@@ -28,6 +28,9 @@ STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 _DIR_NAME = re.compile(
     r"(store|store_full|policy)-([0-9]{8}T[0-9]{6}Z)-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 )
+_SET_ASIDE_NAME = re.compile(
+    rf"{_DIR_NAME.pattern}{re.escape(DELETING_SUFFIX)}[0-9a-f]{{8}}(-[0-9a-f]{{4}}){{3}}-[0-9a-f]{{12}}"
+)
 _INCOMPLETE_AFTER = timedelta(hours=24)
 
 
@@ -123,9 +126,12 @@ def set_aside_old_backups(
 
 
 def delete_set_aside(backups_dir: Path) -> None:
-    """Delete every backup that was set aside, also one whose deletion failed or was cut short earlier."""
+    """Delete every backup that was set aside, also one whose deletion failed or was cut short earlier.
+
+    Only a name that ``set_aside_old_backups`` gives: a folder the owner renamed is the owner's.
+    """
     for path in sorted(backups_dir.glob(f"*{DELETING_SUFFIX}*")):
-        if _DIR_NAME.fullmatch(path.name.partition(DELETING_SUFFIX)[0]) and not path.is_symlink():
+        if _SET_ASIDE_NAME.fullmatch(path.name) and not path.is_symlink():
             _delete(path)
 
 
