@@ -4,9 +4,11 @@ One observed fix is a command that failed, at least one finished edit inside the
 the same command in the same directory, shell and session, which passed. That is an order of events. It does not say
 that the edit caused the pass, nor that the command checks what the lesson claims.
 
-Host behaviour behind the rules (Claude Code 2.1.353): a failure starts with ``Exit code N``; a success carries no exit
-code and exactly the fields of ``_PASSED``; a background task or a timeout adds a field; a pipe can hide a failure, so a
-piped command may look passed, but it never looks failed.
+Host behaviour behind the rules (Claude Code 2.1.358): a failure starts with ``Exit code N``; a success carries no exit
+code and the fields of ``_PASSED``: PowerShell leaves out ``noOutputExpected``, and output too long to show adds the
+fields of ``_LONG_OUTPUT``. Any other field (a background task, a timeout, a note on the exit code) leaves it unknown.
+A pipe, or a PowerShell cmdlet that fails and goes on, can hide a failure: such a command may look passed, but it never
+looks failed.
 """
 
 from __future__ import annotations
@@ -22,6 +24,9 @@ SHELL_TOOLS = ("Bash", "PowerShell")
 _PASSED: dict[str, type] = {
     "stdout": str, "stderr": str, "interrupted": bool, "isImage": bool, "noOutputExpected": bool
 }
+_OPTIONAL = {"noOutputExpected"}
+_LONG_OUTPUT: dict[str, type] = {"persistedOutputPath": str, "persistedOutputSize": int}
+_KNOWN = {**_PASSED, **_LONG_OUTPUT}
 _EXIT_CODE_RE = re.compile(r"Exit code (-?[0-9]{1,10})(?:\r?\n|\Z)")
 _HIDDEN = "[redacted]"
 
@@ -63,7 +68,8 @@ def exit_code(payload: Mapping[str, JsonValue]) -> int | None:
         return None if match is None else int(match.group(1)) or None
     if (
         "error" not in payload and isinstance(response, Mapping) and response.get("interrupted") is False
-        and set(response) == set(_PASSED) and all(isinstance(response[key], kind) for key, kind in _PASSED.items())
+        and set(_PASSED) - _OPTIONAL <= set(response) <= set(_KNOWN)
+        and all(isinstance(value, _KNOWN[key]) for key, value in response.items())
     ):
         return 0
     return None

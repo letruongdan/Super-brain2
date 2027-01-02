@@ -11,7 +11,7 @@ import pytest
 from superbrain.core.canonical import digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.os import OsAdapters, PermissionProblem
-from superbrain.storage.cas import ContentStore, HolderProjection, RetentionClass
+from superbrain.storage.cas import ContentStore, HolderProjection, RetentionClass, read_held_blob_or_none
 from superbrain.storage.kinds import CORE_KINDS, EntryKind, FieldType, KindRegistry
 from superbrain.storage.kinds import RetentionClass as KindsRetentionClass
 from superbrain.storage.layout import prepare_data_root, secure_subdirectories
@@ -340,6 +340,20 @@ def test_hold_of_corrupt_blob_is_refused(store: Store) -> None:
         with store.transaction() as t:
             t.hold(d, "event", E1, RetentionClass.EVENT_PAYLOAD, None)
     assert e.value.code == ErrorCode.NOT_FOUND and list(store.entries()) == [] and store.cas.holders(d) == []
+
+
+def test_a_held_blob_that_is_damaged_or_gone_reads_as_nothing(store: Store, policy: StaticPolicy) -> None:
+    def read(digest: str) -> bytes | None:
+        with store.transaction() as t:
+            return read_held_blob_or_none(t.db, store.cas, policy, digest, holder_kind="event", holder_id=E1, now=T0)
+
+    held = [store.cas.put(text) for text in (b"fine", b"rotting", b"lost")]
+    with store.transaction() as t:
+        for digest in held:
+            t.hold(digest, "event", E1, RetentionClass.EVENT_PAYLOAD, None)
+    corrupt_bytes(blob_file(store, held[1]), offsets=[0])
+    blob_file(store, held[2]).unlink()
+    assert [read(digest) for digest in held] == [b"fine", None, None]
 
 
 def test_caught_hold_failure_writes_nothing_and_the_transaction_goes_on(store: Store) -> None:

@@ -127,6 +127,8 @@ def test_no_fix_is_reported_for(name: str) -> None:
     [
         {**GREEN, "interrupted": True}, {**GREEN, "interrupted": 0}, {**GREEN, "backgroundTaskId": "b1"},
         {k: v for k, v in GREEN.items() if k != "stderr"}, {**GREEN, "stdout": None},
+        {**GREEN, "exitMeaning": "no_match", "returnCodeInterpretation": "No matches found"},
+        {**GREEN, "persistedOutputPath": None, "persistedOutputSize": 9}, {**GREEN, "noOutputExpected": "no"},
         {"error": "Exit code 0", "is_interrupt": False}, {"error": "timed out", "is_interrupt": False}, {},
     ],
     ids=repr,
@@ -154,6 +156,20 @@ def test_a_result_that_does_not_state_a_failure_is_no_failure(result: dict[str, 
     log.edit()
     log.run(GREEN)
     assert find_observed_fixes(log.events, ()) == ()
+
+
+_POWERSHELL = {k: v for k, v in GREEN.items() if k != "noOutputExpected"}
+_LONG = {"persistedOutputPath": "out.txt", "persistedOutputSize": 60894}
+
+
+@pytest.mark.parametrize("result", [_POWERSHELL, {**_POWERSHELL, **_LONG}, {**GREEN, **_LONG}], ids=repr)
+def test_each_shape_of_a_pass_that_claude_code_sends_is_one(result: dict[str, Any]) -> None:
+    """The field names as Claude Code 2.1.358 sent them on Windows, 2027-01-02 (F154)."""
+    log = Log()
+    log.run(RED)
+    log.edit()
+    log.run(result)
+    assert len(find_observed_fixes(log.events, ())) == 1
 
 
 def test_a_missing_or_unreadable_notification_inside_the_range_is_said() -> None:

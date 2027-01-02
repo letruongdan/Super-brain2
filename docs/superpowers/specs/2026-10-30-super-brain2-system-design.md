@@ -1503,7 +1503,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 - index context.
 
 Filter xử lý:
-- secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill: code và đường dẫn gồm toàn từ ngữ được giữ, xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
+- secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill, bài học và sự kiện thu từ công cụ: code và đường dẫn gồm toàn từ ngữ được giữ; với sự kiện là từ 2027-01-02, chủ dự án chọn vì 91% lệnh thật bị che và không so được với nhau; xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
 - giá trị mà lệnh gọi tên là mật khẩu, token hoặc khoá, ở mức **cố gắng che, không cam kết che hết** (chủ dự án quyết ngày 2026-12-23). Luật này chạy sau các luật thay chữ khác và không trả lại thứ chúng đã che.
   - Các dạng nhận ra: tham số dài (`--password abc`, `--token=abc`, `-ApiKey abc`), biến môi trường viết hoa (`DB_PASSWORD=abc`, `$env:DB_PASSWORD = abc`), và phần tử chuỗi đứng sau tham số đó trong danh sách tham số.
   - Các tên nhận ra: tên mở đầu bằng chữ cái, chỉ gồm chữ, số, `_`, `-`, và kết thúc bằng `password`, `passwd`, `passphrase`, `secret`, `token`, `pass` hoặc `pwd` (hai từ cuối phải đứng riêng), hoặc `key` có từ như `api`, `access`, `secret`, `private` đứng trước.

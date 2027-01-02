@@ -95,7 +95,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         self._filter = filter_ if filter_ is not None else PrivacyFilter()
 
     def check_canary_channels(self) -> tuple[PrivacyCanaryProbeResult, ...]:
-        policy = FilterPolicy()
+        policy = _STORED_POLICY  # the most that any way in lets through
         results: list[PrivacyCanaryProbeResult] = []
         for channel, canary_secret, payload in _CANARY_CHANNELS:
             try:

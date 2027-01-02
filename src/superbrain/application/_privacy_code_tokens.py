@@ -1,4 +1,4 @@
-"""Tell ordinary code and paths from random secrets inside one entropy-flagged token (skill and lesson text).
+"""Tell ordinary code and paths from random secrets inside one entropy-flagged token (skills, lessons, events).
 
 ``FilterPolicy.allow_code_tokens`` turns this on. It only lifts the entropy rule: known secret shapes, ``key=value``
 secrets, private blocks and blocked paths are redacted before this is asked, and a line holding a credential name

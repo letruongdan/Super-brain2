@@ -560,3 +560,19 @@ def test_the_limit_of_a_part_covers_what_is_done_with_the_text(trusted_tmp: Path
         [head] = reader.list_sessions("dan", None).sessions
         part = reader.read_part("dan", head.stream, head.session_ref, 0, slow)
         assert (part.calls, part.more) == ((1, 2), True)
+
+
+def test_a_long_path_of_names_does_not_hide_a_command_and_a_token_still_does(trusted_tmp: Path) -> None:
+    """On a real store 1,414 of 1,546 commands were partly hidden, and none of those was compared (F146)."""
+    path = "src/superbrain/application/_doctor_storage_checks.py"
+    with _worked(trusted_tmp) as (bureau, host):
+        for _ in range(3):
+            host.command({"error": f"Exit code 1\nFileNotFoundError: {path}", "is_interrupt": False}, f"python {path}")
+            host.command({"error": "Exit code 1\nKeyError: 'a'", "is_interrupt": False},
+                         f"python {path} --token ghp_{'aB3dE5fG7h' * 4}")
+        host.deliver()
+        bureau.clock.advance(dt.timedelta(hours=1))
+        report = _ask(bureau)
+    assert "ghp_" not in str(report) and report["groups"][0]["failed"] == 6
+    [same] = report["same_failures"]
+    assert (same["command"], same["times"], same["error"]) == (f"python {path}", 3, f"FileNotFoundError: {path}")

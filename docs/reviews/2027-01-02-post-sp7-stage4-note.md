@@ -4,6 +4,8 @@ Gồm F201, F9 (phần skill), F83, F96, F117, F227 và phần đối chiếu W1
 
 **Chủ chọn ngày 2027-01-02** cho F96, F117, F227 (khu vực `doctor privacy rescan` đã qua mốc dừng): mỗi lần quét đọc một phần khác của kho, nhật ký luôn được đọc, mã do brain tạo không bị coi là bí mật, không lưu thêm trạng thái. Chỉ làm đúng thiết kế này.
 
+**Chủ chọn cùng ngày** cho F146 và F154 (phần đọc mã thoát đã qua mốc dừng): "Sửa cả hai chỗ". Sự kiện mới thu giữ đường dẫn và tên thường; hiểu thêm kết quả PowerShell và kết quả dài.
+
 **Đối thủ:** không có. Doctor giúp chủ thấy lỗi của chính brain. Người đã ghi được vào kho thì có cùng quyền với brain, nên không có lớp chống họ giấu dữ liệu.
 
 Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào. `doctor skill status`, `outcome next step`, `doctor layer 2`: 0.
@@ -18,14 +20,19 @@ Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào.
 | F96 | Mọi file trong kho đều có lúc được đọc | Bắt đầu ở một chỗ ngẫu nhiên mỗi lần, đọc 128 mục |
 | F117 | Kho lớn không làm mất lượt của nhật ký | Nhật ký có giới hạn riêng, đọc cả bản đã xoay vòng; file không mở được thì đếm và cảnh báo |
 | F227 | Mã do brain tạo không phải bí mật | Bỏ qua khi cả giá trị JSON đúng là mã sự kiện hoặc mã dòng hook |
+| F146 | Hai lần chạy cùng một lệnh thì so được với nhau, trừ khi trong lệnh có bí mật | Cổng riêng tư của sự kiện dùng luật `allow_code_tokens` đang dùng cho skill và bài học. Chỉ nới luật chuỗi ngẫu nhiên; mẫu bí mật, `tên=giá trị` và dòng có tên bí mật vẫn bị che như trước |
+| F154 | Kết quả mà công cụ nói rõ thì báo cáo hiểu đúng | `noOutputExpected` không bắt buộc; nhận `persistedOutputPath` và `persistedOutputSize`. Trường lạ khác vẫn là không rõ |
+| F148 (một phần) | Mỗi file chỉ đọc một lần cho một câu hỏi | `read_held_blob_or_none` để `read` tự kiểm vị trí và mã băm |
 
-**Cách đã loại.** F201: brain tự đóng việc khi có `success` (một việc có thể gồm nhiều lần áp dụng, và lời agent khai không phải bằng chứng). F96: lưu vị trí đã quét (thêm trạng thái phải khôi phục và khóa); quét hết mỗi lần (kho lớn dần). F227: bỏ qua mọi chuỗi giống UUID (giấu được bí mật có dạng đó).
+**Cách đã loại.** F146: lưu mã băm của lệnh gốc (lệnh ngắn bị dò ngược được). F201: brain tự đóng việc khi có `success` (một việc có thể gồm nhiều lần áp dụng, và lời agent khai không phải bằng chứng). F96: lưu vị trí đã quét (thêm trạng thái phải khôi phục và khóa); quét hết mỗi lần (kho lớn dần). F227: bỏ qua mọi chuỗi giống UUID (giấu được bí mật có dạng đó).
 
 ## Các chỗ cùng loại đã soát
 
 - **F201:** gọi lại cùng khóa trả đúng câu cũ; việc không có sổ, sổ của công cụ khác, sổ đã đóng, kết quả không phải `success` đều không có câu nhắc. Mẫu chung của câu trả lời khai trong schema.
 - **F9:** dùng chung phần đọc câu chữ hỏng với bài học. Nội dung chủ đã xóa không phải là hỏng. Bản gộp chờ và bản bị thay cũng đã xét. `index.status` vẫn hoãn theo F6.
 - **F83, F96:** `storage.cas_sample` dùng cùng chỗ bắt đầu ngẫu nhiên. `get_health` sâu, doctor gộp và doctor trực tiếp dùng chung cách xét lớp 2.
+- **F146:** hook và brain cùng đi qua một cổng, nên lọc lại không đổi kết quả; quét của doctor vốn đã dùng luật này cho kho; canary nay thử với luật rộng nhất mà một đường vào dùng. Sổ bàn giao, `record_outcome` và tin gửi tay giữ luật cũ.
+- **F154:** dùng chung cho phần quan sát của bài học và báo cáo phiên. Đối chiếu với kết quả thật của Claude Code 2.1.358 trên Windows: kết thúc 0, mã khác 0, kết quả dài, `grep` không thấy. Lỗi cmdlet rồi chạy tiếp vẫn tới dưới dạng đạt; đó là lời của công cụ, và báo cáo chỉ nói "kết thúc bằng 0".
 - **F117:** `brain.log`, `brain.log.N`, nhật ký của hook; file bị khóa, bị xóa giữa chừng, quá dài.
 
 ## Bảng lens
@@ -41,12 +48,12 @@ Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào.
 | 7. Không rõ thì từ chối | fixed here: file không đọc được, danh sách không đọc được đều là WARN, không phải sạch |
 | 8. Cái gì đã rời máy | holds: báo cáo chỉ nêu ID và số đếm |
 | 9. Bên ngoài tiến trình | holds: tên file nhật ký được đối chiếu cả tên, link không được đi theo |
-| 10. Test | fixed here: 9 lần phá mã của F9 và phần doctor, bị bắt cả 9 |
+| 10. Test | fixed here: 9 lần phá mã của F9 và phần doctor, bị bắt cả 9. Phần thêm sau: 4 lần, 3 lần bị bắt ngay, lần còn lại (F148) nay có test |
 | 11. Tài liệu | fixed here: đặc tả 7.3 và 13, runbook doctor và cài đặt, sổ việc hoãn |
 
 ## W10 đến W12: đối chiếu với kho thật
 
-Đã đọc 27 dòng của ba gói. Ngoài F201, không dòng nào tới điều kiện làm, trừ các mục trong "Thấy khi đo". F105, F149, F154 đã qua mốc dừng; F146 chờ chủ quyết. Không sửa phòng xa.
+Đã đọc 27 dòng của ba gói. Ngoài F201, không dòng nào tới điều kiện làm, trừ F146 và F154 ở trên. F105 và F149 đã qua mốc dừng, chờ chủ. Không sửa phòng xa.
 
 Số đo chỉ đọc trên kho thật ngày 2027-01-02 (6.652 sự kiện):
 
@@ -58,7 +65,7 @@ Số đo chỉ đọc trên kho thật ngày 2027-01-02 (6.652 sự kiện):
 | Token | Claude Code 1.626 yêu cầu, Codex 366 (1 yêu cầu thiếu số), OpenCode 4, Antigravity 4; không yêu cầu nào lệch tổng |
 | Bản ghi token chưa đủ | 43, đều của Claude Code |
 
-**Thấy khi đo.** F201 chỉ nhắc được khi việc có sổ, nên phần lớn trong 40 việc kia vẫn mở; trạng thái đó không ảnh hưởng nơi nào khác.
+**Thấy khi đo.** F201 chỉ nhắc được khi việc có sổ, nên phần lớn trong 40 việc kia vẫn mở; trạng thái đó không ảnh hưởng nơi nào khác. 493 lệnh không rõ kết quả gồm 241 kết quả có dạng chưa được nhận ra (F154), 151 lệnh chạy nền, 101 lệnh không có thông báo kết thúc (F232). Bản ghi token chưa đủ: F233. Tốc độ: F234.
 
 Ma trận TE2 (kế hoạch [TokenEconomizer](../superpowers/plans/2027-01-02-token-economizer.md)):
 
