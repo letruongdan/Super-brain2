@@ -208,7 +208,7 @@ def test_it_asks_only_while_somebody_looks_and_never_twice_at_once(tmp_path: Pat
         assert len(brain.asked) == wanted and brain.most == 1, "nothing is due again yet"
         clock[0] += timedelta(seconds=31)
         reader.look("7")
-        _until(lambda: len(brain.asked) >= wanted + len(SECTIONS))
+        _until(lambda: len(brain.asked) >= 2 * wanted)  # after a failure also the slow sections
         clock[0] += timedelta(minutes=30)
         time.sleep(0.05)
         so_far = len(brain.asked)

@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 8 | 0 |
-| F. Sản phẩm và quyết định còn mở | 170 | 3 |
+| F. Sản phẩm và quyết định còn mở | 171 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 5 | 0 |
-| **Tổng** | **202** | **24** |
+| **Tổng** | **203** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng. Bảng đếm từ các dòng `[ ]` và `[~]` bên dưới.
 
@@ -355,6 +355,7 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F233 | Vừa | Bản ghi token Claude Code bị cắt vì chạm giới hạn đọc transcript (`over_limit`). Đo ngày 2027-01-02: 44 trong 267 bản ghi; 39 có bản ghi đủ đến sau trong cùng phiên, 5 thì không. Yêu cầu có thể bị sót, số đã ghi vẫn đúng, và báo cáo nêu số bản ghi chưa đủ. Bản ghi không nói là chạm giới hạn nào. | Khi cần tổng token đầy đủ, hoặc trước TE3 | [ghi chú đợt 4](reviews/2027-01-02-post-sp7-stage4-note.md) |
 | [ ] | F234 | Thấp | `brain report sessions` mất 11 đến 12 giây cho 3.000 sự kiện, và 3.000 là trần mỗi lần chạy nên 6 phiên chưa được đọc (có nêu trong báo cáo). Mỗi file bị đọc hai lần (`blob_intact` rồi `read`) và mỗi lượt hỏi mở một kết nối mới. Bỏ lần đọc thừa trong hàm dùng chung đã thử ở đợt 4 và hoàn lại: nó đổi cách báo lỗi đọc mà job, bài học và doctor dựa vào. | Khi chủ thấy chậm, hoặc trước trang xem số liệu | [ghi chú đợt 4](reviews/2027-01-02-post-sp7-stage4-note.md) |
 | [ ] | F235 | Thấp | Bốn giới hạn của doctor khi một file bị từ chối hoặc biến mất đúng lúc quét; lần quét sau tự hết. (1) Không đọc được đề xuất mới nhất thì `harness.bootstrap_drift` có thể so file với đề xuất cũ hơn và nêu sai tên file. (2) File đề xuất biến mất giữa lúc đọc là WARN thay vì lỗi. (3) Bị từ chối đúng giữa hai lần xem thông tin một file thì mục database vẫn có thể FAIL. (4) Báo cáo dùng lại trong 15 phút có thể giữ lý do cũ của `permissions.tree`, kết quả vẫn là FAIL. | Chủ dự án chọn: khu vực đã tới mốc dừng ở vòng 5 | [ghi chú đợt 4](reviews/2027-01-02-post-sp7-stage4-note.md) |
+| [ ] | F236 | Thấp | Sau một bản cài làm đổi dạng câu trả lời của tool MCP, phiên công cụ mở từ trước nhận `unsupported_version` cho tới khi được mở lại; gặp ngày 2027-01-02 với bản của PR 65. Từ chối là đúng, nhưng thông báo chưa bảo mở lại phiên. | Khi lại có người gặp, hoặc lần tới sửa thông báo lỗi của shim | [ghi chú đợt 5](reviews/2027-01-02-post-sp7-stage5-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 
