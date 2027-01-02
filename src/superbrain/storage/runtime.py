@@ -11,7 +11,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -405,8 +405,12 @@ def admit_existing_pair(
     store_migrations: Sequence[Migration] = KERNEL_STORE_MIGRATIONS,
     policy_migrations: Sequence[Migration] = KERNEL_POLICY_MIGRATIONS,
     scratch_base: Path | None = None,
+    under_lock: Callable[[], None] = lambda: None,
 ) -> AdmittedWriter:
-    """Verify and admit an existing ``(policy, store)`` pair before mutating ``writer.lock`` or swaps."""
+    """Verify and admit an existing ``(policy, store)`` pair before mutating ``writer.lock`` or swaps.
+
+    ``under_lock`` may refuse by raising: it runs once the lock is held and before anything is written.
+    """
     require_opaque_id(expected_store_id, label="expected_store_id")
     if purpose not in ("serve", "migrate"):
         raise BrainError(ErrorCode.INVALID_INPUT, f"unknown admission purpose {purpose!r}")
@@ -416,6 +420,7 @@ def admit_existing_pair(
     root = verify_existing_data_root(path, os_)
     lease = acquire_writer_unbumped(root, os_)
     try:
+        under_lock()
         check_endpoint_entries_under_lease(root, lease, os_)
         eff_policy_db, extra_policy_stage = _effective_target_db(root, "policy", os_)
         eff_store_db, extra_store_stage = _effective_target_db(root, "store", os_)

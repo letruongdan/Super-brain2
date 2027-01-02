@@ -30,7 +30,6 @@ from superbrain.adapters.os.workspaces import (
     verify_launch_checkout,
 )
 from superbrain.composition._autostart import (
-    AutostartSettings,
     ask_autostart,
     read_autostart,
     write_autostart,
@@ -275,13 +274,12 @@ def _settle_autostart(config_dir: Path, answer: bool | None, os_: OsAdapters) ->
     known = read_autostart(config_dir, os_)
     if answer is None:
         if known is not None:
-            return known.enabled
+            return known
         answer = ask_autostart()
         if answer is None:
             return False
-    if known is None or known.enabled is not answer:
-        held = known is not None and known.stopped  # only ``brain start`` ends a stop
-        write_autostart(config_dir, AutostartSettings(enabled=answer, stopped=held), os_)
+    if known is not answer:
+        write_autostart(config_dir, answer, os_)
     return answer
 
 

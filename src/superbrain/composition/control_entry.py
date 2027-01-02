@@ -14,8 +14,10 @@ from superbrain.adapters.os.daemon_config import read_daemon_config
 from superbrain.cli_api.operator import DAEMON_STOP_PATH
 from superbrain.composition._autostart import (
     CONFIG_NAME,
-    AutostartSettings,
     config_beside,
+    hold_closed,
+    is_held,
+    let_open,
     read_autostart,
     wait_until_answering,
     write_autostart,
@@ -41,18 +43,11 @@ def _lock_held(config_dir: Path, os_: OsAdapters) -> bool:
     return cast(LockProbePort, os_.locks).probe_held(root / LOCK_NAME)
 
 
-def _hold(config_dir: Path, *, stopped: bool, os_: OsAdapters) -> None:
-    """Keep the brain closed, or end that. Where coding tools may not start it, there is nothing to keep back."""
-    settings = read_autostart(config_dir, os_)
-    if settings is not None and settings.stopped is not stopped and (settings.enabled or not stopped):
-        write_autostart(config_dir, AutostartSettings(enabled=settings.enabled, stopped=stopped), os_)
-
-
 def start_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S) -> None:
     config_beside(profile, os_)
     config_dir = profile.parent
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
-    _hold(config_dir, stopped=False, os_=os_)
+    let_open(config_dir)
     if _lock_held(config_dir, os_):
         launched = None  # one is open or opening
     else:
@@ -69,7 +64,7 @@ def stop_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _STOP_WAIT_S) 
     """Close the brain and wait until its store is free; ``False`` if it was closed already."""
     config_beside(profile, os_)
     config_dir = profile.parent
-    _hold(config_dir, stopped=True, os_=os_)  # first: a tool would open it again at once
+    hold_closed(config_dir, os_)  # first: a tool would open it again at once
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
     asked = False
     while _lock_held(config_dir, os_):
@@ -121,17 +116,8 @@ def _run(command: str, choice: str | None, profile: Path, os_: OsAdapters) -> di
     if command == "stop":
         return {"running": False, "was_running": stop_brain(profile, os_)}
     if choice is not None:
-        try:
-            known = read_autostart(config_dir, os_)
-        except BrainError:  # a damaged setting is only mended by writing it again
-            known = None
-        held = known is not None and known.stopped  # only ``brain start`` ends a stop
-        write_autostart(config_dir, AutostartSettings(enabled=choice == "on", stopped=held), os_)
-    settings = read_autostart(config_dir, os_)
-    return {
-        "autostart": None if settings is None else settings.enabled,
-        "held_by_stop": settings is not None and settings.stopped,
-    }
+        write_autostart(config_dir, choice == "on", os_)
+    return {"autostart": read_autostart(config_dir, os_), "held_by_stop": is_held(config_dir)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

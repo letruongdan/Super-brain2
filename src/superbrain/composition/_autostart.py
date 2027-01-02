@@ -1,6 +1,9 @@
 """Starting the brain for the owner: what they agreed to, and the part of a coding tool's session that acts on it.
 
-``autostart.json`` lies beside ``daemon.json``. Without it nobody was asked, and nothing starts by itself.
+Two files lie beside ``daemon.json``, each with one meaning and never read to write the other:
+
+- ``autostart.json``: what the owner answered. Without it nobody was asked, and nothing starts by itself.
+- ``brain.stopped``: ``brain stop`` holds the brain closed, for an update say. Its existence is all it says.
 """
 
 from __future__ import annotations
@@ -12,7 +15,6 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -37,18 +39,21 @@ if TYPE_CHECKING:
     from superbrain.storage.runtime import AdmittedWriter
 
 __all__ = [
-    "AutostartSettings",
     "BrainKeeper",
     "admit_unless_held",
     "ask_autostart",
     "config_beside",
+    "hold_closed",
     "is_answering",
+    "is_held",
+    "let_open",
     "read_autostart",
     "wait_until_answering",
     "write_autostart",
 ]
 
 AUTOSTART_NAME = "autostart.json"
+HELD_NAME = "brain.stopped"
 CONFIG_NAME = "daemon.json"
 START_WAIT_S = 15.0
 """How long a tool call waits for a brain that is starting."""
@@ -57,31 +62,35 @@ _POLL_S = 0.2
 _LOGGER = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class AutostartSettings:
-    enabled: bool
-    """The owner agreed that a coding tool may start the brain."""
-    stopped: bool = False
-    """``brain stop`` holds it closed, for an update say, until ``brain start``."""
-
-
-def read_autostart(config_dir: Path, os_: OsAdapters) -> AutostartSettings | None:
-    """What the owner chose, ``None`` if nobody asked them yet."""
+def read_autostart(config_dir: Path, os_: OsAdapters) -> bool | None:
+    """Whether the owner lets a coding tool start the brain, ``None`` if nobody asked them yet."""
     path = config_dir / AUTOSTART_NAME
     if not os.path.lexists(path):
         return None
     raw = read_owner_json_object(path, os_)
-    enabled, stopped = raw.get("enabled"), raw.get("stopped")
-    if set(raw) != {"version", "enabled", "stopped"} or raw["version"] != 1 or isinstance(raw["version"], bool):
+    enabled = raw.get("enabled")
+    if set(raw) != {"version", "enabled"} or raw["version"] != 1 or isinstance(raw["version"], bool):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    if not isinstance(enabled, bool) or not isinstance(stopped, bool):
+    if not isinstance(enabled, bool):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
-    return AutostartSettings(enabled=enabled, stopped=stopped)
+    return enabled
 
 
-def write_autostart(config_dir: Path, settings: AutostartSettings, os_: OsAdapters) -> None:
-    payload: dict[str, JsonValue] = {"version": 1, "enabled": settings.enabled, "stopped": settings.stopped}
-    replace_owner_file(config_dir / AUTOSTART_NAME, canonical_json(payload), os_)
+def write_autostart(config_dir: Path, enabled: bool, os_: OsAdapters) -> None:
+    replace_owner_file(config_dir / AUTOSTART_NAME, canonical_json({"version": 1, "enabled": enabled}), os_)
+
+
+def hold_closed(config_dir: Path, os_: OsAdapters) -> None:
+    """Keep the brain of ``config_dir`` closed until ``let_open``, whatever was chosen about starting it."""
+    replace_owner_file(config_dir / HELD_NAME, b"`brain stop` made this file. `brain start` removes it.\n", os_)
+
+
+def let_open(config_dir: Path) -> None:
+    (config_dir / HELD_NAME).unlink(missing_ok=True)
+
+
+def is_held(config_dir: Path) -> bool:
+    return os.path.lexists(config_dir / HELD_NAME)
 
 
 def ask_autostart() -> bool | None:
@@ -113,20 +122,19 @@ def config_beside(profile_path: Path, os_: OsAdapters) -> DaemonConfig:
 def admit_unless_held(config: DaemonConfig, os_: OsAdapters, config_path: Path | None) -> AdmittedWriter:
     """Take the store for serving, unless ``brain stop`` holds it closed.
 
-    The setting is read under the writer lock. ``brain stop`` writes it first and then looks at the lock, so either
-    it sees this brain and closes it, or this brain sees the setting: one launched a moment before cannot open later.
+    It looks right after taking the writer lock and before writing anything. ``brain stop`` holds first and then
+    looks at the lock, so either it sees this brain and closes it, or this brain sees the hold: one launched a moment
+    before cannot open later.
     """
     from superbrain.storage.runtime import admit_existing_pair
 
-    admitted = admit_existing_pair(config.data_root, config.expected_store_id, os_, purpose="serve")
-    try:
-        settings = read_autostart(config_path.parent, os_) if config_path is not None else None
-        if settings is not None and settings.stopped:
+    def refuse_if_held() -> None:
+        if config_path is not None and is_held(config_path.parent):
             raise BrainError(ErrorCode.STORE_BUSY, "`brain stop` holds the brain closed; `brain start` opens it")
-    except BaseException:
-        admitted.lease.release()
-        raise
-    return admitted
+
+    return admit_existing_pair(
+        config.data_root, config.expected_store_id, os_, purpose="serve", under_lock=refuse_if_held
+    )
 
 
 def is_answering(profile_path: Path, os_: OsAdapters, deadline_ns: int) -> bool:
@@ -195,8 +203,8 @@ class BrainKeeper:
         return False
 
     def _allowed(self) -> bool:
-        settings = read_autostart(self._profile.parent, self._os)
-        return settings is not None and settings.enabled and not settings.stopped
+        folder = self._profile.parent
+        return not is_held(folder) and read_autostart(folder, self._os) is True
 
     def wrap(self, caller: ToolCaller) -> ToolCaller:
         """Ask again after opening the brain. ``daemon_unavailable`` means that the first request did not run."""
