@@ -144,7 +144,7 @@ def test_help_answers_with_usage_for_every_command_and_starts_nothing(
         "skill": "list import remove publish",
         "report": "sessions cost",
     }
-    single = "init serve migrate restore status mcp bootstrap doctor apply rollback recover".split()
+    single = "init serve migrate restore status mcp bootstrap doctor apply rollback recover start stop autostart".split()
     assert {word for line in usage() for word in line.split()[0].split("|")} == {*single, *groups}
     for command in [*single, *groups]:
         assert all(command in line.split()[0].split("|") for line in usage(command)), command
