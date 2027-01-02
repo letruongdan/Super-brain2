@@ -151,15 +151,8 @@ def _read_policy_state(
 
         harnesses: list[DoctorLayer2HarnessStatus] = []
         if _table_exists(db, "harness_layer2_state"):
-            seen: set[str] = set()
-            if _table_exists(db, "principal"):
-                p_rows = db.execute(
-                    "SELECT DISTINCT p.harness_id FROM principal AS p WHERE p.harness_id != 'cli' "
-                    "AND EXISTS (SELECT 1 FROM credential AS c WHERE c.principal_id = p.id "
-                    "AND c.revoked_intent_id IS NULL)"
-                ).fetchall()
-                for (hid,) in p_rows:
-                    seen.add(str(hid))
+            connected = set(policy_layer2.connected_harnesses(db)) if _table_exists(db, "principal") else set()
+            seen = set(connected)
             l2_rows = db.execute("SELECT DISTINCT harness_id FROM harness_layer2_state").fetchall()
             for (hid,) in l2_rows:
                 seen.add(str(hid))
@@ -190,7 +183,7 @@ def _read_policy_state(
                             config_digest=str(latest[2]),
                             state=l2_state,
                             created_at=str(latest[4]),
-                            ever_verified=policy_layer2.layer2_ever_verified(db, hid),
+                            ever_verified=hid in connected and policy_layer2.layer2_ever_verified(db, hid),
                         )
                     )
 
@@ -349,6 +342,7 @@ def read_doctor_snapshot(
     capture_probe: CaptureDoctorProbePort | None = None,
     limits: DoctorScanLimits | None = None,
     config_merger: ConfigMergerPort | None = None,
+    hook_logs_dir: Path | None = None,
 ) -> DoctorSnapshot:
     """Inspect ``data_root`` and optional ``checkout_root`` strictly read-only without leases or WAL creation."""
     scan_limits = limits if limits is not None else DoctorScanLimits()
@@ -492,7 +486,7 @@ def read_doctor_snapshot(
         privacy_rescan: PrivacyRescanSummary = (
             run_privacy_rescan(
                 root, cas_items, scan_limits, privacy_scanner,
-                own_report_digests(store_conn if store_ok and store_readable else None, errors),
+                own_report_digests(store_conn if store_ok and store_readable else None, errors), hook_logs_dir,
             )
             if data_ok
             else PrivacyRescanSummary(error="data_root missing or unsafe")
@@ -542,6 +536,7 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
         config_merger: ConfigMergerPort | None = None,
+        hook_logs_dir: Path | None = None,
     ) -> DoctorSnapshot:
         return read_doctor_snapshot(
             data_root,
@@ -553,4 +548,5 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
             capture_probe=capture_probe,
             limits=limits,
             config_merger=config_merger,
+            hook_logs_dir=hook_logs_dir,
         )

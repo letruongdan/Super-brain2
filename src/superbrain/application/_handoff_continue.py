@@ -54,8 +54,8 @@ HANDOFF_NOT_STORED = (
 )
 SUCCESS_BUT_OPEN = (
     "The handoff of this task is still open, so the next session will take it for unfinished work. If all of the work "
-    "is done, send submit_episode with the continue_with of your last submit_episode reply and a handoff whose "
-    "task_state is done. If some of it is left, leave it open."
+    "is done and no other session took the task over from yours, send submit_episode with the continue_with of your "
+    "last submit_episode reply and a handoff whose task_state is done. Otherwise leave it open."
 )
 _NEW_KEY = "<new random text, 16 to 128 of A-Z a-z 0-9 _ ->"
 
@@ -116,7 +116,10 @@ def write_guidance(handoffs: HandoffStorePort, live: HandoffHeaderState, *, now:
 def after_success(
     handoffs: HandoffStorePort, task_id: str, principal: Principal, scope: Scope
 ) -> dict[str, JsonValue]:
-    """Says that the handoff is still open to the tool that wrote it and holds it. Brain never closes work by itself."""
+    """Says that the handoff is still open to the tool that wrote it and holds it. Brain never closes work by itself.
+
+    ``record_outcome`` names no session, so the sentence leaves it to the caller whether another session took over.
+    """
     live = handoffs.read_header(task_id, principal_id=principal.principal_id, scope=scope)
     if (
         live is None

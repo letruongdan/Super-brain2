@@ -95,6 +95,32 @@ def layer2_ever_verified(db: sqlite3.Connection, harness_id: str) -> bool:
     return row is not None
 
 
+def connected_harnesses(db: sqlite3.Connection, machine_id: str | None = None) -> list[str]:
+    """Every tool but the command line with an active credential, on ``machine_id`` or on every machine."""
+    rows = db.execute(
+        "SELECT DISTINCT p.harness_id FROM principal AS p WHERE p.harness_id != ? AND (? IS NULL OR p.machine_id = ?) "
+        "AND EXISTS (SELECT 1 FROM credential AS c WHERE c.principal_id = p.id AND c.revoked_intent_id IS NULL)",
+        (CLI_HARNESS_ID, machine_id, machine_id),
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _verified_now(db: sqlite3.Connection, harness_id: str, stale_seq: int) -> bool:
+    current = db.execute(
+        "SELECT seq, state FROM harness_layer2_state WHERE harness_id = ? ORDER BY seq DESC LIMIT 1", (harness_id,)
+    ).fetchone()
+    return current is not None and current[1] == Layer2State.VERIFIED.value and int(current[0]) > stale_seq
+
+
+def layer2_lost(db: sqlite3.Connection) -> bool:
+    """Whether a connected tool was verified before and is not now. One that never was verified lost nothing."""
+    stale_seq = _stale_through_seq(db)
+    return any(
+        layer2_ever_verified(db, harness_id) and not _verified_now(db, harness_id, stale_seq)
+        for harness_id in connected_harnesses(db)
+    )
+
+
 def configured_layer2_checkouts(db: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
     """Return persisted ``{harness_id: (norm_checkout_path, ...)}`` observed as configured."""
     has_meta = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
@@ -318,23 +344,9 @@ def terminal_channel_eligible(db: sqlite3.Connection, machine_id: str | None) ->
     The connected set is every principal with an active credential and ``harness_id != "cli"`` (on ``machine_id``,
     or on every machine when it is ``None``). An empty set is never eligible: ``all([])`` is ``True``.
     """
-    rows = db.execute(
-        "SELECT DISTINCT p.harness_id FROM principal AS p WHERE p.harness_id != ? AND (? IS NULL OR p.machine_id = ?) "
-        "AND EXISTS (SELECT 1 FROM credential AS c WHERE c.principal_id = p.id AND c.revoked_intent_id IS NULL)",
-        (CLI_HARNESS_ID, machine_id, machine_id),
-    ).fetchall()
-    harnesses = [str(row[0]) for row in rows]
-    if not harnesses:
-        return False
-    stale_seq = _stale_through_seq(db)
-    for harness_id in harnesses:
-        current = db.execute(
-            "SELECT seq, state FROM harness_layer2_state WHERE harness_id = ? ORDER BY seq DESC LIMIT 1",
-            (harness_id,),
-        ).fetchone()
-        if current is None or current[1] != Layer2State.VERIFIED.value or int(current[0]) <= stale_seq:
-            return False
-    return True
+    harnesses = connected_harnesses(db, machine_id)
+    stale_seq = _stale_through_seq(db) if harnesses else 0
+    return bool(harnesses) and all(_verified_now(db, harness_id, stale_seq) for harness_id in harnesses)
 
 
 def _decode_grant(row: tuple[object, ...]) -> RecoveryGrant:

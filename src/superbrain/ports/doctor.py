@@ -16,7 +16,7 @@ MAX_CAS_SAMPLE_BYTES = 16 * 1024 * 1024
 MAX_PRIVACY_RESCAN_ITEMS = 128
 MAX_PRIVACY_RESCAN_ITEM_BYTES = 64 * 1024
 MAX_PRIVACY_RESCAN_TOTAL_BYTES = 1024 * 1024
-MAX_LOG_INSPECT_FILES = 32  # more than the daemon keeps: the active log and 20 rotated ones
+MAX_LOG_INSPECT_FILES = 512  # the daemon keeps 21, and the hooks 28 days of one small file a checkout and tool
 MAX_LOG_BYTES = 1024 * 1024
 MAX_LOG_SCAN_BYTES = 8 * 1024 * 1024  # the size at which the daemon stops appending to an active log
 MAX_CHECKOUT_SCAN_FILES = 256
@@ -126,6 +126,7 @@ class DoctorLayer2HarnessStatus:
     state: Layer2State
     created_at: str | None
     ever_verified: bool = False
+    """It is connected now and was verified at some time."""
 
 
 @dataclass(frozen=True)
@@ -360,6 +361,9 @@ class DoctorSkillStats:
     damaged: tuple[str, ...] = ()
     """Skills with a file that is missing or changed on disk."""
     unchecked_files: int = 0
+    """Left out of this scan, or not readable now."""
+    read_errors: tuple[str, ...] = ()
+    """Why some could not be read; the first few."""
 
 
 @dataclass(frozen=True)
@@ -475,4 +479,5 @@ class DoctorSnapshotReaderPort(Protocol):
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
         config_merger: ConfigMergerPort | None = None,
+        hook_logs_dir: Path | None = None,
     ) -> DoctorSnapshot: ...

@@ -2399,7 +2399,7 @@
       "additionalProperties": false,
       "required": ["outcome_id", "status"],
       "properties": {
-        "next_step": {"type": "string", "const": "The handoff of this task is still open, so the next session will take it for unfinished work. If all of the work is done, send submit_episode with the continue_with of your last submit_episode reply and a handoff whose task_state is done. If some of it is left, leave it open."},
+        "next_step": {"type": "string", "const": "The handoff of this task is still open, so the next session will take it for unfinished work. If all of the work is done and no other session took the task over from yours, send submit_episode with the continue_with of your last submit_episode reply and a handoff whose task_state is done. Otherwise leave it open."},
         "outcome_id": {"$ref": "#/$defs/OpaqueId"},
         "status": {
           "type": "string",

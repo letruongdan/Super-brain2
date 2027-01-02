@@ -8,7 +8,7 @@ Gồm F201, F9 (phần skill), F83, F96, F117, F227 và phần đối chiếu W1
 
 **Đối thủ:** không có. Doctor giúp chủ thấy lỗi của chính brain. Người đã ghi được vào kho thì có cùng quyền với brain, nên không có lớp chống họ giấu dữ liệu.
 
-Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào. `doctor skill status`, `outcome next step`, `doctor layer 2`: 0.
+Số lượt: `doctor privacy rescan` (thiết kế mới): 1. `doctor skill status`, `outcome next step`, `doctor layer 2`, `command exit code`: 1 mỗi khu vực.
 
 ## Từng mã
 
@@ -32,7 +32,7 @@ Số lượt: `doctor privacy rescan`: thiết kế mới, chưa qua vòng nào.
 - **F83, F96:** `storage.cas_sample` dùng cùng chỗ bắt đầu ngẫu nhiên. `get_health` sâu, doctor gộp và doctor trực tiếp dùng chung cách xét lớp 2.
 - **F146:** hook và brain cùng đi qua một cổng, nên lọc lại không đổi kết quả; quét của doctor vốn đã dùng luật này cho kho; canary nay thử với luật rộng nhất mà một đường vào dùng. Sổ bàn giao, `record_outcome` và tin gửi tay giữ luật cũ.
 - **F154:** dùng chung cho phần quan sát của bài học và báo cáo phiên. Đối chiếu với kết quả thật của Claude Code 2.1.358 trên Windows: kết thúc 0, mã khác 0, kết quả dài, `grep` không thấy. Lỗi cmdlet rồi chạy tiếp vẫn tới dưới dạng đạt; đó là lời của công cụ, và báo cáo chỉ nói "kết thúc bằng 0".
-- **F117:** `brain.log`, `brain.log.N`, nhật ký của hook; file bị khóa, bị xóa giữa chừng, quá dài.
+- **F117:** `brain.log`, `brain.log.N`; file bị khóa, bị xóa giữa chừng, quá dài.
 
 ## Bảng lens
 
@@ -78,3 +78,25 @@ Ma trận TE2 (kế hoạch [TokenEconomizer](../superpowers/plans/2027-01-02-to
 | Thiếu lượt cuối, dữ liệu mâu thuẫn | `test_cost_report.py`, `test_claude_cost_report.py`: số thành không rõ, bản ghi chưa đủ được đếm |
 
 TE3 và TE4 chưa làm: TE3 cần nhiều việc có kết quả và token nối được với nhau hơn hiện nay; TE4 là một thí nghiệm, chờ chủ quyết.
+
+## Vòng 1: bản sao kho thật, Windows và Codex review (`f4bae01c`)
+
+Windows: 1.492 đạt. Trên bản sao kho thật doctor vẫn báo nhầm "lộ bí mật" ở 3 trong 4 lần chạy: 58 trong 7.131 file bị nghi. Codex: NOT OK, 5 mục P2 và một mục P3. Lệnh không rõ kết quả còn 276, trước là 493. Lệnh bị che một phần còn 681 trong 1.546 nếu thu lại bằng luật mới, trước là 1.417; lệnh lỗi so được tăng từ 0 lên 13 trong 28.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 0 | `doctor privacy rescan` / 4: vòng 1 (tổng 1) | Chữ bộ lọc đã che, hoặc đã xét và giữ, không bị nghi khi quét lại | Với dữ liệu trong kho, câu hỏi nay là: lọc lại thì có gì bị lấy đi thêm không? Không thì sạch. Đường dẫn và mã do brain tạo chỉ được bỏ qua ở luật chuỗi ngẫu nhiên |
+| 1 | `doctor privacy rescan` / 4, cùng vòng | Mọi nơi brain ghi nhật ký đều được quét | Quét thêm `capture-logs` của hook, ở cả doctor trực tiếp và qua daemon. Trần 512 file |
+| 2 | `doctor layer 2` / 4: vòng 1 (tổng 1) | Công cụ chưa từng xác minh không gây cảnh báo, dù công cụ khác thế nào | Xét từng công cụ đang kết nối: đã từng xác minh mà nay không còn. Ba nơi báo dùng cùng câu hỏi |
+| 3 | `doctor skill status` / 7: vòng 1 (tổng 1) | Chỉ báo `ok` khi đã kiểm hết | File không đọc được là WARN `skills_not_readable`; chưa tới lượt là PASS `sampled`, mỗi lần bắt đầu ở chỗ khác. Lỗi đọc không còn làm mục kiểm tra database báo hỏng |
+| 4 | `outcome next step` / 6: vòng 1 (tổng 1) | Lời hướng dẫn cho người giữ sổ không được đúng với người khác | `record_outcome` không mang mã phiên, nên brain không biết phiên nào gọi. Câu nhắc nay tự nêu điều kiện: chỉ đóng khi không phiên nào khác đã nhận việc. Làm sai thì kho từ chối bằng `revision_conflict`, sổ không bị đổi |
+| 5 | `doctor privacy rescan` / 7, cùng vòng | Không xem được khác với cố ý bỏ qua | Xem từng file bằng một lần `lstat`: link thì bỏ, file mất thì thôi, lỗi khác thì đếm. Cả thư mục nhật ký cũng vậy |
+| 6 | `command exit code` / 7: vòng 1 (tổng 1) | Chỉ nhận đúng dạng mà công cụ gửi | Hai trường kết quả dài phải đi cùng nhau, kích thước phải là số nguyên |
+
+**Cách đã loại.** Mục 0: thêm ngoại lệ cho từng mẫu (`Authorization: [redacted]`, `--password=[redacted]`...), vì mẫu sau lại sót. Mục 4: thêm mã phiên vào `record_outcome` (đổi giao diện công cụ cho một câu nhắc).
+
+**Các chỗ cùng loại đã soát.** Mục 0: JSON và chữ thường, sự kiện lọc bằng luật cũ và mới, bí mật thật nằm cạnh chỗ đã che; lọc rồi quét 2.332 đoạn từ 900 file của repo: còn 2 đoạn bị nghi, đều từ một file test có ba dấu che dính liền trong một địa chỉ. File cấu hình do chủ viết không đi qua bộ lọc nên vẫn có thể bị nghi, đúng ý nghĩa. Mục 1: nhật ký có ngày và không ngày, nhiều công cụ. Mục 2: công cụ đã ngắt, công cụ mới nối, biên nhận cũ sau khôi phục. Mục 3: bài học dùng chung hàm đọc và giữ cách báo đã ghi trong runbook. Mục 5: danh sách file của kho dùng hàm khác, lỗi ở đó đã vào lỗi toàn vẹn.
+
+**Phá mã:** 8 lần, bị bắt 7 lần ngay; lần còn lại (tên và giá trị nằm ở hai đoạn 32 KB) nay có test.
+
+Lens: 4, 6, 7, 10, 11 fixed here; 1, 2, 3, 5, 8, 9 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu.

@@ -315,6 +315,7 @@ def run_privacy_rescan(
     limits: DoctorScanLimits,
     scanner: PrivacyScannerPort | None,
     own_reports: frozenset[str] = frozenset(),
+    hook_logs_dir: Path | None = None,
 ) -> PrivacyRescanSummary:
     """Bounded read-only privacy rescan of stored blobs and logs, returning rule IDs & digests only.
 
@@ -350,7 +351,7 @@ def run_privacy_rescan(
         scanned += 1
         scanned_bytes += len(chunk)
 
-    logs, logs_truncated, unread_logs = _logs_to_scan(root.logs_dir, limits)
+    logs, logs_truncated, unread_logs = _logs_to_scan((root.logs_dir, hook_logs_dir), limits)
     for name, lpath, size in logs:
         try:
             with open(lpath, "rb") as fh:
@@ -373,29 +374,37 @@ def run_privacy_rescan(
     )
 
 
-def _logs_to_scan(logs_dir: Path, limits: DoctorScanLimits) -> tuple[list[tuple[str, Path, int]], bool, int]:
-    """Active and rotated logs, whether some were left out, and how many could not be looked at."""
-    if not os.path.lexists(logs_dir) or is_link_entry(logs_dir):
-        return [], False, 0
-    try:
-        entries = sorted(os.scandir(logs_dir), key=lambda e: e.name)
-    except OSError:
-        return [], False, 1
+def _logs_to_scan(
+    folders: tuple[Path | None, ...], limits: DoctorScanLimits
+) -> tuple[list[tuple[str, Path, int]], bool, int]:
+    """Active and rotated logs, whether some were left out, and how many could not be looked at.
+
+    A link is left out on purpose and a file that is gone is nothing; what cannot be looked at is counted.
+    """
     logs: list[tuple[str, Path, int]] = []
     unread = 0
-    for ent in entries:
-        path = Path(ent.path)
-        if _LOG_NAME.fullmatch(ent.name) is None or ent.is_symlink() or is_link_entry(path):
-            continue
+    for folder in folders:
         try:
-            found = ent.stat(follow_symlinks=False)
+            if folder is None or stat_reparse_or_link(os.lstat(folder)):
+                continue
+            names = sorted(os.listdir(folder))
         except FileNotFoundError:
             continue
         except OSError:
             unread += 1
             continue
-        if not stat_reparse_or_link(found) and stat.S_ISREG(found.st_mode):
-            logs.append((ent.name, path, int(found.st_size)))
+        for name in names:
+            if _LOG_NAME.fullmatch(name) is None:
+                continue
+            try:
+                found = os.lstat(path := folder / name)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                unread += 1
+                continue
+            if not stat_reparse_or_link(found) and stat.S_ISREG(found.st_mode):
+                logs.append((name, path, int(found.st_size)))
     return logs[: limits.max_log_files], len(logs) > limits.max_log_files, unread
 
 

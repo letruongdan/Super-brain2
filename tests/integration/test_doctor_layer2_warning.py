@@ -37,5 +37,15 @@ def test_a_tool_that_was_never_verified_is_no_warning_and_one_that_lost_it_is(tr
         assert _check(rig) == ("PASS", "never_verified") and not live()
         state(Layer2State.VERIFIED)
         assert _check(rig) == ("PASS", "ok")
+        other, _token = rig.rt.policy.provision_credential(
+            owner_id=rig.cred.principal.owner_id, harness_id="codex", machine_id=rig.cred.principal.machine_id
+        )
+        assert other.harness_id != harness
+        assert _check(rig) == ("PASS", "never_verified") and not live(), "the new tool lost nothing"
         state(Layer2State.UNKNOWN)
         assert _check(rig) == ("WARN", "layer2_unverified") and live()
+        with rig.rt.policy._immediate() as db:
+            db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute("UPDATE credential SET revoked_intent_id = (SELECT id FROM intents LIMIT 1) WHERE id = ?",
+                       (rig.cred.credential_id,))
+        assert _check(rig) == ("PASS", "never_verified") and not live(), "a tool that is gone asks for nothing"

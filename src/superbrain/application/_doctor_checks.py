@@ -6,12 +6,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
+from superbrain.core._kernel_approval import Layer2State
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.doctor import (
     MAX_LIST_FINDINGS_PER_GROUP,
     MAX_REPORT_CHECKS,
     MAX_REPORT_STRING_LEN,
     DoctorBootstrapDrift,
+    DoctorLayer2HarnessStatus,
     DoctorSkillStats,
     DoctorSnapshot,
     DoctorStorageStats,
@@ -27,6 +29,7 @@ __all__ = [
     "check_permissions_privacy_retention",
     "clip_report_str",
     "drift_detail",
+    "layer2_was_lost",
 ]
 
 
@@ -427,6 +430,11 @@ def _check_lessons(stats: DoctorStorageStats | None, b: CheckBuilder) -> None:
         b.add("lessons", "lessons.status", "PASS", reason="ok", detail=detail)
 
 
+def layer2_was_lost(one: DoctorLayer2HarnessStatus) -> bool:
+    """A tool that never was verified is in the usual state, whatever the others are."""
+    return one.ever_verified and one.state is not Layer2State.VERIFIED
+
+
 def _check_skills(stats: DoctorSkillStats | None, b: CheckBuilder) -> None:
     """Skills that wait for the owner (spec 13), and skills whose files cannot be read back."""
     if stats is None:
@@ -443,13 +451,21 @@ def _check_skills(stats: DoctorSkillStats | None, b: CheckBuilder) -> None:
             remediation="Use `brain restore` with a store backup that has them, or withdraw them with "
             "`brain skill remove`.",
         )
+    elif stats.read_errors:
+        b.add(
+            "skill", "skill.status", "WARN", reason="skills_not_readable",
+            detail=f"{detail}: {'; '.join(stats.read_errors)}",
+            remediation="Repair the permission or the link of the named files, then run `brain doctor --rescan`.",
+        )
     elif stats.by_state.get("pending_approval", 0):
         b.add(
             "skill", "skill.status", "WARN", reason="skills_waiting", detail=detail,
             remediation="Run `brain skill list` to see the skills that wait for your decision.",
         )
     else:
-        b.add("skill", "skill.status", "PASS", reason="ok", detail=detail)
+        b.add(
+            "skill", "skill.status", "PASS", reason="sampled" if stats.unchecked_files else "ok", detail=detail
+        )
 
 
 def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
@@ -462,7 +478,7 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             reason="ok",
             detail=f"terminal_channel_eligible=true ({len(snap.layer2_harnesses)} harnesses)",
         )
-    elif snap.layer2_harnesses and not any(one.ever_verified for one in snap.layer2_harnesses):
+    elif snap.layer2_harnesses and not any(layer2_was_lost(one) for one in snap.layer2_harnesses):
         b.add(
             "harness",
             "harness.layer2",

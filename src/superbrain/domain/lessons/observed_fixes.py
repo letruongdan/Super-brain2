@@ -69,7 +69,8 @@ def exit_code(payload: Mapping[str, JsonValue]) -> int | None:
     if (
         "error" not in payload and isinstance(response, Mapping) and response.get("interrupted") is False
         and set(_PASSED) - _OPTIONAL <= set(response) <= set(_KNOWN)
-        and all(isinstance(value, _KNOWN[key]) for key, value in response.items())
+        and len(set(_LONG_OUTPUT) & set(response)) != 1
+        and all(type(value) is _KNOWN[key] for key, value in response.items())
     ):
         return 0
     return None

@@ -12,6 +12,7 @@ import pytest
 from superbrain.application.doctor import inspect_doctor_snapshot
 from superbrain.ports.doctor import DoctorScanLimits
 from superbrain.ports.policy import IntentKind
+from superbrain.storage import _doctor_storage_probes
 from superbrain.storage._doctor_reader import StorageDoctorReader
 from superbrain.storage.cas import blob_path
 from tests.integration.test_public_bundle import PublishDesk
@@ -88,9 +89,24 @@ def test_erased_text_is_not_damage(trusted_tmp: Path) -> None:
 def test_what_was_not_read_is_counted(trusted_tmp: Path) -> None:
     with _desk(trusted_tmp) as desk:
         desk.draft(desk.task("one"), promote=False)
-        bad = desk.draft(desk.task("two"), promote=False, title="Write a parser", procedure="Write the tests first.")
-        _damage(desk, bad, "missing")
-        assert "not checked for damage" in _doctor(desk, DoctorScanLimits(max_cas_sample_bytes=1))[2]
+        desk.draft(desk.task("two"), promote=False, title="Write a parser", procedure="Write the tests first.")
+        status, reason, detail, _ = _doctor(desk, DoctorScanLimits(max_cas_sample_bytes=1))
+        assert (status, reason) == ("PASS", "sampled") and "1 file(s) not checked for damage" in detail
+
+
+def test_a_skill_that_cannot_be_read_is_not_called_fine_and_is_no_fault_of_the_database(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_path: Path) -> str:
+        raise PermissionError(13, "denied")
+
+    with _desk(trusted_tmp) as desk:
+        skill_id = desk.draft(desk.task("one"), promote=False)
+        monkeypatch.setattr(_doctor_storage_probes, "file_digest", refuse)
+        status, reason, detail, remediation = _doctor(desk)
+        assert (status, reason) == ("WARN", "skills_not_readable") and skill_id in detail and remediation is not None
+        snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data)
+        assert not [one for one in snapshot.integrity_errors if "skill" in one]
 
 
 def test_a_list_that_cannot_be_read_is_not_called_fine(trusted_tmp: Path) -> None:

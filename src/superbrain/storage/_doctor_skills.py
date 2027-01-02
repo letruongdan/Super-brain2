@@ -10,6 +10,7 @@ from pathlib import Path
 from superbrain.core.errors import describe_exception
 from superbrain.ports.doctor import DoctorSkillStats
 from superbrain.ports.os import OsAdapters
+from superbrain.storage._doctor_rotation import from_a_new_place
 from superbrain.storage._doctor_storage_probes import damaged_texts, read_policy_blocks, table_exists
 from superbrain.storage._policy_skills_schema import query_skill_revocations
 
@@ -51,8 +52,12 @@ def probe_skills(
     except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         errors.append(f"skill list error: {describe_exception(exc)}")
         return None
-    damaged, unchecked = damaged_texts(cas_dir, os_, texts, room, errors, kind="skill")
-    return DoctorSkillStats(by_state=dict(states), damaged=tuple(dict.fromkeys(damaged)), unchecked_files=unchecked)
+    unreadable: list[str] = []  # a warning about skills, not a fault of the database
+    damaged, unchecked = damaged_texts(cas_dir, os_, from_a_new_place(texts), room, unreadable, kind="skill")
+    return DoctorSkillStats(
+        by_state=dict(states), damaged=tuple(dict.fromkeys(damaged)), unchecked_files=unchecked,
+        read_errors=tuple(unreadable),
+    )
 
 
 __all__ = ["probe_skills"]

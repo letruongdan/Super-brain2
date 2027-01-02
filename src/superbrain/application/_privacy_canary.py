@@ -157,6 +157,37 @@ class KernelPrivacyScanner(PrivacyScannerPort):
             if "privacy_filter_rejected" not in rules:
                 rules.append("privacy_filter_rejected")
 
+    def _would_still_change(self, decoded: str, sanitized: str, own_report: bool) -> bool:
+        """Whether the filter would take something out of this stored text that is still in it.
+
+        What it already hid (``Authorization: [redacted]``), or looked at and kept, looks like a secret to the plain
+        rules but leaves nothing to report. Paths and ids made by brain are left out of the entropy rule alone: taken
+        away before the other rules, they would join a word to what stood behind them.
+        """
+        try:
+            loaded = json.loads(decoded, parse_constant=_reject_nonfinite)
+        except ValueError:
+            loaded = None
+        text = not isinstance(loaded, (dict, list))
+        if text and redact_named_secrets(sanitized)[0] != sanitized:
+            return True
+        size = 32 * 1024
+        pieces = [sanitized[at : at + size] for at in range(0, len(sanitized), size)] if text else [loaded]
+        try:
+            for piece in cast(list[JsonValue], pieces):
+                named = self._filter.apply(piece, _NO_ENTROPY_POLICY).value
+                if named != piece:
+                    return True
+                if own_report or self._filter.apply(piece, _STORED_POLICY).value == piece:
+                    continue
+                masked = _mask_known_text(piece, text)
+                if (self._filter.apply(masked, _STORED_POLICY).value
+                        != self._filter.apply(masked, _NO_ENTROPY_POLICY).value):
+                    return True
+        except BrainError:
+            return True
+        return False
+
     def scan_bytes(self, data: bytes) -> tuple[str, ...]:
         return self._scan(data, stored=False)
 
@@ -169,6 +200,8 @@ class KernelPrivacyScanner(PrivacyScannerPort):
             return ()
         decoded = data.decode("utf-8", errors="replace")
         sanitized = _CONTROL_CLEANUP_RE.sub(" ", decoded)
+        if stored and not self._would_still_change(decoded, sanitized, own_report):
+            return ()
         rules: list[str] = []
 
         if _PRIVATE_MARK.search(sanitized) is not None:
