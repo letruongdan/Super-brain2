@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,9 @@ from superbrain.storage.schema import Migration, SchemaInfo, ensure_readable
 if TYPE_CHECKING:
     pass
 from superbrain.storage import backup as _m
+
+_READERS = 8
+"""A virus scanner holds up the first reading of each new file, so files are read side by side."""
 
 
 def _load_manifest(path: Path) -> _m.BackupManifest:
@@ -138,9 +142,10 @@ def _check_blob_files(path: Path, listed: tuple[str, ...]) -> None:
     if found != set(listed):
         missing, unlisted = sorted(set(listed) - found), sorted(found - set(listed))
         raise _m._fail("blob files", f"missing {missing}, not listed {unlisted}")
-    for digest in listed:
-        if file_digest(blob_path(cas, digest)) != digest:
-            raise _m._fail("sha256", f"the blob file {digest} does not match its name")
+    with ThreadPoolExecutor(_READERS, thread_name_prefix="superbrain-verify") as readers:
+        for digest, actual in zip(listed, readers.map(lambda d: file_digest(blob_path(cas, d)), listed), strict=True):
+            if actual != digest:
+                raise _m._fail("sha256", f"the blob file {digest} does not match its name")
 
 
 def _readable(info: SchemaInfo, migrations: Sequence[Migration], kind: _m.BackupKind) -> bool:

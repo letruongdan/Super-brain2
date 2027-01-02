@@ -19,6 +19,7 @@ from superbrain.application.dispatch import KernelToolDomain
 from superbrain.application.owner_loop import AuthGate, OwnerLoop, OwnerSession
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.composition._autostart import admit_unless_held, watch_for_stop
+from superbrain.composition._backup import BrainBackups
 from superbrain.composition._daemon_doctor import DaemonDoctorRunner
 from superbrain.composition._daemon_review_profile import resolve_startup_review_profile
 from superbrain.composition._daemon_session import (
@@ -495,17 +496,12 @@ def serve(
     operator_handle = OperatorHandle()
     incidents = IncidentLog(adapters)
     log_quiesce_hook = log_quiesce_hook if log_quiesce_hook is not None else incidents.quiesce
-    fix_deps = (config_path, outbox_replay, supervisor_control, log_quiesce_hook, capture_probe)
-    fix_hooks = (
-        DoctorFixHooks(
-            config_path=config_path,
-            outbox_replay=outbox_replay,
-            supervisor_control=supervisor_control,
-            log_quiesce_hook=log_quiesce_hook,
-            capture_probe=capture_probe,
-        )
-        if any(x is not None for x in fix_deps)
-        else None
+    fix_hooks = DoctorFixHooks(
+        config_path=config_path,
+        outbox_replay=outbox_replay,
+        supervisor_control=supervisor_control,
+        log_quiesce_hook=log_quiesce_hook,
+        capture_probe=capture_probe,
     )
     loop = create_daemon_owner_loop(
         os_=adapters, clock=resolved_clock, monotonic_clock=resolved_mono,
@@ -514,6 +510,7 @@ def serve(
         doctor_fix_hooks=fix_hooks,
     )
     effective_stop = stop_event if stop_event is not None else threading.Event()
+    backups = BrainBackups(loop, operator_handle, config.data_root, config.expected_store_id, adapters)
     with incidents, _signal_stop_guard(effective_stop) as signalled:
         ready = loop.start(config)
         incidents.bind(
@@ -561,6 +558,7 @@ def serve(
             return 1
 
         try:
+            backups.keep_daily(effective_stop)
             if on_ready is not None:
                 on_ready(ready, loop)
             stop_wanted = watch_for_stop(config.data_root)

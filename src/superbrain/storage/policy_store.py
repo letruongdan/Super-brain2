@@ -16,6 +16,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from superbrain.core.canonical import canonical_json
@@ -63,6 +64,7 @@ from superbrain.storage.identity import validate_policy_intent_payload
 from superbrain.storage.kinds import CORE_KINDS, KindRegistry
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.ledger import utc_timestamp
+from superbrain.storage.prune import set_aside_old_backups
 from superbrain.storage.schema import (
     POLICY_MIGRATIONS,
     Migration,
@@ -319,6 +321,11 @@ class PolicyStore(
         """Copy the live database, as of now, into the new self-contained file ``dest`` (``backup._snapshot_db``)."""
         self._check()
         backup._snapshot_db(self._db, dest, self._os)
+
+    def set_aside_old_backups(self, now: datetime) -> None:
+        """Rename the old backups of this data root, under the lease this store holds, for someone else to delete."""
+        self._check()
+        set_aside_old_backups(self.root.backups_dir, lease=self._lease, os_=self._os, now=now)
 
     # --- PolicySource --------------------------------------------------------------------------------------------
 

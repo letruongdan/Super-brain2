@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +19,7 @@ from superbrain.core._kernel_approval import (
 )
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.ports.maintenance import (
+    POLICY_FIRST,
     MaintenanceStoragePort,
     PolicyRestoreAuthorityDiff,
     RestoreOutcome,
@@ -28,6 +28,8 @@ from superbrain.ports.maintenance import (
 )
 from superbrain.ports.os import OsAdapters
 from superbrain.storage import _policy_approvals as policy_approvals
+from superbrain.storage._restore_preview import live_trust_generation as _read_live_trust_generation
+from superbrain.storage._restore_preview import revived_lessons
 from superbrain.storage.backup import BackupManifest, verify_backup
 from superbrain.storage.cas import validate_path_syntax
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
@@ -44,7 +46,7 @@ from superbrain.storage.restore import (
     restore_store,
 )
 from superbrain.storage.schema import Migration, code_version, read_schema_info
-from superbrain.storage.sqlite import open_immutable, open_readonly
+from superbrain.storage.sqlite import open_immutable
 from superbrain.storage.writer import WriterLease, acquire_writer_unbumped
 
 
@@ -159,20 +161,6 @@ def _verify_target_backup(
     return manifest
 
 
-def _read_live_trust_generation(root: DataRoot) -> int | None:
-    if not os.path.lexists(root.policy_db):
-        return None
-    try:
-        db = open_readonly(root.policy_db)
-        try:
-            row = db.execute("SELECT generation FROM trust WHERE id = 1").fetchone()
-            return int(row[0]) if row is not None and type(row[0]) is int else None
-        finally:
-            db.close()
-    except (BrainError, sqlite3.Error):
-        return None
-
-
 def _build_preview(
     root: DataRoot,
     lease: WriterLease,
@@ -220,6 +208,7 @@ def _build_preview(
         target_epoch_or_gen=target_epoch_or_gen,
         subject_id=subj,
         diff=diff,
+        revived_lessons=revived_lessons(root, backup) if target == "store" else (),
     )
 
 
@@ -314,6 +303,8 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
         root = verify_existing_data_root(root_path, os_)
         lease = acquire_writer_unbumped(root, os_)
         try:
+            if target == "store" and _read_live_trust_generation(root) is None:
+                raise BrainError(ErrorCode.INTEGRITY_FAILURE, f"live policy store missing or corrupt; {POLICY_FIRST}")
             manifest, _ = _preflight_restore_fences(
                 root, target=target, backup=backup, store_id=store_id, s_migs=s_migs, p_migs=p_migs, os_=os_
             )
@@ -509,7 +500,7 @@ class StorageMaintenanceAdapter(MaintenanceStoragePort):
                 if target != "policy":
                     raise BrainError(
                         ErrorCode.INTEGRITY_FAILURE,
-                        "live policy store missing or corrupt; restore policy first",
+                        f"live policy store missing or corrupt; {POLICY_FIRST}",
                     )
                 hwm = lease.state().trust_generation_hwm
                 db = open_immutable(backup / "policy.db")

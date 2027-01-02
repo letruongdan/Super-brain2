@@ -11,6 +11,9 @@ from typing import Literal, Protocol
 from superbrain.core._kernel_approval import ApprovalChannel, ApprovalMessage, IssuedNonce, SignerRecord
 from superbrain.ports.os import OsAdapters
 
+POLICY_FIRST = "restore policy first"
+"""Ends the message of an error that restoring the policy store would end."""
+
 
 @dataclass(frozen=True)
 class PolicyRestoreAuthorityDiff:
@@ -26,6 +29,14 @@ class PolicyRestoreAuthorityDiff:
 
 
 @dataclass(frozen=True)
+class RevivedLesson:
+    """A lesson that a restore of the main store puts back in use."""
+
+    lesson_id: str
+    state_now: str
+
+
+@dataclass(frozen=True)
 class RestorePreview:
     """Computed target restore preview including deterministic ``subject_id``."""
 
@@ -37,6 +48,8 @@ class RestorePreview:
     target_epoch_or_gen: int
     subject_id: str
     diff: PolicyRestoreAuthorityDiff | None
+    revived_lessons: tuple[RevivedLesson, ...] | None = ()
+    """``None`` when the live store cannot be read, so that nobody can say which they are."""
 
 
 @dataclass(frozen=True)

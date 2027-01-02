@@ -25,7 +25,7 @@ from superbrain.ports.doctor import (
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import PolicyView
 from superbrain.storage._proposal_schema import ProposalProjectionHandler
-from superbrain.storage.backup import verify_backup
+from superbrain.storage.backup import MANIFEST_NAME, verify_backup
 from superbrain.storage.cas import HolderProjection, blob_path, check_blob_location, file_digest
 from superbrain.storage.jobs import JobsProjection, ProviderInvocationProjection
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
@@ -305,13 +305,13 @@ def _probe_latest_backup(
     candidates: list[tuple[str, Path]] = []
     try:
         for ent in os.scandir(root.backups_dir):
-            ep = Path(ent.path)
-            if ent.is_symlink() or is_link_entry(ep):
+            if ent.is_symlink() or is_link_entry(ep := Path(ent.path)):
                 continue
             m = _BACKUP_NAME_RE.match(ent.name)
-            sort_key = (m.group(2) if m is not None else ent.name) + ":" + ent.name
+            sort_key = f"{m.group(2) if m is not None else ent.name}:{ent.name}"
             if ent.is_dir(follow_symlinks=False):
-                candidates.append((sort_key, ep))
+                # 0 sorts last: one being made, or cut off by a crash
+                candidates.append((f"{int(os.path.lexists(ep / MANIFEST_NAME))}:{sort_key}", ep))
     except OSError as exc:
         msg = f"cannot list backups: {describe_exception(exc)}"
         errors.append(msg)
