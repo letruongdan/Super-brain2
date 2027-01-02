@@ -81,6 +81,14 @@ Cả ba điểm đầu có chung một gốc: lựa chọn tự chạy và lện
 
 Bảng lens của phần sửa: 1 holds (mỗi lệnh một thao tác trên một file); 2 holds (hai file nằm ngoài kho); 3 holds (`autostart.json` chưa từng được phát hành với trường `stopped`); 4, 5 fixed here; 6 holds (không đổi); 7 holds; 8 not applicable (không gửi gì); 9 holds (không thêm gì về hệ điều hành); 10 holds (test chạy `serve` thật); 11 fixed here (ghi chú này, runbook). Phần thiết kế ở lần 1 nói về `stopped` trong `autostart.json` được thay bằng phần này.
 
+## Codex review lần 3 (một điểm, nhận)
+
+`brain autostart / lens 7: round 3 (area total: 3)`
+
+**[P2] Không xem được `brain.stopped` thì bị hiểu là không có.** Bất biến: *chỉ "không có file" mới là không bị giữ; không xem được là bị giữ.* `os.path.lexists` trả lời không cho cả hai trường hợp. Sửa: một hàm `_present` chỉ nhận `FileNotFoundError` là không có, lỗi khác thành `io_error`. Đã soát: `is_held` (tự mở, `serve`, `autostart`), `read_autostart` (trước đây lỗi đọc thành "chưa ai được hỏi": vẫn không mở, nhưng `init --connect` sẽ hỏi lại). `start` bỏ giữ bằng `unlink`, chỉ bỏ qua khi file không có. Dòng nhắc ở `serve` nay lấy từ chính lỗi, không đọc file lần hai.
+
+Bảng lens của phần sửa: 7 fixed here; 4 holds (mọi chỗ dùng một hàm); 10 holds (test chèn lỗi vào lần xem, cho tự mở và `serve`); 1, 2, 3, 5, 6, 8, 9, 11 not applicable (không đổi file, thứ tự ghi, quyền hay lời gọi ra ngoài).
+
 ## Việc kèm theo
 
 - **C6:** brain tự bắt tay TLS một lần trong bộ nhớ trước khi công bố địa chỉ. Đây là cách sửa cho nguyên nhân nghi ngờ, chưa chứng minh trên CI.

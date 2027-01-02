@@ -245,6 +245,25 @@ def test_a_brain_launched_before_a_stop_cannot_open_after_it(
     control_entry.stop_brain(home.operator, home.os)
 
 
+def test_a_stop_that_cannot_be_looked_up_counts_as_a_stop(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(YES)
+    look = Path.lstat
+
+    def unreadable(path: Path) -> os.stat_result:
+        if path.name == "brain.stopped":
+            raise PermissionError("injected")
+        return look(path)
+
+    monkeypatch.setattr(Path, "lstat", unreadable)
+    started: list[Path] = []
+    assert BrainKeeper(home.profile, home.os, launch=cast(Any, started.append)).ensure() is False and started == []
+    assert owner_entry.main(["serve", "--config", str(home.cfg / "daemon.json")]) == 1
+    assert capfd.readouterr().err.startswith("io_error\n")
+
+
 def test_a_busy_store_is_not_explained_by_a_stop(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

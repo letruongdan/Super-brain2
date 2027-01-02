@@ -30,12 +30,13 @@ from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.ports.os import OsAdapters
+from superbrain.storage.errors import os_error
 from superbrain.storage.layout import ENDPOINT_NAME
 
 if TYPE_CHECKING:
     from superbrain.core.kernel import CallResult, DaemonConfig
     from superbrain.mcp.stdio import ToolCaller
-    from superbrain.ports.os import OsAdapters
     from superbrain.storage.runtime import AdmittedWriter
 
 __all__ = [
@@ -55,6 +56,7 @@ __all__ = [
 AUTOSTART_NAME = "autostart.json"
 HELD_NAME = "brain.stopped"
 CONFIG_NAME = "daemon.json"
+HELD_MESSAGE = "`brain stop` holds the brain closed. To open it, run `brain start`."
 START_WAIT_S = 15.0
 """How long a tool call waits for a brain that is starting."""
 _RETRY_AFTER_S = 60.0
@@ -62,10 +64,21 @@ _POLL_S = 0.2
 _LOGGER = logging.getLogger(__name__)
 
 
+def _present(path: Path) -> bool:
+    """``lexists`` answers no also where it could not look; here only a missing file is a no."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as err:
+        raise os_error(f"cannot look for {path.name}", err) from err
+    return True
+
+
 def read_autostart(config_dir: Path, os_: OsAdapters) -> bool | None:
     """Whether the owner lets a coding tool start the brain, ``None`` if nobody asked them yet."""
     path = config_dir / AUTOSTART_NAME
-    if not os.path.lexists(path):
+    if not _present(path):
         return None
     raw = read_owner_json_object(path, os_)
     enabled = raw.get("enabled")
@@ -90,7 +103,7 @@ def let_open(config_dir: Path) -> None:
 
 
 def is_held(config_dir: Path) -> bool:
-    return os.path.lexists(config_dir / HELD_NAME)
+    return _present(config_dir / HELD_NAME)
 
 
 def ask_autostart() -> bool | None:
@@ -130,7 +143,7 @@ def admit_unless_held(config: DaemonConfig, os_: OsAdapters, config_path: Path |
 
     def refuse_if_held() -> None:
         if config_path is not None and is_held(config_path.parent):
-            raise BrainError(ErrorCode.STORE_BUSY, "`brain stop` holds the brain closed; `brain start` opens it")
+            raise BrainError(ErrorCode.STORE_BUSY, HELD_MESSAGE)
 
     return admit_existing_pair(
         config.data_root, config.expected_store_id, os_, purpose="serve", under_lock=refuse_if_held
