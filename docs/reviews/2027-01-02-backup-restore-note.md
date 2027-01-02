@@ -93,6 +93,21 @@ Cách sửa là bỏ `finally` và đổi thứ tự: kiểm liên kết, xóa p
 
 `brain backup / outside world: round 3 (area total: 3)`. Bớt một nhánh, không thêm trạng thái nào.
 
+## Review lần 4 (Codex)
+
+Hai điểm, ở thứ tự mới của lần 3. Bất biến: *dọn bản cũ không bao giờ cản việc tạo bản mới, và mỗi bước đổi tên hay xóa tự kiểm đường dẫn của nó.*
+
+- P1: phần xóa dở có file đang mở thì bước dọn đầu tiên báo lỗi, và không có bản mới nào.
+- P1: `backups` bị thay bằng junction trong lúc dọn, khi không cần tạo bản mới: lần kiểm thứ hai bị bỏ qua.
+
+Cách sửa: một hàm `_clean` (kiểm liên kết, rồi xóa; xóa lỗi thì ghi log và để lần sau) dùng ở đầu và cuối; bước đổi tên tự kiểm liên kết ngay trước khi làm. `delete_set_aside` gặp một thư mục không xóa được thì vẫn xóa các thư mục khác. Các chỗ đã soát: `prune_backups` của `migrate` chạy khi brain đóng và vẫn báo lỗi như trước; tạo bản mới lỗi thì bản cũ không bị đổi tên.
+
+**Chấp nhận:** giữa lần kiểm và lần xóa luôn còn một khe rất ngắn. Chỉ chính chủ máy thay được thư mục này, nên không vá tiếp (F220 (7)).
+
+**Lens:** 1, 4 fixed here; 9 fixed here, phần còn lại chấp nhận; 5 holds, không thêm khóa; 7 holds, lỗi dọn được ghi log; 10 holds, test cho từng điểm và cho việc dọn nốt ở lần sau; 11 fixed here; 2, 3, 6, 8 không đổi.
+
+`brain backup / outside world: round 4 (area total: 4)`. Không thêm file đánh dấu, khóa hay trạng thái nào. Lần sau là mốc dừng: không vá tiếp, chủ dự án chọn.
+
 ## Đo
 
 Kho tạm 5.800 blob trên Linux: 1,9 đến 2,2 giây, trong lúc đó mọi lời gọi `get_health` đều trả lời, chậm nhất 0,3 giây. Trên Windows trước review lần 1: 112 đến 116 giây, không lời gọi nào hỏng, chậm nhất 1,34 giây (ngoài lúc sao lưu: 0,97 giây). Sau khi sửa: lần đầu 111 giây, các lần sau 18,7 giây; khi có lời gọi liên tục 26,5 giây, 27 lời gọi, không lời gọi nào hỏng, chậm nhất 1,23 giây. Lần đầu chậm vì Windows giữ lại lần mở đầu tiên của từng blob, nhiều khả năng do Defender quét. Khôi phục kho: 15,6 giây trước khi hỏi passphrase, 26,9 giây sau đó.

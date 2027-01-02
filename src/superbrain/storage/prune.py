@@ -128,11 +128,18 @@ def set_aside_old_backups(
 def delete_set_aside(backups_dir: Path) -> None:
     """Delete every backup that was set aside, also one whose deletion failed or was cut short earlier.
 
-    Only a name that ``set_aside_old_backups`` gives: a folder the owner renamed is the owner's.
+    Only a name that ``set_aside_old_backups`` gives: a folder the owner renamed is the owner's. One that cannot be
+    deleted does not keep the others; the last such error is raised at the end.
     """
+    failed: BrainError | None = None
     for path in sorted(backups_dir.glob(f"*{DELETING_SUFFIX}*")):
         if _SET_ASIDE_NAME.fullmatch(path.name) and not path.is_symlink():
-            _delete(path)
+            try:
+                _delete(path)
+            except BrainError as err:
+                failed = err
+    if failed is not None:
+        raise failed
 
 
 def _delete(doomed: Path) -> None:

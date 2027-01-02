@@ -570,7 +570,7 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_public_bundle.py": (20000, 48, 0, 0),
     "tests/integration/test_cli_usage_matches_parser.py": (2900, 5, 0, 0),
     "tests/integration/test_brain_autostart.py": (36000, 49, 0, 0),
-    "tests/integration/test_brain_backup.py": (9000, 23, 0, 0),
+    "tests/integration/test_brain_backup.py": (9000, 25, 0, 0),
     "tests/integration/test_restore_with_ssh_key.py": (6500, 24, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),

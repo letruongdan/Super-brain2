@@ -20,7 +20,7 @@ from superbrain.composition import control_entry
 from superbrain.composition._backup import BrainBackups
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
-from superbrain.storage import backup, live_backup
+from superbrain.storage import backup, live_backup, prune
 from superbrain.storage.backup import verify_backup
 from superbrain.storage.kernel_schema import KERNEL_POLICY_MIGRATIONS, KERNEL_STORE_MIGRATIONS
 from superbrain.storage.layout import DataRoot
@@ -239,7 +239,31 @@ def test_what_an_earlier_deletion_left_goes_also_when_no_backup_can_be_made(
     assert _names(home) == before
 
 
-@pytest.mark.parametrize("when", ["before", "while it is made"])
+def test_a_deletion_that_fails_keeps_no_backup_from_being_made(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = Connected(trusted_tmp)
+    left = []
+    for days in (7, 6):
+        old = _root(home).backups_dir / _old(home, "store", timedelta(days=days))
+        left.append(old.rename(old.with_name(f"{old.name}.deleting-{new_id()}")))
+    remove = prune._delete
+
+    def locked(path: Path) -> None:
+        if path == left[0]:
+            raise BrainError(ErrorCode.IO_ERROR, "a program has a file of it open")
+        remove(path)
+
+    monkeypatch.setattr(prune, "_delete", locked)
+    _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+    assert newest_backup_at(_root(home).backups_dir, "store") is not None
+    assert [path.exists() for path in left] == [True, False]
+    monkeypatch.undo()
+    _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+    assert not left[0].exists()
+
+
+@pytest.mark.parametrize("when", ["before", "while it is made", "while old ones are deleted"])
 def test_backups_moved_away_behind_a_link_are_left_alone(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, when: str
 ) -> None:
@@ -258,9 +282,16 @@ def test_backups_moved_away_behind_a_link_are_left_alone(
 
     if when == "before":
         move()
+    if when == "while old ones are deleted":  # and the other place has backups of today, so none is made
+        for kind in ("store", "policy"):
+            _old(home, kind, timedelta(hours=1))
+        monkeypatch.setattr(prune, "_delete", move)
+    renamed: list[datetime] = []
+    policy = SimpleNamespace(set_aside_old_backups=renamed.append)
     monkeypatch.setattr(live_backup, "create_live_backup", move)
     with pytest.raises(BrainError) as err:
-        _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+        _backups(home, _Owner(), SimpleNamespace(service=lambda: SimpleNamespace(_policy=policy))).look()
+    assert renamed == []
     assert err.value.code is ErrorCode.UNSAFE_PATH
     assert (away / left.name).is_dir()
 

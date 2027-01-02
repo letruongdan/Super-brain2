@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from superbrain.core.errors import BrainError
 from superbrain.core.incidents import log_failure
 from superbrain.ports.os import OsAdapters
 
@@ -42,23 +43,32 @@ class BrainBackups:
     def look(self) -> None:
         """Make the backup of the day if it is missing. Then delete the old ones, also after one the owner made.
 
-        First of all what is left of an earlier deletion goes: it may be what fills the disk.
+        First of all what is left of an earlier deletion goes: it may be what fills the disk. What cannot be deleted
+        now, such as a file some program has open, is left for the next look and keeps no backup from being made.
         """
         from superbrain.storage.layout import DataRoot
         from superbrain.storage.live_backup import create_live_backup
-        from superbrain.storage.prune import delete_set_aside, newest_backup_at
+        from superbrain.storage.prune import newest_backup_at
 
         root, now = DataRoot.at(self._root), self._os.clock.now()
-        self._os.paths.reject_links(root.backups_dir)  # a link put there since the brain opened leads elsewhere
-        delete_set_aside(root.backups_dir)
+        self._clean(root.backups_dir)
         newest = [newest_backup_at(root.backups_dir, kind) for kind in ("store", "policy")]
         if not all(at is not None and now - BACKUP_EVERY < at <= now for at in newest):
             create_live_backup(root, self._os, now, store_id=self._store_id)
-            self._os.paths.reject_links(root.backups_dir)  # it may have taken minutes
-        self._owner.run_owner_action(self._set_aside).result(timeout=_OWNER_WAIT_S)
-        delete_set_aside(root.backups_dir)
+        self._owner.run_owner_action(lambda: self._set_aside(root.backups_dir)).result(timeout=_OWNER_WAIT_S)
+        self._clean(root.backups_dir)
 
-    def _set_aside(self) -> None:
+    def _clean(self, backups_dir: Path) -> None:
+        from superbrain.storage.prune import delete_set_aside
+
+        self._os.paths.reject_links(backups_dir)  # a link put there since the brain opened leads elsewhere
+        try:
+            delete_set_aside(backups_dir)
+        except BrainError:
+            log_failure("old_backups", level=logging.WARNING)
+
+    def _set_aside(self, backups_dir: Path) -> None:
+        self._os.paths.reject_links(backups_dir)
         service = self._operator.service()
         if service is not None:
             cast("PolicyStore", service._policy).set_aside_old_backups(self._os.clock.now())
