@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -29,6 +30,7 @@ from superbrain.ports.doctor import (
     PrivacyScannerPort,
 )
 from superbrain.ports.os import OsAdapters
+from superbrain.storage._doctor_rotation import from_a_new_place
 from superbrain.storage._doctor_storage_probes import (
     is_link_entry,
     probe_storage_and_retention,
@@ -287,6 +289,10 @@ def probe_identity_and_jev(
     return ident, DoctorJevStats(key_configured=False, provider_invocations=inv_count)
 
 
+# ``brain.log.N`` is a rotated log: the daemon keeps up to 20 of them (``composition._incident_log``)
+_LOG_NAME = re.compile(r".+\.log(?:\.[1-9][0-9]*)?")
+
+
 def own_report_digests(db: sqlite3.Connection | None, errors: list[str]) -> frozenset[str]:
     """The reports doctor stored, by the ledger, which only the daemon writes; none when it cannot be read."""
     try:
@@ -310,81 +316,87 @@ def run_privacy_rescan(
     scanner: PrivacyScannerPort | None,
     own_reports: frozenset[str] = frozenset(),
 ) -> PrivacyRescanSummary:
-    """Bounded read-only privacy rescan across CAS blobs and ``logs/*.log`` returning rule IDs & digests only."""
+    """Bounded read-only privacy rescan of stored blobs and logs, returning rule IDs & digests only.
+
+    The store and the logs each have their own limits, so a large store never keeps the logs from being read.
+    """
     if scanner is None:
         return PrivacyRescanSummary(error="probe_unavailable: privacy scanner not wired")
-
-    scanned_items = 0
-    scanned_bytes = 0
-    truncated = False
     findings: list[PrivacyScanFinding] = []
 
-    for dig, bpath, bsize in cas_items:
-        if scanned_items >= limits.max_privacy_rescan_items or (
-            scanned_bytes + min(bsize, limits.max_privacy_item_bytes) > limits.max_privacy_rescan_bytes
-            and scanned_items > 0
+    def note(kind: str, holder_id: str, digest: str, rules: tuple[str, ...]) -> None:
+        for rule_id in rules[:4]:
+            if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
+                findings.append(PrivacyScanFinding(kind, holder_id, digest, rule_id))
+
+    scanned = scanned_bytes = unread = 0
+    truncated = False
+    for dig, bpath, bsize in from_a_new_place(cas_items):
+        if scanned >= limits.max_privacy_rescan_items or (
+            scanned_bytes + min(bsize, limits.max_privacy_item_bytes) > limits.max_privacy_rescan_bytes and scanned > 0
         ):
             truncated = True
             break
         try:
             with open(bpath, "rb") as fh:
                 chunk = fh.read(limits.max_privacy_item_bytes)
+        except FileNotFoundError:
+            continue  # deleted since the list was made
         except OSError:
+            unread += 1
             continue
-        if bsize > limits.max_privacy_item_bytes:
-            truncated = True
-        rules = scanner.scan_stored_bytes(chunk, own_report=dig in own_reports)
-        for rule_id in rules[:4]:
-            if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
-                findings.append(PrivacyScanFinding(holder_kind="cas", holder_id=dig[:19], digest=dig, rule_id=rule_id))
-        scanned_items += 1
+        truncated = truncated or bsize > limits.max_privacy_item_bytes
+        note("cas", dig[:19], dig, scanner.scan_stored_bytes(chunk, own_report=dig in own_reports))
+        scanned += 1
         scanned_bytes += len(chunk)
 
-    if not truncated and os.path.lexists(root.logs_dir) and not is_link_entry(root.logs_dir):
+    logs, logs_truncated, unread_logs = _logs_to_scan(root.logs_dir, limits)
+    for name, lpath, size in logs:
         try:
-            log_entries = sorted(os.scandir(root.logs_dir), key=lambda e: e.name)
+            with open(lpath, "rb") as fh:
+                chunk = fh.read(min(size, limits.max_log_scan_bytes))
+        except FileNotFoundError:
+            continue
         except OSError:
-            log_entries = []
-        log_files_seen = 0
-        for ent in log_entries:
-            lpath = Path(ent.path)
-            if ent.is_symlink() or is_link_entry(lpath) or not ent.name.endswith(".log"):
-                continue
-            try:
-                lst = ent.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if stat_reparse_or_link(lst) or not stat.S_ISREG(lst.st_mode):
-                continue
-            if log_files_seen >= limits.max_log_files or scanned_items >= limits.max_privacy_rescan_items:
-                truncated = True
-                break
-            read_len = min(int(lst.st_size), limits.max_log_scan_bytes)
-            try:
-                with open(lpath, "rb") as fh:
-                    chunk = fh.read(read_len)
-            except OSError:
-                continue
-            log_dig = digest_bytes(chunk)
-            text = unproven_log_text(chunk)
-            if int(lst.st_size) > read_len or len(text) > limits.max_privacy_item_bytes:
-                truncated = True
-            rules = scanner.scan_stored_bytes(text[: limits.max_privacy_item_bytes])
-            for rule_id in rules[:4]:
-                if len(findings) < MAX_LIST_FINDINGS_PER_GROUP:
-                    findings.append(
-                        PrivacyScanFinding(holder_kind="log", holder_id=ent.name, digest=log_dig, rule_id=rule_id)
-                    )
-            log_files_seen += 1
-            scanned_items += 1
-            scanned_bytes += len(chunk)
+            unread_logs += 1
+            continue
+        text = unproven_log_text(chunk)
+        logs_truncated = logs_truncated or size > len(chunk) or len(text) > limits.max_privacy_item_bytes
+        note("log", name, digest_bytes(chunk), scanner.scan_stored_bytes(text[: limits.max_privacy_item_bytes]))
+        scanned += 1
+        scanned_bytes += len(chunk)
 
     return PrivacyRescanSummary(
-        scanned_items=scanned_items,
-        scanned_bytes=scanned_bytes,
-        truncated=truncated,
-        findings=tuple(findings),
+        scanned_items=scanned, scanned_bytes=scanned_bytes, truncated=truncated or logs_truncated,
+        findings=tuple(findings), stored_items=len(cas_items), logs_truncated=logs_truncated,
+        unread_items=unread + unread_logs,
     )
+
+
+def _logs_to_scan(logs_dir: Path, limits: DoctorScanLimits) -> tuple[list[tuple[str, Path, int]], bool, int]:
+    """Active and rotated logs, whether some were left out, and how many could not be looked at."""
+    if not os.path.lexists(logs_dir) or is_link_entry(logs_dir):
+        return [], False, 0
+    try:
+        entries = sorted(os.scandir(logs_dir), key=lambda e: e.name)
+    except OSError:
+        return [], False, 1
+    logs: list[tuple[str, Path, int]] = []
+    unread = 0
+    for ent in entries:
+        path = Path(ent.path)
+        if _LOG_NAME.fullmatch(ent.name) is None or ent.is_symlink() or is_link_entry(path):
+            continue
+        try:
+            found = ent.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread += 1
+            continue
+        if not stat_reparse_or_link(found) and stat.S_ISREG(found.st_mode):
+            logs.append((ent.name, path, int(found.st_size)))
+    return logs[: limits.max_log_files], len(logs) > limits.max_log_files, unread
 
 
 def run_capture_probe_bounded(

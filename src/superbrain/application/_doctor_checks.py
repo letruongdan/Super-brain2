@@ -331,13 +331,32 @@ def check_permissions_privacy_retention(
             remediation="Look at each item first: it can be a false alarm. If it holds a real secret, replace that "
             "secret, then quarantine and purge the item.",
         )
-    elif rescan.truncated:
+    elif rescan.unread_items:
+        b.add(
+            "privacy",
+            "privacy.rescan",
+            "WARN",
+            reason="files_not_readable",
+            detail=f"{rescan.unread_items} file(s) could not be opened; scanned {rescan.scanned_items} item(s)",
+            remediation="Run `brain doctor --rescan` again; if it stays, look at the permissions of the data folder.",
+        )
+    elif rescan.logs_truncated:
         b.add(
             "privacy",
             "privacy.rescan",
             "WARN",
             reason="scan_cap_reached",
-            detail=f"privacy rescan capped at {rescan.scanned_items} item(s), {rescan.scanned_bytes} byte(s)",
+            detail=f"a log was not read to the end; scanned {rescan.scanned_items} item(s), "
+            f"{rescan.scanned_bytes} byte(s)",
+        )
+    elif rescan.truncated:
+        b.add(
+            "privacy",
+            "privacy.rescan",
+            "PASS",
+            reason="sampled",
+            detail=f"nothing found in {rescan.scanned_items} item(s) read, logs included; the store has "
+            f"{rescan.stored_items} and each scan starts at another place",
         )
     else:
         b.add(
@@ -442,6 +461,14 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             "PASS",
             reason="ok",
             detail=f"terminal_channel_eligible=true ({len(snap.layer2_harnesses)} harnesses)",
+        )
+    elif snap.layer2_harnesses and not any(one.ever_verified for one in snap.layer2_harnesses):
+        b.add(
+            "harness",
+            "harness.layer2",
+            "PASS",
+            reason="never_verified",
+            detail=f"terminal_channel_eligible=false ({len(snap.layer2_harnesses)} harnesses); decisions need your key",
         )
     elif snap.layer2_harnesses:
         b.add(

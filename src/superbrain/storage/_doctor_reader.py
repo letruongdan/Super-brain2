@@ -190,6 +190,7 @@ def _read_policy_state(
                             config_digest=str(latest[2]),
                             state=l2_state,
                             created_at=str(latest[4]),
+                            ever_verified=policy_layer2.layer2_ever_verified(db, hid),
                         )
                     )
 

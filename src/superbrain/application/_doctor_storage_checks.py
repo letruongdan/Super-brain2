@@ -74,11 +74,11 @@ def check_storage_core(snap: DoctorSnapshot, b: CheckBuilder) -> None:
         b.add(
             "storage",
             "storage.cas_sample",
-            "WARN",
-            reason="scan_cap_reached",
+            "PASS",
+            reason="sampled",
             detail=(
-                f"sampled {st.cas_sampled_blobs}/{st.cas_total_blobs} blobs "
-                f"({st.cas_sampled_bytes}B) due to bounded scan cap"
+                f"no damage in the {st.cas_sampled_blobs} of {st.cas_total_blobs} blobs that were read "
+                f"({st.cas_sampled_bytes}B); each scan starts at another place"
             ),
         )
     else:

@@ -407,9 +407,8 @@ def test_doctor_snapshot_groups_and_durability_tier(
     assert cap_items and all(c.status == "PASS" and c.reason == "sp2_not_wired" for c in cap_items)
     lesson_items = _checks_in(report, "lessons")
     assert [(c.status, c.reason) for c in lesson_items] == [("PASS", "ok")]
-    for grp in ("index", "skill"):
-        grp_items = _checks_in(report, grp)
-        assert grp_items and all(c.status == "PASS" and c.reason == "deferred_sp_scope" for c in grp_items)
+    assert [(c.status, c.reason) for c in _checks_in(report, "skill")] == [("PASS", "ok")]
+    assert [(c.status, c.reason) for c in _checks_in(report, "index")] == [("PASS", "deferred_sp_scope")]
     assert any(c.status == "PASS" and c.reason == "none_recorded" for c in _checks_in(report, "storage"))
     assert any(c.status == "PASS" and "power_loss_durable" in c.detail for c in _checks_in(report, "storage"))
     assert all(c.status == "PASS" for c in _checks_in(report, "jev"))
@@ -770,10 +769,10 @@ def test_doctor_privacy_canary_channels_and_rescan_no_secret_leak(trusted_tmp: P
 
 
 def test_doctor_bounded_cas_and_privacy_caps_emit_reason(trusted_tmp: Path) -> None:
-    """Bounded CAS/privacy caps (64/16 MiB & tiny) emit scan_cap_reached, tamper/orphan/mismatch/bounds/timeout."""
+    """Bounded CAS/privacy caps (64/16 MiB & tiny) are named, tamper/orphan/mismatch/bounds/timeout."""
     clock = FakeClock(datetime(2026, 11, 21, 12, 0, tzinfo=UTC))
 
-    # 1) Default 64-blob cap: 70 clean blobs -> stops at cap and emits WARN(reason="scan_cap_reached"), never "ok".
+    # 1) Default 64-blob cap: 70 clean blobs -> stops at cap and says so (reason="sampled"), never "ok".
     rep1, root1, _cfg1, _co1, os1 = _init_root(trusted_tmp / "cap64", clock, tag="c64", durable=True)
     rt1 = reopen_kernel_job_runtime(root1, rep1.store_id, os1)
     try:
@@ -788,7 +787,7 @@ def test_doctor_bounded_cas_and_privacy_caps_emit_reason(trusted_tmp: Path) -> N
     finally:
         rt1.close()
     r_cap64 = run_doctor(rep1.daemon_config_path, os_=os1)
-    assert r_cap64.overall_status == "warn"
+    assert r_cap64.overall_status == "pass", "a part of a healthy store was read: nothing for the owner to do (F83)"
 
     from superbrain.ports.doctor import (
         MAX_CAS_SAMPLE_BLOBS,
@@ -814,7 +813,7 @@ def test_doctor_bounded_cas_and_privacy_caps_emit_reason(trusted_tmp: Path) -> N
     assert MAX_DOCTOR_REPORT_BYTES == 256 * 1024
 
     assert any(
-        c.status == "WARN" and c.reason == "scan_cap_reached" for c in _checks_in(r_cap64, "storage")
+        c.status == "PASS" and c.reason == "sampled" and "64 of " in c.detail for c in _checks_in(r_cap64, "storage")
     )
 
     # 2) Custom tiny byte/item cap + tampered CAS SHA-256 -> FAIL.
@@ -839,9 +838,8 @@ def test_doctor_bounded_cas_and_privacy_caps_emit_reason(trusted_tmp: Path) -> N
         os_=os2,
         limits=DoctorScanLimits(max_cas_sample_blobs=100, max_cas_sample_bytes=256, max_privacy_rescan_items=3),
     )
-    assert r_tiny.overall_status == "warn"
-    assert any(c.status == "WARN" and c.reason == "scan_cap_reached" for c in _checks_in(r_tiny, "storage"))
-    assert any(c.status == "WARN" and c.reason == "scan_cap_reached" for c in _checks_in(r_tiny, "privacy"))
+    assert any(c.status == "PASS" and c.reason == "sampled" for c in _checks_in(r_tiny, "storage"))
+    assert any(c.status == "PASS" and c.reason == "sampled" for c in _checks_in(r_tiny, "privacy"))
 
     # Tamper one CAS blob within sample -> FAIL.
     tamper_path = blob_path(DataRoot.at(root2).cas_dir, sorted(digests2)[0])

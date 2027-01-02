@@ -86,6 +86,15 @@ def layer2_stale_through_seq(db: sqlite3.Connection) -> int:
     return _stale_through_seq(db)
 
 
+def layer2_ever_verified(db: sqlite3.Connection, harness_id: str) -> bool:
+    """Whether the owner once set Layer 2 up for this tool, also when that no longer holds."""
+    row = db.execute(
+        "SELECT 1 FROM harness_layer2_state WHERE harness_id = ? AND state = ? LIMIT 1",
+        (harness_id, Layer2State.VERIFIED.value),
+    ).fetchone()
+    return row is not None
+
+
 def configured_layer2_checkouts(db: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
     """Return persisted ``{harness_id: (norm_checkout_path, ...)}`` observed as configured."""
     has_meta = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()

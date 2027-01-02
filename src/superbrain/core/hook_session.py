@@ -22,6 +22,9 @@ HOOK_HARNESSES = CONNECTABLE_HARNESSES
 _STREAM = re.compile(rf"hook-(?:{'|'.join(CONNECTABLE_HARNESSES)})-[0-9a-f]{{16}}")
 
 
+_EVENT = re.compile(r"ev-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def hook_producer_stream(harness_id: str, repo_id: str, checkout_id: str) -> str:
     """The one event stream the hooks of a harness write for a connected checkout."""
     return hook_stream_name(harness_id, f"{harness_id}:{repo_id}:{checkout_id}")
@@ -31,9 +34,9 @@ def hook_stream_name(harness_id: str, scope_seed: str) -> str:
     return f"hook-{harness_id}-{digest_bytes(scope_seed.encode()).removeprefix('sha256:')[:16]}"
 
 
-def is_hook_stream_name(value: str) -> bool:
-    """Whether the whole value is a name made by ``hook_stream_name``, which looks random and holds no secret."""
-    return _STREAM.fullmatch(value) is not None
+def is_name_made_by_brain(value: str) -> bool:
+    """Whether the whole value is a stream name or an event id that a hook made: it looks random, it is no secret."""
+    return _STREAM.fullmatch(value) is not None or _EVENT.fullmatch(value) is not None
 
 
 def hook_session_ref(harness_id: str, checkout: object, raw_session_id: str) -> str:

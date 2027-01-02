@@ -1,0 +1,41 @@
+"""``harness.layer2`` warns when something got worse, not from the day of the install on (F83)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from superbrain.application.doctor import inspect_doctor_snapshot
+from superbrain.composition._daemon_deep_health import _live_layer2_degraded
+from superbrain.core._kernel_approval import Layer2State
+from superbrain.storage._doctor_reader import StorageDoctorReader
+from tests.integration.test_lesson_store import Rig, _rig
+
+DIGEST = "sha256:" + "1" * 64
+
+
+def _check(rig: Rig) -> tuple[str, str]:
+    snapshot = StorageDoctorReader(rig.os).read_snapshot(rig.data)
+    [check] = [item for item in inspect_doctor_snapshot(snapshot).checks if item.name == "harness.layer2"]
+    return check.status, check.reason
+
+
+def test_a_tool_that_was_never_verified_is_no_warning_and_one_that_lost_it_is(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        harness = rig.cred.principal.harness_id
+
+        def state(value: Layer2State) -> None:
+            rig.rt.policy.set_layer2_state(
+                harness_id=harness, host_version="1.0", config_digest=DIGEST, state=value
+            )
+
+        def live() -> bool:
+            return _live_layer2_degraded(rig.rt, lambda _harness: "1.0")
+
+        assert not rig.rt.policy.terminal_channel_eligible(machine_id=rig.cred.principal.machine_id)
+        assert _check(rig) == ("PASS", "never_verified") and not live()
+        state(Layer2State.UNKNOWN)
+        assert _check(rig) == ("PASS", "never_verified") and not live()
+        state(Layer2State.VERIFIED)
+        assert _check(rig) == ("PASS", "ok")
+        state(Layer2State.UNKNOWN)
+        assert _check(rig) == ("WARN", "layer2_unverified") and live()

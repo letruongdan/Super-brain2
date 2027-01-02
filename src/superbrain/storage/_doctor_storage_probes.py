@@ -24,6 +24,7 @@ from superbrain.ports.doctor import (
 )
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import PolicyView
+from superbrain.storage._doctor_rotation import from_a_new_place
 from superbrain.storage._proposal_schema import ProposalProjectionHandler
 from superbrain.storage.backup import MANIFEST_NAME, verify_backup
 from superbrain.storage.cas import HolderProjection, blob_path, check_blob_location, file_digest
@@ -271,7 +272,7 @@ def _sample_cas_blobs(
     sampled_bytes = 0
     cas_truncated = False
     cas_mismatches: list[str] = []
-    for dig, bpath, bsize in cas_items:
+    for dig, bpath, bsize in from_a_new_place(cas_items):
         if sampled_blobs >= limits.max_cas_sample_blobs or (
             sampled_bytes + bsize > limits.max_cas_sample_bytes and (sampled_blobs > 0 or len(cas_items) > 0)
         ):

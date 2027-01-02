@@ -91,7 +91,7 @@ def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
              "Recorded Layer-2 verification invalidated by host/config drift or policy restore.",
              "Re-verify Layer-2 native receipts before using terminal approvals or verified_host capture.")
     eff_term = base.terminal_channel_eligible and sp2.terminal_channel_eligible_effective
-    if not eff_term and merged_harnesses:
+    if not eff_term and any(one.ever_verified for one in merged_harnesses):
         l2_rem = "Verify Layer-2 config or re-bootstrap checkout before relying on terminal low-risk confirmation."
         if l2_rem not in remediations:
             remediations.append(l2_rem)

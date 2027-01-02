@@ -18,7 +18,7 @@ from superbrain.application._privacy_scan import _PRIVATE_MARK
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError
-from superbrain.core.hook_session import is_hook_stream_name
+from superbrain.core.hook_session import is_name_made_by_brain
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import FilterPolicy
 from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
@@ -75,12 +75,12 @@ def _reject_nonfinite(tok: str) -> object:
 
 
 def _mask_known_text(value: JsonValue, text: bool) -> JsonValue:
-    """Mask file paths before Shannon-entropy scoring only, and JSON values that are the name of an event stream.
+    """Mask file paths before Shannon-entropy scoring only, and JSON values that are an id brain made itself.
 
     ``text``: a piece cut from plain text, where nothing says what was joined to a name that stands alone.
     """
     if isinstance(value, str):
-        return " " if not text and is_hook_stream_name(value) else _FS_PATH_TOKEN_RE.sub(" ", value)
+        return " " if not text and is_name_made_by_brain(value) else _FS_PATH_TOKEN_RE.sub(" ", value)
     if isinstance(value, list):
         return [_mask_known_text(elem, text) for elem in value]
     if isinstance(value, dict):

@@ -122,8 +122,9 @@ def historical_codes(run_doc: dict[str, JsonValue]) -> tuple[str, ...]:
 
 
 def _live_layer2_degraded(rt: Runtime, host_version_resolver: Callable[[str], str | None] | None) -> bool:
-    """Doctor ``harness.layer2`` WARN, read live: terminal not eligible for a connected non-CLI harness, or a
-    VERIFIED harness whose checkout config changed on disk since (read-only; the next live check records it)."""
+    """Doctor ``harness.layer2`` WARN, read live: terminal not eligible for a connected non-CLI harness although one
+    was verified before, or a VERIFIED harness whose checkout config changed on disk since (read-only; the next live
+    check records it)."""
     if layer2_drift_detected(rt.policy, os_=rt.os_, host_version_resolver=host_version_resolver):
         return True
     snap = rt.policy.snapshot()
@@ -132,6 +133,9 @@ def _live_layer2_degraded(rt: Runtime, host_version_resolver: Callable[[str], st
         for c in snap.credentials.values()
         if not c.revoked and c.principal.harness_id != CLI_HARNESS_ID
     }
+    connected = {c.principal.harness_id for c in snap.credentials.values() if not c.revoked}
+    if not any(rt.policy.layer2_ever_verified(harness_id) for harness_id in sorted(connected)):
+        return False  # never set up, the usual state: nothing got worse
     # every machine eligible == eligible across all machines (the doctor reads it with machine_id=None)
     return any(not rt.policy.terminal_channel_eligible(machine_id=m) for m in sorted(machines))
 

@@ -16,7 +16,7 @@ MAX_CAS_SAMPLE_BYTES = 16 * 1024 * 1024
 MAX_PRIVACY_RESCAN_ITEMS = 128
 MAX_PRIVACY_RESCAN_ITEM_BYTES = 64 * 1024
 MAX_PRIVACY_RESCAN_TOTAL_BYTES = 1024 * 1024
-MAX_LOG_INSPECT_FILES = 16
+MAX_LOG_INSPECT_FILES = 32  # more than the daemon keeps: the active log and 20 rotated ones
 MAX_LOG_BYTES = 1024 * 1024
 MAX_LOG_SCAN_BYTES = 8 * 1024 * 1024  # the size at which the daemon stops appending to an active log
 MAX_CHECKOUT_SCAN_FILES = 256
@@ -125,6 +125,7 @@ class DoctorLayer2HarnessStatus:
     config_digest: str | None
     state: Layer2State
     created_at: str | None
+    ever_verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,7 +221,12 @@ class PrivacyRescanSummary:
     scanned_items: int = 0
     scanned_bytes: int = 0
     truncated: bool = False
+    """Something was left out or cut, in the store or in the logs."""
     findings: tuple[PrivacyScanFinding, ...] = ()
+    stored_items: int = 0
+    logs_truncated: bool = False
+    unread_items: int = 0
+    """Files that could not be opened, so nobody knows what is in them."""
     error: str | None = None
 
 
