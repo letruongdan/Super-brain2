@@ -25,6 +25,7 @@ from superbrain.domain.skills.promotion import (
     promotion_risk_resources,
 )
 from superbrain.ports.approval import SshApprovalVerifierPort
+from superbrain.ports.public_bundle import Provenance
 from superbrain.ports.skills import SkillDefaultMetricsSummary, SkillPromotionGrantRecord, SkillResourceInput
 
 
@@ -82,6 +83,8 @@ class PromotionStoreReadPort(Protocol):
     def skill_lineage_sources(self, ref: SkillRef) -> tuple[frozenset[LineageRef], bool]: ...
 
     def resolve_skill_source_for_egress(self, ref: LineageRef) -> bool: ...
+
+    def skill_provenance(self, ref: SkillRef) -> Provenance: ...
 
     def owner_evidence_ids(self, owner_id: str) -> frozenset[str]: ...
 
@@ -368,6 +371,21 @@ def has_restricted_skill_lineage(
     return False
 
 
+def may_not_leave_project(
+    skills: PromotionStoreReadPort,
+    ref: SkillRef,
+    *,
+    policy: PromotionPolicyReadPort,
+    restrictions: SourceRestrictionsCheckPort | None = None,
+    extra_lineage: Sequence[LineageRef] = (),
+) -> bool:
+    """Not known counts as not allowed: every record between ``ref`` and its sources must be there and readable."""
+    found = skills.skill_provenance(ref)
+    return bool(found.unknown) or has_restricted_skill_lineage(
+        skills, ref, policy=policy, restrictions=restrictions, extra_lineage=(*found.sources, *extra_lineage)
+    )
+
+
 def forbidden_identifiers_for_owner(
     skills: PromotionStoreReadPort, policy: PromotionPolicyReadPort, owner_id: str
 ) -> frozenset[str]:
@@ -445,7 +463,7 @@ def load_verified_promotion_resources(
     for meta in resources_meta:
         if meta.digest and policy.is_quarantined(meta.digest):
             raise BrainError(ErrorCode.QUARANTINED, f"resource_quarantined:{ref.skill_id}")
-    if has_restricted_skill_lineage(skills, ref, policy=policy, restrictions=restrictions, extra_lineage=extra_lineage):
+    if may_not_leave_project(skills, ref, policy=policy, restrictions=restrictions, extra_lineage=extra_lineage):
         raise BrainError(ErrorCode.QUARANTINED, f"lineage_restricted:{ref.skill_id}")
     if not skills.verify_revision_closure_intact(ref, now=now):
         raise BrainError(ErrorCode.REVISION_CONFLICT, f"resource_closure_changed:{ref.skill_id}")

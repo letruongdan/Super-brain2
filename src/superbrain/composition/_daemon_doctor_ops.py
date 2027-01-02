@@ -190,6 +190,7 @@ def execute_fix(
         adapters=self._adapters,
         hooks=self._fix_hooks,
         privacy_scanner=self._scanner,
+        sp2_probe=self._sp2_probe,
         should_stop=_stop,
         run_store_action=_store_action,
         authorize=_authorize,

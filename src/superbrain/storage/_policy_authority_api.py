@@ -250,6 +250,9 @@ class PolicyAuthorityMixin:
                 now=self._now(),
             )
 
+    def capture_switches(self, repo_id: str) -> tuple[tuple[datetime, bool], ...]:
+        return layer2.capture_switches(self._read(), repo_id)
+
     def terminal_channel_eligible(self, *, machine_id: str) -> bool:
         return layer2.terminal_channel_eligible(self._read(), machine_id)
 

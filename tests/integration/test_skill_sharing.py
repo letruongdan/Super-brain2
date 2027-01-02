@@ -25,6 +25,7 @@ from superbrain.domain.skills.promotion import CanonicalPromotionItem, Canonical
 from tests.integration.test_connect_harness import _brain as run
 from tests.integration.test_connect_harness import _keypair, _run, _server, _tool
 from tests.integration.test_public_bundle import DRAFT, NOTE, PublishDesk
+from tests.integration.test_recover import GOOD
 from tests.integration.test_skill_catalog import LIST, REMOVE, _brain, refused, skill
 from tests.support.inc2_cli import InstalledServeProcess
 from tests.support.inc2_transport import register_workspace_direct
@@ -298,6 +299,36 @@ def test_a_skill_made_from_a_removed_one_says_why_it_cannot_be_shared(trusted_tm
         first = desk.draft(desk.task("one"))
         fork = _patch(desk, first, "fork", pitfalls="Skipping long input.")
         desk.sign(REMOVE, {"skill_id": first})
+        assert _reasons(desk, fork) == ["quarantined_or_made_from_something_withdrawn"]
+        _commit_is_refused(desk, fork, "lineage_restricted", shared=first)
+
+
+@pytest.mark.parametrize("sql", [
+    "DELETE FROM skill_submission_outcomes",
+    "UPDATE skill_submission_outcomes SET payload_json = 'x'",
+    "INSERT INTO p_task_lineage_unknown SELECT task_id, '' FROM episodes",
+])
+def test_a_skill_whose_origin_cannot_be_proven_stays_in_its_repository(trusted_tmp: Path, sql: str) -> None:
+    with _desk(trusted_tmp) as desk:
+        skill_id = desk.draft(desk.task("one"), promote=False)
+        assert _reasons(desk, skill_id) == []
+        with desk.rt.store.transaction() as txn:
+            txn.db.execute(sql)
+        assert _reasons(desk, skill_id) == ["quarantined_or_made_from_something_withdrawn"]
+        _commit_is_refused(desk, skill_id, "lineage_restricted")
+        assert _written(desk)[skill_id][1] != "every repository"
+
+
+def test_what_the_task_behind_a_skill_read_counts_as_its_origin(trusted_tmp: Path) -> None:
+    """Also for a change to a skill that is shared already, whose own row no longer names a repository."""
+    with _desk(trusted_tmp) as desk:
+        lesson = desk.lesson_id(desk.task("one"), "good", lesson=GOOD)
+        first = desk.draft(desk.informed_task(), promote=False)
+        assert _reasons(desk, first) == []
+        _share(desk, first)
+        fork = _patch(desk, first, "fork", pitfalls="Skipping long input.")
+        assert _reasons(desk, fork) == []
+        desk.quarantine(desk.read(lesson).body_digest)
         assert _reasons(desk, fork) == ["quarantined_or_made_from_something_withdrawn"]
         _commit_is_refused(desk, fork, "lineage_restricted", shared=first)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import TypeVar
 
@@ -14,14 +15,17 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import LineageRef, ObjectRef, SkillRef, SkillScope, SkillStatus
 from superbrain.ports import skills as _sp
 from superbrain.ports.kernel import KernelTx
+from superbrain.ports.public_bundle import Provenance
 from superbrain.storage import _skill_models as _sm
 from superbrain.storage import _skill_ops as _so
 from superbrain.storage import _skill_promotion_sql as _sps
 from superbrain.storage._skill_delivery_store import SkillCandidateRow
 from superbrain.storage._skill_models import SkillRevisionRow, db_of
+from superbrain.storage._skill_origin import lesson_exists, read_provenance
 from superbrain.storage._skill_restore import PIN_LOSS_COLS, SkillPinLossRecord, decode_pin_loss, has_table
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.ledger import utc_timestamp
+from superbrain.storage.lessons import LessonStore
 from superbrain.storage.policy_store import PolicyStore
 from superbrain.storage.store import Store
 
@@ -224,6 +228,14 @@ class SkillQueryMixin:
 
     def skill_lineage_sources(self, ref: SkillRef) -> tuple[frozenset[LineageRef], bool]:
         return self._with_read_conn(lambda c: skill_lineage_sources_for_ref(c, ref))
+
+    def skill_provenance(self, ref: SkillRef) -> Provenance:
+        """A lesson that was erased or put in quarantine since makes the origin unknown."""
+        found = self._with_read_conn(lambda c: read_provenance(c, ref))
+        lessons = LessonStore(self._store, self._policy)
+        if all(lesson_exists(lessons, item) for item in found.sources if item.source.kind == "lesson"):
+            return found
+        return replace(found, unknown=(*found.unknown, "lesson_gone"))
 
     def tx_read_applied_skill_read_source(
         self, tx: KernelTx, *, delivery_id: str, task_id: str, principal_id: str, ref: SkillRef

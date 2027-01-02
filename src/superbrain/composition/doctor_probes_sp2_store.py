@@ -24,7 +24,7 @@ from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBO
 from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
-from superbrain.core.errors import BrainError
+from superbrain.core.errors import BrainError, describe_exception
 from superbrain.core.hook_session import HOOK_HARNESSES
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
@@ -181,7 +181,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
         if not stat.S_ISDIR(st_root.st_mode) or (getattr(st_root, "st_file_attributes", 0) & _REPARSE_POINT) != 0:
             return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=("outbox root is not a regular directory",))
     except (BrainError, OSError) as exc:
-        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {exc}",))
+        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {describe_exception(exc)}",))
 
     ev_cnt = 0
     gap_cnt = 0
@@ -234,7 +234,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                     elif ident[0] == OUTBOX_RECORD_GAP:
                         gap_cnt += 1
     except (BrainError, OSError) as exc:
-        errors.append(f"outbox scan error: {exc}")
+        errors.append(f"outbox scan error: {describe_exception(exc)}")
     return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, tuple(errors), oldest)
 
 
@@ -278,7 +278,7 @@ def probe_sp2_store_readonly(
         db = open_readonly(store_db, scratch_dir=scratch)
         if _table_exists(db, "capture_gaps"):
             for status, cnt in db.execute(
-                "SELECT status, COUNT(*) FROM capture_gaps GROUP BY status"
+                "SELECT status, COUNT(*) FROM capture_gaps WHERE reason IS NOT 'policy_disabled' GROUP BY status"
             ).fetchall():
                 st_str = str(status)
                 if st_str == "open":
@@ -310,7 +310,7 @@ def probe_sp2_store_readonly(
                 pending_ev = int(row[0])
                 dirty_tasks = int(row[1])
     except (BrainError, sqlite3.Error, ValueError) as exc:
-        errors.append(f"store sp2 read error: {exc}")
+        errors.append(f"store sp2 read error: {describe_exception(exc)}")
     finally:
         if db is not None:
             db.close()
@@ -449,7 +449,7 @@ def probe_sp2_layer2_readonly(
                     )
                 )
     except (BrainError, sqlite3.Error, ValueError) as exc:
-        errors.append(f"policy layer2 read error: {exc}")
+        errors.append(f"policy layer2 read error: {describe_exception(exc)}")
         return (), False
     finally:
         if db is not None:
@@ -495,7 +495,7 @@ def run_sp2_doctor_probes(
                     observed_at=eff_now,
                 )
         except BrainError as exc:
-            errors.append(f"data_root unsafe: {exc}")
+            errors.append(f"data_root unsafe: {describe_exception(exc)}")
             return Sp2DoctorReport(
                 outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
                 observed_at=eff_now,

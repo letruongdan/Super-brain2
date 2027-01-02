@@ -525,6 +525,8 @@ def read_doctor_snapshot(
         privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = (
             privacy_scanner.check_canary_channels() if privacy_scanner is not None else ()
         )
+        if store_ok and store_readable and store_conn is None:
+            errors.append("doctor report list error: the store could not be opened")
         privacy_rescan: PrivacyRescanSummary = (
             run_privacy_rescan(
                 root, cas_items, scan_limits, privacy_scanner,

@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from superbrain.application._doctor_fix import (
     SAFE_FIX_ACTIONS,
@@ -24,6 +25,7 @@ from superbrain.application.doctor import (
     inspect_doctor_snapshot,
 )
 from superbrain.composition._daemon_doctor_commit import build_worker_db_snapshot
+from superbrain.composition._doctor_sp2_merge import merge_sp2_report
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
 from superbrain.core.jsonvalue import JsonValue
@@ -43,6 +45,9 @@ from superbrain.storage.layout import (
     DataRoot,
 )
 from superbrain.storage.runtime import Runtime, _preadmission_scratch
+
+if TYPE_CHECKING:
+    from superbrain.composition.doctor_probes_sp2_store import Sp2DoctorReport
 
 __all__ = [
     "DoctorFixHooks",
@@ -167,6 +172,7 @@ def run_online_doctor_fix(
     adapters: OsAdapters,
     hooks: DoctorFixHooks | None = None,
     privacy_scanner: PrivacyScannerPort | None = None,
+    sp2_probe: Callable[[Path, Path | None], Sp2DoctorReport] | None = None,
     should_stop: Callable[[], bool],
     run_store_action: Callable[[str], dict[str, JsonValue]],
     authorize: Callable[[], None],
@@ -258,6 +264,8 @@ def run_online_doctor_fix(
             capture_probe=cfg_hooks.capture_probe,
         )
     post_report = inspect_doctor_snapshot(post_snap, privacy_scanner=scanner)
+    if sp2_probe is not None:  # the recheck names what the report before the repair named
+        post_report = merge_sp2_report(post_report, sp2_probe(root.root, checkout_root))
     # The recheck is current only if the cutoff, the generation and the credential still hold after the scan; a
     # restore or revocation during the scan makes it a report of a runtime that no longer exists.
     if not _still_current():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from superbrain.core._kernel_auth import RepoPolicy
@@ -15,6 +16,7 @@ from superbrain.core.canonical import canonical_json, digest_bytes
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.domain.capture.envelope import normalize_capture_record
+from superbrain.domain.capture.off_periods import off_periods, recorded_while_off
 from superbrain.domain.capture.privacy_gate import CapturePrivacyGate
 from superbrain.ports.capture import (
     MAX_CAPTURE_BATCH_EVENTS,
@@ -85,8 +87,13 @@ class CaptureIngestService:
         deadline_ns: int | None = None,
         before_commit: Callable[[Sequence[StagedCaptureEvent]], None] | None = None,
         on_event_committed_in_tx: Callable[[Any, StagedCaptureEvent], None] | None = None,
+        switches: Sequence[tuple[datetime, bool]] = (),
     ) -> CaptureBatchAck:
-        """Ingest a capture batch after verifying live ``automatic_capture``, D6 privacy, and attribution."""
+        """Ingest a capture batch after verifying live ``automatic_capture``, D6 privacy, and attribution.
+
+        A hook cannot ask whether capture is on, so it queues what happens while it is off. Such an event is dropped
+        here: its place in the stream is kept as a gap without content, and the ACK lets the queue forget it.
+        """
         if (
             not isinstance(command, CaptureBatchCommand)
             or not isinstance(principal, Principal)
@@ -120,6 +127,8 @@ class CaptureIngestService:
         )
         staged_events: list[StagedCaptureEvent] = []
         gaps: list[ProducerCaptureGap] = []
+        was_off = off_periods(switches)
+        dropped: set[int] = set()
         l2_cache: dict[str, tuple[str, str] | None] = {}
 
         for raw in command.events:
@@ -132,6 +141,14 @@ class CaptureIngestService:
                 gaps.append(self._privacy_gate.validate_gap(record, deadline_ns=deadline_ns))
                 continue
             assert isinstance(record, CaptureEventRecord)
+            if recorded_while_off(record.recorded_at, was_off):
+                dropped.add(record.sequence)
+                gaps.append(ProducerCaptureGap(
+                    gap_id=f"off-{digest_bytes(record.event_id.encode()).rpartition(':')[2]}",
+                    producer_stream=record.producer_stream, sequence=record.sequence, reason="policy_disabled",
+                    recorded_at=record.recorded_at,
+                ))
+                continue
             sanitized = self._privacy_gate.sanitize_event(
                 record,
                 policy=effective_filter,
@@ -159,7 +176,7 @@ class CaptureIngestService:
         if before_commit is not None and staged_tuple:
             before_commit(staged_tuple)
 
-        return self._store.commit_staged_batch(
+        ack = self._store.commit_staged_batch(
             producer_stream=command.producer_stream,
             repo_id=command.repo_id,
             checkout_id=command.checkout_id,
@@ -168,6 +185,9 @@ class CaptureIngestService:
             gaps=tuple(gaps),
             now=self._clock.now(),
             on_event_committed_in_tx=on_event_committed_in_tx,
+        )
+        return ack if not dropped else dataclasses.replace(
+            ack, committed_event_sequences=tuple(sorted(dropped.union(ack.committed_event_sequences)))
         )
 
     @staticmethod

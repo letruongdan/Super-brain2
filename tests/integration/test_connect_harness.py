@@ -567,6 +567,9 @@ def test_a_lesson_from_claude_code_reaches_codex_using_only_the_installed_comman
         _age_the_queue(folders["cfg"])
         waiting = [("WARN", "capture_queue_not_delivered")]
         assert _queue_check(json.loads(_brain("doctor_entry", *doctor))["data"]) == waiting
+        fixed = json.loads(_brain("doctor_entry", *doctor, "--fix"))["data"]
+        assert _queue_check(fixed) == waiting  # the recheck after a repair looks there too
+        assert _queue_check({"checks": fixed["fix"]["rechecked_checks"]}) == waiting
         # each harness delivers its own queue and no other, and deep health says what waits now, not at the last run
         assert "sp2.capture_queue" in _deep_health_until(read, app, trusted_tmp, ([("codex", 1)], 1))
         _deep_health_until(write, app, trusted_tmp, ([("claude-code", 1), ("codex", 1)], 0))

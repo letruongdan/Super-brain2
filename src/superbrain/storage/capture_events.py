@@ -582,7 +582,8 @@ class KernelCaptureStore(CaptureStorePort):
                 "SELECT COUNT(*) FROM capture_gaps WHERE status = 'closed'"
             ).fetchone()
             prod_row = self._store._db.execute(
-                "SELECT COUNT(*) FROM capture_gaps WHERE gap_origin = 'producer'"
+                "SELECT COUNT(*) FROM capture_gaps WHERE gap_origin = 'producer' "
+                "AND reason != 'policy_disabled'"  # the owner had switched capture off: nothing was lost
             ).fetchone()
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read capture health", exc) from exc
