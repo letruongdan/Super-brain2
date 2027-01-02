@@ -276,7 +276,7 @@
     "tests/storage/test_cas.py": "sha256:c8520223ea234efb099f6014bad5989d6eadfe8297cc9832fda6fe304ee9381d",
     "tests/storage/test_cas_gc.py": "sha256:3ac1253625ec3a4d722aa91ea8b5d87d2ba57457bcfc303988e4c938bc8930d5",
     "tests/storage/test_crash_matrix.py": "sha256:91bbbbf6d42d3586410a12e419cc7f350d218ec7720c19149ae02a03a5039087",
-    "tests/storage/test_doctor_partial_scans.py": "sha256:29e6e15dc8c5f7c7bf8fe3370bd4314ad95d33229d6dd189c5a5c15dc2831536",
+    "tests/storage/test_doctor_partial_scans.py": "sha256:9c11d522dcc62935046c4df9db8c3d06726c8f31a34ccc17993d9b3498708a30",
     "tests/storage/test_doctor_snapshot.py": "sha256:6866db5ad52672634f60e21e3e027cab34b8aec5999d1386501ca60443af0b0e",
     "tests/storage/test_dual_store_session_binding.py": "sha256:c0d9158b08402654c34d2e1af9ce7ff0fd9156e449bba9c7a5c3fd2d60b66e8d",
     "tests/storage/test_errors.py": "sha256:b663e96dcbd1b8ade54abc70a843cce727872daa9284156c673d56d80d4e0b45",

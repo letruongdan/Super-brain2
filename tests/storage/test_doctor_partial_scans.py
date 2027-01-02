@@ -159,8 +159,8 @@ def test_a_secret_beside_a_hidden_one_is_still_found(words: str) -> None:
 
 def test_a_value_that_sits_in_another_piece_than_its_name_is_found() -> None:
     """Plain text is read in pieces of 32 KiB."""
-    head = ("plain words " * 4000)[: 32 * 1024 - len("--password ")]
-    assert KernelPrivacyScanner().scan_stored_bytes(f"{head}--password hunter2-canary".encode())
+    head = ("plain words " * 4000)[: 32 * 1024 - len(" --password ")]
+    assert KernelPrivacyScanner().scan_stored_bytes(f"{head} --password hunter2-canary".encode())
 
 
 def test_an_event_id_that_brain_made_is_not_suspected() -> None:
