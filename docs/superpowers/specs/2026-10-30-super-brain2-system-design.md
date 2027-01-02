@@ -658,7 +658,7 @@ Job kiểm tra cờ hiện hành khi bắt đầu và khi commit. Dữ liệu c�
    - Sau đó so với **header đã commit của bản mới nhất**: `handoff_revision` hoặc fence đã đổi kể từ `revision` đã đọc thì trả `revision_conflict`, phải đọc lại. Restore chỉ đổi fence sống, không đổi header, nên không chặn resume; agent vẫn phải tiếp quản bằng fence sống.
    - Chỉ `revision` tăng (phần quan sát mới hơn) thì vẫn đi tiếp, và `degraded_codes` có `observed_newer`.
 4. **Kiểm tra trước khi làm.** Agent so sổ với trạng thái thật của code, nói lại ngắn gọn cho người dùng: mục tiêu, bước đang làm, các quyết định sẽ giữ.
-5. **Tiếp quản** bằng lần ghi đầu, gửi mọi trường của `continue_with` (`task_id`, `base_revision`, fence sống, và `takeover` khi sổ đã từng có người giữ). Người giữ còn `active` thì có thêm `ask_user_first`; brain không điền sẵn `acknowledge_active`. ACK của lần ghi mang `continue_with` cho lần ghi sau, hoặc `next_step` khi không còn giữ sổ hay repo không lưu sổ.
+5. **Tiếp quản** bằng lần ghi đầu, gửi mọi trường của `continue_with` (`task_id`, `base_revision`, fence sống, và `takeover` khi sổ đã từng có người giữ). Người giữ còn `active` thì có thêm `ask_user_first`; brain không điền sẵn `acknowledge_active`. ACK của lần ghi mang `continue_with` cho lần ghi sau, hoặc `next_step` khi không còn giữ sổ hay repo không lưu sổ. Brain không tự đóng sổ: `record_outcome` báo `success` cho một việc mà sổ còn mở, do chính công cụ đó đang giữ, thì câu trả lời có `next_step` nhắc đặt `task_state` là `done` nếu đã xong hết (2027-01-02, F201).
 
 Sau restore hoặc `revision_conflict`, thứ tự phục hồi là: tìm sổ bằng `task_id`, đọc L1, lấy `handoff_live`, resume, rồi tiếp quản.
 
@@ -1441,10 +1441,11 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 | Jev | Key có cấu hình; tỷ lệ chuyển sang rules gần đây; chi phí so với trần (nếu có); usage lệch giá đã ghim; độ trễ từ trace gần đây. Kiểm tra model còn tồn tại chỉ với `--jev` |
 | Index | Số file chưa index hoặc đã cũ. Nhóm này đang hoãn cùng phần index (mục 10) |
 | Lessons | Số bài học kẹt ở `pending_conflict_check` hoặc `conflicted` |
-| Skill | Số skill chờ duyệt thăng hạng; biến thể chờ gộp; lượt rà soát lỗi hoặc đang chờ; trạng thái rà soát của từng harness |
+| Skill | Số skill theo trạng thái, skill chờ duyệt, skill có file bị mất hoặc bị đổi; số skill chờ duyệt thăng hạng; biến thể chờ gộp; lượt rà soát lỗi hoặc đang chờ; trạng thái rà soát của từng harness |
 | Retention | Job dọn dữ liệu lần cuối chạy lúc nào; tombstone khớp với holder trong CAS |
 
 - Mỗi mục trả về `PASS | WARN | FAIL`, kèm mô tả và hướng sửa.
+- **Cảnh báo phải có việc để làm** (2027-01-02, F83, F96). Lần quét chỉ đọc một phần kho và không thấy gì là `PASS` với lý do `sampled`, nêu đã đọc bao nhiêu trên bao nhiêu; mỗi lần bắt đầu ở một chỗ ngẫu nhiên khác, không lưu thêm trạng thái. Nhật ký có giới hạn riêng nên kho lớn không làm mất lượt của nó. File không mở được là `WARN`, không phải sạch. Lớp 2 chưa từng được xác minh là trạng thái bình thường; đã xác minh rồi mất thì `WARN`.
 - **`--fix` chỉ làm việc an toàn:**
   - khởi động lại daemon;
   - phát lại outbox;
@@ -1502,7 +1503,7 @@ Tham khảo [TokenEconomizer tại 7cdeb264](https://github.com/microsoft/TokenE
 - index context.
 
 Filter xử lý:
-- secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill: code và đường dẫn gồm toàn từ ngữ được giữ, xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
+- secret và token theo mẫu, chuỗi có entropy cao (riêng nội dung skill, bài học và sự kiện thu từ công cụ: code và đường dẫn gồm toàn từ ngữ được giữ; với sự kiện là từ 2027-01-02, chủ dự án chọn vì 91% lệnh thật bị che và không so được với nhau; xem [thiết kế ngày 2026-12-22](2026-12-22-skill-privacy-code-tokens-proposal.md));
 - giá trị mà lệnh gọi tên là mật khẩu, token hoặc khoá, ở mức **cố gắng che, không cam kết che hết** (chủ dự án quyết ngày 2026-12-23). Luật này chạy sau các luật thay chữ khác và không trả lại thứ chúng đã che.
   - Các dạng nhận ra: tham số dài (`--password abc`, `--token=abc`, `-ApiKey abc`), biến môi trường viết hoa (`DB_PASSWORD=abc`, `$env:DB_PASSWORD = abc`), và phần tử chuỗi đứng sau tham số đó trong danh sách tham số.
   - Các tên nhận ra: tên mở đầu bằng chữ cái, chỉ gồm chữ, số, `_`, `-`, và kết thúc bằng `password`, `passwd`, `passphrase`, `secret`, `token`, `pass` hoặc `pwd` (hai từ cuối phải đứng riêng), hoặc `key` có từ như `api`, `access`, `secret`, `private` đứng trước.

@@ -46,7 +46,7 @@ from superbrain.ports.os import (
     PinnedDirectoryCreator,
 )
 from superbrain.storage._doctor_probes import run_privacy_rescan
-from superbrain.storage._doctor_storage_probes import _collect_cas_digests
+from superbrain.storage._doctor_rotation import collect_cas_digests
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.runtime import _ensure_scratch_base
 from tests.integration.test_doctor_fix import _acl_or_mode, _grant_wide_access, _make_dir_link
@@ -1620,7 +1620,7 @@ def test_r8_f2_sibling_run_privacy_rescan_skips_reparse_entry_stat(
 def test_r8_f2_sibling_collect_cas_digests_skips_reparse_shard_and_blob_entry_stat(
     trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finding 2 (c): ``_collect_cas_digests`` must not descend into a CAS shard or record a CAS blob whose
+    """Finding 2 (c): ``collect_cas_digests`` must not descend into a CAS shard or record a CAS blob whose
     ``entry.stat(follow_symlinks=False)`` carries ``FILE_ATTRIBUTE_REPARSE_POINT``."""
     os_ = os_adapters()
     outside = trusted_tmp / "f2c-cas-outside"
@@ -1643,7 +1643,7 @@ def test_r8_f2_sibling_collect_cas_digests_skips_reparse_shard_and_blob_entry_st
 
     # Positive control: normal shard and blob are collected.
     ctrl_errors: list[str] = []
-    ctrl_items = _collect_cas_digests(root.cas_dir, ctrl_errors)
+    ctrl_items = collect_cas_digests(root.cas_dir, ctrl_errors)
     assert ctrl_errors == [] and [(d, p) for d, p, _s in ctrl_items] == [(f"sha256:{blob_hex}", blob_file)]
 
     # 1. shard_ent.stat returns NTFS junction stat_result: must not descend into shard_dir.
@@ -1651,7 +1651,7 @@ def test_r8_f2_sibling_collect_cas_digests_skips_reparse_shard_and_blob_entry_st
         scanned: list[str] = []
         calls = _patch_scandir_entry_stat(mp, shard_dir, lambda _e: junc_stat, on_call=1, scanned_dirs=scanned)
         errors: list[str] = []
-        items = _collect_cas_digests(root.cas_dir, errors)
+        items = collect_cas_digests(root.cas_dir, errors)
         assert calls[0] == 1
         assert errors == [], errors
         assert items == [], items
@@ -1662,7 +1662,7 @@ def test_r8_f2_sibling_collect_cas_digests_skips_reparse_shard_and_blob_entry_st
         blob_reparse_stat = _reparse_file_stat(len(blob_data))
         calls2 = _patch_scandir_entry_stat(mp, blob_file, lambda _e: blob_reparse_stat, on_call=1)
         errors2: list[str] = []
-        items2 = _collect_cas_digests(root.cas_dir, errors2)
+        items2 = collect_cas_digests(root.cas_dir, errors2)
         assert calls2[0] == 1
         assert errors2 == [], errors2
         assert items2 == [], items2

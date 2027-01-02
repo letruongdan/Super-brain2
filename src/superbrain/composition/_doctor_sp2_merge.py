@@ -38,6 +38,7 @@ def queue_problem(queues: Sp2OutboxStatus, now: datetime | None) -> str | None:
 
 def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
     """Attach read-only SP2 diagnostics and effective Layer-2 status to ``DoctorReport`` (PASS/WARN/FAIL checks)."""
+    from superbrain.application._doctor_checks import layer2_was_lost
     from superbrain.application.doctor import DoctorCheckItem
     from superbrain.core._kernel_approval import Layer2State
     from superbrain.ports.doctor import DoctorLayer2HarnessStatus
@@ -91,7 +92,7 @@ def merge_sp2_report(base: DoctorReport, sp2: Sp2DoctorReport) -> DoctorReport:
              "Recorded Layer-2 verification invalidated by host/config drift or policy restore.",
              "Re-verify Layer-2 native receipts before using terminal approvals or verified_host capture.")
     eff_term = base.terminal_channel_eligible and sp2.terminal_channel_eligible_effective
-    if not eff_term and merged_harnesses:
+    if not eff_term and any(layer2_was_lost(one) for one in merged_harnesses):
         l2_rem = "Verify Layer-2 config or re-bootstrap checkout before relying on terminal low-risk confirmation."
         if l2_rem not in remediations:
             remediations.append(l2_rem)

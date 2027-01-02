@@ -70,15 +70,24 @@ def check_storage_core(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             detail="; ".join(st.cas_mismatches),
             remediation="Restore damaged CAS blobs from verified backup.",
         )
-    elif st.cas_truncated:
+    elif st.cas_unread:
         b.add(
             "storage",
             "storage.cas_sample",
             "WARN",
-            reason="scan_cap_reached",
+            reason="files_not_readable",
+            detail=f"{len(st.cas_unread)} not readable: {'; '.join(st.cas_unread[:4])}",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
+        )
+    elif st.cas_truncated:
+        b.add(
+            "storage",
+            "storage.cas_sample",
+            "PASS",
+            reason="sampled",
             detail=(
-                f"sampled {st.cas_sampled_blobs}/{st.cas_total_blobs} blobs "
-                f"({st.cas_sampled_bytes}B) due to bounded scan cap"
+                f"no damage in the {st.cas_sampled_blobs} of {st.cas_total_blobs} blobs that were read "
+                f"({st.cas_sampled_bytes}B); each scan starts at another place"
             ),
         )
     else:
@@ -99,6 +108,12 @@ def check_storage_core(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             reason="orphan_blobs",
             detail=f"{st.orphan_blobs_count} orphan CAS blob(s) without active holder: {sample_txt}",
             remediation="Run retention GC under daemon maintenance to prune unheld expired blobs.",
+        )
+    elif st.cas_unlisted:
+        b.add(
+            "storage", "storage.orphan_blobs", "WARN", reason="files_not_readable",
+            detail=f"0 orphan CAS blobs among the files that could be listed; {st.cas_unlisted} could not be looked at",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
         )
     else:
         b.add("storage", "storage.orphan_blobs", "PASS", reason="ok", detail="0 orphan CAS blobs")

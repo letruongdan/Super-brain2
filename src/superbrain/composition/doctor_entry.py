@@ -157,6 +157,7 @@ def run_doctor(
     from superbrain.adapters.os import os_adapters
     from superbrain.adapters.os.daemon_config import read_client_profile, read_daemon_config
     from superbrain.application.doctor import KernelPrivacyScanner, inspect_doctor_snapshot
+    from superbrain.ports.hook_logs import CAPTURE_LOG_DIR
     from superbrain.storage._doctor_reader import read_doctor_snapshot
 
     adapters = os_ if os_ is not None else os_adapters()
@@ -183,6 +184,7 @@ def run_doctor(
         capture_probe=capture_probe,
         limits=limits,
         config_merger=LazyConfigMerger(),
+        hook_logs_dir=config_or_profile_path.parent / CAPTURE_LOG_DIR,
     )
     report = inspect_doctor_snapshot(snapshot, privacy_scanner=scanner)
     from superbrain.composition.doctor_probes_sp2_store import run_sp2_doctor_probes

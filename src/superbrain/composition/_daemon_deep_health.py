@@ -14,7 +14,6 @@ from superbrain.composition._hook_logs import probe_hook_errors_readonly
 from superbrain.composition._layer2_live import layer2_drift_detected
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.core._json_parse import parse_json
-from superbrain.core._kernel_approval import CLI_HARNESS_ID
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.ids import new_id
@@ -122,18 +121,11 @@ def historical_codes(run_doc: dict[str, JsonValue]) -> tuple[str, ...]:
 
 
 def _live_layer2_degraded(rt: Runtime, host_version_resolver: Callable[[str], str | None] | None) -> bool:
-    """Doctor ``harness.layer2`` WARN, read live: terminal not eligible for a connected non-CLI harness, or a
+    """Doctor ``harness.layer2`` WARN, read live: a connected harness that was verified before and is not now, or a
     VERIFIED harness whose checkout config changed on disk since (read-only; the next live check records it)."""
     if layer2_drift_detected(rt.policy, os_=rt.os_, host_version_resolver=host_version_resolver):
         return True
-    snap = rt.policy.snapshot()
-    machines = {
-        c.principal.machine_id
-        for c in snap.credentials.values()
-        if not c.revoked and c.principal.harness_id != CLI_HARNESS_ID
-    }
-    # every machine eligible == eligible across all machines (the doctor reads it with machine_id=None)
-    return any(not rt.policy.terminal_channel_eligible(machine_id=m) for m in sorted(machines))
+    return rt.policy.layer2_lost()
 
 
 def render_deep_health(

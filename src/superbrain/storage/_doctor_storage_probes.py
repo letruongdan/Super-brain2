@@ -14,7 +14,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from superbrain.core._fs_walk import stat_reparse_or_link
 from superbrain.core.errors import BrainError, describe_exception
 from superbrain.ports.doctor import (
     MAX_LIST_FINDINGS_PER_GROUP,
@@ -24,6 +23,7 @@ from superbrain.ports.doctor import (
 )
 from superbrain.ports.os import OsAdapters
 from superbrain.ports.policy import PolicyView
+from superbrain.storage._doctor_rotation import collect_cas_digests, from_a_new_place
 from superbrain.storage._proposal_schema import ProposalProjectionHandler
 from superbrain.storage.backup import MANIFEST_NAME, verify_backup
 from superbrain.storage.cas import HolderProjection, blob_path, check_blob_location, file_digest
@@ -42,14 +42,14 @@ from superbrain.storage.workspaces import (
 
 __all__ = [
     "check_pair_projection_parity",
+    "damaged_texts",
     "is_link_entry",
     "probe_storage_and_retention",
+    "read_policy_blocks",
     "table_exists",
 ]
 
 _REPARSE_POINT = 0x400
-_SHARD_RE = re.compile(r"^[0-9a-f]{2}$")
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _BACKUP_NAME_RE = re.compile(r"^(store|store_full|policy)-(\d{8}T\d{6}Z)-([A-Za-z0-9._-]+)$")
 
 
@@ -169,44 +169,6 @@ def _wal_bytes(path: Path) -> int:
         return 0
 
 
-def _collect_cas_digests(cas_dir: Path, errors: list[str]) -> list[tuple[str, Path, int]]:
-    items: list[tuple[str, Path, int]] = []
-    if not os.path.lexists(cas_dir) or is_link_entry(cas_dir):
-        return items
-    try:
-        shards = sorted(os.scandir(cas_dir), key=lambda e: e.name)
-    except OSError as exc:
-        errors.append(f"cas directory scan error: {describe_exception(exc)}")
-        return items
-    for shard_ent in shards:
-        shard_path = Path(shard_ent.path)
-        if shard_ent.is_symlink() or is_link_entry(shard_path) or not _SHARD_RE.fullmatch(shard_ent.name):
-            continue
-        try:
-            est = shard_ent.stat(follow_symlinks=False)
-        except OSError:
-            continue
-        if stat_reparse_or_link(est) or not stat.S_ISDIR(est.st_mode):
-            continue
-        try:
-            blobs = sorted(os.scandir(shard_path), key=lambda e: e.name)
-        except OSError as exc:
-            errors.append(f"cas shard {shard_ent.name} scan error: {describe_exception(exc)}")
-            continue
-        for blob_ent in blobs:
-            bpath = Path(blob_ent.path)
-            if blob_ent.is_symlink() or is_link_entry(bpath) or not _HEX64_RE.fullmatch(blob_ent.name):
-                continue
-            try:
-                bst = blob_ent.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if not stat_reparse_or_link(bst) and stat.S_ISREG(bst.st_mode):
-                items.append((f"sha256:{blob_ent.name}", bpath, int(bst.st_size)))
-    items.sort(key=lambda t: t[0])
-    return items
-
-
 def _check_sqlite_integrity(
     db_path: Path,
     label: str,
@@ -238,12 +200,12 @@ def _check_sqlite_integrity(
             opened.close()
 
 
-def _damaged_lessons(
-    cas_dir: Path, os_: OsAdapters, lessons: list[tuple[str, str, str]], room: int, errors: list[str]
+def damaged_texts(
+    cas_dir: Path, os_: OsAdapters, texts: list[tuple[str, str]], room: int, errors: list[str], *, kind: str
 ) -> tuple[tuple[str, ...], int]:
-    """The lessons whose text is missing or changed, and how many were not checked: unreadable now, or out of room."""
+    """Who has a text that is missing or changed, and how many were not checked: unreadable now, or out of room."""
     damaged, unchecked = list[str](), 0
-    for lesson_id, digest, _state in lessons:
+    for owner, digest in texts:
         if room <= 0:
             unchecked += 1
             continue
@@ -252,24 +214,24 @@ def _damaged_lessons(
             if file_digest(path) == digest:
                 room -= os.path.getsize(path)
             else:
-                damaged.append(lesson_id)
+                damaged.append(owner)
         except (BrainError, OSError) as exc:
             unchecked += 1
             if unchecked <= MAX_LIST_FINDINGS_PER_GROUP:
-                errors.append(f"lesson text read error {lesson_id}: {describe_exception(exc)}")
+                errors.append(f"{kind} text read error {owner}: {describe_exception(exc)}")
     return tuple(damaged), unchecked
 
 
 def _sample_cas_blobs(
     cas_items: list[tuple[str, Path, int]],
     limits: DoctorScanLimits,
-    errors: list[str],
+    unread: list[str],
 ) -> tuple[int, int, bool, list[str]]:
     sampled_blobs = 0
     sampled_bytes = 0
     cas_truncated = False
     cas_mismatches: list[str] = []
-    for dig, bpath, bsize in cas_items:
+    for dig, bpath, bsize in from_a_new_place(cas_items):
         if sampled_blobs >= limits.max_cas_sample_blobs or (
             sampled_bytes + bsize > limits.max_cas_sample_bytes and (sampled_blobs > 0 or len(cas_items) > 0)
         ):
@@ -277,14 +239,15 @@ def _sample_cas_blobs(
             break
         try:
             actual = file_digest(bpath)
-            if actual != dig:
-                cas_mismatches.append(f"cas digest mismatch {dig} != {actual}")
         except (BrainError, OSError) as exc:
-            cas_mismatches.append(f"cas read error {dig}: {describe_exception(exc)}")
+            unread.append(f"{dig}: {describe_exception(exc)}")
+            continue
+        if actual is None:
+            continue  # deleted since the list was made
+        if actual != dig:
+            cas_mismatches.append(f"cas digest mismatch {dig} != {actual}")
         sampled_blobs += 1
         sampled_bytes += bsize
-    if cas_mismatches:
-        errors.extend(cas_mismatches[:MAX_LIST_FINDINGS_PER_GROUP])
     return sampled_blobs, sampled_bytes, cas_truncated, cas_mismatches
 
 
@@ -351,7 +314,7 @@ def _probe_latest_backup(
     return bak_id, bak_age_s, bak_valid, bak_detail
 
 
-def _read_policy_blocks(pdb: sqlite3.Connection) -> tuple[set[tuple[str, str]], set[str]]:
+def read_policy_blocks(pdb: sqlite3.Connection) -> tuple[set[tuple[str, str]], set[str]]:
     tombstones: set[tuple[str, str]] = set()
     quarantined: set[str] = set()
     if table_exists(pdb, "tombstones"):
@@ -374,7 +337,7 @@ def check_pair_projection_parity(
     if not os.path.lexists(store_db_path) or not os.path.lexists(policy_db_path):
         return False, "store or policy database missing"
     with contextlib.closing(open_readonly(policy_db_path, scratch_dir=scratch_dir)) as pdb:
-        tombstones, quarantined = _read_policy_blocks(pdb)
+        tombstones, quarantined = read_policy_blocks(pdb)
     with contextlib.closing(open_readonly(store_db_path, scratch_dir=scratch_dir)) as sdb:
         if not table_exists(sdb, "ledger"):
             return False, "ledger table missing"
@@ -410,8 +373,11 @@ def probe_storage_and_retention(
     wal_store = _wal_bytes(root.store_db) if store_safe else 0
     wal_policy = _wal_bytes(root.policy_db) if policy_safe else 0
 
-    cas_items = _collect_cas_digests(root.cas_dir, errors) if cas_safe else []
-    sampled_blobs, sampled_bytes, cas_truncated, cas_mismatches = _sample_cas_blobs(cas_items, limits, errors)
+    cas_unread: list[str] = []  # a warning of its own, not a fault of the store
+    cas_items = collect_cas_digests(root.cas_dir, cas_unread) if cas_safe else []
+    cas_unlisted = len(cas_unread)
+    sampled_blobs, sampled_bytes, cas_truncated, cas_mismatches = _sample_cas_blobs(cas_items, limits, cas_unread)
+    errors.extend(cas_mismatches[:MAX_LIST_FINDINGS_PER_GROUP])
 
     tombstone_set: set[tuple[str, str]] = set()
     quarantine_set: set[str] = set()
@@ -420,13 +386,9 @@ def probe_storage_and_retention(
     if policy_readable and os.path.exists(root.policy_db):
         opened_pdb: sqlite3.Connection | None = None
         try:
-            if policy_conn is None:
-                opened_pdb = open_readonly(root.policy_db, scratch_dir=scratch)
-                pdb = opened_pdb
-            else:
-                opened_pdb = None
-                pdb = policy_conn
-            tombstone_set, quarantine_set = _read_policy_blocks(pdb)
+            pdb = policy_conn if policy_conn is not None else open_readonly(root.policy_db, scratch_dir=scratch)
+            opened_pdb = None if policy_conn is not None else pdb
+            tombstone_set, quarantine_set = read_policy_blocks(pdb)
             if table_exists(pdb, "lesson_revocations"):
                 closed_lessons = {str(i) for (i,) in pdb.execute("SELECT lesson_id FROM lesson_revocations").fetchall()}
             if table_exists(pdb, "intents"):
@@ -441,6 +403,7 @@ def probe_storage_and_retention(
             if opened_pdb is not None:
                 opened_pdb.close()
 
+    text_room = limits.max_cas_sample_bytes if cas_safe else 0
     held_digests_set: set[str] = set()
     held_holders_set: set[tuple[str, str]] = set()
     grace_released_digests: set[str] = set()
@@ -475,9 +438,8 @@ def probe_storage_and_retention(
                     and body not in quarantine_set
                 ]
                 lessons_by_state = Counter(state for _id, _body, state in open_lessons)
-                damaged_lessons, unchecked_lessons = _damaged_lessons(
-                    root.cas_dir, os_, open_lessons, limits.max_cas_sample_bytes if cas_safe else 0, errors
-                )
+                damaged_lessons, unchecked_lessons = damaged_texts(
+                    root.cas_dir, os_, [(one, body) for one, body, _ in open_lessons], text_room, errors, kind="lesson")
             if table_exists(sdb, "applied_intents"):
                 applied_set = {str(i) for (i,) in sdb.execute("SELECT intent_id FROM applied_intents").fetchall()}
             if table_exists(sdb, "ledger"):
@@ -568,6 +530,8 @@ def probe_storage_and_retention(
         cas_total_blobs=len(cas_items),
         cas_truncated=cas_truncated,
         cas_mismatches=tuple(cas_mismatches[:MAX_LIST_FINDINGS_PER_GROUP]),
+        cas_unread=tuple(cas_unread),
+        cas_unlisted=cas_unlisted,
         orphan_blobs_count=len(orphans),
         orphan_blobs_sample=tuple(orphans[:MAX_LIST_FINDINGS_PER_GROUP]),
         orphan_truncated=len(orphans) > MAX_LIST_FINDINGS_PER_GROUP,

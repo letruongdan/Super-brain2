@@ -256,7 +256,7 @@ brain skill share <skill_id> --profile <operator_profile> --ssh-key <khóa>
 | `<file>:…` | Kiểm tra nội dung riêng, giống bảng ở [phát hành skill](publish-skills.md) |
 | `rejected_before`, `approved_before` | Bạn đã quyết định về đúng bản này |
 
-Ngay sau khi cài, `brain doctor` báo tổng thể `warn` vì `harness.layer2` là `layer2_unverified` ở cả hai công cụ. Đó là trạng thái bình thường, không phải cài hỏng.
+Ngay sau khi cài, `harness.layer2` trong `brain doctor` là `never_verified`. Đó là trạng thái bình thường, không phải cài hỏng.
 
 Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp trong cùng repo, có nhãn "Written by an agent, not checked by anyone.", nếu nó khớp mô tả việc. Bài bị một việc sau báo sai thì ngưng được đưa ra. `brain lesson show <lesson_id>` cho biết ở mục `serving` bài còn được đưa ra không, vì sao, và có bao nhiêu việc báo có ích hay sai.
 

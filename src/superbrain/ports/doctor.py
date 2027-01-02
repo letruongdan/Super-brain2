@@ -14,9 +14,10 @@ from superbrain.ports.proposals import ConfigMergerPort
 MAX_CAS_SAMPLE_BLOBS = 64
 MAX_CAS_SAMPLE_BYTES = 16 * 1024 * 1024
 MAX_PRIVACY_RESCAN_ITEMS = 128
-MAX_PRIVACY_RESCAN_ITEM_BYTES = 64 * 1024
+MAX_PRIVACY_RESCAN_ITEM_BYTES = 1024 * 1024  # the most the privacy filter takes: a stored event is read whole
+MAX_LOG_TEXT_BYTES = 64 * 1024
 MAX_PRIVACY_RESCAN_TOTAL_BYTES = 1024 * 1024
-MAX_LOG_INSPECT_FILES = 16
+MAX_LOG_INSPECT_FILES = 512  # the daemon keeps 21, and the hooks 28 days of one small file a checkout and tool
 MAX_LOG_BYTES = 1024 * 1024
 MAX_LOG_SCAN_BYTES = 8 * 1024 * 1024  # the size at which the daemon stops appending to an active log
 MAX_CHECKOUT_SCAN_FILES = 256
@@ -55,6 +56,7 @@ __all__ = [
     "DoctorSchemaVersions",
     "DoctorSnapshot",
     "DoctorSnapshotReaderPort",
+    "DoctorSkillStats",
     "DoctorStorageStats",
     "DoctorTurnIntentInfo",
     "MAX_CAS_SAMPLE_BLOBS",
@@ -95,6 +97,7 @@ class DoctorScanLimits:
     max_privacy_item_bytes: int = MAX_PRIVACY_RESCAN_ITEM_BYTES
     max_log_files: int = MAX_LOG_INSPECT_FILES
     max_log_bytes: int = MAX_LOG_BYTES
+    max_log_text_bytes: int = MAX_LOG_TEXT_BYTES
     max_log_scan_bytes: int = MAX_LOG_SCAN_BYTES
     wal_warn_bytes: int = WAL_WARN_BYTES
     disk_warn_free_bytes: int = DISK_WARN_FREE_BYTES
@@ -124,6 +127,8 @@ class DoctorLayer2HarnessStatus:
     config_digest: str | None
     state: Layer2State
     created_at: str | None
+    ever_verified: bool = False
+    """It is connected now and was verified at some time."""
 
 
 @dataclass(frozen=True)
@@ -219,7 +224,12 @@ class PrivacyRescanSummary:
     scanned_items: int = 0
     scanned_bytes: int = 0
     truncated: bool = False
+    """Something was left out or cut, in the store or in the logs."""
     findings: tuple[PrivacyScanFinding, ...] = ()
+    stored_items: int = 0
+    logs_truncated: bool = False
+    unread_items: int = 0
+    """Files that could not be opened, so nobody knows what is in them."""
     error: str | None = None
 
 
@@ -346,6 +356,19 @@ class DoctorIdentityStats:
 
 
 @dataclass(frozen=True)
+class DoctorSkillStats:
+    """Skills that are in use, wait for the owner, or are kept for a repository that pinned them."""
+
+    by_state: Mapping[str, int]
+    damaged: tuple[str, ...] = ()
+    """Skills with a file that is missing or changed on disk."""
+    unchecked_files: int = 0
+    """Left out of this scan, or not readable now."""
+    read_errors: tuple[str, ...] = ()
+    """Why some could not be read; the first few."""
+
+
+@dataclass(frozen=True)
 class DoctorStorageStats:
     """Read-only SQLite, WAL, CAS, ledger/projection, backup, disk, and durability observations."""
 
@@ -360,6 +383,10 @@ class DoctorStorageStats:
     cas_total_blobs: int = 0
     cas_truncated: bool = False
     cas_mismatches: tuple[str, ...] = ()
+    cas_unread: tuple[str, ...] = ()
+    """What could not be looked at or read, and why: no damage, and not checked either."""
+    cas_unlisted: int = 0
+    """How many of ``cas_unread`` were not even listed, so no other scan saw them."""
     orphan_blobs_count: int = 0
     orphan_blobs_sample: tuple[str, ...] = ()
     orphan_truncated: bool = False
@@ -432,9 +459,14 @@ class DoctorSnapshot:
     permission_problems: tuple[str, ...] = ()
     ancestor_permission_problems: tuple[str, ...] = ()
     backup_permission_problems: tuple[str, ...] = ()
+    unread_paths: tuple[str, ...] = ()
+    """What the check of the whole folder could not look at: nothing is known about it, good or bad."""
+    unread_proposals: tuple[str, ...] = ()
+    """Applied proposals whose stored text could not be read, so their files were not compared."""
     daemon_stats: DoctorDaemonStats | None = None
     identity_stats: DoctorIdentityStats | None = None
     storage_stats: DoctorStorageStats | None = None
+    skill_stats: DoctorSkillStats | None = None
     retention_stats: DoctorRetentionStats | None = None
     privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = ()
     privacy_rescan: PrivacyRescanSummary | None = None
@@ -457,4 +489,5 @@ class DoctorSnapshotReaderPort(Protocol):
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
         config_merger: ConfigMergerPort | None = None,
+        hook_logs_dir: Path | None = None,
     ) -> DoctorSnapshot: ...

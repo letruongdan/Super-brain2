@@ -6,12 +6,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from superbrain.application._privacy_canary import KernelPrivacyScanner
+from superbrain.core._kernel_approval import Layer2State
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.ports.doctor import (
     MAX_LIST_FINDINGS_PER_GROUP,
     MAX_REPORT_CHECKS,
     MAX_REPORT_STRING_LEN,
     DoctorBootstrapDrift,
+    DoctorLayer2HarnessStatus,
+    DoctorSkillStats,
     DoctorSnapshot,
     DoctorStorageStats,
     PrivacyScannerPort,
@@ -26,6 +29,7 @@ __all__ = [
     "check_permissions_privacy_retention",
     "clip_report_str",
     "drift_detail",
+    "layer2_was_lost",
 ]
 
 
@@ -267,19 +271,14 @@ def check_permissions_privacy_retention(
     b: CheckBuilder,
 ) -> None:
     """Emit ``permissions``, ``privacy``, and ``retention`` group checks."""
-    if snap.permission_problems or snap.ancestor_permission_problems or snap.backup_permission_problems:
-        combined = [
-            *snap.permission_problems,
-            *snap.ancestor_permission_problems,
-            *snap.backup_permission_problems,
-        ]
-        all_probs = list(dict.fromkeys(combined))
+    bad = [*snap.permission_problems, *snap.ancestor_permission_problems, *snap.backup_permission_problems]
+    if bad or snap.unread_paths:  # a check that did not get to the end may have missed the one file that is open to all
         b.add(
             "permissions",
             "permissions.tree",
             "FAIL",
-            reason="insecure_permissions",
-            detail="; ".join(all_probs[:MAX_LIST_FINDINGS_PER_GROUP]),
+            reason="insecure_permissions" if bad else "could_not_check",
+            detail="; ".join(list(dict.fromkeys([*bad, *snap.unread_paths]))[:MAX_LIST_FINDINGS_PER_GROUP]),
             remediation=(
                 "Restrict data_root, logs, backups, and ancestor permissions via "
                 "`brain doctor --fix` or owner-only ACLs."
@@ -330,13 +329,32 @@ def check_permissions_privacy_retention(
             remediation="Look at each item first: it can be a false alarm. If it holds a real secret, replace that "
             "secret, then quarantine and purge the item.",
         )
-    elif rescan.truncated:
+    elif rescan.unread_items:
+        b.add(
+            "privacy",
+            "privacy.rescan",
+            "WARN",
+            reason="files_not_readable",
+            detail=f"{rescan.unread_items} file(s) could not be opened; scanned {rescan.scanned_items} item(s)",
+            remediation="Run `brain doctor --rescan` again; if it stays, look at the permissions of the data folder.",
+        )
+    elif rescan.logs_truncated:
         b.add(
             "privacy",
             "privacy.rescan",
             "WARN",
             reason="scan_cap_reached",
-            detail=f"privacy rescan capped at {rescan.scanned_items} item(s), {rescan.scanned_bytes} byte(s)",
+            detail=f"a log was not read to the end; scanned {rescan.scanned_items} item(s), "
+            f"{rescan.scanned_bytes} byte(s)",
+        )
+    elif rescan.truncated:
+        b.add(
+            "privacy",
+            "privacy.rescan",
+            "PASS",
+            reason="sampled",
+            detail=f"nothing found in {rescan.scanned_items} item(s) read, logs included; the store has "
+            f"{rescan.stored_items} and each scan starts at another place",
         )
     else:
         b.add(
@@ -407,6 +425,44 @@ def _check_lessons(stats: DoctorStorageStats | None, b: CheckBuilder) -> None:
         b.add("lessons", "lessons.status", "PASS", reason="ok", detail=detail)
 
 
+def layer2_was_lost(one: DoctorLayer2HarnessStatus) -> bool:
+    """A tool that never was verified is in the usual state, whatever the others are."""
+    return one.ever_verified and one.state is not Layer2State.VERIFIED
+
+
+def _check_skills(stats: DoctorSkillStats | None, b: CheckBuilder) -> None:
+    """Skills that wait for the owner (spec 13), and skills whose files cannot be read back."""
+    if stats is None:
+        b.add("skill", "skill.status", "WARN", reason="schema_unreadable", detail="skills could not be counted")
+        return
+    detail = ", ".join(f"{stats.by_state.get(name, 0)} {name}" for name in ("active", "pending_approval", "dormant"))
+    if stats.unchecked_files:
+        detail += f", {stats.unchecked_files} file(s) not checked for damage"
+    if stats.damaged:
+        named = ", ".join(stats.damaged[:MAX_LIST_FINDINGS_PER_GROUP])
+        b.add(
+            "skill", "skill.status", "FAIL", reason="skills_damaged",
+            detail=f"{detail}, {len(stats.damaged)} damaged: {named}",
+            remediation="Use `brain restore` with a store backup that has them, or withdraw them with "
+            "`brain skill remove`.",
+        )
+    elif stats.read_errors:
+        b.add(
+            "skill", "skill.status", "WARN", reason="skills_not_readable",
+            detail=f"{detail}: {'; '.join(stats.read_errors)}",
+            remediation="Repair the permission or the link of the named files, then run `brain doctor --rescan`.",
+        )
+    elif stats.by_state.get("pending_approval", 0):
+        b.add(
+            "skill", "skill.status", "WARN", reason="skills_waiting", detail=detail,
+            remediation="Run `brain skill list` to see the skills that wait for your decision.",
+        )
+    else:
+        b.add(
+            "skill", "skill.status", "PASS", reason="sampled" if stats.unchecked_files else "ok", detail=detail
+        )
+
+
 def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
     """Emit ``harness``, ``capture``, ``jev``, ``index``, ``lessons``, and ``skill`` checks."""
     if snap.terminal_channel_eligible:
@@ -416,6 +472,14 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
             "PASS",
             reason="ok",
             detail=f"terminal_channel_eligible=true ({len(snap.layer2_harnesses)} harnesses)",
+        )
+    elif snap.layer2_harnesses and not any(layer2_was_lost(one) for one in snap.layer2_harnesses):
+        b.add(
+            "harness",
+            "harness.layer2",
+            "PASS",
+            reason="never_verified",
+            detail=f"terminal_channel_eligible=false ({len(snap.layer2_harnesses)} harnesses); decisions need your key",
         )
     elif snap.layer2_harnesses:
         b.add(
@@ -461,6 +525,12 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
                 "Inspect bootstrap drift in checkout and re-plan or rollback via "
                 "`brain review` / `brain bootstrap`."
             ),
+        )
+    elif snap.unread_proposals:
+        b.add(
+            "harness", "harness.bootstrap_drift", "WARN", reason="files_not_readable",
+            detail=f"{len(snap.unread_proposals)} applied proposal(s) not readable: {snap.unread_proposals[0]}",
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
         )
     else:
         b.add("harness", "harness.bootstrap_drift", "PASS", reason="ok", detail="0 drifted targets")
@@ -522,4 +592,4 @@ def check_harness_and_subsystems(snap: DoctorSnapshot, b: CheckBuilder) -> None:
 
     b.add("index", "index.status", "PASS", reason="deferred_sp_scope", detail="semantic index probes deferred to SP3")
     _check_lessons(snap.storage_stats, b)
-    b.add("skill", "skill.status", "PASS", reason="deferred_sp_scope", detail="skill probes deferred to SP4")
+    _check_skills(snap.skill_stats, b)

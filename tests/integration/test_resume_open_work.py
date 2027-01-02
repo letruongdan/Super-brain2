@@ -25,6 +25,7 @@ from superbrain.application._handoff_continue import (
     NO_SUCH_TASK,
     NO_SUCH_TASK_CODE,
     NOT_THE_LATEST_TEXT,
+    SUCCESS_BUT_OPEN,
 )
 from superbrain.composition.hook_entry import run_hook
 from superbrain.core.canonical import canonical_json
@@ -570,3 +571,69 @@ def test_all_that_is_listed_stays_within_the_budget(trusted_tmp: Path, start: st
         if start == "resume":
             assert bool(prepared["continuity"]) != ("continuity_truncated" in prepared["degraded_codes"])
             assert prepared["next_step"] == AFTER_RESUME
+
+
+def test_the_sentence_gives_the_two_conditions_and_the_call() -> None:
+    """Without them, an agent that did one step would close the work of the whole task, or of another session."""
+    for words in ("If all of the work is done", "no other session took the task over", "submit_episode",
+                  "task_state is done", "Otherwise leave it open"):
+        assert words in SUCCESS_BUT_OPEN
+
+
+_ONLY_THE_WRITER_IS_TOLD = [
+    ("success", "open", "session-one", True),
+    ("success", "done", "session-one", False),
+    ("success", "abandoned", "session-one", False),
+    ("failure", "open", "session-one", False),
+    ("unknown", "open", "session-one", False),
+]
+
+
+@pytest.mark.parametrize(("outcome", "state", "session", "told"), _ONLY_THE_WRITER_IS_TOLD)
+def test_a_success_on_open_work_says_how_to_close_it(
+    trusted_tmp: Path, outcome: str, state: str, session: str, told: bool
+) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        agent = Agent(rig, session)
+        prepared = agent.ok("prepare_task", {"description": "parse the garden log"})
+        written = agent.write(prepared["continue_with"], {**_HANDOFF, "task_state": state})["data"]
+        said = agent.ok("record_outcome", {
+            "workspace_id": prepared["workspace_id"], "delivery_id": prepared["delivery_id"], "outcome": outcome,
+        })
+        assert said.get("next_step") == (SUCCESS_BUT_OPEN if told else None)
+        # brain closes nothing by itself: the work stays listed until the agent says that it is done
+        found = agent.ok("prepare_task", {"mode": "discover"})["continuity"]
+        assert len(found) == (1 if state == "open" else 0)
+        if told:
+            assert agent.write(written["continue_with"], {"task_state": "done"})["ok"] is True
+            assert agent.ok("prepare_task", {"mode": "discover"})["continuity"] == []
+
+
+def test_a_success_without_a_handoff_says_nothing_about_one(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        agent = Agent(rig, "session-one")
+        prepared = agent.ok("prepare_task", {"description": "parse the garden log"})
+        assert "next_step" not in agent.ok("record_outcome", {
+            "workspace_id": prepared["workspace_id"], "delivery_id": prepared["delivery_id"], "outcome": "success",
+        })
+
+
+def test_who_does_not_hold_the_handoff_is_not_told_to_close_it(trusted_tmp: Path) -> None:
+    with _rig(trusted_tmp / "a") as rig:
+        first = Agent(rig, "session-one")
+        prepared = first.ok("prepare_task", {"description": "parse the garden log"})
+        assert first.write(prepared["continue_with"], _HANDOFF)["ok"] is True
+        rig.clock.advance(_QUIET)
+        other = HostAgent(rig, trusted_tmp / "a", "codex", "0199a000-0000-7000-8000-000000000001")
+        own = rig.cred
+        found = other.ok("prepare_task", {"mode": "discover"})["continuity"]
+        resumed, read = other.resume(found[0]["continue_call"])
+        rig.cred = own
+        # the first tool reports late, after the other one took the work over
+        rig.cred = other.cred
+        assert other.write(read["continue_with"], {"next_action": {"summary": "x"}})["ok"] is True
+        rig.cred = own
+        assert "next_step" not in first.ok("record_outcome", {
+            "workspace_id": prepared["workspace_id"], "delivery_id": prepared["delivery_id"], "outcome": "success",
+        })
+        assert resumed["task_id"] == prepared["task_id"]

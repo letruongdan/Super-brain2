@@ -85,7 +85,8 @@ class CapturePrivacyGate:
             ):
                 raise BrainError(ErrorCode.INVALID_INPUT, _PRIVACY_REJECT_MSG)
 
-        effective_policy = dataclasses.replace(resolved_policy, manual_submission=True)
+        # A long path of plain names is no secret: hidden, it left nearly every real command impossible to compare.
+        effective_policy = dataclasses.replace(resolved_policy, manual_submission=True, allow_code_tokens=True)
         try:
             safe_payload = self._filter.apply(
                 clone_json_mapping(record.payload),

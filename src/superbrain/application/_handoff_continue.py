@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import Principal, Scope
 from superbrain.core.wire import SCHEMA_VERSION
 from superbrain.domain.continuity.rendering import render_handoff_l1
 from superbrain.ports.handoff import DiscoverEntry, HandoffContentBundle, HandoffHeaderState, HandoffStorePort
@@ -50,6 +51,11 @@ LOST_HANDOFF = (
 HANDOFF_NOT_STORED = (
     "The policy of this repository does not store handoffs. If you are taking over unfinished work, do not edit "
     "and ask the user how to go on. Otherwise go on as usual."
+)
+SUCCESS_BUT_OPEN = (
+    "The handoff of this task is still open, so the next session will take it for unfinished work. If all of the work "
+    "is done and no other session took the task over from yours, send submit_episode with the continue_with of your "
+    "last submit_episode reply and a handoff whose task_state is done. Otherwise leave it open."
 )
 _NEW_KEY = "<new random text, 16 to 128 of A-Z a-z 0-9 _ ->"
 
@@ -105,6 +111,25 @@ def write_guidance(handoffs: HandoffStorePort, live: HandoffHeaderState, *, now:
     if handoffs.holder_is_active(live, now=now):
         out["ask_user_first"] = ASK_USER_FIRST
     return out
+
+
+def after_success(
+    handoffs: HandoffStorePort, task_id: str, principal: Principal, scope: Scope
+) -> dict[str, JsonValue]:
+    """Says that the handoff is still open to the tool that wrote it and holds it. Brain never closes work by itself.
+
+    ``record_outcome`` names no session, so the sentence leaves it to the caller whether another session took over.
+    """
+    live = handoffs.read_header(task_id, principal_id=principal.principal_id, scope=scope)
+    if (
+        live is None
+        or live.agent_ref is None
+        or live.task_state not in {"open", "in_progress"}
+        or live.holder_principal != principal.principal_id
+        or live.holder_restore_epoch != live.live_restore_epoch
+    ):
+        return {}
+    return {"next_step": SUCCESS_BUT_OPEN}
 
 
 def l1_resources(bundle: HandoffContentBundle) -> list[dict[str, JsonValue]]:

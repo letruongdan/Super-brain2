@@ -1520,10 +1520,8 @@ def test_p2_finding3_mcp_get_health_deep_and_shallow_contracts(trusted_tmp: Path
         assert deep_data["schema_version"] == 18
         assert deep_data["policy_schema_version"] == 15
         assert "capture_gap_present" in deep_data["degraded_codes"]
-        assert any(
-            "layer2" in str(code) or "terminal" in str(code) or "unverified" in str(code)
-            for code in deep_data["degraded_codes"]
-        ), deep_data["degraded_codes"]
+        # Layer 2 was never verified here: the normal state after an install, so it is no fault to report (F83).
+        assert not any("layer2" in str(code) for code in deep_data["degraded_codes"]), deep_data["degraded_codes"]
 
         # Domain tables must NOT be mutated by get_health(deep=True).
         after_tables = h.loop.run_owner_action(_snapshot_domain_tables).result(timeout=10.0)

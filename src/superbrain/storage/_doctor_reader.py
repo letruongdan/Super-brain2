@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from superbrain.core._kernel_approval import Layer2State, SignerRecord
@@ -46,6 +47,8 @@ from superbrain.storage._doctor_probes import (
     run_capture_probe_bounded,
     run_privacy_rescan,
 )
+from superbrain.storage._doctor_rotation import real_stat
+from superbrain.storage._doctor_skills import probe_skills
 from superbrain.storage._doctor_targets import inspect_target
 from superbrain.storage._proposal_codec import decode_proposal
 from superbrain.storage._proposal_schema import PROPOSALS_BY_APPLY
@@ -150,15 +153,8 @@ def _read_policy_state(
 
         harnesses: list[DoctorLayer2HarnessStatus] = []
         if _table_exists(db, "harness_layer2_state"):
-            seen: set[str] = set()
-            if _table_exists(db, "principal"):
-                p_rows = db.execute(
-                    "SELECT DISTINCT p.harness_id FROM principal AS p WHERE p.harness_id != 'cli' "
-                    "AND EXISTS (SELECT 1 FROM credential AS c WHERE c.principal_id = p.id "
-                    "AND c.revoked_intent_id IS NULL)"
-                ).fetchall()
-                for (hid,) in p_rows:
-                    seen.add(str(hid))
+            connected = set(policy_layer2.connected_harnesses(db)) if _table_exists(db, "principal") else set()
+            seen = set(connected)
             l2_rows = db.execute("SELECT DISTINCT harness_id FROM harness_layer2_state").fetchall()
             for (hid,) in l2_rows:
                 seen.add(str(hid))
@@ -189,6 +185,7 @@ def _read_policy_state(
                             config_digest=str(latest[2]),
                             state=l2_state,
                             created_at=str(latest[4]),
+                            ever_verified=hid in connected and policy_layer2.layer2_ever_verified(db, hid),
                         )
                     )
 
@@ -240,6 +237,7 @@ def _read_store_proposals(
     checkout_root: Path | None,
     os_: OsAdapters,
     errors: list[str],
+    unread: list[str],
     *,
     cas_ok: bool,
     store_conn: sqlite3.Connection | None = None,
@@ -296,8 +294,12 @@ def _read_store_proposals(
                 )
             if status_str == ProposalStatus.APPLIED.value:
                 if not cas_ok:
+                    unread.append(f"{pid}: its folder is not readable")
                     continue
                 blob = blob_path(root.cas_dir, str(payload_digest))
+                known = len(unread)
+                if real_stat(blob, unread) is None and len(unread) > known:
+                    continue
                 if not os.path.exists(blob):
                     errors.append(f"missing CAS payload for applied proposal {pid}")
                     continue
@@ -307,7 +309,11 @@ def _read_store_proposals(
                 if not stat.S_ISREG(st_blob.st_mode):
                     errors.append(f"CAS payload is not a regular file for proposal {pid}")
                     continue
-                raw_blob = blob.read_bytes()
+                try:
+                    raw_blob = blob.read_bytes()
+                except OSError as exc:
+                    unread.append(f"{pid}: {describe_exception(exc)}")
+                    continue
                 if digest_bytes(raw_blob) != str(payload_digest):
                     errors.append(f"CAS payload digest mismatch for proposal {pid}")
                     continue
@@ -347,6 +353,7 @@ def read_doctor_snapshot(
     capture_probe: CaptureDoctorProbePort | None = None,
     limits: DoctorScanLimits | None = None,
     config_merger: ConfigMergerPort | None = None,
+    hook_logs_dir: Path | None = None,
 ) -> DoctorSnapshot:
     """Inspect ``data_root`` and optional ``checkout_root`` strictly read-only without leases or WAL creation."""
     scan_limits = limits if limits is not None else DoctorScanLimits()
@@ -370,17 +377,26 @@ def read_doctor_snapshot(
         and _is_safe_path(root.policy_dir, os_, errors, "policy_dir")
         and _is_safe_path(root.policy_db, os_, errors, "policy_db")
     )
-    cas_ok = data_ok and _is_safe_path(root.cas_dir, os_, errors, "cas_dir")
+    cas_errors: list[str] = []
+    cas_faults: list[str] = []
+    real_stat(root.cas_dir, cas_errors)  # not to be looked at is no fault; a link is one
+    cas_ok = data_ok and not cas_errors and _is_safe_path(root.cas_dir, os_, cas_faults, "cas_dir")
+    errors.extend(cas_faults)
+    cas_errors += cas_faults
+    unread_proposals: list[str] = []
+    walk_errors: list[str] = []
 
     if data_ok and os.path.lexists(data_root):
         check_permissions_strict(
             root,
             os_,
-            errors,
+            walk_errors,
             perm_problems,
             ancestor_problems,
             backup_problems,
         )
+    found_bad = {*perm_problems, *backup_problems}
+    errors.extend(one for one in walk_errors if one in found_bad)
 
     daemon_stats: DoctorDaemonStats | None
     if data_ok and os.path.lexists(data_root):
@@ -450,7 +466,7 @@ def read_doctor_snapshot(
             errors.append(f"pending_restore_tombstones error: {tombstones.corrupt_error}")
         if store_ok and store_readable:
             pending_props, drifts, incomplete_journals = _read_store_proposals(
-                root, scratch, checkout_root, os_, errors, cas_ok=cas_ok, store_conn=store_conn,
+                root, scratch, checkout_root, os_, errors, unread_proposals, cas_ok=cas_ok, store_conn=store_conn,
                 config_merger=config_merger,
             )
         else:
@@ -478,6 +494,15 @@ def read_doctor_snapshot(
             store_safe=store_ok, policy_safe=policy_ok, cas_safe=cas_ok,
             store_conn=store_conn, policy_conn=policy_conn,
         )
+        skill_stats = probe_skills(
+            store_conn if store_ok and store_readable else None, policy_conn if policy_ok and policy_readable else None,
+            root.cas_dir, os_, room=scan_limits.max_cas_sample_bytes if cas_ok else 0, errors=errors,
+        )
+        if unread_proposals and not cas_errors:
+            storage_stats = replace(storage_stats, cas_unread=(*storage_stats.cas_unread, *unread_proposals))
+        if cas_errors:  # nothing in it was looked at
+            storage_stats = replace(storage_stats, cas_unread=tuple(cas_errors), cas_unlisted=len(cas_errors))
+            skill_stats = skill_stats and replace(skill_stats, read_errors=tuple(cas_errors))
         privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = (
             privacy_scanner.check_canary_channels() if privacy_scanner is not None else ()
         )
@@ -486,7 +511,8 @@ def read_doctor_snapshot(
         privacy_rescan: PrivacyRescanSummary = (
             run_privacy_rescan(
                 root, cas_items, scan_limits, privacy_scanner,
-                own_report_digests(store_conn if store_ok and store_readable else None, errors),
+                own_report_digests(store_conn if store_ok and store_readable else None, errors), hook_logs_dir,
+                storage_stats.cas_unlisted,
             )
             if data_ok
             else PrivacyRescanSummary(error="data_root missing or unsafe")
@@ -506,8 +532,11 @@ def read_doctor_snapshot(
             pending_proposals=pending_props, bootstrap_drifts=drifts, integrity_errors=tuple(errors),
             active_turn_intents=turn_intents, incomplete_journals=incomplete_journals,
             permission_problems=tuple(perm_problems), ancestor_permission_problems=tuple(ancestor_problems),
-            backup_permission_problems=tuple(backup_problems), daemon_stats=daemon_stats,
-            identity_stats=identity_stats, storage_stats=storage_stats, retention_stats=retention_stats,
+            backup_permission_problems=tuple(backup_problems),
+            unread_paths=tuple(one for one in walk_errors if one not in found_bad),
+            unread_proposals=tuple(unread_proposals), daemon_stats=daemon_stats,
+            identity_stats=identity_stats, storage_stats=storage_stats, skill_stats=skill_stats,
+            retention_stats=retention_stats,
             privacy_canaries=privacy_canaries, privacy_rescan=privacy_rescan,
             capture_probe_result=capture_result, jev_stats=jev_stats, limits=scan_limits,
         )
@@ -535,6 +564,7 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
         capture_probe: CaptureDoctorProbePort | None = None,
         limits: DoctorScanLimits | None = None,
         config_merger: ConfigMergerPort | None = None,
+        hook_logs_dir: Path | None = None,
     ) -> DoctorSnapshot:
         return read_doctor_snapshot(
             data_root,
@@ -546,4 +576,5 @@ class StorageDoctorReader(DoctorSnapshotReaderPort):
             capture_probe=capture_probe,
             limits=limits,
             config_merger=config_merger,
+            hook_logs_dir=hook_logs_dir,
         )

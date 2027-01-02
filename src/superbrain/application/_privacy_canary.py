@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Iterator
 from typing import cast
 
 from superbrain.application._privacy_commands import redact_named_secrets
@@ -13,12 +14,13 @@ from superbrain.application._privacy_rules import (
     _FIXED_TOKENS,
     _KEY_VALUE_SECRET,
     _PEM_BEGIN,
+    MAX_TEXT_BYTES,
 )
 from superbrain.application._privacy_scan import _PRIVATE_MARK
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError
-from superbrain.core.hook_session import is_hook_stream_name
+from superbrain.core.hook_session import is_name_made_by_brain
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import FilterPolicy
 from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
@@ -26,6 +28,11 @@ from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
 _CONTROL_CLEANUP_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _NO_ENTROPY_POLICY = FilterPolicy(entropy_min_length=4096)
 _STORED_POLICY = FilterPolicy(allow_code_tokens=True)
+# What the filter takes at once is read at once, as it was on its way in. Longer text, which no filtered text is, is
+# read in pieces. They overlap, and begin and end between two words where they can, so that a name and its value, or
+# the parts of a token, are together in one of them unless they are longer than the overlap or stand further apart.
+_OVERLAP = 4096
+_MCP_SERVER_ID_RE = re.compile(r"(?<![\w-])mcp__[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}__")
 _FS_PATH_TOKEN_RE = re.compile(
     r"(?:[A-Za-z]:[\\/][^\s\"'<>@:|?*]+[\\/][^\s\"'<>@:|?*]+"
     r"|(?<![A-Za-z0-9+.-]:)/(?!/)[^\s\"'<>@]+/[^\s\"'<>@]+)"
@@ -74,13 +81,51 @@ def _reject_nonfinite(tok: str) -> object:
     raise ValueError(f"non-finite JSON constant: {tok}")
 
 
+def _no_name_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a name is there twice: the parser would drop a value without a word")
+    return found
+
+
+def _stored_json(decoded: str) -> JsonValue | None:
+    """The object or list in ``decoded``; None when it has to be read as plain text."""
+    try:
+        loaded = json.loads(decoded, parse_constant=_reject_nonfinite, object_pairs_hook=_no_name_twice)
+    except (ValueError, RecursionError):
+        return None
+    return cast(JsonValue, loaded) if isinstance(loaded, (dict, list)) else None
+
+
+def _fitting(text: str) -> int:
+    """How many characters of ``text`` the filter takes at once; its limit counts bytes."""
+    return len(text.encode()[:MAX_TEXT_BYTES].decode(errors="ignore"))
+
+
+def _pieces(text: str) -> Iterator[str]:
+    at = 0
+    while (fits := at + _fitting(text[at : at + MAX_TEXT_BYTES])) < len(text):
+        end = _between_words(text, fits - _OVERLAP // 2, fits)
+        yield text[at:end]
+        at = _between_words(text, end - _OVERLAP * 3 // 2, end - _OVERLAP)
+    yield text[at:]
+
+
+def _between_words(text: str, first: int, last: int) -> int:
+    """The last place in ``first`` to ``last`` after a space; ``last`` in an unbroken run."""
+    return max((found.end() for found in re.finditer(r"\s", text[first:last])), default=last - first) + first
+
+
 def _mask_known_text(value: JsonValue, text: bool) -> JsonValue:
-    """Mask file paths before Shannon-entropy scoring only, and JSON values that are the name of an event stream.
+    """Mask what looks random and is not, for the entropy rule only: file paths, the id in the name of an MCP tool
+    (``mcp__<uuid>__name``), and JSON values that are an id brain made itself.
 
     ``text``: a piece cut from plain text, where nothing says what was joined to a name that stands alone.
     """
     if isinstance(value, str):
-        return " " if not text and is_hook_stream_name(value) else _FS_PATH_TOKEN_RE.sub(" ", value)
+        if not text and is_name_made_by_brain(value):
+            return " "
+        return _FS_PATH_TOKEN_RE.sub(" ", _MCP_SERVER_ID_RE.sub(" ", value))
     if isinstance(value, list):
         return [_mask_known_text(elem, text) for elem in value]
     if isinstance(value, dict):
@@ -95,7 +140,7 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         self._filter = filter_ if filter_ is not None else PrivacyFilter()
 
     def check_canary_channels(self) -> tuple[PrivacyCanaryProbeResult, ...]:
-        policy = FilterPolicy()
+        policy = _STORED_POLICY  # the most that any way in lets through
         results: list[PrivacyCanaryProbeResult] = []
         for channel, canary_secret, payload in _CANARY_CHANNELS:
             try:
@@ -157,6 +202,33 @@ class KernelPrivacyScanner(PrivacyScannerPort):
             if "privacy_filter_rejected" not in rules:
                 rules.append("privacy_filter_rejected")
 
+    def _would_still_change(self, decoded: str, sanitized: str, own_report: bool) -> bool:
+        """Whether the filter would take something out of this stored text that is still in it.
+
+        What it already hid (``Authorization: [redacted]``), or looked at and kept, looks like a secret to the plain
+        rules but leaves nothing to report. Paths and ids made by brain are left out of the entropy rule alone: taken
+        away before the other rules, they would join a word to what stood behind them.
+        """
+        loaded = _stored_json(decoded)
+        text = loaded is None
+        if text and redact_named_secrets(sanitized)[0] != sanitized:
+            return True
+        pieces: Iterable[JsonValue] = _pieces(sanitized) if text else (loaded,)
+        try:
+            for piece in pieces:
+                named = self._filter.apply(piece, _NO_ENTROPY_POLICY).value
+                if named != piece:
+                    return True
+                if own_report or self._filter.apply(piece, _STORED_POLICY).value == piece:
+                    continue
+                masked = _mask_known_text(piece, text)
+                if (self._filter.apply(masked, _STORED_POLICY).value
+                        != self._filter.apply(masked, _NO_ENTROPY_POLICY).value):
+                    return True
+        except BrainError:
+            return True
+        return False
+
     def scan_bytes(self, data: bytes) -> tuple[str, ...]:
         return self._scan(data, stored=False)
 
@@ -169,6 +241,8 @@ class KernelPrivacyScanner(PrivacyScannerPort):
             return ()
         decoded = data.decode("utf-8", errors="replace")
         sanitized = _CONTROL_CLEANUP_RE.sub(" ", decoded)
+        if stored and not self._would_still_change(decoded, sanitized, own_report):
+            return ()
         rules: list[str] = []
 
         if _PRIVATE_MARK.search(sanitized) is not None:
@@ -184,19 +258,14 @@ class KernelPrivacyScanner(PrivacyScannerPort):
         if any(pat.search(sanitized) is not None for pat in _FIXED_TOKENS):
             rules.append("fixed_token_prefix")
 
-        try:
-            loaded = json.loads(decoded, parse_constant=_reject_nonfinite)
-            if isinstance(loaded, (dict, list)):
-                self._apply_two_stage(cast(JsonValue, loaded), rules, stored, own_report, text=False)
-                return tuple(rules)
-        except ValueError:
-            pass
+        loaded = _stored_json(decoded)
+        if loaded is not None:
+            self._apply_two_stage(loaded, rules, stored, own_report, text=False)
+            return tuple(rules)
 
-        if redact_named_secrets(sanitized)[1]:  # whole text: a name and its value may sit in two chunks
+        if redact_named_secrets(sanitized)[1]:  # whole text: a name and its value may sit in two pieces
             rules.append("command_secret")
-        chunk_size = 32 * 1024
-        for offset in range(0, len(sanitized), chunk_size):
-            chunk = sanitized[offset : offset + chunk_size]
+        for chunk in _pieces(sanitized):
             self._apply_two_stage({"content": chunk}, rules, stored, own_report, text=True)
 
         return tuple(rules)

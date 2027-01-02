@@ -35,6 +35,7 @@ from superbrain.core.kernel import (
     require_aware_utc,
 )
 from superbrain.ports.doctor import DoctorSnapshot
+from superbrain.ports.hook_logs import CAPTURE_LOG_DIR
 from superbrain.storage._doctor_reader import StorageDoctorReader
 from superbrain.storage.layout import DataRoot
 
@@ -254,6 +255,8 @@ def _run_worker(
                 privacy_scanner=self._scanner,
                 capture_probe=self._fix_hooks.capture_probe,
                 config_merger=LazyConfigMerger(),
+                hook_logs_dir=None if (config_dir := self._fix_hooks.config_dir) is None
+                else config_dir / CAPTURE_LOG_DIR,
             )
         sp2 = self._sp2_probe(root.root, checkout_root) if self._sp2_probe is not None else None
     except BrainError as err:

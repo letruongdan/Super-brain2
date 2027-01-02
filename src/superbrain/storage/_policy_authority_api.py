@@ -210,6 +210,15 @@ class PolicyAuthorityMixin:
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read layer2 state", exc) from exc
 
+    def layer2_lost(self) -> bool:
+        self._check()
+        if self._schema_version < _MIN_AUTHORITY_SCHEMA:
+            return False
+        try:
+            return layer2.layer2_lost(self._db)
+        except sqlite3.Error as exc:
+            raise sqlite_error("cannot read layer2 state", exc) from exc
+
     def reconcile_layer2_binding(
         self,
         *,

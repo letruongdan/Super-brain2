@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 
 from superbrain.application import _handoff_prepare, _handoff_render
-from superbrain.application._handoff_continue import AFTER_DISCOVER, open_handoff_items
+from superbrain.application._handoff_continue import AFTER_DISCOVER, after_success, open_handoff_items
 from superbrain.application._lessons_delivery import (
     LESSON_RESULT_KIND,
     add_found_lessons,
@@ -343,7 +343,10 @@ class HandoffKernelDomain(KernelToolDomain):
         if kind == "outcome_result":
             if self._skills is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
-            return self._skills.render_outcome_result(result.result_id, principal, selected_scope=selected_scope)
+            return self._skills.render_outcome_result(
+                result.result_id, principal, selected_scope=selected_scope,
+                after_success=lambda task_id, scope: after_success(self._handoffs, task_id, principal, scope),
+            )
         if kind == "improvement_result":
             if self._skill_review is None:
                 raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")

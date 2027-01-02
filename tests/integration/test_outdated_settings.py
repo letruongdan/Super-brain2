@@ -695,3 +695,39 @@ def test_the_last_bootstrap_of_this_harness_in_this_checkout_gives_the_spelling(
     assert spelling() == str(Path("/work/app"))  # what is installed still writes to the first queue
     proposals[:] = proposals[-1:]
     assert spelling() == str(Path("/work/APP"))
+
+
+@pytest.mark.parametrize("how", ["read", "look", "once"])
+def test_settings_that_could_not_be_compared_are_not_called_unchanged(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Another program may hold the one file at that moment: no fault of the database, and no clean answer either."""
+    from superbrain.application.doctor import inspect_doctor_snapshot
+    from superbrain.storage._doctor_reader import StorageDoctorReader
+    from superbrain.storage.cas import blob_path
+
+    def report() -> dict[str, tuple[str, str]]:
+        snapshot = StorageDoctorReader(desk.ctx.os_).read_snapshot(desk.ctx.data_root)
+        return {one.name: (one.status, one.reason) for one in inspect_doctor_snapshot(snapshot).checks}
+
+    desk.install("claude-code")
+    assert report()["harness.bootstrap_drift"] == ("PASS", "ok")
+    with desk.ctx.rt.store.transaction() as tx:
+        [(digest,)] = tx.db.execute("SELECT payload_digest FROM p_proposals_proposals").fetchall()
+    cas = desk.ctx.rt.store.root.cas_dir
+    closed = cas if how == "once" else blob_path(cas, str(digest))
+    times = [1 if how == "once" else 1000]
+    target: Any = Path if how == "read" else os
+    name = "read_bytes" if how == "read" else "lstat"
+    real = getattr(target, name)
+
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == closed and times[0]:
+            times[0] -= 1
+            raise PermissionError(13, "denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(target, name, refuse)
+    found = report()
+    assert found["harness.bootstrap_drift"] == found["storage.cas_sample"] == ("WARN", "files_not_readable")
+    assert found["storage.sqlite_integrity"] == ("PASS", "ok")

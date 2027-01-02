@@ -9,11 +9,15 @@ from pathlib import Path
 
 import pytest
 
+from superbrain.adapters.os import os_adapters
 from superbrain.composition._doctor_sp2_merge import capture_problems
 from superbrain.composition._hook_logs import HookErrorStatus, delete_old_hook_logs, probe_hook_errors_readonly
+from superbrain.composition.doctor_entry import run_doctor
 from superbrain.composition.doctor_probes_sp2_store import Sp2OutboxStatus
 from superbrain.composition.hook_entry import run_hook
 from superbrain.ports.hook_logs import CAPTURE_LOG_DIR, MAX_HOOK_LOG_BYTES, daily_hook_log
+from tests.integration.test_doctor_cli import _call_operator_json, _init_store_with_tls, _running_serve
+from tests.support.clock import FakeClock
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
 TAG = "0123456789ab"
@@ -30,6 +34,29 @@ def _log(cfg: Path, name: str, *lines: str, age: timedelta = timedelta(0)) -> Pa
     path.write_text("".join(lines), "utf-8")
     os.utime(path, ((NOW - age).timestamp(),) * 2)
     return path
+
+
+def test_doctor_reads_them_with_and_without_a_running_brain(trusted_tmp: Path) -> None:
+    clock = FakeClock(datetime.now(UTC))
+    os_ = os_adapters(clock=clock, monotonic=os_adapters().monotonic)
+    rep, cfg, _key, ca, leaf, token, os_ = _init_store_with_tls(trusted_tmp / "a", clock, os_=os_)
+    folder = rep.daemon_config_path.parent / CAPTURE_LOG_DIR
+    folder.mkdir()
+    os_.permissions.secure_directory(folder)
+    (folder / "x.log").write_text("password=hunter2-canary-value\n", "utf-8")
+
+    offline = {one.name: one for one in run_doctor(rep.daemon_config_path, os_=os_).checks}["privacy.rescan"]
+    assert offline.status == "FAIL" and "log:x.log" in offline.detail
+    mono = os_adapters().monotonic
+    path = rep.daemon_config_path
+    with _running_serve(cfg, os_=os_, clock=clock, mono=mono, config_path=path) as (ready, loop):
+        assert loop.wait_doctor_settled(timeout=20)
+        reply = _call_operator_json(
+            ready.endpoint, store_id=rep.store_id, ca_pem=ca, leaf_sha256=leaf, token=token,
+            path="/v2/operator/doctor/report", body={"wait_timeout_ms": 5000}, monotonic_ns=mono.monotonic_ns,
+        )
+    [online] = [one for one in reply["data"]["checks"] if one["name"] == "privacy.rescan"]
+    assert online["status"] == "FAIL" and "log:x.log" in online["detail"]
 
 
 def test_a_hook_starts_a_new_file_each_day_in_the_folder_of_the_brain_only(trusted_tmp: Path) -> None:
