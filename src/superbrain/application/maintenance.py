@@ -94,6 +94,11 @@ def _format_preview_payload(
     }
     if prev.diff is not None:
         data["diff"] = diff_to_json(prev.diff)
+    if prev.target_kind == "store":
+        revived = prev.revived_lessons
+        data["lessons_in_use_again"] = (
+            None if revived is None else [{"lesson_id": one.lesson_id, "state_now": one.state_now} for one in revived]
+        )
     return data
 
 

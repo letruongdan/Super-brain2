@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import shutil
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +19,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import DaemonConfig
+from superbrain.ports.maintenance import POLICY_FIRST
 from superbrain.ports.os import OsAdapters
 
 __all__ = ["main"]
@@ -30,6 +31,7 @@ class _OfflineRestoreArgs:
     backup: Path
     preview: bool
     approval_file: Path | None
+    ssh_key: Path | None
     config: Path
 
 
@@ -63,6 +65,7 @@ def _parse_restore_owner_args(rest: list[str]) -> tuple[Literal["restore"], _Off
     kind: Literal["store", "policy"] | None = None
     backup: Path | None = None
     approval_file: Path | None = None
+    ssh_key: Path | None = None
     config: Path | None = None
     i = 0
     while i < len(rest):
@@ -94,6 +97,12 @@ def _parse_restore_owner_args(rest: list[str]) -> tuple[Literal["restore"], _Off
                 return None
             approval_file = p
             i += 2
+        elif tok == "--ssh-key":
+            p = _is_abs_path(rest[i + 1]) if i + 1 < len(rest) else None
+            if ssh_key is not None or p is None:
+                return None
+            ssh_key = p
+            i += 2
         elif tok == "--config":
             p = _is_abs_path(rest[i + 1]) if i + 1 < len(rest) else None
             if config is not None or p is None:
@@ -102,10 +111,13 @@ def _parse_restore_owner_args(rest: list[str]) -> tuple[Literal["restore"], _Off
             i += 2
         else:
             return None
-    if not offline or kind is None or backup is None or config is None or preview == (approval_file is not None):
+    if not offline or kind is None or backup is None or config is None:
+        return None
+    if [preview, approval_file is not None, ssh_key is not None].count(True) != 1:
         return None
     return "restore", _OfflineRestoreArgs(
-        kind=kind, backup=backup, preview=preview, approval_file=approval_file, config=config
+        kind=kind, backup=backup, preview=preview, approval_file=approval_file, ssh_key=ssh_key,
+        config=config,
     )
 
 
@@ -185,6 +197,25 @@ def _run_migrate(config_path: Path) -> int:
     return _write_stdout_json(envelope)
 
 
+def _show_before_signing(shown: Mapping[str, JsonValue]) -> None:
+    """On the error stream: the output of the command is the one answer at its end."""
+    import json
+
+    sys.stderr.write(json.dumps(shown, indent=2, ensure_ascii=False) + "\n")
+    details = shown["restore"]
+    assert isinstance(details, Mapping)
+    again = details.get("lessons_in_use_again", [])
+    if again is None:
+        sys.stderr.write("The live store cannot be read, so lessons you suspended or replaced may be used again.\n")
+    elif again:
+        sys.stderr.write(
+            f"{len(again) if isinstance(again, list) else 0} lesson(s) you took out of use will be used again "
+            "(`lessons_in_use_again` above). After the restore, `brain lesson suspend <id>` stops one.\n"
+        )
+    sys.stderr.write("Your signature starts the restore. Press Ctrl+C to leave everything as it is.\n")
+    sys.stderr.flush()
+
+
 def _run_restore(opts: _OfflineRestoreArgs) -> int:
     from superbrain.adapters.os.daemon_config import read_owner_json_object
     from superbrain.application.maintenance import (
@@ -193,6 +224,7 @@ def _run_restore(opts: _OfflineRestoreArgs) -> int:
         restore_offline_preview_payload,
     )
     from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
+    from superbrain.composition._restore_signing import restore_with_ssh_key
     from superbrain.composition.operator_entry import make_lazy_ssh_verifier
 
     backend = ensure_maintenance_backend()
@@ -206,6 +238,13 @@ def _run_restore(opts: _OfflineRestoreArgs) -> int:
                 backup=opts.backup,
                 store_id=cfg.expected_store_id,
                 backend=backend,
+            )
+        elif opts.ssh_key is not None:
+            data = outcome_to_json(
+                restore_with_ssh_key(
+                    cfg, adapters, target=opts.kind, backup=opts.backup, key=opts.ssh_key, backend=backend,
+                    show=_show_before_signing,
+                )
             )
         else:
             assert opts.approval_file is not None
@@ -252,6 +291,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = parsed[1] if isinstance(parsed[1], Path) else parsed[1].config
         if err.message.endswith(HELD_MESSAGE):
             _write_stderr(HELD_MESSAGE)
+        if not isinstance(parsed[1], Path) and parsed[1].kind == "store" and err.message.endswith(POLICY_FIRST):
+            _write_stderr("The policy store cannot be read. Restore it first, with --kind policy.")
         explain_unsafe_places(err, _places(config), os_adapters())
         print_failure_detail()
         return 1

@@ -60,18 +60,31 @@ def has_complete_backup(backups_dir: Path, kinds: Collection[str]) -> bool:
     return False
 
 
-def prune_backups(
+def newest_backup_at(backups_dir: Path, kind: str) -> datetime | None:
+    """When the newest complete backup of ``kind`` was made, by its name; ``None`` if there is none."""
+    found: list[datetime] = []
+    try:
+        names = os.listdir(backups_dir)
+    except FileNotFoundError:
+        return None
+    except OSError as err:
+        raise os_error(f"cannot list {backups_dir}", err) from err
+    for name in names:
+        match = _DIR_NAME.fullmatch(name)
+        if match and match.group(1) == kind and (backups_dir / name / MANIFEST_NAME).is_file():
+            try:
+                found.append(datetime.strptime(match.group(2), STAMP_FORMAT).replace(tzinfo=UTC))
+            except ValueError:
+                continue
+    return max(found, default=None)
+
+
+def set_aside_old_backups(
     backups_dir: Path, *, lease: "WriterLease", os_: OsAdapters, keep: int = 7, now: datetime
-) -> list[Path]:
-    """Keep the ``keep`` newest complete backups of each kind and delete the rest; returns what it changed, sorted.
+) -> tuple[list[tuple[Path, Path]], list[Path]]:
+    """Rename what ``prune_backups`` deletes, which is quick, and leave the deletion to the caller.
 
-    It deletes, so it runs only under ``lease``, held for the data root whose ``backups/`` is ``backups_dir``.
-
-    Complete means the directory has a ``manifest.json``; age and order come from the timestamp in the name, never
-    from mtime. A backup to delete is first renamed to ``<name>.deleting-<id>`` and only then removed, so a failed
-    removal never leaves a directory that looks complete; ``.deleting-*`` entries are never counted. An incomplete
-    backup older than 24 hours is renamed to ``<name>.incomplete`` (its new path is returned), never deleted.
-    Entries whose names are not backup names are left alone.
+    Returns the backups to delete as ``(name until now, name to delete)`` and the unfinished ones it renamed.
     """
     if not lease.held or lease.root.backups_dir != backups_dir:
         raise AssertionError("pruning backups needs the held writer lease of their data root")
@@ -84,7 +97,7 @@ def prune_backups(
     except OSError as err:
         raise BrainError(ErrorCode.IO_ERROR, f"cannot list {backups_dir}: {err}") from err
     complete: dict[str, list[tuple[datetime, str]]] = {}
-    changed: list[Path] = []
+    unfinished: list[Path] = []
     for name in names:
         match = _DIR_NAME.fullmatch(name)  # ``.incomplete`` and ``.deleting-*`` names never match
         path = backups_dir / name
@@ -99,15 +112,45 @@ def prune_backups(
         elif created < now - _INCOMPLETE_AFTER:
             target = path.with_name(name + INCOMPLETE_SUFFIX)
             _rename(os_, path, target)
-            changed.append(target)
+            unfinished.append(target)
+    doomed: list[tuple[Path, Path]] = []
     for found in complete.values():
         for _, name in sorted(found, reverse=True)[keep:]:
-            doomed = backups_dir / f"{name}{DELETING_SUFFIX}{new_id()}"
-            _rename(os_, backups_dir / name, doomed)
-            try:
-                shutil.rmtree(doomed)
-            except OSError as err:
-                raise BrainError(ErrorCode.IO_ERROR, f"cannot delete the old backup {doomed.name}: {err}") from err
-            os_.publisher.sync_directory(backups_dir)
-            changed.append(backups_dir / name)
-    return sorted(changed)
+            target = backups_dir / f"{name}{DELETING_SUFFIX}{new_id()}"
+            _rename(os_, backups_dir / name, target)
+            doomed.append((backups_dir / name, target))
+    return doomed, unfinished
+
+
+def delete_set_aside(backups_dir: Path) -> None:
+    """Delete every backup that was set aside, also one whose deletion failed or was cut short earlier."""
+    for path in sorted(backups_dir.glob(f"*{DELETING_SUFFIX}*")):
+        if _DIR_NAME.fullmatch(path.name.partition(DELETING_SUFFIX)[0]) and not path.is_symlink():
+            _delete(path)
+
+
+def _delete(doomed: Path) -> None:
+    try:
+        shutil.rmtree(doomed)
+    except OSError as err:
+        raise BrainError(ErrorCode.IO_ERROR, f"cannot delete the old backup {doomed.name}: {err}") from err
+
+
+def prune_backups(
+    backups_dir: Path, *, lease: "WriterLease", os_: OsAdapters, keep: int = 7, now: datetime
+) -> list[Path]:
+    """Keep the ``keep`` newest complete backups of each kind and delete the rest; returns what it changed, sorted.
+
+    It deletes, so it runs only under ``lease``, held for the data root whose ``backups/`` is ``backups_dir``.
+
+    Complete means the directory has a ``manifest.json``; age and order come from the timestamp in the name, never
+    from mtime. A backup to delete is first renamed to ``<name>.deleting-<id>`` and only then removed, so a failed
+    removal never leaves a directory that looks complete; ``.deleting-*`` entries are never counted. An incomplete
+    backup older than 24 hours is renamed to ``<name>.incomplete`` (its new path is returned), never deleted.
+    Entries whose names are not backup names are left alone.
+    """
+    doomed, unfinished = set_aside_old_backups(backups_dir, lease=lease, os_=os_, keep=keep, now=now)
+    for _, path in doomed:
+        _delete(path)
+        os_.publisher.sync_directory(backups_dir)
+    return sorted([*unfinished, *(name for name, _ in doomed)])

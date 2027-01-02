@@ -25,8 +25,10 @@ serve --config <file>
 start --config <file>
 stop --config <file>
 autostart [on|off] --config <file>
+backup --config <file>
 migrate --offline --config <file>
-restore --offline --kind store|policy --backup <path> --config <file> (--preview | --approval-file <file>)
+restore --offline --kind store|policy --backup <path> --config <file> \
+(--preview | --ssh-key <file> | --approval-file <file>)
 status --profile <file>
 mcp --profile <file>
 bootstrap --harness claude-code|codex|opencode|antigravity --checkout <dir> \
@@ -326,6 +328,7 @@ def _parse_restore_args(args: list[str]) -> tuple[str, list[str]] | None:
     kind: str | None = None
     backup: str | None = None
     approval_file: str | None = None
+    ssh_key: str | None = None
     config: str | None = None
     i = 0
     while i < len(rest):
@@ -355,6 +358,11 @@ def _parse_restore_args(args: list[str]) -> tuple[str, list[str]] | None:
                 return None
             approval_file = rest[i + 1]
             i += 2
+        elif tok == "--ssh-key":
+            if ssh_key is not None or i + 1 >= len(rest) or not _is_valid_abs_path(rest[i + 1]):
+                return None
+            ssh_key = rest[i + 1]
+            i += 2
         elif tok == "--config":
             if config is not None or i + 1 >= len(rest) or not _is_valid_abs_path(rest[i + 1]):
                 return None
@@ -364,7 +372,7 @@ def _parse_restore_args(args: list[str]) -> tuple[str, list[str]] | None:
             return None
     if not offline or kind is None or backup is None or config is None:
         return None
-    if preview == (approval_file is not None):
+    if [preview, approval_file is not None, ssh_key is not None].count(True) != 1:
         return None
     return ("superbrain.composition.owner_entry", args)
 
@@ -392,7 +400,7 @@ def _parse_cli_args(args: list[str]) -> tuple[str, list[str]] | None:
         if _is_valid_abs_path(args[2]):
             return ("superbrain.composition.shim_entry", ["--profile", args[2]])
         return None
-    if args[0] in ("start", "stop", "autostart"):
+    if args[0] in ("start", "stop", "autostart", "backup"):
         return ("superbrain.composition.control_entry", args)
     if args[:2] == ["init", "--connect"]:
         return ("superbrain.composition.connect_entry", args)

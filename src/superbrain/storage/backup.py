@@ -54,6 +54,7 @@ from superbrain.storage._backup_verify import _readable as _readable
 from superbrain.storage._backup_verify import verify_backup as verify_backup
 
 __all__ = [
+    "MANIFEST_NAME",
     "BackupKind",
     "BackupManifest",
     "copy_blobs",

@@ -366,6 +366,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # (2 900 ms, 5 cases, remeasured 2027-01-01 after a case was added).
 # Provisional: tests/integration/test_brain_autostart.py (added 2027-01-02), 49 cases: 28 850 ms on Windows with 40
 # cases, plus the share that the later ones take on Linux.
+# Provisional: tests/integration/test_brain_backup.py and test_restore_with_ssh_key.py (added 2027-01-02): 2 400 and
+# 1 650 ms on Linux, times 3.8.
 # F207(7): test_i4_r7_remediation.py, 83 cases on Windows, 2027-01-01. JUnit sums were 1 924 ms
 # on Python 3.11 and 2 291 ms on 3.14. Round the larger up to 2 300 ms.
 # Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
@@ -568,6 +570,8 @@ REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
     "tests/integration/test_public_bundle.py": (20000, 48, 0, 0),
     "tests/integration/test_cli_usage_matches_parser.py": (2900, 5, 0, 0),
     "tests/integration/test_brain_autostart.py": (36000, 49, 0, 0),
+    "tests/integration/test_brain_backup.py": (9000, 13, 0, 0),
+    "tests/integration/test_restore_with_ssh_key.py": (6500, 16, 0, 0),
     "tests/integration/test_lesson_store.py": (17300, 63, 0, 0),
     "tests/integration/test_model_request_capture.py": (4500, 64, 0, 0),
     "tests/integration/test_restore_and_migration_i3.py": (26500, 5, 0, 0),

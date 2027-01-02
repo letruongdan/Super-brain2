@@ -109,16 +109,16 @@ Brain chạy ẩn, không có cửa sổ, nên không thể bấm đóng nhầm.
 Làm lần lượt cho từng công cụ đã nối (`claude-code`, `codex`, `opencode`, `antigravity`):
 
 ```powershell
-brain bootstrap --harness claude-code --checkout <repo> --profile <operator_profile> --harness-profile <harness_profile>
-brain review show <proposal_id> --profile <operator_profile>
-brain review approve <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>\.ssh\super-brain2
-brain apply <proposal_id> --profile <operator_profile> --ssh-key C:\Users\<tên>\.ssh\super-brain2
+brain bootstrap --harness claude-code --checkout <repo> --config <daemon.json> --harness-profile <harness_profile>
+brain review show <proposal_id> --config <daemon.json>
+brain review approve <proposal_id> --config <daemon.json> --ssh-key C:\Users\<tên>\.ssh\super-brain2
+brain apply <proposal_id> --config <daemon.json> --ssh-key C:\Users\<tên>\.ssh\super-brain2
 ```
 
 Sau khi cập nhật bản cài, cấu hình đã ghi trong các repo có thể là của bản cũ. `brain serve` báo điều này lúc mở, `brain doctor` nối với `serve` báo ở mục `harness.settings_version`. Một lệnh soạn đề xuất cho mọi repo và công cụ cần sửa:
 
 ```powershell
-brain bootstrap --outdated --profile <operator_profile>
+brain bootstrap --outdated --config <daemon.json>
 ```
 
 Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng để dán vào PowerShell, không phải `cmd` (trên macOS và Linux là shell thường); bạn ký từng đề xuất. Chạy lệnh hai lần thì có hai đề xuất: chỉ áp dụng một cái, cái còn lại bị từ chối với `revision_conflict` và đóng được bằng `brain review reject`. Mã thoát 1 nghĩa là có repo chưa soạn được đề xuất, kèm mã lỗi. Repo đã xóa hoặc đã chuyển chỗ mà chưa `rollback` vẫn bị báo, và lệnh trả `not_found`. Phép dò chỉ đọc kho của brain, nên không thấy file trong repo bị sửa tay; phần đó `brain doctor --checkout <repo>` kiểm.
@@ -132,7 +132,7 @@ Lệnh in từng `proposal_id` cùng các lệnh xem, duyệt và áp dụng đ�
 
 OpenCode và Antigravity cũng đọc `AGENTS.md`, nên khi repo đã nối Codex thì chúng thấy phần chỉ dẫn hai lần. Việc này chỉ tốn thêm token.
 
-Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --profile <operator_profile> --ssh-key <khóa>`.
+Cấu hình MCP và hook gọi thẳng Python của bản cài bằng đường dẫn đầy đủ, nên không cần PATH hay alias. Các file này chứa đường dẫn riêng của máy. Repo dùng chung thì xem lại trước khi commit. Hoàn tác bằng `brain rollback <proposal_id> --config <daemon.json> --ssh-key <khóa>`.
 
 Khi bạn chọn "luôn cho phép" một tool của brain trong Codex, Codex ghi lựa chọn đó vào bảng của brain trong `.codex/config.toml`. Brain giữ nguyên lựa chọn này khi cập nhật, và nêu tên từng tool trong dòng `reason` mà bạn thấy trước khi ký, ví dụ `bootstrap codex; keeps your Codex approvals: record_outcome`. Mọi thay đổi khác trong bảng đó vẫn bị từ chối với `revision_conflict`. Hoàn tác lần cài đầu gỡ cả bảng, gồm các lựa chọn này. Đừng hoàn tác một bản cập nhật nếu còn muốn `bootstrap` lại (F172).
 
@@ -180,18 +180,18 @@ Bản cũ và bản mới không nói chuyện với nhau nếu danh sách tool 
 ## 6. Kiểm tra và dùng hằng ngày
 
 ```powershell
-brain doctor --profile <operator_profile>
-brain lesson list --profile <operator_profile>
-brain lesson show <lesson_id> --profile <operator_profile>
-brain lesson confirm <lesson_id> --profile <operator_profile> --ssh-key <khóa>
+brain doctor --config <daemon.json>
+brain lesson list --config <daemon.json>
+brain lesson show <lesson_id> --config <daemon.json>
+brain lesson confirm <lesson_id> --config <daemon.json> --ssh-key <khóa>
 ```
 
 Xem skill và bài học được dùng ra sao:
 
 ```powershell
-brain report --profile <operator_profile>
-brain report --profile <operator_profile> --since 2026-12-25T10:36:00+07:00
-brain report --profile <operator_profile> --json
+brain report --config <daemon.json>
+brain report --config <daemon.json> --since 2026-12-25T10:36:00+07:00
+brain report --config <daemon.json> --json
 ```
 
 Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặc một thời điểm có múi giờ. Mọi số chỉ là tương quan. "Declared" là lời agent tự khai, không phải bằng chứng đã dùng.
@@ -199,7 +199,7 @@ Lệnh chỉ đọc. `--since` nhận một ngày (tính từ 0 giờ UTC) hoặ
 Xem lệnh nào lỗi y hệt nhiều lần liên tiếp, và dòng lỗi nào được in lại ở phiên khác (Claude Code, OpenCode và Antigravity; thông báo của Codex không nói lệnh kết thúc ra sao):
 
 ```powershell
-brain report sessions --profile <operator_profile>
+brain report sessions --config <daemon.json>
 ```
 
 Báo cáo chỉ nêu dữ kiện: lệnh nào, lỗi y hệt mấy lần liên tiếp, mấy lần đến sau khi sửa file. Phiên có chạy vòng quanh một lỗi hay không là do bạn kết luận. "With missing records" nghĩa là phiên đó bị mất một số thông báo, nên con số có thể thấp hơn thật. "Ended with 0" chỉ là mã thoát: script, hoặc lệnh có `|` hay `;`, vẫn có thể trả 0 khi một phần bên trong đã lỗi. Lệnh đọc từng phần nhỏ nên agent vẫn dùng được trong lúc đó. Mỗi lần đọc nhiều nhất 3.000 thông báo; phiên không đọc tới được đếm ở cuối báo cáo. Trên Windows, lần chạy đầu với hàng nghìn thông báo mới có thể mất tới 40 giây; các lần sau nhanh hơn nhiều.
@@ -207,8 +207,8 @@ Báo cáo chỉ nêu dữ kiện: lệnh nào, lỗi y hệt mấy lần liên t
 Xem mỗi công cụ đã dùng bao nhiêu token:
 
 ```powershell
-brain report cost --profile <operator_profile>
-brain report cost --profile <operator_profile> --since 2026-12-25
+brain report cost --config <daemon.json>
+brain report cost --config <daemon.json> --since 2026-12-25
 ```
 
 Số là ít nhất, vì phần bị mất không đếm được, trừ khi một yêu cầu không kiểm trùng được bị lưu hai lần. Số có thể cao hơn số Codex tự hiện vì gồm cả agent con và review. "Unknown" nghĩa là không biết, không phải 0. "Not reconciled" nghĩa là các số của yêu cầu đó không khớp nhau, hoặc có ghi cache. Checkout Codex đã nối từ trước cần chạy lại bootstrap, duyệt proposal và tin cậy hook trong `/hooks` thì mới có số. Checkout Claude Code đã nối từ trước cũng cần chạy lại bootstrap và duyệt proposal có hook `Stop`. Với Claude Code, "incomplete" nghĩa là có lần không đọc được đủ transcript; lần sau có thể đã bù. Không có token nén hội thoại, và lượt cuối của phiên có thể thiếu. Với OpenCode, số nhà cung cấp không nêu được ghi là 0, nên tổng có thể thấp hơn thật. Không bao giờ cộng số của hai công cụ, vì nghĩa của chúng khác nhau.
@@ -216,10 +216,10 @@ Số là ít nhất, vì phần bị mất không đếm được, trừ khi m�
 Nhập skill của bên thứ ba từ một danh sách tự soạn:
 
 ```powershell
-brain skill import <danh_sach.json> --profile <operator_profile>
-brain skill import <danh_sach.json> --profile <operator_profile> --ssh-key <khóa>
-brain skill list --profile <operator_profile>
-brain skill remove <skill_id> --profile <operator_profile> --ssh-key <khóa>
+brain skill import <danh_sach.json> --config <daemon.json>
+brain skill import <danh_sach.json> --config <daemon.json> --ssh-key <khóa>
+brain skill list --config <daemon.json>
+brain skill remove <skill_id> --config <daemon.json> --ssh-key <khóa>
 ```
 
 Lệnh đầu chỉ hiện nội dung và kết quả kiểm; hãy đọc xong rồi mới chạy lệnh có khóa, vì lệnh đó hỏi passphrase ngay. File danh sách có dạng dưới đây; đường dẫn tính từ thư mục chứa nó (hoặc là đường dẫn tuyệt đối), tên file phải đúng chữ hoa chữ thường như trên đĩa, và thư mục của `SKILL.md` không được có file khác.
@@ -234,9 +234,9 @@ Muốn thay nội dung một skill đã nhập: gỡ bản cũ rồi nhập bả
 Xem skill do agent viết, và cho một skill dùng ở mọi repo:
 
 ```powershell
-brain skill list --profile <operator_profile>
-brain skill share <skill_id> --profile <operator_profile>
-brain skill share <skill_id> --profile <operator_profile> --ssh-key <khóa>
+brain skill list --config <daemon.json>
+brain skill share <skill_id> --config <daemon.json>
+brain skill share <skill_id> --config <daemon.json> --ssh-key <khóa>
 ```
 
 `list` để skill của agent ở mục `written_by_agents`, kèm tên repo bạn đặt khi nối. Mục này có mọi bản agent còn có thể nhận, kể cả bản cũ đang được ghim, và bản mới nhất nếu nó đang chờ duyệt hay đã bị từ chối. `active` là đang được đưa ra; `only_where_pinned` là chỉ ở repo đã ghim; `not_offered` là không được đưa ra vì có bản hay biến thể khác thay chỗ, hoặc không công cụ nào có năng lực nó cần. Skill nhập từ ngoài ở mục `skills` dùng cùng các trạng thái này. Mục hiện tối đa 200 bản, bản đang dùng đứng trước; `not_shown` là số bản chưa hiện.
@@ -264,7 +264,7 @@ Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp tron
 |---|---|
 | `insecure_permissions` | Thư mục của brain hoặc một thư mục chứa nó cho tài khoản khác sửa: tên thư mục hiện ngay dưới lỗi (mục 1, mục 3). Khi nối: repo thuộc tài khoản khác. Ở `bootstrap`, `apply`, `rollback`: một file cấu hình có sẵn trong repo thuộc tài khoản khác, ví dụ do sandbox của Codex tạo, hoặc bạn không tạo được file trong thư mục chứa nó; brain để nguyên file đó. Với file của tài khoản khác: chép ra tên khác, xóa bản cũ, đổi tên lại, rồi chạy `bootstrap` **lại từ đầu**, vì proposal đã có gắn với đúng file cũ. Chỉ thiếu quyền thì sửa quyền rồi chạy lại đúng lệnh đó |
 | Windows: lệnh trong sandbox của Codex báo `Permission denied` với `AGENTS.md`, `CLAUDE.md`, `.mcp.json` hay `.codex` | Bản cài trước 2026-12-26 khóa các file đó cho riêng bạn. Bản mới chỉ để file ở dạng khóa khi `apply` bị ngắt rồi chạy tiếp, khi bạn đổi quyền file đúng lúc `apply` chạy, hoặc khi Windows từ chối bước trả quyền; nó không tự mở file đã khóa. Mở một lần, trong thư mục repo: `icacls AGENTS.md /inheritance:e`, rồi làm tương tự với `CLAUDE.md`, `.mcp.json`, `.codex` và từng mục bên trong nó (`icacls .codex /inheritance:e /T`), `.claude\settings.local.json`. File khi đó nhận quyền của thư mục repo, nên ai sửa được repo thì cũng sửa được nó |
-| Repo thiếu một file cấu hình sau khi `apply` hay `rollback` báo lỗi | Lệnh bị ngắt khi đang thay file. Đừng tạo lại file đó. Sửa nguyên nhân (đóng chương trình đang mở file, trả lại quyền ghi) rồi đóng và mở lại `brain serve`: nó tự làm nốt. Riêng `apply` có thể tiếp tục khi `serve` vẫn chạy: `brain review continue <proposal_id> --profile <operator_profile>`; lệnh này từ chối (`invalid_input`) một `rollback` dở dang. Nếu `brain review show <proposal_id> --profile <operator_profile>` ghi `recovery_required` thì brain không tự làm nốt được: chép tay bản gốc `bak-*` (khi `rollback`: `rb-bak-*`) về chỗ cũ, gỡ phần của brain trong file nếu có, rồi `bootstrap` lại. Bản gốc còn trong `data\apply_staging\<mã>` của kho hoặc, khi repo ở ổ khác với kho, trong `.ensemble-brain-apply-…\<mã>` cạnh repo (thư mục ẩn trên Linux và macOS) |
+| Repo thiếu một file cấu hình sau khi `apply` hay `rollback` báo lỗi | Lệnh bị ngắt khi đang thay file. Đừng tạo lại file đó. Sửa nguyên nhân (đóng chương trình đang mở file, trả lại quyền ghi) rồi đóng và mở lại `brain serve`: nó tự làm nốt. Riêng `apply` có thể tiếp tục khi `serve` vẫn chạy: `brain review continue <proposal_id> --config <daemon.json>`; lệnh này từ chối (`invalid_input`) một `rollback` dở dang. Nếu `brain review show <proposal_id> --profile <operator_profile>` ghi `recovery_required` thì brain không tự làm nốt được: chép tay bản gốc `bak-*` (khi `rollback`: `rb-bak-*`) về chỗ cũ, gỡ phần của brain trong file nếu có, rồi `bootstrap` lại. Bản gốc còn trong `data\apply_staging\<mã>` của kho hoặc, khi repo ở ổ khác với kho, trong `.ensemble-brain-apply-…\<mã>` cạnh repo (thư mục ẩn trên Linux và macOS) |
 | `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một thay đổi trước đang ở `recovery_required`. Gỡ tay phần của brain trong các file đó rồi chạy lại |
 | `revision_conflict` ở `rollback` | Có thay đổi mới hơn ở cùng file: hoàn tác thay đổi mới nhất trước. Hoặc phần của brain đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
@@ -278,6 +278,34 @@ Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp tron
 | `daemon_unavailable` | Brain chưa chạy: `brain start`. Nếu đã cho phép tự chạy mà vẫn gặp, có thể bạn đã `brain stop` trước đó, hoặc brain không mở được: `brain serve` cho biết lý do |
 | `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
 
-**Khôi phục kho từ bản sao lưu.** Đừng khôi phục khi một lần `apply` hay `rollback` còn dở dang: mở `brain serve` để nó xử lý xong trước. Nếu bản sao lưu có trước một lần `bootstrap`, brain vẫn mở được và không đụng tới file cấu hình, nhưng không còn nhận phần của mình trong các file đó. Khi ấy gỡ tay phần của brain rồi `bootstrap` lại.
+### Sao lưu và khôi phục
+
+Brain đang mở tự sao lưu mỗi ngày một lần, lần đầu khoảng 2 phút sau khi mở nếu bản gần nhất đã quá 24 giờ. Muốn có ngay một bản:
+
+```powershell
+brain backup --config <daemon.json>
+```
+
+Lệnh in đường dẫn hai thư mục trong `data\backups` của kho: `store-…` (tri thức) và `policy-…` (quyền, người ký, khóa). Hai bản là cùng một thời điểm. Brain giữ 7 bản mới nhất của mỗi loại và xóa bản cũ hơn. Mỗi bản là bản sao đầy đủ, nên cần chỗ trống gấp khoảng 7 lần kích thước kho.
+
+- Bản sao nằm **cùng ổ đĩa** với kho. Để phòng hỏng ổ, chép hai thư mục đó sang ổ khác. Chúng chứa mọi thứ trong kho, chưa mã hóa.
+- Dữ liệu hết hạn lưu (mặc định 90 ngày) hoặc đã xóa vẫn còn trong các bản sao lưu cũ cho tới khi chúng bị xóa.
+- Bản sao nhiều ngày không mới thì `brain doctor` báo ở `storage.latest_backup`.
+
+**Khôi phục:**
+
+1. `brain stop --config <daemon.json>` và đóng các công cụ đã nối.
+2. Khôi phục tri thức:
+
+   ```powershell
+   brain restore --offline --kind store --backup <đường dẫn thư mục store-…> --ssh-key <khóa riêng của bạn> --config <daemon.json>
+   ```
+
+   Trước khi hỏi passphrase, lệnh hiện những gì sẽ đổi. `lessons_in_use_again` là các bài học **bạn đã tạm dừng hoặc thay thế sau khi có bản sao lưu**: khôi phục xong thì chúng được dùng lại. Bấm Ctrl+C để không đổi gì. Nếu vẫn khôi phục, dừng lại từng bài bằng `brain lesson suspend <id>`. Bài đã thu hồi (`revoked`) không sống lại.
+3. `brain start --config <daemon.json>`.
+
+Chỉ thêm `--kind policy` (cùng cú pháp, thư mục `policy-…`) khi kho quyền hỏng. Nếu lệnh ở bước 2 báo `The policy store cannot be read`, khôi phục `policy` trước rồi chạy lại bước 2. Quyền đã thu hồi sau bản sao lưu có thể có lại khi khôi phục kho quyền, nên kiểm tra lại người ký và công cụ đã nối.
+
+Đừng khôi phục khi một lần `apply` hay `rollback` còn dở dang: mở `brain serve` để nó xử lý xong trước. Nếu bản sao lưu có trước một lần `bootstrap`, brain vẫn mở được và không đụng tới file cấu hình, nhưng không còn nhận phần của mình trong các file đó. Khi ấy gỡ tay phần của brain rồi `bootstrap` lại.
 
 Chi tiết hơn: [đọc log](logs.md), [doctor](doctor.md).
