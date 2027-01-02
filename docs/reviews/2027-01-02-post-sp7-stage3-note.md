@@ -4,7 +4,7 @@ Chủ dự án chọn thứ tự ngày 2027-01-02, và cùng ngày chọn cho F1
 
 **Đối thủ:** không có đối thủ mới. Ai sửa được file cấu hình hay gửi được sự kiện của hook thì đã chạy bằng tài khoản của chủ. Danh sách hỏi trước chỉ nhắc agent; thứ chặn thật là chữ ký.
 
-Số lượt: `bootstrap spelling`: 2. `bootstrap drift report`: 1. `session end hooks`: 2. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
+Số lượt: `bootstrap spelling`: 3. `bootstrap drift report`: 1. `session end hooks`: 3. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
 
 ## Từng mã
 
@@ -87,3 +87,16 @@ Windows: 482 đạt, 10 bỏ qua. Chạy thật: đóng Claude Code hoặc Codex
 **Các chỗ cùng loại đã soát.** Mục 1: nạp mã, đọc profile, ghi log, brain không trả lời, và khi đã hết giờ. Mục 3: báo cáo vốn không tính lần đã hoàn tác. Mục 4: đóng và mở tới ngược, trùng giờ, đồng hồ lùi, hai dòng khác nhau. Còn lại: hàng đợi bị xóa và đếm lại từ 1 giữa một phiên thì tin của phiên đó có thể bị coi là cũ; chấp nhận.
 
 Lens: 2, 5, 8 fixed here; 10 fixed here (ca cho từng mục); 11 fixed here (đặc tả 7.4, F228); 1, 3, 4, 6, 7, 9 holds: không thêm kho, trạng thái, quyền hay cấu hình.
+
+## Vòng 3: chạy thật và Codex review (`0259953a`)
+
+Windows: 140 đạt. Chạy thật cả hai công cụ: đạt. Codex: NOT OK, 4 mục, không mục nào làm mất dữ liệu đã có trong kho.
+
+| # | Khu vực / lens | Bất biến | Xử lý |
+|---|---|---|---|
+| 1 | `session end hooks` / 5: vòng 3 (tổng 3) | Chuyển lỗi thì hook vẫn kết thúc bình thường, và mở luồng cũng tính vào thời gian | Sửa: bắt lỗi mở luồng, tính lại thời gian còn lại sau khi mở |
+| 2 | `bootstrap spelling` / 2: vòng 3 (tổng 3) | Nối lại thì dùng tiếp hàng đợi được ghi sau cùng | Không vá: cần hai cách viết từ bản cũ và gỡ hết. Ghi F230, xin chủ chấp nhận |
+| 3 | `session end hooks` / 5, cùng vòng | Mốc 5 phút theo hoạt động thật | Không vá: có từ trước, hậu quả là hỏi thừa. Ghi F228 mục 7, xin chủ chấp nhận |
+| 4 | `session end hooks` / 8, cùng vòng | Chuyển lỗi thì để lại dấu cho chủ | Không vá: brain đóng là chuyện thường, và doctor đã báo sự kiện chờ quá 10 phút. Ghi F228 mục 6, xin chủ chấp nhận |
+
+**Các chỗ cùng loại đã soát (mục 1).** `CaptureDrainer` của MCP server đã chịu được lỗi mở luồng từ trước. Hai luồng khác của hook mở trước khi có sự kiện nào để mất. Lens: 5, 10 fixed here; các lens khác holds: không thêm trạng thái.

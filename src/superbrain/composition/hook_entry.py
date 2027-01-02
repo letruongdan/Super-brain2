@@ -385,12 +385,18 @@ def _deliver_queue(profile_path: Path, log_path: Path | None, start_ns: int) -> 
             code = err.code if isinstance(err, BrainError) else ErrorCode.INTEGRITY_FAILURE
             _write_static_log(log_path, phase="hook_deliver", code=code.value)
 
-    wait_s = (start_ns + _DELIVERY_CAP_NS - time.monotonic_ns()) / 1e9
-    if wait_s > 0:
+    def _left_s() -> float:
+        return max(0.0, (start_ns + _DELIVERY_CAP_NS - time.monotonic_ns()) / 1e9)
+
+    if _left_s() > 0:
         # every step, loading the code included, runs beside the wait: what is not done by then dies with the process
         worker = threading.Thread(target=_deliver, name="superbrain-hook-deliver", daemon=True)
-        worker.start()
-        worker.join(wait_s)
+        try:
+            worker.start()
+        except RuntimeError:  # no thread to be had: the event stays queued
+            _write_static_log(log_path, phase="hook_deliver", code=ErrorCode.IO_ERROR.value)
+            return
+        worker.join(_left_s())
 
 
 def _print_answer(answer: bytes) -> None:

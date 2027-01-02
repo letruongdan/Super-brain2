@@ -368,6 +368,14 @@ def test_a_delivery_that_cannot_start_leaves_a_line_in_the_log_of_the_hooks(
     hook_entry._deliver_queue(client.profile_path, tmp_path / "hook.log", time.monotonic_ns())
     assert said == [("hook_deliver", "insecure_permissions")]
 
+    def _no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "start", _no_thread)
+        hook_entry._deliver_queue(client.profile_path, tmp_path / "hook.log", time.monotonic_ns())
+    assert said[1:] == [("hook_deliver", "io_error")]
+
 
 @pytest.mark.parametrize("slow", ["the profile", "the brain"])
 def test_the_last_hook_is_held_for_a_moment_only(

@@ -143,7 +143,7 @@
     "tests/integration/test_brain_autostart.py": "sha256:66b14e98716f8f9ab54a890961478973776f1e8ec93cb78682122cb59133144d",
     "tests/integration/test_brain_backup.py": "sha256:9ca72856517e75808dd80cd216961f06a5d35532bda25fed47048e8f8d55a054",
     "tests/integration/test_capture_ack_and_crash_matrix.py": "sha256:834a702ae960b643d9068e24bb336d42b5ebcb2cf27ebd441ddda436f190a9b6",
-    "tests/integration/test_capture_drain.py": "sha256:df96efd053e7d3b1b27edb0bdc88982a5d3b6636b76528798f21a335172fd5d9",
+    "tests/integration/test_capture_drain.py": "sha256:2831d3abed3f06786060bd3d9e8b3c44f3a958f4c95695c72ba0aa47b677b835",
     "tests/integration/test_capture_mcp_coexistence.py": "sha256:2800dd8874bd92d081684344ba2f22950a3f30f29795e838472d1770391af117",
     "tests/integration/test_capture_mcp_coexistence_r2.py": "sha256:f14a6f2d65ad84186941876f2a2a6079e8aef79f028c02f5637907cf8e662c30",
     "tests/integration/test_capture_switched_off.py": "sha256:97dc5bef8969cd63a91167b8c3c9ec3b896cd88f17013ffd1d269a715384eeb0",
