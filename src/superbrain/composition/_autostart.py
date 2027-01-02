@@ -17,22 +17,31 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from superbrain.adapters.os.brain_process import launch_serve_hidden
-from superbrain.adapters.os.daemon_config import read_owner_json_object, replace_owner_file
+from superbrain.adapters.os.daemon_config import (
+    read_client_profile,
+    read_daemon_config,
+    read_owner_json_object,
+    replace_owner_file,
+)
 from superbrain.composition.client_entry import read_status
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.storage.layout import ENDPOINT_NAME
 
 if TYPE_CHECKING:
-    from superbrain.core.kernel import CallResult
+    from superbrain.core.kernel import CallResult, DaemonConfig
     from superbrain.mcp.stdio import ToolCaller
     from superbrain.ports.os import OsAdapters
+    from superbrain.storage.runtime import AdmittedWriter
 
 __all__ = [
     "AutostartSettings",
     "BrainKeeper",
+    "admit_unless_held",
     "ask_autostart",
+    "config_beside",
     "is_answering",
     "read_autostart",
     "wait_until_answering",
@@ -40,6 +49,7 @@ __all__ = [
 ]
 
 AUTOSTART_NAME = "autostart.json"
+CONFIG_NAME = "daemon.json"
 START_WAIT_S = 15.0
 """How long a tool call waits for a brain that is starting."""
 _RETRY_AFTER_S = 60.0
@@ -87,18 +97,51 @@ def ask_autostart() -> bool | None:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
-def is_answering(profile_path: Path, os_: OsAdapters) -> bool:
-    return read_status(profile_path, os_).get("ok") is True
+def config_beside(profile_path: Path, os_: OsAdapters) -> DaemonConfig:
+    """The daemon configuration beside a profile, refused unless both name the same brain.
+
+    ``brain init`` writes them into one folder; a profile copied elsewhere must not act on the brain it lies beside.
+    """
+    profile = read_client_profile(profile_path, os_)
+    config = read_daemon_config(profile_path.parent / CONFIG_NAME, os_)
+    endpoint = os.path.normcase(config.data_root / ENDPOINT_NAME)
+    if profile.expected_store_id != config.expected_store_id or os.path.normcase(profile.endpoint_path) != endpoint:
+        raise BrainError(ErrorCode.IDENTITY_MISMATCH, "identity mismatch")
+    return config
+
+
+def admit_unless_held(config: DaemonConfig, os_: OsAdapters, config_path: Path | None) -> AdmittedWriter:
+    """Take the store for serving, unless ``brain stop`` holds it closed.
+
+    The setting is read under the writer lock. ``brain stop`` writes it first and then looks at the lock, so either
+    it sees this brain and closes it, or this brain sees the setting: one launched a moment before cannot open later.
+    """
+    from superbrain.storage.runtime import admit_existing_pair
+
+    admitted = admit_existing_pair(config.data_root, config.expected_store_id, os_, purpose="serve")
+    try:
+        settings = read_autostart(config_path.parent, os_) if config_path is not None else None
+        if settings is not None and settings.stopped:
+            raise BrainError(ErrorCode.STORE_BUSY, "`brain stop` holds the brain closed; `brain start` opens it")
+    except BaseException:
+        admitted.lease.release()
+        raise
+    return admitted
+
+
+def is_answering(profile_path: Path, os_: OsAdapters, deadline_ns: int) -> bool:
+    return read_status(profile_path, os_, deadline_ns=deadline_ns).get("ok") is True
 
 
 def wait_until_answering(
-    profile_path: Path, os_: OsAdapters, wait_s: float, *, give_up: Callable[[], bool] = lambda: False
+    profile_path: Path, os_: OsAdapters, deadline_ns: int, *, give_up: Callable[[], bool] = lambda: False
 ) -> bool:
-    deadline = time.monotonic() + wait_s
-    while not is_answering(profile_path, os_):
-        if give_up() or time.monotonic() >= deadline:
+    """Ask until ``deadline_ns`` (of ``os_.monotonic``), which bounds each question too."""
+    while not is_answering(profile_path, os_, deadline_ns):
+        left_s = (deadline_ns - os_.monotonic.monotonic_ns()) / 1e9
+        if left_s <= 0 or give_up():
             return False
-        time.sleep(_POLL_S)
+        time.sleep(min(_POLL_S, left_s))
     return True
 
 
@@ -112,8 +155,7 @@ class BrainKeeper:
         self, profile_path: Path, os_: OsAdapters, *,
         launch: Callable[[Path], subprocess.Popen[bytes]] = launch_serve_hidden, wait_s: float = START_WAIT_S,
     ) -> None:
-        # ``brain init`` writes the daemon's configuration into the folder of the profiles
-        self._profile, self._config, self._os = profile_path, profile_path.parent / "daemon.json", os_
+        self._profile, self._os = profile_path, os_
         self._launch, self._wait_s = launch, wait_s
         self._lock = threading.Lock()
         self._started: subprocess.Popen[bytes] | None = None
@@ -136,20 +178,25 @@ class BrainKeeper:
             return False
 
     def _ensure(self) -> bool:
-        settings = read_autostart(self._profile.parent, self._os)
-        if settings is None or not settings.enabled or settings.stopped:
+        if not self._allowed():
             return False
-        if is_answering(self._profile, self._os):
+        config_beside(self._profile, self._os)
+        deadline_ns = self._os.monotonic.monotonic_ns() + int(self._wait_s * 1e9)
+        if is_answering(self._profile, self._os, deadline_ns):
             return True
         if time.monotonic() < self._not_before:
             return False
         if self._started is None or self._started.poll() is not None:
-            self._started = self._launch(self._config)
-        if wait_until_answering(self._profile, self._os, self._wait_s):
+            self._started = self._launch(self._profile.parent / CONFIG_NAME)
+        if wait_until_answering(self._profile, self._os, deadline_ns, give_up=lambda: not self._allowed()):
             return True
         self._not_before = time.monotonic() + _RETRY_AFTER_S
         _LOGGER.warning("the brain did not open in time; `brain start` says why")
         return False
+
+    def _allowed(self) -> bool:
+        settings = read_autostart(self._profile.parent, self._os)
+        return settings is not None and settings.enabled and not settings.stopped
 
     def wrap(self, caller: ToolCaller) -> ToolCaller:
         """Ask again after opening the brain. ``daemon_unavailable`` means that the first request did not run."""

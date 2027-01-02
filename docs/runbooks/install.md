@@ -100,9 +100,9 @@ Brain chạy ẩn, không có cửa sổ, nên không thể bấm đóng nhầm.
 | `brain stop --profile <operator_profile>` | Đóng brain, chờ tới khi kho được nhả. Brain **không tự mở lại** cho tới khi bạn chạy `brain start` |
 | `brain autostart --profile <operator_profile>` | Xem đang cho phép tự chạy hay không |
 | `brain autostart on --profile <operator_profile>` | Cho phép. Mỗi khi một công cụ đã nối được mở, hoặc gọi brain mà thấy nó đã tắt, brain được mở lại |
-| `brain autostart off --profile <operator_profile>` | Không cho phép nữa. Brain đang chạy thì vẫn chạy |
+| `brain autostart off --profile <operator_profile>` | Không cho phép nữa. Brain đang chạy thì vẫn chạy. Cả `on` và `off` đều không bỏ trạng thái đóng của `brain stop` |
 
-`brain serve --config C:\Users\<tên>\super-brain2\daemon.json` vẫn dùng được: nó chạy brain ngay trong cửa sổ và hiện lý do khi brain không mở được. Brain chạy kiểu này thì tắt khi đóng cửa sổ.
+`brain serve --config C:\Users\<tên>\super-brain2\daemon.json` vẫn dùng được: nó chạy brain ngay trong cửa sổ và hiện lý do khi brain không mở được. Brain chạy kiểu này thì tắt khi đóng cửa sổ. Sau `brain stop`, lệnh này bị từ chối với `store_busy` cho tới khi bạn chạy `brain start`.
 
 Làm lần lượt cho từng công cụ đã nối (`claude-code`, `codex`, `opencode`, `antigravity`):
 

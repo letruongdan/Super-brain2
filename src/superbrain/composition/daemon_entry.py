@@ -108,6 +108,7 @@ def _open_owner_session(
     from superbrain.application.continuity_worker import sweep_legacy_continuity_copies
     from superbrain.application.jobs import JobService
     from superbrain.application.journal_recovery import reconcile_and_classify_journals
+    from superbrain.composition._autostart import admit_unless_held
     from superbrain.composition._daemon_restore import (
         DaemonRestoreHandler,
         LazyConfigMerger,
@@ -119,7 +120,7 @@ def _open_owner_session(
     from superbrain.storage.idempotency import StagedKernelStore
     from superbrain.storage.jobs import has_legacy_incomplete_settled_projections
     from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
-    from superbrain.storage.runtime import admit_existing_pair, open_runtime_under_lease
+    from superbrain.storage.runtime import open_runtime_under_lease
     from superbrain.storage.sessions import SessionStore
 
     adapters = os_ if os_ is not None else os_adapters(clock=clock, monotonic=monotonic_clock)
@@ -136,7 +137,7 @@ def _open_owner_session(
     if hooks.after_tls_verify is not None:
         hooks.after_tls_verify()
 
-    admitted = admit_existing_pair(config.data_root, config.expected_store_id, adapters, purpose="serve")
+    admitted = admit_unless_held(config, adapters, doctor_fix_hooks.config_path if doctor_fix_hooks else None)
     proj_handlers, proj_kinds = kernel_store_extensions()
     rt = open_runtime_under_lease(admitted, handlers=proj_handlers, kinds=proj_kinds)
 
@@ -535,8 +536,7 @@ def serve(
                     loop, operator_handle, resolved_mono.monotonic_ns, effective_stop.set
                 ),
             )
-            # The synchronous signal latch is authoritative during startup;
-            # the background Event conversion may not have run yet.
+            # The synchronous signal latch decides during startup: the background Event may not be set yet.
             if signalled() or effective_stop.is_set():
                 raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
             server.start()

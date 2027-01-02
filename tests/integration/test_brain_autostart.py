@@ -16,8 +16,8 @@ from typing import Any, cast
 import pytest
 
 from superbrain.adapters.os import brain_process, os_adapters
-from superbrain.adapters.os.daemon_config import read_daemon_config
-from superbrain.composition import _autostart, connect_entry, control_entry
+from superbrain.adapters.os.daemon_config import read_daemon_config, replace_owner_file
+from superbrain.composition import _autostart, connect_entry, control_entry, owner_entry
 from superbrain.composition._autostart import AutostartSettings, BrainKeeper, read_autostart, write_autostart
 from superbrain.composition._endpoint import build_server_ssl_context
 from superbrain.core.errors import BrainError, ErrorCode
@@ -143,7 +143,8 @@ def _keeper(
         started.append(config)
         return SimpleNamespace(poll=lambda: 1)
 
-    return BrainKeeper(home.cfg / "p.json", home.os, launch=launch, wait_s=0.0)
+    profile = home.connect("claude-code").harness_profile_path
+    return BrainKeeper(profile, home.os, launch=launch, wait_s=0.0)
 
 
 def test_a_brain_that_cannot_open_is_not_started_at_every_call(
@@ -203,6 +204,86 @@ def test_an_answer_already_given_does_not_end_a_stop(trusted_tmp: Path) -> None:
     write_autostart(home.cfg, HELD, home.os)
     assert connect_entry._settle_autostart(home.cfg, True, home.os) is True
     assert read_autostart(home.cfg, home.os) == HELD
+
+
+@pytest.mark.parametrize("choice", ["on", "off"])
+def test_a_choice_about_autostart_does_not_end_a_stop(trusted_tmp: Path, choice: str) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(HELD)
+    said = control_entry._run("autostart", choice, home.operator, home.os)
+    assert said == {"autostart": choice == "on", "held_by_stop": True}
+
+
+def test_a_damaged_setting_is_mended_by_choosing_again(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(YES)
+    (home.cfg / "autostart.json").write_bytes(b"{}")
+    control_entry._run("autostart", "on", home.operator, home.os)
+    assert read_autostart(home.cfg, home.os) == YES
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_brain_launched_before_a_stop_cannot_open_after_it(
+    trusted_tmp: Path, capfd: pytest.CaptureFixture[str], enabled: bool
+) -> None:
+    """The launch and the stop overlap: this process starts serving only once the stop has said that it is done."""
+    home = Connected(trusted_tmp)
+    home.choose(AutostartSettings(enabled=enabled, stopped=True))
+    assert owner_entry.main(["serve", "--config", str(home.cfg / "daemon.json")]) == 1
+    err = capfd.readouterr().err
+    assert err.startswith("store_busy\n") and "brain start" in err
+    assert not home.open() and not (trusted_tmp / "data" / "endpoint.json").exists()
+
+    control_entry.start_brain(home.operator, home.os)
+    assert home.open() and read_autostart(home.cfg, home.os) == AutostartSettings(enabled=enabled)
+    control_entry.stop_brain(home.operator, home.os)
+
+
+def test_a_tool_stops_waiting_when_the_owner_stops_the_brain(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, asked = Connected(trusted_tmp), list[int]()
+    home.choose(YES)
+
+    def silent(*_: Any) -> bool:
+        asked.append(1)
+        if len(asked) == 2:
+            home.choose(HELD)
+        return False
+
+    monkeypatch.setattr(_autostart, "is_answering", silent)
+    keeper = BrainKeeper(home.profile, home.os, launch=lambda _config: cast(Any, SimpleNamespace(poll=lambda: 1)))
+    assert keeper.ensure() is False and len(asked) == 2
+
+
+def test_a_profile_beside_the_configuration_of_another_brain_is_refused(trusted_tmp: Path) -> None:
+    here, other = Connected(trusted_tmp / "a"), Connected(trusted_tmp / "b")
+    other.choose(YES)
+    before = sorted(path.name for path in other.cfg.iterdir())
+    stray = other.cfg / "stray.json"
+    replace_owner_file(stray, here.operator.read_bytes(), other.os)
+    started: list[Path] = []
+    assert BrainKeeper(stray, other.os, launch=cast(Any, started.append)).ensure() is False and started == []
+    for command, choice in (("start", None), ("stop", None), ("autostart", "off"), ("autostart", None)):
+        with pytest.raises(BrainError) as err:
+            control_entry._run(command, choice, stray, other.os)
+        assert err.value.code is ErrorCode.IDENTITY_MISMATCH, command
+    assert read_autostart(other.cfg, other.os) == YES
+    assert sorted(path.name for path in other.cfg.iterdir()) == sorted([*before, "stray.json"])
+
+
+def test_every_question_ends_with_the_wait(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, limits = Connected(trusted_tmp), list[int | None]()
+
+    def unheard(_profile: Path, _os: Any, *, deadline_ns: int | None = None) -> dict[str, Any]:
+        limits.append(deadline_ns)
+        return {"ok": False}
+
+    monkeypatch.setattr(_autostart, "read_status", unheard)
+    began = home.os.monotonic.monotonic_ns()
+    assert _autostart.wait_until_answering(home.operator, home.os, began + 300_000_000) is False
+    assert home.os.monotonic.monotonic_ns() - began < 2_000_000_000
+    assert len(limits) >= 2 and set(limits) == {began + 300_000_000}
 
 
 def test_the_background_brain_gets_no_secret_of_the_tool_that_starts_it() -> None:

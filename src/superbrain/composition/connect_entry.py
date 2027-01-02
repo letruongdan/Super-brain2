@@ -280,7 +280,8 @@ def _settle_autostart(config_dir: Path, answer: bool | None, os_: OsAdapters) ->
         if answer is None:
             return False
     if known is None or known.enabled is not answer:
-        write_autostart(config_dir, AutostartSettings(enabled=answer), os_)
+        held = known is not None and known.stopped  # only ``brain start`` ends a stop
+        write_autostart(config_dir, AutostartSettings(enabled=answer, stopped=held), os_)
     return answer
 
 

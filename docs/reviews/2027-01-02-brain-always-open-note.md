@@ -17,7 +17,7 @@ Vì vậy không cần tác vụ của Windows, tiến trình canh gác hay các
 |---|---|
 | Không có file (chưa ai được hỏi), file hỏng | Không |
 | `enabled: false` | Không |
-| `enabled: true, stopped: true` (sau `brain stop`) | Không, tới khi `brain start` |
+| `stopped: true` (sau `brain stop`) | Không, tới khi `brain start`. `brain serve` cũng bị từ chối |
 | `enabled: true, stopped: false` | Có |
 
 **Vì sao cần `stopped`:** brain không còn cửa sổ để bấm Ctrl+C, và cập nhật bản cài, `migrate`, `restore`, nối công cụ mới đều cần brain đóng. Không có trạng thái này thì công cụ đang mở sẽ mở lại brain ngay giữa chừng. Cơ chế có sẵn (khóa ghi của kho) chỉ ngăn hai brain cùng lúc, không giữ được brain đóng.
@@ -52,13 +52,24 @@ Bất biến: *brain chỉ tự mở khi chủ đã đồng ý rõ ràng và kh�
 | 10. Bằng chứng | holds: test chạy tiến trình thật, giết brain thật. Phần không có cửa sổ phải nhìn trên Windows thật |
 | 11. Tài liệu | fixed here: runbook cài đặt, `--help`, danh sách việc hoãn |
 
-`brain autostart / design: round 0 (area total: 0)`
+`brain autostart / design: round 0 (area total: 0)`; sau Codex review lần 1: xem dưới
 
 ## Thử trên Windows (2027-01-02, kho tạm, `aa83e8c4`)
 
 - Không có cửa sổ nào ở brain hay `conhost` của nó, dù do `brain start` hay Claude Code mở. Đóng cửa sổ đã gõ `brain start` thì brain vẫn chạy. `start` mất khoảng 1,4 giây, `stop` khoảng 0,6 giây.
 - **Lỗi đã sửa:** brain bị giết thì lời gọi đầu của Claude Code nhận `deadline_exceeded` và không được gọi lại. Windows mất 2,04 giây mới báo cổng đã đóng, còn bước kết nối chỉ chờ 2,0 giây. Bất biến: *bước mở kết nối TCP không xong trong hạn riêng của nó nghĩa là không có brain, và yêu cầu chưa được gửi.* Nay trả `daemon_unavailable`. Chỗ đã soát: hết hạn riêng của người gọi vẫn là `deadline_exceeded`; bắt tay TLS và đọc danh tính quá hạn vẫn là `deadline_exceeded`, vì lúc đó có chương trình đang nghe. Mọi client (MCP, hook, lệnh của chủ, doctor) dùng chung đường này.
 - **Giới hạn để lại:** brain do Codex mở sẽ tắt khi Codex thoát (2/2 lần). Codex đặt tiến trình con vào một nhóm bị tắt cùng nó và cấm rời nhóm. Lách bằng WMI hay tác vụ Windows thì thêm một cơ chế, và giống cách phần mềm độc hại làm nên dễ bị chương trình diệt virus chặn. Brain mở sẵn bằng `brain start` hoặc Claude Code không bị. Lần gọi sau của bất kỳ công cụ nào mở lại brain.
+
+## Codex review lần 1 (bốn điểm, đều nhận)
+
+`brain autostart / lens 5: round 1`, `lens 6: round 1`, `lens 4: round 1` (area total: 1)
+
+1. **[P1] Lần mở đang dở vượt qua lệnh dừng.** Bất biến: *lệnh dừng đã báo xong thì không tiến trình nào mở kho, kể cả tiến trình đã được khởi động từ trước.* Sửa: brain đọc `stopped` khi đã giữ khóa ghi (`admit_unless_held`). `brain stop` ghi `stopped` trước rồi mới nhìn khóa, nên hoặc nó thấy brain và đóng, hoặc brain thấy `stopped` và thoát. Không thêm trạng thái hay khóa mới. Đã soát: công cụ mở, lời gọi lại, `brain start`, `brain serve` gõ tay đều đi qua `admit_unless_held`. `migrate` và `restore --offline` không đi qua vì đó là việc làm trong lúc đóng. Còn lại: khi chủ chưa từng được hỏi hoặc đã tắt tự chạy thì không ghi `stopped`, nên `brain start` và `brain stop` gõ cùng lúc ở hai cửa sổ vẫn có thể kết thúc với brain mở.
+2. **[P1] Profile nằm cạnh cấu hình của brain khác.** Bất biến: *một lệnh chỉ đọc, ghi và đóng đúng một brain.* Sửa: `config_beside` so mã kho và địa chỉ của hai file trước mọi việc. Đã soát: tự mở, `start`, `stop`, xem và đặt `autostart`. `init --connect` dùng thẳng thư mục trong `init.json`, không qua profile.
+3. **[P2] `autostart on` xóa `stopped`.** Bất biến: *chỉ `brain start` kết thúc một lần dừng.* Sửa ở `autostart on|off`. Đã soát: `init --connect --autostart` đã đúng khi câu trả lời không đổi; khi đổi thì nay cũng giữ `stopped`. File hỏng thì `autostart on|off` ghi lại được.
+4. **[P2] Chờ quá hạn.** Bất biến: *mỗi lượt hỏi nằm trong hạn chung của lần chờ.* Sửa: truyền hạn chung vào `read_status` và yêu cầu dừng, giới hạn cả thời gian nghỉ. Đã soát: cả hai vòng chờ (`wait_until_answering`, `stop_brain`).
+
+Bảng lens của phần sửa: 1 holds (không có bước ghi mới); 2 holds (`brain start` sau khôi phục mở lại như thường); 3 not applicable (không đổi định dạng file); 4, 5, 6 fixed here; 7 holds (file `autostart.json` hỏng thì brain không mở, chọn lại `on` hoặc `off` là xong); 8 not applicable (không gửi gì mới); 9 holds (không thêm gì về hệ điều hành); 10 holds (test chạy `serve` thật khi đang giữ đóng); 11 fixed here (runbook).
 
 ## Việc kèm theo
 

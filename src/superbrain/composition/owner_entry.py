@@ -249,6 +249,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BrainError as err:
         _write_stderr(err.code.value)
         config = parsed[1] if isinstance(parsed[1], Path) else parsed[1].config
+        if parsed[0] == "serve" and err.code is ErrorCode.STORE_BUSY:
+            _write_stderr("`brain stop` holds the brain closed. To open it, run `brain start`.")
         explain_unsafe_places(err, _places(config), os_adapters())
         print_failure_detail()
         return 1
