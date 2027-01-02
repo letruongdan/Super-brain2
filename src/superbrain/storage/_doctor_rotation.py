@@ -24,11 +24,11 @@ def from_a_new_place(items: Sequence[_T]) -> list[_T]:
     return [*items[start:], *items[:start]]
 
 
-def _real_stat(entry: Path | os.DirEntry[str], unread: list[str]) -> os.stat_result | None:
+def real_stat(entry: Path | os.DirEntry[str], unread: list[str]) -> os.stat_result | None:
     """None for a link, for what is gone, and for what cannot be looked at, which alone is added to ``unread``."""
     try:
         found = os.lstat(entry)
-        if not stat_reparse_or_link(found) and isinstance(entry, os.DirEntry):
+        if not stat_reparse_or_link(found) and not isinstance(entry, Path):
             found = entry.stat(follow_symlinks=False)
     except FileNotFoundError:
         return None
@@ -38,7 +38,7 @@ def _real_stat(entry: Path | os.DirEntry[str], unread: list[str]) -> os.stat_res
     return None if stat_reparse_or_link(found) else found
 
 
-def _entries(folder: Path, unread: list[str]) -> list[os.DirEntry[str]]:
+def entries_of(folder: Path, unread: list[str]) -> list[os.DirEntry[str]]:
     try:
         return sorted(os.scandir(folder), key=lambda e: e.name)
     except FileNotFoundError:
@@ -51,20 +51,20 @@ def _entries(folder: Path, unread: list[str]) -> list[os.DirEntry[str]]:
 def collect_cas_digests(cas_dir: Path, unread: list[str]) -> list[tuple[str, Path, int]]:
     """Every stored file, and in ``unread`` what could not be looked at: that is no damage, and not clean either."""
     items: list[tuple[str, Path, int]] = []
-    if _real_stat(cas_dir, unread) is None:
+    if real_stat(cas_dir, unread) is None:
         return items
-    for shard in _entries(cas_dir, unread):
+    for shard in entries_of(cas_dir, unread):
         if _SHARD_RE.fullmatch(shard.name) is None:
             continue
-        est = _real_stat(shard, unread)
+        est = real_stat(shard, unread)
         if est is None or not stat.S_ISDIR(est.st_mode):
             continue
-        for blob in _entries(Path(shard.path), unread):
-            bst = _real_stat(blob, unread) if _HEX64_RE.fullmatch(blob.name) else None
+        for blob in entries_of(Path(shard.path), unread):
+            bst = real_stat(blob, unread) if _HEX64_RE.fullmatch(blob.name) else None
             if bst is not None and stat.S_ISREG(bst.st_mode):
                 items.append((f"sha256:{blob.name}", Path(blob.path), int(bst.st_size)))
     items.sort(key=lambda t: t[0])
     return items
 
 
-__all__ = ["collect_cas_digests", "from_a_new_place"]
+__all__ = ["collect_cas_digests", "entries_of", "from_a_new_place", "real_stat"]

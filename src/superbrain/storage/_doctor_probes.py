@@ -30,7 +30,7 @@ from superbrain.ports.doctor import (
     PrivacyScannerPort,
 )
 from superbrain.ports.os import OsAdapters
-from superbrain.storage._doctor_rotation import from_a_new_place
+from superbrain.storage._doctor_rotation import entries_of, from_a_new_place, real_stat
 from superbrain.storage._doctor_storage_probes import (
     is_link_entry,
     probe_storage_and_retention,
@@ -380,30 +380,15 @@ def _logs_to_scan(
     A link is left out on purpose and a file that is gone is nothing; what cannot be looked at is counted.
     """
     logs: list[tuple[str, Path, int]] = []
-    unread = 0
+    unread: list[str] = []
     for folder in folders:
-        try:
-            if folder is None or stat_reparse_or_link(os.lstat(folder)):
-                continue
-            names = sorted(os.listdir(folder))
-        except FileNotFoundError:
+        if folder is None or real_stat(folder, unread) is None:
             continue
-        except OSError:
-            unread += 1
-            continue
-        for name in names:
-            if _LOG_NAME.fullmatch(name) is None:
-                continue
-            try:
-                found = os.lstat(path := folder / name)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                unread += 1
-                continue
-            if not stat_reparse_or_link(found) and stat.S_ISREG(found.st_mode):
-                logs.append((name, path, int(found.st_size)))
-    return logs[: limits.max_log_files], len(logs) > limits.max_log_files, unread
+        for entry in entries_of(folder, unread):
+            found = real_stat(entry, unread) if _LOG_NAME.fullmatch(entry.name) else None
+            if found is not None and stat.S_ISREG(found.st_mode):
+                logs.append((entry.name, Path(entry.path), int(found.st_size)))
+    return logs[: limits.max_log_files], len(logs) > limits.max_log_files, len(unread)
 
 
 def run_capture_probe_bounded(

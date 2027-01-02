@@ -28,9 +28,9 @@ from superbrain.ports.doctor import PrivacyCanaryProbeResult, PrivacyScannerPort
 _CONTROL_CLEANUP_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _NO_ENTROPY_POLICY = FilterPolicy(entropy_min_length=4096)
 _STORED_POLICY = FilterPolicy(allow_code_tokens=True)
-# Plain text longer than the filter takes at once is read in pieces. They overlap, and begin and end between two words
-# where they can, so that a name and its value, or the parts of a token, are together in one of them.
-_PIECE = MAX_TEXT_BYTES // 4  # characters, of at most 4 bytes
+# What the filter takes at once is read at once, as it was on its way in. Longer text, which no filtered text is, is
+# read in pieces. They overlap, and begin and end between two words where they can, so that a name and its value, or
+# the parts of a token, are together in one of them unless they are longer than the overlap or stand further apart.
 _OVERLAP = 4096
 _MCP_SERVER_ID_RE = re.compile(r"(?<![\w-])mcp__[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}__")
 _FS_PATH_TOKEN_RE = re.compile(
@@ -97,10 +97,15 @@ def _stored_json(decoded: str) -> JsonValue | None:
     return cast(JsonValue, loaded) if isinstance(loaded, (dict, list)) else None
 
 
+def _fitting(text: str) -> int:
+    """How many characters of ``text`` the filter takes at once; its limit counts bytes."""
+    return len(text.encode()[:MAX_TEXT_BYTES].decode(errors="ignore"))
+
+
 def _pieces(text: str) -> Iterator[str]:
     at = 0
-    while at + _PIECE < len(text):
-        end = _between_words(text, at + _PIECE - _OVERLAP // 2, at + _PIECE)
+    while (fits := at + _fitting(text[at : at + MAX_TEXT_BYTES])) < len(text):
+        end = _between_words(text, fits - _OVERLAP // 2, fits)
         yield text[at:end]
         at = _between_words(text, end - _OVERLAP, end - _OVERLAP // 2)
     yield text[at:]

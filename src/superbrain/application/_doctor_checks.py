@@ -289,6 +289,12 @@ def check_permissions_privacy_retention(
                 "`brain doctor --fix` or owner-only ACLs."
             ),
         )
+    elif snap.unread_paths:
+        b.add(
+            "permissions", "permissions.tree", "WARN", reason="files_not_readable",
+            detail="; ".join(snap.unread_paths[:MAX_LIST_FINDINGS_PER_GROUP]),
+            remediation="Run `brain doctor` again; if it stays, look at the permissions of the data folder.",
+        )
     else:
         b.add("permissions", "permissions.tree", "PASS", reason="ok", detail="owner-only tree and ancestors verified")
 

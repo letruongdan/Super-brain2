@@ -115,25 +115,32 @@ def test_a_skill_that_cannot_be_read_is_not_called_fine_and_is_no_fault_of_the_d
         assert report["storage.cas_sample"] == ("WARN", "files_not_readable")
 
 
-def test_a_stored_file_that_cannot_be_looked_at_is_neither_a_link_nor_clean(
-    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("what", ["file", "folder", "cas"])
+def test_what_cannot_be_looked_at_is_neither_a_fault_nor_clean(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, what: str
 ) -> None:
     with _desk(trusted_tmp) as desk:
         desk.draft(desk.task("one"), promote=False)
-        [closed, *_] = sorted(one for one in desk.rt.store.root.cas_dir.glob("*/*"))
+        cas = desk.rt.store.root.cas_dir
+        [found, *_] = sorted(cas.glob("*/*"))
+        closed = {"file": found, "folder": found.parent, "cas": cas}[what]
         real = os.lstat
 
         def refuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-            if Path(path).name == closed.name:
+            if Path(path) == closed:
                 raise PermissionError(13, "denied")
             return real(path, *args, **kwargs)
 
         monkeypatch.setattr(os, "lstat", refuse)
         snapshot = StorageDoctorReader(desk.os).read_snapshot(desk.data, privacy_scanner=KernelPrivacyScanner())
         report = {one.name: one for one in inspect_doctor_snapshot(snapshot).checks}
-        assert not [one for one in (*snapshot.integrity_errors, *snapshot.permission_problems) if "symlink" in one]
-        for name in ("storage.cas_sample", "privacy.rescan"):
+        assert snapshot.integrity_errors == () and snapshot.permission_problems == ()
+        assert (report["storage.sqlite_integrity"].status, report["permissions.tree"].status) == ("PASS", "WARN")
+        for name in ("storage.cas_sample", "privacy.rescan", "permissions.tree"):
             assert (report[name].status, report[name].reason) == ("WARN", "files_not_readable"), name
+            assert "link" not in report[name].detail
+        if what == "cas":
+            assert (report["skill.status"].status, report["skill.status"].reason) == ("WARN", "skills_not_readable")
 
 
 def test_a_list_that_cannot_be_read_is_not_called_fine(trusted_tmp: Path) -> None:

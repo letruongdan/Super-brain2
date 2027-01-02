@@ -459,6 +459,8 @@ class DoctorSnapshot:
     permission_problems: tuple[str, ...] = ()
     ancestor_permission_problems: tuple[str, ...] = ()
     backup_permission_problems: tuple[str, ...] = ()
+    unread_paths: tuple[str, ...] = ()
+    """What the check of the whole folder could not look at: nothing is known about it, good or bad."""
     daemon_stats: DoctorDaemonStats | None = None
     identity_stats: DoctorIdentityStats | None = None
     storage_stats: DoctorStorageStats | None = None

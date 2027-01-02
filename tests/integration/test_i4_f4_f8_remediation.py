@@ -880,7 +880,8 @@ def test_f8_5_doctor_report_and_doctor_run_hide_exception_text_and_paths(trusted
 
     report = run_doctor(env.rep.daemon_config_path, os_=leaky).to_dict()
     text = json.dumps(report)
-    errors = cast(list[str], report.get("integrity_errors") or [])
+    # what could not be checked is named by the permission check itself, not as a fault of the database
+    errors = [str(c["detail"]) for c in cast(list[dict[str, Any]], report["checks"]) if c["name"] == "permissions.tree"]
 
     with env.serve(leaky) as d:
         assert d.loop.wait_doctor_settled(timeout=BOUND_WAIT_S)

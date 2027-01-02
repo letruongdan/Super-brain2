@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from superbrain.application._privacy_canary import _OVERLAP, _PIECE, KernelPrivacyScanner, _pieces
+from superbrain.application._privacy_canary import _OVERLAP, KernelPrivacyScanner, _pieces
 from superbrain.application._privacy_rules import MAX_TEXT_BYTES
 from superbrain.application.privacy import PrivacyFilter
 from superbrain.core.canonical import canonical_json, digest_bytes
@@ -173,12 +173,33 @@ _TORN = [
 def test_a_secret_is_found_wherever_a_long_text_is_cut(words: str, plain: str) -> None:
     """Plain text is read in pieces, so every cut must leave the secret whole in one of them."""
     scanner = KernelPrivacyScanner()
-    long = plain * (60_000 // len(plain))
+    long = plain * (150_000 // len(plain))
     assert scanner.scan_stored_bytes(long.encode()) == ()
-    for at in (_PIECE, _PIECE - _OVERLAP // 2, _PIECE - _OVERLAP, 2 * _PIECE - _OVERLAP):
-        for split in range(0, len(words) + 1, 3):
-            head = long[: at - split - 1]
-            assert scanner.scan_stored_bytes(f"{head} {words} {plain}".encode()), (at, split)
+    first = len(next(_pieces(long)))
+    assert first < len(long) // 2
+    for at in (first, first - _OVERLAP // 2, first - _OVERLAP, 2 * first - _OVERLAP // 2, 2 * first - _OVERLAP):
+        for split in range(0, len(words) + 1, 5):
+            torn = f"{long[: at - split - 1]} {words} {long[at:]}"
+            assert scanner.scan_stored_bytes(torn.encode()), (at, split)
+
+
+_LONG_RUNS = [
+    "https://user:" + "a" * 6000 + "@example.com", "eyJaaaa." + "a" * 6000 + ".abcd",
+    "key " + "plain words " * 1400 + "ThunderBlue_SpringMountain29!",
+]
+
+
+@pytest.mark.parametrize("words", _LONG_RUNS, ids=["url", "token", "far"])
+def test_what_the_filter_hides_in_a_whole_text_is_found_in_it(words: str) -> None:
+    text = "plain words " * 1000 + words
+    assert PrivacyFilter().apply(text, FilterPolicy(allow_code_tokens=True)).value != text
+    assert KernelPrivacyScanner().scan_stored_bytes(text.encode())
+
+
+def test_what_the_filter_keeps_in_a_whole_text_is_not_suspected_in_a_part_of_it() -> None:
+    text = "a" * 14_336 + "q7Zk2Vx9Lm4Rt8Wb1Ny6Pd3Hs5Jf0Gc" + " " * 2100
+    assert PrivacyFilter().apply(text, FilterPolicy(allow_code_tokens=True)).value == text
+    assert KernelPrivacyScanner().scan_stored_bytes(text.encode()) == ()
 
 
 def test_the_pieces_hold_all_of_the_text_and_fit_the_filter() -> None:

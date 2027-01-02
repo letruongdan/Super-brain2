@@ -121,3 +121,23 @@ Windows: 256 đạt, 2 hỏng vì test tạo symlink mà tài khoản thường 
 **Kiểm.** Linux: 8.215 đạt, một test hỏng sẵn vì container chạy bằng root. Phá mã 10 lần, bị bắt cả 10. Lọc rồi quét 1.242 mẫu từ file của repo: 2 mẫu bị nghi, cùng một file. Test mới đi qua cả doctor trực tiếp và doctor trong brain đang chạy.
 
 Lens: 4, 7, 8, 11 fixed here (8: trần đọc mới và số chữ chồng nhau); 1, 2, 3, 5, 6, 9, 10 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu, và runbook đã đổi theo.
+'
+## Vòng 3: kiểm lại trên máy và Codex review (`9e62ef49`)
+
+Bản sao kho thật: quét đủ 7.131 file, không còn file nào bị nghi; cấy bí mật giả vào 440 file trong bộ nhớ thì bắt đủ 440. Doctor chạy 4 lần, lần nào các mục này cũng PASS, khoảng 3 giây. Windows: 444 đạt, 2 hỏng vì test giả lập `entry.stat` mà mã mới không gọi. Codex: NOT OK, hai mục P2 chỉ đóng một phần, một mục P2 về cách chia đoạn và một mục P3. Cả bốn đã được tái hiện; kho thật chưa gặp mục nào.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 1 | `doctor privacy rescan` / 4: vòng 3 (tổng 3) | Thứ bộ lọc che hoặc giữ lúc thu thì doctor cũng thấy đúng như vậy | Văn bản tới 64 KiB, tính theo byte như bộ lọc, được xét nguyên vẹn. Chỉ văn bản dài hơn mới phải chia, mà bộ lọc không nhận văn bản như thế. Sửa cả ca sót lẫn ca báo nhầm do cắt giữa từ |
+| 2 | `doctor skill status` / 7: vòng 3 (tổng 3) | Không xem được khác với hỏng, ở mọi mục dùng lần xem đó | Phép kiểm quyền cả thư mục ghi riêng những gì nó không xem được: `permissions.tree` WARN `files_not_readable`, không còn FAIL ở mục database. Liên kết và quyền sai vẫn là FAIL |
+| 3 | `doctor skill status` / 7, cùng vòng | Không vào được thư mục gốc thì mọi mục dựa vào nó phải nói ra | Khi cả thư mục `cas` không xem được hoặc là liên kết, `storage.cas_sample`, `privacy.rescan` và `skill.status` đều WARN |
+
+**Cách đã loại.** Mục 1: tăng phần chồng nhau (chuỗi dài hơn nữa lại sót).
+
+**Giới hạn đã biết.** Văn bản dài hơn 64 KiB không đi qua bộ lọc: bí mật dài hơn 4.096 ký tự, hoặc đứng xa tên của nó hơn mức đó, có thể nằm ở hai đoạn.
+
+**Các chỗ cùng loại đã soát.** Mục 1: nhật ký, chữ nhiều byte, chữ không có khoảng trắng. Mục 2: file, thư mục con, cả `cas`; khi cả phép kiểm quyền bị từ chối, nhãn lỗi của nó nay nằm ở `permissions.tree`, và test F8.5 tìm ở đó. Thư mục của hai database không xem được vẫn là FAIL: khi đó không biết gì về kho. Mục 3: bài học đếm là `not checked`; `cas` bị mất thì skill và bài học báo hỏng. Nhật ký và kho nay dùng chung một hàm xem file, nên hai test Windows cũ chạy lại đúng mà không phải sửa.
+
+**Kiểm.** Linux: cả bộ test đạt, trừ một test hỏng sẵn trong container. Phá mã 6 lần, bị bắt cả 6. Hai test Windows được giả lập trên Linux và đạt; Windows thật kiểm ở vòng 4.
+
+Lens: 4, 7, 10 fixed here; 1, 2, 3, 5, 6, 8, 9 holds: không thêm kho, trạng thái, quyền hay cách gửi dữ liệu; 11 fixed here (runbook đổi theo).

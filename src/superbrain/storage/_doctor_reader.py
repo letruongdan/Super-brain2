@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from superbrain.core._kernel_approval import Layer2State, SignerRecord
@@ -366,17 +367,26 @@ def read_doctor_snapshot(
         and _is_safe_path(root.policy_dir, os_, errors, "policy_dir")
         and _is_safe_path(root.policy_db, os_, errors, "policy_db")
     )
-    cas_ok = data_ok and _is_safe_path(root.cas_dir, os_, errors, "cas_dir")
+    cas_errors: list[str] = []
+    cas_ok = data_ok and _is_safe_path(root.cas_dir, os_, cas_errors, "cas_dir")
+    try:
+        os.lstat(root.cas_dir)
+        errors.extend(cas_errors)
+    except OSError as exc:  # no fault of the store, and no link either
+        cas_errors = [f"cas_dir: {describe_exception(exc)}"] if cas_errors else []
+    walk_errors: list[str] = []
 
     if data_ok and os.path.lexists(data_root):
         check_permissions_strict(
             root,
             os_,
-            errors,
+            walk_errors,
             perm_problems,
             ancestor_problems,
             backup_problems,
         )
+    found_bad = {*perm_problems, *backup_problems}
+    errors.extend(one for one in walk_errors if one in found_bad)
 
     daemon_stats: DoctorDaemonStats | None
     if data_ok and os.path.lexists(data_root):
@@ -478,6 +488,9 @@ def read_doctor_snapshot(
             store_conn if store_ok and store_readable else None, policy_conn if policy_ok and policy_readable else None,
             root.cas_dir, os_, room=scan_limits.max_cas_sample_bytes if cas_ok else 0, errors=errors,
         )
+        if cas_errors:  # nothing in it was looked at
+            storage_stats = replace(storage_stats, cas_unread=tuple(cas_errors), cas_unlisted=len(cas_errors))
+            skill_stats = skill_stats and replace(skill_stats, read_errors=tuple(cas_errors))
         privacy_canaries: tuple[PrivacyCanaryProbeResult, ...] = (
             privacy_scanner.check_canary_channels() if privacy_scanner is not None else ()
         )
@@ -507,7 +520,8 @@ def read_doctor_snapshot(
             pending_proposals=pending_props, bootstrap_drifts=drifts, integrity_errors=tuple(errors),
             active_turn_intents=turn_intents, incomplete_journals=incomplete_journals,
             permission_problems=tuple(perm_problems), ancestor_permission_problems=tuple(ancestor_problems),
-            backup_permission_problems=tuple(backup_problems), daemon_stats=daemon_stats,
+            backup_permission_problems=tuple(backup_problems),
+            unread_paths=tuple(one for one in walk_errors if one not in found_bad), daemon_stats=daemon_stats,
             identity_stats=identity_stats, storage_stats=storage_stats, skill_stats=skill_stats,
             retention_stats=retention_stats,
             privacy_canaries=privacy_canaries, privacy_rescan=privacy_rescan,
