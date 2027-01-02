@@ -12,6 +12,8 @@
 
 **Global Constraints** — Áp dụng đầy đủ [quy trình chung](2027-01-02-post-sp7.md). Đề xuất bản đầu là trang HTML tĩnh mở cục bộ từ bản tổng hợp do chủ xuất chủ động. Không máy chủ mới, không tự làm mới, không thêm tài khoản hoặc phụ thuộc. Chỉ dữ liệu tổng hợp cho phép đi vào file. Nếu cần xem trực tiếp, trình thiết kế endpoint chỉ đọc tách quyền như kế hoạch gốc. Không cho JavaScript gọi /v2/operator/report, mở DB, giữ profile hay khóa. Không dùng review_web hoặc quyền ký để cấp quyền Dashboard.
 
+> **Cập nhật 2027-01-02 22:00 (+07):** chủ dự án chọn trang xem trực tiếp. Phần snapshot tĩnh bên dưới được thay bằng [thiết kế trang xem trực tiếp](../specs/2027-01-02-dashboard-design.md). Thiết kế đó đang chờ duyệt.
+
 ## WEB-0 · Chốt phạm vi và nguồn trước UI
 
 - [ ] Viết docs/superpowers/specs/post-sp7-dashboard-data.md. Chốt với chủ dự án lựa chọn snapshot so với endpoint quan sát trực tiếp. Chưa có quyết định chỉ làm prototype dữ liệu giả.
