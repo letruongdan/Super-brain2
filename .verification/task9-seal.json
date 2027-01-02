@@ -145,7 +145,7 @@
     "tests/integration/test_capture_mcp_coexistence_r2.py": "sha256:f14a6f2d65ad84186941876f2a2a6079e8aef79f028c02f5637907cf8e662c30",
     "tests/integration/test_claude_cost_report.py": "sha256:5662aaec1ccafccb38761c6cf57b5cbdbdf8a6f3802bd81b80102c572ee4dea5",
     "tests/integration/test_claude_usage_capture.py": "sha256:2aa2c7085943806ec163adf3a4d94b9e35b2391a37e85506156d8586266afb37",
-    "tests/integration/test_cli_init_and_authority.py": "sha256:53f7b3895133057e6e0c65626d6803f75e1fd736f772810fb4febaa4738b5cae",
+    "tests/integration/test_cli_init_and_authority.py": "sha256:3e7ff59f0bd4f39de7de695e0259e88f16ee91cdc346996f4a019125efe979c6",
     "tests/integration/test_cli_usage_matches_parser.py": "sha256:67e44e3fd71f1f7e5b4e504c8e1aeb412b01b8d13f4349c5229e0a980ba53ad3",
     "tests/integration/test_codex_kept_approvals.py": "sha256:09ca72f70409af359c5a385dda676adc4d48d2e4fcdd727436a67785937c4898",
     "tests/integration/test_connect_harness.py": "sha256:0cc28ac9c0a1a8abed76ec3006944e8aea85b00b3987b5ac5d6773ef8690b669",
