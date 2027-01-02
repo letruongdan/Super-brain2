@@ -11,10 +11,7 @@ from typing import cast
 from superbrain.adapters.os import os_adapters
 from superbrain.adapters.os.brain_process import launch_serve_hidden
 from superbrain.adapters.os.daemon_config import read_daemon_config
-from superbrain.cli_api.operator import DAEMON_STOP_PATH
 from superbrain.composition._autostart import (
-    CONFIG_NAME,
-    config_beside,
     hold_closed,
     is_held,
     let_open,
@@ -22,11 +19,12 @@ from superbrain.composition._autostart import (
     wait_until_answering,
     write_autostart,
 )
-from superbrain.composition._operator_client import call_operator_from_profile, write_error_code
+from superbrain.composition._operator_client import write_error_code
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import print_failure_detail
 from superbrain.core.jsonvalue import JsonValue
+from superbrain.core.kernel import DaemonConfig
 from superbrain.ports.os import LockProbePort, OsAdapters
 from superbrain.storage.layout import LOCK_NAME
 
@@ -37,87 +35,63 @@ _STOP_WAIT_S = 30.0
 _POLL_S = 0.1
 
 
-def _lock_held(config_dir: Path, os_: OsAdapters) -> bool:
+def _lock_held(config: DaemonConfig, os_: OsAdapters) -> bool:
     """A brain holds its store's writer lock from before it opens the store until after it has closed it."""
-    root = read_daemon_config(config_dir / CONFIG_NAME, os_).data_root
-    return cast(LockProbePort, os_.locks).probe_held(root / LOCK_NAME)
+    return cast(LockProbePort, os_.locks).probe_held(config.data_root / LOCK_NAME)
 
 
-def start_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S) -> None:
-    config_beside(profile, os_, owners=True)
-    config_dir = profile.parent
+def start_brain(config_path: Path, os_: OsAdapters, *, wait_s: float = _START_WAIT_S) -> None:
+    config = read_daemon_config(config_path, os_)
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
-    let_open(config_dir)
-    if _lock_held(config_dir, os_):
-        launched = None  # one is open or opening
-    else:
-        launched = launch_serve_hidden(config_dir / CONFIG_NAME)
+    let_open(config.data_root)
+    launched = None if _lock_held(config, os_) else launch_serve_hidden(config_path)  # None: one is open or opening
 
     def ended() -> bool:  # ours ended, and not because another one got in first
-        return launched is not None and launched.poll() is not None and not _lock_held(config_dir, os_)
+        return launched is not None and launched.poll() is not None and not _lock_held(config, os_)
 
-    if not wait_until_answering(profile, os_, deadline_ns, give_up=ended):
+    if not wait_until_answering(config, os_, deadline_ns, give_up=ended):
         raise BrainError(ErrorCode.DAEMON_UNAVAILABLE, "daemon unavailable")
 
 
-def stop_brain(profile: Path, os_: OsAdapters, *, wait_s: float = _STOP_WAIT_S) -> bool:
-    """Close the brain and wait until its store is free; ``False`` if it was closed already."""
-    config_beside(profile, os_, owners=True)
-    config_dir = profile.parent
-    hold_closed(config_dir, os_)  # first: a tool would open it again at once
+def stop_brain(config_path: Path, os_: OsAdapters, *, wait_s: float = _STOP_WAIT_S) -> bool:
+    """Have the brain close itself and wait until its store is free; ``False`` if it was closed already."""
+    config = read_daemon_config(config_path, os_)
+    hold_closed(config.data_root, os_)
     deadline_ns = os_.monotonic.monotonic_ns() + int(wait_s * 1e9)
-    asked = False
-    while _lock_held(config_dir, os_):
+    was_running = False
+    while _lock_held(config, os_):
+        was_running = True
         if os_.monotonic.monotonic_ns() >= deadline_ns:
             raise BrainError(ErrorCode.DEADLINE_EXCEEDED, "deadline exceeded")
-        if not asked:
-            asked = _ask_to_stop(profile, os_, deadline_ns)
         time.sleep(_POLL_S)
-    return asked
-
-
-def _ask_to_stop(profile: Path, os_: OsAdapters, deadline_ns: int) -> bool:
-    """Whether the brain took the request; one that is still opening, or already closing, cannot answer yet."""
-    try:
-        reply = call_operator_from_profile(profile, DAEMON_STOP_PATH, {}, os_=os_, deadline_ns=deadline_ns)
-    except BrainError as err:
-        if err.code in (ErrorCode.DAEMON_UNAVAILABLE, ErrorCode.DEADLINE_EXCEEDED, ErrorCode.COMMIT_OUTCOME_UNKNOWN):
-            return False
-        raise
-    if reply.get("ok") is True:
-        return True
-    error = reply.get("error")
-    code = error.get("code") if isinstance(error, dict) else None
-    if code in (ErrorCode.DAEMON_UNAVAILABLE.value, ErrorCode.DEADLINE_EXCEEDED.value):
-        return False
-    raise BrainError(ErrorCode(str(code)), "the brain refused to stop")
+    return was_running
 
 
 def _parse(args: Sequence[str]) -> tuple[str, str | None, Path] | None:
-    if len(args) not in (3, 4) or args[-2] != "--profile" or "\x00" in args[-1]:
+    if len(args) not in (3, 4) or args[-2] != "--config" or "\x00" in args[-1]:
         return None
-    profile = Path(args[-1])
+    config_path = Path(args[-1])
     words = args[:-2]
-    if not profile.is_absolute() or ".." in profile.parts:
+    if not config_path.is_absolute() or ".." in config_path.parts:
         return None
     if len(words) == 1 and words[0] in ("start", "stop", "autostart"):
-        return words[0], None, profile
+        return words[0], None, config_path
     if len(words) == 2 and words[0] == "autostart" and words[1] in ("on", "off"):
-        return "autostart", words[1], profile
+        return "autostart", words[1], config_path
     return None
 
 
-def _run(command: str, choice: str | None, profile: Path, os_: OsAdapters) -> dict[str, JsonValue]:
-    config_beside(profile, os_, owners=True)  # a wrong path must not create a setting beside it
-    config_dir = profile.parent
+def _run(command: str, choice: str | None, config_path: Path, os_: OsAdapters) -> dict[str, JsonValue]:
+    """Local commands of whoever owns these files, like ``brain serve``: no credential, and no request to a brain."""
     if command == "start":
-        start_brain(profile, os_)
+        start_brain(config_path, os_)
         return {"running": True}
     if command == "stop":
-        return {"running": False, "was_running": stop_brain(profile, os_)}
+        return {"running": False, "was_running": stop_brain(config_path, os_)}
+    config = read_daemon_config(config_path, os_)  # a wrong path must not create a setting beside it
     if choice is not None:
-        write_autostart(config_dir, choice == "on", os_)
-    return {"autostart": read_autostart(config_dir, os_), "held_by_stop": is_held(config_dir)}
+        write_autostart(config_path.parent, choice == "on", os_)
+    return {"autostart": read_autostart(config_path.parent, os_), "held_by_stop": is_held(config.data_root)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -125,16 +99,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if parsed is None:
         write_error_code(ErrorCode.INVALID_INPUT)
         return 2
-    command, choice, profile = parsed
+    command, choice, config_path = parsed
     try:
-        data = _run(command, choice, profile, os_adapters())
+        data = _run(command, choice, config_path, os_adapters())
         sys.stdout.buffer.write(canonical_json({"ok": True, "data": data}) + b"\n")
         sys.stdout.buffer.flush()
     except BrainError as err:
         write_error_code(err.code)
         if command == "start" and err.code is ErrorCode.DAEMON_UNAVAILABLE:
-            config = profile.parent / CONFIG_NAME
-            sys.stderr.write(f"The brain did not open. To see why, run: brain serve --config \"{config}\"\n")
+            sys.stderr.write(f"The brain did not open. To see why, run: brain serve --config \"{config_path}\"\n")
         print_failure_detail()
         return 1
     except OSError:

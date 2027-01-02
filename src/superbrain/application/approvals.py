@@ -210,10 +210,6 @@ class OperatorService:
             if body:
                 raise _invalid()
             return PreparedOperatorCall(immediate={"signers": [_signer_json(r) for r in self._policy.active_signers()]})
-        if path == "/v2/operator/daemon/stop":
-            if body:
-                raise _invalid()
-            return PreparedOperatorCall(immediate={"stopping": True})
         if path == "/v2/operator/signer/enroll":
             return self._prepare_enroll(principal, token, body)
         if path == "/v2/operator/signer/revoke":

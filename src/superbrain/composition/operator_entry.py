@@ -30,7 +30,7 @@ from superbrain.application.recovery import Recovery
 from superbrain.application.review_apply import ReviewApplyService
 from superbrain.application.skill_catalog import SkillCatalog
 from superbrain.application.usage_report import UsageReport
-from superbrain.cli_api.operator import DAEMON_STOP_PATH, OperatorExecutor, OperatorRequest
+from superbrain.cli_api.operator import OperatorExecutor, OperatorRequest
 from superbrain.composition._bootstrap_wiring import make_default_bootstrap_handler
 from superbrain.core._kernel_approval import ApprovalMessage, strict_b64url_decode
 from superbrain.core.errors import BrainError, ErrorCode
@@ -213,8 +213,7 @@ def _await_owner_future(
 
 
 def make_operator_executor(
-    owner: OwnerLoop, handle: OperatorHandle, monotonic_ns: Callable[[], int],
-    request_stop: Callable[[], None] = lambda: None,
+    owner: OwnerLoop, handle: OperatorHandle, monotonic_ns: Callable[[], int]
 ) -> OperatorExecutor:
     """Execute admitted operator requests in 3 phases so crypto verification never blocks ``OwnerLoop``."""
 
@@ -231,8 +230,6 @@ def make_operator_executor(
 
             prepared = _await_owner_future(owner.run_owner_action(_phase1), owner, monotonic_ns, deadline_ns)
             if prepared.immediate is not None:
-                if request.path == DAEMON_STOP_PATH:  # asks as Ctrl+C does: requests under way still get their answer
-                    request_stop()
                 return make_success_envelope(prepared.immediate)
             if prepared.pending_fix is not None:
                 pending_fix = prepared.pending_fix

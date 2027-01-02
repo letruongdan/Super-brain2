@@ -11,12 +11,14 @@ Công cụ nào đã nối cũng khởi động chương trình MCP của brain 
 
 Vì vậy không cần tác vụ của Windows, tiến trình canh gác hay cách làm riêng cho từng hệ điều hành. Brain chết vì bất cứ lý do gì thì lần gọi sau mở lại.
 
-**Hai file cạnh `daemon.json`, mỗi file một nghĩa, không file nào được đọc để ghi file kia:**
+**Hai file, mỗi file một nghĩa, không file nào được đọc để ghi file kia:**
 
 | File | Nghĩa |
 |---|---|
-| `autostart.json` | Câu trả lời của chủ: có hay không. Không có file (chưa ai được hỏi) hoặc file hỏng là không |
-| `brain.stopped` | `brain stop` tạo, `brain start` xóa. Còn file thì không gì mở được kho, kể cả `brain serve` gõ tay |
+| `autostart.json`, cạnh `daemon.json` | Câu trả lời của chủ: có hay không. Không có file (chưa ai được hỏi) hoặc file hỏng là không |
+| `brain.stopped`, trong thư mục kho, cạnh `writer.lock` | Kho phải đóng và ở yên. Brain đang mở thấy file thì tự đóng; không brain nào mở được kho khi còn file, dù khởi động bằng cấu hình nào. `brain stop` tạo, `brain start` xóa |
+
+`brain start`, `stop`, `autostart` nhận `--config` như `brain serve`. Chúng chỉ đọc và ghi file của chủ trên máy, không gửi yêu cầu nào cho brain nên không có profile hay khóa nào để kiểm. `brain start` chờ tới khi đúng brain của kho trả lời ở địa chỉ của nó (chứng chỉ và danh tính được kiểm, không gửi khóa).
 
 **Vì sao cần `brain.stopped`:** brain không còn cửa sổ để bấm Ctrl+C, và cập nhật bản cài, `migrate`, `restore`, nối công cụ mới đều cần brain đóng. Không có nó thì công cụ đang mở sẽ mở lại brain ngay giữa chừng. Cơ chế có sẵn (khóa ghi của kho) chỉ ngăn hai brain cùng lúc, không giữ được brain đóng.
 
@@ -99,6 +101,36 @@ Bảng lens của phần sửa: 7 fixed here; 4 holds (mọi chỗ dùng một h
 4. **[P2] Câu trả lời rõ ràng vướng file cũ bị hỏng.** Bất biến: *ghi một câu trả lời mới không cần đọc câu cũ.* Sửa: có `--autostart` thì ghi thẳng. Không có thì file hỏng được coi như chưa ai được hỏi: hỏi lại, không có ai ở cửa sổ lệnh thì là không. Đã soát: `brain autostart on|off` đã đúng.
 
 Bảng lens của phần sửa: 4, 5, 6, 7 fixed here; 1 holds (từ chối xảy ra trước lần ghi đầu); 2, 3, 8 not applicable (không đổi file, định dạng hay lời gọi ra ngoài); 9 holds (hạn nghỉ gồm cả lỗi của hệ điều hành); 10 holds (test cho từng bất biến, có cặp thuận và nghịch); 11 fixed here.
+
+## Codex review lần 5 và thiết kế lại
+
+`brain autostart: round 5 (area total: 5)`: **mốc dừng**. Năm điểm, đều tái hiện được trên kho tạm. Chủ dự án được hỏi ngày 2027-01-02 và chọn "Làm lại đơn giản hơn". Các lần trên là lịch sử; phần Thiết kế ở đầu đã được viết lại theo bản mới.
+
+**Nguyên nhân chung:** dấu dừng thuộc về một thư mục cấu hình, còn thứ cần giữ đóng là kho; và `brain stop` là một yêu cầu cần quyền, nhưng lại ghi file trước khi biết có quyền hay không. Hai việc đó cần thêm các phép kiểm, và mỗi lần review lại tìm ra một phép kiểm còn thiếu.
+
+**Đã bỏ:** đường `/v2/operator/daemon/stop` và phần xử lý của nó ở ba tầng; việc gửi yêu cầu dừng và đoán xem brain đã nhận chưa; việc kiểm profile của chủ trong ba lệnh. Không thêm file hay cờ nào: `brain.stopped` chuyển chỗ.
+
+| Điểm | Kết quả trong bản mới |
+|---|---|
+| [P1] Bản chép của `daemon.json` mở được kho đang giữ đóng | Hết: dấu dừng đi theo kho. Test dừng bằng bản chép và mở bằng cả hai cấu hình |
+| [P2] Profile không đúng quyền vẫn đổi được trạng thái | Hết: không còn profile. Ai ghi được thư mục kho thì vốn đã tắt và xóa được kho |
+| [P2] Chờ khóa không nằm trong hạn 15 giây | Hạn được tính trước khi chờ khóa và dùng chung |
+| [P2] Test đồng ý dùng profile không tồn tại nên luôn đạt | Một bảng test trên một brain đã nối thật, trong đó có dòng đồng ý hợp lệ phải mở |
+| [P3] Phiên bản `1.0` được nhận | Chỉ nhận số nguyên |
+
+| Lens | Kết quả |
+|---|---|
+| 1. Chết giữa hai bước | holds: mỗi lệnh một thao tác trên một file. `stop` chết sau khi tạo file thì brain vẫn tự đóng |
+| 2. Khôi phục | holds: `restore` và `migrate` chỉ thay thư mục `store` và `policy`; dấu dừng nằm ngoài nên còn nguyên |
+| 3. Bản cũ | holds: bản cài cũ không đọc dấu này, runbook ghi cách dừng nó. `autostart.json` chưa từng được phát hành |
+| 4. Mọi đường | holds: mọi lần phục vụ đi qua `admit_unless_held`. Việc lúc đóng (`migrate`, `restore`, `init --connect`) không bị chặn |
+| 5. Đồng thời, tắt máy | holds: brain hoặc thấy dấu lúc vừa có khóa, hoặc đã có khóa và thấy dấu trong 0,25 giây sau khi mở xong. Đóng đi cùng đường với Ctrl+C |
+| 6. Quyền | holds: không có yêu cầu nào để cấp quyền; xem dòng hai ở bảng trên |
+| 7. Không rõ thì từ chối | holds: không xem được dấu thì không mở. Brain **đang mở** mà không xem được thì không tự tắt và xem lại sau; `stop` khi đó báo quá hạn |
+| 8. Dữ liệu rời máy | holds: `start` chỉ kiểm danh tính, không gửi khóa |
+| 9. Thế giới bên ngoài | holds: chép cả thư mục kho lúc đang dừng thì bản chép cũng đang dừng; `brain start` bỏ dấu |
+| 10. Bằng chứng | fixed here: điểm P2 thứ ba |
+| 11. Tài liệu | fixed here: runbook, `--help`, ghi chú này |
 
 ## Việc kèm theo
 

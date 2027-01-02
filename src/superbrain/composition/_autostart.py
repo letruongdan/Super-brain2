@@ -1,15 +1,19 @@
 """Starting the brain for the owner: what they agreed to, and the part of a coding tool's session that acts on it.
 
-Two files lie beside ``daemon.json``, each with one meaning and never read to write the other:
+Two files, each with one meaning and never read to write the other:
 
-- ``autostart.json``: what the owner answered. Without it nobody was asked, and nothing starts by itself.
-- ``brain.stopped``: ``brain stop`` holds the brain closed, for an update say. Its existence is all it says.
+- ``autostart.json`` beside ``daemon.json``: what the owner answered. Without it nothing starts by itself.
+- ``brain.stopped`` in the data root, beside ``writer.lock``: the store is to be closed and stay closed, for an
+  update say. Its existence is all it says. An open brain that sees it closes itself, and none opens over it, by
+  whichever configuration it was started.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -20,12 +24,13 @@ from typing import TYPE_CHECKING
 
 from superbrain.adapters.os.brain_process import launch_serve_hidden
 from superbrain.adapters.os.daemon_config import (
+    read_client_ca,
+    read_client_endpoint,
     read_client_profile,
     read_daemon_config,
     read_owner_json_object,
     replace_owner_file,
 )
-from superbrain.composition.client_entry import read_status
 from superbrain.core.canonical import canonical_json
 from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.incidents import log_failure
@@ -50,17 +55,20 @@ __all__ = [
     "let_open",
     "read_autostart",
     "wait_until_answering",
+    "watch_for_stop",
     "write_autostart",
 ]
 
 AUTOSTART_NAME = "autostart.json"
 HELD_NAME = "brain.stopped"
+CA_NAME = "ca.pem"
 CONFIG_NAME = "daemon.json"
 HELD_MESSAGE = "`brain stop` holds the brain closed. To open it, run `brain start`."
 START_WAIT_S = 15.0
 """How long a tool call waits for a brain that is starting."""
 _RETRY_AFTER_S = 60.0
 _POLL_S = 0.2
+_LOOK_FOR_STOP_S = 0.25
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -82,7 +90,7 @@ def read_autostart(config_dir: Path, os_: OsAdapters) -> bool | None:
         return None
     raw = read_owner_json_object(path, os_)
     enabled = raw.get("enabled")
-    if set(raw) != {"version", "enabled"} or raw["version"] != 1 or isinstance(raw["version"], bool):
+    if set(raw) != {"version", "enabled"} or type(raw["version"]) is not int or raw["version"] != 1:
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
     if not isinstance(enabled, bool):
         raise BrainError(ErrorCode.INVALID_INPUT, "invalid input")
@@ -93,17 +101,37 @@ def write_autostart(config_dir: Path, enabled: bool, os_: OsAdapters) -> None:
     replace_owner_file(config_dir / AUTOSTART_NAME, canonical_json({"version": 1, "enabled": enabled}), os_)
 
 
-def hold_closed(config_dir: Path, os_: OsAdapters) -> None:
-    """Keep the brain of ``config_dir`` closed until ``let_open``, whatever was chosen about starting it."""
-    replace_owner_file(config_dir / HELD_NAME, b"`brain stop` made this file. `brain start` removes it.\n", os_)
+def hold_closed(data_root: Path, os_: OsAdapters) -> None:
+    """Have the brain of ``data_root`` close, and keep it closed until ``let_open``."""
+    replace_owner_file(data_root / HELD_NAME, b"`brain stop` made this file. `brain start` removes it.\n", os_)
 
 
-def let_open(config_dir: Path) -> None:
-    (config_dir / HELD_NAME).unlink(missing_ok=True)
+def let_open(data_root: Path) -> None:
+    (data_root / HELD_NAME).unlink(missing_ok=True)
 
 
-def is_held(config_dir: Path) -> bool:
-    return _present(config_dir / HELD_NAME)
+def is_held(data_root: Path) -> bool:
+    return _present(data_root / HELD_NAME)
+
+
+def watch_for_stop(data_root: Path) -> Callable[[], bool]:
+    """For the brain that is open: a question it may ask often, which looks at the disk four times a second.
+
+    Where it cannot look, nobody asked it to close, and it looks again soon.
+    """
+    look_at = 0.0
+
+    def wanted() -> bool:
+        nonlocal look_at
+        if time.monotonic() < look_at:
+            return False
+        look_at = time.monotonic() + _LOOK_FOR_STOP_S
+        try:
+            return is_held(data_root)
+        except BrainError:
+            return False
+
+    return wanted
 
 
 def ask_autostart() -> bool | None:
@@ -119,15 +147,12 @@ def ask_autostart() -> bool | None:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
-def config_beside(profile_path: Path, os_: OsAdapters, *, owners: bool = False) -> DaemonConfig:
+def config_beside(profile_path: Path, os_: OsAdapters) -> DaemonConfig:
     """The daemon configuration beside a profile, refused unless both name the same brain.
 
     ``brain init`` writes them into one folder; a profile copied elsewhere must not act on the brain it lies beside.
-    With ``owners``, a coding tool's profile is refused too: the brain would refuse it, but only after files changed.
     """
     profile = read_client_profile(profile_path, os_)
-    if owners and profile.workspace is not None:
-        raise BrainError(ErrorCode.UNAUTHENTICATED, "this is the profile of a coding tool, not the operator profile")
     config = read_daemon_config(profile_path.parent / CONFIG_NAME, os_)
     endpoint = os.path.normcase(config.data_root / ENDPOINT_NAME)
     if profile.expected_store_id != config.expected_store_id or os.path.normcase(profile.endpoint_path) != endpoint:
@@ -135,17 +160,16 @@ def config_beside(profile_path: Path, os_: OsAdapters, *, owners: bool = False) 
     return config
 
 
-def admit_unless_held(config: DaemonConfig, os_: OsAdapters, config_path: Path | None) -> AdmittedWriter:
+def admit_unless_held(config: DaemonConfig, os_: OsAdapters) -> AdmittedWriter:
     """Take the store for serving, unless ``brain stop`` holds it closed.
 
     It looks right after taking the writer lock and before writing anything. ``brain stop`` holds first and then
-    looks at the lock, so either it sees this brain and closes it, or this brain sees the hold: one launched a moment
-    before cannot open later.
+    waits for the lock, so either this brain sees the hold here, or it holds the lock and sees it once it is open.
     """
     from superbrain.storage.runtime import admit_existing_pair
 
     def refuse_if_held() -> None:
-        if config_path is not None and is_held(config_path.parent):
+        if is_held(config.data_root):
             raise BrainError(ErrorCode.STORE_BUSY, HELD_MESSAGE)
 
     return admit_existing_pair(
@@ -153,15 +177,30 @@ def admit_unless_held(config: DaemonConfig, os_: OsAdapters, config_path: Path |
     )
 
 
-def is_answering(profile_path: Path, os_: OsAdapters, deadline_ns: int) -> bool:
-    return read_status(profile_path, os_, deadline_ns=deadline_ns).get("ok") is True
+def is_answering(config: DaemonConfig, os_: OsAdapters, deadline_ns: int) -> bool:
+    """Whether the brain of this store, and no other program, answers at its address. Nothing secret is sent."""
+    from superbrain.cli_api.loopback import LoopbackClient, LoopbackTarget, LoopbackTransportError
+
+    leaf = ssl.PEM_cert_to_DER_cert(read_client_ca(config.cert_path, os_))
+    ca_pem = read_client_ca(config.cert_path.parent / CA_NAME, os_)
+    try:
+        target = LoopbackTarget(
+            endpoint=read_client_endpoint(config.data_root / ENDPOINT_NAME, os_),
+            expected_store_id=config.expected_store_id,
+            ca_pem=ca_pem,
+            leaf_cert_sha256=hashlib.sha256(leaf).hexdigest(),
+        )
+        LoopbackClient(monotonic_ns=os_.monotonic.monotonic_ns).connect(target, deadline_ns).close()
+    except (LoopbackTransportError, BrainError):
+        return False
+    return True
 
 
 def wait_until_answering(
-    profile_path: Path, os_: OsAdapters, deadline_ns: int, *, give_up: Callable[[], bool] = lambda: False
+    config: DaemonConfig, os_: OsAdapters, deadline_ns: int, *, give_up: Callable[[], bool] = lambda: False
 ) -> bool:
     """Ask until ``deadline_ns`` (of ``os_.monotonic``), which bounds each question too."""
-    while not is_answering(profile_path, os_, deadline_ns):
+    while not is_answering(config, os_, deadline_ns):
         left_s = (deadline_ns - os_.monotonic.monotonic_ns()) / 1e9
         if left_s <= 0 or give_up():
             return False
@@ -194,36 +233,41 @@ class BrainKeeper:
 
     def ensure(self) -> bool:
         """Whether the brain answers now, after starting it if the owner agreed to that. Never raises."""
+        deadline_ns = self._os.monotonic.monotonic_ns() + int(self._wait_s * 1e9)
         try:
-            with self._lock:
-                return self._ensure()
+            if not self._lock.acquire(timeout=self._wait_s):
+                return False  # another call is still waiting for the same brain
+            try:
+                return self._ensure(deadline_ns)
+            finally:
+                self._lock.release()
         except Exception:  # noqa: BLE001 - the tool gets the answer it would have had without this
             log_failure("brain_autostart", level=logging.WARNING)
             return False
 
-    def _ensure(self) -> bool:
-        if not self._allowed():
+    def _ensure(self, deadline_ns: int) -> bool:
+        if read_autostart(self._profile.parent, self._os) is not True:
+            return False  # before anything else is looked at: without a yes this does nothing and reports nothing
+        config = config_beside(self._profile, self._os)
+        if not self._allowed(config):
             return False
-        config_beside(self._profile, self._os)
-        deadline_ns = self._os.monotonic.monotonic_ns() + int(self._wait_s * 1e9)
-        if is_answering(self._profile, self._os, deadline_ns):
+        if is_answering(config, self._os, deadline_ns):
             return True
         if time.monotonic() < self._not_before:
             return False
-        if not self._allowed():  # asking took seconds if the address was an old one, and the owner may have said no
+        if not self._allowed(config):  # asking can take seconds, and the owner may have said no
             return False
         self._not_before = time.monotonic() + _RETRY_AFTER_S  # whatever goes wrong below
         if self._started is None or self._started.poll() is not None:
             self._started = self._launch(self._profile.parent / CONFIG_NAME)
-        if wait_until_answering(self._profile, self._os, deadline_ns, give_up=lambda: not self._allowed()):
+        if wait_until_answering(config, self._os, deadline_ns, give_up=lambda: not self._allowed(config)):
             self._not_before = 0.0  # it may die at any time, and then opens again at once
             return True
         _LOGGER.warning("the brain did not open in time; `brain start` says why")
         return False
 
-    def _allowed(self) -> bool:
-        folder = self._profile.parent
-        return not is_held(folder) and read_autostart(folder, self._os) is True
+    def _allowed(self, config: DaemonConfig) -> bool:
+        return not is_held(config.data_root) and read_autostart(self._profile.parent, self._os) is True
 
     def wrap(self, caller: ToolCaller) -> ToolCaller:
         """Ask again after opening the brain. ``daemon_unavailable`` means that the first request did not run."""

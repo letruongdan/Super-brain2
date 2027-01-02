@@ -32,13 +32,14 @@ class Connected(Home):
     def __init__(self, base: Path) -> None:
         super().__init__(base)
         report = self.connect("claude-code")
-        self.profile, self.operator = report.harness_profile_path, report.operator_profile_path
+        self.profile, self.config = report.harness_profile_path, self.cfg / "daemon.json"
+        self.data = base / "data"
 
     def choose(self, enabled: bool) -> None:
         write_autostart(self.cfg, enabled, self.os)
 
     def open(self) -> bool:
-        return control_entry._lock_held(self.cfg, self.os)
+        return control_entry._lock_held(read_daemon_config(self.config, self.os), self.os)
 
     def health(self, *, seconds: float = 40.0) -> dict[str, Any]:
         """One session of the MCP server command: it starts, answers one call and closes."""
@@ -69,7 +70,7 @@ def brain(trusted_tmp: Path) -> Iterator[Connected]:
     try:
         yield one
     finally:
-        control_entry.stop_brain(one.operator, one.os)
+        control_entry.stop_brain(one.config, one.os)
 
 
 def _pid_of_brain(brain: Connected) -> int:
@@ -98,40 +99,36 @@ def test_a_tool_opens_the_brain_again_after_it_died_and_stop_holds_it_closed(bra
     assert brain.health()["ok"] is True
     assert _pid_of_brain(brain) != first
 
-    assert control_entry.stop_brain(brain.operator, brain.os) is True
-    assert not brain.open() and is_held(brain.cfg)
+    assert control_entry.stop_brain(brain.config, brain.os) is True
+    assert not brain.open() and is_held(brain.data)
     assert brain.health()["error"]["code"] == "daemon_unavailable"
     assert not brain.open()
-    assert control_entry.stop_brain(brain.operator, brain.os) is False  # closed already
+    assert control_entry.stop_brain(brain.config, brain.os) is False  # closed already
 
-    control_entry.start_brain(brain.operator, brain.os)
-    assert brain.open() and not is_held(brain.cfg) and read_autostart(brain.cfg, brain.os) is YES
-    control_entry.start_brain(brain.operator, brain.os)  # once more changes nothing
-
-
-@pytest.mark.parametrize(("enabled", "held"), [(None, False), (NO, False), (YES, True)])
-def test_nothing_is_started_without_a_yes(trusted_tmp: Path, enabled: bool | None, held: bool) -> None:
-    home = Home(trusted_tmp)
-    if enabled is not None:
-        write_autostart(home.cfg, enabled, home.os)
-    if held:
-        hold_closed(home.cfg, home.os)
-    started: list[Path] = []
-    keeper = BrainKeeper(home.cfg / "p.json", home.os, launch=cast(Any, started.append), wait_s=0.0)
-    assert keeper.ensure() is False and started == []
+    control_entry.start_brain(brain.config, brain.os)
+    assert brain.open() and not is_held(brain.data) and read_autostart(brain.cfg, brain.os) is YES
+    control_entry.start_brain(brain.config, brain.os)  # once more changes nothing
 
 
 @pytest.mark.parametrize(
-    "content",
-    [b"", b"{}", b'{"version":1,"enabled":1}', b'{"version":2,"enabled":true}'],
+    ("content", "held", "opens"),
+    [
+        (b'{"version":1,"enabled":true}', False, True),
+        (b'{"version":1,"enabled":true}', True, False),
+        (b'{"version":1,"enabled":false}', False, False),
+        (None, False, False), (b"", False, False), (b"{}", False, False),
+        (b'{"version":1,"enabled":1}', False, False), (b'{"version":2,"enabled":true}', False, False),
+        (b'{"version":1.0,"enabled":true}', False, False), (b'{"version":true,"enabled":true}', False, False),
+    ],
 )
-def test_a_setting_that_cannot_be_read_is_not_a_yes(trusted_tmp: Path, content: bytes) -> None:
-    home = Home(trusted_tmp)
-    write_autostart(home.cfg, YES, home.os)
-    (home.cfg / "autostart.json").write_bytes(content)
-    started: list[Path] = []
-    assert BrainKeeper(home.cfg / "p.json", home.os, launch=cast(Any, started.append)).ensure() is False
-    assert started == []
+def test_only_a_clear_yes_opens_the_brain(trusted_tmp: Path, content: bytes | None, held: bool, opens: bool) -> None:
+    home, started = Connected(trusted_tmp), list[Path]()
+    if content is not None:
+        replace_owner_file(home.cfg / "autostart.json", content, home.os)
+    if held:
+        hold_closed(home.data, home.os)
+    assert BrainKeeper(home.profile, home.os, launch=cast(Any, started.append), wait_s=0.0).ensure() is False
+    assert started == ([home.config] if opens else [])
 
 
 def _keeper(
@@ -206,9 +203,9 @@ def test_only_start_ends_a_stop(trusted_tmp: Path, before: bool | None) -> None:
     home = Connected(trusted_tmp)
     if before is not None:
         home.choose(before)
-    control_entry.stop_brain(home.operator, home.os)
+    control_entry.stop_brain(home.config, home.os)
     for choice in ("off", "on"):
-        said = control_entry._run("autostart", choice, home.operator, home.os)
+        said = control_entry._run("autostart", choice, home.config, home.os)
         assert said == {"autostart": choice == "on", "held_by_stop": True}
     assert connect_entry._settle_autostart(home.cfg, True, home.os) is True
     started: list[Path] = []
@@ -224,22 +221,56 @@ def test_a_damaged_setting_is_mended_by_choosing_again(trusted_tmp: Path, monkey
     assert connect_entry._settle_autostart(home.cfg, True, home.os) is True
     assert read_autostart(home.cfg, home.os) is YES
     (home.cfg / "autostart.json").write_bytes(b"{}")
-    control_entry._run("autostart", "on", home.operator, home.os)
+    control_entry._run("autostart", "on", home.config, home.os)
     assert read_autostart(home.cfg, home.os) is YES
 
 
-@pytest.mark.parametrize(("command", "choice"), [("start", None), ("stop", None), ("autostart", "on")])
-def test_the_profile_of_a_tool_controls_nothing(trusted_tmp: Path, command: str, choice: str | None) -> None:
+def test_a_stop_holds_for_the_store_whichever_configuration_is_used(
+    trusted_tmp: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
     home = Connected(trusted_tmp)
-    hold_closed(home.cfg, home.os)
-    before = sorted(home.cfg.iterdir())
-    with pytest.raises(BrainError) as err:
-        control_entry._run(command, choice, home.profile, home.os)
-    assert err.value.code is ErrorCode.UNAUTHENTICATED and sorted(home.cfg.iterdir()) == before
-    _autostart.let_open(home.cfg)
-    with pytest.raises(BrainError):
-        control_entry._run(command, choice, home.profile, home.os)
-    assert not is_held(home.cfg)
+    elsewhere = trusted_tmp / "copy"
+    elsewhere.mkdir()
+    home.os.permissions.secure_directory(elsewhere)
+    replace_owner_file(elsewhere / "daemon.json", home.config.read_bytes(), home.os)
+    control_entry.start_brain(home.config, home.os)
+    assert control_entry.stop_brain(elsewhere / "daemon.json", home.os) is True and not home.open()
+    for config in (home.config, elsewhere / "daemon.json"):
+        assert owner_entry.main(["serve", "--config", str(config)]) == 1
+        assert capfd.readouterr().err.startswith("store_busy\n")
+
+
+def test_an_open_brain_that_cannot_look_for_a_stop_goes_on(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_autostart, "is_held", lambda _root: True)
+    assert _autostart.watch_for_stop(trusted_tmp)() is True
+
+    def unreadable(_root: Path) -> bool:
+        raise BrainError(ErrorCode.IO_ERROR, "injected")
+
+    monkeypatch.setattr(_autostart, "is_held", unreadable)
+    assert _autostart.watch_for_stop(trusted_tmp)() is False
+
+
+def test_without_a_yes_nothing_is_looked_at_or_reported(
+    trusted_tmp: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    home = Connected(trusted_tmp)
+    home.config.rename(home.cfg / "kept-elsewhere.json")
+    assert BrainKeeper(home.profile, home.os).ensure() is False and caplog.records == []
+    home.choose(YES)
+    assert BrainKeeper(home.profile, home.os).ensure() is False and caplog.records != []
+
+
+def test_a_call_waits_no_longer_for_another_call_than_for_the_brain(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    home.choose(YES)
+    keeper = BrainKeeper(home.profile, home.os, wait_s=0.2)
+    began = time.monotonic()
+    with keeper._lock:
+        assert keeper.ensure() is False
+    assert time.monotonic() - began < 2
 
 
 def test_a_no_given_while_the_brain_is_looked_for_counts(
@@ -275,7 +306,7 @@ def test_a_brain_launched_before_a_stop_cannot_open_after_it(
 ) -> None:
     """The launch and the stop overlap: this process starts serving only once the stop has said that it is done."""
     home = Connected(trusted_tmp)
-    control_entry.stop_brain(home.operator, home.os)
+    control_entry.stop_brain(home.config, home.os)
     data = trusted_tmp / "data"
 
     def contents() -> dict[Path, bytes]:
@@ -287,9 +318,9 @@ def test_a_brain_launched_before_a_stop_cannot_open_after_it(
     assert err.startswith("store_busy\n") and "brain start" in err
     assert contents() == before and not home.open()  # not even the writer epoch moved
 
-    control_entry.start_brain(home.operator, home.os)
-    assert home.open() and not is_held(home.cfg)
-    control_entry.stop_brain(home.operator, home.os)
+    control_entry.start_brain(home.config, home.os)
+    assert home.open() and not is_held(home.data)
+    control_entry.stop_brain(home.config, home.os)
 
 
 def test_a_stop_that_cannot_be_looked_up_counts_as_a_stop(
@@ -331,7 +362,7 @@ def test_a_tool_stops_waiting_when_the_owner_stops_the_brain(
     def silent(*_: Any) -> bool:
         asked.append(1)
         if len(asked) == 2:
-            hold_closed(home.cfg, home.os)
+            hold_closed(home.data, home.os)
         return False
 
     monkeypatch.setattr(_autostart, "is_answering", silent)
@@ -344,27 +375,24 @@ def test_a_profile_beside_the_configuration_of_another_brain_is_refused(trusted_
     other.choose(YES)
     before = sorted(path.name for path in other.cfg.iterdir())
     stray = other.cfg / "stray.json"
-    replace_owner_file(stray, here.operator.read_bytes(), other.os)
+    replace_owner_file(stray, here.profile.read_bytes(), other.os)
     started: list[Path] = []
     assert BrainKeeper(stray, other.os, launch=cast(Any, started.append)).ensure() is False and started == []
-    for command, choice in (("start", None), ("stop", None), ("autostart", "off"), ("autostart", None)):
-        with pytest.raises(BrainError) as err:
-            control_entry._run(command, choice, stray, other.os)
-        assert err.value.code is ErrorCode.IDENTITY_MISMATCH, command
     assert read_autostart(other.cfg, other.os) is YES
     assert sorted(path.name for path in other.cfg.iterdir()) == sorted([*before, "stray.json"])
 
 
 def test_every_question_ends_with_the_wait(trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home, limits = Connected(trusted_tmp), list[int | None]()
+    home, limits = Connected(trusted_tmp), list[int]()
 
-    def unheard(_profile: Path, _os: Any, *, deadline_ns: int | None = None) -> dict[str, Any]:
+    def unheard(_config: Any, _os: Any, deadline_ns: int) -> bool:
         limits.append(deadline_ns)
-        return {"ok": False}
+        return False
 
-    monkeypatch.setattr(_autostart, "read_status", unheard)
+    monkeypatch.setattr(_autostart, "is_answering", unheard)
     began = home.os.monotonic.monotonic_ns()
-    assert _autostart.wait_until_answering(home.operator, home.os, began + 300_000_000) is False
+    config = read_daemon_config(home.config, home.os)
+    assert _autostart.wait_until_answering(config, home.os, began + 300_000_000) is False
     assert home.os.monotonic.monotonic_ns() - began < 2_000_000_000
     assert len(limits) >= 2 and set(limits) == {began + 300_000_000}
 
@@ -398,7 +426,7 @@ def test_start_says_when_the_brain_ends_at_once(trusted_tmp: Path) -> None:
         (home.cfg / "daemon.json").read_bytes().replace(b'"version":1', b'"version":9')
     )
     with pytest.raises(BrainError) as err:
-        control_entry.start_brain(home.operator, home.os)
+        control_entry.start_brain(home.config, home.os)
     assert err.value.code in (ErrorCode.INVALID_INPUT, ErrorCode.DAEMON_UNAVAILABLE)
 
 

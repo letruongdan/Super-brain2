@@ -18,6 +18,7 @@ from superbrain.application.deadlines import Reservation
 from superbrain.application.dispatch import KernelToolDomain
 from superbrain.application.owner_loop import AuthGate, OwnerLoop, OwnerSession
 from superbrain.application.review_apply import ReviewApplyService
+from superbrain.composition._autostart import admit_unless_held, watch_for_stop
 from superbrain.composition._daemon_doctor import DaemonDoctorRunner
 from superbrain.composition._daemon_review_profile import resolve_startup_review_profile
 from superbrain.composition._daemon_session import (
@@ -108,7 +109,6 @@ def _open_owner_session(
     from superbrain.application.continuity_worker import sweep_legacy_continuity_copies
     from superbrain.application.jobs import JobService
     from superbrain.application.journal_recovery import reconcile_and_classify_journals
-    from superbrain.composition._autostart import admit_unless_held
     from superbrain.composition._daemon_restore import (
         DaemonRestoreHandler,
         LazyConfigMerger,
@@ -137,7 +137,7 @@ def _open_owner_session(
     if hooks.after_tls_verify is not None:
         hooks.after_tls_verify()
 
-    admitted = admit_unless_held(config, adapters, doctor_fix_hooks.config_path if doctor_fix_hooks else None)
+    admitted = admit_unless_held(config, adapters)
     proj_handlers, proj_kinds = kernel_store_extensions()
     rt = open_runtime_under_lease(admitted, handlers=proj_handlers, kinds=proj_kinds)
 
@@ -532,9 +532,7 @@ def serve(
                 owner=loop,
                 monotonic_ns=resolved_mono.monotonic_ns,
                 stop_event=effective_stop,
-                operator=make_operator_executor(
-                    loop, operator_handle, resolved_mono.monotonic_ns, effective_stop.set
-                ),
+                operator=make_operator_executor(loop, operator_handle, resolved_mono.monotonic_ns),
             )
             # The synchronous signal latch decides during startup: the background Event may not be set yet.
             if signalled() or effective_stop.is_set():
@@ -565,13 +563,13 @@ def serve(
         try:
             if on_ready is not None:
                 on_ready(ready, loop)
-            try:
-                while not effective_stop.wait(timeout=0.02):
+            stop_wanted = watch_for_stop(config.data_root)
+            with contextlib.suppress(KeyboardInterrupt):
+                while not effective_stop.wait(timeout=0.02) and not stop_wanted():
                     if loop.is_stopping or loop.wait_closed(timeout=0.0) is not None:
                         break
-            except KeyboardInterrupt:
-                effective_stop.set()
         finally:
+            effective_stop.set()
             stop_deadline = time.perf_counter() + float(shutdown_grace_s)
             quiesce_ok = True
             try:

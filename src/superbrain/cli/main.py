@@ -22,9 +22,9 @@ init --config <file> [--reset-signers]
 init --connect claude-code|codex|opencode|antigravity --config <file> --checkout <dir> \
 --name <name> [--remote <url>] [--autostart on|off]
 serve --config <file>
-start --profile <file>
-stop --profile <file>
-autostart [on|off] --profile <file>
+start --config <file>
+stop --config <file>
+autostart [on|off] --config <file>
 migrate --offline --config <file>
 restore --offline --kind store|policy --backup <path> --config <file> (--preview | --approval-file <file>)
 status --profile <file>

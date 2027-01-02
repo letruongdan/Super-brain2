@@ -41,14 +41,13 @@ def call_operator_target(
     body: Mapping[str, object],
     *,
     os_: OsAdapters | None = None,
-    deadline_ns: int | None = None,
 ) -> dict[str, JsonValue]:
     """Issue a pinned loopback operator request against ``target`` using bearer ``token``."""
     from superbrain.cli_api.loopback import LoopbackClient
 
     adapters = os_ if os_ is not None else os_adapters()
     client = LoopbackClient(monotonic_ns=adapters.monotonic.monotonic_ns)
-    return client.call_operator(target, path, json.dumps(body).encode("utf-8"), token, deadline_ns=deadline_ns)
+    return client.call_operator(target, path, json.dumps(body).encode("utf-8"), token)
 
 
 class OperatorEndpointClient:
@@ -72,10 +71,8 @@ class OperatorEndpointClient:
         )
         self._token = token
 
-    def call(self, path: str, body: Mapping[str, object], *, deadline_ns: int | None = None) -> dict[str, JsonValue]:
-        return call_operator_target(
-            self._target, self._token, path, body, os_=self._adapters, deadline_ns=deadline_ns
-        )
+    def call(self, path: str, body: Mapping[str, object]) -> dict[str, JsonValue]:
+        return call_operator_target(self._target, self._token, path, body, os_=self._adapters)
 
 
 def load_operator_client(profile_path: Path, *, os_: OsAdapters | None = None) -> OperatorEndpointClient:
@@ -89,10 +86,9 @@ def call_operator_from_profile(
     body: Mapping[str, object],
     *,
     os_: OsAdapters | None = None,
-    deadline_ns: int | None = None,
 ) -> dict[str, JsonValue]:
     """Load ``profile_path`` and issue a single operator call to ``path``."""
-    return OperatorEndpointClient(profile_path, os_=os_).call(path, body, deadline_ns=deadline_ns)
+    return OperatorEndpointClient(profile_path, os_=os_).call(path, body)
 
 
 def write_error_code(code: ErrorCode | str) -> None:

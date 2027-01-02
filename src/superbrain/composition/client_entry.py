@@ -123,7 +123,7 @@ def build_tool_caller(
     return _call
 
 
-def read_status(profile_path: Path, os_: OsAdapters, *, deadline_ns: int | None = None) -> dict[str, Any]:
+def read_status(profile_path: Path, os_: OsAdapters) -> dict[str, Any]:
     """Execute a global shallow ``get_health`` probe using ``profile_path`` without workspace CWD binding."""
     from superbrain.cli_api.loopback import (
         LoopbackClient,
@@ -152,9 +152,7 @@ def read_status(profile_path: Path, os_: OsAdapters, *, deadline_ns: int | None 
             token=token,
             selected_scope=None,
         )
-        return LoopbackClient(monotonic_ns=os_.monotonic.monotonic_ns).call(
-            target, command, deadline_ns=deadline_ns
-        )
+        return LoopbackClient(monotonic_ns=os_.monotonic.monotonic_ns).call(target, command)
     except LoopbackTransportError as err:
         return make_error_envelope(BrainError(err.code, err.message))
     except BrainError as err:
