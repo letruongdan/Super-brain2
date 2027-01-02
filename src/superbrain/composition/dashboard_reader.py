@@ -99,7 +99,8 @@ class DashboardReader:
         return CaptureView(
             queued=queues.pending_event_count,
             oldest_queued_at=None if oldest is None else datetime.fromtimestamp(oldest, UTC),
-            hook_errors=sum(count for _, count in failures.codes), readable=not (queues.errors or failures.errors),
+            queue_readable=not queues.errors,
+            hook_errors=sum(count for _, count in failures.codes), log_readable=not failures.errors,
         )
 
     def _run(self) -> None:

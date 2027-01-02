@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import pytest
@@ -37,6 +37,8 @@ from superbrain.application.dashboard_snapshot import (
 )
 from superbrain.application.usage_report import REPORT_PATH, STATUS_PATH
 from superbrain.cli_api.operator import OPERATOR_PATHS
+from superbrain.composition import _brain_status
+from superbrain.composition._daemon_health import RecentDoctorRun
 from superbrain.composition.dashboard_reader import PERIODS, READ_PATHS, SECTIONS, DashboardReader
 from superbrain.composition.dashboard_render import CSP, render_page
 from superbrain.composition.dashboard_server import DashboardServer
@@ -49,7 +51,7 @@ from tests.support.inc2_cli import InstalledServeProcess
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
 NONE = Steps(0, 0, 0, None)
-QUIET = CaptureView(queued=0, oldest_queued_at=None, hook_errors=0, readable=True)
+QUIET = CaptureView(queued=0, oldest_queued_at=None, queue_readable=True, hook_errors=0, log_readable=True)
 USE = UseView(
     tasks=1234, tasks_by_tool=(("codex", 1234),), weeks=(("2026-12-21", True, 3), ("2026-12-28", False, 0)), skills=9,
     skills_read=1, skills_read_at_least=False, skill_steps=Steps(5, 3, 2, 1),
@@ -82,12 +84,76 @@ def test_names_from_agents_cannot_become_markup_and_the_page_has_no_script() -> 
 
 def test_what_is_not_known_is_not_shown_as_zero() -> None:
     page = _page()
-    row = page.split('<th scope="row">Codex</th>')
-    assert "5 phiên" in row[1].split("</tr>")[0] and row[1].split("</tr>")[0].count("chưa biết") == 6
-    cost = row[2].split("</tr>")[0]
+    sessions = _between(page, 'id="phien"', "</section>")
+    ended, other = sessions.split("Chưa biết phiên đã kết thúc hay chưa")
+    assert "Claude Code" in ended and "Codex" not in ended and ">Codex</th><td class=\"num\">5<" in other
+    cost = _between(page, 'id="token"', "</section>").split(">Codex</th>")[1]
     assert cost.count(">chưa có<") == 3 and ">≥ 100<" in cost and ">0<" in cost
-    assert "chưa có lần kiểm nào" in page and "⚠ thiếu ít nhất một bản" in page and "1.234" in page
+    assert "không thấy lần kiểm nào dùng được" in page and "⚠ thiếu ít nhất một bản" in page and "1.234" in page
     assert "Cần biết khi đọc số liệu" not in page
+
+
+def _between(page: str, start: str, end: str) -> str:
+    return page.split(start, 1)[1].split(end, 1)[0]
+
+
+def _tile(page: str, label: str) -> tuple[str, str]:
+    [(value, more)] = re.findall(
+        f'<p class="soft">{label}</p><p class="big">(.*?)</p><p class="soft">(.*?)</p>', page)
+    return value, more
+
+
+@pytest.mark.parametrize(("tools", "older", "value", "said"), [
+    ((ToolSessions("claude-code", True, 4),), 0, "4", ()),
+    ((ToolSessions("claude-code", True, 4, still_open=2, missing_records=1),), 0, "4", ("2 phiên còn mở", "1 phiên")),
+    ((ToolSessions("claude-code", True, 15, not_read=13), ToolSessions("codex", False, 21)), 0, "≥ 15",
+     ("13 phiên nữa chưa đọc", "21 phiên Codex chưa biết")),
+    ((ToolSessions("codex", False, 21),), 0, "chưa biết", ("21 phiên Codex chưa biết",)),
+    ((ToolSessions("claude-code", True, 0, still_open=3),), 0, "0", ("3 phiên còn mở",)),
+    ((), 0, "0", ()), ((), 6, "chưa biết", ("6 phiên cũ hơn",)),
+])
+def test_ended_sessions_are_not_called_all_of_them_when_some_were_not_judged(
+    tools: tuple[ToolSessions, ...], older: int, value: str, said: tuple[str, ...]
+) -> None:
+    shown, more = _tile(_page(sessions=Part(SessionsView(tools, 0, 0, older), NOW)), "Phiên đã kết thúc")
+    assert shown == value and all(text in more for text in said), more
+
+
+def test_every_tile_has_the_time_and_the_failure_of_its_own_source() -> None:
+    old, closed = NOW - timedelta(days=1), ErrorCode.DAEMON_UNAVAILABLE.value
+    page = _page(sessions=Part(SESSIONS, old, closed))
+    assert "⚠ số cũ, lúc 01/01/2027" in _tile(page, "Phiên đã kết thúc")[1]
+    assert "số cũ" not in _tile(page, "Việc đã chuẩn bị")[1] + _tile(page, "Skill được đọc")[1]
+    page = _page(use=Part(error=closed))
+    assert _tile(page, "Việc đã chuẩn bị") == ("chưa biết", "chưa đọc được: brain đang tắt hoặc không trả lời")
+    assert _tile(page, "Phiên đã kết thúc")[0] == "≥ 4" and _tile(page, "Lỗi của hook, 24 giờ")[0] == "0"
+
+
+def test_failures_of_the_hooks_are_shown_while_the_brain_is_closed() -> None:
+    closed = dict.fromkeys(SECTIONS, Part(error=ErrorCode.DAEMON_UNAVAILABLE.value))
+    for errors, readable, value in ((3, True, "3"), (3, False, "≥ 3"), (0, False, "chưa biết"), (0, True, "0")):
+        page = render_page(closed, CaptureView(0, None, True, errors, readable), now=NOW, period="30", live=True)
+        assert _tile(page, "Lỗi của hook, 24 giờ")[0] == value
+        assert ("nhật ký của hook" in page) is not readable and "hàng đợi của hook" not in page
+
+
+def test_what_a_report_left_out_or_did_not_know_is_told() -> None:
+    use = replace(USE, repos_off=1, repos_omitted=7, skill_steps=Steps(5, 3, 2, 1, 4))
+    page = _page(use=Part(use, NOW), cost=Part(replace(COST, not_reconciled=2, restored=True), NOW))
+    assert "Ít nhất 1 dự án đang tắt" in page and "không liệt kê 7 dự án" in page
+    assert "3 (+4 không rõ)" in page and "2 lượt gọi có các số không khớp" in page and "được khôi phục từ" in page
+    assert "không liệt kê" not in _page() and "không rõ)" not in _page()
+
+
+@pytest.mark.parametrize(("checks", "text"), [
+    ((("PASS", 3),), "✓ 0 lỗi, 0 cảnh báo, 3 mục đạt"), ((), "⚠ có kết quả nhưng không kèm chi tiết"),
+    ((("LATER", 1),), "⚠ 0 lỗi, 0 cảnh báo, 0 mục đạt, 1 mục có kết quả lạ"),
+    ((("LATER", 1), ("PASS", 3)), "⚠ 0 lỗi, 0 cảnh báo, 3 mục đạt, 1 mục có kết quả lạ"),
+])
+def test_only_checks_known_to_have_passed_look_good(checks: tuple[tuple[str, int], ...], text: str) -> None:
+    page = _page(status=Part(replace(STATUS, doctor_at=NOW, doctor_checks=checks,
+                                     doctor_not_passed=(("a.check", "LATER"),)), NOW))
+    assert f"<td>{text}</td>" in page and "kết quả lạ: LATER" in page
 
 
 def test_an_old_number_says_that_it_is_old_and_why() -> None:
@@ -102,11 +168,11 @@ def test_an_old_number_says_that_it_is_old_and_why() -> None:
 def test_missing_events_are_told_first() -> None:
     parts = {"use": Part(replace(USE, gaps=21, repos_off=1), NOW), "sessions": Part(SESSIONS, NOW),
              "cost": Part(COST, NOW), "status": Part(STATUS, NOW)}
-    page = render_page(parts, CaptureView(2, NOW, 1, False), now=NOW, period="all", live=False)
+    page = render_page(parts, CaptureView(2, NOW, False, 1, False), now=NOW, period="all", live=False)
     head = page.split('id="tong-quan"')[0]
-    for text in ("21 khoảng sự kiện bị thiếu", "1 dự án đang tắt", "2 sự kiện đang chờ", "Không đọc được hết"):
+    for text in ("21 khoảng sự kiện bị thiếu", "1 dự án đang tắt", "≥ 2 sự kiện đang chờ", "Không đọc được hết"):
         assert text in head
-    assert "http-equiv" not in page and "?days=7&amp;live=0" in page and ">1+<" in page
+    assert "http-equiv" not in page and "?days=7&amp;live=0" in page
 
 
 # --- who gets in -----------------------------------------------------------------------------------------------------
@@ -267,6 +333,15 @@ def test_a_real_report_fits_the_view(trusted_tmp: Path) -> None:
             bureau.reports.handle(STATUS_PATH, bureau.cli.principal, {"since": "2026-01-01"}, token=bureau.cli.token)
 
 
+@pytest.mark.parametrize("doc", [
+    {}, {"report": {}}, {"report": {"checks": [{"name": "a", "status": "PASS"}, "cut"]}}, {"checks_summary": None}])
+def test_a_doctor_run_that_cannot_be_read_whole_is_not_summed_up(doc: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = RecentDoctorRun(doctor_run_id="r", report_digest="d", recorded_at=NOW)
+    monkeypatch.setattr(_brain_status, "find_latest_valid_doctor_run", lambda *_args, **_options: (run, doc))
+    with pytest.raises(BrainError):
+        _brain_status._latest_doctor(cast(Any, None), "dan", NOW)
+
+
 def _rows(data: Path) -> dict[str, int]:
     """How many rows every table of the two stores has."""
     found: dict[str, int] = {}
@@ -321,7 +396,7 @@ def test_the_installed_command_shows_a_running_brain_and_then_a_closed_one(trust
             assert _rows(trusted_tmp / "data") == before, "looking at the page writes nothing"
         _until(lambda: "Đang đọc…" not in _get(link.netloc, f"{place}?days=7")[2])
         text = _get(link.netloc, f"{place}?days=7")[2]
-        assert text.count("Chưa đọc được: brain đang tắt hoặc không trả lời") == 5
+        assert text.count("Chưa đọc được: brain đang tắt hoặc không trả lời") == 4
         assert "mục đạt" in _get(link.netloc, place)[2], "what was read before is still there"
     finally:
         if page is not None:

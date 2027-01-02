@@ -6,7 +6,7 @@ Gồm trang `brain dashboard` ([thiết kế](../superpowers/specs/2027-01-02-da
 
 **Đối thủ của trang:** một trang web khác đang mở trong trình duyệt, và một tài khoản khác trên cùng máy. Không chống chương trình chạy bằng chính tài khoản của chủ, vì nó đã đọc được hồ sơ và kho.
 
-Số lượt: `dashboard` (khu vực mới): 0. `doctor privacy rescan`: thay đổi theo lựa chọn của chủ.
+Số lượt: `dashboard / 7`: vòng 1 (tổng của khu vực: 1). `doctor privacy rescan`: thay đổi theo lựa chọn của chủ.
 
 ## Bất biến
 
@@ -45,6 +45,23 @@ Số lượt: `dashboard` (khu vực mới): 0. `doctor privacy rescan`: thay đ
 | 10. Test | holds: 7 lần phá mã của máy chủ và phần đọc. Một lần không bị bắt (thời gian thử lại), đã siết test và bị bắt |
 | 11. Tài liệu | fixed here: thiết kế, [hướng dẫn](../runbooks/dashboard.md), cài đặt, đặc tả 12 |
 
+## Vòng 1
+
+Trên Windows: 239 test đạt, 1 bỏ qua. Trên bản sao kho thật, số trên trang khớp ba lệnh `brain report` ở cả ba khoảng đo; 99 bảng của hai kho không đổi số dòng; `prepare_task` mất 206 ms khi trang đang đọc phiên, 195 ms khi rảnh (trung vị). `privacy.rescan` PASS với nhật ký hook thật. Codex nêu 6 điểm, cả 6 được xác nhận và đã sửa.
+
+| Mã | Bất biến | Cách sửa |
+|---|---|---|
+| R1 | Mỗi số giữ giờ và lỗi của nguồn sinh ra nó | Mỗi ô Tổng quan nhận thẳng câu trả lời của nguồn mình và tự ghi giờ, lỗi. Phần Tổng quan không còn một giờ chung |
+| R2 | Số đếm một phần không được trông như số đủ | Phiên chưa đọc, công cụ chưa biết, phiên cũ, dự án bị bỏ bớt đều làm số thành "≥", hoặc "chưa biết" khi chưa đếm được gì. Công cụ chưa biết có bảng riêng |
+| R3 | Số đọc được tại máy vẫn hiện khi brain tắt | Ô lỗi hook không phụ thuộc báo cáo. Hàng đợi và nhật ký hook có tình trạng đọc riêng |
+| R4 | Đã gửi xong khác với đã bắt đầu gửi | Hiện thêm "(+n không rõ)" |
+| R5 | Chỉ nói "đạt" khi có kết quả đạt đã nhận ra | Trạng thái lạ được đếm và nêu tên với ⚠. Bản ghi doctor thiếu hoặc sai mục thì báo lỗi, không bỏ qua |
+| R6 | Danh sách bị cắt phải nói là bị cắt | Nêu số dự án không được liệt kê |
+
+**Soát cùng loại.** Đối chiếu từng trường nói về phần thiếu của ba báo cáo với trang. Sửa thêm: khoảng thiếu do chính hook báo (`producer`) trước đây không được đếm; thông báo không đọc được hoặc không thuộc phiên nào; lượt gọi có số không khớp, hoặc không kiểm trùng được; kho từng được khôi phục; "chưa có lần kiểm nào" đổi thành "không thấy lần kiểm nào dùng được". Đã xem và giữ: số phiên không có lệnh hay sửa file (câu chú thích đã nói), skill và bài học bị cắt khỏi danh sách (tổng vẫn đủ).
+
+Phá mã lần này: 6 lần; 1 lần chưa bị bắt (bản ghi doctor sai mục), đã thêm test.
+
 ## Còn lại
 
-Chưa chạy trên bản sao kho thật và chưa review độc lập lúc viết ghi chú này. Kết quả sẽ được thêm vào PR. Giới hạn mới ghi ở F236.
+Giới hạn ghi ở F236 và F237.

@@ -26,6 +26,7 @@ from superbrain.core.errors import ErrorCode
 
 REFRESH_S, FIRST_REFRESH_S = 30, 3
 UNKNOWN = "chưa có"
+_CHECK_RESULTS = {"FAIL": "✕ lỗi", "WARN": "⚠ cảnh báo"}
 _PERIODS = (("7", "7 ngày"), ("30", "30 ngày"), ("all", "tất cả"))
 _TOOLS = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
 _LESSON_STATES = {
@@ -73,8 +74,8 @@ def render_page(parts: Mapping[str, Part], capture: CaptureView, *, now: datetim
         f"<strong>{label}</strong>" if key == period else f'<a href="?days={key}{keep}">{label}</a>'
         for key, label in _PERIODS)
     body = "".join((
-        _alerts(parts, capture),
-        _section("tong-quan", "Tổng quan", parts["use"], lambda view: _overview(view, parts["sessions"], capture), now),
+        _alerts(parts, capture, now),
+        _overview(parts, capture, now),
         _section("phien", "Phiên theo công cụ", parts["sessions"], _sessions, now),
         _section("skill", "Skill và bài học", parts["use"], _skills, now),
         _section("token", "Token", parts["cost"], _cost, now),
@@ -104,12 +105,16 @@ def _section(
         when = ""
         inside = f"<p>{'Đang đọc…' if part.error is None else 'Chưa đọc được: ' + _reason(part.error)}</p>"
     else:
-        assert part.read_at is not None
-        when = f"số liệu lúc {_clock(part.read_at, now)}"
-        if part.error is not None:
-            when = f"⚠ số cũ, lúc {_clock(part.read_at, now)}. Lần đọc mới bị lỗi: {_reason(part.error)}"
+        when = _when(part, now)
         inside = "".join(show(part.view))
     return (f'<section id="{name}"><div class="row"><h2>{title}</h2><p class="soft">{when}</p></div>{inside}</section>')
+
+
+def _when(part: Part, now: datetime) -> str:
+    assert part.read_at is not None
+    if part.error is None:
+        return f"số liệu lúc {_clock(part.read_at, now)}"
+    return f"⚠ số cũ, lúc {_clock(part.read_at, now)}. Lần đọc mới bị lỗi: {_reason(part.error)}"
 
 
 def _reason(code: str) -> str:
@@ -130,6 +135,11 @@ def _clock(moment: datetime, now: datetime, *, seconds: bool = False) -> str:
 
 def _number(value: int) -> str:
     return f"{value:,}".replace(",", ".")
+
+
+def _at_least(value: int, partial: bool) -> str:
+    """``partial``: something was not counted. Then 0 says nothing."""
+    return _number(value) if not partial else f"≥ {_number(value)}" if value else "chưa biết"
 
 
 def _tool(name: str) -> str:
@@ -154,14 +164,19 @@ def _note(text: str) -> str:
     return f'<p class="soft note">{text}</p>'
 
 
-def _tile(label: str, value: str, more: str) -> str:
+def _tile(label: str, part: Part, show: Callable[[Any], tuple[str, str]], now: datetime) -> str:
+    if part.view is None:
+        value, more = "chưa biết", "đang đọc…" if part.error is None else f"chưa đọc được: {_reason(part.error)}"
+    else:
+        value, more = show(part.view)
+        more = (f"{more}<br>" if more else "") + _when(part, now)
     return f'<div><p class="soft">{label}</p><p class="big">{value}</p><p class="soft">{more}</p></div>'
 
 
 # --- sections --------------------------------------------------------------------------------------------------------
 
 
-def _alerts(parts: Mapping[str, Part], capture: CaptureView) -> str:
+def _alerts(parts: Mapping[str, Part], capture: CaptureView, now: datetime) -> str:
     found: list[str] = []
     if any(part.error == ErrorCode.DAEMON_UNAVAILABLE.value for part in parts.values()):
         found.append("Brain đang tắt hoặc không trả lời. Các số bên dưới là của lần đọc trước, nếu có.")
@@ -172,34 +187,66 @@ def _alerts(parts: Mapping[str, Part], capture: CaptureView) -> str:
             found.append(f"{least}{_number(use.gaps)} khoảng sự kiện bị thiếu: "
                          "số phiên và số lệnh có thể thấp hơn thật.")
         if use.repos_off:
-            found.append(f"{_number(use.repos_off)} dự án đang tắt tự động thu, nên không có số liệu phiên.")
+            least = "Ít nhất " if use.repos_omitted else ""
+            found.append(f"{least}{_number(use.repos_off)} dự án đang tắt tự động thu, nên không có số liệu phiên.")
+        if use.repos_omitted:
+            found.append(f"Báo cáo không liệt kê {_number(use.repos_omitted)} dự án nữa: chưa biết dự án nào trong đó "
+                         "đang tắt tự động thu.")
     elif parts["use"].error is not None:
         found.append("Chưa biết dữ liệu có thiếu hay không, vì chưa đọc được báo cáo.")
     if capture.queued:
-        found.append(f"{_number(capture.queued)} sự kiện đang chờ vào kho.")
-    if not capture.readable:
-        found.append("Không đọc được hết hàng đợi hoặc nhật ký của hook.")
+        since = "" if capture.oldest_queued_at is None else f", cái cũ nhất từ {_clock(capture.oldest_queued_at, now)}"
+        found.append(f"{_at_least(capture.queued, not capture.queue_readable)} sự kiện đang chờ vào kho{since}.")
+    if not capture.queue_readable:
+        found.append("Không đọc được hết hàng đợi của hook, nên chưa biết còn bao nhiêu sự kiện đang chờ.")
+    if not capture.log_readable:
+        found.append("Không đọc được hết nhật ký của hook, nên số lỗi của hook có thể cao hơn.")
     if not found:
         return ""
     lines = "".join(f"<li>{line}</li>" for line in found)
     return f'<section class="alert"><strong>⚠ Cần biết khi đọc số liệu</strong><ul>{lines}</ul></section>'
 
 
-def _overview(use: UseView, sessions: Part, capture: CaptureView) -> Iterator[str]:
+def _overview(parts: Mapping[str, Part], capture: CaptureView, now: datetime) -> str:
+    """Every tile tells the time and the failure of the answer it comes from, so one source never speaks for another."""
+    use, sessions, local = parts["use"], parts["sessions"], Part(capture, now)
+    weeks = _weeks(use.view.weeks) if isinstance(use.view, UseView) else ""
+    return (
+        '<section id="tong-quan"><div class="row"><h2>Tổng quan</h2></div><div class="two"><div class="tiles">'
+        + _tile("Việc đã chuẩn bị", use, _tasks_tile, now) + _tile("Phiên đã kết thúc", sessions, _sessions_tile, now)
+        + _tile("Skill được đọc", use, _skills_tile, now) + _tile("Lỗi của hook, 24 giờ", local, _hooks_tile, now)
+        + f"</div>{weeks}</div></section>")
+
+
+def _tasks_tile(use: UseView) -> tuple[str, str]:
     tools = ", ".join(f"{_tool(name)} {_number(count)}" for name, count in use.tasks_by_tool)
-    ended, missing = UNKNOWN, "đang đọc" if sessions.error is None else "chưa đọc được"
-    if isinstance(sessions.view, SessionsView):
-        known = [tool for tool in sessions.view.tools if tool.known]
-        ended = _number(sum(tool.sessions for tool in known))
-        missing = f"{_number(sum(tool.missing_records for tool in known))} phiên thiếu bản ghi"
-    least = "ít nhất " if use.skills_read_at_least else ""
-    yield '<div class="two"><div class="tiles">'
-    yield _tile("Việc đã chuẩn bị", _number(use.tasks), tools or "chưa có việc nào")
-    yield _tile("Phiên đã kết thúc", ended, missing)
-    yield _tile("Skill được đọc", least + _number(use.skills_read), f"trong {_number(use.skills)} skill")
-    yield _tile("Lỗi của hook, 24 giờ", _number(capture.hook_errors) + ("" if capture.readable else "+"),
-                "không phụ thuộc khoảng đo")
-    yield f"</div>{_weeks(use.weeks)}</div>"
+    return _number(use.tasks), tools or "chưa có việc nào"
+
+
+def _skills_tile(use: UseView) -> tuple[str, str]:
+    return _at_least(use.skills_read, use.skills_read_at_least), f"trong {_number(use.skills)} skill"
+
+
+def _hooks_tile(capture: CaptureView) -> tuple[str, str]:
+    return _at_least(capture.hook_errors, not capture.log_readable), "không phụ thuộc khoảng đo"
+
+
+def _sessions_tile(view: SessionsView) -> tuple[str, str]:
+    known = [tool for tool in view.tools if tool.known]
+    not_read, still_open, missing = (
+        sum(getattr(tool, name) for tool in known) for name in ("not_read", "still_open", "missing_records"))
+    more = [f"{_number(count)} {what}" for count, what in (
+        (not_read, "phiên nữa chưa đọc"), (missing, "phiên thiếu bản ghi"), (still_open, "phiên còn mở"),
+        (view.older_not_listed, "phiên cũ hơn không tính"), (view.groups_omitted, "dự án chưa tính"),
+    ) if count]
+    more += [f"{_number(tool.sessions)} phiên {_tool(tool.tool)} chưa biết" for tool in view.tools if not tool.known]
+    return _at_least(sum(tool.sessions for tool in known), _sessions_partial(view)), ", ".join(more)
+
+
+def _sessions_partial(view: SessionsView) -> bool:
+    """Whether more sessions may have ended than the ones that were read."""
+    return bool(view.older_not_listed or view.groups_omitted or any(
+        tool.not_read or not tool.known for tool in view.tools))
 
 
 def _weeks(weeks: Sequence[tuple[str, bool, int]]) -> str:
@@ -225,21 +272,29 @@ def _sessions(view: SessionsView) -> Iterator[str]:
     if not view.tools:
         yield "<p>Chưa thu được phiên nào trong khoảng này.</p>"
         return
-    yield _table(
-        ("Công cụ", "Đã kết thúc", "Còn mở", "Lệnh xong", "Lệnh lỗi", "Không rõ", "Thiếu bản ghi", "Chưa đọc"),
-        [(
-            _tool(tool.tool),
-            *map(_number, (tool.sessions, tool.still_open, tool.ended_with_0, tool.failed, tool.no_outcome,
-                           tool.missing_records, tool.not_read)),
-        ) if tool.known else (_tool(tool.tool), f"{_number(tool.sessions)} phiên", *("chưa biết",) * 6)
-            for tool in view.tools])
+    known, unknown = ([tool for tool in view.tools if tool.known is sort] for sort in (True, False))
+    if known:
+        yield _table(
+            ("Công cụ", "Đã kết thúc", "Kết thúc, chưa đọc", "Còn mở", "Lệnh xong", "Lệnh lỗi", "Không rõ",
+             "Thiếu bản ghi"),
+            [(_tool(tool.tool), *map(_number, (
+                tool.sessions, tool.not_read, tool.still_open, tool.ended_with_0, tool.failed, tool.no_outcome,
+                tool.missing_records))) for tool in known])
+    if unknown:
+        yield ('<p class="soft note">Chưa biết phiên đã kết thúc hay chưa, và lệnh chạy ra sao: brain chưa kiểm được '
+               "các công cụ này báo kết quả lệnh thế nào.</p>")
+        yield _table(("Công cụ", "Phiên đã thấy"), [(_tool(tool.tool), _number(tool.sessions)) for tool in unknown])
+    partial = _sessions_partial(view) or any(tool.missing_records for tool in known)
     notes = [
-        "Đã kết thúc: chỉ tính phiên có chạy lệnh hoặc sửa file. Lệnh xong nghĩa là kết thúc với mã 0, chưa chắc "
-        "việc đã đúng.",
-        f"Dòng lỗi gặp ở nhiều phiên: {_number(view.repeated_errors)}. Xem chi tiết bằng brain report sessions.",
+        "Đã kết thúc: chỉ tính phiên có chạy lệnh hoặc sửa file, và đã đọc. Lệnh xong nghĩa là kết thúc với mã 0, chưa "
+        "chắc việc đã đúng.",
+        f"Dòng lỗi gặp ở nhiều phiên: {_at_least(view.repeated_errors, partial)}. Xem chi tiết bằng brain report "
+        "sessions.",
     ]
-    if any(not tool.known for tool in view.tools):
-        notes.append("Công cụ ghi “chưa biết”: brain chưa kiểm được công cụ đó báo kết quả lệnh ra sao.")
+    if unreadable := sum(tool.unreadable for tool in known):
+        notes.append(f"{_number(unreadable)} thông báo không còn đọc được, nên có thể thiếu lệnh.")
+    if view.without_a_session:
+        notes.append(f"{_number(view.without_a_session)} thông báo không thuộc phiên nào.")
     if view.older_not_listed:
         notes.append(f"{_number(view.older_not_listed)} phiên cũ hơn không tính vào đây.")
     if view.groups_omitted:
@@ -249,13 +304,16 @@ def _sessions(view: SessionsView) -> Iterator[str]:
 
 def _steps(steps: Steps) -> tuple[str, ...]:
     declared = "không đo" if steps.declared is None else _number(steps.declared)
-    return (_number(steps.offered), _number(steps.sent), _number(steps.acknowledged), declared)
+    sent = _number(steps.sent) + (f" (+{_number(steps.send_unknown)} không rõ)" if steps.send_unknown else "")
+    return (_number(steps.offered), sent, _number(steps.acknowledged), declared)
 
 
 def _skills(view: UseView) -> Iterator[str]:
     heads = ("", "Được gợi ý", "Đã gửi", "Đã nhận", "Agent nói đã dùng")
     yield _table(heads, [("Mọi skill", *_steps(view.skill_steps)), ("Mọi bài học", *_steps(view.lesson_steps))])
-    yield _note("Đếm theo số việc. Agent nói đã dùng thì chưa phải bằng chứng. Quan sát được là đã dùng: chưa đo.")
+    yield _note("Đếm theo số việc. Agent nói đã dùng thì chưa phải bằng chứng. Quan sát được là đã dùng: chưa đo."
+                + (" Không rõ: đã bắt đầu gửi nhưng không biết có gửi xong không."
+                   if view.skill_steps.send_unknown or view.lesson_steps.send_unknown else ""))
     if view.top_skills:
         yield '<p class="soft note">Skill dùng nhiều nhất</p>'
         yield _table(heads, [(escape(title), *_steps(steps)) for title, steps in view.top_skills])
@@ -289,6 +347,12 @@ def _cost(view: CostView) -> Iterator[str]:
         notes.append(f"Bản ghi chưa đủ số: {said}.")
     if view.stopped_early:
         notes.append("Có quá nhiều bản ghi nên phần cũ nhất chưa được đọc.")
+    if view.not_reconciled:
+        notes.append(f"{_number(view.not_reconciled)} lượt gọi có các số không khớp nhau.")
+    if view.no_duplicate_check:
+        notes.append(f"{_number(view.no_duplicate_check)} lượt gọi không kiểm trùng được, nên số có thể cao hơn thật.")
+    if view.restored:
+        notes.append("Kho đã được khôi phục từ bản sao lưu, nên số trước lúc đó có thể thiếu.")
     if view.groups_omitted:
         notes.append(f"Còn {_number(view.groups_omitted)} nhóm ít token hơn chưa tính vào bảng này.")
     yield _note(" ".join(notes))
@@ -296,14 +360,17 @@ def _cost(view: CostView) -> Iterator[str]:
 
 def _status(view: StatusView, now: datetime) -> Iterator[str]:
     counts = dict(view.doctor_checks)
-    fails, warns = counts.get("FAIL", 0), counts.get("WARN", 0)
+    fails, warns, passed = (counts.pop(name, 0) for name in ("FAIL", "WARN", "PASS"))
+    strange = sum(counts.values())
     if view.doctor_at is None:
-        doctor, when = "chưa có lần kiểm nào", "–"
+        doctor, when = "không thấy lần kiểm nào dùng được", "–"
     else:
         when = _clock(view.doctor_at, now)
-        doctor = f"{'⚠' if fails or warns else '✓'} {fails} lỗi, {warns} cảnh báo, {counts.get('PASS', 0)} mục đạt"
-        if not counts:
-            doctor = "có kết quả nhưng không kèm chi tiết"
+        good = passed and not (fails or warns or strange)
+        doctor = (f"{'✓' if good else '⚠'} {fails} lỗi, {warns} cảnh báo, {passed} mục đạt"
+                  + (f", {strange} mục có kết quả lạ" if strange else ""))
+        if not (passed or fails or warns or strange):
+            doctor = "⚠ có kết quả nhưng không kèm chi tiết"
     both = view.backup_store_at is not None and view.backup_policy_at is not None
     times = [at for at in (view.backup_store_at, view.backup_policy_at) if at is not None]
     yield _table(("Mục", "Tình trạng", "Lúc"), [
@@ -317,7 +384,8 @@ def _status(view: StatusView, now: datetime) -> Iterator[str]:
     if view.doctor_not_passed:
         yield '<p class="soft note">Mục doctor chưa đạt</p>'
         yield _table(("Mục kiểm", "Kết quả"), [
-            (escape(name), "✕ lỗi" if status == "FAIL" else "⚠ cảnh báo") for name, status in view.doctor_not_passed
+            (escape(name), _CHECK_RESULTS.get(status, f"⚠ kết quả lạ: {escape(status)}"))
+            for name, status in view.doctor_not_passed
         ], text_columns=2)
     yield _note("Trang không tự chạy doctor. Muốn kiểm lại thì chạy brain doctor.")
 

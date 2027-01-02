@@ -81,12 +81,14 @@ def _moment(value: Any) -> datetime:
 
 @dataclass(frozen=True)
 class Steps:
-    """Tasks, counted once each. ``declared`` is what an agent said; ``None`` where an agent has no way to say it."""
+    """Tasks, counted once each. ``declared`` is what an agent said; ``None`` where an agent has no way to say it.
+    ``send_unknown``: sending started, and the brain does not know that it finished."""
 
     offered: int
     sent: int
     acknowledged: int
     declared: int | None
+    send_unknown: int = 0
 
 
 @dataclass(frozen=True)
@@ -105,11 +107,13 @@ class UseView:
     gaps: int
     gaps_at_least: bool
     repos_off: int
+    repos_omitted: int = 0
 
 
 def _steps(source: Mapping[str, Any], *, declared: bool = True) -> Steps:
     offered, sent, acknowledged = (_count(source, name) for name in STEPS)
-    return Steps(offered, sent, acknowledged, _count(source, "declared") if declared else None)
+    said = _count(source, "declared") if declared else None
+    return Steps(offered, sent, acknowledged, said, _count(source, "send_unknown"))
 
 
 def _pairs(value: Any) -> tuple[tuple[str, int], ...]:
@@ -121,7 +125,7 @@ def view_use(answer: Mapping[str, Any]) -> UseView:
     tasks, skills, lessons, coverage = (
         _map(answer.get(name)) for name in ("tasks", "skills", "lessons", "coverage"))
     items = [(_name(item.get("title")), _steps(item)) for item in _rows(skills.get("items"))]
-    used = [item for item in items if item[1].offered or item[1].sent]
+    used = [item for item in items if item[1].offered or item[1].sent or item[1].send_unknown]
     return UseView(
         tasks=_count(tasks, "total"), tasks_by_tool=_pairs(tasks.get("by_tool")),
         weeks=tuple(
@@ -135,9 +139,11 @@ def view_use(answer: Mapping[str, Any]) -> UseView:
         skill_steps=_steps(_map(skills.get("all"))), top_skills=tuple(used[:MAX_TOP_SKILLS]),
         lessons=_count(lessons, "total"), lessons_by_state=_pairs(lessons.get("by_state")),
         lesson_steps=_steps(_map(lessons.get("all")), declared=False),
-        gaps=sum(_count(gap, "gaps") for gap in _rows(coverage.get("gaps")) if _name(gap.get("status")) == "open"),
+        # a gap is missing until it is closed, also one that the hook itself reported
+        gaps=sum(_count(gap, "gaps") for gap in _rows(coverage.get("gaps")) if _name(gap.get("status")) != "closed"),
         gaps_at_least=_count(coverage, "gaps_omitted") > 0,
         repos_off=sum(not _flag(_map(repo), "automatic_capture") for repo in _map(answer.get("repos")).values()),
+        repos_omitted=_count(answer, "repos_omitted"),
     )
 
 
@@ -146,7 +152,8 @@ def view_use(answer: Mapping[str, Any]) -> UseView:
 
 @dataclass(frozen=True)
 class ToolSessions:
-    """``known``: whether the brain can tell from what this tool passes on how a command ended."""
+    """``known``: whether the brain can tell from what this tool passes on how a command ended. If so, ``sessions`` are
+    those that ended and were read; ``not_read`` ended too. If not, ``sessions`` are all it has seen."""
 
     tool: str
     known: bool
@@ -157,6 +164,7 @@ class ToolSessions:
     no_outcome: int = 0
     missing_records: int = 0
     not_read: int = 0
+    unreadable: int = 0
 
 
 @dataclass(frozen=True)
@@ -165,11 +173,13 @@ class SessionsView:
     groups_omitted: int
     repeated_errors: int
     older_not_listed: int
+    without_a_session: int = 0
 
 
 _SESSION_COUNTS = {
     "sessions": "sessions", "still_open": "still_open", "ended_with_0": "ended_with_0", "failed": "failed",
     "no_outcome": "no_outcome", "missing_records": "sessions_with_missing_records", "not_read": "not_read",
+    "unreadable": "unreadable",
 }
 
 
@@ -192,6 +202,7 @@ def view_sessions(answer: Mapping[str, Any]) -> SessionsView:
         groups_omitted=_count(answer, "groups_omitted"),
         repeated_errors=len(_rows(answer.get("repeated_errors"))) + _count(answer, "repeated_errors_omitted"),
         older_not_listed=_count(coverage, "older_sessions_not_listed"),
+        without_a_session=_count(coverage, "notifications_without_a_session"),
     )
 
 
@@ -220,6 +231,9 @@ class CostView:
     incomplete_by_tool: tuple[tuple[str, int], ...]
     groups_omitted: int
     stopped_early: bool
+    not_reconciled: int = 0
+    no_duplicate_check: int = 0
+    restored: bool = False
 
 
 def view_cost(answer: Mapping[str, Any]) -> CostView:
@@ -230,13 +244,16 @@ def view_cost(answer: Mapping[str, Any]) -> CostView:
         requests, sums = found.get(key, (0, dict.fromkeys(COUNTS, Tokens(None, 0))))
         sums = {name: _add(sums[name], _map(group.get(name))) for name in COUNTS}
         found[key] = (requests + _count(group, "requests"), sums)
-    tools = _rows(answer.get("tools"))
+    groups, tools, coverage = _rows(answer.get("groups")), _rows(answer.get("tools")), _map(answer.get("coverage"))
     return CostView(
         models=tuple(ModelCost(tool, model, *found[tool, model]) for tool, model in sorted(found)),
         incomplete_by_tool=tuple(
             (_name(tool.get("tool")), number) for tool in tools if (number := _count(tool, "incomplete_records"))),
         groups_omitted=_count(answer, "groups_omitted"),
-        stopped_early=_given(_map(answer.get("coverage")), "stopped_by") is not None,
+        stopped_early=_given(coverage, "stopped_by") is not None,
+        not_reconciled=sum(_count(group, "not_reconciled") for group in groups),
+        no_duplicate_check=sum(_count(group, "no_duplicate_check") for group in groups),
+        restored=_flag(coverage, "restored"),
     )
 
 
@@ -276,7 +293,7 @@ def view_status(answer: Mapping[str, Any]) -> StatusView:
     return StatusView(
         doctor_at=None if doctor is None else _moment(_map(doctor).get("recorded_at")),
         doctor_checks=tuple((status, statuses.count(status)) for status in sorted(set(statuses))),
-        doctor_not_passed=tuple(check for check in checks if check[1] in ("FAIL", "WARN")),
+        doctor_not_passed=tuple(check for check in checks if check[1] != "PASS"),
         backup_store_at=made("store"), backup_policy_at=made("policy"),
         waiting_settings=_count(waiting, "settings"), waiting_skills=_count(waiting, "skills"),
     )
@@ -287,12 +304,14 @@ def view_status(answer: Mapping[str, Any]) -> StatusView:
 
 @dataclass(frozen=True)
 class CaptureView:
-    """Read from the folder of the owner's profile, also while the brain is closed."""
+    """Read from the folder of the owner's profile, also while the brain is closed. What is not ``readable`` may be
+    more than the number beside it."""
 
     queued: int
     oldest_queued_at: datetime | None
+    queue_readable: bool
     hook_errors: int
-    readable: bool
+    log_readable: bool
 
 
 @dataclass(frozen=True)

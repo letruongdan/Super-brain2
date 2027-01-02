@@ -49,7 +49,7 @@ Trang coi là hỏng nếu: nó làm thay đổi kho, làm agent phải chờ, �
 |---|---|---|---|
 | Cảnh báo đầu trang | Khoảng sự kiện bị thiếu, sự kiện đang chờ, kho không thu | `report`, file của hook | Không ẩn: nói là chưa đọc được |
 | Tổng quan | Việc đã chuẩn bị, phiên đã kết thúc, skill được đọc, lỗi hook 24 giờ, số việc theo tuần | cả ba báo cáo | "chưa có" |
-| Phiên theo công cụ | Đã kết thúc, còn mở, lệnh xong, lệnh lỗi, không rõ, thiếu bản ghi | `sessions` | Công cụ chưa đọc được thì ghi "chưa có", không ghi 0 |
+| Phiên theo công cụ | Đã kết thúc, còn mở, lệnh xong, lệnh lỗi, không rõ, thiếu bản ghi | `sessions` | Công cụ chưa đọc được có bảng riêng, không ghi 0; số đếm một phần có dấu "≥" |
 | Skill và bài học | Được gợi ý, đã gửi, đã nhận, agent nói đã dùng; tên skill được dùng nhiều | `report` | "Quan sát được là đã dùng: chưa đo" |
 | Token | Theo công cụ và model: đầu vào, cache, đầu ra, suy luận, bản ghi thiếu | `cost` | Không cộng chung các công cụ vì cách tính cache khác nhau. Không hiện số tiền |
 | Vận hành | Doctor, sao lưu, việc chờ duyệt | `status` | "Khôi phục thử" ghi là chưa có dữ liệu |

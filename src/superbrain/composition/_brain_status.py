@@ -7,6 +7,7 @@ from datetime import datetime
 
 from superbrain.composition._daemon_health import find_latest_valid_doctor_run
 from superbrain.core._kernel_approval import canonical_utc
+from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.jsonvalue import JsonValue
 from superbrain.storage.proposals import count_waiting_proposals
 from superbrain.storage.prune import newest_backup_at
@@ -35,11 +36,13 @@ def _latest_doctor(rt: Runtime, owner_id: str, now: datetime) -> dict[str, JsonV
     run, doc = found
     report = doc.get("report")
     checks = report.get("checks") if isinstance(report, Mapping) else doc.get("checks_summary")
+    if not isinstance(checks, list) or not all(isinstance(check, Mapping) for check in checks):
+        raise BrainError(ErrorCode.INTEGRITY_FAILURE, "doctor run without a list of checks")
     return {
         "recorded_at": _stamp(run.recorded_at),
         "checks": [
             {"name": check.get("name"), "status": check.get("status")}
-            for check in (checks if isinstance(checks, list) else ()) if isinstance(check, Mapping)
+            for check in checks if isinstance(check, Mapping)
         ],
     }
 
