@@ -1,0 +1,244 @@
+"""The brain opens by itself for an owner who agreed to it, stays closed for one who did not, and has no window."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from superbrain.adapters.os import brain_process, os_adapters
+from superbrain.adapters.os.daemon_config import read_daemon_config
+from superbrain.composition import _autostart, connect_entry, control_entry
+from superbrain.composition._autostart import AutostartSettings, BrainKeeper, read_autostart, write_autostart
+from superbrain.composition._endpoint import build_server_ssl_context
+from superbrain.core.errors import BrainError, ErrorCode
+from tests.integration.test_connect_harness import Home
+
+YES, NO = AutostartSettings(enabled=True), AutostartSettings(enabled=False)
+HELD = AutostartSettings(enabled=True, stopped=True)
+
+
+class Connected(Home):
+    """One checkout of Claude Code, connected and with no brain open."""
+
+    def __init__(self, base: Path) -> None:
+        super().__init__(base)
+        report = self.connect("claude-code")
+        self.profile, self.operator = report.harness_profile_path, report.operator_profile_path
+
+    def choose(self, settings: AutostartSettings) -> None:
+        write_autostart(self.cfg, settings, self.os)
+
+    def open(self) -> bool:
+        return control_entry._lock_held(self.cfg, self.os)
+
+    def health(self, *, seconds: float = 40.0) -> dict[str, Any]:
+        """One session of the MCP server command: it starts, answers one call and closes."""
+        request = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "get_health", "arguments": {"schema_version": "2.0"}},
+        }
+        hello = {
+            "jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"},
+            },
+        }
+        lines = [hello, {"jsonrpc": "2.0", "method": "notifications/initialized"}, request]
+        done = subprocess.run(
+            [sys.executable, "-I", "-m", "superbrain.composition.shim_entry", "--profile", str(self.profile)],
+            input="".join(json.dumps(line) + "\n" for line in lines), capture_output=True, text=True,
+            cwd=self.base / "app", timeout=seconds, check=False,
+        )
+        answers = [json.loads(line) for line in done.stdout.splitlines()]
+        [answer] = [item for item in answers if item.get("id") == 1]
+        return cast(dict[str, Any], json.loads(answer["result"]["content"][0]["text"]))
+
+
+@pytest.fixture
+def brain(trusted_tmp: Path) -> Iterator[Connected]:
+    one = Connected(trusted_tmp)
+    try:
+        yield one
+    finally:
+        control_entry.stop_brain(one.operator, one.os)
+
+
+def _pid_of_brain(brain: Connected) -> int:
+    log = read_daemon_config(brain.cfg / "daemon.json", brain.os).data_root / "logs" / "brain.log"
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:  # the log is written off the serving threads
+        ready = [json.loads(line) for line in log.read_text("utf-8").splitlines()] if log.exists() else []
+        ready = [line["pid"] for line in ready if line["message"].startswith("daemon ready")]
+        if ready:
+            return int(ready[-1])
+        time.sleep(0.05)
+    raise AssertionError("no brain in the log")
+
+
+def test_a_tool_opens_the_brain_again_after_it_died_and_stop_holds_it_closed(brain: Connected) -> None:
+    brain.choose(YES)
+    assert brain.health()["ok"] is True
+    assert brain.open()  # it outlives the session that started it
+    first = _pid_of_brain(brain)
+
+    os.kill(first, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while brain.open() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not brain.open()
+    assert brain.health()["ok"] is True
+    assert _pid_of_brain(brain) != first
+
+    assert control_entry.stop_brain(brain.operator, brain.os) is True
+    assert not brain.open() and read_autostart(brain.cfg, brain.os) == HELD
+    assert brain.health()["error"]["code"] == "daemon_unavailable"
+    assert not brain.open()
+    assert control_entry.stop_brain(brain.operator, brain.os) is False  # closed already
+
+    control_entry.start_brain(brain.operator, brain.os)
+    assert brain.open() and read_autostart(brain.cfg, brain.os) == YES
+    control_entry.start_brain(brain.operator, brain.os)  # once more changes nothing
+
+
+@pytest.mark.parametrize("settings", [None, NO, HELD])
+def test_nothing_is_started_without_a_yes(trusted_tmp: Path, settings: AutostartSettings | None) -> None:
+    home = Home(trusted_tmp)
+    if settings is not None:
+        write_autostart(home.cfg, settings, home.os)
+    started: list[Path] = []
+    keeper = BrainKeeper(home.cfg / "p.json", home.os, launch=cast(Any, started.append), wait_s=0.0)
+    assert keeper.ensure() is False and started == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"{}", b'{"version":1,"enabled":1,"stopped":false}', b'{"version":2,"enabled":true,"stopped":false}'],
+)
+def test_a_setting_that_cannot_be_read_is_not_a_yes(trusted_tmp: Path, content: bytes) -> None:
+    home = Home(trusted_tmp)
+    write_autostart(home.cfg, YES, home.os)
+    (home.cfg / "autostart.json").write_bytes(content)
+    started: list[Path] = []
+    assert BrainKeeper(home.cfg / "p.json", home.os, launch=cast(Any, started.append)).ensure() is False
+    assert started == []
+
+
+def _keeper(
+    home: Home, monkeypatch: pytest.MonkeyPatch, answering: Callable[[], bool], started: list[Path]
+) -> BrainKeeper:
+    write_autostart(home.cfg, YES, home.os)
+    monkeypatch.setattr(_autostart, "is_answering", lambda *_: answering())
+
+    def launch(config: Path) -> Any:
+        started.append(config)
+        return SimpleNamespace(poll=lambda: 1)
+
+    return BrainKeeper(home.cfg / "p.json", home.os, launch=launch, wait_s=0.0)
+
+
+def test_a_brain_that_cannot_open_is_not_started_at_every_call(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, started = Home(trusted_tmp), list[Path]()
+    keeper = _keeper(home, monkeypatch, lambda: False, started)
+    assert [keeper.ensure() for _ in range(3)] == [False] * 3
+    assert started == [home.cfg / "daemon.json"]
+
+
+@pytest.mark.parametrize(("code", "asked"), [("daemon_unavailable", 2), ("deadline_exceeded", 1), ("not_found", 1)])
+def test_only_a_closed_brain_is_asked_again(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, code: str, asked: int
+) -> None:
+    keeper = _keeper(Home(trusted_tmp), monkeypatch, lambda: True, [])
+    calls: list[str] = []
+
+    def caller(tool: str, _arguments: Any) -> Any:
+        calls.append(tool)
+        return {"ok": False, "error": {"code": code, "message": "m"}} if len(calls) == 1 else {"ok": True, "data": {}}
+
+    assert keeper.wrap(caller)("get_health", {})["ok"] is (asked == 2)
+    assert len(calls) == asked
+
+
+@pytest.mark.parametrize(
+    ("typed", "terminal", "recorded"),
+    [("y\n", True, YES), ("yes\n", True, YES), ("\n", True, NO), ("no\n", True, NO), ("y\n", False, None)],
+)
+def test_the_owner_is_asked_once_when_connecting(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, typed: str, terminal: bool, recorded: AutostartSettings | None
+) -> None:
+    os_ = os_adapters()
+    asked: list[str] = []
+
+    def readline() -> str:
+        asked.append(typed)
+        return typed
+
+    stdin = SimpleNamespace(isatty=lambda: terminal, readline=readline)
+    shown = SimpleNamespace(isatty=lambda: terminal, write=lambda _text: 0, flush=lambda: None)
+    monkeypatch.setattr(_autostart, "sys", SimpleNamespace(stdin=stdin, stderr=shown))
+    folder = trusted_tmp / "cfg"
+    folder.mkdir()
+    os_.permissions.secure_directory(folder)
+    for _ in range(2):  # the second connection finds the answer
+        assert connect_entry._settle_autostart(folder, None, os_) is (recorded == YES)
+    assert read_autostart(folder, os_) == recorded
+    assert len(asked) == (1 if terminal else 0)
+    assert connect_entry._settle_autostart(folder, True, os_) is True  # an answer on the command line always counts
+    assert read_autostart(folder, os_) == YES
+
+
+def test_an_answer_already_given_does_not_end_a_stop(trusted_tmp: Path) -> None:
+    home = Home(trusted_tmp)
+    write_autostart(home.cfg, HELD, home.os)
+    assert connect_entry._settle_autostart(home.cfg, True, home.os) is True
+    assert read_autostart(home.cfg, home.os) == HELD
+
+
+def test_the_background_brain_gets_no_secret_of_the_tool_that_starts_it() -> None:
+    given = {"Path": "p", "HOME": "h", "ANTHROPIC_API_KEY": "s", "OPENAI_API_KEY": "s", "PYTHONPATH": "x", "TOKEN": "s"}
+    assert brain_process.background_env(given) == {"Path": "p", "HOME": "h"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="windows and jobs are of Windows")
+def test_a_job_that_cannot_be_left_still_starts_a_hidden_brain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flags: list[int] = []
+
+    def popen(_command: Any, **options: Any) -> Any:
+        flags.append(options["creationflags"])
+        if len(flags) == 1:
+            raise PermissionError("the job forbids it")
+        return "started"
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert cast(Any, brain_process.launch_serve_hidden(tmp_path / "daemon.json")) == "started"
+    assert [bool(flag & subprocess.CREATE_BREAKAWAY_FROM_JOB) for flag in flags] == [True, False]  # type: ignore[attr-defined, unused-ignore]
+    assert all(flag & subprocess.CREATE_NO_WINDOW for flag in flags)  # type: ignore[attr-defined, unused-ignore]
+
+
+def test_start_says_when_the_brain_ends_at_once(trusted_tmp: Path) -> None:
+    home = Connected(trusted_tmp)
+    (home.cfg / "daemon.json").write_bytes(
+        (home.cfg / "daemon.json").read_bytes().replace(b'"version":1', b'"version":9')
+    )
+    with pytest.raises(BrainError) as err:
+        control_entry.start_brain(home.operator, home.os)
+    assert err.value.code in (ErrorCode.INVALID_INPUT, ErrorCode.DAEMON_UNAVAILABLE)
+
+
+def test_the_first_handshake_is_over_before_anyone_connects(trusted_tmp: Path) -> None:
+    home = Home(trusted_tmp)
+    context = build_server_ssl_context(read_daemon_config(home.cfg / "daemon.json", home.os))
+    assert context.session_stats()["accept_good"] == 1

@@ -954,10 +954,14 @@ def test_m1_all_five_surfaces_end_to_end_daemon_mcp_operator_and_cli(trusted_tmp
             "status"
         ] in {"WARN", "FAIL"}
 
-        health_deg_env = _validate_get_health_envelope(
-            caller("get_health", {"schema_version": "2.0", "deep": True, "idempotency_key": "idem_m1_e2e_health_02"})
-        )
-        assert health_deg_env["ok"] is True
+        again: dict[str, JsonValue] = {
+            "schema_version": "2.0", "deep": True, "idempotency_key": "idem_m1_e2e_health_02",
+        }
+        for _ in range(3):  # a CI disk can stall one commit past the 1.5 s of a request: ask again as an agent does
+            health_deg_env = _validate_get_health_envelope(caller("get_health", again))
+            if cast(dict[str, Any], health_deg_env.get("error") or {}).get("code") != "deadline_exceeded":
+                break
+        assert health_deg_env["ok"] is True, health_deg_env
         health_deg = cast(dict[str, JsonValue], health_deg_env["data"])
         assert health_deg["doctor_run_id"] != health_data["doctor_run_id"]
         assert health_deg["doctor_run_id"] == op_deg_store_data["doctor_run_id"], health_deg

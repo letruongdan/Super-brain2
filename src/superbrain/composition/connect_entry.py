@@ -29,6 +29,12 @@ from superbrain.adapters.os.workspaces import (
     physical_checkout,
     verify_launch_checkout,
 )
+from superbrain.composition._autostart import (
+    AutostartSettings,
+    ask_autostart,
+    read_autostart,
+    write_autostart,
+)
 from superbrain.composition._bootstrap_wiring import PolicyHarnessProfileValidator, check_endpoint_path
 from superbrain.composition._maintenance_wiring import ensure_maintenance_backend
 from superbrain.composition._operator_client import write_error_code
@@ -77,6 +83,8 @@ class ConnectRequest:
     remote: str | None = None
     """The Git remote, so that two checkouts of one repository share their skills and lessons; fixed when the
     checkout is first connected."""
+    autostart: bool | None = None
+    """The owner's answer to whether a coding tool may start the brain, ``None`` to ask them."""
 
 
 @dataclass(frozen=True)
@@ -237,7 +245,8 @@ def _connect_offline(
 
 
 def parse_args(args: Sequence[str]) -> tuple[Path, ConnectRequest] | None:
-    """``init --connect <harness> --config <init file> --checkout <dir> --name <name> [--remote <url>]``."""
+    """``init --connect <harness> --config <init file> --checkout <dir> --name <name> [--remote <url>]
+    [--autostart on|off]``."""
     if len(args) < 3 or args[0] != "init" or args[1] != "--connect" or args[2] not in CONNECTABLE_HARNESSES:
         return None
     given: dict[str, str] = {}
@@ -245,14 +254,34 @@ def parse_args(args: Sequence[str]) -> tuple[Path, ConnectRequest] | None:
     if len(rest) % 2:
         return None
     for flag, value in zip(rest[::2], rest[1::2], strict=True):
-        if flag not in ("--config", "--checkout", "--name", "--remote") or flag in given or not value:
+        if flag not in ("--config", "--checkout", "--name", "--remote", "--autostart") or flag in given or not value:
             return None
         given[flag] = value
     paths = [given.get(name, "") for name in ("--config", "--checkout")]
     if "--name" not in given or any("\x00" in raw or not Path(raw).is_absolute() for raw in paths):
         return None
+    if given.get("--autostart", "on") not in ("on", "off"):
+        return None
+    answer = given["--autostart"] == "on" if "--autostart" in given else None
     harness = args[2]
-    return Path(paths[0]), ConnectRequest(harness, Path(paths[1]), given["--name"], given.get("--remote"))
+    return Path(paths[0]), ConnectRequest(harness, Path(paths[1]), given["--name"], given.get("--remote"), answer)
+
+
+def _settle_autostart(config_dir: Path, answer: bool | None, os_: OsAdapters) -> bool:
+    """Record whether a coding tool may start the brain: the answer given, the one on file, or the one typed now.
+
+    Nobody at the terminal is a no for now and is not recorded, so the next connection asks again.
+    """
+    known = read_autostart(config_dir, os_)
+    if answer is None:
+        if known is not None:
+            return known.enabled
+        answer = ask_autostart()
+        if answer is None:
+            return False
+    if known is None or known.enabled is not answer:
+        write_autostart(config_dir, AutostartSettings(enabled=answer), os_)
+    return answer
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -270,6 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         data: dict[str, Any] = {
             "harness_profile": str(report.harness_profile_path),
             "operator_profile": str(report.operator_profile_path),
+            "autostart": _settle_autostart(init.config_dir, request.autostart, os_),
         }
         sys.stdout.buffer.write(canonical_json({"ok": True, "data": data}) + b"\n")
         sys.stdout.buffer.flush()

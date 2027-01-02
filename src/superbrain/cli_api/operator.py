@@ -18,6 +18,7 @@ from superbrain.core.jsonvalue import JsonValue
 from superbrain.core.kernel import CallResult, Principal
 
 __all__ = [
+    "DAEMON_STOP_PATH",
     "OPERATOR_PATHS",
     "OperatorExecutor",
     "OperatorRequest",
@@ -25,8 +26,11 @@ __all__ = [
     "parse_operator_body",
 ]
 
+DAEMON_STOP_PATH = "/v2/operator/daemon/stop"
+
 OPERATOR_PATHS: frozenset[str] = frozenset(
     {
+        DAEMON_STOP_PATH,
         "/v2/operator/signer/list",
         "/v2/operator/signer/enroll",
         "/v2/operator/signer/revoke",

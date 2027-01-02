@@ -69,7 +69,7 @@ Giữ lại `init.json`: lệnh nối ở bước 4 cần nó.
 
 ## 4. Nối từng công cụ với từng repo
 
-Lệnh này cần kho đang đóng, nên chạy khi `brain serve` **chưa** chạy.
+Lệnh này cần kho đang đóng, nên chạy khi brain **chưa** chạy. Nếu đã chạy thì đóng bằng `brain stop` (mục 5), nối xong thì `brain start`.
 
 ```powershell
 brain init --connect claude-code --config <init.json> --checkout <repo> --name <tên-repo>
@@ -82,18 +82,29 @@ brain init --connect antigravity --config <init.json> --checkout <repo> --name <
 - `--remote <url>` là tùy chọn: hai bản clone có cùng remote thì dùng chung bài học và skill. Giá trị được chốt ở lần nối đầu; viết cùng một địa chỉ cho mọi bản clone.
 - Chỉ chạy dòng của công cụ bạn dùng. Các lệnh cho cùng một repo phải có cùng `--name`, và `--remote` phải chỉ tới cùng một địa chỉ. Brain so địa chỉ sau khi chuẩn hóa: chữ hoa ở tên máy chủ, cổng mặc định và đuôi `.git` không tính, còn dạng `https` và dạng `ssh` là hai địa chỉ khác nhau. Khác thì lệnh báo `revision_conflict` và không đổi gì.
 - Chạy lại lệnh không đổi gì. Bị ngắt giữa chừng thì chạy lại.
+- Lần đầu, lệnh hỏi bạn có đồng ý cho brain **tự chạy khi công cụ mở** không. Chỉ `y` hay `yes` là đồng ý; Enter là không. Câu trả lời được nhớ cho mọi công cụ. Muốn trả lời ngay trong lệnh thì thêm `--autostart on` hoặc `--autostart off`. Khi không có ai ở cửa sổ lệnh (ví dụ agent chạy), brain coi là chưa đồng ý và lần nối sau hỏi lại.
 
 Mỗi lệnh in ra hai đường dẫn: `harness_profile` (của công cụ đó) và `operator_profile` (của chủ, dùng cho mọi lệnh ký).
 
 ## 5. Chạy brain và ghi cấu hình
 
-Mở một cửa sổ riêng và để nó mở. Đóng cửa sổ là brain dừng.
-
 ```powershell
-brain serve --config C:\Users\<tên>\super-brain2\daemon.json
+brain start --profile <operator_profile>
 ```
 
-Ở cửa sổ khác, làm lần lượt cho từng công cụ đã nối (`claude-code`, `codex`, `opencode`, `antigravity`):
+Brain chạy ẩn, không có cửa sổ, nên không thể bấm đóng nhầm. Đóng cửa sổ vừa gõ lệnh cũng không sao.
+
+| Lệnh | Việc |
+|---|---|
+| `brain start --profile <operator_profile>` | Mở brain và chờ tới khi nó trả lời |
+| `brain stop --profile <operator_profile>` | Đóng brain, chờ tới khi kho được nhả. Brain **không tự mở lại** cho tới khi bạn chạy `brain start` |
+| `brain autostart --profile <operator_profile>` | Xem đang cho phép tự chạy hay không |
+| `brain autostart on --profile <operator_profile>` | Cho phép. Mỗi khi một công cụ đã nối được mở, hoặc gọi brain mà thấy nó đã tắt, brain được mở lại |
+| `brain autostart off --profile <operator_profile>` | Không cho phép nữa. Brain đang chạy thì vẫn chạy |
+
+`brain serve --config C:\Users\<tên>\super-brain2\daemon.json` vẫn dùng được: nó chạy brain ngay trong cửa sổ và hiện lý do khi brain không mở được. Brain chạy kiểu này thì tắt khi đóng cửa sổ.
+
+Làm lần lượt cho từng công cụ đã nối (`claude-code`, `codex`, `opencode`, `antigravity`):
 
 ```powershell
 brain bootstrap --harness claude-code --checkout <repo> --profile <operator_profile> --harness-profile <harness_profile>
@@ -136,7 +147,7 @@ Sau đó mở lại Claude Code và Codex trong repo, và tự trả lời khi c
 
 ### Cập nhật bản cài
 
-Dừng `serve` bằng Ctrl+C và đóng cả hai công cụ, rồi chạy:
+Chạy `brain stop --profile <operator_profile>` (bản cài trước 2027-01-02 chưa có lệnh này: bấm Ctrl+C ở cửa sổ `serve`) và đóng mọi công cụ đã nối, rồi chạy:
 
 ```powershell
 $src = "<thư mục mã nguồn Super-brain2>"
@@ -156,7 +167,7 @@ Chỉ dùng khối này khi thư mục mã nguồn không có file sửa tay: `g
 
 Phải có `--reinstall-package super-brain2`. Số phiên bản không đổi giữa các lần cập nhật, nên thiếu nó `uv` báo thành công mà vẫn giữ code cũ.
 
-Chạy lại `serve`, rồi mở lại hai công cụ. Nếu `serve` dừng với `migration_required` thì bản mới cần nâng cấp kho. Chép cả thư mục kho ra chỗ khác để phòng, rồi chạy lệnh dưới khi không có chương trình nào khác mở kho, và chạy lại `serve`. Kho đã nâng cấp thì bản cài cũ không mở được nữa.
+Chạy `brain start`, rồi mở lại các công cụ. Nếu brain không mở được, chạy `brain serve` để xem lý do. Nếu lý do là `migration_required` thì bản mới cần nâng cấp kho. Chép cả thư mục kho ra chỗ khác để phòng, rồi chạy lệnh dưới khi không có chương trình nào khác mở kho, và chạy lại `brain start`. Kho đã nâng cấp thì bản cài cũ không mở được nữa.
 
 ```powershell
 brain migrate --offline --config C:\Users\<tên>\super-brain2\daemon.json
@@ -255,14 +266,14 @@ Một bài học do Claude Code ghi tới Codex ngay ở việc kế tiếp tron
 | `revision_conflict` ở `bootstrap` | Phần của brain trong file cấu hình đã bị sửa tay, hoặc một thay đổi trước đang ở `recovery_required`. Gỡ tay phần của brain trong các file đó rồi chạy lại |
 | `revision_conflict` ở `rollback` | Có thay đổi mới hơn ở cùng file: hoàn tác thay đổi mới nhất trước. Hoặc phần của brain đã bị sửa tay |
 | `revision_conflict` ở `apply` | File đổi sau khi có proposal, gồm cả một lựa chọn "luôn cho phép" mới. Chạy `bootstrap` lại |
-| `writer_held` | `brain serve` đang chạy trong lúc nối (mục 4) |
+| `writer_held` | Brain đang chạy trong lúc nối (mục 4), hoặc bạn chạy `brain serve` khi brain đã mở: đóng bằng `brain stop` |
 | `revision_conflict` khi nối | Tên này đã trỏ tới repo khác, repo này đã có tên khác, hoặc `--remote` khác lần nối đầu |
 | `identity_mismatch` khi nối | `init.json` không phải của kho này, hoặc một hồ sơ có sẵn (của công cụ hay của chủ) trỏ tới kho khác |
 | `unauthenticated` khi ký | Khóa chưa đăng ký, sai passphrase, hoặc quá 2 phút chưa gõ passphrase |
 | `invalid_input` ở `brain init` | `init.json` sai, hoặc kho đã tạo xong rồi: khi đó không cần chạy lại |
 | `integrity_failure` ở lần `brain init` đầu tiên | Lần tạo kho trước bị ngắt rất sớm. **Chỉ khi `brain init` chưa từng thành công**, xóa thư mục `data` rồi chạy lại. Kho đã dùng thì không xóa, xem [doctor](doctor.md) |
 | `io_error` khi ký | Không đọc được file `.pub` cạnh khóa |
-| `daemon_unavailable` | `brain serve` chưa chạy |
+| `daemon_unavailable` | Brain chưa chạy: `brain start`. Nếu đã cho phép tự chạy mà vẫn gặp, có thể bạn đã `brain stop` trước đó, hoặc brain không mở được: `brain serve` cho biết lý do |
 | `deadline_exceeded` ở `bootstrap` | Brain chưa trả lời kịp, thường do máy đang bận. Chạy lại lệnh |
 
 **Khôi phục kho từ bản sao lưu.** Đừng khôi phục khi một lần `apply` hay `rollback` còn dở dang: mở `brain serve` để nó xử lý xong trước. Nếu bản sao lưu có trước một lần `bootstrap`, brain vẫn mở được và không đụng tới file cấu hình, nhưng không còn nhận phần của mình trong các file đó. Khi ấy gỡ tay phần của brain rồi `bootstrap` lại.

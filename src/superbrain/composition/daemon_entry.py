@@ -531,7 +531,9 @@ def serve(
                 owner=loop,
                 monotonic_ns=resolved_mono.monotonic_ns,
                 stop_event=effective_stop,
-                operator=make_operator_executor(loop, operator_handle, resolved_mono.monotonic_ns),
+                operator=make_operator_executor(
+                    loop, operator_handle, resolved_mono.monotonic_ns, effective_stop.set
+                ),
             )
             # The synchronous signal latch is authoritative during startup;
             # the background Event conversion may not have run yet.

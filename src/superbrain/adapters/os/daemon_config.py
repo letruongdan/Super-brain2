@@ -338,6 +338,27 @@ def publish_new_owner_file(
         raise
 
 
+def replace_owner_file(path: Path, data: bytes, os_: OsAdapters) -> None:
+    """Write an owner-only file in one step, over an earlier version of it; readers see the old one or the new one."""
+    _validate_publish_target(path, os_)
+    if os_.permissions.check_ancestors(path):
+        raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "insecure permissions")
+    stage = path.parent / f".{path.name}.stage-{new_id()}"
+    try:
+        os_.publisher.write_new(stage, b"")
+        os_.permissions.secure_file(stage)
+        try:
+            with open(stage, "r+b") as out:
+                out.write(data)
+        except OSError as err:
+            raise map_os_error(err, f"writing {stage}") from err
+        os_.publisher.flush_file(stage)
+        os_.publisher.publish(stage, path)
+    except Exception:
+        _discard_stage(stage)
+        raise
+
+
 def _discard_stage(stage: Path) -> None:
     """Best-effort unlink of our own staging file on a handled error (a hard kill leaves it for the verified sweep)."""
     with contextlib.suppress(OSError):

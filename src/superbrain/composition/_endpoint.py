@@ -52,7 +52,24 @@ def build_server_ssl_context(config: DaemonConfig) -> ssl.SSLContext:
         raise BrainError(ErrorCode.NOT_FOUND, "not found") from err
     except OSError as err:
         raise map_os_error(err, "loading server TLS certificate") from err
+    _shake_hands_once(ctx)
     return ctx
+
+
+def _shake_hands_once(server_context: ssl.SSLContext) -> None:
+    """One handshake in memory before anyone connects: the first one of a process loads code from the disk, and on a
+    slow disk that alone can outlast the second a real connection is given. Nothing is decided here."""
+    client_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client_context.check_hostname, client_context.verify_mode = False, ssl.CERT_NONE  # its peer is this function
+    to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+    sides = [
+        client_context.wrap_bio(to_client, to_server),
+        server_context.wrap_bio(to_server, to_client, server_side=True),
+    ]
+    with contextlib.suppress(ssl.SSLError):
+        for side in sides * 2:  # hello, answer, finished, done
+            with contextlib.suppress(ssl.SSLWantReadError):
+                side.do_handshake()
 
 
 def bind_loopback_listener(ssl_context: ssl.SSLContext) -> BoundLoopbackListener:
