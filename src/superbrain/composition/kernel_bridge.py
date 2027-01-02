@@ -588,6 +588,7 @@ class KernelBridge(KernelBlobStagePort):
             ack = self._capture_ingest.ingest_batch(
                 command, principal=live_p, repo_policy=repo_pol, layer2_lookup=layer2_lookup,
                 deadline_ns=deadline_ns, before_commit=bind_fn, on_event_committed_in_tx=link_fn,
+                switches=self._policy.capture_switches(command.repo_id),
             )
             if touched and self.on_continuity_tasks is not None:
                 self.on_continuity_tasks(tuple(touched))

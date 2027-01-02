@@ -46,6 +46,7 @@ def _write_static_log(
         from superbrain.adapters.os.physical_fs import atomic_append_no_follow
         from superbrain.core.incidents import failure_summary
         from superbrain.ports.capture import default_outbox_dir_renamer
+        from superbrain.ports.hook_logs import MAX_HOOK_LOG_BYTES, daily_hook_log
         from superbrain.storage._outbox_io import (
             FOREIGN_STAGE_MARKER,
             ensure_dir_tree_atomic,
@@ -55,9 +56,10 @@ def _write_static_log(
         )
 
         failure = sys.exc_info()[1]
-        stamp = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        now = datetime.now(UTC)
+        stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
         detail = f" time={stamp}" + (f" failure={failure_summary(failure)}" if failure is not None else "")
-        resolved = log_path if log_path.is_absolute() else log_path.absolute()
+        resolved = daily_hook_log(log_path if log_path.is_absolute() else log_path.absolute(), now)
         reject_links_upward(resolved)
         perms = os_adapters().permissions
         renamer = default_outbox_dir_renamer()
@@ -66,8 +68,12 @@ def _write_static_log(
             ensure_dir_tree_atomic(resolved.parent, perms, renamer, verify_existing=False,
                                    stage_marker=FOREIGN_STAGE_MARKER)
             ensure_secure_regular_file_atomic(resolved, perms, stage_marker=FOREIGN_STAGE_MARKER)
-            line = f"phase={phase} error.code={code}{detail}\n"
-            atomic_append_no_follow(resolved, line.encode(), timeout_s=timeout_s)
+            line = f"phase={phase} error.code={code}{detail}\n".encode()
+            # a host may send what the brain does not collect all day long: half the file stays free for failures
+            limit = MAX_HOOK_LOG_BYTES // 2 if phase == "hook_adapter" else MAX_HOOK_LOG_BYTES
+            if os.lstat(resolved).st_size + len(line) > limit:
+                return
+            atomic_append_no_follow(resolved, line, timeout_s=timeout_s)
     except (OSError, BrainError):
         pass
 

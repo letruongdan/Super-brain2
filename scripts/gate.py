@@ -479,6 +479,7 @@ _HEAVY_FILE_COST_MS: dict[str, int] = {
     "tests/integration/test_public_bundle.py": 27000,  # 1.35 x 20 000 ms, an estimate
     "tests/integration/test_cli_usage_matches_parser.py": 3915,  # 1.35 x 2 900 ms, from 2.88 s for 5 cases on Windows
     "tests/integration/test_brain_autostart.py": 48600,  # 1.35 x 36 000 ms, an estimate
+    "tests/integration/test_capture_switched_off.py": 39150,  # 1.35 x 29 000 ms, an estimate
     "tests/integration/test_brain_backup.py": 12150,  # 1.35 x 9 000 ms, an estimate
     "tests/integration/test_restore_with_ssh_key.py": 8775,  # 1.35 x 6 500 ms, an estimate
     "tests/integration/test_lesson_delivery.py": 30375,  # 1.35 x 22 500 ms, an estimate
@@ -1186,10 +1187,14 @@ def _win32_close_job(job: int | None, *, terminate: bool) -> None:
             if not ok and error != 234:  # ERROR_MORE_DATA: retry the whole list, never truncate it.
                 raise RuntimeError(f"Win32 job process query failed ({error})")
             if not ok or info.count < info.assigned:
-                needed = max(capacity * 2, int(info.assigned))
-                if needed > _WIN32_MAX_JOB_PIDS or time.monotonic() >= deadline:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Win32 job process list stayed incomplete")
+                if ok and info.assigned <= capacity:  # it all fits: a process that is ending is counted, not listed
+                    time.sleep(0.005)
+                    continue
+                capacity = max(capacity * 2, int(info.assigned))
+                if capacity > _WIN32_MAX_JOB_PIDS:
                     raise RuntimeError("Win32 job process list exceeds the drain limit")
-                capacity = needed
                 continue
             if info.count > capacity or info.count != info.assigned:
                 raise RuntimeError("Win32 job process list is incomplete")

@@ -145,6 +145,7 @@ def _load_exposures_by_event(conn: sqlite3.Connection, event_ids: tuple[str, ...
 
 
 def _read_task_lineage(conn: sqlite3.Connection, task_id: str) -> tuple[frozenset[LineageRef], bool]:
+    """What the task read, and whether that is not fully known: a store without the records does not know it."""
     refs: list[LineageRef] = []
     if has_table(conn, "p_task_lineage_sources"):
         for r in conn.execute(
@@ -166,12 +167,14 @@ def _read_task_lineage(conn: sqlite3.Connection, task_id: str) -> tuple[frozense
                     ),
                 )
             )
-    unk = False
-    if has_table(conn, "p_task_lineage_unknown"):
+    unk = not has_table(conn, "p_task_lineage_sources")
+    if not has_table(conn, "p_task_lineage_unknown"):
+        unk = True
+    else:
         urow = conn.execute(
             "SELECT 1 FROM p_task_lineage_unknown WHERE task_id = ?", (task_id,)
         ).fetchone()
-        unk = urow is not None
+        unk = unk or urow is not None
     return frozenset(refs), unk
 
 

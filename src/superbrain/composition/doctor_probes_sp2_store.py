@@ -21,10 +21,11 @@ from superbrain.adapters.harness.layer2_probe import (
     verify_native_host_receipt,
 )
 from superbrain.adapters.harness_config.bootstrap_templates import CAPTURE_OUTBOX_DIR
+from superbrain.composition._hook_logs import HookErrorStatus, probe_hook_errors_readonly
 from superbrain.composition._layer2_live import has_harness_config_presence
 from superbrain.core._kernel_approval import CLI_HARNESS_ID, Layer2State
 from superbrain.core._kernel_base import OPAQUE_ID_RE
-from superbrain.core.errors import BrainError
+from superbrain.core.errors import BrainError, describe_exception
 from superbrain.core.hook_session import HOOK_HARNESSES
 from superbrain.core.incidents import log_failure
 from superbrain.core.jsonvalue import JsonValue
@@ -141,10 +142,12 @@ class Sp2DoctorReport:
     terminal_channel_eligible_effective: bool
     integrity_errors: tuple[str, ...] = ()
     observed_at: datetime | None = None
+    hook_errors: HookErrorStatus = HookErrorStatus()
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
             "outbox": self.outbox.to_dict(),
+            "hook_errors": self.hook_errors.to_dict(),
             "gaps": self.gaps.to_dict(),
             "sessions": self.sessions.to_dict(),
             "layer2_harnesses": [h.to_dict() for h in self.layer2_harnesses],
@@ -181,7 +184,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
         if not stat.S_ISDIR(st_root.st_mode) or (getattr(st_root, "st_file_attributes", 0) & _REPARSE_POINT) != 0:
             return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=("outbox root is not a regular directory",))
     except (BrainError, OSError) as exc:
-        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {exc}",))
+        return Sp2OutboxStatus(True, 0, 0, 0, 0, errors=(f"outbox path error: {describe_exception(exc)}",))
 
     ev_cnt = 0
     gap_cnt = 0
@@ -234,7 +237,7 @@ def probe_outbox_readonly(outbox_dir: Path) -> Sp2OutboxStatus:
                     elif ident[0] == OUTBOX_RECORD_GAP:
                         gap_cnt += 1
     except (BrainError, OSError) as exc:
-        errors.append(f"outbox scan error: {exc}")
+        errors.append(f"outbox scan error: {describe_exception(exc)}")
     return Sp2OutboxStatus(True, ev_cnt, gap_cnt, part_cnt, total_bytes, tuple(errors), oldest)
 
 
@@ -278,7 +281,7 @@ def probe_sp2_store_readonly(
         db = open_readonly(store_db, scratch_dir=scratch)
         if _table_exists(db, "capture_gaps"):
             for status, cnt in db.execute(
-                "SELECT status, COUNT(*) FROM capture_gaps GROUP BY status"
+                "SELECT status, COUNT(*) FROM capture_gaps WHERE reason IS NOT 'policy_disabled' GROUP BY status"
             ).fetchall():
                 st_str = str(status)
                 if st_str == "open":
@@ -310,7 +313,7 @@ def probe_sp2_store_readonly(
                 pending_ev = int(row[0])
                 dirty_tasks = int(row[1])
     except (BrainError, sqlite3.Error, ValueError) as exc:
-        errors.append(f"store sp2 read error: {exc}")
+        errors.append(f"store sp2 read error: {describe_exception(exc)}")
     finally:
         if db is not None:
             db.close()
@@ -449,7 +452,7 @@ def probe_sp2_layer2_readonly(
                     )
                 )
     except (BrainError, sqlite3.Error, ValueError) as exc:
-        errors.append(f"policy layer2 read error: {exc}")
+        errors.append(f"policy layer2 read error: {describe_exception(exc)}")
         return (), False
     finally:
         if db is not None:
@@ -482,6 +485,7 @@ def run_sp2_doctor_probes(
         if outbox_dir is not None
         else probe_capture_queues_readonly(config_dir)
     )
+    hook_errors = probe_hook_errors_readonly(config_dir, eff_now)
     raw_tmp = os_.traits.resolved_temp_dir()
     temp_base = str(raw_tmp) if raw_tmp is not None else None
     scratch = Path(tempfile.mkdtemp(prefix="sb-sp2doc-", dir=temp_base))
@@ -492,13 +496,13 @@ def run_sp2_doctor_probes(
                 errors.append("data_root is an unsafe link")
                 return Sp2DoctorReport(
                     outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
-                    observed_at=eff_now,
+                    observed_at=eff_now, hook_errors=hook_errors,
                 )
         except BrainError as exc:
-            errors.append(f"data_root unsafe: {exc}")
+            errors.append(f"data_root unsafe: {describe_exception(exc)}")
             return Sp2DoctorReport(
                 outbox, Sp2GapStatus(0, 0, 0), Sp2SessionStatus(0, 0, 0, 0, 0, 0), (), False, tuple(errors),
-                observed_at=eff_now,
+                observed_at=eff_now, hook_errors=hook_errors,
             )
         gaps, sessions = probe_sp2_store_readonly(root.store_db, scratch, now=eff_now, errors=errors)
         l2_probes, term_eff = probe_sp2_layer2_readonly(
@@ -517,7 +521,7 @@ def run_sp2_doctor_probes(
             layer2_harnesses=l2_probes,
             terminal_channel_eligible_effective=term_eff,
             integrity_errors=tuple(errors),
-            observed_at=eff_now,
+            observed_at=eff_now, hook_errors=hook_errors,
         )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

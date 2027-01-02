@@ -1,4 +1,4 @@
-"""get_health(deep=True): a doctor-backed result with live clock, capture-gap, capture-queue and Layer-2 codes."""
+"""get_health(deep=True): a doctor-backed result with live clock, capture-gap, hook and Layer-2 codes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ from typing import cast
 
 from superbrain.application.dispatch import PreparedEffect
 from superbrain.composition import _daemon_health as _m
-from superbrain.composition._doctor_sp2_merge import QUEUE_CHECK, queue_problem
+from superbrain.composition._doctor_sp2_merge import LIVE_CAPTURE_CHECKS, capture_problems
+from superbrain.composition._hook_logs import probe_hook_errors_readonly
 from superbrain.composition._layer2_live import layer2_drift_detected
 from superbrain.composition.doctor_probes_sp2_store import probe_capture_queues_readonly
 from superbrain.core._json_parse import parse_json
@@ -110,7 +111,8 @@ def prepare_deep_health(
 
 
 # Conditions published as live: their DoctorRun-time copies are dropped and the current state is added.
-_LIVE_CODES = frozenset({"capture_gap_present", "sp2.capture_gaps", "harness.layer2", "sp2.layer2_drift", QUEUE_CHECK})
+_LIVE_CODES = frozenset({
+    "capture_gap_present", "sp2.capture_gaps", "harness.layer2", "sp2.layer2_drift", *LIVE_CAPTURE_CHECKS})
 
 
 def historical_codes(run_doc: dict[str, JsonValue]) -> tuple[str, ...]:
@@ -150,8 +152,8 @@ def render_deep_health(
     # live like clock trust: a gap opened after the latest DoctorRun must still show (SP2-5 deep health contract)
     gaps_now = KernelCaptureStore(rt.store).has_gaps() if rt.store.schema_version >= 6 else False
     live_now = (_m._LAYER2_CHECK_CODE,) if _live_layer2_degraded(rt, host_version_resolver) else ()
-    if queue_problem(probe_capture_queues_readonly(config_dir), now) is not None:
-        live_now = (*live_now, QUEUE_CHECK)
+    live_now = (*live_now, *capture_problems(
+        probe_capture_queues_readonly(config_dir), probe_hook_errors_readonly(config_dir, now), now))
     if result.refs and result.refs[0].kind == "health_result":
         # a result stored by the SP2-5 deep-health producer (before the SP1-I4 merge): the stored object must still
         # be readable and not quarantined, as before; the answer then carries the same live codes, no run
@@ -279,7 +281,7 @@ def _live_only(
     live_now: tuple[str, ...],
     job_id: object,
 ) -> dict[str, JsonValue]:
-    """Deep health without a DoctorRun: only the live clock, TLS, capture-gap, capture-queue and Layer-2 codes."""
+    """Deep health without a DoctorRun: only the live clock, TLS, capture-gap, hook and Layer-2 codes."""
     now_utc, _ = require_aware_utc(now)
     ready, degraded = _m.health_status_fields(
         now=now_utc,

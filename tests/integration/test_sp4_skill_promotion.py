@@ -27,6 +27,7 @@ from superbrain.core.errors import BrainError, ErrorCode
 from superbrain.core.kernel import Principal, RepoPolicy, SkillSource
 from superbrain.core.proposals import ManagedFormat, assert_not_skill_or_internal_target
 from superbrain.storage.proposals import PolicyApplyAuthority, StoreProposalAdapter
+from tests.support._sp4_runtime_proxies import iso_utc
 from tests.support.clock import FakeClock
 from tests.support.inc2_fixture import open_kernel_job_runtime
 from tests.support.sp4_promotion_fixtures import (
@@ -51,6 +52,7 @@ from tests.support.sp4_promotion_fixtures import (
     build_variant_merge_approval_message,
     compute_skill_version_digest,
     enroll_ed25519_signer,
+    record_skill_submission,
     sign_approval_message,
 )
 from tests.support.sp4_promotion_helpers import (
@@ -1830,6 +1832,9 @@ def test_sp4_4_crash_recovery_policy_restore_reopen_and_kernel_bridge_outcomes(t
                 base_ref=None, principal_id="user-cli", approval_id="seed-kb", now=clock.now(),
             )
         with rt.store.transaction() as txn:
+            for rref in (ref_a, ref_b):
+                record_skill_submission(
+                    txn.db, rref, owner_id="dan", repo_id=ws.repo_id, stamp=iso_utc(clock.now()))
             sk.tx_upsert_default_proposal(
                 txn,
                 SkillDefaultProposalRecord(

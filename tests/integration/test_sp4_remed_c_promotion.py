@@ -63,13 +63,14 @@ from superbrain.domain.skills.promotion import (
     compute_skill_closure_digests,
     compute_skill_version_digest,
 )
+from superbrain.storage._skill_models import db_of
 from superbrain.storage.backup import create_policy_backup
 from superbrain.storage.layout import DataRoot
 from superbrain.storage.restore import restore_policy
 from superbrain.storage.runtime import Runtime
 from superbrain.storage.skills import SkillStore
 from tests.storage.conftest import maintenance_lease
-from tests.support._sp4_runtime_proxies import EdSshVerifier
+from tests.support._sp4_runtime_proxies import EdSshVerifier, iso_utc
 from tests.support.clock import FakeClock
 from tests.support.inc2_cli import (
     write_ca_file,
@@ -80,7 +81,11 @@ from tests.support.inc2_cli import (
 from tests.support.inc2_fixture import open_kernel_job_runtime, reopen_kernel_job_runtime
 from tests.support.inc2_transport import FakeMonotonicClock, register_workspace_direct
 from tests.support.kernel_auth import make_bootstrap_auth, seed_principal_and_credential, seed_repo_grant
-from tests.support.sp4_promotion_fixtures import enroll_ed25519_signer, sign_approval_message
+from tests.support.sp4_promotion_fixtures import (
+    enroll_ed25519_signer,
+    record_skill_submission,
+    sign_approval_message,
+)
 from tests.support.sp4_remed_fixtures import dispatch_mcp, seed_review_workspace
 
 _PAST_NOW = dt.datetime(2026, 12, 8, 12, 0, 0, tzinfo=dt.UTC)
@@ -137,6 +142,7 @@ def _seed_owner_variant(
             now=clock.now(),
             fixed_revision=revision,
         )
+        record_skill_submission(db_of(tx), ref, owner_id=_OWNER, repo_id="repo-seed", stamp=iso_utc(clock.now()))
     return ref
 
 
@@ -159,7 +165,7 @@ def _seed_project_variant(
     for res in resources:
         rt.store.cas.put(res.content)
     with rt.store.transaction() as tx:
-        return skills.tx_create_revision(
+        ref = skills.tx_create_revision(
             tx,
             skill_id=skill_id,
             family_id=family_id,
@@ -183,6 +189,8 @@ def _seed_project_variant(
             now=clock.now(),
             fixed_revision=1,
         )
+        record_skill_submission(db_of(tx), ref, owner_id=_OWNER, repo_id=repo_id, stamp=iso_utc(clock.now()))
+    return ref
 
 
 def _record_ack_delivery(

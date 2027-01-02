@@ -303,6 +303,41 @@ def check_project_content(
 build_batch_promotion_manifest = build_manifest_from_records
 
 
+def record_skill_submission(
+    db: sqlite3.Connection,
+    ref: SkillRef,
+    *,
+    owner_id: str,
+    repo_id: str,
+    stamp: str,
+    evidence_ids: Sequence[str] = (),
+    expected_evidence: Mapping[str, Mapping[str, str]] | None = None,
+) -> str:
+    """What the brain writes when an agent submits a skill: the task, its episode and the outcome. Returns the task."""
+    task_id, episode_id = f"task-sub-{new_id()}", f"ep-sub-{new_id()}"
+    db.execute(
+        "INSERT INTO tasks (task_id, owner_id, repo_id, checkout_id, task_state, task_state_source, created_at, "
+        "updated_at) VALUES (?, ?, ?, 'chk-seed', 'completed', 'agent_reported', ?, ?)",
+        (task_id, owner_id, repo_id, stamp, stamp),
+    )
+    db.execute(
+        "INSERT INTO episodes (episode_id, task_id, owner_id, repo_id, checkout_id, principal_id, session_ref, "
+        "has_handoff_op, evidence_ids_json, created_at) "
+        "VALUES (?, ?, ?, ?, 'chk-seed', 'seed-op', 's-seed', 0, '[]', ?)",
+        (episode_id, task_id, owner_id, repo_id, stamp),
+    )
+    payload = {
+        "skill_ref": ref.to_dict(), "evidence_ids": list(evidence_ids),
+        "expected_evidence": {key: dict(value) for key, value in (expected_evidence or {}).items()},
+    }
+    db.execute(
+        "INSERT INTO skill_submission_outcomes (episode_id, owner_id, repo_id, principal_id, payload_json, created_at, "
+        "checkout_id) VALUES (?, ?, ?, 'seed-op', ?, ?, NULL)",
+        (episode_id, owner_id, repo_id, json.dumps(payload), stamp),
+    )
+    return task_id
+
+
 @dataclass(frozen=True)
 class PromotionStateSnapshot:
     skills: Mapping[SkillRef, SkillStateRow]
@@ -1299,45 +1334,17 @@ class RuntimePromotionStore:
                     (rec.owner_id, rec.group_id, rec.variant_id, rec.status.value, now_s, marked, now_s),
                 )
             ev_ids_linked = sorted({*rec.evidence_ids, *(eid for kind, eid in rec.lineage if kind == "evidence")})
-            if ev_ids_linked:
-                by_src: dict[tuple[str, str], list[str]] = {}
-                for ev_id in ev_ids_linked:
-                    ev_meta = self._evidences_meta.get(ev_id)
-                    key = (
-                        (ev_meta.owner_id, ev_meta.repo_id)
-                        if ev_meta is not None
-                        else (rec.owner_id, rec.source_repo_id)
-                    )
-                    by_src.setdefault(key, []).append(ev_id)
-                for (ev_own, ev_rep), grp_eids in sorted(by_src.items()):
-                    exp_ev: dict[str, dict[str, str]] = {}
-                    for eid in grp_eids:
-                        em = self._evidences_meta.get(eid)
-                        if em is not None:
-                            exp_ev[eid] = {
-                                "owner_id": em.owner_id,
-                                "repo_id": em.repo_id,
-                                "kind": em.kind,
-                                "digest": em.digest,
-                            }
-                    ep_sub = f"ep-sub-{new_id()}"
-                    txn.db.execute(
-                        "INSERT INTO skill_submission_outcomes (episode_id, owner_id, repo_id, principal_id, "
-                        "payload_json, created_at, checkout_id) VALUES (?, ?, ?, 'seed-op', ?, ?, NULL)",
-                        (
-                            ep_sub,
-                            ev_own,
-                            ev_rep,
-                            json.dumps(
-                                {
-                                    "skill_ref": rec.ref.to_dict(),
-                                    "evidence_ids": grp_eids,
-                                    "expected_evidence": exp_ev,
-                                }
-                            ),
-                            now_s,
-                        ),
-                    )
+            metas = {ev_id: self._evidences_meta.get(ev_id) for ev_id in ev_ids_linked}
+            record_skill_submission(
+                txn.db, rec.ref, owner_id=rec.owner_id, repo_id=rec.source_repo_id, stamp=now_s,
+                evidence_ids=ev_ids_linked,
+                expected_evidence={
+                    ev_id: {
+                        "owner_id": em.owner_id, "repo_id": em.repo_id, "kind": em.kind, "digest": em.digest,
+                    }
+                    for ev_id, em in metas.items() if em is not None
+                },
+            )
             for idx in range(rec.reuse_read_ack_count):
                 dlv_id = f"dlv-seed-{new_id()}"
                 rcpt_id = f"rcpt-seed-{new_id()}"

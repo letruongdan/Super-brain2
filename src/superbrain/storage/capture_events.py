@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -22,13 +22,19 @@ from superbrain.ports.capture import (
     StagedCaptureEvent,
     require_capture_sequence,
 )
-from superbrain.ports.capture_slots import fallback_gap_id, is_legacy_fallback_gap
+from superbrain.ports.capture_slots import (
+    SWITCHED_OFF,
+    fallback_gap_id,
+    is_hook_fallback,
+    is_legacy_fallback_gap,
+    switched_off_gap_id,
+)
+from superbrain.storage._capture_rows import query_existing_events, query_existing_prod_gaps
 from superbrain.storage.errors import sqlite_error
 from superbrain.storage.kinds import RetentionClass
 from superbrain.storage.store import Store
 
 _EVENT_RETENTION = timedelta(days=90)
-_SQL_CHUNK = 200
 
 
 @dataclass
@@ -41,17 +47,6 @@ class _DaemonGapSpan:
     checkout_id: str | None
     recorded_at: str
     closed_at: str | None
-
-
-def _chunk_ints(values: Iterable[int], size: int = _SQL_CHUNK) -> Iterator[list[int]]:
-    buf: list[int] = []
-    for val in values:
-        buf.append(val)
-        if len(buf) >= size:
-            yield buf
-            buf = []
-    if buf:
-        yield buf
 
 
 def _event_identity(
@@ -74,43 +69,6 @@ def _gap_identity(gap: ProducerCaptureGap) -> tuple[str, str, str]:
     return (gap.gap_id, gap.reason, gap.recorded_at)
 
 
-def _query_existing_events(
-    db: sqlite3.Connection, producer_stream: str, seqs: Iterable[int]
-) -> dict[int, tuple[str, str, str, str, str, str, str, str | None]]:
-    out: dict[int, tuple[str, str, str, str, str, str, str, str | None]] = {}
-    for chunk in _chunk_ints(seqs):
-        placeholders = ",".join("?" for _ in chunk)
-        rows = db.execute(
-            "SELECT sequence, event_id, payload_digest, kind, recorded_at, harness_id, "
-            f"repo_id, checkout_id, session_ref FROM capture_events "
-            f"WHERE producer_stream = ? AND sequence IN ({placeholders})",
-            (producer_stream, *chunk),
-        ).fetchall()
-        for row in rows:
-            out[int(row[0])] = (
-                str(row[1]), str(row[2]), str(row[3]), str(row[4]),
-                str(row[5]), str(row[6]), str(row[7]), None if row[8] is None else str(row[8]),
-            )
-    return out
-
-
-def _query_existing_prod_gaps(
-    db: sqlite3.Connection, producer_stream: str, seqs: Iterable[int]
-) -> dict[int, tuple[tuple[str, str, str], str, str]]:
-    """Stored producer gap per sequence: ``(identity, repo_id, checkout_id)``."""
-    out: dict[int, tuple[tuple[str, str, str], str, str]] = {}
-    for chunk in _chunk_ints(seqs):
-        placeholders = ",".join("?" for _ in chunk)
-        rows = db.execute(
-            "SELECT sequence, gap_id, reason, recorded_at, repo_id, checkout_id FROM capture_gaps "
-            f"WHERE producer_stream = ? AND gap_origin = 'producer' AND sequence IN ({placeholders})",
-            (producer_stream, *chunk),
-        ).fetchall()
-        for row in rows:
-            out[int(row[0])] = ((str(row[1]), str(row[2]), str(row[3])), str(row[4]), str(row[5]))
-    return out
-
-
 def _gap_replay_is_dedup(
     stored: tuple[tuple[str, str, str], str, str], gap: ProducerCaptureGap, *, repo_id: str, checkout_id: str,
 ) -> bool:
@@ -124,6 +82,18 @@ def _gap_replay_is_dedup(
     return (
         gap.gap_id == fallback_gap_id(gap.producer_stream, gap.sequence)
         and is_legacy_fallback_gap(identity[0], identity[1])
+        and (stored_repo, stored_checkout) == (repo_id, checkout_id)
+    )
+
+
+def _event_was_dropped(
+    stored: tuple[tuple[str, str, str], str, str], gap: ProducerCaptureGap, *, repo_id: str, checkout_id: str,
+) -> bool:
+    """``gap`` says that the owner had capture off. It replaces what the hook left for that same event, nothing else."""
+    (gap_id, reason, _), stored_repo, stored_checkout = stored
+    return (
+        gap.reason == SWITCHED_OFF and gap.gap_id == switched_off_gap_id(gap.producer_stream, gap.sequence)
+        and is_hook_fallback(gap_id, reason, gap.producer_stream, gap.sequence)
         and (stored_repo, stored_checkout) == (repo_id, checkout_id)
     )
 
@@ -299,6 +269,18 @@ class KernelCaptureStore(CaptureStorePort):
         if self._store.schema_version < 6:
             raise BrainError(ErrorCode.CAPABILITY_UNAVAILABLE, "capability unavailable")
 
+    def stored_slots(self, producer_stream: str, sequences: Iterable[int]) -> dict[int, str]:
+        """What the store keeps for each of these places: ``event``, or the reason of the producer's gap."""
+        self._require_v6()
+        self._store._check()
+        wanted = tuple(sequences)
+        try:
+            gaps = query_existing_prod_gaps(self._store._db, producer_stream, wanted)
+            events = query_existing_events(self._store._db, producer_stream, wanted)
+        except sqlite3.Error as exc:
+            raise sqlite_error("cannot read existing capture state", exc) from exc
+        return {seq: identity[1] for seq, (identity, _, _) in gaps.items()} | dict.fromkeys(events, "event")
+
     def commit_staged_batch(
         self,
         *,
@@ -349,8 +331,8 @@ class KernelCaptureStore(CaptureStorePort):
 
         self._store._check()
         try:
-            existing_events = _query_existing_events(self._store._db, producer_stream, seen_events.keys())
-            existing_prod_gaps = _query_existing_prod_gaps(self._store._db, producer_stream, seen_gaps.keys())
+            existing_events = query_existing_events(self._store._db, producer_stream, seen_events.keys())
+            existing_prod_gaps = query_existing_prod_gaps(self._store._db, producer_stream, seen_gaps.keys())
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read existing capture state", exc) from exc
 
@@ -365,8 +347,9 @@ class KernelCaptureStore(CaptureStorePort):
 
         for seq, gap in seen_gaps.items():
             stored_gap = existing_prod_gaps.get(seq)
-            if stored_gap is not None and not _gap_replay_is_dedup(
-                stored_gap, gap, repo_id=repo_id, checkout_id=checkout_id
+            scope = {"repo_id": repo_id, "checkout_id": checkout_id}
+            if stored_gap is not None and not (
+                _event_was_dropped(stored_gap, gap, **scope) or _gap_replay_is_dedup(stored_gap, gap, **scope)
             ):
                 raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
 
@@ -378,8 +361,8 @@ class KernelCaptureStore(CaptureStorePort):
 
         with self._store.transaction() as txn:
             expires_at_dt = clock_now + _EVENT_RETENTION
-            cur_events = _query_existing_events(txn.db, producer_stream, seen_events.keys())
-            cur_prod_gaps = _query_existing_prod_gaps(txn.db, producer_stream, seen_gaps.keys())
+            cur_events = query_existing_events(txn.db, producer_stream, seen_events.keys())
+            cur_prod_gaps = query_existing_prod_gaps(txn.db, producer_stream, seen_gaps.keys())
             wm_row = txn.db.execute(
                 "SELECT high_seq, contiguous_seq FROM producer_watermarks WHERE producer_stream = ?",
                 (producer_stream,),
@@ -426,6 +409,18 @@ class KernelCaptureStore(CaptureStorePort):
                 seq = gap.sequence
                 g_ident = _gap_identity(gap)
                 stored_g = cur_prod_gaps.get(seq)
+                if stored_g is not None and _event_was_dropped(
+                    stored_g, gap, repo_id=repo_id, checkout_id=checkout_id
+                ):
+                    txn.db.execute(
+                        "UPDATE capture_gaps SET gap_id = ?, reason = ?, recorded_at = ?, estimated_count = ?, "
+                        "duration_ms = ? WHERE producer_stream = ? AND sequence = ? AND gap_origin = 'producer'",
+                        (gap.gap_id, gap.reason, gap.recorded_at, gap.estimated_count, gap.duration_ms,
+                         producer_stream, seq),
+                    )
+                    deduped_count += 1
+                    acked_gap_seqs.add(seq)
+                    continue
                 if stored_g is not None:
                     if not _gap_replay_is_dedup(stored_g, gap, repo_id=repo_id, checkout_id=checkout_id):
                         raise BrainError(ErrorCode.IDEMPOTENCY_CONFLICT, "idempotency conflict")
@@ -582,7 +577,8 @@ class KernelCaptureStore(CaptureStorePort):
                 "SELECT COUNT(*) FROM capture_gaps WHERE status = 'closed'"
             ).fetchone()
             prod_row = self._store._db.execute(
-                "SELECT COUNT(*) FROM capture_gaps WHERE gap_origin = 'producer'"
+                "SELECT COUNT(*) FROM capture_gaps WHERE gap_origin = 'producer' "
+                "AND reason != 'policy_disabled'"  # the owner had switched capture off: nothing was lost
             ).fetchone()
         except sqlite3.Error as exc:
             raise sqlite_error("cannot read capture health", exc) from exc

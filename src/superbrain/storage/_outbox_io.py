@@ -24,7 +24,7 @@ from superbrain.ports.capture import (
     OutboxEntry,
     OutboxPermissionsPort,
 )
-from superbrain.ports.capture_slots import HOOK_FACT_KEYS
+from superbrain.ports.capture_slots import HOOK_FACT_KEYS, HOOK_TIME_KEY
 from superbrain.storage._outbox_durable import (
     _ACTIVE_DEADLINE_CHECK as _ACTIVE_DEADLINE_CHECK,
 )
@@ -508,7 +508,7 @@ def earlier_digest(record_dict: Mapping[str, JsonValue]) -> str:
     """What the version before SP5 kept for the same notification: the whole record, without the hook's facts."""
     metadata = record_dict.get("source_metadata")
     assert isinstance(metadata, Mapping)
-    kept = {k: v for k, v in metadata.items() if k not in HOOK_FACT_KEYS}
+    kept = {k: v for k, v in metadata.items() if k not in HOOK_FACT_KEYS and k != HOOK_TIME_KEY}
     return digest_bytes(canonical_json({**record_dict, "source_metadata": kept}))
 
 

@@ -287,6 +287,22 @@ def set_repo_policy_flags(
     return intent
 
 
+def capture_switches(db: sqlite3.Connection, repo_id: str) -> tuple[tuple[datetime, bool], ...]:
+    """``(when, on)`` of every time the policy of the repository was set, oldest first; an intent is never removed."""
+    switches: list[tuple[datetime, bool]] = []
+    for raw, created_at in db.execute(
+        "SELECT payload, created_at FROM intents WHERE kind = ? ORDER BY rowid", (IntentKind.REPO_POLICY_SET.value,)
+    ):
+        try:
+            payload = json.loads(raw)
+            if payload["repo_id"] == repo_id:
+                when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+                switches.append((when, payload["automatic_capture_enabled"] is True))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise _integrity("repo_policy switch") from exc
+    return tuple(switches)
+
+
 def terminal_channel_eligible(db: sqlite3.Connection, machine_id: str | None) -> bool:
     """``True`` iff there is at least one connected harness and every one of them has a ``verified`` layer 2.
 

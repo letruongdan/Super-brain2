@@ -54,6 +54,7 @@ from superbrain.ports.os import (
     OsAdapters,
 )
 from superbrain.ports.policy import IntentKind
+from superbrain.storage import _doctor_reader
 from superbrain.storage._doctor_probes import own_report_digests
 from superbrain.storage._doctor_reader import StorageDoctorReader, read_doctor_snapshot
 from superbrain.storage.backup import create_policy_backup, create_store_backup
@@ -219,10 +220,10 @@ def _deny_read_access(path: Path, os_: OsAdapters, monkeypatch: pytest.MonkeyPat
     else:
         orig_open = os.open
 
-        def _eacces(p: os.PathLike[str] | str, flags: int, mode: int = 0o777) -> int:
+        def _eacces(p: os.PathLike[str] | str, flags: int, mode: int = 0o777, **kw: int | None) -> int:
             if os.fspath(p) == os.fspath(path):
                 raise PermissionError(errno.EACCES, "Permission denied", os.fspath(p))
-            return orig_open(p, flags, mode)
+            return orig_open(p, flags, mode, **kw)
 
         monkeypatch.setattr(os, "open", _eacces)
         yield
@@ -713,13 +714,29 @@ def test_doctor_privacy_canary_channels_and_rescan_no_secret_leak(trusted_tmp: P
     assert own is not None and own.findings == () and own.scanned_items >= 1
     beside = read_doctor_snapshot(clean_root, clean_os, privacy_scanner=scanner).privacy_rescan
     assert beside is not None and [f.digest for f in beside.findings] == [digest_bytes(same_text_elsewhere)]
-    # A ledger that cannot be read spares nothing, and says so.
-    for damage in ("UPDATE ledger SET meta = CAST('{' AS BLOB) WHERE kind = 'doctor.run'", "DROP TABLE ledger"):
-        with contextlib.closing(sqlite3.connect(DataRoot.at(clean_root).store_db)) as db:
+    # A ledger that cannot be read spares nothing, and the report says so.
+    store_db = DataRoot.at(clean_root).store_db
+    intact = store_db.read_bytes()
+    for damage in (
+        "UPDATE ledger SET meta = CAST('{' AS BLOB) WHERE kind = 'doctor.run'",
+        "UPDATE ledger SET meta = CAST('{}' AS BLOB) WHERE kind = 'doctor.run'",
+        "ALTER TABLE ledger RENAME TO ledger_gone",
+    ):
+        with contextlib.closing(sqlite3.connect(store_db)) as db:
             db.execute(damage)
+            db.commit()
             errors: list[str] = []
             assert own_report_digests(db, errors) == frozenset()
         assert len(errors) == 1 and "doctor report list error" in errors[0], damage
+        damaged = read_doctor_snapshot(clean_root, clean_os, privacy_scanner=scanner)
+        assert errors[0] in damaged.integrity_errors, damage
+        assert damaged.privacy_rescan is not None
+        assert digest_bytes(report) in [f.digest for f in damaged.privacy_rescan.findings], damage
+        store_db.write_bytes(intact)  # what follows needs a whole store
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_doctor_reader, "_try_open_shared_ro", lambda *_args: None)
+        unopened = read_doctor_snapshot(clean_root, clean_os, privacy_scanner=scanner)
+    assert "doctor report list error: the store could not be opened" in unopened.integrity_errors
 
     # Direct scan_bytes checks including binary non-UTF8 prefix & clean binary.
     assert scanner.scan_bytes(b"\x00\x01\xff\xfe benign binary payload") == ()

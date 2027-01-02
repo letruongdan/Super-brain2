@@ -26,7 +26,7 @@ from superbrain.application._skill_promotion_eval import (
     SkillRevisionLike,
     SourceRestrictionsCheckPort,
     count_verified_project_read_acks,
-    has_restricted_skill_lineage,
+    may_not_leave_project,
 )
 from superbrain.application._skill_promotion_operator import (
     apply_pinned_dormant_get_artifact,
@@ -150,7 +150,7 @@ class SkillPromotionService:
                 continue
             if any(self._policy.is_quarantined(m.digest) for m in rev.resources):
                 continue
-            if has_restricted_skill_lineage(self._skills, ref, policy=self._policy, restrictions=self._restrictions):
+            if may_not_leave_project(self._skills, ref, policy=self._policy, restrictions=self._restrictions):
                 continue
             acks = count_verified_project_read_acks(
                 self._skills, owner_id=owner_id, ref=ref, repo_id=source_repo_id

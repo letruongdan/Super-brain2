@@ -368,6 +368,8 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # cases, plus the share that the later ones take on Linux.
 # Provisional: tests/integration/test_brain_backup.py and test_restore_with_ssh_key.py (added 2027-01-02): 2 400 and
 # 1 650 ms on Linux, times 3.8.
+# Provisional: tests/integration/test_capture_switched_off.py and test_hook_logs.py, tests/architecture/
+# test_gate_job_drain.py and test_runbook_commands.py (added 2027-01-02): 7 600, 80, 300 and 260 ms on Linux, times 3.8.
 # F207(7): test_i4_r7_remediation.py, 83 cases on Windows, 2027-01-01. JUnit sums were 1 924 ms
 # on Python 3.11 and 2 291 ms on 3.14. Round the larger up to 2 300 ms.
 # Provisional: tests/integration/test_failed_command_capture.py (added 2026-12-23) is the whole-process Windows
@@ -391,6 +393,10 @@ def test_swarm9_partition_files_counts_serial_tail_on_multi_shard_path(monkeypat
 # Gate weights are not derived from this table alone: scripts/gate.py states the 2026-12-21 hosted recalibration rule.
 REFERENCE_TOLERANCE_MS = 2_000  # run-to-run noise allowed below a measurement; anything larger is under-estimation
 REFERENCE_CALIBRATION: dict[str, tuple[int, int, int, int]] = {
+    "tests/architecture/test_gate_job_drain.py": (1200, 4, 0, 0),
+    "tests/architecture/test_runbook_commands.py": (1000, 2, 0, 0),
+    "tests/integration/test_capture_switched_off.py": (29000, 11, 0, 0),
+    "tests/integration/test_hook_logs.py": (300, 7, 0, 0),
     "tests/adapters/test_approval_verifiers.py": (1400, 8, 0, 0),
     "tests/adapters/test_claude_and_codex_capture_adapters.py": (900, 5, 0, 0),
     "tests/adapters/test_client_profile.py": (2400, 2, 0, 0),

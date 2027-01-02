@@ -292,8 +292,12 @@ def own_report_digests(db: sqlite3.Connection | None, errors: list[str]) -> froz
     try:
         if db is None:
             return frozenset()
-        return frozenset(str(digest) for (digest,) in db.execute(
+        digests = frozenset(digest for (digest,) in db.execute(
             "SELECT json_extract(CAST(meta AS TEXT), '$.report_digest') FROM ledger WHERE kind = 'doctor.run'"))
+        named = frozenset(item for item in digests if isinstance(item, str))
+        if named != digests:
+            errors.append("doctor report list error: an entry names no report")
+        return named
     except sqlite3.Error as exc:
         errors.append(f"doctor report list error: {describe_exception(exc)}")
         return frozenset()
@@ -423,7 +427,7 @@ def run_capture_probe_bounded(
     if err_box:
         return CaptureDoctorProbeResult(
             available=False,
-            detail=f"capture probe error: {err_box[0]}",
+            detail=f"capture probe error: {describe_exception(err_box[0])}",
             status="WARN",
             reason="probe_unavailable",
             remediation="Inspect capture adapter health.",
