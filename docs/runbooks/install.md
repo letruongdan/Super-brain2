@@ -96,7 +96,7 @@ Brain chạy ẩn, không có cửa sổ, nên không thể bấm đóng nhầm.
 
 | Lệnh | Việc |
 |---|---|
-| `brain start --profile <operator_profile>` | Mở brain và chờ tới khi nó trả lời |
+| `brain start --profile <operator_profile>` | Mở brain và chờ tới khi nó trả lời. Brain mở cách này không tắt theo công cụ nào; brain do Codex tự mở thì tắt khi Codex đóng, và lần gọi sau của bất kỳ công cụ nào mở lại nó |
 | `brain stop --profile <operator_profile>` | Đóng brain, chờ tới khi kho được nhả. Brain **không tự mở lại** cho tới khi bạn chạy `brain start` |
 | `brain autostart --profile <operator_profile>` | Xem đang cho phép tự chạy hay không |
 | `brain autostart on --profile <operator_profile>` | Cho phép. Mỗi khi một công cụ đã nối được mở, hoặc gọi brain mà thấy nó đã tắt, brain được mở lại |

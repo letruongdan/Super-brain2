@@ -11,12 +11,14 @@ import shutil
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from superbrain.cli_api.loopback import LoopbackTransportError
+from superbrain.cli_api.loopback import LoopbackClient, LoopbackTransportError
+from superbrain.core.errors import ErrorCode
 from superbrain.core.kernel import ToolCommand
 from tests.support.inc2_transport import TransportTemplate, create_transport_template, open_test_loopback_transport
 
@@ -146,3 +148,26 @@ def test_loopback_client_connect_sets_tcp_nodelay_before_connect(
             for idx, ev in enumerate(events)
         ), f"client TCP_NODELAY=1 must be set before connect(); events={events}"
         assert observed_in_connect and observed_in_connect[0] != 0, "TCP_NODELAY was disabled during connect()"
+
+
+@pytest.mark.parametrize(
+    ("caller_waits_1s", "code"), [(False, ErrorCode.DAEMON_UNAVAILABLE), (True, ErrorCode.DEADLINE_EXCEEDED)]
+)
+def test_a_port_that_takes_no_connection_is_a_closed_brain(
+    tcp_template: TransportTemplate, monkeypatch: pytest.MonkeyPatch, caller_waits_1s: bool, code: ErrorCode
+) -> None:
+    """Windows needs two seconds to report a closed port, as long as the client waits; only the caller's own end of
+    time is ``deadline_exceeded``."""
+    with open_test_loopback_transport(tcp_template, name="tcp-client-closed") as harness:
+        target = harness.make_target()
+        now = [time.monotonic_ns()]
+        deadline = now[0] + 1_000_000_000 if caller_waits_1s else None
+
+        def no_answer(_sock: socket.socket, _address: Any) -> None:
+            now[0] += 2_000_000_000
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr(socket.socket, "connect", no_answer)
+        with pytest.raises(LoopbackTransportError) as caught:
+            LoopbackClient(monotonic_ns=lambda: now[0]).connect(target, deadline)
+    assert caught.value.code is code and caught.value.request_may_have_run is False

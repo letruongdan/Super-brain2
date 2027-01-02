@@ -7,7 +7,7 @@
 Công cụ nào đã nối cũng khởi động chương trình MCP của brain (`shim_entry`). Chương trình đó mở `brain serve` ở chế độ nền khi:
 
 1. công cụ vừa mở; hoặc
-2. một lời gọi gặp `daemon_unavailable`. Mở xong thì gọi lại đúng lời gọi đó. Mã này nghĩa là yêu cầu chưa chạy; kết quả "không rõ đã chạy chưa" là một ngoại lệ khác và không được gọi lại.
+2. một lời gọi gặp `daemon_unavailable` (kể cả khi cổng đã đóng mà Windows chưa báo, xem "Thử trên Windows"). Mở xong thì gọi lại đúng lời gọi đó. Mã này nghĩa là yêu cầu chưa chạy; kết quả "không rõ đã chạy chưa" là một ngoại lệ khác và không được gọi lại.
 
 Vì vậy không cần tác vụ của Windows, tiến trình canh gác hay cách làm riêng cho từng hệ điều hành. Brain chết vì bất cứ lý do gì thì lần gọi sau mở lại.
 
@@ -48,11 +48,17 @@ Bất biến: *brain chỉ tự mở khi chủ đã đồng ý rõ ràng và kh�
 | 6. Quyền | holds: đường dừng chỉ nhận credential của chủ như mọi đường `/v2/operator` |
 | 7. Không rõ thì từ chối | holds: có test cho file hỏng, phiên bản lạ, kiểu sai |
 | 8. Dữ liệu rời máy | holds: brain nền chỉ nhận danh sách biến môi trường cho phép, không nhận khóa API của công cụ |
-| 9. Thế giới bên ngoài | holds một phần: công cụ có thể giết cả nhóm tiến trình khi đóng. Trên Windows brain xin rời nhóm; nhóm cấm rời thì brain có thể tắt theo công cụ và được mở lại ở lần gọi sau |
+| 9. Thế giới bên ngoài | holds một phần: công cụ có thể giết cả nhóm tiến trình khi đóng. Trên Windows brain xin rời nhóm; nhóm cấm rời (Codex) thì brain tắt theo công cụ và được mở lại ở lần gọi sau |
 | 10. Bằng chứng | holds: test chạy tiến trình thật, giết brain thật. Phần không có cửa sổ phải nhìn trên Windows thật |
 | 11. Tài liệu | fixed here: runbook cài đặt, `--help`, danh sách việc hoãn |
 
 `brain autostart / design: round 0 (area total: 0)`
+
+## Thử trên Windows (2027-01-02, kho tạm, `aa83e8c4`)
+
+- Không có cửa sổ nào ở brain hay `conhost` của nó, dù do `brain start` hay Claude Code mở. Đóng cửa sổ đã gõ `brain start` thì brain vẫn chạy. `start` mất khoảng 1,4 giây, `stop` khoảng 0,6 giây.
+- **Lỗi đã sửa:** brain bị giết thì lời gọi đầu của Claude Code nhận `deadline_exceeded` và không được gọi lại. Windows mất 2,04 giây mới báo cổng đã đóng, còn bước kết nối chỉ chờ 2,0 giây. Bất biến: *bước mở kết nối TCP không xong trong hạn riêng của nó nghĩa là không có brain, và yêu cầu chưa được gửi.* Nay trả `daemon_unavailable`. Chỗ đã soát: hết hạn riêng của người gọi vẫn là `deadline_exceeded`; bắt tay TLS và đọc danh tính quá hạn vẫn là `deadline_exceeded`, vì lúc đó có chương trình đang nghe. Mọi client (MCP, hook, lệnh của chủ, doctor) dùng chung đường này.
+- **Giới hạn để lại:** brain do Codex mở sẽ tắt khi Codex thoát (2/2 lần). Codex đặt tiến trình con vào một nhóm bị tắt cùng nó và cấm rời nhóm. Lách bằng WMI hay tác vụ Windows thì thêm một cơ chế, và giống cách phần mềm độc hại làm nên dễ bị chương trình diệt virus chặn. Brain mở sẵn bằng `brain start` hoặc Claude Code không bị. Lần gọi sau của bất kỳ công cụ nào mở lại brain.
 
 ## Việc kèm theo
 

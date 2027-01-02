@@ -38,7 +38,8 @@ def launch_serve_hidden(config_path: Path) -> subprocess.Popen[bytes]:
     visible one. Its working folder is the brain's own, because Windows cannot delete a folder a process works in.
     """
     command = [sys.executable, "-I", "-m", "superbrain.composition.owner_entry", "serve", "--config", str(config_path)]
-    # A tool may end every process of its job when it closes; a job that forbids leaving it refuses the first try.
+    # A tool may end every process of its job when it closes. Codex does, and lets nothing leave: a brain it opened
+    # closes with it, and the next call of any tool opens the brain again.
     breakaway = (_CREATE_BREAKAWAY_FROM_JOB, 0) if sys.platform == "win32" else (0,)
     for attempt, leave_job in enumerate(breakaway):
         flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP | leave_job if sys.platform == "win32" else 0

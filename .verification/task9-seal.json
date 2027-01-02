@@ -108,7 +108,7 @@
     "tests/cli_api/test_review_web.py": "sha256:3fadd9861cf9e4adb437ab44f935b4fd7e3420e0e14e442420bb50b203091d1e",
     "tests/cli_api/test_schema_digest_handshake.py": "sha256:fc9dc81a7614150bbb3130163725202135f0bbbdec359762a9652e7e15630104",
     "tests/cli_api/test_t8_closure_wire.py": "sha256:03e1c896cb28237096e810a3b3e51cc3373b90bdf9e07096db9f9153200bd0e0",
-    "tests/cli_api/test_t9_tcp_latency.py": "sha256:8dd0284c5ecb1f2319004475628f8f679cc7d1135dd295874087294d406fcd75",
+    "tests/cli_api/test_t9_tcp_latency.py": "sha256:1ce423fbbce8603bb8dc1f0e7bc1387519867552d106aa21be536059c1fa1fa1",
     "tests/composition/test_client_scope.py": "sha256:45bcfe14fca99da53dc9b4b85e12bb7ca8a6217bdaa023afb727c2c4514a7e8e",
     "tests/conftest.py": "sha256:ecb71d13113149bbf6771a4e5936473c14cead315877aeaf2ef746dfb0e8c699",
     "tests/contract/__init__.py": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
