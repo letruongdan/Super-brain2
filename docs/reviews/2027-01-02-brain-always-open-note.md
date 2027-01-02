@@ -170,6 +170,19 @@ Bảng lens của phần sửa: 4, 5, 6, 7 fixed here; 1 holds (từ chối xả
 
 Giới hạn còn lại: gõ `brain start` ngay khi `brain stop` đang chờ thì lệnh `start` thắng, `stop` báo `deadline_exceeded` và brain vẫn mở.
 
+## Codex review lần 7, riêng lần sửa cuối
+
+`brain autostart: round 7 (area total: 7)`. Bốn điểm mức P2, đều tái hiện được, không điểm nào làm mất dữ liệu hay làm brain không dùng được. Theo lựa chọn của chủ dự án ở lần 6, chúng được ghi vào F219 (6) đến (9) và không sửa:
+
+| Điểm | Mức độ đo được |
+|---|---|
+| Lệnh khác nhả khóa ngay trước lượt xem kế tiếp | Ép đúng thứ tự thì 4/4 lần báo lỗi, gõ lại thì mở. Chạy chồng với lệnh nối công cụ thật: 8/8 lần thành công |
+| Kiểm mã kho có thể đổi `-shm` | Chỉ khi lần ghi cuối bị ngắt và chưa ai đọc lại. SQLite dựng lại được file này |
+| Chứng chỉ đúng Base64, sai nội dung | Chỉ là lời báo kém rõ |
+| Test mới có thể treo | Chỉ khi phần mở brain bị hỏng về sau |
+
+Trên Windows thật, cả bốn điểm của lần 6 đã hết: 49 test đạt, `start` mở sau khi lệnh khác nhả khóa (4,34 giây thay vì 60).
+
 ## Việc kèm theo
 
 - **C6:** brain tự bắt tay TLS một lần trong bộ nhớ trước khi công bố địa chỉ. Đây là cách sửa cho nguyên nhân nghi ngờ, chưa chứng minh trên CI.
