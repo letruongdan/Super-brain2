@@ -235,25 +235,34 @@ def test_what_an_earlier_deletion_left_goes_also_when_no_backup_can_be_made(
 
     monkeypatch.setattr(live_backup, "create_live_backup", full)
     with pytest.raises(BrainError, match="no space left"):
-        _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
+        _backups(home, _ClosingOwner()).look()  # an old backup is renamed only after a new one
     assert _names(home) == before
 
 
-def test_backups_moved_away_behind_a_link_are_left_alone(trusted_tmp: Path) -> None:
+@pytest.mark.parametrize("when", ["before", "while it is made"])
+def test_backups_moved_away_behind_a_link_are_left_alone(
+    trusted_tmp: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
     home = Connected(trusted_tmp)
     folder, away = _root(home).backups_dir, trusted_tmp / "archive"
     left = folder / _old(home, "store", timedelta(days=6))
-    left.rename(left.with_name(f"{left.name}.deleting-{new_id()}"))
-    before = _names(home)
-    folder.rename(away)
-    if sys.platform == "win32":
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(away)], check=True, capture_output=True)
-    else:
-        folder.symlink_to(away, target_is_directory=True)
+    left = left.rename(left.with_name(f"{left.name}.deleting-{new_id()}"))
+
+    def move(*_args: Any, **_options: Any) -> None:
+        folder.rename(away)
+        (away / left.name).mkdir(exist_ok=True)
+        if sys.platform == "win32":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(folder), str(away)], check=True, capture_output=True)
+        else:
+            folder.symlink_to(away, target_is_directory=True)
+
+    if when == "before":
+        move()
+    monkeypatch.setattr(live_backup, "create_live_backup", move)
     with pytest.raises(BrainError) as err:
         _backups(home, _Owner(), SimpleNamespace(service=lambda: None)).look()
     assert err.value.code is ErrorCode.UNSAFE_PATH
-    assert sorted(path.name for path in away.iterdir()) == before
+    assert (away / left.name).is_dir()
 
 
 def test_a_folder_without_a_manifest_is_no_backup(trusted_tmp: Path) -> None:

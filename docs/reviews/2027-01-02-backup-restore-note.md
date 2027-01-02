@@ -69,16 +69,29 @@ Kết quả trên Windows, 5.800 blob: mỗi bản 112 đến 116 giây, trong �
 
 | | Điểm | Bất biến | Xử lý |
 |---|---|---|---|
-| 1 | P1, `backups` bị thay bằng junction khi brain đang mở | Brain chỉ xóa trong kho của chính nó | `look()` từ chối liên kết ở `backups` và các thư mục cha trước khi tạo, đổi tên hay xóa |
+| 1 | P1, `backups` bị thay bằng junction khi brain đang mở | Brain chỉ xóa trong kho của chính nó | `look()` từ chối liên kết ở `backups` và các thư mục cha trước khi tạo, đổi tên hay xóa (lần 3 sửa tiếp) |
 | 2 | P1, khôi phục khi brain mở không gắn danh sách bài sống lại vào chữ ký | Chủ ký đúng những gì đã thấy | Không sửa: chưa lệnh nào dùng đường này; ghi ở F220 (6). Đường `--offline` từ chối với `revision_conflict` nếu brain đã mở giữa lúc xem và lúc ký |
 | 3 | P2, kho 0 byte cho danh sách rỗng | Không đọc được thì nói không đọc được | Kho đang dùng phải qua `integrity_check` và có bảng `lessons` như bản sao lưu; không thì là null |
-| 4 | P2, phần xóa dở không được xóa tiếp khi sao lưu lỗi | Việc xóa đã quyết định không phụ thuộc bản sao mới | Dọn trong `finally`; 7 bản mới nhất vẫn được giữ |
+| 4 | P2, phần xóa dở không được xóa tiếp khi sao lưu lỗi | Việc xóa đã quyết định không phụ thuộc bản sao mới | Xóa nốt phần dở (lần 3 đổi lại thứ tự); 7 bản mới nhất vẫn được giữ |
 
 **Các chỗ cùng loại đã soát:** `brain backup` chỉ tạo thư mục mới, không xóa; `migrate` kiểm lại cả kho khi mở rồi mới dọn. `live_trust_generation` đã kiểm `integrity_check`. Bản sao lưu có trước khi có bài học thì danh sách rỗng là đúng.
 
 **Lens cho phần sửa:** 1 fixed here (điểm 4); 2, 7 fixed here (điểm 3); 3 holds (kho cũ chưa có bảng `lessons`: có test); 4 holds (`--preview` và `--ssh-key` dùng chung); 5 holds, không thêm khóa; 6 accepted (điểm 2); 8 not applicable; 9 fixed here (điểm 1); 10 holds, mỗi phần sửa có test; 11 fixed here (F220, runbook).
 
 `brain backup / outside world: round 2 (area total: 2)`. Không thêm file đánh dấu, khóa hay trạng thái nào.
+
+## Review lần 3 (Codex)
+
+Hai điểm, đều ở khối `finally` mà lần 2 thêm vào. Bất biến: *mỗi bước đổi tên hay xóa dựa vào một lần kiểm ngay trước nó, và việc dọn phần cũ không phụ thuộc bước nào sau nó.*
+
+- P1: `backups` bị thay bằng junction trong lúc đang sao lưu, rồi sao lưu lỗi: khối `finally` vẫn dọn ở nơi junction trỏ tới.
+- P2: bước đổi tên lỗi thì phần xóa dở vẫn không được xóa, và lỗi gốc bị che.
+
+Cách sửa là bỏ `finally` và đổi thứ tự: kiểm liên kết, xóa phần dở, sao lưu, kiểm liên kết lần nữa, đổi tên, xóa. Sao lưu lỗi thì dừng, không đổi tên gì. Các chỗ đã soát: lần xem không cần bản mới thì chỉ cách lần kiểm đầu một lượt liệt kê thư mục. Còn một khe rất ngắn giữa lần kiểm và lần xóa; chấp nhận, vì chỉ chính chủ máy thay được thư mục này.
+
+**Lens:** 1 fixed here (P2); 9 fixed here (P1); 5 holds, không thêm khóa; 10 holds, test thay thư mục trước và trong khi sao lưu; 11 fixed here; 2, 3, 4, 6, 7, 8 không đổi so với lần 2.
+
+`brain backup / outside world: round 3 (area total: 3)`. Bớt một nhánh, không thêm trạng thái nào.
 
 ## Đo
 
