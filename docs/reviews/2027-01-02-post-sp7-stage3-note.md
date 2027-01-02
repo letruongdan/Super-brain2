@@ -4,7 +4,7 @@ Chủ dự án chọn thứ tự ngày 2027-01-02, và cùng ngày chọn cho F1
 
 **Đối thủ:** không có đối thủ mới. Ai sửa được file cấu hình hay gửi được sự kiện của hook thì đã chạy bằng tài khoản của chủ. Danh sách hỏi trước chỉ nhắc agent; thứ chặn thật là chữ ký.
 
-Số lượt: `bootstrap spelling`: 1. `bootstrap drift report`: 1. `session end hooks`: 1. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
+Số lượt: `bootstrap spelling`: 2. `bootstrap drift report`: 1. `session end hooks`: 2. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
 
 ## Từng mã
 
@@ -72,3 +72,18 @@ Test trên Windows: 493 đạt, 10 bỏ qua, gồm cả ca đổi chữ hoa. Ch�
 | 9. Lời nói và việc làm | fixed here: mục 1, 4 |
 | 10. Test | fixed here: 7 lần phá mã, bị bắt cả 7; ca F198 chạy tiến trình hook thật với brain thật, không có MCP server nào mở |
 | 11. Tài liệu | fixed here: đặc tả 7.1, 7.4, 11.3; F228 |
+
+## Vòng 2: chạy thật và Codex review (`36ea104c`)
+
+Windows: 482 đạt, 10 bỏ qua. Chạy thật: đóng Claude Code hoặc Codex, phiên mới hay phiên mở lại, thì kho ghi `ended` ngay và công cụ kia không phải hỏi trước. Hook đóng phiên mất 0,6 giây. Codex: NOT OK, 4 mục; 4 trong 7 mục vòng 1 đã đóng cả loại.
+
+| # | Khu vực / lens | Bất biến | Sửa |
+|---|---|---|---|
+| 1 | `session end hooks` / 5: vòng 2 (tổng 2) | Mọi bước chuyển của hook nằm trong thời gian còn lại | Cả phần chuyển, từ nạp mã, chạy bên cạnh một lần chờ duy nhất; bỏ tham số thời gian đã thêm ở vòng 1 |
+| 2 | `session end hooks` / 8, cùng vòng | Giới hạn thật thì phải ghi ra | Không thêm cơ chế ưu tiên: hậu quả là chờ 5 phút như trước. Ghi vào F228 mục 5 |
+| 3 | `bootstrap spelling` / 2: vòng 2 (tổng 2) | Lần nối kế tiếp dùng hàng đợi mà cấu hình đang cài dùng | Ưu tiên lần nối đang có hiệu lực; lần đã hoàn tác chỉ tính khi không còn lần nào |
+| 4 | `session end hooks` / 5, cùng vòng | Tin cũ không lật tin mới, kể cả khi trùng giờ hay đồng hồ lùi | Cùng dòng sự kiện thì so số thứ tự; khác dòng mới so giờ |
+
+**Các chỗ cùng loại đã soát.** Mục 1: nạp mã, đọc profile, ghi log, brain không trả lời, và khi đã hết giờ. Mục 3: báo cáo vốn không tính lần đã hoàn tác. Mục 4: đóng và mở tới ngược, trùng giờ, đồng hồ lùi, hai dòng khác nhau. Còn lại: hàng đợi bị xóa và đếm lại từ 1 giữa một phiên thì tin của phiên đó có thể bị coi là cũ; chấp nhận.
+
+Lens: 2, 5, 8 fixed here; 10 fixed here (ca cho từng mục); 11 fixed here (đặc tả 7.4, F228); 1, 3, 4, 6, 7, 9 holds: không thêm kho, trạng thái, quyền hay cấu hình.

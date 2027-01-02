@@ -163,15 +163,20 @@ _LIFECYCLE_KINDS = tuple(sorted(EVENT_KINDS_ENDING_SESSION | EVENT_KINDS_RESUMIN
 def _came_after_newer_news(db: sqlite3.Connection, session: SessionRecord, event: CaptureEventRecord) -> bool:
     """Whether the session is known to have ended or come back later than ``event`` says it did.
 
-    The hook and the MCP server deliver the same queue, so an end can arrive after the resume that followed it.
+    The hook and the MCP server deliver the same queue, so an end can arrive after the resume that followed it. Within
+    a queue the numbers tell the order, whatever the clock did; only between two queues are the times compared.
     """
     rows = db.execute(
-        "SELECT recorded_at FROM capture_events WHERE repo_id = ? AND checkout_id = ? AND session_ref = ? "
+        "SELECT producer_stream, sequence, recorded_at FROM capture_events "
+        "WHERE repo_id = ? AND checkout_id = ? AND session_ref = ? "
         f"AND kind IN ({', '.join('?' * len(_LIFECYCLE_KINDS))})",
         (session.repo_id, session.checkout_id, session.session_ref, *_LIFECYCLE_KINDS),
     ).fetchall()
     at = parse_iso_utc(event.recorded_at)
-    return any(parse_iso_utc(str(row[0])) > at for row in rows)
+    return any(
+        sequence > event.sequence if stream == event.producer_stream else parse_iso_utc(str(recorded_at)) > at
+        for stream, sequence, recorded_at in rows
+    )
 
 
 def _advance_session_in_tx(db: sqlite3.Connection, session: SessionRecord, event: CaptureEventRecord) -> None:

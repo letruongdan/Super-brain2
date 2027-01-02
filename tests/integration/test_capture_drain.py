@@ -19,7 +19,8 @@ from typing import Any
 
 import pytest
 
-from superbrain.adapters.os import os_adapters
+from superbrain.adapters.harness_config import hook_events
+from superbrain.adapters.os import daemon_config, os_adapters
 from superbrain.adapters.os.daemon_config import read_client_profile
 from superbrain.adapters.os.locks import OUTBOX_FILE_LOCK
 from superbrain.cli_api.capture_client import CaptureClient
@@ -362,41 +363,60 @@ def test_a_delivery_that_cannot_start_leaves_a_line_in_the_log_of_the_hooks(
         raise BrainError(ErrorCode.INSECURE_PERMISSIONS, "others can read it")
 
     said: list[tuple[str, str]] = []
-    monkeypatch.setattr(CaptureDrainer, "__enter__", _refused)
+    monkeypatch.setattr(CaptureDrainer, "deliver_now", _refused)
     monkeypatch.setattr(hook_entry, "_write_static_log", lambda _, *, phase, code: said.append((phase, code)))
     hook_entry._deliver_queue(client.profile_path, tmp_path / "hook.log", time.monotonic_ns())
     assert said == [("hook_deliver", "insecure_permissions")]
 
 
-def test_a_brain_that_does_not_answer_holds_the_last_hook_for_a_moment_only(
-    client: Client, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("slow", ["the profile", "the brain"])
+def test_the_last_hook_is_held_for_a_moment_only(
+    client: Client, monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """Codex ends this hook after 3 seconds."""
+    """Codex ends this hook after 3 seconds; every step of the delivery has to fit."""
     stuck = threading.Event()
-    monkeypatch.setattr(CaptureDrainer, "_drain", lambda self, queue, failed: stuck.wait(30.0))
-    left: list[float] = []
-    join = threading.Thread.join
+    asked: list[int] = []
 
-    def _joined(self: threading.Thread, timeout: float | None = None) -> None:
-        if self.name == "superbrain-capture-drain":
-            assert timeout is not None
-            left.append(timeout)
-            timeout = 0.05
-        join(self, timeout)
+    def _stuck(*_: object) -> None:
+        asked.append(1)
+        stuck.wait(60.0)
 
-    monkeypatch.setattr(threading.Thread, "join", _joined)
+    if slow == "the brain":
+        monkeypatch.setattr(CaptureDrainer, "_drain", _stuck)
+    else:
+        deliver = hook_entry._deliver_queue
+
+        def _then_slow(*args: Any) -> None:  # the hook itself read the profile before
+            with monkeypatch.context() as patched:
+                patched.setattr(daemon_config, "read_client_profile", _stuck)
+                deliver(*args)
+
+        monkeypatch.setattr(hook_entry, "_deliver_queue", _then_slow)
+    monkeypatch.setattr(hook_entry, "_DELIVERY_CAP_NS", 30_000_000_000)
     body = {"session_id": "raw-one", "cwd": str(client.workspace.checkout_path), "hook_event_name": "SessionEnd"}
+
+    def _hook(ran_s: float) -> float:
+        started = time.monotonic()
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(body).encode())))
+        assert hook_entry.main(
+            ["--outbox", str(client.queue().root), "--harness", HARNESS, "--profile", str(client.profile_path),
+             "--checkout", str(client.workspace.checkout_path)],
+            start_ns=time.monotonic_ns() - int(ran_s * 1e9)) == 0
+        return time.monotonic() - started
+
+    monkeypatch.setattr(hook_entry, "HOOK_HARD_CAP_NS", 60_000_000_000)
     try:
-        for spent_s in (0.0, 2.6):  # seconds the process had been running; the event is queued either way
-            monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(body).encode())))
-            assert hook_entry.main(
-                ["--outbox", str(client.queue().root), "--harness", HARNESS, "--profile", str(client.profile_path),
-                 "--checkout", str(client.workspace.checkout_path)],
-                start_ns=time.monotonic_ns() - int(spent_s * 1e9)) == 0
+        _hook(31.0)  # no time left
+        assert asked == []
+        assert 0.5 < _hook(28.0) < 10.0
+        assert asked == [1]
     finally:
         stuck.set()
-    assert len(left) == 1 and 0 < left[0] < 2.5
     assert client.waiting() == 2
+
+
+def test_the_delivery_of_the_last_hook_ends_before_codex_ends_the_hook() -> None:
+    assert hook_entry._DELIVERY_CAP_NS / 1e9 <= hook_events._HOOK_TIMEOUTS_S["codex", "SessionEnd"] - 0.5
 
 
 def _snapshot() -> tuple[AuthSnapshot, str]:

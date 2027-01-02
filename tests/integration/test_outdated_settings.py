@@ -692,4 +692,6 @@ def test_the_last_bootstrap_of_this_harness_in_this_checkout_gives_the_spelling(
     assert (spelling(), spelling("codex")) == (str(Path("/work/app")), str(Path("/WORK/APP")))
     assert spelling("opencode") == str(Path("/Work/App"))
     signed("/work/APP", status=ProposalStatus.ROLLED_BACK)
+    assert spelling() == str(Path("/work/app"))  # what is installed still writes to the first queue
+    proposals[:] = proposals[-1:]
     assert spelling() == str(Path("/work/APP"))

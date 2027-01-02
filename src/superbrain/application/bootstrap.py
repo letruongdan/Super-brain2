@@ -39,19 +39,20 @@ def _first_spelling(
 
     The path names the queue of the hooks. Another spelling of the same checkout would start a second queue that
     counts from 1, and the store refuses its events as numbers it already has (F130). A bootstrap that was rolled back
-    counts too: its queue is still there.
+    counts only when none is installed: its queue is still there.
     """
-    applied = [
+    proposals = review_apply.list_proposals_by_apply()
+    last_choice_first = [
         target.target_root
-        for proposal in review_apply.list_proposals_by_apply()
-        if proposal.owner_id == owner_id and proposal.kind == "bootstrap"
-        and proposal.status in (ProposalStatus.APPLIED, ProposalStatus.ROLLED_BACK)
+        for status in (ProposalStatus.ROLLED_BACK, ProposalStatus.APPLIED)
+        for proposal in proposals
+        if proposal.owner_id == owner_id and proposal.kind == "bootstrap" and proposal.status is status
         for target in proposal.targets
         if MCP_TARGETS.get(target.normalized_rel_path) == harness_id
     ]
     physical = os_.physical
     here = physical.stat_physical_identity(on_disk) if physical is not None else None
-    for spelling in reversed(applied):
+    for spelling in reversed(last_choice_first):
         root = Path(spelling)
         with contextlib.suppress(BrainError):  # another checkout that cannot be looked at is not this one
             if str(root) == str(on_disk) or (physical and here and physical.stat_physical_identity(root) == here):

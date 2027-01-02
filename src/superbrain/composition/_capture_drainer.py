@@ -44,10 +44,8 @@ def harness_of_profile(profile_path: Path) -> str | None:
 class CaptureDrainer:
     """Background delivery of the queues of one harness; it never fails or delays the harness's own calls."""
 
-    def __init__(
-        self, profile_path: Path, profile: ClientProfile, os_: OsAdapters, *, exit_wait_s: float | None = None
-    ) -> None:
-        self._profile, self._os, self._exit_wait_s = profile, os_, exit_wait_s
+    def __init__(self, profile_path: Path, profile: ClientProfile, os_: OsAdapters) -> None:
+        self._profile, self._os = profile, os_
         self._harness = harness_of_profile(profile_path)
         self._queues = profile_path.parent / CAPTURE_OUTBOX_DIR
         self._stop = threading.Event()
@@ -67,7 +65,13 @@ class CaptureDrainer:
     ) -> None:
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(_EXIT_WAIT_S if self._exit_wait_s is None else self._exit_wait_s)
+            self._thread.join(_EXIT_WAIT_S)
+
+    def deliver_now(self) -> None:
+        """One look at the queues, for the hook that reports the end of a session; the caller bounds the time."""
+        self._stop.set()  # nobody else is waiting for the queue's lock: no pause between batches
+        if self._harness is not None and self._profile.workspace is not None:
+            self._deliver()
 
     def _run(self) -> None:
         while True:
