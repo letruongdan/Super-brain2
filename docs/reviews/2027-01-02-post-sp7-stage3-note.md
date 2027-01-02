@@ -4,7 +4,7 @@ Chủ dự án chọn thứ tự ngày 2027-01-02, và cùng ngày chọn cho F1
 
 **Đối thủ:** không có đối thủ mới. Ai sửa được file cấu hình hay gửi được sự kiện của hook thì đã chạy bằng tài khoản của chủ. Danh sách hỏi trước chỉ nhắc agent; thứ chặn thật là chữ ký.
 
-Số lượt: `bootstrap spelling`: 3. `bootstrap drift report`: 1. `session end hooks`: 3. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
+Số lượt: `bootstrap spelling`: 3. `bootstrap drift report`: 1. `session end hooks`: 4. `authority command list`: khu vực lệnh cài đặt đã qua mốc dừng, chủ chọn đúng một thay đổi này; vòng 1 chỉ đưa nó về đúng lời chủ chọn.
 
 ## Từng mã
 
@@ -100,3 +100,12 @@ Windows: 140 đạt. Chạy thật cả hai công cụ: đạt. Codex: NOT OK, 4
 | 4 | `session end hooks` / 8, cùng vòng | Chuyển lỗi thì để lại dấu cho chủ | Không vá: brain đóng là chuyện thường, và doctor đã báo sự kiện chờ quá 10 phút. Ghi F228 mục 6, xin chủ chấp nhận |
 
 **Các chỗ cùng loại đã soát (mục 1).** `CaptureDrainer` của MCP server đã chịu được lỗi mở luồng từ trước. Hai luồng khác của hook mở trước khi có sự kiện nào để mất. Lens: 5, 10 fixed here; các lens khác holds: không thêm trạng thái.
+
+## Vòng 4: chỉ xem bản sửa của vòng 3 (`520cd1ee`)
+
+Windows: 29 đạt. Codex: NOT OK, 2 mục. Không đổi mã, và dừng vá ở đây: một vòng nữa là tới mốc dừng của `session end hooks`.
+
+| # | Khu vực / lens | Bất biến | Xử lý |
+|---|---|---|---|
+| 1 | `session end hooks` / 5: vòng 4 (tổng 4) | Cả việc mở luồng và ghi log lỗi nằm trong thời gian còn lại | Không vá: không có cách giới hạn chính lệnh mở luồng, và sự kiện đã nằm trong hàng đợi. Ghi F228 mục 8, xin chủ chấp nhận |
+| 2 | F230 / 11 | Ghi giới hạn thì phải nói đúng nó có tự hết không | Sửa câu chữ của F230 |
