@@ -119,3 +119,17 @@ F224: chưa có lệnh để chủ tắt hay bật thu, nên F169 mới là ph�
 | 11. Tài liệu | fixed here: đặc tả §7.1, runbook log |
 
 `capture switch / every path: round 2 (area total: 2)` · `hook logs / concurrency: round 2 (area total: 2)` · `skill origin` và `runbook test`: không có phát hiện mới.
+
+## Vòng review 3 (Codex, `723ca6b5`): ba điểm
+
+| # | Mức | Bất biến | Sửa | Lens |
+|---|---|---|---|---|
+| R3-1 | P2 | Giờ ghi thô hơn lúc đổi cờ thì sự kiện có thể thuộc lúc tắt và phải bị bỏ | Số 0 ở cuối phần lẻ không được tính là độ chính xác, vì bộ đọc transcript và cầu nối đã điền chúng vào. Sửa ở chính phép so, nên cả bản đang xếp hàng cũng đúng | 4, 7 |
+| R3-2 | P3 | Khoảng trống chỉ là của hook khi cả mã và lý do đều của hook | So thêm ba lý do hook dùng; một test giữ danh sách này khớp với hook | 6 |
+| R3-3 | P3 | Nhận ra một chỗ đã bỏ cần đúng repo và checkout | Không sửa: chỉ với hàng đợi hỏng hoặc tự chế. Ghi ở F226 | 6 |
+
+**Các chỗ cùng loại đã soát:** R3-1: giờ của hook, `hook_at`, từng yêu cầu của Claude Code, subagent và Antigravity, giờ dạng số giây và giờ đổi múi; mọi phép so đều qua `recorded_while_off`. Giờ đủ sáu số lẻ nhưng tình cờ tận cùng bằng 0 thì được xét như giờ thô hơn: hiếm gặp, và chỉ bỏ thừa sự kiện ở ngay trước lúc tắt (dưới một giây). R3-2: cả bốn thứ tự, mã mới và mã cũ.
+
+**Lens:** 4, 6, 7 như bảng trên. 10 holds: gỡ từng phần thì test hỏng. 11 fixed here: F225 nói đúng hơn về việc thay thư mục cha; F226. 1, 2, 3, 5, 8, 9 holds: không thêm dữ liệu, giao dịch, tiến trình hay đường gửi nào; chỉ đổi hai phép so.
+
+`capture switch / every path: round 3 (area total: 3)` · các khu vực khác không có phát hiện mới.

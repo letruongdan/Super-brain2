@@ -21,9 +21,9 @@ File duy nhất để theo dõi mọi việc đã hoãn, rủi ro đã chấp nh
 | C. Lỗi CI chưa rõ nguyên nhân | 11 | 0 |
 | D. Rủi ro và giới hạn đã chấp nhận | 0 | 21 |
 | E. Hệ điều hành và host | 8 | 0 |
-| F. Sản phẩm và quyết định còn mở | 173 | 3 |
+| F. Sản phẩm và quyết định còn mở | 174 | 3 |
 | G. Việc nhỏ từ SP1 đến SP4 | 5 | 0 |
-| **Tổng** | **205** | **24** |
+| **Tổng** | **206** | **24** |
 
 Phụ lục có thêm 69 dòng ghi nhận nhỏ từ sổ làm việc SP1, chưa kiểm tra lại nên không tính vào bảng. Bảng đếm từ các dòng `[ ]` và `[~]` bên dưới.
 
@@ -344,7 +344,8 @@ Từ 2026-12-21, tốc độ máy chỉ tạo cảnh báo; hạn của sản ph�
 | [ ] | F222 | Vừa | Chưa nhập danh mục agency-agents (448 mục), dù là mục tiêu của dự án; mới có 8 skill được nhập. Bộ chọn hiện gợi ý cả khi không có skill phù hợp (F93), nên nhập hết dễ gây nhiễu. | Chủ dự án chọn: nhập, nhập một phần, hoặc bỏ khỏi mục tiêu | [báo cáo đóng SP5](reviews/2026-12-25-sp5-closure.md) |
 | [ ] | F223 | Thấp | Repo chưa có `README.md` ở gốc để dẫn đường cho người mới. | Trước khi giới thiệu repo cho người khác | [báo cáo ngày 2027-01-02](reviews/2027-01-02-project-status.md) |
 | [ ] | F224 | Vừa | Chưa có lệnh nào để chủ tắt hay bật `automatic_capture` (và các cờ khác ở §14.2) của một repo: `set_repo_policy` chỉ được gọi trong test. Phần sửa F169 vì vậy chưa có tác dụng trong dùng thật. Khi khôi phục kho quyền về bản cũ, lịch sử bật tắt sau bản đó mất theo. Lúc tắt, hàng đợi trên máy vẫn lớn dần tới trần của nó. | Chủ dự án chọn: thêm một lệnh có chữ ký, hoặc bỏ cờ | [ghi chú đợt 2](reviews/2027-01-02-post-sp7-stage2-note.md) |
-| [ ] | F225 | Thấp | Daemon liệt kê thư mục `capture-logs`, kiểm từng mục không phải liên kết, rồi mới mở để đọc hoặc xoá theo tên. Ai đổi được mục đó ở giữa hai bước thì đã có quyền ghi vào thư mục của chủ. Xoá qua một liên kết chỉ mất liên kết; đọc qua một liên kết chỉ làm sai số lần đếm, không lộ nội dung. Codex nêu ở PR 63, chưa dựng lại được. | Khi thư mục này có người ghi khác ngoài chủ | [ghi chú đợt 2](reviews/2027-01-02-post-sp7-stage2-note.md) |
+| [ ] | F225 | Thấp | Daemon liệt kê thư mục `capture-logs`, kiểm từng mục không phải liên kết, rồi mới mở để đọc hoặc xoá theo tên. Ai đổi được mục đó ở giữa hai bước thì đã có quyền ghi vào thư mục của chủ. Thay chính file log bằng liên kết thì chỉ mất liên kết; thay cả thư mục cha thì có thể xoá nhầm một file cũ trùng đúng tên log ở nơi khác; đọc qua một liên kết chỉ làm sai số lần đếm, không lộ nội dung. Codex nêu ở PR 63, chưa dựng lại được. | Khi thư mục này có người ghi khác ngoài chủ | [ghi chú đợt 2](reviews/2027-01-02-post-sp7-stage2-note.md) |
+| [ ] | F226 | Thấp | Khi một số thứ tự đã bị bỏ vì chủ tắt thu, brain không so lại repo và checkout của bản gửi sau ở cùng số đó: bản ấy được báo đã nhận mà không lưu. Chỉ xảy ra với hàng đợi hỏng hoặc tự chế, vì tên luồng của hook đã gồm repo và checkout. Không lộ nội dung giữa các dự án. | Khi có nguồn gửi sự kiện khác ngoài hook | [ghi chú đợt 2](reviews/2027-01-02-post-sp7-stage2-note.md) |
 
 ## G. Việc nhỏ từ SP1 đến SP4
 

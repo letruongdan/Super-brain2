@@ -13,13 +13,14 @@ import pytest
 from superbrain.adapters.os import os_adapters
 from superbrain.application.capture_ingest import CaptureIngestService
 from superbrain.application.privacy import PrivacyFilter
+from superbrain.composition import hook_entry
 from superbrain.composition.doctor_probes_sp2_store import probe_sp2_store_readonly
 from superbrain.composition.hook_entry import run_hook
 from superbrain.core.errors import BrainError
 from superbrain.core.kernel import CaptureBatchCommand, Principal, RepoPolicy
 from superbrain.domain.capture.off_periods import off_periods, recorded_while_off
 from superbrain.ports.capture import CaptureBatchAck, CaptureEventRecord, ProducerCaptureGap, StagedCaptureEvent
-from superbrain.ports.capture_slots import fallback_gap_id
+from superbrain.ports.capture_slots import HOOK_FALLBACK_REASONS, fallback_gap_id
 from superbrain.storage.capture_events import KernelCaptureStore
 from superbrain.storage.outbox import OutboxSpool
 from tests.integration.test_capture_drain import HARNESS, Client
@@ -181,9 +182,10 @@ def test_a_gap_of_the_hook_for_the_same_place_does_not_stop_the_queue(
 
 
 @_BATCHES
-def test_a_loss_of_something_else_is_never_rewritten(client: Client, batches: str) -> None:
+@pytest.mark.parametrize("gap_id", ["", "gap-own"])
+def test_a_loss_of_something_else_is_never_rewritten(client: Client, batches: str, gap_id: str) -> None:
     """No producer uses a place twice, so this is refused as every other second use of a place is."""
-    one = {"gap": _own_gap("gap-own", "corrupted_tail"), "event": _event(_OFF)}
+    one = {"gap": _own_gap(gap_id, "corrupted_tail"), "event": _event(_OFF)}
     with pytest.raises(BrainError, match="idempotency conflict"):
         for batch in batches.split(","):
             _sent(client, *(one[name] for name in batch.split()), stream="stream")
@@ -245,6 +247,10 @@ def test_an_event_that_keeps_only_numbers_keeps_its_time(
     assert record["source_metadata"]["hook_at"] > "2024"
 
 
+def test_every_reason_a_hook_gives_is_known_as_its_own() -> None:
+    assert set(hook_entry._GAP_REASONS.values()) == HOOK_FALLBACK_REASONS
+
+
 @pytest.mark.parametrize("key", ["recorded_at", "observed_at", "timestamp", "created_at"])
 def test_a_hook_says_when_it_ran_where_the_host_gave_the_time(trusted_tmp: Path, key: str) -> None:
     def sent(**more: object) -> dict[str, Any]:
@@ -270,6 +276,8 @@ def test_a_hook_says_when_it_ran_where_the_host_gave_the_time(trusted_tmp: Path,
     ("2027-01-02T10:00:59.999Z", True), ("2027-01-02T10:01:00.000000Z", False),
     ("2027-01-02T10:04:59Z", False), ("2027-01-02T10:05:00Z", True),  # half of this second capture was on
     ("2027-01-02T12:00:00+02:00", True), ("2027-01-02T12:00:00.000Z", True),  # still off
+    ("2027-01-02T10:05:00.000000Z", True), ("2027-01-02T10:05:00.499000Z", False),  # filled up by the hook
+    ("2027-01-02T10:05:00.499999Z", False), ("2027-01-02T10:04:59.000000Z", False),
     ("9999-12-31T23:59:59.999999Z", True), ("9999-12-31T23:59:59Z", True), ("0001-01-01T00:00:00Z", False),
 ])
 def test_the_edges_of_an_off_period(recorded_at: str, dropped: bool) -> None:

@@ -6,11 +6,15 @@ import re
 
 from superbrain.core.canonical import digest_bytes
 
-__all__ = ["HOOK_FACT_KEYS", "HOOK_TIME_KEY", "MODEL_REQUEST_KIND", "READABLE_TOOLS", "SWITCHED_OFF", "fallback_gap_id",
-           "is_hook_fallback", "is_legacy_fallback_gap", "switched_off_gap_id"]
+__all__ = [
+    "HOOK_FACT_KEYS", "HOOK_FALLBACK_REASONS", "HOOK_TIME_KEY", "MODEL_REQUEST_KIND", "READABLE_TOOLS",
+    "SWITCHED_OFF", "fallback_gap_id", "is_hook_fallback", "is_legacy_fallback_gap", "switched_off_gap_id",
+]
 
 HOOK_FACT_KEYS: frozenset[str] = frozenset({"call_ref", "cwd_ref", "edit_inside"})
 """What the hook of a readable tool adds to ``source_metadata`` about a shell command or a file edit."""
+HOOK_FALLBACK_REASONS = frozenset({"hook_timeout", "outbox_full", "privacy_rejected"})
+"""Why a hook leaves a gap where its event should be."""
 HOOK_TIME_KEY = "hook_at"
 """In ``source_metadata``: when the hook ran, where ``recorded_at`` is the time the host sent."""
 READABLE_TOOLS = ("claude-code", "opencode", "antigravity")
@@ -47,4 +51,6 @@ def is_legacy_fallback_gap(gap_id: str, reason: str) -> bool:
 
 def is_hook_fallback(gap_id: str, reason: str, producer_stream: str, sequence: int) -> bool:
     """The gap stands for the event of this very place, which the hook could not be sure to have written."""
-    return gap_id == fallback_gap_id(producer_stream, sequence) or is_legacy_fallback_gap(gap_id, reason)
+    if gap_id == fallback_gap_id(producer_stream, sequence):
+        return reason in HOOK_FALLBACK_REASONS
+    return is_legacy_fallback_gap(gap_id, reason)

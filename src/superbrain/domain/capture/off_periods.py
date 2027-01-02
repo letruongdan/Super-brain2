@@ -25,10 +25,13 @@ def off_periods(switches: Iterable[tuple[datetime, bool]]) -> tuple[OffPeriod, .
 
 
 def recorded_while_off(recorded_at: str, periods: Sequence[OffPeriod]) -> bool:
-    """A time given in whole seconds stands for the whole second: an event that may be from an off period is."""
+    """A time given in whole seconds stands for the whole second: an event that may be from an off period is.
+
+    Zeros at the end say nothing: whoever passed the time on may have filled it up to six digits.
+    """
     start = datetime.fromisoformat(recorded_at.replace("Z", "+00:00"))
     _, _, rest = recorded_at.partition(".")
-    digits = len(rest) - len(rest.lstrip("0123456789"))
+    digits = len(rest[: len(rest) - len(rest.lstrip("0123456789"))].rstrip("0"))
     length = timedelta(microseconds=10 ** max(0, 6 - digits))
     # the length is taken from the switch: the last moment a clock can show has nothing after it
     return any(start > since - length and (until is None or start < until) for since, until in periods)
