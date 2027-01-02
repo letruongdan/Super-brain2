@@ -193,8 +193,10 @@ class SkillUsageServiceMixin:
         return (), _apply
 
     def render_outcome_result(
-        self, outcome_id: str, principal: Principal, *, selected_scope: Scope | None = None
+        self, outcome_id: str, principal: Principal, *, selected_scope: Scope | None = None,
+        after_success: Callable[[str, Scope], dict[str, JsonValue]] | None = None,
     ) -> dict[str, JsonValue]:
+        """``after_success`` gives what to add for the task and scope of a success."""
         row = self._skills.read_outcome_result(outcome_id, owner_id=principal.owner_id)
         if row is None:
             raise BrainError(ErrorCode.NOT_FOUND, "outcome result not found")
@@ -209,10 +211,11 @@ class SkillUsageServiceMixin:
             action="record_outcome",
             not_found_msg="outcome result not found",
         )
-        return {
-            "outcome_id": str(raw["outcome_id"]),
-            "status": str(raw["status"]),
-        }
+        answer: dict[str, JsonValue] = {"outcome_id": str(raw["outcome_id"]), "status": str(raw["status"])}
+        task_id = raw.get("task_id")  # an old outcome may name no task
+        if after_success is not None and raw.get("outcome") == "success" and isinstance(task_id, str):
+            answer |= after_success(task_id, Scope(row_repo_id, row_checkout_id))
+        return answer
 
     def tx_record_episode_skill_read_acks(
         self,
